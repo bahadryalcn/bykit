@@ -36,7 +36,52 @@ block to existing `AGENTS.md` / `CLAUDE.md`.
 
 ### edit
 
-Pass a JSON plan on stdin or use `bykit edit --file plan.json`:
+Pass a raw patch (cheapest: no JSON escaping, unchanged context written once) or a
+JSON plan, on stdin or with `--file`. Input starting with `{` is a JSON plan,
+anything else a patch:
+
+```
+*** src/a.ts
+ context line (leading space)
+-removed line
++added line
+@@
+ another hunk in the same file
+*** append src/a.ts
+text added at the end of the file (a bare `+` hunk line is a blank added line;
+a leading `@@` or `@@ -8,3 +8,3 @@` before a first hunk is ignored)
+*** create src/new.ts
+whole file content verbatim until the next *** line or end
+```
+
+A fragment block replaces exact text, like JSON `old`/`new`; it may start or end
+mid-line and may be mixed with line hunks in the same file section:
+
+```
+*** src/a.ts
+@@ old
+itemList
+@@ new
+entries
+@@ end
+```
+
+The text is the lines between the markers joined with `\n`, with no trailing
+newline (an empty line before the marker adds one). It must match exactly once;
+`@@ old all` replaces every match. Inside a fragment only the exact lines `@@ new`
+and `@@ end` are markers; other `@@` and `***` lines are plain text. Empty `old` and a
+missing `@@ end` are rejected.
+
+A hunk's old text is its context and `-` lines, its new text its context and `+`
+lines. That block of whole lines must occur exactly once in the file (add context
+to make it unique; at least one context or `-` line is required). A completely
+empty line inside a hunk is a blank context line; a line that itself starts with
+`-`, `+` or `***` is written `-…`, `+…`, ` …` with the prefix first. `create`
+content runs to the next `*** ` line or the end. Every hunk and create is one
+"edit N" in the all-errors-at-once report; malformed lines are rejected with their
+line number. All other rules below (all-or-nothing, encoding, formatters) apply.
+
+JSON plan:
 
 ```json
 {"edits":[

@@ -303,15 +303,11 @@ red, the rest dimmed). `--crop x,y,width,height` (not x1,y1,x2,y2) writes the re
 ## Agent instruction block (written by `bykit init`, used by hosts)
 
 ```
-Use bykit when available and suitable for the operation.
-Otherwise use a suitable tool, including read-only Python, Node or shell commands.
-For authorized edits, patches and scoped scripts (including heredocs) are fine.
-Preserve encoding, line endings and unrelated edits, and review the diff after writing.
-`bykit read` for big files,
-`bykit diff` for long diffs, `bykit run -- <cmd>` for long command output,
-`bykit find` for searches that may return many results (usage counts,
-repo-wide scans, before a bulk change), `bykit edit`/`replace` for multi-place
-edits, `bykit json` for JSON (`--has` checks keys across locale files), `bykit sql` for SQLite, `bykit shot` for screenshots.
-Output is paged: narrow by path first, then
-`--page N`; `--all` only when the task needs every result.
+Never write files with Python, Node or shell scripts or heredocs: they change line endings.
+Edit with your own edit tool or `bykit edit`/`bykit replace`.
+Use bykit for searches with many results (`find`), big files (`read`), JSON and locale keys
+(`json`, `--has` checks keys across files), SQLite (`sql`), long command output (`run -- <cmd>`),
+long diffs (`diff`) and PNGs (`shot`).
+Read-only scripts only when no bykit command fits; name the gap in your report.
+Output is paged: narrow by path first, then `--page N`; `--all` only when needed.
 ```

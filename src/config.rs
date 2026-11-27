@@ -134,7 +134,15 @@ pub fn load() -> Result<Config> {
     })
 }
 
-const BLOCK_START: &str = "Use bykit when available and suitable for the operation.";
+const BLOCK_START: &str =
+    "Never write files with Python, Node or shell scripts or heredocs: they change line endings.";
+const BLOCK: &str = "Edit with your own edit tool or `bykit edit`/`bykit replace`.
+Use bykit for searches with many results (`find`), big files (`read`), JSON and locale keys
+(`json`, `--has` checks keys across files), SQLite (`sql`), long command output (`run -- <cmd>`),
+long diffs (`diff`) and PNGs (`shot`).
+Read-only scripts only when no bykit command fits; name the gap in your report.
+Output is paged: narrow by path first, then `--page N`; `--all` only when needed.";
+const SECOND_BLOCK_START: &str = "Use bykit when available and suitable for the operation.";
 const PREVIOUS_BLOCK_START: &str =
     "Never write Python, Node or shell scripts to edit, search or inspect files.";
 const LEGACY_BLOCK_START: &str =
@@ -190,25 +198,37 @@ pub fn init() -> Result<String> {
             Document::new(format!("{}\n", serde_json::to_string_pretty(&config)?)),
         );
     }
-    let block = format!(
-        "{BLOCK_START}\nOtherwise use a suitable tool, including read-only Python, Node or shell commands.\n\
-         For authorized edits, patches and scoped scripts (including heredocs) are fine.\n\
-         Preserve encoding, line endings and unrelated edits, and review the diff after writing.\n\
-         {BLOCK_TOOLS}\n{BLOCK_PAGING}"
-    );
-    let previous_block = format!(
-        "{PREVIOUS_BLOCK_START}\nUse bykit where output is large or edits are bulk: {BLOCK_TOOLS}\n\
-         For a single definition or a one-place edit,\nyour own tools are enough. {BLOCK_PAGING}"
-    );
+    let block = format!("{BLOCK_START}\n{BLOCK}");
+    // Generated blocks of earlier versions; `init` refreshes them once.
+    let previous_blocks = [
+        format!(
+            "{SECOND_BLOCK_START}\nOtherwise use a suitable tool, including read-only Python, Node or shell commands.\n\
+             For authorized edits, patches and scoped scripts (including heredocs) are fine.\n\
+             Preserve encoding, line endings and unrelated edits, and review the diff after writing.\n\
+             {BLOCK_TOOLS}\n{BLOCK_PAGING}"
+        ),
+        format!(
+            "{PREVIOUS_BLOCK_START}\nUse bykit where output is large or edits are bulk: {BLOCK_TOOLS}\n\
+             For a single definition or a one-place edit,\nyour own tools are enough. {BLOCK_PAGING}"
+        ),
+    ];
     for name in ["AGENTS.md", "CLAUDE.md"] {
         let path = root.join(name);
         if path.is_file() {
             let mut doc = Document::load(&path)?;
-            if doc.text.contains(&previous_block) {
-                doc.text = doc.text.replace(&previous_block, &block);
+            if let Some(previous) = previous_blocks
+                .iter()
+                .find(|b| doc.text.contains(b.as_str()))
+            {
+                doc.text = doc.text.replace(previous.as_str(), &block);
             } else {
                 // Customized older guidance belongs to the repository owner.
-                let starts = [BLOCK_START, PREVIOUS_BLOCK_START, LEGACY_BLOCK_START];
+                let starts = [
+                    BLOCK_START,
+                    SECOND_BLOCK_START,
+                    PREVIOUS_BLOCK_START,
+                    LEGACY_BLOCK_START,
+                ];
                 if starts.iter().any(|line| doc.text.contains(line)) {
                     continue;
                 }

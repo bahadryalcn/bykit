@@ -4,6 +4,7 @@ mod diff;
 mod files;
 mod output;
 mod paging;
+mod patch;
 mod process;
 mod read;
 mod search;
@@ -48,35 +49,40 @@ impl From<serde_json::Error> for Error {
     }
 }
 
-const EDIT_HELP: &str = r#"Plan (JSON on stdin or --file plan.json):
-  {"edits": [
-    {"path": "src/a.ts", "old": "exact text", "new": "replacement"},
-    {"path": "src/a.ts", "old": "x", "new": "y", "all": true},
-    {"path": "src/b.ts", "changes": [{"old": "a", "new": "b"}, {"old": "c", "new": "d"}]},
-    {"path": "src/a.ts", "from": "function start(", "to": "\n}\n", "new": "whole new block"},
-    {"path": "src/a.ts", "lines": "67:104", "new": "  return \"\";\n"},
-    {"path": "src/a.test.ts", "append": "it(\"new case\", ...);\n"},
-    {"path": "src/new.ts", "create": "whole file content"}
-  ]}
-`old` must match exactly once (unless "all"). `from`/`to` replace the block from the
-start of `from` through the end of `to` (first `to` after `from`; `from` must be unique),
-so a long block needs only its first and last lines. `lines` replaces lines A:B (1-based,
-inclusive, as `bykit read --lines` numbers them; later line edits in the same plan see the
-file as earlier edits left it). Each item of `changes` takes the same old/all, from/to or
-lines forms. Nothing is written unless every edit applies; every failing edit is reported
-at once, labelled "edit N" (or "edit N, change M"), with its line numbers or the closest
-line, so one corrected plan fixes them all. Line endings, BOM and encoding are kept.
-Code that contains a backslash sequence such as "\n" inside a string literal is written
-"\\n" in JSON; a miss says so when this is the cause. A plan file (--file) avoids shell
-escaping altogether.
+const EDIT_HELP: &str = r#"Apply edits from stdin or --file: a raw patch (no escaping) or, if the input starts with `{`, a JSON plan.
 
-Passing the plan:
-  bash:        bykit edit <<'EOF'
-               {"edits": [...]}
-               EOF
-  PowerShell:  @'
-               {"edits": [...]}
-               '@ | bykit edit
+Raw patch:
+  *** src/a.ts
+  @@                       (optional; also `@@ -8,3 +8,3 @@`; starts the next hunk)
+   context line            (leading space)
+  -removed line
+  +added line              (a bare `+` is a blank added line)
+  @@ old                   (fragment: exact text, may start/end mid-line; `@@ old all` = every match)
+  text to find
+  @@ new
+  replacement
+  @@ end
+  *** append src/a.ts      (text added at the end of the file)
+  *** create src/new.ts    (new file; content verbatim until the next `*** ` line)
+A hunk's old text (context + `-`) as whole lines must occur exactly once: add context to make
+it unique. An empty line in a hunk is a blank context line. Fragment text has no trailing
+newline (add an empty line before the marker for one); only exact marker lines count inside.
+
+JSON plan:
+  {"edits": [
+    {"path": "src/a.ts", "old": "exact text", "new": "replacement", "all": false},
+    {"path": "src/a.ts", "from": "fn start(", "to": "\n}\n", "new": "whole block"},
+    {"path": "src/a.ts", "lines": "67:104", "new": "text"},
+    {"path": "src/b.ts", "changes": [{"old": "a", "new": "b"}, {"old": "c", "new": "d"}]},
+    {"path": "src/a.ts", "append": "text"},
+    {"path": "src/new.ts", "create": "content"}
+  ]}
+`old` must match once (unless "all"); `from`/`to` replace from the start of `from` to the
+end of `to`; `lines` are 1-based as in `bykit read --lines`. "\n" in code is "\\n" in JSON.
+
+Nothing is written unless every edit applies; all failures are listed at once ("edit N")
+with the closest line. Line endings, BOM and encoding are kept.
+  bash:        bykit edit <<'EOF'        PowerShell:  @'...'@ | bykit edit
   any shell:   bykit edit --file plan.json"#;
 
 #[derive(Parser)]
@@ -139,7 +145,7 @@ enum Command {
         #[arg(last = true, required = true)]
         command: Vec<String>,
     },
-    /// Apply an exact JSON edit plan, from stdin or --file
+    /// Apply exact edits from stdin or --file: a raw patch, or a JSON plan
     #[command(after_help = EDIT_HELP)]
     Edit {
         #[arg(long)]

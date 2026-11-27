@@ -622,7 +622,7 @@ fn init_idempotent_root_discovery_and_preservation() {
     assert_eq!(before, fs::read(s.path().join("AGENTS.md")).unwrap());
     assert!(fs::read_to_string(s.path().join("CLAUDE.md"))
         .unwrap()
-        .contains("Use bykit when available and suitable for the operation."));
+        .contains("Never write files with Python, Node or shell scripts or heredocs"));
 }
 
 #[test]
@@ -647,11 +647,14 @@ your own tools are enough. Output is paged: narrow by path first, then
 
     s.cmd().arg("init").assert().success();
     let refreshed = fs::read_to_string(s.path().join("AGENTS.md")).unwrap();
-    assert!(refreshed.starts_with("Owner rules\n\nUse bykit when available and suitable"));
+    assert!(refreshed.starts_with(
+        "Owner rules
+
+Never write files with Python"
+    ));
     assert!(refreshed.ends_with("\n\nMore owner rules\n"));
     assert!(!refreshed.contains("Never write Python"));
-    assert!(refreshed.contains("Otherwise use a suitable tool"));
-    assert!(refreshed.contains("including heredocs"));
+    assert!(refreshed.contains("name the gap"));
     assert_eq!(
         custom,
         fs::read_to_string(s.path().join("CLAUDE.md")).unwrap()
@@ -977,4 +980,39 @@ fn read_preserves_trailing_blank_lines_and_warning_survives_errors() {
     assert!(String::from_utf8(out)
         .unwrap()
         .contains("warning: unknown config keys ignored: unknown"));
+}
+
+#[test]
+fn init_refreshes_second_generation_guidance_once() {
+    let s = Sandbox::new();
+    fs::create_dir(s.path().join(".git")).unwrap();
+    let second = r#"Use bykit when available and suitable for the operation.
+Otherwise use a suitable tool, including read-only Python, Node or shell commands.
+For authorized edits, patches and scoped scripts (including heredocs) are fine.
+Preserve encoding, line endings and unrelated edits, and review the diff after writing.
+`bykit read` for big files,
+`bykit diff` for long diffs, `bykit run -- <cmd>` for long command output,
+`bykit find` for searches that may return many results (usage counts,
+repo-wide scans, before a bulk change), `bykit edit`/`replace` for multi-place
+edits, `bykit json` for JSON (`--has` checks keys across locale files), `bykit sql` for SQLite, `bykit shot` for screenshots.
+Output is paged: narrow by path first, then
+`--page N`; `--all` only when the task needs every result."#;
+    s.write("AGENTS.md", format!("Owner\n\n{second}\n\nTail\n"));
+    s.write(
+        "CLAUDE.md",
+        "Use bykit when available and suitable for the operation.\nCustom.\n",
+    );
+    s.cmd().arg("init").assert().success();
+    let text = fs::read_to_string(s.path().join("AGENTS.md")).unwrap();
+    assert!(text.starts_with("Owner\n\nNever write files with Python"));
+    assert!(text.ends_with("\n\nTail\n"));
+    assert!(!text.contains("Otherwise use a suitable tool"));
+    assert!(fs::read_to_string(s.path().join("CLAUDE.md"))
+        .unwrap()
+        .contains("Custom."));
+    s.cmd().arg("init").assert().success();
+    assert_eq!(
+        text,
+        fs::read_to_string(s.path().join("AGENTS.md")).unwrap()
+    );
 }

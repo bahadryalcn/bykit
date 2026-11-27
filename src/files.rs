@@ -212,6 +212,9 @@ struct Edit {
     lines: Option<String>,
     /// Grouped form: several `{old, new, all?}` replacements for this one path.
     changes: Option<Vec<Change>>,
+    /// Raw patch hunk: whole-line `old` block replaced by `new` lines (never from JSON).
+    #[serde(skip)]
+    hunk: Option<(Vec<String>, Vec<String>)>,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -267,7 +270,61 @@ fn expand(index: usize, edit: Edit) -> Result<Vec<Labeled>> {
                 append: None,
                 lines: change.lines,
                 changes: None,
+                hunk: None,
             },
+        })
+        .collect())
+}
+
+/// Raw patch items as labelled edits: every hunk and every create is one "edit N".
+fn patch_edits(text: &str) -> Result<Vec<Labeled>> {
+    Ok(crate::patch::parse(text)?
+        .into_iter()
+        .enumerate()
+        .map(|(index, item)| {
+            let blank = |path: PathBuf| Edit {
+                path,
+                old: None,
+                new: None,
+                create: None,
+                all: false,
+                overwrite: false,
+                from: None,
+                to: None,
+                append: None,
+                lines: None,
+                changes: None,
+                hunk: None,
+            };
+            let edit = match item {
+                crate::patch::Item::Hunk { path, old, new } => Edit {
+                    hunk: Some((old, new)),
+                    ..blank(path)
+                },
+                crate::patch::Item::Fragment {
+                    path,
+                    old,
+                    new,
+                    all,
+                } => Edit {
+                    old: Some(old),
+                    new: Some(new),
+                    all,
+                    ..blank(path)
+                },
+                crate::patch::Item::Create { path, content } => Edit {
+                    create: Some(content),
+                    ..blank(path)
+                },
+                crate::patch::Item::Append { path, content } => Edit {
+                    append: Some(content),
+                    ..blank(path)
+                },
+            };
+            Labeled {
+                label: format!("edit {}", index + 1),
+                edit,
+            }
         })
         .collect())
 }
@@ -278,11 +335,15 @@ pub fn edit(plan: &str, config: &Config) -> Result<String> {
     if plan.trim().is_empty() {
         return Err(input(format!("empty edit plan; {PLAN_SHAPE}")));
     }
-    let plan: Plan = serde_json::from_str(plan)
-        .map_err(|e| input(format!("invalid edit plan: {e}; {PLAN_SHAPE}")))?;
     let mut edits = Vec::new();
-    for (index, edit) in plan.edits.into_iter().enumerate() {
-        edits.extend(expand(index, edit)?);
+    if plan.trim_start().starts_with('{') {
+        let plan: Plan = serde_json::from_str(plan)
+            .map_err(|e| input(format!("invalid edit plan: {e}; {PLAN_SHAPE}")))?;
+        for (index, edit) in plan.edits.into_iter().enumerate() {
+            edits.extend(expand(index, edit)?);
+        }
+    } else {
+        edits = patch_edits(plan.strip_prefix('\u{feff}').unwrap_or(plan))?;
     }
     let total = edits.len();
     let mut documents = BTreeMap::new();
@@ -367,6 +428,10 @@ fn apply(edit: Edit, documents: &mut BTreeMap<PathBuf, Document>) -> Result<()> 
                 documents.entry(path).or_insert(doc)
             };
             doc.text = create;
+        } else if let Some((old, new)) = edit.hunk {
+            let doc = loaded(documents, &path)?;
+            apply_hunk(&mut doc.text, &old, &new)
+                .map_err(|e| input(format!("{}: {e}", display(&edit.path))))?;
         } else if edit.overwrite {
             return Err(input("overwrite requires create"));
         } else if let Some(text) = edit.append {
@@ -469,6 +534,48 @@ fn apply(edit: Edit, documents: &mut BTreeMap<PathBuf, Document>) -> Result<()> 
         }
     }
     Ok(())
+}
+
+/// Replaces the whole-line block `old` of `text` by `new`; it must occur exactly once.
+fn apply_hunk(
+    text: &mut String,
+    old: &[String],
+    new: &[String],
+) -> std::result::Result<(), String> {
+    if old.is_empty() {
+        return Err("a hunk needs at least one context or '-' line to locate it".into());
+    }
+    let lines: Vec<&str> = text.split('\n').collect();
+    let at: Vec<usize> = (0..lines.len().saturating_sub(old.len().saturating_sub(1)))
+        .filter(|&i| lines[i..i + old.len()].iter().zip(old).all(|(a, b)| a == b))
+        .collect();
+    match at.as_slice() {
+        [] => Err(format!(
+            "hunk matched 0 times{}",
+            miss_hint(text, &old.join("\n"), 0)
+        )),
+        [i] => {
+            let mut out: Vec<&str> = lines[..*i].to_vec();
+            out.extend(new.iter().map(String::as_str));
+            out.extend(&lines[i + old.len()..]);
+            *text = out.join("\n");
+            Ok(())
+        }
+        many => {
+            let shown: Vec<String> = many.iter().take(5).map(|i| (i + 1).to_string()).collect();
+            let more = many.len().saturating_sub(5);
+            Err(format!(
+                "hunk matched {} times (line {}{}); add context lines to make it unique",
+                many.len(),
+                shown.join(", "),
+                if more > 0 {
+                    format!(" and {more} more")
+                } else {
+                    String::new()
+                }
+            ))
+        }
+    }
 }
 
 /// "lines 3, 9 and 14" for the first few places `anchor` occurs in `text`.
@@ -668,7 +775,7 @@ fn first_line_hint(text: &str, first: &str, line_at: &dyn Fn(usize) -> usize) ->
     }
 }
 
-fn clip(text: &str) -> String {
+pub fn clip(text: &str) -> String {
     const MAX: usize = 80;
     if text.chars().count() <= MAX {
         text.into()

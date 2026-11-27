@@ -1,0 +1,128 @@
+[
+ {
+  "id": "one-line",
+  "desc": "single line change",
+  "edits": [
+   {
+    "path": "src/Header.tsx",
+    "kind": "replace",
+    "old": "<Button onClick={() => setOpen(!open)}>Menu</Button>",
+    "new": "<Button onClick={() => setOpen((v) => !v)}>Menu</Button>"
+   }
+  ]
+ },
+ {
+  "id": "imports",
+  "desc": "drop three import specifiers",
+  "edits": [
+   {
+    "path": "src/Panel.tsx",
+    "kind": "replace",
+    "old": "  type ReactNode,\n",
+    "new": ""
+   },
+   {
+    "path": "src/Panel.tsx",
+    "kind": "replace",
+    "old": "  LoaderCircle,\n",
+    "new": ""
+   },
+   {
+    "path": "src/Panel.tsx",
+    "kind": "replace",
+    "old": "  Check,\n  X,\n",
+    "new": "  Check,\n"
+   }
+  ]
+ },
+ {
+  "id": "block",
+  "desc": "rewrite a 17-line function",
+  "edits": [
+   {
+    "path": "src/store.ts",
+    "kind": "replace",
+    "old": "export function loadSettings(raw: string): Settings {\n  const parsed = JSON.parse(raw);\n  const theme = parsed.theme === \"dark\" ? \"dark\" : \"light\";\n  const density = parsed.density ?? \"normal\";\n  const fontSize = Number(parsed.fontSize);\n  if (Number.isNaN(fontSize)) {\n    return { theme, density, fontSize: 14 };\n  }\n  const clamped = Math.min(Math.max(fontSize, 10), 24);\n  return { theme, density, fontSize: clamped };\n}\n",
+    "new": "export function loadSettings(raw: string): Settings {\n  let parsed: Record<string, unknown> = {};\n  try {\n    parsed = JSON.parse(raw);\n  } catch {\n    parsed = {};\n  }\n  const theme = parsed.theme === \"dark\" ? \"dark\" : \"light\";\n  const density = typeof parsed.density === \"string\" ? parsed.density : \"normal\";\n  const fontSize = clampFont(Number(parsed.fontSize));\n  return { theme, density, fontSize };\n}\n\nfunction clampFont(n: number): number {\n  return Number.isNaN(n) ? 14 : Math.min(Math.max(n, 10), 24);\n}\n"
+   }
+  ]
+ },
+ {
+  "id": "rename-all",
+  "desc": "rename an identifier (6 occurrences)",
+  "edits": [
+   {
+    "path": "src/Rows.tsx",
+    "kind": "all",
+    "old": "itemList",
+    "new": "entries"
+   }
+  ]
+ },
+ {
+  "id": "two-files",
+  "desc": "edit two files",
+  "edits": [
+   {
+    "path": "src/types.ts",
+    "kind": "replace",
+    "old": "  name: string;\n",
+    "new": "  name: string;\n  email: string;\n"
+   },
+   {
+    "path": "src/api.ts",
+    "kind": "replace",
+    "old": "throw new Error(\"request failed\");",
+    "new": "throw new Error(`request failed: ${res.status}`);"
+   }
+  ]
+ },
+ {
+  "id": "crlf",
+  "desc": "two changes in a CRLF file",
+  "py_style": "text",
+  "edits": [
+   {
+    "path": "src/legacy.ts",
+    "kind": "replace",
+    "old": "  retries: 3,\n  timeoutMs: 5000,\n",
+    "new": "  retries: 5,\n  timeoutMs: 8000,\n"
+   },
+   {
+    "path": "src/legacy.ts",
+    "kind": "replace",
+    "old": "  return \"attempt \" + attempt;\n",
+    "new": "  return `attempt ${attempt}`;\n"
+   }
+  ]
+ },
+ {
+  "id": "escapes",
+  "desc": "string literals with backslashes, quotes, unicode",
+  "edits": [
+   {
+    "path": "src/strings.ts",
+    "kind": "replace",
+    "old": "multi: \"line one\\nline two\",\n",
+    "new": "multi: \"line one\\nline two\\nline three\",\n"
+   },
+   {
+    "path": "src/strings.ts",
+    "kind": "replace",
+    "old": "accent: \"café — naïve\",",
+    "new": "accent: \"café — naïve → ok\","
+   }
+  ]
+ },
+ {
+  "id": "append",
+  "desc": "append a test case",
+  "edits": [
+   {
+    "path": "src/math.test.ts",
+    "kind": "append",
+    "new": "\ndescribe(\"add negatives\", () => {\n  it(\"adds\", () => {\n    expect(add(-1, -2)).toBe(-3);\n  });\n});\n"
+   }
+  ]
+ }
+]
