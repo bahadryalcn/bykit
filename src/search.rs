@@ -17,7 +17,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-fn walk(paths: &[PathBuf], globs: &[String], types: &[String]) -> Result<Vec<PathBuf>> {
+pub fn walk(paths: &[PathBuf], globs: &[String], types: &[String]) -> Result<Vec<PathBuf>> {
     let mut filters = GlobSetBuilder::new();
     let mut excluded = GlobSetBuilder::new();
     for glob in globs {

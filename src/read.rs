@@ -10,8 +10,21 @@ use std::path::Path;
 struct Decl {
     line: usize,
     name: String,
-    /// The class, interface, impl, trait or module a member belongs to; `None` at top level.
+    /// The path of containers (class, interface, namespace, impl, trait, module) a member
+    /// belongs to, joined with `.`, e.g. `outer.Engine`; `None` at top level.
     owner: Option<String>,
+    /// Containers around it: 0 at top level.
+    depth: usize,
+    /// Lines of TypeScript overload signatures merged into this implementation.
+    overloads: Vec<usize>,
+}
+
+/// A container still open while scanning, by indentation.
+struct Open {
+    path: String,
+    indent: usize,
+    /// Indentation of its members, learned from the first one.
+    members: Option<usize>,
 }
 
 const NOT_MEMBERS: [&str; 16] = [
@@ -23,7 +36,7 @@ fn indent_of(line: &str) -> usize {
     line.chars().take_while(|c| c.is_whitespace()).count()
 }
 
-fn declarations(lines: &[&str], markdown: bool) -> Vec<Decl> {
+fn declarations(lines: &[&str], markdown: bool, typescript: bool) -> Vec<Decl> {
     if markdown {
         return lines
             .iter()
@@ -35,19 +48,29 @@ fn declarations(lines: &[&str], markdown: bool) -> Vec<Decl> {
                 line: index,
                 name: line.trim_start_matches('#').trim().to_owned(),
                 owner: None,
+                depth: 0,
+                overloads: Vec::new(),
             })
             .collect();
     }
-    let top = Regex::new(r"^(?:(?:export\s+(?:default\s+)?)?(?:declare\s+)?(?:abstract\s+)?(?:async\s+)?(?:function|class|interface|type|enum|const|let|var)\s+([\w$]+)|(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?(?:unsafe\s+)?(?:fn|struct|enum|trait|type|mod|const|static|impl)\s+([\w]+)|(?:async\s+)?(?:def|class)\s+([\w]+))").expect("constant declaration regex");
+    let top = Regex::new(r"^(?:(?:export\s+(?:default\s+)?)?(?:declare\s+)?(?:abstract\s+)?(?:async\s+)?(?:function|class|interface|type|enum|const|let|var|namespace)\s+([\w$]+)|(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?(?:unsafe\s+)?(?:fn|struct|enum|trait|type|mod|const|static|impl)\s+([\w]+)|(?:async\s+)?(?:def|class)\s+([\w]+))").expect("constant declaration regex");
     let implementation = Regex::new(
         r"^(?:unsafe\s+)?impl(?:<[^>{]*>)?\s+(?:!?[\w:]+(?:<[^{]*?>)?\s+for\s+)?&?([\w]+)",
     )
     .expect("constant impl regex");
-    let container = Regex::new(r"^(?:(?:export\s+)?(?:default\s+)?(?:declare\s+)?(?:abstract\s+)?(?:class|interface)\s|(?:pub(?:\([^)]*\))?\s+)?(?:unsafe\s+)?(?:impl|trait|mod)\b)").expect("constant container regex");
-    let member = Regex::new(r#"^\s+(?:(?:pub(?:\([^)]*\))?\s+)?(?:default\s+)?(?:const\s+)?(?:async\s+)?(?:unsafe\s+)?(?:extern\s+"[^"]*"\s+)?fn\s+(\w+)|(?:pub(?:\([^)]*\))?\s+)?(?:const|type)\s+(\w+)|(?:async\s+)?def\s+(\w+)|(?:(?:public|private|protected|static|readonly|async|override|abstract|declare|accessor)\s+)*(?:(?:get|set)\s+)?\*?\s*(#?[\w$]+)(?:\s*[=:]|[(<?;]|!:))"#).expect("constant member regex");
-    let mut found = Vec::new();
-    // The open container and the indentation of its members, learned from its first one.
-    let mut open: Option<(String, Option<usize>)> = None;
+    let container = Regex::new(r"^(?:(?:export\s+)?(?:default\s+)?(?:declare\s+)?(?:abstract\s+)?(?:class|interface|namespace)\s|(?:pub(?:\([^)]*\))?\s+)?(?:unsafe\s+)?(?:impl|trait|mod)\b)").expect("constant container regex");
+    // A container declared inside another one, matched on the trimmed line.
+    let nested = Regex::new(r"^(?:(?:export\s+)?(?:default\s+)?(?:declare\s+)?(?:abstract\s+)?(?:class|interface|namespace)\s+([\w$]+)|(?:pub(?:\([^)]*\))?\s+)?(?:unsafe\s+)?(?:mod|trait)\s+(\w+)|class\s+(\w+))").expect("constant nested container regex");
+    let member = Regex::new(r#"^\s+(?:(?:pub(?:\([^)]*\))?\s+)?(?:default\s+)?(?:const\s+)?(?:async\s+)?(?:unsafe\s+)?(?:extern\s+"[^"]*"\s+)?fn\s+(\w+)|(?:pub(?:\([^)]*\))?\s+)?(?:export\s+)?(?:declare\s+)?(?:const|type|struct|enum|union|function|let|var)\s+([\w$]+)|(?:async\s+)?def\s+(\w+)|(?:(?:public|private|protected|static|readonly|async|override|abstract|declare|accessor)\s+)*(?:(?:get|set)\s+)?\*?\s*(#?[\w$]+)(?:\s*[=:]|[(<?;]|!:)|(?:pub(?:\([^)]*\))?\s+)?static\s+(?:mut\s+)?(\w+)\s*:)"#).expect("constant member regex");
+    let first_name = |c: regex::Captures| {
+        c.iter()
+            .skip(1)
+            .flatten()
+            .next()
+            .map(|m| m.as_str().to_owned())
+    };
+    let mut found: Vec<Decl> = Vec::new();
+    let mut open: Vec<Open> = Vec::new();
     for (index, line) in lines.iter().enumerate() {
         let trimmed = line.trim_start();
         // `#name` is a private member, not a comment; `# x`, `#!` and `#[attr]` are.
@@ -59,82 +82,197 @@ fn declarations(lines: &[&str], markdown: bool) -> Vec<Decl> {
             let named = implementation
                 .captures(line)
                 .or_else(|| top.captures(line))
-                .and_then(|c| {
-                    c.iter()
-                        .skip(1)
-                        .flatten()
-                        .next()
-                        .map(|m| m.as_str().to_owned())
-                });
+                .and_then(first_name);
             if let Some(name) = named {
-                open = container.is_match(line).then(|| (name.clone(), None));
+                open.clear();
+                if container.is_match(line) {
+                    open.push(Open {
+                        path: name.clone(),
+                        indent: 0,
+                        members: None,
+                    });
+                }
                 found.push(Decl {
                     line: index,
                     name,
                     owner: None,
+                    depth: 0,
+                    overloads: Vec::new(),
                 });
             } else if !comment {
-                open = None;
+                open.clear();
             }
             continue;
         }
-        let Some((owner, indent)) = open.as_mut() else {
-            continue;
-        };
         if trimmed.is_empty() || comment {
             continue;
         }
         let width = indent_of(line);
-        let expected = *indent.get_or_insert(width);
+        // A line at or left of a container's own indentation closes it (`}` or a dedent).
+        while open
+            .last()
+            .is_some_and(|o| o.indent > 0 && width <= o.indent)
+        {
+            open.pop();
+        }
+        let depth = open.len();
+        let Some(current) = open.last_mut() else {
+            continue;
+        };
+        let expected = *current.members.get_or_insert(width);
         if width != expected {
             continue;
         }
-        let name = member.captures(line).and_then(|c| {
-            c.iter()
-                .skip(1)
-                .flatten()
-                .next()
-                .map(|m| m.as_str().to_owned())
-        });
-        if let Some(name) = name.filter(|n| !NOT_MEMBERS.contains(&n.as_str())) {
+        let owner = current.path.clone();
+        let inner = implementation
+            .captures(trimmed)
+            .or_else(|| nested.captures(trimmed))
+            .and_then(first_name);
+        if let Some(name) = inner {
+            open.push(Open {
+                path: format!("{owner}.{name}"),
+                indent: width,
+                members: None,
+            });
             found.push(Decl {
                 line: index,
                 name,
-                owner: Some(owner.clone()),
+                owner: Some(owner),
+                depth,
+                overloads: Vec::new(),
+            });
+            continue;
+        }
+        // Keywords are filtered only for the bare `name(`/`name:` form (group 4): an explicit
+        // `fn new` or `def new` is a real member.
+        let name = member.captures(line).and_then(|c| {
+            let bare = c.get(4).is_some();
+            first_name(c).filter(|n| !bare || !NOT_MEMBERS.contains(&n.as_str()))
+        });
+        if let Some(name) = name {
+            found.push(Decl {
+                line: index,
+                name,
+                owner: Some(owner),
+                depth,
+                overloads: Vec::new(),
             });
         }
     }
-    found
+    if typescript {
+        merge_overloads(lines, found)
+    } else {
+        found
+    }
+}
+
+/// TypeScript overloads: signatures (`f(a: string): void;`) directly followed by a
+/// declaration of the same name and owner fold into that implementation.
+fn merge_overloads(lines: &[&str], found: Vec<Decl>) -> Vec<Decl> {
+    let mut merged: Vec<Decl> = Vec::with_capacity(found.len());
+    let mut pending: Vec<Decl> = Vec::new();
+    for mut decl in found {
+        let signature = lines[decl.line].trim_end().ends_with(';')
+            && lines[decl.line].contains('(')
+            && !lines[decl.line].contains('{');
+        let same = |other: &Decl| other.name == decl.name && other.owner == decl.owner;
+        if !pending.iter().all(same) {
+            merged.append(&mut pending);
+        }
+        if signature {
+            pending.push(decl);
+            continue;
+        }
+        if !pending.is_empty() {
+            decl.overloads = pending.drain(..).map(|d| d.line).collect();
+        }
+        merged.push(decl);
+    }
+    merged.append(&mut pending);
+    merged
 }
 
 fn outline_line(lines: &[&str], decl: &Decl) -> String {
     let text = lines[decl.line];
+    let overloads = match decl.overloads.len() {
+        0 => String::new(),
+        n => format!("  (+{n} overload{})", if n == 1 { "" } else { "s" }),
+    };
     if decl.owner.is_none() {
-        return format!("{}: {text}", decl.line + 1);
+        return format!("{}: {text}{overloads}", decl.line + 1);
     }
     let shown: String = text.trim().chars().take(110).collect();
-    format!("  {}: {shown}", decl.line + 1)
+    format!(
+        "{}{}: {shown}{overloads}",
+        "  ".repeat(decl.depth),
+        decl.line + 1
+    )
 }
 
-fn describe(decl: &Decl) -> String {
+fn qualified(decl: &Decl) -> String {
     match &decl.owner {
-        Some(owner) => format!("{}: {owner}.{}", decl.line + 1, decl.name),
-        None => format!("{}: {}", decl.line + 1, decl.name),
+        Some(owner) => format!("{owner}.{}", decl.name),
+        None => decl.name.clone(),
     }
+}
+
+/// `symbol` and an optional 1-based occurrence: `parse#2` is the second `parse`.
+/// A private member such as `#count` is a name, not an occurrence.
+fn split_occurrence(symbol: &str) -> (&str, Option<usize>) {
+    match symbol.rsplit_once('#') {
+        Some((base, n)) if !base.is_empty() && !base.ends_with('.') => match n.parse() {
+            Ok(n) => (base, Some(n)),
+            Err(_) => (symbol, None),
+        },
+        _ => (symbol, None),
+    }
+}
+
+/// Exact selectors for ambiguous hits: `Owner.name` where that is unique, else with `#N`.
+fn selectors(hits: &[(usize, &Decl)]) -> Vec<String> {
+    hits.iter()
+        .map(|(_, decl)| {
+            let name = qualified(decl);
+            let same: Vec<_> = hits.iter().filter(|(_, d)| qualified(d) == name).collect();
+            if same.len() == 1 {
+                format!("{}: {name}", decl.line + 1)
+            } else {
+                let n = same
+                    .iter()
+                    .position(|(_, d)| d.line == decl.line)
+                    .unwrap_or(0)
+                    + 1;
+                format!("{}: {name}#{n}", decl.line + 1)
+            }
+        })
+        .collect()
 }
 
 /// Declarations that `symbol` names: `name` prefers top-level hits and falls back to
-/// members; `Owner.name` (or `Owner::name`) selects one member.
+/// members; `Owner.name` (or `Owner::name`, or a nested `Outer.Owner.name`) selects members
+/// of that owner; an owner path that matches no owner exactly may match its last parts.
 fn find_symbol<'a>(declarations: &'a [Decl], symbol: &str) -> Vec<(usize, &'a Decl)> {
     let symbol = symbol.replace("::", ".");
     if let Some((owner, name)) = symbol.rsplit_once('.') {
-        let qualified: Vec<_> = declarations
-            .iter()
-            .enumerate()
-            .filter(|(_, d)| d.name == name && d.owner.as_deref() == Some(owner))
-            .collect();
-        if !qualified.is_empty() {
-            return qualified;
+        let member_of = |exact: bool| -> Vec<(usize, &'a Decl)> {
+            declarations
+                .iter()
+                .enumerate()
+                .filter(|(_, d)| {
+                    d.name == name
+                        && d.owner.as_deref().is_some_and(|o| {
+                            o == owner || (!exact && o.ends_with(&format!(".{owner}")))
+                        })
+                })
+                .collect()
+        };
+        let exact = member_of(true);
+        if !exact.is_empty() {
+            return exact;
+        }
+        let tail = member_of(false);
+        if !tail.is_empty() {
+            return tail;
         }
     }
     let named: Vec<_> = declarations
@@ -225,7 +363,11 @@ pub fn read(
     let markdown = path
         .extension()
         .is_some_and(|e| e.eq_ignore_ascii_case("md") || e.eq_ignore_ascii_case("markdown"));
-    let declarations = declarations(&lines, markdown);
+    let typescript = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| ["ts", "tsx", "mts", "cts"].contains(&e.to_ascii_lowercase().as_str()));
+    let declarations = declarations(&lines, markdown, typescript);
     if let Some(range) = range {
         let (start, end) = range.split_once([':', '-', ',']).ok_or_else(|| {
             input("--lines expects A:B, e.g. --lines 120:180 (inclusive, 1-based)")
@@ -238,7 +380,28 @@ pub fn read(
         return Ok(Body::text(numbered(&lines, start - 1, end)));
     }
     if let Some(symbol) = symbol {
-        let hits = find_symbol(&declarations, symbol);
+        // A literal name first (a heading such as `Issue #2`), then `name#N`.
+        let direct = find_symbol(&declarations, symbol);
+        let (base, occurrence) = if direct.is_empty() {
+            split_occurrence(symbol)
+        } else {
+            (symbol, None)
+        };
+        let mut hits = if occurrence.is_some() {
+            find_symbol(&declarations, base)
+        } else {
+            direct
+        };
+        if let Some(n) = occurrence {
+            if n == 0 || n > hits.len() {
+                return Err(input(format!(
+                    "{}: {base:?} has {} declarations, so #{n} does not exist",
+                    crate::files::display(path),
+                    hits.len()
+                )));
+            }
+            hits = vec![hits[n - 1]];
+        }
         if hits.len() != 1 {
             let mut message = format!(
                 "{}: symbol {symbol:?} matched {} declarations",
@@ -246,10 +409,16 @@ pub fn read(
                 hits.len()
             );
             if hits.len() > 1 {
-                let shown: Vec<_> = hits.iter().take(8).map(|(_, d)| describe(d)).collect();
+                const SHOWN: usize = 8;
+                let mut shown = selectors(&hits);
+                let more = shown.len().saturating_sub(SHOWN);
+                shown.truncate(SHOWN);
+                if more > 0 {
+                    shown.push(format!("… {more} more"));
+                }
                 message.push_str(&format!(
-                    " ({}); use Owner.name or --lines",
-                    shown.join(", ")
+                    "; select one with --symbol and the name after its line number:\n{}",
+                    shown.join("\n")
                 ));
             }
             return Err(input(message));
@@ -260,7 +429,7 @@ pub fn read(
         let mut end = declarations
             .iter()
             .skip(index + 1)
-            .find(|d| !top_level || d.owner.is_none())
+            .find(|d| d.depth <= decl.depth)
             .map(|d| d.line)
             .unwrap_or(lines.len());
         if !markdown {
@@ -311,7 +480,8 @@ pub fn read(
         while end > start + 1 && lines[end - 1].trim().is_empty() {
             end -= 1;
         }
-        return Ok(Body::text(numbered(&lines, start, end)));
+        let first = decl.overloads.first().copied().unwrap_or(start);
+        return Ok(Body::text(numbered(&lines, first, end)));
     }
     let listing = declarations
         .iter()

@@ -335,3 +335,24 @@ fn append_needs_a_path_and_an_existing_file() {
     assert_ne!(code, 0);
     assert!(!s.exists("missing.ts"));
 }
+
+#[test]
+fn a_fragment_without_end_is_closed_by_the_next_old() {
+    let s = Sandbox::new();
+    s.write("a.txt", "v = 1\nx = aaa\ny = bbb\n");
+    let (code, out) = s.edit(
+        "*** a.txt\n@@ old\nv = 1\n@@ new\nv = 2\n@@ old\naaa\n@@ new\nAAA\n@@ old all\nbbb\n@@ new\nBBB\n@@ end\n",
+    );
+    assert_eq!(code, 0, "{out}");
+    assert_eq!(s.read("a.txt"), "v = 2\nx = AAA\ny = BBB\n");
+}
+
+#[test]
+fn a_fragment_without_any_end_still_fails() {
+    let s = Sandbox::new();
+    s.write("a.txt", "v = 1\n");
+    let (code, out) = s.edit("*** a.txt\n@@ old\nv = 1\n@@ new\nv = 2\n");
+    assert_ne!(code, 0);
+    assert!(out.contains("@@ end"), "{out}");
+    assert_eq!(s.read("a.txt"), "v = 1\n");
+}

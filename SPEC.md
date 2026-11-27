@@ -154,9 +154,11 @@ whole file content
   are its replacement. This is the JSON `{old, new, all}` form: the text may begin or end
   mid-line, and without `all` it must match exactly once. Joined lines carry no trailing
   newline, so add an empty line before the marker to include one. Inside a fragment only
-  the exact lines `@@ new` and `@@ end` are markers; everything else, including lines
-  starting `+`, `-`, `@@` or `*** `, is text. An empty `@@ old` text or a fragment with
-  no `@@ end` is an error. Hunks and fragments may alternate within one section.
+  the exact lines `@@ new` and `@@ end` are markers, and after `@@ new` an exact `@@ old`
+  or `@@ old all` line closes the fragment and starts the next one; everything else,
+  including lines starting `+`, `-`, `@@` or `*** `, is text. An empty `@@ old` text or
+  a last fragment with no `@@ end` is an error. Hunks and fragments may alternate within
+  one section.
 - `*** create PATH` creates a file whose content is the following lines verbatim (each
   ends with a newline; no prefix characters; `@@` lines are content) until the next
   `*** ` line. `*** append PATH` is the append form with the same content rules. Both
@@ -189,17 +191,26 @@ final line says so and names `--chars N`. `replace` previews use the same window
   footer gives the total page count (`outline + first lines · 7 pages · full text: --page 1`).
 - `--outline`: declarations with line numbers (functions, classes, types, exports;
   TS/JS/Rust/Python/Markdown headings at minimum, regex-based is fine). Members of a
-  top-level class, interface, Rust `impl`/`trait`/`mod` or Python class are listed
-  indented one level under their container, as `  LINE: signature` trimmed and clipped to
-  110 characters: TS/JS methods, properties, getters/setters, constructors and `#private`
-  names with any of `public/private/protected/static/readonly/async/override/abstract/
-  declare/accessor`; Rust `fn`, `const`, `type`; Python `def`/`async def` and class-body
-  assignments. Deeper nesting is not listed. A Rust `impl<T> Trait for Type` is named
-  `Type`.
+  class, interface, TS `namespace`, Rust `impl`/`trait`/`mod` or Python class are listed
+  indented under their container, two spaces per level at any depth, as `LINE: signature`
+  trimmed and clipped to 110 characters: TS/JS methods, properties, getters/setters,
+  constructors and `#private` names with any of `public/private/protected/static/readonly/
+  async/override/abstract/declare/accessor`, and `export`ed `function/const/let/var/type/
+  enum` in a namespace; Rust `fn` (including `fn new`), `const`, `type`, `struct`, `enum`,
+  `static`; Python `def`/`async def` and class-body assignments. A container inside a
+  container (a nested class, namespace, `mod`, `trait` or `impl`) opens a new level. A Rust
+  `impl<T> Trait for Type` is named `Type`. In TS files, overload signatures (a line with
+  `(`, ending in `;`, without `{`) directly followed by a declaration of the same name and
+  owner fold into it, shown as `  (+N overloads)`.
 - `--symbol NAME`: the declaration block of that symbol. A name matches a top-level
   declaration first and a member only when no top-level one has it; `Owner.name` (or
-  `Owner::name`) selects a member. A name that still matches several declarations exits 2
-  listing up to eight as `LINE: Owner.name`. A container's block includes its members.
+  `Owner::name`) selects a member, where Owner is the container path joined with `.`
+  (`Outer.Inner.run`, `store::Disk::open`); when no owner path matches exactly, one that
+  ends with it does. `NAME#N` selects the Nth (1-based) of several matches. A name that
+  still matches several declarations exits 2 listing up to eight as `LINE: selector`, where
+  the selector is `Owner.name` when that is unique among them, else `Owner.name#N` or
+  `name#N`. A container's block includes its members; an implementation's block starts at
+  its first overload signature.
 - `--lines A:B`: that range with line numbers.
 - `--page N` (without the modes above): page N of the whole file with line numbers.
   `--lines`, `--symbol`, `--outline` page the same way when they overflow. `--all`
@@ -216,9 +227,12 @@ and/or `CLAUDE.md` if present and not already there. Prints what it changed. Ide
 ### `bykit stats [--since 7d] [--json]`
 Reads the stats log (`%LOCALAPPDATA%/bykit/stats.jsonl` / `~/.local/state/bykit/`):
 per command count, total output chars, truncated chars saved, failures.
-Each log line: `{ts, cmd, cwdHash, exit, outChars, truncatedChars, ms, page}` — `page` is the
-requested page number, `"all"`, or null for commands that never page (`run`, `check`) — no file
-contents, no paths, no arguments.
+Each log line: `{ts, cmd, cwdHash, exit, outChars, truncatedChars, ms, page, reason?}` — `page`
+is the requested page number, `"all"`, or null for commands that never page (`run`, `check`,
+`serve`); `reason` is present only on a failed `edit`: `not_found`, `multiple_matches`,
+`schema`, `exists`, `io` or `other`, from the first error line — no file contents, no paths, no
+arguments. The text report appends the reasons per command, most frequent first:
+`(not_found 3 · schema 1)`; `--json` adds a `reasons` map.
 
 ### Bounded search execution
 
@@ -270,7 +284,10 @@ Reads JSON, JSONC (`.jsonc`, JSON5-compatible parser including comments and trai
 commas), YAML (`.yaml`/`.yml`) and TOML (`.toml`); other extensions use strict JSON.
 Outputs selected value as pretty JSON, including quotes around strings. Absent query
 selects the root. Paths use nonempty dotted object keys and zero-based bracket array
-indices: `a.b[0].c`, `[0].name`. Literal dots/brackets inside keys cannot be addressed.
+indices: `a.b[0].c`, `[0].name`. When the root is an object holding a key equal to the
+whole text (locale keys such as `settings.title` or `Copy link.`), that literal root key is
+used instead; this applies to the query, `--set path=value`, `--delete` and `--has`. Keys
+deeper than the root that contain dots or brackets cannot be addressed.
 Missing paths, malformed paths, invalid data and wrong container types exit 2.
 
 - `--keys`: immediate object keys in document order (JSON/JSONC), or array indices,
@@ -295,6 +312,13 @@ Missing paths, malformed paths, invalid data and wrong container types exit 2.
   literal root key is tried first (locale keys contain dots), then a path. A file that
   cannot be parsed (for example one left with merge markers) is listed as unreadable and
   counts as missing every key.
+- `--unused-in PATH…` (one or more): the leaf keys of FILE (strings, numbers, arrays;
+  objects are walked, keys joined with `.`) that no file under the paths holds as a quoted
+  literal: `"key"`, `'key'` or `` `key` `` with the quote right before and after. The walk
+  respects ignore files like `find`, skips binary files and every file in FILE's own
+  directory (other locales hold the same keys). Output: `N of M keys unused in F files (only
+  quoted literals count; keys built at runtime show as unused)`, then one key per line in
+  document order. It cannot combine with the other json modes.
 - `--delete path`: remove existing object key or array element (later indices shift).
   Root mutation/deletion is rejected. Mutations and `--missing-in` cannot combine
   with queries/`--keys`, or with each other.
@@ -395,6 +419,53 @@ e.g. `a-dark-1280.png`. Output: one line per file, `path: W×H px`, plus
 `· CSS at x X, y Y, W×H` (page CSS pixels) with `--selector`. Errors: no browser (exit 2),
 `cannot load URL: <net error>`, `selector not found: CSS`, element with no size,
 invalid `--size`/`--theme`/selector (exit 2).
+
+## Wave 4 commands
+
+### `bykit page URL [--text [CSS]] [--html CSS] [--eval JS] [--console] [--click CSS]… [--size WxH] [--theme light|dark] [--wait MS] [--wait-for CSS] [--timeout 30]`
+Same browser, discovery, transport and cleanup as `shot URL`; one `--size` and at most one
+`--theme`. With `--console`, `Runtime.enable` and `Log.enable` run before navigation.
+Order: emulate, navigate and wait for `load` (earlier events dropped), each `--click` in
+order (polled until the first match exists, then `scrollIntoView` and `click()`, then 50 ms
+for handlers), `--wait-for`, `--wait`. Output, one section after another:
+- `TITLE · FINAL_URL · W×H` (`(no title)` when empty);
+- `--- console: N ---` and one line per `Runtime.consoleAPICalled` (`type: args`),
+  `Runtime.exceptionThrown` (`exception: first line of the description`) and
+  `Log.entryAdded` (`level: text`), each with ` (file:line)` when known, newlines
+  flattened, clipped to 400 characters; the browser's own `favicon.ico` request is skipped;
+- `--- eval ---` and the `Runtime.evaluate` result (`returnByValue`, `awaitPromise`):
+  strings raw, `undefined`, other values compact JSON, unserializable ones by description;
+- `--- html CSS ---` and the first match's `outerHTML`;
+- `--- text CSS ---` (or `body`) and its `innerText`, trailing whitespace trimmed.
+Without `--text`, `--html`, `--eval` and `--console`, `--text` is implied. Errors: not a URL,
+an invalid selector, `--text`/`--html` matching nothing (exit 2); `--click CSS: no element
+matched within Ns`, `page script failed: …`, cannot load URL, timed out (exit 1).
+
+### `bykit port PORT [--kill]`
+Listening TCP sockets on PORT, any local address: one line per process, `port P: pid N
+NAME` plus ` · COMMAND` (clipped to 200 characters) when it is known and differs from the
+name; `port P: free` when none. Windows: `netstat -ano`, TCP rows whose foreign address
+ends in `:0` (state names are localized), names from `tasklist /FO CSV /NH`, no command
+line. Linux: `/proc/net/tcp{,6}` rows in state `0A`, the socket inode found under
+`/proc/*/fd`, `comm` and `cmdline`; a socket whose process cannot be seen is an error. Other
+Unix: `lsof -nP -iTCP:P -sTCP:LISTEN -Fpc` (exit 1 means free) and `ps -o command=`. Each
+helper runs with a 15 s deadline. `--kill` refuses bykit's own pid and pids up to 4, then
+kills each listener's tree (Windows `taskkill /T /F`; Unix SIGKILL to the descendants from
+`ps -A -o pid=,ppid=`, children first), prints `killed pid N and its children`, and polls
+for up to 5 s until the port is free (`port P: free`), else exit 1. Port 0 exits 2.
+
+### `bykit serve DIR [--port 0] [--for SECONDS]`
+Binds 127.0.0.1:PORT (0: a free port) and prints `http://127.0.0.1:PORT/` and
+`serving DIR until stopped` (or `for Ns`), flushed at once, before serving. Thread per
+connection, one request each (`Connection: close`), 10 s read timeout, request head up to
+16 KiB. `GET`/`HEAD` only (else 405). The path, without query and fragment, is
+percent-decoded (invalid encoding or UTF-8: 400); a `..` segment or one with `\`, `:` or NUL
+gives 404, and the canonical file must stay inside the canonical DIR (symlinks out: 404). A
+directory without a trailing slash redirects (301, query kept); with one it serves its
+`index.html`, else 404. Responses carry `Content-Type` by extension (text types with
+`charset=utf-8`, unknown: `application/octet-stream`), `Content-Length` and
+`Cache-Control: no-store`. Runs until killed; with `--for`, stops after SECONDS and prints
+`stopped after Ns: R requests`. Not paged; DIR missing or not a directory exits 2.
 
 ## Later: `ask`, `wait`, `mv`
 

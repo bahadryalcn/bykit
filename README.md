@@ -69,8 +69,9 @@ entries
 The text is the lines between the markers joined with `\n`, with no trailing
 newline (an empty line before the marker adds one). It must match exactly once;
 `@@ old all` replaces every match. Inside a fragment only the exact lines `@@ new`
-and `@@ end` are markers; other `@@` and `***` lines are plain text. Empty `old` and a
-missing `@@ end` are rejected.
+and `@@ end` are markers, and an `@@ old` after `@@ new` starts the next fragment;
+other `@@` and `***` lines are plain text. Empty `old` and a missing final `@@ end`
+are rejected.
 
 A hunk's old text is its context and `-` lines, its new text its context and `+`
 lines. That block of whole lines must occur exactly once in the file (add context
@@ -169,12 +170,15 @@ bykit json en.json --missing-in tr.json
 bykit json data.json --set 'a.b[0].c=true'
 bykit json data.json --delete 'a.b[1]'
 bykit json src/locales --set-each '{"de.json": {"Save": "Speichern"}, "fr.json": {"Save": "Enregistrer"}}'
+bykit json src/locales/en.json --unused-in src host
 ```
 
 JSON, JSONC comments/trailing commas (JSON5-compatible), YAML and TOML input;
 extension selects parser. Other extensions use JSON. Query defaults to root; values
-print as JSON, strings included. Dotted keys/bracket indices are zero-based; literal
-dots/brackets in keys are unsupported. Missing/malformed paths exit 2.
+print as JSON, strings included. Dotted keys/bracket indices are zero-based. A root key
+that holds dots (`settings.title`, `Copy link.`) is matched literally first by queries,
+`--set path=value` and `--delete`; otherwise the dots walk into objects. Missing/malformed
+paths exit 2.
 
 `--keys` lists immediate keys in JSON document order, or array indices. Scalars fail.
 `--missing-in` lists sorted recursive dotted/bracket paths, containers included,
@@ -184,7 +188,11 @@ final object keys may be new, array index must exist. `--delete` removes existin
 key/element; array indices shift. Root mutation is rejected. Mutation/missing modes
 are mutually exclusive and cannot combine with query/keys. `--set-each` takes a
 directory and `{file: {rootKey: value}}` (or `-` for stdin): one call sets root keys in
-many files, all or nothing, each file keeping its own formatting.
+many files, all or nothing, each file keeping its own formatting. `--unused-in PATHS`
+lists the leaf keys that no file under PATHS (ignore files respected, the locale's own
+directory skipped) holds as a quoted literal (`"key"`, `'key'` or `` `key` ``), after a
+`N of M keys unused in F files` line; keys built at runtime cannot be seen and show as
+unused.
 
 JSON/JSONC writes are atomic, preserve key order, detected indentation, compact style,
 final newline, encoding/BOM and LF/CRLF. New keys append; deletion keeps remaining
@@ -226,11 +234,17 @@ page count in the footer. `bykit read FILE --page 3` returns page 3 of the whole
 with line numbers; `--lines`, `--symbol` and `--outline` page the same way when they
 overflow. `--all` prints the whole file. Ranges are inclusive and 1-based. Regex-based outlines cover top-level
 TS/JS declarations/exports, Rust declarations, Python functions/classes, and
-Markdown headings, with the members of classes, interfaces, Rust `impl`/`trait` and
-Python classes indented under them. `--symbol Class.method` selects a member. Symbols return numbered declaration blocks; Markdown includes
-subheadings. Symbol extraction uses simple brace/indentation boundaries, not a
-language parser: braces inside strings/comments and complex syntax can confuse it.
-Missing or ambiguous symbols exit 2.
+Markdown headings, with the members of classes, interfaces, TS namespaces, Rust
+`impl`/`trait`/`mod` and Python classes indented under them, at any depth.
+`--symbol Class.method` selects a member (`Outer.Inner.method` or `a::X::f` when nested;
+the last parts of the owner path are enough when unambiguous). TypeScript overload
+signatures fold into their implementation (`(+2 overloads)` in the outline; the symbol
+block starts at the first signature). A name with several declarations exits 2 listing
+the exact selector of each, such as `Engine.open` or `parse#2` (the second `parse`).
+Symbols return numbered declaration blocks; Markdown includes subheadings. Symbol
+extraction uses simple brace/indentation boundaries, not a language parser: braces
+inside strings/comments and complex syntax can confuse it. Missing or ambiguous symbols
+exit 2.
 
 ### init
 
@@ -267,6 +281,57 @@ with several sizes; `-1280x900` if two sizes share a width). One line per file:
 `path: W×H px`, plus `· CSS at x, y, W×H` for `--selector`. Errors: no browser found,
 cannot load URL, selector not found, timed out.
 
+### page
+
+```sh
+bykit page http://127.0.0.1:5173/                       # title, URL and visible text
+bykit page http://127.0.0.1:5173/ --console             # console, exceptions, failed loads
+bykit page URL --click '#settings' --wait-for '.panel' --text .panel
+bykit page URL --eval 'document.querySelectorAll("li").length'
+bykit page URL --html 'main > header' --theme dark --size 800x900
+```
+
+Reads a live page in the same headless browser `shot` uses. Order: load, each `--click`
+(repeatable; waits for its element, scrolls it into view and clicks), `--wait-for`,
+`--wait`, then output. The first line is `title · final URL · W×H`, followed by one
+section per request: `--console` (console calls, uncaught exceptions and browser log
+entries such as failed requests, one line each with `(file:line)`; the automatic
+favicon request is left out), `--eval JS` (promises are awaited; strings print raw,
+other values as compact JSON), `--html CSS` (outerHTML) and `--text [CSS]` (innerText,
+the whole body without a selector). With none of these, `--text` is the default.
+Errors: no browser, cannot load URL, a selector that matches nothing, a script that
+throws, timed out.
+
+### port
+
+```sh
+bykit port 5173
+bykit port 5173 --kill
+```
+
+Lists the processes listening on a local TCP port (`port 5173: pid 4242 node.exe`, with
+the command line where it is cheap to read), or `port 5173: free`. `--kill` kills each
+listener with its child processes and waits until the port is free. It refuses bykit
+itself and system processes. Windows reads `netstat -ano` (by zero foreign port, so the
+localized state names do not matter) and `tasklist`; Linux reads `/proc`; macOS uses
+`lsof` and `ps`. Every helper program has a 15-second deadline.
+
+### serve
+
+```sh
+bykit serve temp/fixture              # free port; the URL is the first line
+bykit serve dist --port 4173
+bykit serve temp/fixture --for 60     # stop after 60 seconds
+```
+
+A static file server for fixtures, for `shot` and `page`: 127.0.0.1 only, `GET` and
+`HEAD`, `index.html` for directories (a directory without a trailing slash redirects),
+common MIME types, `Cache-Control: no-store`. Paths that leave the directory (`..`,
+encoded or not, backslashes, drive letters, symlinks pointing outside) answer 404 or
+400. The URL and a `serving DIR` line are printed at once; it runs until stopped, or
+for `--for SECONDS` and then prints the request count. It does not compile anything:
+point it at built output or plain files.
+
 ### stats
 
 ```sh
@@ -275,7 +340,8 @@ bykit stats --since 7d --json
 ```
 
 Per-command call count, output characters, truncated characters saved, and
-failures. `--since` accepts integer days (`d`), hours (`h`), or minutes (`m`).
+failures; failed `edit` calls also show why, e.g. `(not_found 3 · multiple_matches 1 ·
+schema 1)`. `--since` accepts integer days (`d`), hours (`h`), or minutes (`m`).
 Corrupt/incomplete log lines are skipped. The report excludes its own invocation,
 which is appended afterward.
 

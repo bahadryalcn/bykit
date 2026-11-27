@@ -79,8 +79,6 @@ fn capture_streams(
 }
 
 pub fn git(args: &[String]) -> Result<Captured> {
-    let mut log = tempfile::tempfile()?;
-    let mut errors = tempfile::tempfile()?;
     let mut command = vec![
         "git".into(),
         "--no-pager".into(),
@@ -88,7 +86,15 @@ pub fn git(args: &[String]) -> Result<Captured> {
         "core.quotepath=false".into(),
     ];
     command.extend_from_slice(args);
-    let code = capture_streams(&command, 30, &log, &errors)?;
+    output(&command, 30)
+}
+
+/// Run a helper program to completion (killed after `timeout` seconds) and return its
+/// stdout, decoded lossily; a non-zero exit is an error carrying stderr.
+pub fn output(command: &[String], timeout: u64) -> Result<Captured> {
+    let mut log = tempfile::tempfile()?;
+    let mut errors = tempfile::tempfile()?;
+    let code = capture_streams(command, timeout, &log, &errors)?;
     log.seek(SeekFrom::Start(0))?;
     let mut bytes = Vec::new();
     log.read_to_end(&mut bytes)?;
@@ -97,8 +103,9 @@ pub fn git(args: &[String]) -> Result<Captured> {
         errors.seek(SeekFrom::Start(0))?;
         let mut bytes = Vec::new();
         errors.read_to_end(&mut bytes)?;
+        let program = command.first().map_or("", String::as_str);
         return Err(failed(format!(
-            "git exit {code}: {}",
+            "{program} exit {code}: {}",
             String::from_utf8_lossy(&bytes)
         )));
     }

@@ -6,7 +6,8 @@ use serde::Serialize;
 use serde_json::Value;
 use std::{
     collections::{BTreeMap, BTreeSet},
-    path::Path,
+    fs,
+    path::{Path, PathBuf},
 };
 
 #[derive(Debug)]
@@ -50,6 +51,15 @@ fn parts(path: &str) -> Result<Vec<Part>> {
         }
     }
     Ok(result)
+}
+
+/// `text` as a path into `value`: a literal root key first, since locale keys hold dots
+/// (`settings.title`, `Copy link.`), then a dotted/bracket path.
+fn path_in(value: &Value, text: &str) -> Result<Vec<Part>> {
+    if value.as_object().is_some_and(|map| map.contains_key(text)) {
+        return Ok(vec![Part::Key(text.to_owned())]);
+    }
+    parts(text)
 }
 
 fn load(path: &Path) -> Result<(Document, Value, bool)> {
@@ -115,13 +125,13 @@ pub fn has(target: &Path, wanted: &[String]) -> Result<String> {
     }
     let mut complete = 0;
     for key in wanted {
-        let path = parts(key).ok();
         let missing: Vec<&str> = loaded
             .iter()
             .filter(|(_, value)| {
                 value.as_ref().is_none_or(|value| {
-                    value.get(key).is_none()
-                        && !path.as_ref().is_some_and(|p| get(value, p).is_ok())
+                    path_in(value, key)
+                        .and_then(|p| get(value, &p).map(|_| ()))
+                        .is_err()
                 })
             })
             .map(|(file, _)| file.as_str())
@@ -315,12 +325,12 @@ pub fn run(
                 .split_once('=')
                 .ok_or_else(|| input("--set expects path=value or a JSON object"))?;
             mutations.push((
-                parts(path)?,
+                path_in(&value, path)?,
                 Some(serde_json::from_str(text).unwrap_or_else(|_| Value::String(text.into()))),
             ));
         }
         if let Some(path) = delete {
-            mutations.push((parts(path)?, None));
+            mutations.push((path_in(&value, path)?, None));
         }
         let changes = apply(&mut document, &mut value, mutations)?;
         commit(&BTreeMap::from([(file.to_path_buf(), document)]))?;
@@ -329,7 +339,7 @@ pub fn run(
             crate::files::display(file)
         ));
     }
-    let value = get(&value, &parts(query.unwrap_or(""))?)?;
+    let value = get(&value, &path_in(&value, query.unwrap_or(""))?)?;
     if list_keys {
         return match value {
             Value::Object(map) => Ok(map.keys().cloned().collect::<Vec<_>>().join("\n")),
@@ -341,6 +351,92 @@ pub fn run(
         };
     }
     Ok(serde_json::to_string_pretty(value)?)
+}
+
+/// Leaf keys (strings, numbers, arrays) under `prefix`; objects are walked, not listed.
+fn leaf_keys(value: &Value, prefix: &str, output: &mut Vec<String>) {
+    match value {
+        Value::Object(map) => {
+            for (key, value) in map {
+                let path = if prefix.is_empty() {
+                    key.clone()
+                } else {
+                    format!("{prefix}.{key}")
+                };
+                leaf_keys(value, &path, output);
+            }
+        }
+        _ if !prefix.is_empty() => output.push(prefix.to_owned()),
+        _ => {}
+    }
+}
+
+/// Leaf keys of `file` that no file under `paths` holds as a quoted literal (`"key"`,
+/// `'key'` or `` `key` ``). Files in the locale file's own directory are skipped, since the
+/// other locales hold every key too. Keys built at runtime cannot be seen and show as unused.
+pub fn unused(file: &Path, paths: &[PathBuf]) -> Result<String> {
+    let (_, value, _) = load(file)?;
+    let mut leaves = Vec::new();
+    leaf_keys(&value, "", &mut leaves);
+    let locale_dir = fs::canonicalize(file)?.parent().map(Path::to_path_buf);
+    // Each key as written raw and as escaped inside a JS/JSON string (`\"`, `\n`, `\'`).
+    let mut patterns: Vec<String> = Vec::new();
+    let mut owners: Vec<usize> = Vec::new();
+    for (index, key) in leaves.iter().enumerate() {
+        let json = serde_json::to_string(key)?;
+        let mut variants = vec![
+            key.clone(),
+            json[1..json.len() - 1].to_owned(),
+            key.replace('\\', "\\\\").replace('\'', "\\'"),
+        ];
+        variants.sort();
+        variants.dedup();
+        for variant in variants {
+            patterns.push(variant);
+            owners.push(index);
+        }
+    }
+    let matcher = aho_corasick::AhoCorasick::new(&patterns).map_err(|e| input(e.to_string()))?;
+    let mut used = vec![false; leaves.len()];
+    let quote = |byte: Option<&u8>| matches!(byte, Some(b'"' | b'\'' | b'`'));
+    let mut scanned = 0usize;
+    for source in crate::search::walk(paths, &[], &[])? {
+        let parent = fs::canonicalize(&source)
+            .ok()
+            .and_then(|p| p.parent().map(Path::to_path_buf));
+        if parent.is_some() && parent == locale_dir {
+            continue;
+        }
+        let Ok(bytes) = fs::read(&source) else {
+            continue;
+        };
+        if bytes.contains(&0) {
+            continue;
+        }
+        scanned += 1;
+        for found in matcher.find_overlapping_iter(&bytes) {
+            let before = found.start().checked_sub(1).and_then(|i| bytes.get(i));
+            if quote(before) && quote(bytes.get(found.end())) {
+                used[owners[found.pattern().as_usize()]] = true;
+            }
+        }
+    }
+    let unused: Vec<&str> = leaves
+        .iter()
+        .zip(&used)
+        .filter(|(_, used)| !**used)
+        .map(|(key, _)| key.as_str())
+        .collect();
+    let mut text = format!(
+        "{} of {} keys unused in {scanned} files (only quoted literals count; keys built at runtime show as unused)",
+        unused.len(),
+        leaves.len()
+    );
+    for key in unused {
+        text.push('\n');
+        text.push_str(key);
+    }
+    Ok(text)
 }
 
 /// One call, many files: `plan` is `{"de.json": {"Key": "text"}, ...}` (or `-` to read it

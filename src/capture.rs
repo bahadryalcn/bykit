@@ -22,7 +22,7 @@ pub enum Theme {
 }
 
 impl Theme {
-    fn name(self) -> &'static str {
+    pub fn name(self) -> &'static str {
         match self {
             Self::Light => "light",
             Self::Dark => "dark",
@@ -393,44 +393,153 @@ fn timed_out(timeout: Duration, doing: &str) -> crate::Error {
     ))
 }
 
-fn eval(browser: &mut Browser, session: &str, expression: String) -> Result<Value> {
-    let result = browser.call(
-        Some(session),
-        "Runtime.evaluate",
-        json!({"expression": expression, "returnByValue": true}),
-    )?;
-    if let Some(exception) = result.get("exceptionDetails") {
-        return Err(failed(format!(
-            "page script failed: {}",
-            exception["exception"]["description"]
-                .as_str()
-                .or(exception["text"].as_str())
-                .unwrap_or("exception")
-        )));
+/// One page in a fresh headless browser; the browser dies with it.
+pub struct Tab {
+    browser: Browser,
+    session: String,
+    pub deadline: Instant,
+    pub timeout: Duration,
+}
+
+impl Tab {
+    pub fn open(timeout: Duration) -> Result<Self> {
+        let program = find_browser()?;
+        let deadline = Instant::now() + timeout;
+        let mut browser = Browser::launch(&program, deadline, timeout)?;
+        let target = browser.call(None, "Target.createTarget", json!({"url": "about:blank"}))?;
+        let target_id = target["targetId"].as_str().unwrap_or_default().to_owned();
+        let attached = browser.call(
+            None,
+            "Target.attachToTarget",
+            json!({"targetId": target_id, "flatten": true}),
+        )?;
+        let session = attached["sessionId"]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned();
+        browser.call(Some(&session), "Page.enable", json!({}))?;
+        Ok(Self {
+            browser,
+            session,
+            deadline,
+            timeout,
+        })
     }
-    Ok(result["result"]["value"].clone())
+
+    pub fn call(&mut self, method: &str, params: Value) -> Result<Value> {
+        self.browser.call(Some(&self.session), method, params)
+    }
+
+    /// The `Runtime.evaluate` result object (`type`, `value`, `description`); promises are awaited.
+    pub fn eval_raw(&mut self, expression: String) -> Result<Value> {
+        let result = self.call(
+            "Runtime.evaluate",
+            json!({"expression": expression, "returnByValue": true, "awaitPromise": true}),
+        )?;
+        if let Some(exception) = result.get("exceptionDetails") {
+            return Err(failed(format!(
+                "page script failed: {}",
+                exception["exception"]["description"]
+                    .as_str()
+                    .or(exception["text"].as_str())
+                    .unwrap_or("exception")
+            )));
+        }
+        Ok(result["result"].clone())
+    }
+
+    pub fn eval(&mut self, expression: String) -> Result<Value> {
+        Ok(self.eval_raw(expression)?["value"].clone())
+    }
+
+    pub fn emulate(
+        &mut self,
+        (width, height): (u32, u32),
+        theme: Option<Theme>,
+        reduced_motion: bool,
+    ) -> Result<()> {
+        self.call(
+            "Emulation.setDeviceMetricsOverride",
+            json!({"width": width, "height": height, "deviceScaleFactor": 1, "mobile": false}),
+        )?;
+        let mut features = Vec::new();
+        if let Some(theme) = theme {
+            features.push(json!({"name": "prefers-color-scheme", "value": theme.name()}));
+        }
+        if reduced_motion {
+            features.push(json!({"name": "prefers-reduced-motion", "value": "reduce"}));
+        }
+        self.call("Emulation.setEmulatedMedia", json!({"features": features}))?;
+        Ok(())
+    }
+
+    /// Navigate and wait for `load`. Events from before the navigation are dropped.
+    pub fn load(&mut self, url: &str) -> Result<()> {
+        self.browser.events.clear();
+        let navigated = self.call("Page.navigate", json!({"url": url}))?;
+        if let Some(error) = navigated["errorText"].as_str() {
+            return Err(failed(format!("cannot load {url}: {error}")));
+        }
+        if !self
+            .browser
+            .wait_event("Page.loadEventFired", self.deadline)?
+        {
+            return Err(timed_out(self.timeout, &format!("loading {url}")));
+        }
+        Ok(())
+    }
+
+    /// Poll until `selector` matches; `flag` names the option in error messages.
+    pub fn wait_for(&mut self, selector: &str, flag: &str) -> Result<()> {
+        let quoted = serde_json::to_string(selector)?;
+        loop {
+            let found = self
+                .eval(format!("!!document.querySelector({quoted})"))
+                .map_err(|e| invalid_selector(e, flag, &quoted))?;
+            if found == json!(true) {
+                return Ok(());
+            }
+            if Instant::now() >= self.deadline {
+                return Err(timed_out(self.timeout, &format!("waiting for {selector}")));
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+
+    /// Sleep `ms` (capped by the deadline) while draining events so the socket never backs up.
+    pub fn pause(&mut self, ms: u64) -> Result<()> {
+        if ms > 0 {
+            let limit = (Instant::now() + Duration::from_millis(ms)).min(self.deadline);
+            self.browser.wait_event("bykit.never", limit)?;
+        }
+        Ok(())
+    }
+
+    /// Events received since the last `load`, in arrival order.
+    pub fn events(&self) -> &[Value] {
+        &self.browser.events
+    }
+}
+
+pub fn invalid_selector(error: crate::Error, flag: &str, quoted: &str) -> crate::Error {
+    if error.message.contains("not a valid selector") || error.message.contains("SyntaxError") {
+        input(format!("invalid {flag} {quoted}"))
+    } else {
+        error
+    }
 }
 
 /// Element box in page CSS pixels, or `None` when the selector matches nothing.
-fn element_box(browser: &mut Browser, session: &str, selector: &str) -> Result<Option<[f64; 4]>> {
+fn element_box(tab: &mut Tab, selector: &str) -> Result<Option<[f64; 4]>> {
     let selector = serde_json::to_string(selector)?;
-    let value = eval(
-        browser,
-        session,
-        format!(
+    let value = tab
+        .eval(format!(
             "(()=>{{const e=document.querySelector({selector});if(!e)return null;\
              e.scrollIntoView({{block:'nearest',inline:'nearest'}});\
              const r=e.getBoundingClientRect();\
              return [r.x+scrollX,r.y+scrollY,r.width,r.height]}})()"
-        ),
-    )
-    .map_err(|e| {
-        if e.message.contains("not a valid selector") || e.message.contains("SyntaxError") {
-            input(format!("invalid --selector {selector}"))
-        } else {
-            e
-        }
-    })?;
+        ))
+        .map_err(|e| invalid_selector(e, "--selector", &selector))?;
     Ok(value.as_array().map(|a| {
         let n = |i: usize| a[i].as_f64().unwrap_or(0.0);
         [n(0), n(1), n(2), n(3)]
@@ -447,93 +556,23 @@ fn png_size(bytes: &[u8]) -> (u32, u32) {
 }
 
 pub fn run(options: &Options) -> Result<String> {
-    let program = find_browser()?;
-    let start = Instant::now();
-    let deadline = start + options.timeout;
     let names = output_names(options.out, &options.sizes, &options.themes);
+    let mut tab = Tab::open(options.timeout)?;
     if let Some(parent) = options.out.parent().filter(|p| !p.as_os_str().is_empty()) {
         fs::create_dir_all(parent)?;
     }
-    let mut browser = Browser::launch(&program, deadline, options.timeout)?;
-    let target = browser.call(None, "Target.createTarget", json!({"url": "about:blank"}))?;
-    let target_id = target["targetId"].as_str().unwrap_or_default().to_owned();
-    let attached = browser.call(
-        None,
-        "Target.attachToTarget",
-        json!({"targetId": target_id, "flatten": true}),
-    )?;
-    let session = attached["sessionId"]
-        .as_str()
-        .unwrap_or_default()
-        .to_owned();
-    browser.call(Some(&session), "Page.enable", json!({}))?;
     let mut lines = Vec::new();
     for (path, theme, (width, height)) in names {
-        browser.call(
-            Some(&session),
-            "Emulation.setDeviceMetricsOverride",
-            json!({"width": width, "height": height, "deviceScaleFactor": 1, "mobile": false}),
-        )?;
-        let mut features = Vec::new();
-        if let Some(theme) = theme {
-            features.push(json!({"name": "prefers-color-scheme", "value": theme.name()}));
-        }
-        if options.reduced_motion {
-            features.push(json!({"name": "prefers-reduced-motion", "value": "reduce"}));
-        }
-        browser.call(
-            Some(&session),
-            "Emulation.setEmulatedMedia",
-            json!({"features": features}),
-        )?;
-        browser.events.clear();
-        let navigated =
-            browser.call(Some(&session), "Page.navigate", json!({"url": options.url}))?;
-        if let Some(error) = navigated["errorText"].as_str() {
-            return Err(failed(format!("cannot load {}: {error}", options.url)));
-        }
-        if !browser.wait_event("Page.loadEventFired", deadline)? {
-            return Err(timed_out(
-                options.timeout,
-                &format!("loading {}", options.url),
-            ));
-        }
+        tab.emulate((width, height), theme, options.reduced_motion)?;
+        tab.load(options.url)?;
         if let Some(wait_for) = options.wait_for {
-            let quoted = serde_json::to_string(wait_for)?;
-            loop {
-                let found = eval(
-                    &mut browser,
-                    &session,
-                    format!("!!document.querySelector({quoted})"),
-                )
-                .map_err(|e| {
-                    if e.message.contains("not a valid selector") {
-                        input(format!("invalid --wait-for {quoted}"))
-                    } else {
-                        e
-                    }
-                })?;
-                if found == json!(true) {
-                    break;
-                }
-                if Instant::now() >= deadline {
-                    return Err(timed_out(
-                        options.timeout,
-                        &format!("waiting for {wait_for}"),
-                    ));
-                }
-                std::thread::sleep(Duration::from_millis(50));
-            }
+            tab.wait_for(wait_for, "--wait-for")?;
         }
-        if options.wait_ms > 0 {
-            let limit = (Instant::now() + Duration::from_millis(options.wait_ms)).min(deadline);
-            // Drain events while sleeping so the socket buffer never backs up.
-            browser.wait_event("bykit.never", limit)?;
-        }
+        tab.pause(options.wait_ms)?;
         let mut params = json!({"format": "png"});
         let mut boxed = None;
         if let Some(selector) = options.selector {
-            let Some([x, y, w, h]) = element_box(&mut browser, &session, selector)? else {
+            let Some([x, y, w, h]) = element_box(&mut tab, selector)? else {
                 return Err(failed(format!(
                     "selector not found: {selector} (page: {})",
                     options.url
@@ -548,7 +587,7 @@ pub fn run(options: &Options) -> Result<String> {
             params["captureBeyondViewport"] = json!(true);
             boxed = Some([x, y, w, h]);
         } else if options.full_page {
-            let metrics = browser.call(Some(&session), "Page.getLayoutMetrics", json!({}))?;
+            let metrics = tab.call("Page.getLayoutMetrics", json!({}))?;
             let size = &metrics["cssContentSize"];
             let (w, h) = (
                 size["width"].as_f64().unwrap_or(width as f64).ceil(),
@@ -557,7 +596,7 @@ pub fn run(options: &Options) -> Result<String> {
             params["clip"] = json!({"x": 0, "y": 0, "width": w, "height": h, "scale": 1});
             params["captureBeyondViewport"] = json!(true);
         }
-        let shot = browser.call(Some(&session), "Page.captureScreenshot", params)?;
+        let shot = tab.call("Page.captureScreenshot", params)?;
         let data = shot["data"].as_str().unwrap_or_default();
         let bytes = data_encoding::BASE64
             .decode(data.as_bytes())

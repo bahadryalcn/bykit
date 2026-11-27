@@ -130,9 +130,12 @@ pub fn parse(text: &str) -> Result<Vec<Item>> {
             ..
         } = &mut open
         {
+            // `@@ old` after `@@ new` closes this fragment and opens the next one, so a
+            // forgotten `@@ end` cannot turn the following markers into replacement text.
+            let next = *in_new && (line == "@@ old" || line == "@@ old all");
             match (line, *in_new) {
                 ("@@ new", false) => *in_new = true,
-                ("@@ end", true) => {
+                (_, true) if next || line == "@@ end" => {
                     let (old, new) = (old.join("\n"), new.join("\n"));
                     if old.is_empty() {
                         return Err(input(format!(
@@ -145,11 +148,22 @@ pub fn parse(text: &str) -> Result<Vec<Item>> {
                         new,
                         all: *all,
                     });
-                    open = Open::Hunk {
-                        path: section.clone().expect("fragment has a section"),
-                        old: Vec::new(),
-                        new: Vec::new(),
-                        started: 0,
+                    open = if next {
+                        Open::Fragment {
+                            path: path.clone(),
+                            old: Vec::new(),
+                            new: Vec::new(),
+                            all: line.ends_with(" all"),
+                            in_new: false,
+                            started: number,
+                        }
+                    } else {
+                        Open::Hunk {
+                            path: section.clone().expect("fragment has a section"),
+                            old: Vec::new(),
+                            new: Vec::new(),
+                            started: 0,
+                        }
                     };
                 }
                 (_, false) => old.push(line.to_string()),

@@ -36,8 +36,59 @@ struct Entry {
     ms: u128,
     #[serde(default)]
     page: Option<serde_json::Value>,
+    /// Why a failed `edit` failed (see `reason`); absent on success and for other commands.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    reason: Option<String>,
 }
 
+/// A short failure category for a failed `edit`, so `stats` shows what to improve next.
+pub fn reason(cmd: &str, message: &str) -> Option<&'static str> {
+    if cmd != "edit" {
+        return None;
+    }
+    let first = message
+        .lines()
+        .find(|line| !line.trim().is_empty())
+        .unwrap_or(message);
+    let matched = regex::Regex::new(r"matched (\d+) times").expect("constant regex");
+    Some(if first.contains("os error") {
+        "io"
+    } else if let Some(count) = matched.captures(first) {
+        if &count[1] == "0" {
+            "not_found"
+        } else {
+            "multiple_matches"
+        }
+    } else if first.contains("not found") {
+        "not_found"
+    } else if first.contains("file exists") {
+        "exists"
+    } else if [
+        "edit plan",
+        "hunk",
+        "needs a path",
+        "cannot include",
+        "need non-empty",
+        "must not be empty",
+        "must name a file",
+        "needs new",
+        "requires create",
+        "invalid UTF-16",
+        "expected",
+        "missing field",
+        "unknown field",
+    ]
+    .iter()
+    .any(|needle| first.contains(needle))
+    {
+        "schema"
+    } else {
+        "other"
+    })
+}
+
+// One flat record per invocation; a parameter struct would only rename these fields.
+#[allow(clippy::too_many_arguments)]
 pub fn log(
     cmd: &str,
     exit: i32,
@@ -46,6 +97,7 @@ pub fn log(
     elapsed: Duration,
     enabled: bool,
     page: Option<serde_json::Value>,
+    reason: Option<&str>,
 ) {
     if !enabled {
         return;
@@ -69,6 +121,7 @@ pub fn log(
             truncated_chars,
             ms: elapsed.as_millis(),
             page,
+            reason: reason.map(str::to_owned),
         };
         let mut line = serde_json::to_vec(&entry)?;
         line.push(b'\n');
@@ -88,6 +141,8 @@ struct Totals {
     out_chars: usize,
     truncated_chars: usize,
     failures: usize,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    reasons: BTreeMap<String, usize>,
 }
 pub fn summary(since: Option<&str>, json: bool) -> Result<String> {
     let seconds = if let Some(since) = since {
@@ -126,6 +181,9 @@ pub fn summary(since: Option<&str>, json: bool) -> Result<String> {
             total.out_chars += entry.out_chars;
             total.truncated_chars += entry.truncated_chars;
             total.failures += usize::from(entry.exit != 0);
+            if let Some(reason) = entry.reason {
+                *total.reasons.entry(reason).or_default() += 1;
+            }
         }
     }
     if json {
@@ -137,10 +195,20 @@ pub fn summary(since: Option<&str>, json: bool) -> Result<String> {
     Ok(totals
         .into_iter()
         .map(|(cmd, t)| {
-            format!(
+            let mut line = format!(
                 "{cmd}: {} calls, {} output chars, {} truncated chars saved, {} failures",
                 t.count, t.out_chars, t.truncated_chars, t.failures
-            )
+            );
+            if !t.reasons.is_empty() {
+                let mut reasons: Vec<_> = t.reasons.iter().collect();
+                reasons.sort_by(|a, b| b.1.cmp(a.1).then_with(|| a.0.cmp(b.0)));
+                let parts: Vec<String> = reasons
+                    .iter()
+                    .map(|(reason, count)| format!("{reason} {count}"))
+                    .collect();
+                line.push_str(&format!(" ({})", parts.join(" · ")));
+            }
+            line
         })
         .collect::<Vec<_>>()
         .join("\n"))

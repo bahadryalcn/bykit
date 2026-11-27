@@ -29,8 +29,10 @@ fn run(dir: &Path, args: &[&str]) -> (i32, String) {
 }
 
 fn browser_available() -> bool {
+    // A temp directory, so the probe's stats log never lands in the repository.
+    let probe = tempdir().unwrap();
     let (_, text) = run(
-        Path::new("."),
+        probe.path(),
         &[
             "shot",
             "file:///nonexistent-bykit-probe.html",

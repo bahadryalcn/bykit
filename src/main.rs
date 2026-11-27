@@ -4,11 +4,14 @@ mod data;
 mod diff;
 mod files;
 mod output;
+mod page;
 mod paging;
 mod patch;
+mod port;
 mod process;
 mod read;
 mod search;
+mod serve;
 mod shot;
 mod sql;
 mod stats;
@@ -68,6 +71,7 @@ Raw patch:
 A hunk's old text (context + `-`) as whole lines must occur exactly once: add context to make
 it unique. An empty line in a hunk is a blank context line. Fragment text has no trailing
 newline (add an empty line before the marker for one); only exact marker lines count inside.
+Consecutive fragments need only one closing `@@ end`: an `@@ old` after `@@ new` starts the next.
 
 JSON plan:
   {"edits": [
@@ -130,6 +134,9 @@ enum Command {
         delete: Option<String>,
         #[arg(long, conflicts_with_all = ["query", "keys"])]
         missing_in: Option<PathBuf>,
+        /// List leaf keys no file under these paths holds as a quoted literal (repeatable)
+        #[arg(long, num_args = 1.., conflicts_with_all = ["set", "delete", "missing_in", "query", "keys", "has", "set_each"])]
+        unused_in: Vec<PathBuf>,
         /// Report which files hold each key (repeatable); FILE may be a directory
         #[arg(long, conflicts_with_all = ["set", "delete", "missing_in", "query", "keys", "set_each"])]
         has: Vec<String>,
@@ -137,6 +144,66 @@ enum Command {
         /// `{"de.json": {"Key": "text"}, ...}` (`-` reads it from stdin); all or nothing
         #[arg(long, conflicts_with_all = ["set", "delete", "missing_in", "query", "keys", "has"])]
         set_each: Option<String>,
+    },
+    /// Read a live page: text, HTML, a script result or console output, after clicks
+    #[command(
+        after_help = "Examples:\n  bykit page http://127.0.0.1:5173/                     # title and visible text\n  bykit page http://127.0.0.1:5173/ --console           # console messages, exceptions, failed loads\n  bykit page URL --click '#settings' --wait-for '.panel' --text .panel\n  bykit page URL --eval 'document.querySelectorAll(\"li\").length'\n  bykit page URL --html 'main > header' --theme dark --size 800x900\n\nOrder: load, clicks (each waits for its element), --wait-for, --wait, then output. Uses the same browser as `shot` (override: BYKIT_BROWSER)."
+    )]
+    Page {
+        /// http(s) or file URL
+        url: String,
+        /// innerText of the first match, or of the whole body without a selector
+        #[arg(long, num_args = 0..=1, default_missing_value = "")]
+        text: Option<String>,
+        /// outerHTML of the first element matching this selector
+        #[arg(long)]
+        html: Option<String>,
+        /// JavaScript expression to evaluate (promises are awaited); prints the result
+        #[arg(long)]
+        eval: Option<String>,
+        /// Collect console messages, uncaught exceptions and browser log entries
+        #[arg(long)]
+        console: bool,
+        /// Click the first element matching this selector (repeatable, in order)
+        #[arg(long)]
+        click: Vec<String>,
+        /// Viewport WIDTHxHEIGHT
+        #[arg(long, default_value = "1280x900")]
+        size: String,
+        /// prefers-color-scheme: light or dark
+        #[arg(long)]
+        theme: Option<String>,
+        /// Extra milliseconds to wait before reading
+        #[arg(long, default_value_t = 0)]
+        wait: u64,
+        /// Wait until a CSS selector matches (after the clicks)
+        #[arg(long)]
+        wait_for: Option<String>,
+        /// Seconds before the browser is killed
+        #[arg(long, default_value_t = 30)]
+        timeout: u64,
+    },
+    /// Show the process listening on a TCP port; --kill stops it and its children
+    #[command(
+        after_help = "Examples:\n  bykit port 5173\n  bykit port 5173 --kill     # kill the listener's process tree, then confirm the port is free"
+    )]
+    Port {
+        port: u16,
+        #[arg(long)]
+        kill: bool,
+    },
+    /// Serve a directory over HTTP on 127.0.0.1 (prints the URL first; runs until stopped)
+    #[command(
+        after_help = "Examples:\n  bykit serve temp/fixture                 # free port; URL on the first line\n  bykit serve dist --port 4173\n  bykit serve temp/fixture --for 60        # stop after 60 seconds\n\nGET and HEAD only, index.html for directories, no caching, nothing outside DIR."
+    )]
+    Serve {
+        dir: PathBuf,
+        /// Port to listen on; 0 picks a free one
+        #[arg(long, default_value_t = 0)]
+        port: u16,
+        /// Stop after this many seconds
+        #[arg(long = "for", value_name = "SECONDS")]
+        seconds: Option<u64>,
     },
     /// Run a configured check (default: changed)
     Check {
@@ -293,6 +360,9 @@ impl Command {
         match self {
             Self::Diff { .. } => "diff",
             Self::Json { .. } => "json",
+            Self::Page { .. } => "page",
+            Self::Port { .. } => "port",
+            Self::Serve { .. } => "serve",
             Self::Check { .. } => "check",
             Self::Run { .. } => "run",
             Self::Edit { .. } => "edit",
@@ -349,6 +419,9 @@ fn run(cli: &Cli, config: &config::Config, opts: &Opts) -> Result<Body> {
             ..
         } if !has.is_empty() => data::has(file, has).map(Body::text),
         Command::Json {
+            file, unused_in, ..
+        } if !unused_in.is_empty() => data::unused(file, unused_in).map(Body::text),
+        Command::Json {
             file,
             set_each: Some(plan),
             ..
@@ -370,6 +443,54 @@ fn run(cli: &Cli, config: &config::Config, opts: &Opts) -> Result<Body> {
             missing_in.as_deref(),
         )
         .map(Body::text),
+        Command::Page {
+            url,
+            text,
+            html,
+            eval,
+            console,
+            click,
+            size,
+            theme,
+            wait,
+            wait_for,
+            timeout,
+        } => {
+            if !capture::is_url(url) {
+                return Err(input("page needs an http(s) or file URL"));
+            }
+            if *timeout == 0 {
+                return Err(input("--timeout must be positive seconds"));
+            }
+            let sizes = capture::parse_sizes(size)?;
+            let [size] = sizes.as_slice() else {
+                return Err(input("page takes one --size"));
+            };
+            let themes = theme
+                .as_deref()
+                .map(capture::parse_themes)
+                .transpose()?
+                .unwrap_or_default();
+            if themes.len() > 1 {
+                return Err(input("page takes one --theme"));
+            }
+            page::run(&page::Options {
+                url,
+                size: *size,
+                theme: themes.first().copied(),
+                text: text.as_deref().map(|s| Some(s).filter(|s| !s.is_empty())),
+                html: html.as_deref(),
+                eval: eval.as_deref(),
+                console: *console,
+                clicks: click,
+                wait_ms: *wait,
+                wait_for: wait_for.as_deref(),
+                timeout: Duration::from_secs(*timeout),
+            })
+            .map(Body::text)
+        }
+        Command::Port { port, kill } => port::run(*port, *kill).map(Body::text),
+        Command::Serve { dir, port, seconds } => serve::run(dir, *port, *seconds).map(Body::text),
         Command::Check { name, timeout } => {
             let name = name.as_deref().unwrap_or("changed");
             let command = config
@@ -583,6 +704,7 @@ fn main() {
         Ok(body)
     });
     let command_output = matches!(cli.command, Command::Run { .. } | Command::Check { .. });
+    let mut reason = None;
     let (body, code, failed) = match result {
         Ok(body) => {
             let code = i32::from(
@@ -591,15 +713,18 @@ fn main() {
             );
             (body, code, false)
         }
-        Err(e) => (
-            Body::text(if command_output {
-                e.message
-            } else {
-                format!("error: {}", e.message)
-            }),
-            e.code,
-            true,
-        ),
+        Err(e) => {
+            reason = stats::reason(cli.command.name(), &e.message);
+            (
+                Body::text(if command_output {
+                    e.message
+                } else {
+                    format!("error: {}", e.message)
+                }),
+                e.code,
+                true,
+            )
+        }
     };
     let everything = if cli.all { usize::MAX } else { budget };
     let rendered = if command_output {
@@ -628,6 +753,7 @@ fn main() {
                     start.elapsed(),
                     enabled,
                     page_log(&cli),
+                    None,
                 );
                 std::process::exit(2);
             }
@@ -642,6 +768,7 @@ fn main() {
         start.elapsed(),
         enabled,
         page_log(&cli),
+        reason,
     );
     std::process::exit(code);
 }
@@ -649,7 +776,7 @@ fn main() {
 // Which page an agent asked for; null for commands whose output never pages.
 fn page_log(cli: &Cli) -> Option<serde_json::Value> {
     match cli.command {
-        Command::Run { .. } | Command::Check { .. } => None,
+        Command::Run { .. } | Command::Check { .. } | Command::Serve { .. } => None,
         _ if cli.all => Some("all".into()),
         _ => Some(cli.page.unwrap_or(1).into()),
     }
