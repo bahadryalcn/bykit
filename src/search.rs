@@ -393,8 +393,14 @@ pub fn replace(
             continue;
         }
         matches += count;
-        previews.push(format!("{} ({count} matches)", display(&path)));
-        for hit in matcher.find_iter(&doc.text).take(3) {
+        let name = display(&path);
+        if apply {
+            // an applied run lists one line per file, not the replaced text
+            previews.push(format!("{name}: {count}"));
+        } else {
+            previews.push(format!("{name} ({count} matches)"));
+        }
+        for hit in matcher.find_iter(&doc.text).take(if apply { 0 } else { 3 }) {
             let line = doc.text[..hit.start()]
                 .bytes()
                 .filter(|&b| b == b'\n')

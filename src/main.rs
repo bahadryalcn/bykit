@@ -1,3 +1,4 @@
+mod capture;
 mod config;
 mod data;
 mod diff;
@@ -114,7 +115,8 @@ enum Command {
     },
     /// Query or edit structured data
     #[command(
-        after_help = "Examples:\n  bykit json package.json scripts\n  bykit json en.json --missing-in de.json\n  bykit json src/locales --has \"Save\" --has \"Copy link\"   # which locale files hold each key\n  bykit json de.json --set '{\"Copy\": \"Kopieren\", \"Save\": \"Speichern\"}'\n  bykit json config.json --set server.port=8080 --set debug=true"
+        after_help = "Examples:\n  bykit json package.json scripts\n  bykit json en.json --missing-in de.json\n  bykit json src/locales --has \"Save\" --has \"Copy link\"   # which locale files hold each key\n  bykit json de.json --set '{\"Copy\": \"Kopieren\", \"Save\": \"Speichern\"}'
+  bykit json src/locales --set-each '{\"de.json\": {\"Save\": \"Speichern\"}, \"fr.json\": {\"Save\": \"Enregistrer\"}}'   # one key, many files\n  bykit json config.json --set server.port=8080 --set debug=true"
     )]
     Json {
         file: PathBuf,
@@ -129,8 +131,12 @@ enum Command {
         #[arg(long, conflicts_with_all = ["query", "keys"])]
         missing_in: Option<PathBuf>,
         /// Report which files hold each key (repeatable); FILE may be a directory
-        #[arg(long, conflicts_with_all = ["set", "delete", "missing_in", "query", "keys"])]
+        #[arg(long, conflicts_with_all = ["set", "delete", "missing_in", "query", "keys", "set_each"])]
         has: Vec<String>,
+        /// Set root keys in many files at once: FILE is a directory and the value is
+        /// `{"de.json": {"Key": "text"}, ...}` (`-` reads it from stdin); all or nothing
+        #[arg(long, conflicts_with_all = ["set", "delete", "missing_in", "query", "keys", "has"])]
+        set_each: Option<String>,
     },
     /// Run a configured check (default: changed)
     Check {
@@ -212,12 +218,37 @@ enum Command {
         #[arg(long)]
         schema: bool,
     },
-    /// Inspect, compare or crop a PNG screenshot
+    /// Inspect, compare or crop a PNG screenshot, or capture a URL with an installed browser
     #[command(
-        after_help = "Examples:\n  bykit shot before.png                              # size, main colors, blank check\n  bykit shot before.png --compare after.png --out diff.png\n  bykit shot page.png --crop 0,0,400,300 --out header.png"
+        after_help = "Examples:\n  bykit shot before.png                              # size, main colors, blank check\n  bykit shot before.png --compare after.png --out diff.png\n  bykit shot page.png --crop 0,0,400,300 --out header.png\n  bykit shot http://127.0.0.1:1468/app.html --out app.png --size 1280x900,800x900 --theme light,dark --selector '#panel' --reduced-motion\n\nURL capture (http, https or file) uses Edge, Chrome or Chromium (override: BYKIT_BROWSER), headless with a temp profile. Several --size/--theme values write one file per combination: app-light-1280.png, app-light-800.png, app-dark-1280.png, ..."
     )]
     Shot {
+        /// PNG file to inspect, or an http(s)/file URL to capture (needs --out)
         image: PathBuf,
+        /// Capture: WIDTHxHEIGHT list, e.g. 1280x900,800x900 (a bare width keeps height 900)
+        #[arg(long, default_value = "1280x900")]
+        size: String,
+        /// Capture: prefers-color-scheme list, light and/or dark (default: browser default)
+        #[arg(long)]
+        theme: Option<String>,
+        /// Capture only the first element matching this CSS selector
+        #[arg(long)]
+        selector: Option<String>,
+        /// Capture: extra milliseconds to wait after load
+        #[arg(long, default_value_t = 0)]
+        wait: u64,
+        /// Capture: wait until a CSS selector matches
+        #[arg(long)]
+        wait_for: Option<String>,
+        /// Capture the whole scrollable page
+        #[arg(long)]
+        full_page: bool,
+        /// Capture with prefers-reduced-motion: reduce
+        #[arg(long)]
+        reduced_motion: bool,
+        /// Capture: seconds before the browser is killed
+        #[arg(long, default_value_t = 30)]
+        timeout: u64,
         #[arg(long, conflicts_with = "crop")]
         compare: Option<PathBuf>,
         /// x,y,width,height in pixels (not x1,y1,x2,y2), e.g. 560,400,120,36
@@ -315,7 +346,13 @@ fn run(cli: &Cli, config: &config::Config, opts: &Opts) -> Result<Body> {
             delete,
             missing_in,
             has,
+            ..
         } if !has.is_empty() => data::has(file, has).map(Body::text),
+        Command::Json {
+            file,
+            set_each: Some(plan),
+            ..
+        } => data::set_each(file, plan).map(Body::text),
         Command::Json {
             file,
             query,
@@ -419,10 +456,53 @@ fn run(cli: &Cli, config: &config::Config, opts: &Opts) -> Result<Body> {
         } => sql::run(database, query.as_deref(), *schema).map(Body::text),
         Command::Shot {
             image,
+            size,
+            theme,
+            selector,
+            wait,
+            wait_for,
+            full_page,
+            reduced_motion,
+            timeout,
             compare,
             crop,
             out,
             tolerance,
+        } if capture::is_url(&image.to_string_lossy()) => {
+            if compare.is_some() || crop.is_some() {
+                return Err(input("--compare and --crop work on PNG files, not URLs"));
+            }
+            let out = out
+                .as_deref()
+                .ok_or_else(|| input("capturing a URL needs --out <file.png>"))?;
+            if *timeout == 0 {
+                return Err(input("--timeout must be positive seconds"));
+            }
+            capture::run(&capture::Options {
+                url: &image.to_string_lossy(),
+                out,
+                sizes: capture::parse_sizes(size)?,
+                themes: theme
+                    .as_deref()
+                    .map(capture::parse_themes)
+                    .transpose()?
+                    .unwrap_or_default(),
+                selector: selector.as_deref(),
+                wait_ms: *wait,
+                wait_for: wait_for.as_deref(),
+                full_page: *full_page,
+                reduced_motion: *reduced_motion,
+                timeout: Duration::from_secs(*timeout),
+            })
+            .map(Body::text)
+        }
+        Command::Shot {
+            image,
+            compare,
+            crop,
+            out,
+            tolerance,
+            ..
         } => shot::run(
             image,
             compare.as_deref(),

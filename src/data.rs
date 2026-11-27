@@ -227,6 +227,56 @@ fn mutate(value: &mut Value, path: &[Part], replacement: Option<Value>) -> Resul
     Ok(())
 }
 
+/// Applies every mutation to `value` and re-renders `document` in its own style (indent
+/// and trailing newline); returns a summary such as "1 added, 2 replaced".
+fn apply(
+    document: &mut Document,
+    value: &mut Value,
+    mutations: Vec<(Vec<Part>, Option<Value>)>,
+) -> Result<String> {
+    let (mut added, mut replaced, mut deleted) = (0, 0, 0);
+    for (path, replacement) in mutations {
+        match (&replacement, get(value, &path).is_ok()) {
+            (None, _) => deleted += 1,
+            (Some(_), true) => replaced += 1,
+            (Some(_), false) => added += 1,
+        }
+        mutate(value, &path, replacement)?;
+    }
+    let changes = [
+        (added, "added"),
+        (replaced, "replaced"),
+        (deleted, "deleted"),
+    ]
+    .iter()
+    .filter(|(count, _)| *count > 0)
+    .map(|(count, what)| format!("{count} {what}"))
+    .collect::<Vec<_>>()
+    .join(", ");
+    let indent = document.text.lines().find_map(|line| {
+        let whitespace: String = line
+            .chars()
+            .take_while(|c| *c == ' ' || *c == '\t')
+            .collect();
+        (!whitespace.is_empty()).then_some(whitespace)
+    });
+    let newline = document.text.ends_with('\n');
+    if let Some(indent) = indent {
+        let mut bytes = Vec::new();
+        let formatter = serde_json::ser::PrettyFormatter::with_indent(indent.as_bytes());
+        value.serialize(&mut serde_json::Serializer::with_formatter(
+            &mut bytes, formatter,
+        ))?;
+        document.text = String::from_utf8(bytes).expect("JSON UTF-8");
+    } else {
+        document.text = serde_json::to_string(&value)?;
+    }
+    if newline {
+        document.text.push('\n');
+    }
+    Ok(changes)
+}
+
 pub fn run(
     file: &Path,
     query: Option<&str>,
@@ -272,46 +322,7 @@ pub fn run(
         if let Some(path) = delete {
             mutations.push((parts(path)?, None));
         }
-        let (mut added, mut replaced, mut deleted) = (0, 0, 0);
-        for (path, replacement) in mutations {
-            match (&replacement, get(&value, &path).is_ok()) {
-                (None, _) => deleted += 1,
-                (Some(_), true) => replaced += 1,
-                (Some(_), false) => added += 1,
-            }
-            mutate(&mut value, &path, replacement)?;
-        }
-        let changes = [
-            (added, "added"),
-            (replaced, "replaced"),
-            (deleted, "deleted"),
-        ]
-        .iter()
-        .filter(|(count, _)| *count > 0)
-        .map(|(count, what)| format!("{count} {what}"))
-        .collect::<Vec<_>>()
-        .join(", ");
-        let indent = document.text.lines().find_map(|line| {
-            let whitespace: String = line
-                .chars()
-                .take_while(|c| *c == ' ' || *c == '\t')
-                .collect();
-            (!whitespace.is_empty()).then_some(whitespace)
-        });
-        let newline = document.text.ends_with('\n');
-        if let Some(indent) = indent {
-            let mut bytes = Vec::new();
-            let formatter = serde_json::ser::PrettyFormatter::with_indent(indent.as_bytes());
-            value.serialize(&mut serde_json::Serializer::with_formatter(
-                &mut bytes, formatter,
-            ))?;
-            document.text = String::from_utf8(bytes).expect("JSON UTF-8");
-        } else {
-            document.text = serde_json::to_string(&value)?;
-        }
-        if newline {
-            document.text.push('\n');
-        }
+        let changes = apply(&mut document, &mut value, mutations)?;
         commit(&BTreeMap::from([(file.to_path_buf(), document)]))?;
         return Ok(format!(
             "updated {}: {changes}",
@@ -330,4 +341,78 @@ pub fn run(
         };
     }
     Ok(serde_json::to_string_pretty(value)?)
+}
+
+/// One call, many files: `plan` is `{"de.json": {"Key": "text"}, ...}` (or `-` to read it
+/// from stdin) with file names relative to the directory `dir`. Each entry's keys are
+/// literal root keys, as in a JSON-object `--set`. Every file is validated and rendered
+/// before any is written, and the writes roll back together.
+pub fn set_each(dir: &Path, plan: &str) -> Result<String> {
+    let text = if plan == "-" {
+        let mut text = String::new();
+        std::io::Read::read_to_string(&mut std::io::stdin(), &mut text)?;
+        text
+    } else {
+        plan.to_owned()
+    };
+    let Value::Object(files) = serde_json::from_str::<Value>(&text)
+        .map_err(|e| input(format!("--set-each expects a JSON object: {e}")))?
+    else {
+        return Err(input(
+            r#"--set-each expects {"file.json": {"Key": "value"}, ...}"#,
+        ));
+    };
+    if !dir.is_dir() {
+        return Err(input(
+            "--set-each needs a directory to resolve file names in",
+        ));
+    }
+    let (mut documents, mut totals) = (BTreeMap::new(), [0usize; 3]);
+    for (name, entries) in files {
+        let Value::Object(entries) = entries else {
+            return Err(input(format!(
+                "{name}: expected an object of keys to values"
+            )));
+        };
+        let relative = Path::new(&name);
+        if !relative
+            .components()
+            .all(|c| matches!(c, std::path::Component::Normal(_)))
+        {
+            return Err(input(format!(
+                "{name}: must be a path inside {}",
+                dir.display()
+            )));
+        }
+        let path = dir.join(relative);
+        let (mut document, mut value, writable) = load(&path)?;
+        if !writable {
+            return Err(input(format!("{name}: YAML and TOML are read-only")));
+        }
+        let mutations = entries
+            .into_iter()
+            .map(|(key, value)| (vec![Part::Key(key)], Some(value)))
+            .collect::<Vec<_>>();
+        for (path, _) in &mutations {
+            totals[usize::from(get(&value, path).is_ok())] += 1;
+        }
+        apply(&mut document, &mut value, mutations)?;
+        documents.insert(path, document);
+    }
+    if documents.is_empty() {
+        return Ok("0 files".to_owned());
+    }
+    commit(&documents)?;
+    let [added, replaced, _] = totals;
+    let changes = [(added, "added"), (replaced, "replaced")]
+        .iter()
+        .filter(|(count, _)| *count > 0)
+        .map(|(count, what)| format!("{count} {what}"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    Ok(format!(
+        "updated {} file{}: {changes}",
+        documents.len(),
+        if documents.len() == 1 { "" } else { "s" }
+    ))
 }

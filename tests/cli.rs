@@ -532,6 +532,341 @@ fn read_whole_range_outline_and_symbol_languages() {
 }
 
 #[test]
+fn read_outline_and_symbol_cover_members() {
+    let s = Sandbox::new();
+    s.write(
+        "engine.ts",
+        "export class HostEngine {
+  private closePromise?: Promise<void>;
+  static readonly limit = 3;
+  #secret = 1;
+
+  constructor(private readonly a: string) {
+    this.a = a;
+  }
+
+  get size(): number {
+    return 1;
+  }
+
+  private async turnHint(session: Session): Promise<string> {
+    if (session) {
+      return \"x\";
+    }
+    return \"y\";
+  }
+
+  static create(): HostEngine {
+    return new HostEngine(\"a\");
+  }
+}
+
+export interface Other {
+  turnHint(x: number): void;
+  name?: string;
+}
+
+export function standalone() {}
+",
+    );
+    let out = s
+        .cmd()
+        .args(["read", "engine.ts", "--outline"])
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    let text = String::from_utf8(out).unwrap();
+    assert!(
+        text.starts_with(
+            "1: export class HostEngine {
+  2: private closePromise?: Promise<void>;
+"
+        ),
+        "{text}"
+    );
+    for expected in [
+        "  3: static readonly limit = 3;",
+        "  4: #secret = 1;",
+        "  6: constructor(private readonly a: string) {",
+        "  10: get size(): number {",
+        "  14: private async turnHint(session: Session): Promise<string> {",
+        "  21: static create(): HostEngine {",
+        "26: export interface Other {",
+        "  27: turnHint(x: number): void;",
+        "  28: name?: string;",
+        "31: export function standalone() {}",
+    ] {
+        assert!(
+            text.lines().any(|l| l == expected),
+            "{expected}
+{text}"
+        );
+    }
+    assert!(!text.contains("if (session)"), "{text}");
+    let out = s
+        .cmd()
+        .args(["read", "engine.ts", "--symbol", "HostEngine.turnHint"])
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    let text = String::from_utf8(out).unwrap();
+    assert!(text.starts_with("14:   private async turnHint"), "{text}");
+    assert!(text.trim_end().ends_with("19:   }"), "{text}");
+    s.cmd()
+        .args(["read", "engine.ts", "--symbol", "closePromise"])
+        .assert()
+        .success()
+        .stdout(
+            "2:   private closePromise?: Promise<void>;
+",
+        );
+    // an unqualified name shared by two classes is ambiguous and lists the owners
+    let out = s
+        .cmd()
+        .args(["read", "engine.ts", "--symbol", "turnHint"])
+        .assert()
+        .code(2)
+        .get_output()
+        .stderr
+        .clone();
+    let text = String::from_utf8(out).unwrap();
+    assert!(
+        text.contains("HostEngine.turnHint") && text.contains("Other.turnHint"),
+        "{text}"
+    );
+    // the class symbol still spans all of its members
+    let out = s
+        .cmd()
+        .args(["read", "engine.ts", "--symbol", "HostEngine"])
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    assert!(String::from_utf8(out)
+        .unwrap()
+        .trim_end()
+        .ends_with("24: }"));
+
+    s.write(
+        "m.rs",
+        "pub struct Foo;
+
+impl<T> Trait for Foo<T> {
+    fn run(&self) {
+        let x = 1;
+    }
+    pub(crate) async fn go() {}
+    const LIMIT: u8 = 1;
+}
+
+fn free() {}
+",
+    );
+    let out = s
+        .cmd()
+        .args(["read", "m.rs", "--outline"])
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    let text = String::from_utf8(out).unwrap();
+    assert!(
+        text.contains(
+            "3: impl<T> Trait for Foo<T> {
+  4: fn run(&self) {
+  7: pub(crate) async fn go() {}
+  8: const LIMIT: u8 = 1;
+"
+        ),
+        "{text}"
+    );
+    s.cmd()
+        .args(["read", "m.rs", "--symbol", "Foo.run"])
+        .assert()
+        .success()
+        .stdout(
+            "4:     fn run(&self) {
+5:         let x = 1;
+6:     }
+",
+        );
+
+    s.write(
+        "m.py",
+        "class Box:
+    \"\"\"Doc.\"\"\"
+    def open(self):
+        return 1
+
+    async def close(self):
+        pass
+
+def free():
+    pass
+",
+    );
+    let out = s
+        .cmd()
+        .args(["read", "m.py", "--outline"])
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    let text = String::from_utf8(out).unwrap();
+    assert!(
+        text.contains(
+            "1: class Box:
+  3: def open(self):
+  6: async def close(self):
+9: def free():"
+        ),
+        "{text}"
+    );
+    s.cmd()
+        .args(["read", "m.py", "--symbol", "Box.open"])
+        .assert()
+        .success()
+        .stdout(
+            "3:     def open(self):
+4:         return 1
+",
+        );
+    s.cmd()
+        .args(["read", "m.py", "--symbol", "close"])
+        .assert()
+        .success()
+        .stdout(
+            "6:     async def close(self):
+7:         pass
+",
+        );
+}
+
+#[test]
+fn replace_apply_lists_one_line_per_file_while_dry_run_shows_lines() {
+    let s = Sandbox::new();
+    s.write(
+        "a.txt",
+        "foo 1
+foo 2
+",
+    );
+    s.write(
+        "b.txt", "x foo
+",
+    );
+    let dry = s
+        .cmd()
+        .args(["replace", "foo", "bar", "."])
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    let dry = String::from_utf8(dry).unwrap();
+    assert!(
+        dry.starts_with(
+            "3 matches in 2 files (dry run)
+"
+        ),
+        "{dry}"
+    );
+    assert!(dry.contains("  1: foo 1"), "{dry}");
+    let applied = s
+        .cmd()
+        .args(["replace", "foo", "bar", ".", "--apply"])
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    assert_eq!(
+        String::from_utf8(applied).unwrap(),
+        "3 matches in 2 files (applied)
+a.txt: 2
+b.txt: 1
+"
+    );
+}
+
+#[test]
+fn json_set_each_updates_many_files_in_one_call_all_or_nothing() {
+    let s = Sandbox::new();
+    fs::create_dir(s.path().join("loc")).unwrap();
+    s.write(
+        "loc/de.json",
+        "{
+    \"A\": \"a\",
+    \"B\": \"b\"
+}
+",
+    );
+    s.write("loc/fr.json", "{\"A\":\"a\"}");
+    s.write(
+        "loc/crlf.json",
+        "{
+  \"A\": \"a\"
+}
+",
+    );
+    let plan = r#"{"de.json": {"A": "x", "New.key": "n"}, "fr.json": {"New.key": "n"}, "crlf.json": {"New.key": "n"}}"#;
+    s.cmd()
+        .args(["json", "loc", "--set-each", plan])
+        .assert()
+        .success()
+        .stdout(
+            "updated 3 files: 3 added, 1 replaced
+",
+        );
+    let read = |name: &str| fs::read(s.root.path().join("loc").join(name)).unwrap();
+    assert_eq!(
+        read("de.json"),
+        b"{
+    \"A\": \"x\",
+    \"B\": \"b\",
+    \"New.key\": \"n\"
+}
+"
+    );
+    assert_eq!(read("fr.json"), b"{\"A\":\"a\",\"New.key\":\"n\"}");
+    assert_eq!(
+        read("crlf.json"),
+        b"{
+  \"A\": \"a\",
+  \"New.key\": \"n\"
+}
+"
+    );
+    // one bad file (missing, outside the directory, or YAML) leaves every file untouched
+    s.write(
+        "loc/x.yaml",
+        "A: a
+",
+    );
+    let before = read("de.json");
+    for bad in [
+        r#"{"de.json": {"Z": "z"}, "nope.json": {"Z": "z"}}"#,
+        r#"{"de.json": {"Z": "z"}, "../a.json": {"Z": "z"}}"#,
+        r#"{"de.json": {"Z": "z"}, "x.yaml": {"Z": "z"}}"#,
+        r#"{"de.json": "z"}"#,
+        r#"["de.json"]"#,
+    ] {
+        s.cmd()
+            .args(["json", "loc", "--set-each", bad])
+            .assert()
+            .failure();
+        assert_eq!(read("de.json"), before, "{bad}");
+    }
+}
+
+#[test]
 fn output_budget_unicode_json_and_truncation_hint() {
     let s = Sandbox::new();
     s.write("long.txt", "界".repeat(2000));

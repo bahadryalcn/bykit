@@ -108,10 +108,70 @@ Apply many exact replacements across many files in one call. Input as JSON on st
   own line endings converted to `\n` for comparison only, and the file's original style
   is written back.
 
+#### Raw patch input
+
+Input that does not start with `{` is a raw patch: plain text with no JSON escaping, in
+which the context is written once. Each `*** ` line opens a section; every section line
+until the next `*** ` line belongs to it. Blank lines before the first header are ignored;
+any other text there is an error.
+
+```text
+*** src/a.ts
+@@                          (optional header, also `@@ -8,3 +8,3 @@`; starts the next hunk)
+ context line               (leading space: kept)
+-removed line               (leading `-`: must exist, deleted)
++added line                 (leading `+`: inserted; a bare `+` is a blank added line)
+@@
+ next hunk of the same file
+-old
++new
+@@ old
+exact text, may start or end mid-line, may span lines
+@@ new
+replacement
+@@ end
+@@ old all
+every occurrence of this text
+@@ new
+is replaced
+@@ end
+*** append src/a.ts
+text added at the end of the file
+*** create src/new.ts
+whole file content
+```
+
+- `*** PATH` starts line hunks for an existing file. A hunk's old text is its context
+  and `-` lines, in order; its new text is its context and `+` lines. The old text must
+  match whole lines exactly once in the file (add context lines to make it unique), and
+  is replaced by the new text. An empty line in a hunk is a blank context line; any other
+  first character than ` `, `-`, `+` is an error. A line starting `@@` between hunk lines
+  ends the current hunk and starts the next one; a `@@` header before any hunk line (for
+  example `@@ -8,3 +8,3 @@` copied from a unified diff, whose numbers are ignored) or a
+  repeated `@@` changes nothing.
+- Fragments: inside a `*** PATH` section, `@@ old` (or `@@ old all`) starts exact-text
+  replacement. Lines up to `@@ new` are the text to find; lines from `@@ new` to `@@ end`
+  are its replacement. This is the JSON `{old, new, all}` form: the text may begin or end
+  mid-line, and without `all` it must match exactly once. Joined lines carry no trailing
+  newline, so add an empty line before the marker to include one. Inside a fragment only
+  the exact lines `@@ new` and `@@ end` are markers; everything else, including lines
+  starting `+`, `-`, `@@` or `*** `, is text. An empty `@@ old` text or a fragment with
+  no `@@ end` is an error. Hunks and fragments may alternate within one section.
+- `*** create PATH` creates a file whose content is the following lines verbatim (each
+  ends with a newline; no prefix characters; `@@` lines are content) until the next
+  `*** ` line. `*** append PATH` is the append form with the same content rules. Both
+  need a path. Create fails if the file exists, as with the JSON `create`.
+- Items apply in patch order and see earlier results; validation, all-or-nothing writing,
+  line-ending and BOM preservation, formatting and the per-file summary are those of the
+  JSON plan. A trailing `` on any patch line is ignored. An empty patch (no hunk,
+  fragment, create or append) is an error.
+
 ### `bykit replace <pattern> <replacement> [paths/globs…]`
 Repository-wide literal (default) or `--regex` replacement, respecting `.gitignore`.
 Default is a dry run: print `N matches in M files` and the first matches per file within
-budget. `--apply` writes. `--max N` refuses to apply above N matches (default 200).
+budget. `--apply` writes and prints the header `N matches in M files (applied)` plus one
+line per file, `path: COUNT`, without the replaced text. `--max N` refuses to apply above
+N matches (default 2000).
 Keeps line endings like `edit`.
 
 ### `bykit find <pattern> [paths…]`
@@ -127,9 +187,19 @@ final line says so and names `--chars N`. `replace` previews use the same window
 ### `bykit read <path> [--lines A:B | --symbol NAME | --outline]`
 - default: whole file if within budget, otherwise the outline plus first lines; the
   footer gives the total page count (`outline + first lines · 7 pages · full text: --page 1`).
-- `--outline`: top-level declarations with line numbers (functions, classes, types,
-  exports; TS/JS/Rust/Python/Markdown headings at minimum, regex-based is fine).
-- `--symbol NAME`: the declaration block of that symbol.
+- `--outline`: declarations with line numbers (functions, classes, types, exports;
+  TS/JS/Rust/Python/Markdown headings at minimum, regex-based is fine). Members of a
+  top-level class, interface, Rust `impl`/`trait`/`mod` or Python class are listed
+  indented one level under their container, as `  LINE: signature` trimmed and clipped to
+  110 characters: TS/JS methods, properties, getters/setters, constructors and `#private`
+  names with any of `public/private/protected/static/readonly/async/override/abstract/
+  declare/accessor`; Rust `fn`, `const`, `type`; Python `def`/`async def` and class-body
+  assignments. Deeper nesting is not listed. A Rust `impl<T> Trait for Type` is named
+  `Type`.
+- `--symbol NAME`: the declaration block of that symbol. A name matches a top-level
+  declaration first and a member only when no top-level one has it; `Owner.name` (or
+  `Owner::name`) selects a member. A name that still matches several declarations exits 2
+  listing up to eight as `LINE: Owner.name`. A container's block includes its members.
 - `--lines A:B`: that range with line numbers.
 - `--page N` (without the modes above): page N of the whole file with line numbers.
   `--lines`, `--symbol`, `--outline` page the same way when they overflow. `--all`
@@ -213,6 +283,13 @@ Missing paths, malformed paths, invalid data and wrong container types exit 2.
   JSON object) sets each entry as a literal root key, so keys may contain dots or
   spaces. All `--set`s apply in one validated write, reported as `updated FILE: N added, M replaced`. Parent containers must exist; final object keys can be added or
   replaced. Array indices must already exist (no sparse growth or append).
+- `--set-each JSON`: FILE is a directory; JSON (or `-` for stdin) is
+  `{"de.json": {"Key": "text"}, "fr.json": {…}}`. Each entry sets literal root keys in
+  that file (relative to FILE, no `..` or absolute paths; the file must exist and be
+  JSON/JSONC) exactly as a JSON-object `--set` does, keeping its indentation, key order,
+  newline style, BOM and encoding. Every file is parsed and rendered before any is
+  written and the writes roll back together on failure. Output: `updated N files: A added,
+  R replaced`. It cannot combine with the other json modes.
 - `--has KEY` (repeatable): FILE may be a directory, read as its data files. One line per
   key, `"KEY": all N` or `"KEY": missing in a.json, b.json`, after a summary line. A
   literal root key is tried first (locale keys contain dots), then a path. A file that
@@ -297,6 +374,27 @@ more is one color (blank capture; a small solid crop is expected). `--compare`:
 main colors of the changed pixels before → after; `--out` writes a diff image (changes
 red, the rest dimmed). `--crop x,y,width,height` (not x1,y1,x2,y2) writes the region to
 `--out` and echoes the box. Writes are atomic.
+
+#### `bykit shot URL --out a.png [--size 1280x900[,800x900]] [--theme light|dark[,…]] [--selector CSS] [--wait MS] [--wait-for CSS] [--full-page] [--reduced-motion] [--timeout 30]`
+URL is `http://`, `https://` or `file://`; `--compare` and `--crop` are refused. Runs the
+first Chromium-family browser found (`BYKIT_BROWSER`; Windows: Edge, Chrome under
+Program Files / LocalAppData; macOS: Chrome, Edge, Chromium app bundles; else
+`google-chrome`, `chromium`, `microsoft-edge`… on `PATH`) headless with a temp profile, one
+session for all files, force-killed with its process tree on exit, error or `--timeout`
+(exit 1, `timed out after Ns`). Transport: DevTools protocol over a websocket on
+`--remote-debugging-port=0`, located through the profile's `DevToolsActivePort` file
+(`--remote-debugging-pipe` needs inherited fds 3/4, unavailable to Rust's `Command` on
+Windows); 127.0.0.1 only, lifetime of the profile. Per file: `Emulation.setDeviceMetricsOverride`
+(scale 1, not mobile), `setEmulatedMedia` (`prefers-color-scheme`, `prefers-reduced-motion`),
+navigate, wait for `load`, then `--wait-for` (polled until it matches), then `--wait`.
+`--selector` scrolls the first match into view and clips to its box; `--full-page` clips to
+the content size; neither: the viewport. Files: one per theme × size, in that order;
+`--out a.png` gives `a.png` for one combination, else `a[-theme][-width].png` (theme part
+only with 2+ themes, size part only with 2+ sizes; `-WxH` if two sizes share a width),
+e.g. `a-dark-1280.png`. Output: one line per file, `path: W×H px`, plus
+`· CSS at x X, y Y, W×H` (page CSS pixels) with `--selector`. Errors: no browser (exit 2),
+`cannot load URL: <net error>`, `selector not found: CSS`, element with no size,
+invalid `--size`/`--theme`/selector (exit 2).
 
 ## Later: `ask`, `wait`, `mv`
 

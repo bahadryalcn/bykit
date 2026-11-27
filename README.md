@@ -112,7 +112,8 @@ bykit replace 'foo(\d+)' 'bar${1}' src --regex --apply --max 100
 ```
 
 Literal by default; regex mode supports capture replacements. Default is a dry
-run: match/file counts and first three matches per file. Only `--apply` writes;
+run: match/file counts and first three matches per file. Only `--apply` writes, and
+it prints one `path: count` line per file;
 more than `--max` matches (default 2000) refuses the entire operation. Paths and
 globs respect ignore rules. Binary and unsupported-encoding files are skipped.
 
@@ -167,6 +168,7 @@ bykit json config.yaml --keys
 bykit json en.json --missing-in tr.json
 bykit json data.json --set 'a.b[0].c=true'
 bykit json data.json --delete 'a.b[1]'
+bykit json src/locales --set-each '{"de.json": {"Save": "Speichern"}, "fr.json": {"Save": "Enregistrer"}}'
 ```
 
 JSON, JSONC comments/trailing commas (JSON5-compatible), YAML and TOML input;
@@ -180,7 +182,9 @@ missing from another supported file; values are ignored. YAML/TOML key order is
 parser-dependent. `--set` parses right side as JSON, else string; parent must exist,
 final object keys may be new, array index must exist. `--delete` removes existing
 key/element; array indices shift. Root mutation is rejected. Mutation/missing modes
-are mutually exclusive and cannot combine with query/keys.
+are mutually exclusive and cannot combine with query/keys. `--set-each` takes a
+directory and `{file: {rootKey: value}}` (or `-` for stdin): one call sets root keys in
+many files, all or nothing, each file keeping its own formatting.
 
 JSON/JSONC writes are atomic, preserve key order, detected indentation, compact style,
 final newline, encoding/BOM and LF/CRLF. New keys append; deletion keeps remaining
@@ -222,7 +226,8 @@ page count in the footer. `bykit read FILE --page 3` returns page 3 of the whole
 with line numbers; `--lines`, `--symbol` and `--outline` page the same way when they
 overflow. `--all` prints the whole file. Ranges are inclusive and 1-based. Regex-based outlines cover top-level
 TS/JS declarations/exports, Rust declarations, Python functions/classes, and
-Markdown headings. Symbols return numbered declaration blocks; Markdown includes
+Markdown headings, with the members of classes, interfaces, Rust `impl`/`trait` and
+Python classes indented under them. `--symbol Class.method` selects a member. Symbols return numbered declaration blocks; Markdown includes
 subheadings. Symbol extraction uses simple brace/indentation boundaries, not a
 language parser: braces inside strings/comments and complex syntax can confuse it.
 Missing or ambiguous symbols exit 2.
@@ -238,6 +243,29 @@ absent, detects npm/pnpm/yarn/bun and obvious check scripts, and appends SPEC's
 agent guidance to existing `AGENTS.md` and `CLAUDE.md`. It refreshes an unchanged
 copy of the previous generated block. Existing configuration and customized
 guidance are preserved. Repeated runs make no changes.
+
+### shot
+
+Inspect, compare or crop PNG screenshots (`bykit shot a.png`, `--compare b.png --out
+diff.png`, `--crop x,y,w,h --out c.png`), or capture a page: when the first argument is
+an `http://`, `https://` or `file://` URL, `shot` drives an installed Edge, Chrome or
+Chromium (headless, throwaway profile, killed on exit or `--timeout`; no download, no
+Node). Set `BYKIT_BROWSER` to a specific executable.
+
+```
+bykit shot http://127.0.0.1:1468/app.html --out app.png \
+  --size 1280x900,800x900 --theme light,dark --selector '#panel' --reduced-motion
+```
+
+Options: `--size WxH[,WxH…]` (default 1280x900; a bare width keeps height 900),
+`--theme light|dark[,…]` (default: browser setting), `--selector CSS` (capture that
+element; its box is printed), `--wait MS`, `--wait-for CSS`, `--full-page`,
+`--reduced-motion`, `--timeout SECONDS` (default 30). One file is written per theme ×
+size in one browser session: with `--out app.png`, a single combination is `app.png`;
+otherwise `app-dark-1280.png` (theme part only with several themes, size part only
+with several sizes; `-1280x900` if two sizes share a width). One line per file:
+`path: W×H px`, plus `· CSS at x, y, W×H` for `--selector`. Errors: no browser found,
+cannot load URL, selector not found, timed out.
 
 ### stats
 

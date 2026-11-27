@@ -7,27 +7,151 @@ use crate::{
 use regex::Regex;
 use std::path::Path;
 
-fn declarations(lines: &[&str], markdown: bool) -> Vec<(usize, String)> {
-    let matcher = Regex::new(r"^(?:(?:export\s+(?:default\s+)?)?(?:declare\s+)?(?:async\s+)?(?:function|class|interface|type|enum|const|let|var)\s+([\w$]+)|(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?(?:unsafe\s+)?(?:fn|struct|enum|trait|type|mod|const|static|impl)\s+([\w]+)|(?:async\s+)?(?:def|class)\s+([\w]+))").expect("constant declaration regex");
-    lines
+struct Decl {
+    line: usize,
+    name: String,
+    /// The class, interface, impl, trait or module a member belongs to; `None` at top level.
+    owner: Option<String>,
+}
+
+const NOT_MEMBERS: [&str; 16] = [
+    "if", "for", "while", "switch", "catch", "return", "else", "do", "try", "with", "new", "throw",
+    "await", "yield", "super", "delete",
+];
+
+fn indent_of(line: &str) -> usize {
+    line.chars().take_while(|c| c.is_whitespace()).count()
+}
+
+fn declarations(lines: &[&str], markdown: bool) -> Vec<Decl> {
+    if markdown {
+        return lines
+            .iter()
+            .enumerate()
+            .filter(|(_, line)| {
+                line.starts_with('#') && line.trim_start_matches('#').starts_with(' ')
+            })
+            .map(|(index, line)| Decl {
+                line: index,
+                name: line.trim_start_matches('#').trim().to_owned(),
+                owner: None,
+            })
+            .collect();
+    }
+    let top = Regex::new(r"^(?:(?:export\s+(?:default\s+)?)?(?:declare\s+)?(?:abstract\s+)?(?:async\s+)?(?:function|class|interface|type|enum|const|let|var)\s+([\w$]+)|(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?(?:unsafe\s+)?(?:fn|struct|enum|trait|type|mod|const|static|impl)\s+([\w]+)|(?:async\s+)?(?:def|class)\s+([\w]+))").expect("constant declaration regex");
+    let implementation = Regex::new(
+        r"^(?:unsafe\s+)?impl(?:<[^>{]*>)?\s+(?:!?[\w:]+(?:<[^{]*?>)?\s+for\s+)?&?([\w]+)",
+    )
+    .expect("constant impl regex");
+    let container = Regex::new(r"^(?:(?:export\s+)?(?:default\s+)?(?:declare\s+)?(?:abstract\s+)?(?:class|interface)\s|(?:pub(?:\([^)]*\))?\s+)?(?:unsafe\s+)?(?:impl|trait|mod)\b)").expect("constant container regex");
+    let member = Regex::new(r#"^\s+(?:(?:pub(?:\([^)]*\))?\s+)?(?:default\s+)?(?:const\s+)?(?:async\s+)?(?:unsafe\s+)?(?:extern\s+"[^"]*"\s+)?fn\s+(\w+)|(?:pub(?:\([^)]*\))?\s+)?(?:const|type)\s+(\w+)|(?:async\s+)?def\s+(\w+)|(?:(?:public|private|protected|static|readonly|async|override|abstract|declare|accessor)\s+)*(?:(?:get|set)\s+)?\*?\s*(#?[\w$]+)(?:\s*[=:]|[(<?;]|!:))"#).expect("constant member regex");
+    let mut found = Vec::new();
+    // The open container and the indentation of its members, learned from its first one.
+    let mut open: Option<(String, Option<usize>)> = None;
+    for (index, line) in lines.iter().enumerate() {
+        let trimmed = line.trim_start();
+        // `#name` is a private member, not a comment; `# x`, `#!` and `#[attr]` are.
+        let comment = ["//", "/*", "*"].iter().any(|p| trimmed.starts_with(p))
+            || trimmed
+                .strip_prefix('#')
+                .is_some_and(|rest| !rest.starts_with(|c: char| c.is_alphanumeric() || c == '_'));
+        if !line.is_empty() && !line.starts_with(char::is_whitespace) {
+            let named = implementation
+                .captures(line)
+                .or_else(|| top.captures(line))
+                .and_then(|c| {
+                    c.iter()
+                        .skip(1)
+                        .flatten()
+                        .next()
+                        .map(|m| m.as_str().to_owned())
+                });
+            if let Some(name) = named {
+                open = container.is_match(line).then(|| (name.clone(), None));
+                found.push(Decl {
+                    line: index,
+                    name,
+                    owner: None,
+                });
+            } else if !comment {
+                open = None;
+            }
+            continue;
+        }
+        let Some((owner, indent)) = open.as_mut() else {
+            continue;
+        };
+        if trimmed.is_empty() || comment {
+            continue;
+        }
+        let width = indent_of(line);
+        let expected = *indent.get_or_insert(width);
+        if width != expected {
+            continue;
+        }
+        let name = member.captures(line).and_then(|c| {
+            c.iter()
+                .skip(1)
+                .flatten()
+                .next()
+                .map(|m| m.as_str().to_owned())
+        });
+        if let Some(name) = name.filter(|n| !NOT_MEMBERS.contains(&n.as_str())) {
+            found.push(Decl {
+                line: index,
+                name,
+                owner: Some(owner.clone()),
+            });
+        }
+    }
+    found
+}
+
+fn outline_line(lines: &[&str], decl: &Decl) -> String {
+    let text = lines[decl.line];
+    if decl.owner.is_none() {
+        return format!("{}: {text}", decl.line + 1);
+    }
+    let shown: String = text.trim().chars().take(110).collect();
+    format!("  {}: {shown}", decl.line + 1)
+}
+
+fn describe(decl: &Decl) -> String {
+    match &decl.owner {
+        Some(owner) => format!("{}: {owner}.{}", decl.line + 1, decl.name),
+        None => format!("{}: {}", decl.line + 1, decl.name),
+    }
+}
+
+/// Declarations that `symbol` names: `name` prefers top-level hits and falls back to
+/// members; `Owner.name` (or `Owner::name`) selects one member.
+fn find_symbol<'a>(declarations: &'a [Decl], symbol: &str) -> Vec<(usize, &'a Decl)> {
+    let symbol = symbol.replace("::", ".");
+    if let Some((owner, name)) = symbol.rsplit_once('.') {
+        let qualified: Vec<_> = declarations
+            .iter()
+            .enumerate()
+            .filter(|(_, d)| d.name == name && d.owner.as_deref() == Some(owner))
+            .collect();
+        if !qualified.is_empty() {
+            return qualified;
+        }
+    }
+    let named: Vec<_> = declarations
         .iter()
         .enumerate()
-        .filter_map(|(index, line)| {
-            if markdown {
-                if line.starts_with('#') && line.trim_start_matches('#').starts_with(' ') {
-                    return Some((index, line.trim_start_matches('#').trim().to_owned()));
-                }
-                return None;
-            }
-            matcher.captures(line).and_then(|c| {
-                c.iter()
-                    .skip(1)
-                    .flatten()
-                    .next()
-                    .map(|m| (index, m.as_str().to_owned()))
-            })
-        })
-        .collect()
+        .filter(|(_, d)| d.name == symbol)
+        .collect();
+    let top: Vec<_> = named
+        .iter()
+        .copied()
+        .filter(|(_, d)| d.owner.is_none())
+        .collect();
+    if top.is_empty() {
+        named
+    } else {
+        top
+    }
 }
 
 fn numbered(lines: &[&str], start: usize, end: usize) -> String {
@@ -114,38 +238,53 @@ pub fn read(
         return Ok(Body::text(numbered(&lines, start - 1, end)));
     }
     if let Some(symbol) = symbol {
-        let hits: Vec<_> = declarations
-            .iter()
-            .enumerate()
-            .filter(|(_, (_, name))| name == symbol)
-            .collect();
+        let hits = find_symbol(&declarations, symbol);
         if hits.len() != 1 {
-            return Err(input(format!(
+            let mut message = format!(
                 "{}: symbol {symbol:?} matched {} declarations",
                 crate::files::display(path),
                 hits.len()
-            )));
+            );
+            if hits.len() > 1 {
+                let shown: Vec<_> = hits.iter().take(8).map(|(_, d)| describe(d)).collect();
+                message.push_str(&format!(
+                    " ({}); use Owner.name or --lines",
+                    shown.join(", ")
+                ));
+            }
+            return Err(input(message));
         }
-        let (index, (start, _)) = hits[0];
+        let (index, decl) = hits[0];
+        let start = decl.line;
+        let top_level = decl.owner.is_none();
         let mut end = declarations
-            .get(index + 1)
-            .map(|(line, _)| *line)
+            .iter()
+            .skip(index + 1)
+            .find(|d| !top_level || d.owner.is_none())
+            .map(|d| d.line)
             .unwrap_or(lines.len());
         if !markdown {
             // Regex-based outline boundaries, with indentation/closing braces to avoid
             // swallowing statements between this declaration and the next one.
             if matches!(path.extension().and_then(|e| e.to_str()), Some("py")) {
-                end = (*start + 1..end)
+                let own = if top_level {
+                    0
+                } else {
+                    indent_of(lines[start])
+                };
+                end = (start + 1..end)
                     .find(|&i| {
-                        !lines[i].trim().is_empty()
-                            && !lines[i].starts_with(char::is_whitespace)
-                            && !lines[i].starts_with('#')
+                        let line = lines[i];
+                        !line.trim().is_empty()
+                            && (top_level || indent_of(line) <= own)
+                            && indent_of(line) <= own
+                            && !line.trim_start().starts_with('#')
                     })
                     .unwrap_or(end);
             } else {
                 let mut balance = 0isize;
                 let mut opened = false;
-                for (i, line) in lines.iter().enumerate().take(end).skip(*start) {
+                for (i, line) in lines.iter().enumerate().take(end).skip(start) {
                     for ch in line.chars() {
                         if ch == '{' {
                             balance += 1;
@@ -161,22 +300,22 @@ pub fn read(
                 }
             }
         } else {
-            let level = lines[*start].chars().take_while(|&c| c == '#').count();
+            let level = lines[start].chars().take_while(|&c| c == '#').count();
             end = declarations
                 .iter()
                 .skip(index + 1)
-                .find(|(i, _)| lines[*i].chars().take_while(|&c| c == '#').count() <= level)
-                .map(|(i, _)| *i)
+                .find(|d| lines[d.line].chars().take_while(|&c| c == '#').count() <= level)
+                .map(|d| d.line)
                 .unwrap_or(lines.len());
         }
-        while end > *start + 1 && lines[end - 1].trim().is_empty() {
+        while end > start + 1 && lines[end - 1].trim().is_empty() {
             end -= 1;
         }
-        return Ok(Body::text(numbered(&lines, *start, end)));
+        return Ok(Body::text(numbered(&lines, start, end)));
     }
     let listing = declarations
         .iter()
-        .map(|(i, _)| format!("{}: {}", i + 1, lines[*i]))
+        .map(|d| outline_line(&lines, d))
         .collect::<Vec<_>>()
         .join("\n");
     if outline {
