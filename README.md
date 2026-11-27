@@ -1,14 +1,119 @@
 # bykit
 
-Compact file work for coding agents. One Rust binary; no service, network, or
-runtime to install. Implements `edit`, `replace`, `find`, `read`, `init`, `stats`,
-`diff`, `json`, `check`, `run`, `sql`, and `shot`. [SPEC.md](SPEC.md) is the
-contract. MIT licensed.
+**The scripts coding agents keep rewriting, as one small CLI.** Coding agents (Claude
+Code, Codex and others) spend a surprising share of their output writing throwaway
+Python, Node and shell scripts: to edit a file, read a JSON key, query SQLite, take a
+screenshot, probe a page or free a port. bykit replaces those scripts with short,
+safe commands whose output is sized for a model's context.
+
+One Rust binary for macOS, Linux and Windows. No service, no network, no runtime, no
+browser download. [SPEC.md](SPEC.md) is the contract. MIT licensed.
+
+```sh
+bykit edit < change.patch                         # exact edits; line endings and encoding kept
+bykit read src/engine.ts --symbol Engine.start    # one method of a 5,000-line file
+bykit json locales/en.json --missing-in locales/de.json
+bykit sql app.db 'select id, title from sessions limit 5'
+bykit shot http://127.0.0.1:5173/ --out ui.png --theme light,dark --size 1280x900,800x900
+bykit page http://127.0.0.1:5173/ --console --click '#save' --text .toast
+bykit port 5173 --kill
+```
+
+## Why: what agents were actually doing
+
+We read every agent transcript of one large TypeScript + Rust desktop application
+repository: 1,968 transcripts, 569 sessions, 136,000 shell calls, October to November
+2026. Agents had written **22,263 inline scripts** (`python -`, `python -c`, `node -e`,
+heredocs), about **10 million output tokens** of code whose only job was plumbing.
+
+| What the script did | Calls | Sessions | Problem |
+|---|---:|---:|---|
+| Edit a file: `open().read()`, `assert old in s`, `replace`, `write()` | 12,827 | 230 | 7.7 % failed, against 0.8 % for the agent's own edit tool; replayed on Windows, 31 of 43 sampled scripts turned LF files into CRLF (text-mode writes) |
+| Drive a browser with Playwright/CDP: probe a page, take screenshots | 2,102 | 94–107 | a new script each time (median about 1,400 characters), plus a dependency on Node packages |
+| Read or update JSON (configs, baselines, manifests) | 1,790 | 111 | 16 % of JSON writes failed |
+| Locale work: add a key to eight languages, find missing keys | 1,190 | 107 | 18 % of JSON writes failed |
+| Query an SQLite database read-only | 452 | 45 | connection boilerplate in every call |
+| Write a server for a test fixture | 240 | 45 | rewritten in each session |
+| PIL/numpy image crops and comparisons | 223 | 17 | |
+| Find and kill the process holding a port | 207 | 39 | rewritten in each session; the commands differ by OS |
+
+A further 41 failures were `UnicodeEncodeError` from a Windows console code page. Each
+bykit command below exists because one of these rows kept coming back.
+
+## What it replaces
+
+| Instead of writing… | Use |
+|---|---|
+| a Python heredoc that reads, asserts, replaces and writes a file | `bykit edit` (raw patch or JSON plan) |
+| a regex rename script over many files | `bykit replace old new src --apply` |
+| `cat` of a 5,000-line file to find one method | `bykit read FILE --outline`, `--symbol Class.method` |
+| `grep -rn` with thousands of hits | `bykit find PATTERN PATHS` (paged, grouped by directory) |
+| a script that loads JSON/YAML/TOML to print one value | `bykit json FILE a.b[0]` |
+| a script that compares or edits locale files | `bykit json --missing-in`, `--has`, `--set-each`, `--unused-in` |
+| `python -c "import sqlite3 …"` | `bykit sql DB 'select …'` |
+| a Playwright screenshot script | `bykit shot URL --out a.png --theme --size --selector` |
+| a Playwright/CDP script that prints text, DOM or console errors | `bykit page URL --text --html --eval --console --click` |
+| a Node or Python static server for a fixture | `bykit serve DIR` |
+| `Get-NetTCPConnection` + `Stop-Process`, or `lsof` + `kill` | `bykit port N --kill` |
+| PIL/numpy crop and diff code | `bykit shot a.png --compare b.png`, `--crop` |
+| piping test output through `grep`/`tail` and losing the rest | `bykit run -- CMD` (errors on screen, full log on disk) |
+| `git diff` of everything to see what changed | `bykit diff` (one row per file), `--file F` for one |
+
+## Measured savings
+
+Token counts use tiktoken `o200k_base`. Two kinds of numbers: a reproducible benchmark
+you can rerun (`python bench/run.py --bykit target/release/bykit.exe`, see
+[bench/README.md](bench/README.md)), and measurements on the real repository above.
+
+**Reproducible benchmark (bykit 0.2.2, synthetic fixtures)**
+
+| Task | Usual way | bykit | Change |
+|---|---:|---:|---:|
+| 8 edit tasks, written + result tokens | Python heredoc 1,007 | raw patch 673 | **−33 %** |
+| | agent's native Edit tool (simulated) 971 | | −31 % |
+| Same 8 edits, byte-identical result | Python 7/8 (1 line-ending damage) | 8/8 | |
+| Read `package.json` scripts | `cat` 848 | `json` 65 | **−92 %** |
+| Keys missing in a locale | Python script 82 | `json --missing-in` 34 | −59 % |
+| Which locales hold two keys | Python script 104 | `json --has` 47 | −55 % |
+| Latest 8 rows of an SQLite table | Python script 176 | `sql` 128 | −27 % |
+| SQLite tables with row counts | Python script 80 | `sql` 23 | −71 % |
+
+**Real repository**
+
+| Scenario | Usual way | bykit | Change |
+|---|---:|---:|---:|
+| 43 real edits replayed from transcripts | Python heredoc | raw patch | **−20 %**, cheaper on all 43; 0 line-ending damage against 31 |
+| | native Edit tool (simulated) | raw patch | −36 % |
+| Understand a 5,000-line file | `cat` 46,656 | `read --outline` 979 | **−98 %** |
+| Read one method of it | `grep` + `sed` 296 | `read --symbol` 133 | −55 % |
+| Rename across files | Python 159 | `replace --apply` 93 | −42 % |
+| Add a key to 8 locale files | Python 122 | `json --set-each` 94 | −23 %, byte-identical files |
+| Screenshot one element, 2 themes × 2 widths | Playwright script 530 written | `shot URL` 58 written | **9× less to write** |
+| Free a port | about 85 (PowerShell one-liner) | `port N --kill` 8 | −90 % |
+| Fixture server (32 real scripts) | median 702 | `serve DIR` about 10 | −98 % |
+| 211 real page-probe scripts | 106,266 | `page` about 39,800 | about −63 %, an upper-bound estimate |
+
+**Where bykit does not win, honestly:**
+- `shot URL` prints more than a typical script: 138 output tokens against about 72,
+  because it reports every file and element box.
+- The `page` figure keeps each script's `evaluate` body and drops the boilerplate;
+  scripts with loops or several evaluates save less.
+- `find` page 1 holds 71 % of the facts of a full `grep -rn`; `--page 2` or `--all`
+  gets the rest. Paging is the point (no 40,000-character dumps), but it costs a call.
+- For an agent whose own edit tool is already efficient (Claude Code), `bykit edit`
+  gains little per edit; the win there is ending script-based edits and their failures.
 
 ## Install
 
-bykit builds from source with a recent stable Rust (1.88 or newer) on macOS (Apple Silicon and Intel),
-Linux and Windows. SQLite is bundled, so nothing else is needed.
+**Prebuilt binary.** Each [release](https://github.com/bahadryalcn/bykit/releases) has
+`bykit-vX.Y.Z-<target>.tar.gz` (macOS Apple Silicon `aarch64-apple-darwin`, macOS Intel
+`x86_64-apple-darwin`, Linux `x86_64-unknown-linux-gnu`) or `.zip` (Windows
+`x86_64-pc-windows-msvc`) and a `SHA256SUMS` file. Check the archive with
+`sha256sum -c SHA256SUMS --ignore-missing` (macOS: `shasum -a 256 -c SHA256SUMS --ignore-missing`), unpack it and
+put `bykit` (`bykit.exe`) on your `PATH`.
+
+**From source.** bykit builds with a recent stable Rust (1.88 or newer) on macOS (Apple
+Silicon and Intel), Linux and Windows. SQLite is bundled, so nothing else is needed.
 
 1. Install Rust if `cargo --version` fails:
    - macOS / Linux: `curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh`,
@@ -32,9 +137,38 @@ runtime.
 Run `bykit init` in a repository to add a starter `bykit.json` and the agent guidance
 block to existing `AGENTS.md` / `CLAUDE.md`.
 
+`page` and `shot URL` use an installed Edge, Chrome or Chromium (set `BYKIT_BROWSER`
+for another one); nothing is downloaded.
+
+## Commands at a glance
+
+| Group | Command | What it is for |
+|---|---|---|
+| Change files | `edit` | Exact edits from a raw patch or JSON plan; all or nothing, every failure listed at once with the closest line |
+| | `replace` | Literal or regex rename across files; dry run unless `--apply` |
+| Read and search | `read` | Whole file if small; else outline, a line range, or one declaration by `Class.method` |
+| | `find` | Ignore-aware search, paged, with a per-directory summary |
+| | `diff` | One row per changed file, or one file's unified diff |
+| Data | `json` | Query and edit JSON/JSONC (YAML/TOML read-only) keeping formatting; locale comparisons |
+| | `sql` | Read-only SQLite queries; tables with row counts |
+| Browser and images | `shot` | Inspect, compare and crop PNGs, or capture a URL in several themes and sizes |
+| | `page` | A live page's text, HTML, script result and console, after clicks |
+| | `serve` | Static server for fixtures on 127.0.0.1 |
+| Processes | `run` / `check` | Run a command with a deadline; show errors, keep the full log |
+| | `port` | Who listens on a port; `--kill` frees it |
+| Setup | `init`, `stats` | Starter config and agent instructions; local usage and failure statistics |
+
+Output is always bounded: results page by `--budget` (`--page N`, `--all`), and
+`run`/`check` print only the error lines and keep the full log on disk. Exit codes: 0
+success, 1 operation failure, 2 invalid input.
+
 ## Commands
 
 ### edit
+
+*Replaces:* Python/Node heredocs that read a file, assert the old text, replace it and
+write it back. Unlike those, a failed edit writes nothing, reports every failing edit
+with the closest matching line, and keeps LF/CRLF, BOM and encoding.
 
 Pass a raw patch (cheapest: no JSON escaping, unchanged context written once) or a
 JSON plan, on stdin or with `--file`. Input starting with `{` is a JSON plan,
@@ -107,6 +241,8 @@ formatting, even when the formatter exits unsuccessfully.
 
 ### replace
 
+*Replaces:* rename scripts over many files.
+
 ```sh
 bykit replace old new src '*.md'
 bykit replace 'foo(\d+)' 'bar${1}' src --regex --apply --max 100
@@ -119,6 +255,8 @@ more than `--max` matches (default 2000) refuses the entire operation. Paths and
 globs respect ignore rules. Binary and unsupported-encoding files are skipped.
 
 ### find
+
+*Replaces:* `grep -rn`/`rg` runs whose output fills the context.
 
 ```sh
 bykit find 'TODO|FIXME' src --glob '*.rs'
@@ -145,6 +283,8 @@ match; `--count` counts all matching lines. Binary NUL stops search; BOM UTF-16 
 
 ### diff
 
+*Replaces:* reading the whole `git diff` to learn what changed.
+
 ```sh
 bykit diff src
 bykit diff --staged
@@ -161,6 +301,9 @@ external diffs/textconv. Git errors/deadlines exit 1. NUL-delimited parsing supp
 spaces/tabs/renames; paths decode lossily as UTF-8.
 
 ### json
+
+*Replaces:* scripts that load JSON/YAML/TOML to print or change one value, and locale
+scripts that compare files, add a key to every language or hunt for unused keys.
 
 ```sh
 bykit json package.json scripts.build
@@ -200,6 +343,9 @@ order. JSONC writes discard comments and output strict JSON. YAML/TOML are read-
 
 ### check and run
 
+*Replaces:* `CMD 2>&1 | grep error | tail -50`, which hides the context of a failure
+and loses the rest.
+
 ```sh
 bykit check
 bykit check full --timeout 600
@@ -221,6 +367,8 @@ code. Failure summaries use stderr. Mandatory log/exit metadata takes precedence
 over very small budgets; JSON remains valid. Clipped diagnostics point to full log.
 
 ### read
+
+*Replaces:* `cat` of a large file, or `grep -n` + `sed -n` to cut one function out.
 
 ```sh
 bykit read src/main.rs
@@ -260,6 +408,8 @@ guidance are preserved. Repeated runs make no changes.
 
 ### shot
 
+*Replaces:* Playwright screenshot scripts, and PIL/numpy code to crop or diff images.
+
 Inspect, compare or crop PNG screenshots (`bykit shot a.png`, `--compare b.png --out
 diff.png`, `--crop x,y,w,h --out c.png`), or capture a page: when the first argument is
 an `http://`, `https://` or `file://` URL, `shot` drives an installed Edge, Chrome or
@@ -283,6 +433,9 @@ cannot load URL, selector not found, timed out.
 
 ### page
 
+*Replaces:* Playwright/CDP scripts that open a page to print its text, an element's
+HTML, an `evaluate` result or the console errors.
+
 ```sh
 bykit page http://127.0.0.1:5173/                       # title, URL and visible text
 bykit page http://127.0.0.1:5173/ --console             # console, exceptions, failed loads
@@ -304,6 +457,9 @@ throws, timed out.
 
 ### port
 
+*Replaces:* `Get-NetTCPConnection … | Stop-Process`, `netstat -ano | findstr`,
+`lsof -i :N` + `kill`.
+
 ```sh
 bykit port 5173
 bykit port 5173 --kill
@@ -317,6 +473,8 @@ localized state names do not matter) and `tasklist`; Linux reads `/proc`; macOS 
 `lsof` and `ps`. Every helper program has a 15-second deadline.
 
 ### serve
+
+*Replaces:* ad hoc Node or Python servers written to open a test fixture in a browser.
 
 ```sh
 bykit serve temp/fixture              # free port; the URL is the first line
@@ -333,6 +491,9 @@ for `--for SECONDS` and then prints the request count. It does not compile anyth
 point it at built output or plain files.
 
 ### stats
+
+*Shows:* how often each command ran, how much output it saved, and why edits failed,
+from a local log with no file contents, paths or arguments.
 
 ```sh
 bykit stats
@@ -399,8 +560,9 @@ multi-file commits are not crash-atomic filesystem transactions. Concurrent
 external writers and destructive formatters cannot be locked out by this CLI.
 
 Every parsed subcommand logs `{ts, cmd, cwdHash, exit, outChars, truncatedChars, ms, page}`
-unless `stats.enabled` is false. `ts` is Unix seconds; `ms` is elapsed milliseconds;
-`page` is the requested page number, `"all"`, or null for `run`/`check`.
+(plus `reason` for a failed `edit`) unless `stats.enabled` is false. `ts` is Unix
+seconds; `ms` is elapsed milliseconds; `page` is the requested page number, `"all"`, or
+null for `run`/`check`/`serve`.
 Help, version and argument parse errors are not logged.
 No file contents, paths, or arguments are logged. `cwdHash` is a stable FNV-1a
 directory identifier, not a cryptographic anonymity guarantee. Log location:
