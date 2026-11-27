@@ -54,7 +54,9 @@ pub fn run(port: u16, kill: bool) -> Result<String> {
     }
     let deadline = Instant::now() + Duration::from_secs(5);
     loop {
-        if listeners(port)?.is_empty() {
+        // While a killed process is torn down its fds close before its socket leaves
+        // LISTEN, so "in use by no visible process" here means "still closing".
+        if listeners(port).is_ok_and(|l| l.is_empty()) {
             lines.push(format!("port {port}: free"));
             return Ok(lines.join("\n"));
         }
