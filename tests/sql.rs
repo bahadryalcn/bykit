@@ -1,0 +1,93 @@
+use assert_cmd::cargo::cargo_bin_cmd;
+use libsqlite3_sys as ffi;
+use std::{ffi::CString, path::Path};
+use tempfile::tempdir;
+
+fn create(path: &Path, sql: &str) {
+    let name = CString::new(path.to_string_lossy().as_bytes()).unwrap();
+    let script = CString::new(sql).unwrap();
+    let mut db = std::ptr::null_mut();
+    // SAFETY: test-only setup with valid C strings; the handle is closed below.
+    unsafe {
+        assert_eq!(ffi::sqlite3_open(name.as_ptr(), &mut db), ffi::SQLITE_OK);
+        let code = ffi::sqlite3_exec(
+            db,
+            script.as_ptr(),
+            None,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+        );
+        ffi::sqlite3_close(db);
+        assert_eq!(code, ffi::SQLITE_OK);
+    }
+}
+
+fn bykit(args: &[&str]) -> (i32, String) {
+    let output = cargo_bin_cmd!("bykit").args(args).output().unwrap();
+    let text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    (output.status.code().unwrap_or(-1), text)
+}
+
+#[test]
+fn sql_lists_tables_shows_schema_queries_and_refuses_writes() {
+    let dir = tempdir().unwrap();
+    let db = dir.path().join("host.db");
+    create(
+        &db,
+        "CREATE TABLE notes (id INTEGER PRIMARY KEY, body TEXT, data BLOB);
+         INSERT INTO notes (body, data) VALUES ('first', x'0102'), ('line one
+line two', NULL);
+         CREATE VIEW recent AS SELECT body FROM notes;",
+    );
+    let path = db.to_string_lossy().into_owned();
+
+    let (code, text) = bykit(&["sql", &path]);
+    assert_eq!(code, 0, "{text}");
+    assert!(
+        text.starts_with("2 tables and views\nnotes  2 rows\nrecent (view)  2 rows"),
+        "{text}"
+    );
+
+    let (code, text) = bykit(&["sql", &path, "--schema", "notes"]);
+    assert_eq!(code, 0, "{text}");
+    assert!(
+        text.starts_with("CREATE TABLE notes (id INTEGER PRIMARY KEY, body TEXT, data BLOB);"),
+        "{text}"
+    );
+
+    let (code, text) = bykit(&["sql", &path, "select id, body, data from notes order by id"]);
+    assert_eq!(code, 0, "{text}");
+    assert!(
+        text.starts_with(
+            "id | body | data\n1 | first | <blob 2 bytes>\n2 | line one line two | NULL\n2 rows"
+        ),
+        "{text}"
+    );
+
+    for query in [
+        "delete from notes",
+        "select 1; select 2",
+        "select * from missing",
+    ] {
+        let (code, text) = bykit(&["sql", &path, query]);
+        assert_eq!(code, 2, "{query}: {text}");
+    }
+    let (_, text) = bykit(&["sql", &path, "drop table notes"]);
+    assert!(text.contains("read-only"), "{text}");
+    let (_, text) = bykit(&["sql", &path]);
+    assert!(text.contains("notes  2 rows"), "{text}");
+
+    let started = std::time::Instant::now();
+    let (code, text) = bykit(&[
+        "sql",
+        &path,
+        "with recursive c(x) as (select 1 union all select x + 1 from c) select count(*) from c",
+    ]);
+    assert_eq!(code, 1, "{text}");
+    assert!(text.contains("deadline"), "{text}");
+    assert!(started.elapsed() < std::time::Duration::from_secs(15));
+}

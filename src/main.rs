@@ -1,0 +1,570 @@
+mod config;
+mod data;
+mod diff;
+mod files;
+mod output;
+mod paging;
+mod process;
+mod read;
+mod search;
+mod shot;
+mod sql;
+mod stats;
+
+use clap::{Parser, Subcommand};
+use paging::{Body, Opts};
+use std::{
+    io::Read,
+    path::PathBuf,
+    time::{Duration, Instant},
+};
+
+type Result<T> = std::result::Result<T, Error>;
+#[derive(Debug)]
+struct Error {
+    message: String,
+    code: i32,
+}
+fn input(message: impl Into<String>) -> Error {
+    Error {
+        message: message.into(),
+        code: 2,
+    }
+}
+fn failed(message: impl Into<String>) -> Error {
+    Error {
+        message: message.into(),
+        code: 1,
+    }
+}
+impl From<std::io::Error> for Error {
+    fn from(value: std::io::Error) -> Self {
+        failed(value.to_string())
+    }
+}
+impl From<serde_json::Error> for Error {
+    fn from(value: serde_json::Error) -> Self {
+        input(value.to_string())
+    }
+}
+
+const EDIT_HELP: &str = r#"Plan (JSON on stdin or --file plan.json):
+  {"edits": [
+    {"path": "src/a.ts", "old": "exact text", "new": "replacement"},
+    {"path": "src/a.ts", "old": "x", "new": "y", "all": true},
+    {"path": "src/b.ts", "changes": [{"old": "a", "new": "b"}, {"old": "c", "new": "d"}]},
+    {"path": "src/a.ts", "from": "function start(", "to": "\n}\n", "new": "whole new block"},
+    {"path": "src/a.ts", "lines": "67:104", "new": "  return \"\";\n"},
+    {"path": "src/a.test.ts", "append": "it(\"new case\", ...);\n"},
+    {"path": "src/new.ts", "create": "whole file content"}
+  ]}
+`old` must match exactly once (unless "all"). `from`/`to` replace the block from the
+start of `from` through the end of `to` (first `to` after `from`; `from` must be unique),
+so a long block needs only its first and last lines. `lines` replaces lines A:B (1-based,
+inclusive, as `bykit read --lines` numbers them; later line edits in the same plan see the
+file as earlier edits left it). Each item of `changes` takes the same old/all, from/to or
+lines forms. Nothing is written unless every edit applies; every failing edit is reported
+at once, labelled "edit N" (or "edit N, change M"), with its line numbers or the closest
+line, so one corrected plan fixes them all. Line endings, BOM and encoding are kept.
+Code that contains a backslash sequence such as "\n" inside a string literal is written
+"\\n" in JSON; a miss says so when this is the cause. A plan file (--file) avoids shell
+escaping altogether.
+
+Passing the plan:
+  bash:        bykit edit <<'EOF'
+               {"edits": [...]}
+               EOF
+  PowerShell:  @'
+               {"edits": [...]}
+               '@ | bykit edit
+  any shell:   bykit edit --file plan.json"#;
+
+#[derive(Parser)]
+#[command(version, about = "Compact, safe file work for coding agents")]
+struct Cli {
+    /// Page size in characters
+    #[arg(long, global = true)]
+    budget: Option<usize>,
+    /// Show page N (1-based) of a long result
+    #[arg(long, global = true, value_name = "N", conflicts_with = "all")]
+    page: Option<usize>,
+    /// Print everything: no budget, no paging
+    #[arg(long, global = true)]
+    all: bool,
+    #[arg(long, global = true)]
+    json: bool,
+    #[command(subcommand)]
+    command: Command,
+}
+#[derive(Subcommand)]
+enum Command {
+    /// Summarize Git changes or show one unified diff
+    Diff {
+        paths: Vec<PathBuf>,
+        #[arg(long)]
+        file: Option<PathBuf>,
+        #[arg(long)]
+        staged: bool,
+    },
+    /// Query or edit structured data
+    #[command(
+        after_help = "Examples:\n  bykit json package.json scripts\n  bykit json en.json --missing-in de.json\n  bykit json src/locales --has \"Save\" --has \"Copy link\"   # which locale files hold each key\n  bykit json de.json --set '{\"Copy\": \"Kopieren\", \"Save\": \"Speichern\"}'\n  bykit json config.json --set server.port=8080 --set debug=true"
+    )]
+    Json {
+        file: PathBuf,
+        query: Option<String>,
+        #[arg(long)]
+        keys: bool,
+        /// `path=value` (repeatable), or a JSON object of root keys to add or replace
+        #[arg(long, conflicts_with_all = ["delete", "missing_in", "query", "keys"])]
+        set: Vec<String>,
+        #[arg(long, conflicts_with_all = ["missing_in", "query", "keys"])]
+        delete: Option<String>,
+        #[arg(long, conflicts_with_all = ["query", "keys"])]
+        missing_in: Option<PathBuf>,
+        /// Report which files hold each key (repeatable); FILE may be a directory
+        #[arg(long, conflicts_with_all = ["set", "delete", "missing_in", "query", "keys"])]
+        has: Vec<String>,
+    },
+    /// Run a configured check (default: changed)
+    Check {
+        name: Option<String>,
+        #[arg(long, default_value_t = 300)]
+        timeout: u64,
+    },
+    /// Run a command, saving full output to a log
+    Run {
+        #[arg(long, default_value_t = 300)]
+        timeout: u64,
+        #[arg(last = true, required = true)]
+        command: Vec<String>,
+    },
+    /// Apply an exact JSON edit plan, from stdin or --file
+    #[command(after_help = EDIT_HELP)]
+    Edit {
+        #[arg(long)]
+        file: Option<PathBuf>,
+    },
+    /// Preview replacements; writes only with --apply
+    #[command(
+        after_help = "Examples:\n  bykit replace oldName newName src            # literal, dry run\n  bykit replace '\\boldName\\b' newName --regex --apply\n  bykit replace 'v(\\d+)' 'version $1' docs --regex --apply"
+    )]
+    Replace {
+        pattern: String,
+        replacement: String,
+        paths: Vec<PathBuf>,
+        #[arg(long)]
+        regex: bool,
+        #[arg(long)]
+        apply: bool,
+        #[arg(long, default_value_t = 2000)]
+        max: usize,
+    },
+    /// Search regular expressions, respecting ignore files
+    #[command(
+        after_help = "Examples:\n  bykit find 'parseCommand|noteCard' host/engine.ts\n  bykit find useMemo src --glob '*.tsx' --glob '!*.test.*'\n  bykit find TODO --files          # matching files only\n  bykit find useMemo src --page 2  # next page; --all for everything"
+    )]
+    Find {
+        #[arg(required_unless_present = "pattern_flag")]
+        pattern: Option<String>,
+        paths: Vec<PathBuf>,
+        /// rg/grep habit: `-e PATTERN`; every positional is then a path.
+        #[arg(short = 'e', long = "pattern", hide = true)]
+        pattern_flag: Option<String>,
+        /// rg habit: `--path DIR`, same as a positional path.
+        #[arg(long = "path", hide = true)]
+        path_flag: Vec<PathBuf>,
+        #[arg(long)]
+        glob: Vec<String>,
+        #[arg(long = "type")]
+        types: Vec<String>,
+        #[arg(short = 'i', long)]
+        ignore_case: bool,
+        #[arg(long, conflicts_with = "literal")]
+        regex: bool,
+        #[arg(short = 'F', long)]
+        literal: bool,
+        #[arg(long, conflicts_with = "count")]
+        files: bool,
+        #[arg(long)]
+        count: bool,
+        /// Characters shown per matching line; long lines show a window around the match
+        #[arg(long, default_value_t = search::LINE_CHARS)]
+        chars: usize,
+    },
+    /// Query an SQLite database read-only (no query: tables with row counts)
+    #[command(after_help = "Examples:
+  bykit sql host.db                       # tables and views with row counts
+  bykit sql host.db --schema sessions     # CREATE statement(s)
+  bykit sql host.db 'select id, title from sessions order by rowid desc limit 5'")]
+    Sql {
+        /// SQLite database file (opened read-only)
+        database: PathBuf,
+        /// One read-only SQL statement; with --schema, a table name (optional)
+        query: Option<String>,
+        /// Print CREATE statements: all, or the table named as QUERY
+        #[arg(long)]
+        schema: bool,
+    },
+    /// Inspect, compare or crop a PNG screenshot
+    #[command(
+        after_help = "Examples:\n  bykit shot before.png                              # size, main colors, blank check\n  bykit shot before.png --compare after.png --out diff.png\n  bykit shot page.png --crop 0,0,400,300 --out header.png"
+    )]
+    Shot {
+        image: PathBuf,
+        #[arg(long, conflicts_with = "crop")]
+        compare: Option<PathBuf>,
+        /// x,y,width,height in pixels (not x1,y1,x2,y2), e.g. 560,400,120,36
+        #[arg(long)]
+        crop: Option<String>,
+        /// Where --crop writes, or where --compare writes the diff image
+        #[arg(long)]
+        out: Option<PathBuf>,
+        /// Per-channel difference ignored by --compare (0-255)
+        #[arg(long, default_value_t = 8)]
+        tolerance: u8,
+    },
+    /// Read source, a line range, an outline or a declaration
+    #[command(
+        after_help = "Examples:\n  bykit read host/engine.ts --outline\n  bykit read host/engine.ts --symbol parseCommand\n  bykit read host/engine.ts --lines 200:270\n  bykit read host/engine.ts --page 3\n  bykit read dist/chunk.js --around 'tn=e=>' --chars 200   # minified or very long lines"
+    )]
+    Read {
+        path: PathBuf,
+        #[arg(long, conflicts_with_all = ["symbol", "outline"])]
+        lines: Option<String>,
+        #[arg(long, conflicts_with = "outline")]
+        symbol: Option<String>,
+        #[arg(long)]
+        outline: bool,
+        /// Show the text around each occurrence (for minified or very long lines)
+        #[arg(long, conflicts_with_all = ["lines", "symbol", "outline"])]
+        around: Option<String>,
+        /// Characters shown on each side of an --around match
+        #[arg(long, default_value_t = 300, requires = "around")]
+        chars: usize,
+    },
+    /// Add starter configuration and instructions, idempotently
+    Init,
+    /// Summarize local invocation statistics
+    Stats {
+        #[arg(long)]
+        since: Option<String>,
+    },
+}
+impl Command {
+    fn name(&self) -> &'static str {
+        match self {
+            Self::Diff { .. } => "diff",
+            Self::Json { .. } => "json",
+            Self::Check { .. } => "check",
+            Self::Run { .. } => "run",
+            Self::Edit { .. } => "edit",
+            Self::Replace { .. } => "replace",
+            Self::Find { .. } => "find",
+            Self::Read { .. } => "read",
+            Self::Init => "init",
+            Self::Stats { .. } => "stats",
+            Self::Sql { .. } => "sql",
+            Self::Shot { .. } => "shot",
+        }
+    }
+}
+
+const SCAN_DEADLINE: Duration = Duration::from_secs(2);
+
+// Tests shorten the find scan deadline through this variable; it is not a user setting.
+fn scan_deadline() -> Duration {
+    std::env::var("BYKIT_SCAN_DEADLINE_MS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .map(Duration::from_millis)
+        .unwrap_or(SCAN_DEADLINE)
+}
+
+fn run(cli: &Cli, config: &config::Config, opts: &Opts) -> Result<Body> {
+    let budget = opts.budget;
+    if cli.page.is_some() && matches!(cli.command, Command::Run { .. } | Command::Check { .. }) {
+        return Err(input(
+            "run/check output is not paged; use --all for the full output",
+        ));
+    }
+    match &cli.command {
+        Command::Diff {
+            paths,
+            file,
+            staged,
+        } => diff::run(paths, file.as_deref(), *staged).map(|text| {
+            let changed = text.lines().count().saturating_sub(1);
+            let mut body = Body::text(text);
+            if file.is_none() {
+                body.summary = Some(format!("{changed} changed files"));
+            }
+            body
+        }),
+        Command::Json {
+            file,
+            query,
+            keys,
+            set,
+            delete,
+            missing_in,
+            has,
+        } if !has.is_empty() => data::has(file, has).map(Body::text),
+        Command::Json {
+            file,
+            query,
+            keys,
+            set,
+            delete,
+            missing_in,
+            ..
+        } => data::run(
+            file,
+            query.as_deref(),
+            *keys,
+            set,
+            delete.as_deref(),
+            missing_in.as_deref(),
+        )
+        .map(Body::text),
+        Command::Check { name, timeout } => {
+            let name = name.as_deref().unwrap_or("changed");
+            let command = config
+                .checks
+                .get(name)
+                .ok_or_else(|| input(format!("unknown check: {name}")))?;
+            process::run(command, *timeout, budget, cli.all).map(Body::text)
+        }
+        Command::Run { command, timeout } => {
+            process::run(command, *timeout, budget, cli.all).map(Body::text)
+        }
+        Command::Edit { file } => {
+            let plan = if let Some(path) = file {
+                std::fs::read_to_string(path)?
+            } else {
+                let mut plan = String::new();
+                std::io::stdin().read_to_string(&mut plan)?;
+                plan
+            };
+            files::edit(&plan, config).map(Body::text)
+        }
+        Command::Replace {
+            pattern,
+            replacement,
+            paths,
+            regex,
+            apply,
+            max,
+        } => search::replace(pattern, replacement, paths, *regex, *apply, *max),
+        Command::Find {
+            pattern,
+            paths,
+            pattern_flag,
+            path_flag,
+            glob,
+            types,
+            ignore_case,
+            literal,
+            files,
+            count,
+            chars,
+            ..
+        } => {
+            let (pattern, mut paths) = match pattern_flag {
+                Some(flag) => {
+                    let mut all: Vec<PathBuf> = pattern.iter().map(PathBuf::from).collect();
+                    all.extend(paths.iter().cloned());
+                    (flag.as_str(), all)
+                }
+                None => (pattern.as_deref().unwrap_or_default(), paths.clone()),
+            };
+            paths.extend(path_flag.iter().cloned());
+            search::find(
+                pattern,
+                &paths,
+                glob,
+                types,
+                *ignore_case,
+                *literal,
+                *files,
+                *count,
+                *chars,
+                (!cli.all).then(scan_deadline),
+            )
+        }
+        Command::Read {
+            path,
+            around: Some(needle),
+            chars,
+            ..
+        } => read::around(path, needle, *chars).map(Body::text),
+        Command::Read {
+            path,
+            lines,
+            symbol,
+            outline,
+            ..
+        } => read::read(path, lines.as_deref(), symbol.as_deref(), *outline, opts),
+        Command::Init => config::init().map(Body::text),
+        Command::Sql {
+            database,
+            query,
+            schema,
+        } => sql::run(database, query.as_deref(), *schema).map(Body::text),
+        Command::Shot {
+            image,
+            compare,
+            crop,
+            out,
+            tolerance,
+        } => shot::run(
+            image,
+            compare.as_deref(),
+            crop.as_deref(),
+            out.as_deref(),
+            *tolerance,
+        )
+        .map(Body::text),
+        Command::Stats { since } => stats::summary(since.as_deref(), cli.json).map(Body::text),
+    }
+}
+
+fn main() {
+    let start = Instant::now();
+    let cli = match Cli::try_parse() {
+        Ok(cli) => cli,
+        Err(error) => {
+            let code = if error.use_stderr() { 2 } else { 0 };
+            let args: Vec<String> = std::env::args().collect();
+            let json = args.iter().any(|arg| arg == "--json");
+            let config = config::load().unwrap_or(config::Config {
+                budget: 4000,
+                stats_enabled: true,
+                ..Default::default()
+            });
+            let budget = args
+                .iter()
+                .position(|arg| arg == "--budget")
+                .and_then(|i| args.get(i + 1))
+                .and_then(|s| s.parse().ok())
+                .or_else(|| {
+                    args.iter()
+                        .find_map(|arg| arg.strip_prefix("--budget=").and_then(|s| s.parse().ok()))
+                })
+                .unwrap_or(config.budget);
+            let rendered = paging::render_plain(&error.to_string(), budget, json);
+            output::print(&rendered.text, code);
+            std::process::exit(code);
+        }
+    };
+    let loaded = config::load();
+    let (budget, enabled) = loaded
+        .as_ref()
+        .map(|c| (cli.budget.unwrap_or(c.budget), c.stats_enabled))
+        .unwrap_or((cli.budget.unwrap_or(4000), true));
+    let opts = Opts {
+        budget,
+        json: cli.json,
+        page: cli.page,
+        all: cli.all,
+    };
+    let result = loaded.and_then(|c| {
+        let mut body = match run(&cli, &c, &opts) {
+            Ok(body) if body.text.is_empty() => match &cli.command {
+                Command::Find { .. } => Body::text("no matches"),
+                Command::Json {
+                    missing_in: Some(_),
+                    ..
+                } => Body::text("0 missing"),
+                Command::Json { keys: true, .. } => Body::text("0 keys"),
+                Command::Diff { .. } => Body::text("no changes"),
+                Command::Edit { .. } => Body::text("0 files"),
+                Command::Read { outline: true, .. } => Body::text("0 declarations"),
+                Command::Read { .. } => Body::text("0 lines"),
+                _ => body,
+            },
+            Ok(body) => body,
+            Err(mut error) => {
+                if !c.warning.is_empty() {
+                    error.message = format!("{}\n{}", c.warning, error.message);
+                }
+                return Err(error);
+            }
+        };
+        if !c.warning.is_empty() {
+            body.text = format!("{}\n{}", c.warning, body.text);
+        }
+        Ok(body)
+    });
+    let command_output = matches!(cli.command, Command::Run { .. } | Command::Check { .. });
+    let (body, code, failed) = match result {
+        Ok(body) => {
+            let code = i32::from(
+                matches!(cli.command, Command::Find { .. })
+                    && body.text.lines().last() == Some("no matches"),
+            );
+            (body, code, false)
+        }
+        Err(e) => (
+            Body::text(if command_output {
+                e.message
+            } else {
+                format!("error: {}", e.message)
+            }),
+            e.code,
+            true,
+        ),
+    };
+    let everything = if cli.all { usize::MAX } else { budget };
+    let rendered = if command_output {
+        let text = if cli.all && !cli.json {
+            format!(
+                "{}\n{}",
+                paging::approx_chars(body.text.chars().count()),
+                body.text
+            )
+        } else {
+            body.text
+        };
+        output::render_command(&text, everything, cli.json)
+    } else if failed {
+        paging::render_plain(&body.text, everything, cli.json)
+    } else {
+        match paging::render(&body, &opts) {
+            Ok(rendered) => rendered,
+            Err(message) => {
+                output::print(&format!("error: {message}"), 2);
+                stats::log(
+                    cli.command.name(),
+                    2,
+                    message.chars().count() + 8,
+                    0,
+                    start.elapsed(),
+                    enabled,
+                    page_log(&cli),
+                );
+                std::process::exit(2);
+            }
+        }
+    };
+    output::print(&rendered.text, code);
+    stats::log(
+        cli.command.name(),
+        code,
+        rendered.chars,
+        rendered.saved,
+        start.elapsed(),
+        enabled,
+        page_log(&cli),
+    );
+    std::process::exit(code);
+}
+
+// Which page an agent asked for; null for commands whose output never pages.
+fn page_log(cli: &Cli) -> Option<serde_json::Value> {
+    match cli.command {
+        Command::Run { .. } | Command::Check { .. } => None,
+        _ if cli.all => Some("all".into()),
+        _ => Some(cli.page.unwrap_or(1).into()),
+    }
+}

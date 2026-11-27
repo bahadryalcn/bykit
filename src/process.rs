@@ -1,0 +1,340 @@
+use crate::{failed, files::formatter_program, input, Error, Result};
+use std::{
+    fs,
+    io::{Read, Seek, SeekFrom},
+    process::{Command, Stdio},
+    time::{Duration, Instant},
+};
+
+pub struct Captured {
+    pub text: String,
+}
+
+// Redirect to disk: large output cannot fill a pipe or consume unbounded RAM while running.
+pub fn capture(args: &[String], timeout: u64, log: &std::fs::File) -> Result<i32> {
+    capture_streams(args, timeout, log, log)
+}
+
+fn capture_streams(
+    args: &[String],
+    timeout: u64,
+    stdout: &std::fs::File,
+    stderr: &std::fs::File,
+) -> Result<i32> {
+    let program = args
+        .first()
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| input("empty command"))?;
+    if timeout == 0 {
+        return Err(input("timeout must be positive seconds"));
+    }
+    let mut command = Command::new(formatter_program(program));
+    command
+        .args(&args[1..])
+        .stdin(Stdio::null())
+        .stdout(stdout.try_clone()?)
+        .stderr(stderr.try_clone()?);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(0x08000000);
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        command.process_group(0);
+    }
+    let mut child = command
+        .spawn()
+        .map_err(|e| failed(format!("{program}: {e}")))?;
+    let start = Instant::now();
+    loop {
+        if let Some(status) = child.try_wait()? {
+            return Ok(status.code().unwrap_or(1));
+        }
+        if start.elapsed() >= Duration::from_secs(timeout) {
+            #[cfg(windows)]
+            {
+                use std::os::windows::process::CommandExt;
+                let _ = Command::new("taskkill")
+                    .args(["/PID", &child.id().to_string(), "/T", "/F"])
+                    .creation_flags(0x08000000)
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .status();
+            }
+            #[cfg(unix)]
+            {
+                // Child owns this process group, so descendants share its deadline.
+                unsafe {
+                    libc::kill(-(child.id() as i32), libc::SIGKILL);
+                }
+            }
+            let _ = child.kill();
+            let _ = child.wait();
+            return Ok(124);
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+pub fn git(args: &[String]) -> Result<Captured> {
+    let mut log = tempfile::tempfile()?;
+    let mut errors = tempfile::tempfile()?;
+    let mut command = vec![
+        "git".into(),
+        "--no-pager".into(),
+        "-c".into(),
+        "core.quotepath=false".into(),
+    ];
+    command.extend_from_slice(args);
+    let code = capture_streams(&command, 30, &log, &errors)?;
+    log.seek(SeekFrom::Start(0))?;
+    let mut bytes = Vec::new();
+    log.read_to_end(&mut bytes)?;
+    let text = String::from_utf8_lossy(&bytes).into_owned();
+    if code != 0 {
+        errors.seek(SeekFrom::Start(0))?;
+        let mut bytes = Vec::new();
+        errors.read_to_end(&mut bytes)?;
+        return Err(failed(format!(
+            "git exit {code}: {}",
+            String::from_utf8_lossy(&bytes)
+        )));
+    }
+    Ok(Captured { text })
+}
+
+pub fn run(args: &[String], timeout: u64, budget: usize, all: bool) -> Result<String> {
+    let directory = if cfg!(windows) {
+        std::env::var_os("LOCALAPPDATA").map(std::path::PathBuf::from)
+    } else {
+        std::env::var_os("XDG_STATE_HOME").map(std::path::PathBuf::from)
+    }
+    .unwrap_or_else(std::env::temp_dir)
+    .join("bykit/logs");
+    fs::create_dir_all(&directory)?;
+    let log = tempfile::Builder::new()
+        .prefix("run-")
+        .suffix(".log")
+        .tempfile_in(directory)?;
+    let code = capture(args, timeout, log.as_file())?;
+    let (_, path) = log.keep().map_err(|e| failed(e.to_string()))?;
+    if all {
+        let mut whole = String::from_utf8_lossy(&fs::read(&path)?).into_owned();
+        if !whole.is_empty() && !whole.ends_with('\n') {
+            whole.push('\n');
+        }
+        return finish(whole, &path, code);
+    }
+    use std::io::BufRead;
+    // The last lines carry the summary ("3 failed, 120 passed"), so they are always kept.
+    let mut tail: std::collections::VecDeque<String> = std::collections::VecDeque::new();
+    let mut total: usize = 0;
+    for line in std::io::BufReader::new(fs::File::open(&path)?).split(b'\n') {
+        let line: String = String::from_utf8_lossy(&line?).chars().take(200).collect();
+        total += 1;
+        tail.push_back(line);
+        if tail.len() > TAIL_LINES {
+            tail.pop_front();
+        }
+    }
+    while tail.back().is_some_and(|l| l.trim().is_empty()) {
+        tail.pop_back();
+    }
+    let tail_start = total.saturating_sub(TAIL_LINES);
+    let tail_text: String = tail.iter().map(|l| format!("{l}\n")).collect();
+    // Collect context around each hit, strong hits and weak hits apart, so a real failure
+    // in the middle of a long log is never crowded out by incidental mentions. Hits that
+    // differ only in digits ("case 17 failed", "case 18 failed") are counted, not repeated.
+    struct Block {
+        lines: Vec<(usize, String)>,
+        hit: usize,
+        similar: usize,
+    }
+    let mut blocks: [Vec<Block>; 2] = [Vec::new(), Vec::new()];
+    let mut seen: [std::collections::HashMap<String, usize>; 2] = Default::default();
+    let mut previous: std::collections::VecDeque<(usize, String)> =
+        std::collections::VecDeque::new();
+    let mut open: Option<(usize, usize)> = None; // (tier, lines still to follow)
+    for (index, line) in std::io::BufReader::new(fs::File::open(&path)?)
+        .split(b'\n')
+        .enumerate()
+    {
+        if index >= tail_start {
+            break;
+        }
+        let line: String = String::from_utf8_lossy(&line?).chars().take(300).collect();
+        let tier = hit_tier(&line);
+        if let Some(tier) = tier {
+            let key: String = line.chars().filter(|c| !c.is_ascii_digit()).collect();
+            if let Some(&first) = seen[tier].get(&key) {
+                blocks[tier][first].similar += 1;
+                open = None;
+            } else if blocks[tier].len() < MAX_BLOCKS {
+                seen[tier].insert(key, blocks[tier].len());
+                let mut lines: Vec<(usize, String)> = previous.drain(..).collect();
+                lines.push((index, line.clone()));
+                blocks[tier].push(Block {
+                    lines,
+                    hit: index,
+                    similar: 0,
+                });
+                open = Some((tier, if tier == 0 { 6 } else { 2 }));
+            } else {
+                open = None;
+            }
+        } else if let Some((tier, left)) = open {
+            if let Some(block) = blocks[tier].last_mut() {
+                block.lines.push((index, line.clone()));
+            }
+            open = (left > 1).then_some((tier, left - 1));
+        }
+        if tier.is_none() && open.is_none() {
+            previous.push_back((index, line));
+            if previous.len() > 2 {
+                previous.pop_front();
+            }
+        } else if tier.is_some() {
+            previous.clear();
+        }
+    }
+    let limit =
+        budget.saturating_sub(path.to_string_lossy().len() + 180 + tail_text.chars().count());
+    let mut chosen = std::collections::BTreeMap::new();
+    let mut used = 0;
+    let mut dropped = false;
+    let line_of = |block: &Block, index: usize, line: &str| {
+        if index == block.hit && block.similar > 0 {
+            format!("{line}  (×{} similar)", block.similar + 1)
+        } else {
+            line.to_owned()
+        }
+    };
+    for (tier, list) in blocks.iter().enumerate() {
+        // Weak mentions may only use what strong hits left, and at most a quarter of the
+        // budget when there are strong hits at all.
+        let cap = if tier == 1 && !blocks[0].is_empty() {
+            used + limit / 4
+        } else {
+            limit
+        };
+        for block in list {
+            let mut lines: Vec<(usize, String)> = block
+                .lines
+                .iter()
+                .filter(|(index, _)| !chosen.contains_key(index))
+                .map(|(index, line)| (*index, line_of(block, *index, line)))
+                .collect();
+            let cost = |lines: &[(usize, String)]| -> usize {
+                lines.iter().map(|(_, l)| l.chars().count() + 1).sum()
+            };
+            if used + cost(&lines) > cap.min(limit) {
+                // A strong hit too big with its context still shows its own line.
+                lines.retain(|(index, _)| tier == 0 && *index == block.hit);
+                dropped = true;
+                if lines.is_empty() || used + cost(&lines) > limit {
+                    continue;
+                }
+            }
+            used += cost(&lines);
+            chosen.extend(lines);
+        }
+    }
+    let mut selected = String::new();
+    let mut last: Option<usize> = None;
+    for (index, line) in chosen {
+        if last.is_some_and(|last| index > last + 1) {
+            selected.push_str("…\n");
+        }
+        selected.push_str(&line);
+        selected.push('\n');
+        last = Some(index);
+    }
+    if dropped && !selected.is_empty() {
+        selected.push_str("… more (see full log)\n");
+    }
+    if !selected.is_empty() && !tail_text.is_empty() {
+        selected.push_str("… last lines:\n");
+    }
+    selected.push_str(&tail_text);
+    finish(selected, &path, code)
+}
+
+fn finish(selected: String, path: &std::path::Path, code: i32) -> Result<String> {
+    let footer = format!(
+        "log: {}\nexit: {code}{}",
+        crate::files::display(path),
+        if code == 124 {
+            " (deadline exceeded)"
+        } else {
+            ""
+        }
+    );
+    let text = format!("{selected}{footer}");
+    if code == 0 {
+        Ok(text)
+    } else {
+        Err(Error {
+            message: text,
+            code,
+        })
+    }
+}
+
+const TAIL_LINES: usize = 8;
+const MAX_BLOCKS: usize = 400;
+
+/// 0 = a line that states a failure; 1 = a line that only mentions one; None = neither.
+fn hit_tier(line: &str) -> Option<usize> {
+    use regex::Regex;
+    use std::sync::OnceLock;
+    static PASSING: OnceLock<Regex> = OnceLock::new();
+    static STRONG: OnceLock<Regex> = OnceLock::new();
+    static STRONG_CASED: OnceLock<Regex> = OnceLock::new();
+    static WEAK: OnceLock<Regex> = OnceLock::new();
+    static ZERO: OnceLock<Regex> = OnceLock::new();
+    // A passing test line never counts, whatever its name says ("handles error path").
+    let passing = PASSING.get_or_init(|| {
+        Regex::new(r"^\s*(?:ok\s|✔|✓|√|PASS\b)|\.\.\.\s*ok\s*$").expect("passing pattern")
+    });
+    if passing.is_match(line) {
+        return None;
+    }
+    let strong = STRONG.get_or_init(|| {
+        Regex::new(concat!(
+            r#"(?i)above baseline|"exitCode":\s*[1-9]|"success":\s*false|"ok":\s*false"#,
+            r#"|"status":\s*"(?:failed|failure|error)"|error TS\d+|error\[E\d+\]|panicked at"#,
+            r#"|^\s*(?:error|fatal)(?:\[|:)|✖|✗|exit(?:ed with)? code [1-9]"#,
+            r#"|command failed|deadline exceeded|timed out|\(baseline \d+|error: test failed"#,
+            r#"|^\s*not ok\b|ℹ fail [1-9]|^\s*failures:\s*$"#,
+            // A nonzero count of failures; the optional word is a known qualifier only, so
+            // "case 1 handles error" or "1328 baselined errors" is not a count of failures.
+            r#"|\b[1-9]\d*\s+(?:(?:type|test|tests|new|lint|build|compile|suites?)\s+)?(?:regressions?|failed|failures?|errors?|increases)\b"#,
+        ))
+        .expect("strong pattern")
+    });
+    // Case matters for these: "FAIL"/"FAILED" markers and exception names.
+    let strong_cased = STRONG_CASED.get_or_init(|| {
+        Regex::new(concat!(
+            r"\bFAIL(?:ED)?\b|^(?:FAIL|ERROR): |Traceback \(most recent call last\)",
+            r"|^\s*(?:Uncaught\s+)?[\w.]*(?:Error|Exception)(?:\s*\[\w+\])?:\s",
+        ))
+        .expect("cased strong pattern")
+    });
+    if strong.is_match(line) || strong_cased.is_match(line) {
+        return Some(0);
+    }
+    let weak = WEAK.get_or_init(|| {
+        Regex::new(r"(?i)\b(?:error|errors|fail|failed|failure|failures)\b").expect("weak pattern")
+    });
+    let zero = ZERO.get_or_init(|| {
+        Regex::new(concat!(
+            r"(?i)\b0\s+(?:\w+\s+)?(?:errors?|failed|failures?|regressions?)\b",
+            r"|\bno (?:new )?(?:errors|failures|findings)\b",
+            r"|\berror (?:handling|messages?|codes?|states?|boundar(?:y|ies)|paths?)\b",
+        ))
+        .expect("zero pattern")
+    });
+    (weak.is_match(line) && !zero.is_match(line)).then_some(1)
+}

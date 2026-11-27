@@ -1,0 +1,980 @@
+use assert_cmd::{cargo::cargo_bin_cmd, Command};
+use serde_json::{json, Value};
+use std::{fs, path::Path};
+use tempfile::{tempdir, TempDir};
+
+struct Sandbox {
+    root: TempDir,
+    home: TempDir,
+}
+
+#[test]
+fn empty_results_are_explicit() {
+    let s = Sandbox::new();
+    s.write("a.json", "{}");
+    s.write("empty.txt", "");
+    for flags in [vec![], vec!["--files"], vec!["--count"]] {
+        s.cmd()
+            .args(["find", "absent", "empty.txt"])
+            .args(flags)
+            .assert()
+            .code(1)
+            .stderr("no matches\n");
+    }
+    for (args, expected) in [
+        (
+            vec!["json", "a.json", "--missing-in", "a.json"],
+            "0 missing\n",
+        ),
+        (vec!["json", "a.json", "--keys"], "0 keys\n"),
+        (vec!["replace", "absent", "new", "empty.txt"], "0 matches\n"),
+        (vec!["read", "empty.txt"], "0 lines\n"),
+        (vec!["read", "empty.txt", "--outline"], "0 declarations\n"),
+    ] {
+        s.cmd().args(args).assert().success().stdout(expected);
+    }
+    s.edit(json!({"edits":[]}))
+        .assert()
+        .success()
+        .stdout("0 files\n");
+}
+
+#[test]
+fn displayed_search_paths_use_slashes() {
+    let s = Sandbox::new();
+    fs::create_dir_all(s.path().join("src/app")).unwrap();
+    s.write("src/app/a.txt", "needle\n");
+    for flag in ["--files", "--count"] {
+        let output = s
+            .cmd()
+            .args(["find", "needle", "src", flag])
+            .assert()
+            .success()
+            .get_output()
+            .stdout
+            .clone();
+        let text = String::from_utf8(output).unwrap();
+        assert!(text.contains("src/app/a.txt"));
+        assert!(!text.contains('\\'));
+    }
+}
+impl Sandbox {
+    fn new() -> Self {
+        Self {
+            root: tempdir().unwrap(),
+            home: tempdir().unwrap(),
+        }
+    }
+    fn path(&self) -> &Path {
+        self.root.path()
+    }
+    fn write(&self, path: &str, value: impl AsRef<[u8]>) {
+        fs::write(self.path().join(path), value).unwrap();
+    }
+    fn cmd(&self) -> Command {
+        let mut cmd = cargo_bin_cmd!("bykit");
+        cmd.current_dir(self.path())
+            .env("APPDATA", self.home.path())
+            .env("LOCALAPPDATA", self.home.path())
+            .env("XDG_CONFIG_HOME", self.home.path())
+            .env("XDG_STATE_HOME", self.home.path())
+            .env("HOME", self.home.path());
+        cmd
+    }
+    fn edit(&self, plan: Value) -> Command {
+        let mut cmd = self.cmd();
+        cmd.arg("edit").write_stdin(plan.to_string());
+        cmd
+    }
+}
+
+#[test]
+fn edit_many_sequential_create_and_line_summary() {
+    let s = Sandbox::new();
+    s.write("a.txt", "one\ntwo\n");
+    let output = s.edit(json!({"edits":[{"path":"a.txt","old":"one","new":"new"},{"path":"a.txt","old":"new","new":"done"},{"path":"b.txt","create":"created\n"}]})).assert().success().get_output().stdout.clone();
+    assert!(String::from_utf8(output)
+        .unwrap()
+        .contains("a.txt  +1 -1 lines"));
+    assert_eq!(
+        fs::read_to_string(s.path().join("a.txt")).unwrap(),
+        "done\ntwo\n"
+    );
+    assert_eq!(
+        fs::read_to_string(s.path().join("b.txt")).unwrap(),
+        "created\n"
+    );
+}
+
+#[test]
+fn edit_preserves_crlf_and_bom_but_compares_lf() {
+    let s = Sandbox::new();
+    s.write("a.txt", b"\xef\xbb\xbfalpha\r\nbeta\r\n");
+    s.edit(json!({"edits":[{"path":"a.txt","old":"alpha\nbeta","new":"gamma\ndelta"}]}))
+        .assert()
+        .success();
+    assert_eq!(
+        fs::read(s.path().join("a.txt")).unwrap(),
+        b"\xef\xbb\xbfgamma\r\ndelta\r\n"
+    );
+    s.edit(json!({"edits":[{"path":"a.txt","create":"over\nwrite\n","overwrite":true}]}))
+        .assert()
+        .success();
+    assert_eq!(
+        fs::read(s.path().join("a.txt")).unwrap(),
+        b"\xef\xbb\xbfover\r\nwrite\r\n"
+    );
+}
+
+#[test]
+fn edit_grouped_changes_per_path_are_all_or_nothing() {
+    let s = Sandbox::new();
+    s.write("a.txt", "one\ntwo\nthree\n");
+    s.edit(json!({"edits":[{"path":"a.txt","changes":[
+        {"old":"one","new":"1"},{"old":"three","new":"3"}]}]}))
+        .assert()
+        .success();
+    assert_eq!(
+        fs::read_to_string(s.path().join("a.txt")).unwrap(),
+        "1\ntwo\n3\n"
+    );
+    s.edit(json!({"edits":[{"path":"a.txt","changes":[
+        {"old":"two","new":"2"},{"old":"absent","new":"x"}]}]}))
+        .assert()
+        .code(2);
+    assert_eq!(
+        fs::read_to_string(s.path().join("a.txt")).unwrap(),
+        "1\ntwo\n3\n"
+    );
+    s.edit(json!({"edits":[{"path":"a.txt","old":"1","new":"x","changes":[]}]}))
+        .assert()
+        .code(2);
+}
+
+#[test]
+fn edit_block_between_anchors_and_append_keep_crlf() {
+    let s = Sandbox::new();
+    s.write(
+        "a.ts",
+        "head\r\nfunction f() {\r\n  old();\r\n}\r\ntail\r\n",
+    );
+    s.edit(json!({"edits":[
+        {"path":"a.ts","from":"function f() {","to":"\n}\n","new":"function f() {\n  fresh();\n}\n"},
+        {"path":"a.ts","append":"added\n"}]}))
+        .assert()
+        .success();
+    assert_eq!(
+        fs::read_to_string(s.path().join("a.ts")).unwrap(),
+        "head\r\nfunction f() {\r\n  fresh();\r\n}\r\ntail\r\nadded\r\n"
+    );
+    s.write("b.txt", "x");
+    s.edit(json!({"edits":[{"path":"b.txt","append":"y"}]}))
+        .assert()
+        .success();
+    assert_eq!(fs::read_to_string(s.path().join("b.txt")).unwrap(), "x\ny");
+    for (plan, message) in [
+        (
+            json!({"path":"a.ts","from":"absent","to":"}","new":""}),
+            "from matched 0 times",
+        ),
+        (
+            json!({"path":"a.ts","from":"tail","to":"head","new":""}),
+            "to not found after from",
+        ),
+        (
+            json!({"path":"a.ts","from":"tail","new":""}),
+            "needs from, to and new",
+        ),
+        (
+            json!({"path":"a.ts","append":"z","old":"tail"}),
+            "append cannot include",
+        ),
+    ] {
+        let output = s.edit(json!({"edits":[plan]})).output().unwrap();
+        assert_eq!(output.status.code(), Some(2));
+        assert!(
+            String::from_utf8_lossy(&output.stderr).contains(message)
+                || String::from_utf8_lossy(&output.stdout).contains(message),
+            "{message}: {output:?}"
+        );
+    }
+}
+
+#[test]
+fn edit_lines_replaces_an_inclusive_range_and_keeps_crlf() {
+    let s = Sandbox::new();
+    s.write("a.ts", "one\r\ntwo\r\nthree\r\nfour\r\n");
+    s.edit(json!({"edits":[{"path":"a.ts","lines":"2:3","new":"TWO-THREE"}]}))
+        .assert()
+        .success();
+    assert_eq!(
+        fs::read_to_string(s.path().join("a.ts")).unwrap(),
+        "one\r\nTWO-THREE\r\nfour\r\n"
+    );
+    s.edit(json!({"edits":[{"path":"a.ts","lines":"3-3","new":""}]}))
+        .assert()
+        .success();
+    assert_eq!(
+        fs::read_to_string(s.path().join("a.ts")).unwrap(),
+        "one\r\nTWO-THREE\r\n"
+    );
+    for (range, message) in [
+        ("2:9", "outside the file's 2 lines"),
+        ("x", "lines expects"),
+    ] {
+        let output = s
+            .edit(json!({"edits":[{"path":"a.ts","lines":range,"new":"z"}]}))
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(2));
+        assert!(String::from_utf8_lossy(&output.stderr).contains(message));
+    }
+}
+
+#[test]
+fn edit_misses_explain_escaping_and_where_the_anchor_diverges() {
+    let s = Sandbox::new();
+    s.write(
+        "a.ts",
+        "function f() {\n  return parts.join(\"\\n\");\n}\nconst x = 1;\n",
+    );
+    let stderr = |plan: serde_json::Value| {
+        let output = s.edit(plan).output().unwrap();
+        assert_eq!(output.status.code(), Some(2));
+        String::from_utf8_lossy(&output.stderr).into_owned()
+    };
+    // A real line break where the file holds the two characters backslash and n.
+    let text = stderr(json!({"edits":[{"path":"a.ts","old":"join(\"\n\")","new":"x"}]}));
+    assert!(text.contains("literal \\n"), "{text}");
+    let text = stderr(
+        json!({"edits":[{"path":"a.ts","from":"function f() {","to":"join(\"\n\");","new":""}]}),
+    );
+    assert!(
+        text.contains("from is at line 1") && text.contains("literal \\n"),
+        "{text}"
+    );
+    let text =
+        stderr(json!({"edits":[{"path":"a.ts","old":"function f() {\n  return other;","new":""}]}));
+    assert!(
+        text.contains("first line found at line 1, but anchor line 2 differs"),
+        "{text}"
+    );
+    let text = stderr(json!({"edits":[{"path":"a.ts","old":"    const x = 1;","new":""}]}));
+    assert!(text.contains("differs only in indentation"), "{text}");
+}
+
+#[test]
+fn find_shows_the_match_inside_a_long_line() {
+    let s = Sandbox::new();
+    s.write(
+        "min.js",
+        format!("{}target(){}\n", "a".repeat(500), "b".repeat(500)),
+    );
+    let output = s.cmd().args(["find", "target", "min.js"]).output().unwrap();
+    let text = String::from_utf8(output.stdout).unwrap();
+    let line = text.lines().nth(1).unwrap();
+    // A third of the 200-char window comes before the match.
+    assert!(line.starts_with("  1: (col 435) …"), "{line}");
+    assert!(line.contains("target()"), "{line}");
+    assert!(text.contains("--chars N widens it"), "{text}");
+    let output = s
+        .cmd()
+        .args(["find", "target", "min.js", "--chars", "900"])
+        .output()
+        .unwrap();
+    let line = String::from_utf8(output.stdout).unwrap();
+    // The match now fits in the wider window, so the line shows from its start.
+    assert!(
+        line.contains(&format!("{}target(){}…", "a".repeat(500), "b".repeat(392))),
+        "{line}"
+    );
+}
+
+#[test]
+fn edit_missing_ambiguous_and_all() {
+    let s = Sandbox::new();
+    s.write("a", "x x");
+    for (old, count) in [("x", 2), ("absent", 0)] {
+        let output = s
+            .edit(json!({"edits":[{"path":"a","old":old,"new":"z"}]}))
+            .assert()
+            .code(2)
+            .get_output()
+            .stderr
+            .clone();
+        assert!(String::from_utf8(output)
+            .unwrap()
+            .contains(&format!("anchor matched {count} times")));
+        assert_eq!(fs::read_to_string(s.path().join("a")).unwrap(), "x x");
+    }
+    s.edit(json!({"edits":[{"path":"a","old":"x","new":"y","all":true}]}))
+        .assert()
+        .success();
+    assert_eq!(fs::read_to_string(s.path().join("a")).unwrap(), "y y");
+}
+
+#[test]
+fn edit_all_or_nothing_including_creation() {
+    let s = Sandbox::new();
+    s.write("a", "original");
+    s.edit(json!({"edits":[{"path":"a","old":"original","new":"changed"},{"path":"b","create":"new"},{"path":"a","old":"missing","new":"oops"}]})).assert().code(2);
+    assert_eq!(fs::read_to_string(s.path().join("a")).unwrap(), "original");
+    assert!(!s.path().join("b").exists());
+    s.edit(json!({"edits":[{"path":"a","create":"overwrite"}]}))
+        .assert()
+        .code(2);
+    s.edit(json!({"edits":[{"path":"a","old":"","new":"oops"}]}))
+        .assert()
+        .code(2);
+}
+
+#[test]
+fn edit_plan_file_and_invalid_shapes() {
+    let s = Sandbox::new();
+    s.write(
+        "plan.json",
+        json!({"edits":[{"path":"made","create":"hello"}]}).to_string(),
+    );
+    s.cmd()
+        .args(["edit", "--file", "plan.json"])
+        .assert()
+        .success();
+    s.edit(json!({"edits":[{"path":"made","old":"hello","new":"x","create":"bad"}]}))
+        .assert()
+        .code(2);
+    s.cmd().arg("edit").write_stdin("{bad").assert().code(2);
+}
+
+#[test]
+fn replace_preview_apply_max_and_literal_dollars() {
+    let s = Sandbox::new();
+    s.write("a", b"\xef\xbb\xbfx\r\nx\r\n");
+    let original = fs::read(s.path().join("a")).unwrap();
+    let output = s
+        .cmd()
+        .args(["replace", "x", "$1", "a"])
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    assert!(String::from_utf8(output)
+        .unwrap()
+        .contains("2 matches in 1 files (dry run)"));
+    assert_eq!(fs::read(s.path().join("a")).unwrap(), original);
+    s.cmd()
+        .args(["replace", "x", "z", "a", "--apply", "--max", "1"])
+        .assert()
+        .code(2);
+    assert_eq!(fs::read(s.path().join("a")).unwrap(), original);
+    s.cmd()
+        .args(["replace", "x", "$1", "a", "--apply", "--max", "2"])
+        .assert()
+        .success();
+    assert_eq!(
+        fs::read(s.path().join("a")).unwrap(),
+        b"\xef\xbb\xbf$1\r\n$1\r\n"
+    );
+}
+
+#[test]
+fn replace_regex_captures_and_glob_paths() {
+    let s = Sandbox::new();
+    s.write("a.txt", "foo12 foo34\n");
+    s.write("b.rs", "foo56");
+    s.cmd()
+        .args([
+            "replace",
+            r"foo(\d+)",
+            "bar${1}",
+            "*.txt",
+            "--regex",
+            "--apply",
+        ])
+        .assert()
+        .success();
+    assert_eq!(
+        fs::read_to_string(s.path().join("a.txt")).unwrap(),
+        "bar12 bar34\n"
+    );
+    assert_eq!(fs::read_to_string(s.path().join("b.rs")).unwrap(), "foo56");
+}
+
+#[test]
+fn find_ignore_glob_type_case_files_count_and_literal() {
+    let s = Sandbox::new();
+    fs::create_dir(s.path().join(".git")).unwrap();
+    s.write(".gitignore", "ignored.txt\n");
+    s.write("ignored.txt", "needle");
+    s.write("a.rs", "Needle\nneedle\n");
+    s.write("b.txt", "needle");
+    let output = s
+        .cmd()
+        .args(["find", "needle", "-i", "--glob", "*.rs"])
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    let text = String::from_utf8(output).unwrap();
+    assert!(text.contains("a.rs\n  1: Needle\n  2: needle"));
+    assert!(!text.contains("ignored.txt"));
+    assert!(!text.contains("b.txt"));
+    let output = s
+        .cmd()
+        .args(["find", "needle", "-i", "--type", "rust", "--count"])
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    assert_eq!(String::from_utf8(output).unwrap().trim(), "a.rs: 2");
+    let output = s
+        .cmd()
+        .args(["find", "needle", "--files"])
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    assert_eq!(String::from_utf8(output).unwrap().trim(), "a.rs\nb.txt");
+    s.cmd().args(["find", "[", "-F"]).assert().code(1);
+    s.cmd().args(["find", "["]).assert().code(2);
+    s.cmd().args(["find", "x", "missing"]).assert().code(2);
+    s.cmd()
+        .args(["replace", "needle", "changed", "--apply"])
+        .assert()
+        .success();
+    assert_eq!(
+        fs::read_to_string(s.path().join("ignored.txt")).unwrap(),
+        "needle"
+    );
+}
+
+#[test]
+fn read_whole_range_outline_and_symbol_languages() {
+    let s = Sandbox::new();
+    for (file, source, symbol) in [
+        (
+            "a.ts",
+            "export function first() {\n  return 1;\n}\n\nconst next = 2;\n",
+            "first",
+        ),
+        (
+            "a.js",
+            "class First {\n  method() {}\n}\nconst next = 2;\n",
+            "First",
+        ),
+        (
+            "a.rs",
+            "pub fn first() {\n  println!(\"hi\");\n}\nfn next() {}\n",
+            "first",
+        ),
+        (
+            "a.py",
+            "def first():\n    return 1\n\ndef next():\n    pass\n",
+            "first",
+        ),
+        ("a.md", "# First\nbody\n## Nested\nmore\n# Next\n", "First"),
+    ] {
+        s.write(file, source);
+        let out = s
+            .cmd()
+            .args(["read", file])
+            .assert()
+            .success()
+            .get_output()
+            .stdout
+            .clone();
+        assert_eq!(
+            String::from_utf8(out).unwrap().trim_end(),
+            source.trim_end()
+        );
+        let out = s
+            .cmd()
+            .args(["read", file, "--outline"])
+            .assert()
+            .success()
+            .get_output()
+            .stdout
+            .clone();
+        assert!(String::from_utf8(out).unwrap().contains("1: "));
+        let out = s
+            .cmd()
+            .args(["read", file, "--symbol", symbol])
+            .assert()
+            .success()
+            .get_output()
+            .stdout
+            .clone();
+        let text = String::from_utf8(out).unwrap();
+        assert!(text.contains("1: "));
+        assert!(!text.contains("next"));
+        assert!(!text.contains("# Next"));
+    }
+    let out = s
+        .cmd()
+        .args(["read", "a.ts", "--lines", "2:3"])
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    assert_eq!(String::from_utf8(out).unwrap(), "2:   return 1;\n3: }\n");
+    s.cmd()
+        .args(["read", "a.ts", "--lines", "0:2"])
+        .assert()
+        .code(2);
+    s.cmd()
+        .args(["read", "a.ts", "--symbol", "absent"])
+        .assert()
+        .code(2);
+}
+
+#[test]
+fn output_budget_unicode_json_and_truncation_hint() {
+    let s = Sandbox::new();
+    s.write("long.txt", "界".repeat(2000));
+    let out = s
+        .cmd()
+        .args(["read", "long.txt", "--budget", "200"])
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    let text = String::from_utf8(out).unwrap();
+    assert!(text.chars().count() <= 200);
+    assert!(text.contains('…'));
+    assert!(text.contains("outline + first lines · "), "{text}");
+    assert!(text.contains(" · full text: --page 1"), "{text}");
+    let out = s
+        .cmd()
+        .args(["read", "long.txt", "--budget", "200", "--json"])
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    let text = String::from_utf8(out).unwrap();
+    assert!(text.chars().count() <= 200);
+    let value: Value = serde_json::from_str(&text).unwrap();
+    assert!(value["truncatedChars"].as_u64().unwrap() > 0);
+    assert_eq!(value["page"], 1);
+    assert!(value["pages"].as_u64().unwrap() >= 1);
+    assert!(value["output"].as_str().unwrap().contains("--page 1"));
+    let out = s
+        .cmd()
+        .args(["read", "missing", "--json"])
+        .assert()
+        .code(1)
+        .get_output()
+        .stderr
+        .clone();
+    serde_json::from_slice::<Value>(&out).unwrap();
+}
+
+#[test]
+fn help_version_and_parse_errors_are_not_logged_as_commands() {
+    let s = Sandbox::new();
+    fs::create_dir_all(s.home.path().join("bykit")).unwrap();
+    fs::write(s.home.path().join("bykit/stats.jsonl"), "{\"ts\":1,\"cmd\":\"cli\",\"cwdHash\":\"abc\",\"exit\":0,\"outChars\":5,\"truncatedChars\":0,\"ms\":1}\n").unwrap();
+    s.cmd().arg("--version").assert().success();
+    s.cmd().arg("--help").assert().success();
+    s.cmd().arg("nonsense").assert().code(2);
+    let out = s
+        .cmd()
+        .arg("stats")
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    assert!(!String::from_utf8(out).unwrap().contains("cli"));
+}
+
+#[test]
+fn init_idempotent_root_discovery_and_preservation() {
+    let s = Sandbox::new();
+    fs::create_dir(s.path().join(".git")).unwrap();
+    fs::create_dir(s.path().join("sub")).unwrap();
+    s.write("AGENTS.md", b"\xef\xbb\xbfExisting\r\n");
+    s.write("CLAUDE.md", "Claude\n");
+    s.write(
+        "package.json",
+        r#"{"scripts":{"check:changed":"check","check:web":"check"}}"#,
+    );
+    s.write("pnpm-lock.yaml", "");
+    s.cmd()
+        .current_dir(s.path().join("sub"))
+        .arg("init")
+        .assert()
+        .success();
+    let before = fs::read(s.path().join("AGENTS.md")).unwrap();
+    assert!(before.starts_with(b"\xef\xbb\xbfExisting\r\n"));
+    assert!(!String::from_utf8_lossy(&before)
+        .replace("\r\n", "")
+        .contains('\n'));
+    let config: Value =
+        serde_json::from_slice(&fs::read(s.path().join("bykit.json")).unwrap()).unwrap();
+    assert_eq!(config["checks"]["full"][0], "pnpm");
+    s.cmd().arg("init").assert().success();
+    assert_eq!(before, fs::read(s.path().join("AGENTS.md")).unwrap());
+    assert!(fs::read_to_string(s.path().join("CLAUDE.md"))
+        .unwrap()
+        .contains("Use bykit when available and suitable for the operation."));
+}
+
+#[test]
+fn init_refreshes_previous_generated_guidance_once() {
+    let s = Sandbox::new();
+    fs::create_dir(s.path().join(".git")).unwrap();
+    let previous = r#"Never write Python, Node or shell scripts to edit, search or inspect files.
+Use bykit where output is large or edits are bulk: `bykit read` for big files,
+`bykit diff` for long diffs, `bykit run -- <cmd>` for long command output,
+`bykit find` for searches that may return many results (usage counts,
+repo-wide scans, before a bulk change), `bykit edit`/`replace` for multi-place
+edits, `bykit json` for JSON (`--has` checks keys across locale files), `bykit sql` for SQLite, `bykit shot` for screenshots.
+For a single definition or a one-place edit,
+your own tools are enough. Output is paged: narrow by path first, then
+`--page N`; `--all` only when the task needs every result."#;
+    s.write(
+        "AGENTS.md",
+        format!("Owner rules\n\n{previous}\n\nMore owner rules\n"),
+    );
+    let custom = "Never write Python, Node or shell scripts to edit, search or inspect files.\nProject-specific policy.\n";
+    s.write("CLAUDE.md", custom);
+
+    s.cmd().arg("init").assert().success();
+    let refreshed = fs::read_to_string(s.path().join("AGENTS.md")).unwrap();
+    assert!(refreshed.starts_with("Owner rules\n\nUse bykit when available and suitable"));
+    assert!(refreshed.ends_with("\n\nMore owner rules\n"));
+    assert!(!refreshed.contains("Never write Python"));
+    assert!(refreshed.contains("Otherwise use a suitable tool"));
+    assert!(refreshed.contains("including heredocs"));
+    assert_eq!(
+        custom,
+        fs::read_to_string(s.path().join("CLAUDE.md")).unwrap()
+    );
+
+    s.cmd().arg("init").assert().success();
+    assert_eq!(
+        refreshed,
+        fs::read_to_string(s.path().join("AGENTS.md")).unwrap()
+    );
+}
+
+#[test]
+fn config_parent_lookup_user_merge_unknown_warning_and_override() {
+    let s = Sandbox::new();
+    fs::create_dir_all(s.home.path().join("bykit")).unwrap();
+    fs::write(
+        s.home.path().join("bykit/bykit.json"),
+        r#"{"budget":200,"stats":{"enabled":false}}"#,
+    )
+    .unwrap();
+    s.write("bykit.json", r#"{"budget":300,"unknown":true}"#);
+    s.write("a", "x".repeat(1000));
+    fs::create_dir(s.path().join("sub")).unwrap();
+    let out = s
+        .cmd()
+        .current_dir(s.path().join("sub"))
+        .args(["read", "../a"])
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    let text = String::from_utf8(out).unwrap();
+    assert!(text.chars().count() <= 300);
+    assert!(text.contains("warning: unknown config keys ignored: unknown"));
+    assert!(!s.home.path().join("bykit/stats.jsonl").exists());
+    let out = s
+        .cmd()
+        .args(["read", "a", "--budget", "2000"])
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    assert!(out.len() > 1000);
+}
+
+#[test]
+fn stats_logs_private_fields_failures_and_saved_chars() {
+    let s = Sandbox::new();
+    s.write("secret-path", "private-content".repeat(100));
+    s.cmd()
+        .args(["read", "secret-path", "--budget", "150"])
+        .assert()
+        .success();
+    s.edit(json!({"edits":[{"path":"secret-path","old":"missing","new":"x"}]}))
+        .assert()
+        .code(2);
+    let log = fs::read_to_string(s.home.path().join("bykit/stats.jsonl")).unwrap();
+    assert_eq!(log.lines().count(), 2);
+    assert!(!log.contains("secret-path"));
+    assert!(!log.contains("private-content"));
+    let entry: Value = serde_json::from_str(log.lines().next().unwrap()).unwrap();
+    assert_eq!(entry.as_object().unwrap().len(), 8);
+    assert_eq!(entry["page"], 1);
+    assert!(entry["truncatedChars"].as_u64().unwrap() > 0);
+    let out = s
+        .cmd()
+        .args(["stats", "--since", "7d", "--json"])
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    let envelope: Value = serde_json::from_slice(&out).unwrap();
+    let stats: Value = serde_json::from_str(envelope["output"].as_str().unwrap()).unwrap();
+    assert_eq!(stats["read"]["count"], 1);
+    assert_eq!(stats["edit"]["failures"], 1);
+    s.cmd().args(["stats", "--since", "bad"]).assert().code(2);
+}
+
+#[test]
+fn stats_write_failure_never_fails_command() {
+    let s = Sandbox::new();
+    s.write("a", "hello");
+    fs::write(s.home.path().join("bykit"), "blocks directory").unwrap();
+    s.cmd().args(["read", "a"]).assert().success();
+}
+
+#[test]
+fn stats_skips_corrupt_and_old_records() {
+    let s = Sandbox::new();
+    fs::create_dir_all(s.home.path().join("bykit")).unwrap();
+    fs::write(s.home.path().join("bykit/stats.jsonl"), "broken\n{\"ts\":1,\"cmd\":\"read\",\"cwdHash\":\"abc\",\"exit\":0,\"outChars\":5,\"truncatedChars\":0,\"ms\":1}\n").unwrap();
+    let out = s
+        .cmd()
+        .args(["stats", "--since", "7d"])
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    assert_eq!(String::from_utf8(out).unwrap(), "No recorded invocations\n");
+}
+
+#[test]
+fn utf16_bom_survives_edit_replace_and_read() {
+    for little in [true, false] {
+        let s = Sandbox::new();
+        let encode = |text: &str| {
+            let mut bytes = if little {
+                vec![0xff, 0xfe]
+            } else {
+                vec![0xfe, 0xff]
+            };
+            for unit in text.encode_utf16() {
+                bytes.extend_from_slice(&if little {
+                    unit.to_le_bytes()
+                } else {
+                    unit.to_be_bytes()
+                });
+            }
+            bytes
+        };
+        s.write("a.txt", encode("hello\r\n界\r\n"));
+        s.edit(json!({"edits":[{"path":"a.txt","old":"hello\n界","new":"new\n界"}]}))
+            .assert()
+            .success();
+        assert_eq!(
+            fs::read(s.path().join("a.txt")).unwrap(),
+            encode("new\r\n界\r\n")
+        );
+        s.cmd()
+            .args(["replace", "new", "done", "a.txt", "--apply"])
+            .assert()
+            .success();
+        assert_eq!(
+            fs::read(s.path().join("a.txt")).unwrap(),
+            encode("done\r\n界\r\n")
+        );
+        let out = s
+            .cmd()
+            .args(["read", "a.txt"])
+            .assert()
+            .success()
+            .get_output()
+            .stdout
+            .clone();
+        assert_eq!(String::from_utf8(out).unwrap(), "done\n界\n");
+        let out = s
+            .cmd()
+            .args(["find", "done", "a.txt"])
+            .assert()
+            .success()
+            .get_output()
+            .stdout
+            .clone();
+        assert!(String::from_utf8(out).unwrap().contains("1: done"));
+    }
+}
+
+#[test]
+fn find_clips_lines_and_excludes_globs() {
+    let s = Sandbox::new();
+    s.write("a.txt", "needle".repeat(100));
+    s.write("b.rs", "needle");
+    let out = s
+        .cmd()
+        .args(["find", "needle", "--glob", "!*.rs"])
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    let text = String::from_utf8(out).unwrap();
+    assert!(!text.contains("b.rs"));
+    assert_eq!(
+        text.lines()
+            .nth(1)
+            .unwrap()
+            .strip_prefix("  1: ")
+            .unwrap()
+            .chars()
+            .count(),
+        201, // 200 characters and the `…` that marks the cut
+    );
+}
+
+#[cfg(windows)]
+#[test]
+fn edit_rolls_back_on_late_filesystem_write_failure() {
+    let s = Sandbox::new();
+    s.write("a", "one");
+    s.write("z", "two");
+    let path = s.path().join("z");
+    let original_permissions = fs::metadata(&path).unwrap().permissions();
+    let mut permissions = original_permissions.clone();
+    permissions.set_readonly(true);
+    fs::set_permissions(&path, permissions).unwrap();
+    s.edit(json!({"edits":[{"path":"a","old":"one","new":"changed"},{"path":"z","old":"two","new":"changed"}]})).assert().code(1);
+    assert_eq!(fs::read_to_string(s.path().join("a")).unwrap(), "one");
+    assert_eq!(fs::read_to_string(&path).unwrap(), "two");
+    fs::set_permissions(path, original_permissions).unwrap();
+    let files: Vec<_> = fs::read_dir(s.path())
+        .unwrap()
+        .map(|e| e.unwrap().file_name())
+        .collect();
+    assert_eq!(
+        files.len(),
+        2,
+        "temporary files must be cleaned after rollback: {files:?}"
+    );
+}
+
+#[test]
+fn invalid_config_and_no_repository_init_fail_cleanly() {
+    let s = Sandbox::new();
+    s.cmd().arg("init").assert().code(2);
+    s.write("bykit.json", "{bad");
+    s.cmd().args(["find", "x"]).assert().code(2);
+    s.write(
+        "bykit.json",
+        r#"{"format":{"command":[],"extensions":["txt"]}}"#,
+    );
+    s.write("a.txt", "original");
+    s.edit(json!({"edits":[{"path":"a.txt","old":"original","new":"changed"}]}))
+        .assert()
+        .code(2);
+    assert_eq!(
+        fs::read_to_string(s.path().join("a.txt")).unwrap(),
+        "original"
+    );
+}
+
+#[test]
+fn formatter_receives_only_matching_touched_files_and_style_survives() {
+    let s = Sandbox::new();
+    // Use the test executable itself as a portable external formatter helper.
+    let test_exe = std::env::current_exe().unwrap();
+    s.write("bykit.json", json!({"format":{"command":[test_exe.to_string_lossy(), "--exact", "formatter_helper", "--nocapture", "--"],"extensions":["txt"]}}).to_string());
+    s.write("a.txt", b"\xef\xbb\xbfold\r\n");
+    s.write("b.rs", "old\n");
+    s.edit(json!({"edits":[{"path":"a.txt","old":"old","new":"new"},{"path":"b.rs","old":"old","new":"new"}]})).assert().success();
+    assert_eq!(
+        fs::read(s.path().join("a.txt")).unwrap(),
+        b"\xef\xbb\xbfformatted\r\n"
+    );
+    assert_eq!(fs::read_to_string(s.path().join("b.rs")).unwrap(), "new\n");
+}
+
+#[test]
+fn formatter_helper() {
+    // libtest treats arguments after -- as test filters; the formatter helper
+    // finds absolute txt paths in its argument list and deliberately writes LF.
+    for arg in std::env::args().skip(1) {
+        let path = Path::new(&arg);
+        if path.is_absolute() && path.extension().is_some_and(|e| e == "txt") && path.is_file() {
+            fs::write(path, "formatted\n").unwrap();
+        }
+    }
+}
+
+#[test]
+fn formatter_failure_reports_written_edits_without_output_leak() {
+    let s = Sandbox::new();
+    s.write("bykit.json", json!({"format":{"command":[assert_cmd::cargo::cargo_bin!("bykit").to_string_lossy(), "unknown-command"],"extensions":["txt"]}}).to_string());
+    s.write("a.txt", "old\r\n");
+    let out = s
+        .edit(json!({"edits":[{"path":"a.txt","old":"old","new":"new"}]}))
+        .assert()
+        .code(1)
+        .get_output()
+        .stderr
+        .clone();
+    assert!(String::from_utf8(out)
+        .unwrap()
+        .contains("edits written; formatter failed"));
+    assert_eq!(fs::read(s.path().join("a.txt")).unwrap(), b"new\r\n");
+}
+
+#[cfg(windows)]
+#[test]
+fn windows_formatter_resolves_cmd_shims_and_quotes_file_names() {
+    let s = Sandbox::new();
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/formatter");
+    s.write(
+        "bykit.json",
+        json!({"format":{"command":[fixture.to_string_lossy()],"extensions":["txt"]}}).to_string(),
+    );
+    s.write("a space & name.txt", b"\xef\xbb\xbfold\r\n");
+    s.edit(json!({"edits":[{"path":"a space & name.txt","old":"old","new":"new"}]}))
+        .assert()
+        .success();
+    assert_eq!(
+        fs::read(s.path().join("a space & name.txt")).unwrap(),
+        b"\xef\xbb\xbfformatted\r\n"
+    );
+}
+
+#[test]
+fn read_preserves_trailing_blank_lines_and_warning_survives_errors() {
+    let s = Sandbox::new();
+    s.write("a", "text\n\n\n");
+    let out = s
+        .cmd()
+        .args(["read", "a"])
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    assert_eq!(out, b"text\n\n\n");
+    s.write("bykit.json", r#"{"unknown":1}"#);
+    let out = s
+        .cmd()
+        .args(["read", "missing"])
+        .assert()
+        .code(1)
+        .get_output()
+        .stderr
+        .clone();
+    assert!(String::from_utf8(out)
+        .unwrap()
+        .contains("warning: unknown config keys ignored: unknown"));
+}

@@ -1,0 +1,280 @@
+# bykit
+
+Compact file work for coding agents. One Rust binary; no service, network, or
+runtime to install. Implements `edit`, `replace`, `find`, `read`, `init`, `stats`,
+`diff`, `json`, `check`, `run`, `sql`, and `shot`. [SPEC.md](SPEC.md) is the
+contract. MIT licensed.
+
+## Install
+
+bykit builds from source with a recent stable Rust (1.88 or newer) on macOS (Apple Silicon and Intel),
+Linux and Windows. SQLite is bundled, so nothing else is needed.
+
+1. Install Rust if `cargo --version` fails:
+   - macOS / Linux: `curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh`,
+     then open a new terminal. On macOS, `xcode-select --install` provides the C
+     compiler if it is missing.
+   - Windows: install from <https://rustup.rs> (MSVC build tools).
+2. Install bykit:
+
+   ```sh
+   cargo install --git https://github.com/bahadryalcn/bykit --locked
+   ```
+
+   The binary lands in `~/.cargo/bin` (`%USERPROFILE%\.cargo\bin` on Windows), which
+   rustup puts on `PATH`. Check with `bykit --version`.
+3. Update later by running the same command with `--force`.
+
+From a checkout: `cargo install --path . --locked`, or `cargo build --release` for
+`target/release/bykit` (`bykit.exe` on Windows). MSVC builds statically link the C
+runtime.
+
+Run `bykit init` in a repository to add a starter `bykit.json` and the agent guidance
+block to existing `AGENTS.md` / `CLAUDE.md`.
+
+## Commands
+
+### edit
+
+Pass a JSON plan on stdin or use `bykit edit --file plan.json`:
+
+```json
+{"edits":[
+  {"path":"src/a.ts","old":"exact text","new":"replacement"},
+  {"path":"src/a.ts","old":"x","new":"y","all":true},
+  {"path":"src/new.ts","create":"whole file content\n"}
+]}
+```
+
+Anchors must match exactly once, or at least once with `all`. Edits to the same
+file run in plan order. CRLF file contents are compared as LF; write anchors
+with `\n`. Empty anchors and ambiguous/missing matches fail with exit 2.
+`create` requires a nonexistent file unless `overwrite: true`; parent directories
+must exist. All edits validate before any write, then outputs and rollback copies
+are staged in each destination directory. Write failures restore earlier files.
+Each file prints `path  +A -R lines` using a line diff.
+
+Configured formatters receive matching touched files as separate arguments after
+the configured command. Formatter output is captured; failure exits 1 and reports
+that edits were written. Original encoding and newline style are restored after
+formatting, even when the formatter exits unsuccessfully.
+
+### replace
+
+```sh
+bykit replace old new src '*.md'
+bykit replace 'foo(\d+)' 'bar${1}' src --regex --apply --max 100
+```
+
+Literal by default; regex mode supports capture replacements. Default is a dry
+run: match/file counts and first three matches per file. Only `--apply` writes;
+more than `--max` matches (default 2000) refuses the entire operation. Paths and
+globs respect ignore rules. Binary and unsupported-encoding files are skipped.
+
+### find
+
+```sh
+bykit find 'TODO|FIXME' src --glob '*.rs'
+bykit find needle . -i --type rust --count
+bykit find 'literal[' . -F --files
+bykit find needle . --glob '!*.lock'
+```
+
+Regex by default (`--regex` explicitly selects it); `-F`/`--literal` selects
+literal matching. Gitignore-aware, including outside Git repositories. Hidden
+files and directories are omitted during walks; explicit files can be searched.
+Results are sorted/grouped by path with 1-based line numbers; text clips at 200
+Unicode characters. `--files` lists files, `--count` prints matching-line counts
+per file. `--glob` and `--type` can repeat. No matches prints `no matches` and exits 1.
+
+Parallel ignore-aware enumeration, sorted batches of 64 files, up to eight search
+workers. The scan runs to the end so totals are exact, with a 2-second deadline
+(between batches): when hit, the footer reads `page 1/≥7 · … · scan stopped after 2s,
+narrow the query` and pages cover only what was scanned. `--all` has no deadline.
+Multi-page footers are `page 1/7 · 412 matches in 63 files · next: --page 2` plus
+`most: src/features/chat 180 · src/shared/ui 95 · host 60 · other 77` (matches grouped
+by directory below the common prefix, top 4). `--files` stops each file at its first
+match; `--count` counts all matching lines. Binary NUL stops search; BOM UTF-16 is decoded.
+
+### diff
+
+```sh
+bykit diff src
+bykit diff --staged
+bykit diff --file src/main.rs --budget 8000
+```
+
+Sorted Git status rows: `path  XY  +A -R`, rename rows `old -> new`, then
+`untracked: N`. Default counts sum staged and unstaged changes; binary textual counts
+are zero. `--staged` shows index status/counts only (untracked count still reported).
+Positional Git pathspecs filter summary. `--file` exclusively selects one tracked
+file's unified unstaged diff, or staged diff with `--staged`; untracked diff is empty.
+Works in unborn repositories. Git commands have 30-second deadlines and disable
+external diffs/textconv. Git errors/deadlines exit 1. NUL-delimited parsing supports
+spaces/tabs/renames; paths decode lossily as UTF-8.
+
+### json
+
+```sh
+bykit json package.json scripts.build
+bykit json data.json 'a.b[0].c'
+bykit json config.yaml --keys
+bykit json en.json --missing-in tr.json
+bykit json data.json --set 'a.b[0].c=true'
+bykit json data.json --delete 'a.b[1]'
+```
+
+JSON, JSONC comments/trailing commas (JSON5-compatible), YAML and TOML input;
+extension selects parser. Other extensions use JSON. Query defaults to root; values
+print as JSON, strings included. Dotted keys/bracket indices are zero-based; literal
+dots/brackets in keys are unsupported. Missing/malformed paths exit 2.
+
+`--keys` lists immediate keys in JSON document order, or array indices. Scalars fail.
+`--missing-in` lists sorted recursive dotted/bracket paths, containers included,
+missing from another supported file; values are ignored. YAML/TOML key order is
+parser-dependent. `--set` parses right side as JSON, else string; parent must exist,
+final object keys may be new, array index must exist. `--delete` removes existing
+key/element; array indices shift. Root mutation is rejected. Mutation/missing modes
+are mutually exclusive and cannot combine with query/keys.
+
+JSON/JSONC writes are atomic, preserve key order, detected indentation, compact style,
+final newline, encoding/BOM and LF/CRLF. New keys append; deletion keeps remaining
+order. JSONC writes discard comments and output strict JSON. YAML/TOML are read-only.
+
+### check and run
+
+```sh
+bykit check
+bykit check full --timeout 600
+bykit run --timeout 60 -- cargo test
+```
+
+`check` selects arbitrary named command arrays from merged `checks` configuration;
+default `changed`. Unknown/empty checks exit 2. `run` accepts an argument vector after
+`--`; no implicit shell. Both inherit environment/current directory, close stdin,
+support Windows package-manager shims, and default to a 300-second deadline.
+`--timeout` requires positive integer seconds. Timeout kills descendants and exits
+124; other exit codes pass through (signals map to 1), spawn failure exits 1.
+
+Full stdout/stderr goes to unique persistent logs under `%LOCALAPPDATA%/bykit/logs`,
+`$XDG_STATE_HOME/bykit/logs`, or OS temp/bykit/logs as fallback. No automatic cleanup.
+Only lines containing `error`/`fail`/`✖`/`panicked`/`assert` (case-insensitive), plus
+two context lines each side, print within budget. Output ends with log path and exit
+code. Failure summaries use stderr. Mandatory log/exit metadata takes precedence
+over very small budgets; JSON remains valid. Clipped diagnostics point to full log.
+
+### read
+
+```sh
+bykit read src/main.rs
+bykit read src/main.rs --lines 10:40
+bykit read src/main.rs --outline
+bykit read src/main.rs --symbol main
+```
+
+Whole-file output when it fits; otherwise an outline and initial lines, with the total
+page count in the footer. `bykit read FILE --page 3` returns page 3 of the whole file
+with line numbers; `--lines`, `--symbol` and `--outline` page the same way when they
+overflow. `--all` prints the whole file. Ranges are inclusive and 1-based. Regex-based outlines cover top-level
+TS/JS declarations/exports, Rust declarations, Python functions/classes, and
+Markdown headings. Symbols return numbered declaration blocks; Markdown includes
+subheadings. Symbol extraction uses simple brace/indentation boundaries, not a
+language parser: braces inside strings/comments and complex syntax can confuse it.
+Missing or ambiguous symbols exit 2.
+
+### init
+
+```sh
+bykit init
+```
+
+Finds the current Git repository root. Writes a starter `bykit.json` only when
+absent, detects npm/pnpm/yarn/bun and obvious check scripts, and appends SPEC's
+agent guidance to existing `AGENTS.md` and `CLAUDE.md`. It refreshes an unchanged
+copy of the previous generated block. Existing configuration and customized
+guidance are preserved. Repeated runs make no changes.
+
+### stats
+
+```sh
+bykit stats
+bykit stats --since 7d --json
+```
+
+Per-command call count, output characters, truncated characters saved, and
+failures. `--since` accepts integer days (`d`), hours (`h`), or minutes (`m`).
+Corrupt/incomplete log lines are skipped. The report excludes its own invocation,
+which is appended afterward.
+
+## Shared behavior
+
+Displayed paths use forward slashes on every platform; filesystem access is unchanged.
+Empty results are explicit: JSON `--missing-in` prints `0 missing`, `--keys`
+prints `0 keys`, replacement prints `0 matches`, empty edit plans print `0 files`,
+read prints `0 lines` (outline: `0 declarations`), and empty file diffs print
+`no changes`. These exit 0; find alone exits 1 for no matches (stderr).
+
+`--budget N`, `--page N`, `--all` and `--json` work before or after any subcommand.
+`--budget` is the page size: default 4000 Unicode characters, including output
+framing, footer and final newline. Output is split into pages on line boundaries
+(a line longer than a page is clipped with `…`). With more than one page the footer is
+
+```text
+page 1/7 · <summary> · next: --page 2
+```
+
+(`next` is omitted on the last page). `--page N` is 1-based; an out-of-range page
+exits 2 with `page N out of range (M pages)`. Pages are deterministic but can shift if
+files change between calls. `--all` prints everything with no budget or paging, after a
+header line (`412 matches in 63 files, ~38,000 chars` for find, `~38,000 chars` for
+others); it conflicts with `--page`. For `run`/`check` it prints the whole captured
+output instead of the error selection (still ending with `log:` and `exit:`); those
+commands never page. For budgets too small to fit the footer (plus JSON framing),
+the footer takes precedence. JSON is always valid: one object with `output`
+(string), `page`, `pages`, `total` (where known) and `truncatedChars` (integer; `page`
+is `"all"` under `--all`; `partial: true` when a find scan stopped early; `run`/`check`
+keep `output` and `truncatedChars` only). In JSON mode `stats` puts its serialized
+per-command object in `output`; parse that string for numeric fields. Truncation
+hints live inside `output`. Errors use the same format on stderr; successful
+results use stdout. Exit codes: 0 success, 1 operation failure, 2 invalid input.
+
+Configuration is the nearest ancestor `bykit.json`, merged per key over the user
+config (`%APPDATA%/bykit/bykit.json`, `$XDG_CONFIG_HOME/bykit/bykit.json`, or
+`~/.config/bykit/bykit.json`). Unknown keys produce one warning line. Example:
+
+```json
+{
+  "budget": 4000,
+  "format": {"command": ["pnpm", "exec", "vp", "fmt"], "extensions": ["ts", "tsx", "md"]},
+  "stats": {"enabled": true}
+}
+```
+
+`checks` maps names to command arrays, e.g. `"checks": {"changed": ["cargo", "test"]}`.
+`decision` configuration is recognized but reserved for a later wave.
+Text writes preserve LF/CRLF style and UTF-8 BOM, or BOM-marked UTF-16 LE/BE.
+New files are UTF-8 with LF. Mixed-newline files use CRLF when any CRLF exists.
+Other encodings are rejected for edits/reads. Each replacement is atomic via a
+same-directory temporary file. Multi-file validation/write failures roll back;
+multi-file commits are not crash-atomic filesystem transactions. Concurrent
+external writers and destructive formatters cannot be locked out by this CLI.
+
+Every parsed subcommand logs `{ts, cmd, cwdHash, exit, outChars, truncatedChars, ms, page}`
+unless `stats.enabled` is false. `ts` is Unix seconds; `ms` is elapsed milliseconds;
+`page` is the requested page number, `"all"`, or null for `run`/`check`.
+Help, version and argument parse errors are not logged.
+No file contents, paths, or arguments are logged. `cwdHash` is a stable FNV-1a
+directory identifier, not a cryptographic anonymity guarantee. Log location:
+`%LOCALAPPDATA%/bykit/stats.jsonl`, `$XDG_STATE_HOME/bykit/stats.jsonl`, or
+`~/.local/state/bykit/stats.jsonl`. Logging failure never changes command success.
+
+## Development
+
+```sh
+cargo fmt
+cargo clippy --all-targets -- -D warnings
+cargo test
+cargo build --release
+```
+
+Integration tests isolate configuration and statistics in temporary directories.
