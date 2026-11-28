@@ -362,7 +362,12 @@ Lines that state a failure (strong, six following lines): `above baseline`,
 mention `error`/`fail` as words (weak, two following lines) get at most a quarter of the
 budget when strong hits exist; zero counts ("0 failed", "no new findings") and phrases
 like "error handling" are not hits. A passing test line (`ok …`, `✔`, `✓`, `PASS`,
-`… ok`) is never a hit. Hits that differ only in digits print once with `(×N similar)`.
+`… ok`) is never a hit. Hits that differ only in digits print once with `(×N similar)`;
+the first five distinct folded hits of each group still print as bare lines (no context)
+so a handful of failing test names stay visible, and when more are folded the count reads
+`(×N similar, M more in log)`. Identical repeats are only counted. A folded hit is still
+the preceding context of the next distinct hit, so a new error message keeps its `FAIL …`
+header.
 A strong hit whose context does not fit still shows its own line. Chosen lines print in
 log order with `…` between gaps, so a failure in the middle of a long log is not
 crowded out. Unrelated output stays in

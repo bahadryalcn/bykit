@@ -89,7 +89,7 @@ fn listeners(port: u16) -> Result<Vec<Listener>> {
     if pids.is_empty() {
         return Ok(Vec::new());
     }
-    let names = tasklist_names(&helper(&["tasklist", "/FO", "CSV", "/NH"])?);
+    let names = process_names();
     Ok(pids
         .into_iter()
         .map(|pid| Listener {
@@ -98,6 +98,53 @@ fn listeners(port: u16) -> Result<Vec<Listener>> {
             command: None,
         })
         .collect())
+}
+
+/// `pid -> image name` from a ToolHelp process snapshot (same names `tasklist` prints,
+/// without spawning it). Empty if the snapshot cannot be taken.
+#[cfg(windows)]
+fn process_names() -> BTreeMap<u32, String> {
+    process_table()
+        .into_iter()
+        .map(|(pid, _, name)| (pid, name))
+        .collect()
+}
+
+/// `(pid, parent pid, image name)` for every process, from one ToolHelp snapshot.
+#[cfg(windows)]
+fn process_table() -> Vec<(u32, u32, String)> {
+    use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
+    use windows_sys::Win32::System::Diagnostics::ToolHelp::{
+        CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W,
+        TH32CS_SNAPPROCESS,
+    };
+    let mut names = Vec::new();
+    // SAFETY: the snapshot handle is checked and closed; the entry is zeroed with
+    // `dwSize` set as the API requires, and only read after a successful call.
+    unsafe {
+        let snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+        if snapshot == INVALID_HANDLE_VALUE {
+            return names;
+        }
+        let mut entry: PROCESSENTRY32W = std::mem::zeroed();
+        entry.dwSize = std::mem::size_of::<PROCESSENTRY32W>() as u32;
+        let mut more = Process32FirstW(snapshot, &mut entry) != 0;
+        while more {
+            let len = entry
+                .szExeFile
+                .iter()
+                .position(|&c| c == 0)
+                .unwrap_or(entry.szExeFile.len());
+            names.push((
+                entry.th32ProcessID,
+                entry.th32ParentProcessID,
+                String::from_utf16_lossy(&entry.szExeFile[..len]),
+            ));
+            more = Process32NextW(snapshot, &mut entry) != 0;
+        }
+        CloseHandle(snapshot);
+    }
+    names
 }
 
 #[cfg(target_os = "linux")]
@@ -181,7 +228,116 @@ fn listeners(port: u16) -> Result<Vec<Listener>> {
 
 #[cfg(windows)]
 fn kill_tree(pid: u32) -> Result<()> {
+    // Terminate in-process (children first); spawning taskkill costs ~400 ms. If the
+    // root cannot be terminated, let taskkill run so its error message is reported.
+    if terminate_tree(pid) {
+        return Ok(());
+    }
     helper(&["taskkill", "/PID", &pid.to_string(), "/T", "/F"]).map(|_| ())
+}
+
+/// An open process handle that is closed on drop. While it is held the process object
+/// stays alive, so its pid cannot be reused by another process.
+#[cfg(windows)]
+struct Held {
+    handle: windows_sys::Win32::Foundation::HANDLE,
+    /// Creation time as 100 ns ticks, if it could be read from this handle.
+    created: Option<u64>,
+}
+
+#[cfg(windows)]
+impl Held {
+    /// Opens `pid` for termination and creation-time queries.
+    fn open(pid: u32) -> Option<Held> {
+        use windows_sys::Win32::Foundation::FILETIME;
+        use windows_sys::Win32::System::Threading::{
+            GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_TERMINATE,
+        };
+        // SAFETY: the handle is checked and owned by the returned `Held`; the FILETIMEs
+        // are plain output buffers.
+        unsafe {
+            let handle = OpenProcess(
+                PROCESS_TERMINATE | PROCESS_QUERY_LIMITED_INFORMATION,
+                0,
+                pid,
+            );
+            if handle.is_null() {
+                return None;
+            }
+            let zero = FILETIME {
+                dwLowDateTime: 0,
+                dwHighDateTime: 0,
+            };
+            let (mut created, mut exited, mut kernel, mut user) = (zero, zero, zero, zero);
+            let ok =
+                GetProcessTimes(handle, &mut created, &mut exited, &mut kernel, &mut user) != 0;
+            Some(Held {
+                handle,
+                created: ok.then(|| {
+                    (u64::from(created.dwHighDateTime) << 32) | u64::from(created.dwLowDateTime)
+                }),
+            })
+        }
+    }
+
+    fn terminate(&self) -> bool {
+        use windows_sys::Win32::System::Threading::TerminateProcess;
+        // SAFETY: `handle` is a valid process handle with PROCESS_TERMINATE access.
+        unsafe { TerminateProcess(self.handle, 1) != 0 }
+    }
+}
+
+#[cfg(windows)]
+impl Drop for Held {
+    fn drop(&mut self) {
+        // SAFETY: `handle` is owned by this value and closed exactly once.
+        unsafe {
+            windows_sys::Win32::Foundation::CloseHandle(self.handle);
+        }
+    }
+}
+
+/// Terminates `root` and its descendants, deepest first. True once `root` is terminated.
+///
+/// Windows reuses pids, so a process whose real parent died long ago can carry a parent
+/// pid that now belongs to someone in this tree. A process only counts as a child when it
+/// was created at or after its parent; if either time cannot be read it is skipped.
+/// Every accepted process is opened once and its handle is held until the kill is done, so
+/// the pid cannot be reused between the check and `TerminateProcess`. Handles close on drop.
+#[cfg(windows)]
+fn terminate_tree(root: u32) -> bool {
+    let Some(root_held) = Held::open(root) else {
+        return false;
+    };
+    let table = process_table();
+    let mut order: Vec<(u32, Held)> = vec![(root, root_held)];
+    let mut at = 0;
+    while at < order.len() {
+        let parent = order[at].0;
+        let parent_started = order[at].1.created;
+        for &(pid, ppid, _) in &table {
+            if ppid != parent || order.iter().any(|(p, _)| *p == pid) {
+                continue;
+            }
+            let Some(child) = Held::open(pid) else {
+                continue;
+            };
+            if let (Some(parent_at), Some(child_at)) = (parent_started, child.created) {
+                if child_at >= parent_at {
+                    order.push((pid, child));
+                }
+            }
+        }
+        at += 1;
+    }
+    let mut root_done = false;
+    for (pid, held) in order.iter().rev() {
+        let done = held.terminate();
+        if *pid == root {
+            root_done = done;
+        }
+    }
+    root_done
 }
 
 #[cfg(unix)]
@@ -221,7 +377,7 @@ pub fn netstat_pids(text: &str, port: u16) -> Vec<u32> {
     pids
 }
 
-#[cfg_attr(not(windows), allow(dead_code))]
+#[allow(dead_code)]
 /// `pid -> image name` from `tasklist /FO CSV /NH`.
 pub fn tasklist_names(text: &str) -> BTreeMap<u32, String> {
     let mut names = BTreeMap::new();

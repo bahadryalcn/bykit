@@ -24,22 +24,15 @@ pub fn run(paths: &[PathBuf], file: Option<&Path>, staged: bool) -> Result<Strin
         }
         return git(args, &[file.to_path_buf()]);
     }
-    let status = git(
-        vec![
-            "status".into(),
-            "--porcelain=v1".into(),
-            "-z".into(),
-            "--untracked-files=all".into(),
-        ],
-        paths,
-    )?;
-    let mut counts: BTreeMap<String, (usize, usize)> = BTreeMap::new();
-    for cached in if staged {
-        vec![true]
-    } else {
-        vec![false, true]
-    } {
-        let mut args = vec![
+    let status_args: Vec<String> = vec![
+        "status".into(),
+        "--porcelain=v1".into(),
+        "-z".into(),
+        "--untracked-files=all".into(),
+    ];
+    let cached_modes: &[bool] = if staged { &[true] } else { &[false, true] };
+    let numstat_args = |cached: bool| {
+        let mut args: Vec<String> = vec![
             "diff".into(),
             "--no-ext-diff".into(),
             "--no-textconv".into(),
@@ -51,7 +44,29 @@ pub fn run(paths: &[PathBuf], file: Option<&Path>, staged: bool) -> Result<Strin
         if cached {
             args.push("--cached".into());
         }
-        let numbers = git(args, paths)?;
+        args
+    };
+    // Run all git calls concurrently; results are consumed in fixed order.
+    let (status, outputs) = std::thread::scope(|s| {
+        let status = s.spawn(|| git(status_args, paths));
+        let handles: Vec<_> = cached_modes
+            .iter()
+            .map(|&cached| {
+                let args = numstat_args(cached);
+                s.spawn(move || git(args, paths))
+            })
+            .collect();
+        let join = |h: std::thread::ScopedJoinHandle<'_, Result<String>>| {
+            h.join().expect("git thread panicked")
+        };
+        let status = join(status);
+        let outputs: Vec<_> = handles.into_iter().map(join).collect();
+        (status, outputs)
+    });
+    let status = status?;
+    let mut counts: BTreeMap<String, (usize, usize)> = BTreeMap::new();
+    for numbers in outputs {
+        let numbers = numbers?;
         let mut records = numbers.split('\0');
         while let Some(record) = records.next().filter(|s| !s.is_empty()) {
             let mut parts = record.splitn(3, '\t');

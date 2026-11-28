@@ -1,6 +1,6 @@
 use crate::{
     failed,
-    files::{commit, display, Document},
+    files::{commit, display, in_parallel, Document},
     input,
     paging::Body,
     Result,
@@ -11,7 +11,8 @@ use grep_searcher::{sinks::UTF8, BinaryDetection, SearcherBuilder};
 use ignore::{types::TypesBuilder, WalkBuilder, WalkState};
 use regex::RegexBuilder;
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
+    ffi::OsStr,
     path::{Path, PathBuf},
     sync::Mutex,
     time::{Duration, Instant},
@@ -377,29 +378,39 @@ pub fn replace(
     let mut documents = BTreeMap::new();
     let mut previews = Vec::new();
     let mut matches = 0;
-    let paths = walk(paths, &[], &[])?
-        .into_iter()
-        .map(std::fs::canonicalize)
-        .collect::<std::io::Result<BTreeSet<_>>>()?;
-    for path in paths {
-        let bytes = std::fs::read(&path)?;
+    let mut files = 0;
+    let paths = canonical_files(paths)?;
+    // Same text as files::display, with the working directory resolved once instead of per file.
+    let cwd = std::env::current_dir()
+        .and_then(std::fs::canonicalize)
+        .unwrap_or_default();
+    let scan = |path: &Path| -> Result<Option<Scanned>> {
+        let bytes = std::fs::read(path)?;
         let utf16 = bytes.starts_with(&[0xff, 0xfe]) || bytes.starts_with(&[0xfe, 0xff]);
-        if !utf16 && (bytes.contains(&0) || std::str::from_utf8(&bytes).is_err()) {
-            continue;
+        if !utf16 {
+            if bytes.contains(&0) {
+                return Ok(None);
+            }
+            let Ok(text) = std::str::from_utf8(&bytes) else {
+                return Ok(None);
+            };
+            // Most files have no match: count on the borrowed text before building a Document.
+            let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+            let found = if text.contains("\r\n") {
+                matcher.is_match(&text.replace("\r\n", "\n"))
+            } else {
+                matcher.is_match(text)
+            };
+            if !found {
+                return Ok(None);
+            }
         }
-        let mut doc = Document::load(&path)?;
+        let mut doc = Document::from_bytes(path, bytes)?;
         let count = matcher.find_iter(&doc.text).count();
         if count == 0 {
-            continue;
+            return Ok(None);
         }
-        matches += count;
-        let name = display(&path);
-        if apply {
-            // an applied run lists one line per file, not the replaced text
-            previews.push(format!("{name}: {count}"));
-        } else {
-            previews.push(format!("{name} ({count} matches)"));
-        }
+        let mut lines = Vec::new();
         for hit in matcher.find_iter(&doc.text).take(if apply { 0 } else { 3 }) {
             let line = doc.text[..hit.start()]
                 .bytes()
@@ -410,7 +421,7 @@ pub fn replace(
             let end = doc.text[hit.start()..]
                 .find('\n')
                 .map_or(doc.text.len(), |n| hit.start() + n);
-            previews.push(format!(
+            lines.push(format!(
                 "  {line}: {}",
                 clip_around(
                     &doc.text[start..end],
@@ -420,14 +431,46 @@ pub fn replace(
                 )
             ));
         }
-        doc.text = if regex {
-            matcher.replace_all(&doc.text, replacement).into_owned()
-        } else {
-            matcher
-                .replace_all(&doc.text, regex::NoExpand(replacement))
-                .into_owned()
+        // A dry run only reports, so the replaced text is built only when it will be written.
+        let doc = apply.then(|| {
+            doc.text = if regex {
+                matcher.replace_all(&doc.text, replacement).into_owned()
+            } else {
+                matcher
+                    .replace_all(&doc.text, regex::NoExpand(replacement))
+                    .into_owned()
+            };
+            doc
+        });
+        Ok(Some(Scanned { doc, count, lines }))
+    };
+    // Results come back in path order, so output and the first reported error match a serial scan.
+    for (path, scanned) in paths
+        .iter()
+        .zip(in_parallel(paths.iter().collect(), |p| scan(p)))
+    {
+        let Some(scanned) = scanned? else {
+            continue;
         };
-        documents.insert(path, doc);
+        matches += scanned.count;
+        files += 1;
+        let name = path
+            .strip_prefix(&cwd)
+            .unwrap_or(path)
+            .display()
+            .to_string()
+            .replace(std::path::MAIN_SEPARATOR, "/");
+        let count = scanned.count;
+        if apply {
+            // an applied run lists one line per file, not the replaced text
+            previews.push(format!("{name}: {count}"));
+        } else {
+            previews.push(format!("{name} ({count} matches)"));
+        }
+        previews.extend(scanned.lines);
+        if let Some(doc) = scanned.doc {
+            documents.insert(path.clone(), doc);
+        }
     }
     if apply {
         if matches > max {
@@ -441,8 +484,7 @@ pub fn replace(
         return Ok(Body::text("0 matches"));
     }
     let header = format!(
-        "{matches} matches in {} files{}",
-        documents.len(),
+        "{matches} matches in {files} files{}",
         if apply { " (applied)" } else { " (dry run)" }
     );
     Ok(Body {
@@ -453,4 +495,43 @@ pub fn replace(
         total: Some(matches),
         ..Default::default()
     })
+}
+
+struct Scanned {
+    /// The replaced document, kept only for an applied run.
+    doc: Option<Document>,
+    count: usize,
+    lines: Vec<String>,
+}
+
+/// Walked files as sorted, deduplicated canonical paths, so overlapping roots name each file once.
+/// Each directory is canonicalized once and the file name joined on: the walk never follows links,
+/// so a file below a root is a plain file whose own name needs no resolving. A file passed as a
+/// root may be a link, so any walked path sharing a file root's name is canonicalized in full.
+fn canonical_files(roots: &[PathBuf]) -> Result<BTreeSet<PathBuf>> {
+    let file_roots: HashSet<&OsStr> = roots
+        .iter()
+        .filter(|p| p.is_file())
+        .filter_map(|p| p.file_name())
+        .collect();
+    let mut dirs: HashMap<PathBuf, PathBuf> = HashMap::new();
+    let mut canonical = BTreeSet::new();
+    for path in walk(roots, &[], &[])? {
+        let full = match (path.parent(), path.file_name()) {
+            (Some(parent), Some(name)) if !file_roots.contains(name) => {
+                let parent = if parent.as_os_str().is_empty() {
+                    Path::new(".")
+                } else {
+                    parent
+                };
+                if !dirs.contains_key(parent) {
+                    dirs.insert(parent.to_path_buf(), std::fs::canonicalize(parent)?);
+                }
+                dirs[parent].join(name)
+            }
+            _ => std::fs::canonicalize(&path)?,
+        };
+        canonical.insert(full);
+    }
+    Ok(canonical)
 }

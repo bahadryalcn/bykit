@@ -141,6 +141,7 @@ dependencies = [
  "tempfile",
  "toml",
  "tungstenite",
+ "windows-sys",
 ]
 
 [[package]]

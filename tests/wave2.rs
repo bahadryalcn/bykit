@@ -232,6 +232,27 @@ fn process_fixture() {
             println!("filler {index}");
         }
     }
+    if mode.starts_with("folded-") {
+        let fails = [75, 150, 225];
+        for index in 0..300 {
+            let failing = mode == "folded-many" || fails.contains(&index);
+            if !failing {
+                println!("  ok  tests/unit/case_{index}.test.ts > handles input {index} (3 ms)");
+                continue;
+            }
+            println!("FAIL tests/unit/case_{index}.test.ts > handles input {index}");
+            match (mode.as_str(), index) {
+                ("folded-different", 150) => {
+                    println!("  TypeError: Cannot read properties of undefined (reading 'id')")
+                }
+                ("folded-different", 225) => println!("  Error: Test timed out in 5000ms."),
+                _ => println!("  AssertionError: expected {index} to equal {}", index + 1),
+            }
+        }
+        for index in 0..10 {
+            println!("filler {index}");
+        }
+    }
     if mode == "timeout" {
         std::thread::sleep(std::time::Duration::from_secs(10));
     }
@@ -409,6 +430,55 @@ fn run_ignores_passing_test_names_and_shows_each_toolchain_failure() {
         text.matches("after error handling fallback").count() <= 8,
         "{text}"
     );
+}
+
+#[test]
+fn run_folds_similar_failures_without_hiding_their_names() {
+    let s = Sandbox::new();
+    let run = |mode: &str| {
+        let output = s
+            .cmd()
+            .env("BYKIT_TEST_CHILD", mode)
+            .args(["run", "--"])
+            .args(fixture())
+            .assert()
+            .success()
+            .get_output()
+            .stdout
+            .clone();
+        String::from_utf8(output).unwrap()
+    };
+    for mode in ["folded-different", "folded-similar"] {
+        let text = run(mode);
+        for index in [75, 150, 225] {
+            assert!(
+                text.contains(&format!("FAIL tests/unit/case_{index}.test.ts")),
+                "{text}"
+            );
+        }
+        assert!(text.contains("handles input 75  (×3 similar)"), "{text}");
+    }
+    let text = run("folded-different");
+    for message in [
+        "AssertionError: expected 75 to equal 76",
+        "TypeError: Cannot read properties of undefined (reading 'id')",
+        "Error: Test timed out in 5000ms.",
+    ] {
+        assert!(text.contains(message), "{text}");
+    }
+    let text = run("folded-similar");
+    for message in ["75 to equal 76", "150 to equal 151", "225 to equal 226"] {
+        assert!(text.contains(message), "{text}");
+    }
+    // Hundreds of similar failures stay bounded: a few shown, the rest counted.
+    let text = run("folded-many");
+    assert!(
+        text.contains("handles input 0  (×300 similar, 294 more in log)"),
+        "{text}"
+    );
+    assert!(text.contains("FAIL tests/unit/case_5.test.ts"), "{text}");
+    assert!(!text.contains("FAIL tests/unit/case_6.test.ts"), "{text}");
+    assert!(text.len() < 2000, "{}: {text}", text.len());
 }
 
 #[test]

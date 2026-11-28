@@ -153,11 +153,14 @@ pub fn run(args: &[String], timeout: u64, budget: usize, all: bool) -> Result<St
     let tail_text: String = tail.iter().map(|l| format!("{l}\n")).collect();
     // Collect context around each hit, strong hits and weak hits apart, so a real failure
     // in the middle of a long log is never crowded out by incidental mentions. Hits that
-    // differ only in digits ("case 17 failed", "case 18 failed") are counted, not repeated.
+    // differ only in digits ("case 17 failed", "case 18 failed") are counted, not repeated,
+    // except that the first few distinct ones still print as bare lines, so the names of a
+    // handful of failing tests are not hidden behind a count.
     struct Block {
         lines: Vec<(usize, String)>,
         hit: usize,
         similar: usize,
+        variants: Vec<(usize, String)>,
     }
     let mut blocks: [Vec<Block>; 2] = [Vec::new(), Vec::new()];
     let mut seen: [std::collections::HashMap<String, usize>; 2] = Default::default();
@@ -176,7 +179,14 @@ pub fn run(args: &[String], timeout: u64, budget: usize, all: bool) -> Result<St
         if let Some(tier) = tier {
             let key: String = line.chars().filter(|c| !c.is_ascii_digit()).collect();
             if let Some(&first) = seen[tier].get(&key) {
-                blocks[tier][first].similar += 1;
+                let block = &mut blocks[tier][first];
+                block.similar += 1;
+                let first_text = block.lines.iter().find(|(i, _)| *i == block.hit);
+                let new = first_text.is_none_or(|(_, text)| *text != line)
+                    && block.variants.iter().all(|(_, text)| *text != line);
+                if block.variants.len() < MAX_VARIANTS && new {
+                    block.variants.push((index, line.clone()));
+                }
                 open = None;
             } else if blocks[tier].len() < MAX_BLOCKS {
                 seen[tier].insert(key, blocks[tier].len());
@@ -186,6 +196,7 @@ pub fn run(args: &[String], timeout: u64, budget: usize, all: bool) -> Result<St
                     lines,
                     hit: index,
                     similar: 0,
+                    variants: Vec::new(),
                 });
                 open = Some((tier, if tier == 0 { 6 } else { 2 }));
             } else {
@@ -197,7 +208,13 @@ pub fn run(args: &[String], timeout: u64, budget: usize, all: bool) -> Result<St
             }
             open = (left > 1).then_some((tier, left - 1));
         }
-        if tier.is_none() && open.is_none() {
+        // A folded hit stays context for the next distinct hit, so a new error message keeps
+        // the `FAIL …` header above it even when that header was folded.
+        let folded = tier.is_some() && open.is_none();
+        if (tier.is_none() && open.is_none()) || folded {
+            if folded {
+                previous.clear();
+            }
             previous.push_back((index, line));
             if previous.len() > 2 {
                 previous.pop_front();
@@ -212,8 +229,16 @@ pub fn run(args: &[String], timeout: u64, budget: usize, all: bool) -> Result<St
     let mut used = 0;
     let mut dropped = false;
     let line_of = |block: &Block, index: usize, line: &str| {
+        let hidden = block.similar - block.variants.len();
         if index == block.hit && block.similar > 0 {
-            format!("{line}  (×{} similar)", block.similar + 1)
+            if block.variants.is_empty() || hidden == 0 {
+                format!("{line}  (×{} similar)", block.similar + 1)
+            } else {
+                format!(
+                    "{line}  (×{} similar, {hidden} more in log)",
+                    block.similar + 1
+                )
+            }
         } else {
             line.to_owned()
         }
@@ -230,6 +255,7 @@ pub fn run(args: &[String], timeout: u64, budget: usize, all: bool) -> Result<St
             let mut lines: Vec<(usize, String)> = block
                 .lines
                 .iter()
+                .chain(&block.variants)
                 .filter(|(index, _)| !chosen.contains_key(index))
                 .map(|(index, line)| (*index, line_of(block, *index, line)))
                 .collect();
@@ -237,8 +263,15 @@ pub fn run(args: &[String], timeout: u64, budget: usize, all: bool) -> Result<St
                 lines.iter().map(|(_, l)| l.chars().count() + 1).sum()
             };
             if used + cost(&lines) > cap.min(limit) {
-                // A strong hit too big with its context still shows its own line.
-                lines.retain(|(index, _)| tier == 0 && *index == block.hit);
+                // A strong hit too big with its context still shows its own line (and its
+                // folded variants, which are hit lines too).
+                lines.retain(|(index, _)| {
+                    tier == 0
+                        && (*index == block.hit || block.variants.iter().any(|(v, _)| v == index))
+                });
+                if used + cost(&lines) > limit {
+                    lines.retain(|(index, _)| *index == block.hit);
+                }
                 dropped = true;
                 if lines.is_empty() || used + cost(&lines) > limit {
                     continue;
@@ -291,6 +324,8 @@ fn finish(selected: String, path: &std::path::Path, code: i32) -> Result<String>
 
 const TAIL_LINES: usize = 8;
 const MAX_BLOCKS: usize = 400;
+/// Folded hits that still print as bare lines, per folded group.
+const MAX_VARIANTS: usize = 5;
 
 /// 0 = a line that states a failure; 1 = a line that only mentions one; None = neither.
 fn hit_tier(line: &str) -> Option<usize> {

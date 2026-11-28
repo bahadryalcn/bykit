@@ -6,6 +6,7 @@ use std::{
     io::Write,
     path::{Path, PathBuf},
     process::Command,
+    sync::Mutex,
 };
 use tempfile::NamedTempFile;
 
@@ -45,6 +46,10 @@ pub struct Document {
 impl Document {
     pub fn load(path: &Path) -> Result<Self> {
         let bytes = fs::read(path).map_err(|e| failed(format!("{}: {e}", display(path))))?;
+        Self::from_bytes(path, bytes)
+    }
+    /// Decodes bytes already read from `path`; `path` only names the file in errors.
+    pub fn from_bytes(path: &Path, bytes: Vec<u8>) -> Result<Self> {
         let bom = bytes.starts_with(&[0xef, 0xbb, 0xbf]);
         let utf16 = if bytes.starts_with(&[0xff, 0xfe]) {
             Some(true)
@@ -54,7 +59,7 @@ impl Document {
             None
         };
         let text = if let Some(little) = utf16 {
-            if (bytes.len() - 2) % 2 != 0 {
+            if !(bytes.len() - 2).is_multiple_of(2) {
                 return Err(input(format!(
                     "{}: incomplete UTF-16 code unit",
                     display(path)
@@ -133,7 +138,14 @@ impl Document {
     }
 }
 
+/// Writes `bytes` to a synced temporary file beside `path`, ready to rename over it.
 pub fn atomic(path: &Path, bytes: &[u8]) -> Result<NamedTempFile> {
+    stage(path, bytes, true)
+}
+
+/// Writes `bytes` to a temporary file beside `path` with `path`'s permissions; `durable`
+/// flushes it to disk before returning.
+fn stage(path: &Path, bytes: &[u8], durable: bool) -> Result<NamedTempFile> {
     let parent = path
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
@@ -143,14 +155,19 @@ pub fn atomic(path: &Path, bytes: &[u8]) -> Result<NamedTempFile> {
     if let Ok(metadata) = fs::metadata(path) {
         temp.as_file().set_permissions(metadata.permissions())?;
     }
-    temp.as_file().sync_all()?;
+    if durable {
+        temp.as_file().sync_all()?;
+    }
     Ok(temp)
 }
 
 pub fn commit(documents: &BTreeMap<PathBuf, Document>) -> Result<()> {
-    // Stage every output and rollback copy before touching any destination.
-    let mut staged = Vec::new();
-    for (path, doc) in documents {
+    // Stage every output and rollback copy before touching any destination. Files are
+    // staged in parallel; the first failure in path order is returned and dropping the
+    // staged temporaries removes them all. Each output is synced before its rename so a
+    // crash never leaves a short file under the real name. A backup is only read back if
+    // a rename in this run fails, so it is synced then, not up front.
+    let staged = in_parallel(documents.iter().collect(), |(path, doc)| -> Result<_> {
         if fs::read(path).ok() != doc.original {
             return Err(input(format!(
                 "{}: changed during validation",
@@ -158,33 +175,91 @@ pub fn commit(documents: &BTreeMap<PathBuf, Document>) -> Result<()> {
             )));
         }
         let bytes = doc.bytes();
-        let backup = doc.original.as_ref().map(|b| atomic(path, b)).transpose()?;
-        staged.push((path, atomic(path, &bytes)?, backup));
-    }
-    let mut written: Vec<(&PathBuf, Option<NamedTempFile>)> = Vec::new();
-    for (path, temp, backup) in staged {
-        if let Err(error) = temp.persist(path) {
-            let mut rollback_errors = Vec::new();
-            for (previous, backup) in written.into_iter().rev() {
-                let restored = if let Some(backup) = backup {
-                    backup.persist(previous).map(|_| ()).map_err(|e| e.error)
-                } else {
-                    fs::remove_file(previous)
-                };
-                if let Err(e) = restored {
-                    rollback_errors.push(format!("{}: {e}", display(previous)));
-                }
+        let backup = doc
+            .original
+            .as_ref()
+            .map(|b| stage(path, b, false))
+            .transpose()?;
+        Ok((path, atomic(path, &bytes)?, backup))
+    })
+    .into_iter()
+    .collect::<Result<Vec<_>>>()?;
+    // Renames run in parallel too. If any fails, every file that was replaced is put back
+    // and the first failure in path order is reported, as a serial run would.
+    let renamed = in_parallel(staged, |(path, temp, backup)| {
+        // drop the handle at once: an open file cannot be renamed over during rollback
+        (
+            path,
+            temp.persist(path).map(drop).map_err(|e| e.error),
+            backup,
+        )
+    });
+    let Some(first) = renamed.iter().position(|r| r.1.is_err()) else {
+        // removing a few hundred backups is slow on Windows, so spread it out as well
+        in_parallel(renamed, drop);
+        return Ok(());
+    };
+    let mut rollback_errors = Vec::new();
+    let mut failure = None;
+    for (index, (path, result, backup)) in renamed.into_iter().enumerate().rev() {
+        if let Err(error) = result {
+            if index == first {
+                failure = Some((path, error));
             }
-            return Err(failed(format!(
-                "{}: {}; rollback errors: {:?}",
-                display(path),
-                error.error,
-                rollback_errors
-            )));
+            continue;
         }
-        written.push((path, backup));
+        let restored = if let Some(backup) = backup {
+            // a failed sync still leaves the right bytes for this process to rename
+            let _ = backup.as_file().sync_all();
+            backup.persist(path).map(|_| ()).map_err(|e| e.error)
+        } else {
+            fs::remove_file(path)
+        };
+        if let Err(e) = restored {
+            rollback_errors.push(format!("{}: {e}", display(path)));
+        }
     }
-    Ok(())
+    let (path, error) = failure.expect("a rename failed");
+    Err(failed(format!(
+        "{}: {}; rollback errors: {:?}",
+        display(path),
+        error,
+        rollback_errors
+    )))
+}
+
+/// Runs `work` on every item across a few threads and returns the results in input order.
+pub fn in_parallel<I: Send, T: Send>(items: Vec<I>, work: impl Fn(I) -> T + Sync) -> Vec<T> {
+    let threads = std::thread::available_parallelism()
+        .map_or(4, |n| n.get())
+        .clamp(1, 16)
+        .min(items.len());
+    if threads <= 1 {
+        return items.into_iter().map(work).collect();
+    }
+    let queue = Mutex::new(items.into_iter().enumerate());
+    let mut results: Vec<(usize, T)> = std::thread::scope(|scope| {
+        let handles: Vec<_> = (0..threads)
+            .map(|_| {
+                scope.spawn(|| {
+                    let mut done = Vec::new();
+                    loop {
+                        let next = queue.lock().unwrap().next();
+                        let Some((index, item)) = next else {
+                            break done;
+                        };
+                        done.push((index, work(item)));
+                    }
+                })
+            })
+            .collect();
+        handles
+            .into_iter()
+            .flat_map(|h| h.join().unwrap())
+            .collect()
+    });
+    results.sort_unstable_by_key(|r| r.0);
+    results.into_iter().map(|r| r.1).collect()
 }
 
 #[derive(Deserialize)]
