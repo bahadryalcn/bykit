@@ -1,0 +1,673 @@
+//! `page --session`: a detached browser kept between calls. Browser tests skip without a
+//! Chromium-family browser. Every test uses its own state dir and session name and closes
+//! what it starts, also when it fails (`Guard`).
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    process::{Command, Stdio},
+    sync::mpsc,
+    time::{Duration, Instant},
+};
+use tempfile::{tempdir, TempDir};
+
+const PAGE: &str = r#"<!doctype html><meta charset=utf-8><title>Session fixture</title>
+<button id=go onclick="window.hits=(window.hits||0)+1;console.log('hit',window.hits)">go</button>
+<p id=msg>hello</p>"#;
+
+fn bykit(state: &Path) -> Command {
+    let mut command = Command::new(assert_cmd::cargo::cargo_bin!("bykit"));
+    command
+        .env("LOCALAPPDATA", state)
+        .env("XDG_STATE_HOME", state)
+        .env_remove("BYKIT_SESSION_IDLE");
+    command
+}
+
+/// Run to completion with piped stdout/stderr; panics if the pipes are not closed (and the
+/// process has not exited) within `limit`, which is what an inherited pipe would cause.
+fn run_piped(mut command: Command, limit: Duration) -> (i32, String, Duration) {
+    let start = Instant::now();
+    let child = command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let (send, receive) = mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = send.send(child.wait_with_output());
+    });
+    let output = receive
+        .recv_timeout(limit)
+        .unwrap_or_else(|_| panic!("bykit output still open after {limit:?}"))
+        .unwrap();
+    (
+        output.status.code().unwrap_or(-1),
+        format!(
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        ),
+        start.elapsed(),
+    )
+}
+
+fn run(state: &Path, args: &[&str]) -> (i32, String, Duration) {
+    let mut command = bykit(state);
+    command.args(args);
+    run_piped(command, Duration::from_secs(60))
+}
+
+fn unique(prefix: &str) -> String {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .subsec_nanos();
+    format!("{prefix}-{}-{nanos}", std::process::id())
+}
+
+/// A test's state dir and fixture; closes the session on drop, pass or fail.
+struct Guard {
+    dir: TempDir,
+    name: String,
+}
+
+impl Guard {
+    fn new(prefix: &str) -> Self {
+        let dir = tempdir().unwrap();
+        fs::write(dir.path().join("page.html"), PAGE).unwrap();
+        Self {
+            dir,
+            name: unique(prefix),
+        }
+    }
+
+    fn state(&self) -> PathBuf {
+        self.dir.path().join("state")
+    }
+
+    fn session_dir(&self) -> PathBuf {
+        self.state().join("bykit").join("sessions").join(&self.name)
+    }
+
+    fn profile(&self) -> PathBuf {
+        self.session_dir().join("profile")
+    }
+
+    fn url(&self) -> String {
+        let path = self.dir.path().join("page.html");
+        let path = path.to_string_lossy().replace('\\', "/");
+        if path.starts_with('/') {
+            format!("file://{path}")
+        } else {
+            format!("file:///{path}")
+        }
+    }
+
+    fn page(&self, args: &[&str]) -> (i32, String, Duration) {
+        let mut all = vec!["page", "--session", &self.name];
+        all.extend_from_slice(args);
+        run(&self.state(), &all)
+    }
+
+    /// Closed: state and profile are gone; the lock file stays so every call contends on
+    /// the same file.
+    fn assert_closed(&self) {
+        let left: Vec<_> = fs::read_dir(self.session_dir())
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        assert_eq!(left, ["lock"]);
+    }
+
+    fn pid(&self) -> u32 {
+        let text = fs::read_to_string(self.session_dir().join("session.json")).unwrap();
+        let value: serde_json::Value = serde_json::from_str(&text).unwrap();
+        value["pid"].as_u64().unwrap() as u32
+    }
+}
+
+impl Drop for Guard {
+    fn drop(&mut self) {
+        let _ = self.page(&["--close"]);
+    }
+}
+
+fn browser_available() -> bool {
+    let probe = tempdir().unwrap();
+    let (_, text, _) = run(
+        probe.path(),
+        &[
+            "page",
+            "file:///nonexistent-bykit-probe.html",
+            "--timeout",
+            "1",
+        ],
+    );
+    !text.contains("no Chromium-family browser found")
+}
+
+/// Processes whose command line mentions `needle` (the profile path: browser and helpers).
+fn processes_with(needle: &Path) -> Vec<String> {
+    let needle = needle.to_string_lossy().into_owned();
+    let listing = if cfg!(windows) {
+        Command::new("powershell")
+            .args([
+                "-NoProfile",
+                "-Command",
+                "Get-CimInstance Win32_Process | ForEach-Object { \"$($_.ProcessId) $($_.CommandLine)\" }",
+            ])
+            .output()
+            .unwrap()
+    } else {
+        Command::new("ps")
+            .args(["-eo", "pid=,args="])
+            .output()
+            .unwrap()
+    };
+    String::from_utf8_lossy(&listing.stdout)
+        .lines()
+        .filter(|line| line.contains(&needle))
+        .map(|line| line.chars().take(120).collect())
+        .collect()
+}
+
+/// Poll until no process uses `profile` (helpers exit a moment after the browser).
+fn assert_no_browser(profile: &Path) {
+    let limit = Instant::now() + Duration::from_secs(10);
+    loop {
+        let left = processes_with(profile);
+        if left.is_empty() {
+            return;
+        }
+        assert!(Instant::now() < limit, "still running: {left:?}");
+        std::thread::sleep(Duration::from_millis(300));
+    }
+}
+
+#[test]
+fn session_keeps_the_tab_between_calls_and_closes() {
+    if !browser_available() {
+        eprintln!("skipped: no Chromium-family browser");
+        return;
+    }
+    let guard = Guard::new("keep");
+    let url = guard.url();
+    // First call, as an agent would run it: piped output must reach EOF when bykit exits.
+    let (code, text, cold) = guard.page(&[&url, "--click", "#go", "--eval", "window.hits"]);
+    assert_eq!(code, 0, "{text}");
+    assert!(cold < Duration::from_secs(10), "{cold:?}");
+    let mut lines = text.lines();
+    let header = lines.next().unwrap();
+    assert!(
+        header.starts_with("Session fixture · file://")
+            && header.ends_with(&format!(" · 1280×900 · session {} (new)", guard.name)),
+        "{header}"
+    );
+    assert_eq!(lines.collect::<Vec<_>>(), ["--- eval ---", "1"]);
+    let pid = guard.pid();
+
+    // Later calls: no URL, same page state (no reload), same browser, much faster.
+    let (code, text, warm) = guard.page(&["--click", "#go", "--eval", "window.hits", "--console"]);
+    assert_eq!(code, 0, "{text}");
+    let lines: Vec<&str> = text.lines().collect();
+    assert!(
+        lines[0].ends_with(&format!(" · session {}", guard.name)),
+        "{text}"
+    );
+    // Runtime.enable replays the first call's `hit 1`; only this call's message is shown.
+    assert_eq!(
+        lines[1..],
+        [
+            "--- console: 1 ---",
+            "log: hit 2 (page.html:2)",
+            "--- eval ---",
+            "2"
+        ]
+    );
+    let (code, text, warm_text) = guard.page(&["--text", "#msg", "--size", "800x600"]);
+    assert_eq!(code, 0, "{text}");
+    assert!(
+        text.lines()
+            .next()
+            .unwrap()
+            .contains(" · 800×600 · session "),
+        "{text}"
+    );
+    assert!(
+        text.trim_end().ends_with("--- text #msg ---\nhello"),
+        "{text}"
+    );
+    assert_eq!(guard.pid(), pid);
+    eprintln!("cold {cold:?}, warm {warm:?} (click+eval+console), {warm_text:?} (text)");
+    assert!(warm < cold, "warm {warm:?} vs cold {cold:?}");
+
+    // A page error leaves the session running.
+    let (code, text, _) = guard.page(&["--eval", "missing()"]);
+    assert_eq!(code, 1, "{text}");
+    assert!(text.contains("page script failed"), "{text}");
+    let (code, text, _) = guard.page(&["--eval", "window.hits"]);
+    assert_eq!((code, text.lines().last()), (0, Some("2")), "{text}");
+
+    let (code, text, _) = guard.page(&["--close"]);
+    assert_eq!(
+        (code, text.trim()),
+        (0, format!("session {} closed", guard.name).as_str())
+    );
+    guard.assert_closed();
+    assert_no_browser(&guard.profile());
+    let (code, text, _) = guard.page(&["--close"]);
+    assert_eq!(
+        (code, text.trim()),
+        (0, format!("session {}: not running", guard.name).as_str())
+    );
+}
+
+#[test]
+fn stale_session_state_relaunches() {
+    if !browser_available() {
+        eprintln!("skipped: no Chromium-family browser");
+        return;
+    }
+    let guard = Guard::new("stale");
+    let url = guard.url();
+    fs::create_dir_all(guard.profile()).unwrap();
+    // A pid that certainly exited, and a port file a crashed browser could have left.
+    let mut gone = Command::new(if cfg!(windows) { "cmd" } else { "true" });
+    if cfg!(windows) {
+        gone.args(["/C", "exit"]);
+    }
+    let mut gone = gone.spawn().unwrap();
+    let dead = gone.id();
+    gone.wait().unwrap();
+    let write_state = |pid: u32| {
+        fs::write(
+            guard.session_dir().join("session.json"),
+            format!(r#"{{"pid":{pid},"started":1,"target":"gone"}}"#),
+        )
+        .unwrap();
+    };
+    write_state(dead);
+    fs::write(
+        guard.profile().join("DevToolsActivePort"),
+        "9\n/devtools/browser/stale\n",
+    )
+    .unwrap();
+    let (code, text, _) = guard.page(&[&url, "--text", "#msg"]);
+    assert_eq!(code, 0, "{text}");
+    assert!(text.lines().next().unwrap().ends_with(" (new)"), "{text}");
+    assert!(text.trim_end().ends_with("hello"), "{text}");
+    let first = guard.pid();
+    assert_ne!(first, dead);
+
+    // A live pid with another creation time (a reused pid: here the test itself) is not
+    // ours: relaunch without touching it.
+    let (code, text, _) = guard.page(&["--close"]);
+    assert_eq!(code, 0, "{text}");
+    assert_no_browser(&guard.profile());
+    fs::create_dir_all(guard.session_dir()).unwrap();
+    write_state(std::process::id());
+    let (code, text, _) = guard.page(&[&url, "--eval", "1+1"]);
+    assert_eq!(code, 0, "{text}");
+    assert!(text.lines().next().unwrap().ends_with(" (new)"), "{text}");
+    assert_ne!(guard.pid(), std::process::id());
+
+    let (code, text, _) = guard.page(&["--close"]);
+    assert_eq!(
+        (code, text.trim()),
+        (0, format!("session {} closed", guard.name).as_str())
+    );
+    assert_no_browser(&guard.profile());
+    let (_, text, _) = guard.page(&["--close"]);
+    assert!(text.contains("not running"), "{text}");
+}
+
+#[test]
+fn idle_watcher_closes_the_browser() {
+    if !browser_available() {
+        eprintln!("skipped: no Chromium-family browser");
+        return;
+    }
+    let guard = Guard::new("idle");
+    let url = guard.url();
+    let mut command = bykit(&guard.state());
+    command
+        .env("BYKIT_SESSION_IDLE", "3")
+        .args(["page", "--session", &guard.name, &url]);
+    let (code, text, _) = run_piped(command, Duration::from_secs(60));
+    assert_eq!(code, 0, "{text}");
+    // A call within the idle limit keeps it open and restarts the clock.
+    std::thread::sleep(Duration::from_secs(2));
+    let (code, text, _) = guard.page(&["--eval", "1"]);
+    assert_eq!(code, 0, "{text}");
+    assert!(!text.contains("(new)"), "{text}");
+    let limit = Instant::now() + Duration::from_secs(20);
+    while guard.session_dir().join("session.json").exists() {
+        assert!(Instant::now() < limit, "the idle session was not closed");
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    assert_no_browser(&guard.profile());
+    let limit = Instant::now() + Duration::from_secs(5);
+    while guard.profile().exists() {
+        assert!(
+            Instant::now() < limit,
+            "the idle session's profile was not removed"
+        );
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    guard.assert_closed();
+    let (_, text, _) = guard.page(&["--close"]);
+    assert!(text.contains("not running"), "{text}");
+}
+
+#[test]
+fn session_argument_errors_need_no_browser() {
+    let guard = Guard::new("args");
+    let state = guard.state();
+    let url = guard.url();
+    for bad in ["", "a b", "x/y", &"n".repeat(33)] {
+        let (code, text, _) = run(&state, &["page", "--session", bad, &url]);
+        assert_eq!(code, 2, "{bad}: {text}");
+    }
+    for extra in [
+        &[url.as_str()][..],
+        &["--text"],
+        &["--timeout", "5"],
+        &["--size", "800x600"],
+    ] {
+        let mut args = vec!["page", "--session", &guard.name, "--close"];
+        args.extend_from_slice(extra);
+        let (code, text, _) = run(&state, &args);
+        assert_eq!(code, 2, "{extra:?}: {text}");
+    }
+    let (code, text, _) = run(&state, &["page", "--close"]);
+    assert_eq!(code, 2, "{text}");
+    let (code, text, _) = run(&state, &["page"]);
+    assert_eq!(code, 2, "{text}");
+    // A fresh session without a URL has nothing to read; nothing is launched.
+    let (code, text, _) = guard.page(&["--text"]);
+    assert_eq!(code, 2, "{text}");
+    assert!(
+        text.contains(&format!(
+            "session {} has no page yet: give a URL",
+            guard.name
+        )),
+        "{text}"
+    );
+    assert!(!guard.session_dir().join("session.json").exists());
+
+    // Another call holding the lock: this one waits for its --timeout, then gives up.
+    fs::create_dir_all(guard.session_dir()).unwrap();
+    let lock = fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(guard.session_dir().join("lock"))
+        .unwrap();
+    lock.lock().unwrap();
+    let (code, text, took) = guard.page(&[&url, "--timeout", "1"]);
+    assert_eq!(code, 1, "{text}");
+    assert!(
+        text.contains(&format!("session {} is busy", guard.name)),
+        "{text}"
+    );
+    assert!(took >= Duration::from_millis(900), "{took:?}");
+    drop(lock);
+    let (code, text, _) = guard.page(&["--close"]);
+    assert_eq!(code, 0, "{text}");
+    assert!(text.contains("not running"), "{text}");
+}
+
+/// A lock taken on a file that is no longer `NAME/lock` guards nothing: the waiting call
+/// must notice and wait on the current file instead of running next to its holder.
+#[test]
+fn a_lock_on_a_replaced_lock_file_is_taken_again() {
+    let guard = Guard::new("relock");
+    fs::create_dir_all(guard.session_dir()).unwrap();
+    let path = guard.session_dir().join("lock");
+    let open = || {
+        fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(&path)
+            .unwrap()
+    };
+    let old = open();
+    old.lock().unwrap();
+    let mut command = bykit(&guard.state());
+    command.args(["page", "--session", &guard.name, "--text", "--timeout", "3"]);
+    let waiter = std::thread::spawn(move || run_piped(command, Duration::from_secs(60)));
+    std::thread::sleep(Duration::from_millis(800));
+    // Someone replaces the lock file and holds the new one, then the old lock is released.
+    fs::rename(&path, guard.session_dir().join("lock.old")).unwrap();
+    let new = open();
+    new.lock().unwrap();
+    drop(old);
+    let (code, text, _) = waiter.join().unwrap();
+    // Without the check it would have run: `has no page yet` (exit 2).
+    assert_eq!(code, 1, "{text}");
+    assert!(
+        text.contains(&format!("session {} is busy", guard.name)),
+        "{text}"
+    );
+    drop(new);
+}
+
+/// A port file that names a port the recorded browser does not own (here: the test's own
+/// listener) is never connected to: a call relaunches and `--close` only kills.
+#[test]
+fn a_port_file_not_owned_by_the_browser_is_not_used() {
+    if !browser_available() {
+        eprintln!("skipped: no Chromium-family browser");
+        return;
+    }
+    let guard = Guard::new("owner");
+    let url = guard.url();
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let foreign = format!(
+        "{}\n/devtools/browser/foreign\n",
+        listener.local_addr().unwrap().port()
+    );
+    let untouched = |listener: &std::net::TcpListener| {
+        assert!(
+            matches!(listener.accept(), Err(e) if e.kind() == std::io::ErrorKind::WouldBlock),
+            "bykit connected to a port the session browser does not own"
+        );
+    };
+    let (code, text, _) = guard.page(&[&url, "--eval", "1"]);
+    assert_eq!(code, 0, "{text}");
+    let first = guard.pid();
+
+    fs::write(guard.profile().join("DevToolsActivePort"), &foreign).unwrap();
+    let (code, text, _) = guard.page(&[&url, "--eval", "2"]);
+    assert_eq!(code, 0, "{text}");
+    assert!(text.lines().next().unwrap().ends_with(" (new)"), "{text}");
+    untouched(&listener);
+    let second = guard.pid();
+    assert_ne!(second, first);
+
+    fs::write(guard.profile().join("DevToolsActivePort"), &foreign).unwrap();
+    let (code, text, _) = guard.page(&["--close"]);
+    assert_eq!(
+        (code, text.trim()),
+        (0, format!("session {} closed", guard.name).as_str())
+    );
+    untouched(&listener);
+    assert_no_browser(&guard.profile());
+}
+
+/// A browser that cannot be recorded (here `session.json` is a directory, so writing the
+/// state fails) is killed, not left running without an owner.
+#[test]
+fn a_browser_that_cannot_be_recorded_is_killed() {
+    if !browser_available() {
+        eprintln!("skipped: no Chromium-family browser");
+        return;
+    }
+    let guard = Guard::new("orphan");
+    let url = guard.url();
+    fs::create_dir_all(guard.session_dir().join("session.json")).unwrap();
+    let (code, text, _) = guard.page(&[&url, "--eval", "1"]);
+    assert_eq!(code, 1, "{text}");
+    assert_no_browser(&guard.profile());
+    fs::remove_dir(guard.session_dir().join("session.json")).unwrap();
+}
+
+/// The idle clock restarts when a call ends, also when it fails: here the call's script
+/// keeps the page busy past `--timeout`, and the clock set back while it ran must be fresh
+/// afterwards.
+#[test]
+fn a_failed_call_refreshes_the_idle_clock() {
+    if !browser_available() {
+        eprintln!("skipped: no Chromium-family browser");
+        return;
+    }
+    let guard = Guard::new("clock");
+    let url = guard.url();
+    let (code, text, _) = guard.page(&[&url, "--eval", "1"]);
+    assert_eq!(code, 0, "{text}");
+    let mut command = bykit(&guard.state());
+    let busy = "const t = Date.now(); while (Date.now() - t < 5000) {} 2";
+    command.args([
+        "page",
+        "--session",
+        &guard.name,
+        "--eval",
+        busy,
+        "--timeout",
+        "2",
+    ]);
+    let call = std::thread::spawn(move || run_piped(command, Duration::from_secs(60)));
+    // After the call took the lock and touched the clock at its start.
+    std::thread::sleep(Duration::from_millis(800));
+    let lock = guard.session_dir().join("lock");
+    fs::File::options()
+        .write(true)
+        .open(&lock)
+        .unwrap()
+        .set_modified(std::time::SystemTime::now() - Duration::from_secs(3600))
+        .unwrap();
+    let (code, text, _) = call.join().unwrap();
+    assert_eq!(code, 1, "{text}");
+    assert!(text.contains("timed out"), "{text}");
+    let age = fs::metadata(&lock)
+        .unwrap()
+        .modified()
+        .unwrap()
+        .elapsed()
+        .unwrap_or_default();
+    assert!(
+        age < Duration::from_secs(60),
+        "idle clock not refreshed: {age:?}"
+    );
+}
+
+/// A caller whose job forbids breakaway (and kills its processes when closed) takes the
+/// session with it; the next call finds the dead pid and relaunches.
+#[cfg(windows)]
+#[test]
+fn a_session_killed_with_the_callers_job_relaunches() {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
+    use windows_sys::Win32::System::JobObjects::{
+        AssignProcessToJobObject, CreateJobObjectW, JobObjectExtendedLimitInformation,
+        SetInformationJobObject, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+        JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+    };
+    use windows_sys::Win32::System::Threading::{
+        CreateProcessW, GetExitCodeProcess, ResumeThread, WaitForSingleObject, CREATE_SUSPENDED,
+        CREATE_UNICODE_ENVIRONMENT, INFINITE, PROCESS_INFORMATION, STARTUPINFOW,
+    };
+    if !browser_available() {
+        eprintln!("skipped: no Chromium-family browser");
+        return;
+    }
+    let guard = Guard::new("job");
+    let url = guard.url();
+    let exe = assert_cmd::cargo::cargo_bin!("bykit");
+    let line = format!(
+        "\"{}\" page --session {} \"{url}\"",
+        exe.display(),
+        guard.name
+    );
+    let mut line: Vec<u16> = line.encode_utf16().chain([0]).collect();
+    // The same environment as `bykit()`: this test's state dir, the default idle limit.
+    let mut env: Vec<u16> = Vec::new();
+    for (key, value) in std::env::vars_os() {
+        let upper = key.to_string_lossy().to_ascii_uppercase();
+        if ["LOCALAPPDATA", "XDG_STATE_HOME", "BYKIT_SESSION_IDLE"].contains(&upper.as_str()) {
+            continue;
+        }
+        env.extend(key.encode_wide());
+        env.push(u16::from(b'='));
+        env.extend(value.encode_wide());
+        env.push(0);
+    }
+    env.extend(std::ffi::OsStr::new("LOCALAPPDATA=").encode_wide());
+    env.extend(guard.state().as_os_str().encode_wide());
+    env.extend([0, 0]);
+    // SAFETY: Win32 calls on handles this test creates and closes; the structs are plain
+    // data zeroed before use; the command line and environment are NUL-terminated buffers
+    // that outlive the calls.
+    let job: HANDLE = unsafe {
+        let job = CreateJobObjectW(std::ptr::null(), std::ptr::null());
+        assert!(!job.is_null());
+        let mut limits: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
+        // No JOB_OBJECT_LIMIT_BREAKAWAY_OK: CREATE_BREAKAWAY_FROM_JOB is refused.
+        limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        assert_ne!(
+            SetInformationJobObject(
+                job,
+                JobObjectExtendedLimitInformation,
+                (&limits as *const JOBOBJECT_EXTENDED_LIMIT_INFORMATION).cast(),
+                std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
+            ),
+            0
+        );
+        let mut startup: STARTUPINFOW = std::mem::zeroed();
+        startup.cb = std::mem::size_of::<STARTUPINFOW>() as u32;
+        let mut info: PROCESS_INFORMATION = std::mem::zeroed();
+        assert_ne!(
+            CreateProcessW(
+                std::ptr::null(),
+                line.as_mut_ptr(),
+                std::ptr::null(),
+                std::ptr::null(),
+                0,
+                CREATE_SUSPENDED | CREATE_UNICODE_ENVIRONMENT,
+                env.as_ptr().cast(),
+                std::ptr::null(),
+                &startup,
+                &mut info,
+            ),
+            0,
+            "{}",
+            std::io::Error::last_os_error()
+        );
+        assert_ne!(AssignProcessToJobObject(job, info.hProcess), 0);
+        ResumeThread(info.hThread);
+        WaitForSingleObject(info.hProcess, INFINITE);
+        let mut code = 1u32;
+        GetExitCodeProcess(info.hProcess, &mut code);
+        CloseHandle(info.hThread);
+        CloseHandle(info.hProcess);
+        assert_eq!(code, 0, "the call inside the job failed");
+        job
+    };
+    let first = guard.pid();
+    assert!(!processes_with(&guard.profile()).is_empty());
+    // Closing the job kills the browser and the watcher, which could not break away.
+    // SAFETY: the job handle created above, closed once.
+    unsafe { CloseHandle(job) };
+    assert_no_browser(&guard.profile());
+
+    let (code, text, _) = guard.page(&["--eval", "1"]);
+    assert_eq!(code, 2, "{text}");
+    assert!(text.contains("has no page yet"), "{text}");
+    let (code, text, _) = guard.page(&[&url, "--text", "#msg"]);
+    assert_eq!(code, 0, "{text}");
+    assert!(text.lines().next().unwrap().ends_with(" (new)"), "{text}");
+    assert_ne!(guard.pid(), first);
+}

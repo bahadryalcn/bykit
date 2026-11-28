@@ -7,7 +7,8 @@ use serde_json::{json, Value};
 use std::time::{Duration, Instant};
 
 pub struct Options<'a> {
-    pub url: &'a str,
+    /// Always set without `--session`; `None` keeps a session tab on its current page.
+    pub url: Option<&'a str>,
     pub size: (u32, u32),
     pub theme: Option<Theme>,
     /// `Some(None)` is the whole body; `Some(Some(selector))` one element.
@@ -26,14 +27,23 @@ const CONSOLE_CHARS: usize = 400;
 
 pub fn run(options: &Options) -> Result<String> {
     let mut tab = Tab::open(options.timeout)?;
+    read(&mut tab, options, None, "")
+}
+
+/// Everything after the tab exists: emulate, load (when a URL is given), clicks, waits and
+/// the output sections. `since` (ms since the epoch) drops older console messages, which
+/// `Runtime.enable` replays on a tab that was already open; `suffix` ends the header line.
+pub fn read(tab: &mut Tab, options: &Options, since: Option<f64>, suffix: &str) -> Result<String> {
     tab.emulate(options.size, options.theme, false)?;
     if options.console {
         tab.call("Runtime.enable", json!({}))?;
         tab.call("Log.enable", json!({}))?;
     }
-    tab.load(options.url)?;
+    if let Some(url) = options.url {
+        tab.load(url)?;
+    }
     for selector in options.clicks {
-        click(&mut tab, selector)?;
+        click(tab, selector)?;
     }
     if let Some(selector) = options.wait_for {
         tab.wait_for(selector, "--wait-for")?;
@@ -42,12 +52,12 @@ pub fn run(options: &Options) -> Result<String> {
     let head = tab.eval("[document.title, location.href]".into())?;
     let (width, height) = options.size;
     let mut sections = vec![format!(
-        "{} · {} · {width}×{height}",
+        "{} · {} · {width}×{height}{suffix}",
         head[0]
             .as_str()
             .filter(|t| !t.is_empty())
             .unwrap_or("(no title)"),
-        head[1].as_str().unwrap_or(options.url)
+        head[1].as_str().or(options.url).unwrap_or_default()
     )];
     // Default when nothing is asked for: the visible text of the page.
     let text = match options.text {
@@ -55,7 +65,18 @@ pub fn run(options: &Options) -> Result<String> {
         other => other,
     };
     if options.console {
-        let lines = console_lines(tab.events());
+        let lines = match since {
+            None => console_lines(tab.events()),
+            Some(since) => {
+                let fresh: Vec<Value> = tab
+                    .events()
+                    .iter()
+                    .filter(|e| event_time(e).is_none_or(|t| t >= since))
+                    .cloned()
+                    .collect();
+                console_lines(&fresh)
+            }
+        };
         sections.push(format!("--- console: {} ---", lines.len()));
         sections.extend(lines);
     }
@@ -65,12 +86,12 @@ pub fn run(options: &Options) -> Result<String> {
         sections.push(render_value(&result));
     }
     if let Some(selector) = options.html {
-        let html = element_property(&mut tab, Some(selector), "outerHTML", "--html")?;
+        let html = element_property(tab, Some(selector), "outerHTML", "--html")?;
         sections.push(format!("--- html {selector} ---"));
         sections.push(html);
     }
     if let Some(selector) = text {
-        let body = element_property(&mut tab, selector, "innerText", "--text")?;
+        let body = element_property(tab, selector, "innerText", "--text")?;
         sections.push(format!("--- text {} ---", selector.unwrap_or("body")));
         sections.push(body);
     }
@@ -200,6 +221,14 @@ pub fn console_lines(events: &[Value]) -> Vec<String> {
         lines.push(clip(&line));
     }
     lines
+}
+
+/// When a console event happened, in ms since the epoch (`Runtime.Timestamp`).
+fn event_time(event: &Value) -> Option<f64> {
+    let params = &event["params"];
+    params["timestamp"]
+        .as_f64()
+        .or(params["entry"]["timestamp"].as_f64())
 }
 
 /// ` (app.js:12)`: the file name and 1-based line, or nothing when unknown.

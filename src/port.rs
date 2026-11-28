@@ -446,7 +446,7 @@ impl Held {
 
 /// Creation time of an open process handle as 100 ns ticks, if it can be read.
 #[cfg(windows)]
-fn creation_time(handle: windows_sys::Win32::Foundation::HANDLE) -> Option<u64> {
+pub(crate) fn creation_time(handle: windows_sys::Win32::Foundation::HANDLE) -> Option<u64> {
     use windows_sys::Win32::Foundation::FILETIME;
     use windows_sys::Win32::System::Threading::GetProcessTimes;
     let zero = FILETIME {
@@ -659,9 +659,201 @@ pub fn descendants_first(table: &str, root: u32) -> Vec<u32> {
     order
 }
 
+/// Creation time of `pid` while it still runs (Windows: 100 ns ticks; Linux: clock ticks
+/// since boot; other Unix: a hash of `ps`'s start time), else `None`. Together with the
+/// pid it names one process: a reused pid has a different creation time.
+#[cfg(windows)]
+pub(crate) fn process_started(pid: u32) -> Option<u64> {
+    if pid == 0 {
+        return None;
+    }
+    use windows_sys::Win32::Foundation::{CloseHandle, STILL_ACTIVE};
+    use windows_sys::Win32::System::Threading::{
+        GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+    };
+    // SAFETY: the handle is checked, used for two queries and closed.
+    unsafe {
+        let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if handle.is_null() {
+            return None;
+        }
+        let mut code = 0u32;
+        let running = GetExitCodeProcess(handle, &mut code) != 0 && code == STILL_ACTIVE as u32;
+        let created = creation_time(handle);
+        CloseHandle(handle);
+        created.filter(|_| running)
+    }
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn process_started(pid: u32) -> Option<u64> {
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    // `pid (comm) state …`: comm may hold spaces and parentheses, so split after the last `)`.
+    let fields: Vec<&str> = stat[stat.rfind(')')? + 1..].split_whitespace().collect();
+    if matches!(fields.first(), Some(&"Z") | Some(&"X") | None) {
+        return None;
+    }
+    fields.get(19)?.parse().ok()
+}
+
+#[cfg(all(unix, not(target_os = "linux")))]
+pub(crate) fn process_started(pid: u32) -> Option<u64> {
+    let text = helper(&["ps", "-o", "stat=,lstart=", "-p", &pid.to_string()]).ok()?;
+    let text = text.trim();
+    let (stat, start) = text.split_once(char::is_whitespace)?;
+    if stat.starts_with('Z') || start.trim().is_empty() {
+        return None;
+    }
+    // FNV-1a: only equality matters, the value is never shown.
+    Some(
+        start
+            .trim()
+            .bytes()
+            .fold(0xcbf2_9ce4_8422_2325, |hash, byte| {
+                (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
+            }),
+    )
+}
+
+/// Kill `pid` and its tree only if it still runs with creation time `started`; whether it
+/// was killed.
+#[cfg(windows)]
+pub(crate) fn kill_started(pid: u32, started: u64) -> bool {
+    let Ok(held) = Held::open(pid) else {
+        return false;
+    };
+    if held.created != Some(started) || !held.running() {
+        return false;
+    }
+    // While `held` is open the pid cannot be reused, so the walk starts at the same process.
+    match terminate_tree(pid) {
+        Tree::Killed | Tree::Survivors(_) => true,
+        Tree::Fallback => held.terminate(),
+    }
+}
+
+/// Linux: a pidfd pins the process, so the start time is checked on the process that is
+/// then signalled; the signal can never reach a process that reused the pid. The group
+/// signal (the session browser leads its own process group, so its helpers go too) is sent
+/// only after that check, while the leader is known to be alive; a group id is not handed
+/// out again while any member lives, so the remaining window needs the whole group to exit
+/// and its id to be taken by a new group leader between two syscalls. Kernels without
+/// pidfds (before 5.3) fall back to the check-then-kill below.
+#[cfg(target_os = "linux")]
+pub(crate) fn kill_started(pid: u32, started: u64) -> bool {
+    if pid <= 1 || pid > i32::MAX as u32 {
+        return false;
+    }
+    // `pid` fits: checked against i32::MAX above.
+    let (pid_arg, no_flags): (libc::c_long, libc::c_long) = (pid as libc::c_long, 0);
+    // SAFETY: pidfd_open(2) takes a pid and flags and returns an fd or -1; it is closed below.
+    let fd = unsafe { libc::syscall(libc::SYS_pidfd_open, pid_arg, no_flags) };
+    if fd < 0 {
+        let unsupported = std::io::Error::last_os_error().raw_os_error() == Some(libc::ENOSYS);
+        return unsupported && kill_checked(pid, started);
+    }
+    let fd = fd as libc::c_int;
+    let ours = process_started(pid) == Some(started);
+    if ours {
+        // SAFETY: kill(2) on the verified group, then pidfd_send_signal(2) on the pinned
+        // process with no siginfo and no flags; the fd is ours and closed once.
+        unsafe {
+            libc::kill(-(pid as i32), libc::SIGKILL);
+            libc::syscall(
+                libc::SYS_pidfd_send_signal,
+                libc::c_long::from(fd),
+                libc::c_long::from(libc::SIGKILL),
+                std::ptr::null::<libc::siginfo_t>(),
+                no_flags,
+            );
+        }
+    }
+    // SAFETY: closing the fd opened above.
+    unsafe { libc::close(fd) };
+    ours
+}
+
+#[cfg(all(unix, not(target_os = "linux")))]
+pub(crate) fn kill_started(pid: u32, started: u64) -> bool {
+    kill_checked(pid, started)
+}
+
+/// Check, then kill. Residual race, accepted where no pidfd exists: the process can exit
+/// and its pid be reused between the check and kill(2). On non-Linux Unix the start time
+/// comes from `ps -o lstart` (1 s resolution), so a pid reused within the same second by a
+/// process of the same user would also pass the check.
+#[cfg(unix)]
+fn kill_checked(pid: u32, started: u64) -> bool {
+    if pid <= 1 || pid > i32::MAX as u32 || process_started(pid) != Some(started) {
+        return false;
+    }
+    // SAFETY: plain kill(2). The session browser leads its own session and process group.
+    unsafe {
+        libc::kill(-(pid as i32), libc::SIGKILL);
+        libc::kill(pid as i32, libc::SIGKILL);
+    }
+    true
+}
+
+/// Whether `pid` owns a listening TCP socket on `port` (any local address). Used to prove a
+/// DevTools port file names the recorded browser, not whatever listens there now.
+#[cfg(windows)]
+pub(crate) fn listens_on(pid: u32, port: u16) -> bool {
+    iphelper_pids(port).is_some_and(|pids| pids.contains(&pid))
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn listens_on(pid: u32, port: u16) -> bool {
+    let mut inodes = Vec::new();
+    for table in ["/proc/net/tcp", "/proc/net/tcp6"] {
+        if let Ok(text) = std::fs::read_to_string(table) {
+            inodes.extend(proc_listen_inodes(&text, port));
+        }
+    }
+    if inodes.is_empty() {
+        return false;
+    }
+    let Ok(fds) = std::fs::read_dir(format!("/proc/{pid}/fd")) else {
+        return false;
+    };
+    let wanted: Vec<String> = inodes.iter().map(|i| format!("socket:[{i}]")).collect();
+    fds.flatten().any(|fd| {
+        std::fs::read_link(fd.path())
+            .is_ok_and(|l| wanted.iter().any(|w| l.as_os_str() == w.as_str()))
+    })
+}
+
+#[cfg(all(unix, not(target_os = "linux")))]
+pub(crate) fn listens_on(pid: u32, port: u16) -> bool {
+    // `-a` ANDs the filters: this pid's listening TCP sockets on this port.
+    helper(&[
+        "lsof",
+        "-nP",
+        "-a",
+        "-p",
+        &pid.to_string(),
+        &format!("-iTCP:{port}"),
+        "-sTCP:LISTEN",
+        "-Fpc",
+    ])
+    .is_ok_and(|text| lsof_listeners(&text).iter().any(|l| l.pid == pid))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(any(windows, target_os = "linux"))]
+    #[test]
+    fn listener_ownership_is_per_pid() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        assert!(listens_on(std::process::id(), port));
+        // pid 1 (init) or 4 (System) never owns this test's port.
+        assert!(!listens_on(if cfg!(windows) { 4 } else { 1 }, port));
+        drop(listener);
+        assert!(!listens_on(std::process::id(), port));
+    }
 
     #[test]
     fn netstat_listening_rows_by_zero_foreign_port() {

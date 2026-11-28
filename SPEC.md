@@ -483,6 +483,58 @@ Without `--text`, `--html`, `--eval` and `--console`, `--text` is implied. Error
 an invalid selector, `--text`/`--html` matching nothing (exit 2); `--click CSS: no element
 matched within Ns`, `page script failed: …`, cannot load URL, timed out (exit 1).
 
+#### `bykit page --session NAME [URL] [same flags]` and `bykit page --session NAME --close`
+Opt-in: without `--session`, `page` is unchanged (one browser per call). NAME is 1-32 of
+`A-Za-z0-9_-` (else exit 2). A session is one headless browser with one tab, kept running
+between calls so follow-up calls skip the launch and the reload:
+- State: `<state>/bykit/sessions/NAME/` (`<state>` = `LOCALAPPDATA` on Windows,
+  `XDG_STATE_HOME` elsewhere, else the temp dir, as for `run` logs) holds `profile/`
+  (the browser's `--user-data-dir`, never the user's own profile) and `session.json`
+  (`{pid, started, target}`: browser pid, its creation time, the tab's target id), and
+  `lock`, which bykit never deletes.
+- First call (no live session): launch the browser like `page`, but detached (own process
+  group, stdin/stdout/stderr null, no console window), so a caller that captures bykit's
+  output is not held open by the browser. Then create the tab and write `session.json`.
+  If that or starting the watcher fails, the new browser is killed (pid and creation time
+  checked) and the call fails.
+- Later calls: the session is live when `session.json`'s pid is running with the same
+  creation time, that pid owns the listening TCP port named in `profile/DevToolsActivePort`,
+  and the websocket there answers `Browser.getVersion`. Then bykit attaches to the
+  recorded tab (a new tab if it is gone).
+  Anything else (no file, dead or reused pid, a port file naming a port the pid does not
+  own) relaunches:
+  a matching pid is killed first, the profile is kept, `session.json` is rewritten.
+- URL is optional with `--session`: given, the tab navigates there and waits for `load`
+  as in `page`; omitted, the tab stays on its current page (no reload) and clicks, waits,
+  `--eval`, `--text`, `--html` act on it. Omitted when no session is live (nothing is
+  launched) or the tab is still at `about:blank`: `session NAME has no page yet: give a URL`
+  (exit 2). `--size`/`--theme` are applied on
+  every call (no reload).
+- `--console` reports only messages whose timestamp is at or after the start of this call.
+- The header line ends with ` · session NAME` (` · session NAME (new)` when this call launched
+  the browser).
+- One call at a time per session: an exclusive lock on `NAME/lock`; a second call waits
+  for it until its own `--timeout`, then `session NAME is busy` (exit 1). A call that gets
+  the lock checks that its handle is still the file at `NAME/lock` (Unix: device and inode;
+  Windows: volume serial and file index) and otherwise waits on the current file. The lock
+  file's modification time is the idle clock; each call refreshes it when it starts and when
+  it ends, whether it succeeded or failed.
+- Lifetime: until `--close` or 15 minutes without a call. A detached watcher (bykit itself,
+  started with the browser) closes an idle browser as `--close` does.
+  `BYKIT_SESSION_IDLE` (seconds) overrides 15 minutes, mainly for tests. On Windows the
+  browser and watcher break away from the caller's job object; when that job forbids
+  breakaway they are started inside it, so the session may not outlive the caller (a job
+  closed with kill-on-close ends it) and the next call relaunches.
+- `--close`: `Browser.close` over the websocket (only when the recorded pid owns its port),
+  then a kill of the recorded pid (only if its creation time still matches) if it is still
+  running after 2 s, or at once when the port is not its own; `session.json` and `profile/`
+  are removed while the lock is held, the lock file stays.
+  Output `session NAME closed`, or `session NAME: not running` (exit 0) when nothing was
+  live. `--close` takes no URL and no other `page` flag (exit 2); it waits up to 30 s for
+  the lock.
+- Errors from the page itself (load failure, script error, selector not found) leave the
+  session running; `--timeout` on a session call stops the call, not the browser.
+
 ### `bykit port PORT [--kill]`
 Listening TCP sockets on PORT, any local address: one line per process, `port P: pid N
 NAME` plus ` · COMMAND` (clipped to 200 characters) when it is known and differs from the

@@ -13,6 +13,7 @@ mod read;
 mod runners;
 mod search;
 mod serve;
+mod session;
 mod shot;
 mod sql;
 mod stats;
@@ -148,11 +149,18 @@ enum Command {
     },
     /// Read a live page: text, HTML, a script result or console output, after clicks
     #[command(
-        after_help = "Examples:\n  bykit page http://127.0.0.1:5173/                     # title and visible text\n  bykit page http://127.0.0.1:5173/ --console           # console messages, exceptions, failed loads\n  bykit page URL --click '#settings' --wait-for '.panel' --text .panel\n  bykit page URL --eval 'document.querySelectorAll(\"li\").length'\n  bykit page URL --html 'main > header' --theme dark --size 800x900\n\nOrder: load, clicks (each waits for its element), --wait-for, --wait, then output. Uses the same browser as `shot` (override: BYKIT_BROWSER)."
+        after_help = "Examples:\n  bykit page http://127.0.0.1:5173/                     # title and visible text\n  bykit page http://127.0.0.1:5173/ --console           # console messages, exceptions, failed loads\n  bykit page URL --click '#settings' --wait-for '.panel' --text .panel\n  bykit page URL --eval 'document.querySelectorAll(\"li\").length'\n  bykit page URL --html 'main > header' --theme dark --size 800x900\n  bykit page --session dev URL                          # keep the browser and tab for later calls\n  bykit page --session dev --click '#next' --text main  # same tab, no reload\n  bykit page --session dev --close\n\nOrder: load, clicks (each waits for its element), --wait-for, --wait, then output. Uses the same browser as `shot` (override: BYKIT_BROWSER). A session closes after 15 idle minutes."
     )]
     Page {
-        /// http(s) or file URL
-        url: String,
+        /// http(s) or file URL (optional with --session: stay on the current page)
+        #[arg(required_unless_present = "session")]
+        url: Option<String>,
+        /// Keep one headless browser and tab running under NAME between calls
+        #[arg(long, value_name = "NAME")]
+        session: Option<String>,
+        /// Close the session's browser and remove its state
+        #[arg(long, requires = "session", conflicts_with_all = ["url", "text", "html", "eval", "console", "click", "size", "theme", "wait", "wait_for", "timeout"])]
+        close: bool,
         /// innerText of the first match, or of the whole body without a selector
         #[arg(long, num_args = 0..=1, default_missing_value = "")]
         text: Option<String>,
@@ -350,6 +358,13 @@ enum Command {
     },
     /// Add starter configuration and instructions, idempotently
     Init,
+    /// Internal: the idle watcher a `page --session` browser is started with
+    #[command(name = "__session-watch", hide = true)]
+    SessionWatch {
+        name: String,
+        pid: u32,
+        started: u64,
+    },
     /// Summarize local invocation statistics
     Stats {
         #[arg(long)]
@@ -362,6 +377,7 @@ impl Command {
             Self::Diff { .. } => "diff",
             Self::Json { .. } => "json",
             Self::Page { .. } => "page",
+            Self::SessionWatch { .. } => "session-watch",
             Self::Port { .. } => "port",
             Self::Serve { .. } => "serve",
             Self::Check { .. } => "check",
@@ -446,6 +462,8 @@ fn run(cli: &Cli, config: &config::Config, opts: &Opts) -> Result<Body> {
         .map(Body::text),
         Command::Page {
             url,
+            session,
+            close,
             text,
             html,
             eval,
@@ -457,11 +475,17 @@ fn run(cli: &Cli, config: &config::Config, opts: &Opts) -> Result<Body> {
             wait_for,
             timeout,
         } => {
-            if !capture::is_url(url) {
-                return Err(input("page needs an http(s) or file URL"));
+            if let Some(name) = session {
+                session::check_name(name)?;
             }
             if *timeout == 0 {
                 return Err(input("--timeout must be positive seconds"));
+            }
+            if let (Some(name), true) = (session, close) {
+                return session::close(name, Duration::from_secs(*timeout)).map(Body::text);
+            }
+            if url.as_deref().is_some_and(|url| !capture::is_url(url)) {
+                return Err(input("page needs an http(s) or file URL"));
             }
             let sizes = capture::parse_sizes(size)?;
             let [size] = sizes.as_slice() else {
@@ -475,8 +499,8 @@ fn run(cli: &Cli, config: &config::Config, opts: &Opts) -> Result<Body> {
             if themes.len() > 1 {
                 return Err(input("page takes one --theme"));
             }
-            page::run(&page::Options {
-                url,
+            let options = page::Options {
+                url: url.as_deref(),
                 size: *size,
                 theme: themes.first().copied(),
                 text: text.as_deref().map(|s| Some(s).filter(|s| !s.is_empty())),
@@ -487,9 +511,14 @@ fn run(cli: &Cli, config: &config::Config, opts: &Opts) -> Result<Body> {
                 wait_ms: *wait,
                 wait_for: wait_for.as_deref(),
                 timeout: Duration::from_secs(*timeout),
-            })
+            };
+            match session {
+                Some(name) => session::run(name, &options),
+                None => page::run(&options),
+            }
             .map(Body::text)
         }
+        Command::SessionWatch { .. } => Ok(Body::text("")),
         Command::Port { port, kill } => port::run(*port, *kill).map(Body::text),
         Command::Serve { dir, port, seconds } => serve::run(dir, *port, *seconds).map(Body::text),
         Command::Check { name, timeout } => {
@@ -665,6 +694,11 @@ fn main() {
             std::process::exit(code);
         }
     };
+    // The detached watcher prints nothing, reads no config and logs no stats.
+    if let Command::SessionWatch { name, pid, started } = &cli.command {
+        session::watch(name, *pid, *started);
+        std::process::exit(0);
+    }
     let loaded = config::load();
     let (budget, enabled) = loaded
         .as_ref()

@@ -211,24 +211,60 @@ fn discover(
     candidates.into_iter().find(|c| exists(c))
 }
 
-struct Browser {
-    child: Child,
+/// The flags every bykit browser runs with, for the profile at `profile`.
+pub(crate) fn browser_args(profile: &Path) -> Vec<String> {
+    let mut args = vec![
+        "--headless=new".to_owned(),
+        "--remote-debugging-port=0".to_owned(),
+        format!("--user-data-dir={}", profile.display()),
+    ];
+    args.extend(
+        [
+            "--no-first-run",
+            "--no-default-browser-check",
+            "--hide-scrollbars",
+            "--disable-extensions",
+            "--disable-background-networking",
+            "--allow-file-access-from-files",
+            "about:blank",
+        ]
+        .map(String::from),
+    );
+    args
+}
+
+/// `127.0.0.1:PORT/devtools/browser/ID` from a profile's `DevToolsActivePort`, once written.
+pub(crate) fn read_endpoint(profile: &Path) -> Option<String> {
+    let text = fs::read_to_string(profile.join("DevToolsActivePort")).ok()?;
+    let mut lines = text.lines();
+    let (port, path) = (lines.next()?.trim(), lines.next()?.trim());
+    (port.parse::<u16>().is_ok_and(|p| p > 0) && path.starts_with('/'))
+        .then(|| format!("127.0.0.1:{port}{path}"))
+}
+
+pub(crate) struct Browser {
+    /// Set when this connection owns the browser: it is killed with its tree on drop.
+    /// `None` for a session browser, which outlives the connection.
+    child: Option<Child>,
     // Dropped after `child` is killed so the profile is not in use.
-    _profile: tempfile::TempDir,
+    _profile: Option<tempfile::TempDir>,
     socket: WebSocket<TcpStream>,
     next_id: u64,
     events: Vec<Value>,
-    deadline: Instant,
+    pub(crate) deadline: Instant,
     timeout: Duration,
 }
 
 impl Drop for Browser {
     fn drop(&mut self) {
+        let Some(child) = self.child.as_mut() else {
+            return;
+        };
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;
             let _ = Command::new("taskkill")
-                .args(["/PID", &self.child.id().to_string(), "/T", "/F"])
+                .args(["/PID", &child.id().to_string(), "/T", "/F"])
                 .creation_flags(0x08000000)
                 .stdout(Stdio::null())
                 .stderr(Stdio::null())
@@ -237,10 +273,10 @@ impl Drop for Browser {
         #[cfg(unix)]
         unsafe {
             // The browser leads its own process group, so helpers die with it.
-            libc::kill(-(self.child.id() as i32), libc::SIGKILL);
+            libc::kill(-(child.id() as i32), libc::SIGKILL);
         }
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+        let _ = child.kill();
+        let _ = child.wait();
     }
 }
 
@@ -249,18 +285,7 @@ impl Browser {
         let profile = tempfile::tempdir()?;
         let mut command = Command::new(program);
         command
-            .arg("--headless=new")
-            .arg("--remote-debugging-port=0")
-            .arg(format!("--user-data-dir={}", profile.path().display()))
-            .args([
-                "--no-first-run",
-                "--no-default-browser-check",
-                "--hide-scrollbars",
-                "--disable-extensions",
-                "--disable-background-networking",
-                "--allow-file-access-from-files",
-                "about:blank",
-            ])
+            .args(browser_args(profile.path()))
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null());
@@ -277,13 +302,9 @@ impl Browser {
         let mut child = command
             .spawn()
             .map_err(|e| failed(format!("cannot start {}: {e}", program.display())))?;
-        let port_file = profile.path().join("DevToolsActivePort");
         let endpoint = loop {
-            if let Ok(text) = fs::read_to_string(&port_file) {
-                let mut lines = text.lines();
-                if let (Some(port), Some(path)) = (lines.next(), lines.next()) {
-                    break format!("127.0.0.1:{}{path}", port.trim());
-                }
+            if let Some(endpoint) = read_endpoint(profile.path()) {
+                break endpoint;
             }
             if let Ok(Some(status)) = child.try_wait() {
                 return Err(failed(format!(
@@ -297,18 +318,40 @@ impl Browser {
             }
             std::thread::sleep(Duration::from_millis(25));
         };
-        let (host, path) = endpoint.split_once('/').unwrap_or((&endpoint, ""));
-        let stream = TcpStream::connect(host)?;
+        let mut browser = match Self::connect(&endpoint, deadline, timeout) {
+            Ok(browser) => browser,
+            Err(e) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(e);
+            }
+        };
+        browser.child = Some(child);
+        browser._profile = Some(profile);
+        Ok(browser)
+    }
+
+    /// Connect to a running browser's DevTools websocket (`127.0.0.1:PORT/PATH`) without
+    /// owning it: dropping the connection leaves the browser running.
+    pub(crate) fn connect(endpoint: &str, deadline: Instant, timeout: Duration) -> Result<Self> {
+        let (host, path) = endpoint.split_once('/').unwrap_or((endpoint, ""));
+        let address: std::net::SocketAddr = host
+            .parse()
+            .map_err(|_| failed(format!("bad DevTools address {host}")))?;
+        let left = deadline
+            .saturating_duration_since(Instant::now())
+            .max(Duration::from_millis(1));
+        let stream = TcpStream::connect_timeout(&address, left.min(Duration::from_secs(2)))?;
         stream.set_nodelay(true)?;
-        stream.set_read_timeout(Some(Duration::from_secs(10)))?;
+        stream.set_read_timeout(Some(left.min(Duration::from_secs(10))))?;
         let (socket, _) = tungstenite::client(format!("ws://{host}/{path}"), stream)
             .map_err(|e| failed(format!("browser DevTools handshake failed: {e}")))?;
         socket
             .get_ref()
             .set_read_timeout(Some(Duration::from_millis(50)))?;
         Ok(Self {
-            child,
-            _profile: profile,
+            child: None,
+            _profile: None,
             socket,
             next_id: 0,
             events: Vec::new(),
@@ -338,7 +381,12 @@ impl Browser {
         }
     }
 
-    fn call(&mut self, session: Option<&str>, method: &str, params: Value) -> Result<Value> {
+    pub(crate) fn call(
+        &mut self,
+        session: Option<&str>,
+        method: &str,
+        params: Value,
+    ) -> Result<Value> {
         self.next_id += 1;
         let id = self.next_id;
         let mut request = json!({"id": id, "method": method, "params": params});
@@ -386,7 +434,7 @@ impl Browser {
     }
 }
 
-fn timed_out(timeout: Duration, doing: &str) -> crate::Error {
+pub(crate) fn timed_out(timeout: Duration, doing: &str) -> crate::Error {
     failed(format!(
         "timed out after {}s while {doing} (raise --timeout)",
         timeout.as_secs()
@@ -408,6 +456,11 @@ impl Tab {
         let mut browser = Browser::launch(&program, deadline, timeout)?;
         let target = browser.call(None, "Target.createTarget", json!({"url": "about:blank"}))?;
         let target_id = target["targetId"].as_str().unwrap_or_default().to_owned();
+        Self::attach(browser, &target_id, timeout)
+    }
+
+    /// Attach to the page target `target_id` of a connected browser and enable page events.
+    pub(crate) fn attach(mut browser: Browser, target_id: &str, timeout: Duration) -> Result<Self> {
         let attached = browser.call(
             None,
             "Target.attachToTarget",
@@ -419,9 +472,9 @@ impl Tab {
             .to_owned();
         browser.call(Some(&session), "Page.enable", json!({}))?;
         Ok(Self {
+            deadline: browser.deadline,
             browser,
             session,
-            deadline,
             timeout,
         })
     }
