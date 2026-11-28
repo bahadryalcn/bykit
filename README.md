@@ -110,9 +110,9 @@ you can rerun (`python bench/run.py --bykit target/release/bykit.exe`, see
   suites, against RTK's 193 and 220, same failures shown). For other tools RTK's
   tool-specific filters can print less than bykit's general selection.
 - Each `shot` call, and each `page` call without `--session`, starts a browser (about
-  1–2 s). With `--session` a follow-up call on the open page takes 60–70 ms; agent-browser's
-  daemon answers the same calls in 40–45 ms, and it has fill, type, drag and tabs, which
-  bykit does not.
+  1–2 s; a page probe took 2.2 s in the latest run). With `--session` a follow-up call on
+  the open page takes 60–70 ms; agent-browser's daemon answers the same calls in 40–45 ms,
+  and it has fill, type, drag and tabs, which bykit does not.
 
 **Speed.** `python bench/compare.py` times bykit against `rg`, `grep`, `git`, `sqlite3`,
 PowerShell, Python and Node scripts and a Python Playwright script at two workspace sizes
@@ -134,8 +134,9 @@ Windows 11 machine with a 4,000-file workspace (bykit 0.2.3):
 | Search 1,600 hits, everything | `rg` 114 ms, 41,737 tokens | 150 ms, 31,557 tokens |
 
 bykit 0.2.4 reads Windows listener tables without spawning `netstat`: `port N` takes 84 ms
-against 0.2.3's 187 ms on the same IPv4 or IPv6 listener (20 interleaved runs each,
-measured separately from the table above, so compare the two numbers with each other). In
+against 0.2.3's 187 ms on an IPv4 listener and 178 ms on an IPv6-only one (20 interleaved
+runs each, measured separately from the table above, so compare these numbers with each
+other). In
 the rivals bench a page probe with `page --session` (start, click, text, console, close)
 took 0.8 s, and a warm follow-up `--text` 69 ms against agent-browser's 41 ms
 ([bench/results/compare-rivals-0.2.4.md](bench/results/compare-rivals-0.2.4.md)).
