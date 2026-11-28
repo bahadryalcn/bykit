@@ -12,6 +12,7 @@ Both browser tools drive the same installed browser (--browser, also passed to b
 BYKIT_BROWSER), so nothing is downloaded.
 """
 import argparse
+import json
 import os
 import platform
 import shutil
@@ -186,6 +187,92 @@ def t_runners(ws, bk, rtk, env, rep, runs, warm, n):
     C.measure(arms, cenv, runs, warm)
     rows += rep.table(f"Real cargo test suite ({n} tests, 3 failing; build done beforehand)", arms,
                       lambda a: f"{sum(1 for x in names + facts if x in a.out) / len(names + facts):.0%}")
+    rows += t_js_runners(ws, bk, rtk, env, rep, runs, warm)
+    return rows
+
+
+def make_tsc(d, files=40):
+    (d / "src").mkdir(parents=True, exist_ok=True)
+    (d / "tsconfig.json").write_text(newline="", encoding="utf-8", data=json.dumps(
+        {"compilerOptions": {"strict": True, "noEmit": True, "target": "ES2022", "module": "ESNext",
+                             "types": [], "typeRoots": []}, "include": ["src"]}))  # no stray @types from parent folders
+    bad = {files // 4: ("const port: number = 'not a number';", "is not assignable to type 'number'"),
+           files // 2: ("export function f(user: { id: number }) { return user.name; }", "Property 'name' does not exist"),
+           (3 * files) // 4: ("export const total = sum(1, 2);", "Cannot find name 'sum'")}
+    for i in range(files):
+        line = bad[i][0] if i in bad else f"export const value{i}: number = {i};"
+        (d / "src" / f"mod{i}.ts").write_text(newline="", encoding="utf-8", data=f"export {{}};\n{line}\n")
+    return [f"mod{i}.ts" for i in bad] + [m for _, m in bad.values()] + ["3 errors"]
+
+
+def make_eslint(d, files=40):
+    (d / "src").mkdir(parents=True, exist_ok=True)
+    (d / "eslint.config.js").write_text(newline="", encoding="utf-8", data=(
+        'module.exports = [{ files: ["src/**/*.js"], languageOptions: { sourceType: "commonjs" },\n'
+        '  rules: { "no-unused-vars": "error", eqeqeq: "error", "no-console": "warn" } }];\n'))
+    bad = {files // 4: ("const unused = 1;", "no-unused-vars"),
+           files // 2: ("module.exports = (a) => a == 1;", "eqeqeq"),
+           (3 * files) // 4: ("console.log('debug');", "no-console")}
+    for i in range(files):
+        line = bad[i][0] if i in bad else f"module.exports.value{i} = {i};"
+        (d / "src" / f"mod{i}.js").write_text(newline="", encoding="utf-8", data=line + "\n")
+    return [f"mod{i}.js" for i in bad] + [rule for _, rule in bad.values()] + ["3 problems"]
+
+
+def make_vitest(d, files=30):
+    d.mkdir(parents=True, exist_ok=True)
+    bad = {files // 4: ("expect(1 + 1).toBe(3)", "expected 2 to be 3"),
+           files // 2: ("expect({ id: 1 }).toEqual({ id: 2 })", "expected { id: 1 } to deeply equal { id: 2 }"),
+           (3 * files) // 4: ("throw new Error('upstream timed out after 5000 ms')", "upstream timed out after 5000 ms")}
+    for i in range(files):
+        body = bad[i][0] if i in bad else f"expect({i}).toBe({i})"
+        (d / f"case{i}.test.js").write_text(newline="", encoding="utf-8", data=f"test('case {i}', () => {{ {body}; }});\n")
+    return [f"case{i}.test.js" for i in bad] + [m for _, m in bad.values()] + ["3 failed"]
+
+
+def t_js_runners(ws, bk, rtk, env, rep, runs, warm):
+    """tsc, ESLint and Vitest: real tools, only when installed (nothing is downloaded)."""
+    rows = []
+    share = lambda facts: (lambda a: f"{sum(1 for x in facts if x in a.out) / len(facts):.0%}")
+    tsc, eslint = shutil.which("tsc"), shutil.which("eslint")
+    if tsc:
+        d = ws / "tscproj"
+        facts = make_tsc(d)
+        arms = [
+            Arm("bykit run -- tsc", T("bykit run -- tsc -p ."), [dict(cmd=[bk, "run", "--", "tsc", "-p", "."], cwd=d)]),
+            Arm("rtk tsc", T("rtk tsc -p ."), [dict(cmd=[rtk, "tsc", "-p", "."], cwd=d)]),
+            Arm("raw tsc", T("tsc -p ."), [dict(cmd=[tsc, "-p", "."], cwd=d)]),
+        ]
+        C.measure(arms, env, runs, warm)
+        rows += rep.table("TypeScript: tsc on 40 files, 3 errors", arms, share(facts))
+    if eslint:
+        d = ws / "eslintproj"
+        facts = make_eslint(d)
+        arms = [
+            Arm("bykit run -- eslint", T("bykit run -- eslint src"), [dict(cmd=[bk, "run", "--", "eslint", "src"], cwd=d)]),
+            Arm("rtk lint", T("rtk lint src"), [dict(cmd=[rtk, "lint", "src"], cwd=d)],
+                note="RTK prints error and warning counts only, without files or rules"),
+            Arm("raw eslint", T("eslint src"), [dict(cmd=[eslint, "src"], cwd=d)]),
+        ]
+        C.measure(arms, env, runs, warm)
+        rows += rep.table("ESLint on 40 files, 2 errors and 1 warning", arms, share(facts))
+    vitest = os.environ.get("BENCH_VITEST") or shutil.which("vitest")
+    if vitest:
+        d = ws / "vitestproj"
+        facts = make_vitest(d)
+        args = ["run", "--globals", "--no-color"]
+        venv = dict(env, PATH=str(Path(vitest).parent) + os.pathsep + env.get("PATH", ""))
+        arms = [
+            Arm("bykit run -- vitest", T("bykit run -- vitest run"), [dict(cmd=[bk, "run", "--", vitest, *args], cwd=d)]),
+            Arm("rtk vitest", T("rtk vitest run"), [dict(cmd=[rtk, "vitest", *args], cwd=d)],
+                note="if RTK cannot parse this Vitest version's report it prints only a passthrough notice"),
+            Arm("raw vitest", T("vitest run"), [dict(cmd=[vitest, *args], cwd=d)]),
+        ]
+        C.measure(arms, venv, runs, warm)
+        rows += rep.table("Vitest: 30 test files, 3 failing", arms, share(facts))
+    missing = [n for n, p in (("tsc", tsc), ("eslint", eslint), ("vitest (set BENCH_VITEST)", vitest)) if not p]
+    if missing:
+        rep.p(f"\nNot installed, so not measured: {', '.join(missing)}.")
     return rows
 
 
@@ -289,39 +376,41 @@ def t_browser(ws, bk, ab, browser, env, rep, runs):
         rows += rep.table("Probe a page: click, read text, collect console errors", arms,
                           lambda a: f"{sum(1 for x in facts if x in a.out) / len(facts):.0%}")
 
-        # steady state: the page is already open in a running daemon
+        # steady state: the page is already open in agent-browser's daemon and in a bykit session;
+        # the two tools take turns on every run so machine load hits both alike
         e = abenv(env)
         subprocess.run([ab, "open", url], env=e, capture_output=True, stdin=subprocess.DEVNULL, timeout=120)
-        lat = {}
-        for name, cmd in (("get text body", ["get", "text", "body"]), ("screenshot #card", ["screenshot", "#card", str(adir / "warm.png")]),
-                          ("console", ["console"])):
-            v = []
-            for _ in range(max(5, runs)):
-                t0 = time.perf_counter()
-                subprocess.run([ab, *cmd], env=e, capture_output=True, stdin=subprocess.DEVNULL, timeout=120)
-                v.append(time.perf_counter() - t0)
-            lat[name] = statistics.median(v)
-        subprocess.run([ab, "close"], env=e, capture_output=True, stdin=subprocess.DEVNULL, timeout=60)
-        # the same follow-up calls against a bykit session that already has the page open
         sess = [bk, "page", "--session", "benchwarm"]
         subprocess.run(sess + [url], env=env, capture_output=True, stdin=subprocess.DEVNULL, timeout=120)
-        blat = {}
+        calls = (("get text body", ["get", "text", "body"], sess + ["--text"]),
+                 ("console", ["console"], sess + ["--console"]),
+                 ("screenshot #card", ["screenshot", "#card", str(adir / "warm.png")],
+                  [bk, "shot", "--session", "benchwarm", "--out", str(bdir / "warm.png"), "--selector", "#card"]))
+        lat, warm_runs = {}, max(30, runs)
         try:
-            for name, extra in (("get text body", ["--text"]), ("console", ["--console"])):
-                v = []
-                for _ in range(max(5, runs)):
-                    t0 = time.perf_counter()
-                    subprocess.run(sess + extra, env=env, capture_output=True, stdin=subprocess.DEVNULL, timeout=120)
-                    v.append(time.perf_counter() - t0)
-                blat[name] = statistics.median(v)
+            for name, acmd, bcmd in calls:
+                va, vb, bok = [], [], True
+                for i in range(warm_runs + 2):
+                    for who in (("a", "b") if i % 2 == 0 else ("b", "a")):
+                        t0 = time.perf_counter()
+                        if who == "a":
+                            subprocess.run([ab, *acmd], env=e, capture_output=True, stdin=subprocess.DEVNULL, timeout=120)
+                        else:
+                            r = subprocess.run(bcmd, env=env, capture_output=True, stdin=subprocess.DEVNULL, timeout=120)
+                            bok = bok and r.returncode == 0
+                        dt = time.perf_counter() - t0
+                        if i >= 2:
+                            (va if who == "a" else vb).append(dt)
+                lat[name] = (statistics.median(va), statistics.median(vb) if bok else None)
         finally:
+            subprocess.run([ab, "close"], env=e, capture_output=True, stdin=subprocess.DEVNULL, timeout=60)
             subprocess.run(sess + ["--close"], env=env, capture_output=True, stdin=subprocess.DEVNULL, timeout=60)
         rep.p("\n#### Per-call latency once the page is open (agent-browser daemon / bykit session warm)\n")
-        rep.p("| call | agent-browser median ms | bykit page --session median ms |")
+        rep.p(f"{warm_runs} runs per call after 2 warmups, the two tools alternating.\n")
+        rep.p("| call | agent-browser median ms | bykit --session median ms |")
         rep.p("|---|---:|---:|")
-        for k, v in lat.items():
-            b = C.ms(blat[k]) if k in blat else "— (`shot` has no session mode)"
-            rep.p(f"| {k} | {C.ms(v)} | {b} |")
+        for k, (va, vb) in lat.items():
+            rep.p(f"| {k} | {C.ms(va)} | {C.ms(vb) if vb is not None else '— (not supported by this bykit)'} |")
     finally:
         srv.kill()
     return rows

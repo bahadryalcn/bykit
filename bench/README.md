@@ -33,7 +33,8 @@ python bench/compare_rivals.py --rtk PATH/rtk.exe --agent-browser PATH/agent-bro
   Playwright script (`pip install playwright`; it drives the installed Edge, nothing is downloaded).
   `--skip-browser` leaves out `shot` and `page`.
 - `compare_rivals.py`: bykit against RTK (Rust Token Killer) and Vercel agent-browser, plus real
-  `pytest` and `cargo test` suites. RTK state goes to a temp dir (`RTK_DB_PATH` and friends), so a
+  `pytest`, `cargo test`, `tsc`, ESLint and Vitest runs (each only when installed; Vitest from
+  `PATH` or `$BENCH_VITEST`). RTK state goes to a temp dir (`RTK_DB_PATH` and friends), so a
   local RTK history is not touched; agent-browser gets a fresh session and temp profile per run.
   Both browser tools drive `--browser` (bykit through `BYKIT_BROWSER`).
 - Every row has a correctness column (share of required facts, or byte-identical files). Token and

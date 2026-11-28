@@ -180,7 +180,7 @@ Measured on the transcripts described [above](#why-what-agents-were-actually-doi
 |---|---:|---:|---:|
 | 43 real edits replayed from transcripts | Python heredoc | raw patch | **−20 %**, cheaper on all 43; 0 line-ending damage against 31 |
 | | native Edit tool (simulated) | raw patch | −36 % |
-| Understand a 5,000-line file | `cat` 46,656 | `read --outline` 979 | **−98 %** (first outline page) |
+| Understand a 5,000-line file | `cat` 46,656 | `read --outline` 979 | **−98 %** (whether that outline was paged was not recorded) |
 | Read one method of it | `grep` + `sed` 296 | `read --symbol` 133 | −55 % |
 | Rename across files | Python 159 | `replace --apply` 93 | −42 % |
 | Add a key to 8 locale files | Python 122 | `json --set-each` 94 | −23 %, byte-identical files |
