@@ -106,11 +106,13 @@ you can rerun (`python bench/run.py --bykit target/release/bykit.exe`, see
   gains little per edit; the win there is ending script-based edits and their failures.
 - `diff` runs two or three git commands, so it takes about twice as long as
   `git diff --stat` (165 ms against 84 ms for 60 changed files) for output of similar size.
-- `run` is generic. RTK's runner-specific filters print fewer tokens for `pytest`
-  (194 against 338) and `cargo test` (222 against 411), with the same failures shown.
-- Each `page` or `shot` call starts a browser (about 1–1.5 s). A tool that keeps a browser
-  session open, such as agent-browser, answers follow-up calls in 25–50 ms, which wins for
-  long multi-step interactions.
+- `run` summarizes `pytest` and `cargo test` only (129 and 141 tokens for the 300-test
+  suites, against RTK's 193 and 220, same failures shown). For other tools RTK's
+  tool-specific filters can print less than bykit's general selection.
+- Each `shot` call, and each `page` call without `--session`, starts a browser (about
+  1–2 s). With `--session` a follow-up call on the open page takes 60–70 ms; agent-browser's
+  daemon answers the same calls in 40–45 ms, and it has fill, type, drag and tabs, which
+  bykit does not.
 
 **Speed.** `python bench/compare.py` times bykit against `rg`, `grep`, `git`, `sqlite3`,
 PowerShell, Python and Node scripts and a Python Playwright script at two workspace sizes
@@ -119,7 +121,7 @@ PowerShell, Python and Node scripts and a Python Playwright script at two worksp
 and agent-browser (see [bench/README.md](bench/README.md); both scripts have only been run
 on Windows so far). Most of the gap to scripts is interpreter
 startup (bykit 15–30 ms, Python 40–60 ms, Node 45–60 ms, PowerShell about 200 ms). On a
-Windows 11 machine with a 4,000-file workspace:
+Windows 11 machine with a 4,000-file workspace (bykit 0.2.3):
 
 | Task | Usual way | bykit |
 |---|---:|---:|
@@ -130,6 +132,13 @@ Windows 11 machine with a 4,000-file workspace:
 | Serve a fixture, first response | `python -m http.server` 200 ms | 52 ms |
 | Screenshot 2 themes × 2 widths | Playwright script 1.9 s · agent-browser (12 calls) 2.7 s | 1.7–1.9 s (1 call) |
 | Search 1,600 hits, everything | `rg` 114 ms, 41,737 tokens | 150 ms, 31,557 tokens |
+
+bykit 0.2.4 reads Windows listener tables without spawning `netstat`: `port N` takes 84 ms
+against 0.2.3's 187 ms on the same IPv4 or IPv6 listener (20 interleaved runs each,
+measured separately from the table above, so compare the two numbers with each other). In
+the rivals bench a page probe with `page --session` (start, click, text, console, close)
+took 0.8 s, and a warm follow-up `--text` 69 ms against agent-browser's 41 ms
+([bench/results/compare-rivals-0.2.4.md](bench/results/compare-rivals-0.2.4.md)).
 
 ## Install
 
@@ -393,6 +402,12 @@ Only lines containing `error`/`fail`/`✖`/`panicked`/`assert` (case-insensitive
 two context lines each side, print within budget. Output ends with log path and exit
 code. Failure summaries use stderr. Mandatory log/exit metadata takes precedence
 over very small budgets; JSON remains valid. Clipped diagnostics point to full log.
+A `pytest` or `cargo test` log (recognised from its output, so `uv run pytest` or
+`cargo test -p x` count too) prints one line per failing test with its reason, then the
+runner's totals; a clean run prints only the totals. Whenever that summary might hide
+something (counts that do not add up, several pytest sessions, a crashed test binary,
+a compile or collection error, extra output on a clean run) the general selection above
+is used instead.
 
 ### read
 
@@ -483,6 +498,19 @@ the whole body without a selector). With none of these, `--text` is the default.
 Errors: no browser, cannot load URL, a selector that matches nothing, a script that
 throws, timed out.
 
+`--session NAME` keeps one headless browser and one tab running between calls, so
+follow-up calls skip the browser start and act on the page as it is, without a reload:
+
+```sh
+bykit page --session app http://127.0.0.1:5173/ --click '#save'   # starts the session
+bykit page --session app --text .toast --console                  # same tab, no URL, no reload
+bykit page --session app --close
+```
+
+The session lives under bykit's state directory (its own profile, never yours), takes one
+call at a time, and closes itself after 15 minutes without a call. `--console` then shows
+only messages from the current call. Details: SPEC.md, `page --session`.
+
 ### port
 
 *Replaces:* `Get-NetTCPConnection … | Stop-Process`, `netstat -ano | findstr`,
@@ -496,10 +524,11 @@ bykit port 5173 --kill
 Lists the processes listening on a local TCP port (`port 5173: pid 4242 node.exe`, with
 the command line where it is cheap to read), or `port 5173: free`. `--kill` kills each
 listener with its child processes and waits until the port is free. It refuses bykit
-itself and system processes. Windows reads `netstat -ano` (by zero foreign port, so the
-localized state names do not matter) and names processes and their children from one
-process snapshot instead of spawning `tasklist`; `taskkill` runs only as a fallback when
-that snapshot cannot be read; `--kill` exits 1 and names any child it could not stop.
+itself and system processes. Windows reads the listener tables of the IP Helper API
+(IPv4 and IPv6, `GetExtendedTcpTable`) instead of spawning `netstat`, which stays only as a
+fallback when that call fails, and names processes and their children from one process
+snapshot instead of spawning `tasklist`; `taskkill` runs only as a fallback when that
+snapshot cannot be read; `--kill` exits 1 and names any child it could not stop.
 Linux reads `/proc`; macOS uses
 `lsof` and `ps`. Every helper program has a 15-second deadline.
 

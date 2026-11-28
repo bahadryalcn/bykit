@@ -345,17 +345,18 @@ def unsupported(rep):
         rep.p(f"| {task} | {cmd} | — | — |")
     rep.p("\n| task | RTK | bykit |\n|---|---|---|")
     for task, cmd, ours in [("100+ tool-specific filters: npm/pnpm, tsc, eslint, docker, kubectl, aws, gh, …", "`rtk <tool>`",
-                             "generic `run -- CMD` only"),
+                             "`run -- CMD`: pytest and cargo test summaries, generic elsewhere"),
                             ("rewrites the agent's shell commands automatically through a hook", "`rtk init -g`",
                              "— (`bykit init` adds guidance to AGENTS.md / CLAUDE.md)"),
                             ("token savings history", "`rtk gain`", "`bykit stats` (calls and failures, no token estimate)")]:
         rep.p(f"| {task} | {cmd} | {ours} |")
     rep.p("\n| task | agent-browser | bykit |\n|---|---|---|")
-    for task, cmd in [("multi-step interaction kept in one live browser (fill, type, drag, tabs, auth state)", "session daemon"),
-                      ("accessibility snapshot with element refs", "`snapshot -i`"),
-                      ("network, traces, web vitals, PDF, recording", "various")]:
-        rep.p(f"| {task} | {cmd} | — |")
-    rep.p("\nbykit's `page` and `shot` start a fresh browser per call (no session state between calls).")
+    for task, cmd, ours in [("multi-step interaction kept in one live browser (fill, type, drag, tabs, auth state)", "session daemon",
+                             "`page --session`: click, `--eval`, text and console on one kept tab; no fill/type/drag commands, one tab"),
+                            ("accessibility snapshot with element refs", "`snapshot -i`", "—"),
+                            ("network, traces, web vitals, PDF, recording", "various", "—")]:
+        rep.p(f"| {task} | {cmd} | {ours} |")
+    rep.p("\nbykit's `shot` starts a fresh browser per call; so does `page` unless `--session NAME` is given.")
 
 
 # ------------------------------------------------------------------ main

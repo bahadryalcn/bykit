@@ -1,11 +1,16 @@
 # Benchmark results
 
-Current (bykit 0.2.3):
+Current:
 
-- [compare-final.md](compare-final.md): bykit against the usual tools and scripts, speed and tokens
-  (raw rows in `compare-final.json`).
-- [compare-rivals.md](compare-rivals.md): bykit against RTK and agent-browser, and real `pytest` /
-  `cargo test` suites.
+- [compare-rivals-0.2.4.md](compare-rivals-0.2.4.md) (bykit 0.2.4): bykit against RTK and
+  agent-browser, real `pytest` / `cargo test` suites with the runner summaries, and
+  `page --session` against agent-browser's daemon.
+- [compare-final.md](compare-final.md) (bykit 0.2.3): bykit against the usual tools and scripts,
+  speed and tokens (raw rows in `compare-final.json`). Not rerun for 0.2.4; only `run` (pytest,
+  cargo), `port` on Windows and `page --session` changed, and those are measured in the file
+  above or in README.
+- [compare-rivals.md](compare-rivals.md) (bykit 0.2.3): the previous rivals run, before the
+  runner summaries and sessions.
 
 History, kept for the record. These describe problems that 0.2.3 fixes, so do not quote them as
 current:
