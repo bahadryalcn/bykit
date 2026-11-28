@@ -275,6 +275,11 @@ def t_browser(ws, bk, ab, browser, env, rep, runs):
         arms = [
             Arm("bykit page (1 call)", T(f"bykit page {gurl} --click '#save' --text --console"),
                 [dict(cmd=[bk, "page", url, "--click", "#save", "--text", "--console"])]),
+            Arm("bykit page --session (2 calls)",
+                T(f"bykit page --session s {gurl} --click '#save' --text --console") + T("bykit page --session s --close"),
+                [dict(cmd=[bk, "page", "--session", "bench", url, "--click", "#save", "--text", "--console"]),
+                 dict(cmd=[bk, "page", "--session", "bench", "--close"])],
+                note="the first call starts the session browser, the second closes it"),
             chain_arm(f"agent-browser ({len(steps)} calls)", ab, abenv, steps, written),
             chain_arm("agent-browser read (1 call)", ab, abenv, [["read", url]], ["read " + gurl],
                       note="plain HTTP fetch, no JavaScript: no click, no console, and it shows hidden text"),
@@ -297,11 +302,26 @@ def t_browser(ws, bk, ab, browser, env, rep, runs):
                 v.append(time.perf_counter() - t0)
             lat[name] = statistics.median(v)
         subprocess.run([ab, "close"], env=e, capture_output=True, stdin=subprocess.DEVNULL, timeout=60)
-        rep.p("\n#### agent-browser per-call latency once the page is open (daemon warm)\n")
-        rep.p("| call | median ms |")
-        rep.p("|---|---:|")
+        # the same follow-up calls against a bykit session that already has the page open
+        sess = [bk, "page", "--session", "benchwarm"]
+        subprocess.run(sess + [url], env=env, capture_output=True, stdin=subprocess.DEVNULL, timeout=120)
+        blat = {}
+        try:
+            for name, extra in (("get text body", ["--text"]), ("console", ["--console"])):
+                v = []
+                for _ in range(max(5, runs)):
+                    t0 = time.perf_counter()
+                    subprocess.run(sess + extra, env=env, capture_output=True, stdin=subprocess.DEVNULL, timeout=120)
+                    v.append(time.perf_counter() - t0)
+                blat[name] = statistics.median(v)
+        finally:
+            subprocess.run(sess + ["--close"], env=env, capture_output=True, stdin=subprocess.DEVNULL, timeout=60)
+        rep.p("\n#### Per-call latency once the page is open (agent-browser daemon / bykit session warm)\n")
+        rep.p("| call | agent-browser median ms | bykit page --session median ms |")
+        rep.p("|---|---:|---:|")
         for k, v in lat.items():
-            rep.p(f"| {k} | {C.ms(v)} |")
+            b = C.ms(blat[k]) if k in blat else "— (`shot` has no session mode)"
+            rep.p(f"| {k} | {C.ms(v)} | {b} |")
     finally:
         srv.kill()
     return rows
