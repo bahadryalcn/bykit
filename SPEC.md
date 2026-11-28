@@ -350,6 +350,41 @@ Logs remain after completion and failures; no automatic rotation. Streams may
 interleave, as with a shared shell redirect. Git's internal captures use separate
 temporary stdout/stderr files so warnings never become status records.
 
+Runner summaries. Before the generic selection below, the log (not argv, so `uv run pytest`,
+`python -m pytest` and `cargo test -p x` all qualify; logs over 64 MiB are skipped) is
+tested for a pytest or `cargo test` shape. pytest: a final `N failed, M passed … in Xs`
+line (with or without the `=` banner) plus the `short test summary info` section. cargo: one
+or more `test result:` lines. The summary prints one line per failure, then the totals, then
+the usual `log:`/`exit:` footer (exit code, `--all` and budget handling are unchanged):
+`FAILED id - reason` (pytest keeps `FAILED`/`ERROR`; a reason pytest clipped with `...` is
+restored from the `E` line of the ONE failure section whose title is exactly that test
+(`name`, `Class.name`, or `ERROR at setup of`/`teardown of` + that for errors); with no
+match or several sections of the same title (the same test name in two modules) the reason
+stays as pytest printed it, never borrowed from another section) and
+`FAILED name: panic message | left: … | right: …` (cargo: the message lines of the test's
+`---- name stdout ----` block joined with ` | `, at most five, or the first two output lines
+for doctests; no block means the bare name). Each line clips at 240 chars. Totals: pytest's
+own line; cargo one line summed over EVERY `test result:` line, `test result: FAILED. P
+passed; F failed; I ignored` plus ` (N test binaries)` when there is more than one, followed
+by `error: test failed, to rerun pass …` when present. A clean run (exit 0) is the totals
+line and footer only, and only when every other line is the runner's own chatter (cargo:
+`Compiling`, `Running`, `running N tests`, `test x ... ok`, dots; pytest: the `test session
+starts` banner, `platform`/`rootdir`/`plugins`/`collected N items` header lines, progress
+lines and `PASSED` lines). A warning, a captured print, a warnings summary or any line from
+another command, before or after the totals, takes the generic path instead. Further generic
+fallbacks: pytest with more than one totals line or `test session starts` header (several
+sessions, e.g. `pytest a; pytest b`); cargo with more than one `error: test failed` line,
+any `error: N targets failed` line, any `process didn't exit successfully` line (a crashed
+test binary prints no `test result:`), or a nonzero exit while the summed failed count is 0.
+The runner summary is used ONLY when
+the failures extracted equal the runner's own count (pytest: failed + errors; cargo: the
+summed failed count, taken from the `failures:` name lists). Otherwise — compile errors, no
+`test result:`, pytest collection errors (`ERROR collecting`, `during collection`), a
+missing summary section, a panic outside a test, a nonzero exit with nothing failed, any
+count mismatch or unknown format — the generic path below runs unchanged. Failures that
+exceed the budget are cut after the first fitting ones (at least one is always listed) with
+`… N more failures in the log` (cargo: `failed tests`); the totals always print.
+
 Terminal output selects diagnostic lines in two tiers, each with two preceding lines.
 Lines that state a failure (strong, six following lines): `above baseline`,
 `(baseline N`, `"exitCode": 1`-style and `"success": false` JSON fields, `error TS…`,

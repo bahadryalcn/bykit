@@ -134,6 +134,15 @@ pub fn run(args: &[String], timeout: u64, budget: usize, all: bool) -> Result<St
         }
         return finish(whole, &path, code);
     }
+    // A complete pytest / cargo test log gets a per-failure summary; anything else (compile
+    // errors, collection errors, count mismatches, other tools) takes the generic path below.
+    if fs::metadata(&path)?.len() <= RUNNER_LOG_MAX {
+        let text = String::from_utf8_lossy(&fs::read(&path)?).into_owned();
+        let limit = budget.saturating_sub(path.to_string_lossy().len() + 60);
+        if let Some(summary) = crate::runners::summarize(&text, code, limit) {
+            return finish(summary, &path, code);
+        }
+    }
     use std::io::BufRead;
     // The last lines carry the summary ("3 failed, 120 passed"), so they are always kept.
     let mut tail: std::collections::VecDeque<String> = std::collections::VecDeque::new();
@@ -323,6 +332,8 @@ fn finish(selected: String, path: &std::path::Path, code: i32) -> Result<String>
 }
 
 const TAIL_LINES: usize = 8;
+/// Logs larger than this skip the runner summaries and use the streaming generic path.
+const RUNNER_LOG_MAX: u64 = 64 * 1024 * 1024;
 const MAX_BLOCKS: usize = 400;
 /// Folded hits that still print as bare lines, per folded group.
 const MAX_VARIANTS: usize = 5;
