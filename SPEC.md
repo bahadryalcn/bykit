@@ -461,7 +461,7 @@ kills each listener's tree (Windows: descendants from the ToolHelp snapshot, eac
 and terminated through that handle, children first; since pids are reused, a process counts
 as a child only if it was created at or after its parent and before the snapshot; `taskkill
 /T /F` when the process list cannot be read or the root cannot be terminated; if a child
-cannot be terminated, exit 1 with `killed pid N, but could not kill its children: pid A, B
+cannot be opened (access denied) or terminated, exit 1 with `killed pid N, but could not kill its children: pid A, B
 still running`. Unix: SIGKILL to the descendants from `ps -A -o pid=,ppid=`, children first), prints `killed pid N and its children`, and polls
 for up to 5 s until the port is free (`port P: free`), else exit 1. Port 0 exits 2.
 

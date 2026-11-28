@@ -182,6 +182,10 @@ jq is not installed on this machine, so it is not measured.
 | grep -nE declarations | 23 | 3,940 | 3,963 | +238% | 100% | 35.9 | 28.1 | 40.8 | 1.0× |
 | rg -n declarations | 22 | 3,940 | 3,962 | +238% | 100% | 27.6 | 20.5 | 37.0 | 0.8× |
 
+Note (added after the run): the base here is the first outline page, which covers only 18% of the
+declarations, so the token ratios above are not like for like. This run had no
+`bykit read --outline --all` arm; `compare.py` has one now, and the next run will use it as base.
+
 #### Read one method (`Engine.method85`, 31 lines) of that file
 
 | arm | written tok | output tok | total tok | vs base | correct | median ms | min ms | p90 ms | × base time |

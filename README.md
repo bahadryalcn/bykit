@@ -100,6 +100,8 @@ you can rerun (`python bench/run.py --bykit target/release/bykit.exe`, see
   scripts with loops or several evaluates save less.
 - `find` page 1 holds 71 % of the facts of a full `grep -rn`; `--page 2` or `--all`
   gets the rest. Paging is the point (no 40,000-character dumps), but it costs a call.
+  `read --outline` pages too: on a 5,500-line file with 205 declarations page 1 lists 18 %
+  of them, and `--outline --all` is needed for the full list.
 - For an agent whose own edit tool is already efficient (Claude Code), `bykit edit`
   gains little per edit; the win there is ending script-based edits and their failures.
 - `diff` runs two or three git commands, so it takes about twice as long as
@@ -112,8 +114,10 @@ you can rerun (`python bench/run.py --bykit target/release/bykit.exe`, see
 
 **Speed.** `python bench/compare.py` times bykit against `rg`, `grep`, `git`, `sqlite3`,
 PowerShell, Python and Node scripts and a Python Playwright script at two workspace sizes
-(20 runs each, arms interleaved, every answer checked); `python bench/compare_rivals.py`
-does the same against RTK and agent-browser. Most of the gap to scripts is interpreter
+(20 runs each, arms interleaved, every answer checked);
+`python bench/compare_rivals.py --rtk PATH --agent-browser PATH` does the same against RTK
+and agent-browser (see [bench/README.md](bench/README.md); both scripts have only been run
+on Windows so far). Most of the gap to scripts is interpreter
 startup (bykit 15–30 ms, Python 40–60 ms, Node 45–60 ms, PowerShell about 200 ms). On a
 Windows 11 machine with a 4,000-file workspace:
 
@@ -494,7 +498,9 @@ the command line where it is cheap to read), or `port 5173: free`. `--kill` kill
 listener with its child processes and waits until the port is free. It refuses bykit
 itself and system processes. Windows reads `netstat -ano` (by zero foreign port, so the
 localized state names do not matter) and names processes and their children from one
-process snapshot, without spawning `tasklist` or `taskkill`; Linux reads `/proc`; macOS uses
+process snapshot instead of spawning `tasklist`; `taskkill` runs only as a fallback when
+that snapshot cannot be read; `--kill` exits 1 and names any child it could not stop.
+Linux reads `/proc`; macOS uses
 `lsof` and `ps`. Every helper program has a 15-second deadline.
 
 ### serve

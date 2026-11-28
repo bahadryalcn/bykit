@@ -307,14 +307,15 @@ struct Held {
 
 #[cfg(windows)]
 impl Held {
-    /// Opens `pid` for termination and creation-time queries.
-    fn open(pid: u32) -> Option<Held> {
-        use windows_sys::Win32::Foundation::FILETIME;
+    /// Opens `pid` for termination and creation-time queries; the Win32 error code when it
+    /// cannot be opened (`ERROR_ACCESS_DENIED`: it exists but may not be stopped).
+    fn open(pid: u32) -> std::result::Result<Held, u32> {
+        use windows_sys::Win32::Foundation::GetLastError;
         use windows_sys::Win32::System::Threading::{
-            GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_TERMINATE,
+            OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_TERMINATE,
         };
-        // SAFETY: the handle is checked and owned by the returned `Held`; the FILETIMEs
-        // are plain output buffers.
+        // SAFETY: the handle is checked and owned by the returned `Held`; the error code is
+        // read right after the failed call.
         unsafe {
             let handle = OpenProcess(
                 PROCESS_TERMINATE | PROCESS_QUERY_LIMITED_INFORMATION,
@@ -322,20 +323,11 @@ impl Held {
                 pid,
             );
             if handle.is_null() {
-                return None;
+                return Err(GetLastError());
             }
-            let zero = FILETIME {
-                dwLowDateTime: 0,
-                dwHighDateTime: 0,
-            };
-            let (mut created, mut exited, mut kernel, mut user) = (zero, zero, zero, zero);
-            let ok =
-                GetProcessTimes(handle, &mut created, &mut exited, &mut kernel, &mut user) != 0;
-            Some(Held {
+            Ok(Held {
                 handle,
-                created: ok.then(|| {
-                    (u64::from(created.dwHighDateTime) << 32) | u64::from(created.dwLowDateTime)
-                }),
+                created: creation_time(handle),
             })
         }
     }
@@ -354,6 +346,40 @@ impl Held {
         // SAFETY: `handle` has PROCESS_QUERY_LIMITED_INFORMATION; `code` is an out buffer.
         let ok = unsafe { GetExitCodeProcess(self.handle, &mut code) } != 0;
         !ok || code == STILL_ACTIVE as u32
+    }
+}
+
+/// Creation time of an open process handle as 100 ns ticks, if it can be read.
+#[cfg(windows)]
+fn creation_time(handle: windows_sys::Win32::Foundation::HANDLE) -> Option<u64> {
+    use windows_sys::Win32::Foundation::FILETIME;
+    use windows_sys::Win32::System::Threading::GetProcessTimes;
+    let zero = FILETIME {
+        dwLowDateTime: 0,
+        dwHighDateTime: 0,
+    };
+    let (mut created, mut exited, mut kernel, mut user) = (zero, zero, zero, zero);
+    // SAFETY: `handle` is a valid process handle; the FILETIMEs are plain output buffers.
+    let ok =
+        unsafe { GetProcessTimes(handle, &mut created, &mut exited, &mut kernel, &mut user) } != 0;
+    ok.then(|| (u64::from(created.dwHighDateTime) << 32) | u64::from(created.dwLowDateTime))
+}
+
+/// Creation time of `pid` read through a query-only handle (for a process that may not be
+/// terminated), if it can be read.
+#[cfg(windows)]
+fn query_creation_time(pid: u32) -> Option<u64> {
+    use windows_sys::Win32::Foundation::CloseHandle;
+    use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
+    // SAFETY: the handle is checked, used once and closed.
+    unsafe {
+        let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if handle.is_null() {
+            return None;
+        }
+        let created = creation_time(handle);
+        CloseHandle(handle);
+        created
     }
 }
 
@@ -377,23 +403,35 @@ impl Drop for Held {
 /// the pid cannot be reused between the check and `TerminateProcess`. Handles close on drop.
 #[cfg(windows)]
 fn terminate_tree(root: u32) -> Tree {
-    let Some(root_held) = Held::open(root) else {
+    use windows_sys::Win32::Foundation::ERROR_ACCESS_DENIED;
+    let Ok(root_held) = Held::open(root) else {
         return Tree::Fallback;
     };
     let Some((taken, table)) = process_table() else {
         return Tree::Fallback;
     };
     let mut order: Vec<(u32, Held)> = vec![(root, root_held)];
+    // children that exist but may not be stopped: reported as survivors, never skipped
+    let mut denied = Vec::new();
     let mut at = 0;
     while at < order.len() {
         let parent = order[at].0;
         let parent_started = order[at].1.created;
         for &(pid, ppid, _) in &table {
-            if ppid != parent || order.iter().any(|(p, _)| *p == pid) {
+            if ppid != parent || order.iter().any(|(p, _)| *p == pid) || denied.contains(&pid) {
                 continue;
             }
-            let Some(child) = Held::open(pid) else {
-                continue;
+            let child = match Held::open(pid) {
+                Ok(child) => child,
+                Err(code) => {
+                    // any other failure means the process is gone (or unreadable): skip it
+                    if code == ERROR_ACCESS_DENIED
+                        && is_child(parent_started, query_creation_time(pid), taken)
+                    {
+                        denied.push(pid);
+                    }
+                    continue;
+                }
             };
             if is_child(parent_started, child.created, taken) {
                 order.push((pid, child));
@@ -401,7 +439,7 @@ fn terminate_tree(root: u32) -> Tree {
         }
         at += 1;
     }
-    let mut alive = Vec::new();
+    let mut alive = denied;
     let mut root_done = false;
     for (pid, held) in order.iter().rev() {
         let done = held.terminate() || !held.running();

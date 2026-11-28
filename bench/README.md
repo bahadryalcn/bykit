@@ -19,3 +19,27 @@ python bench/gen_fixtures.py              # regenerate bench/fixtures (synthetic
 - `--corpus DIR` expects `DIR/good.pkl` (list of dicts: `rev`, `rel`, `path`, `reps`, `body`) and blobs
   from `--corpus-repo` (or `BENCH_CORPUS_REPO`). The pickle is loaded with `pickle`: use only your own files.
   Python-script results on a corpus depend on the OS (default text-mode writes use CRLF on Windows).
+
+## Speed and tokens against other tools
+
+```
+python bench/compare.py [--scale small|large|both] [--runs N] [--skip-browser] [--out FILE.md] [--json FILE.json]
+python bench/compare_rivals.py --rtk PATH/rtk.exe --agent-browser PATH/agent-browser.exe \
+    [--browser PATH/chrome.exe] [--scale small|large|both] [--runs N] [--out FILE.md]
+```
+
+- `compare.py`: bykit against `rg`, `grep`, `git grep`, `cat`, `sed`, `sqlite3`, `git diff`,
+  PowerShell/netstat (Windows) or `lsof` (Unix), `python -` / `node -e` scripts and a Python
+  Playwright script (`pip install playwright`; it drives the installed Edge, nothing is downloaded).
+  `--skip-browser` leaves out `shot` and `page`.
+- `compare_rivals.py`: bykit against RTK (Rust Token Killer) and Vercel agent-browser, plus real
+  `pytest` and `cargo test` suites. RTK state goes to a temp dir (`RTK_DB_PATH` and friends), so a
+  local RTK history is not touched; agent-browser gets a fresh session and temp profile per run.
+  Both browser tools drive `--browser` (bykit through `BYKIT_BROWSER`).
+- Every row has a correctness column (share of required facts, or byte-identical files). Token and
+  time ratios compare with the first bykit arm whose answer is complete (marked `base`).
+- Inputs are generated in a temp dir and removed afterwards. Port arms kill only listeners the
+  script started. rg is taken from `PATH`, `$BENCH_RG`, or the newest rg bundled with VS Code or
+  Cursor.
+- Both scripts have only been run on Windows so far.
+- Current results: [results/README.md](results/README.md).

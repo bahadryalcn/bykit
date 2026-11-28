@@ -306,7 +306,10 @@ def task_outline(ws, info, bk, env, rep, runs, warm, sc):
     pat = r"^\s*(export |async |class |interface |function )"
     grep = which("grep")
     arms = [
-        Arm("bykit read --outline", T(f"bykit read {f} --outline"), [dict(cmd=[bk, "read", f, "--outline"], cwd=ws)]),
+        Arm("bykit read --outline", T(f"bykit read {f} --outline"), [dict(cmd=[bk, "read", f, "--outline"], cwd=ws)],
+            note="first page only when the outline overflows the budget"),
+        Arm("bykit read --outline --all", T(f"bykit read {f} --outline --all"),
+            [dict(cmd=[bk, "read", f, "--outline", "--all"], cwd=ws)]),
         Arm("cat", T(f"cat {f}"), [dict(cmd=[which("cat"), f], cwd=ws)]),
         Arm("grep -nE declarations", T(f"grep -nE '{pat}' {f}"), [dict(cmd=[grep, "-nE", pat, f], cwd=ws)]),
         Arm("rg -n declarations", T(f"rg -n '{pat}' {f}"), [dict(cmd=[RG, "-n", pat, f], cwd=ws)]),
