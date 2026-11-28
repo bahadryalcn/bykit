@@ -424,11 +424,14 @@ fn terminate_tree(root: u32) -> Tree {
             let child = match Held::open(pid) {
                 Ok(child) => child,
                 Err(code) => {
-                    // any other failure means the process is gone (or unreadable): skip it
-                    if code == ERROR_ACCESS_DENIED
-                        && is_child(parent_started, query_creation_time(pid), taken)
-                    {
-                        denied.push(pid);
+                    // any other failure means the process is gone: skip it. An access-denied
+                    // child is reported; if even its start time is unreadable, the snapshot
+                    // still lists it under this parent, so report it rather than claim success.
+                    if code == ERROR_ACCESS_DENIED {
+                        let started = query_creation_time(pid);
+                        if started.is_none() || is_child(parent_started, started, taken) {
+                            denied.push(pid);
+                        }
                     }
                     continue;
                 }
