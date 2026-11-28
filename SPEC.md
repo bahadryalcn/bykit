@@ -486,8 +486,9 @@ matched within Ns`, `page script failed: …`, cannot load URL, timed out (exit 
 ### `bykit port PORT [--kill]`
 Listening TCP sockets on PORT, any local address: one line per process, `port P: pid N
 NAME` plus ` · COMMAND` (clipped to 200 characters) when it is known and differs from the
-name; `port P: free` when none. Windows: `netstat -ano`, TCP rows whose foreign address
-ends in `:0` (state names are localized), image names from one ToolHelp process snapshot
+name; `port P: free` when none. Windows: IP Helper listener tables for IPv4 and IPv6,
+falling back to `netstat -ano` TCP rows whose foreign address ends in `:0` if a table query
+fails; image names from one ToolHelp process snapshot
 (the names `tasklist` prints), no command line. Linux: `/proc/net/tcp{,6}` rows in state `0A`, the socket inode found under
 `/proc/*/fd`, `comm` and `cmdline`; a socket whose process cannot be seen is an error. Other
 Unix: `lsof -nP -iTCP:P -sTCP:LISTEN -Fpc` (exit 1 means free) and `ps -o command=`. Each

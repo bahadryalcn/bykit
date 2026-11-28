@@ -82,7 +82,14 @@ fn helper(args: &[&str]) -> Result<String> {
 
 #[cfg(windows)]
 fn listeners(port: u16) -> Result<Vec<Listener>> {
-    let pids = netstat_pids(&helper(&["netstat", "-ano"])?, port);
+    let pids = match iphelper_pids(port) {
+        Some(pids) => pids,
+        None => {
+            let mut pids = netstat_pids(&helper(&["netstat", "-ano"])?, port);
+            pids.sort_unstable();
+            pids
+        }
+    };
     if pids.is_empty() {
         return Ok(Vec::new());
     }
@@ -95,6 +102,94 @@ fn listeners(port: u16) -> Result<Vec<Listener>> {
             command: None,
         })
         .collect())
+}
+
+/// Query both address families; any failed or malformed table triggers the fallback.
+#[cfg(windows)]
+fn iphelper_pids(port: u16) -> Option<Vec<u32>> {
+    use std::mem::{offset_of, size_of};
+    use windows_sys::Win32::Foundation::{ERROR_INSUFFICIENT_BUFFER, NO_ERROR};
+    use windows_sys::Win32::NetworkManagement::IpHelper::{
+        GetExtendedTcpTable, MIB_TCP6ROW_OWNER_PID, MIB_TCP6TABLE_OWNER_PID, MIB_TCPROW_OWNER_PID,
+        MIB_TCPTABLE_OWNER_PID, TCP_TABLE_OWNER_PID_LISTENER,
+    };
+    use windows_sys::Win32::Networking::WinSock::{AF_INET, AF_INET6};
+
+    let mut pids = Vec::new();
+    for family in [AF_INET, AF_INET6] {
+        let mut size = 0u32;
+        let mut buffer: Vec<u64> = Vec::new();
+        for attempt in 0..8 {
+            let previous_size = size;
+            // SAFETY: the aligned buffer has `size` writable bytes, or is null for
+            // the initial size query; `size` remains valid throughout the call.
+            let status = unsafe {
+                GetExtendedTcpTable(
+                    if buffer.is_empty() {
+                        std::ptr::null_mut()
+                    } else {
+                        buffer.as_mut_ptr().cast()
+                    },
+                    &mut size,
+                    0,
+                    u32::from(family),
+                    TCP_TABLE_OWNER_PID_LISTENER,
+                    0,
+                )
+            };
+            if status == ERROR_INSUFFICIENT_BUFFER {
+                if size == 0 || size <= previous_size || attempt == 7 {
+                    return None;
+                }
+                buffer.resize((size as usize).div_ceil(size_of::<u64>()), 0);
+                continue;
+            }
+            if status != NO_ERROR
+                || size as usize > buffer.len() * size_of::<u64>()
+                || (size as usize) < size_of::<u32>()
+            {
+                return None;
+            }
+            break;
+        }
+        let bytes = size as usize;
+        // SAFETY: the successful table has at least a u32 header, checked above.
+        let count = unsafe { buffer.as_ptr().cast::<u32>().read() } as usize;
+        let (offset, row_size) = if family == AF_INET {
+            (
+                offset_of!(MIB_TCPTABLE_OWNER_PID, table),
+                size_of::<MIB_TCPROW_OWNER_PID>(),
+            )
+        } else {
+            (
+                offset_of!(MIB_TCP6TABLE_OWNER_PID, table),
+                size_of::<MIB_TCP6ROW_OWNER_PID>(),
+            )
+        };
+        if count > bytes.saturating_sub(offset) / row_size || offset > bytes {
+            return None;
+        }
+        for index in 0..count {
+            // SAFETY: table length and row bounds were checked above; unaligned
+            // reads avoid assuming anything about the API's row alignment.
+            let (local_port, pid) = unsafe {
+                let row = buffer.as_ptr().cast::<u8>().add(offset + index * row_size);
+                if family == AF_INET {
+                    let row = row.cast::<MIB_TCPROW_OWNER_PID>().read_unaligned();
+                    (row.dwLocalPort, row.dwOwningPid)
+                } else {
+                    let row = row.cast::<MIB_TCP6ROW_OWNER_PID>().read_unaligned();
+                    (row.dwLocalPort, row.dwOwningPid)
+                }
+            };
+            if u16::from_be(local_port as u16) == port {
+                pids.push(pid);
+            }
+        }
+    }
+    pids.sort_unstable();
+    pids.dedup();
+    Some(pids)
 }
 
 /// `pid -> image name` from a ToolHelp process snapshot (same names `tasklist` prints,
