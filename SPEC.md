@@ -355,7 +355,9 @@ Lines that state a failure (strong, six following lines): `above baseline`,
 `(baseline N`, `"exitCode": 1`-style and `"success": false` JSON fields, `error TS…`,
 `error[E…]`, `error:`/`fatal:` at line start, `panicked at`, `FAIL`/`FAILED`,
 `FAIL: `/`ERROR: ` (unittest), `Traceback`, an exception line (`Error: …`,
-`TypeError: …`, `AssertionError [CODE]: …`), `not ok`, `ℹ fail N`, `✖`, cargo's
+`TypeError: …`, `AssertionError [CODE]: …`, `Uncaught Error: …`; the exception name starts
+the line, also after indentation or pytest's `E` prefix as in `E       TypeError: …`; an
+exception name in the middle of a line is not a hit), `not ok`, `ℹ fail N`, `✖`, cargo's
 `failures:`/`error: test failed`, a nonzero count of failed/errors/regressions/increases
 (optionally qualified by type/test/new/lint/build/compile/suite; "baselined errors" and
 "case 1 handles error" are not counts), exit-code and deadline messages. Lines that only
@@ -450,13 +452,17 @@ matched within Ns`, `page script failed: …`, cannot load URL, timed out (exit 
 Listening TCP sockets on PORT, any local address: one line per process, `port P: pid N
 NAME` plus ` · COMMAND` (clipped to 200 characters) when it is known and differs from the
 name; `port P: free` when none. Windows: `netstat -ano`, TCP rows whose foreign address
-ends in `:0` (state names are localized), names from `tasklist /FO CSV /NH`, no command
-line. Linux: `/proc/net/tcp{,6}` rows in state `0A`, the socket inode found under
+ends in `:0` (state names are localized), image names from one ToolHelp process snapshot
+(the names `tasklist` prints), no command line. Linux: `/proc/net/tcp{,6}` rows in state `0A`, the socket inode found under
 `/proc/*/fd`, `comm` and `cmdline`; a socket whose process cannot be seen is an error. Other
 Unix: `lsof -nP -iTCP:P -sTCP:LISTEN -Fpc` (exit 1 means free) and `ps -o command=`. Each
 helper runs with a 15 s deadline. `--kill` refuses bykit's own pid and pids up to 4, then
-kills each listener's tree (Windows `taskkill /T /F`; Unix SIGKILL to the descendants from
-`ps -A -o pid=,ppid=`, children first), prints `killed pid N and its children`, and polls
+kills each listener's tree (Windows: descendants from the ToolHelp snapshot, each opened once
+and terminated through that handle, children first; since pids are reused, a process counts
+as a child only if it was created at or after its parent and before the snapshot; `taskkill
+/T /F` when the process list cannot be read or the root cannot be terminated; if a child
+cannot be terminated, exit 1 with `killed pid N, but could not kill its children: pid A, B
+still running`. Unix: SIGKILL to the descendants from `ps -A -o pid=,ppid=`, children first), prints `killed pid N and its children`, and polls
 for up to 5 s until the port is free (`port P: free`), else exit 1. Port 0 exits 2.
 
 ### `bykit serve DIR [--port 0] [--for SECONDS]`

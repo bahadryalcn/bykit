@@ -11,7 +11,7 @@ Playwright script, and the agent's native Edit tool (simulated, tokens only).
 
 Per row: written tokens (what the agent types), output tokens (what it reads back), the
 correctness column (coverage of required facts, or byte-identical result files), and wall
-time: median and min of N timed runs after warmups (arms interleaved), plus the cold first
+time: median and min of N timed runs after warmups (arms interleaved), plus the 90th percentile
 run. Every process is spawned directly (no shell) unless the arm itself is a shell pipeline;
 those rows say so, and the floor table shows what process startup alone costs.
 
@@ -237,30 +237,48 @@ class Report:
         self.lines.append(s)
 
     def table(self, title, arms, cov_fn=None, intro=""):
+        """One row per arm. The token and time ratios compare against the first bykit arm with
+        complete coverage (marked "base"), so a paged first answer is never the yardstick."""
         self.p(f"\n#### {title}\n")
         if intro:
             self.p(intro + "\n")
-        self.p("| arm | written tok | output tok | total tok | vs bykit | correct | median ms | min ms | cold ms | × bykit time |")
+        self.p("| arm | written tok | output tok | total tok | vs base | correct | median ms | min ms | p90 ms | × base time |")
         self.p("|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|")
-        base = arms[0]
-        bt = base.written + T(base.out) if base.times or base.out else None
+        covs = {id(a): (cov_fn(a) if cov_fn else "") for a in arms}
+        bykits = [a for a in arms if a.name.startswith("bykit")] or arms[:1]
+        base = next((a for a in bykits if complete(covs[id(a)])), bykits[0])
+        out_tok = lambda a: T(a.out) if a.out else getattr(a, "out_tok", 0)
+        bt = base.written + out_tok(base)
         bmed = statistics.median(base.times) if base.times else None
         rows = []
         for a in arms:
-            o = T(a.out) if a.out else getattr(a, "out_tok", 0)
+            o = out_tok(a)
             tot = a.written + o
             med = statistics.median(a.times) if a.times else None
-            cov = cov_fn(a) if cov_fn else ""
-            vs = "—" if a is base else (f"{tot / bt - 1:+.0%}" if bt else "")
+            p90 = sorted(a.times)[max(0, int(round(0.9 * len(a.times))) - 1)] if a.times else None
+            cov = covs[id(a)]
+            vs = "base" if a is base else (f"{tot / bt - 1:+.0%}" if bt else "")
             xt = "—" if a is base or not med or not bmed else f"{med / bmed:.1f}×"
-            nm = a.name + (f" ¹" if a.note else "")
-            self.p(f"| {nm} | {a.written:,} | {o:,} | {tot:,} | {vs} | {cov} | {ms(med)} | {ms(min(a.times) if a.times else None)} | {ms(a.cold)} | {xt} |")
+            nm = a.name + (" ¹" if a.note else "")
+            self.p(f"| {nm} | {a.written:,} | {o:,} | {tot:,} | {vs} | {cov} | {ms(med)} | {ms(min(a.times) if a.times else None)} | {ms(p90)} | {xt} |")
             rows.append(dict(arm=a.name, written=a.written, output=o, total=tot, correct=cov, median=med,
-                             min=min(a.times) if a.times else None, cold=a.cold))
+                             min=min(a.times) if a.times else None, p90=p90, base=a is base))
         notes = [f"{a.name}: {a.note}" for a in arms if a.note]
         if notes:
             self.p("\n¹ " + " · ".join(notes))
         return rows
+
+
+def complete(cov):
+    """True when a correctness cell says nothing required is missing."""
+    import re as _re
+    cov = str(cov).strip()
+    if not cov:
+        return True
+    if cov.startswith("100%") or cov.startswith("all files identical") or cov in ("PID found", "200 OK"):
+        return True
+    m = _re.match(r"(?:freed )?(\d+)/(\d+)\b", cov)
+    return bool(m) and m.group(1) == m.group(2) and "damage" not in cov
 
 
 # ------------------------------------------------------------------ tasks
@@ -916,9 +934,9 @@ def main():
     missing = [t for t in ("jq", "yq", "fd", "sd", "ast-grep", "hyperfine") if not which(t)]
     if missing:
         rep.p(f"- not installed, so not measured: {', '.join(missing)}")
-    rep.p(f"- tokens: {tokens.LABEL} (an approximation for Claude's tokenizer); time: median/min of {a.runs} runs after {a.warmup} warmups, arms interleaved; cold = very first run")
+    rep.p(f"- tokens: {tokens.LABEL} (an approximation for Claude's tokenizer); time: median/min of {a.runs} runs after {a.warmup} warmups, arms interleaved; p90 = 90th percentile of the timed runs")
     rep.p("- written tok = what the agent types (command or script); output tok = stdout+stderr it reads back")
-    rep.p("- `× bykit time` > 1 means the other tool is slower; < 1 means it is faster")
+    rep.p("- `vs base` / `× base time` compare with the first bykit arm whose answer is complete (marked base); > 1× means slower than it")
     results = {}
     floor(bk, env, rep, a.runs, a.warmup)
     scales = ["small", "large"] if a.scale == "both" else [a.scale]

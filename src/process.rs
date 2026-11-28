@@ -356,11 +356,13 @@ fn hit_tier(line: &str) -> Option<usize> {
         ))
         .expect("strong pattern")
     });
-    // Case matters for these: "FAIL"/"FAILED" markers and exception names.
+    // Case matters for these: "FAIL"/"FAILED" markers and exception names. An exception
+    // name counts only at line start, after optional indentation or pytest's `E   ` gutter,
+    // so "TypeError: … not subscriptable" is kept while a mid-line "…Error" is not a hit.
     let strong_cased = STRONG_CASED.get_or_init(|| {
         Regex::new(concat!(
             r"\bFAIL(?:ED)?\b|^(?:FAIL|ERROR): |Traceback \(most recent call last\)",
-            r"|^\s*(?:Uncaught\s+)?[\w.]*(?:Error|Exception)(?:\s*\[\w+\])?:\s",
+            r"|^\s*(?:E\s+)?(?:Uncaught\s+)?[\w.]*(?:Error|Exception)(?:\s*\[\w+\])?:\s",
         ))
         .expect("cased strong pattern")
     });

@@ -1,9 +1,6 @@
 //! Which process listens on a local TCP port, and stopping it with its children.
 use crate::{failed, input, process, Result};
-use std::{
-    collections::BTreeMap,
-    time::{Duration, Instant},
-};
+use std::time::{Duration, Instant};
 
 #[derive(Debug, PartialEq)]
 pub struct Listener {
@@ -12,7 +9,7 @@ pub struct Listener {
     pub command: Option<String>,
 }
 
-/// Seconds any helper program (netstat, tasklist, lsof, ps, taskkill) may run.
+/// Seconds any helper program (netstat, lsof, ps, taskkill) may run.
 const HELPER_SECONDS: u64 = 15;
 
 pub fn run(port: u16, kill: bool) -> Result<String> {
@@ -103,32 +100,52 @@ fn listeners(port: u16) -> Result<Vec<Listener>> {
 /// `pid -> image name` from a ToolHelp process snapshot (same names `tasklist` prints,
 /// without spawning it). Empty if the snapshot cannot be taken.
 #[cfg(windows)]
-fn process_names() -> BTreeMap<u32, String> {
+fn process_names() -> std::collections::BTreeMap<u32, String> {
     process_table()
+        .map(|(_, table)| table)
+        .unwrap_or_default()
         .into_iter()
         .map(|(pid, _, name)| (pid, name))
         .collect()
 }
 
-/// `(pid, parent pid, image name)` for every process, from one ToolHelp snapshot.
+/// `(pid, parent pid, image name)` for every process.
 #[cfg(windows)]
-fn process_table() -> Vec<(u32, u32, String)> {
-    use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
+type ProcessTable = Vec<(u32, u32, String)>;
+
+/// Every process from one ToolHelp snapshot, with the system time (100 ns ticks) read
+/// just before the snapshot was taken. None if the snapshot cannot be taken.
+#[cfg(windows)]
+fn process_table() -> Option<(u64, ProcessTable)> {
+    use windows_sys::Win32::Foundation::{CloseHandle, FILETIME, INVALID_HANDLE_VALUE};
     use windows_sys::Win32::System::Diagnostics::ToolHelp::{
         CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W,
         TH32CS_SNAPPROCESS,
     };
+    use windows_sys::Win32::System::SystemInformation::GetSystemTimeAsFileTime;
     let mut names = Vec::new();
-    // SAFETY: the snapshot handle is checked and closed; the entry is zeroed with
-    // `dwSize` set as the API requires, and only read after a successful call.
+    // SAFETY: the FILETIME is a plain output buffer; the snapshot handle is checked and
+    // closed; the entry is zeroed with `dwSize` set as the API requires, and only read
+    // after a successful call.
     unsafe {
+        let mut now = FILETIME {
+            dwLowDateTime: 0,
+            dwHighDateTime: 0,
+        };
+        GetSystemTimeAsFileTime(&mut now);
+        let taken = ticks(now);
         let snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
         if snapshot == INVALID_HANDLE_VALUE {
-            return names;
+            return None;
         }
         let mut entry: PROCESSENTRY32W = std::mem::zeroed();
         entry.dwSize = std::mem::size_of::<PROCESSENTRY32W>() as u32;
         let mut more = Process32FirstW(snapshot, &mut entry) != 0;
+        if !more {
+            // an empty walk means the snapshot is unusable (this process is always in it)
+            CloseHandle(snapshot);
+            return None;
+        }
         while more {
             let len = entry
                 .szExeFile
@@ -143,8 +160,14 @@ fn process_table() -> Vec<(u32, u32, String)> {
             more = Process32NextW(snapshot, &mut entry) != 0;
         }
         CloseHandle(snapshot);
+        Some((taken, names))
     }
-    names
+}
+
+/// A FILETIME as one 100 ns tick count.
+#[cfg(windows)]
+fn ticks(time: windows_sys::Win32::Foundation::FILETIME) -> u64 {
+    (u64::from(time.dwHighDateTime) << 32) | u64::from(time.dwLowDateTime)
 }
 
 #[cfg(target_os = "linux")]
@@ -229,11 +252,48 @@ fn listeners(port: u16) -> Result<Vec<Listener>> {
 #[cfg(windows)]
 fn kill_tree(pid: u32) -> Result<()> {
     // Terminate in-process (children first); spawning taskkill costs ~400 ms. If the
-    // root cannot be terminated, let taskkill run so its error message is reported.
-    if terminate_tree(pid) {
-        return Ok(());
+    // process table cannot be read, or the root cannot be terminated, let taskkill run so
+    // the tree is still walked and its error message is reported.
+    match terminate_tree(pid) {
+        Tree::Killed => Ok(()),
+        Tree::Survivors(alive) => Err(failed(survivors_message(pid, &alive))),
+        Tree::Fallback => helper(&["taskkill", "/PID", &pid.to_string(), "/T", "/F"]).map(|_| ()),
     }
-    helper(&["taskkill", "/PID", &pid.to_string(), "/T", "/F"]).map(|_| ())
+}
+
+/// What `terminate_tree` managed to do.
+#[cfg(windows)]
+#[derive(Debug, PartialEq)]
+enum Tree {
+    /// The root and every child found are gone (or going).
+    Killed,
+    /// The root is gone but these children could not be terminated and still run.
+    Survivors(Vec<u32>),
+    /// The tree could not be read (nothing was terminated) or the root could not be
+    /// terminated; taskkill should walk it and report.
+    Fallback,
+}
+
+#[cfg_attr(not(windows), allow(dead_code))]
+/// The `--kill` error when part of `root`'s tree is still running.
+fn survivors_message(root: u32, alive: &[u32]) -> String {
+    let list: Vec<String> = alive.iter().map(u32::to_string).collect();
+    format!(
+        "killed pid {root}, but could not kill its children: pid {} still running",
+        list.join(", ")
+    )
+}
+
+#[cfg_attr(not(windows), allow(dead_code))]
+/// Whether a process created at `child` belongs under a parent created at `parent`, in a
+/// process table whose snapshot was taken after `snapshot` (all 100 ns ticks).
+///
+/// A child is never older than its parent; a process created at or after `snapshot` may
+/// have taken a pid of a snapshot entry that exited since, so it is never trusted (a
+/// timestamp equal to `snapshot` falls in the same clock tick and could be either). Any
+/// unknown time means skip.
+fn is_child(parent: Option<u64>, child: Option<u64>, snapshot: u64) -> bool {
+    matches!((parent, child), (Some(p), Some(c)) if p <= c && c < snapshot)
 }
 
 /// An open process handle that is closed on drop. While it is held the process object
@@ -285,6 +345,16 @@ impl Held {
         // SAFETY: `handle` is a valid process handle with PROCESS_TERMINATE access.
         unsafe { TerminateProcess(self.handle, 1) != 0 }
     }
+
+    /// False only once the process has certainly exited; any doubt counts as running.
+    fn running(&self) -> bool {
+        use windows_sys::Win32::Foundation::STILL_ACTIVE;
+        use windows_sys::Win32::System::Threading::GetExitCodeProcess;
+        let mut code = 0u32;
+        // SAFETY: `handle` has PROCESS_QUERY_LIMITED_INFORMATION; `code` is an out buffer.
+        let ok = unsafe { GetExitCodeProcess(self.handle, &mut code) } != 0;
+        !ok || code == STILL_ACTIVE as u32
+    }
 }
 
 #[cfg(windows)]
@@ -297,19 +367,22 @@ impl Drop for Held {
     }
 }
 
-/// Terminates `root` and its descendants, deepest first. True once `root` is terminated.
+/// Terminates `root` and its descendants, deepest first.
 ///
 /// Windows reuses pids, so a process whose real parent died long ago can carry a parent
-/// pid that now belongs to someone in this tree. A process only counts as a child when it
-/// was created at or after its parent; if either time cannot be read it is skipped.
+/// pid that now belongs to someone in this tree, and a snapshot entry can exit and hand
+/// its pid to an unrelated process before it is opened. A process only counts as a child
+/// when `is_child` accepts its and its parent's creation times; otherwise it is skipped.
 /// Every accepted process is opened once and its handle is held until the kill is done, so
 /// the pid cannot be reused between the check and `TerminateProcess`. Handles close on drop.
 #[cfg(windows)]
-fn terminate_tree(root: u32) -> bool {
+fn terminate_tree(root: u32) -> Tree {
     let Some(root_held) = Held::open(root) else {
-        return false;
+        return Tree::Fallback;
     };
-    let table = process_table();
+    let Some((taken, table)) = process_table() else {
+        return Tree::Fallback;
+    };
     let mut order: Vec<(u32, Held)> = vec![(root, root_held)];
     let mut at = 0;
     while at < order.len() {
@@ -322,22 +395,30 @@ fn terminate_tree(root: u32) -> bool {
             let Some(child) = Held::open(pid) else {
                 continue;
             };
-            if let (Some(parent_at), Some(child_at)) = (parent_started, child.created) {
-                if child_at >= parent_at {
-                    order.push((pid, child));
-                }
+            if is_child(parent_started, child.created, taken) {
+                order.push((pid, child));
             }
         }
         at += 1;
     }
+    let mut alive = Vec::new();
     let mut root_done = false;
     for (pid, held) in order.iter().rev() {
-        let done = held.terminate();
+        let done = held.terminate() || !held.running();
         if *pid == root {
             root_done = done;
+        } else if !done {
+            alive.push(*pid);
         }
     }
-    root_done
+    match (root_done, alive.is_empty()) {
+        (false, _) => Tree::Fallback,
+        (true, true) => Tree::Killed,
+        (true, false) => {
+            alive.sort_unstable();
+            Tree::Survivors(alive)
+        }
+    }
 }
 
 #[cfg(unix)]
@@ -375,21 +456,6 @@ pub fn netstat_pids(text: &str, port: u16) -> Vec<u32> {
         }
     }
     pids
-}
-
-#[allow(dead_code)]
-/// `pid -> image name` from `tasklist /FO CSV /NH`.
-pub fn tasklist_names(text: &str) -> BTreeMap<u32, String> {
-    let mut names = BTreeMap::new();
-    for line in text.lines() {
-        let fields: Vec<&str> = line.trim().split("\",\"").collect();
-        if let [name, pid, ..] = fields.as_slice() {
-            if let Ok(pid) = pid.parse::<u32>() {
-                names.insert(pid, name.trim_start_matches('"').to_owned());
-            }
-        }
-    }
-    names
 }
 
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
@@ -475,15 +541,6 @@ mod tests {
     }
 
     #[test]
-    fn tasklist_csv_maps_pid_to_name() {
-        let names = tasklist_names(
-            "\"System Idle Process\",\"0\",\"Services\",\"0\",\"8 K\"\r\n\"node.exe\",\"4242\",\"Console\",\"1\",\"50.000 K\"\r\n",
-        );
-        assert_eq!(names.get(&4242).map(String::as_str), Some("node.exe"));
-        assert_eq!(names.len(), 2);
-    }
-
-    #[test]
     fn proc_net_tcp_listening_inodes() {
         let text = "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n   \
             0: 0100007F:1435 00000000:0000 0A 00000000:00000000 00:00000000 00000000  1000        0 31337 1 0 100 0 0 10 0\n   \
@@ -505,5 +562,27 @@ mod tests {
         let table = "  1     0\n 10     1\n 11    10\n 12    11\n 13    10\n 20     1\n";
         assert_eq!(descendants_first(table, 10), vec![12, 13, 11, 10]);
         assert_eq!(descendants_first(table, 99), vec![99]);
+    }
+
+    #[test]
+    fn a_child_is_newer_than_its_parent_and_older_than_the_snapshot() {
+        let (parent, snapshot) = (Some(100), 500);
+        assert!(is_child(parent, Some(100), snapshot));
+        assert!(is_child(parent, Some(499), snapshot));
+        // older than the parent: its real parent died and the pid was reused
+        assert!(!is_child(parent, Some(99), snapshot));
+        // created after the snapshot: a snapshot entry's pid reused before it was opened
+        assert!(!is_child(parent, Some(500), snapshot));
+        assert!(!is_child(parent, Some(900), snapshot));
+        assert!(!is_child(None, Some(200), snapshot));
+        assert!(!is_child(parent, None, snapshot));
+    }
+
+    #[test]
+    fn surviving_children_are_named() {
+        assert_eq!(
+            survivors_message(10, &[11, 12]),
+            "killed pid 10, but could not kill its children: pid 11, 12 still running"
+        );
     }
 }

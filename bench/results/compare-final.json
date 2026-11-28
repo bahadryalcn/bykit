@@ -1,0 +1,1191 @@
+{
+ "edit": [
+  {
+   "arm": "bykit edit (raw patch)",
+   "written": 575,
+   "output": 97,
+   "total": 672,
+   "correct": "8/8",
+   "median": 0.29916755002341233,
+   "min": 0.24650469998596236,
+   "p90": 0.3340896000445355,
+   "base": true
+  },
+  {
+   "arm": "bykit edit (JSON plan)",
+   "written": 848,
+   "output": 97,
+   "total": 945,
+   "correct": "8/8",
+   "median": 0.29551390004053246,
+   "min": 0.23444659999222495,
+   "p90": 0.33910819998709485,
+   "base": false
+  },
+  {
+   "arm": "python heredoc",
+   "written": 1007,
+   "output": 1,
+   "total": 1008,
+   "correct": "7/8 (1 EOL damage)",
+   "median": 0.5646449999912875,
+   "min": 0.4560070999432355,
+   "p90": 0.6701678000099491,
+   "base": false
+  },
+  {
+   "arm": "node script",
+   "written": 1330,
+   "output": 238,
+   "total": 1568,
+   "correct": "7/8",
+   "median": 0.6414149499760242,
+   "min": 0.5586074000166263,
+   "p90": 0.7502301999775227,
+   "base": false
+  },
+  {
+   "arm": "native Edit tool (sim)",
+   "written": 839,
+   "output": 132,
+   "total": 971,
+   "correct": "7/8",
+   "median": null,
+   "min": null,
+   "p90": null,
+   "base": false
+  }
+ ],
+ "small": {
+  "find": [
+   {
+    "arm": "bykit find (page 1)",
+    "written": 6,
+    "output": 1236,
+    "total": 1242,
+    "correct": "76%",
+    "median": 0.04441220000444446,
+    "min": 0.03516629998921417,
+    "p90": 0.0619944000209216,
+    "base": false
+   },
+   {
+    "arm": "bykit find --all",
+    "written": 8,
+    "output": 1562,
+    "total": 1570,
+    "correct": "100%",
+    "median": 0.04798839999421034,
+    "min": 0.037982899986673146,
+    "p90": 0.05745250001200475,
+    "base": true
+   },
+   {
+    "arm": "rg -n",
+    "written": 5,
+    "output": 2026,
+    "total": 2031,
+    "correct": "100%",
+    "median": 0.04281735001131892,
+    "min": 0.028720200003590435,
+    "p90": 0.08849510000436567,
+    "base": false
+   },
+   {
+    "arm": "git grep -n",
+    "written": 6,
+    "output": 1778,
+    "total": 1784,
+    "correct": "100%",
+    "median": 0.05775059999723453,
+    "min": 0.04498400000738911,
+    "p90": 0.10226829999010079,
+    "base": false
+   },
+   {
+    "arm": "grep -rn (excl. .git)",
+    "written": 11,
+    "output": 11858,
+    "total": 11869,
+    "correct": "100%",
+    "median": 0.07376089999161195,
+    "min": 0.06534729999839328,
+    "p90": 0.09905019999132492,
+    "base": false
+   }
+  ],
+  "outline": [
+   {
+    "arm": "bykit read --outline",
+    "written": 9,
+    "output": 769,
+    "total": 778,
+    "correct": "100%",
+    "median": 0.03178104999824427,
+    "min": 0.02518870000494644,
+    "p90": 0.03726690000621602,
+    "base": true
+   },
+   {
+    "arm": "cat",
+    "written": 5,
+    "output": 12154,
+    "total": 12159,
+    "correct": "100%",
+    "median": 0.037779299993417226,
+    "min": 0.026864100014790893,
+    "p90": 0.04966359998797998,
+    "base": false
+   },
+   {
+    "arm": "grep -nE declarations",
+    "written": 23,
+    "output": 672,
+    "total": 695,
+    "correct": "100%",
+    "median": 0.03427355000167154,
+    "min": 0.027012200007447973,
+    "p90": 0.049806499999249354,
+    "base": false
+   },
+   {
+    "arm": "rg -n declarations",
+    "written": 22,
+    "output": 672,
+    "total": 694,
+    "correct": "100%",
+    "median": 0.02945220000401605,
+    "min": 0.01862970000365749,
+    "p90": 0.03530380001757294,
+    "base": false
+   }
+  ],
+  "symbol": [
+   {
+    "arm": "bykit read --symbol",
+    "written": 12,
+    "output": 458,
+    "total": 470,
+    "correct": "100%",
+    "median": 0.03387590000056662,
+    "min": 0.027899200009414926,
+    "p90": 0.03933650001999922,
+    "base": true
+   },
+   {
+    "arm": "grep -n + sed -n (2 calls)",
+    "written": 24,
+    "output": 546,
+    "total": 570,
+    "correct": "100%",
+    "median": 0.07217379999929108,
+    "min": 0.06544199999189004,
+    "p90": 0.09651219999068417,
+    "base": false
+   },
+   {
+    "arm": "python script",
+    "written": 60,
+    "output": 528,
+    "total": 588,
+    "correct": "100%",
+    "median": 0.08608905000437517,
+    "min": 0.06969069998012856,
+    "p90": 0.11072340002283454,
+    "base": false
+   }
+  ],
+  "json": [
+   {
+    "arm": "bykit json",
+    "written": 6,
+    "output": 59,
+    "total": 65,
+    "correct": "100%",
+    "median": 0.026864600004046224,
+    "min": 0.018102999980328605,
+    "p90": 0.04003480001119897,
+    "base": true
+   },
+   {
+    "arm": "cat",
+    "written": 3,
+    "output": 1333,
+    "total": 1336,
+    "correct": "100%",
+    "median": 0.03801205001946073,
+    "min": 0.029173999995691702,
+    "p90": 0.07917129999259487,
+    "base": false
+   },
+   {
+    "arm": "python -c",
+    "written": 25,
+    "output": 60,
+    "total": 85,
+    "correct": "100%",
+    "median": 0.08559370000148192,
+    "min": 0.07356819999404252,
+    "p90": 0.09436399998958223,
+    "base": false
+   },
+   {
+    "arm": "node -e",
+    "written": 19,
+    "output": 59,
+    "total": 78,
+    "correct": "100%",
+    "median": 0.07582144998013973,
+    "min": 0.0645053000189364,
+    "p90": 0.09927190002053976,
+    "base": false
+   }
+  ],
+  "missing": [
+   {
+    "arm": "bykit json --missing-in",
+    "written": 12,
+    "output": 14,
+    "total": 26,
+    "correct": "100%",
+    "median": 0.028726499993354082,
+    "min": 0.01859110000077635,
+    "p90": 0.03615359999821521,
+    "base": true
+   },
+   {
+    "arm": "python script",
+    "written": 60,
+    "output": 15,
+    "total": 75,
+    "correct": "100%",
+    "median": 0.08563235000474378,
+    "min": 0.07563669999944977,
+    "p90": 0.09447970002656803,
+    "base": false
+   },
+   {
+    "arm": "node -e",
+    "written": 40,
+    "output": 14,
+    "total": 54,
+    "correct": "100%",
+    "median": 0.07739170000422746,
+    "min": 0.06785910000326112,
+    "p90": 0.10394999998970889,
+    "base": false
+   }
+  ],
+  "set_each": [
+   {
+    "arm": "bykit json --set-each",
+    "written": 121,
+    "output": 8,
+    "total": 129,
+    "correct": "8/8 files",
+    "median": 0.09550720000697765,
+    "min": 0.07874120000633411,
+    "p90": 0.11991449998458847,
+    "base": true
+   },
+   {
+    "arm": "python script",
+    "written": 158,
+    "output": 0,
+    "total": 158,
+    "correct": "8/8 files",
+    "median": 0.14741150000190828,
+    "min": 0.13351880002301186,
+    "p90": 0.18143210001289845,
+    "base": false
+   },
+   {
+    "arm": "node -e",
+    "written": 149,
+    "output": 0,
+    "total": 149,
+    "correct": "8/8 files",
+    "median": 0.12301449998631142,
+    "min": 0.09978179997415282,
+    "p90": 0.16217539997887798,
+    "base": false
+   }
+  ],
+  "sql": [
+   {
+    "arm": "bykit sql",
+    "written": 23,
+    "output": 104,
+    "total": 127,
+    "correct": "100%",
+    "median": 0.03007584999431856,
+    "min": 0.021374699979787692,
+    "p90": 0.048696600017137825,
+    "base": true
+   },
+   {
+    "arm": "sqlite3 -readonly",
+    "written": 24,
+    "output": 100,
+    "total": 124,
+    "correct": "100%",
+    "median": 0.028655399990384467,
+    "min": 0.020012599998153746,
+    "p90": 0.06479170001694001,
+    "base": false
+   },
+   {
+    "arm": "python script",
+    "written": 55,
+    "output": 125,
+    "total": 180,
+    "correct": "100%",
+    "median": 0.07948734999808948,
+    "min": 0.07088760001352057,
+    "p90": 0.10636700000031851,
+    "base": false
+   },
+   {
+    "arm": "bykit sql (no query)",
+    "written": 5,
+    "output": 17,
+    "total": 22,
+    "correct": "100%",
+    "median": 0.03276765000191517,
+    "min": 0.024012700014282018,
+    "p90": 0.07073840001248755,
+    "base": true
+   },
+   {
+    "arm": "sqlite3 .tables + count (2 calls)",
+    "written": 32,
+    "output": 13,
+    "total": 45,
+    "correct": "100%",
+    "median": 0.06329630000982434,
+    "min": 0.05158769997069612,
+    "p90": 0.09938319996581413,
+    "base": false
+   },
+   {
+    "arm": "python script",
+    "written": 71,
+    "output": 9,
+    "total": 80,
+    "correct": "100%",
+    "median": 0.08584970000083558,
+    "min": 0.07103220000863075,
+    "p90": 0.09924889999092557,
+    "base": false
+   }
+  ],
+  "replace": [
+   {
+    "arm": "bykit replace --apply",
+    "written": 10,
+    "output": 518,
+    "total": 528,
+    "correct": "all files identical",
+    "median": 0.08950639999238774,
+    "min": 0.07232619999558665,
+    "p90": 0.10643149999668822,
+    "base": true
+   },
+   {
+    "arm": "python script",
+    "written": 66,
+    "output": 0,
+    "total": 66,
+    "correct": "all files identical",
+    "median": 0.16726785000355449,
+    "min": 0.12474329999531619,
+    "p90": 0.18660860002273694,
+    "base": false
+   },
+   {
+    "arm": "grep -rl | xargs sed -i",
+    "written": 20,
+    "output": 0,
+    "total": 20,
+    "correct": "all files identical",
+    "median": 0.3966634500102373,
+    "min": 0.33436360000632703,
+    "p90": 0.4554402000212576,
+    "base": false
+   },
+   {
+    "arm": "rg -l | xargs sed -i",
+    "written": 20,
+    "output": 19,
+    "total": 39,
+    "correct": "MISMATCH (no-op)",
+    "median": 0.19274684999254532,
+    "min": 0.13723119997303002,
+    "p90": 0.2472913000092376,
+    "base": false
+   }
+  ],
+  "diff": [
+   {
+    "arm": "bykit diff",
+    "written": 3,
+    "output": 141,
+    "total": 144,
+    "correct": "100% files named",
+    "median": 0.14926970000669826,
+    "min": 0.13101579999784008,
+    "p90": 0.2133705000160262,
+    "base": true
+   },
+   {
+    "arm": "git diff --stat",
+    "written": 4,
+    "output": 140,
+    "total": 144,
+    "correct": "100% files named",
+    "median": 0.06865414998901542,
+    "min": 0.0528043000085745,
+    "p90": 0.07890689998748712,
+    "base": false
+   },
+   {
+    "arm": "git diff",
+    "written": 2,
+    "output": 2759,
+    "total": 2761,
+    "correct": "100% files named",
+    "median": 0.06727539999701548,
+    "min": 0.053977099974872544,
+    "p90": 0.09369100001640618,
+    "base": false
+   }
+  ],
+  "run": [
+   {
+    "arm": "bykit run --",
+    "written": 8,
+    "output": 687,
+    "total": 695,
+    "correct": "100%",
+    "median": 0.13154629999189638,
+    "min": 0.10508459998527542,
+    "p90": 0.16581100001349114,
+    "base": true
+   },
+   {
+    "arm": "raw output",
+    "written": 4,
+    "output": 6036,
+    "total": 6040,
+    "correct": "100%",
+    "median": 0.06075520000013057,
+    "min": 0.05085050000343472,
+    "p90": 0.06841639999765903,
+    "base": false
+   },
+   {
+    "arm": "| tail -40",
+    "written": 12,
+    "output": 793,
+    "total": 805,
+    "correct": "14%",
+    "median": 0.17098724999232218,
+    "min": 0.12151779999840073,
+    "p90": 0.2118217000097502,
+    "base": false
+   },
+   {
+    "arm": "| grep -E 'FAIL|Error'",
+    "written": 17,
+    "output": 83,
+    "total": 100,
+    "correct": "86%",
+    "median": 0.1502922500076238,
+    "min": 0.12299020000500605,
+    "p90": 0.22581080000963993,
+    "base": false
+   }
+  ],
+  "run_similar": [
+   {
+    "arm": "bykit run --",
+    "written": 8,
+    "output": 451,
+    "total": 459,
+    "correct": "100%",
+    "median": 0.11576284999318887,
+    "min": 0.1052174000069499,
+    "p90": 0.14429090000339784,
+    "base": true
+   },
+   {
+    "arm": "raw output",
+    "written": 4,
+    "output": 6034,
+    "total": 6038,
+    "correct": "100%",
+    "median": 0.05275365000125021,
+    "min": 0.04755200000363402,
+    "p90": 0.07647639999049716,
+    "base": false
+   },
+   {
+    "arm": "| tail -40",
+    "written": 12,
+    "output": 793,
+    "total": 805,
+    "correct": "14%",
+    "median": 0.15322144998935983,
+    "min": 0.1105999999854248,
+    "p90": 0.179876600013813,
+    "base": false
+   },
+   {
+    "arm": "| grep -E 'FAIL|Error'",
+    "written": 17,
+    "output": 80,
+    "total": 97,
+    "correct": "86%",
+    "median": 0.12588184999185614,
+    "min": 0.10398660000646487,
+    "p90": 0.15156479997676797,
+    "base": false
+   }
+  ]
+ },
+ "large": {
+  "find": [
+   {
+    "arm": "bykit find (page 1)",
+    "written": 6,
+    "output": 1254,
+    "total": 1260,
+    "correct": "4%",
+    "median": 0.15188489999854937,
+    "min": 0.13228600000729784,
+    "p90": 0.1850904000166338,
+    "base": false
+   },
+   {
+    "arm": "bykit find --all",
+    "written": 8,
+    "output": 31549,
+    "total": 31557,
+    "correct": "100%",
+    "median": 0.150349349991302,
+    "min": 0.1376511999987997,
+    "p90": 0.17644920002203435,
+    "base": true
+   },
+   {
+    "arm": "rg -n",
+    "written": 5,
+    "output": 41732,
+    "total": 41737,
+    "correct": "100%",
+    "median": 0.11381295000319369,
+    "min": 0.10399000000325032,
+    "p90": 0.1365963999996893,
+    "base": false
+   },
+   {
+    "arm": "git grep -n",
+    "written": 6,
+    "output": 36670,
+    "total": 36676,
+    "correct": "100%",
+    "median": 0.11260930000571534,
+    "min": 0.10219679999863729,
+    "p90": 0.15649110000231303,
+    "base": false
+   },
+   {
+    "arm": "grep -rn (excl. .git)",
+    "written": 11,
+    "output": 238270,
+    "total": 238281,
+    "correct": "100%",
+    "median": 0.6722525500226766,
+    "min": 0.6042996000032872,
+    "p90": 0.7626635000051465,
+    "base": false
+   }
+  ],
+  "outline": [
+   {
+    "arm": "bykit read --outline",
+    "written": 9,
+    "output": 1164,
+    "total": 1173,
+    "correct": "18%",
+    "median": 0.034295299992663786,
+    "min": 0.025442900019697845,
+    "p90": 0.04637720002210699,
+    "base": true
+   },
+   {
+    "arm": "cat",
+    "written": 5,
+    "output": 72294,
+    "total": 72299,
+    "correct": "100%",
+    "median": 0.03606469999067485,
+    "min": 0.0274333999841474,
+    "p90": 0.04836849999264814,
+    "base": false
+   },
+   {
+    "arm": "grep -nE declarations",
+    "written": 23,
+    "output": 3940,
+    "total": 3963,
+    "correct": "100%",
+    "median": 0.03592370000842493,
+    "min": 0.028107199992518872,
+    "p90": 0.040776200010441244,
+    "base": false
+   },
+   {
+    "arm": "rg -n declarations",
+    "written": 22,
+    "output": 3940,
+    "total": 3962,
+    "correct": "100%",
+    "median": 0.0276187500130618,
+    "min": 0.020488299982389435,
+    "p90": 0.03696609998587519,
+    "base": false
+   }
+  ],
+  "symbol": [
+   {
+    "arm": "bykit read --symbol",
+    "written": 12,
+    "output": 514,
+    "total": 526,
+    "correct": "100%",
+    "median": 0.035014850000152364,
+    "min": 0.02793589999782853,
+    "p90": 0.06382749998010695,
+    "base": true
+   },
+   {
+    "arm": "grep -n + sed -n (2 calls)",
+    "written": 26,
+    "output": 581,
+    "total": 607,
+    "correct": "100%",
+    "median": 0.0769278000225313,
+    "min": 0.059722799982409924,
+    "p90": 0.11077880003722385,
+    "base": false
+   },
+   {
+    "arm": "python script",
+    "written": 60,
+    "output": 562,
+    "total": 622,
+    "correct": "100%",
+    "median": 0.07536454999353737,
+    "min": 0.06017979999887757,
+    "p90": 0.08441989999846555,
+    "base": false
+   }
+  ],
+  "json": [
+   {
+    "arm": "bykit json",
+    "written": 6,
+    "output": 59,
+    "total": 65,
+    "correct": "100%",
+    "median": 0.026732850004918873,
+    "min": 0.020165299996733665,
+    "p90": 0.06173679998028092,
+    "base": true
+   },
+   {
+    "arm": "cat",
+    "written": 3,
+    "output": 1333,
+    "total": 1336,
+    "correct": "100%",
+    "median": 0.033611549995839596,
+    "min": 0.027754199982155114,
+    "p90": 0.06039880000753328,
+    "base": false
+   },
+   {
+    "arm": "python -c",
+    "written": 25,
+    "output": 60,
+    "total": 85,
+    "correct": "100%",
+    "median": 0.08515465000527911,
+    "min": 0.06986699998378754,
+    "p90": 0.11366960001760162,
+    "base": false
+   },
+   {
+    "arm": "node -e",
+    "written": 19,
+    "output": 59,
+    "total": 78,
+    "correct": "100%",
+    "median": 0.06749825000588316,
+    "min": 0.061977599980309606,
+    "p90": 0.0952699999907054,
+    "base": false
+   }
+  ],
+  "missing": [
+   {
+    "arm": "bykit json --missing-in",
+    "written": 12,
+    "output": 174,
+    "total": 186,
+    "correct": "100%",
+    "median": 0.029919049993623048,
+    "min": 0.02460649999557063,
+    "p90": 0.03577819999190979,
+    "base": true
+   },
+   {
+    "arm": "python script",
+    "written": 60,
+    "output": 175,
+    "total": 235,
+    "correct": "100%",
+    "median": 0.08174865000182763,
+    "min": 0.075481400010176,
+    "p90": 0.09462509999866597,
+    "base": false
+   },
+   {
+    "arm": "node -e",
+    "written": 40,
+    "output": 174,
+    "total": 214,
+    "correct": "100%",
+    "median": 0.07466774999920744,
+    "min": 0.06706040000426583,
+    "p90": 0.08048969999072142,
+    "base": false
+   }
+  ],
+  "set_each": [
+   {
+    "arm": "bykit json --set-each",
+    "written": 121,
+    "output": 8,
+    "total": 129,
+    "correct": "8/8 files",
+    "median": 0.0996760000125505,
+    "min": 0.08724989998154342,
+    "p90": 0.11539089999860153,
+    "base": true
+   },
+   {
+    "arm": "python script",
+    "written": 158,
+    "output": 0,
+    "total": 158,
+    "correct": "8/8 files",
+    "median": 0.14205199999560136,
+    "min": 0.13094870001077652,
+    "p90": 0.1795931999804452,
+    "base": false
+   },
+   {
+    "arm": "node -e",
+    "written": 149,
+    "output": 0,
+    "total": 149,
+    "correct": "8/8 files",
+    "median": 0.13069970000651665,
+    "min": 0.11803179999697022,
+    "p90": 0.14739929998177104,
+    "base": false
+   }
+  ],
+  "sql": [
+   {
+    "arm": "bykit sql",
+    "written": 23,
+    "output": 120,
+    "total": 143,
+    "correct": "100%",
+    "median": 0.025498850009171292,
+    "min": 0.02036619998398237,
+    "p90": 0.041073700005654246,
+    "base": true
+   },
+   {
+    "arm": "sqlite3 -readonly",
+    "written": 24,
+    "output": 116,
+    "total": 140,
+    "correct": "100%",
+    "median": 0.026445099982083775,
+    "min": 0.0220934999815654,
+    "p90": 0.029607900010887533,
+    "base": false
+   },
+   {
+    "arm": "python script",
+    "written": 55,
+    "output": 141,
+    "total": 196,
+    "correct": "100%",
+    "median": 0.07358384999679402,
+    "min": 0.06536859998595901,
+    "p90": 0.0792207999911625,
+    "base": false
+   },
+   {
+    "arm": "bykit sql (no query)",
+    "written": 5,
+    "output": 18,
+    "total": 23,
+    "correct": "100%",
+    "median": 0.04478430000017397,
+    "min": 0.03615749999880791,
+    "p90": 0.06703189999097958,
+    "base": true
+   },
+   {
+    "arm": "sqlite3 .tables + count (2 calls)",
+    "written": 32,
+    "output": 14,
+    "total": 46,
+    "correct": "100%",
+    "median": 0.09497975000704173,
+    "min": 0.0722523000149522,
+    "p90": 0.12004410001100041,
+    "base": false
+   },
+   {
+    "arm": "python script",
+    "written": 71,
+    "output": 10,
+    "total": 81,
+    "correct": "100%",
+    "median": 0.09581245000299532,
+    "min": 0.08012230001622811,
+    "p90": 0.11206660000607371,
+    "base": false
+   }
+  ],
+  "replace": [
+   {
+    "arm": "bykit replace --apply",
+    "written": 10,
+    "output": 1458,
+    "total": 1468,
+    "correct": "all files identical",
+    "median": 0.9095395500044106,
+    "min": 0.8378493000054732,
+    "p90": 0.9906539999938104,
+    "base": true
+   },
+   {
+    "arm": "python script",
+    "written": 66,
+    "output": 0,
+    "total": 66,
+    "correct": "all files identical",
+    "median": 3.0022123000089778,
+    "min": 0.8371778999862727,
+    "p90": 3.14229570000316,
+    "base": false
+   },
+   {
+    "arm": "grep -rl | xargs sed -i",
+    "written": 20,
+    "output": 0,
+    "total": 20,
+    "correct": "all files identical",
+    "median": 7.277429800014943,
+    "min": 6.11225760000525,
+    "p90": 7.74202599999262,
+    "base": false
+   },
+   {
+    "arm": "rg -l | xargs sed -i",
+    "written": 20,
+    "output": 19,
+    "total": 39,
+    "correct": "MISMATCH (no-op)",
+    "median": 0.1455279499932658,
+    "min": 0.13781110002310015,
+    "p90": 0.1811947000096552,
+    "base": false
+   }
+  ],
+  "diff": [
+   {
+    "arm": "bykit diff",
+    "written": 3,
+    "output": 1065,
+    "total": 1068,
+    "correct": "100% files named",
+    "median": 0.16529355001694057,
+    "min": 0.12865009999950416,
+    "p90": 0.18547230001422577,
+    "base": true
+   },
+   {
+    "arm": "git diff --stat",
+    "written": 4,
+    "output": 968,
+    "total": 972,
+    "correct": "100% files named",
+    "median": 0.08432804999756627,
+    "min": 0.07118150001042522,
+    "p90": 0.10171349998563528,
+    "base": false
+   },
+   {
+    "arm": "git diff",
+    "written": 2,
+    "output": 22011,
+    "total": 22013,
+    "correct": "100% files named",
+    "median": 0.09185585001250729,
+    "min": 0.07694759999867529,
+    "p90": 0.10101570002734661,
+    "base": false
+   }
+  ],
+  "run": [
+   {
+    "arm": "bykit run --",
+    "written": 8,
+    "output": 750,
+    "total": 758,
+    "correct": "100%",
+    "median": 0.13160480000078678,
+    "min": 0.12212280000676401,
+    "p90": 0.1605629000114277,
+    "base": true
+   },
+   {
+    "arm": "raw output",
+    "written": 4,
+    "output": 108040,
+    "total": 108044,
+    "correct": "100%",
+    "median": 0.06061790000239853,
+    "min": 0.05367230001138523,
+    "p90": 0.06397950000246055,
+    "base": false
+   },
+   {
+    "arm": "| tail -40",
+    "written": 12,
+    "output": 873,
+    "total": 885,
+    "correct": "14%",
+    "median": 0.16340330000093672,
+    "min": 0.1336306000011973,
+    "p90": 0.20394070001202635,
+    "base": false
+   },
+   {
+    "arm": "| grep -E 'FAIL|Error'",
+    "written": 17,
+    "output": 91,
+    "total": 108,
+    "correct": "86%",
+    "median": 0.20556385000236332,
+    "min": 0.18560060000163503,
+    "p90": 0.223476799990749,
+    "base": false
+   }
+  ],
+  "run_similar": [
+   {
+    "arm": "bykit run --",
+    "written": 8,
+    "output": 495,
+    "total": 503,
+    "correct": "100%",
+    "median": 0.12704110001504887,
+    "min": 0.11134730000048876,
+    "p90": 0.1352988999860827,
+    "base": true
+   },
+   {
+    "arm": "raw output",
+    "written": 4,
+    "output": 108042,
+    "total": 108046,
+    "correct": "100%",
+    "median": 0.05682600000000093,
+    "min": 0.05204280000180006,
+    "p90": 0.06484619999537244,
+    "base": false
+   },
+   {
+    "arm": "| tail -40",
+    "written": 12,
+    "output": 873,
+    "total": 885,
+    "correct": "14%",
+    "median": 0.1704948999977205,
+    "min": 0.13134059999720193,
+    "p90": 0.1939901000005193,
+    "base": false
+   },
+   {
+    "arm": "| grep -E 'FAIL|Error'",
+    "written": 17,
+    "output": 92,
+    "total": 109,
+    "correct": "86%",
+    "median": 0.20071079999615904,
+    "min": 0.16932459999225102,
+    "p90": 0.22399420000147074,
+    "base": false
+   }
+  ]
+ },
+ "port": [
+  {
+   "arm": "bykit port",
+   "written": 6,
+   "output": 11,
+   "total": 17,
+   "correct": "PID found",
+   "median": 0.13512989999435376,
+   "min": 0.1178111000044737,
+   "p90": 0.15273689999594353,
+   "base": true
+  },
+  {
+   "arm": "PowerShell Get-NetTCPConnection",
+   "written": 49,
+   "output": 41,
+   "total": 90,
+   "correct": "PID found",
+   "median": 1.1801676500035683,
+   "min": 1.1137408000067808,
+   "p90": 1.2227430999919306,
+   "base": false
+  },
+  {
+   "arm": "netstat -ano | findstr",
+   "written": 10,
+   "output": 104,
+   "total": 114,
+   "correct": "PID found",
+   "median": 0.08030220001819544,
+   "min": 0.07265190000180155,
+   "p90": 0.09568820000276901,
+   "base": false
+  },
+  {
+   "arm": "bykit port --kill",
+   "written": 8,
+   "output": 29,
+   "total": 37,
+   "correct": "freed 8/8",
+   "median": 0.3607900999923004,
+   "min": 0.32951239999965765,
+   "p90": 0.4124739000108093,
+   "base": true
+  },
+  {
+   "arm": "PowerShell Stop-Process",
+   "written": 41,
+   "output": 0,
+   "total": 41,
+   "correct": "freed 8/8",
+   "median": 1.2833661000040593,
+   "min": 1.2554628000070807,
+   "p90": 1.3052706999878865,
+   "base": false
+  }
+ ],
+ "serve": [
+  {
+   "arm": "bykit serve",
+   "written": 9,
+   "output": 40,
+   "total": 49,
+   "correct": "200 OK",
+   "median": 0.05215350000071339,
+   "min": 0.04333580000093207,
+   "p90": 0.1073309000057634,
+   "base": true
+  },
+  {
+   "arm": "python -m http.server",
+   "written": 11,
+   "output": 35,
+   "total": 46,
+   "correct": "200 OK",
+   "median": 0.19987154999398626,
+   "min": 0.17976689999341033,
+   "p90": 0.20967960002599284,
+   "base": false
+  },
+  {
+   "arm": "node inline server",
+   "written": 227,
+   "output": 13,
+   "total": 240,
+   "correct": "200 OK",
+   "median": 0.13132264999148902,
+   "min": 0.0874298999842722,
+   "p90": 0.16448099998524413,
+   "base": false
+  }
+ ],
+ "browser": [
+  {
+   "arm": "bykit shot URL",
+   "written": 42,
+   "output": 221,
+   "total": 263,
+   "correct": "4/4 PNGs",
+   "median": 1.7215992000128608,
+   "min": 1.6740329000167549,
+   "p90": 1.7230279999785125,
+   "base": true
+  },
+  {
+   "arm": "Python Playwright script",
+   "written": 143,
+   "output": 5,
+   "total": 148,
+   "correct": "4/4 PNGs",
+   "median": 1.9382759000000078,
+   "min": 1.9189689999911934,
+   "p90": 1.980395899998257,
+   "base": false
+  },
+  {
+   "arm": "bykit page --click --text --console",
+   "written": 25,
+   "output": 65,
+   "total": 90,
+   "correct": "100%",
+   "median": 1.4578180000244174,
+   "min": 1.3113211000163574,
+   "p90": 1.4685711000056472,
+   "base": true
+  },
+  {
+   "arm": "Python Playwright script",
+   "written": 147,
+   "output": 44,
+   "total": 191,
+   "correct": "100%",
+   "median": 1.2994183999835514,
+   "min": 1.0934531000093557,
+   "p90": 1.335647500003688,
+   "base": false
+  }
+ ]
+}

@@ -184,30 +184,29 @@ pub fn commit(documents: &BTreeMap<PathBuf, Document>) -> Result<()> {
     })
     .into_iter()
     .collect::<Result<Vec<_>>>()?;
-    // Renames run in parallel too. If any fails, every file that was replaced is put back
-    // and the first failure in path order is reported, as a serial run would.
-    let renamed = in_parallel(staged, |(path, temp, backup)| {
-        // drop the handle at once: an open file cannot be renamed over during rollback
-        (
-            path,
-            temp.persist(path).map(drop).map_err(|e| e.error),
-            backup,
-        )
-    });
-    let Some(first) = renamed.iter().position(|r| r.1.is_err()) else {
-        // removing a few hundred backups is slow on Windows, so spread it out as well
-        in_parallel(renamed, drop);
+    // Renames run one at a time in path order and stop at the first failure, so a rollback
+    // only ever touches files this run has already replaced; a file later in the order is
+    // never overwritten and then restored over someone else's change.
+    let mut written: Vec<(&PathBuf, Option<NamedTempFile>)> = Vec::with_capacity(staged.len());
+    let mut pending = staged.into_iter();
+    let mut failure = None;
+    for (path, temp, backup) in pending.by_ref() {
+        // the returned handle drops at once: an open file cannot be renamed over in rollback
+        if let Err(error) = temp.persist(path) {
+            drop(backup);
+            failure = Some((path, error.error));
+            break;
+        }
+        written.push((path, backup));
+    }
+    // removing a few hundred staged files is slow on Windows, so spread it out
+    in_parallel(pending.collect(), drop);
+    let Some((path, error)) = failure else {
+        in_parallel(written, drop);
         return Ok(());
     };
     let mut rollback_errors = Vec::new();
-    let mut failure = None;
-    for (index, (path, result, backup)) in renamed.into_iter().enumerate().rev() {
-        if let Err(error) = result {
-            if index == first {
-                failure = Some((path, error));
-            }
-            continue;
-        }
+    for (path, backup) in written.into_iter().rev() {
         let restored = if let Some(backup) = backup {
             // a failed sync still leaves the right bytes for this process to rename
             let _ = backup.as_file().sync_all();
@@ -219,7 +218,6 @@ pub fn commit(documents: &BTreeMap<PathBuf, Document>) -> Result<()> {
             rollback_errors.push(format!("{}: {e}", display(path)));
         }
     }
-    let (path, error) = failure.expect("a rename failed");
     Err(failed(format!(
         "{}: {}; rollback errors: {:?}",
         display(path),

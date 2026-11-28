@@ -1,6 +1,6 @@
 [package]
 name = "bykit"
-version = "0.2.2"
+version = "0.2.3"
 edition = "2021"
 license = "MIT"
 description = "Compact, safe file work for coding agents"
@@ -27,7 +27,7 @@ data-encoding = "2"
 aho-corasick = "1"
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_System_Diagnostics_ToolHelp", "Win32_System_Threading"] }
+windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_System_Diagnostics_ToolHelp", "Win32_System_SystemInformation", "Win32_System_Threading"] }
 
 [dev-dependencies]
 assert_cmd = "2"

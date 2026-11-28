@@ -65,7 +65,7 @@ Token counts use tiktoken `o200k_base`. Two kinds of numbers: a reproducible ben
 you can rerun (`python bench/run.py --bykit target/release/bykit.exe`, see
 [bench/README.md](bench/README.md)), and measurements on the real repository above.
 
-**Reproducible benchmark (bykit 0.2.2, synthetic fixtures)**
+**Reproducible benchmark (bykit 0.2.3, synthetic fixtures)**
 
 | Task | Usual way | bykit | Change |
 |---|---:|---:|---:|
@@ -102,6 +102,30 @@ you can rerun (`python bench/run.py --bykit target/release/bykit.exe`, see
   gets the rest. Paging is the point (no 40,000-character dumps), but it costs a call.
 - For an agent whose own edit tool is already efficient (Claude Code), `bykit edit`
   gains little per edit; the win there is ending script-based edits and their failures.
+- `diff` runs two or three git commands, so it takes about twice as long as
+  `git diff --stat` (165 ms against 84 ms for 60 changed files) for output of similar size.
+- `run` is generic. RTK's runner-specific filters print fewer tokens for `pytest`
+  (194 against 338) and `cargo test` (222 against 411), with the same failures shown.
+- Each `page` or `shot` call starts a browser (about 1–1.5 s). A tool that keeps a browser
+  session open, such as agent-browser, answers follow-up calls in 25–50 ms, which wins for
+  long multi-step interactions.
+
+**Speed.** `python bench/compare.py` times bykit against `rg`, `grep`, `git`, `sqlite3`,
+PowerShell, Python and Node scripts and a Python Playwright script at two workspace sizes
+(20 runs each, arms interleaved, every answer checked); `python bench/compare_rivals.py`
+does the same against RTK and agent-browser. Most of the gap to scripts is interpreter
+startup (bykit 15–30 ms, Python 40–60 ms, Node 45–60 ms, PowerShell about 200 ms). On a
+Windows 11 machine with a 4,000-file workspace:
+
+| Task | Usual way | bykit |
+|---|---:|---:|
+| 8 edits, byte-identical results | Python 565 ms (7/8 correct) | 299 ms (8/8) |
+| Rename across 800 files | Python 0.8–3.0 s · `grep \| sed` 7.3 s | 0.9 s |
+| Who holds a port | PowerShell 1,180 ms | 135 ms |
+| Free a port | PowerShell 1,283 ms | 361 ms |
+| Serve a fixture, first response | `python -m http.server` 200 ms | 52 ms |
+| Screenshot 2 themes × 2 widths | Playwright script 1.9 s · agent-browser (12 calls) 2.7 s | 1.7–1.9 s (1 call) |
+| Search 1,600 hits, everything | `rg` 114 ms, 41,737 tokens | 150 ms, 31,557 tokens |
 
 ## Install
 
@@ -469,7 +493,8 @@ Lists the processes listening on a local TCP port (`port 5173: pid 4242 node.exe
 the command line where it is cheap to read), or `port 5173: free`. `--kill` kills each
 listener with its child processes and waits until the port is free. It refuses bykit
 itself and system processes. Windows reads `netstat -ano` (by zero foreign port, so the
-localized state names do not matter) and `tasklist`; Linux reads `/proc`; macOS uses
+localized state names do not matter) and names processes and their children from one
+process snapshot, without spawning `tasklist` or `taskkill`; Linux reads `/proc`; macOS uses
 `lsof` and `ps`. Every helper program has a 15-second deadline.
 
 ### serve
