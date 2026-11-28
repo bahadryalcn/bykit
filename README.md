@@ -59,13 +59,137 @@ bykit command below exists because one of these rows kept coming back.
 | piping test output through `grep`/`tail` and losing the rest | `bykit run -- CMD` (errors on screen, full log on disk) |
 | `git diff` of everything to see what changed | `bykit diff` (one row per file), `--file F` for one |
 
-## Measured savings
+## Benchmarks
 
-Token counts use tiktoken `o200k_base`. Two kinds of numbers: a reproducible benchmark
-you can rerun (`python bench/run.py --bykit target/release/bykit.exe`, see
-[bench/README.md](bench/README.md)), and measurements on the real repository above.
+### In short
 
-**Reproducible benchmark (bykit 0.2.3, synthetic fixtures)**
+- **Less to read.** An AI model pays for every token it reads, and what it reads fills its
+  context. bykit prints what the task needs: the `scripts` block of a `package.json` is 65
+  tokens instead of 1,336 for `cat`, and a failing 5,000-line test log is 758 tokens
+  instead of 108,044, with every failure still shown.
+- **Less to write.** One command replaces a script the agent would otherwise write from
+  scratch: freeing a port is 8 tokens instead of a 41-token PowerShell pipeline, and a
+  screenshot in two themes and two widths is 42 tokens instead of a 143-token Playwright
+  script.
+- **Right more often.** Eight benchmark edits came out byte-identical 8 of 8 times with
+  `bykit edit`; the Python version damaged line endings once (7 of 8).
+- **Usually faster.** bykit starts in about 25 ms; Python and Node need about 60 ms and
+  PowerShell about 290 ms before they do anything. Most single commands finish in
+  25–50 ms.
+- **Against other agent tools.** bykit prints fewer tokens than RTK for `pytest` (129
+  against 193) and `cargo test` (141 against 220) with the same failures, and a page check
+  with `page --session` took 0.8 s against 2.0 s for agent-browser's six calls.
+  agent-browser is still faster once its browser is warm, and RTK covers many more tools.
+  Both are listed under [Where bykit does not win](#where-bykit-does-not-win).
+
+### How to read the tables
+
+- **Tokens** are counted with tiktoken `o200k_base`, a close stand-in for the tokenizers
+  of current models. *Written* is what the agent types (the command or script), *read* is
+  what it gets back, *total* is both. In the tables "tok" is total tokens unless it says
+  "written".
+- **Time** is the median of 15–20 runs on one Windows 11 machine (32 logical CPUs), the
+  tools taking turns so that background load hits all of them alike. Browser rows use 5
+  runs. Absolute times vary between machines; compare the rows with each other.
+- **Correct** means the answer was checked: the share of required facts in the output, or
+  byte-identical files after an edit. A tool that is short but leaves out the answer is
+  marked so.
+- The comparison with scripts and standard tools was measured with bykit 0.2.3, the
+  comparison with RTK and agent-browser with 0.2.4. Raw results:
+  [bench/results/](bench/results/README.md).
+
+### Against the usual way: scripts and standard tools
+
+Workspace: 4,000 source files, a 5,498-line class file, 8 locale files of 3,000 keys,
+an SQLite database of 200,000 rows.
+
+**Reading code and data**
+
+| Task | Usual way | bykit | In plain words |
+|---|---|---|---|
+| Find every use of a function (1,600 hits in 800 files) | `rg -n`: 41,737 tok, 114 ms | `find --all`: 31,557 tok, 150 ms · page 1: 1,260 tok | Same hits, 24 % fewer tokens; page 1 is a summary to narrow the search |
+| Understand a 5,498-line file | `cat`: 72,299 tok | `read --outline --all`: 4,446 tok (0.2.4 run) | Every declaration with its line, 94 % fewer tokens |
+| Read one method of that file | `grep` + `sed` (2 calls): 607 tok, 77 ms | `read --symbol`: 526 tok, 35 ms | One call, no guessing of line ranges |
+| Read `scripts` from `package.json` | `cat`: 1,336 tok · `python -c`: 85 tok, 85 ms | `json`: 65 tok, 27 ms | Only the asked key |
+| Keys missing in one locale (31 of 3,000) | Python script: 235 tok, 82 ms | `json --missing-in`: 186 tok, 30 ms | No script to write |
+| Latest 8 rows of an SQLite table | Python script: 196 tok, 74 ms · `sqlite3`: 140 tok, 26 ms | `sql`: 143 tok, 26 ms | As fast as `sqlite3`, and read-only by design |
+| SQLite tables with row counts | Python script: 81 tok · `sqlite3` (2 calls): 46 tok | `sql`: 23 tok | One call |
+
+**Changing files**
+
+| Task | Usual way | bykit | In plain words |
+|---|---|---|---|
+| 8 edit tasks, one after another | Python heredocs: 1,008 tok, 565 ms, 7/8 correct | `edit` (raw patch): 672 tok, 299 ms, 8/8 correct | A third fewer tokens, twice as fast, no line-ending damage |
+| Add one key to 8 locale files | Python script: 158 tok, 142 ms | `json --set-each`: 129 tok, 100 ms | Formatting and key order of every file kept |
+| Rename a name across 800 of 4,000 files | Python script: 0.8–3.0 s · `grep -rl \| xargs sed -i`: 7.3 s | `replace --apply`: 0.9 s | As fast as the best Python run, 8× faster than `sed`; it also lists what changed (1,458 tokens), which the scripts do not |
+
+**Tests and changes**
+
+| Task | Usual way | bykit | In plain words |
+|---|---|---|---|
+| A failing test run, 5,000 lines of output | raw: 108,044 tok · `tail -40`: 885 tok, 14 % of the failures · `grep FAIL\|Error`: 108 tok, 86 % | `run --`: 758 tok, 100 % | Every failure, with the full log kept on disk |
+| What changed? (60 modified files) | `git diff`: 22,013 tok, 92 ms · `git diff --stat`: 972 tok, 84 ms | `diff`: 1,068 tok, 165 ms | Like `--stat` with full paths; slower, see below |
+
+**Processes and the browser**
+
+| Task | Usual way | bykit | In plain words |
+|---|---|---|---|
+| Who listens on a port? | PowerShell: 90 tok, 1,180 ms | `port N`: 17 tok, 135 ms | One short command on every OS; about 2× faster again in 0.2.4 (below) |
+| Free a port | PowerShell: 41 tok, 1,283 ms | `port N --kill`: 37 tok, 361 ms | Kills the process tree and waits until the port is free |
+| Serve a fixture folder | `python -m http.server`: 200 ms · inline Node server: 240 tok | `serve DIR`: 49 tok, 52 ms | Nothing to write |
+| Screenshot an element, 2 themes × 2 widths | Playwright script: 143 tok written, 1.9 s | `shot URL`: 42 tok written, 1.7 s | Three times less to write, one call |
+| Click, read the text, collect console errors | Playwright script: 191 tok, 1.3 s | `page`: 90 tok, 1.5 s | Half the tokens; about as fast |
+
+bykit 0.2.4 reads the Windows port tables directly instead of starting `netstat`: in a
+separate run on the same listener, `port N` took 84 ms against 187 ms for 0.2.3.
+
+### Against other agent tools: RTK and agent-browser
+
+[RTK](https://github.com/rtk-ai/rtk) shrinks the output of common commands;
+[agent-browser](https://github.com/vercel-labs/agent-browser) drives a browser for agents.
+Measured with bykit 0.2.4, RTK 1.2.1 and agent-browser 0.45.0, all driving the same Chrome
+([full results](bench/results/compare-rivals-0.2.4.md)).
+
+| Task | RTK or agent-browser | bykit | In plain words |
+|---|---|---|---|
+| Find every use of a function (80 hits) | `rtk rg -n`: 2,034 tok, 96 ms | `find --all`: 1,570 tok, 47 ms | Fewer tokens, half the time |
+| Find every use (1,600 hits) | `rtk rg -n`: 5,062 tok, but only 12 % of the hits | `find --all`: 31,557 tok, all hits · page 1: 1,260 tok | RTK cuts the list; bykit says when there is more and pages it |
+| Understand a 5,498-line file | `rtk read`: 72,301 tok · `rtk read -m 100`: 322 tok, no declarations | `read --outline --all`: 4,446 tok, every declaration | |
+| Read `scripts` from `package.json` | `rtk json`: 703 tok (RTK has no key query) | `json`: 65 tok | |
+| What changed? (60 files) | `rtk git diff`: 7,933 tok · `rtk git status`: 706 tok, no line counts | `diff`: 1,068 tok | |
+| Test output of an unknown runner (5,000 lines, 3 failures) | `rtk test`: 134 tok, 14 % of the failures · `rtk err`: 82,511 tok | `run --`: 759 tok, 100 % | bykit keeps every failure |
+| `pytest`, 300 tests, 3 failing | `rtk pytest`: 193 tok | `run -- pytest`: 129 tok | Both show all failures |
+| `cargo test`, 300 tests, 3 failing | `rtk cargo test`: 220 tok | `run -- cargo test`: 141 tok | Both show all failures |
+| Screenshot an element, 2 themes × 2 widths | agent-browser, 12 calls: 365 tok, 2.4 s | `shot URL`, 1 call: 263 tok, 2.8 s | One call, fewer tokens; a little slower |
+| Open a page, click, read text and console | agent-browser, 6 calls: 148 tok, 2.0 s | `page`, 1 call: 90 tok, 2.2 s · `page --session` (start + close): 110 tok, 0.8 s | |
+| A follow-up call on a page that is already open | agent-browser: 41 ms (text), 44 ms (console) | `page --session`: 69 ms, 60 ms | agent-browser is faster here |
+
+Only bykit has exact multi-file edits, renames, one declaration by name, JSON and locale
+edits, read-only SQLite, freeing a port, a fixture server and PNG compare/crop. Only RTK
+has filters for 100+ tools (npm, tsc, eslint, docker, kubectl, …), a hook that rewrites
+the agent's commands automatically and a token-savings history. Only agent-browser has
+typing, forms, drag and drop, several tabs, accessibility snapshots, network traces and
+recordings.
+
+### On a real repository
+
+Measured on the transcripts described [above](#why-what-agents-were-actually-doing)
+(real files and real edits, bykit 0.2.3).
+
+| Scenario | Usual way | bykit | Change |
+|---|---:|---:|---:|
+| 43 real edits replayed from transcripts | Python heredoc | raw patch | **−20 %**, cheaper on all 43; 0 line-ending damage against 31 |
+| | native Edit tool (simulated) | raw patch | −36 % |
+| Understand a 5,000-line file | `cat` 46,656 | `read --outline` 979 | **−98 %** (first outline page) |
+| Read one method of it | `grep` + `sed` 296 | `read --symbol` 133 | −55 % |
+| Rename across files | Python 159 | `replace --apply` 93 | −42 % |
+| Add a key to 8 locale files | Python 122 | `json --set-each` 94 | −23 %, byte-identical files |
+| Screenshot one element, 2 themes × 2 widths | Playwright script 530 written | `shot URL` 58 written | **9× less to write** |
+| Free a port | about 85 (PowerShell one-liner) | `port N --kill` 8 | −90 % |
+| Fixture server (32 real scripts) | median 702 | `serve DIR` about 10 | −98 % |
+| 211 real page-probe scripts | 106,266 | `page` about 39,800 | about −63 %, an upper-bound estimate |
+
+**Token benchmark on small fixtures** (`bench/run.py`, bykit 0.2.3)
 
 | Task | Usual way | bykit | Change |
 |---|---:|---:|---:|
@@ -78,68 +202,50 @@ you can rerun (`python bench/run.py --bykit target/release/bykit.exe`, see
 | Latest 8 rows of an SQLite table | Python script 176 | `sql` 128 | −27 % |
 | SQLite tables with row counts | Python script 80 | `sql` 23 | −71 % |
 
-**Real repository**
+### Where bykit does not win
 
-| Scenario | Usual way | bykit | Change |
-|---|---:|---:|---:|
-| 43 real edits replayed from transcripts | Python heredoc | raw patch | **−20 %**, cheaper on all 43; 0 line-ending damage against 31 |
-| | native Edit tool (simulated) | raw patch | −36 % |
-| Understand a 5,000-line file | `cat` 46,656 | `read --outline` 979 | **−98 %** |
-| Read one method of it | `grep` + `sed` 296 | `read --symbol` 133 | −55 % |
-| Rename across files | Python 159 | `replace --apply` 93 | −42 % |
-| Add a key to 8 locale files | Python 122 | `json --set-each` 94 | −23 %, byte-identical files |
-| Screenshot one element, 2 themes × 2 widths | Playwright script 530 written | `shot URL` 58 written | **9× less to write** |
-| Free a port | about 85 (PowerShell one-liner) | `port N --kill` 8 | −90 % |
-| Fixture server (32 real scripts) | median 702 | `serve DIR` about 10 | −98 % |
-| 211 real page-probe scripts | 106,266 | `page` about 39,800 | about −63 %, an upper-bound estimate |
+- **RTK covers many more tools.** bykit summarizes `pytest` and `cargo test`; for other
+  test runners, linters and CLIs (npm, tsc, eslint, docker, …) RTK's own filters can print
+  less than bykit's general error selection. RTK also rewrites the agent's commands
+  automatically through a hook; bykit relies on the guidance `bykit init` writes.
+- **A warm browser is faster in agent-browser.** Once a page is open, agent-browser answers
+  in about 40–45 ms and `page --session` in about 60–70 ms. agent-browser can also type,
+  fill forms, drag and use several tabs; bykit clicks, evaluates scripts and reads.
+- **Every browser start costs time.** Each `shot` call, and each `page` call without
+  `--session`, starts a browser: about 1.5–2.8 s per call in these runs. For the
+  four-screenshot task agent-browser was a little faster (2.4 s against 2.8 s).
+- **`shot` prints more than a script.** It reports every file and element box: 221 tokens
+  read back in the benchmark, where a Playwright script printed 5.
+- **`diff` is slower than `git diff --stat`** (165 ms against 84 ms for 60 files), because
+  it runs two or three git commands, for output of a similar size.
+- **`rg` is a little faster than `find`** (114 ms against 150 ms for 1,600 hits); `find`
+  prints fewer tokens and respects the same ignore files.
+- **Paging costs a call.** `find` page 1 and `read --outline` page 1 are summaries: for
+  1,600 hits page 1 holds 4 % of them, for 205 declarations 18 %. `--page 2` or `--all`
+  gets the rest. This keeps a 40,000-character dump out of the context, but it is one more
+  call when the agent needs everything.
+- **Little gain over a good built-in edit tool.** For an agent whose own edit tool is
+  already efficient (Claude Code), `bykit edit` saves little per edit; the win is ending
+  script-based edits and their failures.
+- **Estimates.** The page-probe figure on the real repository keeps each script's
+  `evaluate` body and drops only the boilerplate, so it is an upper bound; scripts with
+  loops or several evaluates save less.
+- **Measured on Windows only.** Both comparison scripts have only been run on Windows 11.
+  Linux and macOS start processes faster, so the gaps to Python and Node may be smaller
+  there.
 
-**Where bykit does not win, honestly:**
-- `shot URL` prints more than a typical script: 138 output tokens against about 72,
-  because it reports every file and element box.
-- The `page` figure keeps each script's `evaluate` body and drops the boilerplate;
-  scripts with loops or several evaluates save less.
-- `find` page 1 holds 71 % of the facts of a full `grep -rn`; `--page 2` or `--all`
-  gets the rest. Paging is the point (no 40,000-character dumps), but it costs a call.
-  `read --outline` pages too: on a 5,500-line file with 205 declarations page 1 lists 18 %
-  of them, and `--outline --all` is needed for the full list.
-- For an agent whose own edit tool is already efficient (Claude Code), `bykit edit`
-  gains little per edit; the win there is ending script-based edits and their failures.
-- `diff` runs two or three git commands, so it takes about twice as long as
-  `git diff --stat` (165 ms against 84 ms for 60 changed files) for output of similar size.
-- `run` summarizes `pytest` and `cargo test` only (129 and 141 tokens for the 300-test
-  suites, against RTK's 193 and 220, same failures shown). For other tools RTK's
-  tool-specific filters can print less than bykit's general selection.
-- Each `shot` call, and each `page` call without `--session`, starts a browser (about
-  1–2 s; a page probe took 2.2 s in the latest run). With `--session` a follow-up call on
-  the open page takes 60–70 ms; agent-browser's daemon answers the same calls in 40–45 ms,
-  and it has fill, type, drag and tabs, which bykit does not.
+### Run the benchmarks yourself
 
-**Speed.** `python bench/compare.py` times bykit against `rg`, `grep`, `git`, `sqlite3`,
-PowerShell, Python and Node scripts and a Python Playwright script at two workspace sizes
-(20 runs each, arms interleaved, every answer checked);
-`python bench/compare_rivals.py --rtk PATH --agent-browser PATH` does the same against RTK
-and agent-browser (see [bench/README.md](bench/README.md); both scripts have only been run
-on Windows so far). Most of the gap to scripts is interpreter
-startup (bykit 15–30 ms, Python 40–60 ms, Node 45–60 ms, PowerShell about 200 ms). On a
-Windows 11 machine with a 4,000-file workspace (bykit 0.2.3):
+```sh
+cargo build --release
+python bench/run.py --bykit target/release/bykit      # tokens on small fixtures
+python bench/compare.py                               # speed and tokens against the usual tools
+python bench/compare_rivals.py --rtk PATH/rtk --agent-browser PATH/agent-browser
+```
 
-| Task | Usual way | bykit |
-|---|---:|---:|
-| 8 edits, byte-identical results | Python 565 ms (7/8 correct) | 299 ms (8/8) |
-| Rename across 800 files | Python 0.8–3.0 s · `grep \| sed` 7.3 s | 0.9 s |
-| Who holds a port | PowerShell 1,180 ms | 135 ms |
-| Free a port | PowerShell 1,283 ms | 361 ms |
-| Serve a fixture, first response | `python -m http.server` 200 ms | 52 ms |
-| Screenshot 2 themes × 2 widths | Playwright script 1.9 s · agent-browser (12 calls) 2.7 s | 1.7–1.9 s (1 call) |
-| Search 1,600 hits, everything | `rg` 114 ms, 41,737 tokens | 150 ms, 31,557 tokens |
-
-bykit 0.2.4 reads Windows listener tables without spawning `netstat`: `port N` takes 84 ms
-against 0.2.3's 187 ms on an IPv4 listener and 178 ms on an IPv6-only one (20 interleaved
-runs each, measured separately from the table above, so compare these numbers with each
-other). In
-the rivals bench a page probe with `page --session` (start, click, text, console, close)
-took 0.8 s, and a warm follow-up `--text` 69 ms against agent-browser's 41 ms
-([bench/results/compare-rivals-0.2.4.md](bench/results/compare-rivals-0.2.4.md)).
+Inputs are generated in a temp folder and removed afterwards; nothing is downloaded.
+Details and options: [bench/README.md](bench/README.md). Results of the runs above:
+[bench/results/](bench/results/README.md).
 
 ## Install
 
@@ -190,7 +296,7 @@ for another one); nothing is downloaded.
 | Data | `json` | Query and edit JSON/JSONC (YAML/TOML read-only) keeping formatting; locale comparisons |
 | | `sql` | Read-only SQLite queries; tables with row counts |
 | Browser and images | `shot` | Inspect, compare and crop PNGs, or capture a URL in several themes and sizes |
-| | `page` | A live page's text, HTML, script result and console, after clicks |
+| | `page` | A live page's text, HTML, script result and console, after clicks; `--session` keeps the page open between calls |
 | | `serve` | Static server for fixtures on 127.0.0.1 |
 | Processes | `run` / `check` | Run a command with a deadline; show errors, keep the full log |
 | | `port` | Who listens on a port; `--kill` frees it |
