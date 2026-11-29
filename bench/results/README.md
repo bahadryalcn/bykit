@@ -2,6 +2,9 @@
 
 Current:
 
+- [runners-0.2.5.md](runners-0.2.5.md) (bykit 0.2.5): `run` against RTK and the plain tools for
+  pytest, cargo test, tsc, ESLint and Vitest. Tokens and correctness only; times were left out
+  because the machine was under load.
 - [compare-rivals-0.2.4.md](compare-rivals-0.2.4.md) (bykit 0.2.4): bykit against RTK and
   agent-browser, real `pytest` / `cargo test` suites with the runner summaries, and
   `page --session` against agent-browser's daemon.

@@ -76,11 +76,12 @@ bykit command below exists because one of these rows kept coming back.
 - **Usually faster.** bykit starts in about 25 ms; Python and Node need about 60 ms and
   PowerShell about 290 ms before they do anything. Most single commands finish in
   25–50 ms.
-- **Against other agent tools.** bykit prints fewer tokens than RTK for `pytest` (129
-  against 193) and `cargo test` (141 against 220) with the same failures, and a page check
-  with `page --session` took 0.8 s against 2.0 s for agent-browser's six calls.
-  agent-browser is still faster once its browser is warm, and RTK covers many more tools.
-  Both are listed under [Where bykit does not win](#where-bykit-does-not-win).
+- **Against other agent tools.** bykit prints fewer tokens than RTK for `pytest` (128
+  against 194) and `cargo test` (141 against 222) with the same failures, and keeps every
+  failure of ESLint and Vitest where RTK showed none in our runs. A page check with
+  `page --session` took 0.8 s against 2.0 s for agent-browser's six calls. RTK is a little
+  shorter for `tsc`, agent-browser is still faster once its browser is warm, and RTK covers
+  many more tools: see [Where bykit does not win](#where-bykit-does-not-win).
 
 ### How to read the tables
 
@@ -95,7 +96,8 @@ bykit command below exists because one of these rows kept coming back.
   byte-identical files after an edit. A tool that is short but leaves out the answer is
   marked so.
 - The comparison with scripts and standard tools was measured with bykit 0.2.3, the
-  comparison with RTK and agent-browser with 0.2.4. Raw results:
+  comparison with RTK and agent-browser with 0.2.4, the test-runner and linter rows with
+  0.2.5 (tokens only; the machine was under load, so those times are not quoted). Raw results:
   [bench/results/](bench/results/README.md).
 
 ### Against the usual way: scripts and standard tools
@@ -148,7 +150,8 @@ separate run on the same listener, `port N` took 84 ms against 187 ms for 0.2.3.
 [RTK](https://github.com/rtk-ai/rtk) shrinks the output of common commands;
 [agent-browser](https://github.com/vercel-labs/agent-browser) drives a browser for agents.
 Measured with bykit 0.2.4, RTK 1.2.1 and agent-browser 0.45.0, all driving the same Chrome
-([full results](bench/results/compare-rivals-0.2.4.md)).
+([full results](bench/results/compare-rivals-0.2.4.md)); the test-runner rows with bykit
+0.2.5 ([runner results](bench/results/runners-0.2.5.md)).
 
 | Task | RTK or agent-browser | bykit | In plain words |
 |---|---|---|---|
@@ -158,18 +161,21 @@ Measured with bykit 0.2.4, RTK 1.2.1 and agent-browser 0.45.0, all driving the s
 | Read `scripts` from `package.json` | `rtk json`: 703 tok (RTK has no key query) | `json`: 65 tok | |
 | What changed? (60 files) | `rtk git diff`: 7,933 tok · `rtk git status`: 706 tok, no line counts | `diff`: 1,068 tok | |
 | Test output of an unknown runner (5,000 lines, 3 failures) | `rtk test`: 134 tok, 14 % of the failures · `rtk err`: 82,511 tok | `run --`: 759 tok, 100 % | bykit keeps every failure |
-| `pytest`, 300 tests, 3 failing | `rtk pytest`: 193 tok | `run -- pytest`: 129 tok | Both show all failures |
-| `cargo test`, 300 tests, 3 failing | `rtk cargo test`: 220 tok | `run -- cargo test`: 141 tok | Both show all failures |
+| `pytest`, 300 tests, 3 failing | `rtk pytest`: 194 tok | `run -- pytest`: 128 tok | Both show all failures |
+| `cargo test`, 300 tests, 3 failing | `rtk cargo test`: 222 tok | `run -- cargo test`: 141 tok | Both show all failures |
+| `tsc` on 40 files, 3 errors | `rtk tsc`: 119 tok · plain `tsc`: 85 tok, no total | `run -- tsc`: 136 tok | All three show every error; RTK is shortest with the total |
+| ESLint on 40 files, 2 errors and 1 warning | `rtk lint`: 53 tok, counts only, no files or rules | `run -- eslint`: 206 tok, every problem | Plain `eslint` (168 tok) is shorter than bykit here |
+| Vitest, 30 files, 3 failing | `rtk vitest`: 56 tok, no failures (it could not read Vitest 5.1's report) | `run -- vitest`: 158 tok, every failure | Plain `vitest` prints 727 tok |
 | Screenshot an element, 2 themes × 2 widths | agent-browser, 12 calls: 365 tok, 2.4 s | `shot URL`, 1 call: 263 tok, 2.8 s | One call, fewer tokens; a little slower |
 | Open a page, click, read text and console | agent-browser, 6 calls: 148 tok, 2.0 s | `page`, 1 call: 90 tok, 2.2 s · `page --session` (start + close): 110 tok, 0.8 s | |
 | A follow-up call on a page that is already open | agent-browser: 41 ms (text), 44 ms (console) | `page --session`: 69 ms, 60 ms | agent-browser is faster here |
 
 Only bykit has exact multi-file edits, renames, one declaration by name, JSON and locale
 edits, read-only SQLite, freeing a port, a fixture server and PNG compare/crop. Only RTK
-has filters for 100+ tools (npm, tsc, eslint, docker, kubectl, …), a hook that rewrites
-the agent's commands automatically and a token-savings history. Only agent-browser has
-typing, forms, drag and drop, several tabs, accessibility snapshots, network traces and
-recordings.
+has filters for 100+ tools (npm, docker, kubectl, …), a hook that rewrites the agent's
+commands automatically and a token-savings history. Only agent-browser has drag and drop,
+several tabs, accessibility snapshots, network traces and recordings; both fill forms and
+press keys (bykit since 0.2.5: `page --fill`, `--press`).
 
 ### On a real repository
 
@@ -204,22 +210,28 @@ Measured on the transcripts described [above](#why-what-agents-were-actually-doi
 
 ### Where bykit does not win
 
-- **RTK covers many more tools.** bykit summarizes `pytest` and `cargo test`; for other
-  test runners, linters and CLIs (npm, tsc, eslint, docker, …) RTK's own filters can print
-  less than bykit's general error selection. RTK also rewrites the agent's commands
-  automatically through a hook; bykit relies on the guidance `bykit init` writes.
-- **A warm browser is faster in agent-browser.** Once a page is open, agent-browser answers
-  in about 40–45 ms and `page --session` in about 60–70 ms. agent-browser can also type,
-  fill forms, drag and use several tabs; bykit clicks, evaluates scripts and reads.
+- **RTK covers many more tools.** bykit summarizes `pytest`, `cargo test`, `tsc`, ESLint
+  and Vitest; for other runners and CLIs (jest, `go test`, npm, docker, …) RTK's own
+  filters can print less than bykit's general error selection. For `tsc` RTK printed 119
+  tokens against bykit's 136, and for ESLint plain `eslint` (168) was shorter than bykit
+  (206). RTK also rewrites the agent's commands automatically through a hook; bykit relies
+  on the guidance `bykit init` writes.
+- **A warm browser is faster in agent-browser.** Once a page is open, agent-browser answered
+  in about 40–45 ms and `page --session` 0.2.4 in about 60–70 ms. 0.2.5 reads the title and
+  text in one browser round trip instead of two; its warm latency has not been re-measured
+  on an idle machine yet. agent-browser can also drag and use several tabs.
 - **Every browser start costs time.** Each `shot` call, and each `page` call without
   `--session`, starts a browser: about 1.5–2.8 s per call in these runs. For the
   four-screenshot task agent-browser was a little faster (2.4 s against 2.8 s).
 - **`shot` prints more than a script.** It reports every file and element box: 221 tokens
   read back in the benchmark, where a Playwright script printed 5.
-- **`diff` is slower than `git diff --stat`** (165 ms against 84 ms for 60 files), because
-  it runs two or three git commands, for output of a similar size.
-- **`rg` is a little faster than `find`** (114 ms against 150 ms for 1,600 hits); `find`
-  prints fewer tokens and respects the same ignore files.
+- **`diff` is slower than `git diff --stat`** (165 ms against 84 ms for 60 files in 0.2.3),
+  because it needs `git status` and the line counts. 0.2.5 runs two git commands instead of
+  three, which an old/new comparison showed as only a small gain.
+- **`rg` was a little faster than `find`** (114 ms against 150 ms for 1,600 hits in 0.2.3).
+  0.2.5 searches with a fixed thread pool and was about 1.5× faster than 0.2.4 on the same
+  workspace (old and new taking turns, identical output); it has not been timed against
+  `rg` again yet.
 - **Paging costs a call.** `find` page 1 and `read --outline` page 1 are summaries: for
   1,600 hits page 1 holds 4 % of them, for 205 declarations 18 %. `--page 2` or `--all`
   gets the rest. This keeps a 40,000-character dump out of the context, but it is one more
@@ -296,7 +308,7 @@ for another one); nothing is downloaded.
 | Data | `json` | Query and edit JSON/JSONC (YAML/TOML read-only) keeping formatting; locale comparisons |
 | | `sql` | Read-only SQLite queries; tables with row counts |
 | Browser and images | `shot` | Inspect, compare and crop PNGs, or capture a URL in several themes and sizes |
-| | `page` | A live page's text, HTML, script result and console, after clicks; `--session` keeps the page open between calls |
+| | `page` | A live page's text, HTML, script result and console, after clicks, fills and key presses; `--session` keeps the page open between calls |
 | | `serve` | Static server for fixtures on 127.0.0.1 |
 | Processes | `run` / `check` | Run a command with a deadline; show errors, keep the full log |
 | | `port` | Who listens on a port; `--kill` frees it |
@@ -509,12 +521,14 @@ Only lines containing `error`/`fail`/`✖`/`panicked`/`assert` (case-insensitive
 two context lines each side, print within budget. Output ends with log path and exit
 code. Failure summaries use stderr. Mandatory log/exit metadata takes precedence
 over very small budgets; JSON remains valid. Clipped diagnostics point to full log.
-A `pytest` or `cargo test` log (recognised from its output, so `uv run pytest` or
-`cargo test -p x` count too) prints one line per failing test with its reason, then the
-runner's totals; a clean run prints only the totals. Whenever that summary might hide
-something (counts that do not add up, several pytest sessions, a crashed test binary,
-a compile or collection error, extra output on a clean run) the general selection above
-is used instead.
+Logs of `pytest`, `cargo test`, `tsc`, ESLint (default `stylish` format) and Vitest
+(default reporter) are recognised from their output, so `uv run pytest`, `npx tsc` or
+`pnpm vitest run` count too. They print one line per failing test or error with its
+reason and location, then the tool's totals; a clean run prints only the totals.
+Whenever that summary might hide something (counts that do not add up, several pytest
+sessions, a crashed test binary, a compile or collection error, output the tool itself
+did not print) the general selection above is used instead. Other runners (jest, `go
+test`, ruff, mypy, …) use the general selection.
 
 ### read
 
@@ -577,9 +591,14 @@ element; its box is printed), `--wait MS`, `--wait-for CSS`, `--full-page`,
 `--reduced-motion`, `--timeout SECONDS` (default 30). One file is written per theme ×
 size in one browser session: with `--out app.png`, a single combination is `app.png`;
 otherwise `app-dark-1280.png` (theme part only with several themes, size part only
-with several sizes; `-1280x900` if two sizes share a width). One line per file:
-`path: W×H px`, plus `· CSS at x, y, W×H` for `--selector`. Errors: no browser found,
-cannot load URL, selector not found, timed out.
+with several sizes; `-1280x900` if two sizes share a width). One line per file,
+`path: W×H px`, plus `· CSS at x, y, W×H` for `--selector`; several files in one folder
+print `N files in DIR` once and then file names only. Errors: no browser found, cannot
+load URL, selector not found, timed out.
+
+`shot --session NAME` uses the same kept browser as `page --session`: with a URL the tab
+navigates there first, without one it captures the page as it is (after the clicks and
+fills of earlier `page` calls), with no browser start.
 
 ### page
 
@@ -592,11 +611,15 @@ bykit page http://127.0.0.1:5173/ --console             # console, exceptions, f
 bykit page URL --click '#settings' --wait-for '.panel' --text .panel
 bykit page URL --eval 'document.querySelectorAll("li").length'
 bykit page URL --html 'main > header' --theme dark --size 800x900
+bykit page URL --fill '#email=a@b.c' --fill '#pass=secret' --press Enter --wait-for .welcome
 ```
 
-Reads a live page in the same headless browser `shot` uses. Order: load, each `--click`
-(repeatable; waits for its element, scrolls it into view and clicks), `--wait-for`,
-`--wait`, then output. The first line is `title · final URL · W×H`, followed by one
+Reads a live page in the same headless browser `shot` uses. Order: load, the actions
+in the order they are given, `--wait-for`, `--wait`, then output. Actions (all
+repeatable): `--click CSS` waits for its element, scrolls it into view, focuses and
+clicks it; `--fill CSS=TEXT` sets a text field, text area or editable element the way
+typing would (frameworks see the change); `--press KEY` sends a key (`Enter`, `Tab`,
+`Escape`, arrows, a single character) to the focused element. The first line is `title · final URL · W×H`, followed by one
 section per request: `--console` (console calls, uncaught exceptions and browser log
 entries such as failed requests, one line each with `(file:line)`; the automatic
 favicon request is left out), `--eval JS` (promises are awaited; strings print raw,
