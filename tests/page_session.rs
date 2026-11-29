@@ -72,19 +72,29 @@ fn unique(prefix: &str) -> String {
     format!("{prefix}-{}-{nanos}", std::process::id())
 }
 
+/// One session test at a time: several browsers starting at once on a loaded machine (or a
+/// small CI runner) push calls past the short idle limits these tests use.
+static SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 /// A test's state dir and fixture; closes the session on drop, pass or fail.
 struct Guard {
     dir: TempDir,
     name: String,
+    // Declared last: released only after `Drop` has closed the session and the dir is gone.
+    _serial: std::sync::MutexGuard<'static, ()>,
 }
 
 impl Guard {
     fn new(prefix: &str) -> Self {
+        let serial = SERIAL
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         let dir = tempdir().unwrap();
         fs::write(dir.path().join("page.html"), PAGE).unwrap();
         Self {
             dir,
             name: unique(prefix),
+            _serial: serial,
         }
     }
 
