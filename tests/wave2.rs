@@ -108,6 +108,52 @@ fn diff_status_counts_rename_untracked_staged_and_paths() {
 }
 
 #[test]
+fn diff_counts_sum_index_and_tree_for_a_file_changed_in_both() {
+    let s = Sandbox::new();
+    s.git(&["init", "-q"]);
+    s.git(&["config", "user.email", "test@example.invalid"]);
+    s.git(&["config", "user.name", "Test"]);
+    s.write("both.txt", "a\nb\n");
+    s.git(&["add", "."]);
+    s.git(&["commit", "-qm", "initial"]);
+    s.write("both.txt", "a\nb\nc\n");
+    s.git(&["add", "both.txt"]);
+    // the working tree removes the staged line again: HEAD diff is empty, the sum is +1 -1
+    s.write("both.txt", "a\nb\n");
+    let text = s.output(&["diff"]);
+    assert!(text.contains("both.txt  MM  +1 -1"), "{text}");
+}
+
+#[test]
+fn diff_does_not_pair_a_staged_copy_with_an_unstaged_deletion_as_a_rename() {
+    let s = Sandbox::new();
+    s.git(&["init", "-q"]);
+    s.git(&["config", "user.email", "test@example.invalid"]);
+    s.git(&["config", "user.name", "Test"]);
+    s.write(
+        "orig.txt",
+        "one
+two
+three
+",
+    );
+    s.git(&["add", "."]);
+    s.git(&["commit", "-qm", "initial"]);
+    s.write(
+        "copy.txt",
+        "one
+two
+three
+",
+    );
+    s.git(&["add", "copy.txt"]);
+    std::fs::remove_file(s.path().join("orig.txt")).unwrap();
+    let text = s.output(&["diff"]);
+    assert!(text.contains("copy.txt  A   +3 -0"), "{text}");
+    assert!(text.contains("orig.txt   D  +0 -3"), "{text}");
+}
+
+#[test]
 fn diff_unborn_and_outside_repository() {
     let s = Sandbox::new();
     s.cmd().arg("diff").assert().code(1);

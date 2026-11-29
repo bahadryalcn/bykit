@@ -30,8 +30,7 @@ pub fn run(paths: &[PathBuf], file: Option<&Path>, staged: bool) -> Result<Strin
         "-z".into(),
         "--untracked-files=all".into(),
     ];
-    let cached_modes: &[bool] = if staged { &[true] } else { &[false, true] };
-    let numstat_args = |cached: bool| {
+    let numstat_args = |base: Option<&str>, renames: bool| {
         let mut args: Vec<String> = vec![
             "diff".into(),
             "--no-ext-diff".into(),
@@ -39,34 +38,31 @@ pub fn run(paths: &[PathBuf], file: Option<&Path>, staged: bool) -> Result<Strin
             "--numstat".into(),
             "--no-relative".into(),
             "-z".into(),
-            "--find-renames".into(),
+            if renames {
+                "--find-renames".into()
+            } else {
+                "--no-renames".into()
+            },
         ];
-        if cached {
-            args.push("--cached".into());
-        }
+        args.extend(base.map(String::from));
         args
     };
-    // Run all git calls concurrently; results are consumed in fixed order.
-    let (status, outputs) = std::thread::scope(|s| {
+    // Status and one numstat run concurrently. Unstaged mode asks for the whole change
+    // against HEAD without rename detection; that equals "index + working tree" counts unless
+    // a file changed in both columns or the status has a rename/copy (a staged addition could
+    // pair with an unstaged deletion), which is detected and re-counted the exact way.
+    let (status, numbers) = std::thread::scope(|s| {
         let status = s.spawn(|| git(status_args, paths));
-        let handles: Vec<_> = cached_modes
-            .iter()
-            .map(|&cached| {
-                let args = numstat_args(cached);
-                s.spawn(move || git(args, paths))
-            })
-            .collect();
-        let join = |h: std::thread::ScopedJoinHandle<'_, Result<String>>| {
-            h.join().expect("git thread panicked")
-        };
-        let status = join(status);
-        let outputs: Vec<_> = handles.into_iter().map(join).collect();
-        (status, outputs)
+        let base = if staged { "--cached" } else { "HEAD" };
+        let numbers = s.spawn(|| git(numstat_args(Some(base), staged), paths));
+        (
+            status.join().expect("git thread panicked"),
+            numbers.join().expect("git thread panicked"),
+        )
     });
     let status = status?;
     let mut counts: BTreeMap<String, (usize, usize)> = BTreeMap::new();
-    for numbers in outputs {
-        let numbers = numbers?;
+    let mut add_counts = |numbers: &str| {
         let mut records = numbers.split('\0');
         while let Some(record) = records.next().filter(|s| !s.is_empty()) {
             let mut parts = record.splitn(3, '\t');
@@ -80,6 +76,32 @@ pub fn run(paths: &[PathBuf], file: Option<&Path>, staged: bool) -> Result<Strin
             let entry = counts.entry(path.into()).or_default();
             entry.0 += add;
             entry.1 += remove;
+        }
+    };
+    if staged {
+        add_counts(&numbers?);
+    } else {
+        let mixed = status.split('\0').any(|record| {
+            let state = record.as_bytes().get(..2).unwrap_or(b"  ");
+            state != b"??"
+                && ((state[0] != b' ' && state[1] != b' ')
+                    || state.iter().any(|c| matches!(c, b'R' | b'C')))
+        });
+        match numbers {
+            Ok(numbers) if !mixed => add_counts(&numbers),
+            // A file changed in both columns, or no HEAD yet: count index and tree separately.
+            _ => {
+                let (unstaged, cached) = std::thread::scope(|s| {
+                    let unstaged = s.spawn(|| git(numstat_args(None, true), paths));
+                    let cached = s.spawn(|| git(numstat_args(Some("--cached"), true), paths));
+                    (
+                        unstaged.join().expect("git thread panicked"),
+                        cached.join().expect("git thread panicked"),
+                    )
+                });
+                add_counts(&unstaged?);
+                add_counts(&cached?);
+            }
         }
     }
     let mut rows = Vec::new();

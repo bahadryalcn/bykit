@@ -218,6 +218,33 @@ pub fn clip_around(text: &str, start: usize, end: usize, width: usize) -> String
     format!("(col {}) …{window}{more}", from + 1)
 }
 
+const CHUNK: usize = 8;
+const BATCH_CHUNKS: usize = 64 / CHUNK;
+
+/// Hands out chunk indices in order. The deadline is consulted only at a batch boundary, so
+/// the claimed chunks are always a prefix made of whole batches of 64 files.
+#[derive(Default)]
+struct Claims(std::sync::Mutex<(usize, bool)>);
+
+impl Claims {
+    fn claim(&self, total: usize, expired: impl Fn() -> bool) -> Option<usize> {
+        let mut state = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        if state.1 || state.0 >= total {
+            return None;
+        }
+        if state.0 > 0 && state.0.is_multiple_of(BATCH_CHUNKS) && expired() {
+            state.1 = true;
+            return None;
+        }
+        state.0 += 1;
+        Some(state.0 - 1)
+    }
+
+    fn stopped(&self) -> bool {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).1
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn find(
     pattern: &str,
@@ -248,74 +275,109 @@ pub fn find(
     let paths = walk(paths, globs, types)?;
     let clipped = std::sync::atomic::AtomicBool::new(false);
     let started = Instant::now();
-    let mut hits: Vec<Hit> = Vec::new();
-    let mut stopped = false;
-    for (batch_index, batch) in paths.chunks(64).enumerate() {
-        let results = std::thread::scope(|scope| {
-            let handles: Vec<_> = batch
-                .chunks(8)
-                .map(|chunk| {
-                    let matcher = &matcher;
-                    let locate = &locate;
-                    let clipped = &clipped;
-                    scope.spawn(move || {
-                        chunk
-                            .iter()
-                            .map(|path| -> Result<Option<Hit>> {
-                                let mut lines = Vec::new();
-                                let mut matches = 0;
-                                SearcherBuilder::new()
-                                    .line_number(true)
-                                    .binary_detection(BinaryDetection::quit(0))
-                                    .build()
-                                    .search_path(
-                                        matcher,
-                                        path,
-                                        UTF8(|line, text| {
-                                            matches += 1;
-                                            if !count && !files {
-                                                let text = text.trim_end_matches(['\r', '\n']);
-                                                let at = locate
-                                                    .find(text)
-                                                    .map_or((0, 0), |m| (m.start(), m.end()));
-                                                if text.chars().count() > chars {
-                                                    clipped.store(
-                                                        true,
-                                                        std::sync::atomic::Ordering::Relaxed,
-                                                    );
-                                                }
-                                                lines.push(format!(
-                                                    "  {line}: {}",
-                                                    clip_around(text, at.0, at.1, chars)
-                                                ));
-                                            }
-                                            Ok(!files)
-                                        }),
-                                    )
-                                    .map_err(|e| failed(format!("{}: {e}", display(path))))?;
-                                Ok((matches > 0).then(|| Hit {
-                                    path: display(path),
-                                    matches,
-                                    lines,
-                                }))
-                            })
-                            .collect::<Result<Vec<_>>>()
-                    })
+    // Same text as files::display, with the working directory resolved once instead of per file.
+    let cwd = std::env::current_dir()
+        .and_then(std::fs::canonicalize)
+        .unwrap_or_default();
+    let name_of = |path: &Path| {
+        path.strip_prefix(&cwd)
+            .unwrap_or(path)
+            .display()
+            .to_string()
+            .replace(std::path::MAIN_SEPARATOR, "/")
+    };
+    // Workers claim chunks of 8 files in path order, so results are a deterministic prefix.
+    // The deadline is checked only when a new batch of 64 files would start; a started batch
+    // always finishes and the first batch is always searched.
+    let chunks: Vec<&[PathBuf]> = paths.chunks(CHUNK).collect();
+    let claims = Claims::default();
+    let failure = std::sync::atomic::AtomicBool::new(false);
+    let threads = std::thread::available_parallelism()
+        .map_or(4, |n| n.get())
+        .clamp(1, 16)
+        .min(chunks.len().max(1));
+    let work = || {
+        let mut searcher = SearcherBuilder::new()
+            .line_number(true)
+            .binary_detection(BinaryDetection::quit(0))
+            .build();
+        let mut done: Vec<(usize, Result<Vec<Hit>>)> = Vec::new();
+        loop {
+            if failure.load(std::sync::atomic::Ordering::Relaxed) {
+                break done;
+            }
+            let Some(index) = claims.claim(chunks.len(), || {
+                deadline.is_some_and(|d| started.elapsed() >= d)
+            }) else {
+                break done;
+            };
+            let chunk = chunks[index];
+            let result = chunk
+                .iter()
+                .map(|path| -> Result<Option<Hit>> {
+                    let mut lines = Vec::new();
+                    let mut matches = 0;
+                    searcher
+                        .search_path(
+                            &matcher,
+                            path,
+                            UTF8(|line, text| {
+                                matches += 1;
+                                if !count && !files {
+                                    let text = text.trim_end_matches(['\r', '\n']);
+                                    // A line of at most `chars` bytes fits whole: no window to place.
+                                    if text.len() <= chars {
+                                        lines.push(format!("  {line}: {text}"));
+                                    } else {
+                                        let at = locate
+                                            .find(text)
+                                            .map_or((0, 0), |m| (m.start(), m.end()));
+                                        if text.chars().count() > chars {
+                                            clipped
+                                                .store(true, std::sync::atomic::Ordering::Relaxed);
+                                        }
+                                        lines.push(format!(
+                                            "  {line}: {}",
+                                            clip_around(text, at.0, at.1, chars)
+                                        ));
+                                    }
+                                }
+                                Ok(!files)
+                            }),
+                        )
+                        .map_err(|e| failed(format!("{}: {e}", name_of(path))))?;
+                    Ok((matches > 0).then(|| Hit {
+                        path: name_of(path),
+                        matches,
+                        lines,
+                    }))
                 })
-                .collect();
+                .collect::<Result<Vec<_>>>()
+                .map(|hits| hits.into_iter().flatten().collect());
+            if result.is_err() {
+                failure.store(true, std::sync::atomic::Ordering::Relaxed);
+            }
+            done.push((index, result));
+        }
+    };
+    let mut results: Vec<(usize, Result<Vec<Hit>>)> = if threads <= 1 {
+        work()
+    } else {
+        std::thread::scope(|scope| {
+            let handles: Vec<_> = (0..threads).map(|_| scope.spawn(work)).collect();
             handles
                 .into_iter()
-                .map(|h| h.join().unwrap())
-                .collect::<Result<Vec<_>>>()
-        })?;
-        hits.extend(results.into_iter().flatten().flatten());
-        // Checked between batches so the first batch always completes.
-        if deadline.is_some_and(|d| started.elapsed() >= d) && (batch_index + 1) * 64 < paths.len()
-        {
-            stopped = true;
-            break;
-        }
+                .flat_map(|h| h.join().unwrap())
+                .collect()
+        })
+    };
+    results.sort_by_key(|r| r.0);
+    let mut hits: Vec<Hit> = Vec::new();
+    let mut stopped = false;
+    for (_, result) in results {
+        hits.extend(result?);
     }
+    stopped |= claims.stopped();
     let matched: Vec<(String, usize)> = hits
         .iter()
         .map(|h| (h.path.clone(), if files { 1 } else { h.matches }))
@@ -534,4 +596,42 @@ fn canonical_files(roots: &[PathBuf]) -> Result<BTreeSet<PathBuf>> {
         canonical.insert(full);
     }
     Ok(canonical)
+}
+
+#[cfg(test)]
+mod claim_tests {
+    use super::*;
+
+    #[test]
+    fn deadline_stops_only_at_batch_boundaries() {
+        for expire_after in [0, 1, 5, 8, 9, 15, 16, 20] {
+            let claims = Claims::default();
+            let mut calls = 0;
+            let mut claimed = Vec::new();
+            // The clock reads "expired" from the Nth consultation onwards, whenever it is asked.
+            loop {
+                calls += 1;
+                match claims.claim(100, || calls > expire_after) {
+                    Some(i) => claimed.push(i),
+                    None => break,
+                }
+            }
+            assert_eq!(claimed, (0..claimed.len()).collect::<Vec<_>>());
+            assert_eq!(
+                claimed.len() % BATCH_CHUNKS,
+                0,
+                "expire_after {expire_after}"
+            );
+            assert!(claimed.len() >= BATCH_CHUNKS);
+            assert!(claims.stopped());
+        }
+    }
+
+    #[test]
+    fn finishing_the_scan_is_not_a_stop() {
+        let claims = Claims::default();
+        let all: Vec<_> = std::iter::from_fn(|| claims.claim(11, || false)).collect();
+        assert_eq!(all.len(), 11);
+        assert!(!claims.stopped());
+    }
 }
