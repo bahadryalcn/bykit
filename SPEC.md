@@ -520,7 +520,7 @@ invalid `--size`/`--theme`/selector (exit 2).
 Same browser, discovery, transport and cleanup as `shot URL`; one `--size` and at most one
 `--theme`. With `--console`, `Runtime.enable` and `Log.enable` run before navigation.
 Order: emulate, navigate and wait for `load` (earlier events dropped), each `--click` in
-order (polled until the first match exists, then `scrollIntoView` and `click()`, then 50 ms
+order (polled until the first match exists, then `scrollIntoView`, focus and `click()`, then 50 ms
 for handlers), `--wait-for`, `--wait`. Output, one section after another:
 - `TITLE · FINAL_URL · W×H` (`(no title)` when empty);
 - `--- console: N ---` and one line per `Runtime.consoleAPICalled` (`type: args`),
@@ -534,6 +534,43 @@ for handlers), `--wait-for`, `--wait`. Output, one section after another:
 Without `--text`, `--html`, `--eval` and `--console`, `--text` is implied. Errors: not a URL,
 an invalid selector, `--text`/`--html` matching nothing (exit 2); `--click CSS: no element
 matched within Ns`, `page script failed: …`, cannot load URL, timed out (exit 1).
+
+#### Page actions: `--click CSS`, `--fill CSS=TEXT`, `--press KEY` (all repeatable)
+Actions run in the order they appear on the command line, mixed freely (`--fill '#q=bykit'
+--press Enter --click '#go'`), after navigation (or, in a session without URL, on the
+current page) and before `--wait-for` and `--wait`. Each action first waits, like
+`--click`, until its selector matches (`--press` needs none) within `--timeout`.
+- Clicking also focuses the element.
+- `--fill CSS=TEXT`: split at the first `=` outside `[...]` and quotes, so
+  `--fill '[name="q"]=a=b'` fills `[name="q"]` with `a=b`; no such `=` exits 2. The first
+  match is scrolled into view and focused; for `input`
+  and `textarea` its value is set through the native value setter (so frameworks that
+  track the property see it), for `contenteditable` its text; then `input` and `change`
+  events are dispatched (bubbling). A match that is none of these: `--fill CSS: not a
+  text field` (exit 1). Non-text inputs including checkbox, file, range and color are rejected.
+  An empty TEXT clears the field.
+- `--press KEY`: `Input.dispatchKeyEvent` keyDown/keyUp to the focused element. KEY is a
+  single character or one of `Enter`, `Tab`, `Escape`, `Backspace`, `Delete`, `Space`,
+  `ArrowUp`, `ArrowDown`, `ArrowLeft`, `ArrowRight`, `Home`, `End`, `PageUp`, `PageDown`;
+  anything else exits 2 listing the names. A single character is also sent as text
+  (`char` event) so it types. 50 ms for handlers after each press, as after a click.
+- Errors name the step: `--fill #q: no element matched within Ns`.
+
+#### `bykit shot URL --session NAME` and `bykit shot --session NAME --out a.png`
+`shot` accepts `--session NAME` with the same session as `page` (same state dir, lock,
+idle clock, ownership checks; it starts the session when none is live). With URL the
+session's tab navigates there first, as `page --session NAME URL` does; without URL the
+current page is captured with no reload (a session with no page yet: exit 2, as for
+`page`). Each file sets its size and theme on the tab; the last one stays in effect until
+the next call sets its own (`page` re-applies `--size`/`--theme` on every call). Without
+`--session`, `shot` is unchanged.
+
+#### Output of `shot URL` (all modes)
+With one file: `path: W×H px` (plus the `· CSS at …` box with `--selector`). With two or
+more files written to the same directory: first `N files in DIR`, then one line per file
+with the file name only (`card-dark-1280.png: 1280×900 px · CSS at x 24, y 96, 480×320`).
+Files in different directories keep full paths. With `--session` a last line says
+`session NAME` (`session NAME (new)` when this call launched it).
 
 #### `bykit page --session NAME [URL] [same flags]` and `bykit page --session NAME --close`
 Opt-in: without `--session`, `page` is unchanged (one browser per call). NAME is 1-32 of

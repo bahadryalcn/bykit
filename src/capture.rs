@@ -31,7 +31,7 @@ impl Theme {
 }
 
 pub struct Options<'a> {
-    pub url: &'a str,
+    pub url: Option<&'a str>,
     pub out: &'a Path,
     pub sizes: Vec<(u32, u32)>,
     pub themes: Vec<Theme>,
@@ -609,15 +609,38 @@ fn png_size(bytes: &[u8]) -> (u32, u32) {
 }
 
 pub fn run(options: &Options) -> Result<String> {
-    let names = output_names(options.out, &options.sizes, &options.themes);
     let mut tab = Tab::open(options.timeout)?;
+    capture(&mut tab, options, false)
+}
+
+pub fn capture(tab: &mut Tab, options: &Options, session: bool) -> Result<String> {
+    let names = output_names(options.out, &options.sizes, &options.themes);
+    let grouped = names.len() > 1
+        && names
+            .iter()
+            .all(|(path, _, _)| path.parent() == names[0].0.parent());
+    let directory = names
+        .first()
+        .and_then(|(path, _, _)| path.parent())
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let mut lines = if grouped {
+        vec![format!(
+            "{} files in {}",
+            names.len(),
+            files::display(directory)
+        )]
+    } else {
+        Vec::new()
+    };
     if let Some(parent) = options.out.parent().filter(|p| !p.as_os_str().is_empty()) {
         fs::create_dir_all(parent)?;
     }
-    let mut lines = Vec::new();
-    for (path, theme, (width, height)) in names {
+    for (index, (path, theme, (width, height))) in names.into_iter().enumerate() {
         tab.emulate((width, height), theme, options.reduced_motion)?;
-        tab.load(options.url)?;
+        if let Some(url) = options.url.filter(|_| !session || index == 0) {
+            tab.load(url)?;
+        }
         if let Some(wait_for) = options.wait_for {
             tab.wait_for(wait_for, "--wait-for")?;
         }
@@ -625,10 +648,10 @@ pub fn run(options: &Options) -> Result<String> {
         let mut params = json!({"format": "png"});
         let mut boxed = None;
         if let Some(selector) = options.selector {
-            let Some([x, y, w, h]) = element_box(&mut tab, selector)? else {
+            let Some([x, y, w, h]) = element_box(tab, selector)? else {
                 return Err(failed(format!(
                     "selector not found: {selector} (page: {})",
-                    options.url
+                    options.url.unwrap_or("current page")
                 )));
             };
             if w < 1.0 || h < 1.0 {
@@ -658,7 +681,12 @@ pub fn run(options: &Options) -> Result<String> {
             .persist(&path)
             .map_err(|e| failed(format!("{}: {}", files::display(&path), e.error)))?;
         let (w, h) = png_size(&bytes);
-        let mut line = format!("{}: {w}×{h} px", files::display(&path));
+        let shown = if grouped {
+            Path::new(path.file_name().unwrap_or_default())
+        } else {
+            &path
+        };
+        let mut line = format!("{}: {w}×{h} px", files::display(shown));
         if let Some([x, y, bw, bh]) = boxed {
             line.push_str(&format!(
                 " · {} at x {}, y {}, {}×{}",

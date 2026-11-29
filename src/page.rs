@@ -16,7 +16,7 @@ pub struct Options<'a> {
     pub html: Option<&'a str>,
     pub eval: Option<&'a str>,
     pub console: bool,
-    pub clicks: &'a [String],
+    pub actions: &'a [Action],
     pub wait_ms: u64,
     pub wait_for: Option<&'a str>,
     pub timeout: Duration,
@@ -24,6 +24,182 @@ pub struct Options<'a> {
 
 /// Longest console line kept; stack-heavy messages are clipped.
 const CONSOLE_CHARS: usize = 400;
+
+pub enum Action {
+    Click(String),
+    Fill(String, String),
+    Press(String),
+}
+
+pub fn actions_from_args(args: impl Iterator<Item = String>) -> Result<Vec<Action>> {
+    let mut args = args.peekable();
+    let mut actions = Vec::new();
+    while let Some(arg) = args.next() {
+        if arg == "--" {
+            break;
+        }
+        let (flag, inline) = arg
+            .split_once('=')
+            .map_or((arg.as_str(), None), |(a, b)| (a, Some(b.to_owned())));
+        if ["--click", "--fill", "--press"].contains(&flag) {
+            let value = inline
+                .or_else(|| args.next())
+                .ok_or_else(|| input(format!("{flag} needs a value")))?;
+            actions.push(match flag {
+                "--click" => Action::Click(value),
+                "--fill" => {
+                    let (selector, text) =
+                        split_fill(&value).ok_or_else(|| input("--fill expects CSS=TEXT"))?;
+                    Action::Fill(selector.into(), text.into())
+                }
+                _ => {
+                    validate_key(&value)?;
+                    Action::Press(value)
+                }
+            });
+        } else if inline.is_none()
+            && ([
+                "--session",
+                "--html",
+                "--eval",
+                "--size",
+                "--theme",
+                "--wait",
+                "--wait-for",
+                "--timeout",
+            ]
+            .contains(&flag)
+                || (flag == "--text" && args.peek().is_some_and(|s| !s.starts_with('-'))))
+        {
+            args.next();
+        }
+    }
+    Ok(actions)
+}
+
+fn split_fill(value: &str) -> Option<(&str, &str)> {
+    let mut quote = None;
+    let mut brackets = 0usize;
+    let mut escaped = false;
+    for (i, ch) in value.char_indices() {
+        if escaped {
+            escaped = false;
+            continue;
+        }
+        if ch == '\\' {
+            escaped = true;
+            continue;
+        }
+        if let Some(q) = quote {
+            if ch == q {
+                quote = None;
+            }
+            continue;
+        }
+        match ch {
+            '\'' | '"' => quote = Some(ch),
+            '[' => brackets += 1,
+            ']' => brackets = brackets.saturating_sub(1),
+            '=' if brackets == 0 => return Some((&value[..i], &value[i + 1..])),
+            _ => {}
+        }
+    }
+    None
+}
+
+fn validate_key(key: &str) -> Result<()> {
+    if key.chars().count() == 1
+        || [
+            "Enter",
+            "Tab",
+            "Escape",
+            "Backspace",
+            "Delete",
+            "Space",
+            "ArrowUp",
+            "ArrowDown",
+            "ArrowLeft",
+            "ArrowRight",
+            "Home",
+            "End",
+            "PageUp",
+            "PageDown",
+        ]
+        .contains(&key)
+    {
+        Ok(())
+    } else {
+        Err(input("--press expects a character or Enter, Tab, Escape, Backspace, Delete, Space, ArrowUp, ArrowDown, ArrowLeft, ArrowRight, Home, End, PageUp, PageDown"))
+    }
+}
+
+fn press(tab: &mut Tab, key: &str) -> Result<()> {
+    let actual = if key == "Space" { " " } else { key };
+    let (code, virtual_key) = match key {
+        "Enter" => ("Enter".into(), 13),
+        "Tab" => ("Tab".into(), 9),
+        "Escape" => ("Escape".into(), 27),
+        "Backspace" => ("Backspace".into(), 8),
+        "Delete" => ("Delete".into(), 46),
+        "Space" | " " => ("Space".into(), 32),
+        "ArrowUp" => ("ArrowUp".into(), 38),
+        "ArrowDown" => ("ArrowDown".into(), 40),
+        "ArrowLeft" => ("ArrowLeft".into(), 37),
+        "ArrowRight" => ("ArrowRight".into(), 39),
+        "Home" => ("Home".into(), 36),
+        "End" => ("End".into(), 35),
+        "PageUp" => ("PageUp".into(), 33),
+        "PageDown" => ("PageDown".into(), 34),
+        _ if key.len() == 1 && key.as_bytes()[0].is_ascii_alphabetic() => {
+            let upper = key.to_ascii_uppercase();
+            (format!("Key{upper}"), upper.as_bytes()[0] as u32)
+        }
+        _ if key.len() == 1 && key.as_bytes()[0].is_ascii_digit() => {
+            (format!("Digit{key}"), key.as_bytes()[0] as u32)
+        }
+        _ => (String::new(), 0),
+    };
+    let event_text = match key {
+        "Enter" => "\r",
+        "Tab" => "\t",
+        _ => "",
+    };
+    tab.call(
+        "Input.dispatchKeyEvent",
+        json!({"type":"keyDown", "key":actual, "code":code, "windowsVirtualKeyCode":virtual_key, "text":event_text}),
+    )?;
+    if actual.chars().count() == 1 {
+        tab.call(
+            "Input.dispatchKeyEvent",
+            json!({"type":"char", "key":actual, "code":code, "windowsVirtualKeyCode":virtual_key, "text":actual}),
+        )?;
+    }
+    tab.call(
+        "Input.dispatchKeyEvent",
+        json!({"type":"keyUp", "key":actual, "code":code, "windowsVirtualKeyCode":virtual_key}),
+    )?;
+    tab.pause(50)
+}
+
+fn fill(tab: &mut Tab, selector: &str, value: &str) -> Result<()> {
+    let quoted = serde_json::to_string(selector)?;
+    let value = serde_json::to_string(value)?;
+    loop {
+        let result = tab.eval(format!("(()=>{{const e=document.querySelector({quoted});if(!e)return 'missing';if(e instanceof HTMLInputElement&&['checkbox','radio','file','button','submit','image','reset','hidden','range','color'].includes(e.type))return 'invalid';e.scrollIntoView({{block:'nearest'}});e.focus();if(e instanceof HTMLInputElement||e instanceof HTMLTextAreaElement){{const p=e instanceof HTMLInputElement?HTMLInputElement.prototype:HTMLTextAreaElement.prototype;Object.getOwnPropertyDescriptor(p,'value').set.call(e,{value})}}else if(e.isContentEditable){{e.textContent={value}}}else return 'invalid';e.dispatchEvent(new Event('input',{{bubbles:true}}));e.dispatchEvent(new Event('change',{{bubbles:true}}));return 'ok'}})()"))
+            .map_err(|e| if Instant::now() >= tab.deadline { failed(format!("--fill {selector}: no element matched within {}s", tab.timeout.as_secs())) } else { invalid_selector(e, "--fill", &quoted) })?;
+        match result.as_str() {
+            Some("ok") => return Ok(()),
+            Some("invalid") => return Err(failed(format!("--fill {selector}: not a text field"))),
+            _ if Instant::now() >= tab.deadline => {
+                return Err(failed(format!(
+                    "--fill {selector}: no element matched within {}s",
+                    tab.timeout.as_secs()
+                )))
+            }
+            _ => std::thread::sleep(Duration::from_millis(50)),
+        }
+    }
+}
 
 pub fn run(options: &Options) -> Result<String> {
     let mut tab = Tab::open(options.timeout)?;
@@ -42,14 +218,26 @@ pub fn read(tab: &mut Tab, options: &Options, since: Option<f64>, suffix: &str) 
     if let Some(url) = options.url {
         tab.load(url)?;
     }
-    for selector in options.clicks {
-        click(tab, selector)?;
+    for action in options.actions {
+        match action {
+            Action::Click(selector) => click(tab, selector)?,
+            Action::Fill(selector, value) => fill(tab, selector, value)?,
+            Action::Press(key) => press(tab, key)?,
+        }
     }
     if let Some(selector) = options.wait_for {
         tab.wait_for(selector, "--wait-for")?;
     }
     tab.pause(options.wait_ms)?;
-    let head = tab.eval("[document.title, location.href]".into())?;
+    let body_only = options.text.is_none_or(|selector| selector.is_none())
+        && options.html.is_none()
+        && options.eval.is_none()
+        && !options.console;
+    let head = tab.eval(if body_only {
+        "[document.title, location.href, document.body ? document.body.innerText : null]".into()
+    } else {
+        "[document.title, location.href]".into()
+    })?;
     let (width, height) = options.size;
     let mut sections = vec![format!(
         "{} · {} · {width}×{height}{suffix}",
@@ -91,7 +279,15 @@ pub fn read(tab: &mut Tab, options: &Options, since: Option<f64>, suffix: &str) 
         sections.push(html);
     }
     if let Some(selector) = text {
-        let body = element_property(tab, selector, "innerText", "--text")?;
+        let body = if body_only {
+            head[2]
+                .as_str()
+                .ok_or_else(|| input("--text: no element matches body"))?
+                .trim_end()
+                .to_owned()
+        } else {
+            element_property(tab, selector, "innerText", "--text")?
+        };
         sections.push(format!("--- text {} ---", selector.unwrap_or("body")));
         sections.push(body);
     }
@@ -110,7 +306,7 @@ fn click(tab: &mut Tab, selector: &str) -> Result<()> {
     loop {
         let clicked = match tab.eval(format!(
             "(()=>{{const e=document.querySelector({quoted});if(!e)return false;\
-             e.scrollIntoView({{block:'nearest'}});e.click();return true}})()"
+             e.scrollIntoView({{block:'nearest'}});e.focus();e.click();return true}})()"
         )) {
             Ok(value) => value,
             // The deadline can pass inside the call; name the selector, not the browser.
@@ -261,6 +457,18 @@ fn clip(line: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fill_separator_respects_brackets_quotes_and_escapes() {
+        assert_eq!(
+            split_fill("[name=\"q\"]=a=b"),
+            Some(("[name=\"q\"]", "a=b"))
+        );
+        assert_eq!(split_fill("#q="), Some(("#q", "")));
+        assert_eq!(split_fill("[name=q]"), None);
+        assert!(validate_key("Enter").is_ok());
+        assert!(validate_key("invalid-key").is_err());
+    }
 
     #[test]
     fn values_render_compactly() {

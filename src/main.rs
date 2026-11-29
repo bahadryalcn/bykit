@@ -159,7 +159,7 @@ enum Command {
         #[arg(long, value_name = "NAME")]
         session: Option<String>,
         /// Close the session's browser and remove its state
-        #[arg(long, requires = "session", conflicts_with_all = ["url", "text", "html", "eval", "console", "click", "size", "theme", "wait", "wait_for", "timeout"])]
+        #[arg(long, requires = "session", conflicts_with_all = ["url", "text", "html", "eval", "console", "click", "fill", "press", "size", "theme", "wait", "wait_for", "timeout"])]
         close: bool,
         /// innerText of the first match, or of the whole body without a selector
         #[arg(long, num_args = 0..=1, default_missing_value = "")]
@@ -176,6 +176,12 @@ enum Command {
         /// Click the first element matching this selector (repeatable, in order)
         #[arg(long)]
         click: Vec<String>,
+        /// Fill the first matching field: CSS=TEXT
+        #[arg(long)]
+        fill: Vec<String>,
+        /// Press a key on the focused element
+        #[arg(long)]
+        press: Vec<String>,
         /// Viewport WIDTHxHEIGHT
         #[arg(long, default_value = "1280x900")]
         size: String,
@@ -300,7 +306,11 @@ enum Command {
     )]
     Shot {
         /// PNG file to inspect, or an http(s)/file URL to capture (needs --out)
-        image: PathBuf,
+        #[arg(required_unless_present = "session")]
+        image: Option<PathBuf>,
+        /// Capture the current page in a named browser session
+        #[arg(long)]
+        session: Option<String>,
         /// Capture: WIDTHxHEIGHT list, e.g. 1280x900,800x900 (a bare width keeps height 900)
         #[arg(long, default_value = "1280x900")]
         size: String,
@@ -468,7 +478,9 @@ fn run(cli: &Cli, config: &config::Config, opts: &Opts) -> Result<Body> {
             html,
             eval,
             console,
-            click,
+            click: _,
+            fill: _,
+            press: _,
             size,
             theme,
             wait,
@@ -507,7 +519,7 @@ fn run(cli: &Cli, config: &config::Config, opts: &Opts) -> Result<Body> {
                 html: html.as_deref(),
                 eval: eval.as_deref(),
                 console: *console,
-                clicks: click,
+                actions: &page::actions_from_args(std::env::args().skip(1))?,
                 wait_ms: *wait,
                 wait_for: wait_for.as_deref(),
                 timeout: Duration::from_secs(*timeout),
@@ -607,6 +619,7 @@ fn run(cli: &Cli, config: &config::Config, opts: &Opts) -> Result<Body> {
         } => sql::run(database, query.as_deref(), *schema).map(Body::text),
         Command::Shot {
             image,
+            session,
             size,
             theme,
             selector,
@@ -619,7 +632,11 @@ fn run(cli: &Cli, config: &config::Config, opts: &Opts) -> Result<Body> {
             crop,
             out,
             tolerance,
-        } if capture::is_url(&image.to_string_lossy()) => {
+        } if session.is_some()
+            || image
+                .as_ref()
+                .is_some_and(|image| capture::is_url(&image.to_string_lossy())) =>
+        {
             if compare.is_some() || crop.is_some() {
                 return Err(input("--compare and --crop work on PNG files, not URLs"));
             }
@@ -629,8 +646,15 @@ fn run(cli: &Cli, config: &config::Config, opts: &Opts) -> Result<Body> {
             if *timeout == 0 {
                 return Err(input("--timeout must be positive seconds"));
             }
-            capture::run(&capture::Options {
-                url: &image.to_string_lossy(),
+            if let Some(name) = session {
+                session::check_name(name)?;
+            }
+            let url = image.as_ref().map(|image| image.to_string_lossy());
+            if url.as_deref().is_some_and(|url| !capture::is_url(url)) {
+                return Err(input("shot needs an http(s) or file URL with --session"));
+            }
+            let options = capture::Options {
+                url: url.as_deref(),
                 out,
                 sizes: capture::parse_sizes(size)?,
                 themes: theme
@@ -644,7 +668,17 @@ fn run(cli: &Cli, config: &config::Config, opts: &Opts) -> Result<Body> {
                 full_page: *full_page,
                 reduced_motion: *reduced_motion,
                 timeout: Duration::from_secs(*timeout),
-            })
+            };
+            match session {
+                Some(name) => session::with_tab(name, options.url, options.timeout, |tab, new| {
+                    let result = capture::capture(tab, &options, true)?;
+                    Ok(format!(
+                        "{result}\nsession {name}{}",
+                        if new { " (new)" } else { "" }
+                    ))
+                }),
+                None => capture::run(&options),
+            }
             .map(Body::text)
         }
         Command::Shot {
@@ -655,7 +689,9 @@ fn run(cli: &Cli, config: &config::Config, opts: &Opts) -> Result<Body> {
             tolerance,
             ..
         } => shot::run(
-            image,
+            image
+                .as_deref()
+                .ok_or_else(|| input("shot needs an image"))?,
             compare.as_deref(),
             crop.as_deref(),
             out.as_deref(),

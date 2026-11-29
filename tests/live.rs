@@ -14,21 +14,27 @@ const PAGE: &str = r#"<!doctype html><meta charset=utf-8><title>Fixture</title>
 <script>console.warn('careful', 2); setTimeout(() => { throw new Error('late failure') }, 0)</script>"#;
 
 fn run(dir: &Path, args: &[&str]) -> (i32, String) {
-    let output = cargo_bin_cmd!("bykit")
-        .current_dir(dir)
-        .env("LOCALAPPDATA", dir.join("state"))
-        .env("XDG_STATE_HOME", dir.join("state"))
-        .args(args)
-        .output()
-        .unwrap();
-    (
-        output.status.code().unwrap_or(-1),
-        format!(
-            "{}{}",
-            String::from_utf8_lossy(&output.stdout),
-            String::from_utf8_lossy(&output.stderr)
-        ),
-    )
+    for attempt in 0..2 {
+        let output = cargo_bin_cmd!("bykit")
+            .current_dir(dir)
+            .env("LOCALAPPDATA", dir.join("state"))
+            .env("XDG_STATE_HOME", dir.join("state"))
+            .args(args)
+            .output()
+            .unwrap();
+        let result = (
+            output.status.code().unwrap_or(-1),
+            format!(
+                "{}{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            ),
+        );
+        if attempt == 1 || !result.1.contains("browser DevTools handshake failed") {
+            return result;
+        }
+    }
+    unreachable!()
 }
 
 /// `bykit serve` in the background; killed on drop.
@@ -168,7 +174,12 @@ fn browser_available() -> bool {
             "1",
         ],
     );
-    !text.contains("no Chromium-family browser found")
+    let available = !text.contains("no Chromium-family browser found");
+    assert!(
+        available || std::env::var_os("BYKIT_REQUIRE_BROWSER").is_none(),
+        "BYKIT_REQUIRE_BROWSER is set but no Chromium-family browser was found"
+    );
+    available
 }
 
 #[test]

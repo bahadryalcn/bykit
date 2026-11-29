@@ -286,7 +286,23 @@ fn epoch_ms() -> f64 {
 
 pub fn run(name: &str, options: &page::Options) -> Result<String> {
     let since = epoch_ms();
-    let deadline = Instant::now() + options.timeout;
+    with_tab(name, options.url, options.timeout, |tab, new| {
+        let suffix = if new {
+            format!(" · session {name} (new)")
+        } else {
+            format!(" · session {name}")
+        };
+        page::read(tab, options, Some(since), &suffix)
+    })
+}
+
+pub fn with_tab(
+    name: &str,
+    url: Option<&str>,
+    timeout: Duration,
+    use_tab: impl FnOnce(&mut Tab, bool) -> Result<String>,
+) -> Result<String> {
+    let deadline = Instant::now() + timeout;
     let dir = root().join(name);
     let lock = Lock::acquire(&dir, name, deadline)?;
     lock.touch();
@@ -295,7 +311,7 @@ pub fn run(name: &str, options: &page::Options) -> Result<String> {
     let recorded = read_state(&dir);
     let live = recorded
         .as_ref()
-        .and_then(|state| connect_live(&dir, state, deadline, options.timeout));
+        .and_then(|state| connect_live(&dir, state, deadline, timeout));
     let no_page = || input(format!("session {name} has no page yet: give a URL"));
     let (mut browser, mut state, new) = match (live, recorded) {
         (Some(browser), Some(state)) => (browser, state, false),
@@ -304,10 +320,10 @@ pub fn run(name: &str, options: &page::Options) -> Result<String> {
             if let Some(state) = &recorded {
                 port::kill_started(state.pid, state.started);
             }
-            if options.url.is_none() {
+            if url.is_none() {
                 return Err(no_page());
             }
-            let (mut browser, pid, started) = launch(&dir, deadline, options.timeout)?;
+            let (mut browser, pid, started) = launch(&dir, deadline, timeout)?;
             match adopt(name, &dir, &mut browser, pid, started) {
                 Ok(state) => (browser, state, true),
                 Err(e) => {
@@ -323,16 +339,11 @@ pub fn run(name: &str, options: &page::Options) -> Result<String> {
         state.target = new_tab(&mut browser)?;
         write_state(&dir, &state)?;
     }
-    let mut tab = Tab::attach(browser, &state.target, options.timeout)?;
-    if options.url.is_none() && tab.eval("location.href".into())? == json!("about:blank") {
+    let mut tab = Tab::attach(browser, &state.target, timeout)?;
+    if url.is_none() && tab.eval("location.href".into())? == json!("about:blank") {
         return Err(no_page());
     }
-    let suffix = if new {
-        format!(" · session {name} (new)")
-    } else {
-        format!(" · session {name}")
-    };
-    page::read(&mut tab, options, Some(since), &suffix)
+    use_tab(&mut tab, new)
 }
 
 /// Make a just-launched browser the session's: pick its tab, record it, start the watcher.
