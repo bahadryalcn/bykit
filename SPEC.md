@@ -352,7 +352,8 @@ temporary stdout/stderr files so warnings never become status records.
 
 Runner summaries. Before the generic selection below, the log (not argv, so `uv run pytest`,
 `python -m pytest` and `cargo test -p x` all qualify; logs over 64 MiB are skipped) is
-tested for a pytest or `cargo test` shape. pytest: a final `N failed, M passed … in Xs`
+tested for a pytest, `cargo test`, `tsc`, ESLint or Vitest shape (the last three are described
+after this paragraph). pytest: a final `N failed, M passed … in Xs`
 line (with or without the `=` banner) plus the `short test summary info` section. cargo: one
 or more `test result:` lines. The summary prints one line per failure, then the totals, then
 the usual `log:`/`exit:` footer (exit code, `--all` and budget handling are unchanged):
@@ -384,6 +385,57 @@ missing summary section, a panic outside a test, a nonzero exit with nothing fai
 count mismatch or unknown format — the generic path below runs unchanged. Failures that
 exceed the budget are cut after the first fitting ones (at least one is always listed) with
 `… N more failures in the log` (cargo: `failed tests`); the totals always print.
+
+`tsc`, ESLint and Vitest follow the same rules (shape of the log, never argv; summary only when
+the extracted counts equal the tool's own; otherwise the generic path below runs unchanged;
+the same budget cut, with `… N more errors|problems|failed tests in the log`; ANSI colour
+escapes are ignored when matching). A log is tried as pytest, then cargo, then tsc, ESLint,
+Vitest.
+- `tsc` (plain output, the format used when piped, no `--pretty`): every non-blank line must be
+  `file(line,col): error TSnnnn: message` or a message-chain continuation (text indented by at
+  least two spaces, no tab, under a diagnostic; at most 8 per diagnostic; not a stack-trace
+  `at …` frame, not a line that reads as another tool's error such as `Error: …`, `error …:`,
+  `panic`, `Traceback`, and not a `path:line:col` location), the exit code must
+  be nonzero, and there must be at least one diagnostic. tsc prints no total in this format,
+  so the diagnostics themselves are the count; a `Found N errors` line, if present, must
+  equal it. Output groups diagnostics under their file (a new group starts whenever the file
+  changes): `file` then `  (line,col) TSnnnn message`, continuation lines joined with ` | `,
+  each row clipped at 240 chars (a lone long message gets a visible `…`; a diagnostic with
+  continuations that would not fit falls back instead of being cut), then
+  `tsc: N errors in M files` (M = distinct files).
+  Fallbacks: a continuation that breaks the rules above, any other line (a diagnostic without a file such as `error TS5058:`, a trailer from
+  another command, `--pretty` output, `Found` that disagrees), exit code 0, or no diagnostic.
+  A clean `tsc` run prints nothing, so there is nothing to summarize.
+- ESLint, default `stylish` formatter: a non-indented file line, indented `line:col  severity
+  message  rule` rows, then `✖ N problems (E errors, W warnings)` and optionally the
+  `N errors and M warnings potentially fixable with the `--fix` option.` line. Output keeps
+  the file line, then one row per problem, `  line:col severity message (rule)`, then the
+  `✖` line and the fixable line as printed. Used only when every file line has at least one
+  row, the rows equal N and match E and W, there is exactly one `✖` line, nothing but the
+  fixable line follows it, and the exit code agrees (errors > 0 ⇔ nonzero). Warnings-only runs
+  (exit 0) qualify and list every warning. Fallbacks: no `✖` line (a crash, a config error,
+  other formatters), a file line without rows (stray output), any count mismatch, extra
+  lines such as `ESLint found too many warnings`, an exit code that disagrees. A clean run
+  prints nothing.
+- Vitest, default reporter: one `Test Files …` and one `Tests …` line, `Failed Tests N`
+  banner and ` FAIL  file > suite > test` blocks. Output: `FAIL id (line:col): message`
+  (the location is the first `❯ file:line:col` under the block when it names the same file;
+  the message is the block's lines up to the first blank line or `❯` line, at most three,
+  joined with ` | `; the `Expected`/`Received` and diff bodies are left in the log), then the
+  `Test Files` and `Tests` lines trimmed. Used only when the FAIL blocks equal the `Tests`
+  failed count and the banner's N, their distinct files equal the `Test Files` failed count,
+  and the exit code is nonzero. Every line is validated: before the banner only blank lines,
+  `RUN v…` and `✓`/`❯`/`×`/`↓` file, suite and test rows; in the section only blanks between
+  blocks, each block ending in its in-order `⎯…[k/N]⎯` separator (block bodies are free text);
+  between `Test Files` and `Tests` only blanks; after `Tests` only blanks, `Start at` and
+  `Duration`. Anything else (an indented crash, stderr, another command's failure) falls back.
+  Fallbacks: any other banner (`Failed Suites`, `Unhandled
+  Errors`, `Startup Error`), `Tests  no tests`, several `Test Files`/`Tests` lines, a mismatch.
+  A clean run (exit 0, zero failed, no other banner) is the two totals lines and footer only,
+  and only when every other line is `RUN v…`, blank, a `✓ file (N tests)` line, `Start at` or
+  `Duration`; console output (`stdout | …`) or any other line takes the generic path.
+Not summarized, so they take the generic path: jest, `go test`, ruff, mypy, `tsc --pretty`,
+Vitest reporters other than the default, ESLint formatters other than `stylish`.
 
 Terminal output selects diagnostic lines in two tiers, each with two preceding lines.
 Lines that state a failure (strong, six following lines): `above baseline`,
