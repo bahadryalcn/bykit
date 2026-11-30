@@ -540,7 +540,7 @@ fn select_tab(
         // Only the active tab is visible; input and screenshots hang on a hidden one.
         browser.call(None, "Target.activateTarget", json!({"targetId": target}))?;
     }
-    let mut tab = Tab::attach(browser, &target, timeout)?;
+    let mut tab = Tab::attach(browser, &target, timeout, url.is_some())?;
     if let (None, Some(tab_name)) = (url, named) {
         // A popup can be written to at `about:blank`, or still be loading when adopted.
         let blank = "location.href==='about:blank'&&!document.body?.childNodes.length";
@@ -709,6 +709,8 @@ fn page_title(browser: &mut Browser, target: &str) -> Result<String> {
     };
     let session = attached["sessionId"].as_str().unwrap_or_default();
     let history = browser.call(Some(session), "Page.getNavigationHistory", json!({}));
+    // A crash of this page must not end the calls for the others.
+    browser.forget_crash();
     let detach = json!({"sessionId": session});
     let _ = browser.call(None, "Target.detachFromTarget", detach);
     let history = match history {

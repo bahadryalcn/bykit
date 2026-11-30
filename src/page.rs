@@ -484,7 +484,7 @@ pub fn console_lines(events: &[Value], redact: bool) -> Vec<String> {
                     .unwrap_or("exception");
                 format!(
                     "exception: {}{}",
-                    message(text.lines().next().unwrap_or(text).to_owned()),
+                    message(text.to_owned()).lines().next().unwrap_or_default(),
                     location(&details["url"], &details["lineNumber"])
                 )
             }
@@ -1728,11 +1728,12 @@ pub(crate) mod network {
     /// browsers accept: with any number of slashes, backslashes, and tabs or line breaks,
     /// which browsers drop, in the scheme, the slashes or the password.
     ///
-    /// URLs end at whitespace, `"`, `<`, `>` or a backtick, but a raw password can hold
-    /// these, and `@`, too. Once a password may have begun, since `u:my` cannot be a host
-    /// and port, or since an `@` follows, all text up to the last possible `@` could belong
-    /// to it, and the host is not known. All of that becomes `…`. `h:12 …@` or a space in
-    /// the user name could be anything, so the text after these stays.
+    /// URLs end at whitespace, `"`, `<`, `>` or a backtick, but a raw user name or password
+    /// can hold these, and `@`, too. Like browsers, this takes everything from the host's
+    /// place to the last `@` before the next `/`, `\`, `?` or `#` as a login. If one of
+    /// these characters is in it, the text may be ordinary and the host is not known, so
+    /// all of it becomes `…`. The login can also be in a URL inside another one, as in
+    /// `?next=URL`.
     pub fn redact_text(text: &str) -> String {
         static FOUND: OnceLock<Regex> = OnceLock::new();
         let found = FOUND.get_or_init(|| {
@@ -1740,26 +1741,19 @@ pub(crate) mod network {
             const SPECIAL: &str = r"(?:h~t~t~p(?:~s)?|f~t~p|f~i~l~e|(?-u:\b)w~s(?:~s)?)~:";
             const OTHER: &str = r"[a-z][a-z0-9+.-]*:[/\\]{2}";
             const SLASHES: &str = r"[/\\](?:~[/\\])+";
-            const USER: &str = r#"[^\s"<>`/\\?#:\[]*:"#;
+            // All that can come before a login, and one that seems to end the URL.
+            let start = format!(r"{SPECIAL}(?:~[/\\])*|{OTHER}|{SLASHES}");
+            const LOGIN: &str = r#"[^/\\?#]*[\s"<>`][^/\\?#]*@[^\s"<>`]*"#;
             let pattern = [
-                // A password that may go on after the URL seems to end (group 1). It starts
-                // with what cannot be a port (nor a colour code after one), or an `@`
-                // follows before the URL seems to end.
+                // A login that may go on after the URL seems to end (group 1), also in a URL
+                // inside this one.
                 r"(?i)((?:(?:",
-                SPECIAL,
-                r"(?:~[/\\])+|",
-                OTHER,
+                start.as_str(),
+                r#"|(?:blob|javascript|filesystem|view-source|data):)[^\s"<>`]*?)?(?:"#,
+                start.as_str(),
                 ")",
-                USER,
-                r#"[0-9]*[^\s0-9"'<>`/\\?#:,;.)\]}\x1b]|(?:"#,
-                SPECIAL,
-                r"(?:~[/\\])*|",
-                OTHER,
-                "|",
-                SLASHES,
+                LOGIN,
                 ")",
-                USER,
-                r#"[^\s"<>`/\\?#]*@)[^/\\?#]*[\s"<>`][^/\\?#]*@[^\s"<>`]*)"#,
                 // A URL.
                 "|(?:(?:",
                 SPECIAL,
@@ -1772,7 +1766,12 @@ pub(crate) mod network {
                 r"|(?:blob|javascript|filesystem|view-source):",
                 r#"|data:[a-z0-9!$&^_.+%-]*[/;,])[^\s"<>`]*"#,
                 // The start of a relative URL's query or fragment value (group 2), the value.
-                r#"|([?&;#][a-z0-9_.\[\]$-]{1,40}=)[^\s&"'<>`]+"#,
+                // The value can hold a URL with such a login, too.
+                r#"|([?&;#][a-z0-9_.\[\]$-]{1,40}=)(?:[^\s&"'<>`]*?(?:"#,
+                start.as_str(),
+                ")",
+                LOGIN,
+                r#"|[^\s&"'<>`]+)"#,
                 // The slashes of `//user:password@host` (group 3), the userinfo.
                 "|(",
                 SLASHES,
@@ -2234,15 +2233,15 @@ pub(crate) mod network {
                 assert_eq!(redact_text(safe), safe, "{raw}");
             }
             for same in [
-                "GET http://localhost:8080 failed, retry later; contact admin@corp.com for help",
+                "GET http://localhost:8080 failed, retry later; see /help or admin@corp.com",
                 "http: 404, https:443 and ws:1",
                 r"open C:\app\a.js, c:/app/b.js and path:/usr/bin",
                 "rows:/a news:b@c",
-                "see http://h:3000 or mail a@b.c",
-                r#"{"url":"http://h:3000","mail":"a@b.c"}"#,
-                "http://h:3000, http://[::1]:80 (http://h:80) a@b.c",
+                "see http://h:3000/ or mail a@b.c",
+                r#"{"url":"http://h:3000/","mail":"a@b.c"}"#,
+                "mail a@b.c, see http://h:3000, http://[::1]:80 (http://h:80)",
                 "at f (http://h/a.js:1:2)\nat g@http://h/b.js:3:4",
-                "// a@b.c and //@scope/pkg //h/react@18",
+                "//h/react@18 and // a comment",
             ] {
                 assert_eq!(redact_text(same), same);
             }
@@ -2284,16 +2283,53 @@ pub(crate) mod network {
                     "http://h:80x failed; a/b a@b.c",
                     "http://… failed; a/b a@b.c",
                 ),
-                // No password has begun, also not with a colour code after the port.
-                ("http://u@h:80 failed; a@b.c", "http://h:80 failed; a@b.c"),
+                // A password can start with anything, also after digits.
+                ("http://u: S@h/ x", "http://… x"),
+                ("http://u:\"S S@h/ x", "http://… x"),
+                ("http://u:12 S@h/ x", "http://… x"),
+                ("http://u:12,S S@h/ x", "http://… x"),
+                ("http://u:12\nS@h/ x", "http://… x"),
+                ("http://u:'S`S@h/ x", "http://… x"),
+                ("http://u:1\u{1b}[0mS S@h/ x", "http://… x"),
+                ("http://h:80 is up; mail a@b.c now", "http://… now"),
+                ("http://u@h:80 failed; a@b.c", "http://…"),
+                // So can a user name, and there may be no password.
+                ("http://S S:S@h/ x", "http://… x"),
+                ("http://S\"S<S>@h/ x", "http://… x"),
+                ("http:// S@h/ x", "http://… x"),
+                ("foo://S S@h/ x", "(other scheme):… x"),
+                // Without slashes or without a scheme.
+                ("http:S S@h/ x", "http://… x"),
+                ("https:u:1 S@h/ x", "https://… x"),
+                ("//u:S S@h/ x", "//… x"),
+                ("\\\\S S@h/ x", "//… x"),
+                // In a URL inside another one.
+                ("to https://h/in?to=https://u:my S@h/ x", "to https://… x"),
+                ("http://h/http://u:my S@h/ x", "http://… x"),
+                ("view-source:http://u:my S@h/ x", "view-source:… x"),
+                ("blob:http://u:my S@h/ x", "blob:… x"),
+                ("data: for a@b.c now", "data: for a@b.c now"),
+                ("GET /in?a=1&to=//u:my S@h/ x", "GET /in?a=…&to=… x"),
+                ("GET /in?to=a&http:u:my S@h/ x", "GET /in?to=…&http://… x"),
+                // An inner URL that has ended hides nothing after it.
                 (
-                    "http://h:80\u{1b}[0m failed; a@b.c",
-                    "http://… failed; a@b.c",
+                    "http://h/in?to=http://h/ failed; a@b.c",
+                    "http://h/in?to=… failed; a@b.c",
                 ),
+                ("// a@b.c and //@scope/pkg", "//… and //@scope/pkg"),
             ] {
                 assert_eq!(redact_text(raw), safe, "{raw}");
                 assert_eq!(redact_text(safe), safe, "{raw}");
             }
+        }
+
+        #[test]
+        fn a_line_break_in_a_password_does_not_cut_off_the_login() {
+            let event = json!({"method": "Runtime.exceptionThrown", "params": {
+                "exceptionDetails": {"exception": {"description":
+                    "TypeError: cannot fetch http://u:12\nS@h/p\n    at f (http://h/a.js:1:2)"}}}});
+            let lines = super::super::console_lines(&[event], true);
+            assert_eq!(lines, ["exception: TypeError: cannot fetch http://…"]);
         }
 
         fn log(events: &[Value]) -> Vec<String> {

@@ -445,3 +445,96 @@ fn capture_argument_errors_need_no_browser() {
     assert_eq!(code, 2);
     assert!(text.contains("--size"), "{text}");
 }
+
+/// Width and height of a PNG, and a function that returns the colour at (x, y).
+fn pixels(path: &Path) -> (u32, u32, impl Fn(u32, u32) -> [u8; 3]) {
+    let file = std::io::BufReader::new(std::fs::File::open(path).unwrap());
+    let mut reader = png::Decoder::new(file).read_info().unwrap();
+    let mut data = vec![0; reader.output_buffer_size().unwrap()];
+    let frame = reader.next_frame(&mut data).unwrap();
+    let channels = frame.color_type.samples();
+    let at = move |x: u32, y: u32| {
+        let at = (y as usize * frame.width as usize + x as usize) * channels;
+        [data[at], data[at + 1], data[at + 2]]
+    };
+    (frame.width, frame.height, at)
+}
+
+#[test]
+fn captures_beyond_the_texture_limit_show_every_part_once() {
+    if !browser_available() {
+        eprintln!("skipped: no browser");
+        return;
+    }
+    let dir = tempdir().unwrap();
+    // Every 100 px band, down or across, has its own colour.
+    let band = |i: u32| [(i % 200) as u8 + 20, (i / 200) as u8 * 50 + 10, 77];
+    let bands = |start: u32| -> String {
+        (start..start + 200)
+            .map(|i| {
+                let [r, g, b] = band(i);
+                format!("<i style='background:rgb({r},{g},{b})'></i>")
+            })
+            .collect()
+    };
+    let tall = format!(
+        "<!doctype html><style>body{{margin:0}}i{{display:block;height:100px}}\
+         #fixed{{position:fixed;top:0;left:300px;width:20px;height:20px;background:#f00}}\
+         #half{{position:absolute;top:0;left:200px;width:20px;height:50vh;background:#0f0}}\
+         #tall{{position:absolute;left:100px;top:50px;width:40px}}</style>{}\
+         <div id=fixed></div><div id=half></div><div id=tall>{}</div>",
+        bands(0),
+        bands(200)
+    );
+    let wide = format!(
+        "<!doctype html><style>body{{margin:0}}#w{{display:flex;width:20000px}}\
+         i{{flex:0 0 100px;height:50px}}</style><div id=w>{}</div>",
+        bands(0)
+    );
+    let write = |name: &str, html: &str| {
+        let path = dir.path().join(name);
+        std::fs::write(&path, html).unwrap();
+        let path = path.display().to_string().replace('\\', "/");
+        format!("file:///{}", path.trim_start_matches('/'))
+    };
+    let (tall, wide) = (write("tall.html", &tall), write("wide.html", &wide));
+    let shot = |url: &str, out: &str, flags: &[&str]| {
+        let args = [
+            "shot",
+            url,
+            "--out",
+            out,
+            "--size",
+            "400x300",
+            "--timeout",
+            "60",
+        ];
+        let (code, text) = run(dir.path(), &[&args[..], flags].concat());
+        assert_eq!(code, 0, "{text}");
+        let (width, height, at) = pixels(&dir.path().join(out));
+        assert!(text.contains(&format!("{width}×{height} px")), "{text}");
+        (width, height, at)
+    };
+
+    let (width, height, at) = shot(&tall, "full.png", &["--full-page"]);
+    // #tall starts 50 px down, so it reaches 50 px below the other bands.
+    assert_eq!((width, height), (400, 20050));
+    for y in 0..20000 {
+        assert_eq!(at(30, y), band(y / 100), "row {y}");
+    }
+    let rows = |x: u32, colour: [u8; 3]| (0..height).filter(|&y| at(x, y) == colour).count();
+    assert_eq!(rows(310, [255, 0, 0]), 20, "a fixed element appears once");
+    assert_eq!(rows(210, [0, 255, 0]), 150, "50vh is half the viewport");
+
+    let (width, height, at) = shot(&tall, "part.png", &["--selector", "#tall"]);
+    assert_eq!((width, height), (40, 20000));
+    for y in 0..20000 {
+        assert_eq!(at(20, y), band(200 + y / 100), "row {y}");
+    }
+
+    let (width, _, at) = shot(&wide, "wide.png", &["--full-page"]);
+    assert_eq!(width, 20000);
+    for x in 0..20000 {
+        assert_eq!(at(x, 20), band(x / 100), "column {x}");
+    }
+}

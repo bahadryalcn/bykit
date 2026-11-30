@@ -849,8 +849,7 @@ Moves one file or directory, creates missing parent folders and never overwrites
 existing destination exits 1, and the rename itself refuses to replace anything. A rename
 that changes only letter case works. Across drives only regular files move: they are copied,
 compared byte by byte and only then deleted at the source; ownership, ACLs, extended
-attributes and alternate data streams are not kept. Git's index is untouched. The macOS
-code has not been compiled or run yet.
+attributes and alternate data streams are not kept. Git's index is untouched.
 
 `--refs` searches the current directory for the old path and for quoted paths ending in the
 file's name, as imports do. It is a text search with `find`'s ignore rules and deadline, so
@@ -1129,9 +1128,9 @@ must fit in the viewport (try a larger `--size`). `--a11y[=CSS]` prints roles, n
 and values; password values are hidden and iframe contents are not shown. `--network` lists
 this call's requests, failures first, without headers, cookies, bodies, userinfo, fragments
 or query values. **Hosts and path segments are still printed, so a token in a path is
-visible.** In `--console` text, a URL login whose password may go on after a space or quote
-becomes `http://…` up to the last `@` that could end it, even if that also hides ordinary
-text. Content you request yourself with `--text`, `--html`, `--eval` or `--a11y` is not
+visible.** In `--console` text, browsers accept spaces and quotes in a URL's login, so
+everything up to the last `@` that could end it becomes `http://…`, even if that also hides
+ordinary text. Content you request yourself with `--text`, `--html`, `--eval` or `--a11y` is not
 redacted.
 
 `--session NAME` keeps one headless browser and its tabs running between calls, so
@@ -1150,7 +1149,8 @@ bykit page --session app --close
 The session lives under bykit's state directory (its own profile, never yours), takes one
 call at a time, and closes itself after 15 minutes without a call. `--console` then shows
 only the selected tab's messages from the current call. `shot --session` uses the default
-tab. Details: SPEC.md, `page --session`.
+tab. A URL is always loaded, even the current one with a `#fragment`, and it also recovers a
+tab whose page crashed. Details: SPEC.md, `page --session`.
 
 ### port
 

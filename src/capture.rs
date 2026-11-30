@@ -4,7 +4,7 @@
 //! to `DevToolsActivePort` in the profile), not `--remote-debugging-pipe`: the pipe needs
 //! inherited fds 3 and 4, which `std::process::Command` cannot hand over on Windows. The port
 //! listens on 127.0.0.1 only and lives as long as the throwaway profile.
-use crate::{failed, files, input, output, page::network, port, Error, Result};
+use crate::{failed, files, input, output, page, page::network, port, Error, Result};
 use serde::{
     de::{DeserializeOwned, IgnoredAny},
     Deserialize,
@@ -429,6 +429,8 @@ pub(crate) struct Browser {
     dialog: Option<String>,
     /// Fail calls while a dialog is open: until it is closed the page ignores input.
     stop_on_dialog: bool,
+    /// The page's process is gone: most calls would never be answered.
+    crashed: bool,
     pub(crate) deadline: Instant,
     timeout: Duration,
 }
@@ -458,6 +460,7 @@ impl Browser {
             network: None,
             dialog: None,
             stop_on_dialog: false,
+            crashed: false,
             deadline,
             timeout,
         })
@@ -471,6 +474,8 @@ impl Browser {
                 self.dialog = Some(kind.to_owned());
             }
             Some("Page.javascriptDialogClosed") => self.dialog = None,
+            Some("Inspector.targetCrashed") => self.crashed = true,
+            Some("Inspector.targetReloadedAfterCrash") => self.crashed = false,
             Some(method) if method.starts_with("Network.") => {
                 if let Some(log) = &mut self.network {
                     log.event(&event);
@@ -533,6 +538,7 @@ impl Browser {
             if let Some(kind) = self.dialog.as_ref().filter(|_| self.stop_on_dialog) {
                 return Err(failed(format!("the page opened a dialog ({kind})")));
             }
+            self.check_crashed()?;
             let Some(text) = self.receive()? else {
                 continue;
             };
@@ -560,12 +566,35 @@ impl Browser {
         }
     }
 
+    /// Go on after a crash of a page that this connection no longer uses.
+    pub(crate) fn forget_crash(&mut self) {
+        self.crashed = false;
+    }
+
+    fn check_crashed(&self) -> Result<()> {
+        if self.crashed {
+            return Err(page::because("browser", failed("the page crashed")));
+        }
+        Ok(())
+    }
+
     /// Wait for a page event and take it; `None` when `limit` passes first.
     fn wait_event(&mut self, method: &str, limit: Instant) -> Result<Option<Value>> {
+        let found = self.wait_position(limit, |event| event["method"] == method)?;
+        Ok(found.map(|at| self.events.remove(at)))
+    }
+
+    /// Wait for an event and return its position; `None` when `limit` passes first.
+    fn wait_position(
+        &mut self,
+        limit: Instant,
+        wanted: impl Fn(&Value) -> bool,
+    ) -> Result<Option<usize>> {
         loop {
-            if let Some(at) = self.events.iter().position(|e| e["method"] == method) {
-                return Ok(Some(self.events.remove(at)));
+            if let Some(at) = self.events.iter().position(&wanted) {
+                return Ok(Some(at));
             }
+            self.check_crashed()?;
             if Instant::now() >= limit {
                 return Ok(None);
             }
@@ -600,11 +629,17 @@ impl Tab {
     fn open(mut browser: Browser, timeout: Duration) -> Result<Self> {
         let target = browser.call(None, "Target.createTarget", json!({"url": "about:blank"}))?;
         let target_id = target["targetId"].as_str().unwrap_or_default().to_owned();
-        Self::attach(browser, &target_id, timeout)
+        Self::attach(browser, &target_id, timeout, false)
     }
 
     /// Attach to the page target `target_id` of a connected browser and enable page events.
-    pub(crate) fn attach(mut browser: Browser, target_id: &str, timeout: Duration) -> Result<Self> {
+    /// A crashed page is an error, or with `recover` replaced by `about:blank`.
+    pub(crate) fn attach(
+        mut browser: Browser,
+        target_id: &str,
+        timeout: Duration,
+        recover: bool,
+    ) -> Result<Self> {
         let attached = browser.call(
             None,
             "Target.attachToTarget",
@@ -614,6 +649,26 @@ impl Tab {
             .as_str()
             .unwrap_or_default()
             .to_owned();
+        // The browser process answers this, and reports a crash first. On a crashed page
+        // `Page.enable` is never answered, but `Page.navigate` starts a new process.
+        let enabled = browser.call(Some(&session), "Inspector.enable", json!({}));
+        if browser.crashed {
+            if !recover {
+                return Err(page::because(
+                    "browser",
+                    failed("the page crashed: give a URL to load it again"),
+                ));
+            }
+            browser.crashed = false;
+            let blank = json!({"url": "about:blank"});
+            browser.call(Some(&session), "Page.navigate", blank)?;
+            let reloaded = "Inspector.targetReloadedAfterCrash";
+            if browser.wait_event(reloaded, browser.deadline)?.is_none() {
+                return Err(timed_out(timeout, "recovering the crashed page"));
+            }
+        } else {
+            enabled?;
+        }
         browser.call(Some(&session), "Page.enable", json!({}))?;
         Ok(Self {
             deadline: browser.deadline,
@@ -681,16 +736,31 @@ impl Tab {
 
     /// Navigate and wait for `load`. Events from before the navigation are dropped.
     pub fn load(&mut self, url: &str) -> Result<()> {
-        self.browser.events.clear();
         // With network output on, no error may bring the raw URL back.
-        let mut shown = url.to_owned();
-        if let Some(log) = &mut self.browser.network {
-            *log = network::Log::default();
-            shown = network::redact_url(url);
-        }
-        let navigated = self.call("Page.navigate", json!({"url": url}))?;
-        if let Some(error) = navigated["errorText"].as_str() {
-            return Err(failed(format!("cannot load {shown}: {error}")));
+        let shown = match &self.browser.network {
+            Some(_) => network::redact_url(url),
+            None => url.to_owned(),
+        };
+        let mut navigated = self.navigate(url, &shown)?;
+        if navigated.get("loaderId").is_none() && navigated["isDownload"] != true {
+            // The current URL with a fragment only scrolls the old page and never fires
+            // `load`. Reloading could send a form again, so leave the page and come back.
+            let left = self.navigate("about:blank", "about:blank")?;
+            let blank = self.browser.wait_position(self.deadline, |event| {
+                event["method"] == "Page.frameNavigated"
+                    && event["params"]["frame"]["loaderId"] == left["loaderId"]
+            })?;
+            let timeout = || timed_out(self.timeout, &format!("loading {shown}"));
+            // A `load` from before this event is the old page's.
+            let blank = blank.ok_or_else(timeout)?;
+            self.browser.events.drain(..=blank);
+            self.browser
+                .wait_event("Page.loadEventFired", self.deadline)?
+                .ok_or_else(timeout)?;
+            navigated = self.navigate(url, &shown)?;
+            if navigated.get("loaderId").is_none() {
+                return Err(failed(format!("cannot load {shown}")));
+            }
         }
         if self
             .browser
@@ -700,6 +770,19 @@ impl Tab {
             return Err(timed_out(self.timeout, &format!("loading {shown}")));
         }
         Ok(())
+    }
+
+    /// Drop earlier events and requests, then start loading `url` (`shown` in errors).
+    fn navigate(&mut self, url: &str, shown: &str) -> Result<Value> {
+        self.browser.events.clear();
+        if let Some(log) = &mut self.browser.network {
+            *log = network::Log::default();
+        }
+        let navigated = self.call("Page.navigate", json!({"url": url}))?;
+        match navigated["errorText"].as_str() {
+            Some(error) => Err(failed(format!("cannot load {shown}: {error}"))),
+            None => Ok(navigated),
+        }
     }
 
     /// Record requests from now on; the browser keeps no response bodies for it.
@@ -815,7 +898,53 @@ fn element_box(tab: &mut Tab, selector: &str) -> Result<Option<[f64; 4]>> {
     }))
 }
 
-fn png_size(bytes: &[u8]) -> (u32, u32) {
+/// Longest side of one captured piece. Beyond the graphics texture limit, usually 16,384
+/// px, Chromium repeats the start of the page without an error; some limits are lower.
+const MAX_PIECE: f64 = 8192.0;
+
+/// Start and length of the pieces that cover `length` from `start`. All but the last are
+/// whole pixels long, so their edges meet exactly, and none is tiny.
+fn pieces(start: f64, length: f64) -> Vec<(f64, f64)> {
+    let count = (length / MAX_PIECE).ceil().max(1.0);
+    let step = (length / count).ceil();
+    (0..count as usize)
+        .map(|n| {
+            let offset = n as f64 * step;
+            (start + offset, step.min(length - offset))
+        })
+        .collect()
+}
+
+/// A PNG of the viewport or, with `clip` (`[x, y, width, height]`), of that part of the page.
+fn screenshot(tab: &mut Tab, clip: Option<[f64; 4]>) -> Result<Vec<u8>> {
+    let mut take = |params: Value| -> Result<Vec<u8>> {
+        let shot = tab.call("Page.captureScreenshot", params)?;
+        data_encoding::BASE64
+            .decode(shot["data"].as_str().unwrap_or_default().as_bytes())
+            .map_err(|e| failed(format!("browser returned an invalid screenshot: {e}")))
+    };
+    let Some([x, y, width, height]) = clip else {
+        return take(json!({"format": "png"}));
+    };
+    let mut rows = Vec::new();
+    for (y, height) in pieces(y, height) {
+        let mut row = Vec::new();
+        for (x, width) in pieces(x, width) {
+            row.push(take(json!({
+                "format": "png",
+                "clip": {"x": x, "y": y, "width": width, "height": height, "scale": 1},
+                "captureBeyondViewport": true,
+            }))?);
+        }
+        rows.push(row);
+    }
+    if rows.len() == 1 && rows[0].len() == 1 {
+        return Ok(rows.remove(0).remove(0));
+    }
+    crate::shot::join(&rows)
+}
+
+pub(crate) fn png_size(bytes: &[u8]) -> (u32, u32) {
     let at = |i: usize| u32::from_be_bytes(bytes[i..i + 4].try_into().unwrap_or([0; 4]));
     if bytes.len() >= 24 {
         (at(16), at(20))
@@ -860,7 +989,7 @@ pub fn capture(tab: &mut Tab, options: &Options, session: bool) -> Result<String
             tab.wait_for(wait_for, "--wait-for")?;
         }
         tab.pause(options.wait_ms)?;
-        let mut params = json!({"format": "png"});
+        let mut clip = None;
         let mut boxed = None;
         if let Some(selector) = options.selector {
             let Some([x, y, w, h]) = element_box(tab, selector)? else {
@@ -874,9 +1003,8 @@ pub fn capture(tab: &mut Tab, options: &Options, session: bool) -> Result<String
                     "selector {selector} matched an element with no size ({w}×{h})"
                 )));
             }
-            params["clip"] = json!({"x": x, "y": y, "width": w, "height": h, "scale": 1});
-            params["captureBeyondViewport"] = json!(true);
             boxed = Some([x, y, w, h]);
+            clip = boxed;
         } else if options.full_page {
             let metrics = tab.call("Page.getLayoutMetrics", json!({}))?;
             let size = &metrics["cssContentSize"];
@@ -884,14 +1012,9 @@ pub fn capture(tab: &mut Tab, options: &Options, session: bool) -> Result<String
                 size["width"].as_f64().unwrap_or(width as f64).ceil(),
                 size["height"].as_f64().unwrap_or(height as f64).ceil(),
             );
-            params["clip"] = json!({"x": 0, "y": 0, "width": w, "height": h, "scale": 1});
-            params["captureBeyondViewport"] = json!(true);
+            clip = Some([0.0, 0.0, w, h]);
         }
-        let shot = tab.call("Page.captureScreenshot", params)?;
-        let data = shot["data"].as_str().unwrap_or_default();
-        let bytes = data_encoding::BASE64
-            .decode(data.as_bytes())
-            .map_err(|e| failed(format!("browser returned an invalid screenshot: {e}")))?;
+        let bytes = screenshot(tab, clip)?;
         files::atomic(&path, &bytes)?
             .persist(&path)
             .map_err(|e| failed(format!("{}: {}", files::display(&path), e.error)))?;
@@ -937,6 +1060,23 @@ mod tests {
             let error = report_leftovers::<()>(Err(error()), stopped).unwrap_err();
             assert_eq!(error.message, message);
             assert_eq!((error.code, error.reason), (2, Some("timeout")));
+        }
+    }
+
+    #[test]
+    fn pieces_cover_a_length_without_gaps() {
+        assert_eq!(pieces(3.5, 8192.0), [(3.5, 8192.0)]);
+        assert_eq!(pieces(0.0, 0.4), [(0.0, 0.4)]);
+        assert_eq!(pieces(0.5, 8192.5), [(0.5, 4097.0), (4097.5, 4095.5)]);
+        for length in [8193.0, 16384.0, 16384.5, 25000.0, 100_000.25] {
+            let all = pieces(10.25, length);
+            let mut at = 10.25;
+            for &(start, length) in &all {
+                assert_eq!(start, at);
+                assert!((4000.0..=MAX_PIECE).contains(&length), "{all:?}");
+                at += length;
+            }
+            assert_eq!(at, 10.25 + length);
         }
     }
 

@@ -1,6 +1,6 @@
 //! Inspect, compare and crop PNG screenshots without writing a script.
 use crate::{failed, files, input, Result};
-use std::{collections::HashMap, fs, path::Path};
+use std::{collections::HashMap, fs, io::Write, path::Path};
 
 struct Image {
     width: usize,
@@ -13,7 +13,12 @@ impl Image {
     fn load(path: &Path) -> Result<Self> {
         let file =
             fs::File::open(path).map_err(|e| input(format!("{}: {e}", files::display(path))))?;
-        let mut decoder = png::Decoder::new(std::io::BufReader::new(file));
+        Self::read(std::io::BufReader::new(file), path)
+    }
+
+    /// Decode a PNG; `path` names it in errors.
+    fn read(source: impl std::io::BufRead + std::io::Seek, path: &Path) -> Result<Self> {
+        let mut decoder = png::Decoder::new(source);
         decoder.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);
         let mut reader = decoder.read_info().map_err(|e| {
             input(format!(
@@ -75,6 +80,51 @@ impl Image {
             .map_err(|e| failed(format!("{}: {}", files::display(path), e.error)))?;
         Ok(())
     }
+}
+
+/// One PNG from rows of PNGs that touch each other. Only one row is decoded at a time.
+pub(crate) fn join(rows: &[Vec<Vec<u8>>]) -> Result<Vec<u8>> {
+    let size = |piece: &[u8]| crate::capture::png_size(piece);
+    let mismatch = || failed("the parts of the screenshot do not fit together");
+    let first = rows.first().ok_or_else(mismatch)?;
+    let width: u32 = first.iter().map(|piece| size(piece).0).sum();
+    let height: u32 = rows
+        .iter()
+        .map(|row| row.first().map_or(0, |piece| size(piece).1))
+        .sum();
+    let mut bytes = Vec::new();
+    let mut encoder = png::Encoder::new(&mut bytes, width, height);
+    encoder.set_color(png::ColorType::Rgba);
+    encoder.set_depth(png::BitDepth::Eight);
+    let broken = |e: &dyn std::fmt::Display| failed(format!("cannot join the screenshot: {e}"));
+    let mut writer = encoder.write_header().map_err(|e| broken(&e))?;
+    let mut stream = writer.stream_writer().map_err(|e| broken(&e))?;
+    for row in rows {
+        let images = row
+            .iter()
+            .map(|piece| {
+                Image::read(std::io::Cursor::new(piece), Path::new("screenshot"))
+                    .map_err(|e| failed(e.message))
+            })
+            .collect::<Result<Vec<_>>>()?;
+        let height = images.first().map_or(0, |image| image.height);
+        if images.iter().any(|image| image.height != height)
+            || images.iter().map(|image| image.width).sum::<usize>() != width as usize
+        {
+            return Err(mismatch());
+        }
+        for y in 0..height {
+            for image in &images {
+                let line = image.width * 4;
+                stream
+                    .write_all(&image.pixels[y * line..(y + 1) * line])
+                    .map_err(|e| broken(&e))?;
+            }
+        }
+    }
+    stream.finish().map_err(|e| broken(&e))?;
+    writer.finish().map_err(|e| broken(&e))?;
+    Ok(bytes)
 }
 
 fn hex(pixel: &[u8]) -> String {

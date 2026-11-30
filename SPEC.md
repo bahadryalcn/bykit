@@ -803,7 +803,10 @@ Windows); 127.0.0.1 only, lifetime of the profile. Per file: `Emulation.setDevic
 (scale 1, not mobile), `setEmulatedMedia` (`prefers-color-scheme`, `prefers-reduced-motion`),
 navigate, wait for `load`, then `--wait-for` (polled until it matches), then `--wait`.
 `--selector` scrolls the first match into view and clips to its box; `--full-page` clips to
-the content size; neither: the viewport. Files: one per theme × size, in that order;
+the content size; neither: the viewport. Beyond the graphics texture limit (usually 16,384
+px) Chromium repeats the start of the page, so a clip longer than 8,192 px on a side is
+captured in pieces of at most that size, one after another, and joined. A page that changes
+between the pieces can show a seam. Files: one per theme × size, in that order;
 `--out a.png` gives `a.png` for one combination, else `a[-theme][-width].png` (theme part
 only with 2+ themes, size part only with 2+ sizes; `-WxH` if two sizes share a width),
 e.g. `a-dark-1280.png`. Output: one line per file, `path: W×H px`, plus
@@ -915,21 +918,18 @@ redaction, and HTTP reason phrases are left out of browser log entries. This cov
 browsers accept: any number of slashes or backslashes after `http:`, `https:`, `ws:`, `wss:`
 and `ftp:` (without one, only if a `@`, `?` or `#` follows), `//user:pw@host`, tabs and line
 breaks in the scheme or slashes, and `#name=value` of relative URLs. A URL ends at whitespace
-or one of `"<>` and a backtick, but browsers accept these, and `@`, in a password. After
-`http://host:80x`, `http://u:my` or `http://u:pw@h`, text with a later `@` before the next
-`/`, `?` or `#` could therefore be the rest of the password, and cannot be told apart from
-ordinary text. All of it up to the last such `@`, with the host and path after it, becomes
-`scheme://…` (`(other scheme):…`, or `//…` without a scheme): `server http://h:80x is up; mail
-a@b.c now` becomes `server http://… now`. Ordinary text there is lost too, but a password is
-not shown and a host is never made up from such text. The text stays when no such `@`
-follows, and after a URL in which no password has begun: `http://host:80 is up; mail a@b.c`
-and `http://user@host …` (without the user). Only `http://…` is printed when a colour code
-follows the port, and the text stays. Not recognised, so it can be shown, along with a wrong
-host: a password in which whitespace, a colour code, a backtick or one of `"'<>,:;.)]}` comes
-first or right after leading digits, unless an `@` follows before any whitespace, `"`, `<`,
-`>` or backtick; a user name with whitespace, `"`, `<`, `>` or a backtick; and, without a
-scheme or slashes, a password with one of these unless an `@` comes before it. Other console text
-and content requested with `--text`, `--html`, `--eval` or `--a11y` is not redacted.
+or one of `"<>` and a backtick, but browsers accept these, and `@`, in a user name or
+password. Everything from after the scheme and slashes to the last `@` before the next `/`,
+`\`, `?` or `#` can therefore be a login, and cannot be told apart from ordinary text. If it
+has one of these characters, all of it, with the host and path after it, becomes `scheme://…`
+(`(other scheme):…`, or `//…` without a scheme): `server http://h:80 is up; mail a@b.c now`
+becomes `server http://… now`. This also applies after `http:` without slashes and after any
+`//`. Ordinary text there is lost too, but the login is not shown and a host is never made
+up from such text. The same goes for a login in a URL inside another URL or a query value
+(`?to=https://u:my pw@h`), but not if the inner URL is percent-encoded. The text stays when no such `@` follows: `http://h:80/ is up; mail a@b.c`.
+An exception is redacted before it is cut to its first line. Browsers end the login at a raw
+`/`, `\`, `?` or `#`, so what follows is a path, query or fragment and is treated as one.
+Other console text and content requested with `--text`, `--html`, `--eval` or `--a11y` is not redacted.
 
 #### `bykit shot URL --session NAME` and `bykit shot --session NAME --out a.png`
 `shot` accepts `--session NAME` with the same session as `page` (same state dir, lock,
@@ -980,6 +980,14 @@ optional named tabs, kept running between calls so follow-up calls skip the laun
   launched) or the tab is still at `about:blank`: `session NAME has no page yet: give a URL`
   (exit 2). `--size`/`--theme` are applied on
   every call (no reload).
+- A given URL is always loaded. Browsers only scroll when it is the current URL with a
+  fragment (the old page gets `hashchange`), so the tab then goes to `about:blank` and loads
+  the URL from there. It is not reloaded, since that could send a form again. The tab's
+  history gets entries for this, and a `beforeunload` prompt blocks it like any navigation.
+- A crashed page is found when the call attaches (`Inspector.enable`). With URL the same tab
+  is recovered through `about:blank` and loads it; without URL: `the page crashed: give a URL
+  to load it again` (exit 1). If the page crashes during a call, also without `--session`, the
+  call ends at once with `the page crashed` (exit 1).
 - `--console` reports only the selected tab's messages whose timestamp is at or after the
   start of this call.
 - The header line ends with ` · session NAME` (` · session NAME (new)` when this call launched

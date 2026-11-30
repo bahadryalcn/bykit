@@ -1149,3 +1149,121 @@ fn network_covers_only_the_current_call() {
     assert_eq!(body(&text), ["--- network: 0 requests, 0 failed ---"]);
     guard.finish();
 }
+
+#[test]
+fn opening_the_current_url_with_a_fragment_loads_it_again() {
+    let guard = Guard::new("fragment");
+    if !browser_available(&guard) {
+        return;
+    }
+    let url = guard.write("f.html", "<!doctype html><title>Old</title><p id=b>old");
+    let there = format!("{url}#b");
+    assert!(header(&guard.ok(&[&url, "--timeout", "60"])).starts_with("Old · "));
+    for text in ["new", "newer"] {
+        // Only a real load shows the changed file and runs its script.
+        guard.write(
+            "f.html",
+            &format!(
+                "<!doctype html><title>T</title><p id=b>{text}</p><script>console.log('{text}')</script>"
+            ),
+        );
+        let args = ["--text", "--console", "--network", "--timeout", "30"];
+        let out = guard.ok(&[&[there.as_str()], &args[..]].concat());
+        assert!(header(&out).starts_with("T · file://"), "{out}");
+        assert!(out.contains("--- console: 1 ---"), "{out}");
+        assert!(out.contains("--- network: 1 request"), "{out}");
+        assert_eq!(body(&out).last(), Some(&text), "{out}");
+        assert!(guard.ok(&["--eval", "location.hash"]).contains("#b"));
+    }
+    guard.finish();
+}
+
+/// Crash the page of `target` through the session browser's own DevTools port.
+fn crash(guard: &Guard, target: &str) {
+    use tungstenite::{Message, WebSocket};
+    let file = guard.session_dir().join("profile/DevToolsActivePort");
+    let text = fs::read_to_string(file).unwrap();
+    let mut lines = text.lines();
+    let (port, path) = (lines.next().unwrap(), lines.next().unwrap());
+    let stream = TcpStream::connect(format!("127.0.0.1:{port}")).unwrap();
+    stream
+        .set_read_timeout(Some(Duration::from_secs(20)))
+        .unwrap();
+    let url = format!("ws://127.0.0.1:{port}{path}");
+    let (mut socket, _) = tungstenite::client(url, stream).unwrap();
+    let next = |socket: &mut WebSocket<TcpStream>| -> Value {
+        loop {
+            if let Message::Text(text) = socket.read().unwrap() {
+                return serde_json::from_str(&text).unwrap();
+            }
+        }
+    };
+    let attach = serde_json::json!({"id": 1, "method": "Target.attachToTarget",
+        "params": {"targetId": target, "flatten": true}});
+    socket.send(Message::text(attach.to_string())).unwrap();
+    let session = loop {
+        let message = next(&mut socket);
+        if message["id"] == 1 {
+            break message["result"]["sessionId"].clone();
+        }
+    };
+    for (id, method) in [(2, "Inspector.enable"), (3, "Page.crash")] {
+        let call = serde_json::json!({"id": id, "method": method, "sessionId": session});
+        socket.send(Message::text(call.to_string())).unwrap();
+    }
+    while next(&mut socket)["method"] != "Inspector.targetCrashed" {}
+}
+
+#[test]
+fn a_crashed_tab_is_reported_and_a_url_recovers_it() {
+    let guard = Guard::new("crash");
+    if !browser_available(&guard) {
+        return;
+    }
+    let one = guard.write("one.html", "<!doctype html><title>One</title><p>one");
+    let two = guard.write("two.html", "<!doctype html><title>Two</title><p>two");
+    guard.ok(&[&one, "--timeout", "60"]);
+    guard.ok(&["--tab", "side", &two]);
+    let state = guard.state();
+    for (flags, target, url, title) in [
+        (&[][..], &state["target"], &one, "One · "),
+        (&["--tab", "side"], &state["tabs"]["side"], &two, "Two · "),
+    ] {
+        crash(&guard, target.as_str().unwrap());
+        let started = Instant::now();
+        let (code, text) = guard.session(&[flags, &["--timeout", "60"]].concat());
+        assert_eq!(code, 1, "{text}");
+        assert!(
+            text.contains("the page crashed: give a URL to load it again"),
+            "{text}"
+        );
+        assert!(started.elapsed() < Duration::from_secs(30), "{text}");
+        let tabs = guard.ok(&["--tabs"]);
+        assert!(header(&tabs).ends_with(": 2 tabs"), "{tabs}");
+        assert!(tabs.contains("default · One · "), "{tabs}");
+        assert!(tabs.contains("side · Two · "), "{tabs}");
+        let out = guard.ok(&[flags, &[url.as_str(), "--console", "--text"]].concat());
+        assert!(header(&out).starts_with(title), "{out}");
+        assert!(out.contains("--- console: 0 ---"), "{out}");
+        // The tab itself was recovered, so later calls find the page there.
+        assert_eq!(guard.state(), state);
+        assert!(header(&guard.ok(flags)).starts_with(title));
+    }
+    // A crashed tab can be closed, too.
+    crash(&guard, state["tabs"]["side"].as_str().unwrap());
+    assert!(guard.ok(&["--close-tab", "side"]).contains("closed"));
+
+    // A crash during a call ends it at once; `--wait` keeps the call busy.
+    guard.ok(&[&one]);
+    let started = Instant::now();
+    std::thread::scope(|scope| {
+        let call = scope.spawn(|| guard.session(&["--wait", "50000", "--timeout", "60"]));
+        std::thread::sleep(Duration::from_secs(3));
+        crash(&guard, state["target"].as_str().unwrap());
+        let (code, text) = call.join().unwrap();
+        assert_eq!(code, 1, "{text}");
+        assert!(text.contains("the page crashed"), "{text}");
+    });
+    assert!(started.elapsed() < Duration::from_secs(40));
+    guard.finish();
+}
