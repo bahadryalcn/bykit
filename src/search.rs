@@ -27,9 +27,11 @@ use std::{
 pub struct Skipped {
     /// Files and directories that could not be read.
     paths: BTreeMap<PathBuf, String>,
-    /// Broken ignore rules above a search root, by file and line. Both are empty (0) for a
-    /// rule that the error does not name.
+    /// Broken ignore rules, by file and line. Both are empty (0) for a rule that the error
+    /// does not name.
     rules: BTreeMap<(PathBuf, u64), String>,
+    /// The resolved directories at or below a search root whose ignore rules are broken.
+    dirs: BTreeSet<PathBuf>,
 }
 
 impl Skipped {
@@ -57,12 +59,34 @@ impl Skipped {
                 true
             }
             ignore::Error::Glob { .. } => {
-                let rule = (path.to_path_buf(), line);
-                self.rules.insert(rule, error.to_string());
+                // Roots that overlap can name the same file in different ways.
+                let dir = path.parent().map(std::fs::canonicalize);
+                let file = match (dir, path.file_name()) {
+                    (Some(Ok(dir)), Some(name)) => dir.join(name),
+                    _ => path.to_path_buf(),
+                };
+                self.rules.insert((file, line), error.to_string());
                 true
             }
             _ => false,
         }
+    }
+
+    /// Adds the broken ignore rules in `error`, which the walk gave with the entry of `dir`.
+    fn add_rules(&mut self, dir: &Path, error: &ignore::Error) {
+        let mut found = Self::default();
+        found.add(error);
+        if !found.rules.is_empty() {
+            self.rules.extend(found.rules);
+            // Every path starts with the empty one, so then the rules may apply anywhere.
+            let dir = std::fs::canonicalize(dir).unwrap_or_default();
+            self.dirs.insert(dir);
+        }
+    }
+
+    /// Whether a broken rule at or below a search root may apply to the resolved `path`.
+    fn may_apply(&self, path: &Path) -> bool {
+        self.dirs.iter().any(|dir| path.starts_with(dir))
     }
 
     /// What was left out, with one example each. `None` when nothing was.
@@ -120,27 +144,32 @@ fn above(path: &Path) -> String {
     }
 }
 
-/// The files below `paths`. Anything that cannot be listed is an error, so a caller that
-/// writes never works on an incomplete list.
-pub fn walk(paths: &[PathBuf], globs: &[String], types: &[String]) -> Result<Vec<PathBuf>> {
-    walk_or_skip(paths, globs, types, None)
+/// The files below `paths`, and the broken ignore rules at or below them. Anything that
+/// cannot be listed and a broken rule above a root are errors, so a caller that writes never
+/// works on an incomplete list.
+fn walk(paths: &[PathBuf]) -> Result<(Vec<PathBuf>, Skipped)> {
+    let below = Mutex::new(Skipped::default());
+    let files = walk_or_skip(paths, &[], &[], None, Some(&below))?;
+    Ok((files, below.into_inner().unwrap()))
 }
 
 /// Like `walk`, but goes on without what it cannot read, for a caller that only reports. The
 /// result says what was left out.
 pub fn walk_and_skip(paths: &[PathBuf]) -> Result<(Vec<PathBuf>, Skipped)> {
     let skipped = Mutex::new(Skipped::default());
-    let files = walk_or_skip(paths, &[], &[], Some(&skipped))?;
+    let files = walk_or_skip(paths, &[], &[], Some(&skipped), None)?;
     Ok((files, skipped.into_inner().unwrap()))
 }
 
 /// Like `walk`, but with `skipped` it goes on after a path it cannot read or a broken ignore
-/// rule above a root, and adds it there. The other rules still apply.
+/// rule above a root, and adds it there. A broken rule at or below a root never stops it and
+/// is added to `below`. The other rules still apply.
 fn walk_or_skip(
     paths: &[PathBuf],
     globs: &[String],
     types: &[String],
     skipped: Option<&Mutex<Skipped>>,
+    below: Option<&Mutex<Skipped>>,
 ) -> Result<Vec<PathBuf>> {
     let mut filters = GlobSetBuilder::new();
     let mut excluded = GlobSetBuilder::new();
@@ -200,6 +229,9 @@ fn walk_or_skip(
                         return WalkState::Quit;
                     }
                 };
+                if let (Some(below), Some(e)) = (below, entry.error()) {
+                    below.lock().unwrap().add_rules(entry.path(), e);
+                }
                 if !entry.file_type().is_some_and(|t| t.is_file()) {
                     return WalkState::Continue;
                 }
@@ -371,20 +403,36 @@ impl Claims {
     }
 }
 
+/// What can be next to a place in the text: no character, a line break, another character
+/// that is not part of a word (`\W`), or one that is (`\w`).
+const EDGE: usize = 0;
+const BREAK: usize = 1;
+const OTHER: usize = 2;
+const WORD: usize = 3;
+
 /// What a part of a pattern does: for each state before it, the set (as bits) of states that
-/// can follow it. A state is `2 * before + after`. `before` is what comes before this place
-/// in the text: 0 nothing, 1 a line break, 2 another character. `after` is 1 when only a
-/// line break or the end of the text may follow, else 0.
-type Step = [u8; 6];
+/// can follow it. A state is a place in the text: `4 * before + after`, where `before` and
+/// `after` are what is next to it. `after` is a guess that the next character has to confirm.
+type Step = [u16; 16];
 
-const NEVER: Step = [0; 6];
-const NOTHING: Step = [1, 2, 4, 8, 16, 32];
+const NEVER: Step = [0; 16];
 
-/// A part that takes one character: one that is no line break, a line break, or either.
-fn one(other: bool, line_break: bool) -> Step {
+/// A part that takes no character and needs a place that `allowed(before, after)` accepts.
+fn place(allowed: impl Fn(usize, usize) -> bool) -> Step {
+    std::array::from_fn(|state| u16::from(allowed(state / 4, state % 4)) << state)
+}
+
+/// A part that takes nothing and matches everywhere.
+fn nothing() -> Step {
+    place(|_, _| true)
+}
+
+/// A part that takes one character of these `kinds`, such as `1 << WORD`.
+fn one(kinds: u8) -> Step {
     std::array::from_fn(|state| {
-        let other = other && state % 2 == 0;
-        (u8::from(other) << 4) | (u8::from(line_break) << 2)
+        let taken = state % 4;
+        // What comes after it can be anything.
+        u16::from((kinds >> taken) & 1) * (0b1111 << (4 * taken))
     })
 }
 
@@ -394,9 +442,9 @@ fn either(a: Step, b: Step) -> Step {
 
 fn then(a: Step, b: Step) -> Step {
     a.map(|states| {
-        (0..6usize)
+        (0..16usize)
             .filter(|&state| (states >> state) & 1 == 1)
-            .fold(0u8, |all, state| all | b[state])
+            .fold(0u16, |all, state| all | b[state])
     })
 }
 
@@ -414,7 +462,7 @@ fn repeated(step: Step) -> Step {
 
 /// `step` exactly `count` times.
 fn times(step: Step, mut count: u32) -> Step {
-    let (mut all, mut power) = (NOTHING, step);
+    let (mut all, mut power) = (nothing(), step);
     while count > 0 {
         if count % 2 == 1 {
             all = then(all, power);
@@ -437,27 +485,34 @@ fn refused(pattern: &str) -> bool {
 /// Whether `pattern` (a valid one) can match, but only a text with a line break. `^`, `$`,
 /// `\A` and `\z` count as line anchors, with or without the `m` flag.
 fn needs_line_break(pattern: &str) -> bool {
+    let has = |parts: &[&str]| parts.iter().any(|part| pattern.contains(part));
     // Only these can name a line break, and then the parser refuses the whole pattern, too.
-    let named = ["\n", "[", r"\n", r"\x", r"\u", r"\U", r"\p", r"\P"];
-    let ask = named.iter().any(|part| pattern.contains(part)) && refused(pattern);
-    let read = |breaks| {
-        Pattern {
+    let named = has(&["\n", "[", r"\n", r"\x", r"\u", r"\U", r"\p", r"\P"]);
+    let ask = named && refused(pattern);
+    // Whether `pattern` can match, and whether some part of it is not in Unicode mode.
+    let read = |breaks, words| {
+        let mut pattern = Pattern {
             text: pattern,
             at: 0,
             flags: String::new(),
             verbose: false,
             crlf: false,
+            bytes: false,
             ask,
             breaks,
-        }
-        .group()
+            words,
+        };
+        let can_match = pattern.group().iter().any(|&states| states != 0);
+        (can_match, pattern.bytes)
     };
-    let within_line = read(false);
-    if within_line[0] | within_line[4] != 0 {
-        return false;
+    let (mut within_line, bytes) = read(false, false);
+    // Word boundaries can rule out more. That only matters if a part can match a line break,
+    // and most patterns have none of these.
+    let boundary = has(&[r"\b", r"\B", r"\<", r"\>"]);
+    if within_line && !bytes && boundary && (named || has(&[r"\s", r"\W", r"\D", "(?"])) {
+        within_line = read(false, true).0;
     }
-    let anywhere = read(true);
-    anywhere[0] | anywhere[2] | anywhere[4] != 0
+    !within_line && read(true, !bytes).0
 }
 
 /// Reads a valid pattern the way regex-syntax does. What a part of one character can match
@@ -470,10 +525,16 @@ struct Pattern<'a> {
     /// The flags `x` and `R`.
     verbose: bool,
     crlf: bool,
+    /// The `u` flag was turned off somewhere. A part can then take one byte of a character,
+    /// and words are different, so `words` must be off.
+    bytes: bool,
     /// Some part may match only a line break.
     ask: bool,
     /// The text may have line breaks.
     breaks: bool,
+    /// Word boundaries count. Otherwise they match everywhere, and a part that can match
+    /// anything but a line break can match both kinds of characters.
+    words: bool,
 }
 
 impl Pattern<'_> {
@@ -522,7 +583,7 @@ impl Pattern<'_> {
 
     /// Reads up to the `)` of a group or the end of the pattern.
     fn group(&mut self) -> Step {
-        let (mut all, mut branch) = (NEVER, NOTHING);
+        let (mut all, mut branch) = (NEVER, nothing());
         loop {
             self.space();
             let start = self.at;
@@ -530,32 +591,38 @@ impl Pattern<'_> {
                 None | Some(')') => return either(all, branch),
                 Some('|') => {
                     all = either(all, branch);
-                    branch = NOTHING;
+                    branch = nothing();
                     continue;
                 }
                 Some('(') => match self.open() {
                     Some(step) => step,
                     None => continue,
                 },
-                Some('^') => self.line_start(),
-                Some('$') => self.line_end(),
+                Some('^') => self.anchor(|before, _| before <= BREAK),
+                Some('$') => self.anchor(|_, after| after <= BREAK),
                 Some('[') => {
                     self.class();
                     self.ask_parser(start)
                 }
                 Some('.') => self.ask_parser(start),
                 Some('\\') => match self.escape() {
-                    Some('A') => self.line_start(),
-                    Some('z') => self.line_end(),
-                    Some('b') => {
-                        self.boundary_name();
-                        NOTHING
-                    }
-                    Some('B' | '<' | '>') => NOTHING,
+                    Some('A') => self.anchor(|before, _| before <= BREAK),
+                    Some('z') => self.anchor(|_, after| after <= BREAK),
+                    Some('b') => match self.boundary_name().as_str() {
+                        "start" => self.boundary(|before, after| !before && after),
+                        "end" => self.boundary(|before, after| before && !after),
+                        "start-half" => self.boundary(|before, _| !before),
+                        "end-half" => self.boundary(|_, after| !after),
+                        _ => self.boundary(|before, after| before != after),
+                    },
+                    Some('B') => self.boundary(|before, after| before == after),
+                    Some('<') => self.boundary(|before, after| !before && after),
+                    Some('>') => self.boundary(|before, after| before && !after),
                     Some(c) if c.is_ascii_alphanumeric() => self.ask_parser(start),
-                    _ => one(true, false),
+                    Some(c) => self.character(c),
+                    None => NEVER,
                 },
-                Some(c) => one(c != '\n', self.breaks && c == '\n'),
+                Some(c) => self.character(c),
             };
             branch = then(branch, self.repeat(step));
         }
@@ -579,6 +646,7 @@ impl Pattern<'_> {
                         '-' => on = false,
                         'x' => self.verbose = on,
                         'R' => self.crlf = on,
+                        'u' => self.bytes |= !on,
                         _ => {}
                     }
                 }
@@ -596,28 +664,55 @@ impl Pattern<'_> {
         Some(step)
     }
 
-    fn line_start(&self) -> Step {
-        if self.crlf {
-            // A lone `\r` is a line break, too.
-            return NOTHING;
-        }
-        std::array::from_fn(|state| if state < 4 { NOTHING[state] } else { 0 })
+    /// `^`, `$`, `\A` or `\z`.
+    fn anchor(&self, allowed: impl Fn(usize, usize) -> bool) -> Step {
+        // With `R`, a lone `\r` is a line break, too.
+        place(|before, after| self.crlf || allowed(before, after))
     }
 
-    fn line_end(&self) -> Step {
-        if self.crlf {
-            return NOTHING;
-        }
-        std::array::from_fn(|state| NOTHING[state | 1])
+    /// A word boundary. `allowed` gets whether there is a word before and after it.
+    fn boundary(&self, allowed: impl Fn(bool, bool) -> bool) -> Step {
+        place(|before, after| !self.words || allowed(before == WORD, after == WORD))
+    }
+
+    /// A character that stands for itself.
+    fn character(&self, c: char) -> Step {
+        one(match c {
+            '\n' => u8::from(self.breaks) << BREAK,
+            _ if !self.words => (1 << OTHER) | (1 << WORD),
+            '_' => 1 << WORD,
+            _ if c.is_ascii_alphanumeric() => 1 << WORD,
+            _ if c.is_ascii() => 1 << OTHER,
+            _ => self.kinds(&c.to_string()),
+        })
     }
 
     /// The part of one character that starts at `start` and ends here. A part that is not
     /// valid on its own counts as one that matches anything but a line break.
     fn ask_parser(&self, start: usize) -> Step {
-        let part = format!("{}{}", self.flags, &self.text[start..self.at]);
-        let line_break =
-            self.breaks && regex::bytes::Regex::new(&part).is_ok_and(|part| part.is_match(b"\n"));
-        one(!(self.ask && refused(&part)), line_break)
+        let part = &self.text[start..self.at];
+        let with_flags = format!("{}{part}", self.flags);
+        let line_break = self.breaks
+            && regex::bytes::Regex::new(&with_flags).is_ok_and(|part| part.is_match(b"\n"));
+        let kinds = match part {
+            _ if !self.words && self.ask && refused(&with_flags) => 0,
+            _ if !self.words => (1 << OTHER) | (1 << WORD),
+            // The common ones, without the parser.
+            "." | r"\D" | r"\S" => (1 << OTHER) | (1 << WORD),
+            r"\d" | r"\w" => 1 << WORD,
+            r"\s" | r"\W" => 1 << OTHER,
+            _ => self.kinds(part),
+        };
+        one(kinds | (u8::from(line_break) << BREAK))
+    }
+
+    /// What `part`, which is valid in a class, can match except a line break. With a `\n`
+    /// next to it, the parser refuses exactly a class that matches nothing else.
+    fn kinds(&self, part: &str) -> u8 {
+        [(OTHER, r"\W"), (WORD, r"\w")]
+            .into_iter()
+            .filter(|(_, class)| !refused(&format!(r"{}[\n[{part}&&{class}]]", self.flags)))
+            .fold(0, |kinds, (kind, _)| kinds | (1u8 << kind))
     }
 
     /// Reads what follows a `\` and returns its first character.
@@ -642,18 +737,19 @@ impl Pattern<'_> {
         c
     }
 
-    /// Reads the rest of a boundary such as `\b{start}`; `\b{2}` is a repetition.
-    fn boundary_name(&mut self) {
+    /// Reads the rest of a boundary such as `\b{start}` and returns its name, which is empty
+    /// for a plain `\b`; `\b{2}` is a repetition.
+    fn boundary_name(&mut self) -> String {
         let start = self.at;
         if self.eat('{') {
             self.space();
             let name = |c: char| c.is_ascii_alphabetic() || c == '-';
             if self.peek().is_some_and(name) {
-                self.until('}');
-            } else {
-                self.at = start;
+                return self.until('}');
             }
+            self.at = start;
         }
+        String::new()
     }
 
     /// Reads the rest of a `[…]` class, which may hold others.
@@ -707,8 +803,8 @@ impl Pattern<'_> {
         loop {
             self.space();
             step = match self.peek() {
-                Some('?') => either(NOTHING, step),
-                Some('*') => either(NOTHING, repeated(step)),
+                Some('?') => either(nothing(), step),
+                Some('*') => either(nothing(), repeated(step)),
                 Some('+') => repeated(step),
                 Some('{') => {
                     self.next();
@@ -716,13 +812,13 @@ impl Pattern<'_> {
                     // Unlike after the others, spaces may come before the `?` of `{2}?`.
                     self.space();
                     self.eat('?');
-                    let any = either(NOTHING, repeated(step));
+                    let any = either(nothing(), repeated(step));
                     // Spaces around the numbers are allowed without the `x` flag, too.
                     let mut limits = count.split(',').map(|n| n.trim().parse::<u32>());
                     step = match (limits.next(), limits.next()) {
                         (Some(Ok(least)), None) => times(step, least),
                         (Some(Ok(least)), Some(Ok(most))) => {
-                            let more = times(either(NOTHING, step), most.saturating_sub(least));
+                            let more = times(either(nothing(), step), most.saturating_sub(least));
                             then(times(step, least), more)
                         }
                         (Some(Ok(least)), Some(Err(_))) => then(times(step, least), any),
@@ -754,7 +850,7 @@ pub struct Query<'a> {
     /// Fail on the first path that cannot be read or matching line that is not UTF-8, and
     /// accept a pattern that cannot match within a line. Otherwise unreadable paths and
     /// broken ignore rules above a search root are skipped and reported, and such a line is
-    /// shown with `�`.
+    /// shown with `�`. Broken rules at or below a root are always skipped and reported.
     pub strict: bool,
     /// `None` under `--all`.
     pub deadline: Option<Duration>,
@@ -911,6 +1007,14 @@ pub fn find(
     })
 }
 
+/// How `partial` starts when the deadline ended the scan.
+pub fn stopped(deadline: Option<Duration>) -> String {
+    format!(
+        "scan stopped after {}s, narrow the query",
+        deadline.unwrap_or_default().as_secs_f64()
+    )
+}
+
 pub fn search(query: &Query) -> Result<Body> {
     let &Query {
         ignore_case,
@@ -936,7 +1040,8 @@ pub fn search(query: &Query) -> Result<Body> {
         .case_insensitive(ignore_case)
         .build()
         .map_err(|e| input(e.to_string()))?;
-    if !strict && needs_line_break(&pattern) {
+    let flags = if ignore_case { "(?i)" } else { "" };
+    if !strict && needs_line_break(&format!("{flags}{pattern}")) {
         return Err(input(
             "the pattern needs a line break, but find searches one line at a time; \
              use $ for the end of a line",
@@ -963,6 +1068,7 @@ pub fn search(query: &Query) -> Result<Body> {
         query.globs,
         query.types,
         (!strict).then_some(&skipped),
+        Some(&skipped),
     )?;
     let clipped = AtomicBool::new(false);
     let started = Instant::now();
@@ -1083,10 +1189,7 @@ pub fn search(query: &Query) -> Result<Body> {
     }
     let mut partial = Vec::new();
     if claims.stopped() {
-        partial.push(format!(
-            "scan stopped after {}s, narrow the query",
-            deadline.unwrap_or_default().as_secs_f64()
-        ));
+        partial.push(stopped(deadline));
     }
     if let Some(note) = skipped.into_inner().unwrap().note() {
         if deadline.is_none() {
@@ -1133,7 +1236,9 @@ pub fn replace(
     let mut previews = Vec::new();
     let mut matches = 0;
     let mut files = 0;
-    let paths = canonical_files(paths)?;
+    let (paths, skipped) = canonical_files(paths)?;
+    // Whether a broken ignore rule may apply to a file with a match.
+    let mut unsure = false;
     // Same text as files::display, with the working directory resolved once instead of per file.
     let cwd = std::env::current_dir()
         .and_then(std::fs::canonicalize)
@@ -1225,6 +1330,7 @@ pub fn replace(
         };
         matches += scanned.count;
         files += 1;
+        unsure |= skipped.may_apply(path);
         let name = path
             .strip_prefix(&cwd)
             .unwrap_or(path)
@@ -1249,10 +1355,20 @@ pub fn replace(
                 "{matches} matches exceeds --max {max}; nothing written"
             )));
         }
+        if let (true, Some(note)) = (unsure, skipped.note()) {
+            return Err(failed(format!(
+                "{note}; it may apply to files with matches, so nothing was written"
+            )));
+        }
         commit(&documents)?;
     }
+    let note = skipped.note().map(|note| {
+        let refused = if unsure { "; --apply refuses" } else { "" };
+        format!("({note}{refused})")
+    });
     if matches == 0 {
-        return Ok(Body::text("0 matches"));
+        let lines: Vec<String> = std::iter::once("0 matches".into()).chain(note).collect();
+        return Ok(Body::text(lines.join("\n")));
     }
     let header = format!(
         "{matches} matches in {files} files{}",
@@ -1260,6 +1376,7 @@ pub fn replace(
     );
     Ok(Body {
         text: std::iter::once(header)
+            .chain(note)
             .chain(previews)
             .collect::<Vec<_>>()
             .join("\n"),
@@ -1279,7 +1396,8 @@ struct Scanned {
 /// Each directory is canonicalized once and the file name joined on: the walk never follows links,
 /// so a file below a root is a plain file whose own name needs no resolving. A file passed as a
 /// root may be a link, so any walked path sharing a file root's name is canonicalized in full.
-fn canonical_files(roots: &[PathBuf]) -> Result<BTreeSet<PathBuf>> {
+/// Also returns the broken ignore rules at or below the roots.
+fn canonical_files(roots: &[PathBuf]) -> Result<(BTreeSet<PathBuf>, Skipped)> {
     let file_roots: HashSet<&OsStr> = roots
         .iter()
         .filter(|p| p.is_file())
@@ -1287,7 +1405,8 @@ fn canonical_files(roots: &[PathBuf]) -> Result<BTreeSet<PathBuf>> {
         .collect();
     let mut dirs: HashMap<PathBuf, PathBuf> = HashMap::new();
     let mut canonical = BTreeSet::new();
-    for path in walk(roots, &[], &[])? {
+    let (paths, skipped) = walk(roots)?;
+    for path in paths {
         let full = match (path.parent(), path.file_name()) {
             (Some(parent), Some(name)) if !file_roots.contains(name) => {
                 let parent = if parent.as_os_str().is_empty() {
@@ -1304,7 +1423,7 @@ fn canonical_files(roots: &[PathBuf]) -> Result<BTreeSet<PathBuf>> {
         };
         canonical.insert(full);
     }
-    Ok(canonical)
+    Ok((canonical, skipped))
 }
 
 #[cfg(test)]
@@ -1353,8 +1472,26 @@ mod line_break_tests {
             r"[a~~b]\n",
             r"[[:alpha:]-]\n",
             r"[\]\x{5d}\pL\p{Lu}]\n",
-            r"\b{start}\n",
+            r"\b{end}\n",
             r"(a|(b|c)?)\n",
+            "a\\\nb",
+            // Word boundaries that only leave room for a line break.
+            r"foo\b\n?bar",
+            r"a\b[\nb]c",
+            r"a\b[\w\n]c",
+            r"a\b(?:b|\n)c",
+            r"a\b\n{0,500}b",
+            r"(?:a\b\n?){2}",
+            r"(?:a\b\n?){2,900}",
+            r"\.\B\n*a",
+            r"a\>\n?b",
+            r"a\n?\<b",
+            r"a\b{end}\n?b",
+            r"a\n?\b{start}b",
+            r"\.\b{end-half}\n?b",
+            r"a\n?\b{start-half}b",
+            r"\u00e9\b\n?\u{e9}",
+            "\u{e9}\\b\\n?\u{e9}",
         ] {
             valid(pattern);
             assert!(needs_line_break(pattern), "{pattern:?}");
@@ -1395,9 +1532,38 @@ mod line_break_tests {
             "a^b",
             "a$b",
             r"a$\S",
+            r"\b{start}\n",
+            r"foo\bbar\n",
+            r"[a&&b]\n",
+            r"(?:a\b){2}\n",
+            // Word boundaries with room for other characters.
+            r"foo\b\s?bar",
+            r"foo\b\W*bar",
+            r"a\b[\n.]b",
+            r"a\b\n{0,500}\.",
+            r"(?:a\b\n?){1,900}",
+            r"(?s)a\b.b",
+            r"\bfoo\b|\n",
+            r"\b{start-half}a\b{end-half}\n?",
+            r"\Ba\B\n?",
+            r"(?i)a(?:[K&&k]|\n)\b",
+            // Here, only ASCII characters are parts of words.
+            r"(?-u:a\b)[\n\x{e9}]c",
         ] {
             valid(pattern);
             assert!(!needs_line_break(pattern), "{pattern:?}");
+        }
+    }
+
+    #[test]
+    fn a_counted_repeat_is_the_same_as_writing_it_out() {
+        let word = one(1 << WORD);
+        let end = place(|before, after| (before == WORD) != (after == WORD));
+        let part = either(then(word, end), one(1 << BREAK));
+        let mut written_out = nothing();
+        for count in 0..40 {
+            assert_eq!(times(part, count), written_out, "{count}");
+            written_out = then(written_out, part);
         }
     }
 }

@@ -151,7 +151,7 @@ fn utf16_bom_decodes_selection_without_rewriting_log() {
 }
 
 #[test]
-fn sampled_long_line_reports_omissions_and_checks_past_cut_color() {
+fn long_line_is_checked_past_cut_color_and_reports_possible_hits() {
     let home = tempdir().unwrap();
     let suffix = "x".repeat(16 * 1024 - "FAIL after color ".len() - 2);
     let fixture = format!(
@@ -168,8 +168,8 @@ fn sampled_long_line_reports_omissions_and_checks_past_cut_color() {
     let shown = String::from_utf8(output.stdout).unwrap();
     assert!(shown.contains("error: first"), "{shown}");
     assert!(shown.contains("FAIL after color"), "{shown}");
-    assert!(shown.contains("long lines may contain unchecked text or additional hits"));
-    assert!(!shown.contains("error TS1: middle"));
+    assert!(shown.contains("long lines may contain additional hits"));
+    assert!(shown.contains("error TS1: middle"), "{shown}");
     assert!(shown.contains("last\nlog: "));
 }
 

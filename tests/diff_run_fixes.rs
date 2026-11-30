@@ -445,8 +445,7 @@ fn early(line: &str) -> String {
 /// `line` is no hit: only the last eight lines print, after a note if the line is long.
 #[track_caller]
 fn no_hit(line: &str) {
-    const NOTE: &str =
-        "… long lines may contain unchecked text or additional hits (see full log)\n";
+    const NOTE: &str = "… long lines may contain additional hits (see full log)\n";
     let note = if line.chars().count() > 300 { NOTE } else { "" };
     let last: String = (12..20).map(|i| format!("step {i} done\n")).collect();
     assert_eq!(early(line), format!("{note}{last}"), "{line:?}");
@@ -555,17 +554,17 @@ fn a_failure_far_into_a_line_is_shown_in_a_window() {
 }
 
 #[test]
-fn both_ends_of_a_very_long_line_are_checked() {
+fn all_of_a_very_long_line_is_checked() {
     let (a, b) = ("a".repeat(20_000), "b".repeat(20_000));
-    // Up to 32 KiB, that is the whole line.
     let out = early(&format!("{a} error TS1: kept {}", &b[..1000]));
     assert!(out.contains("a error TS1: kept b"), "{out}");
-    no_hit(&format!("{a} error TS1: only in the log {b}"));
-    let out = early(&format!("{a} error TS1: only in the log {b} FAIL last"));
-    let line = out.lines().next().unwrap();
+    let out = early(&format!("{a} error TS1: in the middle {b} FAIL last"));
+    let mut lines = out.lines();
+    let line = lines.next().unwrap();
+    assert!(line.contains("a error TS1: in the middle b"), "{line}");
+    let line = lines.next().unwrap();
     assert!(line.starts_with("…b"), "{line}");
     assert!(line.ends_with("b FAIL last"), "{line}");
-    assert!(!out.contains("only in the log"), "{out}");
     // The place where the line is cut does not count as the start of a line.
     let cut = "fatal: cut".to_owned() + &"b".repeat(17 * 1024 - 11);
     no_hit(&format!("{a}{cut}"));

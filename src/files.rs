@@ -37,23 +37,28 @@ pub fn formatter_program(program: &str) -> PathBuf {
     path
 }
 
-/// The line endings of a text that has both CRLF and LF.
+/// The line endings of a text that has both CRLF and LF, or a `\r` outside a CRLF.
 #[derive(Clone)]
 struct Endings {
-    /// The text with LF endings, and for each `\n` in it whether it is a CRLF.
+    /// The text with LF endings, and for each `\n` in it whether it is a CRLF. A `\r` that
+    /// is left in the text is never part of a line ending, also right before a `\n`.
     text: String,
     crlf: Vec<bool>,
+    /// The ending when there is none to go by: CRLF in a file that had any.
+    fallback: bool,
 }
 
 impl Endings {
-    /// `None` when `raw` has one kind of line ending. `text` is `raw` with LF endings.
+    /// `None` when `raw` has one kind of line ending and no other `\r`. `text` is `raw` with
+    /// LF endings.
     fn of(raw: &str, text: &str) -> Option<Self> {
         // Each CRLF became one byte shorter.
         let crlf = raw.len() - text.len();
-        if crlf == 0 || crlf == breaks(text) {
+        if (crlf == 0 || crlf == breaks(text)) && !text.contains('\r') {
             return None;
         }
         Some(Self {
+            fallback: crlf > 0,
             text: text.to_owned(),
             crlf: raw
                 .match_indices('\n')
@@ -109,21 +114,36 @@ impl Endings {
             }
             let touched = seen + breaks(&old[start..end]);
             let above = crlf.last().or(self.crlf.first()).copied();
+            let above = above.unwrap_or(self.fallback);
             let before = &self.crlf[seen..touched];
             carry(&old[start..end], before, &new, above, &mut crlf);
             (done, seen) = (end, touched);
         }
         crlf.extend_from_slice(&self.crlf[seen..]);
-        Self { text, crlf }
+        Self {
+            text,
+            crlf,
+            fallback: self.fallback,
+        }
     }
 
     /// The endings of `text`, a new version of this text that was made in an unknown way.
     /// Where equal lines follow each other, one can get the ending of another.
-    fn follow(&self, text: String) -> Self {
+    fn align(&self, text: String) -> Self {
         let mut crlf = Vec::with_capacity(self.crlf.len());
-        let above = self.crlf.first().copied();
+        let above = self.crlf.first().copied().unwrap_or(self.fallback);
         carry(&self.text, &self.crlf, &text, above, &mut crlf);
-        Self { text, crlf }
+        Self {
+            text,
+            crlf,
+            fallback: self.fallback,
+        }
+    }
+
+    /// Like `align`, but lines that stay also get back each `\r` before their line ending,
+    /// which the new version may lack.
+    fn follow(&self, text: String) -> Self {
+        self.align(keep_returns(&self.text, text))
     }
 
     /// The text with these endings.
@@ -148,9 +168,8 @@ impl Endings {
 /// A line that stays keeps its ending. Where lines are replaced, the first new one takes the
 /// ending of the first old one, and so on. Any other line takes that of the line above it
 /// (`above` for the first one).
-fn carry(old: &str, old_crlf: &[bool], new: &str, above: Option<bool>, crlf: &mut Vec<bool>) {
-    // Nothing is left to go by: CRLF, as in a file with any CRLF before.
-    let mut last = above.unwrap_or(true);
+fn carry(old: &str, old_crlf: &[bool], new: &str, above: bool, crlf: &mut Vec<bool>) {
+    let mut last = above;
     let before: Vec<&str> = old.split_inclusive('\n').collect();
     let after: Vec<&str> = new.split_inclusive('\n').collect();
     for op in similar::capture_diff_slices(similar::Algorithm::Myers, &before, &after) {
@@ -166,6 +185,38 @@ fn carry(old: &str, old_crlf: &[bool], new: &str, above: Option<bool>, crlf: &mu
             crlf.push(last);
         }
     }
+}
+
+/// `new`, in which every line that differs from its line in `old` only by the `\r`s before
+/// its line break has as many of them as the one with more. Both have LF endings.
+fn keep_returns(old: &str, new: String) -> String {
+    if !old.contains("\r\n") {
+        return new;
+    }
+    /// The line without those `\r`s, and whether it has a line break.
+    fn bare(line: &str) -> (&str, bool) {
+        match line.strip_suffix('\n') {
+            Some(line) => (line.trim_end_matches('\r'), true),
+            None => (line, false),
+        }
+    }
+    let before: Vec<&str> = old.split_inclusive('\n').collect();
+    let after: Vec<&str> = new.split_inclusive('\n').collect();
+    let bare_before: Vec<_> = before.iter().map(|line| bare(line)).collect();
+    let bare_after: Vec<_> = after.iter().map(|line| bare(line)).collect();
+    let mut out = String::with_capacity(old.len().max(new.len()));
+    let diff = similar::capture_diff_slices(similar::Algorithm::Myers, &bare_before, &bare_after);
+    for op in diff {
+        let (tag, from, to) = op.as_tag_tuple();
+        if tag == similar::DiffTag::Equal {
+            for (&old, &new) in before[from].iter().zip(&after[to]) {
+                out.push_str(if old.len() > new.len() { old } else { new });
+            }
+        } else {
+            after[to].iter().for_each(|line| out.push_str(line));
+        }
+    }
+    out
 }
 
 fn breaks(text: &str) -> usize {
@@ -184,7 +235,7 @@ pub struct Document {
     pub original: Option<Vec<u8>>,
     original_text: String,
     crlf: bool,
-    /// Only for a file that has both kinds of line endings.
+    /// Only for a file that has both kinds of line endings, or a `\r` outside a CRLF.
     mixed: Option<Endings>,
     bom: bool,
     utf16: Option<bool>,
@@ -260,19 +311,37 @@ impl Document {
             existing: None,
         }
     }
-    /// Whether the file has both CRLF and LF line endings.
+    /// Whether only `splice` keeps every line ending for sure: the file has both CRLF and
+    /// LF, or a `\r` outside a CRLF.
     pub fn mixed(&self) -> bool {
         self.mixed.is_some()
     }
     /// Replaces each range of `text` by its new text. The ranges are in order and do not
-    /// overlap. In a file with both kinds of line endings, every line that no edit touches
-    /// keeps its own.
+    /// overlap. Every line that no edit touches keeps its own ending and every `\r`.
     pub fn splice<S: AsRef<str>>(&mut self, edits: &[(Range<usize>, S)]) {
+        // A `\r` at the end of a new text and the `\n` after it are one line ending, unless
+        // the old text also had a `\r` there.
+        let joins = |at: usize, next: Option<usize>| {
+            self.mixed.is_some()
+                && self.text[at..].starts_with('\n')
+                && !self.text[..at].ends_with('\r')
+                && next != Some(at)
+        };
+        let starts = edits.iter().skip(1).map(|(next, _)| Some(next.start));
+        let edits: Vec<(Range<usize>, &str)> = edits
+            .iter()
+            .zip(starts.chain([None]))
+            .map(|((range, new), next)| {
+                let new: &str = new.as_ref();
+                let cut = new.strip_suffix('\r').filter(|_| joins(range.end, next));
+                (range.clone(), cut.unwrap_or(new))
+            })
+            .collect();
         let mut text = String::with_capacity(self.text.len());
         let mut end = 0;
-        for (range, replacement) in edits {
+        for (range, replacement) in &edits {
             text.push_str(&self.text[end..range.start]);
-            text.push_str(replacement.as_ref());
+            text.push_str(replacement);
             end = range.end;
         }
         text.push_str(&self.text[end..]);
@@ -280,9 +349,10 @@ impl Document {
             let known = if known.text == self.text {
                 known
             } else {
-                known.follow(self.text.clone())
+                // The edits are for this exact text.
+                known.align(self.text.clone())
             };
-            self.mixed = Some(known.splice(text.clone(), edits));
+            self.mixed = Some(known.splice(text.clone(), &edits));
         }
         self.text = text;
     }
@@ -311,6 +381,9 @@ impl Document {
         self.utf16 = written.utf16;
         let text = &self.text;
         self.mixed = written.endings().map(|known| known.follow(text.clone()));
+        if let Some(now) = &self.mixed {
+            self.text.clone_from(&now.text);
+        }
     }
     pub fn bytes(&self) -> Vec<u8> {
         let styled = if let Some(endings) = self.endings() {
@@ -345,19 +418,45 @@ impl Document {
     }
 }
 
-/// Writes `bytes` to a synced temporary file beside `path`, ready to rename over it.
+/// Writes `bytes` to a synced temporary file beside `path`, ready to rename over it. It gets
+/// the permissions of `path`. If that does not exist, the file is private on Unix.
 pub fn atomic(path: &Path, bytes: &[u8]) -> Result<NamedTempFile> {
-    stage(path, bytes, true)
+    stage(path, bytes, true, true)
 }
 
-/// Writes `bytes` to a temporary file beside `path` with `path`'s permissions; `durable`
-/// flushes it to disk before returning.
-fn stage(path: &Path, bytes: &[u8], durable: bool) -> Result<NamedTempFile> {
+/// Like `atomic`, but if `path` does not exist, the file gets the usual permissions of a
+/// new file. Not for text that must stay private.
+pub fn atomic_shared(path: &Path, bytes: &[u8]) -> Result<NamedTempFile> {
+    let private = fs::symlink_metadata(path).is_ok();
+    stage(path, bytes, true, private)
+}
+
+/// An empty temporary file in `folder`. The system applies the umask to the mode, and no
+/// later step opens the file to more users than its final permissions do.
+#[cfg(unix)]
+fn temporary(folder: &Path, private: bool) -> std::io::Result<NamedTempFile> {
+    use std::os::unix::fs::PermissionsExt;
+    let mode = if private { 0o600 } else { 0o666 };
+    tempfile::Builder::new()
+        .permissions(fs::Permissions::from_mode(mode))
+        .tempfile_in(folder)
+}
+
+/// An empty temporary file. On Windows, `folder` decides who can open a new file.
+#[cfg(not(unix))]
+fn temporary(folder: &Path, _private: bool) -> std::io::Result<NamedTempFile> {
+    NamedTempFile::new_in(folder)
+}
+
+/// Writes `bytes` to a temporary file beside `path` with `path`'s permissions, if it exists;
+/// `durable` flushes it to disk before returning. Until the text is written and the
+/// permissions are set, a `private` file can only be opened by this user.
+fn stage(path: &Path, bytes: &[u8], durable: bool, private: bool) -> Result<NamedTempFile> {
     let parent = path
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or(Path::new("."));
-    let mut temp = NamedTempFile::new_in(parent)?;
+    let mut temp = temporary(parent, private)?;
     temp.write_all(bytes)?;
     // Windows refuses the attributes of a directory, which cannot be replaced anyway.
     if let Some(metadata) = fs::metadata(path).ok().filter(|found| found.is_file()) {
@@ -372,20 +471,47 @@ fn stage(path: &Path, bytes: &[u8], durable: bool) -> Result<NamedTempFile> {
 /// Writes all documents or none. A document without an original is a new file: it never
 /// replaces one that exists by then.
 pub fn commit(documents: &BTreeMap<PathBuf, Document>) -> Result<()> {
-    let mut created = Vec::new();
-    let result = create_folders(documents, &mut created).and_then(|()| write(documents));
+    let mut folders = Folders::new();
+    let result = create_folders(documents, &mut folders).and_then(|()| write(documents, &folders));
     if result.is_err() {
         // The staged files in them are gone by now; a directory with other content stays.
-        crate::mv::remove_empty(&created);
+        remove_folders(folders);
     }
     result
 }
 
-/// Creates the directories that new files need and records those this call created.
-fn create_folders(
-    documents: &BTreeMap<PathBuf, Document>,
-    created: &mut Vec<PathBuf>,
-) -> Result<()> {
+/// A directory that did not exist when the plan was checked, as this call created or found
+/// it.
+struct Folder {
+    /// `None` if the file system does not tell.
+    id: Option<(u64, u64)>,
+    /// While it is open, the system cannot give its identity to another one.
+    _open: Option<fs::File>,
+    created: bool,
+}
+
+/// Each directory comes after the ones above it.
+type Folders = BTreeMap<PathBuf, Folder>;
+
+impl Folder {
+    /// `None` if `path` is not a directory, or is a link.
+    fn find(path: &Path, created: bool) -> Option<Self> {
+        let (id, _open) = match crate::mv::open_folder(path) {
+            Ok((id, open)) => (Some(id), open),
+            Err(_) if fs::symlink_metadata(path).is_ok_and(|m| m.is_dir()) => (None, None),
+            Err(_) => return None,
+        };
+        Some(Self { id, _open, created })
+    }
+
+    /// Whether `path` still leads to this directory, as far as the file system tells.
+    fn is_at(&self, path: &Path) -> bool {
+        self.id.is_none() || crate::mv::identity(path).ok() == self.id
+    }
+}
+
+/// Creates the directories that new files need and records them.
+fn create_folders(documents: &BTreeMap<PathBuf, Document>, folders: &mut Folders) -> Result<()> {
     for (path, doc) in documents {
         let (Some(existing), Some(parent)) = (&doc.existing, path.parent()) else {
             continue;
@@ -394,29 +520,68 @@ fn create_folders(
             let folder = display(folder);
             input(format!("{folder}: changed during validation"))
         };
-        // The path was resolved when the plan was checked; a link put there since then
-        // could lead anywhere.
-        if fs::canonicalize(existing).ok().as_ref() != Some(existing) {
-            return Err(changed(existing));
+        if let Some(folder) = replaced_folder(path, doc, folders) {
+            return Err(changed(folder));
         }
         let missing: Vec<&Path> = parent
             .ancestors()
             .take_while(|folder| *folder != existing.as_path())
             .collect();
         for folder in missing.into_iter().rev() {
-            match fs::create_dir(folder) {
-                Ok(()) => created.push(folder.to_path_buf()),
-                // From another file of this call, or another program was faster.
-                Err(e) if e.kind() == ErrorKind::AlreadyExists => {
-                    if !fs::symlink_metadata(folder).is_ok_and(|m| m.is_dir()) {
-                        return Err(changed(folder));
-                    }
-                }
-                Err(e) => return Err(failed(format!("{}: {e}", display(folder)))),
+            // From another file of this call.
+            if folders.contains_key(folder) {
+                continue;
             }
+            let created = match fs::create_dir(folder) {
+                Ok(()) => true,
+                // Another program was faster, or it is another spelling of a known one.
+                Err(e) if e.kind() == ErrorKind::AlreadyExists => false,
+                Err(e) => return Err(failed(format!("{}: {e}", display(folder)))),
+            };
+            let found = Folder::find(folder, created).ok_or_else(|| changed(folder))?;
+            folders.insert(folder.to_path_buf(), found);
         }
     }
     Ok(())
+}
+
+/// A directory above a new file that is no longer the one it was. The path was resolved when
+/// the plan was checked; a link put there since then could lead anywhere.
+fn replaced_folder<'a>(path: &'a Path, doc: &'a Document, folders: &Folders) -> Option<&'a Path> {
+    let existing = doc.existing.as_deref()?;
+    if fs::canonicalize(existing).ok().as_deref() != Some(existing) {
+        return Some(existing);
+    }
+    path.ancestors().skip(1).find(|&folder| {
+        let known = folders.get(folder);
+        known.is_some_and(|known| !known.is_at(folder))
+    })
+}
+
+/// Fails if a directory above a new file was replaced.
+fn check_folders(path: &Path, doc: &Document, folders: &Folders) -> std::io::Result<()> {
+    match replaced_folder(path, doc, folders) {
+        None => Ok(()),
+        Some(folder) => Err(std::io::Error::other(format!(
+            "the directory {} changed during validation",
+            display(folder)
+        ))),
+    }
+}
+
+/// Removes the directories that this call created, deepest first, but not another one that
+/// has the name by now. `remove_dir` fails on one that has content.
+fn remove_folders(mut folders: Folders) {
+    // This closes the others. One of them can be a created one with another spelling.
+    folders.retain(|_, folder| folder.created);
+    for (path, folder) in folders.into_iter().rev() {
+        let ours = folder.id.is_some() && folder.is_at(&path);
+        // Windows may keep the name of an open directory until it is closed.
+        drop(folder);
+        if ours {
+            let _ = fs::remove_dir(path);
+        }
+    }
 }
 
 /// How to undo one written file.
@@ -468,8 +633,17 @@ fn is_file(path: &Path, id: Option<(u64, u64)>) -> bool {
     id.is_some() && crate::mv::identity(path).ok() == id
 }
 
-/// Gives the staged file its name, but fails when `path` exists.
-fn persist_new(temp: NamedTempFile, path: &Path, doc: &Document) -> std::io::Result<Undo> {
+/// Gives the staged file its name, but fails when `path` exists or a directory above it was
+/// replaced.
+fn persist_new(
+    temp: NamedTempFile,
+    path: &Path,
+    doc: &Document,
+    folders: &Folders,
+) -> std::io::Result<Undo> {
+    // If the path leads elsewhere only after this check, the staged file is not found
+    // there, so it cannot get its name there either.
+    check_folders(path, doc, folders)?;
     let error = match temp.persist_noclobber(path) {
         Ok(file) => {
             let id = crate::mv::identity_of(&file).ok();
@@ -490,7 +664,11 @@ fn persist_new(temp: NamedTempFile, path: &Path, doc: &Document) -> std::io::Res
         return Err(error);
     };
     let id = crate::mv::identity_of(&file).ok();
-    if let Err(error) = file.write_all(&doc.bytes()).and_then(|()| file.sync_all()) {
+    // This file was not staged, so look again before it gets its text.
+    let result = check_folders(path, doc, folders)
+        .and_then(|()| file.write_all(&doc.bytes()))
+        .and_then(|()| file.sync_all());
+    if let Err(error) = result {
         let ours = is_file(path, id);
         drop(file);
         if ours {
@@ -501,7 +679,7 @@ fn persist_new(temp: NamedTempFile, path: &Path, doc: &Document) -> std::io::Res
     Ok(Undo::Remove(file, id))
 }
 
-fn write(documents: &BTreeMap<PathBuf, Document>) -> Result<()> {
+fn write(documents: &BTreeMap<PathBuf, Document>, folders: &Folders) -> Result<()> {
     // Stage every output and rollback copy before touching any destination. Files are
     // staged in parallel; the first failure in path order is returned and dropping the
     // staged temporaries removes them all. Each output is synced before its rename so a
@@ -518,9 +696,14 @@ fn write(documents: &BTreeMap<PathBuf, Document>) -> Result<()> {
         let backup = doc
             .original
             .as_ref()
-            .map(|b| stage(path, b, false))
+            .map(|b| stage(path, b, false, true))
             .transpose()?;
-        Ok((path, doc, atomic(path, &bytes)?, backup))
+        // The text of an existing file can be private, also if that file is gone by now.
+        let temp = match &backup {
+            Some(_) => atomic(path, &bytes)?,
+            None => atomic_shared(path, &bytes)?,
+        };
+        Ok((path, doc, temp, backup))
     })
     .into_iter()
     .collect::<Result<Vec<_>>>()?;
@@ -541,7 +724,7 @@ fn write(documents: &BTreeMap<PathBuf, Document>) -> Result<()> {
                 Ok(_) => Ok(Undo::Restore(backup)),
                 Err(error) => Err(error.error),
             },
-            None => persist_new(temp, path, doc),
+            None => persist_new(temp, path, doc, folders),
         };
         match result {
             Ok(undo) => written.push((path, doc, undo)),
@@ -628,6 +811,7 @@ struct Edit {
     append: Option<String>,
     /// Line form: replace lines "A:B" (1-based, inclusive) with `new`.
     lines: Option<String>,
+    tag: Option<String>,
     /// Grouped form: several `{old, new, all?}` replacements for this one path.
     changes: Option<Vec<Change>>,
     /// Raw patch hunk (never from JSON).
@@ -652,6 +836,7 @@ struct Change {
     from: Option<String>,
     to: Option<String>,
     lines: Option<String>,
+    tag: Option<String>,
 }
 
 /// One expanded edit and the label errors use to point at it in the plan.
@@ -665,6 +850,9 @@ fn expand(index: usize, edit: Edit) -> Result<Vec<Labeled>> {
     let Some(changes) = edit.changes else {
         return Ok(vec![Labeled { label, edit }]);
     };
+    if edit.tag.is_some() {
+        return Err(input(format!("{label}: tag requires lines")));
+    }
     if edit.old.is_some()
         || edit.new.is_some()
         || edit.create.is_some()
@@ -694,6 +882,7 @@ fn expand(index: usize, edit: Edit) -> Result<Vec<Labeled>> {
                 to: change.to,
                 append: None,
                 lines: change.lines,
+                tag: change.tag,
                 changes: None,
                 hunk: None,
             },
@@ -718,6 +907,7 @@ fn patch_edits(text: &str) -> Result<Vec<Labeled>> {
                 to: None,
                 append: None,
                 lines: None,
+                tag: None,
                 changes: None,
                 hunk: None,
             };
@@ -863,6 +1053,9 @@ fn folder_of(
 
 fn apply(edit: Edit, documents: &mut BTreeMap<PathBuf, Document>) -> Result<()> {
     {
+        if edit.tag.is_some() && edit.lines.is_none() {
+            return Err(input("tag requires lines"));
+        }
         let (parent, existing) = folder_of(&edit, documents)?;
         let name = edit
             .path
@@ -930,6 +1123,22 @@ fn apply(edit: Edit, documents: &mut BTreeMap<PathBuf, Document>) -> Result<()> 
                 .new
                 .ok_or_else(|| input(format!("{}: a lines edit needs new", display(&edit.path))))?;
             let doc = loaded(documents, &path)?;
+            if let Some(tag) = edit.tag {
+                let (first, last) = line_range(&range)
+                    .map_err(|e| input(format!("{}: {e}", display(&edit.path))))?;
+                if line_tag(doc, first, last).as_deref() != Some(tag.as_str()) {
+                    return Err(input(format!(
+                        "{}: file changed (line tag mismatch for {first}:{last})",
+                        display(&edit.path)
+                    )));
+                }
+                if !unmoved(doc, first, last) {
+                    return Err(input(format!(
+                        "{}: earlier edits of this call changed or moved lines {first}:{last}, so their tag cannot be used (edit the last lines first)",
+                        display(&edit.path)
+                    )));
+                }
+            }
             let edit = replace_lines(&doc.text, &range, &new.replace("\r\n", "\n"))
                 .map_err(|e| input(format!("{}: {e}", display(&edit.path))))?;
             doc.splice(&[edit]);
@@ -1225,7 +1434,12 @@ fn finish(mut documents: BTreeMap<PathBuf, Document>, config: &Config) -> Result
     Ok(documents
         .iter()
         .map(|(path, doc)| {
-            let new = doc.text.replace("\r\n", "\n");
+            // Text with exact endings can hold a `\r` before its line ending, like the original.
+            let new = if doc.mixed() {
+                doc.text.clone()
+            } else {
+                doc.text.replace("\r\n", "\n")
+            };
             let diff = similar::TextDiff::from_lines(&doc.original_text, &new);
             let (mut added, mut removed) = (0, 0);
             for change in diff.iter_all_changes() {
@@ -1366,6 +1580,65 @@ pub fn clip(text: &str) -> String {
     }
 }
 
+/// The lines of "A:B" or "A-B", 1-based and inclusive.
+fn line_range(range: &str) -> std::result::Result<(usize, usize), String> {
+    let usage = || format!("lines expects \"A:B\" (1-based, inclusive), got {range:?}");
+    let (a, b) = range.split_once([':', '-']).ok_or_else(usage)?;
+    Ok((
+        a.trim().parse().map_err(|_| usage())?,
+        b.trim().parse().map_err(|_| usage())?,
+    ))
+}
+
+/// Whether these lines, which exist in the original, are still the same ones after the edits
+/// so far. Equal text alone is not enough: the same line can occur twice. So either
+/// everything up to them is unchanged, or the number of lines is.
+fn unmoved(doc: &Document, first: usize, last: usize) -> bool {
+    let lines = |text: &str| -> Vec<String> {
+        let lines = text.split_inclusive('\n').take(last);
+        lines.map(str::to_owned).collect()
+    };
+    let (now, before) = (lines(&doc.text), lines(&doc.original_text));
+    now.get(first - 1..last) == before.get(first - 1..last)
+        && (now == before || doc.text.lines().count() == doc.original_text.lines().count())
+}
+
+/// A short hash of the original bytes of these lines, which finds accidental changes. `None`
+/// if they do not exist.
+pub fn line_tag(doc: &Document, first: usize, last: usize) -> Option<String> {
+    let bytes = doc.original.as_deref()?;
+    if first == 0 || last < first {
+        return None;
+    }
+    let (bytes, newline): (&[u8], &[u8]) = match doc.utf16 {
+        Some(true) => (&bytes[2..], b"\n\0"),
+        Some(false) => (&bytes[2..], b"\0\n"),
+        None => (bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes), b"\n"),
+    };
+    let mut starts = std::iter::once(0).chain(
+        bytes
+            .chunks_exact(newline.len())
+            .enumerate()
+            .filter(|(_, unit)| *unit == newline)
+            .map(|(index, _)| (index + 1) * newline.len())
+            .take_while(|&offset| offset < bytes.len()),
+    );
+    let start = starts.nth(first - 1)?;
+    let end = starts.nth(last - first);
+    let end = match end {
+        Some(end) => end,
+        None if start < bytes.len() && doc.original_text.lines().count() == last => bytes.len(),
+        None => return None,
+    };
+    // 64-bit FNV-1a over the original bytes, excluding the BOM.
+    let hash = bytes[start..end]
+        .iter()
+        .fold(0xcbf29ce484222325u64, |hash, byte| {
+            (hash ^ u64::from(*byte)).wrapping_mul(0x100000001b3)
+        });
+    Some(format!("{hash:016x}"))
+}
+
 /// The edit that replaces lines "A:B" (also "A-B", 1-based, inclusive) of LF text with `new`; a
 /// `new` that does not end in a newline gets one, so the following line stays on its own line.
 fn replace_lines(
@@ -1373,12 +1646,7 @@ fn replace_lines(
     range: &str,
     new: &str,
 ) -> std::result::Result<(Range<usize>, String), String> {
-    let usage = || format!("lines expects \"A:B\" (1-based, inclusive), got {range:?}");
-    let (a, b) = range.split_once([':', '-']).ok_or_else(usage)?;
-    let (first, last): (usize, usize) = (
-        a.trim().parse().map_err(|_| usage())?,
-        b.trim().parse().map_err(|_| usage())?,
-    );
+    let (first, last) = line_range(range)?;
     let total = text.lines().count();
     if first == 0 || first > last || last > total {
         return Err(format!(
@@ -1443,12 +1711,17 @@ mod tests {
             "\n\r\n",
             "a\r\r\nb\nc\rd\r\n",
             "\r\n\r\r\n\n",
+            // One kind of ending, and a `\r` outside a CRLF.
+            "a\r\r\nb\r\n",
+            "\r\r\r\n",
+            "a\rb\n",
+            "a\r",
         ] {
             let doc = document(raw);
             assert!(doc.mixed(), "{raw:?}");
             assert_eq!(written(&doc), raw);
         }
-        for raw in ["", "a", "a\nb\n", "a\r\nb\r\n", "a\rb\n"] {
+        for raw in ["", "a", "a\nb\n", "a\r\nb\r\n"] {
             let doc = document(raw);
             assert!(!doc.mixed(), "{raw:?}");
             assert_eq!(written(&doc), raw);
@@ -1584,10 +1857,48 @@ mod tests {
     }
 
     #[test]
+    fn an_edit_neither_drops_nor_adds_a_return() {
+        for (raw, range, new, expected) in [
+            // One edit, at byte positions of the text with LF endings.
+            ("a\r\r\nb\r\n", 3..4, "x", "a\r\r\nx\r\n"),
+            ("a\r\r\nb\r\n", 0..2, "x\r", "x\r\r\nb\r\n"),
+            ("a\r\r\nb\r\n", 1..2, "", "a\r\nb\r\n"),
+            // The edit brings a `\r` and a `\n` of the file together.
+            ("a\rb\n", 2..3, "", "a\r\n"),
+            ("a\r", 2..2, "\nb\n", "a\r\nb\n"),
+            // This `\r` only repeats the line ending.
+            ("a\rb\r\nc\r\n", 2..3, "x\r", "a\rx\r\nc\r\n"),
+            ("a\nb\r\n", 0..1, "x\r", "x\nb\r\n"),
+        ] {
+            let mut doc = document(raw);
+            doc.splice(&[(range.clone(), new)]);
+            assert_eq!(written(&doc), expected, "{raw:?} {range:?} {new:?}");
+        }
+    }
+
+    #[test]
+    fn a_text_that_is_set_directly_keeps_the_returns_of_equal_lines() {
+        let mut doc = document("a\r\r\nb\r\r\nc\rd\r\n");
+        doc.text = "a\nx\nc\rd\n".into();
+        assert_eq!(written(&doc), "a\r\r\nx\r\nc\rd\r\n");
+        doc.set("a\r\nc\rd\r\n".into());
+        assert_eq!(doc.text, "a\r\nc\rd\n");
+        assert_eq!(written(&doc), "a\r\r\nc\rd\r\n");
+        let mut doc = document("a\r\r\nb\nc\r\n");
+        doc.text = "a\nb\nx\n".into();
+        assert_eq!(written(&doc), "a\r\r\nb\nx\r\n");
+        // Without any CRLF before, there is none after.
+        let mut doc = document("a\rb");
+        doc.text = "x\ny\n".into();
+        assert_eq!(written(&doc), "x\ny\n");
+    }
+
+    #[test]
     fn a_formatted_file_gets_its_endings_back() {
         for (raw, formatted, expected) in [
             ("a\r\nb\nc\r\n", "a\nb\nc\n", "a\r\nb\nc\r\n"),
             ("a\r\nb\nc\r\n", "a\r\nnew\r\nc\r\n", "a\r\nnew\nc\r\n"),
+            ("a\r\r\nb\r\n", "a\nnew\n", "a\r\r\nnew\r\n"),
             // Files with one kind of ending, as before.
             ("a\r\nb\r\n", "a\r\nb\nc\n", "a\r\nb\r\nc\r\n"),
             ("a\nb\n", "a\r\nb\nc\n", "a\nb\nc\n"),
@@ -1605,7 +1916,7 @@ mod tests {
         let doc = Document::new("mine\n".into());
         let temp = atomic(&path, &doc.bytes()).unwrap();
         fs::write(&path, "theirs").unwrap();
-        assert!(persist_new(temp, &path, &doc).is_err());
+        assert!(persist_new(temp, &path, &doc, &Folders::new()).is_err());
         assert_eq!(fs::read(&path).unwrap(), b"theirs");
         assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
     }
@@ -1617,7 +1928,7 @@ mod tests {
         let doc = Document::new("text\n".into());
         let create = || {
             let temp = atomic(&path, &doc.bytes()).unwrap();
-            persist_new(temp, &path, &doc).unwrap()
+            persist_new(temp, &path, &doc, &Folders::new()).unwrap()
         };
         create().run(&path, &doc).unwrap();
         assert!(!path.exists());
@@ -1719,6 +2030,77 @@ mod tests {
         fs::remove_dir(root.join("z")).unwrap();
         commit(&documents).unwrap();
         assert_eq!(fs::read(root.join("a/b/new")).unwrap(), b"new\n");
+    }
+
+    #[test]
+    fn a_replaced_directory_is_neither_written_to_nor_removed() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = fs::canonicalize(dir.path()).unwrap();
+        let doc = Document {
+            existing: Some(root.clone()),
+            ..Document::new("new\n".into())
+        };
+        let documents = BTreeMap::from([(root.join("a/b/new"), doc)]);
+        let mut folders = Folders::new();
+        create_folders(&documents, &mut folders).unwrap();
+        assert_eq!(folders.len(), 2);
+        if cfg!(windows) {
+            // Windows does not rename a directory while one in it is open.
+            folders.values_mut().for_each(|folder| folder._open = None);
+        }
+        fs::rename(root.join("a"), root.join("moved")).unwrap();
+        fs::create_dir_all(root.join("a/b")).unwrap();
+        let error = write(&documents, &folders).unwrap_err().message;
+        assert!(
+            error.ends_with(" changed during validation; rollback errors: []"),
+            "{error}"
+        );
+        remove_folders(folders);
+        for folder in ["a/b", "moved/b"] {
+            assert_eq!(fs::read_dir(root.join(folder)).unwrap().count(), 0);
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_in_place_of_a_new_directory_is_not_followed() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = fs::canonicalize(dir.path()).unwrap();
+        let doc = Document {
+            existing: Some(root.clone()),
+            ..Document::new("new\n".into())
+        };
+        let documents = BTreeMap::from([(root.join("a/new"), doc)]);
+        let mut folders = Folders::new();
+        create_folders(&documents, &mut folders).unwrap();
+        fs::remove_dir(root.join("a")).unwrap();
+        fs::create_dir(root.join("other")).unwrap();
+        std::os::unix::fs::symlink(root.join("other"), root.join("a")).unwrap();
+        assert!(write(&documents, &folders).is_err());
+        remove_folders(folders);
+        assert_eq!(fs::read_dir(root.join("other")).unwrap().count(), 0);
+        assert!(root.join("a").is_symlink());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn only_new_shared_files_get_the_usual_permissions() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a");
+        let mode = |file: &fs::File| file.metadata().unwrap().permissions().mode() & 0o777;
+        let usual = mode(&fs::File::create(dir.path().join("usual")).unwrap());
+        let private = atomic(&path, b"text").unwrap();
+        assert_eq!(mode(private.as_file()), 0o600);
+        let shared = atomic_shared(&path, b"text").unwrap();
+        assert_eq!(mode(shared.as_file()), usual);
+        for kept in [0o600, 0o640, 0o755] {
+            fs::write(&path, "old").unwrap();
+            fs::set_permissions(&path, fs::Permissions::from_mode(kept)).unwrap();
+            for temp in [atomic(&path, b"text"), atomic_shared(&path, b"text")] {
+                assert_eq!(mode(temp.unwrap().as_file()), kept);
+            }
+        }
     }
 
     #[cfg(unix)]

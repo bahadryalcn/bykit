@@ -5,7 +5,8 @@ use libsqlite3_sys as ffi;
 use std::{
     cell::Cell,
     ffi::{c_int, c_void, CStr, CString},
-    path::Path,
+    io::Read,
+    path::{Path, PathBuf},
     time::{Duration, Instant},
 };
 
@@ -14,11 +15,29 @@ const CELL_CHARS: usize = 200;
 const RESULT_BYTES: usize = 16 * 1024 * 1024;
 const RESULT_LINES: usize = 250_000;
 const SQLITE_VALUE_BYTES: c_int = 64 * 1024 * 1024;
+/// What SQLite itself may allocate while a query runs; past it, the query fails.
+const SQLITE_HEAP_BYTES: i64 = 1024 * 1024 * 1024;
+const TOO_BIG: &str = "SQLite value or row exceeds the 64 MiB size limit; select length(column) \
+                       for the size of a large BLOB, or narrow the query";
+const WAL_HINT: &str = "this database is in WAL mode, so SQLite must open or create its -wal \
+                        and -shm files next to it: use a writable folder (copy the database, \
+                        with its -wal file if there is one)";
 
 struct Database {
     handle: *mut ffi::sqlite3,
     /// When the running query started; boxed so the progress handler's pointer stays valid.
     clock: Box<Cell<Instant>>,
+    path: PathBuf,
+}
+
+/// Whether the file starts like a database in WAL mode: both version bytes of its header are 2.
+fn is_wal(path: &Path) -> bool {
+    let mut header = [0u8; 20];
+    std::fs::File::open(path)
+        .and_then(|mut file| file.read_exact(&mut header))
+        .is_ok()
+        && header.starts_with(b"SQLite format 3\0")
+        && header[18..] == [2, 2]
 }
 
 impl Drop for Database {
@@ -121,6 +140,7 @@ impl Database {
         let database = Self {
             handle,
             clock: Box::new(Cell::new(Instant::now())),
+            path: path.to_path_buf(),
         };
         if code != ffi::SQLITE_OK {
             return Err(failed(format!(
@@ -132,6 +152,8 @@ impl Database {
         // SAFETY: the boxed clock lives as long as the connection (both owned by `database`).
         unsafe {
             ffi::sqlite3_limit(handle, ffi::SQLITE_LIMIT_LENGTH, SQLITE_VALUE_BYTES);
+            // Process-wide, and this is the only SQLite user of bykit.
+            ffi::sqlite3_hard_heap_limit64(SQLITE_HEAP_BYTES);
             ffi::sqlite3_busy_timeout(handle, 1000);
             ffi::sqlite3_progress_handler(
                 handle,
@@ -156,8 +178,15 @@ impl Database {
                 "query stopped after {}s (deadline); narrow it with WHERE or LIMIT",
                 DEADLINE.as_secs()
             )),
-            ffi::SQLITE_TOOBIG => {
-                failed("SQLite value or row exceeds the 64 MiB size limit; narrow the query")
+            ffi::SQLITE_TOOBIG => failed(TOO_BIG),
+            ffi::SQLITE_NOMEM => failed(format!(
+                "SQLite ran out of memory (limit {} MiB); narrow it with WHERE or LIMIT",
+                SQLITE_HEAP_BYTES >> 20
+            )),
+            // The sidecar files of a WAL database cannot be avoided (`immutable` is unsafe if
+            // the database can change), so say what is missing.
+            ffi::SQLITE_CANTOPEN | ffi::SQLITE_READONLY if is_wal(&self.path) => {
+                failed(format!("{}; {WAL_HINT}", self.message()))
             }
             _ if preparing => input(self.message()),
             _ => failed(self.message()),
@@ -432,4 +461,57 @@ pub fn run(path: &Path, query: Option<&str>, schema: bool) -> Result<String> {
     lines.extend(rows.into_iter().map(|row| row.join(" | ")));
     lines.push(rows_label(count));
     Ok(lines.join("\n"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn header(versions: [u8; 2]) -> Vec<u8> {
+        let mut bytes = b"SQLite format 3\0".to_vec();
+        bytes.resize(100, 0);
+        bytes[18..20].copy_from_slice(&versions);
+        bytes
+    }
+
+    #[test]
+    fn a_wal_database_is_told_by_its_header() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.db");
+        std::fs::write(&path, header([2, 2])).unwrap();
+        assert!(is_wal(&path));
+        std::fs::write(&path, header([1, 1])).unwrap();
+        assert!(!is_wal(&path));
+        std::fs::write(&path, b"this is long enough but not a database").unwrap();
+        assert!(!is_wal(&path));
+        std::fs::write(&path, b"short").unwrap();
+        assert!(!is_wal(&path));
+        assert!(!is_wal(&dir.path().join("missing.db")));
+    }
+
+    #[test]
+    fn errors_name_what_to_do() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.db");
+        std::fs::write(&path, header([2, 2])).unwrap();
+        let database = Database::open(&path).unwrap();
+        let error = database.query_error(ffi::SQLITE_TOOBIG, false);
+        assert_eq!(error.code, 1);
+        assert!(error.message.contains("length(column)"), "{error:?}");
+        let error = database.query_error(ffi::SQLITE_NOMEM, true);
+        assert_eq!(error.code, 1);
+        assert!(error.message.contains("1024 MiB"), "{error:?}");
+        // A WAL database that cannot get its sidecar files is not a usage error.
+        let error = database.query_error(ffi::SQLITE_CANTOPEN, true);
+        assert_eq!(error.code, 1);
+        assert!(error.message.contains("-wal and -shm"), "{error:?}");
+        let error = database.query_error(ffi::SQLITE_READONLY, false);
+        assert!(error.message.contains("-wal and -shm"), "{error:?}");
+        // Other databases keep the plain message.
+        let plain = dir.path().join("plain.db");
+        std::fs::write(&plain, header([1, 1])).unwrap();
+        let database = Database::open(&plain).unwrap();
+        let error = database.query_error(ffi::SQLITE_CANTOPEN, false);
+        assert!(!error.message.contains("-wal and -shm"), "{error:?}");
+    }
 }

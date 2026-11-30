@@ -1,5 +1,6 @@
 mod ask;
 mod capture;
+mod checks;
 mod config;
 mod data;
 mod data_toml;
@@ -85,6 +86,10 @@ it unique. An empty line in a hunk is a blank context line. Fragment text has no
 newline (add an empty line before the marker for one); only exact marker lines count inside.
 Consecutive fragments need only one closing `@@ end`: an `@@ old` after `@@ new` starts the next.
 
+Framed patch: `*** Begin Patch`, then `*** Add File: PATH` with '+'-prefixed
+content or `*** Update File: PATH` with exact hunks, then `*** End Patch`.
+Deletes, moves and `*** End of File` are unsupported.
+
 JSON plan:
   {"edits": [
     {"path": "src/a.ts", "old": "exact text", "new": "replacement", "all": false},
@@ -96,6 +101,8 @@ JSON plan:
   ]}
 `old` must match once (unless "all"); `from`/`to` replace from the start of `from` to the
 end of `to`; `lines` are 1-based as in `bykit read --lines`. "\n" in code is "\\n" in JSON.
+Optional "tag" on a lines edit checks the range against the original file using
+the value from `bykit read --lines A:B --tag`.
 
 Nothing is written unless every edit applies; all failures are listed at once ("edit N")
 with the closest line. Line endings, BOM and encoding are kept.
@@ -165,7 +172,7 @@ enum Command {
     /// Read a live page after optional actions: text, HTML, script result, console,
     /// accessibility tree or network requests
     #[command(
-        after_help = "Examples:\n  bykit page http://127.0.0.1:5173/                     # title and visible text\n  bykit page http://127.0.0.1:5173/ --console           # console messages, exceptions, failed loads\n  bykit page URL --click '#settings' --wait-for '.panel' --text .panel\n  bykit page URL --eval 'document.querySelectorAll(\"li\").length'\n  bykit page URL --html 'main > header' --theme dark --size 800x900\n  bykit page --session dev URL                          # keep the browser and tab for later calls\n  bykit page --session dev --click '#next' --text main  # same tab, no reload\n  bykit page --session dev --tab admin URL              # a second, named tab\n  bykit page --session dev --tabs                       # list the tabs (no URL)\n  bykit page --session dev --close-tab admin\n  bykit page --session dev --close\n  bykit page URL --drag '#card' '#done' --text '#done'\n  bykit page URL --hover '#menu' --real-click '#save'    # real mouse input\n  bykit page URL --select '#lang=de' --dialog accept    # accept confirm() and other dialogs\n  bykit page URL --a11y                                 # accessibility tree of the page\n  bykit page URL --a11y='#menu' --network               # `=` is required: --a11y CSS reads CSS as the URL\n\nOrder: load, actions in command-line order (each waits for its element), --wait-for, --wait, then output. Uses the same browser as `shot` (override: BYKIT_BROWSER). A session closes after 15 idle minutes."
+        after_help = "Examples:\n  bykit page http://127.0.0.1:5173/                     # title and visible text\n  bykit page http://127.0.0.1:5173/ --console           # console messages, exceptions, failed loads\n  bykit page URL --click '#settings' --wait-for '.panel' --text .panel\n  bykit page URL --eval 'document.querySelectorAll(\"li\").length'\n  bykit page URL --html 'main > header' --theme dark --size 800x900\n  bykit page --session dev URL                          # keep the browser and tab for later calls\n  bykit page --session dev --click '#next' --text main  # same tab, no reload\n  bykit page --session dev --tab admin URL              # a second, named tab\n  bykit page --session dev --tabs                       # list the tabs (no URL)\n  bykit page --session dev --close-tab admin\n  bykit page --session dev --close\n  bykit page URL --drag '#card' '#done' --text '#done'\n  bykit page URL --hover '#menu' --real-click '#save'    # real mouse input\n  bykit page URL --select '#lang=de' --dialog accept    # accept confirm() and other dialogs\n  bykit page URL --a11y                                 # accessibility tree of the page\n  bykit page URL --click-role 'button=Save'             # role and name as --a11y prints them\n  bykit page URL --a11y='#menu' --network               # `=` is required: --a11y CSS reads CSS as the URL\n\nOrder: load, actions in command-line order (each waits for its element), --wait-for, --wait, then output. Uses the same browser as `shot` (override: BYKIT_BROWSER). A session closes after 15 idle minutes."
     )]
     Page {
         /// http(s) or file URL (optional with --session: stay on the current page)
@@ -175,16 +182,16 @@ enum Command {
         #[arg(long, value_name = "NAME")]
         session: Option<String>,
         /// Close the session's browser and remove its state
-        #[arg(long, requires = "session", conflicts_with_all = ["url", "text", "html", "eval", "console", "click", "fill", "press", "size", "theme", "wait", "wait_for", "timeout", "tab", "tabs", "close_tab", "drag", "a11y", "network", "real_click", "hover", "select", "dialog"])]
+        #[arg(long, requires = "session", conflicts_with_all = ["url", "text", "html", "eval", "console", "click", "click_role", "fill", "press", "size", "theme", "wait", "wait_for", "timeout", "tab", "tabs", "close_tab", "drag", "a11y", "network", "real_click", "hover", "select", "dialog"])]
         close: bool,
         /// Use the session's tab NAME
         #[arg(long, value_name = "NAME", requires = "session")]
         tab: Option<String>,
         /// List the session's tabs
-        #[arg(long, requires = "session", conflicts_with_all = ["url", "text", "html", "eval", "console", "click", "fill", "press", "size", "theme", "wait", "wait_for", "tab", "close_tab", "drag", "a11y", "network", "real_click", "hover", "select", "dialog"])]
+        #[arg(long, requires = "session", conflicts_with_all = ["url", "text", "html", "eval", "console", "click", "click_role", "fill", "press", "size", "theme", "wait", "wait_for", "tab", "close_tab", "drag", "a11y", "network", "real_click", "hover", "select", "dialog"])]
         tabs: bool,
         /// Close the session's tab NAME
-        #[arg(long, value_name = "NAME", requires = "session", conflicts_with_all = ["url", "text", "html", "eval", "console", "click", "fill", "press", "size", "theme", "wait", "wait_for", "tab", "drag", "a11y", "network", "real_click", "hover", "select", "dialog"])]
+        #[arg(long, value_name = "NAME", requires = "session", conflicts_with_all = ["url", "text", "html", "eval", "console", "click", "click_role", "fill", "press", "size", "theme", "wait", "wait_for", "tab", "drag", "a11y", "network", "real_click", "hover", "select", "dialog"])]
         close_tab: Option<String>,
         /// innerText of the first match, or of the whole body without a selector
         #[arg(long, num_args = 0..=1, default_missing_value = "")]
@@ -201,6 +208,9 @@ enum Command {
         /// Click the first element matching this selector (repeatable, in order)
         #[arg(long)]
         click: Vec<String>,
+        /// Click like --click, but the only element with this role and whole name of --a11y
+        #[arg(long, value_name = "ROLE=NAME")]
+        click_role: Vec<String>,
         /// Click with real mouse input; fails if the element is hidden, covered or disabled
         #[arg(long, value_name = "CSS")]
         real_click: Vec<String>,
@@ -280,14 +290,21 @@ enum Command {
         #[arg(long, default_value_t = 30.0, allow_negative_numbers = true)]
         timeout: f64,
     },
-    /// Run a configured check (default: changed)
+    /// Run configured checks (default: changed), several one after another
+    #[command(
+        after_help = "Examples:\n  bykit check                          # the check `changed`\n  bykit check lint test                # in this order; stops at the first failure\n  bykit check lint test --keep-going   # runs all, one result and log each\n\nSeveral names: unknown or repeated names exit 2 before any check starts. The exit code is that of the first failed check. --timeout and --grace apply to each check."
+    )]
     Check {
-        name: Option<String>,
+        #[arg(value_name = "NAME")]
+        names: Vec<String>,
         #[arg(long, default_value_t = 300)]
         timeout: u64,
         /// Unix only. Seconds to wait between SIGTERM and SIGKILL (1–60).
         #[arg(long, value_name = "SECONDS")]
         grace: Option<u64>,
+        /// With several names: do not stop at the first failed check
+        #[arg(long)]
+        keep_going: bool,
     },
     /// Run a command, saving full output to a log
     Run {
@@ -401,7 +418,7 @@ enum Command {
     },
     /// Inspect, compare or crop a PNG screenshot, or capture a URL with an installed browser
     #[command(
-        after_help = "Examples:\n  bykit shot before.png                              # size, main colors, blank check\n  bykit shot before.png --compare after.png --out diff.png\n  bykit shot page.png --crop 0,0,400,300 --out header.png\n  bykit shot http://127.0.0.1:1468/app.html --out app.png --size 1280x900,800x900 --theme light,dark --selector '#panel' --reduced-motion\n\nURL capture (http, https or file) uses Edge, Chrome or Chromium (override: BYKIT_BROWSER), headless with a temp profile. Several --size/--theme values write one file per combination: app-light-1280.png, app-light-800.png, app-dark-1280.png, ..."
+        after_help = "Examples:\n  bykit shot before.png                              # size, main colors, blank check\n  bykit shot before.png --compare after.png --out diff.png\n  bykit shot before.png --compare after.png --ignore 0,0,200,40\n  bykit shot page.png --crop 0,0,400,300 --out header.png\n  bykit shot http://127.0.0.1:1468/app.html --out app.png --size 1280x900,800x900 --theme light,dark --selector '#panel' --reduced-motion\n\nURL capture (http, https or file) uses Edge, Chrome or Chromium (override: BYKIT_BROWSER), headless with a temp profile. Several --size/--theme values write one file per combination: app-light-1280.png, app-light-800.png, app-dark-1280.png, ..."
     )]
     Shot {
         /// PNG file to inspect, or an http(s)/file URL to capture (needs --out)
@@ -436,6 +453,15 @@ enum Command {
         timeout: u64,
         #[arg(long, conflicts_with = "crop")]
         compare: Option<PathBuf>,
+        /// Area that --compare ignores, in pixels: left, top, width, height (repeatable)
+        // `requires` alone would allow --crop, which conflicts with --compare.
+        #[arg(
+            long,
+            value_name = "X,Y,W,H",
+            requires = "compare",
+            conflicts_with = "crop"
+        )]
+        ignore: Vec<String>,
         /// x,y,width,height in pixels (not x1,y1,x2,y2), e.g. 560,400,120,36
         #[arg(long)]
         crop: Option<String>,
@@ -454,6 +480,9 @@ enum Command {
         path: PathBuf,
         #[arg(long, conflicts_with_all = ["symbol", "outline"])]
         lines: Option<String>,
+        /// Print a tag for the exact bytes of the selected lines
+        #[arg(long, requires = "lines")]
+        tag: bool,
         #[arg(long, conflicts_with = "outline")]
         symbol: Option<String>,
         #[arg(long)]
@@ -601,6 +630,7 @@ fn run(
             eval,
             console,
             click: _,
+            click_role: _,
             real_click: _,
             hover: _,
             select: _,
@@ -681,11 +711,23 @@ fn run(
         } => serve::run(dir, *port, *seconds, *spa).map(Body::text),
         Command::Wait { targets, timeout } => wait::run(targets, *timeout).map(Body::text),
         Command::Check {
-            name,
+            names,
             timeout,
             grace,
+            keep_going,
         } => {
-            let command = config.check(name.as_deref().unwrap_or("changed"))?;
+            if names.len() > 1 {
+                let options = checks::Options {
+                    keep_going: *keep_going,
+                    timeout: *timeout,
+                    grace: *grace,
+                    budget,
+                    all: cli.all,
+                    json: cli.json,
+                };
+                return checks::run(config, names, &options, run_output).map(Body::text);
+            }
+            let command = config.check(names.first().map_or("changed", String::as_str))?;
             process::run(command, *timeout, *grace, budget, cli.all, run_output).map(Body::text)
         }
         Command::Run {
@@ -765,10 +807,18 @@ fn run(
         Command::Read {
             path,
             lines,
+            tag,
             symbol,
             outline,
             ..
-        } => read::read(path, lines.as_deref(), symbol.as_deref(), *outline, opts),
+        } => read::read(
+            path,
+            lines.as_deref(),
+            *tag,
+            symbol.as_deref(),
+            *outline,
+            opts,
+        ),
         Command::Init => config::init().map(Body::text),
         Command::Sql {
             database,
@@ -787,6 +837,7 @@ fn run(
             reduced_motion,
             timeout,
             compare,
+            ignore: _,
             crop,
             out,
             tolerance,
@@ -842,6 +893,7 @@ fn run(
         Command::Shot {
             image,
             compare,
+            ignore,
             crop,
             out,
             tolerance,
@@ -851,6 +903,7 @@ fn run(
                 .as_deref()
                 .ok_or_else(|| input("shot needs an image"))?,
             compare.as_deref(),
+            ignore,
             crop.as_deref(),
             out.as_deref(),
             *tolerance,

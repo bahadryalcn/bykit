@@ -643,6 +643,8 @@ pub(crate) struct Browser {
     sent: bool,
     /// Cleanup is running. Its calls are sent even after the deadline.
     cleaning: bool,
+    /// The release of a button or key that waits for a dialog to close; see `Tab::release`.
+    held: Option<(&'static str, Value)>,
     /// What ends a session's tab, for errors about a page that is blocked.
     pub(crate) way_out: Option<String>,
     /// The tab is older than this connection, and its page has not answered yet. The cause
@@ -694,6 +696,7 @@ impl Browser {
             crashed: false,
             sent: false,
             cleaning: false,
+            held: None,
             way_out: None,
             unanswered: false,
             deadline,
@@ -1274,6 +1277,33 @@ impl Tab {
         self.browser.wait_event(method, limit)
     }
 
+    /// Drop the events named `method` that were read so far.
+    pub(crate) fn drop_events(&mut self, method: &str) {
+        self.browser
+            .events
+            .retain(|event| event["method"] != method);
+    }
+
+    /// Send the release of a button or key. While a dialog is open, the page would ignore
+    /// it. Then this is an error, and `send_held` sends it later, at the latest as a part of
+    /// `finish_dialogs`. It is sent once in any case.
+    pub(crate) fn release(&mut self, method: &'static str, params: Value) -> Result<Value> {
+        // A dialog that gets no answer stays open, so waiting would not help.
+        if self.dialog().is_some() && self.browser.on_dialog != OnDialog::Leave {
+            self.browser.held = Some((method, params));
+            return Err(self.browser.out_of_time("closing a dialog"));
+        }
+        self.call(method, params)
+    }
+
+    /// Send the release that still waits, if there is one.
+    pub(crate) fn send_held(&mut self) -> Result<()> {
+        if let Some((method, params)) = self.browser.held.take() {
+            self.call(method, params)?;
+        }
+        Ok(())
+    }
+
     /// The kind of dialog that is open on the page, if any.
     pub(crate) fn dialog(&self) -> Option<&'static str> {
         self.browser.dialogs.open
@@ -1330,7 +1360,13 @@ impl Tab {
         // Not the rest of the timeout: the browser may have stopped answering.
         let limit = Instant::now() + DIALOG_GRACE;
         let deadline = std::mem::replace(&mut self.browser.deadline, limit);
-        let finished = self.catch_up();
+        let mut finished = self.catch_up();
+        if self.browser.held.is_some() {
+            // Also if the time is up: nothing that comes later could send it.
+            let released = self.with_grace(Duration::ZERO, Tab::send_held);
+            // It can be a click that opens another dialog.
+            finished = finished.and(released).and_then(|()| self.catch_up());
+        }
         self.browser.deadline = deadline;
         let mut lines = self.browser.dialogs.lines();
         let in_time = finished.is_ok() || Instant::now() < limit;
@@ -1537,7 +1573,7 @@ fn screenshot(tab: &mut Tab, clip: Option<[f64; 4]>) -> Result<Vec<u8>> {
     if rows.len() == 1 && rows[0].len() == 1 {
         return Ok(rows.remove(0).remove(0));
     }
-    crate::shot::join(&rows)
+    crate::shot::join(rows)
 }
 
 pub(crate) fn png_size(bytes: &[u8]) -> (u32, u32) {
@@ -1558,16 +1594,30 @@ pub fn run(options: &Options) -> Result<String> {
 /// Take the screenshots. The output is a line for each file, then the section about
 /// dialogs if any opened.
 pub fn capture(tab: &mut Tab, options: &Options, session: bool) -> Result<String> {
-    match capture_files(tab, options, session) {
+    let mut written = Vec::new();
+    match capture_files(tab, options, session, &mut written) {
         Ok(mut lines) => {
             lines.extend(tab.finish_dialogs());
             Ok(lines.join("\n"))
         }
-        Err(e) => Err(tab.finish_failed(e)),
+        Err(mut e) => {
+            if !written.is_empty() {
+                e.message.push_str("\nwritten before the error: ");
+                e.message.push_str(&written.join(", "));
+            }
+            Err(tab.finish_failed(e))
+        }
     }
 }
 
-fn capture_files(tab: &mut Tab, options: &Options, session: bool) -> Result<Vec<String>> {
+/// The output lines. `written` gets the path of each file once it is in place, so that a
+/// later error can name them.
+fn capture_files(
+    tab: &mut Tab,
+    options: &Options,
+    session: bool,
+    written: &mut Vec<String>,
+) -> Result<Vec<String>> {
     let names = output_names(options.out, &options.sizes, &options.themes);
     let grouped = names.len() > 1
         && names
@@ -1625,9 +1675,10 @@ fn capture_files(tab: &mut Tab, options: &Options, session: bool) -> Result<Vec<
             clip = Some([0.0, 0.0, w, h]);
         }
         let bytes = screenshot(tab, clip)?;
-        files::atomic(&path, &bytes)?
+        files::atomic_shared(&path, &bytes)?
             .persist(&path)
             .map_err(|e| failed(format!("{}: {}", files::display(&path), e.error)))?;
+        written.push(files::display(&path));
         let (w, h) = png_size(&bytes);
         let shown = if grouped {
             Path::new(path.file_name().unwrap_or_default())

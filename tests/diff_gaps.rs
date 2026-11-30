@@ -322,6 +322,91 @@ fn a_file_with_only_staged_changes_shows_them_without_staged() {
     }
 }
 
+/// The note and the first header, without which a diff must not start.
+fn both(path: &str, real: &str) -> Vec<String> {
+    let note =
+        "also has staged changes (--staged: only those, --base HEAD: all changes since HEAD)";
+    vec![
+        format!("note: {path} {note}"),
+        format!("diff --git a/{real} b/{real}"),
+    ]
+}
+
+#[test]
+fn an_unstaged_diff_says_that_there_are_staged_changes_too() {
+    let repo = Repo::new();
+    // Before the first commit, `--base HEAD` would fail.
+    repo.write("a.txt", "a = 22\n");
+    repo.git(&["add", "a.txt"]);
+    repo.write("a.txt", "a = 333\n");
+    let first = repo.show("", &["--file", "a.txt"]);
+    assert_eq!(
+        first[0],
+        "note: a.txt also has staged changes (--staged: only those)"
+    );
+    repo.write("a.txt", "a = 1\n");
+    repo.write("sub/b.txt", body("b"));
+    repo.write("sub/a.txt", body("a"));
+    repo.commit("base");
+    let plain = |dir: &str, file: &str| repo.show(dir, &["--file", file]);
+
+    repo.write("a.txt", "a = 22\n");
+    assert_eq!(plain("", "a.txt")[0], "diff --git a/a.txt b/a.txt");
+    repo.git(&["add", "a.txt"]);
+    assert_eq!(plain("", "a.txt")[0], "diff --git a/a.txt b/a.txt");
+    repo.write("a.txt", "a = 333\n");
+    let all = plain("", "a.txt");
+    assert_eq!(all[..2], both("a.txt", "a.txt"));
+    for (args, old, new) in [
+        (&["--file", "a.txt"][..], "-a = 22", "+a = 333"),
+        (&["--staged", "--file", "a.txt"], "-a = 1", "+a = 22"),
+        (&["--base", "HEAD", "--file", "a.txt"], "-a = 1", "+a = 333"),
+    ] {
+        let all = repo.show("", args);
+        assert!(has(&all, old) && has(&all, new), "{args:?}: {all:?}");
+        let notes = all.iter().filter(|line| line.starts_with("note: "));
+        assert_eq!(notes.count(), usize::from(args.len() == 2), "{args:?}");
+    }
+
+    // The file at the root, read from another folder, and a folder.
+    repo.append("sub/b.txt", "staged\n");
+    repo.git(&["add", "sub/b.txt"]);
+    repo.append("sub/b.txt", "unstaged\n");
+    let path = "sub/b.txt";
+    assert_eq!(plain("sub", path)[..2], both(path, path));
+    assert_eq!(plain("", "sub")[..2], both("sub", path));
+    assert_eq!(plain("sub", "b.txt")[..2], both("b.txt", path));
+    // Only the other file with this name has staged changes.
+    repo.append("sub/a.txt", "unstaged\n");
+    let all = plain("sub", "./a.txt");
+    assert_eq!(all[0], "diff --git a/sub/a.txt b/sub/a.txt");
+    let all = plain("sub", "a.txt");
+    assert!(all[0].contains("at the repository root has changes"));
+    assert_eq!(all[1], "diff --git a/sub/a.txt b/sub/a.txt");
+}
+
+#[test]
+fn a_conflict_is_no_staged_change() {
+    let repo = Repo::new();
+    repo.write("a.txt", "base\n");
+    repo.write("sub/keep.txt", "keep\n");
+    repo.commit("base");
+    repo.git(&["checkout", "-q", "-b", "side"]);
+    repo.write("a.txt", "side\n");
+    repo.commit("side");
+    repo.git(&["checkout", "-q", "trunk"]);
+    repo.write("a.txt", "trunk\n");
+    repo.commit("trunk");
+    let mut merge = Command::new("git");
+    merge.args(["merge", "-q", "side"]);
+    repo.isolate(&mut merge);
+    assert!(!merge.output().unwrap().status.success());
+    for dir in ["", "sub"] {
+        let all = repo.show(dir, &["--file", "a.txt"]);
+        assert_eq!(all[0], "diff --cc a.txt", "{dir:?}: {all:?}");
+    }
+}
+
 #[test]
 fn a_directory_with_a_staged_deletion() {
     let repo = Repo::new();
@@ -470,8 +555,8 @@ fn the_number_of_git_processes_of_a_file_lookup() {
     repo.write("sub/inner.txt", "a\nb\n");
     repo.commit("base");
     repo.write("top.txt", "1\ntwo\n3\n");
-    // At the root, a changed file takes one process.
-    assert_eq!(repo.git_processes("", &["--file", "top.txt"]), 1);
+    // At the root, a changed file takes two processes: the diff and what is staged.
+    assert_eq!(repo.git_processes("", &["--file", "top.txt"]), 2);
     // The diff, what is staged, and what git knows.
     assert!(repo.git_processes("", &["--file", "absent.txt"]) <= 3);
     assert!(repo.git_processes("", &["--file", "sub/inner.txt"]) <= 3);

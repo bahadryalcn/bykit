@@ -476,7 +476,7 @@ fn symbols_include_what_belongs_to_them_above() {
         ("a.ts", TS, "Box.set", 26, 26),
         ("a.ts", TS, "Box.next", 30, 30),
         ("a.ts", TS, "end", 33, 33),
-        ("a.py", PY, "one", 2, 10),
+        ("a.py", PY, "one", 2, 9),
         ("a.py", PY, "Box.size", 29, 31),
         ("a.py", PY, "Box.resize", 33, 37),
     ] {
@@ -490,6 +490,7 @@ fn symbols_include_what_belongs_to_them_above() {
 13: impl One {
   16: pub fn run() {}
   18: fn stop() {}
+  19: #[test] fn hidden() {}
   20: fn after() {}
   24: fn last() {}
 27: mod tests {
@@ -557,11 +558,11 @@ fn text_is_not_in_the_outline() {
             "/* a /* b */\nfn old() {}\n*/\nconst T: &str = r#\"\nfn fake() {}\n\"#;\nconst U: &str = \"\nstruct Fake;\n\";\nfn real<'a>(c: char) -> bool { c == '\"' }\n",
             "4: const T: &str = r#\"\n7: const U: &str = \"\n10: fn real<'a>(c: char) -> bool { c == '\"' }\n",
         ),
-        // From the first JSX on, quotes in its text could be anything.
+        // Quotes in the text of JSX are not strings.
         (
             "a.tsx",
             "const q = `\nfunction fake() {}\n`;\nfunction View() {\n  return <p>it's `</p>;\n}\nconst r = `\nfunction shown() {}\n`;\nexport function last() {}\n",
-            "1: const q = `\n4: function View() {\n7: const r = `\n8: function shown() {}\n10: export function last() {}\n",
+            "1: const q = `\n4: function View() {\n7: const r = `\n10: export function last() {}\n",
         ),
     ] {
         s.outline(file, text, expected);

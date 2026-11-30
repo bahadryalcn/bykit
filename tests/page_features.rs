@@ -4,14 +4,14 @@
 use serde_json::Value;
 use std::{
     fs,
-    io::{Read, Write},
+    io::{Read, Seek, Write},
     net::{TcpListener, TcpStream},
     path::{Path, PathBuf},
     process::{Child, Command, Output, Stdio},
-    sync::{mpsc, Arc, Mutex, MutexGuard},
+    sync::{Arc, Mutex, MutexGuard},
     time::{Duration, Instant, SystemTime},
 };
-use tempfile::{tempdir, TempDir};
+use tempfile::{tempdir, tempfile, TempDir};
 
 static SERIAL: Mutex<()> = Mutex::new(());
 
@@ -185,8 +185,8 @@ fn run_quietly(command: &mut Command, seconds: u64) {
 }
 
 /// Stop a process that did not end in time, and its children. Never panics.
-fn stop(pid: u32) {
-    let pid = pid.to_string();
+fn stop(child: &mut Child) {
+    let pid = child.id().to_string();
     if cfg!(windows) {
         run_quietly(
             Command::new("taskkill").args(["/T", "/F", "/PID", &pid]),
@@ -195,31 +195,38 @@ fn stop(pid: u32) {
     } else {
         // The children first: without their parent they cannot be found.
         run_quietly(Command::new("pkill").args(["-9", "-P", &pid]), 10);
-        run_quietly(Command::new("kill").args(["-9", &pid]), 10);
     }
+    let _ = child.kill();
+    ends_within(child, 5);
 }
 
 /// The output of a program, or `None` if it did not end within `seconds` and was stopped.
+/// It goes to files, not to pipes: a process that was left running could hold a pipe open,
+/// and its reader would never end. `page_session.rs` tests that none is held open.
 fn output_within(command: &mut Command, seconds: u64) -> Option<Output> {
-    let child = command
+    let (mut out, mut err) = (tempfile().unwrap(), tempfile().unwrap());
+    let mut child = command
         .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
+        .stdout(out.try_clone().unwrap())
+        .stderr(err.try_clone().unwrap())
         .spawn()
         .unwrap();
-    let pid = child.id();
-    let (send, receive) = mpsc::channel();
-    // A process that was left running can hold the output open, so this can wait longer.
-    std::thread::spawn(move || {
-        let _ = send.send(child.wait_with_output());
-    });
-    match receive.recv_timeout(Duration::from_secs(seconds)) {
-        Ok(output) => Some(output.unwrap()),
-        Err(_) => {
-            stop(pid);
-            None
-        }
+    if !ends_within(&mut child, seconds) {
+        stop(&mut child);
+        return None;
     }
+    let status = child.wait().unwrap();
+    let [stdout, stderr] = [&mut out, &mut err].map(|file| {
+        let mut bytes = Vec::new();
+        file.rewind().unwrap();
+        file.read_to_end(&mut bytes).unwrap();
+        bytes
+    });
+    Some(Output {
+        status,
+        stdout,
+        stderr,
+    })
 }
 
 fn file_url(path: &Path) -> String {
@@ -297,7 +304,8 @@ fn tabs_keep_their_own_pages_console_and_input() {
     let two = guard.write("two.html", &TWO.replace("NAME", "two"));
     let session = format!(" · session {}", guard.name);
 
-    // Without tabs, the state file is the one older versions write.
+    // Without tabs, the state file is the one older versions write. On macOS, it also says
+    // that the start time is the precise one.
     let text = guard.ok(&[&one, "--click", "#go", "--eval", "hits"]);
     assert!(
         header(&text).ends_with(&format!("{session} (new)")),
@@ -306,7 +314,11 @@ fn tabs_keep_their_own_pages_console_and_input() {
     let old = guard.state();
     assert_eq!(
         old.as_object().unwrap().keys().collect::<Vec<_>>(),
-        ["pid", "started", "target"]
+        if cfg!(target_os = "macos") {
+            &["pid", "started", "precise_start", "target"][..]
+        } else {
+            &["pid", "started", "target"]
+        }
     );
 
     // That file loads, and the named tab is added to it.
@@ -458,6 +470,17 @@ fn the_only_unnamed_tab_is_adopted() {
     guard.finish();
 }
 
+/// Connect to a browser's DevTools port. Connecting and each read and write can take 20
+/// seconds.
+fn connect(port: &str) -> TcpStream {
+    let limit = Duration::from_secs(20);
+    let address = format!("127.0.0.1:{port}").parse().unwrap();
+    let stream = TcpStream::connect_timeout(&address, limit).unwrap();
+    stream.set_read_timeout(Some(limit)).unwrap();
+    stream.set_write_timeout(Some(limit)).unwrap();
+    stream
+}
+
 /// A page with an open dialog, and the test's own connection to it, which can tell whether
 /// the dialog is still open. Nobody answers it.
 struct Blocked {
@@ -475,10 +498,7 @@ impl Blocked {
         let text = fs::read_to_string(file).unwrap();
         let mut lines = text.lines();
         let (port, path) = (lines.next().unwrap(), lines.next().unwrap());
-        let stream = TcpStream::connect(format!("127.0.0.1:{port}")).unwrap();
-        let limit = Some(Duration::from_secs(20));
-        stream.set_read_timeout(limit).unwrap();
-        stream.set_write_timeout(limit).unwrap();
+        let stream = connect(port);
         let url = format!("ws://127.0.0.1:{port}{path}");
         let (socket, _) = tungstenite::client(url, stream).unwrap();
         let mut blocked = Self {
@@ -561,7 +581,7 @@ fn tabs_are_listed_and_closed() {
     fs::create_dir_all(guard.session_dir()).unwrap();
     let state = guard.session_dir().join("session.json");
     let other = format!(
-        r#"{{"pid":{},"started":1,"target":"T","tabs":{{"a":"A"}}}}"#,
+        r#"{{"pid":{},"started":1,"precise_start":true,"target":"T","tabs":{{"a":"A"}}}}"#,
         std::process::id()
     );
     // A pid that some other process (this test) uses now.
@@ -1430,10 +1450,7 @@ fn crash(guard: &Guard, target: &str) {
     let text = fs::read_to_string(file).unwrap();
     let mut lines = text.lines();
     let (port, path) = (lines.next().unwrap(), lines.next().unwrap());
-    let stream = TcpStream::connect(format!("127.0.0.1:{port}")).unwrap();
-    let limit = Some(Duration::from_secs(20));
-    stream.set_read_timeout(limit).unwrap();
-    stream.set_write_timeout(limit).unwrap();
+    let stream = connect(port);
     let url = format!("ws://127.0.0.1:{port}{path}");
     let (mut socket, _) = tungstenite::client(url, stream).unwrap();
     let started = Instant::now();
@@ -1441,6 +1458,11 @@ fn crash(guard: &Guard, target: &str) {
     type Socket = WebSocket<TcpStream>;
     let read = |socket: &mut Socket, seen: &mut Vec<String>| -> tungstenite::Result<Value> {
         loop {
+            // Also when messages never stop.
+            if started.elapsed() >= Duration::from_secs(60) {
+                let late = std::io::Error::from(std::io::ErrorKind::TimedOut);
+                return Err(late.into());
+            }
             if let Message::Text(text) = socket.read()? {
                 let message: Value = serde_json::from_str(&text).unwrap();
                 seen.push(format!(

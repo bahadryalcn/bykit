@@ -1,14 +1,19 @@
-name: Benchmarks (macOS)
+name: Benchmarks
 
-# Started by hand only. Results come from a shared virtual machine: compare arms within one
-# table, never with the Windows or Linux rows. See "macOS" in bench/README.md.
+# Started by hand only. Results come from shared virtual machines: compare arms within one
+# table, never with those of another system. See "GitHub workflow" in bench/README.md.
 on:
   workflow_dispatch:
     inputs:
       old_ref:
-        description: Tag or commit that bench/ab.py compares this version with
+        description: Tag or commit that bench/ab.py and bench/gaps.py compare this version with
         required: true
         default: v0.2.5
+      only:
+        description: "all: every script on macOS, and gaps.py on Linux. gaps: only gaps.py, on both"
+        type: choice
+        options: [all, gaps]
+        default: all
 
 permissions:
   contents: read
@@ -31,6 +36,7 @@ jobs:
           cargo build --release --locked
           cargo build --release --locked --manifest-path old/Cargo.toml --target-dir old/target
       - name: Install pinned tools
+        if: inputs.only == 'all'
         run: |
           mkdir -p "$RUNNER_TEMP/tools" "$OUT"
           cd "$RUNNER_TEMP/tools"
@@ -44,6 +50,7 @@ jobs:
           echo "$PWD/venv/bin" >> "$GITHUB_PATH"
           echo "$PWD/node_modules/.bin" >> "$GITHUB_PATH"
       - name: Install ripgrep and RTK from their GitHub releases
+        if: inputs.only == 'all'
         run: |
           # Apple silicon builds only. If the runner differs, their arms are skipped with the reason.
           if [ "$(uname -m)" != arm64 ]; then echo "not arm64: $(uname -m)"; exit 0; fi
@@ -61,6 +68,7 @@ jobs:
           rm pkg.tgz
           echo "$PWD" >> "$GITHUB_PATH"
       - name: Run the benchmarks, one at a time
+        if: inputs.only == 'all'
         env:
           PYTHONDONTWRITEBYTECODE: '1'
         run: |
@@ -77,9 +85,49 @@ jobs:
           python bench/ab.py old/target/release/bykit target/release/bykit --label "$label" \
             --out "$OUT/ab-macos.md" --json "$OUT/ab-macos.json" || status=1
           exit $status
+      - name: Measure line ends in find, and long screenshots
+        if: ${{ !cancelled() }}
+        timeout-minutes: 40
+        env:
+          PYTHONDONTWRITEBYTECODE: '1'
+        run: |
+          label="macOS $(sw_vers -productVersion) $(uname -m) on a GitHub-hosted virtual machine, not bare metal. Compare arms within this table only, never with the Windows or Linux rows."
+          python3 bench/gaps.py old/target/release/bykit target/release/bykit --label "$label" \
+            --out "$OUT/gaps-macos.md" --json "$OUT/gaps-macos.json"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always()
         with:
           name: bench-macos
+          path: bench-out
+          if-no-files-found: error
+
+  linux-gaps:
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    env:
+      OUT: ${{ github.workspace }}/bench-out
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ inputs.old_ref }}
+          path: old
+      - name: Build both versions with the same toolchain
+        run: |
+          rustc --version
+          cargo build --release --locked
+          cargo build --release --locked --manifest-path old/Cargo.toml --target-dir old/target
+      - name: Measure line ends in find, and long screenshots
+        timeout-minutes: 40
+        env:
+          PYTHONDONTWRITEBYTECODE: '1'
+        run: |
+          label="Linux $(uname -m) on a GitHub-hosted virtual machine, not in Docker and not bare metal. Compare arms within this table only, never with the Windows, macOS or Docker rows."
+          python3 bench/gaps.py old/target/release/bykit target/release/bykit --label "$label" \
+            --out "$OUT/gaps-linux.md" --json "$OUT/gaps-linux.json"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: bench-linux
           path: bench-out
           if-no-files-found: error

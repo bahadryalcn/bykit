@@ -40,7 +40,7 @@ const CONSOLE_CHARS: usize = 400;
 /// Console lines kept: the first half and the last half of them.
 const MAX_CONSOLE: usize = 5000;
 /// Longest console message, in bytes, that is searched for URLs.
-const MAX_REDACTED: usize = 64 << 10;
+const MAX_REDACTED: usize = 4 << 10;
 /// How long a found element may stay covered, disabled or otherwise unusable, e.g. behind
 /// a spinner.
 const SETTLE: Duration = Duration::from_secs(1);
@@ -50,6 +50,8 @@ const RELEASE_GRACE: Duration = Duration::from_millis(500);
 
 pub enum Action {
     Click(String),
+    /// Role and whole name.
+    ClickRole(String, String),
     RealClick(String),
     Hover(String),
     Fill(String, String),
@@ -80,6 +82,7 @@ pub fn actions_from_args(args: impl Iterator<Item = String>) -> Result<Vec<Actio
             actions.push(Action::Drag(from, to));
         } else if [
             "--click",
+            "--click-role",
             "--real-click",
             "--hover",
             "--fill",
@@ -93,6 +96,10 @@ pub fn actions_from_args(args: impl Iterator<Item = String>) -> Result<Vec<Actio
                 .ok_or_else(|| input(format!("{flag} needs a value")))?;
             actions.push(match flag {
                 "--click" => Action::Click(value),
+                "--click-role" => {
+                    let (role, name) = a11y::parse_target(&value)?;
+                    Action::ClickRole(role, name)
+                }
                 "--real-click" => Action::RealClick(value),
                 "--hover" => Action::Hover(value),
                 "--select" => {
@@ -228,6 +235,8 @@ fn press(tab: &mut Tab, key: &str) -> Result<()> {
     } else {
         key
     };
+    // One from an earlier action may still be open.
+    let _ = tab.settle_dialogs();
     let down = tab.call(
         "Input.dispatchKeyEvent",
         json!({"type":"keyDown", "key":actual, "code":code, "windowsVirtualKeyCode":virtual_key, "text":event_text}),
@@ -240,32 +249,69 @@ fn press(tab: &mut Tab, key: &str) -> Result<()> {
             Ok(_) => Ok(()),
         };
     }
-    let typed = if down.is_ok() && character {
-        tab.call(
+    let mut dialog = dialog_at_reply(tab, &down);
+    let typed = if down.is_ok() && dialog.is_none() && character {
+        let typed = tab.call(
             "Input.dispatchKeyEvent",
             json!({"type":"char", "key":actual, "code":code, "windowsVirtualKeyCode":virtual_key, "text":actual}),
-        )
+        );
+        dialog = dialog_at_reply(tab, &typed);
+        typed
     } else {
         Ok(Value::Null)
     };
-    if down.is_err() || typed.is_err() {
-        // The page ignores input while a dialog is open, for example one that the key
-        // opened.
-        let _ = tab.with_grace(RELEASE_GRACE, Tab::catch_up);
-    }
+    // The page ignores input while a dialog is open, for example one that the key opened
+    // later. So the release waits for open dialogs.
+    let closed = tab.with_grace(RELEASE_GRACE, Tab::catch_up);
     // Sent in any case, also after the deadline, so that the key is not left down. It is
     // never sent twice: the page could take that for another key.
     let up = tab.with_grace(Duration::ZERO, |tab| {
-        tab.call(
+        tab.release(
             "Input.dispatchKeyEvent",
             json!({"type":"keyUp", "key":actual, "code":code, "windowsVirtualKeyCode":virtual_key}),
         )
     });
+    let held = dialog_at_reply(tab, &up);
     let when = " after its input was sent, which can still take effect";
-    match down.and(typed).and(up) {
+    match down.and(typed).and(closed).and(up) {
         Err(e) => Err(step_failed(tab, "--press", shown, when, e)),
-        Ok(_) => Ok(()),
+        Ok(_) => check_taken("--press", shown, dialog, held, "key"),
     }
+}
+
+/// The kind of the dialog that was open when the browser sent `reply`, the result of the
+/// last call, which was an input. If there is one, the page may have ignored the input:
+/// while a dialog is open, the browser drops input and replies at once. If the input opens
+/// the dialog itself, the reply comes only after the dialog was closed. The reply to input
+/// that the page did get can also come after another dialog opens, so this never proves
+/// that the input was ignored, and nothing is sent again because of it.
+fn dialog_at_reply<T>(tab: &Tab, reply: &Result<T>) -> Option<&'static str> {
+    tab.dialog().filter(|_| reply.is_ok())
+}
+
+/// Fail if the page may have ignored a part of an action. `input` and `release` are the
+/// results of `dialog_at_reply` for the input before the release of `what`, and for it.
+fn check_taken(
+    flag: &str,
+    selector: &str,
+    input: Option<&str>,
+    release: Option<&str>,
+    what: &str,
+) -> Result<()> {
+    let Some(kind) = input.or(release) else {
+        return Ok(());
+    };
+    let more = match release {
+        Some(_) => format!(", and the {what} can still be down"),
+        None => String::new(),
+    };
+    Err(because(
+        "refused",
+        failed(format!(
+            "{flag} {selector}: a dialog ({kind}) was open, so the page may have ignored \
+             the input{more}"
+        )),
+    ))
 }
 
 /// The steps of `--click` and `--fill`. `script(false)` changes nothing and returns
@@ -483,6 +529,7 @@ fn read_sections(
     for action in options.actions {
         match action {
             Action::Click(selector) => click(tab, selector)?,
+            Action::ClickRole(role, name) => click_role::run(tab, role, name)?,
             Action::RealClick(selector) => pointer::click(tab, selector)?,
             Action::Hover(selector) => pointer::hover(tab, selector)?,
             Action::Select(selector, option) => select(tab, selector, option)?,
@@ -705,10 +752,7 @@ fn console_line(event: &Value, redact: bool) -> Option<String> {
         None => location(url, line),
     };
     let message = |text: String| {
-        if redact && text.len() > MAX_REDACTED {
-            // Only its start would be printed, but a part could end inside a login.
-            format!("({} characters, too long to redact)", text.chars().count())
-        } else if redact {
+        if redact {
             network::redact_text(&text)
         } else {
             text
@@ -1180,17 +1224,22 @@ return{state:'covered',by:get('Element','localName')(cover)+(id?'#'+id:name?'.'+
             let when = " before the click was sent";
             return pressed.map_err(|e| step_failed(tab, flag, selector, when, e));
         }
+        let dialog = dialog_at_reply(tab, &pressed);
         // The page can ignore input while a dialog is open, for example one that the press
         // opened. So the release waits for the reply to the press and for open dialogs. It
         // is sent in any case, but never twice: if the first one did arrive after all, a
         // second one could be another click.
         let closed = tab.with_grace(RELEASE_GRACE, Tab::catch_up);
-        let released = tab.with_grace(RELEASE_GRACE, |tab| mouse(tab, "mouseReleased", point, 0));
+        let released = tab.with_grace(RELEASE_GRACE, |tab| {
+            let event = mouse_event("mouseReleased", point, 0);
+            tab.release("Input.dispatchMouseEvent", event)
+        });
+        let held = dialog_at_reply(tab, &released);
         let when = " after its input was sent, which can still take effect";
-        pressed
-            .and(closed)
-            .and(released)
-            .map_err(|e| step_failed(tab, flag, selector, when, e))
+        match pressed.and(closed).and(released) {
+            Err(e) => Err(step_failed(tab, flag, selector, when, e)),
+            Ok(_) => check_taken(flag, selector, dialog, held, "mouse button"),
+        }
     }
 
     pub fn hover(tab: &mut Tab, selector: &str) -> Result<()> {
@@ -1228,11 +1277,18 @@ return{state:'covered',by:get('Element','localName')(cover)+(id?'#'+id:name?'.'+
                 &script,
                 |previous, seen| seen["there"] == true || previous == seen,
             )?;
+            if tab.dialog().is_some() {
+                // The page would ignore the input. Wait, then check again.
+                let _ = tab.settle_dialogs();
+                continue;
+            }
             if let Some(point) = at.filter(|_| seen["there"] == true) {
                 return Ok(point);
             }
             let point = [0usize, 1].map(|axis| seen["point"][axis].as_f64().unwrap_or(0.0));
-            if let Err(e) = mouse(tab, "mouseMoved", point, 0) {
+            let moved = mouse(tab, "mouseMoved", point, 0);
+            let dialog = dialog_at_reply(tab, &moved);
+            if let Err(e) = moved {
                 let when = match (click, tab.call_sent()) {
                     (true, _) => " before the click was sent",
                     (false, true) => " after its input was sent, which can still take effect",
@@ -1241,11 +1297,13 @@ return{state:'covered',by:get('Element','localName')(cover)+(id?'#'+id:name?'.'+
                 return Err(step_failed(tab, flag, selector, when, e));
             }
             if !click {
+                check_taken(flag, selector, dialog, None, "")?;
                 return Ok(point);
             }
             // Let handlers and the re-render they start run before the next check.
             tab.pause(50)?;
-            at = Some(point);
+            // A move that the page may have ignored is made again: nothing is pressed yet.
+            at = dialog.is_none().then_some(point);
         }
     }
 }
@@ -1357,13 +1415,28 @@ return problem"#;
             quoted[0], quoted[1]
         );
         let name = |index: &Value| selectors[usize::from(index == 1)];
-        let mut missing = String::new();
+        // What the last check that was answered found.
+        let mut last = None;
         let mut found_at = None;
         loop {
             let seen = match tab.eval(script.clone()) {
                 Ok(seen) => seen,
-                // As for `--click`: the deadline can pass inside the call.
-                Err(_) if Instant::now() >= tab.deadline => json!({"late": true}),
+                Err(e) if e.reason.is_some() => return Err(e),
+                // The script ran, so this is an answer, also after the deadline.
+                Err(e) if e.message.starts_with("page script failed: ") => return Err(e),
+                // As for `--click`: the deadline can pass before this check is sent or
+                // answered. What an earlier one found still counts.
+                Err(_) if Instant::now() >= tab.deadline => match last.take() {
+                    Some(seen) => seen,
+                    None => {
+                        let both = selectors.join(" ");
+                        return Err(if tab.call_sent() {
+                            no_answer(tab, "--drag", &both, "")
+                        } else {
+                            too_late(tab, "--drag", &both, " before the drag was sent")
+                        });
+                    }
+                },
                 Err(e) => return Err(e),
             };
             if let Some(index) = seen.get("invalid") {
@@ -1374,9 +1447,18 @@ return problem"#;
                 ));
             }
             if let Some(index) = seen.get("missing") {
-                missing = format!("{} ", name(index));
+                if Instant::now() >= tab.deadline {
+                    return Err(because(
+                        "not_found",
+                        failed(format!(
+                            "{label}: no element matched {} within {}s",
+                            name(index),
+                            tab.timeout.as_secs()
+                        )),
+                    ));
+                }
                 found_at = None;
-            } else if seen.get("late").is_none() {
+            } else {
                 if let Some(points) = seen.get("points") {
                     let at = |i: usize, axis: usize| points[i][axis].as_f64().unwrap_or(0.0);
                     return Ok([[at(0, 0), at(0, 1)], [at(1, 0), at(1, 1)]]);
@@ -1400,15 +1482,7 @@ return problem"#;
                     return Err(because(reason, failed(format!("{label}: {problem}"))));
                 }
             }
-            if Instant::now() >= tab.deadline {
-                return Err(because(
-                    "not_found",
-                    failed(format!(
-                        "{label}: no element matched {missing}within {}s",
-                        tab.timeout.as_secs()
-                    )),
-                ));
-            }
+            last = Some(seen);
             std::thread::sleep(Duration::from_millis(50));
         }
     }
@@ -1431,6 +1505,9 @@ return problem"#;
         tab.call("Input.setInterceptDrags", json!({"enabled": true}))?;
         held.at = start;
         mouse(tab, "mouseMoved", start, 0)?;
+        // Nothing is pressed yet, so these are from an earlier drag. Its last input came
+        // before this move, which the page has answered, so no more of them can follow.
+        tab.drop_events("Input.dragIntercepted");
         let pressed = mouse(tab, "mousePressed", start, 1);
         // Not if the deadline has just passed: a release without a press could be a click.
         held.pressed = tab.call_sent();
@@ -1559,7 +1636,9 @@ return problem"#;
             result = result.and(drag_event(tab, "dragCancel", held.at, &data));
         }
         if held.pressed && !held.released {
-            result = result.and(mouse(tab, "mouseReleased", held.at, 0));
+            let event = mouse_event("mouseReleased", held.at, 0);
+            let released = tab.release("Input.dispatchMouseEvent", event);
+            result = result.and(released.map(|_| ()));
         }
         if held.intercepting {
             let off = tab.call("Input.setInterceptDrags", json!({"enabled": false}));
@@ -1567,7 +1646,348 @@ return problem"#;
         }
         // Closing one dialog can let a script open the next.
         let _ = tab.settle_dialogs();
+        if tab.dialog().is_none() {
+            // The release, if it had to wait. It can be a click that opens a dialog.
+            result = result.and(tab.send_held());
+            let _ = tab.settle_dialogs();
+        }
         result
+    }
+}
+
+/// `--click-role ROLE=NAME`: `--click` for the only node with this role and name.
+mod click_role {
+    use super::*;
+
+    const FLAG: &str = "--click-role";
+    const BEFORE: &str = " before the click was sent";
+    const AFTER: &str = " after its script was sent, which can still take effect";
+    /// Like the script of `--click`. Only `ok` means that it can have changed something.
+    const CLICK: &str = "function(){if(!this.isConnected)return 'missing';\
+        if(typeof this.click!=='function')return 'no-click';\
+        this.scrollIntoView({block:'nearest'});this.focus();this.click();return 'ok'}";
+
+    pub fn run(tab: &mut Tab, role: &str, name: &str) -> Result<()> {
+        let target = a11y::show_target(role, name);
+        // Why there is nothing to click yet, as for `unusable`; null if that is not known.
+        let mut problem = Value::Null;
+        // Since when the browser has refused the checks.
+        let mut since: Option<Instant> = None;
+        loop {
+            let started = Instant::now();
+            match look(tab, &target, role, name, &mut problem) {
+                Ok(object) => {
+                    since = None;
+                    if let Some(object) = object {
+                        if click(tab, &target, &object)? {
+                            return Ok(());
+                        }
+                        problem = replaced();
+                    }
+                }
+                Err(e) if e.reason.is_some() => return Err(e),
+                Err(e) if Instant::now() >= tab.deadline => {
+                    let dialog = tab.dialog().is_some() || tab.dialog_during_call();
+                    return Err(if problem.is_null() || dialog {
+                        step_failed(tab, FLAG, &target, BEFORE, e)
+                    } else {
+                        unusable(tab, FLAG, &target, &problem)
+                    });
+                }
+                // The node was replaced, so it has until the deadline.
+                Err(e) if e.message.starts_with("DOM.") => problem = replaced(),
+                // An error from the browser starts with the method: the page was just
+                // replaced.
+                Err(e)
+                    if ["Accessibility.", "Page.", "Runtime."]
+                        .iter()
+                        .any(|d| e.message.starts_with(d)) =>
+                {
+                    problem = json!({"state": "lost", "why": e.message});
+                    if since.get_or_insert_with(Instant::now).elapsed() >= SETTLE {
+                        return Err(unusable(tab, FLAG, &target, &problem));
+                    }
+                }
+                Err(e) => return Err(e),
+            }
+            if Instant::now() >= tab.deadline {
+                return Err(unusable(tab, FLAG, &target, &problem));
+            }
+            // The tree of a large page takes long, and the page needs time for itself.
+            let rest = started.elapsed().as_millis().clamp(50, 1000);
+            tab.pause(rest as u64)?;
+        }
+    }
+
+    fn replaced() -> Value {
+        json!({"state": "lost", "why": "the element was replaced"})
+    }
+
+    /// The id of the only match's DOM object. Without one, `problem` says why. Changes
+    /// nothing.
+    fn look(
+        tab: &mut Tab,
+        target: &str,
+        role: &str,
+        name: &str,
+        problem: &mut Value,
+    ) -> Result<Option<String>> {
+        // Only the answer to a script shows that no older dialog blocks the page.
+        tab.eval("0".into())?;
+        let page = main_frame(tab)?["loaderId"].clone();
+        let (found, total) = a11y::matches(tab, role, name)?;
+        let [only] = &found[..] else {
+            if total == 0 {
+                *problem = json!({"state": "missing"});
+                return Ok(None);
+            }
+            return Err(several(tab, target, &found, total));
+        };
+        *problem = Value::Null;
+        let refused = || {
+            because(
+                "refused",
+                failed(format!(
+                    "{FLAG} {target}: the match is not an element (use --click CSS)"
+                )),
+            )
+        };
+        let id = only.dom_id.ok_or_else(refused)?;
+        let query = json!({"backendNodeId": id});
+        let described = tab.call("DOM.describeNode", query.clone())?;
+        let resolved = tab.call("DOM.resolveNode", query)?;
+        // In a new page, the id can mean another node. The id of a DOM object cannot.
+        if main_frame(tab)?["loaderId"] != page {
+            *problem = replaced();
+            return Ok(None);
+        }
+        let node = &described["node"];
+        // Text, the page itself, or content from CSS.
+        if node["nodeType"] != 1 || node.get("pseudoType").is_some() {
+            return Err(refused());
+        }
+        let object = resolved["object"]["objectId"].as_str().map(str::to_owned);
+        if object.is_none() {
+            *problem = replaced();
+        }
+        Ok(object)
+    }
+
+    /// Whether the element was clicked. If not, it is no longer in the page, and nothing was
+    /// changed. After an error, the click must not be sent again.
+    fn click(tab: &mut Tab, target: &str, object: &str) -> Result<bool> {
+        let clicked = tab.call(
+            "Runtime.callFunctionOn",
+            json!({"objectId": object, "functionDeclaration": CLICK, "returnByValue": true}),
+        );
+        let answer = match clicked {
+            Ok(answer) => answer,
+            Err(e) => {
+                let when = if tab.call_sent() { AFTER } else { BEFORE };
+                return Err(step_failed(tab, FLAG, target, when, e));
+            }
+        };
+        let (reason, problem) = match answer["result"]["value"].as_str() {
+            _ if answer.get("exceptionDetails").is_some() => {
+                let exception = &answer["exceptionDetails"];
+                let text = exception["exception"]["description"]
+                    .as_str()
+                    .or(exception["text"].as_str())
+                    .unwrap_or("exception");
+                ("browser", format!("failed{AFTER}: {text}"))
+            }
+            Some("ok") => return Ok(true),
+            Some("missing") => return Ok(false),
+            Some("no-click") => (
+                "refused",
+                "the element has no click() (use --real-click CSS)".into(),
+            ),
+            _ => (
+                "browser",
+                format!("failed{AFTER}: unexpected answer from the page"),
+            ),
+        };
+        Err(because(
+            reason,
+            failed(format!("{FLAG} {target}: {problem}")),
+        ))
+    }
+
+    fn several(tab: &mut Tab, target: &str, found: &[a11y::Match], total: usize) -> Error {
+        let mut message =
+            format!("{FLAG} {target}: {total} matches, nothing was clicked (use --click CSS)");
+        for one in found {
+            message.push_str(&format!("\n  {}", a11y::describe(tab, one)));
+        }
+        if total > found.len() {
+            message.push_str(&format!("\n  (+{} more)", total - found.len()));
+        }
+        because("multiple_matches", failed(message))
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        use crate::capture::tests::{all_calls, fake_tab, result};
+
+        fn tree(names: &[&str]) -> Value {
+            let ids: Vec<String> = (2..).take(names.len()).map(|id| id.to_string()).collect();
+            let mut nodes = vec![json!({"nodeId": "1", "role": {"value": "RootWebArea"},
+                "name": {"value": "Page"}, "childIds": ids, "backendDOMNodeId": 1})];
+            for (id, name) in (2..).zip(names) {
+                nodes.push(json!({"nodeId": id.to_string(), "parentId": "1",
+                    "role": {"value": "button"}, "name": {"value": name},
+                    "backendDOMNodeId": id}));
+            }
+            json!({ "nodes": nodes })
+        }
+
+        /// Run the action in a browser that answers as `special` says, if it does. Returns
+        /// the result and the methods that were called.
+        fn act(
+            seconds: u64,
+            mut special: impl FnMut(&str, &Value) -> Option<Vec<Value>> + Send + 'static,
+        ) -> (Result<()>, Vec<String>) {
+            let timeout = Duration::from_secs(seconds);
+            let (mut tab, calls) = fake_tab(timeout, OnDialog::Dismiss, move |call| {
+                let method = call["method"].as_str().unwrap();
+                special(method, call).unwrap_or_else(|| {
+                    let plain = match method {
+                        "Accessibility.getFullAXTree" => tree(&["Save", "Other"]),
+                        "DOM.describeNode" => json!({"node": {"nodeType": 1,
+                            "nodeName": "BUTTON", "attributes": ["class", "main x"]}}),
+                        "DOM.resolveNode" => json!({"object": {"objectId": "O"}}),
+                        "Runtime.callFunctionOn" => json!({"result": {"value": "ok"}}),
+                        _ => json!({}),
+                    };
+                    vec![result(call, plain)]
+                })
+            });
+            let done = run(&mut tab, "button", "Save");
+            let calls = all_calls(tab, calls);
+            let methods = calls.iter().map(|call| call["method"].as_str().unwrap());
+            (done, methods.map(str::to_owned).collect())
+        }
+
+        fn count(methods: &[String], wanted: &str) -> usize {
+            methods.iter().filter(|method| *method == wanted).count()
+        }
+
+        #[test]
+        fn the_action_keeps_its_place() {
+            let args = [
+                "--click-role=link=a=b",
+                "--click",
+                "#a",
+                "--click-role",
+                "tab=",
+            ];
+            let actions = actions_from_args(args.iter().map(|arg| arg.to_string())).unwrap();
+            let [Action::ClickRole(link, name), Action::Click(_), Action::ClickRole(tab, none)] =
+                &actions[..]
+            else {
+                panic!("{} actions", actions.len());
+            };
+            assert_eq!([link, name, tab, none], ["link", "a=b", "tab", ""]);
+            let args = ["--click-role", "button"].map(str::to_owned);
+            let error = actions_from_args(args.into_iter()).err();
+            assert_eq!(error.map(|e| e.code), Some(2));
+        }
+
+        #[test]
+        fn a_click_without_a_clear_answer_is_sent_once() {
+            let (done, methods) = act(20, |_, _| None);
+            done.unwrap();
+            assert_eq!(count(&methods, "Runtime.callFunctionOn"), 1);
+
+            let silent = "timed out after 3s after its script was sent, which can still take \
+                effect: the page did not answer (raise --timeout)";
+            let no = "failed after its script was sent, which can still take effect: \
+                Runtime.callFunctionOn: no";
+            for (answers, problem) in [(false, silent), (true, no)] {
+                let (done, methods) = act(3, move |method, call| {
+                    let refused = json!({"id": call["id"], "error": {"message": "no"}});
+                    let replies = if answers { vec![refused] } else { Vec::new() };
+                    (method == "Runtime.callFunctionOn").then_some(replies)
+                });
+                let error = done.unwrap_err();
+                let expected = format!("--click-role button=Save: {problem}");
+                assert_eq!((error.code, error.message), (1, expected));
+                assert_eq!(count(&methods, "Runtime.callFunctionOn"), 1);
+            }
+        }
+
+        #[test]
+        fn a_replaced_node_or_page_is_looked_up_again() {
+            let (mut resolved, mut clicked, mut frames) = (0, 0, 0);
+            let (done, methods) = act(20, move |method, call| match method {
+                "DOM.resolveNode" => {
+                    resolved += 1;
+                    let gone = json!({"id": call["id"], "error": {"message": "no node"}});
+                    (resolved == 1).then(|| vec![gone])
+                }
+                "Runtime.callFunctionOn" => {
+                    clicked += 1;
+                    let gone = json!({"result": {"value": "missing"}});
+                    (clicked == 1).then(|| vec![result(call, gone)])
+                }
+                "Page.getFrameTree" => {
+                    frames += 1;
+                    // The second check is the only one with a new page after the lookup.
+                    let page = if frames < 3 { "old" } else { "new" };
+                    let frame = json!({"id": "F", "loaderId": page});
+                    Some(vec![result(call, json!({"frameTree": {"frame": frame}}))])
+                }
+                _ => None,
+            });
+            done.unwrap();
+            assert_eq!(count(&methods, "DOM.resolveNode"), 4);
+            assert_eq!(count(&methods, "Runtime.callFunctionOn"), 2);
+        }
+
+        #[test]
+        fn nothing_is_clicked_unless_one_element_matches() {
+            let several = "7 matches, nothing was clicked (use --click CSS)".to_owned()
+                + &"\n  button.main".repeat(5)
+                + "\n  (+2 more)";
+            let not_element = "the match is not an element (use --click CSS)";
+            for (names, node_type, problem, reason) in [
+                (vec!["Save"; 7], 1, several.as_str(), "multiple_matches"),
+                (vec!["Save"], 3, not_element, "refused"),
+                (
+                    vec!["Save as"],
+                    1,
+                    "no element matched within 2s",
+                    "not_found",
+                ),
+            ] {
+                let (done, methods) = act(2, move |method, call| {
+                    let reply = match method {
+                        "Accessibility.getFullAXTree" => tree(&names),
+                        "DOM.describeNode" if node_type != 1 => {
+                            json!({"node": {"nodeType": node_type}})
+                        }
+                        _ => return None,
+                    };
+                    Some(vec![result(call, reply)])
+                });
+                let error = done.unwrap_err();
+                assert_eq!(
+                    error.message,
+                    format!("--click-role button=Save: {problem}")
+                );
+                assert_eq!((error.code, error.reason), (1, Some(reason)));
+                assert_eq!(count(&methods, "Runtime.callFunctionOn"), 0);
+            }
+            let (done, _) = act(2, |method, _| {
+                (method == "Accessibility.getFullAXTree").then(Vec::new)
+            });
+            assert_eq!(
+                done.unwrap_err().message,
+                "--click-role button=Save: timed out after 2s before the click was sent: \
+                 the page did not answer (raise --timeout)"
+            );
+        }
     }
 }
 
@@ -1588,6 +2008,9 @@ mod a11y {
     const MAX_INDENT: usize = 40;
     /// Elements outside the tree that are searched for parts that are in it.
     const MAX_OUTSIDE: usize = 500;
+    /// Matches that `--click-role` lists if there are several; at least 2.
+    const MAX_MATCHES: usize = 5;
+    const TOO_LARGE: &str = "--a11y: the accessibility tree is too large: narrow with --a11y=CSS";
     /// What browsers show for each character of a masked field (`-webkit-text-security`:
     /// disc, which password fields use, circle and square).
     const MASKS: [char; 3] = ['•', '◦', '■'];
@@ -1681,7 +2104,10 @@ mod a11y {
         tab.allow_large_replies();
         let mut complete = true;
         let groups = match selector {
-            None => vec![nodes(tab, "Accessibility.getFullAXTree", json!({}))?],
+            None => {
+                let method = "Accessibility.getFullAXTree";
+                vec![nodes(tab, method, json!({}), TOO_LARGE)?]
+            }
             Some(selector) => {
                 let groups;
                 (groups, complete) = subtree(tab, selector)?;
@@ -1707,13 +2133,13 @@ mod a11y {
         Ok(section)
     }
 
-    fn nodes(tab: &mut Tab, method: &str, params: Value) -> Result<Vec<Node>> {
+    /// `too_large` is the error for a reply that is too large.
+    fn nodes(tab: &mut Tab, method: &str, params: Value, too_large: &str) -> Result<Vec<Node>> {
         match tab.call_as::<Tree>(method, params) {
             Ok(tree) => Ok(tree.nodes),
-            Err(e) if e.message.contains("Space limit exceeded") => Err(because(
-                "browser",
-                failed("--a11y: the accessibility tree is too large: narrow with --a11y=CSS"),
-            )),
+            Err(e) if e.message.contains("Space limit exceeded") => {
+                Err(because("browser", failed(too_large)))
+            }
             Err(e) => Err(e),
         }
     }
@@ -1748,7 +2174,7 @@ mod a11y {
         let mut outside = 0;
         while let Some(id) = waiting.pop() {
             let query = json!({"backendNodeId": id});
-            let tree = nodes(tab, "Accessibility.queryAXTree", query)?;
+            let tree = nodes(tab, "Accessibility.queryAXTree", query, TOO_LARGE)?;
             if !tree.is_empty() {
                 groups.push(tree);
                 continue;
@@ -1818,9 +2244,13 @@ mod a11y {
                 || has("autocomplete", &["current-password", "new-password"]))
     }
 
-    /// Text on one line. A run of mask characters is a masked value, so its length and
-    /// the character are hidden too.
     fn text(raw: &str) -> String {
+        network::clip(&full(raw), TEXT_CHARS)
+    }
+
+    /// Text on one line, not shortened. A run of mask characters is a masked value, so its
+    /// length and the character are hidden too.
+    fn full(raw: &str) -> String {
         let mut out = String::new();
         let mut run = 0;
         for c in raw.chars() {
@@ -1832,7 +2262,7 @@ mod a11y {
                 out.push(c);
             }
         }
-        flat(&out, TEXT_CHARS)
+        flat(&out, usize::MAX)
     }
 
     fn property<'a>(node: &'a Node, name: &str) -> &'a Value {
@@ -1865,6 +2295,30 @@ mod a11y {
         out
     }
 
+    /// A node that is printed, with its shortened texts.
+    struct Entry<'a> {
+        node: &'a Node,
+        depth: usize,
+        role: &'a str,
+        name: &'a str,
+        /// ` value=…`, or nothing.
+        shown: &'a str,
+        /// The value is text, which can be a secret.
+        has_text: bool,
+        /// The value is shown as mask characters.
+        masked: bool,
+        /// There are nodes below it, unless its value is hidden.
+        more: bool,
+    }
+
+    impl Entry<'_> {
+        /// Whether its value and all nodes below it must be hidden. `password` tells that
+        /// for the value of a DOM node.
+        fn is_hidden(&self, password: &mut dyn FnMut(Option<i64>) -> Result<bool>) -> Result<bool> {
+            Ok(self.has_text && (self.masked || password(self.node.dom_id)?))
+        }
+    }
+
     /// The lines of the first `MAX_NODES` nodes and the number of all nodes. `groups` are
     /// separate trees. `password` tells whether the value of a DOM node must be hidden.
     fn render(
@@ -1873,6 +2327,31 @@ mod a11y {
     ) -> Result<(Vec<String>, usize)> {
         let mut lines = Vec::new();
         let mut total = 0;
+        walk(groups, &mut |entry| {
+            total += 1;
+            if total > MAX_NODES {
+                return Ok(false);
+            }
+            let hidden = entry.is_hidden(password)?;
+            let indent = "  ".repeat(entry.depth.min(MAX_INDENT));
+            let mut line = format!("{indent}{}", entry.role);
+            if !entry.name.is_empty() {
+                line.push_str(&format!(" {}", serde_json::to_string(entry.name)?));
+            }
+            line.push_str(if hidden { " value hidden" } else { entry.shown });
+            line.push_str(&states(entry.node));
+            if entry.role == "Iframe" {
+                line.push_str(" (content not shown)");
+            }
+            lines.push(line);
+            Ok(hidden)
+        })?;
+        Ok((lines, total))
+    }
+
+    /// Call `visit` for each node that is printed, in order. If it returns `true`, the
+    /// node's value is hidden, and the nodes below it are skipped.
+    fn walk(groups: &[Vec<Node>], visit: &mut dyn FnMut(&Entry) -> Result<bool>) -> Result<()> {
         for group in groups {
             let by_id: HashMap<&str, &Node> =
                 group.iter().map(|node| (&*node.node_id, node)).collect();
@@ -1925,13 +2404,12 @@ mod a11y {
                 let (mut next_depth, mut next_said) = (depth, said);
                 let plain = matches!(role.as_str(), "generic" | "none") && name.is_empty();
                 if !node.ignored && !plain {
-                    total += 1;
                     let mut value = match &node.value {
                         Value::String(raw) => text(raw),
                         Value::Null => String::new(),
                         value => value.to_string(),
                     };
-                    let mut shown = match &node.value {
+                    let shown = match &node.value {
                         // The text of rich editors is in their children.
                         _ if value.is_empty() || property(node, "editable") == "richtext" => {
                             String::new()
@@ -1939,27 +2417,22 @@ mod a11y {
                         Value::String(_) => format!(" value={}", serde_json::to_string(&value)?),
                         _ => format!(" value={value}"),
                     };
-                    if total <= MAX_NODES {
-                        // Chrome gives the plain value of a field that only CSS masks.
-                        let masked = || below.iter().any(|child| shows_mask(child, &children));
-                        if node.value.is_string()
-                            && !shown.is_empty()
-                            && ((field && masked()) || password(node.dom_id)?)
-                        {
-                            shown = " value hidden".into();
-                            value.clear();
-                            below.clear();
-                        }
-                        let mut line = format!("{}{role}", "  ".repeat(depth.min(MAX_INDENT)));
-                        if !name.is_empty() {
-                            line.push_str(&format!(" {}", serde_json::to_string(&name)?));
-                        }
-                        line.push_str(&shown);
-                        line.push_str(&states(node));
-                        if role == "Iframe" {
-                            line.push_str(" (content not shown)");
-                        }
-                        lines.push(line);
+                    let has_text = node.value.is_string() && !shown.is_empty();
+                    // Chrome gives the plain value of a field that only CSS masks.
+                    let masked = || below.iter().any(|child| shows_mask(child, &children));
+                    let entry = Entry {
+                        node,
+                        depth,
+                        role: &role,
+                        name: &name,
+                        shown: &shown,
+                        has_text,
+                        masked: has_text && field && masked(),
+                        more: below.iter().any(inner),
+                    };
+                    if visit(&entry)? {
+                        value.clear();
+                        below.clear();
                     }
                     next_depth += 1;
                     next_said = Rc::new([name, value]);
@@ -1974,7 +2447,131 @@ mod a11y {
                 );
             }
         }
-        Ok((lines, total))
+        Ok(())
+    }
+
+    /// The printed role and the whole name of a `--click-role` value. As in the lines of
+    /// `--a11y`, the name can be in quotes.
+    pub fn parse_target(value: &str) -> Result<(String, String)> {
+        let (role, name) = value
+            .split_once('=')
+            .ok_or_else(|| input("--click-role expects ROLE=NAME"))?;
+        if role.is_empty() || role.contains(|c: char| c.is_whitespace() || c.is_control()) {
+            return Err(input(
+                "--click-role expects ROLE=NAME, with the role as one word",
+            ));
+        }
+        let name = if name.starts_with('"') {
+            let problem = "--click-role: a quoted name must be exactly as --a11y prints it";
+            serde_json::from_str::<String>(name).map_err(|_| input(problem))?
+        } else {
+            name.to_owned()
+        };
+        let whole = full(&name);
+        // This stands for any hidden text, so it must not match another masked name.
+        if whole.contains("•••") {
+            return Err(input(
+                "--click-role: the name has a masked part (•••), which cannot be matched",
+            ));
+        }
+        if whole.chars().count() == TEXT_CHARS + 1 && whole.ends_with('…') {
+            return Err(input(
+                "--click-role: the name was shortened by --a11y: give the whole name",
+            ));
+        }
+        Ok((role.to_owned(), whole))
+    }
+
+    /// `ROLE=NAME` for messages.
+    pub fn show_target(role: &str, name: &str) -> String {
+        format!("{}={}", flat(role, 40), text(name))
+    }
+
+    /// A printed node with the role and name that `--click-role` looks for.
+    pub struct Match {
+        pub dom_id: Option<i64>,
+        /// Its states, and the closest node around it that has a name.
+        about: String,
+    }
+
+    /// The first `MAX_MATCHES` nodes of the main frame that `--a11y` would print, without
+    /// its limit, with this role and whole name, and how many there are.
+    pub fn matches(tab: &mut Tab, role: &str, name: &str) -> Result<(Vec<Match>, usize)> {
+        tab.allow_large_replies();
+        let too_large = format!(
+            "--click-role {}: the accessibility tree is too large (use --click CSS)",
+            show_target(role, name)
+        );
+        let method = "Accessibility.getFullAXTree";
+        let tree = nodes(tab, method, json!({}), &too_large)?;
+        find(&[tree], role, name, &mut |id| is_password(tab, id))
+    }
+
+    /// `matches` in `groups`; `password` as for `render`. Nothing below a node with a
+    /// hidden value is compared.
+    fn find(
+        groups: &[Vec<Node>],
+        role: &str,
+        name: &str,
+        password: &mut dyn FnMut(Option<i64>) -> Result<bool>,
+    ) -> Result<(Vec<Match>, usize)> {
+        let mut found = Vec::new();
+        let mut total = 0;
+        // The nodes around the current one, outermost first; empty without a name.
+        let mut around: Vec<String> = Vec::new();
+        walk(groups, &mut |entry| {
+            around.truncate(entry.depth);
+            if entry.role == role && full(entry.node.name.as_deref().unwrap_or_default()) == name {
+                total += 1;
+                if found.len() < MAX_MATCHES {
+                    let mut about = states(entry.node);
+                    if let Some(outer) = around.iter().rev().find(|outer| !outer.is_empty()) {
+                        about.push_str(&format!(", in {outer}"));
+                    }
+                    found.push(Match {
+                        dom_id: entry.node.dom_id,
+                        about,
+                    });
+                }
+            }
+            // Everything is in the page itself, so it does not help to choose.
+            let label = if entry.name.is_empty() || entry.role == "RootWebArea" {
+                String::new()
+            } else {
+                let name = serde_json::to_string(&flat(entry.name, 60))?;
+                format!("{} {name}", entry.role)
+            };
+            around.push(label);
+            Ok(entry.more && entry.is_hidden(password)?)
+        })?;
+        Ok((found, total))
+    }
+
+    /// The line for one of several matches: its tag with its id, or else its first class,
+    /// and what else is known about it. Never its value.
+    pub fn describe(tab: &mut Tab, found: &Match) -> String {
+        let query = json!({"backendNodeId": found.dom_id});
+        let tag = match found.dom_id.map(|_| tab.call("DOM.describeNode", query)) {
+            Some(Ok(described)) => tag(&described["node"]),
+            _ => "(no element)".into(),
+        };
+        format!("{tag}{}", found.about)
+    }
+
+    fn tag(node: &Value) -> String {
+        let attributes = node["attributes"].as_array().map_or(&[][..], Vec::as_slice);
+        let first_word = |name: &str| {
+            let mut pairs = attributes.chunks(2);
+            let pair = pairs.find(|pair| pair[0] == name)?;
+            pair.get(1)?.as_str()?.split_ascii_whitespace().next()
+        };
+        let mut tag = node["nodeName"].as_str().unwrap_or_default().to_lowercase();
+        if let Some(id) = first_word("id") {
+            tag.push_str(&format!("#{id}"));
+        } else if let Some(class) = first_word("class") {
+            tag.push_str(&format!(".{class}"));
+        }
+        flat(&tag, 60)
     }
 
     /// Whether the text in a field is shown as mask characters.
@@ -2118,6 +2715,110 @@ mod a11y {
             );
             assert_eq!(total, lines.len());
             assert_eq!(asked, [5, 8]);
+        }
+
+        #[test]
+        fn role_targets_are_read_as_they_are_printed() {
+            let long = "é".repeat(TEXT_CHARS + 30);
+            let with_long = format!("button={long}");
+            for (value, role, name) in [
+                ("button=Save", "button", "Save"),
+                ("button=a=b", "button", "a=b"),
+                ("button=  Save \n as ", "button", "Save as"),
+                (r#"button="A \"b\"""#, "button", "A \"b\""),
+                (r#"button=A \"b"#, "button", r#"A \"b"#),
+                ("slider=", "slider", ""),
+                ("slider=\"\"", "slider", ""),
+                ("button=• item", "button", "• item"),
+                (with_long.as_str(), "button", long.as_str()),
+            ] {
+                let parsed = parse_target(value).unwrap();
+                assert_eq!((&*parsed.0, &*parsed.1), (role, name), "{value}");
+            }
+            let cut = format!("button={}", text(&long));
+            for bad in [
+                "button",
+                "=Save",
+                "button \"a=b\"",
+                " button=Save",
+                "button=\"Save",
+                "button=\"Save\" focused",
+                "button=Pin •••",
+                "button=◦■",
+                cut.as_str(),
+            ] {
+                assert_eq!(parse_target(bad).unwrap_err().code, 2, "{bad}");
+            }
+            assert_eq!(show_target("button", &long), cut);
+        }
+
+        #[test]
+        fn roles_match_only_whole_names_that_are_printed() {
+            let none = || json!({});
+            let long = "x".repeat(TEXT_CHARS + 10);
+            let tree = vec![
+                node(
+                    1,
+                    "RootWebArea",
+                    "Page",
+                    &[2, 3, 4, 6, 8, 9, 10, 12, 14],
+                    none(),
+                ),
+                node(2, "button", " Save\n as ", &[], none()),
+                node(3, "button", "Save", &[], json!({"ignored": true})),
+                node(4, "dialog", "Settings", &[5], none()),
+                node(
+                    5,
+                    "button",
+                    "Save",
+                    &[],
+                    with(Value::Null, &[("disabled", json!(true))]),
+                ),
+                // Neither a hidden value nor anything below it is compared.
+                node(6, "textbox", "Password", &[7], with(json!("SECRET"), &[])),
+                node(7, "StaticText", "SECRET", &[], none()),
+                node(8, "button", &long, &[], none()),
+                node(9, "button", "Pin ••••", &[], none()),
+                // The text repeats the name above it, so it is not printed.
+                node(10, "heading", "Title", &[11], none()),
+                node(11, "StaticText", "Title", &[], none()),
+                node(12, "generic", "", &[13], none()),
+                node(13, "slider", "", &[], none()),
+                node(14, "button", &format!("{long}y"), &[], none()),
+            ];
+            let groups = [tree];
+            let look = |role: &str, name: &str| {
+                let (found, total) =
+                    find(&groups, role, name, &mut |id| Ok(id == Some(6))).unwrap();
+                assert_eq!(found.len(), total);
+                let ids = found.iter().map(|one| one.dom_id.unwrap());
+                ids.collect::<Vec<_>>()
+            };
+            assert_eq!(look("button", "Save as"), [2]);
+            assert_eq!(look("button", "Save"), [5]);
+            assert_eq!(look("textbox", "Password"), [6]);
+            assert_eq!(look("button", &long), [8]);
+            assert_eq!(look("heading", "Title"), [10]);
+            assert_eq!(look("slider", ""), [13]);
+            for (role, name) in [
+                ("StaticText", "SECRET"),
+                ("StaticText", "Title"),
+                ("generic", ""),
+                ("button", "save"),
+                ("button", "Pin"),
+                ("Button", "Save"),
+            ] {
+                assert!(look(role, name).is_empty(), "{role}={name}");
+            }
+            let (found, _) = find(&groups, "button", "Save", &mut |_| Ok(true)).unwrap();
+            assert_eq!(found[0].about, " disabled, in dialog \"Settings\"");
+
+            // More than are printed, but all are counted.
+            let ids: Vec<u64> = (2..7_002).collect();
+            let mut tree = vec![node(1, "main", "", &ids, none())];
+            tree.extend(ids.iter().map(|&id| node(id, "button", "Go", &[], none())));
+            let (found, total) = find(&[tree], "button", "Go", &mut |_| Ok(true)).unwrap();
+            assert_eq!((found.len(), total), (MAX_MATCHES, 7_000));
         }
 
         #[test]
@@ -2344,8 +3045,6 @@ pub(crate) mod network {
                 "(?:AKIA|ASIA)[A-Z0-9]{16}",
                 "xox[abeoprs]-[0-9]{8,}-[A-Za-z0-9-]{8,}",
                 "(?:bot)?[0-9]{6,}:[A-Za-z0-9_-]{35}",
-                // JWT: the header is JSON. The rest can be short, or encrypted.
-                r"eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]*\.[A-Za-z0-9_-]+",
                 // Others, but also names: see below.
                 "(?P<key>sk-[A-Za-z0-9_-]{32,})",
             ];
@@ -2358,7 +3057,55 @@ pub(crate) mod network {
                 let has = |kind: fn(&u8) -> bool| key.as_bytes().iter().any(kind);
                 has(u8::is_ascii_digit) && has(u8::is_ascii_uppercase)
             })
+        }) || has_jwt(text)
+    }
+
+    fn has_jwt(text: &[u8]) -> bool {
+        static HEADER: OnceLock<regex::bytes::Regex> = OnceLock::new();
+        let header = HEADER.get_or_init(|| {
+            regex::bytes::Regex::new(r"(?-u)[A-Za-z0-9_-]+\.").expect("constant regex")
+        });
+        header.find_iter(text).any(|part| {
+            let rest = &text[part.end()..];
+            let fields = rest
+                .iter()
+                .skip_while(|b| b.is_ascii_alphanumeric() || matches!(**b, b'-' | b'_'));
+            if fields.copied().next() != Some(b'.') {
+                return false;
+            }
+            let encoded = &text[part.start()..part.end() - 1];
+            jwt_header(encoded)
+                || encoded.windows(4).enumerate().any(|(at, bytes)| {
+                    matches!(bytes[0], b'-' | b'_')
+                        && &bytes[1..] == b"eyJ"
+                        && jwt_header(&encoded[at + 1..])
+                })
         })
+    }
+
+    fn jwt_header(header: &[u8]) -> bool {
+        if header.len() % 4 == 1 {
+            return false;
+        }
+        let mut decoded = Vec::with_capacity(header.len());
+        let (mut buffer, mut bits) = (0_u16, 0);
+        for &byte in header {
+            let value = match byte {
+                b'A'..=b'Z' => byte - b'A',
+                b'a'..=b'z' => byte - b'a' + 26,
+                b'0'..=b'9' => byte - b'0' + 52,
+                b'-' => 62,
+                b'_' => 63,
+                _ => return false,
+            };
+            buffer = (buffer << 6) | u16::from(value);
+            bits += 6;
+            if bits >= 8 {
+                bits -= 8;
+                decoded.push((buffer >> bits) as u8);
+            }
+        }
+        serde_json::from_slice::<serde_json::Map<String, Value>>(&decoded).is_ok()
     }
 
     /// A URL's path. If there is a URL with a login in it, also an encoded one, all of it
@@ -2379,7 +3126,7 @@ pub(crate) mod network {
         segments.collect()
     }
 
-    /// `text` with `…` for each word that has a percent-encoded URL with a login in it.
+    /// Hide words that decode to a URL with a login or a recognizable token.
     fn redact_encoded(text: &str) -> String {
         if !text.contains('%') {
             return text.to_owned();
@@ -2387,7 +3134,7 @@ pub(crate) mod network {
         let is_end = |c: char| c.is_whitespace() || "\"<>`".contains(c);
         let words = text.split_inclusive(is_end).map(|part| {
             let word = part.trim_end_matches(is_end);
-            if !any_decoded(word, has_login) {
+            if !any_decoded(word, |decoded| has_login(decoded) || has_token(decoded)) {
                 return part.to_owned();
             }
             let bare = word.trim_start_matches(['(', '[', '\'']);
@@ -2403,6 +3150,9 @@ pub(crate) mod network {
     /// not a location. Host and path stay, except for a path with a URL that has a login
     /// and for certain tokens. So another secret in a path segment is shown.
     pub fn redact_url(raw: &str) -> String {
+        if let Some(omitted) = omit_long(raw) {
+            return omitted;
+        }
         // Browsers drop these characters before they parse a URL.
         let raw = raw.trim_start_matches(|c: char| c <= ' ');
         let Some((scheme, rest)) = raw.split_once(':').filter(|(scheme, _)| scheme.len() <= 64)
@@ -2463,7 +3213,7 @@ pub(crate) mod network {
                 continue;
             }
             // A path parameter (`;jsessionid=…`) up to the next segment.
-            let (param, tail) = part.split_at(part.find('/').unwrap_or(part.len()));
+            let (param, tail) = part.split_at(part.find(['/', '\\']).unwrap_or(part.len()));
             out.push(';');
             out.push_str(&if param.contains('=') {
                 pair(param)
@@ -2484,6 +3234,7 @@ pub(crate) mod network {
     fn pair(text: &str) -> String {
         let plain = |name: &str| {
             (1..=40).contains(&name.len())
+                && !has_token(name.as_bytes())
                 && name
                     .bytes()
                     .all(|b| b.is_ascii_alphanumeric() || b"_-.[]$".contains(&b))
@@ -2536,7 +3287,32 @@ pub(crate) mod network {
     /// these characters is in it, the text may be ordinary and the host is not known, so
     /// all of it becomes `…`. The login can also be in a URL inside another one, as in
     /// `?next=URL`, or in one that is percent-encoded.
+    fn omit_long(text: &str) -> Option<String> {
+        (text.len() > super::MAX_REDACTED)
+            .then(|| format!("({} characters, too long to redact)", text.chars().count()))
+    }
+
+    // A final ']' can close an IPv6 host before it closes the surrounding text.
+    fn trim_url_punctuation(url: &str, start: usize) -> &str {
+        let authority = url[start..]
+            .split(['/', '\\', '?', '#'])
+            .next()
+            .unwrap_or_default();
+        let host = authority.rsplit('@').next().unwrap_or_default();
+        let bare = url.trim_end_matches(CLOSING);
+        if let Some(address) = host.strip_prefix('[').and_then(|host| host.split_once(']')) {
+            let closing = start + (authority.len() - host.len()) + address.0.len() + 2;
+            if address.0.parse::<std::net::Ipv6Addr>().is_ok() && closing > bare.len() {
+                return &url[..closing];
+            }
+        }
+        bare
+    }
+
     pub fn redact_text(text: &str) -> String {
+        if let Some(omitted) = omit_long(text) {
+            return omitted;
+        }
         static FOUND: OnceLock<Regex> = OnceLock::new();
         let found = FOUND.get_or_init(|| {
             // Schemes that need no slashes before the host. `ws` also ends ordinary words.
@@ -2574,27 +3350,40 @@ pub(crate) mod network {
                 ")",
                 LOGIN,
                 r#"|[^\s&"'<>`]+)"#,
-                // The slashes of `//user:password@host` (group 3), the userinfo.
+                // The slashes of a URL with userinfo (group 3), then the full URL.
                 "|(",
                 SLASHES,
-                r#")[^\s"<>`/\\?#]+@"#,
+                r#")[^\s"<>`/\\?#]+@[^\s"<>`]*"#,
             ];
             let pattern = pattern.concat().replace('~', r"[\t\n\r]*");
             Regex::new(&pattern).expect("constant regex")
         });
         let safe = found.replace_all(text, |found: &regex::Captures| {
             if let Some(name) = found.get(2) {
-                return format!("{}…", name.as_str());
+                let name = name.as_str();
+                if has_token(name.as_bytes()) {
+                    return format!("{}…", &name[..1]);
+                }
+                return format!("{name}…");
             }
             if let Some(slashes) = found.get(3) {
-                return slashes.as_str().to_owned();
+                let url = &found[0];
+                let bare = trim_url_punctuation(url, slashes.end() - slashes.start());
+                let rest = bare.strip_prefix(slashes.as_str()).unwrap_or_default();
+                let safe = redact_url(&format!("https:{rest}"));
+                let safe = safe.strip_prefix("https://").unwrap_or(&safe);
+                return format!("{}{safe}{}", slashes.as_str(), &url[bare.len()..]);
             }
             let url = &found[0];
-            let bare = url.trim_end_matches(CLOSING);
+            let start = url.find(':').map_or(0, |at| at + 1);
+            let authority = url[start..].trim_start_matches(['/', '\\', '\t', '\n', '\r']);
+            let bare = trim_url_punctuation(url, url.len() - authority.len());
             let safe = if found.get(1).is_none() {
                 redact_url(bare)
             } else if url.starts_with(['/', '\\']) {
-                "//…".into()
+                let rest = url.trim_start_matches(['/', '\\', '\t', '\n', '\r']);
+                let slashes = url[..url.len() - rest.len()].trim_end_matches(['\t', '\n', '\r']);
+                format!("{slashes}…")
             } else {
                 // This port is invalid, so only the scheme is printed.
                 let scheme = url.split(':').next().unwrap_or_default();
@@ -3019,7 +3808,9 @@ pub(crate) mod network {
                 format!("bot123456789:{}", &long[..35]),
                 format!("123456789:{}", &long[..35]),
                 "eyJhbGciOiJIUzI1NiJ9.eyJ4IjoxfQ.sig".into(),
-                format!("eyJ{short}.eyJ{short}.{short}"),
+                "e30.eA.sig".into(),
+                "eyJhbGciOiJub25lIn0.e30.".into(),
+                "eyJlbmMiOiJBMjU2R0NNIn0..a.b.c".into(),
                 format!("sk-proj-{long}"),
             ] {
                 for (raw, safe) in [
@@ -3040,6 +3831,7 @@ pub(crate) mod network {
                 "http://h/ghp_notes.md",
                 "http://h/npm_config",
                 "http://h/eyJhbGciOi.txt",
+                "http://h/eyJxYWJjZGVm.txt.sig",
             ] {
                 assert_eq!(redact_url(same), same);
             }
@@ -3083,9 +3875,39 @@ pub(crate) mod network {
                 ("img data:image/png;base64,SS.", "img data:image/png (2 B)."),
                 ("open blob:http://h/S now", "open blob:… now"),
                 ("nothing: here, a=b", "nothing: here, a=b"),
+                ("(http://[::1])", "(http://[::1])"),
+                ("[http://[::1]]", "[http://[::1]]"),
+                ("(http://[::1]:80/a#secret).", "(http://[::1]:80/a)."),
+                ("(http://[::1]/a).", "(http://[::1]/a)."),
+                (r"(\\u:pw@[::1]\cb?bare#TOKEN)", r"(\\[::1]\cb?…)"),
+                ("//u:pw@h/cb#TOKEN", "//h/cb"),
+                ("// ordinary comment", "// ordinary comment"),
             ] {
                 assert_eq!(redact_text(raw), safe);
             }
+        }
+
+        #[test]
+        fn redaction_bounds_adversarial_input_without_printing_a_prefix() {
+            let limit = super::super::MAX_REDACTED;
+            let text = "http:abc".repeat(limit / "http:abc".len());
+            assert_eq!(text.len(), limit);
+            assert_eq!(redact_text(&text), text);
+            let over = format!("{text}@h");
+            let omitted = format!("({} characters, too long to redact)", limit + 2);
+            assert_eq!(redact_text(&over), omitted);
+            assert_eq!(redact_url(&over), omitted);
+        }
+
+        #[test]
+        fn known_tokens_are_hidden_in_parameter_names_and_encoded_words() {
+            let token = format!("ghp_{}", "a".repeat(36));
+            assert_eq!(redact_url(&format!("http://h/?{token}=1")), "http://h/?…");
+            assert_eq!(redact_text(&format!("/p?{token}=1")), "/p?…");
+            assert_eq!(
+                redact_text(&format!("GET /p/%67{} finished", &token[1..])),
+                "GET … finished"
+            );
         }
 
         /// Each form was checked against `new URL(form, base)` in Edge.
@@ -3200,7 +4022,7 @@ pub(crate) mod network {
                 ("http:S S@h/ x", "http://… x"),
                 ("https:u:1 S@h/ x", "https://… x"),
                 ("//u:S S@h/ x", "//… x"),
-                ("\\\\S S@h/ x", "//… x"),
+                ("\\\\S S@h/ x", "\\\\… x"),
                 // In a URL inside another one.
                 ("to https://h/in?to=https://u:my S@h/ x", "to https://… x"),
                 ("http://h/http://u:my S@h/ x", "http://… x"),
@@ -3623,7 +4445,12 @@ mod tests {
             }
             _ => None,
         });
-        pointer::click(&mut tab, "#a").unwrap();
+        // The reply to the press came while the dialog was open.
+        let error = pointer::click(&mut tab, "#a").unwrap_err();
+        assert_eq!(
+            error.message,
+            "--real-click #a: a dialog (alert) was open, so the page may have ignored the input"
+        );
         assert_eq!(
             steps(&all_calls(tab, calls)),
             [
@@ -3799,7 +4626,7 @@ mod tests {
                 "Space",
                 "keyUp",
                 false,
-                &["keyDown", "char", "keyUp"],
+                &["keyDown", "char", "catch up", "keyUp"],
             ),
         ] {
             let (mut tab, calls) = page_tab(2, move |step, call| {
@@ -3817,7 +4644,10 @@ mod tests {
         }
         let (mut tab, calls) = page_tab(20, |_, _| None);
         press(&mut tab, "Enter").unwrap();
-        assert_eq!(steps(&all_calls(tab, calls)), ["keyDown", "keyUp"]);
+        assert_eq!(
+            steps(&all_calls(tab, calls)),
+            ["keyDown", "catch up", "keyUp"]
+        );
     }
 
     /// A tab for a drag between two elements; `special` as for `page_tab`.
@@ -3872,6 +4702,213 @@ mod tests {
         let (mut tab, calls) = drag_tab(20, |_, _| None);
         drag::run(&mut tab, "#a", "#b", (800, 600)).unwrap();
         assert_eq!(count(&all_calls(tab, calls), "mouseReleased"), 1);
+    }
+
+    /// The reply to input that opens a dialog comes after the dialog was closed.
+    #[test]
+    fn input_that_opens_a_dialog_is_complete() {
+        type Action = fn(&mut Tab) -> Result<()>;
+        let click: Action = |tab| pointer::click(tab, "#a");
+        let hover: Action = |tab| pointer::hover(tab, "#a");
+        let key: Action = |tab| press(tab, "7");
+        for (action, input) in [
+            (click, "mouseMoved"),
+            (click, "mousePressed"),
+            (click, "mouseReleased"),
+            (hover, "mouseMoved"),
+            (key, "keyDown"),
+            (key, "char"),
+            (key, "keyUp"),
+        ] {
+            let mut waiting = None;
+            let (mut tab, calls) = page_tab(20, move |step, call| match step {
+                "check" => Some(vec![still(call)]),
+                "answer" => Some(vec![
+                    closed(false),
+                    result(call, json!({})),
+                    waiting.take().unwrap(),
+                ]),
+                step if step == input => {
+                    waiting = Some(result(call, json!({})));
+                    Some(vec![opening("alert")])
+                }
+                _ => None,
+            });
+            action(&mut tab).unwrap();
+            let steps = steps(&all_calls(tab, calls));
+            let count = steps.iter().filter(|step| *step == input).count();
+            assert_eq!(count, 1, "{steps:?}");
+        }
+    }
+
+    /// The browser drops input while a dialog is open, and replies at once.
+    #[test]
+    fn input_that_may_be_ignored_is_an_error_and_not_repeated() {
+        type Action = fn(&mut Tab) -> Result<()>;
+        let click: Action = |tab| pointer::click(tab, "#a");
+        let hover: Action = |tab| pointer::hover(tab, "#a");
+        let key: Action = |tab| press(tab, "7");
+        let (real, one) = ("--real-click #a", "--press (one character)");
+        let button = ", and the mouse button can still be down";
+        let held = ", and the key can still be down";
+        // The action, its name, the ignored input, the end of the error, the next input.
+        for (action, name, input, more, next) in [
+            (click, real, "mousePressed", "", Some("mouseReleased")),
+            (click, real, "mouseReleased", button, None),
+            (hover, "--hover #a", "mouseMoved", "", None),
+            (key, one, "keyDown", "", Some("keyUp")),
+            (key, one, "char", "", Some("keyUp")),
+            (key, one, "keyUp", held, None),
+        ] {
+            let (mut tab, calls) = page_tab(20, move |step, call| match step {
+                "check" => Some(vec![still(call)]),
+                "answer" => Some(vec![closed(false), result(call, json!({}))]),
+                step if step == input => Some(vec![opening("alert"), result(call, json!({}))]),
+                _ => None,
+            });
+            let error = action(&mut tab).unwrap_err();
+            let problem = "a dialog (alert) was open, so the page may have ignored the input";
+            assert_eq!(error.message, format!("{name}: {problem}{more}"));
+            assert_eq!((error.code, error.reason), (1, Some("refused")));
+            // This closes the dialog.
+            tab.finish_dialogs();
+            let mut steps = steps(&all_calls(tab, calls));
+            steps.retain(|step| !["answer", "catch up"].contains(&step.as_str()));
+            let at = steps.iter().position(|step| step == input).unwrap();
+            let after: Vec<&str> = steps[at + 1..].iter().map(String::as_str).collect();
+            assert_eq!(after, Vec::from_iter(next));
+        }
+    }
+
+    /// Nothing is pressed yet, so the move before a click can be made again.
+    #[test]
+    fn a_click_repeats_a_move_that_may_be_ignored() {
+        let mut moves = 0;
+        let (mut tab, calls) = page_tab(20, move |step, call| match step {
+            "check" => Some(vec![still(call)]),
+            "answer" => Some(vec![closed(false), result(call, json!({}))]),
+            "mouseMoved" => {
+                moves += 1;
+                (moves == 1).then(|| vec![opening("alert"), result(call, json!({}))])
+            }
+            _ => None,
+        });
+        pointer::click(&mut tab, "#a").unwrap();
+        let mut steps = steps(&all_calls(tab, calls));
+        steps.retain(|step| step.starts_with("mouse"));
+        assert_eq!(
+            steps,
+            ["mouseMoved", "mouseMoved", "mousePressed", "mouseReleased"]
+        );
+    }
+
+    /// The dialog closes only during the last step, after the deadline, or never.
+    #[test]
+    fn a_release_waits_for_the_dialog_until_the_last_step() {
+        type Action = fn(&mut Tab) -> Result<()>;
+        let click: Action = |tab| pointer::click(tab, "#a");
+        let key: Action = |tab| press(tab, "Enter");
+        for (action, name, down, up) in [
+            (click, "--real-click #a", "mousePressed", "mouseReleased"),
+            (key, "--press Enter", "keyDown", "keyUp"),
+        ] {
+            for closes in [true, false] {
+                let mut reads = 0;
+                let (mut tab, calls) = page_tab(3, move |step, call| match step {
+                    "check" => Some(vec![still(call)]),
+                    "answer" => Some(Vec::new()),
+                    "catch up" => {
+                        reads += 1;
+                        let reply = result(call, json!({}));
+                        (closes && reads == 2).then(|| vec![closed(false), reply])
+                    }
+                    step if step == down => Some(vec![opening("alert")]),
+                    _ => None,
+                });
+                let error = action(&mut tab).unwrap_err();
+                assert_eq!(
+                    error.message,
+                    format!(
+                        "{name}: timed out after 3s after its input was sent, which can still \
+                         take effect: a dialog (alert) blocks the page"
+                    )
+                );
+                let lines = tab.finish_dialogs();
+                let outcome = if closes { "dismissed" } else { "not answered" };
+                assert_eq!(lines[1], format!("alert: {outcome}"));
+                let steps = steps(&all_calls(tab, calls));
+                let at = steps.iter().position(|step| step == down).unwrap();
+                let expected = [down, "answer", "catch up", "catch up", up];
+                assert_eq!(steps[at..at + expected.len()], expected);
+                let count = steps.iter().filter(|step| *step == up).count();
+                assert_eq!(count, 1, "{steps:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_drag_ignores_the_events_of_an_earlier_one() {
+        let event =
+            |data: &str| json!({"method": "Input.dragIntercepted", "params": {"data": data}});
+        for native in [false, true] {
+            let mut new = native.then(|| event("new"));
+            let (mut tab, calls) = drag_tab(20, move |step, call| {
+                let moved = step == "mouseMoved";
+                let pressed = call["params"]["buttons"] == 1;
+                let sent = if step == "Input.setInterceptDrags" || (moved && !pressed) {
+                    Some(event("old"))
+                } else if moved {
+                    new.take()
+                } else {
+                    None
+                };
+                sent.map(|sent| vec![sent, result(call, json!({}))])
+            });
+            drag::run(&mut tab, "#a", "#b", (800, 600)).unwrap();
+            let calls = all_calls(tab, calls);
+            let sent: Vec<&Value> = calls
+                .iter()
+                .filter(|call| call["method"] == "Input.dispatchDragEvent")
+                .map(|call| &call["params"]["data"])
+                .collect();
+            assert_eq!(sent.len(), if native { 4 } else { 0 });
+            assert!(sent.iter().all(|data| **data == "new"), "{sent:?}");
+        }
+    }
+
+    #[test]
+    fn a_drag_says_at_the_deadline_what_is_known() {
+        let silent = "timed out after 3s: the page did not answer (raise --timeout)";
+        for (answers, problem, reason) in [
+            (Vec::new(), silent, "timeout"),
+            (
+                vec![json!({"missing": 1})],
+                "no element matched #b within 3s",
+                "not_found",
+            ),
+            (
+                vec![json!({"missing": 1}), json!({"covered": 0})],
+                "another element covers #a",
+                "refused",
+            ),
+        ] {
+            let mut answers = answers.into_iter();
+            let (mut tab, calls) = page_tab(3, move |step, call| {
+                let mut answer = || answers.next().map(|seen| value(call, seen));
+                (step == "check").then(|| answer().into_iter().collect())
+            });
+            let error = drag::run(&mut tab, "#a", "#b", (800, 600)).unwrap_err();
+            assert_eq!(error.message, format!("--drag #a #b: {problem}"));
+            assert_eq!((error.code, error.reason), (1, Some(reason)));
+            all_calls(tab, calls);
+        }
+        let (mut tab, calls) = page_tab(0, |_, _| None);
+        let error = drag::run(&mut tab, "#a", "#b", (800, 600)).unwrap_err();
+        assert_eq!(
+            error.message,
+            "--drag #a #b: timed out after 0s before the drag was sent (raise --timeout)"
+        );
+        all_calls(tab, calls);
     }
 
     #[test]
@@ -3933,8 +4970,10 @@ mod tests {
             let pressed = !line.is_empty();
             let (mut tab, calls) = page_tab(20, |step, call| match step {
                 "check" => Some(vec![json!({"id": call["id"], "error": {"message": "no"}})]),
-                "keyDown" => Some(vec![opening("alert"), result(call, json!({}))]),
-                "answer" => Some(vec![closed(false), result(call, json!({}))]),
+                "keyDown" => {
+                    let reply = result(call, json!({}));
+                    Some(vec![opening("alert"), closed(false), reply])
+                }
                 _ => None,
             });
             let options = Options {
@@ -4225,6 +5264,7 @@ mod tests {
                     .into_iter()
                     .map(|action| match action {
                         Action::Click(selector) => format!("click {selector}"),
+                        Action::ClickRole(role, name) => format!("click-role {role} {name}"),
                         Action::RealClick(selector) => format!("real-click {selector}"),
                         Action::Hover(selector) => format!("hover {selector}"),
                         Action::Select(selector, option) => format!("select {selector} {option}"),

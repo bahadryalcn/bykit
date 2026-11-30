@@ -131,9 +131,15 @@ fn capture_streams(
         command.process_group(0);
     }
     keep_own_handles();
+    #[cfg(windows)]
+    let is_run = run.is_some();
+    #[cfg(windows)]
+    let job = run.as_ref().and_then(|_| RunJob::new());
     let mut child = command
         .spawn()
         .map_err(|e| failed(format!("{program}: {e}")))?;
+    #[cfg(windows)]
+    let job = job.filter(|job| job.assign(&child));
     #[cfg_attr(windows, allow(unused_variables))]
     let grace = run.and_then(|(started, grace)| {
         *started = true;
@@ -155,7 +161,12 @@ fn capture_streams(
         }
         if start.elapsed() >= Duration::from_secs(timeout) {
             #[cfg(windows)]
-            let stopped_tree = crate::port::kill_own(child.id());
+            let stopped_tree = if let Some(job) = job.filter(|job| job.terminate()) {
+                job.wait_empty()
+            } else {
+                let stopped = crate::port::kill_own(child.id());
+                stopped && !is_run
+            };
             #[cfg(unix)]
             let stopped_tree = stop_unix_group(child.id(), grace);
             if !stopped_tree {
@@ -172,6 +183,69 @@ fn capture_streams(
             });
         }
         std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+#[cfg(windows)]
+struct RunJob(std::os::windows::io::OwnedHandle);
+
+#[cfg(windows)]
+impl RunJob {
+    fn new() -> Option<Self> {
+        use std::os::windows::io::{FromRawHandle, OwnedHandle};
+        use windows_sys::Win32::System::JobObjects::CreateJobObjectW;
+        // SAFETY: null arguments create an unnamed, non-inheritable job.
+        let handle = unsafe { CreateJobObjectW(std::ptr::null(), std::ptr::null()) };
+        // SAFETY: a non-null result is a new handle owned by this process.
+        (!handle.is_null()).then(|| Self(unsafe { OwnedHandle::from_raw_handle(handle) }))
+    }
+
+    fn assign(&self, child: &std::process::Child) -> bool {
+        use std::os::windows::io::AsRawHandle;
+        use windows_sys::Win32::System::JobObjects::AssignProcessToJobObject;
+        // Stable Command exposes the process handle only after spawn. Preserve
+        // any inherited job and try nesting this job inside it.
+        // SAFETY: both handles are valid for the duration of the call.
+        unsafe { AssignProcessToJobObject(self.0.as_raw_handle(), child.as_raw_handle()) != 0 }
+    }
+
+    fn terminate(&self) -> bool {
+        use std::os::windows::io::AsRawHandle;
+        use windows_sys::Win32::System::JobObjects::TerminateJobObject;
+        // SAFETY: the job handle stays open during the call.
+        unsafe { TerminateJobObject(self.0.as_raw_handle(), 124) != 0 }
+    }
+
+    fn wait_empty(&self) -> bool {
+        use std::os::windows::io::AsRawHandle;
+        use windows_sys::Win32::System::JobObjects::{
+            JobObjectBasicAccountingInformation, QueryInformationJobObject,
+            JOBOBJECT_BASIC_ACCOUNTING_INFORMATION,
+        };
+        let start = Instant::now();
+        loop {
+            let mut info = JOBOBJECT_BASIC_ACCOUNTING_INFORMATION::default();
+            // SAFETY: the writable buffer matches the information class.
+            let queried = unsafe {
+                QueryInformationJobObject(
+                    self.0.as_raw_handle(),
+                    JobObjectBasicAccountingInformation,
+                    std::ptr::from_mut(&mut info).cast(),
+                    std::mem::size_of_val(&info) as u32,
+                    std::ptr::null_mut(),
+                )
+            };
+            if queried == 0 {
+                return false;
+            }
+            if info.ActiveProcesses == 0 {
+                return true;
+            }
+            if start.elapsed() >= Duration::from_secs(1) {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
     }
 }
 
@@ -397,6 +471,33 @@ fn owned_log_directory(path: &Path, forbidden: u32) -> bool {
         .is_ok_and(|meta| meta.is_dir() && meta.uid() == owner && meta.mode() & forbidden == 0)
 }
 
+#[cfg(unix)]
+fn pruning_directory(directory: &Path) -> Option<PathBuf> {
+    use std::os::unix::fs::MetadataExt;
+    if !owned_log_directory(directory, 0o022)
+        || !directory
+            .parent()
+            .is_some_and(|parent| owned_log_directory(parent, 0o022))
+    {
+        return None;
+    }
+    let directory = directory.canonicalize().ok()?;
+    // SAFETY: geteuid has no inputs.
+    let owner = unsafe { libc::geteuid() };
+    for (index, path) in directory.ancestors().enumerate() {
+        let meta = fs::symlink_metadata(path).ok()?;
+        let writable = meta.mode() & 0o022 != 0;
+        // Sticky shared directories such as /tmp protect entries owned by us or root.
+        if !meta.is_dir()
+            || (meta.uid() != owner && (index < 2 || meta.uid() != 0))
+            || (writable && (index < 2 || meta.mode() & 0o1000 == 0))
+        {
+            return None;
+        }
+    }
+    Some(directory)
+}
+
 const RETAINED_LOG_PREFIX: &str = "run-kept-";
 
 fn create_run_log(directory: &Path) -> Result<(fs::File, PathBuf)> {
@@ -440,13 +541,11 @@ fn prune_logs(directory: &Path) {
         return;
     };
     #[cfg(unix)]
-    if !owned_log_directory(directory, 0o022)
-        || !directory
-            .parent()
-            .is_some_and(|p| owned_log_directory(p, 0o022))
-    {
+    let Some(checked_directory) = pruning_directory(directory) else {
         return;
-    }
+    };
+    #[cfg(unix)]
+    let directory = &checked_directory;
     #[cfg(windows)]
     if !std::env::var_os("LOCALAPPDATA").is_some_and(|path| Path::new(&path).is_absolute())
         || [Some(directory), directory.parent()]
@@ -605,6 +704,8 @@ pub fn run(
         }
         return finish(whole, &path, exit, timeout, run_output, SummaryKind::Plain);
     }
+    let json = crate::output::json_flag();
+    let footer = command_footer(&path, &exit, timeout);
     let scanned = if is_gh_log_command(args) {
         Some(scan_log(&path, true)?)
     } else {
@@ -616,7 +717,17 @@ pub fn run(
     if !gh_logs && fs::metadata(&path)?.len() <= RUNNER_LOG_MAX {
         let text = read_log(&path)?;
         let limit = budget.saturating_sub(path.to_string_lossy().len() + 60);
-        if let Some((summary, kind)) = crate::runners::summarize(&text, code, limit) {
+        let mut found = crate::runners::summarize(&text, code, limit);
+        if let Some((summary, _)) = found.as_ref().filter(|_| json) {
+            // Escapes can make it too long. Each character less saves at least one.
+            let room = crate::output::json_room(&footer, budget);
+            let excess = crate::output::json_chars(summary).saturating_sub(room);
+            if excess > 0 {
+                let limit = limit.min(summary.chars().count()).saturating_sub(excess);
+                found = crate::runners::summarize(&text, code, limit);
+            }
+        }
+        if let Some((summary, kind)) = found {
             return finish(summary, &path, exit, timeout, run_output, kind);
         }
     }
@@ -633,7 +744,7 @@ pub fn run(
     // differ only in digits ("case 17 failed", "case 18 failed") are counted, not repeated,
     // except that the first few distinct ones still print as bare lines, so the names of a
     // handful of failing tests are not hidden behind a count.
-    /// Line number, and the number of the hit in that line (see `line_hits`).
+    /// Line number, and the number of the hit in that line (see `LineScan`).
     type At = (usize, usize);
     struct Block {
         lines: Vec<(At, String)>,
@@ -641,23 +752,25 @@ pub fn run(
         similar: usize,
         variants: Vec<(At, String)>,
         section: Option<Rc<LogSection>>,
+        /// Only has hits after the first one of a long line or state.
+        later: bool,
     }
     let mut blocks: [Vec<Block>; 2] = [Vec::new(), Vec::new()];
     let mut seen: [std::collections::HashMap<String, usize>; 2] = Default::default();
     let mut previous: std::collections::VecDeque<(At, String)> = std::collections::VecDeque::new();
-    let mut open: Option<(usize, usize)> = None; // (tier, lines still to follow)
+    let mut open: Option<(usize, usize, usize)> = None; // (tier, block, lines still to follow)
     let mut section: Option<Rc<LogSection>> = None;
     let mut source_key: Option<(String, String)> = None;
     let mut log = open_log(&path)?;
     let mut number = 0;
     let mut long_line = false;
     let mut block_limit_hit = false;
-    while let Some(raw) = next_line(&mut log)? {
+    while let Some(LogLine { start, mut rest }) = next_line(&mut log)? {
         // A process left running can write more after the count.
         if number >= total {
             break;
         }
-        let line = raw.diagnostics();
+        let line = strip_ansi(&start);
         let current_source = source_key
             .as_ref()
             .map(|(job, step)| (job.as_str(), step.as_str()));
@@ -669,7 +782,7 @@ pub fn run(
             (None, line.as_ref())
         };
         long_line = long_line
-            || raw.end.is_some()
+            || rest.is_some()
             || message
                 .split('\r')
                 .any(|state| state.chars().nth(LINE_CHARS).is_some());
@@ -683,78 +796,106 @@ pub fn run(
                 tier.clear();
             }
         }
-        let mut entries;
-        if number < tail_start {
-            entries = line_hits(message, "", source.is_some());
-            if entries.is_empty() {
-                entries.push((None, last_state(message)));
-            }
-        } else {
-            // The last lines print anyway: only a hit that their visible part lacks is added,
-            // without context.
-            let visible: String = raw.start.chars().take(TAIL_CHARS).collect();
+        // The last lines print anyway: only a hit that their visible part lacks is added,
+        // without context.
+        let mut shown = String::new();
+        if number >= tail_start {
+            let visible: String = start.chars().take(TAIL_CHARS).collect();
             let stripped = strip_ansi(&visible);
-            let shown = if let Some((job, step)) = source {
+            let text = if let Some((job, step)) = source {
                 gh_row(&stripped, source)
                     .filter(|(j, s, _)| (*j, *s) == (job, step))
                     .map_or("", |(_, _, text)| text)
             } else {
                 stripped.as_ref()
             };
-            entries = line_hits(message, shown, source.is_some());
+            shown = text.to_owned();
             tail.push(visible);
             previous.clear();
             open = None;
         }
-        for (part, (tier, line)) in entries.into_iter().enumerate() {
-            let at = (number, part);
-            if let Some(tier) = tier {
-                let key: String = line.chars().filter(|c| !c.is_ascii_digit()).collect();
-                if let Some(&first) = seen[tier].get(&key) {
-                    let block = &mut blocks[tier][first];
-                    block.similar += 1;
-                    let first_text = block.lines.iter().find(|(i, _)| *i == block.hit);
-                    let new = first_text.is_none_or(|(_, text)| *text != line)
-                        && block.variants.iter().all(|(_, text)| *text != line);
-                    if block.variants.len() < MAX_VARIANTS && new {
-                        block.variants.push((at, line.clone()));
-                    }
-                    open = None;
-                } else if blocks[tier].len() < MAX_BLOCKS {
-                    seen[tier].insert(key, blocks[tier].len());
-                    let mut lines: Vec<(At, String)> = previous.drain(..).collect();
-                    lines.push((at, line.clone()));
-                    blocks[tier].push(Block {
-                        lines,
-                        hit: at,
-                        similar: 0,
-                        variants: Vec::new(),
-                        section: section.clone(),
-                    });
-                    open = Some((tier, if tier == 0 { 6 } else { 2 }));
-                } else {
-                    block_limit_hit = true;
-                    open = None;
-                }
-            } else if let Some((tier, left)) = open {
-                if let Some(block) = blocks[tier].last_mut() {
-                    block.lines.push((at, line.clone()));
-                }
-                open = (left > 1).then_some((tier, left - 1));
+        let mut scan = LineScan::new(&shown, source.is_some());
+        let mut piece = std::borrow::Cow::Borrowed(message);
+        let mut part = 0;
+        loop {
+            let mut entries = scan.push(&piece, rest.is_none());
+            if rest.is_none() && part == 0 && entries.is_empty() && number < tail_start {
+                entries.push(Entry {
+                    tier: None,
+                    text: last_state(message),
+                    later: false,
+                });
             }
-            // A folded hit stays context for the next distinct hit, so a new error message
-            // keeps the `FAIL …` header above it even when that header was folded.
-            let folded = tier.is_some() && open.is_none();
-            if (tier.is_none() && open.is_none()) || folded {
-                if folded {
+            for entry in entries {
+                let at = (number, part);
+                part += 1;
+                let (tier, line, later) = (entry.tier, entry.text, entry.later);
+                if let Some(tier) = tier {
+                    let key: String = line.chars().filter(|c| !c.is_ascii_digit()).collect();
+                    // Later hits in long lines must not use up the blocks of other lines.
+                    let limit = if later { MAX_BLOCKS / 2 } else { MAX_BLOCKS };
+                    let mut follow = None;
+                    if let Some(&first) = seen[tier].get(&key) {
+                        let block = &mut blocks[tier][first];
+                        block.similar += 1;
+                        block.later &= later;
+                        let first_text = block.lines.iter().find(|(i, _)| *i == block.hit);
+                        let new = first_text.is_none_or(|(_, text)| *text != line)
+                            && block.variants.iter().all(|(_, text)| *text != line);
+                        if block.variants.len() < MAX_VARIANTS && new {
+                            block.variants.push((at, line.clone()));
+                        }
+                    } else if blocks[tier].len() < limit {
+                        let index = blocks[tier].len();
+                        seen[tier].insert(key, index);
+                        let mut lines: Vec<(At, String)> = Vec::new();
+                        if !later {
+                            lines.extend(previous.drain(..));
+                        }
+                        lines.push((at, line.clone()));
+                        blocks[tier].push(Block {
+                            lines,
+                            hit: at,
+                            similar: 0,
+                            variants: Vec::new(),
+                            section: section.clone(),
+                            later,
+                        });
+                        follow = Some((tier, index, if tier == 0 { 6 } else { 2 }));
+                    } else {
+                        block_limit_hit = true;
+                    }
+                    if later {
+                        // The lines around it are context of the first hit.
+                        continue;
+                    }
+                    open = follow;
+                } else if let Some((tier, index, left)) = open {
+                    blocks[tier][index].lines.push((at, line.clone()));
+                    open = (left > 1).then_some((tier, index, left - 1));
+                }
+                // A folded hit stays context for the next distinct hit, so a new error message
+                // keeps the `FAIL …` header above it even when that header was folded.
+                let folded = tier.is_some() && open.is_none();
+                if (tier.is_none() && open.is_none()) || folded {
+                    if folded {
+                        previous.clear();
+                    }
+                    previous.push_back((at, line));
+                    if previous.len() > 2 {
+                        previous.pop_front();
+                    }
+                } else if tier.is_some() {
                     previous.clear();
                 }
-                previous.push_back((at, line));
-                if previous.len() > 2 {
-                    previous.pop_front();
-                }
-            } else if tier.is_some() {
-                previous.clear();
+            }
+            let Some(held) = &mut rest else {
+                break;
+            };
+            let (next, more) = next_piece(&mut log, held)?;
+            piece = strip_ansi(&next).into_owned().into();
+            if !more {
+                rest = None;
             }
         }
         number += 1;
@@ -763,8 +904,27 @@ pub fn run(
         tail.pop();
     }
     let tail_text: String = tail.iter().map(|l| format!("{l}\n")).collect();
-    let limit =
+    let notices = [
+        block_limit_hit.then_some("… diagnostic block limit reached (see full log)\n"),
+        long_line.then_some("… long lines may contain additional hits (see full log)\n"),
+    ];
+    const DROPPED: &str = "… more (see full log)\n";
+    const LAST_LINES: &str = "… last lines:\n";
+    let mut limit =
         budget.saturating_sub(path.to_string_lossy().len() + 180 + tail_text.chars().count());
+    if json {
+        let notices: String = notices.iter().flatten().copied().collect();
+        let end = format!("{DROPPED}{notices}{LAST_LINES}{tail_text}{footer}");
+        limit = limit.min(crate::output::json_room(&end, budget));
+    }
+    // What a line and its line break need in the output.
+    let size = |line: &str| {
+        if json {
+            crate::output::json_chars(line) + 2
+        } else {
+            line.chars().count() + 1
+        }
+    };
     let mut chosen = std::collections::BTreeMap::new();
     let mut headings = std::collections::HashSet::new();
     let mut used = 0;
@@ -792,11 +952,13 @@ pub fn run(
         } else {
             limit
         };
-        for block in list {
+        // Later hits in long lines come last, so they push out no other failure.
+        let first = list.iter().filter(|block| !block.later);
+        for block in first.chain(list.iter().filter(|block| block.later)) {
             let section = block.section.as_deref();
             let heading_cost = section
                 .filter(|s| !headings.contains(&s.first_line))
-                .map_or(0, |s| s.heading.chars().count() + 1);
+                .map_or(0, |s| size(&s.heading));
             let mut lines: Vec<(At, String)> = block
                 .lines
                 .iter()
@@ -805,8 +967,13 @@ pub fn run(
                 .map(|(index, line)| (*index, line_of(block, *index, line)))
                 .collect();
             let cost = |lines: &[(At, String)]| -> usize {
-                let line_cost: usize = lines.iter().map(|(_, l)| l.chars().count() + 1).sum();
-                heading_cost + line_cost
+                let mut cost = heading_cost + lines.iter().map(|(_, l)| size(l)).sum::<usize>();
+                if json && !lines.is_empty() {
+                    // Each run of lines adds at most one gap.
+                    let apart = |pair: &&[(At, String)]| pair[0].0 .0.abs_diff(pair[1].0 .0) > 1;
+                    cost += (1 + lines.windows(2).filter(apart).count()) * size("…");
+                }
+                cost
             };
             if used + cost(&lines) > cap.min(limit) {
                 // A strong hit too big with its context still shows its own line (and its
@@ -857,21 +1024,15 @@ pub fn run(
     }
     let shows_hits = !selected.is_empty();
     if dropped {
-        selected.push_str("… more (see full log)\n");
+        selected.push_str(DROPPED);
     }
-    let notices = [
-        block_limit_hit.then_some("… diagnostic block limit reached (see full log)\n"),
-        long_line.then_some(
-            "… long lines may contain unchecked text or additional hits (see full log)\n",
-        ),
-    ];
     let has_diagnostics = !selected.is_empty();
     // Before the last lines: a small budget keeps the end of the output, with the totals.
     for notice in notices.into_iter().flatten() {
         selected.push_str(notice);
     }
     if shows_hits && !tail_text.is_empty() {
-        selected.push_str("… last lines:\n");
+        selected.push_str(LAST_LINES);
     }
     let kind = if gh_logs {
         SummaryKind::GhLogs
@@ -896,28 +1057,9 @@ fn finish(
         data.summary_kind = kind;
     }
     let Exit {
-        code,
-        timed_out,
-        signal,
-        stopped_tree,
+        code, timed_out, ..
     } = exit;
-    let footer = format!(
-        "log: {}\nexit: {code}{}",
-        crate::files::display(path),
-        if timed_out {
-            let outcome = if stopped_tree {
-                "and was killed"
-            } else {
-                "(processes may still be running)"
-            };
-            format!(" (deadline exceeded)\ntimed out after {timeout}s {outcome}; raise with --timeout N, or start long-running servers in the background and use bykit wait PORT")
-        } else if let Some(signal) = signal {
-            format!(" (signal {signal})")
-        } else {
-            String::new()
-        }
-    );
-    let text = format!("{selected}{footer}");
+    let text = format!("{selected}{}", command_footer(path, &exit, timeout));
     if code == 0 {
         Ok(text)
     } else {
@@ -932,6 +1074,26 @@ fn finish(
             }),
         })
     }
+}
+
+fn command_footer(path: &Path, exit: &Exit, timeout: u64) -> String {
+    let code = exit.code;
+    format!(
+        "log: {}\nexit: {code}{}",
+        crate::files::display(path),
+        if exit.timed_out {
+            let outcome = if exit.stopped_tree {
+                "and was killed"
+            } else {
+                "(processes may still be running)"
+            };
+            format!(" (deadline exceeded)\ntimed out after {timeout}s {outcome}; raise with --timeout N, or start long-running servers in the background and use bykit wait PORT")
+        } else if let Some(signal) = exit.signal {
+            format!(" (signal {signal})")
+        } else {
+            String::new()
+        }
+    )
 }
 
 fn is_gh_log_command(args: &[String]) -> bool {
@@ -1104,6 +1266,9 @@ fn scan_log(path: &Path, check_gh: bool) -> std::io::Result<(usize, bool)> {
         if check_gh && !gh_logs {
             gh_logs = gh_log_line(&strip_ansi(&line.start)).is_some();
         }
+        if line.rest.is_some() {
+            skip_line(&mut log)?;
+        }
         total += 1;
     }
     Ok((total, gh_logs))
@@ -1145,79 +1310,306 @@ fn short_label(label: &str) -> String {
     format!("{head}…{hash:016x}…{}", &label[end.as_str().len()..])
 }
 
+/// The first part of a line.
 struct LogLine {
     start: String,
-    end: Option<String>,
+    /// For `next_piece`, if the line may go on: bytes that were read but are not in `start`.
+    rest: Option<Vec<u8>>,
 }
 
-impl LogLine {
-    fn diagnostics(&self) -> std::borrow::Cow<'_, str> {
-        let start = strip_ansi(&self.start);
-        match &self.end {
-            // Strip the two pieces independently: an escape that starts in the
-            // first piece must never consume the end across the omitted bytes.
-            Some(end) => format!("{start}…\n…{}", strip_ansi(end)).into(),
-            None => start,
-        }
-    }
-}
-
-/// Keep both ends of a long line, with lookbehind to catch escapes split at
-/// the usual suffix boundary. The omitted middle is reported separately.
 fn next_line(log: &mut impl BufRead) -> std::io::Result<Option<LogLine>> {
-    let limit = LINE_PART as u64;
-    let mut start: Vec<u8> = Vec::new();
-    if log.by_ref().take(limit).read_until(b'\n', &mut start)? == 0 {
+    let mut held = Vec::new();
+    let read = read_part(log, &mut held)?;
+    if read == 0 {
         return Ok(None);
     }
-    let mut end: Vec<u8> = Vec::new();
-    let (mut more, mut cut) = (!start.ends_with(b"\n"), false);
-    while more {
-        let read = log.by_ref().take(limit).read_until(b'\n', &mut end)?;
-        more = read > 0 && !end.ends_with(b"\n");
-        if end.len() > LINE_PART + ANSI_LOOKBEHIND {
-            end.drain(..end.len() - LINE_PART - ANSI_LOOKBEHIND);
-            cut = true;
-        }
-    }
-    let last = if end.is_empty() { &mut start } else { &mut end };
-    if last.ends_with(b"\n") {
-        last.pop();
-    }
-    let line = if cut {
-        LogLine {
-            start: String::from_utf8_lossy(&start).into_owned(),
-            end: Some(String::from_utf8_lossy(&end).into_owned()),
-        }
-    } else {
-        start.append(&mut end);
-        LogLine {
-            start: String::from_utf8_lossy(&start).into_owned(),
-            end: None,
-        }
-    };
-    Ok(Some(line))
+    let (start, more) = take_piece(&mut held, read);
+    Ok(Some(LogLine {
+        start,
+        rest: more.then_some(held),
+    }))
 }
 
-/// The hits in a line, as (tier, text to show). Carriage returns separate the states of a line
-/// that a program redraws; each state is read like a line of its own (the `\r` of a CRLF only
-/// adds an empty one), and the same state again in a line is no new hit. Hits that `shown`, the
-/// part of the line that prints anyway, has as well are left out. Both texts have no escapes.
-fn line_hits(line: &str, shown: &str, gh: bool) -> Vec<(Option<usize>, String)> {
-    let hit: fn(&str) -> Option<(usize, usize)> = if gh { gh_hit } else { find_hit };
-    let mut shown = shown.split('\r');
-    let mut seen = std::collections::HashSet::new();
-    let mut hits = Vec::new();
-    for state in line.split(['\r', '\n']) {
-        let visible = shown.next().unwrap_or_default();
-        if let Some((tier, end)) = hit(state) {
-            let printed = hit(visible) == Some((tier, end));
-            if (!printed || (gh && !visible.starts_with(state))) && seen.insert(state) {
-                hits.push((Some(tier), around(state, end)));
-            }
+/// The next part of a line, and whether the line may go on after it.
+fn next_piece(log: &mut impl BufRead, held: &mut Vec<u8>) -> std::io::Result<(String, bool)> {
+    let read = read_part(log, held)?;
+    Ok(take_piece(held, read))
+}
+
+fn skip_line(log: &mut impl BufRead) -> std::io::Result<()> {
+    let mut part = Vec::new();
+    while read_part(log, &mut part)? == LINE_PART && !part.ends_with(b"\n") {
+        part.clear();
+    }
+    Ok(())
+}
+
+fn read_part(log: &mut impl BufRead, part: &mut Vec<u8>) -> std::io::Result<usize> {
+    let limit = LINE_PART as u64;
+    log.by_ref().take(limit).read_until(b'\n', part)
+}
+
+/// Takes the text out of `held`, of which the last `read` bytes are new. A character or escape
+/// sequence that is not complete yet stays there if the line may go on.
+fn take_piece(held: &mut Vec<u8>, read: usize) -> (String, bool) {
+    let ended = held.ends_with(b"\n");
+    if ended {
+        held.pop();
+    }
+    let more = !ended && read == LINE_PART;
+    let end = if more { complete(held) } else { held.len() };
+    let rest = held.split_off(end);
+    let piece = std::mem::replace(held, rest);
+    (String::from_utf8_lossy(&piece).into_owned(), more)
+}
+
+/// Where a character or escape sequence starts that `bytes` has only the first part of, or else
+/// the length. A first part of more than `ESCAPE_MAX` bytes counts as text.
+fn complete(bytes: &[u8]) -> usize {
+    static UNFINISHED: std::sync::OnceLock<regex::bytes::Regex> = std::sync::OnceLock::new();
+    // The first parts of the sequences that `strip_ansi` removes.
+    let unfinished = UNFINISHED.get_or_init(|| {
+        regex::bytes::Regex::new(concat!(
+            r"(?-u)\x1b(?:\[[0-?]*[ -/]*",
+            r"|\][^\x00-\x1f]*\x1b?|[ -/]*)\z",
+        ))
+        .expect("unfinished escape")
+    });
+    let escape = unfinished.find(bytes).map(|found| found.start());
+    if let Some(start) = escape.filter(|start| bytes.len() - start <= ESCAPE_MAX) {
+        return start;
+    }
+    (bytes.len().saturating_sub(3)..bytes.len())
+        .find(|&at| {
+            let length = match bytes[at] {
+                0xc2..=0xdf => 2,
+                0xe0..=0xef => 3,
+                0xf0..=0xf4 => 4,
+                _ => 1,
+            };
+            at + length > bytes.len()
+        })
+        .unwrap_or(bytes.len())
+}
+
+struct Entry {
+    /// Of a hit. `None` is context.
+    tier: Option<usize>,
+    text: String,
+    /// A hit after the first one of its state.
+    later: bool,
+}
+
+/// Finds the hits in a line, of which it gets one part after the other. Carriage returns
+/// separate the states of a line that a program redraws; each state is read like a line of its
+/// own (the `\r` of a CRLF only adds an empty one), and the same state again in a line is no new
+/// hit. A hit that `shown`, the part of the line that prints anyway, has as well is left out.
+/// Both texts have no escapes.
+///
+/// A state that ends while less than `LINE_PART` bytes of it wait is checked as a whole. Of a
+/// longer one, only the end stays in memory. `OVERLAP` bytes before each checked part and after
+/// it are context for its matches and for the text to show.
+struct LineScan<'a> {
+    gh: bool,
+    shown: std::str::Split<'a, char>,
+    /// Hashes of the states with hits.
+    seen: std::collections::HashSet<u64>,
+    /// The end of a state that is not complete yet.
+    waiting: String,
+    state: StateScan,
+}
+
+#[derive(Default)]
+struct StateScan {
+    /// The text to check is not the start of the state.
+    cut: bool,
+    /// No text in this state is a hit.
+    skip: bool,
+    /// Byte up to which the text was checked, and byte up to which a hit's window shows it.
+    checked: usize,
+    covered: usize,
+    /// Whether there was a strong hit, and how many windows show one.
+    strong: bool,
+    windows: usize,
+    /// The first weak hit, for a state without strong ones. Empty if it prints anyway.
+    weak: Option<String>,
+}
+
+impl<'a> LineScan<'a> {
+    fn new(shown: &'a str, gh: bool) -> Self {
+        Self {
+            gh,
+            shown: shown.split('\r'),
+            seen: std::collections::HashSet::new(),
+            waiting: String::new(),
+            state: StateScan::default(),
         }
     }
-    hits
+
+    /// The new hits after one more part of the line.
+    fn push(&mut self, piece: &str, last: bool) -> Vec<Entry> {
+        let mut hits = Vec::new();
+        let mut rest = piece;
+        while let Some((end, next)) = rest.split_once('\r') {
+            self.end_state(end, &mut hits);
+            rest = next;
+        }
+        if last {
+            self.end_state(rest, &mut hits);
+            return hits;
+        }
+        self.waiting.push_str(rest);
+        if self.waiting.len() >= LINE_PART {
+            let mut text = std::mem::take(&mut self.waiting);
+            // So the end of this part never matches as the end of the state.
+            text.push('…');
+            self.check(&text, false, &mut hits);
+            text.pop();
+            let state = &mut self.state;
+            state.cut = true;
+            if !state.skip {
+                let unused = char_start(&text, state.checked - OVERLAP);
+                text.drain(..unused);
+                state.checked -= unused;
+                state.covered = state.covered.saturating_sub(unused);
+                self.waiting = text;
+            }
+        }
+        hits
+    }
+
+    fn end_state(&mut self, end: &str, hits: &mut Vec<Entry>) {
+        if self.waiting.is_empty() && !self.state.cut {
+            self.check(end, true, hits);
+        } else {
+            self.waiting.push_str(end);
+            let text = std::mem::take(&mut self.waiting);
+            self.check(&text, true, hits);
+        }
+        self.state = StateScan::default();
+    }
+
+    /// Checks more of a state. If `text` is not its end, a match in the last `OVERLAP` bytes
+    /// waits for the text after it.
+    fn check(&mut self, text: &str, last: bool, hits: &mut Vec<Entry>) {
+        let state = &mut self.state;
+        if state.skip {
+            return;
+        }
+        let end = if last {
+            text.len()
+        } else {
+            char_start(text, text.len() - OVERLAP)
+        };
+        let mut from = state.checked;
+        if !state.cut {
+            let hit: fn(&str) -> Option<(usize, usize)> = if self.gh { gh_hit } else { find_hit };
+            let visible = self.shown.next().unwrap_or_default();
+            let found = hit(text).filter(|(_, at)| *at <= end);
+            if let Some((tier, at)) = found {
+                let printed = hit(visible) == found && (!self.gh || visible.starts_with(text));
+                if !printed && last && !first_time(&mut self.seen, text) {
+                    return;
+                }
+                let (window, covered) = if printed {
+                    // The visible part can end with a part of an escape.
+                    let same = text.char_indices().zip(visible.chars());
+                    let same = same.take_while(|((_, a), b)| a == b);
+                    let end = same.last().map_or(0, |((at, a), _)| at + a.len_utf8());
+                    (String::new(), end)
+                } else {
+                    around(text, at, false)
+                };
+                if tier == 0 {
+                    state.strong = true;
+                    state.covered = covered;
+                    from = at;
+                    if !printed {
+                        state.windows = 1;
+                        hits.push(Entry {
+                            tier: Some(0),
+                            text: window,
+                            later: false,
+                        });
+                    }
+                } else {
+                    state.weak = Some(window);
+                }
+            } else if !last {
+                let start = text.trim_start();
+                state.skip = passing().is_match(text)
+                    || (self.gh
+                        && (start.starts_with("##[group]") || start.starts_with("##[endgroup]")));
+                if state.skip {
+                    return;
+                }
+            }
+        }
+        if (state.cut || state.strong) && state.covered < text.len() && state.windows < MAX_WINDOWS
+        {
+            for found in strong_hits(text, from) {
+                if found.end() > end || state.windows == MAX_WINDOWS {
+                    break;
+                }
+                from = found.end();
+                if from > state.covered {
+                    let (window, covered) = around(text, from, state.cut);
+                    hits.push(Entry {
+                        tier: Some(0),
+                        text: window,
+                        later: state.strong,
+                    });
+                    state.strong = true;
+                    state.covered = covered;
+                    state.windows += 1;
+                }
+            }
+        }
+        if state.cut && !state.strong && state.weak.is_none() {
+            let found = weak_hit(text, state.checked).filter(|at| *at <= end);
+            state.weak = found.map(|at| around(text, at, true).0);
+        }
+        if last {
+            let weak = state.weak.take().filter(|window| !window.is_empty());
+            if let Some(window) = weak.filter(|_| !state.strong) {
+                hits.push(Entry {
+                    tier: Some(1),
+                    text: window,
+                    later: false,
+                });
+            }
+        } else {
+            state.checked = from.max(char_start(text, end - OVERLAP));
+        }
+    }
+}
+
+/// Whether `state` is not in `seen` yet. Beyond `MAX_STATES`, every state counts as new.
+fn first_time(seen: &mut std::collections::HashSet<u64>, state: &str) -> bool {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    state.hash(&mut hasher);
+    let hash = hasher.finish();
+    if seen.len() < MAX_STATES {
+        seen.insert(hash)
+    } else {
+        !seen.contains(&hash)
+    }
+}
+
+/// The start of the character that byte `at` of `text` is in.
+fn char_start(text: &str, mut at: usize) -> usize {
+    while !text.is_char_boundary(at) {
+        at -= 1;
+    }
+    at
+}
+
+/// The first `count` characters of `text`.
+fn first_chars(text: &str, count: usize) -> &str {
+    text.char_indices()
+        .nth(count)
+        .map_or(text, |(end, _)| &text[..end])
 }
 
 fn gh_hit(line: &str) -> Option<(usize, usize)> {
@@ -1240,26 +1632,28 @@ fn gh_hit(line: &str) -> Option<(usize, usize)> {
     find_hit(line)
 }
 
-/// The part of `text` to show for a hit that ends at byte `end`: the start if the hit is in it,
-/// otherwise the text around the hit, with `…` for what is left out on either side.
-fn around(text: &str, end: usize) -> String {
-    let before = text[..end].chars().count();
-    if before <= LINE_CHARS {
-        return text.chars().take(LINE_CHARS).collect();
+/// The part of `text` to show for a hit that ends at byte `end`: the start if the hit is in it
+/// and `text` is not `cut` there, otherwise the text around the hit, with `…` for what is left
+/// out on either side. Also the byte where that part ends.
+fn around(text: &str, end: usize, cut: bool) -> (String, usize) {
+    let head = first_chars(text, LINE_CHARS);
+    if !cut && end <= head.len() {
+        return (head.to_owned(), head.len());
     }
-    let mut rest = text.chars().skip(before - BEFORE_HIT);
-    let mut window = String::from("…");
-    window.extend(rest.by_ref().take(LINE_CHARS - 2));
-    if rest.next().is_some() {
-        window.push('…');
-    }
-    window
+    let start = text[..end]
+        .char_indices()
+        .rev()
+        .nth(BEFORE_HIT - 1)
+        .map_or(0, |(at, _)| at);
+    let shown = first_chars(&text[start..], LINE_CHARS - 2);
+    let stop = start + shown.len();
+    let more = if stop < text.len() { "…" } else { "" };
+    (format!("…{shown}{more}"), stop)
 }
 
-/// What a line without a hit shows: its last state with any text.
+/// What a line without a hit shows: the last state with any text in its first part.
 fn last_state(line: &str) -> String {
-    let start = line.split('\n').next().unwrap_or_default();
-    let mut states = start.rsplit('\r');
+    let mut states = line.rsplit('\r');
     let state = states.find(|state| !state.trim().is_empty());
     state.unwrap_or_default().chars().take(LINE_CHARS).collect()
 }
@@ -1271,9 +1665,16 @@ const TAIL_CHARS: usize = 200;
 /// the first ones do not reach.
 const LINE_CHARS: usize = 300;
 const BEFORE_HIT: usize = 120;
-/// Bytes read for hits at each end of a line.
-const LINE_PART: usize = 16 * 1024;
-const ANSI_LOOKBEHIND: usize = 1024;
+/// Most strong hits shown of one state, each with the text around it.
+const MAX_WINDOWS: usize = 10;
+/// Most states of one line that are compared to find repeated ones.
+const MAX_STATES: usize = 10_000;
+/// Bytes of a long line that are read at once.
+const LINE_PART: usize = 32 * 1024;
+/// Most bytes of an unfinished escape sequence that wait for the next part of the line.
+const ESCAPE_MAX: usize = 4 * 1024;
+/// More than a match, or the text to show on either side of it, needs.
+const OVERLAP: usize = 2 * 1024;
 /// Logs larger than this skip the runner summaries and use the streaming generic path.
 const RUNNER_LOG_MAX: u64 = 64 * 1024 * 1024;
 const MAX_BLOCKS: usize = 400;
@@ -1287,20 +1688,29 @@ pub(crate) fn hit_tier(line: &str) -> Option<usize> {
 
 /// The tier of the first strong hit, or else of the first weak one, and the byte it ends at.
 fn find_hit(line: &str) -> Option<(usize, usize)> {
-    use regex::Regex;
-    use std::sync::OnceLock;
-    static PASSING: OnceLock<Regex> = OnceLock::new();
-    static STRONG: OnceLock<Regex> = OnceLock::new();
-    static STRONG_CASED: OnceLock<Regex> = OnceLock::new();
-    static WEAK: OnceLock<Regex> = OnceLock::new();
-    static ZERO: OnceLock<Regex> = OnceLock::new();
-    // A passing test line never counts, whatever its name says ("handles error path").
-    let passing = PASSING.get_or_init(|| {
-        Regex::new(r"^\s*(?:ok\s|✔|✓|√|PASS\b)|\.\.\.\s*ok\s*$").expect("passing pattern")
-    });
-    if passing.is_match(line) {
+    if passing().is_match(line) {
         return None;
     }
+    if let Some(first) = strong_hits(line, 0).next() {
+        return Some((0, first.end()));
+    }
+    weak_hit(line, 0).map(|end| (1, end))
+}
+
+/// A passing test line never counts, whatever its name says ("handles error path").
+fn passing() -> &'static regex::Regex {
+    static PASSING: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    PASSING.get_or_init(|| {
+        regex::Regex::new(r"^\s*(?:ok\s|✔|✓|√|PASS\b)|\.\.\.\s*ok\s*$").expect("passing pattern")
+    })
+}
+
+/// The strong hits from byte `from` on. The text before it is only their context.
+fn strong_hits(line: &str, from: usize) -> impl Iterator<Item = regex::Match<'_>> {
+    use regex::Regex;
+    use std::sync::OnceLock;
+    static STRONG: OnceLock<Regex> = OnceLock::new();
+    static STRONG_CASED: OnceLock<Regex> = OnceLock::new();
     let strong = STRONG.get_or_init(|| {
         Regex::new(concat!(
             r#"(?i)above baseline|"exitCode":\s*[1-9]|"success":\s*false|"ok":\s*false"#,
@@ -1324,10 +1734,27 @@ fn find_hit(line: &str) -> Option<(usize, usize)> {
         ))
         .expect("cased strong pattern")
     });
-    let found = [strong.find(line), strong_cased.find(line)];
-    if let Some(first) = found.into_iter().flatten().min_by_key(|m| m.start()) {
-        return Some((0, first.end()));
-    }
+    let patterns = [strong, strong_cased];
+    let mut found = patterns.map(|pattern| pattern.find_at(line, from));
+    let mut at = from;
+    std::iter::from_fn(move || {
+        for (pattern, next) in patterns.iter().zip(&mut found) {
+            if next.is_some_and(|m| m.start() < at) {
+                *next = pattern.find_at(line, at);
+            }
+        }
+        let first = found.into_iter().flatten().min_by_key(|m| m.start())?;
+        at = first.end();
+        Some(first)
+    })
+}
+
+/// The byte where the first weak hit from byte `from` on ends.
+fn weak_hit(line: &str, from: usize) -> Option<usize> {
+    use regex::Regex;
+    use std::sync::OnceLock;
+    static WEAK: OnceLock<Regex> = OnceLock::new();
+    static ZERO: OnceLock<Regex> = OnceLock::new();
     let weak = WEAK.get_or_init(|| {
         Regex::new(r"(?i)\b(?:error|errors|fail|failed|failure|failures)\b").expect("weak pattern")
     });
@@ -1339,25 +1766,161 @@ fn find_hit(line: &str) -> Option<(usize, usize)> {
         ))
         .expect("zero pattern")
     });
-    let first = weak.find(line)?;
+    let first = weak.find_at(line, from)?;
     let mut harmless = zero.find_iter(line).peekable();
     if harmless.peek().is_none() {
-        return Some((1, first.end()));
+        return Some(first.end());
     }
     // A harmless phrase clears a whole line, but in a long one only its own words: the text
     // after the visible part must not hide a mention in that part, or the other way round.
     line.chars().nth(LINE_CHARS)?;
     weak.find_iter(line)
+        .filter(|word| word.start() >= from)
         .find(|word| {
             while harmless.next_if(|m| m.end() <= word.start()).is_some() {}
             harmless.peek().is_none_or(|m| word.end() <= m.start())
         })
-        .map(|word| (1, word.end()))
+        .map(|word| word.end())
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{gh_hit, gh_log_line, line_hits, strip_ansi};
+    use super::{
+        complete, gh_hit, gh_log_line, next_line, next_piece, skip_line, strip_ansi, LineScan,
+        ESCAPE_MAX, LINE_PART, MAX_WINDOWS, OVERLAP,
+    };
+
+    fn line_hits(line: &str, shown: &str, gh: bool) -> Vec<(Option<usize>, String)> {
+        let hits = LineScan::new(shown, gh).push(line, true);
+        hits.into_iter().map(|hit| (hit.tier, hit.text)).collect()
+    }
+
+    /// The hits of `line`, read from a log in parts, as (tier, text, later).
+    fn read_hits(line: &[u8], gh: bool) -> Vec<(usize, String, bool)> {
+        let mut log = line;
+        let first = next_line(&mut log).unwrap().unwrap();
+        let mut scan = LineScan::new("", gh);
+        let mut rest = first.rest;
+        let mut hits = scan.push(&strip_ansi(&first.start), rest.is_none());
+        while let Some(held) = &mut rest {
+            let (piece, more) = next_piece(&mut log, held).unwrap();
+            assert!(held.len() <= ESCAPE_MAX);
+            hits.extend(scan.push(&strip_ansi(&piece), !more));
+            assert!(scan.waiting.len() < LINE_PART);
+            if !more {
+                rest = None;
+            }
+        }
+        hits.into_iter()
+            .map(|hit| (hit.tier.unwrap(), hit.text, hit.later))
+            .collect()
+    }
+
+    #[test]
+    fn a_failure_is_found_wherever_the_parts_of_a_long_line_end() {
+        let red = "\u{1b}[31merror TS7:\u{1b}[0m x";
+        let before = "a ".repeat(LINE_PART);
+        let after = "x".repeat(5 * 1024);
+        // The parts end after `LINE_PART` bytes. Their last bytes wait for the next part.
+        for edge in [LINE_PART, LINE_PART - OVERLAP, LINE_PART - 2 * OVERLAP] {
+            for back in 0..=red.len() {
+                let before = &before[before.len() - (edge - back)..];
+                let hits = read_hits(format!("{before}{red}{after}").as_bytes(), false);
+                assert_eq!(hits.len(), 1, "{edge} {back} {hits:?}");
+                assert_eq!((hits[0].0, hits[0].2), (0, false));
+                assert!(hits[0].1.contains("a error TS7: xx"), "{hits:?}");
+                assert_eq!(hits[0].1.chars().count(), 300, "{hits:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn characters_at_the_end_of_a_part_stay_whole() {
+        for start in ["", "x", "xx"] {
+            let text = format!("{start}{}", "☃".repeat(LINE_PART));
+            let mut log = text.as_bytes();
+            let line = next_line(&mut log).unwrap().unwrap();
+            let (mut read, mut rest) = (line.start, line.rest);
+            while let Some(held) = &mut rest {
+                let (piece, more) = next_piece(&mut log, held).unwrap();
+                read.push_str(&piece);
+                if !more {
+                    rest = None;
+                }
+            }
+            assert!(read == text, "{start:?}");
+        }
+    }
+
+    #[test]
+    fn long_states_keep_the_rules_of_short_ones() {
+        let (a, b) = ("a ".repeat(20_000), "b ".repeat(20_000));
+        let hits = |line: &str| read_hits(line.as_bytes(), false);
+        // Only the start of a state counts as a start, and only its end as an end.
+        assert!(hits(&format!("{a}fatal: no{b}")).is_empty());
+        assert!(hits(&format!("ok {a} FAIL {b}\rdone")).is_empty());
+        assert_eq!(hits(&format!("{a}\rfatal: yes {b}")).len(), 1);
+        assert_eq!(hits(&format!("ok {a} FAIL {b}\rFAIL c")).len(), 1);
+        assert_eq!(hits(&format!("FAIL {a}... ok {b}")).len(), 1);
+        // Harmless phrases, and a weak hit only without a strong one.
+        assert!(hits(&format!("{a}0 errors {b}error handling")).is_empty());
+        let weak = hits(&format!("{a}0 errors {b}an error here"));
+        assert_eq!(weak.len(), 1);
+        assert_eq!((weak[0].0, weak[0].2), (1, false));
+        assert!(weak[0].1.ends_with("b an error here"), "{weak:?}");
+        let strong = hits(&format!("an error {a}{b}FAIL c"));
+        assert_eq!(strong.len(), 1);
+        assert!(strong[0].0 == 0 && strong[0].1.ends_with("b FAIL c"));
+        // Many hits are limited, in short states as well.
+        for gap in [&a[..4000], &a[..400]] {
+            let found = hits(&format!("FAIL {gap}").repeat(MAX_WINDOWS + 2));
+            assert_eq!(found.len(), MAX_WINDOWS);
+            assert!(!found[0].2 && found[1..].iter().all(|hit| hit.2));
+        }
+        let group = format!("##[group]{a} FAIL {b}\r##[error]x {a}");
+        let found = read_hits(group.as_bytes(), true);
+        assert_eq!(found.len(), 1);
+        assert!(found[0].1.starts_with("##[error]x a"), "{found:?}");
+    }
+
+    #[test]
+    fn unfinished_text_waits_and_long_lines_end_at_their_break() {
+        for (bytes, end) in [
+            ("ab\u{1b}", 2),
+            ("ab\u{1b}[3", 2),
+            ("ab\u{1b}[31m", 7),
+            ("ab\u{1b}]0;title\u{1b}", 2),
+            ("ab\u{1b}]0;title\u{1b}\\", 13),
+            ("ab\u{1b}(", 2),
+        ] {
+            assert_eq!(complete(bytes.as_bytes()), end, "{bytes:?}");
+        }
+        assert_eq!(complete("ab☃".as_bytes()), 5);
+        assert_eq!(complete(&"ab☃".as_bytes()[..4]), 2);
+        let long = format!("\u{1b}]{}", "x".repeat(ESCAPE_MAX));
+        assert_eq!(complete(long.as_bytes()), long.len());
+        for length in [LINE_PART - 1, LINE_PART, LINE_PART + 1, 2 * LINE_PART] {
+            let text = "x".repeat(length) + "\nnext";
+            let mut log = text.as_bytes();
+            let line = next_line(&mut log).unwrap().unwrap();
+            assert_eq!(line.rest.is_some(), length >= LINE_PART);
+            if line.rest.is_some() {
+                skip_line(&mut log).unwrap();
+            }
+            assert_eq!(next_line(&mut log).unwrap().unwrap().start, "next");
+            assert!(next_line(&mut log).unwrap().is_none());
+        }
+    }
+
+    #[test]
+    fn later_hits_past_the_visible_part_of_a_last_line_are_added() {
+        let start = format!("FAIL one {}", "x ".repeat(300));
+        let line = format!("{start}FAIL two");
+        let hits = LineScan::new(&line[..200], false).push(&line, true);
+        assert_eq!(hits.len(), 1);
+        assert!(hits[0].later && hits[0].text.ends_with("x FAIL two"));
+        assert!(line_hits(&start, &start[..200], false).is_empty());
+    }
 
     #[test]
     fn a_timeout_says_when_processes_may_still_run() {

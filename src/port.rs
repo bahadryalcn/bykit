@@ -365,9 +365,12 @@ fn kill_tree_with(
     taskkill: &mut dyn FnMut(u32) -> Result<()>,
 ) -> Result<()> {
     // Held until the end: the pid must still be this process's while taskkill runs.
-    let Ok(held) = Held::open_for_stop(root) else {
-        return taskkill(root);
-    };
+    let held = Held::open_for_stop(root).map_err(|code| {
+        failed(format!(
+            "pid {root} could not be opened: {}",
+            win32_reason(code)
+        ))
+    })?;
     let mut tree = vec![(root, held)];
     match terminate_tree(&mut tree, table) {
         Tree::Killed => return Ok(()),
@@ -403,7 +406,15 @@ fn kill_held(
     held: Held,
     table: &mut dyn FnMut() -> Option<(u64, ProcessTable)>,
 ) -> std::result::Result<(), String> {
-    let mut tree = vec![(root, held)];
+    stop_held_tree(vec![(root, held)], table)
+}
+
+#[cfg(windows)]
+fn stop_held_tree(
+    mut tree: Vec<(u32, Held)>,
+    table: &mut dyn FnMut() -> Option<(u64, ProcessTable)>,
+) -> std::result::Result<(), String> {
+    let root = tree[0].0;
     match terminate_tree(&mut tree, table) {
         Tree::Killed => Ok(()),
         Tree::Survivors(alive) => {
@@ -419,11 +430,12 @@ fn kill_held(
             Err(reason)
         }
         Tree::Fallback(mut reason) => {
-            let held = &tree[0].1;
-            if !held.exited(Instant::now()) {
-                let stop = held.terminate();
-                if let Some(issue) = exit_issue(root, stop, held.wait(Instant::now() + EXIT_GRACE))
-                {
+            let limit = Instant::now() + EXIT_GRACE;
+            for (pid, held) in tree.iter().rev() {
+                if held.exited(Instant::now()) {
+                    continue;
+                }
+                if let Some(issue) = exit_issue(*pid, held.terminate(), held.wait(limit)) {
                     if !reason.starts_with(&issue) {
                         reason.push_str("; ");
                         reason.push_str(&issue);
@@ -765,8 +777,7 @@ fn signal(target: i32) -> bool {
     // SAFETY: plain kill(2); the callers made sure whose pid this is.
     let sent = unsafe { libc::kill(target, libc::SIGKILL) } == 0;
     let gone = || std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH);
-    // macOS refuses to signal a group in which only exited processes are left.
-    sent || gone() || process_started(target.unsigned_abs()).is_none()
+    sent || gone()
 }
 
 #[cfg_attr(not(windows), allow(dead_code))]
@@ -860,7 +871,7 @@ pub fn descendants_first(table: &str, root: u32) -> Vec<u32> {
 }
 
 /// Creation time of `pid` while it still runs (Windows: 100 ns ticks; Linux: clock ticks
-/// since boot; other Unix: a hash of `ps`'s start time), else `None`. Together with the
+/// since boot; macOS: microseconds; other Unix: a hash of `ps`'s start time). Together with the
 /// pid it names one process: a reused pid has a different creation time.
 #[cfg(windows)]
 pub(crate) fn process_started(pid: u32) -> Option<u64> {
@@ -885,9 +896,47 @@ pub(crate) fn process_started(pid: u32) -> Option<u64> {
     }
 }
 
-#[cfg(unix)]
+#[cfg(all(unix, not(target_os = "macos")))]
 pub(crate) fn process_started(pid: u32) -> Option<u64> {
     started_in(&process_status(pid)?)
+}
+
+#[cfg(target_os = "macos")]
+fn mac_start(pid: u32, include_exited: bool) -> std::result::Result<Option<u64>, String> {
+    let Some(raw_pid) = i32::try_from(pid).ok().filter(|pid| *pid > 0) else {
+        return Ok(None);
+    };
+    let mut info = std::mem::MaybeUninit::<libc::proc_bsdinfo>::uninit();
+    let size = std::mem::size_of::<libc::proc_bsdinfo>() as libc::c_int;
+    // SAFETY: proc_pidinfo writes at most size bytes to the aligned output buffer.
+    let read = unsafe {
+        libc::proc_pidinfo(
+            raw_pid,
+            libc::PROC_PIDTBSDINFO,
+            0,
+            info.as_mut_ptr().cast(),
+            size,
+        )
+    };
+    if read != size {
+        return if may_exist(pid) {
+            Err(format!("pid {pid} could not be checked"))
+        } else {
+            Ok(None)
+        };
+    }
+    // SAFETY: proc_pidinfo returned the complete structure.
+    let info = unsafe { info.assume_init() };
+    if !include_exited && info.pbi_status == libc::SZOMB {
+        return Ok(None);
+    }
+    let micros = info.pbi_start_tvsec * 1_000_000 + info.pbi_start_tvusec;
+    Ok(Some(micros))
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn process_started(pid: u32) -> Option<u64> {
+    mac_start(pid, false).ok().flatten()
 }
 
 /// What the system says about the process, or `None` if it does not exist or the question
@@ -897,7 +946,7 @@ fn process_status(pid: u32) -> Option<String> {
     std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()
 }
 
-#[cfg(all(unix, not(target_os = "linux")))]
+#[cfg(all(unix, not(any(target_os = "linux", target_os = "macos"))))]
 fn process_status(pid: u32) -> Option<String> {
     helper(&["ps", "-o", "stat=,lstart=", "-p", &pid.to_string()]).ok()
 }
@@ -917,15 +966,20 @@ fn may_exist(pid: u32) -> bool {
 /// The creation time in a `process_status`, or `None` if the process has ended.
 #[cfg(target_os = "linux")]
 fn started_in(stat: &str) -> Option<u64> {
+    linux_start(stat, false)
+}
+
+#[cfg(target_os = "linux")]
+fn linux_start(stat: &str, include_exited: bool) -> Option<u64> {
     // `pid (comm) state …`: comm may hold spaces and parentheses, so split after the last `)`.
     let fields: Vec<&str> = stat[stat.rfind(')')? + 1..].split_whitespace().collect();
-    if matches!(fields.first(), Some(&"Z") | Some(&"X") | None) {
+    if !include_exited && matches!(fields.first(), Some(&"Z") | Some(&"X") | None) {
         return None;
     }
     fields.get(19)?.parse().ok()
 }
 
-#[cfg(all(unix, not(target_os = "linux")))]
+#[cfg(all(unix, not(any(target_os = "linux", target_os = "macos"))))]
 fn started_in(text: &str) -> Option<u64> {
     let text = text.trim();
     let (stat, start) = text.split_once(char::is_whitespace)?;
@@ -1008,7 +1062,7 @@ pub(crate) fn running_started(pid: u32, started: u64) -> std::result::Result<boo
 }
 
 /// Check whether the recorded root is still running. A failed query does not prove exit.
-#[cfg(unix)]
+#[cfg(all(unix, not(target_os = "macos")))]
 pub(crate) fn running_started(pid: u32, started: u64) -> std::result::Result<bool, String> {
     match process_status(pid) {
         Some(status) => Ok(started_in(&status) == Some(started)),
@@ -1017,8 +1071,95 @@ pub(crate) fn running_started(pid: u32, started: u64) -> std::result::Result<boo
     }
 }
 
+#[cfg(target_os = "macos")]
+pub(crate) fn running_started(pid: u32, started: u64) -> std::result::Result<bool, String> {
+    Ok(mac_start(pid, false)? == Some(started))
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn running_legacy_mac(pid: u32) -> std::result::Result<bool, String> {
+    if mac_start(pid, false)?.is_some() {
+        return Err(format!(
+            "pid {pid} has an older macOS start record; close the browser manually"
+        ));
+    }
+    Ok(false)
+}
+
+/// Collect ownership evidence before asking the browser to exit.
+#[cfg(windows)]
+pub(crate) fn close_started(
+    pid: u32,
+    started: u64,
+    graceful: impl FnOnce(),
+) -> std::result::Result<(), String> {
+    let held = match Held::open_for_stop(pid) {
+        Ok(held) => held,
+        Err(_) => return kill_started_detailed(pid, started),
+    };
+    if !same_process(pid, &held, started)? {
+        return Ok(());
+    }
+    let mut tree = vec![(pid, held)];
+    let mut unverified = Vec::new();
+    if let Some((taken, table)) = process_table() {
+        find_children(&mut tree, &mut unverified, taken, &table);
+        graceful();
+    }
+    stop_held_tree(tree, &mut process_table)?;
+    use windows_sys::Win32::Foundation::ERROR_INVALID_PARAMETER;
+    match unverified
+        .into_iter()
+        .find(|(child, _)| match Held::open_for_stop(*child) {
+            Ok(held) => !held.exited(Instant::now()),
+            Err(code) => code != ERROR_INVALID_PARAMETER,
+        }) {
+        Some((_, reason)) => Err(reason),
+        None => Ok(()),
+    }
+}
+
+#[cfg(unix)]
+pub(crate) fn close_started(
+    pid: u32,
+    started: u64,
+    graceful: impl FnOnce(),
+) -> std::result::Result<(), String> {
+    if pid <= 1 || !running_started(pid, started)? {
+        return Ok(());
+    }
+    let raw = pid as i32;
+    // SAFETY: the recorded running PID is positive and getpgid only queries it.
+    let owns_group = unsafe { libc::getpgid(raw) } == raw;
+    if !running_started(pid, started)? {
+        return Ok(());
+    }
+    graceful();
+    if running_started(pid, started)? {
+        return kill_started_detailed(pid, started);
+    }
+    // A group keeps its ID while any member remains. A new leader must never be
+    // signalled if the old group disappeared and the ID was reused.
+    if owns_group && group_id_still_owned(pid, started) && !signal(-raw) {
+        return Err(format!("pid {pid} process group could not be stopped"));
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+fn group_id_still_owned(pid: u32, started: u64) -> bool {
+    #[cfg(target_os = "linux")]
+    let current = process_status(pid).and_then(|stat| linux_start(&stat, true));
+    #[cfg(target_os = "macos")]
+    let current = mac_start(pid, true).ok().flatten();
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    let current = process_started(pid);
+    current.map_or_else(|| !may_exist(pid), |now| now == started)
+}
+
 #[cfg(unix)]
 pub(crate) fn kill_started_detailed(pid: u32, started: u64) -> std::result::Result<(), String> {
+    running_started(pid, started)?;
     if kill_started(pid, started) {
         Ok(())
     } else {
@@ -1093,9 +1234,7 @@ pub(crate) fn kill_started(pid: u32, started: u64) -> bool {
 }
 
 /// Check, then kill. Residual race, accepted where no pidfd exists: the process can exit
-/// and its pid be reused between the check and kill(2). On non-Linux Unix the start time
-/// comes from `ps -o lstart` (1 s resolution), so a pid reused within the same second by a
-/// process of the same user would also pass the check.
+/// and its pid be reused between the check and kill(2).
 #[cfg(unix)]
 fn kill_checked(pid: u32, started: u64) -> bool {
     if pid <= 1 || pid > i32::MAX as u32 {
@@ -1310,6 +1449,23 @@ mod tests {
         family.root.wait().unwrap();
         assert_eq!(family.ended(), (true, false));
         assert!(kill_own(family.root.id()));
+        assert_eq!(family.ended(), (true, true));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn taskkill_is_not_called_without_a_root_handle() {
+        let error = kill_tree_with(0, &mut || None, &mut |_| panic!("unpinned root")).unwrap_err();
+        assert!(error.message.starts_with("pid 0 could not be opened: "));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn closing_a_root_stops_its_pinned_surviving_child() {
+        let mut family = Family::waiting();
+        let pid = family.root.id();
+        let started = process_started(pid).unwrap();
+        close_started(pid, started, || family.root.kill().unwrap()).unwrap();
         assert_eq!(family.ended(), (true, true));
     }
 

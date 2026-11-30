@@ -1,10 +1,17 @@
 //! Inspect, compare and crop PNG screenshots without writing a script.
 use crate::{failed, files, input, Result};
-use std::{collections::HashMap, fs, io::Write, path::Path};
+use std::{cmp::Reverse, collections::HashMap, fs, io::Write, path::Path};
 
 /// The most pixels of an image, as many as the largest `--size` has. They take 1 GiB of
-/// memory, and up to twice as much while a file is read.
+/// memory, and half as much again while a grayscale file is read.
 pub(crate) const MAX_PIXELS: u64 = 1 << 28;
+
+/// Changes at most this many pixels apart, across and down, count as one change: there
+/// are fewer unchanged pixels than this between them.
+const GAP: u32 = 16;
+
+/// The most boxes of separate changes that are listed.
+const MAX_BOXES: usize = 8;
 
 struct Image {
     width: usize,
@@ -23,7 +30,7 @@ impl Image {
     /// Decode a PNG; `path` names it in errors.
     fn read(source: impl std::io::BufRead + std::io::Seek, path: &Path) -> Result<Self> {
         let mut decoder = png::Decoder::new(source);
-        decoder.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);
+        decoder.set_transformations(png::Transformations::ALPHA | png::Transformations::STRIP_16);
         let mut reader = decoder.read_info().map_err(|e| {
             input(format!(
                 "{}: not a readable PNG ({e})",
@@ -47,23 +54,19 @@ impl Image {
         let frame = reader
             .next_frame(&mut buffer)
             .map_err(|e| input(format!("{}: {e}", files::display(path))))?;
-        let data = &buffer[..frame.buffer_size()];
-        let channels = match frame.color_type {
-            png::ColorType::Grayscale => 1,
-            png::ColorType::GrayscaleAlpha => 2,
-            png::ColorType::Rgb => 3,
-            png::ColorType::Rgba => 4,
-            png::ColorType::Indexed => return Err(input("indexed PNG was not expanded")),
+        buffer.truncate(frame.buffer_size());
+        // `ALPHA` adds the alpha channel and expands palettes, so nothing else is left.
+        let pixels = match frame.color_type {
+            png::ColorType::Rgba => buffer,
+            png::ColorType::GrayscaleAlpha => {
+                let mut pixels = Vec::with_capacity(buffer.len() * 2);
+                for &[gray, alpha] in buffer.as_chunks::<2>().0 {
+                    pixels.extend_from_slice(&[gray, gray, gray, alpha]);
+                }
+                pixels
+            }
+            _ => return Err(input("PNG was not expanded")),
         };
-        let pixels = data
-            .chunks_exact(channels)
-            .flat_map(|p| match channels {
-                1 => [p[0], p[0], p[0], 255],
-                2 => [p[0], p[0], p[0], p[1]],
-                3 => [p[0], p[1], p[2], 255],
-                _ => [p[0], p[1], p[2], p[3]],
-            })
-            .collect();
         Ok(Self {
             width: frame.width as usize,
             height: frame.height as usize,
@@ -87,15 +90,16 @@ impl Image {
                 .write_image_data(&self.pixels)
                 .map_err(|e| failed(e.to_string()))?;
         }
-        files::atomic(path, &bytes)?
+        files::atomic_shared(path, &bytes)?
             .persist(path)
             .map_err(|e| failed(format!("{}: {}", files::display(path), e.error)))?;
         Ok(())
     }
 }
 
-/// One PNG from rows of PNGs that touch each other. Only one row is decoded at a time.
-pub(crate) fn join(rows: &[Vec<Vec<u8>>]) -> Result<Vec<u8>> {
+/// One PNG from rows of PNGs that touch each other. Only one row is decoded at a time, and
+/// each PNG is dropped once it is decoded.
+pub(crate) fn join(rows: Vec<Vec<Vec<u8>>>) -> Result<Vec<u8>> {
     let size = |piece: &[u8]| crate::capture::png_size(piece);
     let mismatch = || failed("the parts of the screenshot do not fit together");
     let first = rows.first().ok_or_else(mismatch)?;
@@ -114,7 +118,7 @@ pub(crate) fn join(rows: &[Vec<Vec<u8>>]) -> Result<Vec<u8>> {
     let mut stream = writer.stream_writer().map_err(|e| broken(&e))?;
     for row in rows {
         let images = row
-            .iter()
+            .into_iter()
             .map(|piece| {
                 Image::read(std::io::Cursor::new(piece), Path::new("screenshot"))
                     .map_err(|e| failed(e.message))
@@ -199,63 +203,307 @@ fn inspect(image: &Image) -> String {
     lines.join("\n")
 }
 
-fn compare(before: &Image, after: &Image, tolerance: u8, out: Option<&Path>) -> Result<String> {
-    if (before.width, before.height) != (after.width, after.height) {
-        return Ok(format!(
+/// The box around some pixels. `right` and `bottom` are its last column and row.
+#[derive(Clone, Copy)]
+struct Bounds {
+    left: u32,
+    top: u32,
+    right: u32,
+    bottom: u32,
+}
+
+impl Bounds {
+    /// Around no pixels. It is never near another box.
+    const EMPTY: Self = Self {
+        left: u32::MAX,
+        top: u32::MAX,
+        right: 0,
+        bottom: 0,
+    };
+
+    fn is_empty(&self) -> bool {
+        self.left > self.right
+    }
+
+    fn include(&mut self, other: Self) {
+        self.left = self.left.min(other.left);
+        self.top = self.top.min(other.top);
+        self.right = self.right.max(other.right);
+        self.bottom = self.bottom.max(other.bottom);
+    }
+
+    /// Whether the boxes are at most `GAP` pixels apart. The sides of an image are far
+    /// shorter than the largest `u32`, so the sums fit.
+    fn near(&self, other: &Self) -> bool {
+        self.left <= other.right + GAP
+            && other.left <= self.right + GAP
+            && self.top <= other.bottom + GAP
+            && other.top <= self.bottom + GAP
+    }
+
+    fn size(&self) -> (u32, u32) {
+        (self.right - self.left + 1, self.bottom - self.top + 1)
+    }
+
+    /// Sorts large boxes first, and equally large ones from the top left.
+    fn rank(&self) -> (Reverse<u64>, u32, u32, u32) {
+        let (width, height) = self.size();
+        let area = u64::from(width) * u64::from(height);
+        (Reverse(area), self.top, self.left, width)
+    }
+}
+
+impl std::fmt::Display for Bounds {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        let (width, height) = self.size();
+        write!(f, "x {}, y {}, {width}×{height} px", self.left, self.top)
+    }
+}
+
+/// The changed pixels, as a box for each cell of `GAP`×`GAP` px. Pixels at most `GAP`
+/// apart are in the same cell or in neighbors, so only neighbors need to be compared.
+struct Changes {
+    all: Bounds,
+    columns: usize,
+    cells: Vec<Bounds>,
+}
+
+impl Changes {
+    fn new(width: usize, height: usize) -> Self {
+        let columns = width.div_ceil(GAP as usize);
+        Self {
+            all: Bounds::EMPTY,
+            columns,
+            cells: vec![Bounds::EMPTY; columns * height.div_ceil(GAP as usize)],
+        }
+    }
+
+    fn add(&mut self, x: usize, y: usize) {
+        let pixel = Bounds {
+            left: x as u32,
+            top: y as u32,
+            right: x as u32,
+            bottom: y as u32,
+        };
+        self.all.include(pixel);
+        self.cells[y / GAP as usize * self.columns + x / GAP as usize].include(pixel);
+    }
+
+    /// The boxes of changes that are not near each other. Each cell is taken out once.
+    fn separate(mut self) -> Vec<Bounds> {
+        let mut boxes = Vec::new();
+        let mut waiting = Vec::new();
+        for start in 0..self.cells.len() {
+            let mut change = std::mem::replace(&mut self.cells[start], Bounds::EMPTY);
+            if change.is_empty() {
+                continue;
+            }
+            waiting.push((start, change));
+            while let Some((at, cell)) = waiting.pop() {
+                let (row, column) = (at / self.columns, at % self.columns);
+                for y in row.saturating_sub(1)..=row + 1 {
+                    for x in column.saturating_sub(1)..=(column + 1).min(self.columns - 1) {
+                        let next = y * self.columns + x;
+                        if self.cells.get(next).is_some_and(|other| other.near(&cell)) {
+                            let found = std::mem::replace(&mut self.cells[next], Bounds::EMPTY);
+                            change.include(found);
+                            waiting.push((next, found));
+                        }
+                    }
+                }
+            }
+            boxes.push(change);
+        }
+        boxes
+    }
+}
+
+/// A part of an image, as it was requested. It can be empty or outside the image.
+struct Area<'a> {
+    spec: &'a str,
+    x: usize,
+    y: usize,
+    width: usize,
+    height: usize,
+}
+
+impl<'a> Area<'a> {
+    /// The value of one `--ignore`.
+    fn parse(spec: &'a str) -> Result<Self> {
+        let number = |text: &str| {
+            let text = text.trim();
+            let digits = !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit());
+            // A number that is too large for `usize` is outside every image, too.
+            digits.then(|| text.parse().unwrap_or(usize::MAX))
+        };
+        let numbers: Option<Vec<usize>> = spec.split(',').map(number).collect();
+        let Some(&[x, y, width, height]) = numbers.as_deref() else {
+            return Err(input(format!(
+                "--ignore expects X,Y,W,H in whole pixels, got `{spec}`"
+            )));
+        };
+        if width == 0 || height == 0 {
+            return Err(input(format!("--ignore {spec} is an empty area")));
+        }
+        Ok(Self {
+            spec,
+            x,
+            y,
+            width,
+            height,
+        })
+    }
+
+    /// Whether it is not empty and completely inside `image`.
+    fn fits(&self, image: &Image) -> bool {
+        let fits = |start: usize, length: usize, limit: usize| {
+            length > 0 && start.checked_add(length).is_some_and(|end| end <= limit)
+        };
+        fits(self.x, self.width, image.width) && fits(self.y, self.height, image.height)
+    }
+}
+
+fn compare(
+    before: &Image,
+    after: &Image,
+    ignore: &[Area],
+    tolerance: u8,
+    out: Option<&Path>,
+) -> Result<String> {
+    let same_size = (before.width, before.height) == (after.width, after.height);
+    let outside = |area: &&Area| !area.fits(before) && !area.fits(after);
+    if let Some(area) = ignore.iter().find(outside) {
+        let images = if same_size {
+            format!("the {}×{} px image", before.width, before.height)
+        } else {
+            format!(
+                "both images ({}×{} and {}×{} px)",
+                before.width, before.height, after.width, after.height
+            )
+        };
+        let spec = area.spec;
+        return Err(input(format!("--ignore {spec} falls outside {images}")));
+    }
+    if !same_size {
+        let mut text = format!(
             "sizes differ: {}×{} vs {}×{} px",
             before.width, before.height, after.width, after.height
-        ));
+        );
+        if !ignore.is_empty() {
+            text.push_str("\nignored: 0 pixels (images of different sizes are not compared)");
+        }
+        return Ok(text);
     }
-    let mut changed = 0;
-    let (mut left, mut top, mut right, mut bottom) = (usize::MAX, usize::MAX, 0, 0);
+    // The corners of the areas, sorted by row. From its row on, a corner changes how many
+    // areas cover the pixels from its column on. So many areas that overlap take no more
+    // time than others.
+    let mut corners = Vec::with_capacity(ignore.len() * 4);
+    for area in ignore {
+        let (right, bottom) = (area.x + area.width, area.y + area.height);
+        corners.extend([
+            (area.y, area.x, 1),
+            (area.y, right, -1),
+            (bottom, area.x, -1),
+            (bottom, right, 1),
+        ]);
+    }
+    corners.sort_unstable();
+    let mut corners = corners.into_iter().peekable();
+    let mut steps = vec![0_i64; before.width + 1];
+    let (mut changed, mut ignored) = (0, 0);
+    let mut changes = Changes::new(before.width, before.height);
     let (mut was, mut now): (HashMap<[u8; 3], usize>, HashMap<[u8; 3], usize>) =
         (HashMap::new(), HashMap::new());
-    let mut diff = Image {
-        width: before.width,
-        height: before.height,
-        pixels: Vec::with_capacity(before.pixels.len()),
-    };
+    let mut diff = out.map(|out| {
+        let image = Image {
+            width: before.width,
+            height: before.height,
+            pixels: Vec::with_capacity(before.pixels.len()),
+        };
+        (out, image)
+    });
     for y in 0..before.height {
-        for x in 0..before.width {
+        while let Some((_, x, step)) = corners.next_if(|(row, _, _)| *row == y) {
+            steps[x] += step;
+        }
+        let mut covering = 0_i64;
+        for (x, step) in steps[..before.width].iter().enumerate() {
+            covering += step;
+            let skip = covering > 0;
             let (a, b) = (before.pixel(x, y), after.pixel(x, y));
-            let differs = a.iter().zip(b).any(|(a, b)| a.abs_diff(*b) > tolerance);
+            let differs = !skip && a.iter().zip(b).any(|(a, b)| a.abs_diff(*b) > tolerance);
+            if skip {
+                ignored += 1;
+            }
             if differs {
                 changed += 1;
-                (left, top, right, bottom) = (left.min(x), top.min(y), right.max(x), bottom.max(y));
+                changes.add(x, y);
                 *was.entry([a[0], a[1], a[2]]).or_default() += 1;
                 *now.entry([b[0], b[1], b[2]]).or_default() += 1;
-                diff.pixels.extend_from_slice(&[255, 0, 64, 255]);
-            } else {
-                // Unchanged pixels are dimmed so the red changes stand out.
+            }
+            if let Some((_, diff)) = &mut diff {
+                // Unchanged pixels are dimmed so the red changes stand out. Ignored ones
+                // are dimmed and bluish.
                 let gray = ((a[0] as u16 + a[1] as u16 + a[2] as u16) / 3 / 3 + 170) as u8;
-                diff.pixels.extend_from_slice(&[gray, gray, gray, 255]);
+                let color: [u8; 4] = if differs {
+                    [255, 0, 64, 255]
+                } else if skip {
+                    [gray - 50, gray - 50, gray, 255]
+                } else {
+                    [gray, gray, gray, 255]
+                };
+                diff.pixels.extend_from_slice(&color);
             }
         }
     }
     let total = before.width * before.height;
-    if changed == 0 {
-        return Ok(format!(
-            "identical ({}×{} px, tolerance {tolerance})",
-            before.width, before.height
-        ));
-    }
-    let mut lines = vec![
+    let mut lines = vec![if changed > 0 {
         format!(
             "{changed} pixels differ ({}), tolerance {tolerance}",
             percent(changed, total)
-        ),
+        )
+    } else {
+        let part = if ignore.is_empty() {
+            ""
+        } else {
+            " outside the ignored area"
+        };
         format!(
-            "changed region: x {left}, y {top}, {}×{} px",
-            right - left + 1,
-            bottom - top + 1
-        ),
-        format!(
-            "changed pixels: before {} → after {}",
-            main_colors(was, changed),
-            main_colors(now, changed)
-        ),
-    ];
-    if let Some(out) = out {
+            "identical{part} ({}×{} px, tolerance {tolerance})",
+            before.width, before.height
+        )
+    }];
+    if !ignore.is_empty() {
+        lines.push(format!(
+            "ignored: {ignored} pixels ({})",
+            percent(ignored, total)
+        ));
+    }
+    if changed == 0 {
+        return Ok(lines.join("\n"));
+    }
+    lines.push(format!("changed region: {}", changes.all));
+    let mut boxes = changes.separate();
+    let count = boxes.len();
+    if count > 1 {
+        lines.push(format!("separate changes: {count}, largest first"));
+        if count > MAX_BOXES {
+            // Only the listed boxes need to be sorted.
+            boxes.select_nth_unstable_by_key(MAX_BOXES, Bounds::rank);
+            boxes.truncate(MAX_BOXES);
+        }
+        boxes.sort_unstable_by_key(Bounds::rank);
+        lines.extend(boxes.iter().map(|bounds| format!("  {bounds}")));
+        if count > MAX_BOXES {
+            lines.push(format!("  (+{} more)", count - MAX_BOXES));
+        }
+    }
+    lines.push(format!(
+        "changed pixels: before {} → after {}",
+        main_colors(was, changed),
+        main_colors(now, changed)
+    ));
+    if let Some((out, diff)) = diff {
         diff.save(out)?;
         lines.push(format!("diff image: {}", files::display(out)));
     }
@@ -284,10 +532,14 @@ fn crop(image: &Image, spec: &str, out: &Path) -> Result<String> {
     let [x, y, width, height] = numbers[..] else {
         return Err(input("--crop expects x,y,width,height in pixels"));
     };
-    let fits = |start: usize, length: usize, limit: usize| {
-        length > 0 && start.checked_add(length).is_some_and(|end| end <= limit)
+    let area = Area {
+        spec,
+        x,
+        y,
+        width,
+        height,
     };
-    if !fits(x, width, image.width) || !fits(y, height, image.height) {
+    if !area.fits(image) {
         return Err(input(format!(
             "crop {x},{y},{width},{height} falls outside the {}×{} px image",
             image.width, image.height
@@ -315,17 +567,165 @@ fn crop(image: &Image, spec: &str, out: &Path) -> Result<String> {
 pub fn run(
     path: &Path,
     compare_with: Option<&Path>,
+    ignore: &[String],
     crop_spec: Option<&str>,
     out: Option<&Path>,
     tolerance: u8,
 ) -> Result<String> {
+    let ignore = ignore
+        .iter()
+        .map(|spec| Area::parse(spec))
+        .collect::<Result<Vec<_>>>()?;
     let image = Image::load(path)?;
     if let Some(other) = compare_with {
-        return compare(&image, &Image::load(other)?, tolerance, out);
+        return compare(&image, &Image::load(other)?, &ignore, tolerance, out);
     }
     if let Some(spec) = crop_spec {
         let out = out.ok_or_else(|| input("--crop needs --out <file.png>"))?;
         return crop(&image, spec, out);
     }
     Ok(inspect(&image))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::capture::{self, tests::fake_tab, OnDialog};
+    use png::{BitDepth, ColorType};
+    use serde_json::json;
+    use std::time::Duration;
+
+    fn encode(width: u32, height: u32, kind: ColorType, depth: BitDepth, data: &[u8]) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        let mut encoder = png::Encoder::new(&mut bytes, width, height);
+        encoder.set_color(kind);
+        encoder.set_depth(depth);
+        if kind == ColorType::Indexed {
+            encoder.set_palette(vec![1, 2, 3, 4, 5, 6]);
+        }
+        let mut writer = encoder.write_header().unwrap();
+        writer.write_image_data(data).unwrap();
+        writer.finish().unwrap();
+        bytes
+    }
+
+    fn decode(bytes: Vec<u8>) -> Image {
+        Image::read(std::io::Cursor::new(bytes), Path::new("a.png")).unwrap()
+    }
+
+    #[test]
+    fn every_kind_of_png_becomes_rgba() {
+        use {BitDepth::*, ColorType::*};
+        let opaque = [7, 7, 7, 255, 8, 8, 8, 255];
+        let palette = [1, 2, 3, 255, 4, 5, 6, 255];
+        let cases: [(ColorType, BitDepth, &[u8], [u8; 8]); 8] = [
+            (Grayscale, One, &[0x80], [255, 255, 255, 255, 0, 0, 0, 255]),
+            (Grayscale, Eight, &[7, 8], opaque),
+            (Grayscale, Sixteen, &[7, 0, 8, 0], opaque),
+            (
+                GrayscaleAlpha,
+                Eight,
+                &[7, 9, 8, 0],
+                [7, 7, 7, 9, 8, 8, 8, 0],
+            ),
+            (Indexed, One, &[0x40], palette),
+            (Indexed, Eight, &[0, 1], palette),
+            (Rgb, Eight, &[1, 2, 3, 4, 5, 6], palette),
+            (Rgba, Eight, &opaque, opaque),
+        ];
+        for (kind, depth, data, pixels) in cases {
+            let image = decode(encode(2, 1, kind, depth, data));
+            assert_eq!((image.width, image.height), (2, 1), "{kind:?} {depth:?}");
+            assert_eq!(image.pixels, pixels, "{kind:?} {depth:?}");
+        }
+    }
+
+    #[test]
+    fn join_puts_the_parts_in_their_places() {
+        let part = |width: u32, height: u32, gray: u8| {
+            let data = vec![gray; (width * height) as usize];
+            encode(width, height, ColorType::Grayscale, BitDepth::Eight, &data)
+        };
+        let rows = vec![
+            vec![part(2, 1, 10), part(1, 1, 20)],
+            vec![part(2, 2, 30), part(1, 2, 40)],
+        ];
+        let image = decode(join(rows).unwrap());
+        assert_eq!((image.width, image.height), (3, 3));
+        let grays: Vec<u8> = image.pixels.iter().step_by(4).copied().collect();
+        assert_eq!(grays, [10, 10, 20, 30, 30, 40, 30, 30, 40]);
+
+        let error = join(vec![vec![part(2, 1, 10)], vec![part(1, 1, 20)]]).unwrap_err();
+        assert_eq!(
+            error.message,
+            "the parts of the screenshot do not fit together"
+        );
+        assert!(join(Vec::new()).is_err());
+    }
+
+    /// The error of a capture of `a-400.png`, `a-300.png` and `a-200.png` into `dir`. The
+    /// browser refuses the screenshot with number `refused`, counted from 0.
+    fn capture_error(dir: &Path, refused: usize) -> String {
+        let mut shots = 0;
+        let (mut tab, calls) = fake_tab(Duration::from_secs(60), OnDialog::Dismiss, move |call| {
+            if call["method"] == "Page.captureScreenshot" {
+                shots += 1;
+                if shots > refused {
+                    return vec![json!({"id": call["id"], "error": {"message": "no"}})];
+                }
+            }
+            vec![json!({"id": call["id"], "result": {"data": "AAAA"}})]
+        });
+        let options = capture::Options {
+            url: None,
+            out: &dir.join("a.png"),
+            sizes: vec![(400, 300), (300, 200), (200, 100)],
+            themes: Vec::new(),
+            selector: None,
+            wait_ms: 0,
+            wait_for: None,
+            full_page: false,
+            reduced_motion: false,
+            timeout: Duration::from_secs(60),
+        };
+        let error = capture::capture(&mut tab, &options, true).unwrap_err();
+        assert_eq!(error.code, 1, "{}", error.message);
+        drop(tab);
+        calls.join().unwrap();
+        error.message
+    }
+
+    #[test]
+    fn a_failed_capture_names_the_files_it_already_wrote() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = |name: &str| files::display(&dir.path().join(name));
+        let refused = "Page.captureScreenshot: no";
+        assert_eq!(capture_error(dir.path(), 0), refused);
+        assert!(!dir.path().join("a-400.png").exists());
+        assert_eq!(
+            capture_error(dir.path(), 2),
+            format!(
+                "{refused}\nwritten before the error: {}, {}",
+                path("a-400.png"),
+                path("a-300.png")
+            )
+        );
+
+        // A folder cannot be replaced by a file.
+        fs::create_dir(dir.path().join("a-200.png")).unwrap();
+        let message = capture_error(dir.path(), 3);
+        let (first, rest) = message.split_once('\n').unwrap();
+        assert!(
+            first.starts_with(&format!("{}: ", path("a-200.png"))),
+            "{message}"
+        );
+        assert_eq!(
+            rest,
+            format!(
+                "written before the error: {}, {}",
+                path("a-400.png"),
+                path("a-300.png")
+            )
+        );
+    }
 }

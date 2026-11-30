@@ -3,7 +3,7 @@ use crate::{failed, files, input, Result};
 use std::{
     fs::{self, File},
     io::{self, ErrorKind, Read, Write},
-    net::{IpAddr, Ipv4Addr, Ipv6Addr, TcpListener, TcpStream},
+    net::{IpAddr, Ipv4Addr, Ipv6Addr, Shutdown, TcpListener, TcpStream},
     path::{Path, PathBuf},
     sync::{
         atomic::{AtomicUsize, Ordering},
@@ -15,6 +15,10 @@ use std::{
 const MAX_HEAD: usize = 16 * 1024;
 const FILE_CHUNK: usize = 64 * 1024;
 const ACCEPT_RETRY: Duration = Duration::from_millis(20);
+const ERROR_DRAIN_TIME: Duration = Duration::from_millis(100);
+const ERROR_DRAIN_BYTES: usize = 64 * 1024;
+const DOWNLOAD_GRACE: Duration = Duration::from_secs(300);
+const DOWNLOAD_BYTES_PER_SECOND: u64 = 16 * 1024;
 
 #[derive(Clone, Copy)]
 struct Limits {
@@ -118,8 +122,10 @@ fn serve(
                 let (root, served) = (Arc::clone(&root), Arc::clone(&served));
                 let accepted = Instant::now();
                 let worker = std::thread::Builder::new().spawn(move || {
-                    let _slot = slot;
-                    if handle(stream, &root, bound, spa, limits, accepted).unwrap_or(false) {
+                    let slot = slot;
+                    let full = || slot.0.load(Ordering::Relaxed) >= limits.connections;
+                    let done = handle(stream, &root, bound, spa, limits, accepted, &full);
+                    if done.unwrap_or(false) {
                         served.fetch_add(1, Ordering::Relaxed);
                     }
                 });
@@ -190,6 +196,7 @@ fn remaining(started: Instant, limit: Duration) -> io::Result<Duration> {
         .ok_or_else(|| ErrorKind::TimedOut.into())
 }
 
+/// `full` tells whether all connections are in use, so that others can be waiting.
 fn handle(
     mut stream: TcpStream,
     root: &Root,
@@ -197,6 +204,7 @@ fn handle(
     spa: bool,
     limits: Limits,
     accepted: Instant,
+    full: &dyn Fn() -> bool,
 ) -> io::Result<bool> {
     stream.set_nonblocking(false)?;
     let mut request = Vec::new();
@@ -212,7 +220,8 @@ fn handle(
             return if request.is_empty() {
                 Ok(false)
             } else {
-                send_response(&mut stream, plain("400 Bad Request"), false, limits.write)
+                let response = plain("400 Bad Request");
+                send_response(&mut stream, response, false, limits.write, full)
             };
         }
         remaining(accepted, limits.read)?;
@@ -221,7 +230,7 @@ fn handle(
         if let Some(end) = request[search..].windows(4).position(|w| w == b"\r\n\r\n") {
             let head = &request[..search + end + 4];
             let (response, head_only) = request_response(head, root, spa, bound);
-            return send_response(&mut stream, response, head_only, limits.write);
+            return send_response(&mut stream, response, head_only, limits.write, full);
         }
     }
     send_response(
@@ -229,6 +238,7 @@ fn handle(
         plain("431 Request Header Fields Too Large"),
         false,
         limits.write,
+        full,
     )
 }
 
@@ -342,7 +352,9 @@ fn send_response(
     response: Response,
     head_only: bool,
     limit: Duration,
+    full: &dyn Fn() -> bool,
 ) -> io::Result<bool> {
+    let client_error = response.status.starts_with('4');
     let mut bytes = format!(
         "HTTP/1.1 {}\r\nContent-Type: {}\r\nContent-Length: {}\r\nCache-Control: no-store\r\nCross-Origin-Resource-Policy: same-site\r\nConnection: close\r\n",
         response.status,
@@ -357,25 +369,87 @@ fn send_response(
         bytes.push_str(&format!("Location: {location}\r\n"));
     }
     bytes.push_str("\r\n");
-    write_chunk(stream, bytes.as_bytes(), limit)?;
+    write_chunk(stream, bytes.as_bytes(), limit, None)?;
     if !head_only {
         match response.body {
-            Body::Text(text) => write_chunk(stream, text.as_bytes(), limit)?,
+            Body::Text(text) => write_chunk(stream, text.as_bytes(), limit, None)?,
             Body::File(mut file, size) => {
-                copy_file(&mut file, size, |chunk| write_chunk(stream, chunk, limit))?;
+                let mut download = Download {
+                    started: Instant::now(),
+                    sent: 0,
+                    full,
+                };
+                copy_file(&mut file, size, |chunk| {
+                    write_chunk(stream, chunk, limit, Some(&mut download))
+                })?;
             }
         }
+    }
+    if client_error && stream.shutdown(Shutdown::Write).is_ok() {
+        drain_error_request(stream);
     }
     Ok(true)
 }
 
-fn write_chunk(stream: &mut TcpStream, mut chunk: &[u8], limit: Duration) -> io::Result<()> {
+fn drain_error_request(stream: &mut TcpStream) {
+    let started = Instant::now();
+    let mut left = ERROR_DRAIN_BYTES;
+    let mut buffer = [0; 4096];
+    while left != 0 {
+        let Ok(timeout) = remaining(started, ERROR_DRAIN_TIME) else {
+            break;
+        };
+        if stream.set_read_timeout(Some(timeout)).is_err() {
+            break;
+        }
+        let capacity = left.min(buffer.len());
+        match stream.read(&mut buffer[..capacity]) {
+            Ok(0) => break,
+            Ok(read) => left -= read,
+            Err(e) if e.kind() == ErrorKind::Interrupted => continue,
+            Err(_) => break,
+        }
+    }
+}
+
+fn download_budget(sent: u64) -> Duration {
+    DOWNLOAD_GRACE + Duration::from_secs(sent / DOWNLOAD_BYTES_PER_SECOND)
+}
+
+/// Whether a download that took `elapsed` so far must free its slot. A slow one is only a
+/// problem while others can be waiting for it.
+fn too_slow(elapsed: Duration, sent: u64, full: bool) -> bool {
+    full && elapsed >= download_budget(sent)
+}
+
+struct Download<'a> {
+    started: Instant,
+    sent: u64,
+    full: &'a dyn Fn() -> bool,
+}
+
+fn write_chunk(
+    stream: &mut TcpStream,
+    mut chunk: &[u8],
+    limit: Duration,
+    mut download: Option<&mut Download>,
+) -> io::Result<()> {
     let started = Instant::now();
     while !chunk.is_empty() {
+        if let Some(download) = &download {
+            if too_slow(download.started.elapsed(), download.sent, (download.full)()) {
+                return Err(ErrorKind::TimedOut.into());
+            }
+        }
         stream.set_write_timeout(Some(remaining(started, limit)?))?;
         match stream.write(chunk) {
             Ok(0) => return Err(ErrorKind::WriteZero.into()),
-            Ok(written) => chunk = &chunk[written..],
+            Ok(written) => {
+                chunk = &chunk[written..];
+                if let Some(download) = &mut download {
+                    download.sent += written as u64;
+                }
+            }
             Err(e) if e.kind() == ErrorKind::Interrupted => continue,
             Err(e) => return Err(e),
         }
@@ -549,12 +623,22 @@ impl Root {
         let mut candidate = self.path.clone();
         candidate.extend(segments(url_path)?);
         let real = fs::canonicalize(candidate).ok()?;
+        #[cfg(not(target_os = "macos"))]
         real.strip_prefix(&self.path).ok()?;
         let kind = fs::metadata(&real).ok()?;
+        #[cfg(target_os = "macos")]
+        if !real.starts_with(&self.path) {
+            let directory = if kind.is_dir() { &real } else { real.parent()? };
+            if !same_directory_ancestor(directory, &self.path) {
+                return None;
+            }
+        }
         if !kind.is_file() && !kind.is_dir() {
             return None;
         }
-        #[cfg(unix)]
+        #[cfg(target_os = "linux")]
+        let (handle, path) = (open_linux(&real, kind.is_dir(), &self.path).ok()?, real);
+        #[cfg(all(unix, not(target_os = "linux")))]
         let (handle, path) = (open_checked(&real, kind.is_dir(), &self.path).ok()?, real);
         #[cfg(windows)]
         let (handle, path) = {
@@ -563,12 +647,69 @@ impl Root {
             (handle, path)
         };
         let metadata = handle.metadata().ok()?;
+        if !metadata.is_file() && !metadata.is_dir() {
+            return None;
+        }
         Some(OpenedFile {
             path,
             handle,
             metadata,
         })
     }
+}
+
+#[cfg(target_os = "linux")]
+fn open_linux(path: &Path, directory: bool, root: &Path) -> io::Result<File> {
+    use std::{
+        ffi::CString,
+        os::{
+            fd::{AsRawFd, FromRawFd},
+            unix::ffi::OsStrExt,
+        },
+    };
+
+    let base = open_checked(root, true, root)?;
+    let relative = path.strip_prefix(root).map_err(io::Error::other)?;
+    let name = if relative.as_os_str().is_empty() {
+        CString::new(".")
+    } else {
+        CString::new(relative.as_os_str().as_bytes())
+    }
+    .map_err(io::Error::other)?;
+    let access = if directory {
+        libc::O_PATH | libc::O_DIRECTORY
+    } else {
+        libc::O_RDONLY | libc::O_NONBLOCK | libc::O_NOCTTY
+    };
+    // SAFETY: open_how contains only integers, and reserved fields must be zero.
+    let mut how: libc::open_how = unsafe { std::mem::zeroed() };
+    how.flags = (access | libc::O_CLOEXEC) as u64;
+    how.resolve = libc::RESOLVE_BENEATH | libc::RESOLVE_NO_SYMLINKS;
+    // SAFETY: the descriptor is live and both pointers are valid for the syscall.
+    let fd = unsafe {
+        libc::syscall(
+            libc::SYS_openat2,
+            base.as_raw_fd(),
+            name.as_ptr(),
+            &how as *const libc::open_how,
+            std::mem::size_of_val(&how),
+        )
+    };
+    if fd < 0 {
+        let error = io::Error::last_os_error();
+        return match error.raw_os_error() {
+            Some(libc::ENOSYS | libc::EINVAL | libc::EPERM | libc::EACCES) => {
+                open_checked(path, directory, root)
+            }
+            _ => Err(error),
+        };
+    }
+    // SAFETY: a successful openat2 returns a fresh descriptor.
+    let file = unsafe { File::from_raw_fd(fd as libc::c_int) };
+    if directory_path(&base)? != root {
+        return Err(ErrorKind::NotFound.into());
+    }
+    Ok(file)
 }
 
 /// Open a canonical path name by name, forbidding links on the walk. An open directory can
@@ -620,10 +761,47 @@ fn open_checked(path: &Path, directory: bool, root: &Path) -> io::Result<File> {
         Some(parent) if !directory => parent,
         _ => &current,
     };
-    if !directory_path(place)?.starts_with(root) {
+    let current_path = directory_path(place)?;
+    #[cfg(target_os = "macos")]
+    {
+        // Check the opened entry through its current parent without resolving another link.
+        if !same_entry(&fs::symlink_metadata(&current_path)?, &place.metadata()?) {
+            return Err(ErrorKind::NotFound.into());
+        }
+        if !directory {
+            let name = path.file_name().ok_or(ErrorKind::NotFound)?;
+            let entry = fs::symlink_metadata(current_path.join(name))?;
+            if !same_entry(&entry, &current.metadata()?) {
+                return Err(ErrorKind::NotFound.into());
+            }
+        }
+    }
+    let inside = current_path.starts_with(root);
+    #[cfg(target_os = "macos")]
+    let inside = inside || same_directory_ancestor(&current_path, root);
+    if !inside {
         return Err(ErrorKind::NotFound.into());
     }
     Ok(current)
+}
+
+#[cfg(target_os = "macos")]
+fn same_directory_ancestor(place: &Path, root: &Path) -> bool {
+    let Ok(root) = fs::symlink_metadata(root) else {
+        return false;
+    };
+    root.is_dir()
+        && place.ancestors().any(|ancestor| {
+            fs::symlink_metadata(ancestor)
+                .is_ok_and(|entry| entry.is_dir() && same_entry(&entry, &root))
+        })
+}
+
+#[cfg(target_os = "macos")]
+fn same_entry(left: &fs::Metadata, right: &fs::Metadata) -> bool {
+    use std::os::unix::fs::MetadataExt;
+
+    left.dev() == right.dev() && left.ino() == right.ino()
 }
 
 /// Where an open directory is now.
@@ -1113,7 +1291,8 @@ mod tests {
             .unwrap();
         let stream = accept(&listener);
         let accepted = Instant::now().checked_sub(TEST_LIMITS.read).unwrap();
-        let error = handle(stream, &root, address.ip(), false, TEST_LIMITS, accepted).unwrap_err();
+        let ip = address.ip();
+        let error = handle(stream, &root, ip, false, TEST_LIMITS, accepted, &|| false).unwrap_err();
         assert_eq!(error.kind(), ErrorKind::TimedOut);
 
         let mut request = b"GET / HTTP/1.1\r\nHost: localhost\r\nX-Pad: ".to_vec();
@@ -1128,7 +1307,8 @@ mod tests {
             let mut client = connect(address);
             client.write_all(&request).unwrap();
             let stream = accept(&listener);
-            handle(stream, &root, address.ip(), false, LIMITS, Instant::now()).unwrap();
+            let now = Instant::now();
+            handle(stream, &root, ip, false, LIMITS, now, &|| false).unwrap();
             let mut reader = io::BufReader::new(client);
             use std::io::BufRead;
             let mut first = String::new();
@@ -1183,6 +1363,24 @@ mod tests {
     }
 
     #[test]
+    fn download_budget_allows_grace_then_scales_with_progress() {
+        assert_eq!(download_budget(0), Duration::from_secs(300));
+        assert_eq!(download_budget(FILE_CHUNK as u64), Duration::from_secs(304));
+        assert_eq!(
+            download_budget(1024 * 1024 * 1024),
+            Duration::from_secs(65_836)
+        );
+    }
+
+    #[test]
+    fn slow_downloads_end_only_while_all_connections_are_in_use() {
+        let budget = download_budget(0);
+        assert!(too_slow(budget, 0, true));
+        assert!(!too_slow(budget, 0, false));
+        assert!(!too_slow(budget, DOWNLOAD_BYTES_PER_SECOND, true));
+    }
+
+    #[test]
     fn a_client_that_does_not_read_times_out_a_response_chunk() {
         let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
         let client = connect(listener.local_addr().unwrap());
@@ -1191,7 +1389,7 @@ mod tests {
         small_buffer(&stream, true);
         let chunk = [b'a'; FILE_CHUNK];
         for _ in 0..32 {
-            if let Err(error) = write_chunk(&mut stream, &chunk, TEST_LIMITS.write) {
+            if let Err(error) = write_chunk(&mut stream, &chunk, TEST_LIMITS.write, None) {
                 assert!(
                     matches!(error.kind(), ErrorKind::TimedOut | ErrorKind::WouldBlock),
                     "{error}"

@@ -241,19 +241,53 @@ pub(crate) fn identity_of(file: &fs::File) -> io::Result<(u64, u64)> {
     file.metadata().map(|m| (m.dev(), m.ino()))
 }
 
-/// As above: volume serial number and file index.
+/// The identity of a directory that is not a link. It is also returned open, if the system
+/// allows this user to read it.
+#[cfg(unix)]
+pub(crate) fn open_folder(path: &Path) -> io::Result<((u64, u64), Option<File>)> {
+    use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+    let found = fs::symlink_metadata(path)?;
+    if !found.is_dir() {
+        return Err(ErrorKind::NotADirectory.into());
+    }
+    let id = (found.dev(), found.ino());
+    let open = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
+        .open(path)
+        .ok()
+        .filter(|open| identity_of(open).is_ok_and(|other| other == id));
+    Ok((id, open))
+}
+
+/// As above.
+#[cfg(windows)]
+pub(crate) fn open_folder(path: &Path) -> io::Result<((u64, u64), Option<File>)> {
+    let open = open_entry(path)?;
+    if !open.metadata()?.is_dir() {
+        return Err(ErrorKind::NotADirectory.into());
+    }
+    Ok((identity_of(&open)?, Some(open)))
+}
+
+/// The identity on Windows: volume serial number and file index.
 #[cfg(windows)]
 pub(crate) fn identity(path: &Path) -> io::Result<(u64, u64)> {
+    identity_of(&open_entry(path)?)
+}
+
+/// Opens a file or directory itself; links are not followed.
+#[cfg(windows)]
+fn open_entry(path: &Path) -> io::Result<File> {
     use std::os::windows::fs::OpenOptionsExt;
     use windows_sys::Win32::Storage::FileSystem::{
         FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
     };
     // No access rights are needed, so a file that another program has locked works too.
-    let file = fs::OpenOptions::new()
+    fs::OpenOptions::new()
         .access_mode(0)
         .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
-        .open(path)?;
-    identity_of(&file)
+        .open(path)
 }
 
 /// The same for an open file.
@@ -795,13 +829,15 @@ fn references(
         text.push_str(&body.text);
     }
     body.text = text;
-    // `find` would suggest narrowing the query, which `mv` cannot do.
-    body.partial = body.partial.map(|_| {
-        format!(
-            "search stopped after {}s, there may be more references",
-            deadline.unwrap_or_default().as_secs_f64()
-        )
-    });
+    // `find` would suggest narrowing the query, which `mv` cannot do. A note about broken
+    // ignore rules can follow.
+    let more = format!(
+        "search stopped after {}s, there may be more references",
+        deadline.unwrap_or_default().as_secs_f64()
+    );
+    body.partial = body
+        .partial
+        .map(|partial| partial.replacen(&search::stopped(deadline), &more, 1));
     Ok(body)
 }
 

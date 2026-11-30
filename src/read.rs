@@ -8,11 +8,14 @@ use regex::Regex;
 use std::path::Path;
 
 struct Decl {
+    /// The line that the outline shows. It has the name.
     line: usize,
+    /// The first line. Only a Java header can start above its name.
+    start: usize,
     name: String,
     /// The path of containers (class, interface, namespace, impl, trait, module) a member
     /// belongs to, joined with `.`, e.g. `outer.Engine`; `None` at top level, except for a Go
-    /// method, which belongs to its receiver type.
+    /// method, which belongs to its receiver type. A Rust `extern` block is not in the path.
     owner: Option<String>,
     /// Containers around it: 0 at top level.
     depth: usize,
@@ -24,6 +27,7 @@ impl Decl {
     fn new(line: usize, name: &str, owner: Option<&str>, depth: usize) -> Self {
         Self {
             line,
+            start: line,
             name: name.to_owned(),
             owner: owner.map(str::to_owned),
             depth,
@@ -100,8 +104,112 @@ fn go_declarations(lines: &[&str], places: &[Place]) -> Vec<Decl> {
     found
 }
 
+const JAVA_TYPES: [&str; 4] = ["class", "interface", "enum", "record"];
+/// `non` is the start of `non-sealed`.
+const JAVA_MODIFIERS: [&str; 9] = [
+    "public",
+    "protected",
+    "private",
+    "abstract",
+    "final",
+    "static",
+    "sealed",
+    "non",
+    "strictfp",
+];
+
+/// What the code since the last member of a Java file or type can become.
+#[derive(Clone, Copy)]
+enum Header<'a> {
+    /// So far, there are only modifiers and annotations.
+    Modifiers,
+    /// The name of an annotation has to go on, after its `@` or a `.` in it.
+    At,
+    /// It ends with the name of an annotation, or with its `(…)`.
+    Annotation,
+    /// It ends with `class` or similar, so the name of the type is next.
+    Kind,
+    /// The line and the name of a type. A `{` starts its body.
+    Type(usize, &'a str),
+    /// Another member.
+    Other,
+}
+
 /// The types of a Java file: the top-level ones, and those directly inside another one.
-fn java_declarations(lines: &[&str], places: &[Place]) -> Vec<Decl> {
+/// `None` if brackets or quotes do not fit together.
+fn java_types(lines: &[&str]) -> Option<Vec<Decl>> {
+    let mut scan = Scan::new("java");
+    let mut found: Vec<Decl> = Vec::new();
+    // The paths of the types around the code. They are the first open brackets, so more
+    // open ones mean that the code is in a method, in parentheses and so on.
+    let mut types: Vec<String> = Vec::new();
+    let mut header = Header::Modifiers;
+    let mut start = None;
+    for (index, line) in lines.iter().enumerate() {
+        let bytes = line.as_bytes();
+        let mut at = scan.begin(bytes)?;
+        while let Some(next) = scan.next_code(bytes, at) {
+            let byte = bytes[next];
+            let direct = scan.open.len() == types.len();
+            let length = if is_word(byte) {
+                bytes[next..].iter().take_while(|b| is_word(**b)).count()
+            } else {
+                scan.token(line, next)?
+            };
+            at = next + length;
+            let text = &line[next..at];
+            if byte == b'}' {
+                // It can close a type, or the block of a member.
+                if scan.open.len() <= types.len() {
+                    types.truncate(scan.open.len());
+                    header = Header::Modifiers;
+                    start = None;
+                }
+                continue;
+            }
+            if !direct {
+                continue;
+            }
+            let first = *start.get_or_insert(index);
+            header = match (header, byte) {
+                (_, b';') => {
+                    start = None;
+                    Header::Modifiers
+                }
+                (Header::Type(line, name), b'{') => {
+                    let owner = types.last().map(String::as_str);
+                    let mut decl = Decl::new(line, name, owner, types.len());
+                    decl.start = first;
+                    types.push(qualified(&decl));
+                    found.push(decl);
+                    start = None;
+                    Header::Modifiers
+                }
+                (Header::Type(..), b'=') => Header::Other,
+                (Header::Type(..), _) => header,
+                (Header::Modifiers | Header::Annotation, b'@') => Header::At,
+                (Header::Annotation, b'.') => Header::At,
+                (Header::Annotation, b'(') => Header::Annotation,
+                (Header::Modifiers, b'-') => Header::Modifiers,
+                (Header::At, _) if text == "interface" => Header::Kind,
+                (Header::At, _) if is_word(byte) => Header::Annotation,
+                (Header::Modifiers | Header::Annotation, _) if JAVA_TYPES.contains(&text) => {
+                    Header::Kind
+                }
+                (Header::Modifiers | Header::Annotation, _) if JAVA_MODIFIERS.contains(&text) => {
+                    Header::Modifiers
+                }
+                (Header::Kind, _) if is_word(byte) => Header::Type(index, text),
+                _ => Header::Other,
+            };
+        }
+        scan.space();
+    }
+    (scan.place() == Place::Code).then_some(found)
+}
+
+/// The same by indentation, for files whose brackets or quotes do not fit together.
+fn java_types_by_indentation(lines: &[&str], places: &[Place]) -> Vec<Decl> {
     let class = Regex::new(r"^(?:@[\w.]+(?:\([^)]*\))?\s+)*(?:(?:public|protected|private|abstract|final|static|sealed|non-sealed|strictfp)\s+)*(?:class|interface|enum|record|@interface)\s+([\w$]+)").expect("constant Java type regex");
     let mut found = Vec::new();
     let mut open: Vec<Open> = Vec::new();
@@ -143,9 +251,13 @@ fn java_declarations(lines: &[&str], places: &[Place]) -> Vec<Decl> {
 fn declarations(lines: &[&str], places: &[Place], extension: &str) -> Vec<Decl> {
     match extension {
         "go" => return go_declarations(lines, places),
-        "java" => return java_declarations(lines, places),
+        "java" => {
+            return java_types(lines).unwrap_or_else(|| java_types_by_indentation(lines, places))
+        }
         _ => {}
     }
+    let python = PYTHON.contains(&extension);
+    let script = SCRIPTS.contains(&extension);
     if MARKDOWN.contains(&extension) {
         let mut open: Option<(char, usize)> = None;
         return lines
@@ -167,24 +279,28 @@ fn declarations(lines: &[&str], places: &[Place], extension: &str) -> Vec<Decl> 
                     && line.starts_with('#')
                     && line.trim_start_matches('#').starts_with(' ')
             })
-            .map(|(index, line)| Decl {
-                line: index,
-                name: line.trim_start_matches('#').trim().to_owned(),
-                owner: None,
-                depth: 0,
-                overloads: Vec::new(),
-            })
+            .map(|(index, line)| Decl::new(index, line.trim_start_matches('#').trim(), None, 0))
             .collect();
     }
-    let top = Regex::new(r#"^(?:(?:pub(?:\([^)]*\))?\s+)?(?:const\s+)?(?:async\s+)?(?:unsafe\s+)?(?:extern\s+(?:"[^"]*"\s+)?)?fn\s+(\w+)|macro_rules!\s*(\w+)|(?:export\s+(?:default\s+)?)?(?:declare\s+)?(?:abstract\s+)?(?:async\s+)?(?:function\s*\*\s*|(?:function|class|interface|type|const\s+enum|enum|const|let|var|namespace)\s+)([\w$]+)|(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?(?:unsafe\s+)?(?:struct|enum|trait|type|mod|const|static\s+mut|static|impl)\s+([\w]+)|(?:async\s+)?(?:def|class)\s+([\w]+))"#).expect("constant declaration regex");
+    let top = Regex::new(r#"^(?:(?:pub(?:\([^)]*\))?\s+)?(?:const\s+)?(?:async\s+)?(?:unsafe\s+)?(?:extern\s+(?:"[^"]*"\s+)?)?fn\s+(?:r#)?(\w+)|macro_rules!\s*(?:r#)?(\w+)|(?:export\s+(?:default\s+)?)?(?:declare\s+)?(?:abstract\s+)?(?:async\s+)?(?:function\s*\*\s*|(?:function|class|interface|type|const\s+enum|enum|const|let|var|namespace)\s+)(?:r#)?([\w$]+)|(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?(?:unsafe\s+)?(?:struct|enum|trait|type|mod|const|static\s+mut|static|impl)\s+(?:r#)?([\w]+)|(?:async\s+)?(?:def|class)\s+([\w]+))"#).expect("constant declaration regex");
     let implementation = Regex::new(
-        r"^(?:unsafe\s+)?impl(?:<[^>{]*>)?\s+(?:!?[\w:]+(?:<[^{]*?>)?\s+for\s+)?&?([\w]+)",
+        r"^(?:unsafe\s+)?impl(?:<[^>{]*>)?\s+(?:!?[\w:#]+(?:<[^{]*?>)?\s+for\s+)?&?(?:r#)?([\w]+)",
     )
     .expect("constant impl regex");
-    let container = Regex::new(r"^(?:(?:export\s+)?(?:default\s+)?(?:declare\s+)?(?:abstract\s+)?(?:class|interface|namespace)\s|(?:pub(?:\([^)]*\))?\s+)?(?:unsafe\s+)?(?:impl|trait|mod)\b)").expect("constant container regex");
-    // A container declared inside another one, matched on the trimmed line.
-    let nested = Regex::new(r"^(?:(?:export\s+)?(?:default\s+)?(?:declare\s+)?(?:abstract\s+)?(?:class|interface|namespace)\s+([\w$]+)|(?:pub(?:\([^)]*\))?\s+)?(?:unsafe\s+)?(?:mod|trait)\s+(\w+)|class\s+(\w+))").expect("constant nested container regex");
-    let member = Regex::new(r#"^\s+(?:(?:pub(?:\([^)]*\))?\s+)?(?:default\s+)?(?:const\s+)?(?:async\s+)?(?:unsafe\s+)?(?:extern\s+"[^"]*"\s+)?fn\s+(\w+)|(?:pub(?:\([^)]*\))?\s+)?(?:export\s+)?(?:declare\s+)?(?:function\s*\*\s*|(?:const\s+enum|const|type|struct|enum|union|function|let|var)\s+)([\w$]+)|(?:async\s+)?def\s+(\w+)|(?:(?:public|private|protected|static|readonly|async|override|abstract|declare|accessor)\s+)*(?:(?:get|set)\s+)?\*?\s*(#?[\w$]+)(?:\s*[=:]|[(<?;]|!:)|(?:pub(?:\([^)]*\))?\s+)?static\s+(?:mut\s+)?(\w+)\s*:)"#).expect("constant member regex");
+    let container = Regex::new(r"^(?:(?:export\s+)?(?:default\s+)?(?:declare\s+)?(?:abstract\s+)?(?:class|interface|namespace)\b|(?:pub(?:\([^)]*\))?\s+)?(?:unsafe\s+)?(?:impl|trait|mod)\b)").expect("constant container regex");
+    // Both only for Rust. Foreign items are in the module around their block.
+    let rust = |pattern: &str| {
+        (extension == "rs").then(|| Regex::new(pattern).expect("constant Rust regex"))
+    };
+    let union = rust(r"^(?:pub(?:\([^)]*\))?\s+)?union\s+(?:r#)?(\w+)");
+    let foreign = rust(r#"^(?:unsafe\s+)?(extern)\s*(?:"[^"]*"\s*)?\{"#);
+    // A default export without a name. `export default name` only refers to a declaration.
+    let unnamed = script.then(|| {
+        Regex::new(r"^export\s+(default)(?:\s+(?:abstract\s+class|class|function|async|new|await)\b\s*[^\s/]|\s+[\w$.]+\s*[^\w$.;/\s]|\s*[^\w$;/\s])").expect("constant default export regex")
+    });
+    // A container declared inside another one, matched without the indentation.
+    let nested = Regex::new(r"^(?:(?:export\s+)?(?:default\s+)?(?:declare\s+)?(?:abstract\s+)?(?:class|interface|namespace)\s+([\w$]+)|(?:pub(?:\([^)]*\))?\s+)?(?:unsafe\s+)?(?:mod|trait)\s+(?:r#)?(\w+)|class\s+(\w+))").expect("constant nested container regex");
+    let member = Regex::new(r#"^(?:(?:pub(?:\([^)]*\))?\s+)?(?:default\s+)?(?:const\s+)?(?:async\s+)?(?:(?:un)?safe\s+)?(?:extern\s+"[^"]*"\s+)?fn\s+(?:r#)?(\w+)|(?:pub(?:\([^)]*\))?\s+)?(?:export\s+)?(?:declare\s+)?(?:async\s+)?(?:function\s*\*\s*|(?:const\s+enum|const|type|struct|enum|union|function|let|var)\s+)(?:r#)?([\w$]+)|(?:async\s+)?def\s+(\w+)|(?:(?:public|private|protected|static|readonly|async|override|abstract|declare|accessor)\s+)*(?:(?:get|set)\s+)?\*?\s*(#?[\w$]+)(?:\s*[=:]|[(<?;]|!:)|(?:pub(?:\([^)]*\))?\s+)?(?:(?:un)?safe\s+)?static\s+(?:mut\s+)?(?:r#)?(\w+)\s*:)"#).expect("constant member regex");
     let first_name = |c: regex::Captures| {
         c.iter()
             .skip(1)
@@ -195,36 +311,46 @@ fn declarations(lines: &[&str], places: &[Place], extension: &str) -> Vec<Decl> 
     let mut found: Vec<Decl> = Vec::new();
     let mut open: Vec<Open> = Vec::new();
     for (index, line) in lines.iter().enumerate() {
-        if places[index] == Place::Text {
+        // A Python declaration is never in brackets. The other lines there may have any
+        // indentation, so they do not end a class.
+        if places[index] == Place::Text || (python && places[index] == Place::Brackets) {
             continue;
         }
         let trimmed = line.trim_start();
+        // Where the scan is unsure, a comment can look like a decorator.
+        let code = match places[index] {
+            Place::Unsure => trimmed,
+            _ => &trimmed[after_attributes(trimmed, extension)..],
+        };
         // `#name` is a private member, not a comment; `# x`, `#!` and `#[attr]` are.
-        let comment = ["//", "/*", "*"].iter().any(|p| trimmed.starts_with(p))
-            || trimmed
+        let comment = ["//", "/*", "*"].iter().any(|p| code.starts_with(p))
+            || code
                 .strip_prefix('#')
                 .is_some_and(|rest| !rest.starts_with(|c: char| c.is_alphanumeric() || c == '_'));
+        let block = foreign.as_ref().is_some_and(|r| r.is_match(code));
         if !line.is_empty() && !line.starts_with(char::is_whitespace) {
             let named = implementation
-                .captures(line)
-                .or_else(|| top.captures(line))
-                .and_then(first_name);
+                .captures(code)
+                .or_else(|| top.captures(code))
+                .or_else(|| union.as_ref()?.captures(code))
+                .or_else(|| foreign.as_ref()?.captures(code))
+                .and_then(first_name)
+                // `export default class extends A` has no name.
+                .filter(|name| {
+                    !(code.starts_with("export")
+                        && ["extends", "implements"].contains(&name.as_str()))
+                })
+                .or_else(|| unnamed.as_ref()?.captures(code).and_then(first_name));
             if let Some(name) = named {
                 open.clear();
-                if container.is_match(line) {
+                found.push(Decl::new(index, &name, None, 0));
+                if block || container.is_match(code) {
                     open.push(Open {
-                        path: name.clone(),
+                        path: if block { String::new() } else { name },
                         indent: 0,
                         members: None,
                     });
                 }
-                found.push(Decl {
-                    line: index,
-                    name,
-                    owner: None,
-                    depth: 0,
-                    overloads: Vec::new(),
-                });
             } else if !comment {
                 open.clear();
             }
@@ -249,40 +375,39 @@ fn declarations(lines: &[&str], places: &[Place], extension: &str) -> Vec<Decl> 
         if width != expected {
             continue;
         }
-        let owner = current.path.clone();
-        let inner = implementation
-            .captures(trimmed)
-            .or_else(|| nested.captures(trimmed))
-            .and_then(first_name);
-        if let Some(name) = inner {
+        let path = current.path.clone();
+        let owner = (!path.is_empty()).then_some(path.as_str());
+        if block {
+            found.push(Decl::new(index, "extern", owner, depth));
             open.push(Open {
-                path: format!("{owner}.{name}"),
+                path,
                 indent: width,
                 members: None,
             });
-            found.push(Decl {
-                line: index,
-                name,
-                owner: Some(owner),
-                depth,
-                overloads: Vec::new(),
+            continue;
+        }
+        let inner = implementation
+            .captures(code)
+            .or_else(|| nested.captures(code))
+            .and_then(first_name);
+        if let Some(name) = inner {
+            let decl = Decl::new(index, &name, owner, depth);
+            open.push(Open {
+                path: qualified(&decl),
+                indent: width,
+                members: None,
             });
+            found.push(decl);
             continue;
         }
         // Keywords are filtered only for the bare `name(`/`name:` form (group 4): an explicit
         // `fn new` or `def new` is a real member.
-        let name = member.captures(line).and_then(|c| {
+        let name = member.captures(code).and_then(|c| {
             let bare = c.get(4).is_some();
             first_name(c).filter(|n| !bare || !NOT_MEMBERS.contains(&n.as_str()))
         });
         if let Some(name) = name {
-            found.push(Decl {
-                line: index,
-                name,
-                owner: Some(owner),
-                depth,
-                overloads: Vec::new(),
-            });
+            found.push(Decl::new(index, &name, owner, depth));
         }
     }
     if ["ts", "tsx", "mts", "cts"].contains(&extension) {
@@ -301,8 +426,9 @@ fn merge_overloads(lines: &[&str], found: Vec<Decl>) -> Vec<Decl> {
         let signature = lines[decl.line].trim_end().ends_with(';')
             && lines[decl.line].contains('(')
             && !lines[decl.line].contains('{');
-        let same = |other: &Decl| other.name == decl.name && other.owner == decl.owner;
-        if !pending.iter().all(same) {
+        // The pending ones have the same name and owner, so one of them is enough.
+        let differs = |other: &Decl| other.name != decl.name || other.owner != decl.owner;
+        if pending.last().is_some_and(differs) {
             merged.append(&mut pending);
         }
         if signature {
@@ -366,9 +492,24 @@ fn split_occurrence(symbol: &str) -> (&str, Option<usize>) {
     }
 }
 
-/// Exact selectors for ambiguous hits: `Owner.name` where that is unique, else with `#N`.
-fn selectors(hits: &[(usize, &Decl)]) -> Vec<String> {
+/// `symbol` with `name` for each Rust raw name `r#name` in it. `r#2` is the second `r`.
+fn without_raw(symbol: &str) -> String {
+    symbol
+        .replace("::", ".")
+        .split('.')
+        .map(|name| match name.strip_prefix("r#") {
+            Some(raw) if !raw.starts_with(|c: char| c.is_ascii_digit()) => raw,
+            _ => name,
+        })
+        .collect::<Vec<_>>()
+        .join(".")
+}
+
+/// Exact selectors for the first `count` of several hits: `Owner.name` where that is unique
+/// among all of them, else with `#N`.
+fn selectors(hits: &[(usize, &Decl)], count: usize) -> Vec<String> {
     hits.iter()
+        .take(count)
         .map(|(_, decl)| {
             let name = qualified(decl);
             let same: Vec<_> = hits.iter().filter(|(_, d)| qualified(d) == name).collect();
@@ -642,8 +783,11 @@ impl Quoted {
 #[derive(Clone, Copy, PartialEq)]
 enum Place {
     Code,
+    /// Also after a `\` at the end of a Python line.
     Brackets,
     Text,
+    /// Any of them. It counts as code.
+    Unsure,
 }
 
 /// A scan that tells code from strings and comments, line by line. Every byte is read a
@@ -662,6 +806,8 @@ struct Scan<'a> {
     comments: usize,
     /// The unclosed string that goes on in the next line.
     string: Option<Quoted>,
+    /// Whether the last line of Python code ended with a `\`.
+    continued: bool,
     /// The code so far, without comments and the inside of strings.
     code: Vec<u8>,
     /// Quotes, and `/` for regular expressions, that nothing closes in this line.
@@ -682,7 +828,7 @@ impl<'a> Scan<'a> {
     fn place(&self) -> Place {
         if self.comments > 0 || self.string.is_some() || self.open.last() == Some(&b'`') {
             Place::Text
-        } else if self.open.is_empty() {
+        } else if self.open.is_empty() && !self.continued {
             Place::Code
         } else {
             Place::Brackets
@@ -693,6 +839,7 @@ impl<'a> Scan<'a> {
     /// string neither ends in this line nor can go on after it.
     fn begin(&mut self, bytes: &[u8]) -> Option<usize> {
         self.unclosed.clear();
+        self.continued = false;
         let Some(string) = self.string else {
             return Some(0);
         };
@@ -851,6 +998,7 @@ impl<'a> Scan<'a> {
                 (Some(b'('), b')') | (Some(b'['), b']') | (Some(b'{' | b'$'), b'}') => {}
                 _ => return None,
             },
+            b'\\' if self.python => self.continued = rest.len() == 1,
             b'\'' if self.rust => length = rust_char(&line[at..]),
             b'/' if self.script && value_next(&self.code) == Some(true) => {
                 length = self.regex(rest)?;
@@ -863,6 +1011,22 @@ impl<'a> Scan<'a> {
         }
         self.code.push(if length > 1 { b'"' } else { byte });
         Some(length)
+    }
+
+    /// Whether `byte`, the next code, still belongs to the Rust attributes (`#[…]`), or the
+    /// decorators or annotations (`@name(…)`), that the code so far consists of.
+    fn in_attributes(&self, byte: u8) -> bool {
+        let before = self.code.last().copied().unwrap_or(b' ');
+        match byte {
+            _ if !self.open.is_empty() => true,
+            b'#' => self.rust,
+            b'[' => self.rust && before == b'#',
+            _ if self.rust => false,
+            b'@' => true,
+            b'(' => is_word(before) || b")@".contains(&before),
+            b'.' => is_word(before) || before == b')',
+            _ => is_word(byte) && (is_word(before) || b"@.".contains(&before)),
+        }
     }
 }
 
@@ -927,51 +1091,224 @@ fn unclear_slash(rest: &[u8]) -> bool {
     true
 }
 
+/// Whether the `<` at `rest` could start a JSX tag. In a JSX file, type parameters have to
+/// look like something else.
+fn may_open_tag(rest: &[u8]) -> bool {
+    rest.get(1).is_some_and(|b| is_word(*b) || *b == b'>') && !type_parameters(rest)
+}
+
+/// The name of a JSX tag at the start of `rest`. It is empty for `<>` and `</>`.
+fn tag_name(rest: &[u8]) -> &[u8] {
+    let length = rest
+        .iter()
+        .take_while(|b| is_word(**b) || b".-:".contains(b))
+        .count();
+    &rest[..length]
+}
+
+/// Where the JSX element ends that starts at `at` in line `first`: the line, and the byte
+/// after it. `None` if its tags, brackets and quotes do not fit together: then it can be
+/// something else, such as type parameters.
+fn element(lines: &[&str], first: usize, at: usize, extension: &str) -> Option<(usize, usize)> {
+    let mut scan = Scan::new(extension);
+    // The names of the open elements. In `scan.open`, `<` is an opening tag, and `>` is what
+    // follows it: text, which has no quotes or comments, and other elements.
+    let mut names: Vec<&[u8]> = Vec::new();
+    for (i, line) in lines.iter().enumerate().skip(first) {
+        let bytes = line.as_bytes();
+        let mut at = if i == first { at } else { scan.begin(bytes)? };
+        loop {
+            let next = if scan.open.last() == Some(&b'>') {
+                let text = bytes[at..].iter().take_while(|b| !b"<>{}".contains(b));
+                Some(at + text.count()).filter(|next| *next < bytes.len())
+            } else {
+                scan.next_code(bytes, at)
+            };
+            let Some(next) = next else {
+                break;
+            };
+            at = next;
+            let rest = &bytes[at..];
+            let inside = scan.open.last().copied();
+            let opens = rest[0] == b'<'
+                && match inside {
+                    None | Some(b'>') => !rest.starts_with(b"</"),
+                    Some(b'<') => false,
+                    Some(_) => may_open_tag(rest) && value_next(&scan.code)?,
+                };
+            if opens {
+                let name = tag_name(&rest[1..]);
+                if name.is_empty() && rest.get(1) != Some(&b'>') {
+                    return None;
+                }
+                names.push(name);
+                scan.open.push(b'<');
+                at += 1 + name.len();
+                continue;
+            }
+            let mut closes = false;
+            at += match (inside, rest[0]) {
+                (Some(b'<' | b'>'), b'{') => scan.token(line, at)?,
+                (Some(b'>'), b'<') => {
+                    let name = tag_name(&rest[2..]);
+                    let after = rest[2 + name.len()..].trim_ascii_start();
+                    if names.last() != Some(&name) || !after.starts_with(b">") {
+                        return None;
+                    }
+                    closes = true;
+                    rest.len() - after.len() + 1
+                }
+                (Some(b'<'), b'/') if rest.starts_with(b"/>") => {
+                    closes = true;
+                    2
+                }
+                (Some(b'<'), b'>') => {
+                    scan.open.pop();
+                    scan.open.push(b'>');
+                    1
+                }
+                // A quoted value has no escapes and can go on in the next line.
+                (Some(b'<'), quote @ (b'"' | b'\'')) => {
+                    let value = Quoted {
+                        quote,
+                        quotes: 1,
+                        hashes: 0,
+                        escapes: false,
+                        wraps: Wraps::Always,
+                    };
+                    value.end(rest, 1).unwrap_or_else(|_| {
+                        scan.string = Some(value);
+                        rest.len()
+                    })
+                }
+                (Some(b'<'), byte) if is_word(byte) || b"-:=.".contains(&byte) => 1,
+                (None | Some(b'<' | b'>'), _) => return None,
+                (_, b'/') if value_next(&scan.code).is_none() && unclear_slash(rest) => {
+                    return None;
+                }
+                _ => scan.token(line, at)?,
+            };
+            if closes {
+                names.pop();
+                scan.open.pop();
+                // In code, an element is a value.
+                scan.code.push(b'"');
+                if scan.open.is_empty() {
+                    return Some((i, at));
+                }
+            }
+        }
+        scan.space();
+    }
+    None
+}
+
 /// What each line starts in, for the languages whose strings and comments are certain.
-/// This hides declarations, so it must not guess. From the first unclear place on (JSX, or a
-/// `/` as in `unclear_slash`), every line counts as code. If brackets or quotes do not fit
-/// together, or one is still open at the end, all lines do.
+/// This hides declarations, so it must not guess. It is unsure about every line after the
+/// first unclear place (JSX whose end `element` does not find, or a `/` as in
+/// `unclear_slash`). If brackets or quotes do not fit together, or one is still open at the
+/// end, it is also unsure about all lines before, except those up to the first JSX.
 fn places(lines: &[&str], extension: &str) -> Vec<Place> {
-    let unsure = || vec![Place::Code; lines.len()];
     let mut scan = Scan::new(extension);
     let known = scan.script || scan.python || ["rs", "go", "java"].contains(&extension);
     if !known || MARKUP.contains(&extension) {
-        return unsure();
+        return vec![Place::Unsure; lines.len()];
     }
     let jsx = JSX.contains(&extension);
+    let mut fits = true;
     let mut found = Vec::with_capacity(lines.len());
-    for line in lines {
-        found.push(scan.place());
+    // How many lines are certain even if something does not fit together.
+    let mut certain = 0;
+    // Where an element ends that started in an earlier line.
+    let mut skipped: Option<(usize, usize)> = None;
+    'lines: for (i, line) in lines.iter().enumerate() {
         let bytes = line.as_bytes();
-        let Some(mut at) = scan.begin(bytes) else {
-            return unsure();
+        let mut at = match skipped {
+            Some((last, _)) if i < last => {
+                found.push(Place::Text);
+                continue;
+            }
+            Some((_, after)) => {
+                found.push(Place::Text);
+                skipped = None;
+                after
+            }
+            None => {
+                found.push(scan.place());
+                match scan.begin(bytes) {
+                    Some(start) => start,
+                    None => {
+                        fits = false;
+                        break;
+                    }
+                }
+            }
         };
         while let Some(next) = scan.next_code(bytes, at) {
             let rest = &bytes[next..];
-            let unclear = match rest[0] {
-                b'/' if scan.script => value_next(&scan.code).is_none() && unclear_slash(rest),
-                b'<' if jsx => {
-                    rest.get(1).is_some_and(|b| is_word(*b) || *b == b'>')
-                        && value_next(&scan.code) != Some(false)
+            let value = match rest[0] {
+                b'/' if scan.script => value_next(&scan.code),
+                b'<' if jsx && may_open_tag(rest) => value_next(&scan.code),
+                _ => Some(false),
+            };
+            if rest[0] == b'<' && value == Some(true) {
+                if let Some((last, after)) = element(lines, i, next, extension) {
+                    if certain == 0 {
+                        certain = i + 1;
+                    }
+                    scan.code.push(b'"');
+                    if last > i {
+                        skipped = Some((last, after));
+                        break;
+                    }
+                    at = after;
+                    continue;
                 }
-                _ => false,
+            }
+            let unclear = match rest[0] {
+                b'<' => value != Some(false),
+                _ => value.is_none() && unclear_slash(rest),
             };
             if unclear {
-                found.resize(lines.len(), Place::Code);
-                return found;
+                certain = found.len();
+                fits = false;
+                break 'lines;
             }
             let Some(length) = scan.token(line, next) else {
-                return unsure();
+                fits = false;
+                break 'lines;
             };
             at = next + length;
         }
         scan.space();
     }
-    if scan.place() == Place::Code {
-        found
-    } else {
-        unsure()
+    if !fits || scan.place() != Place::Code {
+        found.truncate(certain);
+        found.resize(lines.len(), Place::Unsure);
     }
+    found
+}
+
+/// Where the declaration after the Rust attributes or the JS/TS decorators at the start of
+/// `text` starts. It is 0 if there are none, if nothing follows them, or if their end is
+/// not certain.
+fn after_attributes(text: &str, extension: &str) -> usize {
+    let mark = if extension == "rs" { "#[" } else { "@" };
+    let mut scan = Scan::new(extension);
+    if !(scan.rust || scan.script) || !text.starts_with(mark) {
+        return 0;
+    }
+    let mut at = 0;
+    while let Some(next) = scan.next_code(text.as_bytes(), at) {
+        if !scan.in_attributes(text.as_bytes()[next]) {
+            return next;
+        }
+        match scan.token(text, next) {
+            Some(length) => at = next + length,
+            None => return 0,
+        }
+    }
+    0
 }
 
 /// Whether `block` holds nothing but Rust attributes (`#[…]`), or decorators or annotations
@@ -984,18 +1321,7 @@ fn only_attributes(block: &[&str], extension: &str) -> bool {
             return false;
         };
         while let Some(next) = scan.next_code(bytes, at) {
-            let byte = bytes[next];
-            let before = scan.code.last().copied().unwrap_or(b' ');
-            let fits = match byte {
-                _ if !scan.open.is_empty() => true,
-                b'#' => scan.rust,
-                b'[' => scan.rust && before == b'#',
-                _ if scan.rust => false,
-                b'@' => true,
-                b'(' => is_word(before) || b")@".contains(&before),
-                b'.' => is_word(before) || before == b')',
-                _ => is_word(byte) && (is_word(before) || b"@.".contains(&before)),
-            };
+            let fits = scan.in_attributes(bytes[next]);
             match scan.token(line, next) {
                 Some(length) if fits => at = next + length,
                 _ => return false,
@@ -1109,10 +1435,37 @@ fn first_line(
     first
 }
 
+/// Whether a line is a JS/TS default export of a value, which ends like a value after `=`.
+fn exports_value(line: &str) -> bool {
+    let Some(value) = line.strip_prefix("export default ") else {
+        return false;
+    };
+    let value = value.trim_start();
+    let name = value.bytes().take_while(|b| is_word(*b)).count();
+    let (name, rest) = value.split_at(name);
+    !["abstract", "class", "enum", "function", "interface"].contains(&name)
+        && !(name == "async" && rest.trim_start().starts_with("function"))
+}
+
+/// Whether the `<` or `<<` that has a `<` at `at` is between spaces.
+fn between_spaces(bytes: &[u8], at: usize) -> bool {
+    let before = bytes[..at].strip_suffix(b"<").unwrap_or(&bytes[..at]);
+    let after = bytes[at + 1..]
+        .strip_prefix(b"<")
+        .unwrap_or(&bytes[at + 1..]);
+    [before.last(), after.first()]
+        .iter()
+        .all(|byte| byte.is_none_or(|b| b.is_ascii_whitespace()))
+}
+
+/// How many times `block_end` may look for the end of a JSX element in vain.
+const ELEMENT_TRIES: usize = 8;
+
 /// The line after the declaration that starts at `start`, in a language with braces. `limit`
 /// is the next declaration at the same level. The scan goes past it only inside brackets or
 /// text, and it is also the answer when the brackets do not fit together, or when it is
-/// unclear whether a `/` with brackets or quotes after it is a division.
+/// unclear whether a `/` with brackets or quotes after it is a division. It skips JSX
+/// elements. One whose end `element` does not find counts as code.
 ///
 /// A declaration ends at a `;` outside brackets. It also ends after a line that closes its
 /// block (in JS/TS, or that completes its `=`; in Go, after any line outside brackets),
@@ -1123,20 +1476,31 @@ fn block_end(lines: &[&str], start: usize, limit: usize, member: bool, extension
     let mut scan = Scan::new(extension);
     scan.urls = jsx;
     // Outside brackets: unclosed `<`, whether a block was closed, whether there was a JS/TS
-    // `=`, and whether there is JSX, whose text can look like anything.
+    // `=`, and whether there is JSX without a certain end, whose text can look like anything.
     let mut angles = 0usize;
     let mut block = go;
-    let mut assigned = false;
+    let mut assigned = scan.script && exports_value(lines[start]);
     let mut markup = false;
+    // How many elements may fail, so that a huge file is not read again for every `<`.
+    let mut tries = ELEMENT_TRIES;
+    // Where an element ends that started in an earlier line.
+    let mut skipped: Option<(usize, usize)> = None;
     // Where the declaration ends, unless the next code continues it.
     let mut end: Option<usize> = None;
     for (i, line) in lines.iter().enumerate().skip(start) {
-        if i >= limit && scan.place() == Place::Code {
-            return end.unwrap_or(i);
-        }
         let bytes = line.as_bytes();
-        let Some(mut at) = scan.begin(bytes) else {
-            return limit;
+        let mut at = match skipped {
+            Some((last, _)) if i < last => continue,
+            Some((_, after)) => {
+                skipped = None;
+                scan.unclosed.clear();
+                after
+            }
+            None if i >= limit && scan.place() == Place::Code => return end.unwrap_or(i),
+            None => match scan.begin(bytes) {
+                Some(start) => start,
+                None => return limit,
+            },
         };
         while let Some(next) = scan.next_code(bytes, at) {
             at = next;
@@ -1148,6 +1512,18 @@ fn block_end(lines: &[&str], start: usize, limit: usize, member: bool, extension
                     return found;
                 }
                 end = None;
+            }
+            if jsx && byte == b'<' && tries > 0 && may_open_tag(rest) && expects_value(&scan.code) {
+                if let Some((last, after)) = element(lines, i, at, extension) {
+                    scan.code.push(b'"');
+                    if last > i {
+                        skipped = Some((last, after));
+                        break;
+                    }
+                    at = after;
+                    continue;
+                }
+                tries -= 1;
             }
             let outside = scan.open.is_empty();
             let mut length = 1;
@@ -1163,12 +1539,13 @@ fn block_end(lines: &[&str], start: usize, limit: usize, member: bool, extension
                 b'/' if scan.script && expects_value(&scan.code) => {
                     length = scan.regex(rest).unwrap_or(1);
                 }
-                // After `)`, or `}` outside JSX files, a `/` without a space is unclear.
+                // After `)` or `}`, a `/` without a space is unclear, unless it can be in the
+                // text of JSX that counts as code.
                 b'/' if scan.script
                     && rest.get(1).is_some_and(|b| !b.is_ascii_whitespace())
                     && match scan.code.trim_ascii_end().last() {
                         Some(b')') => true,
-                        Some(b'}') => !jsx,
+                        Some(b'}') => tries == ELEMENT_TRIES,
                         _ => false,
                     }
                     && unclear_slash(rest) =>
@@ -1195,8 +1572,13 @@ fn block_end(lines: &[&str], start: usize, limit: usize, member: bool, extension
                     _ => return limit,
                 },
                 b';' if outside && !markup => return i + 1,
-                // Go has no `<` around type parameters.
-                b'<' if outside && !go && rest.get(1) != Some(&b'=') => {
+                // Go has no `<` around type parameters. In a JS/TS value, one between spaces
+                // compares or shifts.
+                b'<' if outside
+                    && !go
+                    && rest.get(1) != Some(&b'=')
+                    && !(assigned && between_spaces(bytes, at)) =>
+                {
                     if jsx && expects_value(&scan.code) && !type_parameters(rest) {
                         markup = true;
                     }
@@ -1222,6 +1604,9 @@ fn block_end(lines: &[&str], start: usize, limit: usize, member: bool, extension
             scan.code.push(if length > 1 { b'"' } else { byte });
             at += length;
         }
+        if skipped.is_some() {
+            continue;
+        }
         if end.is_none()
             && scan.place() == Place::Code
             && (block || assigned)
@@ -1240,6 +1625,87 @@ fn block_end(lines: &[&str], start: usize, limit: usize, member: bool, extension
     } else {
         limit
     }
+}
+
+/// The first line of a declaration, with what belongs to it above.
+fn top(
+    lines: &[&str],
+    places: &[Place],
+    declarations: &[Decl],
+    index: usize,
+    extension: &str,
+) -> usize {
+    let decl = &declarations[index];
+    let first = decl.overloads.first().copied().unwrap_or(decl.start);
+    // Nothing up to the line of the previous declaration can belong to this one.
+    let floor = index
+        .checked_sub(1)
+        .map_or(0, |before| declarations[before].line + 1);
+    first_line(lines, places, floor, first, extension)
+}
+
+/// The first line of a declaration, with what belongs to it above, and the line after it.
+fn block(
+    lines: &[&str],
+    places: &[Place],
+    declarations: &[Decl],
+    index: usize,
+    extension: &str,
+) -> (usize, usize) {
+    let decl = &declarations[index];
+    let start = decl.start;
+    let after = index + 1;
+    let mut end;
+    let mut first = start;
+    if MARKDOWN.contains(&extension) {
+        let level = |line: usize| lines[line].chars().take_while(|&c| c == '#').count();
+        end = declarations[after..]
+            .iter()
+            .find(|d| level(d.line) <= level(start))
+            .map_or(lines.len(), |d| d.line);
+    } else {
+        // Regex-based outline boundaries, with indentation or a scan of the brackets to
+        // avoid swallowing statements between this declaration and the next one. Two
+        // declarations can be in the same line.
+        let limit = declarations[after..]
+            .iter()
+            .position(|d| d.depth <= decl.depth)
+            .map_or(lines.len(), |skipped| {
+                top(lines, places, declarations, after + skipped, extension)
+            })
+            .max(decl.line + 1);
+        if PYTHON.contains(&extension) {
+            let own = if decl.depth == 0 {
+                0
+            } else {
+                indent_of(lines[start])
+            };
+            let outside = |i: usize| {
+                [Place::Code, Place::Unsure].contains(&places[i]) && indent_of(lines[i]) <= own
+            };
+            end = (start + 1..limit)
+                .find(|&i| {
+                    let text = lines[i].trim_start();
+                    // A closing bracket belongs to the code above it.
+                    outside(i) && !text.is_empty() && !text.starts_with(['#', ')', ']', '}'])
+                })
+                .unwrap_or(limit);
+            // Comments right above the code that ends the block belong to that code.
+            while end > start + 1
+                && (lines[end - 1].trim().is_empty()
+                    || (outside(end - 1) && lines[end - 1].trim_start().starts_with('#')))
+            {
+                end -= 1;
+            }
+        } else {
+            end = block_end(lines, start, limit, decl.depth > 0, extension);
+        }
+        first = top(lines, places, declarations, index, extension);
+    }
+    while end > start + 1 && lines[end - 1].trim().is_empty() {
+        end -= 1;
+    }
+    (first, end)
 }
 
 const AROUND_MATCHES: usize = 5;
@@ -1293,6 +1759,7 @@ pub fn around(path: &Path, needle: &str, chars: usize) -> Result<String> {
 pub fn read(
     path: &Path,
     range: Option<&str>,
+    tag: bool,
     symbol: Option<&str>,
     outline: bool,
     opts: &Opts,
@@ -1308,22 +1775,49 @@ pub fn read(
         if start == 0 || end < start {
             return Err(input("line range must satisfy 1 <= A <= B"));
         }
-        return Ok(Body::text(numbered(&lines, start - 1, end)));
+        let mut output = numbered(&lines, start - 1, end);
+        if tag {
+            let value = crate::files::line_tag(&doc, start, end).ok_or_else(|| {
+                input(format!(
+                    "lines {start}:{end} outside the file's {} lines",
+                    lines.len()
+                ))
+            })?;
+            output = format!("tag: {value}\n{output}");
+        }
+        return Ok(Body::text(output));
     }
     let extension = path
         .extension()
         .map(|e| e.to_string_lossy().to_ascii_lowercase())
         .unwrap_or_default();
     let extension = extension.as_str();
+    if symbol.is_none() && !outline {
+        // Only the views below need the declarations.
+        if opts.all {
+            return Ok(Body::text(doc.text));
+        }
+        // An explicit --page reads the whole file, numbered, page by page.
+        if opts.page.is_some() {
+            return Ok(Body::text(numbered(&lines, 0, lines.len())));
+        }
+        if doc.text.chars().count() <= opts.budget {
+            return Ok(Body::text(doc.text));
+        }
+    }
     let places = places(&lines, extension);
     let declarations = declarations(&lines, &places, extension);
     if let Some(symbol) = symbol {
+        let plain = match extension {
+            "rs" => without_raw(symbol),
+            _ => symbol.to_owned(),
+        };
         // A literal name first (a heading such as `Issue #2`), then `name#N`.
-        let direct = find_symbol(&declarations, symbol);
+        let direct = find_symbol(&declarations, &plain);
         let (base, occurrence) = if direct.is_empty() {
-            split_occurrence(symbol)
+            split_occurrence(&plain)
         } else {
-            (symbol, None)
+            (plain.as_str(), None)
         };
         let mut hits = if occurrence.is_some() {
             find_symbol(&declarations, base)
@@ -1348,9 +1842,8 @@ pub fn read(
             );
             if hits.len() > 1 {
                 const SHOWN: usize = 8;
-                let mut shown = selectors(&hits);
-                let more = shown.len().saturating_sub(SHOWN);
-                shown.truncate(SHOWN);
+                let mut shown = selectors(&hits, SHOWN);
+                let more = hits.len().saturating_sub(SHOWN);
                 if more > 0 {
                     shown.push(format!("… {more} more"));
                 }
@@ -1361,58 +1854,7 @@ pub fn read(
             }
             return Err(input(message));
         }
-        let (index, decl) = hits[0];
-        let start = decl.line;
-        let top_level = decl.depth == 0;
-        let mut end = declarations
-            .iter()
-            .skip(index + 1)
-            .find(|d| d.depth <= decl.depth)
-            .map(|d| d.line)
-            .unwrap_or(lines.len());
-        if !MARKDOWN.contains(&extension) {
-            // Regex-based outline boundaries, with indentation or a scan of the brackets to
-            // avoid swallowing statements between this declaration and the next one.
-            if PYTHON.contains(&extension) {
-                let own = if top_level {
-                    0
-                } else {
-                    indent_of(lines[start])
-                };
-                end = (start + 1..end)
-                    .find(|&i| {
-                        let line = lines[i];
-                        let text = line.trim_start();
-                        // A closing bracket belongs to the code above it.
-                        places[i] == Place::Code
-                            && !text.is_empty()
-                            && indent_of(line) <= own
-                            && !text.starts_with(['#', ')', ']', '}'])
-                    })
-                    .unwrap_or(end);
-            } else {
-                end = block_end(&lines, start, end, !top_level, extension);
-            }
-        } else {
-            let level = lines[start].chars().take_while(|&c| c == '#').count();
-            end = declarations
-                .iter()
-                .skip(index + 1)
-                .find(|d| lines[d.line].chars().take_while(|&c| c == '#').count() <= level)
-                .map(|d| d.line)
-                .unwrap_or(lines.len());
-        }
-        while end > start + 1 && lines[end - 1].trim().is_empty() {
-            end -= 1;
-        }
-        let mut first = decl.overloads.first().copied().unwrap_or(start);
-        if !MARKDOWN.contains(&extension) {
-            // Nothing up to the line of the previous declaration can belong to this one.
-            let floor = index
-                .checked_sub(1)
-                .map_or(0, |before| declarations[before].line + 1);
-            first = first_line(&lines, &places, floor, first, extension);
-        }
+        let (first, end) = block(&lines, &places, &declarations, hits[0].0, extension);
         return Ok(Body::text(numbered(&lines, first, end)));
     }
     let listing = declarations
@@ -1428,17 +1870,7 @@ pub fn read(
             _ => listing,
         }));
     }
-    if opts.all {
-        return Ok(Body::text(doc.text));
-    }
     let whole = numbered(&lines, 0, lines.len());
-    // An explicit --page reads the whole file, numbered, page by page.
-    if opts.page.is_some() {
-        return Ok(Body::text(whole));
-    }
-    if doc.text.chars().count() <= opts.budget {
-        return Ok(Body::text(doc.text));
-    }
     let outline_limit = opts.budget / 3;
     let outline_text: String = listing.chars().take(outline_limit).collect();
     let outline_hint = if listing.chars().count() > outline_limit {
@@ -1465,4 +1897,404 @@ pub fn read(
         }),
         ..Default::default()
     })
+}
+
+#[cfg(test)]
+mod outline_tests {
+    use super::*;
+
+    fn scan(lines: &[&str], extension: &str) -> (Vec<Place>, Vec<Decl>) {
+        let places = places(lines, extension);
+        assert_eq!(places.len(), lines.len());
+        let declarations = declarations(lines, &places, extension);
+        (places, declarations)
+    }
+
+    fn outline(text: &str, extension: &str) -> String {
+        let lines: Vec<_> = text.lines().collect();
+        let (_, declarations) = scan(&lines, extension);
+        declarations
+            .iter()
+            .map(|decl| outline_line(&lines, decl) + "\n")
+            .collect()
+    }
+
+    /// The numbers of the first and the last line of the only declaration of that name.
+    fn symbol(text: &str, extension: &str, name: &str) -> (usize, usize) {
+        let lines: Vec<_> = text.lines().collect();
+        let (places, declarations) = scan(&lines, extension);
+        let hits = find_symbol(&declarations, name);
+        assert_eq!(hits.len(), 1, "{name}");
+        let (first, end) = block(&lines, &places, &declarations, hits[0].0, extension);
+        (first + 1, end)
+    }
+
+    fn check(text: &str, extension: &str, expected: &str, symbols: &[(&str, usize, usize)]) {
+        assert_eq!(outline(text, extension), expected, "{extension}");
+        for (name, first, last) in symbols {
+            let found = symbol(text, extension, name);
+            assert_eq!(found, (*first, *last), "{extension} {name}");
+        }
+    }
+
+    #[test]
+    fn java_types_need_no_indentation() {
+        let text = r#"class Outer {
+class Near {
+}
+enum Kind { A { class Hidden {} }, B; static class Held {} }
+  void run() {
+    class Local {}
+    Object o = new Object() { class Anonymous {} };
+  }
+  /** Docs. */
+  @Config(name = "x)", value = {1, 2}) @a.b.Other public static non-sealed
+  // why
+  class
+    Late<T extends Near> {
+    record Point(int x) {}
+  }
+  int[] record = {1};
+  Class<?> type = Near.class;
+@interface Mark { int value() default 1; }
+}
+class Last {} class Same {}
+"#;
+        check(
+            text,
+            "java",
+            "1: class Outer {
+  2: class Near {
+  4: enum Kind { A { class Hidden {} }, B; static class Held {} }
+    4: enum Kind { A { class Hidden {} }, B; static class Held {} }
+  13: Late<T extends Near> {
+    14: record Point(int x) {}
+  18: @interface Mark { int value() default 1; }
+20: class Last {} class Same {}
+20: class Last {} class Same {}
+",
+            &[
+                ("Outer", 1, 19),
+                ("Outer.Near", 2, 3),
+                ("Outer.Kind.Held", 4, 4),
+                ("Late", 9, 15),
+                ("Outer.Late.Point", 14, 14),
+                ("Last", 20, 20),
+                ("Same", 20, 20),
+            ],
+        );
+        // Without a closing bracket, only the indentation is left.
+        check(
+            "class A {\n    class B {\n    }\nclass C {}\n",
+            "java",
+            "1: class A {\n  2: class B {\n4: class C {}\n",
+            &[],
+        );
+    }
+
+    #[test]
+    fn rust_unions_foreign_items_raw_names_and_attributes() {
+        let text = r#"union Raw {
+    a: u8,
+}
+pub union r#union { b: u8 }
+unsafe extern "C" {
+    pub safe fn foreign(
+        a: u8,
+    );
+    static mut COUNT: u8;
+}
+mod r#async {
+    extern "C" {
+        fn r#type();
+    }
+    /// About last.
+    #[test] #[ignore = "]"] pub fn last() {}
+}
+#[derive(Debug)] struct r#struct;
+impl r#trait for r#struct {
+    fn r#fn() {}
+}
+extern crate core;
+/*
+#[test] fn fake() {}
+*/
+"#;
+        check(
+            text,
+            "rs",
+            r#"1: union Raw {
+4: pub union r#union { b: u8 }
+5: unsafe extern "C" {
+  6: pub safe fn foreign(
+  9: static mut COUNT: u8;
+11: mod r#async {
+  12: extern "C" {
+    13: fn r#type();
+  16: #[test] #[ignore = "]"] pub fn last() {}
+18: #[derive(Debug)] struct r#struct;
+19: impl r#trait for r#struct {
+  20: fn r#fn() {}
+"#,
+            &[
+                ("Raw", 1, 3),
+                ("union", 4, 4),
+                ("extern", 5, 10),
+                ("foreign", 6, 8),
+                ("COUNT", 9, 9),
+                ("async::type", 13, 13),
+                ("async.last", 15, 16),
+                ("struct.fn", 20, 20),
+            ],
+        );
+        for (symbol, plain) in [
+            ("r#type", "type"),
+            ("a::r#type#2", "a.type#2"),
+            ("r#2", "r#2"),
+            ("bar#type", "bar#type"),
+        ] {
+            assert_eq!(without_raw(symbol), plain);
+        }
+        // A union is only a declaration in Rust.
+        assert_eq!(outline("union all\n", "sql"), "");
+    }
+
+    #[test]
+    fn script_decorators_and_default_exports() {
+        let text = "export default class extends Base {
+  @Input() name: string;
+  @Log({ a: [')'] }) @Other async run() {}
+  @Log()
+  after = 1;
+}
+@Injectable() export class Service {
+  go() {}
+}
+namespace Api {
+  export async function load() {}
+}
+/*
+@param type text
+*/
+const twice = `
+@a() class Fake {}
+`;
+";
+        check(
+            text,
+            "ts",
+            "1: export default class extends Base {
+  2: @Input() name: string;
+  3: @Log({ a: [')'] }) @Other async run() {}
+  5: after = 1;
+7: @Injectable() export class Service {
+  8: go() {}
+10: namespace Api {
+  11: export async function load() {}
+16: const twice = `
+",
+            &[
+                ("default", 1, 6),
+                ("default.run", 3, 3),
+                ("after", 4, 5),
+                ("Service", 7, 9),
+                ("Api.load", 11, 11),
+            ],
+        );
+        // In an unsure place, this could be a comment.
+        assert_eq!(outline("/*\n@param type text\n", "ts"), "");
+        for line in [
+            "export default {}",
+            "export default function () {}",
+            "export default function* () {}",
+            "export default async () => {}",
+            "export default () => {}",
+            "export default class {}",
+            "export default class<T> {}",
+            "export default memo(View);",
+            "export default new Store();",
+            "export default [1];",
+        ] {
+            assert_eq!(outline(line, "js"), format!("1: {line}\n"));
+            assert_eq!(symbol(line, "js", "default"), (1, 1), "{line}");
+        }
+        for line in [
+            "export default name",
+            "export default name;",
+            "export default a.b; // why",
+            "export default name as Other;",
+            "export defaults (1);",
+        ] {
+            assert_eq!(outline(line, "ts"), "");
+        }
+        let text = "export default make({\n  a: 1,\n})\nrest()\n";
+        assert_eq!(symbol(text, "js", "default"), (1, 3));
+    }
+
+    #[test]
+    fn python_lines_in_brackets_or_after_a_backslash() {
+        let text = "class Box(
+    Base,
+    metaclass=Meta,
+):
+    first = [
+1,
+]
+    second = 1 + \\
+2
+    def run(self):
+        a = 1
+# old
+        return a \\
++ 2
+    # About last.
+    def last(self):
+        pass
+
+# About end.
+def end():
+    pass
+    # inside
+# after
+";
+        check(
+            text,
+            "py",
+            "1: class Box(
+  5: first = [
+  8: second = 1 + \\
+  10: def run(self):
+  16: def last(self):
+20: def end():
+",
+            &[
+                ("Box", 1, 17),
+                ("Box.first", 5, 7),
+                ("Box.second", 8, 9),
+                ("Box.run", 10, 14),
+                ("Box.last", 16, 17),
+                ("end", 20, 22),
+            ],
+        );
+    }
+
+    #[test]
+    fn the_next_declaration_keeps_its_docs() {
+        let text = "function f() {
+  a(]);
+}
+
+/**
+ * About next.
+ */
+// eslint
+@dec()
+class next {}
+";
+        assert_eq!(symbol(text, "ts", "f"), (1, 3));
+        assert_eq!(symbol(text, "ts", "next"), (5, 10));
+        // Its first overload signature, too.
+        let text = "declare function f(): void
+/** About g. */
+declare function g(a: 1): void;
+declare function g(a: 2): void;
+function g(a) {}
+";
+        assert_eq!(symbol(text, "ts", "f"), (1, 1));
+        assert_eq!(symbol(text, "ts", "g"), (2, 5));
+    }
+
+    const JSX_TEXT: &str = r#"const One = () =>
+  <Box.Item a="it's }
+" b={`
+function no() {}
+`} {...rest} /* } */>
+    don't "{x ? <b>`</b> : '}'} // {/* ' */}
+    <></><br/>{list.map((a) => <li key={a}>{a}/{b}</li>)}
+  </Box.Item >
+rest()
+const two = <T,>(a: T) => a < 1
+rest()
+const three = 1 << 2
+rest()
+const text = `
+function fake() {}
+`
+const map: Map<string, number> = new Map<
+  string,
+  number
+>()
+rest()
+const four = <T>(a: T) => a > 1
+const five = `
+function shown() {}
+`
+"#;
+
+    #[test]
+    fn jsx_elements_are_skipped_and_anything_else_is_unsure() {
+        check(
+            JSX_TEXT,
+            "tsx",
+            "1: const One = () =>
+10: const two = <T,>(a: T) => a < 1
+12: const three = 1 << 2
+14: const text = `
+17: const map: Map<string, number> = new Map<
+22: const four = <T>(a: T) => a > 1
+23: const five = `
+24: function shown() {}
+",
+            &[
+                ("One", 1, 8),
+                ("two", 10, 10),
+                ("three", 12, 12),
+                ("text", 14, 16),
+                ("map", 17, 20),
+            ],
+        );
+        // Where an element ends. Type parameters and broken elements have no end.
+        for (text, end) in [
+            ("<a/>", Some((0, 4))),
+            ("<a>\n</a> x", Some((1, 4))),
+            ("<></>;", Some((0, 5))),
+            ("<a b='\\'/>", Some((0, 10))),
+            ("<a:b c-d={<e/>}/>", Some((0, 17))),
+            ("<T>(a: T) => a", None),
+            ("<T>(a: T): T; }", None),
+            ("<a><b></a></b>", None),
+            ("<a>}</a>", None),
+            ("<a b={(}/>", None),
+            ("<a", None),
+            ("<a>", None),
+        ] {
+            let lines: Vec<_> = text.lines().collect();
+            assert_eq!(element(&lines, 0, 0, "tsx"), end, "{text}");
+        }
+        // If the rest does not fit together, only what is above the first element is certain.
+        assert_eq!(
+            outline(
+                "const q = `\nfunction no() {}\n`;\nconst a = <b/>;\nconst r = `\nfunction shown() {}\n`;\ngo(];\n",
+                "jsx"
+            ),
+            "1: const q = `\n4: const a = <b/>;\n5: const r = `\n6: function shown() {}\n"
+        );
+        // After `}`, this can be a regular expression, also in files that can hold JSX.
+        let text =
+            "function f() {\n  if (a) {\n  }\n  /['}]/.test(a)\n}\nrest()\nfunction g() {}\n";
+        assert_eq!(symbol(text, "js", "f"), (1, 6));
+    }
+
+    #[test]
+    fn many_overloads_are_merged() {
+        let mut text = "function f(a: string): void;\n".repeat(20_000);
+        text.push_str("function f() {}\nfunction g(): void;\nfunction h() {}\n");
+        assert_eq!(
+            outline(&text, "ts"),
+            "20001: function f() {}  (+20000 overloads)
+20002: function g(): void;
+20003: function h() {}
+"
+        );
+    }
 }

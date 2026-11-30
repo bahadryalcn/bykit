@@ -2,11 +2,12 @@
 //! without a Chromium-family browser. Tests run one at a time, as in `page_features.rs`.
 use std::{
     fs,
+    io::{Read, Seek},
     process::{Child, Command, Output, Stdio},
-    sync::{mpsc, Mutex, MutexGuard},
+    sync::{Mutex, MutexGuard},
     time::{Duration, Instant},
 };
-use tempfile::{tempdir, TempDir};
+use tempfile::{tempdir, tempfile, TempDir};
 
 static SERIAL: Mutex<()> = Mutex::new(());
 
@@ -156,8 +157,8 @@ fn run_quietly(command: &mut Command, seconds: u64) {
 }
 
 /// Stop a process that did not end in time, and its children. Never panics.
-fn stop(pid: u32) {
-    let pid = pid.to_string();
+fn stop(child: &mut Child) {
+    let pid = child.id().to_string();
     if cfg!(windows) {
         run_quietly(
             Command::new("taskkill").args(["/T", "/F", "/PID", &pid]),
@@ -166,31 +167,38 @@ fn stop(pid: u32) {
     } else {
         // The children first: without their parent they cannot be found.
         run_quietly(Command::new("pkill").args(["-9", "-P", &pid]), 10);
-        run_quietly(Command::new("kill").args(["-9", &pid]), 10);
     }
+    let _ = child.kill();
+    ends_within(child, 5);
 }
 
 /// The output of a program, or `None` if it did not end within `seconds` and was stopped.
+/// It goes to files, not to pipes: a process that was left running could hold a pipe open,
+/// and its reader would never end. `page_session.rs` tests that none is held open.
 fn output_within(command: &mut Command, seconds: u64) -> Option<Output> {
-    let child = command
+    let (mut out, mut err) = (tempfile().unwrap(), tempfile().unwrap());
+    let mut child = command
         .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
+        .stdout(out.try_clone().unwrap())
+        .stderr(err.try_clone().unwrap())
         .spawn()
         .unwrap();
-    let pid = child.id();
-    let (send, receive) = mpsc::channel();
-    // A process that was left running can hold the output open, so this can wait longer.
-    std::thread::spawn(move || {
-        let _ = send.send(child.wait_with_output());
-    });
-    match receive.recv_timeout(Duration::from_secs(seconds)) {
-        Ok(output) => Some(output.unwrap()),
-        Err(_) => {
-            stop(pid);
-            None
-        }
+    if !ends_within(&mut child, seconds) {
+        stop(&mut child);
+        return None;
     }
+    let status = child.wait().unwrap();
+    let [stdout, stderr] = [&mut out, &mut err].map(|file| {
+        let mut bytes = Vec::new();
+        file.rewind().unwrap();
+        file.read_to_end(&mut bytes).unwrap();
+        bytes
+    });
+    Some(Output {
+        status,
+        stdout,
+        stderr,
+    })
 }
 
 /// `false` (skip) without a browser, unless `BYKIT_REQUIRE_BROWSER` is set.

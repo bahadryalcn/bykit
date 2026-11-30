@@ -40,6 +40,9 @@ const TITLE_CHARS: usize = 120;
 struct State {
     pid: u32,
     started: u64,
+    #[cfg(target_os = "macos")]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    precise_start: bool,
     /// The default tab.
     target: String,
     /// Named tabs and their target ids. Left out when empty; older versions ignore it.
@@ -227,7 +230,15 @@ fn write_state(dir: &Path, state: &State) -> Result<()> {
 }
 
 fn alive(state: &State) -> bool {
-    port::process_started(state.pid) == Some(state.started)
+    running(state) == Ok(true)
+}
+
+fn running(state: &State) -> std::result::Result<bool, String> {
+    #[cfg(target_os = "macos")]
+    if !state.precise_start {
+        return port::running_legacy_mac(state.pid);
+    }
+    port::running_started(state.pid, state.started)
 }
 
 /// The DevTools endpoint from the profile's port file, only if the recorded browser itself
@@ -248,25 +259,33 @@ fn owned_endpoint(dir: &Path, state: &State) -> Option<String> {
 }
 
 /// A connection to the recorded browser if it is the same process, owns the DevTools port
-/// and its websocket answers; `None` means relaunch.
+/// and its websocket answers. A failed probe of an owned endpoint preserves the browser.
 fn connect_live(
     dir: &Path,
     state: &State,
     deadline: Instant,
     timeout: Duration,
-) -> Option<Browser> {
+) -> Result<Option<Browser>> {
     if !alive(state) {
-        return None;
+        return Ok(None);
     }
-    let endpoint = owned_endpoint(dir, state)?;
-    let probe = deadline.min(Instant::now() + Duration::from_secs(3));
-    let mut browser = Browser::connect(&endpoint, probe, timeout).ok()?;
-    browser
-        .call(None, "Browser.getVersion", json!({}))
-        .ok()?
-        .get("product")?;
-    browser.deadline = deadline;
-    Some(browser)
+    let Some(endpoint) = owned_endpoint(dir, state) else {
+        return Ok(None);
+    };
+    match probe_browser(&endpoint, deadline, timeout) {
+        Ok(browser) => Ok(Some(browser)),
+        Err(_) if running(state) == Ok(false) && Instant::now() < deadline => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+fn probe_browser(endpoint: &str, deadline: Instant, timeout: Duration) -> Result<Browser> {
+    let mut browser = Browser::connect(endpoint, deadline, timeout)?;
+    let version = browser.call(None, "Browser.getVersion", json!({}))?;
+    if version.get("product").is_none() {
+        return Err(failed("invalid Browser.getVersion reply"));
+    }
+    Ok(browser)
 }
 
 /// A browser that the session does not own yet. However a failed start ends, it is
@@ -513,17 +532,31 @@ fn select_tab(
     let recorded = read_state(&dir);
     let live = recorded
         .as_ref()
-        .and_then(|state| connect_live(&dir, state, deadline, timeout));
+        .map(|state| connect_live(&dir, state, deadline, timeout))
+        .transpose()
+        .map_err(|error| crate::Error {
+            message: format!(
+                "{}\nthe browser of session {name} did not answer: raise --timeout, or end it with --close",
+                error.message
+            ),
+            ..error
+        })?
+        .flatten();
     let (mut browser, mut state, new) = match (live, recorded) {
         (Some(browser), Some(state)) => (browser, state, false),
         (_, recorded) => {
+            let running = recorded
+                .as_ref()
+                .map(running)
+                .transpose()
+                .map_err(|reason| failed(format!("session {name}: {reason}")))?;
             // Too little time was left to tell whether a running browser answers: it and
             // its pages stay.
-            if recorded.as_ref().is_some_and(alive) && Instant::now() >= deadline {
+            if running == Some(true) && Instant::now() >= deadline {
                 return Err(capture::timed_out(timeout, "connecting to the session"));
             }
             // Stale: a recorded browser that still runs but does not answer is ours; stop it.
-            if let Some(state) = &recorded {
+            if let Some(state) = &recorded.filter(|_| running == Some(true)) {
                 *stopped = port::kill_started(state.pid, state.started);
                 // Another browser could not use its profile, and it must stay recorded.
                 if !*stopped && port::running_started(state.pid, state.started) != Ok(false) {
@@ -672,12 +705,15 @@ fn with_live(
     }
     let deadline = capture::from_now(timeout);
     let lock = Lock::acquire(&dir, name, deadline)?;
-    let Some(mut state) = read_state(&dir).filter(alive) else {
+    let Some(mut state) = read_state(&dir) else {
         return Ok(not_running);
     };
+    if !running(&state).map_err(|reason| failed(format!("session {name}: {reason}")))? {
+        return Ok(not_running);
+    }
     lock.touch();
     let _touch = Touch(&lock);
-    let Some(mut browser) = connect_live(&dir, &state, deadline, timeout) else {
+    let Ok(Some(mut browser)) = connect_live(&dir, &state, deadline, timeout) else {
         return Err(because(
             "browser",
             failed(format!(
@@ -830,6 +866,8 @@ fn adopt(name: &str, dir: &Path, browser: &mut Browser, pid: u32, started: u64) 
     let state = State {
         pid,
         started,
+        #[cfg(target_os = "macos")]
+        precise_start: true,
         target,
         tabs: BTreeMap::new(),
     };
@@ -848,9 +886,9 @@ pub fn close(name: &str, timeout: Duration) -> Result<String> {
     }
     let lock = Lock::acquire(&dir, name, capture::from_now(timeout))?;
     let closed = match read_state(&dir) {
-        Some(state) if port::running_started(state.pid, state.started) != Ok(false) => {
+        Some(state) if running(&state) != Ok(false) => {
             if let Err(reason) = shut_down(&dir, &state) {
-                if port::running_started(state.pid, state.started) == Ok(false) {
+                if running(&state) == Ok(false) {
                     remove(&dir, lock);
                 }
                 // Otherwise it stays recorded, so closing it can be tried again.
@@ -876,7 +914,13 @@ pub fn close(name: &str, timeout: Duration) -> Result<String> {
 /// `Browser.close` (only over a port the recorded browser owns), then a guarded kill if the
 /// browser still runs after the shared deadline, or at once when no connection was made.
 fn shut_down(dir: &Path, state: &State) -> std::result::Result<(), String> {
-    let running = || port::running_started(state.pid, state.started);
+    if !running(state)? {
+        return Ok(());
+    }
+    port::close_started(state.pid, state.started, || graceful_close(dir, state))
+}
+
+fn graceful_close(dir: &Path, state: &State) {
     if let Some(endpoint) = owned_endpoint(dir, state) {
         let limit = Instant::now() + CLOSE_GRACE;
         if let Ok(mut browser) = Browser::connect(&endpoint, limit, CLOSE_GRACE) {
@@ -884,8 +928,8 @@ fn shut_down(dir: &Path, state: &State) -> std::result::Result<(), String> {
             let _ = browser.call(None, "Browser.close", json!({}));
             drop(browser);
             loop {
-                if running() == Ok(false) {
-                    return Ok(());
+                if running(state) == Ok(false) {
+                    return;
                 }
                 let left = limit.saturating_duration_since(Instant::now());
                 if left.is_zero() {
@@ -895,10 +939,6 @@ fn shut_down(dir: &Path, state: &State) -> std::result::Result<(), String> {
             }
         }
     }
-    if running() == Ok(false) {
-        return Ok(());
-    }
-    port::kill_started_detailed(state.pid, state.started)
 }
 
 /// Remove the session's state while holding its lock. The lock file itself stays: deleting
@@ -1151,10 +1191,48 @@ mod tests {
     }
 
     #[test]
+    fn a_slow_version_reply_can_use_the_full_probe_budget() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let endpoint = format!("{}/devtools/browser/test", listener.local_addr().unwrap());
+        let timeout = Duration::from_secs(15);
+        let deadline = Instant::now() + timeout;
+        let server = std::thread::spawn(move || {
+            let stream = loop {
+                match listener.accept() {
+                    Ok((stream, _)) => break stream,
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                        assert!(Instant::now() < deadline, "no DevTools connection");
+                        std::thread::sleep(Duration::from_millis(10));
+                    }
+                    Err(e) => panic!("{e}"),
+                }
+            };
+            stream.set_nonblocking(false).unwrap();
+            stream.set_read_timeout(Some(timeout)).unwrap();
+            stream.set_write_timeout(Some(timeout)).unwrap();
+            let mut socket = tungstenite::accept(stream).unwrap();
+            let request = socket.read().unwrap();
+            let request: serde_json::Value =
+                serde_json::from_str(request.to_text().unwrap()).unwrap();
+            assert_eq!(request["method"], "Browser.getVersion");
+            std::thread::sleep(Duration::from_millis(3200));
+            let reply = json!({"id": request["id"], "result": {"product": "test"}});
+            socket
+                .send(tungstenite::Message::Text(reply.to_string().into()))
+                .unwrap();
+        });
+        assert!(probe_browser(&endpoint, deadline, timeout).is_ok());
+        server.join().unwrap();
+    }
+
+    #[test]
     fn state_round_trips_as_spec_json() {
         let mut state = State {
             pid: 7,
             started: 9,
+            #[cfg(target_os = "macos")]
+            precise_start: false,
             target: "T".into(),
             tabs: BTreeMap::new(),
         };
@@ -1179,6 +1257,8 @@ mod tests {
         let mut state = State {
             pid: 7,
             started: 9,
+            #[cfg(target_os = "macos")]
+            precise_start: false,
             target: "gone".into(),
             tabs: [("a", "A"), ("b", "B")]
                 .map(|(name, id)| (name.to_owned(), id.to_owned()))

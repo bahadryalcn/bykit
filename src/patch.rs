@@ -122,6 +122,14 @@ fn close(open: Open, items: &mut Vec<Item>) -> Result<()> {
 }
 
 pub fn parse(text: &str) -> Result<Vec<Item>> {
+    let mut framing = text.lines().skip_while(|line| line.trim().is_empty());
+    // `*** Begin Patch` can also be a legacy path. A directive immediately
+    // after it would leave that legacy section empty, which was already invalid.
+    if framing.next() == Some("*** Begin Patch")
+        && framing.next().is_some_and(|line| line.starts_with("***"))
+    {
+        return parse_framed(text);
+    }
     let mut items = Vec::new();
     let mut open = Open::None;
     // Path of the current `*** path` section, kept so `@@` can start another hunk.
@@ -287,4 +295,96 @@ pub fn parse(text: &str) -> Result<Vec<Item>> {
         return Err(input(format!("no hunks in patch; {PATCH_SHAPE}")));
     }
     Ok(items)
+}
+
+fn parse_framed(text: &str) -> Result<Vec<Item>> {
+    let mut items = Vec::new();
+    let mut open = Open::None;
+    let mut lines = text.lines().enumerate().peekable();
+    while lines.next_if(|(_, line)| line.trim().is_empty()).is_some() {}
+    lines.next(); // Begin Patch
+    while let Some((index, line)) = lines.next() {
+        let number = index + 1;
+        if line == "*** End Patch" {
+            close(open, &mut items)?;
+            if lines.any(|(_, line)| !line.trim().is_empty()) {
+                return Err(input("unexpected text after `*** End Patch`"));
+            }
+            if items.is_empty() {
+                return Err(input("no edits in patch"));
+            }
+            return Ok(items);
+        }
+        if line.starts_with("***") {
+            let (path, add) = if let Some(path) = line.strip_prefix("*** Add File:") {
+                (path, true)
+            } else if let Some(path) = line.strip_prefix("*** Update File:") {
+                (path, false)
+            } else {
+                return Err(input(format!(
+                    "line {number}: unsupported patch directive: {}",
+                    crate::files::clip(line)
+                )));
+            };
+            close(open, &mut items)?;
+            let path = path.trim();
+            if path.is_empty() {
+                return Err(input(format!(
+                    "line {number}: patch directive needs a path"
+                )));
+            }
+            open = if add {
+                Open::Create {
+                    path: path.into(),
+                    lines: Vec::new(),
+                    append: false,
+                }
+            } else {
+                patch_hunk(path.into(), number + 1)
+            };
+            continue;
+        }
+        match &mut open {
+            Open::Create { lines, .. } => {
+                let content = line.strip_prefix('+').ok_or_else(|| {
+                    input(format!(
+                        "line {number}: an Add File line must start with '+'"
+                    ))
+                })?;
+                lines.push(content.to_owned());
+            }
+            Open::Hunk { path, old, new, .. } if line.starts_with("@@") => {
+                if !old.is_empty() || !new.is_empty() {
+                    let next = patch_hunk(path.clone(), number + 1);
+                    close(std::mem::replace(&mut open, next), &mut items)?;
+                }
+            }
+            Open::Hunk { old, new, kept, .. } => match line.as_bytes().first() {
+                Some(b' ') => {
+                    kept.push((old.len(), new.len()));
+                    old.push(line[1..].to_owned());
+                    new.push(line[1..].to_owned());
+                }
+                Some(b'-') => old.push(line[1..].to_owned()),
+                Some(b'+') => new.push(line[1..].to_owned()),
+                _ => {
+                    return Err(input(format!(
+                        "line {number}: an Update File line must start with ' ', '-' or '+'"
+                    )));
+                }
+            },
+            _ => return Err(input(format!("line {number}: expected a patch directive"))),
+        }
+    }
+    Err(input("missing `*** End Patch`"))
+}
+
+fn patch_hunk(path: PathBuf, started: usize) -> Open {
+    Open::Hunk {
+        path,
+        old: Vec::new(),
+        new: Vec::new(),
+        kept: Vec::new(),
+        started,
+    }
 }

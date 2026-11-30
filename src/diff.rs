@@ -45,6 +45,7 @@ fn git_one(args: &[&str], spec: &str) -> Result<String> {
 fn patch_args(staged: bool, base: Option<&str>) -> Vec<&str> {
     let mut args = vec![
         "diff",
+        "--no-color",
         "--no-ext-diff",
         "--no-textconv",
         "--no-relative",
@@ -70,31 +71,140 @@ fn from_root(file: &Path) -> Option<String> {
     Some(names?.join("/"))
 }
 
+/// Variables that move the repository, the root or the objects away from what a `.git` in the
+/// current directory says. With one of them set, the folder alone cannot tell where the root is.
+const ROOT_VARIABLES: [&str; 4] = [
+    "GIT_DIR",
+    "GIT_WORK_TREE",
+    "GIT_COMMON_DIR",
+    "GIT_OBJECT_DIRECTORY",
+];
+
+/// Whether `HEAD` in `gitdir` is one that Git accepts for a repository: `ref: refs/…` or an
+/// object ID. Git skips a folder with any other `HEAD`.
+fn head_valid(gitdir: &Path) -> bool {
+    let mut head = Vec::new();
+    let read = std::fs::File::open(gitdir.join("HEAD"))
+        .and_then(|file| file.take(256).read_to_end(&mut head));
+    if read.is_err() {
+        return false;
+    }
+    match head.strip_prefix(b"ref:") {
+        Some(target) => target.trim_ascii_start().starts_with(b"refs/"),
+        None => head.len() >= 40 && head[..40].iter().all(u8::is_ascii_hexdigit),
+    }
+}
+
+/// The common directory of `gitdir`, which holds the objects and refs: the one that the
+/// `commondir` file of a linked worktree names (then `true`), or the folder itself.
+fn common_dir(gitdir: &Path) -> (PathBuf, bool) {
+    match std::fs::read_to_string(gitdir.join("commondir")) {
+        Ok(text) => (gitdir.join(text.trim()), true),
+        Err(_) => (gitdir.to_path_buf(), false),
+    }
+}
+
+/// A value of a config file in the simple cases: without quotes it ends at a comment, and in
+/// quotes at the closing quote.
+fn config_value(value: &str) -> String {
+    let value = value.trim();
+    match value.strip_prefix('"') {
+        Some(quoted) => quoted.split('"').next().unwrap_or("").to_owned(),
+        None => value
+            .split(['#', ';'])
+            .next()
+            .unwrap_or("")
+            .trim()
+            .to_owned(),
+    }
+}
+
+/// Whether `[core]` in `GITDIR/config` puts the root of the working tree somewhere else than
+/// the current directory: `core.worktree` that names another folder (the one of a submodule
+/// names its own), or `core.bare`. Includes are not followed, and a file that cannot be read
+/// counts as moved: a mistake toward "yes" only costs more Git processes.
+fn root_moved(gitdir: &Path) -> bool {
+    let mut text = String::new();
+    let read = std::fs::File::open(gitdir.join("config"))
+        .and_then(|file| file.take(1 << 20).read_to_string(&mut text));
+    match read {
+        Ok(_) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return false,
+        Err(_) => return true,
+    }
+    let mut in_core = false;
+    for line in text.lines() {
+        let mut line = line.trim();
+        if let Some(header) = line.strip_prefix('[') {
+            let (name, rest) = header.split_once(']').unwrap_or((header, ""));
+            in_core = name.trim().eq_ignore_ascii_case("core");
+            line = rest.trim();
+        }
+        if !in_core || line.is_empty() || line.starts_with(['#', ';']) {
+            continue;
+        }
+        let (key, value) = match line.split_once('=') {
+            Some((key, value)) => (key.trim(), Some(config_value(value))),
+            None => (line, None),
+        };
+        if key.eq_ignore_ascii_case("worktree") {
+            // Relative to the Git directory.
+            let same = value.is_some_and(|value| {
+                let target = gitdir.join(value).canonicalize();
+                matches!((target, Path::new(".").canonicalize()), (Ok(a), Ok(b)) if a == b)
+            });
+            if !same {
+                return true;
+            }
+        } else if key.eq_ignore_ascii_case("bare") {
+            let off = value.as_deref().is_some_and(|value| {
+                ["false", "no", "off", "0"]
+                    .iter()
+                    .any(|off| value.eq_ignore_ascii_case(off))
+            });
+            if !off {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 /// Whether the current directory holds a repository, a worktree or a submodule, as Git sees
-/// it. Git skips an empty or old `.git` and goes on to the folder above, so it is not enough
-/// that the name exists. A mistake here toward "no" only costs more Git processes; toward
-/// "yes" it would turn off the paths from the root.
+/// it, with the current directory as the root of its working tree. Git skips an empty or old
+/// `.git` and goes on to the folder above, so it is not enough that the name exists. A
+/// mistake here toward "no" only costs more Git processes; toward "yes" it would turn off the
+/// paths from the root.
 fn repository_here() -> bool {
     let git = Path::new(".git");
     let Ok(meta) = std::fs::metadata(git) else {
         return false;
     };
-    if meta.is_dir() {
-        // The same three entries that Git needs to take a folder for a repository.
-        return git.join("HEAD").is_file()
-            && git.join("objects").is_dir()
-            && git.join("refs").is_dir();
-    }
-    // A worktree or submodule: a file `gitdir: PATH`, whose folder has a HEAD.
-    let mut text = String::new();
-    let read = std::fs::File::open(git).and_then(|file| file.take(4096).read_to_string(&mut text));
-    if read.is_err() {
-        return false;
-    }
-    text.lines()
-        .next()
-        .and_then(|line| line.strip_prefix("gitdir:"))
-        .is_some_and(|target| Path::new(target.trim()).join("HEAD").is_file())
+    let gitdir = if meta.is_dir() {
+        git.to_path_buf()
+    } else {
+        // A worktree or submodule: a file `gitdir: PATH`.
+        let mut text = String::new();
+        let read =
+            std::fs::File::open(git).and_then(|file| file.take(4096).read_to_string(&mut text));
+        let target = text
+            .lines()
+            .next()
+            .and_then(|line| line.strip_prefix("gitdir:"))
+            .map(str::trim)
+            .filter(|target| !target.is_empty());
+        match (read, target) {
+            (Ok(_), Some(target)) => PathBuf::from(target),
+            _ => return false,
+        }
+    };
+    let (common, linked) = common_dir(&gitdir);
+    // The entries that Git needs to take a folder for a repository. Git ignores `core.worktree`
+    // and `core.bare` in a linked worktree, which shares the objects and refs of another.
+    head_valid(&gitdir)
+        && common.join("objects").is_dir()
+        && common.join("refs").is_dir()
+        && (linked || !root_moved(&gitdir))
 }
 
 /// What is staged for `spec`: the diff of the index against HEAD.
@@ -102,18 +212,37 @@ fn staged_patch(spec: &str) -> Result<String> {
     git_one(&patch_args(true, None), spec)
 }
 
-/// Whether anything is staged below these pathspecs, in one Git process.
-fn anything_staged(specs: &[&str]) -> Result<bool> {
+/// What is staged below these pathspecs, in one Git process: a status, a NUL, a name and a
+/// NUL for each file. Conflicts are in it, too.
+fn staged_list(specs: &[&str]) -> Result<String> {
     let args = [
         "diff",
         "--cached",
         "--no-ext-diff",
         "--no-textconv",
         "--no-relative",
-        "--name-only",
+        "--no-renames",
+        "--name-status",
         "-z",
     ];
-    Ok(!git_specs(&args, specs)?.is_empty())
+    git_specs(&args, specs)
+}
+
+/// Whether a `staged_list` has more than conflicts.
+fn has_staged(list: &str) -> bool {
+    let mut statuses = list.split('\0').step_by(2);
+    statuses.any(|status| !matches!(status, "" | "U"))
+}
+
+/// The line before an unstaged diff if `file` has staged changes, too.
+fn staged_note(file: &Path) -> String {
+    // Before the first commit, there is nothing to compare with.
+    let all = match git_plain(&["rev-parse", "--verify", "--quiet", "HEAD"]) {
+        Ok(_) => ", --base HEAD: all changes since HEAD",
+        Err(_) => "",
+    };
+    let path = display(file);
+    format!("note: {path} also has staged changes (--staged: only those{all})\n")
 }
 
 /// The answer for a path with an empty diff and nothing staged, or `None` if git does not
@@ -161,27 +290,82 @@ impl Base {
     }
 }
 
-/// The name of the file if `text` is the diff of one new file, as git prints it: with the usual
-/// `a/` and `b/` prefixes and no quoting. Other names and settings only lose the rename lookup.
-fn new_file_name(text: &str) -> Option<&str> {
+/// Whether `text` is the diff of one new file. Its first two lines do not hold a name, so
+/// `diff.noprefix`, `diff.mnemonicPrefix` and quoted names do not matter.
+fn is_new_file(text: &str) -> bool {
     let mut lines = text.lines();
-    let header = lines.next()?.strip_prefix("diff --git a/")?;
-    if !lines.next()?.starts_with("new file mode ") || text.contains("\ndiff --git ") {
-        return None;
+    lines
+        .next()
+        .is_some_and(|line| line.starts_with("diff --git "))
+        && lines
+            .next()
+            .is_some_and(|line| line.starts_with("new file mode "))
+        && !text.contains("\ndiff --git ")
+}
+
+/// The path of `file`, which starts at the current directory, from the repository root, as
+/// Git names it in a diff. Below the root, one `git rev-parse --show-prefix` says where the
+/// current directory is. A path with `..` is resolved against it; an absolute one has to be
+/// below the current directory. `None` for what cannot be placed.
+fn here_from_root(file: &Path, at_root: bool) -> Option<String> {
+    let mut names: Vec<String> = Vec::new();
+    if !at_root {
+        let text = git_plain(&["rev-parse", "--show-prefix"]).ok()?;
+        let prefix = text.trim_end_matches(['\n', '\r']);
+        names.extend(
+            prefix
+                .split('/')
+                .filter(|name| !name.is_empty())
+                .map(String::from),
+        );
     }
-    let name = header.get(..header.len().checked_sub(3)? / 2)?;
-    (header == format!("{name} b/{name}")).then_some(name)
+    let relative = if file.is_absolute() {
+        below_current(file)?
+    } else {
+        file.to_path_buf()
+    };
+    for part in relative.components() {
+        match part {
+            Component::Normal(name) => names.push(name.to_string_lossy().into_owned()),
+            Component::CurDir => {}
+            Component::ParentDir => {
+                names.pop()?;
+            }
+            _ => return None,
+        }
+    }
+    (!names.is_empty()).then(|| names.join("/"))
+}
+
+/// `file` relative to the current directory, if it is below it.
+fn below_current(file: &Path) -> Option<PathBuf> {
+    let below = |file: &Path, current: &Path| {
+        file.strip_prefix(current)
+            .ok()
+            .map(|relative| relative.to_path_buf())
+    };
+    let current = std::env::current_dir().ok()?;
+    below(file, &current).or_else(|| {
+        // Links in either path hide that one is below the other.
+        below(&file.canonicalize().ok()?, &current.canonicalize().ok()?)
+    })
 }
 
 /// The diff of a new file against the merge base, as the rename that it is: a diff of a path
 /// alone cannot pair the file with its old name, which is left out of the path. Only a file
 /// that is new gets this, with one more process to find the old name (every rename of the
-/// diff, so it reads the whole tree) and one for the diff of both names. A first line names the
-/// old name and the base; `git apply` and `patch` skip it, as they do the `note:` of `--file`.
-/// Copies are not looked for, and a rename under git's similarity limit, or one that git skips
-/// because there are too many files, stays a new file. Without an answer, `None`.
-fn renamed(text: &str, staged: bool, base: &Base) -> Option<String> {
-    let new = new_file_name(text)?;
+/// diff, so it reads the whole tree: a pathspec would hide the old name, and Git pairs files
+/// only inside it) and one for the diff of both names. `place` gives the path of the new file
+/// from the root; it can need a process, which then runs at the same time as the first. A first
+/// line names the old name and the base; `git apply` and `patch` skip it, as they do the
+/// `note:` of `--file`. Copies are not looked for, and a rename under git's similarity limit,
+/// or one that git skips because there are too many files, stays a new file. Without an
+/// answer, `None`.
+fn renamed(
+    staged: bool,
+    base: &Base,
+    place: impl FnOnce() -> Option<String> + Send,
+) -> Option<String> {
     let mut args = vec![
         "diff",
         "--no-ext-diff",
@@ -196,8 +380,14 @@ fn renamed(text: &str, staged: bool, base: &Base) -> Option<String> {
         args.push("--cached");
     }
     args.push(base.id.as_str());
-    let list = git_plain(&args).ok()?;
-    // `:modes ids R100`, a NUL, the old path, a NUL, the new path, a NUL.
+    let (list, new) = std::thread::scope(|s| {
+        let new = s.spawn(place);
+        let list = git_plain(&args);
+        (list, new.join().expect("git thread panicked"))
+    });
+    let (list, new) = (list.ok()?, new?);
+    // `:modes ids R100`, a NUL, the old path, a NUL, the new path, a NUL. The names are plain:
+    // no prefix and no quotes.
     let mut fields = list.split('\0');
     let mut old = None;
     while let Some(field) = fields.next() {
@@ -226,17 +416,18 @@ fn renamed(text: &str, staged: bool, base: &Base) -> Option<String> {
 }
 
 /// `text`, or with `--base` the rename that it is, see `renamed`. A folder can also have the
-/// diff of one new file, so `itself` tells whether that is the file that was asked for.
+/// diff of one new file, so `place` gives the whole path of the file that was asked for, and
+/// only a new file with that path is looked up.
 fn with_rename(
     text: String,
-    itself: impl FnOnce(&str) -> bool,
+    place: impl FnOnce() -> Option<String> + Send,
     staged: bool,
     base: Option<&Base>,
 ) -> String {
-    let Some(base) = base.filter(|_| new_file_name(&text).is_some_and(itself)) else {
+    let Some(base) = base.filter(|_| is_new_file(&text)) else {
         return text;
     };
-    match renamed(&text, staged, base) {
+    match renamed(staged, base, place) {
         Some(better) => better,
         None => text,
     }
@@ -273,24 +464,27 @@ fn row_diff(file: &Path, staged: bool, base: Option<&Base>) -> Option<String> {
 ///
 /// Without `--staged`, the diff is the working tree against the index. If it is empty, what is
 /// staged for the path is shown instead: tracked content in the working tree then equals the
-/// index. A file that was only removed from the index still shows its staged deletion. With
-/// `base` (the merge base), the diff is that commit against the working tree, or the index
+/// index. A file that was only removed from the index still shows its staged deletion. If
+/// neither is empty, a first line says that there are staged changes, too. With `base` (the merge base), the diff is that commit against the working tree, or the index
 /// with `--staged`; it already holds what is staged.
 fn file_diff(file: &Path, staged: bool, base: Option<&Base>) -> Result<String> {
     let in_diff = staged || base.is_some();
     let here = format!(":(literal){}", file.to_string_lossy());
     // With a repository here, both readings are the same, unless the caller chose another one.
-    let at_root = std::env::var_os("GIT_DIR").is_none()
-        && std::env::var_os("GIT_WORK_TREE").is_none()
+    let at_root = ROOT_VARIABLES
+        .iter()
+        .all(|name| std::env::var_os(name).is_none())
         && repository_here();
     let top = from_root(file)
         .filter(|_| !at_root)
         .map(|path| format!(":(top,literal){path}"));
     let args = patch_args(staged, base.map(|base| base.id.as_str()));
     let args = args.as_slice();
-    // Below the root, changes of the other file matter for every answer, so both diffs run
-    // concurrently.
-    let (text, other) = std::thread::scope(|s| {
+    let specs: Vec<&str> = [here.as_str()].into_iter().chain(top.as_deref()).collect();
+    // Below the root, changes of the other file matter for every answer, and so does what is
+    // staged at either place, so all of this runs concurrently.
+    let (text, other, list) = std::thread::scope(|s| {
+        let list = (!in_diff).then(|| s.spawn(|| staged_list(&specs)));
         let other = top
             .as_deref()
             .map(|top| s.spawn(move || git_one(args, top)));
@@ -298,6 +492,7 @@ fn file_diff(file: &Path, staged: bool, base: Option<&Base>) -> Result<String> {
         (
             text,
             other.map(|thread| thread.join().expect("git thread panicked")),
+            list.map(|thread| thread.join().expect("git thread panicked")),
         )
     });
     let text = text?;
@@ -314,27 +509,36 @@ fn file_diff(file: &Path, staged: bool, base: Option<&Base>) -> Result<String> {
     };
     if !text.is_empty() {
         let other = other.and_then(|other| other.ok()).unwrap_or_default();
-        let note = note_for(&text, &other);
-        let itself = |new: &str| Path::new(new).file_name() == file.file_name() && !file.is_dir();
-        let text = with_rename(text, itself, staged, base);
+        let mut note = note_for(&text, &other);
+        let mut staged_too = matches!(&list, Some(Ok(list)) if has_staged(list));
+        if staged_too && top.is_some() {
+            // It can be at the other place.
+            staged_too = staged_list(&[here.as_str()]).is_ok_and(|list| has_staged(&list));
+        }
+        if staged_too {
+            note.push_str(&staged_note(file));
+        }
+        let text = with_rename(text, || here_from_root(file, at_root), staged, base);
         return Ok(format!("{note}{text}"));
     }
     let mut other = other.transpose()?.unwrap_or_default();
-    // What is staged for the path, here and at the root. One process tells that nothing is.
+    // What is staged for the path, here and at the root. The list tells that nothing is.
+    let list = list.transpose()?.unwrap_or_default();
     let (mut staged_here, mut staged_top) = (String::new(), String::new());
-    if !in_diff {
-        match top.as_deref() {
-            None => staged_here = staged_patch(&here)?,
-            Some(top) => {
-                if anything_staged(&[here.as_str(), top])? {
-                    staged_here = staged_patch(&here)?;
-                    staged_top = staged_patch(top)?;
-                }
-            }
+    if !list.is_empty() {
+        staged_here = staged_patch(&here)?;
+        if let Some(top) = &top {
+            staged_top = staged_patch(top)?;
         }
     }
+    let mut top_note = false;
     if other.is_empty() {
         other = staged_top;
+    } else {
+        // A conflict has no patch.
+        top_note = staged_top
+            .lines()
+            .any(|line| line.starts_with("diff --git "));
     }
     let on_disk = std::fs::symlink_metadata(file).ok();
     let answer = if !staged_here.is_empty() {
@@ -349,8 +553,11 @@ fn file_diff(file: &Path, staged: bool, base: Option<&Base>) -> Result<String> {
     }
     if !other.is_empty() {
         // It was read from the root, so its whole name is known.
-        let itself = |new: &str| from_root(file).is_some_and(|name| name == new);
-        return Ok(with_rename(other, itself, staged, base));
+        let mut note = String::new();
+        if top_note {
+            note = staged_note(file);
+        }
+        return Ok(note + &with_rename(other, || from_root(file), staged, base));
     }
     if let Some(top) = &top {
         if let Some(answer) = known(top, file)? {
@@ -800,4 +1007,83 @@ pub fn run(
     rows.sort();
     rows.push(format!("untracked: {untracked}"));
     Ok(rows.join("\n"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_new_file_is_told_without_its_name() {
+        let plain = "diff --git a/x b/x\nnew file mode 100644\nindex 0000000..1111111\n";
+        assert!(is_new_file(plain));
+        // Other prefixes and quoted names.
+        assert!(is_new_file("diff --git x x\nnew file mode 100644\n"));
+        assert!(is_new_file(
+            "diff --git c/\"a\tb\" w/\"a\tb\"\nnew file mode 100644\n"
+        ));
+        assert!(!is_new_file(
+            "diff --git a/x b/x\nindex 1111111..2222222 100644\n"
+        ));
+        assert!(!is_new_file(&format!(
+            "{plain}diff --git a/y b/y\nnew file mode 100644\n"
+        )));
+        assert!(!is_new_file(""));
+    }
+
+    #[test]
+    fn a_config_value_ends_at_a_comment_or_a_quote() {
+        assert_eq!(config_value(" ../.. # up"), "../..");
+        assert_eq!(config_value("\"a b\" ; c"), "a b");
+        assert_eq!(config_value(""), "");
+    }
+
+    #[test]
+    fn head_names_a_ref_or_an_id() {
+        let dir = tempfile::tempdir().unwrap();
+        let check = |text: &str| {
+            std::fs::write(dir.path().join("HEAD"), text).unwrap();
+            head_valid(dir.path())
+        };
+        assert!(check("ref: refs/heads/main\n"));
+        assert!(check(&"a1".repeat(20)));
+        assert!(!check(""));
+        assert!(!check("garbage\n"));
+        assert!(!check("ref: heads/main\n"));
+        assert!(!head_valid(&dir.path().join("missing")));
+    }
+
+    #[test]
+    fn a_worktree_setting_moves_the_root_unless_it_names_this_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let moved = |text: &str| {
+            std::fs::write(dir.path().join("config"), text).unwrap();
+            root_moved(dir.path())
+        };
+        assert!(!moved("[core]\n\tbare = false\n\tfilemode = true\n"));
+        assert!(moved("[core]\n\tbare = true\n"));
+        assert!(moved("[core]\n\tbare\n"));
+        assert!(moved("[core]\n\tworktree = ../elsewhere\n"));
+        // Only `[core]` counts.
+        assert!(!moved(
+            "[remote \"o\"]\n\tworktree = x\n[core]\n\tbare = no\n"
+        ));
+        let here = std::env::current_dir().unwrap();
+        assert!(!moved(&format!(
+            "[core]\nworktree = \"{}\"\n",
+            here.display()
+        )));
+        assert!(!root_moved(&dir.path().join("missing")));
+    }
+
+    #[test]
+    fn a_path_is_placed_from_the_root() {
+        let place = |path: &str| here_from_root(Path::new(path), true);
+        assert_eq!(place("a/b.txt").as_deref(), Some("a/b.txt"));
+        assert_eq!(place("./a/../b.txt").as_deref(), Some("b.txt"));
+        assert_eq!(place("../b.txt"), None);
+        assert_eq!(place("."), None);
+        let absolute = std::env::current_dir().unwrap().join("a").join("b.txt");
+        assert_eq!(here_from_root(&absolute, true).as_deref(), Some("a/b.txt"));
+    }
 }

@@ -6,6 +6,38 @@ pub struct Rendered {
     pub saved: usize,
 }
 
+fn encode_command(value: &str, saved: usize, json: bool) -> Rendered {
+    let text = if json {
+        serde_json::json!({"output": value, "truncatedChars": saved}).to_string()
+    } else {
+        value.to_owned()
+    };
+    Rendered {
+        chars: text.chars().count() + 1,
+        text,
+        saved,
+    }
+}
+
+/// Whether this call has `--json`. A command to run, and any other value that could look like
+/// the flag, comes after `--`.
+pub fn json_flag() -> bool {
+    std::env::args_os()
+        .skip(1)
+        .take_while(|arg| arg != "--")
+        .any(|arg| arg == "--json")
+}
+
+/// The characters that `text` needs inside a JSON string.
+pub fn json_chars(text: &str) -> usize {
+    serde_json::Value::from(text).to_string().chars().count() - 2
+}
+
+/// How many characters of the `--json` output of `run` are left for text before `end`.
+pub fn json_room(end: &str, budget: usize) -> usize {
+    budget.saturating_sub(encode_command(end, 0, true).chars)
+}
+
 // Log location and exit status remain available even when diagnostic context is clipped.
 pub fn render_command(text: &str, budget: usize, json: bool) -> Rendered {
     let exit = text.rfind("\nexit: ").map(|index| index + 1);
@@ -25,18 +57,7 @@ pub fn render_command(text: &str, budget: usize, json: bool) -> Rendered {
         text.len()
     };
     let (head, mut tail) = text.split_at(index);
-    let encode = |value: &str, saved| -> Rendered {
-        let text = if json {
-            serde_json::json!({"output": value, "truncatedChars": saved}).to_string()
-        } else {
-            value.to_owned()
-        };
-        Rendered {
-            chars: text.chars().count() + 1,
-            text,
-            saved,
-        }
-    };
+    let encode = |value: &str, saved| encode_command(value, saved, json);
     let full = encode(text, 0);
     if full.chars <= budget {
         return full;
@@ -144,7 +165,19 @@ pub fn print(text: &str, code: i32) {
 
 #[cfg(test)]
 mod tests {
-    use super::render_command;
+    use super::{json_chars, json_room, render_command};
+
+    #[test]
+    fn json_room_is_exactly_what_fits() {
+        let end = "log: a\\b.log\nexit: 1";
+        let room = json_room(end, 100);
+        let fits = "\"".repeat(room / 2) + &"x".repeat(room % 2);
+        assert_eq!(json_chars(&fits), room);
+        let output = render_command(&(fits.clone() + end), 100, true);
+        assert_eq!((output.chars, output.saved), (100, 0));
+        assert!(render_command(&(fits + "x" + end), 100, true).saved > 0);
+        assert_eq!(json_room(end, 10), 0);
+    }
 
     #[test]
     fn still_keeps_both_runner_totals_and_the_full_footer() {

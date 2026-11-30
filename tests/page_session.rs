@@ -434,7 +434,7 @@ fn stale_session_state_relaunches() {
     let write_state = |pid: u32| {
         fs::write(
             guard.session_dir().join("session.json"),
-            format!(r#"{{"pid":{pid},"started":1,"target":"gone"}}"#),
+            format!(r#"{{"pid":{pid},"started":1,"precise_start":true,"target":"gone"}}"#),
         )
         .unwrap();
     };

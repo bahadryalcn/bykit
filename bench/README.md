@@ -34,6 +34,7 @@ python bench/compare.py [--scale small|large|both] [--runs N] [--browser PATH | 
 python bench/compare_rivals.py [--rtk PATH/rtk] [--agent-browser PATH/agent-browser] [--browser PATH] \
     [--scale small|large|both] [--runs N] [--label TEXT] [--out FILE.md] [--json FILE.json]
 python bench/ab.py OLD NEW [--scenario NAME]... [--runs 30] [--warmup 3] [--label TEXT] [--out FILE.md] [--json FILE.json]
+python bench/gaps.py OLD NEW [--part find|shot]... [--label TEXT] [--out FILE.md] [--json FILE.json]
 ```
 
 - `compare.py`: bykit against `rg`, `grep`, `git grep`, `cat`, `sed`, `jq`, `sqlite3`, `git diff`,
@@ -76,6 +77,15 @@ python bench/ab.py OLD NEW [--scenario NAME]... [--runs 30] [--warmup 3] [--labe
   mismatch, and the script exits 1. `diff` also times the git commands behind it (read from git's
   own trace of each binary), one by one and all at once, plus `git diff --stat`. This shows the
   lowest time possible. Differences come with a 95 % interval: if it includes 0, there is no clear difference.
+- `gaps.py` measures what the other scripts do not. It writes its own files, because
+  `charts.py` draws every scenario in those of `ab.py`. It exits 1 after a wrong answer or a
+  failed run. How it measures is at the top of the file.
+  - `find`: OLD against NEW without an anchor, with `$` and with `\z`, each on LF and CRLF
+    files. The number of matches is checked. Versions before 0.3.0 can miss matches of an
+    anchor on CRLF; the report then says that the times are not for the same result.
+  - `shot`: NEW only, `--full-page` on pages of 8,000 px (one capture), 16,000 px (2 joined
+    pieces) and 48,000 px (6 pieces). It reports the time and, on Linux and macOS, the highest
+    sampled memory of bykit alone and together with the browser, from separate runs.
 - `--label TEXT` is printed above every table, so a copied table keeps it. Every report records the
   OS, architecture, CPUs, commit, and the versions of bykit, rg, git, Python and Node, plus RTK,
   agent-browser and the browser where used. User names, host names, home and temp paths are
@@ -165,7 +175,7 @@ platform. Every table needs a label.
 1. Build the release binary once: `cargo build --release --locked`.
 2. Windows: `compare.py`, then `compare_rivals.py`, then `ab.py`.
 3. Linux: build the image, then run `linux.sh all` in one container. Do not run it alongside step 2.
-4. macOS: start the workflow by hand (below).
+4. macOS, and `gaps.py` on Linux: start the workflow by hand (below).
 
 **Agent shell.** Vitest and jest print a shorter report when they detect a coding agent's shell. bykit
 is compared for agents, so the runs set `CLAUDECODE=1`, on Windows and in the container. In a
@@ -242,11 +252,27 @@ docker rm bykit-bench-run
   `BENCH_LABEL` is set. A container cannot check that the host is Windows 11. Reports record the
   CPUs and any CPU quota; with the Kiri engine, `docker info` says 2 CPUs but the container has 32.
 
-### macOS
+### GitHub workflow
 
-`.github/workflows/bench.yml` runs on `macos-latest`, only when started by hand. It builds this
-version and `old_ref` (default `v0.2.5`), runs all three scripts one after another, and uploads the
-results as `bench-macos`. **It has never run.** Its YAML parses and `actionlint` accepts it, but
+`.github/workflows/bench.yml` runs only when started by hand. On `macos-latest`, it builds this
+version and `old_ref` (default `v0.2.5`), runs `compare.py`, `compare_rivals.py`, `ab.py` and
+`gaps.py` one after another, and uploads the results as `bench-macos`. On `ubuntu-latest`, outside
+Docker, it builds both versions, runs only `gaps.py` and uploads `bench-linux`. With `only=gaps`,
+macOS runs only `gaps.py`, too. Start it with the GitHub CLI, then download the results:
+
+```
+gh workflow run bench.yml --ref BRANCH -f old_ref=v0.2.5 -f only=gaps
+gh run list --workflow bench.yml
+gh run download RUN_ID
+```
+
+`BRANCH` must be on GitHub, with this version of the workflow. GitHub only lets you start a
+workflow by hand if its file is also on the default branch. The results of `gaps.py` are
+`gaps-macos.md` and `gaps-macos.json` in `bench-macos`, and `gaps-linux.md` and
+`gaps-linux.json` in `bench-linux`.
+
+**It has never run.** `actionlint` has not checked the Linux job, `only` and the `gaps.py` steps.
+The rest parses and `actionlint` accepts it, but
 macOS behaviour (BSD `sed` and `grep`, `lsof`, the browser, the tools above) is untested. ripgrep
 and RTK are pinned for Apple silicon; on another runner, RTK rows are skipped, and ripgrep rows
 are too unless the runner already has `rg`. The runner is a shared virtual machine, so each
