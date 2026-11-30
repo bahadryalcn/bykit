@@ -1,7 +1,7 @@
 //! Read a live page after optional actions: text, HTML, a script result, the accessibility
 //! tree, console output and network requests.
 use crate::{
-    capture::{invalid_selector, one_shot, Tab, Theme},
+    capture::{invalid_selector, one_shot, OnDialog, Tab, Theme},
     failed, input, Error, Result,
 };
 use serde_json::{json, Value};
@@ -29,14 +29,22 @@ pub struct Options<'a> {
     /// `Some(None)` is the whole page; `Some(Some(selector))` one element.
     pub a11y: Option<Option<&'a str>>,
     pub network: bool,
+    pub on_dialog: OnDialog,
 }
 
 /// Longest console line kept; stack-heavy messages are clipped.
 const CONSOLE_CHARS: usize = 400;
+/// How long a found element may stay covered, disabled or otherwise unusable, e.g. behind
+/// a spinner.
+const SETTLE: Duration = Duration::from_secs(1);
 
 pub enum Action {
     Click(String),
+    RealClick(String),
+    Hover(String),
     Fill(String, String),
+    /// Selector, and the value or label of an option.
+    Select(String, String),
     Press(String),
     /// Source and target selectors.
     Drag(String, String),
@@ -60,12 +68,28 @@ pub fn actions_from_args(args: impl Iterator<Item = String>) -> Result<Vec<Actio
             };
             let (from, to) = pair.ok_or_else(|| input("--drag needs two values: FROM TO"))?;
             actions.push(Action::Drag(from, to));
-        } else if ["--click", "--fill", "--press"].contains(&flag) {
+        } else if [
+            "--click",
+            "--real-click",
+            "--hover",
+            "--fill",
+            "--select",
+            "--press",
+        ]
+        .contains(&flag)
+        {
             let value = inline
                 .or_else(|| args.next())
                 .ok_or_else(|| input(format!("{flag} needs a value")))?;
             actions.push(match flag {
                 "--click" => Action::Click(value),
+                "--real-click" => Action::RealClick(value),
+                "--hover" => Action::Hover(value),
+                "--select" => {
+                    let (selector, option) =
+                        split_fill(&value).ok_or_else(|| input("--select expects CSS=VALUE"))?;
+                    Action::Select(selector.into(), option.into())
+                }
                 "--fill" => {
                     let (selector, text) =
                         split_fill(&value).ok_or_else(|| input("--fill expects CSS=TEXT"))?;
@@ -88,6 +112,7 @@ pub fn actions_from_args(args: impl Iterator<Item = String>) -> Result<Vec<Actio
                 "--wait",
                 "--wait-for",
                 "--timeout",
+                "--dialog",
             ]
             .contains(&flag)
                 || (flag == "--text" && args.peek().is_some_and(|s| !s.starts_with('-'))))
@@ -98,6 +123,7 @@ pub fn actions_from_args(args: impl Iterator<Item = String>) -> Result<Vec<Actio
     Ok(actions)
 }
 
+/// The selector and the text of a `--fill` or `--select` value.
 fn split_fill(value: &str) -> Option<(&str, &str)> {
     let mut quote = None;
     let mut brackets = 0usize;
@@ -202,21 +228,31 @@ fn press(tab: &mut Tab, key: &str) -> Result<()> {
     tab.pause(50)
 }
 
-/// The error of a `--click` or `--fill` that reached the deadline. An open dialog blocks the
-/// page's scripts, so then it is the cause, whether or not an element matched.
+/// The error of a `--click` or `--fill` that reached the deadline. Dialogs block the page's
+/// scripts, so if one is open, or opened while the script ran, an element may have matched.
 fn out_of_time(tab: &Tab, flag: &str, selector: &str) -> Error {
-    let seconds = tab.timeout.as_secs();
-    match tab.dialog() {
-        Some(kind) => because(
-            "timeout",
-            failed(format!(
-                "{flag} {selector}: timed out after {seconds}s: a dialog ({kind}) blocks the page"
-            )),
-        ),
-        None => failed(format!(
-            "{flag} {selector}: no element matched within {seconds}s"
-        )),
+    if tab.dialog().is_some() || tab.dialog_during_call() {
+        return no_answer(tab, flag, selector, "");
     }
+    failed(format!(
+        "{flag} {selector}: no element matched within {}s",
+        tab.timeout.as_secs()
+    ))
+}
+
+/// The error of an action when the page did not answer by the deadline.
+fn no_answer(tab: &Tab, flag: &str, selector: &str, when: &str) -> Error {
+    let seconds = tab.timeout.as_secs();
+    let cause = match tab.dialog() {
+        Some(kind) => format!("a dialog ({kind}) blocks the page"),
+        None => "the page did not answer (raise --timeout)".into(),
+    };
+    because(
+        "timeout",
+        failed(format!(
+            "{flag} {selector}: timed out after {seconds}s{when}: {cause}"
+        )),
+    )
 }
 
 fn fill(tab: &mut Tab, selector: &str, value: &str) -> Result<()> {
@@ -237,7 +273,9 @@ fn fill(tab: &mut Tab, selector: &str, value: &str) -> Result<()> {
 }
 
 pub fn run(options: &Options) -> Result<String> {
-    one_shot(options.timeout, |tab| read(tab, options, None, ""))
+    one_shot(options.timeout, options.on_dialog, |tab| {
+        read(tab, options, None, "")
+    })
 }
 
 /// Everything after the tab exists: emulate, load (when a URL is given), clicks, waits and
@@ -245,6 +283,20 @@ pub fn run(options: &Options) -> Result<String> {
 /// `Runtime.enable` replays on a tab that was already open; `suffix` ends the header line.
 pub fn read(tab: &mut Tab, options: &Options, since: Option<f64>, suffix: &str) -> Result<String> {
     let result = read_sections(tab, options, since, suffix);
+    // Last, so that dialogs opened by `--eval` are listed too, and also in errors: an
+    // accepted dialog can have changed something.
+    let dialogs = tab.finish_dialogs();
+    let result = match result {
+        Ok(mut sections) => {
+            sections.splice(1..1, dialogs);
+            Ok(sections.join("\n"))
+        }
+        Err(e) if dialogs.is_empty() => Err(e),
+        Err(e) => Err(Error {
+            message: format!("{}\n{}", e.message, dialogs.join("\n")),
+            ..e
+        }),
+    };
     if !options.network {
         return result;
     }
@@ -273,12 +325,13 @@ pub(crate) fn flat(text: &str, max: usize) -> String {
     network::clip(&words.join(" "), max)
 }
 
+/// The header line, then the lines of each section.
 fn read_sections(
     tab: &mut Tab,
     options: &Options,
     since: Option<f64>,
     suffix: &str,
-) -> Result<String> {
+) -> Result<Vec<String>> {
     tab.emulate(options.size, options.theme, false)?;
     if options.console {
         tab.call("Runtime.enable", json!({}))?;
@@ -293,6 +346,9 @@ fn read_sections(
     for action in options.actions {
         match action {
             Action::Click(selector) => click(tab, selector)?,
+            Action::RealClick(selector) => pointer::click(tab, selector)?,
+            Action::Hover(selector) => pointer::hover(tab, selector)?,
+            Action::Select(selector, option) => select(tab, selector, option)?,
             Action::Fill(selector, value) => fill(tab, selector, value)?,
             Action::Press(key) => press(tab, key)?,
             Action::Drag(from, to) => drag::run(tab, from, to, options.size)?,
@@ -385,7 +441,7 @@ fn read_sections(
     if let Some(log) = tab.network() {
         sections.splice(network_at..network_at, log.lines());
     }
-    Ok(sections.join("\n"))
+    Ok(sections)
 }
 
 /// Wait for `selector` to exist, then click it as a user would (scrolled into view).
@@ -564,13 +620,236 @@ fn clip(line: &str) -> String {
     clipped
 }
 
+/// Run `script`, which returns `{state, …}`, until the state is `ok` and
+/// `done(previous result, result)` is true. An element that is missing, hidden, moving or
+/// out of view has until the deadline, any other problem only `SETTLE`.
+fn poll(
+    tab: &mut Tab,
+    flag: &str,
+    selector: &str,
+    script: &str,
+    done: impl Fn(&Value, &Value) -> bool,
+) -> Result<Value> {
+    let quoted = serde_json::to_string(selector)?;
+    let mut previous = Value::Null;
+    let mut since: Option<Instant> = None;
+    loop {
+        let seen = match tab.eval(script.to_owned()) {
+            Ok(seen) => seen,
+            Err(e) if e.reason.is_some() => return Err(e),
+            // The deadline can pass inside the call.
+            Err(_) if Instant::now() >= tab.deadline => {
+                return Err(no_answer(tab, flag, selector, ""));
+            }
+            Err(e) => return Err(invalid_selector(e, flag, &quoted)),
+        };
+        let state = seen["state"].as_str().unwrap_or_default();
+        if state == "ok" && done(&previous, &seen) {
+            return Ok(seen);
+        }
+        let until_deadline = ["missing", "hidden", "empty", "outside", "ok"].contains(&state);
+        if until_deadline {
+            since = None;
+        }
+        let settled = !until_deadline && since.get_or_insert_with(Instant::now).elapsed() >= SETTLE;
+        if settled || Instant::now() >= tab.deadline {
+            let (reason, problem) = match state {
+                "missing" => ("not_found", "no element matched"),
+                "hidden" => ("refused", "the element did not become visible"),
+                "empty" => ("refused", "the element did not get a size"),
+                "outside" => ("refused", "the element did not come into view"),
+                "ok" => ("refused", "the element did not stop moving"),
+                "covered" => ("refused", "covered by "),
+                "disabled" => ("refused", "the element is disabled"),
+                "not-select" => ("refused", "not a select element"),
+                "no-option" => ("not_found", "no option has this value or label"),
+                "same-label" => (
+                    "multiple_matches",
+                    "no option has this value, and several have this label",
+                ),
+                "option-disabled" => ("refused", "the option is disabled"),
+                _ => ("browser", "unexpected answer from the page"),
+            };
+            let more = match state {
+                "covered" => flat(seen["by"].as_str().unwrap_or_default(), 60),
+                _ if until_deadline => format!(" within {}s", tab.timeout.as_secs()),
+                _ => String::new(),
+            };
+            return Err(because(
+                reason,
+                failed(format!("{flag} {selector}: {problem}{more}")),
+            ));
+        }
+        previous = seen;
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// `(selector, wanted)`: choose one option. The option is looked up again after the focus,
+/// as a focus handler can change the options.
+const SELECT: &str = r#"
+const e=document.querySelector(selector);
+if(!e)return{state:'missing'};
+if(!(e instanceof HTMLSelectElement))return{state:'not-select'};
+const find=()=>{
+ if(e.matches(':disabled'))return{state:'disabled'};
+ const all=[...e.options];
+ let option=all.find(o=>o.value===wanted);
+ if(!option){
+  const named=all.filter(o=>o.label===wanted);
+  if(named.length!==1)return{state:named.length?'same-label':'no-option'};
+  option=named[0]}
+ if(option.disabled||option.closest('optgroup')?.disabled)return{state:'option-disabled'};
+ return{option}};
+let found=find();
+if(found.state)return found;
+e.scrollIntoView({block:'nearest'});
+e.focus();
+found=find();
+if(found.state)return found;
+const chosen=[...e.selectedOptions];
+if(chosen.length!==1||chosen[0]!==found.option){
+ e.selectedIndex=found.option.index;
+ e.dispatchEvent(new Event('input',{bubbles:true}));
+ e.dispatchEvent(new Event('change',{bubbles:true}))}
+return{state:'ok'}"#;
+
+/// Wait for the select element, then make the option its only selected one. Neither the
+/// option asked for nor the page's options are ever part of an error.
+fn select(tab: &mut Tab, selector: &str, option: &str) -> Result<()> {
+    let script = format!(
+        "((selector,wanted)=>{{{SELECT}}})({},{})",
+        serde_json::to_string(selector)?,
+        serde_json::to_string(option)?
+    );
+    poll(tab, "--select", selector, &script, |_, _| true)?;
+    // Let handlers and the re-render they start run before the next step.
+    tab.pause(50)
+}
+
+/// The parameters of `Input.dispatchMouseEvent`. `buttons` is 1 while the left button is
+/// down after the event.
+fn mouse_event(kind: &str, [x, y]: [f64; 2], buttons: u32) -> Value {
+    let moving = kind == "mouseMoved";
+    let button = if moving && buttons == 0 {
+        "none"
+    } else {
+        "left"
+    };
+    json!({"type": kind, "x": x, "y": y, "button": button, "buttons": buttons,
+        "clickCount": u32::from(!moving)})
+}
+
+/// `middle(element, clip)`: the middle of its part in the viewport or, with `clip`, of the
+/// part that elements around it do not cut off; `null` when there is none. `hitAt(point)`:
+/// the element on top, also inside open shadow roots. `within(node, element)`: whether
+/// `node` is `element` or inside it, also across shadow roots.
+const HIT: &str = r#"
+const middle=(e,clip)=>{for(const r of e.getClientRects()){
+ let b=[Math.max(r.left,0),Math.max(r.top,0),Math.min(r.right,innerWidth),Math.min(r.bottom,innerHeight)];
+ if(clip)for(let p=e.parentElement;p&&p!==document.body&&p!==document.documentElement;p=p.parentElement){
+  if(getComputedStyle(p).overflow==='visible')continue;
+  const c=p.getBoundingClientRect();
+  b=[Math.max(b[0],c.left),Math.max(b[1],c.top),Math.min(b[2],c.right),Math.min(b[3],c.bottom)]}
+ if(b[2]-b[0]>=1&&b[3]-b[1]>=1)return[(b[0]+b[2])/2,(b[1]+b[3])/2]}
+ return null};
+const hitAt=([x,y])=>{
+ let hit=document.elementFromPoint(x,y);
+ for(let inner;(inner=hit?.shadowRoot?.elementFromPoint(x,y))&&inner!==hit;)hit=inner;
+ return hit};
+const within=(n,e)=>{for(;n;n=n.parentNode??n.host)if(n===e)return true;return false};"#;
+
+/// `--real-click` and `--hover`: real mouse input on one element.
+mod pointer {
+    use super::*;
+
+    /// `(selector, click)`: where the mouse can reach the element, with as little scrolling
+    /// as possible, or what is in the way. A click on a label goes to its control, so for a
+    /// click either may be on top of the other, unless the click would go to a link or
+    /// another control inside the label.
+    const REACH: &str = r#"
+const e=document.querySelector(selector);
+if(!e)return{state:'missing'};
+const control=e instanceof HTMLLabelElement?e.control:null;
+if([e,e.closest('button'),control].some(n=>n?.matches(':disabled')))return{state:'disabled'};
+const rects=[...e.getClientRects()];
+if(!rects.length||getComputedStyle(e).visibility!=='visible')return{state:'hidden'};
+if(!rects.some(r=>r.width>=1&&r.height>=1))return{state:'empty'};
+const reaches=hit=>{
+ if(within(hit,e))return true;
+ if(!click||!hit)return false;
+ if(control&&within(hit,control))return true;
+ const near=hit.closest('a[href],button,input,select,textarea,label');
+ return near instanceof HTMLLabelElement&&near.control===e};
+let cover;
+for(const block of['nearest','center','start','end']){
+ e.scrollIntoView({block,inline:block,behavior:'instant'});
+ for(const clip of[false,true]){
+  const point=middle(e,clip);
+  if(!point)break;
+  const hit=hitAt(point);
+  if(reaches(hit)){
+   const{x,y,width,height}=e.getBoundingClientRect();
+   return{state:'ok',point,box:[x,y,width,height]}}
+  cover=hit}}
+if(cover===undefined)return{state:'outside'};
+const id=cover?.getAttribute('id'),name=cover?.classList[0];
+return{state:'covered',by:!cover?'something':cover.localName+(id?'#'+id:name?'.'+name:'')}"#;
+
+    pub fn click(tab: &mut Tab, selector: &str) -> Result<()> {
+        // Sent together and never again. If bykit waited for the press, a dialog could open
+        // before the release. The page ignores input then, so the button would stay down.
+        let steps = [("mouseMoved", 0), ("mousePressed", 1), ("mouseReleased", 0)];
+        act(tab, "--real-click", selector, true, &steps)
+    }
+
+    pub fn hover(tab: &mut Tab, selector: &str) -> Result<()> {
+        act(tab, "--hover", selector, false, &[("mouseMoved", 0)])
+    }
+
+    fn act(
+        tab: &mut Tab,
+        flag: &str,
+        selector: &str,
+        click: bool,
+        steps: &[(&str, u32)],
+    ) -> Result<()> {
+        // A hidden tab gets no input; a popup from an earlier action would hide this one.
+        tab.call("Page.bringToFront", json!({}))?;
+        let script = format!(
+            "((selector,click)=>{{{HIT}{REACH}}})({},{click})",
+            serde_json::to_string(selector)?
+        );
+        // Twice the same: the element does not move.
+        let seen = poll(tab, flag, selector, &script, |previous, seen| {
+            previous == seen
+        })?;
+        let point = [0usize, 1].map(|axis| seen["point"][axis].as_f64().unwrap_or(0.0));
+        let events = steps
+            .iter()
+            .map(|(kind, buttons)| mouse_event(kind, point, *buttons))
+            .collect();
+        match tab.call_each("Input.dispatchMouseEvent", events) {
+            // Let handlers and the re-render they start run before the next step.
+            Ok(()) => tab.pause(50),
+            Err(e) if e.reason.is_some() => Err(e),
+            Err(_) if Instant::now() >= tab.deadline => {
+                let sent = " after its input was sent, which can still take effect";
+                Err(no_answer(tab, flag, selector, sent))
+            }
+            Err(e) => Err(because(
+                "browser",
+                failed(format!("{flag} {selector}: {}", e.message)),
+            )),
+        }
+    }
+}
+
 /// `--drag FROM TO`: a drag with real input events, as a pointer drag or, when the page
 /// starts a native one, as HTML5 drag and drop.
 mod drag {
     use super::*;
 
-    /// How long two found elements may stay covered or out of view, e.g. behind a spinner.
-    const SETTLE: Duration = Duration::from_secs(1);
     /// How long Chrome may take to report a native drag that the page started.
     const INTERCEPT: Duration = Duration::from_secs(2);
     /// Time for cleanup, also after the deadline.
@@ -583,23 +862,11 @@ mod drag {
     /// is in view, or `{covered}` when something else is on top there.
     const LOOK: &str = r#"
 const look=e=>{
- const middle=clip=>{for(const r of e.getClientRects()){
-  let b=[Math.max(r.left,0),Math.max(r.top,0),Math.min(r.right,innerWidth),Math.min(r.bottom,innerHeight)];
-  if(clip)for(let p=e.parentElement;p&&p!==document.body&&p!==document.documentElement;p=p.parentElement){
-   if(getComputedStyle(p).overflow==='visible')continue;
-   const c=p.getBoundingClientRect();
-   b=[Math.max(b[0],c.left),Math.max(b[1],c.top),Math.min(b[2],c.right),Math.min(b[3],c.bottom)]}
-  if(b[2]-b[0]>=1&&b[3]-b[1]>=1)return[(b[0]+b[2])/2,(b[1]+b[3])/2]}
-  return null};
- const onTop=([x,y])=>{
-  let hit=document.elementFromPoint(x,y);
-  for(let inner;(inner=hit?.shadowRoot?.elementFromPoint(x,y))&&inner!==hit;)hit=inner;
-  for(let n=hit;n;n=n.parentNode??n.host)if(n===e)return true;
-  return!!hit&&getComputedStyle(e).pointerEvents==='none'&&hit.contains(e)};
+ const onTop=hit=>within(hit,e)||!!hit&&getComputedStyle(e).pointerEvents==='none'&&hit.contains(e);
  for(const clip of[false,true]){
-  const point=middle(clip);
+  const point=middle(e,clip);
   if(!point)return{far:true};
-  if(onTop(point))return{point}}
+  if(onTop(hitAt(point)))return{point}}
  return{covered:true}};"#;
 
     /// Both elements' points with as little scrolling as possible, or what is wrong (`0` is
@@ -637,13 +904,13 @@ return problem"#;
             perform(tab, to, points, &mut held)
         });
         // Also when the drag went through: with a dialog open the page ignored the input.
-        let dialog = tab.dialog().map(str::to_owned);
+        let dialog = tab.dialog();
         let released = tab.with_grace(GRACE, |tab| release(tab, &mut held));
         if let Some(kind) = dialog {
-            let outcome = if tab.dialog().is_none() {
-                "it was dismissed and the mouse released"
-            } else {
-                "it could not be dismissed"
+            let outcome = match (tab.dialog(), tab.accepts_dialogs()) {
+                (None, false) => "it was dismissed and the mouse released",
+                (None, true) => "it was accepted and the mouse released",
+                (Some(_), _) => "it could not be closed",
             };
             return Err(because(
                 "refused",
@@ -681,7 +948,7 @@ return problem"#;
             serde_json::to_string(selectors[1])?,
         ];
         let script = format!(
-            "((from,to)=>{{{LOOK}{LOCATE}}})({},{})",
+            "((from,to)=>{{{HIT}{LOOK}{LOCATE}}})({},{})",
             quoted[0], quoted[1]
         );
         let name = |index: &Value| selectors[usize::from(index == 1)];
@@ -783,7 +1050,7 @@ return problem"#;
         }
         // Pages often move things when a drag starts.
         let target = serde_json::to_string(to)?;
-        let moved = format!("(to=>{{{LOOK}const e=document.querySelector(to);return e?look(e).point:null}})({target})");
+        let moved = format!("(to=>{{{HIT}{LOOK}const e=document.querySelector(to);return e?look(e).point:null}})({target})");
         let moved = eval_in(tab, &world, &moved)?;
         let end = match (moved[0].as_f64(), moved[1].as_f64()) {
             (Some(x), Some(y)) => [x, y],
@@ -850,19 +1117,9 @@ return problem"#;
         tab.pause(16)
     }
 
-    /// `buttons` is 1 while the left button is down after the event.
-    fn mouse(tab: &mut Tab, kind: &str, [x, y]: Point, buttons: u32) -> Result<()> {
-        let moving = kind == "mouseMoved";
-        let button = if moving && buttons == 0 {
-            "none"
-        } else {
-            "left"
-        };
-        tab.call(
-            "Input.dispatchMouseEvent",
-            json!({"type": kind, "x": x, "y": y, "button": button, "buttons": buttons,
-                "clickCount": u32::from(!moving)}),
-        )?;
+    fn mouse(tab: &mut Tab, kind: &str, point: Point, buttons: u32) -> Result<()> {
+        let event = mouse_event(kind, point, buttons);
+        tab.call("Input.dispatchMouseEvent", event)?;
         Ok(())
     }
 
@@ -878,8 +1135,8 @@ return problem"#;
     /// interception off. Each call is sent even if an earlier one failed or got no reply.
     fn release(tab: &mut Tab, held: &mut Held) -> Result<()> {
         // First, because an open dialog makes the page drop the release. It would also
-        // block every later call: a new connection cannot dismiss it.
-        dismiss(tab);
+        // block every later call: a new connection cannot close it.
+        let _ = tab.settle_dialogs();
         let mut result = Ok(());
         // A native drag can have started even if its payload was never read: a dialog or a
         // slow handler got in the way. Unless it is cancelled, the tab ignores all later
@@ -896,25 +1153,9 @@ return problem"#;
             let off = tab.call("Input.setInterceptDrags", json!({"enabled": false}));
             result = result.and(off.map(|_| ()));
         }
-        dismiss(tab);
-        result
-    }
-
-    fn dismiss(tab: &mut Tab) {
         // Closing one dialog can let a script open the next.
-        for _ in 0..5 {
-            if tab.dialog().is_none() {
-                return;
-            }
-            let closed = tab
-                .call("Page.handleJavaScriptDialog", json!({"accept": false}))
-                .and_then(|_| {
-                    tab.take_event("Page.javascriptDialogClosed", Duration::from_millis(500))
-                });
-            if closed.is_err() {
-                return;
-            }
-        }
+        let _ = tab.settle_dialogs();
+        result
     }
 }
 
@@ -2628,6 +2869,9 @@ mod tests {
                     .into_iter()
                     .map(|action| match action {
                         Action::Click(selector) => format!("click {selector}"),
+                        Action::RealClick(selector) => format!("real-click {selector}"),
+                        Action::Hover(selector) => format!("hover {selector}"),
+                        Action::Select(selector, option) => format!("select {selector} {option}"),
                         Action::Fill(selector, text) => format!("fill {selector} {text}"),
                         Action::Press(key) => format!("press {key}"),
                         Action::Drag(from, to) => format!("drag {from} {to}"),
@@ -2670,13 +2914,43 @@ mod tests {
                 "press Enter",
             ]
         );
+        assert_eq!(
+            parse(&[
+                "--select=[name=\"a\"]=x=y",
+                "--dialog",
+                "accept",
+                "--hover",
+                "#m",
+                "--click",
+                "#a",
+                "--real-click=#b",
+                "--select",
+                "#s=",
+                "--dialog=dismiss",
+            ])
+            .unwrap(),
+            [
+                "select [name=\"a\"] x=y",
+                "hover #m",
+                "click #a",
+                "real-click #b",
+                "select #s ",
+            ]
+        );
         // A value of another flag is never an action; `--a11y` takes no separate value.
         assert_eq!(
             parse(&["--tab", "--click", "--close-tab", "--drag"]).unwrap(),
             [""; 0]
         );
         assert_eq!(parse(&["--a11y", "--click", "#a"]).unwrap(), ["click #a"]);
-        for bad in [&["--drag", "#a"][..], &["--drag"], &["--drag=#a", "#b"]] {
+        for bad in [
+            &["--drag", "#a"][..],
+            &["--drag"],
+            &["--drag=#a", "#b"],
+            &["--select", "#s"],
+            &["--select", "[name=s]"],
+            &["--hover"],
+        ] {
             assert_eq!(parse(bad).unwrap_err().code, 2, "{bad:?}");
         }
     }

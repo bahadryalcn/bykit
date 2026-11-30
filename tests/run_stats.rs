@@ -1,0 +1,245 @@
+use assert_cmd::{cargo::cargo_bin_cmd, Command};
+use serde_json::{json, Value};
+use std::{fs, io::Write, process::Output, time::Duration};
+use tempfile::{tempdir, TempDir};
+
+const PRIVATE_OUTPUT: &str = "sensitive-output-☃";
+const CHILD_MODE: &str = "BYKIT_RUN_STATS_CHILD";
+const FIXTURE_ARGS: [&str; 3] = ["--exact", "run_stats_fixture", "--nocapture"];
+
+#[test]
+fn run_stats_fixture() {
+    let Ok(mode) = std::env::var(CHILD_MODE) else {
+        return;
+    };
+    let code = {
+        let mut out = std::io::stdout().lock();
+        let mut err = std::io::stderr().lock();
+        let code = match mode.as_str() {
+            "plain" => {
+                writeln!(out, "{PRIVATE_OUTPUT}").unwrap();
+                0
+            }
+            "generic" => {
+                writeln!(err, "TypeError: {PRIVATE_OUTPUT}").unwrap();
+                for _ in 0..10 {
+                    writeln!(out, "progress").unwrap();
+                }
+                7
+            }
+            "pytest" => {
+                // Move the libtest banner outside the tail that pytest must account for.
+                for _ in 0..8 {
+                    writeln!(out, "......").unwrap();
+                }
+                writeln!(out, "=== short test summary info ===").unwrap();
+                writeln!(
+                    out,
+                    "FAILED test_demo.py::test_a - AssertionError: mismatch"
+                )
+                .unwrap();
+                writeln!(out, "=== 1 failed, 2 passed in 0.10s ===").unwrap();
+                1
+            }
+            "timeout" => {
+                writeln!(out, "{PRIVATE_OUTPUT}").unwrap();
+                0
+            }
+            _ => unreachable!(),
+        };
+        out.flush().unwrap();
+        err.flush().unwrap();
+        code
+    };
+    if mode == "timeout" {
+        std::thread::sleep(Duration::from_secs(15));
+    }
+    std::process::exit(code);
+}
+
+struct Sandbox(TempDir);
+
+impl Sandbox {
+    fn new() -> Self {
+        Self(tempdir().unwrap())
+    }
+
+    fn cmd(&self) -> Command {
+        let mut cmd = cargo_bin_cmd!("bykit");
+        cmd.current_dir(self.0.path())
+            .env_remove("BYKIT_STATS")
+            .env("APPDATA", self.0.path())
+            .env("LOCALAPPDATA", self.0.path())
+            .env("XDG_STATE_HOME", self.0.path())
+            .env("XDG_CONFIG_HOME", self.0.path())
+            .env("HOME", self.0.path())
+            .timeout(Duration::from_secs(20));
+        cmd
+    }
+
+    fn run(&self, mode: &str, flags: &[&str]) -> Output {
+        self.cmd()
+            .env(CHILD_MODE, mode)
+            .arg("run")
+            .args(flags)
+            .arg("--")
+            .arg(std::env::current_exe().unwrap())
+            .args(FIXTURE_ARGS)
+            .output()
+            .unwrap()
+    }
+
+    fn log_path(&self) -> std::path::PathBuf {
+        self.0.path().join("bykit/stats.jsonl")
+    }
+
+    fn stats_log(&self) -> String {
+        fs::read_to_string(self.log_path()).unwrap()
+    }
+}
+
+#[test]
+fn run_records_raw_bytes_and_kind_on_every_exit() {
+    for (mode, flags, code, kind, reason) in [
+        ("plain", &[][..], 0, "plain", Value::Null),
+        (
+            "generic",
+            &["--json"][..],
+            7,
+            "generic",
+            json!("command_failed"),
+        ),
+        (
+            "generic",
+            &["--all"][..],
+            7,
+            "plain",
+            json!("command_failed"),
+        ),
+        ("pytest", &[][..], 1, "pytest", json!("command_failed")),
+        (
+            "timeout",
+            &["--timeout", "5"][..],
+            124,
+            "plain",
+            json!("timeout"),
+        ),
+    ] {
+        let s = Sandbox::new();
+        let out = s.run(mode, flags);
+        assert_eq!(out.status.code(), Some(code));
+        let raw_log = fs::read_dir(s.0.path().join("bykit/logs"))
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+            .path();
+        let bytes = fs::read(raw_log).unwrap();
+        let shown = String::from_utf8(if code == 0 { out.stdout } else { out.stderr }).unwrap();
+        let logged = s.stats_log();
+        let row: Value = serde_json::from_str(&logged).unwrap();
+        assert_eq!(row["rawBytes"], json!(bytes.len()));
+        assert_eq!(row["outChars"], json!(shown.chars().count()));
+        assert_eq!(row["summaryKind"], kind, "{mode}: {shown}");
+        assert_eq!(row["reason"], reason);
+        assert!(!logged.contains(PRIVATE_OUTPUT));
+        assert!(!logged.contains("run_stats_fixture"));
+        if mode == "plain" || mode == "timeout" {
+            let text = std::str::from_utf8(&bytes).unwrap();
+            assert!(text.contains(PRIVATE_OUTPUT));
+            assert!(bytes.len() > text.chars().count());
+        }
+    }
+}
+
+#[test]
+fn check_and_reports_keep_measured_and_legacy_totals_apart() {
+    let s = Sandbox::new();
+    let fixture = std::env::current_exe().unwrap();
+    let mut argv = vec![fixture.to_str().unwrap().to_owned()];
+    argv.extend(FIXTURE_ARGS.map(str::to_owned));
+    fs::write(
+        s.0.path().join("bykit.json"),
+        json!({"checks": {"private-check-name": argv}}).to_string(),
+    )
+    .unwrap();
+    fs::create_dir_all(s.log_path().parent().unwrap()).unwrap();
+    fs::write(
+        s.log_path(),
+        concat!(
+            "{\"ts\":1,\"cmd\":\"check\",\"cwdHash\":\"abc\",\"exit\":0,",
+            "\"outChars\":900,\"truncatedChars\":6,\"ms\":1}\n",
+            "{\"ts\":1,\"cmd\":\"run\",\"cwdHash\":\"abc\",\"exit\":0,",
+            "\"outChars\":300,\"truncatedChars\":0,\"ms\":1}\n"
+        ),
+    )
+    .unwrap();
+    let out = s
+        .cmd()
+        .env(CHILD_MODE, "generic")
+        .args(["check", "private-check-name"])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(7));
+    let records = s.stats_log();
+    let row: Value = serde_json::from_str(records.lines().last().unwrap()).unwrap();
+    assert_eq!(row["cmd"], "check");
+    assert_eq!(row["summaryKind"], "generic");
+    let shown = std::str::from_utf8(&out.stderr).unwrap().chars().count();
+    assert_eq!(row["outChars"], json!(shown));
+    assert!(!records.contains("private-check-name"));
+    let report = s.cmd().args(["stats", "--json"]).assert().success();
+    let result: Value = serde_json::from_slice(&report.get_output().stdout).unwrap();
+    assert_eq!(result["check"]["count"], 2);
+    assert_eq!(result["check"]["outChars"], json!(900 + shown));
+    assert_eq!(result["check"]["truncatedChars"], 6);
+    assert_eq!(
+        result["check"]["runOutput"],
+        json!({"count": 1, "rawBytes": row["rawBytes"], "outChars": shown, "kinds": {"generic": 1}})
+    );
+    assert!(result["run"].get("runOutput").is_none());
+    let report = s.cmd().arg("stats").assert().success();
+    let text = std::str::from_utf8(&report.get_output().stdout).unwrap();
+    assert!(text.contains(&format!(
+        "; measured: 1 calls, {} raw bytes, {shown} shown chars (generic 1)",
+        row["rawBytes"]
+    )));
+    assert!(!text
+        .lines()
+        .find(|line| line.starts_with("run: "))
+        .unwrap()
+        .contains("measured"));
+}
+
+#[test]
+fn spawn_failure_has_no_measurement_and_stats_remain_best_effort() {
+    let s = Sandbox::new();
+    s.cmd()
+        .args(["run", "--", "no-such-bykit-stats-fixture"])
+        .assert()
+        .code(1);
+    let row: Value = serde_json::from_str(&s.stats_log()).unwrap();
+    assert!(row.get("rawBytes").is_none());
+    assert!(row.get("summaryKind").is_none());
+    let fixture = std::env::current_exe().unwrap();
+    s.cmd()
+        .env("BYKIT_STATS", "off")
+        .env(CHILD_MODE, "plain")
+        .args(["run", "--"])
+        .arg(&fixture)
+        .args(FIXTURE_ARGS)
+        .assert()
+        .success();
+    assert_eq!(s.stats_log().lines().count(), 1);
+    fs::write(
+        s.0.path().join("bykit.json"),
+        r#"{"stats":{"enabled":false}}"#,
+    )
+    .unwrap();
+    assert!(s.run("plain", &[]).status.success());
+    assert_eq!(s.stats_log().lines().count(), 1);
+    fs::remove_file(s.0.path().join("bykit.json")).unwrap();
+    fs::remove_file(s.log_path()).unwrap();
+    fs::create_dir(s.log_path()).unwrap();
+    assert!(s.run("plain", &[]).status.success());
+}

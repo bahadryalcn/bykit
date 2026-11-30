@@ -128,6 +128,9 @@ enum Command {
         file: Option<PathBuf>,
         #[arg(long)]
         staged: bool,
+        /// Changes since the merge base of REV and HEAD, up to the working tree
+        #[arg(long, value_name = "REV", conflicts_with = "staged")]
+        base: Option<String>,
     },
     /// Query or edit structured data
     #[command(
@@ -160,7 +163,7 @@ enum Command {
     /// Read a live page after optional actions: text, HTML, script result, console,
     /// accessibility tree or network requests
     #[command(
-        after_help = "Examples:\n  bykit page http://127.0.0.1:5173/                     # title and visible text\n  bykit page http://127.0.0.1:5173/ --console           # console messages, exceptions, failed loads\n  bykit page URL --click '#settings' --wait-for '.panel' --text .panel\n  bykit page URL --eval 'document.querySelectorAll(\"li\").length'\n  bykit page URL --html 'main > header' --theme dark --size 800x900\n  bykit page --session dev URL                          # keep the browser and tab for later calls\n  bykit page --session dev --click '#next' --text main  # same tab, no reload\n  bykit page --session dev --tab admin URL              # a second, named tab\n  bykit page --session dev --tabs                       # list the tabs (no URL)\n  bykit page --session dev --close-tab admin\n  bykit page --session dev --close\n  bykit page URL --drag '#card' '#done' --text '#done'\n  bykit page URL --a11y                                 # accessibility tree of the page\n  bykit page URL --a11y='#menu' --network               # `=` is required: --a11y CSS reads CSS as the URL\n\nOrder: load, actions in command-line order (each waits for its element), --wait-for, --wait, then output. Uses the same browser as `shot` (override: BYKIT_BROWSER). A session closes after 15 idle minutes."
+        after_help = "Examples:\n  bykit page http://127.0.0.1:5173/                     # title and visible text\n  bykit page http://127.0.0.1:5173/ --console           # console messages, exceptions, failed loads\n  bykit page URL --click '#settings' --wait-for '.panel' --text .panel\n  bykit page URL --eval 'document.querySelectorAll(\"li\").length'\n  bykit page URL --html 'main > header' --theme dark --size 800x900\n  bykit page --session dev URL                          # keep the browser and tab for later calls\n  bykit page --session dev --click '#next' --text main  # same tab, no reload\n  bykit page --session dev --tab admin URL              # a second, named tab\n  bykit page --session dev --tabs                       # list the tabs (no URL)\n  bykit page --session dev --close-tab admin\n  bykit page --session dev --close\n  bykit page URL --drag '#card' '#done' --text '#done'\n  bykit page URL --hover '#menu' --real-click '#save'    # real mouse input\n  bykit page URL --select '#lang=de' --dialog accept    # accept confirm() and other dialogs\n  bykit page URL --a11y                                 # accessibility tree of the page\n  bykit page URL --a11y='#menu' --network               # `=` is required: --a11y CSS reads CSS as the URL\n\nOrder: load, actions in command-line order (each waits for its element), --wait-for, --wait, then output. Uses the same browser as `shot` (override: BYKIT_BROWSER). A session closes after 15 idle minutes."
     )]
     Page {
         /// http(s) or file URL (optional with --session: stay on the current page)
@@ -170,16 +173,16 @@ enum Command {
         #[arg(long, value_name = "NAME")]
         session: Option<String>,
         /// Close the session's browser and remove its state
-        #[arg(long, requires = "session", conflicts_with_all = ["url", "text", "html", "eval", "console", "click", "fill", "press", "size", "theme", "wait", "wait_for", "timeout", "tab", "tabs", "close_tab", "drag", "a11y", "network"])]
+        #[arg(long, requires = "session", conflicts_with_all = ["url", "text", "html", "eval", "console", "click", "fill", "press", "size", "theme", "wait", "wait_for", "timeout", "tab", "tabs", "close_tab", "drag", "a11y", "network", "real_click", "hover", "select", "dialog"])]
         close: bool,
         /// Use the session's tab NAME
         #[arg(long, value_name = "NAME", requires = "session")]
         tab: Option<String>,
         /// List the session's tabs
-        #[arg(long, requires = "session", conflicts_with_all = ["url", "text", "html", "eval", "console", "click", "fill", "press", "size", "theme", "wait", "wait_for", "tab", "close_tab", "drag", "a11y", "network"])]
+        #[arg(long, requires = "session", conflicts_with_all = ["url", "text", "html", "eval", "console", "click", "fill", "press", "size", "theme", "wait", "wait_for", "tab", "close_tab", "drag", "a11y", "network", "real_click", "hover", "select", "dialog"])]
         tabs: bool,
         /// Close the session's tab NAME
-        #[arg(long, value_name = "NAME", requires = "session", conflicts_with_all = ["url", "text", "html", "eval", "console", "click", "fill", "press", "size", "theme", "wait", "wait_for", "tab", "drag", "a11y", "network"])]
+        #[arg(long, value_name = "NAME", requires = "session", conflicts_with_all = ["url", "text", "html", "eval", "console", "click", "fill", "press", "size", "theme", "wait", "wait_for", "tab", "drag", "a11y", "network", "real_click", "hover", "select", "dialog"])]
         close_tab: Option<String>,
         /// innerText of the first match, or of the whole body without a selector
         #[arg(long, num_args = 0..=1, default_missing_value = "")]
@@ -196,6 +199,18 @@ enum Command {
         /// Click the first element matching this selector (repeatable, in order)
         #[arg(long)]
         click: Vec<String>,
+        /// Click with real mouse input; fails if the element is hidden, covered or disabled
+        #[arg(long, value_name = "CSS")]
+        real_click: Vec<String>,
+        /// Move the real mouse over the first match; fails like --real-click
+        #[arg(long, value_name = "CSS")]
+        hover: Vec<String>,
+        /// Choose one option of a <select> by its value, or else by its label: CSS=VALUE
+        #[arg(long, value_name = "CSS=VALUE")]
+        select: Vec<String>,
+        /// Answer for JavaScript dialogs that open during the call [default: dismiss]
+        #[arg(long, value_parser = ["accept", "dismiss"])]
+        dialog: Option<String>,
         /// Fill the first matching field: CSS=TEXT
         #[arg(long)]
         fill: Vec<String>,
@@ -494,7 +509,12 @@ fn scan_deadline() -> Duration {
         .unwrap_or(SCAN_DEADLINE)
 }
 
-fn run(cli: &Cli, config: &config::Config, opts: &Opts) -> Result<Body> {
+fn run(
+    cli: &Cli,
+    config: &config::Config,
+    opts: &Opts,
+    run_output: &mut Option<stats::RunOutput>,
+) -> Result<Body> {
     let budget = opts.budget;
     if cli.page.is_some() {
         // Refused before `ask` and `mv` do anything.
@@ -516,8 +536,13 @@ fn run(cli: &Cli, config: &config::Config, opts: &Opts) -> Result<Body> {
             paths,
             file,
             staged,
-        } => diff::run(paths, file.as_deref(), *staged).map(|text| {
-            let changed = text.lines().count().saturating_sub(1);
+            base,
+        } => diff::run(paths, file.as_deref(), *staged, base.as_deref()).map(|text| {
+            // The last row is `untracked: N`; with `--base` the first names the merge base.
+            let changed = text
+                .lines()
+                .count()
+                .saturating_sub(1 + usize::from(base.is_some()));
             let mut body = Body::text(text);
             if file.is_none() {
                 body.summary = Some(format!("{changed} changed files"));
@@ -568,6 +593,10 @@ fn run(cli: &Cli, config: &config::Config, opts: &Opts) -> Result<Body> {
             eval,
             console,
             click: _,
+            real_click: _,
+            hover: _,
+            select: _,
+            dialog,
             fill: _,
             press: _,
             drag: _,
@@ -623,6 +652,10 @@ fn run(cli: &Cli, config: &config::Config, opts: &Opts) -> Result<Body> {
                 close_tab: close_tab.as_deref(),
                 a11y: a11y.as_deref().map(|s| Some(s).filter(|s| !s.is_empty())),
                 network: *network,
+                on_dialog: match dialog.as_deref() {
+                    Some("accept") => capture::OnDialog::Accept,
+                    _ => capture::OnDialog::Dismiss,
+                },
             };
             match session {
                 Some(name) => session::run(name, &options),
@@ -641,10 +674,10 @@ fn run(cli: &Cli, config: &config::Config, opts: &Opts) -> Result<Body> {
         Command::Wait { targets, timeout } => wait::run(targets, *timeout).map(Body::text),
         Command::Check { name, timeout } => {
             let command = config.check(name.as_deref().unwrap_or("changed"))?;
-            process::run(command, *timeout, budget, cli.all).map(Body::text)
+            process::run(command, *timeout, budget, cli.all, run_output).map(Body::text)
         }
         Command::Run { command, timeout } => {
-            process::run(command, *timeout, budget, cli.all).map(Body::text)
+            process::run(command, *timeout, budget, cli.all, run_output).map(Body::text)
         }
         Command::Edit { file } => {
             let plan = if let Some(path) = file {
@@ -848,6 +881,7 @@ fn main() {
                     config.stats_enabled,
                     None,
                     Some(parse_error_reason(error.kind())),
+                    None,
                 );
             }
             std::process::exit(code);
@@ -877,8 +911,9 @@ fn main() {
     };
     let mut reason = None;
     let mut failure_warning = String::new();
+    let mut run_output = None;
     let result = loaded.and_then(|c| {
-        let mut body = match run(&cli, &c, &opts) {
+        let mut body = match run(&cli, &c, &opts, &mut run_output) {
             Ok(body) if body.text.is_empty() => match &cli.command {
                 Command::Find { .. } => Body::text("no matches"),
                 Command::Json {
@@ -962,6 +997,7 @@ fn main() {
                     enabled,
                     page_log(&cli),
                     Some("page_range"),
+                    None,
                 );
                 std::process::exit(2);
             }
@@ -977,6 +1013,7 @@ fn main() {
         enabled,
         page_log(&cli),
         reason,
+        run_output,
     );
     std::process::exit(code);
 }

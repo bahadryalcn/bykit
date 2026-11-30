@@ -59,12 +59,12 @@ bykit command below exists because one of these rows kept coming back.
 | a script that compares or edits locale files | `bykit json --missing-in`, `--has`, `--set-each`, `--unused-in` |
 | `python -c "import sqlite3 …"` | `bykit sql DB 'select …'` |
 | a Playwright screenshot script | `bykit shot URL --out a.png --theme --size --selector` |
-| a Playwright/CDP script that prints text, DOM or console errors | `bykit page URL --text --html --eval --console --network --a11y --click --drag` |
+| a Playwright/CDP script that prints text, DOM or console errors | `bykit page URL --text --html --eval --console --network --a11y --click --real-click --select --drag` |
 | a Node or Python static server for a fixture | `bykit serve DIR` |
 | `Get-NetTCPConnection` + `Stop-Process`, or `lsof` + `kill` | `bykit port N --kill` |
 | PIL/numpy crop and diff code | `bykit shot a.png --compare b.png`, `--crop` |
 | piping test output through `grep`/`tail` and losing the rest | `bykit run -- CMD` (errors on screen, full log on disk) |
-| `git diff` of everything to see what changed | `bykit diff` (one row per file), `--file F` for one |
+| `git diff` of everything to see what changed | `bykit diff` (one row per file; `--base main` for everything since the merge base with `main`), `--file F` for one |
 
 ## Benchmarks
 
@@ -651,7 +651,8 @@ Limits that no benchmark row shows:
 - **`page` has limits.** There are no recordings. `--a11y` does not show iframe contents,
   `--network` does not cover workers' own requests or the insides of cross-site iframes, and
   `--drag` does not support long-press drags. `--click` is a scripted click, so Chrome can block
-  a popup it opens; `--press Enter` is real input.
+  a popup it opens; `--real-click` and `--press Enter` are real input. A dialog that opens
+  between two session calls is not answered.
 - **Every browser start costs time.** Each `shot` call, and each `page` call without
   `--session`, starts a browser: 1.1 s for four screenshots and 806 ms for a page check in these
   Windows runs.
@@ -900,6 +901,7 @@ match; `--count` counts all matching lines. Binary NUL stops search; BOM UTF-16 
 ```sh
 bykit diff src
 bykit diff --staged
+bykit diff --base main
 bykit diff --file src/main.rs --budget 8000
 ```
 
@@ -1129,6 +1131,8 @@ bykit page URL --eval 'document.querySelectorAll("li").length'
 bykit page URL --html 'main > header' --theme dark --size 800x900
 bykit page URL --fill '#email=a@b.c' --fill '#pass=secret' --press Enter --wait-for .welcome
 bykit page URL --drag '#card' '#done' --text '#done'
+bykit page URL --hover '#menu' --real-click '#save'     # real mouse input
+bykit page URL --select '#lang=de' --dialog accept      # accept confirm() and other dialogs
 bykit page URL --a11y                                   # accessibility tree; --a11y=CSS for one part
 bykit page URL --network                                # requests, failures first, secrets redacted
 ```
@@ -1137,7 +1141,9 @@ Reads a live page in the same headless browser `shot` uses. Order: load, the act
 in the order they are given, `--wait-for`, `--wait`, then output. Actions (all
 repeatable): `--click CSS` waits for its element, scrolls it into view, focuses and
 clicks it; `--fill CSS=TEXT` sets a text field, text area or editable element the way
-typing would (frameworks see the change); `--press KEY` sends a key (`Enter`, `Tab`,
+typing would (frameworks see the change); `--select CSS=VALUE` makes one option of a
+`<select>` the only selected one, by its value or else by a label that only one option
+has; `--press KEY` sends a key (`Enter`, `Tab`,
 `Escape`, arrows, a single character) to the focused element. The first line is `title · final URL · W×H`, followed by one
 section per request: `--console` (console calls, uncaught exceptions and browser log
 entries such as failed requests, one line each with `(file:line)`; the automatic
@@ -1146,8 +1152,17 @@ other values as compact JSON), `--html CSS` (outerHTML) and `--text [CSS]` (inne
 the whole body without a selector). With none of these, nor `--a11y` or `--network`,
 `--text` is the default.
 Errors: no browser, cannot load URL, a selector that matches nothing, a script that
-throws, timed out. If a JavaScript dialog that opened during the call is why it timed out,
-the error says so and names its kind (such as `alert`).
+throws, timed out.
+
+`--real-click CSS` and `--hover CSS` use real mouse input, for pages that check for it or
+show menus on hover. They wait until the element is visible and still. If it is disabled
+or covered, they fail before sending anything, and `covered by div#id` names what is in the
+way. A click is sent only once.
+
+JavaScript dialogs that open during a `page` call are dismissed, or accepted with
+`--dialog accept`, and listed by kind (`confirm: dismissed`), never with their text. A page
+with unsaved changes (`beforeunload`) therefore stays open unless you accept. If that stops
+your URL from loading, the call fails and says so. `shot` does not answer dialogs.
 
 `--drag FROM TO` drags with real mouse input, including HTML5 drag and drop; both elements
 must fit in the viewport (try a larger `--size`). `--a11y[=CSS]` prints roles, names, states
@@ -1287,7 +1302,9 @@ Per-command call count, output characters, truncated characters saved, and
 failures, with why they failed, e.g. `(not_found 3 · multiple_matches 1 · schema 1)` or
 `(path_syntax 4 · usage_unknown_flag 2)`; wrong flags are logged too, under `cli` when no
 subcommand was named. A failed `run`/`check` command counts as `command_failed`, or
-`timeout` when bykit killed it at its deadline; its output is never inspected. Each line records
+`timeout` when bykit killed it at its deadline; this reason never comes from its output. `run`
+and `check` also record how many bytes the command printed and the kind of summary, such as
+`pytest` or `generic`, from a fixed list. Each line records
 the bykit version, so a window with several versions shows failures per version, and
 calls that asked for later pages are counted. `BYKIT_STATS=off` (also `0`, `false` or `no`, any
 case) turns logging off for one process (the benchmarks set it). `--since` accepts integer days (`d`), hours (`h`), or minutes (`m`).
@@ -1349,7 +1366,8 @@ multi-file commits are not crash-atomic filesystem transactions. Concurrent
 external writers and destructive formatters cannot be locked out by this CLI.
 
 Every parsed subcommand logs `{ts, cmd, cwdHash, exit, outChars, truncatedChars, ms, page, v}`
-(plus `reason` for a failure) unless `stats.enabled` is false. `ts` is Unix seconds; `ms` is
+(plus `reason` for a failure, and `rawBytes` and `summaryKind` for `run` and `check` once the
+command has started) unless `stats.enabled` is false. `ts` is Unix seconds; `ms` is
 elapsed milliseconds; `v` is the bykit version; `page` is the requested page number,
 `"all"`, or null for `run`/`check`/`serve`/`wait`/`ask` and `mv` without `--refs`.
 Argument parse errors are logged with their category; help and version output is not.

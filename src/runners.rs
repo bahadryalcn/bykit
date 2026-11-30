@@ -4,7 +4,7 @@
 //! of the log (never from argv). A summary is produced only when every check on the whole log
 //! agrees; anything unusual falls back to the generic selection in `process::run`.
 
-use crate::process::hit_tier;
+use crate::{process::hit_tier, stats::SummaryKind};
 use regex::{Captures, Regex};
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -24,7 +24,7 @@ const MAX_CONTINUATIONS: usize = 8;
 /// Summary lines (no `log:`/`exit:` footer, each ending in `\n`) when `text` is a complete log
 /// of a known tool whose failures were all extracted; `None` means use the generic path.
 /// `limit` is the char budget for the summary; failures beyond it are counted, not listed.
-pub fn summarize(text: &str, code: i32, limit: usize) -> Option<String> {
+pub fn summarize(text: &str, code: i32, limit: usize) -> Option<(String, SummaryKind)> {
     // Escapes never span lines, so `raw` and `plain` have the same line numbers.
     let stripped = strip_ansi(text);
     let raw: Vec<&str> = text.lines().map(|l| l.trim_end_matches('\r')).collect();
@@ -37,8 +37,11 @@ pub fn summarize(text: &str, code: i32, limit: usize) -> Option<String> {
             .flatten()
             .or_else(|| {
                 npm_install(&plain, code, limit)
-                    .or_else(|| docker(&plain, code, limit))
-                    .filter(|summary| saves(summary, &raw, &plain))
+                    .map(|text| (text, SummaryKind::NpmInstall))
+                    .or_else(|| {
+                        docker(&plain, code, limit).map(|text| (text, SummaryKind::DockerBuild))
+                    })
+                    .filter(|(summary, _)| saves(summary, &raw, &plain))
             });
     }
     let mut head = String::new();
@@ -54,8 +57,8 @@ pub fn summarize(text: &str, code: i32, limit: usize) -> Option<String> {
         return None;
     }
     test_tools(&raw[body.clone()], &plain[body], code, limit - used, true)
-        .map(|summary| head + &summary)
-        .filter(|summary| saves(summary, &raw, &plain))
+        .map(|(summary, kind)| (head + &summary, kind))
+        .filter(|(summary, _)| saves(summary, &raw, &plain))
 }
 
 /// False when `summary` is known to be no shorter than the generic output. That output is
@@ -100,15 +103,20 @@ fn test_tools(
     code: i32,
     limit: usize,
     wrapped: bool,
-) -> Option<String> {
+) -> Option<(String, SummaryKind)> {
     pytest(raw, code, limit)
         .filter(|_| !wrapped || pytest_framed(raw))
-        .or_else(|| cargo(raw, code, limit).filter(|_| !wrapped || cargo_framed(raw)))
-        .or_else(|| tsc(plain, code, limit))
-        .or_else(|| eslint(plain, code, limit))
-        .or_else(|| vitest(plain, code, limit))
-        .or_else(|| jest(plain, code, limit))
-        .or_else(|| gotest(plain, code, limit))
+        .map(|text| (text, SummaryKind::Pytest))
+        .or_else(|| {
+            cargo(raw, code, limit)
+                .filter(|_| !wrapped || cargo_framed(raw))
+                .map(|text| (text, SummaryKind::CargoTest))
+        })
+        .or_else(|| tsc(plain, code, limit).map(|text| (text, SummaryKind::Tsc)))
+        .or_else(|| eslint(plain, code, limit).map(|text| (text, SummaryKind::Eslint)))
+        .or_else(|| vitest(plain, code, limit).map(|text| (text, SummaryKind::Vitest)))
+        .or_else(|| jest(plain, code, limit).map(|text| (text, SummaryKind::Jest)))
+        .or_else(|| gotest(plain, code, limit).map(|text| (text, SummaryKind::GoTest)))
 }
 
 /// `text` without terminal escapes: colours and cursor moves (`ESC [ … letter`), titles and
@@ -272,7 +280,7 @@ fn pytest(lines: &[&str], code: i32, limit: usize) -> Option<String> {
             .is_some_and(|c| c[1].trim() == "short test summary info")
     })?;
     let mut entries: Vec<(String, String)> = Vec::new(); // (id, reason)
-    for line in &lines[start + 1..total_at] {
+    for line in lines.get(start + 1..total_at)? {
         if line.starts_with('=') {
             break;
         }
@@ -2984,7 +2992,12 @@ fn docker_footer<'a>(lines: &[&'a str]) -> Option<DockerFooter<'a>> {
 
 #[cfg(test)]
 mod tests {
-    use super::{mask, mask_output, mask_tokens, path_token, secret_name, summarize};
+    use super::{mask, mask_output, mask_tokens, path_token, secret_name};
+
+    /// The text of the summary, without its kind.
+    fn summarize(text: &str, code: i32, limit: usize) -> Option<String> {
+        super::summarize(text, code, limit).map(|(summary, _)| summary)
+    }
 
     const CLEAN: &str = "\
 ============================= test session starts =============================
@@ -3014,6 +3027,15 @@ tests/test_api.py ...                                                    [100%]
         assert_eq!(summarize(&warned, 0, 4000), None);
         assert_eq!(summarize(&format!("{CLEAN}deploy done\n"), 0, 4000), None);
         assert_eq!(summarize(CLEAN, 1, 4000), None);
+    }
+
+    #[test]
+    fn pytest_totals_above_the_short_summary_take_the_generic_path() {
+        let log = "=== 1 failed in 0.04s ===
+=== short test summary info ===
+FAILED a.py::b
+";
+        assert_eq!(summarize(log, 1, 4000), None);
     }
 
     const VITEST_CLEAN: &str = "\n RUN  v5.1.0 /work/app\n\n\n Test Files  1 passed (1)\n      Tests  2 passed (2)\n   Start at  02:48:56\n   Duration  273ms (import 39%)\n";

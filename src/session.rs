@@ -8,7 +8,7 @@
 //! the browser once it is older than the idle limit. A recorded pid only counts while it
 //! runs with the recorded creation time, so a reused pid is never touched.
 use crate::{
-    capture::{self, Browser, Tab},
+    capture::{self, Browser, OnDialog, Tab},
     failed, files, input,
     page::{self, because},
     port, Result,
@@ -434,6 +434,7 @@ pub fn run(name: &str, options: &page::Options) -> Result<String> {
         options.tab,
         options.url,
         options.timeout,
+        options.on_dialog,
         |tab, new, origin| {
             let mut suffix = format!(" · session {name}");
             if new {
@@ -459,7 +460,9 @@ pub fn with_tab(
     timeout: Duration,
     use_tab: impl FnOnce(&mut Tab, bool) -> Result<String>,
 ) -> Result<String> {
-    with_selected(name, None, url, timeout, |tab, new, _| use_tab(tab, new))
+    with_selected(name, None, url, timeout, OnDialog::Leave, |tab, new, _| {
+        use_tab(tab, new)
+    })
 }
 
 /// How a call came by its tab.
@@ -475,10 +478,19 @@ fn with_selected(
     tab_name: Option<&str>,
     url: Option<&str>,
     timeout: Duration,
+    on_dialog: OnDialog,
     use_tab: impl FnOnce(&mut Tab, bool, Origin) -> Result<String>,
 ) -> Result<String> {
     let mut stopped = true;
-    let result = select_tab(name, tab_name, url, timeout, &mut stopped, use_tab);
+    let result = select_tab(
+        name,
+        tab_name,
+        url,
+        timeout,
+        on_dialog,
+        &mut stopped,
+        use_tab,
+    );
     capture::report_leftovers(result, stopped)
 }
 
@@ -489,6 +501,7 @@ fn select_tab(
     tab_name: Option<&str>,
     url: Option<&str>,
     timeout: Duration,
+    on_dialog: OnDialog,
     stopped: &mut bool,
     use_tab: impl FnOnce(&mut Tab, bool, Origin) -> Result<String>,
 ) -> Result<String> {
@@ -540,6 +553,7 @@ fn select_tab(
         // Only the active tab is visible; input and screenshots hang on a hidden one.
         browser.call(None, "Target.activateTarget", json!({"targetId": target}))?;
     }
+    browser.on_dialog = on_dialog;
     let mut tab = Tab::attach(browser, &target, timeout, url.is_some())?;
     if let (None, Some(tab_name)) = (url, named) {
         // A popup can be written to at `about:blank`, or still be loading when adopted.

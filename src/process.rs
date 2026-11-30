@@ -1,8 +1,17 @@
-use crate::{failed, files::formatter_program, input, runners::strip_ansi, Error, Result};
+use crate::{
+    failed,
+    files::formatter_program,
+    input,
+    runners::strip_ansi,
+    stats::{RunOutput, SummaryKind},
+    Error, Result,
+};
 use std::{
     fs,
     io::{BufRead, BufReader, Read, Seek, SeekFrom},
+    path::Path,
     process::{Command, Stdio},
+    rc::Rc,
     time::{Duration, Instant},
 };
 
@@ -38,8 +47,8 @@ pub struct Exit {
 }
 
 // Redirect to disk: large output cannot fill a pipe or consume unbounded RAM while running.
-pub fn capture(args: &[String], timeout: u64, log: &std::fs::File) -> Result<Exit> {
-    capture_streams(args, timeout, log, log, &[], false)
+fn capture(args: &[String], timeout: u64, log: &fs::File, started: &mut bool) -> Result<Exit> {
+    capture_streams(args, timeout, log, log, &[], false, Some(started))
 }
 
 /// Stops child processes from inheriting bykit's own stdin, stdout and stderr. Call it
@@ -82,6 +91,7 @@ fn capture_streams(
     stderr: &std::fs::File,
     variables: &[(&str, &str)],
     share_console: bool,
+    started: Option<&mut bool>,
 ) -> Result<Exit> {
     let program = args
         .first()
@@ -115,6 +125,9 @@ fn capture_streams(
     let mut child = command
         .spawn()
         .map_err(|e| failed(format!("{program}: {e}")))?;
+    if let Some(started) = started {
+        *started = true;
+    }
     let start = Instant::now();
     loop {
         if let Some(status) = child.try_wait()? {
@@ -191,7 +204,16 @@ fn output_with(
 ) -> Result<Captured> {
     let mut log = tempfile::tempfile()?;
     let mut errors = tempfile::tempfile()?;
-    let code = capture_streams(command, timeout, &log, &errors, variables, share_console)?.code;
+    let code = capture_streams(
+        command,
+        timeout,
+        &log,
+        &errors,
+        variables,
+        share_console,
+        None,
+    )?
+    .code;
     log.seek(SeekFrom::Start(0))?;
     let mut bytes = Vec::new();
     log.read_to_end(&mut bytes)?;
@@ -209,7 +231,13 @@ fn output_with(
     Ok(Captured { text })
 }
 
-pub fn run(args: &[String], timeout: u64, budget: usize, all: bool) -> Result<String> {
+pub fn run(
+    args: &[String],
+    timeout: u64,
+    budget: usize,
+    all: bool,
+    run_output: &mut Option<RunOutput>,
+) -> Result<String> {
     let directory = if cfg!(windows) {
         std::env::var_os("LOCALAPPDATA").map(std::path::PathBuf::from)
     } else {
@@ -222,7 +250,19 @@ pub fn run(args: &[String], timeout: u64, budget: usize, all: bool) -> Result<St
         .prefix("run-")
         .suffix(".log")
         .tempfile_in(directory)?;
-    let exit = capture(args, timeout, log.as_file())?;
+    let mut started = false;
+    let exit = capture(args, timeout, log.as_file(), &mut started);
+    // The shared redirect counts bytes on disk as the child writes. Snapshot its
+    // size here, even if waiting failed. Detached descendants may write more later.
+    if started {
+        if let Ok(meta) = log.as_file().metadata() {
+            *run_output = Some(RunOutput {
+                raw_bytes: meta.len(),
+                summary_kind: SummaryKind::Unavailable,
+            });
+        }
+    }
+    let exit = exit?;
     let code = exit.code;
     let (_, path) = log.keep().map_err(|e| failed(e.to_string()))?;
     if all {
@@ -230,22 +270,27 @@ pub fn run(args: &[String], timeout: u64, budget: usize, all: bool) -> Result<St
         if !whole.is_empty() && !whole.ends_with('\n') {
             whole.push('\n');
         }
-        return finish(whole, &path, exit, timeout);
+        return finish(whole, &path, exit, timeout, run_output, SummaryKind::Plain);
     }
+    let scanned = if is_gh_log_command(args) {
+        Some(scan_log(&path, true)?)
+    } else {
+        None
+    };
+    let gh_logs = scanned.is_some_and(|(_, gh_logs)| gh_logs);
     // A complete pytest / cargo test log gets a per-failure summary; anything else (compile
     // errors, collection errors, count mismatches, other tools) takes the generic path below.
-    if fs::metadata(&path)?.len() <= RUNNER_LOG_MAX {
+    if !gh_logs && fs::metadata(&path)?.len() <= RUNNER_LOG_MAX {
         let text = String::from_utf8_lossy(&fs::read(&path)?).into_owned();
         let limit = budget.saturating_sub(path.to_string_lossy().len() + 60);
-        if let Some(summary) = crate::runners::summarize(&text, code, limit) {
-            return finish(summary, &path, exit, timeout);
+        if let Some((summary, kind)) = crate::runners::summarize(&text, code, limit) {
+            return finish(summary, &path, exit, timeout, run_output, kind);
         }
     }
-    let mut log = BufReader::new(fs::File::open(&path)?);
-    let mut total: usize = 0;
-    while next_line(&mut log)?.is_some() {
-        total += 1;
-    }
+    let total = match scanned {
+        Some((total, _)) => total,
+        None => scan_log(&path, false)?.0,
+    };
     // The last lines carry the summary ("3 failed, 120 passed"), so they are always kept, as
     // they are: colour codes and carriage returns stay.
     let tail_start = total.saturating_sub(TAIL_LINES);
@@ -262,11 +307,14 @@ pub fn run(args: &[String], timeout: u64, budget: usize, all: bool) -> Result<St
         hit: At,
         similar: usize,
         variants: Vec<(At, String)>,
+        section: Option<Rc<LogSection>>,
     }
     let mut blocks: [Vec<Block>; 2] = [Vec::new(), Vec::new()];
     let mut seen: [std::collections::HashMap<String, usize>; 2] = Default::default();
     let mut previous: std::collections::VecDeque<(At, String)> = std::collections::VecDeque::new();
     let mut open: Option<(usize, usize)> = None; // (tier, lines still to follow)
+    let mut section: Option<Rc<LogSection>> = None;
+    let mut source_key: Option<(String, String)> = None;
     let mut log = BufReader::new(fs::File::open(&path)?);
     let mut number = 0;
     while let Some(raw) = next_line(&mut log)? {
@@ -275,17 +323,45 @@ pub fn run(args: &[String], timeout: u64, budget: usize, all: bool) -> Result<St
             break;
         }
         let line = strip_ansi(&raw);
+        let current_source = source_key
+            .as_ref()
+            .map(|(job, step)| (job.as_str(), step.as_str()));
+        let (source, message) = if gh_logs {
+            gh_row(&line, current_source).map_or((None, line.as_ref()), |(job, step, text)| {
+                (Some((job, step)), text)
+            })
+        } else {
+            (None, line.as_ref())
+        };
+        if source != current_source {
+            // Context and similar hits must stay with their own job and step.
+            source_key = source.map(|(job, step)| (job.to_owned(), step.to_owned()));
+            section = Some(Rc::new(LogSection::new(number, source)));
+            previous.clear();
+            open = None;
+            for tier in &mut seen {
+                tier.clear();
+            }
+        }
         let mut entries;
         if number < tail_start {
-            entries = line_hits(&line, "");
+            entries = line_hits(message, "", source.is_some());
             if entries.is_empty() {
-                entries.push((None, last_state(&line)));
+                entries.push((None, last_state(message)));
             }
         } else {
             // The last lines print anyway: only a hit that their visible part lacks is added,
             // without context.
             let visible: String = raw.chars().take(TAIL_CHARS).collect();
-            entries = line_hits(&line, &strip_ansi(&visible));
+            let stripped = strip_ansi(&visible);
+            let shown = if let Some((job, step)) = source {
+                gh_row(&stripped, source)
+                    .filter(|(j, s, _)| (*j, *s) == (job, step))
+                    .map_or("", |(_, _, text)| text)
+            } else {
+                stripped.as_ref()
+            };
+            entries = line_hits(message, shown, source.is_some());
             tail.push(visible);
             previous.clear();
             open = None;
@@ -313,6 +389,7 @@ pub fn run(args: &[String], timeout: u64, budget: usize, all: bool) -> Result<St
                         hit: at,
                         similar: 0,
                         variants: Vec::new(),
+                        section: section.clone(),
                     });
                     open = Some((tier, if tier == 0 { 6 } else { 2 }));
                 } else {
@@ -348,6 +425,7 @@ pub fn run(args: &[String], timeout: u64, budget: usize, all: bool) -> Result<St
     let limit =
         budget.saturating_sub(path.to_string_lossy().len() + 180 + tail_text.chars().count());
     let mut chosen = std::collections::BTreeMap::new();
+    let mut headings = std::collections::HashSet::new();
     let mut used = 0;
     let mut dropped = false;
     let line_of = |block: &Block, index: At, line: &str| {
@@ -374,6 +452,10 @@ pub fn run(args: &[String], timeout: u64, budget: usize, all: bool) -> Result<St
             limit
         };
         for block in list {
+            let section = block.section.as_deref();
+            let heading_cost = section
+                .filter(|s| !headings.contains(&s.first_line))
+                .map_or(0, |s| s.heading.chars().count() + 1);
             let mut lines: Vec<(At, String)> = block
                 .lines
                 .iter()
@@ -382,7 +464,8 @@ pub fn run(args: &[String], timeout: u64, budget: usize, all: bool) -> Result<St
                 .map(|(index, line)| (*index, line_of(block, *index, line)))
                 .collect();
             let cost = |lines: &[(At, String)]| -> usize {
-                lines.iter().map(|(_, l)| l.chars().count() + 1).sum()
+                let line_cost: usize = lines.iter().map(|(_, l)| l.chars().count() + 1).sum();
+                heading_cost + line_cost
             };
             if used + cost(&lines) > cap.min(limit) {
                 // A strong hit too big with its context still shows its own line (and its
@@ -399,15 +482,33 @@ pub fn run(args: &[String], timeout: u64, budget: usize, all: bool) -> Result<St
                     continue;
                 }
             }
-            used += cost(&lines);
-            chosen.extend(lines);
+            if !lines.is_empty() {
+                used += cost(&lines);
+                if let Some(section) = section {
+                    headings.insert(section.first_line);
+                }
+                chosen.extend(
+                    lines
+                        .into_iter()
+                        .map(|(index, line)| (index, (section, line))),
+                );
+            }
         }
     }
     let mut selected = String::new();
     let mut last: Option<usize> = None;
-    for ((number, _), line) in chosen {
+    let mut last_section = None;
+    for ((number, _), (section, line)) in chosen {
         if last.is_some_and(|last| number > last + 1) {
             selected.push_str("…\n");
+        }
+        let first_line = section.map(|s| s.first_line);
+        if first_line != last_section {
+            if let Some(section) = section {
+                selected.push_str(&section.heading);
+                selected.push('\n');
+            }
+            last_section = first_line;
         }
         selected.push_str(&line);
         selected.push('\n');
@@ -419,11 +520,28 @@ pub fn run(args: &[String], timeout: u64, budget: usize, all: bool) -> Result<St
     if !selected.is_empty() && !tail_text.is_empty() {
         selected.push_str("… last lines:\n");
     }
+    let kind = if gh_logs {
+        SummaryKind::GhLogs
+    } else if selected.is_empty() {
+        SummaryKind::Plain
+    } else {
+        SummaryKind::Generic
+    };
     selected.push_str(&tail_text);
-    finish(selected, &path, exit, timeout)
+    finish(selected, &path, exit, timeout, run_output, kind)
 }
 
-fn finish(selected: String, path: &std::path::Path, exit: Exit, timeout: u64) -> Result<String> {
+fn finish(
+    selected: String,
+    path: &Path,
+    exit: Exit,
+    timeout: u64,
+    run_output: &mut Option<RunOutput>,
+    kind: SummaryKind,
+) -> Result<String> {
+    if let Some(data) = run_output {
+        data.summary_kind = kind;
+    }
     let Exit { code, timed_out } = exit;
     // The hint follows the exit line so budget clipping (which keeps everything from
     // `log: ` on) never drops it; it must not contain "log: " itself. Only a kill at the
@@ -454,6 +572,107 @@ fn finish(selected: String, path: &std::path::Path, exit: Exit, timeout: u64) ->
             }),
         })
     }
+}
+
+fn is_gh_log_command(args: &[String]) -> bool {
+    let [program, run, view, rest @ ..] = args else {
+        return false;
+    };
+    let gh = Path::new(program)
+        .file_name()
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| {
+            if cfg!(windows) {
+                name.eq_ignore_ascii_case("gh") || name.eq_ignore_ascii_case("gh.exe")
+            } else {
+                name == "gh"
+            }
+        });
+    gh && run == "run"
+        && view == "view"
+        && rest
+            .iter()
+            .take_while(|arg| arg.as_str() != "--")
+            .any(|arg| matches!(arg.as_str(), "--log" | "--log-failed"))
+}
+
+fn gh_log_line(line: &str) -> Option<(&str, &str, &str)> {
+    static TIMESTAMP: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    let (job, rest) = line.trim_start_matches('\u{feff}').split_once('\t')?;
+    let (step, rest) = rest.split_once('\t')?;
+    if job.trim().is_empty()
+        || step.trim().is_empty()
+        || job.contains(['\r', '\n'])
+        || step.contains(['\r', '\n'])
+    {
+        return None;
+    }
+    let rest = rest.trim_start_matches('\u{feff}');
+    let stamp = TIMESTAMP.get_or_init(|| {
+        regex::Regex::new(concat!(
+            r"^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}",
+            r"(?:\.[0-9]{1,9})?(?:Z|[+-][0-9]{2}:[0-9]{2})(?: |\r?\z)"
+        ))
+        .expect("GitHub log timestamp")
+    });
+    let text = &rest[stamp.find(rest)?.end()..];
+    Some((job, step, text.trim_start_matches('\u{feff}')))
+}
+
+/// Like `gh_log_line`, but the later lines of a message have no timestamp of their own: they
+/// belong to the `current` job and step if they name the same ones.
+fn gh_row<'a>(line: &'a str, current: Option<(&str, &str)>) -> Option<(&'a str, &'a str, &'a str)> {
+    gh_log_line(line).or_else(|| {
+        let (job, rest) = line.trim_start_matches('\u{feff}').split_once('\t')?;
+        let (step, text) = rest.split_once('\t')?;
+        (current? == (job, step)).then_some((job, step, text))
+    })
+}
+
+fn scan_log(path: &Path, check_gh: bool) -> std::io::Result<(usize, bool)> {
+    let mut log = BufReader::new(fs::File::open(path)?);
+    let mut total = 0;
+    let mut gh_logs = false;
+    while let Some(line) = next_line(&mut log)? {
+        if check_gh && !gh_logs {
+            gh_logs = gh_log_line(&strip_ansi(&line)).is_some();
+        }
+        total += 1;
+    }
+    Ok((total, gh_logs))
+}
+
+struct LogSection {
+    first_line: usize,
+    heading: String,
+}
+
+impl LogSection {
+    fn new(first_line: usize, source: Option<(&str, &str)>) -> Self {
+        let heading = match source {
+            Some((job, step)) => format!("{} / {}:", short_label(job), short_label(step)),
+            None => "(no job or step):".into(),
+        };
+        Self {
+            first_line,
+            heading,
+        }
+    }
+}
+
+fn short_label(label: &str) -> String {
+    // Keep both ends so labels with the same long prefix can still differ.
+    const SIDE: usize = 39;
+    let mut start = label.chars();
+    let head: String = start.by_ref().take(SIDE).collect();
+    if start.clone().nth(SIDE + 1).is_none() {
+        return head + start.as_str();
+    }
+    let mut end = label.chars();
+    for _ in 0..SIDE {
+        end.next_back();
+    }
+    format!("{head}…{}", &label[end.as_str().len()..])
 }
 
 /// The next line of the log without its `\n`. Of a longer line than two `LINE_PART`s, only the
@@ -496,19 +715,32 @@ fn next_line(log: &mut impl BufRead) -> std::io::Result<Option<String>> {
 /// that a program redraws; each state is read like a line of its own (the `\r` of a CRLF only
 /// adds an empty one), and the same state again in a line is no new hit. Hits that `shown`, the
 /// part of the line that prints anyway, has as well are left out. Both texts have no escapes.
-fn line_hits(line: &str, shown: &str) -> Vec<(Option<usize>, String)> {
+fn line_hits(line: &str, shown: &str, gh: bool) -> Vec<(Option<usize>, String)> {
+    let hit: fn(&str) -> Option<(usize, usize)> = if gh { gh_hit } else { find_hit };
     let mut shown = shown.split('\r');
     let mut seen = std::collections::HashSet::new();
     let mut hits = Vec::new();
     for state in line.split(['\r', '\n']) {
-        let printed = shown.next().and_then(find_hit);
-        if let Some((tier, end)) = find_hit(state) {
-            if printed != Some((tier, end)) && seen.insert(state) {
+        let visible = shown.next().unwrap_or_default();
+        if let Some((tier, end)) = hit(state) {
+            let printed = hit(visible) == Some((tier, end));
+            if (!printed || (gh && !visible.starts_with(state))) && seen.insert(state) {
                 hits.push((Some(tier), around(state, end)));
             }
         }
     }
     hits
+}
+
+fn gh_hit(line: &str) -> Option<(usize, usize)> {
+    let text = line.trim_start();
+    if text.starts_with("##[error]") {
+        return Some((0, line.len() - text.len() + "##[error]".len()));
+    }
+    if text.starts_with("##[group]") || text.starts_with("##[endgroup]") {
+        return None;
+    }
+    find_hit(line)
 }
 
 /// The part of `text` to show for a hit that ends at byte `end`: the start if the hit is in it,
@@ -623,4 +855,36 @@ fn find_hit(line: &str) -> Option<(usize, usize)> {
             harmless.peek().is_none_or(|m| word.end() <= m.start())
         })
         .map(|word| (1, word.end()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{gh_hit, gh_log_line, line_hits, strip_ansi};
+
+    #[test]
+    fn github_row_uses_shortened_text_for_hit_matching() {
+        let raw = "\u{feff}job\tUNKNOWN STEP\t\u{feff}2026-07-24T09:10:11.1234567Z \
+                   \u{feff}\x1b[34m##[error]PASS text\x1b[0m";
+        let line = strip_ansi(raw);
+        let (job, step, message) = gh_log_line(&line).unwrap();
+        assert_eq!(
+            (job, step, message),
+            ("job", "UNKNOWN STEP", "##[error]PASS text")
+        );
+        assert_eq!(gh_hit(message), Some((0, 9)));
+        assert_eq!(gh_hit("##[group]Run command named FAIL"), None);
+        assert_eq!(gh_hit("##[endgroup]"), None);
+        assert!(gh_log_line("job\tstep\tError: bad").is_none());
+        assert!(gh_log_line("job\t\t2026-07-24T09:10:11Z Error: bad").is_none());
+    }
+
+    #[test]
+    fn github_tail_only_deduplicates_visible_errors() {
+        let line = "##[error]some details";
+        assert!(line_hits(line, line, true).is_empty());
+        assert_eq!(
+            line_hits(line, "##[error]some", true),
+            vec![(Some(0), line.to_owned())]
+        );
+    }
 }

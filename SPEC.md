@@ -290,8 +290,9 @@ changed. Idempotent.
 ### `bykit stats [--since 7d] [--json]`
 Reads the stats log (`%LOCALAPPDATA%/bykit/stats.jsonl` / `~/.local/state/bykit/`):
 per command count, total output chars, truncated chars saved, failures.
-Each log line: `{ts, cmd, cwdHash, exit, outChars, truncatedChars, ms, page, reason?, v?}` — `page`
-is the requested page number, `"all"`, or null for commands that never page (`run`, `check`,
+Each log line: `{ts, cmd, cwdHash, exit, outChars, truncatedChars, ms, page, reason?, v?,
+rawBytes?, summaryKind?}` — `page` is the requested page number, `"all"`, or null for
+commands that never page (`run`, `check`,
 `serve`, `wait`, `ask`, `mv` without `--refs`); `v` is the bykit version that wrote the line (absent before 0.2.6; such lines
 still count). `reason` is present only on a failure: a short category from the first line of
 bykit's own error (computed before any config warning is put above it) — no file contents, no
@@ -310,6 +311,22 @@ the window holds more than one version, each line adds per-version failures olde
 version, `unversioned` for lines without `v`) and `pages` (`1`, `2+`, `all`) maps, each omitted
 when empty. Lines logged under `cli` (argument errors outside any subcommand) are reported
 like a command when they carry a `reason`; older `cli` lines without one stay hidden.
+After a `run` or `check` child starts, `rawBytes` records the size of the shared stdout/stderr
+log when bykit finishes waiting, if known. The file grows as the child writes, and a detached
+descendant can append more after the measurement. `outChars` still counts Unicode characters
+in bykit's printed output, including its footer, the final newline and any JSON wrapper.
+The counts use different units and include different content. The fixed `summaryKind` values
+are `plain` (only the tail, or `--all`), `generic` (diagnostics selected by the general rules),
+`gh_logs`, `pytest`, `cargo_test`, `tsc`, `eslint`, `vitest`, `jest`, `go_test`,
+`npm_install`, `docker_build`, and `unavailable` (a size was known, but waiting for the
+command or processing its output failed). The runner name also covers its summary inside a script wrapper. Failures and
+timeouts can carry both fields. The kind can identify the tool, but it always comes from this
+list: it never holds arguments, paths, check names or text from the output. Records from before these fields still count in the existing totals.
+Text adds a measured call count, raw byte total, shown character total and counts by kind.
+JSON adds `runOutput` with `count`, `rawBytes`, `outChars` and a `kinds` map, once per
+measured command. The addition only includes records with both fields and is omitted when
+there are none. A kind from a newer writer is reported as `unknown`.
+
 `BYKIT_STATS` set to `off`, `0`, `false` or `no` (any case) disables logging for that process;
 any other value leaves it on.
 
@@ -340,7 +357,7 @@ covers output not shown on the requested page.
 
 ## Wave 2 commands
 
-### `bykit diff [paths…] [--staged] [--file PATH]`
+### `bykit diff [paths…] [--staged | --base REV] [--file PATH]`
 
 Uses Git CLI (30-second deadline for each invocation; no external diff/textconv).
 Default prints sorted tracked-change rows `path  XY  +A -R`, where `XY` is Git's
@@ -350,6 +367,38 @@ changes have zero textual line counts. Renames print `old -> new`. Final line:
 filter status, counts and untracked count using Git pathspec semantics, after `--`.
 `--staged` includes only index changes, one-column index status and index counts.
 Works before the first commit. Conflicted files retain Git's status code.
+
+`--base REV` lists what changed since the merge base of REV and HEAD, up to and including
+the working tree: commits on this branch, staged and unstaged changes, and untracked files
+(counted, as always). Changes that only REV's side made do not appear. bykit does not run
+`git fetch`; in a partial clone, Git may still download missing objects.
+The first line names the merge base, `base: ID8 (merge base of REV and HEAD)` (the first 8
+characters of its ID); the rows then have the format of `--staged`, one status letter
+(`A`, `M`, `D`, `R`, `T`, or `U` for every conflicted file, also one that is the same as in
+the merge base), counts from the merge base to the working tree, and
+`old -> new` for a rename. Path arguments filter the rows and the untracked count. The
+`N changed files` summary and JSON (`output`, `page`, `pages`, `truncatedChars`) work as
+without `--base`; the base line is not a changed file. With `--file`, there is no base line:
+the output is the diff, or the answer, of the `--file` rules.
+- `--base` with `--staged` is a usage error (exit 2).
+- REV is resolved once, to the full ID of a commit (`git rev-parse --verify REV^{commit}`,
+  so an annotated tag works and a branch, tag, ID or `HEAD~2` are fine); the diff gets only
+  that ID. If REV cannot be resolved, Git gets it again to find out why. A REV that starts with `-` is refused before Git runs, so it can
+  never be read as an option, and so is one with `..` in it (`A..B` and `A...B` are not
+  revisions). An empty REV is refused too.
+- If REV and HEAD have several merge bases (after merges that cross), the one that
+  `git merge-base REV HEAD` prints is used.
+- Errors, all exit 2 with one line: `--base REV: a revision cannot start with '-'`,
+  `--base REV: give one revision, not a range`, `--base needs a revision`,
+  `unknown or ambiguous revision: REV`, `REV is not a commit` (a blob, a tree, or a tag of
+  one; a full ID that is not here is unknown), `no common ancestor of REV and HEAD`, and `HEAD has no commits yet`. The
+  error about the common ancestor adds ` (shallow clone: the common history may be missing)`
+  only if Git says that the repository is shallow (`git rev-parse --is-shallow-repository`
+  prints `true`). Outside a Git repository the error is the usual one (exit 1).
+- Git processes: 4 for the list. The status runs at the same time as the other three, which
+  run one after the other: REV, the merge base and the changes. `--file` needs the first two
+  of these and its diffs. Without `--base` nothing is added. An error that needs to
+  find out its cause (an unknown REV, a HEAD without commits) runs up to 4 more.
 
 `--file PATH` instead prints that tracked file's unified working-tree diff, or index
 diff with `--staged`, within the shared budget. This mode selects PATH exclusively;
@@ -368,6 +417,15 @@ positional path filters are ignored.
   or ignored file prints `untracked file, no diff: PATH`. All three exit 0. A file Git does
   not know exits 2 (`file not found in this Git repository: PATH`); if it is on disk, the
   error says to check upper and lower case, or to run bykit in its submodule.
+- With `--base REV`, the diff is the merge base against the working tree, so it also holds a
+  deletion that is only in the index, which is not looked up. A file that the diff does not
+  show is "known" as before (tracked, untracked or ignored, or a directory), or when a
+  commit between the merge base and HEAD touched it, so a file that was added and deleted
+  again on this branch prints `no changes` (one or two more `git rev-list`, only for a path
+  that is otherwise unknown). A file that exists only on REV's side is unknown: exit 2. The note
+  and the lookup from the repository root work as without `--base`. The diff of a path
+  alone does not pair a renamed file with its old name (as with `--staged`), so a renamed
+  file shows as a new file; the list shows the rename.
 - Files in the diff are always named from the root (`diff.relative` is ignored). At the root, a
   changed file takes one Git process. Below it, a second diff, of the path from the root, runs
   concurrently (not for `./PATH`, `..` or absolute paths). Other lookups need an empty diff.
@@ -788,6 +846,18 @@ Not summarized, so they take the generic path: ruff, mypy, `tsc --pretty`, Vites
 other than the default, ESLint formatters other than `stylish`, docker builds and npm
 installs run inside scripts, the legacy docker builder, compose and bake.
 
+For a direct `gh run view ID --log-failed` or `gh run view ID --log`, bykit also looks for
+lines with a job, a tab, a step, a tab, then a timestamp and the step's output. A matching
+log uses the general diagnostic selection on the step output and groups it under compact
+job and step headings. A leading BOM and terminal escapes stay out of the diagnostics.
+`##[error]` is a strong hit. Group markers can appear as context. A line without a timestamp
+stays with the job and step of the line before it if it names the same ones, like the later
+lines of a message. Any other line uses the general rules and has no job or step; after a
+job's section, such lines get the heading `(no job or step):`. Context and folded hits stay within
+each job and step section. No test totals are inferred. The exit status is gh's, so
+the selection may show failures with `exit: 0`. The raw last lines, full log and
+`--all` output follow the usual rules.
+
 Terminal output selects diagnostic lines in two tiers, each with two preceding lines.
 Lines that state a failure (strong, six following lines): `above baseline`,
 `(baseline N`, `"exitCode": 1`-style and `"success": false` JSON fields, `error TS…`,
@@ -899,7 +969,7 @@ invalid `--size`/`--theme`/selector (exit 2).
 
 ## Wave 4 commands
 
-### `bykit page URL [--text [CSS]] [--html CSS] [--eval JS] [--console] [--a11y[=CSS]] [--network] [--click CSS]… [--drag FROM TO]… [--size WxH] [--theme light|dark] [--wait MS] [--wait-for CSS] [--timeout 30]`
+### `bykit page URL [--text [CSS]] [--html CSS] [--eval JS] [--console] [--a11y[=CSS]] [--network] [--click CSS]… [--real-click CSS]… [--hover CSS]… [--select CSS=VALUE]… [--drag FROM TO]… [--dialog accept|dismiss] [--size WxH] [--theme light|dark] [--wait MS] [--wait-for CSS] [--timeout 30]`
 Same browser, discovery, transport and cleanup as `shot URL`; one `--size` and at most one
 `--theme`. With `--console`, `Runtime.enable` and `Log.enable` run before navigation; with
 `--network`, `Network.enable` does too.
@@ -907,6 +977,7 @@ Order: emulate, navigate and wait for `load` (earlier console events dropped), e
 order (`--click`: polled until the first match exists, then `scrollIntoView`, focus and
 `click()`, then 50 ms for handlers), `--wait-for`, `--wait`. Output, one section after another:
 - `TITLE · FINAL_URL · W×H` (`(no title)` when empty);
+- `--- dialogs: N ---`, only if a dialog opened (see "JavaScript dialogs");
 - `--- console: N ---` and one line per `Runtime.consoleAPICalled` (`type: args`),
   `Runtime.exceptionThrown` (`exception: first line of the description`) and
   `Log.entryAdded` (`level: text`), each with ` (file:line)` when known, newlines
@@ -918,11 +989,12 @@ order (`--click`: polled until the first match exists, then `scrollIntoView`, fo
 - `--- a11y: N nodes ---` or `--- a11y CSS: N nodes ---` and its tree (see `--a11y`);
 - `--- text CSS ---` (or `body`) and its `innerText`, trailing whitespace trimmed.
 Without `--text`, `--html`, `--eval`, `--console`, `--a11y` and `--network`, `--text` is
-implied. Errors: not a URL, an invalid selector (also for `--a11y` and `--drag`),
+implied. Errors: not a URL, an invalid selector (also for `--a11y` and every action),
 `--text`/`--html`/`--a11y` matching nothing (exit 2); `--click CSS: no element matched within
-Ns`, other `--drag` errors, `page script failed: …`, cannot load URL, timed out (exit 1).
+Ns`, other action errors, `page script failed: …`, cannot load URL, timed out (exit 1). If
+dialogs opened, the dialogs section follows the error message.
 
-#### Page actions: `--click CSS`, `--fill CSS=TEXT`, `--press KEY`, `--drag FROM TO` (all repeatable)
+#### Page actions: `--click CSS`, `--real-click CSS`, `--hover CSS`, `--fill CSS=TEXT`, `--select CSS=VALUE`, `--press KEY`, `--drag FROM TO` (all repeatable)
 Actions run in the order they appear on the command line, mixed freely (`--fill '#q=bykit'
 --press Enter --click '#go'`), after navigation (or, in a session without URL, on the
 current page) and before `--wait-for` and `--wait`. Each action first waits, like
@@ -941,25 +1013,80 @@ current page) and before `--wait-for` and `--wait`. Each action first waits, lik
   `ArrowUp`, `ArrowDown`, `ArrowLeft`, `ArrowRight`, `Home`, `End`, `PageUp`, `PageDown`;
   anything else exits 2 listing the names. A single character is also sent as text
   (`char` event) so it types. 50 ms for handlers after each press, as after a click.
+- `--real-click CSS` and `--hover CSS` send real (trusted) mouse input to the first match.
+  `--click` is still a scripted click. The tab is brought to the front. The element is
+  scrolled into view, and the mouse goes to the middle of its visible part. A click is a
+  move, a press and a release. They are sent together, and never again, whatever the reply.
+  A hover only moves the mouse, which stays there. Both then wait 50 ms, as after a click.
+  - Before any input, the element must be at the same place in two checks about 50 ms apart,
+and the topmost element at that point must be the element or something inside it. This
+looks into open shadow roots. For a click, a label and its control can stand in for each
+other, but not if the click would go to a link or another control inside the label.
+  - Elements that are missing, hidden (`display: none` or `visibility`), without a size, out
+of view or moving have until `--timeout`: `no element matched within Ns`, `the element did
+not become visible within Ns`, `… did not get a size …`, `… did not come into view …` and
+`… did not stop moving …`. Covered or disabled elements have one second: `covered by
+div#id` and `the element is disabled` (all exit 1). What covers an element is named by its
+tag and its id, or else its first class, in at most 60 characters, never by its text.
+  - Disabled means `:disabled`, a `:disabled` button around the element, or a label whose
+control is disabled. `aria-disabled` and `opacity` do not count. Contents of iframes
+cannot be selected.
+  - If the page has not answered the input by the deadline: `--real-click CSS: timed out after
+Ns after its input was sent, which can still take effect: …` (exit 1).
+- `--select CSS=VALUE` is split like `--fill`. It chooses the first option whose value is
+  exactly VALUE. If there is none, it chooses the option whose label is exactly VALUE, if
+  there is only one. That option becomes the only selected one, also in a `<select
+  multiple>`. The element is scrolled into view and focused. If the selection changes,
+  `input` and `change` (bubbling) are dispatched once each. This is scripted, so the element
+  need not be visible. Anything else fails after one second without changing the selection
+  (exit 1): `not a select element`, `the element is disabled`, `the option is disabled` (also
+  through its `optgroup`), `no option has this value or label`, or `no option has this value,
+  and several have this label`. Errors never show VALUE or the page's options.
 - `--drag FROM TO` waits for both elements, scrolls both into view and drags from center to
   center with real mouse input. A native HTML5 drag is intercepted and gets dragEnter,
   dragOver and drop; otherwise the mouse moves in steps with the button down. The target is
   measured again after the drag starts. A refused drop is not an error. Errors (exit 1): no
   match within `--timeout`, no size, covered by another element, both cannot be in the
   viewport at once (the message suggests a larger `--size`), or the page opened a dialog
-  (dismissed). An invalid selector exits 2. Cleanup always runs, with up to 2 s extra: it
-  dismisses dialogs, cancels an unfinished native drag (also one that a dialog or a slow
+  (also with `--dialog accept`, as the page ignores input while it is open). An invalid
+  selector exits 2. Cleanup always runs, with up to 2 s extra: it answers dialogs as
+  `--dialog` says, cancels an unfinished native drag (also one that a dialog or a slow
   `dragstart` handler hid from bykit), releases the mouse and turns interception off. After a native drop, the page can also get a `mouseup`, which a user's
   own drag would not send. Long-press drags are not supported.
 - Errors name the step: `--fill #q: no element matched within Ns`.
-- A JavaScript dialog (`alert`, `confirm`, `prompt`, `beforeunload`) blocks the page. Except
-  for `--drag`, bykit does not close it, so the call runs into its timeout. If the dialog
-  opened during the call and is still open, the error names its kind, never its text:
-  `--click #go: timed out after Ns: a dialog (alert) blocks the page` (also for `--fill`),
-  and otherwise `timed out after Ns while waiting for the browser: a dialog (alert) blocks
-  the page` (or `while loading URL`), also for `shot URL`. In a session the dialog stays open. Later
-  calls to that tab time out without naming it, as they cannot see a dialog that was already
-  open; end it with `--close-tab`, or `--close` for the default tab.
+
+#### JavaScript dialogs: `page --dialog accept|dismiss`
+- A JavaScript dialog (`alert`, `confirm`, `prompt`, `beforeunload`) blocks the page. `page`
+  answers the ones that open during the call, also while it waits for a script or for input.
+  They are dismissed, or accepted with `--dialog accept`. A prompt never gets a text.
+- `--- dialogs: N ---`, right below the header line, lists the first 20 in order, such as
+  `confirm: dismissed`, then `(+N more)`. The outcome is the one the browser reports. `not
+  answered` means that it reported none. After an error, the section follows the message. A
+  dialog's text is never kept or printed.
+- Dismissing a `beforeunload` dialog keeps the page, and with it any unsaved changes. This
+  shows as `beforeunload: dismissed, so the page stayed open`, and `(+N more…)` says so, too,
+  if that dialog is not among the first 20. If it stopped the URL of this call from loading,
+  the call fails (exit 1): `cannot load URL: the open page asked to stay (beforeunload) and
+  its dialog was dismissed, so it is still open (--dialog accept leaves it)`. If the page was
+  leaving on its own, for example after a click on a link, the section is the only sign.
+  Accepting leaves the page and loses the changes. `--close-tab` and `--close` do not use
+  `--dialog`. `--close` kills a browser that has not closed within its grace period.
+- Dialogs do not extend the timeout. A page that keeps opening them runs into it. At the end
+  of every call, also of a failed one, bykit takes up to 1 s more to answer a dialog that is
+  still open.
+- If a dialog could not be answered, errors name its kind: `--click #go: timed out after Ns: a
+  dialog (alert) blocks the page` (also for the other actions that use a selector, except
+  `--drag`), and otherwise `timed out after Ns while waiting for the browser: a dialog (alert)
+  blocks the page`. If dialogs were answered but `--click` or `--fill` still got no reply, the
+  error is `timed out after Ns: the page did not answer (raise --timeout)`.
+- Limits: this covers the selected tab with the frames whose dialogs the browser reports for
+  it, but not popups or other tabs. In a session, a dialog that opens between two calls stays
+  open, also one from a page that never stops opening them. Later calls to that tab time out
+  without naming it, as a new connection can neither see nor answer it. End it with
+  `--close-tab`, or `--close` for the default tab. An action whose input arrives while a
+  dialog is open can be ignored by the page.
+- `shot URL` and `shot --session` do not answer dialogs. They time out and name the kind, as
+  above (or `while loading URL`). In a session, the dialog stays open.
 
 #### `page --a11y[=CSS]`
 Prints Chrome's accessibility tree after the actions and waits: the whole page, or the first
@@ -1074,7 +1201,7 @@ optional named tabs, kept running between calls so follow-up calls skip the laun
 - A given URL is always loaded. Browsers only scroll when it is the current URL with a
   fragment (the old page gets `hashchange`), so the tab then goes to `about:blank` and loads
   the URL from there. It is not reloaded, since that could send a form again. The tab's
-  history gets entries for this, and a `beforeunload` prompt blocks it like any navigation.
+  history gets entries for this. A `beforeunload` dialog is answered as for any navigation.
 - A crashed page is found when the call attaches (`Inspector.enable`). With URL the same tab
   is recovered through `about:blank` and loads it; without URL: `the page crashed: give a URL
   to load it again` (exit 1). If the page crashes during a call, also without `--session`, the
@@ -1089,7 +1216,7 @@ optional named tabs, kept running between calls so follow-up calls skip the laun
   session name rules (`invalid tab name`, exit 2), and `default` means the default tab. A new
   name with a URL opens a tab; without one it adopts the only unnamed page, such as a popup.
   None or several: exit 2. Popup blockers may stop popups opened by `--click`, which is a
-  scripted click; `--press` sends real input. The selected tab is activated when several
+  scripted click; `--real-click` and `--press` send real input. The selected tab is activated when several
   pages are open or it is new. A relaunch starts without named tabs.
 - `--tabs` prints `session NAME: N tabs` and one `TAB · TITLE · URL` row per page: the default
   tab, named tabs by name, then `(unnamed)` ones. URLs and titles are redacted as for

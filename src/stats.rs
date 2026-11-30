@@ -42,6 +42,57 @@ struct Entry {
     /// The bykit version that wrote the record; absent on records from before 0.2.6.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     v: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    raw_bytes: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    summary_kind: Option<SummaryKind>,
+}
+
+#[derive(Clone, Copy, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SummaryKind {
+    Plain,
+    Generic,
+    Unavailable,
+    Pytest,
+    CargoTest,
+    Tsc,
+    Eslint,
+    Vitest,
+    Jest,
+    GoTest,
+    NpmInstall,
+    DockerBuild,
+    GhLogs,
+    #[serde(other)]
+    Unknown,
+}
+
+impl SummaryKind {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Plain => "plain",
+            Self::Generic => "generic",
+            Self::Unavailable => "unavailable",
+            Self::Pytest => "pytest",
+            Self::CargoTest => "cargo_test",
+            Self::Tsc => "tsc",
+            Self::Eslint => "eslint",
+            Self::Vitest => "vitest",
+            Self::Jest => "jest",
+            Self::GoTest => "go_test",
+            Self::NpmInstall => "npm_install",
+            Self::DockerBuild => "docker_build",
+            Self::GhLogs => "gh_logs",
+            Self::Unknown => "unknown",
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub struct RunOutput {
+    pub raw_bytes: u64,
+    pub summary_kind: SummaryKind,
 }
 
 /// Failure categories for every command but `edit`, checked in order against the first
@@ -253,6 +304,7 @@ pub fn log(
     enabled: bool,
     page: Option<serde_json::Value>,
     reason: Option<&str>,
+    run_output: Option<RunOutput>,
 ) {
     if !enabled || opted_out() {
         return;
@@ -278,6 +330,8 @@ pub fn log(
             page,
             reason: reason.map(str::to_owned),
             v: Some(env!("CARGO_PKG_VERSION").into()),
+            raw_bytes: run_output.map(|data| data.raw_bytes),
+            summary_kind: run_output.map(|data| data.summary_kind),
         };
         let mut line = serde_json::to_vec(&entry)?;
         line.push(b'\n');
@@ -305,6 +359,17 @@ struct Totals {
     /// Requested page buckets: `1`, `2+` or `all`; commands that never page are absent.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pages: BTreeMap<String, usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    run_output: Option<RunTotals>,
+}
+
+#[derive(Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct RunTotals {
+    count: usize,
+    raw_bytes: u128,
+    out_chars: usize,
+    kinds: BTreeMap<String, usize>,
 }
 #[derive(Default, Serialize)]
 struct VersionTotals {
@@ -364,11 +429,21 @@ pub fn summary(since: Option<&str>, json: bool) -> Result<String> {
             if entry.ts < cutoff || (entry.cmd == "cli" && entry.reason.is_none()) {
                 continue;
             }
+            let is_run = matches!(entry.cmd.as_str(), "run" | "check");
             let total = totals.entry(entry.cmd).or_default();
             total.count += 1;
             total.out_chars += entry.out_chars;
             total.truncated_chars += entry.truncated_chars;
             total.failures += usize::from(entry.exit != 0);
+            if let (true, Some(raw_bytes), Some(kind)) =
+                (is_run, entry.raw_bytes, entry.summary_kind)
+            {
+                let run = total.run_output.get_or_insert_with(RunTotals::default);
+                run.count += 1;
+                run.raw_bytes += u128::from(raw_bytes);
+                run.out_chars += entry.out_chars;
+                *run.kinds.entry(kind.name().into()).or_default() += 1;
+            }
             if let Some(reason) = entry.reason {
                 *total.reasons.entry(reason).or_default() += 1;
             }
@@ -423,6 +498,20 @@ pub fn summary(since: Option<&str>, json: bool) -> Result<String> {
                 .collect();
             if !pages.is_empty() {
                 line.push_str(&format!("; pages: {}", pages.join(" · ")));
+            }
+            if let Some(run) = t.run_output {
+                let kinds: Vec<String> = run
+                    .kinds
+                    .iter()
+                    .map(|(kind, count)| format!("{kind} {count}"))
+                    .collect();
+                line.push_str(&format!(
+                    "; measured: {} calls, {} raw bytes, {} shown chars ({})",
+                    run.count,
+                    run.raw_bytes,
+                    run.out_chars,
+                    kinds.join(" · ")
+                ));
             }
             line
         })

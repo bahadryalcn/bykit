@@ -1,6 +1,6 @@
-use crate::{files::display, input, process, Result};
+use crate::{files::display, input, process, Error, Result};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     path::{Component, Path, PathBuf},
 };
 
@@ -13,6 +13,12 @@ fn git(args: Vec<String>, paths: &[PathBuf]) -> Result<String> {
     Ok(process::git(&args)?.text)
 }
 
+/// Runs git without a `--` and without paths.
+fn git_plain(args: &[&str]) -> Result<String> {
+    let args: Vec<String> = args.iter().map(|arg| String::from(*arg)).collect();
+    Ok(process::git(&args)?.text)
+}
+
 /// Runs git for one pathspec that starts with `:(…)`. `GIT_LITERAL_PATHSPECS` would make
 /// that a part of the name, so it is turned off.
 fn git_one(args: &[&str], spec: &str) -> Result<String> {
@@ -21,7 +27,8 @@ fn git_one(args: &[&str], spec: &str) -> Result<String> {
     git(all, &[PathBuf::from(spec)])
 }
 
-fn patch_args(staged: bool) -> Vec<&'static str> {
+/// `base` is the full ID of a commit: the diff then compares it with the working tree.
+fn patch_args(staged: bool, base: Option<&str>) -> Vec<&str> {
     let mut args = vec![
         "diff",
         "--no-ext-diff",
@@ -32,6 +39,7 @@ fn patch_args(staged: bool) -> Vec<&'static str> {
     if staged {
         args.push("--cached");
     }
+    args.extend(base);
     args
 }
 
@@ -53,7 +61,7 @@ fn staged_deletion(spec: &str, staged: bool) -> Result<String> {
     if staged {
         return Ok(String::new());
     }
-    let mut args = patch_args(true);
+    let mut args = patch_args(true, None);
     args.push("--diff-filter=D");
     git_one(&args, spec)
 }
@@ -88,7 +96,11 @@ fn without_diff(
 
 /// `--file`: PATH starts at the current directory or, if git knows nothing there, at the
 /// repository root, as the list prints it. Both are read as plain names, not as patterns.
-fn file_diff(file: &Path, staged: bool) -> Result<String> {
+///
+/// With `base` (the full ID of the merge base), the diff is that commit against the working
+/// tree. That diff already holds a deletion that is only in the index, so it is not looked up.
+fn file_diff(file: &Path, staged: bool, base: Option<&str>) -> Result<String> {
+    let no_lookup = staged || base.is_some();
     let here = format!(":(literal){}", file.to_string_lossy());
     // With `.git` here, both readings are the same, unless the caller chose another repository.
     let at_root = Path::new(".git").exists()
@@ -97,7 +109,7 @@ fn file_diff(file: &Path, staged: bool) -> Result<String> {
     let top = from_root(file)
         .filter(|_| !at_root)
         .map(|path| format!(":(top,literal){path}"));
-    let args = patch_args(staged);
+    let args = patch_args(staged, base);
     let args = args.as_slice();
     // Below the root, changes of the other file matter for every answer, so both diffs run
     // concurrently.
@@ -129,13 +141,13 @@ fn file_diff(file: &Path, staged: bool) -> Result<String> {
     }
     let mut other = other.transpose()?.unwrap_or_default();
     if let (true, Some(top)) = (other.is_empty(), &top) {
-        other = staged_deletion(top, staged)?;
+        other = staged_deletion(top, no_lookup)?;
     }
     let on_disk = std::fs::symlink_metadata(file).ok();
     let answer = if on_disk.as_ref().is_some_and(|found| found.is_dir()) {
         Some(NO_CHANGES.into())
     } else {
-        without_diff(&here, file, || staged_deletion(&here, staged))?
+        without_diff(&here, file, || staged_deletion(&here, no_lookup))?
     };
     if let Some(answer) = answer {
         return Ok(noted(answer, &other));
@@ -163,6 +175,23 @@ fn file_diff(file: &Path, staged: bool) -> Result<String> {
             }
         }
     }
+    // Added and deleted again on this side of the merge base: the file is in no tree that is
+    // compared, but it is not unknown either, and nothing changed since the base.
+    if let Some(base) = base {
+        let range = format!("{base}..HEAD");
+        // Without `--full-history`, a merge can hide the side branch that had the file.
+        let args = [
+            "rev-list",
+            "--max-count=1",
+            "--full-history",
+            range.as_str(),
+        ];
+        for spec in std::iter::once(&here).chain(top.as_ref()) {
+            if !git_one(&args, spec)?.trim().is_empty() {
+                return Ok(NO_CHANGES.into());
+            }
+        }
+    }
     let hint = if on_disk.is_some() {
         " (it is on disk: check upper and lower case, or run inside its submodule)"
     } else {
@@ -174,16 +203,232 @@ fn file_diff(file: &Path, staged: bool) -> Result<String> {
     )))
 }
 
-pub fn run(paths: &[PathBuf], file: Option<&Path>, staged: bool) -> Result<String> {
-    if let Some(file) = file {
-        return file_diff(file, staged);
-    }
-    let status_args: Vec<String> = vec![
+fn status_command() -> Vec<String> {
+    vec![
         "status".into(),
         "--porcelain=v1".into(),
         "-z".into(),
         "--untracked-files=all".into(),
-    ];
+    ]
+}
+
+/// `rev` as text for a message: a revision name has no line breaks or other control characters
+/// in it, but this one comes from the command line.
+fn shown(rev: &str) -> String {
+    rev.chars()
+        .map(|c| if c.is_control() { '?' } else { c })
+        .collect()
+}
+
+/// What decides how git reads `rev`. It comes from the user, so it must never become an
+/// option: a leading `-` is refused here, and git later gets only `REV^{commit}` and then a
+/// full commit ID.
+fn check_rev(rev: &str) -> Result<()> {
+    if rev.is_empty() {
+        return Err(input("--base needs a revision"));
+    }
+    if rev.starts_with('-') {
+        return Err(input(format!(
+            "--base {}: a revision cannot start with '-'",
+            shown(rev)
+        )));
+    }
+    if rev.contains("..") {
+        return Err(input(format!(
+            "--base {}: give one revision, not a range",
+            shown(rev)
+        )));
+    }
+    Ok(())
+}
+
+/// Why `rev` does not name a commit. Needs a few more git calls, which only an error pays.
+fn unusable(rev: &str, error: Error) -> Error {
+    // `rev-parse` accepts every full ID, also one of an object that is not here.
+    let found = git_plain(&["rev-parse", "--verify", rev])
+        .is_ok_and(|id| git_plain(&["cat-file", "-e", id.trim()]).is_ok());
+    if found {
+        return input(format!("{} is not a commit", shown(rev)));
+    }
+    if git_plain(&["rev-parse", "--verify", "--quiet", "HEAD"]).is_ok() {
+        return input(format!("unknown or ambiguous revision: {}", shown(rev)));
+    }
+    // Without a repository, or without a first commit, nothing is there to compare.
+    if git_plain(&["rev-parse", "--git-dir"]).is_ok() {
+        return input("HEAD has no commits yet");
+    }
+    error
+}
+
+/// The answer for a failed `git merge-base REV HEAD`.
+fn no_merge_base(rev: &str, error: Error) -> Error {
+    // No common ancestor is exit code 1 without a message. Any other failure has one.
+    if error.message.trim_end() != "git exit 1:" {
+        let head = ["rev-parse", "--verify", "--quiet", "HEAD^{commit}"];
+        return if git_plain(&head).is_err() {
+            input("HEAD has no commits yet")
+        } else {
+            error
+        };
+    }
+    let shallow = git_plain(&["rev-parse", "--is-shallow-repository"])
+        .is_ok_and(|text| text.trim() == "true");
+    let hint = if shallow {
+        " (shallow clone: the common history may be missing)"
+    } else {
+        ""
+    };
+    input(format!(
+        "no common ancestor of {} and HEAD{hint}",
+        shown(rev)
+    ))
+}
+
+/// The full ID of the merge base of `rev` and HEAD. With several merge bases (after merges that
+/// cross), it is the one `git merge-base` prints. Nothing is fetched.
+fn merge_base(rev: &str) -> Result<String> {
+    check_rev(rev)?;
+    let peeled = format!("{rev}^{{commit}}");
+    let id = git_plain(&["rev-parse", "--verify", peeled.as_str()])
+        .map_err(|error| unusable(rev, error))?;
+    let id = id.trim();
+    // `^REV` excludes commits, and git prints `^ID` for it.
+    if !id.bytes().all(|c| c.is_ascii_hexdigit()) {
+        return Err(input(format!(
+            "unknown or ambiguous revision: {}",
+            shown(rev)
+        )));
+    }
+    let base = git_plain(&["merge-base", id, "HEAD"]).map_err(|error| no_merge_base(rev, error))?;
+    Ok(base.trim().to_owned())
+}
+
+/// The number of untracked files and the paths with conflicts in
+/// `git status --porcelain=v1 -z` output.
+fn untracked_and_conflicts(status: &str) -> (usize, BTreeSet<&str>) {
+    let mut records = status.split('\0');
+    let mut untracked = 0;
+    let mut conflicts: BTreeSet<&str> = BTreeSet::new();
+    while let Some(record) = records.next().filter(|s| !s.is_empty()) {
+        let state = record.get(..2).unwrap_or("");
+        if state == "??" {
+            untracked += 1;
+        } else if state.contains('U') || matches!(state, "AA" | "DD") {
+            conflicts.extend(record.get(3..));
+        } else if state.contains(['R', 'C']) {
+            records.next();
+        }
+    }
+    (untracked, conflicts)
+}
+
+/// The list for `--base`: what changed from the merge base of `rev` and HEAD to the working
+/// tree, one row per file with Git's one-letter status, as `--staged` prints it. A line first
+/// names the merge base. Git runs for the status and the changes at the same time.
+fn base_list(paths: &[PathBuf], rev: &str) -> Result<String> {
+    check_rev(rev)?;
+    let (status, changes) = std::thread::scope(|s| {
+        let status = s.spawn(|| git(status_command(), paths));
+        let changes = merge_base(rev).and_then(|id| {
+            let mut args: Vec<String> = [
+                "diff",
+                "--no-ext-diff",
+                "--no-textconv",
+                "--raw",
+                "--numstat",
+                "--no-relative",
+                "-z",
+                "--find-renames",
+            ]
+            .iter()
+            .map(|arg| String::from(*arg))
+            .collect();
+            args.push(id.clone());
+            Ok((git(args, paths)?, id))
+        });
+        (status.join().expect("git thread panicked"), changes)
+    });
+    let (changes, id) = changes?;
+    let status = status?;
+    // `--raw` records come first: `:modes ids STATUS`, a NUL, the path (an old and a new one
+    // for a rename), a NUL. Then the `--numstat` records: `add TAB remove TAB path`, or with
+    // an empty path, the old and the new one in the next two fields.
+    let mut counts: BTreeMap<&str, (usize, usize)> = BTreeMap::new();
+    let mut listed: Vec<(char, Option<&str>, &str)> = Vec::new();
+    let mut fields = changes.split('\0');
+    while let Some(field) = fields.next() {
+        if let Some(head) = field.strip_prefix(':') {
+            let state = head.rsplit(' ').next().and_then(|code| code.chars().next());
+            let state = state.unwrap_or('M');
+            let old = if matches!(state, 'R' | 'C') {
+                fields.next()
+            } else {
+                None
+            };
+            listed.push((state, old, fields.next().unwrap_or("")));
+        } else if !field.is_empty() {
+            let mut parts = field.splitn(3, '\t');
+            let add = parts.next().unwrap_or("0").parse::<usize>().unwrap_or(0);
+            let remove = parts.next().unwrap_or("0").parse::<usize>().unwrap_or(0);
+            let mut path = parts.next().unwrap_or("");
+            if path.is_empty() {
+                fields.next();
+                path = fields.next().unwrap_or("");
+            }
+            let entry = counts.entry(path).or_default();
+            entry.0 += add;
+            entry.1 += remove;
+        }
+    }
+    // The diff against a commit does not show conflicts, and it leaves out a file that is
+    // the same as in that commit.
+    let (untracked, conflicts) = untracked_and_conflicts(&status);
+    let missing: Vec<(char, Option<&str>, &str)> = conflicts
+        .iter()
+        .filter(|path| !listed.iter().any(|(_, _, listed)| listed == *path))
+        .map(|path| ('U', None, *path))
+        .collect();
+    listed.extend(missing);
+    let mut rows: Vec<String> = listed
+        .into_iter()
+        .map(|(state, old, path)| {
+            let state = if conflicts.contains(path) { 'U' } else { state };
+            let (add, remove) = counts.get(path).copied().unwrap_or_default();
+            let name = old
+                .map(|old| format!("{old} -> {path}"))
+                .unwrap_or_else(|| path.into());
+            format!("{name}  {state}  +{add} -{remove}")
+        })
+        .collect();
+    rows.sort();
+    let short = id.get(..8).unwrap_or(id.as_str());
+    rows.insert(
+        0,
+        format!("base: {short} (merge base of {} and HEAD)", shown(rev)),
+    );
+    rows.push(format!("untracked: {untracked}"));
+    Ok(rows.join("\n"))
+}
+
+/// `base` is the REV of `--base`: what changed since its merge base with HEAD, up to the
+/// working tree. It cannot be used with `staged`.
+pub fn run(
+    paths: &[PathBuf],
+    file: Option<&Path>,
+    staged: bool,
+    base: Option<&str>,
+) -> Result<String> {
+    if let Some(rev) = base {
+        let Some(file) = file else {
+            return base_list(paths, rev);
+        };
+        let id = merge_base(rev)?;
+        return file_diff(file, false, Some(id.as_str()));
+    }
+    if let Some(file) = file {
+        return file_diff(file, staged, None);
+    }
+    let status_args: Vec<String> = status_command();
     let numstat_args = |base: Option<&str>, renames: bool| {
         let mut args: Vec<String> = vec![
             "diff".into(),

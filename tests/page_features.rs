@@ -667,7 +667,7 @@ fn a_drag_that_fails_while_it_starts_does_not_block_the_tab() {
     guard.finish();
 }
 
-/// Each call has its own browser, which is stopped with it, so no dialog stays open.
+/// A dialog no longer blocks the action that opened it: it is dismissed and named.
 #[test]
 fn a_dialog_that_blocks_an_action_is_named() {
     let guard = Guard::new("dialogs");
@@ -680,22 +680,15 @@ fn a_dialog_that_blocks_an_action_is_named() {
 <button id=go onclick=\"alert('SECRET')\">go</button>
 <input id=q oninput=\"confirm('SECRET')\">",
     );
-    for (flag, value, message) in [
-        (
-            "--click",
-            "#go",
-            "--click #go: timed out after 8s: a dialog (alert) blocks the page",
-        ),
-        (
-            "--fill",
-            "#q=HIDDEN",
-            "--fill #q: timed out after 8s: a dialog (confirm) blocks the page",
-        ),
+    for (flag, value, kind) in [
+        ("--click", "#go", "alert"),
+        ("--fill", "#q=HIDDEN", "confirm"),
     ] {
-        let (code, text) = guard.run(&["page", &url, flag, value, "--timeout", "8"]);
-        assert_eq!(code, 1, "{text}");
-        assert!(text.contains(message), "{text}");
-        for unwanted in ["no element matched", "SECRET", "HIDDEN"] {
+        let (code, text) = guard.run(&["page", &url, flag, value, "--timeout", "60"]);
+        assert_eq!(code, 0, "{text}");
+        let section = format!("\n--- dialogs: 1 ---\n{kind}: dismissed\n--- text body ---\n");
+        assert!(text.contains(&section), "{text}");
+        for unwanted in ["SECRET", "HIDDEN"] {
             assert!(!text.contains(unwanted), "{text}");
         }
     }
