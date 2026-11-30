@@ -1,0 +1,171 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="640" height="1237" viewBox="0 0 640 1237" role="img" aria-labelledby="t d" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI','Noto Sans',Helvetica,Arial,sans-serif">
+<title id="t">bykit against agents&#x27; usual scripts: fewer tokens in 9 tasks, more in 2</title>
+<desc id="d">bykit against agents&#x27; usual scripts: fewer tokens in 9 tasks, more in 2. Windows 11, bare metal. Bar chart, each task on its own scale from zero. 12 tasks, each against the best script. Same in 0, not compared in 1. Scripts only: the best other tools are in the summary chart. Edit files: bykit 672 tokens, bykit: 8 of 8, script: 7 of 8 edits correct. Rename across files: bykit 1,468 tokens, python script 66 tokens, +2,124% (more). Take screenshots: bykit 187 tokens, Python Playwright script 144 tokens, +30% (more). Check a web page: bykit 90 tokens, Python Playwright script 187 tokens, −52% (fewer). Read JSON values: bykit 65 tokens, node -e 78 tokens, −17% (fewer). Find missing keys: bykit 186 tokens, node -e 214 tokens, −13% (fewer). Add a locale key: bykit 129 tokens, node -e 149 tokens, −13% (fewer). Query SQLite rows: bykit 143 tokens, python script 196 tokens, −27% (fewer). Count SQLite rows: bykit 23 tokens, python script 81 tokens, −72% (fewer). Serve test files: bykit 50 tokens, node inline server 240 tokens, −79% (fewer). Who uses a port: bykit 17 tokens, PowerShell Get-NetTCPConnection 90 tokens, −81% (fewer). Free a port: bykit 37 tokens, PowerShell Stop-Process 41 tokens, −10% (fewer). Against the best usual tool, script or not, bykit used more in 4 of these 11 and the same in 1. The result changes for: Read JSON values, Query SQLite rows, Serve test files. Not compared: Edit files (no complete script). In the README&#x27;s “Why” table, but not measured: JSON updates (except locales); image crops. The scripts are the benchmark&#x27;s examples, not from the transcripts.</desc>
+<rect x="0.5" y="0.5" width="639" height="1236" rx="10" fill="#ffffff" stroke="#d0d7de"/>
+<text x="24.0" y="38.8" font-size="24" fill="#191919" font-weight="600">bykit against agents' usual scripts: fewer</text>
+<text x="24.0" y="68.8" font-size="24" fill="#191919" font-weight="600">tokens in 9 tasks, more in 2</text>
+<text x="24.0" y="98.4" font-size="18" fill="#191919">Windows 11, bare metal</text>
+<text x="24.0" y="128.1" font-size="18" fill="#666666">12 tasks, each against the best script. Same in 0, not</text>
+<text x="24.0" y="151.9" font-size="18" fill="#666666">compared in 1.</text>
+<text x="24.0" y="181.6" font-size="18" fill="#666666">Scripts only: the best other tools are in the summary chart.</text>
+<circle cx="34.0" cy="209.0" r="7.5" fill="#257de0" stroke="#ffffff" stroke-width="2"/>
+<text x="50.0" y="215.0" font-size="18" fill="#191919">bykit</text>
+<polygon points="121.1,200.5 129.6,209.0 121.1,217.5 112.6,209.0" fill="#666666" stroke="#ffffff" stroke-width="2"/>
+<text x="137.1" y="215.0" font-size="18" fill="#191919">script</text>
+<text x="24.0" y="243.4" font-size="18" fill="#666666">Shorter is better. Compare bars only within a task.</text>
+<line x1="24.0" y1="256.8" x2="616.0" y2="256.8" stroke="#e7e7e7" stroke-width="1"/>
+<text x="24.0" y="277.8" font-size="18" fill="#191919" font-weight="600">Edit files</text>
+<text x="24.0" y="298.8" font-size="18" fill="#666666">bykit: 8 of 8</text>
+<circle cx="265.0" cy="271.8" r="7.5" fill="#257de0" stroke="#ffffff" stroke-width="2"/>
+<path d="M278.0 264.8h148.51q4.00 0 4.00 4.00v6.00q0 4.00 -4.00 4.00h-148.51z" fill="#257de0"/>
+<text x="438.5" y="277.8" font-size="18" fill="#191919">672</text>
+<text x="286.0" y="298.8" font-size="18" fill="#666666">script: 7 of 8 edits correct</text>
+<line x1="278.0" y1="262.8" x2="278.0" y2="302.8" stroke="#c2c2c2" stroke-width="1"/>
+<line x1="24.0" y1="308.8" x2="616.0" y2="308.8" stroke="#e7e7e7" stroke-width="1"/>
+<text x="24.0" y="329.8" font-size="18" fill="#191919" font-weight="600">Rename across files</text>
+<text x="24.0" y="350.8" font-size="18" fill="#666666">python script</text>
+<circle cx="265.0" cy="323.8" r="7.5" fill="#257de0" stroke="#ffffff" stroke-width="2"/>
+<path d="M278.0 316.8h148.51q4.00 0 4.00 4.00v6.00q0 4.00 -4.00 4.00h-148.51z" fill="#257de0"/>
+<text x="438.5" y="329.8" font-size="18" fill="#191919">1,468</text>
+<polygon points="265.0,336.3 273.5,344.8 265.0,353.3 256.5,344.8" fill="#666666" stroke="#ffffff" stroke-width="2"/>
+<path d="M278.0 337.8h2.86q4.00 0 4.00 4.00v6.00q0 4.00 -4.00 4.00h-2.86z" fill="#666666"/>
+<text x="292.9" y="350.8" font-size="18" fill="#191919">66</text>
+<text x="616.0" y="330.8" font-size="22" fill="#191919" font-weight="600" text-anchor="end">+2,124%</text>
+<text x="616.0" y="350.8" font-size="18" fill="#666666" text-anchor="end">more</text>
+<line x1="278.0" y1="314.8" x2="278.0" y2="354.8" stroke="#c2c2c2" stroke-width="1"/>
+<line x1="24.0" y1="360.8" x2="616.0" y2="360.8" stroke="#e7e7e7" stroke-width="1"/>
+<text x="24.0" y="381.8" font-size="18" fill="#191919" font-weight="600">Take screenshots</text>
+<text x="24.0" y="402.8" font-size="18" fill="#666666">Python Playwright script</text>
+<circle cx="265.0" cy="375.8" r="7.5" fill="#257de0" stroke="#ffffff" stroke-width="2"/>
+<path d="M278.0 368.8h148.51q4.00 0 4.00 4.00v6.00q0 4.00 -4.00 4.00h-148.51z" fill="#257de0"/>
+<text x="438.5" y="381.8" font-size="18" fill="#191919">187</text>
+<polygon points="265.0,388.3 273.5,396.8 265.0,405.3 256.5,396.8" fill="#666666" stroke="#ffffff" stroke-width="2"/>
+<path d="M278.0 389.8h113.44q4.00 0 4.00 4.00v6.00q0 4.00 -4.00 4.00h-113.44z" fill="#666666"/>
+<text x="403.4" y="402.8" font-size="18" fill="#191919">144</text>
+<text x="616.0" y="382.8" font-size="22" fill="#191919" font-weight="600" text-anchor="end">+30%</text>
+<text x="616.0" y="402.8" font-size="18" fill="#666666" text-anchor="end">more</text>
+<line x1="278.0" y1="366.8" x2="278.0" y2="406.8" stroke="#c2c2c2" stroke-width="1"/>
+<line x1="24.0" y1="412.8" x2="616.0" y2="412.8" stroke="#e7e7e7" stroke-width="1"/>
+<text x="24.0" y="433.8" font-size="18" fill="#191919" font-weight="600">Check a web page</text>
+<text x="24.0" y="454.8" font-size="18" fill="#666666">Python Playwright script</text>
+<circle cx="265.0" cy="427.8" r="7.5" fill="#257de0" stroke="#ffffff" stroke-width="2"/>
+<path d="M278.0 420.8h69.40q4.00 0 4.00 4.00v6.00q0 4.00 -4.00 4.00h-69.40z" fill="#257de0"/>
+<text x="359.4" y="433.8" font-size="18" fill="#191919">90</text>
+<polygon points="265.0,440.3 273.5,448.8 265.0,457.3 256.5,448.8" fill="#666666" stroke="#ffffff" stroke-width="2"/>
+<path d="M278.0 441.8h148.51q4.00 0 4.00 4.00v6.00q0 4.00 -4.00 4.00h-148.51z" fill="#666666"/>
+<text x="438.5" y="454.8" font-size="18" fill="#191919">187</text>
+<text x="616.0" y="434.8" font-size="22" fill="#191919" font-weight="600" text-anchor="end">−52%</text>
+<text x="616.0" y="454.8" font-size="18" fill="#666666" text-anchor="end">fewer</text>
+<line x1="278.0" y1="418.8" x2="278.0" y2="458.8" stroke="#c2c2c2" stroke-width="1"/>
+<line x1="24.0" y1="464.8" x2="616.0" y2="464.8" stroke="#e7e7e7" stroke-width="1"/>
+<text x="24.0" y="485.8" font-size="18" fill="#191919" font-weight="600">Read JSON values</text>
+<text x="24.0" y="506.8" font-size="18" fill="#666666">node -e</text>
+<circle cx="265.0" cy="479.8" r="7.5" fill="#257de0" stroke="#ffffff" stroke-width="2"/>
+<path d="M278.0 472.8h123.09q4.00 0 4.00 4.00v6.00q0 4.00 -4.00 4.00h-123.09z" fill="#257de0"/>
+<text x="413.1" y="485.8" font-size="18" fill="#191919">65</text>
+<polygon points="265.0,492.3 273.5,500.8 265.0,509.3 256.5,500.8" fill="#666666" stroke="#ffffff" stroke-width="2"/>
+<path d="M278.0 493.8h148.51q4.00 0 4.00 4.00v6.00q0 4.00 -4.00 4.00h-148.51z" fill="#666666"/>
+<text x="438.5" y="506.8" font-size="18" fill="#191919">78</text>
+<text x="616.0" y="486.8" font-size="22" fill="#191919" font-weight="600" text-anchor="end">−17%</text>
+<text x="616.0" y="506.8" font-size="18" fill="#666666" text-anchor="end">fewer</text>
+<line x1="278.0" y1="470.8" x2="278.0" y2="510.8" stroke="#c2c2c2" stroke-width="1"/>
+<line x1="24.0" y1="516.8" x2="616.0" y2="516.8" stroke="#e7e7e7" stroke-width="1"/>
+<text x="24.0" y="537.8" font-size="18" fill="#191919" font-weight="600">Find missing keys</text>
+<text x="24.0" y="558.8" font-size="18" fill="#666666">node -e</text>
+<circle cx="265.0" cy="531.8" r="7.5" fill="#257de0" stroke="#ffffff" stroke-width="2"/>
+<path d="M278.0 524.8h128.56q4.00 0 4.00 4.00v6.00q0 4.00 -4.00 4.00h-128.56z" fill="#257de0"/>
+<text x="418.6" y="537.8" font-size="18" fill="#191919">186</text>
+<polygon points="265.0,544.3 273.5,552.8 265.0,561.3 256.5,552.8" fill="#666666" stroke="#ffffff" stroke-width="2"/>
+<path d="M278.0 545.8h148.51q4.00 0 4.00 4.00v6.00q0 4.00 -4.00 4.00h-148.51z" fill="#666666"/>
+<text x="438.5" y="558.8" font-size="18" fill="#191919">214</text>
+<text x="616.0" y="538.8" font-size="22" fill="#191919" font-weight="600" text-anchor="end">−13%</text>
+<text x="616.0" y="558.8" font-size="18" fill="#666666" text-anchor="end">fewer</text>
+<line x1="278.0" y1="522.8" x2="278.0" y2="562.8" stroke="#c2c2c2" stroke-width="1"/>
+<line x1="24.0" y1="568.8" x2="616.0" y2="568.8" stroke="#e7e7e7" stroke-width="1"/>
+<text x="24.0" y="589.8" font-size="18" fill="#191919" font-weight="600">Add a locale key</text>
+<text x="24.0" y="610.8" font-size="18" fill="#666666">node -e</text>
+<circle cx="265.0" cy="583.8" r="7.5" fill="#257de0" stroke="#ffffff" stroke-width="2"/>
+<path d="M278.0 576.8h128.04q4.00 0 4.00 4.00v6.00q0 4.00 -4.00 4.00h-128.04z" fill="#257de0"/>
+<text x="418.0" y="589.8" font-size="18" fill="#191919">129</text>
+<polygon points="265.0,596.3 273.5,604.8 265.0,613.3 256.5,604.8" fill="#666666" stroke="#ffffff" stroke-width="2"/>
+<path d="M278.0 597.8h148.51q4.00 0 4.00 4.00v6.00q0 4.00 -4.00 4.00h-148.51z" fill="#666666"/>
+<text x="438.5" y="610.8" font-size="18" fill="#191919">149</text>
+<text x="616.0" y="590.8" font-size="22" fill="#191919" font-weight="600" text-anchor="end">−13%</text>
+<text x="616.0" y="610.8" font-size="18" fill="#666666" text-anchor="end">fewer</text>
+<line x1="278.0" y1="574.8" x2="278.0" y2="614.8" stroke="#c2c2c2" stroke-width="1"/>
+<line x1="24.0" y1="620.8" x2="616.0" y2="620.8" stroke="#e7e7e7" stroke-width="1"/>
+<text x="24.0" y="641.8" font-size="18" fill="#191919" font-weight="600">Query SQLite rows</text>
+<text x="24.0" y="662.8" font-size="18" fill="#666666">python script</text>
+<circle cx="265.0" cy="635.8" r="7.5" fill="#257de0" stroke="#ffffff" stroke-width="2"/>
+<path d="M278.0 628.8h107.27q4.00 0 4.00 4.00v6.00q0 4.00 -4.00 4.00h-107.27z" fill="#257de0"/>
+<text x="397.3" y="641.8" font-size="18" fill="#191919">143</text>
+<polygon points="265.0,648.3 273.5,656.8 265.0,665.3 256.5,656.8" fill="#666666" stroke="#ffffff" stroke-width="2"/>
+<path d="M278.0 649.8h148.51q4.00 0 4.00 4.00v6.00q0 4.00 -4.00 4.00h-148.51z" fill="#666666"/>
+<text x="438.5" y="662.8" font-size="18" fill="#191919">196</text>
+<text x="616.0" y="642.8" font-size="22" fill="#191919" font-weight="600" text-anchor="end">−27%</text>
+<text x="616.0" y="662.8" font-size="18" fill="#666666" text-anchor="end">fewer</text>
+<line x1="278.0" y1="626.8" x2="278.0" y2="666.8" stroke="#c2c2c2" stroke-width="1"/>
+<line x1="24.0" y1="672.8" x2="616.0" y2="672.8" stroke="#e7e7e7" stroke-width="1"/>
+<text x="24.0" y="693.8" font-size="18" fill="#191919" font-weight="600">Count SQLite rows</text>
+<text x="24.0" y="714.8" font-size="18" fill="#666666">python script</text>
+<circle cx="265.0" cy="687.8" r="7.5" fill="#257de0" stroke="#ffffff" stroke-width="2"/>
+<path d="M278.0 680.8h39.31q4.00 0 4.00 4.00v6.00q0 4.00 -4.00 4.00h-39.31z" fill="#257de0"/>
+<text x="329.3" y="693.8" font-size="18" fill="#191919">23</text>
+<polygon points="265.0,700.3 273.5,708.8 265.0,717.3 256.5,708.8" fill="#666666" stroke="#ffffff" stroke-width="2"/>
+<path d="M278.0 701.8h148.51q4.00 0 4.00 4.00v6.00q0 4.00 -4.00 4.00h-148.51z" fill="#666666"/>
+<text x="438.5" y="714.8" font-size="18" fill="#191919">81</text>
+<text x="616.0" y="694.8" font-size="22" fill="#191919" font-weight="600" text-anchor="end">−72%</text>
+<text x="616.0" y="714.8" font-size="18" fill="#666666" text-anchor="end">fewer</text>
+<line x1="278.0" y1="678.8" x2="278.0" y2="718.8" stroke="#c2c2c2" stroke-width="1"/>
+<line x1="24.0" y1="724.8" x2="616.0" y2="724.8" stroke="#e7e7e7" stroke-width="1"/>
+<text x="24.0" y="745.8" font-size="18" fill="#191919" font-weight="600">Serve test files</text>
+<text x="24.0" y="766.8" font-size="18" fill="#666666">node inline server</text>
+<circle cx="265.0" cy="739.8" r="7.5" fill="#257de0" stroke="#ffffff" stroke-width="2"/>
+<path d="M278.0 732.8h27.77q4.00 0 4.00 4.00v6.00q0 4.00 -4.00 4.00h-27.77z" fill="#257de0"/>
+<text x="317.8" y="745.8" font-size="18" fill="#191919">50</text>
+<polygon points="265.0,752.3 273.5,760.8 265.0,769.3 256.5,760.8" fill="#666666" stroke="#ffffff" stroke-width="2"/>
+<path d="M278.0 753.8h148.51q4.00 0 4.00 4.00v6.00q0 4.00 -4.00 4.00h-148.51z" fill="#666666"/>
+<text x="438.5" y="766.8" font-size="18" fill="#191919">240</text>
+<text x="616.0" y="746.8" font-size="22" fill="#191919" font-weight="600" text-anchor="end">−79%</text>
+<text x="616.0" y="766.8" font-size="18" fill="#666666" text-anchor="end">fewer</text>
+<line x1="278.0" y1="730.8" x2="278.0" y2="770.8" stroke="#c2c2c2" stroke-width="1"/>
+<line x1="24.0" y1="776.8" x2="616.0" y2="776.8" stroke="#e7e7e7" stroke-width="1"/>
+<text x="24.0" y="797.8" font-size="18" fill="#191919" font-weight="600">Who uses a port</text>
+<text x="24.0" y="818.8" font-size="18" fill="#666666">PowerShell</text>
+<text x="24.0" y="839.8" font-size="18" fill="#666666">Get-NetTCPConnection</text>
+<circle cx="265.0" cy="791.8" r="7.5" fill="#257de0" stroke="#ffffff" stroke-width="2"/>
+<path d="M278.0 784.8h24.81q4.00 0 4.00 4.00v6.00q0 4.00 -4.00 4.00h-24.81z" fill="#257de0"/>
+<text x="314.8" y="797.8" font-size="18" fill="#191919">17</text>
+<polygon points="265.0,804.3 273.5,812.8 265.0,821.3 256.5,812.8" fill="#666666" stroke="#ffffff" stroke-width="2"/>
+<path d="M278.0 805.8h148.51q4.00 0 4.00 4.00v6.00q0 4.00 -4.00 4.00h-148.51z" fill="#666666"/>
+<text x="438.5" y="818.8" font-size="18" fill="#191919">90</text>
+<text x="616.0" y="798.8" font-size="22" fill="#191919" font-weight="600" text-anchor="end">−81%</text>
+<text x="616.0" y="818.8" font-size="18" fill="#666666" text-anchor="end">fewer</text>
+<line x1="278.0" y1="782.8" x2="278.0" y2="822.8" stroke="#c2c2c2" stroke-width="1"/>
+<line x1="24.0" y1="849.8" x2="616.0" y2="849.8" stroke="#e7e7e7" stroke-width="1"/>
+<text x="24.0" y="870.8" font-size="18" fill="#191919" font-weight="600">Free a port</text>
+<text x="24.0" y="891.8" font-size="18" fill="#666666">PowerShell</text>
+<text x="24.0" y="912.8" font-size="18" fill="#666666">Stop-Process</text>
+<circle cx="265.0" cy="864.8" r="7.5" fill="#257de0" stroke="#ffffff" stroke-width="2"/>
+<path d="M278.0 857.8h133.63q4.00 0 4.00 4.00v6.00q0 4.00 -4.00 4.00h-133.63z" fill="#257de0"/>
+<text x="423.6" y="870.8" font-size="18" fill="#191919">37</text>
+<polygon points="265.0,877.3 273.5,885.8 265.0,894.3 256.5,885.8" fill="#666666" stroke="#ffffff" stroke-width="2"/>
+<path d="M278.0 878.8h148.51q4.00 0 4.00 4.00v6.00q0 4.00 -4.00 4.00h-148.51z" fill="#666666"/>
+<text x="438.5" y="891.8" font-size="18" fill="#191919">41</text>
+<text x="616.0" y="871.8" font-size="22" fill="#191919" font-weight="600" text-anchor="end">−10%</text>
+<text x="616.0" y="891.8" font-size="18" fill="#666666" text-anchor="end">fewer</text>
+<line x1="278.0" y1="855.8" x2="278.0" y2="895.8" stroke="#c2c2c2" stroke-width="1"/>
+<line x1="24.0" y1="926.8" x2="616.0" y2="926.8" stroke="#e7e7e7" stroke-width="1"/>
+<text x="24.0" y="948.4" font-size="18" fill="#666666">Against the best usual tool, script or not, bykit used more in 4</text>
+<text x="24.0" y="970.3" font-size="18" fill="#666666">of these 11 and the same in 1. The result changes for: Read</text>
+<text x="24.0" y="992.3" font-size="18" fill="#666666">JSON values, Query SQLite rows, Serve test files.</text>
+<text x="24.0" y="1019.2" font-size="18" fill="#666666">Not compared: Edit files (no complete script).</text>
+<text x="24.0" y="1046.2" font-size="18" fill="#666666">In the README's “Why” table, but not measured: JSON</text>
+<text x="24.0" y="1068.2" font-size="18" fill="#666666">updates (except locales); image crops.</text>
+<text x="24.0" y="1095.1" font-size="18" fill="#666666">The scripts are the benchmark's examples, not from the</text>
+<text x="24.0" y="1117.1" font-size="18" fill="#666666">transcripts.</text>
+<text x="24.0" y="1144.0" font-size="18" fill="#666666">Best: the lowest complete answer. Tokens: typed + read.</text>
+<text x="24.0" y="1171.0" font-size="18" fill="#666666">bykit 0.3.0 · Windows 11 · AMD64 · commit 6ddb747 +</text>
+<text x="24.0" y="1193.0" font-size="18" fill="#666666">uncommitted changes. Source: compare-windows.json (large</text>
+<text x="24.0" y="1214.9" font-size="18" fill="#666666">workspace).</text>
+</svg>

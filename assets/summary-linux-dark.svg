@@ -1,0 +1,107 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="640" height="798" viewBox="0 0 640 798" role="img" aria-labelledby="t d" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI','Noto Sans',Helvetica,Arial,sans-serif">
+<title id="t">bykit: fewer tokens in 2 tasks, more in 4</title>
+<desc id="d">bykit: fewer tokens in 2 tasks, more in 4. Linux x86_64 in Docker (WSL2 VM on a Windows 11 host), not bare metal. Compare arms within this table only, never with the Windows rows. Bar chart, each task on its own scale from zero. 7 tasks, each against the best other tool. Same in 0, not compared in 1. Search a repo: bykit 31,557 tokens, git grep -n 36,676 tokens, −14% (fewer). Outline a file: bykit 4,446 tokens, rg -n declarations 3,962 tokens, +12% (more). Read JSON values: bykit 65 tokens, jq 64 tokens, +2% (more). Edit files: bykit 672 tokens, no other complete answer. See what changed: bykit 1,068 tokens, rtk git status 706 tokens, +51% (more). Run failing tests: bykit 749 tokens, raw output 108,043 tokens, −99% (fewer). Check a web page: bykit 90 tokens, agent-browser (6 calls) 88 tokens, +2% (more). All tasks, in the detailed charts: bykit used more in 9 of 20 against usual tools, 3 of 16 against agent tools.</desc>
+<rect x="0.5" y="0.5" width="639" height="797" rx="10" fill="#0d1117" stroke="#30363d"/>
+<text x="24.0" y="38.8" font-size="24" fill="#efefef" font-weight="600">bykit: fewer tokens in 2 tasks, more in 4</text>
+<text x="24.0" y="68.4" font-size="18" fill="#efefef">Linux x86_64 in Docker (WSL2 VM on a Windows 11 host), not</text>
+<text x="24.0" y="92.1" font-size="18" fill="#efefef">bare metal. Compare arms within this table only, never with</text>
+<text x="24.0" y="115.9" font-size="18" fill="#efefef">the Windows rows.</text>
+<text x="24.0" y="145.6" font-size="18" fill="#9c9c9c">7 tasks, each against the best other tool. Same in 0, not</text>
+<text x="24.0" y="169.4" font-size="18" fill="#9c9c9c">compared in 1.</text>
+<circle cx="34.0" cy="196.8" r="7.5" fill="#338ced" stroke="#0d1117" stroke-width="2"/>
+<text x="50.0" y="202.8" font-size="18" fill="#efefef">bykit</text>
+<rect x="114.1" y="189.8" width="14" height="14" fill="#e76624" stroke="#0d1117" stroke-width="2"/>
+<text x="137.1" y="202.8" font-size="18" fill="#efefef">RTK</text>
+<polygon points="200.4,188.3 208.9,203.3 191.9,203.3" fill="#00a888" stroke="#0d1117" stroke-width="2"/>
+<text x="216.4" y="202.8" font-size="18" fill="#efefef">agent-browser</text>
+<polygon points="377.4,188.3 385.9,196.8 377.4,205.3 368.9,196.8" fill="#9c9c9c" stroke="#0d1117" stroke-width="2"/>
+<text x="393.4" y="202.8" font-size="18" fill="#efefef">command or script</text>
+<text x="24.0" y="231.2" font-size="18" fill="#9c9c9c">Shorter is better. Compare bars only within a task.</text>
+<line x1="24.0" y1="244.6" x2="616.0" y2="244.6" stroke="#303030" stroke-width="1"/>
+<text x="24.0" y="265.6" font-size="18" fill="#efefef" font-weight="600">Search a repo</text>
+<text x="24.0" y="286.6" font-size="18" fill="#9c9c9c">git grep -n</text>
+<circle cx="265.0" cy="259.6" r="7.5" fill="#338ced" stroke="#0d1117" stroke-width="2"/>
+<path d="M278.0 252.6h134.59q4.00 0 4.00 4.00v6.00q0 4.00 -4.00 4.00h-134.59z" fill="#338ced"/>
+<text x="424.6" y="265.6" font-size="18" fill="#efefef">31,557</text>
+<polygon points="265.0,272.1 273.5,280.6 265.0,289.1 256.5,280.6" fill="#9c9c9c" stroke="#0d1117" stroke-width="2"/>
+<path d="M278.0 273.6h157.07q4.00 0 4.00 4.00v6.00q0 4.00 -4.00 4.00h-157.07z" fill="#9c9c9c"/>
+<text x="447.1" y="286.6" font-size="18" fill="#efefef">36,676</text>
+<text x="616.0" y="266.6" font-size="22" fill="#efefef" font-weight="600" text-anchor="end">−14%</text>
+<text x="616.0" y="286.6" font-size="18" fill="#9c9c9c" text-anchor="end">fewer</text>
+<line x1="278.0" y1="250.6" x2="278.0" y2="290.6" stroke="#474747" stroke-width="1"/>
+<line x1="24.0" y1="296.6" x2="616.0" y2="296.6" stroke="#303030" stroke-width="1"/>
+<text x="24.0" y="317.6" font-size="18" fill="#efefef" font-weight="600">Outline a file</text>
+<text x="24.0" y="338.6" font-size="18" fill="#9c9c9c">rg -n declarations</text>
+<circle cx="265.0" cy="311.6" r="7.5" fill="#338ced" stroke="#0d1117" stroke-width="2"/>
+<path d="M278.0 304.6h157.07q4.00 0 4.00 4.00v6.00q0 4.00 -4.00 4.00h-157.07z" fill="#338ced"/>
+<text x="447.1" y="317.6" font-size="18" fill="#efefef">4,446</text>
+<polygon points="265.0,324.1 273.5,332.6 265.0,341.1 256.5,332.6" fill="#9c9c9c" stroke="#0d1117" stroke-width="2"/>
+<path d="M278.0 325.6h139.54q4.00 0 4.00 4.00v6.00q0 4.00 -4.00 4.00h-139.54z" fill="#9c9c9c"/>
+<text x="429.5" y="338.6" font-size="18" fill="#efefef">3,962</text>
+<text x="616.0" y="318.6" font-size="22" fill="#efefef" font-weight="600" text-anchor="end">+12%</text>
+<text x="616.0" y="338.6" font-size="18" fill="#9c9c9c" text-anchor="end">more</text>
+<line x1="278.0" y1="302.6" x2="278.0" y2="342.6" stroke="#474747" stroke-width="1"/>
+<line x1="24.0" y1="348.6" x2="616.0" y2="348.6" stroke="#303030" stroke-width="1"/>
+<text x="24.0" y="369.6" font-size="18" fill="#efefef" font-weight="600">Read JSON values</text>
+<text x="24.0" y="390.6" font-size="18" fill="#9c9c9c">jq</text>
+<circle cx="265.0" cy="363.6" r="7.5" fill="#338ced" stroke="#0d1117" stroke-width="2"/>
+<path d="M278.0 356.6h157.07q4.00 0 4.00 4.00v6.00q0 4.00 -4.00 4.00h-157.07z" fill="#338ced"/>
+<text x="447.1" y="369.6" font-size="18" fill="#efefef">65</text>
+<polygon points="265.0,376.1 273.5,384.6 265.0,393.1 256.5,384.6" fill="#9c9c9c" stroke="#0d1117" stroke-width="2"/>
+<path d="M278.0 377.6h154.60q4.00 0 4.00 4.00v6.00q0 4.00 -4.00 4.00h-154.60z" fill="#9c9c9c"/>
+<text x="444.6" y="390.6" font-size="18" fill="#efefef">64</text>
+<text x="616.0" y="370.6" font-size="22" fill="#efefef" font-weight="600" text-anchor="end">+2%</text>
+<text x="616.0" y="390.6" font-size="18" fill="#9c9c9c" text-anchor="end">more</text>
+<line x1="278.0" y1="354.6" x2="278.0" y2="394.6" stroke="#474747" stroke-width="1"/>
+<line x1="24.0" y1="400.6" x2="616.0" y2="400.6" stroke="#303030" stroke-width="1"/>
+<text x="24.0" y="421.6" font-size="18" fill="#efefef" font-weight="600">Edit files</text>
+<circle cx="265.0" cy="415.6" r="7.5" fill="#338ced" stroke="#0d1117" stroke-width="2"/>
+<path d="M278.0 408.6h157.07q4.00 0 4.00 4.00v6.00q0 4.00 -4.00 4.00h-157.07z" fill="#338ced"/>
+<text x="447.1" y="421.6" font-size="18" fill="#efefef">672</text>
+<text x="286.0" y="442.6" font-size="18" fill="#9c9c9c">no other complete answer</text>
+<line x1="278.0" y1="406.6" x2="278.0" y2="446.6" stroke="#474747" stroke-width="1"/>
+<line x1="24.0" y1="452.6" x2="616.0" y2="452.6" stroke="#303030" stroke-width="1"/>
+<text x="24.0" y="473.6" font-size="18" fill="#efefef" font-weight="600">See what changed</text>
+<text x="24.0" y="494.6" font-size="18" fill="#9c9c9c">rtk git status</text>
+<circle cx="265.0" cy="467.6" r="7.5" fill="#338ced" stroke="#0d1117" stroke-width="2"/>
+<path d="M278.0 460.6h157.07q4.00 0 4.00 4.00v6.00q0 4.00 -4.00 4.00h-157.07z" fill="#338ced"/>
+<text x="447.1" y="473.6" font-size="18" fill="#efefef">1,068</text>
+<rect x="258.0" y="481.6" width="14" height="14" fill="#e76624" stroke="#0d1117" stroke-width="2"/>
+<path d="M278.0 481.6h102.48q4.00 0 4.00 4.00v6.00q0 4.00 -4.00 4.00h-102.48z" fill="#e76624"/>
+<text x="392.5" y="494.6" font-size="18" fill="#efefef">706</text>
+<text x="616.0" y="474.6" font-size="22" fill="#efefef" font-weight="600" text-anchor="end">+51%</text>
+<text x="616.0" y="494.6" font-size="18" fill="#9c9c9c" text-anchor="end">more</text>
+<line x1="278.0" y1="458.6" x2="278.0" y2="498.6" stroke="#474747" stroke-width="1"/>
+<line x1="24.0" y1="504.6" x2="616.0" y2="504.6" stroke="#303030" stroke-width="1"/>
+<text x="24.0" y="525.6" font-size="18" fill="#efefef" font-weight="600">Run failing tests</text>
+<text x="24.0" y="546.6" font-size="18" fill="#9c9c9c">raw output</text>
+<circle cx="265.0" cy="519.6" r="7.5" fill="#338ced" stroke="#0d1117" stroke-width="2"/>
+<path d="M278.0 512.6h0.00q1.12 0 1.12 1.12v11.77q0 1.12 -1.12 1.12h0.00z" fill="#338ced"/>
+<text x="287.1" y="525.6" font-size="18" fill="#efefef">749</text>
+<polygon points="265.0,532.1 273.5,540.6 265.0,549.1 256.5,540.6" fill="#9c9c9c" stroke="#0d1117" stroke-width="2"/>
+<path d="M278.0 533.6h157.07q4.00 0 4.00 4.00v6.00q0 4.00 -4.00 4.00h-157.07z" fill="#9c9c9c"/>
+<text x="447.1" y="546.6" font-size="18" fill="#efefef">108,043</text>
+<text x="616.0" y="526.6" font-size="22" fill="#efefef" font-weight="600" text-anchor="end">−99%</text>
+<text x="616.0" y="546.6" font-size="18" fill="#9c9c9c" text-anchor="end">fewer</text>
+<line x1="278.0" y1="510.6" x2="278.0" y2="550.6" stroke="#474747" stroke-width="1"/>
+<line x1="24.0" y1="556.6" x2="616.0" y2="556.6" stroke="#303030" stroke-width="1"/>
+<text x="24.0" y="577.6" font-size="18" fill="#efefef" font-weight="600">Check a web page</text>
+<text x="24.0" y="598.6" font-size="18" fill="#9c9c9c">agent-browser (6 calls)</text>
+<circle cx="265.0" cy="571.6" r="7.5" fill="#338ced" stroke="#0d1117" stroke-width="2"/>
+<path d="M278.0 564.6h157.07q4.00 0 4.00 4.00v6.00q0 4.00 -4.00 4.00h-157.07z" fill="#338ced"/>
+<text x="447.1" y="577.6" font-size="18" fill="#efefef">90</text>
+<polygon points="265.0,584.1 273.5,599.1 256.5,599.1" fill="#00a888" stroke="#0d1117" stroke-width="2"/>
+<path d="M278.0 585.6h153.49q4.00 0 4.00 4.00v6.00q0 4.00 -4.00 4.00h-153.49z" fill="#00a888"/>
+<text x="443.5" y="598.6" font-size="18" fill="#efefef">88</text>
+<text x="616.0" y="578.6" font-size="22" fill="#efefef" font-weight="600" text-anchor="end">+2%</text>
+<text x="616.0" y="598.6" font-size="18" fill="#9c9c9c" text-anchor="end">more</text>
+<line x1="278.0" y1="562.6" x2="278.0" y2="602.6" stroke="#474747" stroke-width="1"/>
+<line x1="24.0" y1="612.6" x2="616.0" y2="612.6" stroke="#303030" stroke-width="1"/>
+<text x="24.0" y="634.1" font-size="18" fill="#9c9c9c">All tasks, in the detailed charts: bykit used more in 9 of 20</text>
+<text x="24.0" y="656.1" font-size="18" fill="#9c9c9c">against usual tools, 3 of 16 against agent tools.</text>
+<text x="24.0" y="683.0" font-size="18" fill="#9c9c9c">Best: the lowest complete answer. Tokens: typed + read.</text>
+<text x="24.0" y="710.0" font-size="18" fill="#9c9c9c">bykit 0.3.0 · Debian GNU/Linux 13 (trixie) · x86_64 · commit</text>
+<text x="24.0" y="732.0" font-size="18" fill="#9c9c9c">6ddb747 + uncommitted changes. Source:</text>
+<text x="24.0" y="753.9" font-size="18" fill="#9c9c9c">compare-linux-docker.json, compare-rivals-linux-docker.json</text>
+<text x="24.0" y="775.9" font-size="18" fill="#9c9c9c">(large workspace).</text>
+</svg>

@@ -1,0 +1,292 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="720" height="2132" viewBox="0 0 720 2132" role="img" aria-labelledby="t d" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI','Noto Sans',Helvetica,Arial,sans-serif">
+<title id="t">Tokens: bykit, RTK and agent-browser</title>
+<desc id="d">Tokens: bykit, RTK and agent-browser. Linux x86_64 in Docker (WSL2 VM on a Windows 11 host), not bare metal. Compare arms within this table only, never with the Windows rows. Dot plot on a log scale. Against the best complete answer of any other tool, bykit used fewer tokens in 13 of 16 comparisons, the same number in 0, and more in 3. bykit higher: What changed? (1,068 against 706 tokens for rtk git status); TypeScript: tsc (117 against 82 tokens for raw tsc); Probe a page: click, text, console errors (90 against 88 tokens for agent-browser (6 calls)). bykit lower: Search: every useTranslation (31,557 against 38,276 tokens for rg -n (no wrapper)); Understand a file: its declarations (4,446 against 72,301 tokens for rtk read (default)); Read scripts from package.json (65 against 703 tokens for rtk json package.json); Generic test output, not a known runner (747 against 108,043 tokens for raw output); Real pytest suite (117 against 194 tokens for rtk pytest); Real cargo test suite (130 against 218 tokens for rtk cargo test); ESLint (110 against 116 tokens for rtk lint eslint); Vitest (148 against 713 tokens for raw vitest); jest through npm test (155 against 555 tokens for rtk npm test); Screenshot one element: 2 themes × 2 widths (174 against 253 tokens for agent-browser (12 calls)); Network: page requests and failures (168 against 188 tokens for agent-browser batch (1 call)); Accessibility tree of the whole page (148 against 178 tokens for agent-browser (4 calls)); Accessibility tree of one form (113 against 131 tokens for agent-browser (4 calls)).</desc>
+<rect x="0.5" y="0.5" width="719" height="2131" rx="10" fill="#ffffff" stroke="#d0d7de"/>
+<text x="24.0" y="48.7" font-size="26" fill="#191919" font-weight="600">Tokens: bykit, RTK and agent-browser</text>
+<text x="24.0" y="78.9" font-size="18" fill="#191919" font-weight="600">Linux x86_64 in Docker (WSL2 VM on a Windows 11 host), not</text>
+<text x="24.0" y="102.6" font-size="18" fill="#191919" font-weight="600">bare metal. Compare arms within this table only, never with the</text>
+<text x="24.0" y="126.4" font-size="18" fill="#191919" font-weight="600">Windows rows.</text>
+<text x="24.0" y="156.1" font-size="18" fill="#666666">Against the best complete answer of any other tool, bykit used fewer</text>
+<text x="24.0" y="179.9" font-size="18" fill="#666666">tokens in 13 of 16 comparisons, the same number in 0, and more in</text>
+<text x="24.0" y="203.7" font-size="18" fill="#666666">3.</text>
+<circle cx="34.0" cy="237.1" r="7.5" fill="#257de0" stroke="#ffffff" stroke-width="2"/>
+<text x="50.0" y="243.1" font-size="18" fill="#191919">bykit</text>
+<rect x="114.1" y="230.1" width="14" height="14" fill="#f47230" stroke="#ffffff" stroke-width="2"/>
+<text x="137.1" y="243.1" font-size="18" fill="#191919">RTK</text>
+<polygon points="200.4,228.6 208.9,243.6 191.9,243.6" fill="#00b894" stroke="#ffffff" stroke-width="2"/>
+<text x="216.4" y="243.1" font-size="18" fill="#191919">agent-browser</text>
+<polygon points="377.4,228.6 385.9,237.1 377.4,245.6 368.9,237.1" fill="#666666" stroke="#ffffff" stroke-width="2"/>
+<text x="393.4" y="243.1" font-size="18" fill="#191919">plain command</text>
+<text x="24.0" y="271.4" font-size="18" fill="#666666">Total tokens, log scale: each grid line is 10 times the one before.</text>
+<text x="24.0" y="295.2" font-size="18" fill="#666666">Further left is better.</text>
+<text x="350.0" y="330.6" font-size="17" fill="#666666" text-anchor="middle">10</text>
+<text x="477.2" y="330.6" font-size="17" fill="#666666" text-anchor="middle">1,000</text>
+<text x="604.4" y="330.6" font-size="17" fill="#666666" text-anchor="middle">100,000</text>
+<text x="24.0" y="357.6" font-size="17" fill="#666666" font-weight="600">Reading and changes</text>
+<line x1="24.0" y1="364.6" x2="696.0" y2="364.6" stroke="#c2c2c2" stroke-width="1"/>
+<text x="24.0" y="388.6" font-size="19" fill="#191919" font-weight="600">Search: every useTranslation</text>
+<line x1="350.0" y1="394.3" x2="350.0" y2="457.3" stroke="#e7e7e7" stroke-width="1"/>
+<line x1="413.6" y1="394.3" x2="413.6" y2="457.3" stroke="#e7e7e7" stroke-width="1"/>
+<line x1="477.2" y1="394.3" x2="477.2" y2="457.3" stroke="#e7e7e7" stroke-width="1"/>
+<line x1="540.8" y1="394.3" x2="540.8" y2="457.3" stroke="#e7e7e7" stroke-width="1"/>
+<line x1="604.4" y1="394.3" x2="604.4" y2="457.3" stroke="#e7e7e7" stroke-width="1"/>
+<line x1="668.0" y1="394.3" x2="668.0" y2="457.3" stroke="#e7e7e7" stroke-width="1"/>
+<circle cx="32.0" cy="404.8" r="7.5" fill="#257de0" stroke="#ffffff" stroke-width="2"/>
+<text x="48.0" y="410.8" font-size="17" fill="#191919">bykit 31,557</text>
+<circle cx="572.5" cy="404.8" r="7.5" fill="#257de0" stroke="#ffffff" stroke-width="2"/>
+<text x="32.0" y="431.8" font-size="17" fill="#191919" text-anchor="middle">✕</text>
+<text x="48.0" y="431.8" font-size="17" fill="#191919">RTK: incomplete</text>
+<polygon points="32.0,438.3 40.5,446.8 32.0,455.3 23.5,446.8" fill="#666666" stroke="#ffffff" stroke-width="2"/>
+<text x="48.0" y="452.8" font-size="17" fill="#191919">plain command 38,276</text>
+<polygon points="577.9,438.3 586.4,446.8 577.9,455.3 569.4,446.8" fill="#666666" stroke="#ffffff" stroke-width="2"/>
+<text x="24.0" y="486.4" font-size="19" fill="#191919" font-weight="600">Understand a file: its declarations</text>
+<line x1="350.0" y1="492.1" x2="350.0" y2="534.1" stroke="#e7e7e7" stroke-width="1"/>
+<line x1="413.6" y1="492.1" x2="413.6" y2="534.1" stroke="#e7e7e7" stroke-width="1"/>
+<line x1="477.2" y1="492.1" x2="477.2" y2="534.1" stroke="#e7e7e7" stroke-width="1"/>
+<line x1="540.8" y1="492.1" x2="540.8" y2="534.1" stroke="#e7e7e7" stroke-width="1"/>
+<line x1="604.4" y1="492.1" x2="604.4" y2="534.1" stroke="#e7e7e7" stroke-width="1"/>
+<line x1="668.0" y1="492.1" x2="668.0" y2="534.1" stroke="#e7e7e7" stroke-width="1"/>
+<circle cx="32.0" cy="502.6" r="7.5" fill="#257de0" stroke="#ffffff" stroke-width="2"/>
+<text x="48.0" y="508.6" font-size="17" fill="#191919">bykit 4,446</text>
+<circle cx="518.4" cy="502.6" r="7.5" fill="#257de0" stroke="#ffffff" stroke-width="2"/>
+<rect x="25.0" y="516.6" width="14" height="14" fill="#f47230" stroke="#ffffff" stroke-width="2"/>
+<text x="48.0" y="529.6" font-size="17" fill="#191919">RTK 72,301</text>
+<rect x="588.4" y="516.6" width="14" height="14" fill="#f47230" stroke="#ffffff" stroke-width="2"/>
+<text x="24.0" y="563.1" font-size="19" fill="#191919" font-weight="600">Read scripts from package.json</text>
+<line x1="350.0" y1="568.8" x2="350.0" y2="610.8" stroke="#e7e7e7" stroke-width="1"/>
+<line x1="413.6" y1="568.8" x2="413.6" y2="610.8" stroke="#e7e7e7" stroke-width="1"/>
+<line x1="477.2" y1="568.8" x2="477.2" y2="610.8" stroke="#e7e7e7" stroke-width="1"/>
+<line x1="540.8" y1="568.8" x2="540.8" y2="610.8" stroke="#e7e7e7" stroke-width="1"/>
+<line x1="604.4" y1="568.8" x2="604.4" y2="610.8" stroke="#e7e7e7" stroke-width="1"/>
+<line x1="668.0" y1="568.8" x2="668.0" y2="610.8" stroke="#e7e7e7" stroke-width="1"/>
+<circle cx="32.0" cy="579.3" r="7.5" fill="#257de0" stroke="#ffffff" stroke-width="2"/>
+<text x="48.0" y="585.3" font-size="17" fill="#191919">bykit 65</text>
+<circle cx="401.7" cy="579.3" r="7.5" fill="#257de0" stroke="#ffffff" stroke-width="2"/>
+<rect x="25.0" y="593.3" width="14" height="14" fill="#f47230" stroke="#ffffff" stroke-width="2"/>
+<text x="48.0" y="606.3" font-size="17" fill="#191919">RTK 703</text>
+<rect x="460.5" y="593.3" width="14" height="14" fill="#f47230" stroke="#ffffff" stroke-width="2"/>
+<text x="24.0" y="639.9" font-size="19" fill="#191919" font-weight="600">What changed?</text>
+<line x1="350.0" y1="645.6" x2="350.0" y2="708.6" stroke="#e7e7e7" stroke-width="1"/>
+<line x1="413.6" y1="645.6" x2="413.6" y2="708.6" stroke="#e7e7e7" stroke-width="1"/>
+<line x1="477.2" y1="645.6" x2="477.2" y2="708.6" stroke="#e7e7e7" stroke-width="1"/>
+<line x1="540.8" y1="645.6" x2="540.8" y2="708.6" stroke="#e7e7e7" stroke-width="1"/>
+<line x1="604.4" y1="645.6" x2="604.4" y2="708.6" stroke="#e7e7e7" stroke-width="1"/>
+<line x1="668.0" y1="645.6" x2="668.0" y2="708.6" stroke="#e7e7e7" stroke-width="1"/>
+<circle cx="32.0" cy="656.1" r="7.5" fill="#257de0" stroke="#ffffff" stroke-width="2"/>
+<text x="48.0" y="662.1" font-size="17" fill="#191919">bykit 1,068</text>
+<circle cx="479.0" cy="656.1" r="7.5" fill="#257de0" stroke="#ffffff" stroke-width="2"/>
+<rect x="25.0" y="670.1" width="14" height="14" fill="#f47230" stroke="#ffffff" stroke-width="2"/>
+<text x="48.0" y="683.1" font-size="17" fill="#191919">RTK 706</text>
+<line x1="467.6" y1="677.1" x2="534.4" y2="677.1" stroke="#f47230" stroke-width="2" opacity="0.55"/>
+<rect x="527.4" y="670.1" width="14" height="14" fill="#f47230" stroke="#ffffff" stroke-width="2"/>
+<rect x="460.6" y="670.1" width="14" height="14" fill="#f47230" stroke="#ffffff" stroke-width="2"/>
+<polygon points="32.0,689.6 40.5,698.1 32.0,706.6 23.5,698.1" fill="#666666" stroke="#ffffff" stroke-width="2"/>
+<text x="48.0" y="704.1" font-size="17" fill="#191919">plain command 972</text>
+<polygon points="476.4,689.6 484.9,698.1 476.4,706.6 467.9,698.1" fill="#666666" stroke="#ffffff" stroke-width="2"/>
+<text x="24.0" y="740.6" font-size="17" fill="#666666" font-weight="600">Test runners and linters</text>
+<line x1="24.0" y1="747.6" x2="696.0" y2="747.6" stroke="#c2c2c2" stroke-width="1"/>
+<text x="24.0" y="771.6" font-size="19" fill="#191919" font-weight="600">Generic test output, not a known runner</text>
+<line x1="350.0" y1="777.3" x2="350.0" y2="840.3" stroke="#e7e7e7" stroke-width="1"/>
+<line x1="413.6" y1="777.3" x2="413.6" y2="840.3" stroke="#e7e7e7" stroke-width="1"/>
+<line x1="477.2" y1="777.3" x2="477.2" y2="840.3" stroke="#e7e7e7" stroke-width="1"/>
+<line x1="540.8" y1="777.3" x2="540.8" y2="840.3" stroke="#e7e7e7" stroke-width="1"/>
+<line x1="604.4" y1="777.3" x2="604.4" y2="840.3" stroke="#e7e7e7" stroke-width="1"/>
+<line x1="668.0" y1="777.3" x2="668.0" y2="840.3" stroke="#e7e7e7" stroke-width="1"/>
+<circle cx="32.0" cy="787.8" r="7.5" fill="#257de0" stroke="#ffffff" stroke-width="2"/>
+<text x="48.0" y="793.8" font-size="17" fill="#191919">bykit 747</text>
+<circle cx="469.1" cy="787.8" r="7.5" fill="#257de0" stroke="#ffffff" stroke-width="2"/>
+<text x="32.0" y="814.8" font-size="17" fill="#191919" text-anchor="middle">✕</text>
+<text x="48.0" y="814.8" font-size="17" fill="#191919">RTK: incomplete</text>
+<polygon points="32.0,821.3 40.5,829.8 32.0,838.3 23.5,829.8" fill="#666666" stroke="#ffffff" stroke-width="2"/>
+<text x="48.0" y="835.8" font-size="17" fill="#191919">plain command 108,043</text>
+<polygon points="606.5,821.3 615.0,829.8 606.5,838.3 598.0,829.8" fill="#666666" stroke="#ffffff" stroke-width="2"/>
+<text x="24.0" y="869.4" font-size="19" fill="#191919" font-weight="600">Real pytest suite</text>
+<line x1="350.0" y1="875.1" x2="350.0" y2="938.1" stroke="#e7e7e7" stroke-width="1"/>
+<line x1="413.6" y1="875.1" x2="413.6" y2="938.1" stroke="#e7e7e7" stroke-width="1"/>
+<line x1="477.2" y1="875.1" x2="477.2" y2="938.1" stroke="#e7e7e7" stroke-width="1"/>
+<line x1="540.8" y1="875.1" x2="540.8" y2="938.1" stroke="#e7e7e7" stroke-width="1"/>
+<line x1="604.4" y1="875.1" x2="604.4" y2="938.1" stroke="#e7e7e7" stroke-width="1"/>
+<line x1="668.0" y1="875.1" x2="668.0" y2="938.1" stroke="#e7e7e7" stroke-width="1"/>
+<circle cx="32.0" cy="885.6" r="7.5" fill="#257de0" stroke="#ffffff" stroke-width="2"/>
+<text x="48.0" y="891.6" font-size="17" fill="#191919">bykit 117</text>
+<circle cx="417.9" cy="885.6" r="7.5" fill="#257de0" stroke="#ffffff" stroke-width="2"/>
+<rect x="25.0" y="899.6" width="14" height="14" fill="#f47230" stroke="#ffffff" stroke-width="2"/>
+<text x="48.0" y="912.6" font-size="17" fill="#191919">RTK 194</text>
+<rect x="424.9" y="899.6" width="14" height="14" fill="#f47230" stroke="#ffffff" stroke-width="2"/>
+<polygon points="32.0,919.1 40.5,927.6 32.0,936.1 23.5,927.6" fill="#666666" stroke="#ffffff" stroke-width="2"/>
+<text x="48.0" y="933.6" font-size="17" fill="#191919">plain command 393</text>
+<polygon points="451.4,919.1 459.9,927.6 451.4,936.1 442.9,927.6" fill="#666666" stroke="#ffffff" stroke-width="2"/>
+<text x="24.0" y="967.1" font-size="19" fill="#191919" font-weight="600">Real cargo test suite</text>
+<line x1="350.0" y1="972.8" x2="350.0" y2="1035.8" stroke="#e7e7e7" stroke-width="1"/>
+<line x1="413.6" y1="972.8" x2="413.6" y2="1035.8" stroke="#e7e7e7" stroke-width="1"/>
+<line x1="477.2" y1="972.8" x2="477.2" y2="1035.8" stroke="#e7e7e7" stroke-width="1"/>
+<line x1="540.8" y1="972.8" x2="540.8" y2="1035.8" stroke="#e7e7e7" stroke-width="1"/>
+<line x1="604.4" y1="972.8" x2="604.4" y2="1035.8" stroke="#e7e7e7" stroke-width="1"/>
+<line x1="668.0" y1="972.8" x2="668.0" y2="1035.8" stroke="#e7e7e7" stroke-width="1"/>
+<circle cx="32.0" cy="983.3" r="7.5" fill="#257de0" stroke="#ffffff" stroke-width="2"/>
+<text x="48.0" y="989.3" font-size="17" fill="#191919">bykit 130</text>
+<circle cx="420.8" cy="983.3" r="7.5" fill="#257de0" stroke="#ffffff" stroke-width="2"/>
+<rect x="25.0" y="997.3" width="14" height="14" fill="#f47230" stroke="#ffffff" stroke-width="2"/>
+<text x="48.0" y="1010.3" font-size="17" fill="#191919">RTK 218</text>
+<rect x="428.1" y="997.3" width="14" height="14" fill="#f47230" stroke="#ffffff" stroke-width="2"/>
+<polygon points="32.0,1016.8 40.5,1025.3 32.0,1033.8 23.5,1025.3" fill="#666666" stroke="#ffffff" stroke-width="2"/>
+<text x="48.0" y="1031.3" font-size="17" fill="#191919">plain command 2,996</text>
+<polygon points="507.5,1016.8 516.0,1025.3 507.5,1033.8 499.0,1025.3" fill="#666666" stroke="#ffffff" stroke-width="2"/>
+<text x="24.0" y="1064.9" font-size="19" fill="#191919" font-weight="600">TypeScript: tsc</text>
+<line x1="350.0" y1="1070.6" x2="350.0" y2="1133.6" stroke="#e7e7e7" stroke-width="1"/>
+<line x1="413.6" y1="1070.6" x2="413.6" y2="1133.6" stroke="#e7e7e7" stroke-width="1"/>
+<line x1="477.2" y1="1070.6" x2="477.2" y2="1133.6" stroke="#e7e7e7" stroke-width="1"/>
+<line x1="540.8" y1="1070.6" x2="540.8" y2="1133.6" stroke="#e7e7e7" stroke-width="1"/>
+<line x1="604.4" y1="1070.6" x2="604.4" y2="1133.6" stroke="#e7e7e7" stroke-width="1"/>
+<line x1="668.0" y1="1070.6" x2="668.0" y2="1133.6" stroke="#e7e7e7" stroke-width="1"/>
+<circle cx="32.0" cy="1081.1" r="7.5" fill="#257de0" stroke="#ffffff" stroke-width="2"/>
+<text x="48.0" y="1087.1" font-size="17" fill="#191919">bykit 117</text>
+<circle cx="417.9" cy="1081.1" r="7.5" fill="#257de0" stroke="#ffffff" stroke-width="2"/>
+<rect x="25.0" y="1095.1" width="14" height="14" fill="#f47230" stroke="#ffffff" stroke-width="2"/>
+<text x="48.0" y="1108.1" font-size="17" fill="#191919">RTK 119</text>
+<rect x="411.4" y="1095.1" width="14" height="14" fill="#f47230" stroke="#ffffff" stroke-width="2"/>
+<polygon points="32.0,1114.6 40.5,1123.1 32.0,1131.6 23.5,1123.1" fill="#666666" stroke="#ffffff" stroke-width="2"/>
+<text x="48.0" y="1129.1" font-size="17" fill="#191919">plain command 82</text>
+<polygon points="408.1,1114.6 416.6,1123.1 408.1,1131.6 399.6,1123.1" fill="#666666" stroke="#ffffff" stroke-width="2"/>
+<text x="24.0" y="1162.6" font-size="19" fill="#191919" font-weight="600">ESLint</text>
+<line x1="350.0" y1="1168.3" x2="350.0" y2="1231.3" stroke="#e7e7e7" stroke-width="1"/>
+<line x1="413.6" y1="1168.3" x2="413.6" y2="1231.3" stroke="#e7e7e7" stroke-width="1"/>
+<line x1="477.2" y1="1168.3" x2="477.2" y2="1231.3" stroke="#e7e7e7" stroke-width="1"/>
+<line x1="540.8" y1="1168.3" x2="540.8" y2="1231.3" stroke="#e7e7e7" stroke-width="1"/>
+<line x1="604.4" y1="1168.3" x2="604.4" y2="1231.3" stroke="#e7e7e7" stroke-width="1"/>
+<line x1="668.0" y1="1168.3" x2="668.0" y2="1231.3" stroke="#e7e7e7" stroke-width="1"/>
+<circle cx="32.0" cy="1178.8" r="7.5" fill="#257de0" stroke="#ffffff" stroke-width="2"/>
+<text x="48.0" y="1184.8" font-size="17" fill="#191919">bykit 110</text>
+<circle cx="416.2" cy="1178.8" r="7.5" fill="#257de0" stroke="#ffffff" stroke-width="2"/>
+<rect x="25.0" y="1192.8" width="14" height="14" fill="#f47230" stroke="#ffffff" stroke-width="2"/>
+<text x="48.0" y="1205.8" font-size="17" fill="#191919">RTK 116</text>
+<rect x="410.7" y="1192.8" width="14" height="14" fill="#f47230" stroke="#ffffff" stroke-width="2"/>
+<polygon points="32.0,1212.3 40.5,1220.8 32.0,1229.3 23.5,1220.8" fill="#666666" stroke="#ffffff" stroke-width="2"/>
+<text x="48.0" y="1226.8" font-size="17" fill="#191919">plain command 126</text>
+<polygon points="420.0,1212.3 428.5,1220.8 420.0,1229.3 411.5,1220.8" fill="#666666" stroke="#ffffff" stroke-width="2"/>
+<text x="24.0" y="1260.4" font-size="19" fill="#191919" font-weight="600">Vitest</text>
+<line x1="350.0" y1="1266.1" x2="350.0" y2="1329.1" stroke="#e7e7e7" stroke-width="1"/>
+<line x1="413.6" y1="1266.1" x2="413.6" y2="1329.1" stroke="#e7e7e7" stroke-width="1"/>
+<line x1="477.2" y1="1266.1" x2="477.2" y2="1329.1" stroke="#e7e7e7" stroke-width="1"/>
+<line x1="540.8" y1="1266.1" x2="540.8" y2="1329.1" stroke="#e7e7e7" stroke-width="1"/>
+<line x1="604.4" y1="1266.1" x2="604.4" y2="1329.1" stroke="#e7e7e7" stroke-width="1"/>
+<line x1="668.0" y1="1266.1" x2="668.0" y2="1329.1" stroke="#e7e7e7" stroke-width="1"/>
+<circle cx="32.0" cy="1276.6" r="7.5" fill="#257de0" stroke="#ffffff" stroke-width="2"/>
+<text x="48.0" y="1282.6" font-size="17" fill="#191919">bykit 148</text>
+<circle cx="424.4" cy="1276.6" r="7.5" fill="#257de0" stroke="#ffffff" stroke-width="2"/>
+<text x="32.0" y="1303.6" font-size="17" fill="#191919" text-anchor="middle">✕</text>
+<text x="48.0" y="1303.6" font-size="17" fill="#191919">RTK: incomplete</text>
+<polygon points="32.0,1310.1 40.5,1318.6 32.0,1327.1 23.5,1318.6" fill="#666666" stroke="#ffffff" stroke-width="2"/>
+<text x="48.0" y="1324.6" font-size="17" fill="#191919">plain command 713</text>
+<polygon points="467.9,1310.1 476.4,1318.6 467.9,1327.1 459.4,1318.6" fill="#666666" stroke="#ffffff" stroke-width="2"/>
+<text x="24.0" y="1358.1" font-size="19" fill="#191919" font-weight="600">jest through npm test</text>
+<line x1="350.0" y1="1363.8" x2="350.0" y2="1426.8" stroke="#e7e7e7" stroke-width="1"/>
+<line x1="413.6" y1="1363.8" x2="413.6" y2="1426.8" stroke="#e7e7e7" stroke-width="1"/>
+<line x1="477.2" y1="1363.8" x2="477.2" y2="1426.8" stroke="#e7e7e7" stroke-width="1"/>
+<line x1="540.8" y1="1363.8" x2="540.8" y2="1426.8" stroke="#e7e7e7" stroke-width="1"/>
+<line x1="604.4" y1="1363.8" x2="604.4" y2="1426.8" stroke="#e7e7e7" stroke-width="1"/>
+<line x1="668.0" y1="1363.8" x2="668.0" y2="1426.8" stroke="#e7e7e7" stroke-width="1"/>
+<circle cx="32.0" cy="1374.3" r="7.5" fill="#257de0" stroke="#ffffff" stroke-width="2"/>
+<text x="48.0" y="1380.3" font-size="17" fill="#191919">bykit 155</text>
+<circle cx="425.7" cy="1374.3" r="7.5" fill="#257de0" stroke="#ffffff" stroke-width="2"/>
+<rect x="25.0" y="1388.3" width="14" height="14" fill="#f47230" stroke="#ffffff" stroke-width="2"/>
+<text x="48.0" y="1401.3" font-size="17" fill="#191919">RTK 555</text>
+<line x1="460.9" y1="1395.3" x2="484.6" y2="1395.3" stroke="#f47230" stroke-width="2" opacity="0.55"/>
+<rect x="477.6" y="1388.3" width="14" height="14" fill="#f47230" stroke="#ffffff" stroke-width="2"/>
+<rect x="453.9" y="1388.3" width="14" height="14" fill="#f47230" stroke="#ffffff" stroke-width="2"/>
+<polygon points="32.0,1407.8 40.5,1416.3 32.0,1424.8 23.5,1416.3" fill="#666666" stroke="#ffffff" stroke-width="2"/>
+<text x="48.0" y="1422.3" font-size="17" fill="#191919">plain command 565</text>
+<polygon points="461.4,1407.8 469.9,1416.3 461.4,1424.8 452.9,1416.3" fill="#666666" stroke="#ffffff" stroke-width="2"/>
+<text x="24.0" y="1458.8" font-size="17" fill="#666666" font-weight="600">Browser tasks</text>
+<line x1="24.0" y1="1465.8" x2="696.0" y2="1465.8" stroke="#c2c2c2" stroke-width="1"/>
+<text x="24.0" y="1489.9" font-size="19" fill="#191919" font-weight="600">Screenshot one element: 2 themes × 2 widths</text>
+<line x1="350.0" y1="1495.6" x2="350.0" y2="1537.6" stroke="#e7e7e7" stroke-width="1"/>
+<line x1="413.6" y1="1495.6" x2="413.6" y2="1537.6" stroke="#e7e7e7" stroke-width="1"/>
+<line x1="477.2" y1="1495.6" x2="477.2" y2="1537.6" stroke="#e7e7e7" stroke-width="1"/>
+<line x1="540.8" y1="1495.6" x2="540.8" y2="1537.6" stroke="#e7e7e7" stroke-width="1"/>
+<line x1="604.4" y1="1495.6" x2="604.4" y2="1537.6" stroke="#e7e7e7" stroke-width="1"/>
+<line x1="668.0" y1="1495.6" x2="668.0" y2="1537.6" stroke="#e7e7e7" stroke-width="1"/>
+<circle cx="32.0" cy="1506.1" r="7.5" fill="#257de0" stroke="#ffffff" stroke-width="2"/>
+<text x="48.0" y="1512.1" font-size="17" fill="#191919">bykit 174</text>
+<circle cx="428.9" cy="1506.1" r="7.5" fill="#257de0" stroke="#ffffff" stroke-width="2"/>
+<polygon points="32.0,1518.6 40.5,1533.6 23.5,1533.6" fill="#00b894" stroke="#ffffff" stroke-width="2"/>
+<text x="48.0" y="1533.1" font-size="17" fill="#191919">agent-browser 253</text>
+<line x1="439.2" y1="1527.1" x2="439.9" y2="1527.1" stroke="#00b894" stroke-width="2" opacity="0.55"/>
+<polygon points="439.9,1518.6 448.4,1533.6 431.4,1533.6" fill="#00b894" stroke="#ffffff" stroke-width="2"/>
+<polygon points="439.2,1518.6 447.7,1533.6 430.7,1533.6" fill="#00b894" stroke="#ffffff" stroke-width="2"/>
+<text x="24.0" y="1566.6" font-size="19" fill="#191919" font-weight="600">Probe a page: click, text, console errors</text>
+<line x1="350.0" y1="1572.3" x2="350.0" y2="1614.3" stroke="#e7e7e7" stroke-width="1"/>
+<line x1="413.6" y1="1572.3" x2="413.6" y2="1614.3" stroke="#e7e7e7" stroke-width="1"/>
+<line x1="477.2" y1="1572.3" x2="477.2" y2="1614.3" stroke="#e7e7e7" stroke-width="1"/>
+<line x1="540.8" y1="1572.3" x2="540.8" y2="1614.3" stroke="#e7e7e7" stroke-width="1"/>
+<line x1="604.4" y1="1572.3" x2="604.4" y2="1614.3" stroke="#e7e7e7" stroke-width="1"/>
+<line x1="668.0" y1="1572.3" x2="668.0" y2="1614.3" stroke="#e7e7e7" stroke-width="1"/>
+<circle cx="32.0" cy="1582.8" r="7.5" fill="#257de0" stroke="#ffffff" stroke-width="2"/>
+<text x="48.0" y="1588.8" font-size="17" fill="#191919">bykit 90</text>
+<line x1="410.7" y1="1582.8" x2="416.2" y2="1582.8" stroke="#257de0" stroke-width="2" opacity="0.55"/>
+<circle cx="416.2" cy="1582.8" r="7.5" fill="#257de0" stroke="#ffffff" stroke-width="2"/>
+<circle cx="410.7" cy="1582.8" r="7.5" fill="#257de0" stroke="#ffffff" stroke-width="2"/>
+<polygon points="32.0,1595.3 40.5,1610.3 23.5,1610.3" fill="#00b894" stroke="#ffffff" stroke-width="2"/>
+<text x="48.0" y="1609.8" font-size="17" fill="#191919">agent-browser 88</text>
+<line x1="410.1" y1="1603.8" x2="410.4" y2="1603.8" stroke="#00b894" stroke-width="2" opacity="0.55"/>
+<polygon points="410.4,1595.3 418.9,1610.3 401.9,1610.3" fill="#00b894" stroke="#ffffff" stroke-width="2"/>
+<polygon points="410.1,1595.3 418.6,1610.3 401.6,1610.3" fill="#00b894" stroke="#ffffff" stroke-width="2"/>
+<text x="24.0" y="1643.4" font-size="19" fill="#191919" font-weight="600">Network: page requests and failures</text>
+<line x1="350.0" y1="1649.1" x2="350.0" y2="1691.1" stroke="#e7e7e7" stroke-width="1"/>
+<line x1="413.6" y1="1649.1" x2="413.6" y2="1691.1" stroke="#e7e7e7" stroke-width="1"/>
+<line x1="477.2" y1="1649.1" x2="477.2" y2="1691.1" stroke="#e7e7e7" stroke-width="1"/>
+<line x1="540.8" y1="1649.1" x2="540.8" y2="1691.1" stroke="#e7e7e7" stroke-width="1"/>
+<line x1="604.4" y1="1649.1" x2="604.4" y2="1691.1" stroke="#e7e7e7" stroke-width="1"/>
+<line x1="668.0" y1="1649.1" x2="668.0" y2="1691.1" stroke="#e7e7e7" stroke-width="1"/>
+<circle cx="32.0" cy="1659.6" r="7.5" fill="#257de0" stroke="#ffffff" stroke-width="2"/>
+<text x="48.0" y="1665.6" font-size="17" fill="#191919">bykit 168</text>
+<circle cx="427.9" cy="1659.6" r="7.5" fill="#257de0" stroke="#ffffff" stroke-width="2"/>
+<polygon points="32.0,1672.1 40.5,1687.1 23.5,1687.1" fill="#00b894" stroke="#ffffff" stroke-width="2"/>
+<text x="48.0" y="1686.6" font-size="17" fill="#191919">agent-browser 188</text>
+<line x1="431.0" y1="1680.6" x2="431.6" y2="1680.6" stroke="#00b894" stroke-width="2" opacity="0.55"/>
+<polygon points="431.6,1672.1 440.1,1687.1 423.1,1687.1" fill="#00b894" stroke="#ffffff" stroke-width="2"/>
+<polygon points="431.0,1672.1 439.5,1687.1 422.5,1687.1" fill="#00b894" stroke="#ffffff" stroke-width="2"/>
+<text x="24.0" y="1720.1" font-size="19" fill="#191919" font-weight="600">Accessibility tree of the whole page</text>
+<line x1="350.0" y1="1725.8" x2="350.0" y2="1767.8" stroke="#e7e7e7" stroke-width="1"/>
+<line x1="413.6" y1="1725.8" x2="413.6" y2="1767.8" stroke="#e7e7e7" stroke-width="1"/>
+<line x1="477.2" y1="1725.8" x2="477.2" y2="1767.8" stroke="#e7e7e7" stroke-width="1"/>
+<line x1="540.8" y1="1725.8" x2="540.8" y2="1767.8" stroke="#e7e7e7" stroke-width="1"/>
+<line x1="604.4" y1="1725.8" x2="604.4" y2="1767.8" stroke="#e7e7e7" stroke-width="1"/>
+<line x1="668.0" y1="1725.8" x2="668.0" y2="1767.8" stroke="#e7e7e7" stroke-width="1"/>
+<circle cx="32.0" cy="1736.3" r="7.5" fill="#257de0" stroke="#ffffff" stroke-width="2"/>
+<text x="48.0" y="1742.3" font-size="17" fill="#191919">bykit 148</text>
+<circle cx="424.4" cy="1736.3" r="7.5" fill="#257de0" stroke="#ffffff" stroke-width="2"/>
+<polygon points="32.0,1748.8 40.5,1763.8 23.5,1763.8" fill="#00b894" stroke="#ffffff" stroke-width="2"/>
+<text x="48.0" y="1763.3" font-size="17" fill="#191919">agent-browser 178</text>
+<line x1="429.5" y1="1757.3" x2="429.8" y2="1757.3" stroke="#00b894" stroke-width="2" opacity="0.55"/>
+<polygon points="429.8,1748.8 438.3,1763.8 421.3,1763.8" fill="#00b894" stroke="#ffffff" stroke-width="2"/>
+<polygon points="429.5,1748.8 438.0,1763.8 421.0,1763.8" fill="#00b894" stroke="#ffffff" stroke-width="2"/>
+<text x="24.0" y="1796.9" font-size="19" fill="#191919" font-weight="600">Accessibility tree of one form</text>
+<line x1="350.0" y1="1802.6" x2="350.0" y2="1844.6" stroke="#e7e7e7" stroke-width="1"/>
+<line x1="413.6" y1="1802.6" x2="413.6" y2="1844.6" stroke="#e7e7e7" stroke-width="1"/>
+<line x1="477.2" y1="1802.6" x2="477.2" y2="1844.6" stroke="#e7e7e7" stroke-width="1"/>
+<line x1="540.8" y1="1802.6" x2="540.8" y2="1844.6" stroke="#e7e7e7" stroke-width="1"/>
+<line x1="604.4" y1="1802.6" x2="604.4" y2="1844.6" stroke="#e7e7e7" stroke-width="1"/>
+<line x1="668.0" y1="1802.6" x2="668.0" y2="1844.6" stroke="#e7e7e7" stroke-width="1"/>
+<circle cx="32.0" cy="1813.1" r="7.5" fill="#257de0" stroke="#ffffff" stroke-width="2"/>
+<text x="48.0" y="1819.1" font-size="17" fill="#191919">bykit 113</text>
+<circle cx="417.0" cy="1813.1" r="7.5" fill="#257de0" stroke="#ffffff" stroke-width="2"/>
+<polygon points="32.0,1825.6 40.5,1840.6 23.5,1840.6" fill="#00b894" stroke="#ffffff" stroke-width="2"/>
+<text x="48.0" y="1840.1" font-size="17" fill="#191919">agent-browser 131</text>
+<line x1="421.1" y1="1834.1" x2="421.3" y2="1834.1" stroke="#00b894" stroke-width="2" opacity="0.55"/>
+<polygon points="421.3,1825.6 429.8,1840.6 412.8,1840.6" fill="#00b894" stroke="#ffffff" stroke-width="2"/>
+<polygon points="421.1,1825.6 429.6,1840.6 412.6,1840.6" fill="#00b894" stroke="#ffffff" stroke-width="2"/>
+<text x="350.0" y="1873.6" font-size="17" fill="#666666" text-anchor="middle">10</text>
+<text x="477.2" y="1873.6" font-size="17" fill="#666666" text-anchor="middle">1,000</text>
+<text x="604.4" y="1873.6" font-size="17" fill="#666666" text-anchor="middle">100,000</text>
+<line x1="24.0" y1="1885.6" x2="696.0" y2="1885.6" stroke="#e7e7e7" stroke-width="1"/>
+<text x="24.0" y="1907.9" font-size="17" fill="#666666">bykit 0.3.0 · Debian GNU/Linux 13 (trixie) · x86_64 · commit 6ddb747 +</text>
+<text x="24.0" y="1930.4" font-size="17" fill="#666666">uncommitted changes. Source: compare-rivals-linux-docker.json, large</text>
+<text x="24.0" y="1952.8" font-size="17" fill="#666666">workspace.</text>
+<text x="24.0" y="1980.2" font-size="17" fill="#666666">Tokens: what the agent types (command or script) plus what it reads back,</text>
+<text x="24.0" y="2002.7" font-size="17" fill="#666666">as counted by the benchmark.</text>
+<text x="24.0" y="2030.1" font-size="17" fill="#666666">Marks: every complete answer. Numbers: bykit's arm marked “base” in</text>
+<text x="24.0" y="2052.6" font-size="17" fill="#666666">the reports, and the lowest arm of each other tool.</text>
+<text x="24.0" y="2080.0" font-size="17" fill="#666666">Every task with results is shown. Arms that failed the correctness check or</text>
+<text x="24.0" y="2102.4" font-size="17" fill="#666666">did not finish, so not drawn: 2 bykit, 11 RTK, 1 agent-browser.</text>
+</svg>

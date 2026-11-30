@@ -1,0 +1,152 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="720" height="1188" viewBox="0 0 720 1188" role="img" aria-labelledby="t d" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI','Noto Sans',Helvetica,Arial,sans-serif">
+<title id="t">Time per call: old bykit and new bykit</title>
+<desc id="d">Time per call: old bykit and new bykit. Linux x86_64 in Docker (WSL2 VM on a Windows 11 host), not bare metal. Compare arms within this table only, never with the Windows rows. Dots with ranges, in percent of the old version&#x27;s median. Old is bykit 0.2.5, new is bykit 0.3.0. Of 6 scenarios, new was faster in 0, slower in 0, and had no clear difference in 6 (the 95% interval of the difference includes 0). diff (60 changed files, large workspace): old 13.3 ms, new 18.0 ms, new − old: +1.0 ms (95% interval −0.034 to +4.8): no clear difference. find useTranslation --all (large workspace): old 16.8 ms, new 17.5 ms, new − old: +1.1 ms (95% interval −0.2 to +2.0): no clear difference. page URL (cold: one browser per call): old 332 ms, new 332 ms, new − old: −6.3 ms (95% interval −16.7 to +4.9): no clear difference. shot URL (cold: one browser per call): old 385 ms, new 379 ms, new − old: −6.5 ms (95% interval −14.3 to +11.7): no clear difference. page --session, warm, no --click: old 13.0 ms, new 13.0 ms, new − old: +0.2 ms (95% interval −0.9 to +1.0): no clear difference. page --session, warm, with --click: old 71.1 ms, new 71.2 ms, new − old: −0.0025 ms (95% interval −1.0 to +1.0): no clear difference.</desc>
+<rect x="0.5" y="0.5" width="719" height="1187" rx="10" fill="#0d1117" stroke="#30363d"/>
+<text x="24.0" y="48.7" font-size="26" fill="#efefef" font-weight="600">Time per call: old bykit and new bykit</text>
+<text x="24.0" y="78.9" font-size="18" fill="#efefef" font-weight="600">Linux x86_64 in Docker (WSL2 VM on a Windows 11 host), not</text>
+<text x="24.0" y="102.6" font-size="18" fill="#efefef" font-weight="600">bare metal. Compare arms within this table only, never with the</text>
+<text x="24.0" y="126.4" font-size="18" fill="#efefef" font-weight="600">Windows rows.</text>
+<text x="24.0" y="156.1" font-size="18" fill="#9c9c9c">Old is bykit 0.2.5, new is bykit 0.3.0. Of 6 scenarios, new was faster</text>
+<text x="24.0" y="179.9" font-size="18" fill="#9c9c9c">in 0, slower in 0, and had no clear difference in 6 (the 95% interval of</text>
+<text x="24.0" y="203.7" font-size="18" fill="#9c9c9c">the difference includes 0).</text>
+<text x="24.0" y="233.4" font-size="18" fill="#9c9c9c">Time as a percentage of the old version's median (100%). Linear</text>
+<text x="24.0" y="257.2" font-size="18" fill="#9c9c9c">scale. Further left is faster.</text>
+<circle cx="34.0" cy="290.6" r="6" fill="#0d1117" stroke="#338ced" stroke-width="3"/>
+<text x="50.0" y="296.6" font-size="18" fill="#efefef">old median</text>
+<circle cx="180.4" cy="290.6" r="7.5" fill="#338ced" stroke="#0d1117" stroke-width="2"/>
+<text x="196.4" y="296.6" font-size="18" fill="#efefef">new median</text>
+<line x1="24.0" y1="316.6" x2="44.0" y2="316.6" stroke="#338ced" stroke-width="2"/>
+<line x1="29.0" y1="316.6" x2="39.0" y2="316.6" stroke="#338ced" stroke-width="8" opacity="0.5"/>
+<text x="50.0" y="322.6" font-size="18" fill="#efefef">thick: middle half of the runs; thin: fastest run to 90th percentile</text>
+<text x="350.0" y="362.6" font-size="17" fill="#9c9c9c" text-anchor="middle">80%</text>
+<text x="429.5" y="362.6" font-size="17" fill="#9c9c9c" text-anchor="middle">100%</text>
+<text x="509.0" y="362.6" font-size="17" fill="#9c9c9c" text-anchor="middle">120%</text>
+<text x="588.5" y="362.6" font-size="17" fill="#9c9c9c" text-anchor="middle">140%</text>
+<text x="668.0" y="362.6" font-size="17" fill="#9c9c9c" text-anchor="middle">160%</text>
+<text x="696.0" y="400.0" font-size="18" fill="#efefef" text-anchor="end">no clear difference</text>
+<text x="24.0" y="400.0" font-size="19" fill="#efefef" font-weight="600">diff (60 changed files, large workspace)</text>
+<line x1="350.0" y1="405.7" x2="350.0" y2="447.7" stroke="#303030" stroke-width="1"/>
+<line x1="429.5" y1="405.7" x2="429.5" y2="447.7" stroke="#303030" stroke-width="1"/>
+<line x1="509.0" y1="405.7" x2="509.0" y2="447.7" stroke="#303030" stroke-width="1"/>
+<line x1="588.5" y1="405.7" x2="588.5" y2="447.7" stroke="#303030" stroke-width="1"/>
+<line x1="668.0" y1="405.7" x2="668.0" y2="447.7" stroke="#303030" stroke-width="1"/>
+<line x1="429.5" y1="405.7" x2="429.5" y2="447.7" stroke="#9c9c9c" stroke-width="1.5"/>
+<text x="48.0" y="422.2" font-size="17" fill="#efefef">old 13.3 ms</text>
+<circle cx="32.0" cy="416.2" r="6" fill="#0d1117" stroke="#338ced" stroke-width="3"/>
+<line x1="410.2" y1="416.2" x2="607.4" y2="416.2" stroke="#338ced" stroke-width="2"/>
+<line x1="423.8" y1="416.2" x2="588.6" y2="416.2" stroke="#338ced" stroke-width="8" opacity="0.5"/>
+<circle cx="429.5" cy="416.2" r="6" fill="#0d1117" stroke="#338ced" stroke-width="3"/>
+<text x="48.0" y="443.2" font-size="17" fill="#efefef">new 18.0 ms</text>
+<circle cx="32.0" cy="437.2" r="7.5" fill="#338ced" stroke="#0d1117" stroke-width="2"/>
+<line x1="411.1" y1="437.2" x2="611.3" y2="437.2" stroke="#338ced" stroke-width="2"/>
+<line x1="427.2" y1="437.2" x2="590.1" y2="437.2" stroke="#338ced" stroke-width="8" opacity="0.5"/>
+<circle cx="568.4" cy="437.2" r="7.5" fill="#338ced" stroke="#0d1117" stroke-width="2"/>
+<text x="24.0" y="465.0" font-size="17" fill="#9c9c9c">new − old: +1.0 ms (95% interval −0.034 to +4.8)</text>
+<text x="696.0" y="501.5" font-size="18" fill="#efefef" text-anchor="end">no clear difference</text>
+<text x="24.0" y="501.5" font-size="19" fill="#efefef" font-weight="600">find useTranslation --all (large workspace)</text>
+<line x1="350.0" y1="507.2" x2="350.0" y2="549.2" stroke="#303030" stroke-width="1"/>
+<line x1="429.5" y1="507.2" x2="429.5" y2="549.2" stroke="#303030" stroke-width="1"/>
+<line x1="509.0" y1="507.2" x2="509.0" y2="549.2" stroke="#303030" stroke-width="1"/>
+<line x1="588.5" y1="507.2" x2="588.5" y2="549.2" stroke="#303030" stroke-width="1"/>
+<line x1="668.0" y1="507.2" x2="668.0" y2="549.2" stroke="#303030" stroke-width="1"/>
+<line x1="429.5" y1="507.2" x2="429.5" y2="549.2" stroke="#9c9c9c" stroke-width="1.5"/>
+<text x="48.0" y="523.7" font-size="17" fill="#efefef">old 16.8 ms</text>
+<circle cx="32.0" cy="517.7" r="6" fill="#0d1117" stroke="#338ced" stroke-width="3"/>
+<line x1="359.5" y1="517.7" x2="464.4" y2="517.7" stroke="#338ced" stroke-width="2"/>
+<line x1="409.8" y1="517.7" x2="452.5" y2="517.7" stroke="#338ced" stroke-width="8" opacity="0.5"/>
+<circle cx="429.5" cy="517.7" r="6" fill="#0d1117" stroke="#338ced" stroke-width="3"/>
+<text x="48.0" y="544.7" font-size="17" fill="#efefef">new 17.5 ms</text>
+<circle cx="32.0" cy="538.7" r="7.5" fill="#338ced" stroke="#0d1117" stroke-width="2"/>
+<line x1="404.2" y1="538.7" x2="487.4" y2="538.7" stroke="#338ced" stroke-width="2"/>
+<line x1="424.7" y1="538.7" x2="472.0" y2="538.7" stroke="#338ced" stroke-width="8" opacity="0.5"/>
+<circle cx="446.9" cy="538.7" r="7.5" fill="#338ced" stroke="#0d1117" stroke-width="2"/>
+<text x="24.0" y="566.5" font-size="17" fill="#9c9c9c">new − old: +1.1 ms (95% interval −0.2 to +2.0)</text>
+<text x="696.0" y="603.0" font-size="18" fill="#efefef" text-anchor="end">no clear difference</text>
+<text x="24.0" y="603.0" font-size="19" fill="#efefef" font-weight="600">page URL (cold: one browser per call)</text>
+<line x1="350.0" y1="608.7" x2="350.0" y2="650.7" stroke="#303030" stroke-width="1"/>
+<line x1="429.5" y1="608.7" x2="429.5" y2="650.7" stroke="#303030" stroke-width="1"/>
+<line x1="509.0" y1="608.7" x2="509.0" y2="650.7" stroke="#303030" stroke-width="1"/>
+<line x1="588.5" y1="608.7" x2="588.5" y2="650.7" stroke="#303030" stroke-width="1"/>
+<line x1="668.0" y1="608.7" x2="668.0" y2="650.7" stroke="#303030" stroke-width="1"/>
+<line x1="429.5" y1="608.7" x2="429.5" y2="650.7" stroke="#9c9c9c" stroke-width="1.5"/>
+<text x="48.0" y="625.2" font-size="17" fill="#efefef">old 332 ms</text>
+<circle cx="32.0" cy="619.2" r="6" fill="#0d1117" stroke="#338ced" stroke-width="3"/>
+<line x1="402.9" y1="619.2" x2="467.6" y2="619.2" stroke="#338ced" stroke-width="2"/>
+<line x1="419.0" y1="619.2" x2="443.5" y2="619.2" stroke="#338ced" stroke-width="8" opacity="0.5"/>
+<circle cx="429.5" cy="619.2" r="6" fill="#0d1117" stroke="#338ced" stroke-width="3"/>
+<text x="48.0" y="646.2" font-size="17" fill="#efefef">new 332 ms</text>
+<circle cx="32.0" cy="640.2" r="7.5" fill="#338ced" stroke="#0d1117" stroke-width="2"/>
+<line x1="397.6" y1="640.2" x2="455.9" y2="640.2" stroke="#338ced" stroke-width="2"/>
+<line x1="414.7" y1="640.2" x2="447.5" y2="640.2" stroke="#338ced" stroke-width="8" opacity="0.5"/>
+<circle cx="428.8" cy="640.2" r="7.5" fill="#338ced" stroke="#0d1117" stroke-width="2"/>
+<text x="24.0" y="668.0" font-size="17" fill="#9c9c9c">new − old: −6.3 ms (95% interval −16.7 to +4.9)</text>
+<text x="696.0" y="704.5" font-size="18" fill="#efefef" text-anchor="end">no clear difference</text>
+<text x="24.0" y="704.5" font-size="19" fill="#efefef" font-weight="600">shot URL (cold: one browser per call)</text>
+<line x1="350.0" y1="710.2" x2="350.0" y2="752.2" stroke="#303030" stroke-width="1"/>
+<line x1="429.5" y1="710.2" x2="429.5" y2="752.2" stroke="#303030" stroke-width="1"/>
+<line x1="509.0" y1="710.2" x2="509.0" y2="752.2" stroke="#303030" stroke-width="1"/>
+<line x1="588.5" y1="710.2" x2="588.5" y2="752.2" stroke="#303030" stroke-width="1"/>
+<line x1="668.0" y1="710.2" x2="668.0" y2="752.2" stroke="#303030" stroke-width="1"/>
+<line x1="429.5" y1="710.2" x2="429.5" y2="752.2" stroke="#9c9c9c" stroke-width="1.5"/>
+<text x="48.0" y="726.7" font-size="17" fill="#efefef">old 385 ms</text>
+<circle cx="32.0" cy="720.7" r="6" fill="#0d1117" stroke="#338ced" stroke-width="3"/>
+<line x1="388.6" y1="720.7" x2="448.6" y2="720.7" stroke="#338ced" stroke-width="2"/>
+<line x1="411.5" y1="720.7" x2="444.3" y2="720.7" stroke="#338ced" stroke-width="8" opacity="0.5"/>
+<circle cx="429.5" cy="720.7" r="6" fill="#0d1117" stroke="#338ced" stroke-width="3"/>
+<text x="48.0" y="747.7" font-size="17" fill="#efefef">new 379 ms</text>
+<circle cx="32.0" cy="741.7" r="7.5" fill="#338ced" stroke="#0d1117" stroke-width="2"/>
+<line x1="382.9" y1="741.7" x2="454.7" y2="741.7" stroke="#338ced" stroke-width="2"/>
+<line x1="407.8" y1="741.7" x2="438.3" y2="741.7" stroke="#338ced" stroke-width="8" opacity="0.5"/>
+<circle cx="423.1" cy="741.7" r="7.5" fill="#338ced" stroke="#0d1117" stroke-width="2"/>
+<text x="24.0" y="769.6" font-size="17" fill="#9c9c9c">new − old: −6.5 ms (95% interval −14.3 to +11.7)</text>
+<text x="696.0" y="806.0" font-size="18" fill="#efefef" text-anchor="end">no clear difference</text>
+<text x="24.0" y="806.0" font-size="19" fill="#efefef" font-weight="600">page --session, warm, no --click</text>
+<line x1="350.0" y1="811.7" x2="350.0" y2="853.7" stroke="#303030" stroke-width="1"/>
+<line x1="429.5" y1="811.7" x2="429.5" y2="853.7" stroke="#303030" stroke-width="1"/>
+<line x1="509.0" y1="811.7" x2="509.0" y2="853.7" stroke="#303030" stroke-width="1"/>
+<line x1="588.5" y1="811.7" x2="588.5" y2="853.7" stroke="#303030" stroke-width="1"/>
+<line x1="668.0" y1="811.7" x2="668.0" y2="853.7" stroke="#303030" stroke-width="1"/>
+<line x1="429.5" y1="811.7" x2="429.5" y2="853.7" stroke="#9c9c9c" stroke-width="1.5"/>
+<text x="48.0" y="828.2" font-size="17" fill="#efefef">old 13.0 ms</text>
+<circle cx="32.0" cy="822.2" r="6" fill="#0d1117" stroke="#338ced" stroke-width="3"/>
+<line x1="358.8" y1="822.2" x2="476.4" y2="822.2" stroke="#338ced" stroke-width="2"/>
+<line x1="389.0" y1="822.2" x2="465.2" y2="822.2" stroke="#338ced" stroke-width="8" opacity="0.5"/>
+<circle cx="429.5" cy="822.2" r="6" fill="#0d1117" stroke="#338ced" stroke-width="3"/>
+<text x="48.0" y="849.2" font-size="17" fill="#efefef">new 13.0 ms</text>
+<circle cx="32.0" cy="843.2" r="7.5" fill="#338ced" stroke="#0d1117" stroke-width="2"/>
+<line x1="360.7" y1="843.2" x2="476.0" y2="843.2" stroke="#338ced" stroke-width="2"/>
+<line x1="399.7" y1="843.2" x2="449.4" y2="843.2" stroke="#338ced" stroke-width="8" opacity="0.5"/>
+<circle cx="430.7" cy="843.2" r="7.5" fill="#338ced" stroke="#0d1117" stroke-width="2"/>
+<text x="24.0" y="871.1" font-size="17" fill="#9c9c9c">new − old: +0.2 ms (95% interval −0.9 to +1.0)</text>
+<text x="696.0" y="907.6" font-size="18" fill="#efefef" text-anchor="end">no clear difference</text>
+<text x="24.0" y="907.6" font-size="19" fill="#efefef" font-weight="600">page --session, warm, with --click</text>
+<line x1="350.0" y1="913.3" x2="350.0" y2="955.3" stroke="#303030" stroke-width="1"/>
+<line x1="429.5" y1="913.3" x2="429.5" y2="955.3" stroke="#303030" stroke-width="1"/>
+<line x1="509.0" y1="913.3" x2="509.0" y2="955.3" stroke="#303030" stroke-width="1"/>
+<line x1="588.5" y1="913.3" x2="588.5" y2="955.3" stroke="#303030" stroke-width="1"/>
+<line x1="668.0" y1="913.3" x2="668.0" y2="955.3" stroke="#303030" stroke-width="1"/>
+<line x1="429.5" y1="913.3" x2="429.5" y2="955.3" stroke="#9c9c9c" stroke-width="1.5"/>
+<text x="48.0" y="929.8" font-size="17" fill="#efefef">old 71.1 ms</text>
+<circle cx="32.0" cy="923.8" r="6" fill="#0d1117" stroke="#338ced" stroke-width="3"/>
+<line x1="411.9" y1="923.8" x2="436.0" y2="923.8" stroke="#338ced" stroke-width="2"/>
+<line x1="414.4" y1="923.8" x2="433.8" y2="923.8" stroke="#338ced" stroke-width="8" opacity="0.5"/>
+<circle cx="429.5" cy="923.8" r="6" fill="#0d1117" stroke="#338ced" stroke-width="3"/>
+<text x="48.0" y="950.8" font-size="17" fill="#efefef">new 71.2 ms</text>
+<circle cx="32.0" cy="944.8" r="7.5" fill="#338ced" stroke="#0d1117" stroke-width="2"/>
+<line x1="410.2" y1="944.8" x2="434.7" y2="944.8" stroke="#338ced" stroke-width="2"/>
+<line x1="412.3" y1="944.8" x2="433.7" y2="944.8" stroke="#338ced" stroke-width="8" opacity="0.5"/>
+<circle cx="430.4" cy="944.8" r="7.5" fill="#338ced" stroke="#0d1117" stroke-width="2"/>
+<text x="24.0" y="972.6" font-size="17" fill="#9c9c9c">new − old: −0.0025 ms (95% interval −1.0 to +1.0)</text>
+<text x="350.0" y="1001.7" font-size="17" fill="#9c9c9c" text-anchor="middle">80%</text>
+<text x="429.5" y="1001.7" font-size="17" fill="#9c9c9c" text-anchor="middle">100%</text>
+<text x="509.0" y="1001.7" font-size="17" fill="#9c9c9c" text-anchor="middle">120%</text>
+<text x="588.5" y="1001.7" font-size="17" fill="#9c9c9c" text-anchor="middle">140%</text>
+<text x="668.0" y="1001.7" font-size="17" fill="#9c9c9c" text-anchor="middle">160%</text>
+<line x1="24.0" y1="1013.7" x2="696.0" y2="1013.7" stroke="#303030" stroke-width="1"/>
+<text x="24.0" y="1036.0" font-size="17" fill="#9c9c9c">Old: bykit 0.2.5, new: bykit 0.3.0 · Debian GNU/Linux 13 (trixie) · x86_64 ·</text>
+<text x="24.0" y="1058.5" font-size="17" fill="#9c9c9c">commit 6ddb747 + uncommitted changes.</text>
+<text x="24.0" y="1085.9" font-size="17" fill="#9c9c9c">Time: 30 timed runs per version, taking turns. The difference is the</text>
+<text x="24.0" y="1108.4" font-size="17" fill="#9c9c9c">median of the differences per round. Source: ab-linux-docker.json,</text>
+<text x="24.0" y="1130.8" font-size="17" fill="#9c9c9c">workspace for diff and find: large.</text>
+<text x="24.0" y="1158.2" font-size="17" fill="#9c9c9c">Every scenario is shown.</text>
+</svg>
