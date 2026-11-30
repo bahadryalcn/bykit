@@ -143,8 +143,7 @@ impl Server {
             "X-Content-Type-Options: nosniff",
             "Cross-Origin-Resource-Policy: same-site",
         ] {
-            let line = format!("\r\n{line}\r\n");
-            assert!(head.contains(&line), "{target}: {head}");
+            assert!(head.lines().any(|found| found == line), "{target}: {head}");
         }
         assert!(
             head.contains("\r\nContent-Type: text/html; charset=utf-8\r\n"),
