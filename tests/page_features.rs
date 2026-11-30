@@ -1178,7 +1178,33 @@ fn opening_the_current_url_with_a_fragment_loads_it_again() {
     guard.finish();
 }
 
-/// Crash the page of `target` through the session browser's own DevTools port.
+/// The names and states of the browser's processes and of those that handle a crash, and
+/// the kernel's settings for it. Only Linux has these files.
+fn crash_processes() -> String {
+    let mut found = Vec::new();
+    for name in ["core_pattern", "yama/ptrace_scope"] {
+        let value = fs::read_to_string(format!("/proc/sys/kernel/{name}"));
+        found.push(format!("{name}: {}", value.unwrap_or_default().trim()));
+    }
+    for entry in fs::read_dir("/proc").into_iter().flatten().flatten() {
+        // `PID (NAME) STATE PARENT ...`
+        let stat = fs::read_to_string(entry.path().join("stat")).unwrap_or_default();
+        let Some((name, rest)) = stat.rsplit_once(") ") else {
+            continue;
+        };
+        if ["chrom", "crash", "apport", "coredump"]
+            .iter()
+            .any(|part| name.contains(part))
+        {
+            let rest: Vec<&str> = rest.split(' ').take(2).collect();
+            found.push(format!("{name}) {}", rest.join(" ")));
+        }
+    }
+    found.join("\n")
+}
+
+/// Crash the page of `target` through the session browser's own DevTools port. A failure
+/// shows what the browser sent by then and in about 20 seconds after it.
 fn crash(guard: &Guard, target: &str) {
     use tungstenite::{Message, WebSocket};
     let file = guard.session_dir().join("profile/DevToolsActivePort");
@@ -1191,18 +1217,45 @@ fn crash(guard: &Guard, target: &str) {
         .unwrap();
     let url = format!("ws://127.0.0.1:{port}{path}");
     let (mut socket, _) = tungstenite::client(url, stream).unwrap();
-    let next = |socket: &mut WebSocket<TcpStream>| -> Value {
+    let started = Instant::now();
+    let mut seen: Vec<String> = Vec::new();
+    type Socket = WebSocket<TcpStream>;
+    let read = |socket: &mut Socket, seen: &mut Vec<String>| -> tungstenite::Result<Value> {
         loop {
-            if let Message::Text(text) = socket.read().unwrap() {
-                return serde_json::from_str(&text).unwrap();
+            if let Message::Text(text) = socket.read()? {
+                let message: Value = serde_json::from_str(&text).unwrap();
+                seen.push(format!(
+                    "{} ms: id {}, method {}, error {}, reason {}",
+                    started.elapsed().as_millis(),
+                    message["id"],
+                    message["method"],
+                    message["error"]["message"],
+                    message["params"]["reason"],
+                ));
+                return Ok(message);
             }
         }
+    };
+    let mut next = |socket: &mut Socket, waiting: &str| -> Value {
+        read(socket, &mut seen).unwrap_or_else(|error| {
+            let failed = started.elapsed().as_millis();
+            let processes = crash_processes();
+            // Tell a late message from one that never comes.
+            while started.elapsed() < Duration::from_secs(40) && read(socket, &mut seen).is_ok() {}
+            let after = crash_processes();
+            panic!(
+                "no {waiting} after {failed} ms: {error}\n{}\n\
+                 --- then\n{processes}\n--- after {} ms\n{after}",
+                seen.join("\n"),
+                started.elapsed().as_millis(),
+            );
+        })
     };
     let attach = serde_json::json!({"id": 1, "method": "Target.attachToTarget",
         "params": {"targetId": target, "flatten": true}});
     socket.send(Message::text(attach.to_string())).unwrap();
     let session = loop {
-        let message = next(&mut socket);
+        let message = next(&mut socket, "reply to the attach call");
         if message["id"] == 1 {
             break message["result"]["sessionId"].clone();
         }
@@ -1211,7 +1264,7 @@ fn crash(guard: &Guard, target: &str) {
         let call = serde_json::json!({"id": id, "method": method, "sessionId": session});
         socket.send(Message::text(call.to_string())).unwrap();
     }
-    while next(&mut socket)["method"] != "Inspector.targetCrashed" {}
+    while next(&mut socket, "crash event")["method"] != "Inspector.targetCrashed" {}
 }
 
 #[test]
