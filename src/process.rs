@@ -6,6 +6,25 @@ use std::{
     time::{Duration, Instant},
 };
 
+/// Turn off core dumps for the process that calls this, and for its children. For a
+/// browser's `pre_exec`: a core holds page content, and while it is written the sockets of
+/// a crashed page stay open, so the browser does not know about the crash. Only the soft
+/// limit changes, and a failure changes nothing. Both calls are plain system calls.
+#[cfg(unix)]
+pub(crate) fn no_core_dumps() {
+    let mut limit = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    // SAFETY: both calls get a valid pointer to `limit`, which outlives them.
+    unsafe {
+        if libc::getrlimit(libc::RLIMIT_CORE, &mut limit) == 0 {
+            limit.rlim_cur = 0;
+            libc::setrlimit(libc::RLIMIT_CORE, &limit);
+        }
+    }
+}
+
 pub struct Captured {
     pub text: String,
 }

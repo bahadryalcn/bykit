@@ -1022,9 +1022,11 @@ fn spawn_detached(program: &Path, args: &[String], cwd: &Path) -> Result<Detache
         .stderr(Stdio::null());
     // SAFETY: setsid(2) is async-signal-safe; it gives the child its own session and
     // process group, away from the caller's terminal and signals. Other fds are CLOEXEC.
+    // `no_core_dumps` only makes system calls, too.
     unsafe {
         command.pre_exec(|| {
             libc::setsid();
+            crate::process::no_core_dumps();
             Ok(())
         });
     }

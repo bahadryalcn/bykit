@@ -306,6 +306,13 @@ impl OneShot {
             // Its own process group, so helpers are stopped with it.
             use std::os::unix::process::CommandExt;
             command.process_group(0);
+            // SAFETY: `no_core_dumps` only makes system calls, with no allocation or lock.
+            unsafe {
+                command.pre_exec(|| {
+                    crate::process::no_core_dumps();
+                    Ok(())
+                });
+            }
         }
         crate::process::keep_own_handles();
         let child = command

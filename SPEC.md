@@ -987,7 +987,9 @@ optional named tabs, kept running between calls so follow-up calls skip the laun
 - A crashed page is found when the call attaches (`Inspector.enable`). With URL the same tab
   is recovered through `about:blank` and loads it; without URL: `the page crashed: give a URL
   to load it again` (exit 1). If the page crashes during a call, also without `--session`, the
-  call ends at once with `the page crashed` (exit 1).
+  call ends at once with `the page crashed` (exit 1). On Unix the browser runs with a soft
+  core dump limit of 0: a core can hold page content, and writing one can delay the report
+  of the crash.
 - `--console` reports only the selected tab's messages whose timestamp is at or after the
   start of this call.
 - The header line ends with ` · session NAME` (` · session NAME (new)` when this call launched

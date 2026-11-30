@@ -1178,8 +1178,9 @@ fn opening_the_current_url_with_a_fragment_loads_it_again() {
     guard.finish();
 }
 
-/// The names and states of the browser's processes and of those that handle a crash, and
-/// the kernel's settings for it. Only Linux has these files.
+/// The names, states (also of each thread) and core dump limits of the browser's processes
+/// and of those that handle a crash, and the kernel's settings for it. Only Linux has these
+/// files. Names are cut to 15 bytes there, so `systemd-coredump` ends in `coredum`.
 fn crash_processes() -> String {
     let mut found = Vec::new();
     for name in ["core_pattern", "yama/ptrace_scope"] {
@@ -1192,12 +1193,30 @@ fn crash_processes() -> String {
         let Some((name, rest)) = stat.rsplit_once(") ") else {
             continue;
         };
-        if ["chrom", "crash", "apport", "coredump"]
+        if ["chrom", "crash", "apport", "coredum"]
             .iter()
             .any(|part| name.contains(part))
         {
             let rest: Vec<&str> = rest.split(' ').take(2).collect();
-            found.push(format!("{name}) {}", rest.join(" ")));
+            let threads: String = fs::read_dir(entry.path().join("task"))
+                .into_iter()
+                .flatten()
+                .flatten()
+                .filter_map(|task| {
+                    let stat = fs::read_to_string(task.path().join("stat")).ok()?;
+                    stat.rsplit_once(") ")?.1.chars().next()
+                })
+                .collect();
+            let limits = fs::read_to_string(entry.path().join("limits")).unwrap_or_default();
+            let core = limits
+                .lines()
+                .find_map(|line| line.strip_prefix("Max core file size"))
+                .map(|line| line.split_whitespace().collect::<Vec<_>>().join(" "));
+            found.push(format!(
+                "{name}) {}, threads {threads}, core limit {}",
+                rest.join(" "),
+                core.unwrap_or_default()
+            ));
         }
     }
     found.join("\n")
