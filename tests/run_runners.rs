@@ -999,7 +999,13 @@ fn js_log(mode: &str) -> Option<(String, i32)> {
 /// `bykit run` on a script that prints `text` and exits with `code`.
 fn run_script(text: &str, code: i32) -> (String, i32) {
     let home = tempdir().unwrap();
-    let text = text.replace("{CWD}", &home.path().display().to_string());
+    // Tools print the working directory without symbolic links (macOS: /var is /private/var).
+    let cwd = if cfg!(windows) {
+        home.path().to_path_buf()
+    } else {
+        home.path().canonicalize().unwrap()
+    };
+    let text = text.replace("{CWD}", &cwd.display().to_string());
     std::fs::write(home.path().join("log.txt"), text).unwrap();
     let (script, args): (std::path::PathBuf, Vec<String>) = if cfg!(windows) {
         let script = home.path().join("print.cmd");
