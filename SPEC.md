@@ -1049,7 +1049,7 @@ current page) and before `--wait-for` and `--wait`. Each action first waits, lik
     one second: `the page could not be checked: …`.
 - If the deadline passes before `--real-click`, `--hover` or `--select` has sent its input or
   change, the error names the last known problem, as above, whenever the last check ran. If
-  there was none, it is `timed out after Ns before it could be checked again (raise
+  checks were answered but found no problem, it is `timed out after Ns before it could be checked again (raise
   --timeout)`. `the page did not answer` means that no check was answered, or that a step was
   sent and its outcome is unknown. A dialog that is still open is named instead. The text
   after `timed out after Ns` or `failed` says how far the action got: `before the click was

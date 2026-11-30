@@ -1158,8 +1158,9 @@ throws, timed out.
 show menus on hover. They wait until the element is visible and still. If it is disabled or
 covered, they fail, and `covered by div#id` names what is in the way. A click checks this
 again once the mouse is there, so something that only appears on hover can also stop it. The
-button is then pressed and released once. If time runs out after that has started, or after
-the change of `--select` was sent, the error says that it can still take effect.
+button is then pressed and released once. If time runs out before the page has answered
+that, or the change of `--select`, the error says that it can still take effect. A timeout in
+a later step does not say which actions are done.
 
 JavaScript dialogs that open during a `page` call are dismissed, or accepted with
 `--dialog accept`, and listed by kind (`confirm: dismissed`), never with their text. A page

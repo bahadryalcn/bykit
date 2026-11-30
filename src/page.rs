@@ -717,6 +717,10 @@ fn poll(
         let seen = match world.eval(tab, script) {
             Ok(seen) => seen,
             Err(e) if e.reason.is_some() => return Err(e),
+            // The script ran, so this is an answer, also after the deadline.
+            Err(e) if e.message.starts_with("page script failed: ") => {
+                return Err(invalid_selector(e, flag, &quoted));
+            }
             // The deadline passed before this check was sent or answered. That says nothing
             // about the element, so what earlier checks found still counts.
             Err(_) if Instant::now() >= tab.deadline => {
@@ -846,11 +850,15 @@ fn select(tab: &mut Tab, selector: &str, option: &str) -> Result<()> {
             // Let handlers and the re-render they start run before the next step.
             Ok(seen) if seen["state"] == "ok" => return tab.pause(50),
             // The page has changed since the check, and the script did nothing.
-            Ok(seen) => {
+            Ok(seen) if seen["state"].is_string() => {
                 world.problem = Some(seen);
                 tab.pause(50)?;
             }
-            Err(e) => {
+            // Without a state, it is unknown what the script did.
+            unknown => {
+                let e = unknown
+                    .err()
+                    .unwrap_or_else(|| failed("unexpected answer from the page"));
                 let when = if tab.call_sent() {
                     " after its script was sent, which can still take effect"
                 } else {
@@ -926,10 +934,10 @@ if(!rects.length||getComputedStyle(e).visibility!=='visible')return{state:'hidde
 if(!rects.some(r=>r.width>=1&&r.height>=1))return{state:'empty'};
 const interactive='a[href],audio[controls],button,details,embed,iframe,img[usemap],input,label,select,textarea,video[controls]';
 const target=n=>{
- while(n&&!(n instanceof Element&&n.matches(interactive)))n=n.assignedSlot??n.parentNode??n.host;
+ while(n&&n!==control&&!(n instanceof Element&&n.matches(interactive)))n=n.assignedSlot??n.parentNode??n.host;
  return n};
 const reaches=hit=>{
- if(click&&e instanceof HTMLLabelElement)return target(hit)===e||!!control&&within(hit,control);
+ if(click&&e instanceof HTMLLabelElement)return!!hit&&[e,control].includes(target(hit)??0);
  if(within(hit,e))return true;
  const to=click&&target(hit);
  return to instanceof HTMLLabelElement&&to.control===e};
@@ -3236,6 +3244,18 @@ mod tests {
             assert_eq!(error.message, format!("--select #s: {problem}"));
             assert_eq!(steps(&all_calls(tab, calls)), ["check", "commit"]);
         }
+        let (mut tab, calls) = page_tab(20, |step, call| match step {
+            "check" => Some(vec![value(call, json!({"state": "ok"}))]),
+            "commit" => Some(vec![value(call, Value::Null)]),
+            _ => None,
+        });
+        let error = select(&mut tab, "#s", "SECRET").unwrap_err();
+        assert_eq!(
+            error.message,
+            "--select #s: failed after its script was sent, which can still take effect: \
+             unexpected answer from the page"
+        );
+        assert_eq!(steps(&all_calls(tab, calls)), ["check", "commit"]);
     }
 
     #[test]

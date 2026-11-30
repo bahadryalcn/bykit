@@ -581,6 +581,7 @@ const LABELS: &str = r#"
 </style>
 <label id=linked class=wide><input type=checkbox><a id=link href=#there>link</a></label>
 <label id=custom class=wide><input type=checkbox><span id=host></span></label>
+<label id=nested class=wide><button id=outer><a id=deep href=#there style="position: absolute; inset: 0">deep</a></button></label>
 <label id=plain class=wide><input type=checkbox id=agree><span>plain</span></label>
 <div class=wide><button id=under>under</button><div id=veil></div></div>
 <select id=pick><option value=a>A</option><option value=b>B</option></select>
@@ -621,6 +622,8 @@ fn neither_labels_nor_page_code_redirect_the_input() {
         for (flag, selector, cover) in [
             ("--real-click", "#linked", "a#link"),
             ("--real-click", "#custom", "button#inner"),
+            // The label's control is the button, but the click would go to its link.
+            ("--real-click", "#nested", "a#deep"),
             ("--real-click", "#under", "div#veil"),
             ("--hover", "#under", "div#veil"),
         ] {

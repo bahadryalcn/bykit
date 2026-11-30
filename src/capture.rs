@@ -1101,11 +1101,14 @@ impl Tab {
         loop {
             // Events that were sent before its reply are read first. The browser process
             // answers it, even while a dialog blocks the page.
-            self.call("Page.getNavigationHistory", json!({}))?;
+            let read = self.call("Page.getNavigationHistory", json!({}));
             if self.browser.on_dialog == OnDialog::Leave || self.browser.dialogs.open.is_none() {
-                return Ok(());
+                return read.map(|_| ());
             }
-            self.settle_dialogs()?;
+            // After an error, the dialog can still close. The first error is the one to report.
+            let settled = self.settle_dialogs();
+            read?;
+            settled?;
         }
     }
 
