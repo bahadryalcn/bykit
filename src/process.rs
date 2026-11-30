@@ -1,7 +1,7 @@
-use crate::{failed, files::formatter_program, input, Error, Result};
+use crate::{failed, files::formatter_program, input, runners::strip_ansi, Error, Result};
 use std::{
     fs,
-    io::{Read, Seek, SeekFrom},
+    io::{BufRead, BufReader, Read, Seek, SeekFrom},
     process::{Command, Stdio},
     time::{Duration, Instant},
 };
@@ -241,101 +241,116 @@ pub fn run(args: &[String], timeout: u64, budget: usize, all: bool) -> Result<St
             return finish(summary, &path, exit, timeout);
         }
     }
-    use std::io::BufRead;
-    // The last lines carry the summary ("3 failed, 120 passed"), so they are always kept.
-    let mut tail: std::collections::VecDeque<String> = std::collections::VecDeque::new();
+    let mut log = BufReader::new(fs::File::open(&path)?);
     let mut total: usize = 0;
-    for line in std::io::BufReader::new(fs::File::open(&path)?).split(b'\n') {
-        let line: String = String::from_utf8_lossy(&line?).chars().take(200).collect();
+    while next_line(&mut log)?.is_some() {
         total += 1;
-        tail.push_back(line);
-        if tail.len() > TAIL_LINES {
-            tail.pop_front();
-        }
     }
-    while tail.back().is_some_and(|l| l.trim().is_empty()) {
-        tail.pop_back();
-    }
+    // The last lines carry the summary ("3 failed, 120 passed"), so they are always kept, as
+    // they are: colour codes and carriage returns stay.
     let tail_start = total.saturating_sub(TAIL_LINES);
-    let tail_text: String = tail.iter().map(|l| format!("{l}\n")).collect();
+    let mut tail: Vec<String> = Vec::new();
     // Collect context around each hit, strong hits and weak hits apart, so a real failure
     // in the middle of a long log is never crowded out by incidental mentions. Hits that
     // differ only in digits ("case 17 failed", "case 18 failed") are counted, not repeated,
     // except that the first few distinct ones still print as bare lines, so the names of a
     // handful of failing tests are not hidden behind a count.
+    /// Line number, and the number of the hit in that line (see `line_hits`).
+    type At = (usize, usize);
     struct Block {
-        lines: Vec<(usize, String)>,
-        hit: usize,
+        lines: Vec<(At, String)>,
+        hit: At,
         similar: usize,
-        variants: Vec<(usize, String)>,
+        variants: Vec<(At, String)>,
     }
     let mut blocks: [Vec<Block>; 2] = [Vec::new(), Vec::new()];
     let mut seen: [std::collections::HashMap<String, usize>; 2] = Default::default();
-    let mut previous: std::collections::VecDeque<(usize, String)> =
-        std::collections::VecDeque::new();
+    let mut previous: std::collections::VecDeque<(At, String)> = std::collections::VecDeque::new();
     let mut open: Option<(usize, usize)> = None; // (tier, lines still to follow)
-    for (index, line) in std::io::BufReader::new(fs::File::open(&path)?)
-        .split(b'\n')
-        .enumerate()
-    {
-        if index >= tail_start {
+    let mut log = BufReader::new(fs::File::open(&path)?);
+    let mut number = 0;
+    while let Some(raw) = next_line(&mut log)? {
+        // A process left running can write more after the count.
+        if number >= total {
             break;
         }
-        let line: String = String::from_utf8_lossy(&line?).chars().take(300).collect();
-        let tier = hit_tier(&line);
-        if let Some(tier) = tier {
-            let key: String = line.chars().filter(|c| !c.is_ascii_digit()).collect();
-            if let Some(&first) = seen[tier].get(&key) {
-                let block = &mut blocks[tier][first];
-                block.similar += 1;
-                let first_text = block.lines.iter().find(|(i, _)| *i == block.hit);
-                let new = first_text.is_none_or(|(_, text)| *text != line)
-                    && block.variants.iter().all(|(_, text)| *text != line);
-                if block.variants.len() < MAX_VARIANTS && new {
-                    block.variants.push((index, line.clone()));
-                }
-                open = None;
-            } else if blocks[tier].len() < MAX_BLOCKS {
-                seen[tier].insert(key, blocks[tier].len());
-                let mut lines: Vec<(usize, String)> = previous.drain(..).collect();
-                lines.push((index, line.clone()));
-                blocks[tier].push(Block {
-                    lines,
-                    hit: index,
-                    similar: 0,
-                    variants: Vec::new(),
-                });
-                open = Some((tier, if tier == 0 { 6 } else { 2 }));
-            } else {
-                open = None;
+        let line = strip_ansi(&raw);
+        let mut entries;
+        if number < tail_start {
+            entries = line_hits(&line, "");
+            if entries.is_empty() {
+                entries.push((None, last_state(&line)));
             }
-        } else if let Some((tier, left)) = open {
-            if let Some(block) = blocks[tier].last_mut() {
-                block.lines.push((index, line.clone()));
-            }
-            open = (left > 1).then_some((tier, left - 1));
+        } else {
+            // The last lines print anyway: only a hit that their visible part lacks is added,
+            // without context.
+            let visible: String = raw.chars().take(TAIL_CHARS).collect();
+            entries = line_hits(&line, &strip_ansi(&visible));
+            tail.push(visible);
+            previous.clear();
+            open = None;
         }
-        // A folded hit stays context for the next distinct hit, so a new error message keeps
-        // the `FAIL …` header above it even when that header was folded.
-        let folded = tier.is_some() && open.is_none();
-        if (tier.is_none() && open.is_none()) || folded {
-            if folded {
+        for (part, (tier, line)) in entries.into_iter().enumerate() {
+            let at = (number, part);
+            if let Some(tier) = tier {
+                let key: String = line.chars().filter(|c| !c.is_ascii_digit()).collect();
+                if let Some(&first) = seen[tier].get(&key) {
+                    let block = &mut blocks[tier][first];
+                    block.similar += 1;
+                    let first_text = block.lines.iter().find(|(i, _)| *i == block.hit);
+                    let new = first_text.is_none_or(|(_, text)| *text != line)
+                        && block.variants.iter().all(|(_, text)| *text != line);
+                    if block.variants.len() < MAX_VARIANTS && new {
+                        block.variants.push((at, line.clone()));
+                    }
+                    open = None;
+                } else if blocks[tier].len() < MAX_BLOCKS {
+                    seen[tier].insert(key, blocks[tier].len());
+                    let mut lines: Vec<(At, String)> = previous.drain(..).collect();
+                    lines.push((at, line.clone()));
+                    blocks[tier].push(Block {
+                        lines,
+                        hit: at,
+                        similar: 0,
+                        variants: Vec::new(),
+                    });
+                    open = Some((tier, if tier == 0 { 6 } else { 2 }));
+                } else {
+                    open = None;
+                }
+            } else if let Some((tier, left)) = open {
+                if let Some(block) = blocks[tier].last_mut() {
+                    block.lines.push((at, line.clone()));
+                }
+                open = (left > 1).then_some((tier, left - 1));
+            }
+            // A folded hit stays context for the next distinct hit, so a new error message
+            // keeps the `FAIL …` header above it even when that header was folded.
+            let folded = tier.is_some() && open.is_none();
+            if (tier.is_none() && open.is_none()) || folded {
+                if folded {
+                    previous.clear();
+                }
+                previous.push_back((at, line));
+                if previous.len() > 2 {
+                    previous.pop_front();
+                }
+            } else if tier.is_some() {
                 previous.clear();
             }
-            previous.push_back((index, line));
-            if previous.len() > 2 {
-                previous.pop_front();
-            }
-        } else if tier.is_some() {
-            previous.clear();
         }
+        number += 1;
     }
+    while tail.last().is_some_and(|l| l.trim().is_empty()) {
+        tail.pop();
+    }
+    let tail_text: String = tail.iter().map(|l| format!("{l}\n")).collect();
     let limit =
         budget.saturating_sub(path.to_string_lossy().len() + 180 + tail_text.chars().count());
     let mut chosen = std::collections::BTreeMap::new();
     let mut used = 0;
     let mut dropped = false;
-    let line_of = |block: &Block, index: usize, line: &str| {
+    let line_of = |block: &Block, index: At, line: &str| {
         let hidden = block.similar - block.variants.len();
         if index == block.hit && block.similar > 0 {
             if block.variants.is_empty() || hidden == 0 {
@@ -359,14 +374,14 @@ pub fn run(args: &[String], timeout: u64, budget: usize, all: bool) -> Result<St
             limit
         };
         for block in list {
-            let mut lines: Vec<(usize, String)> = block
+            let mut lines: Vec<(At, String)> = block
                 .lines
                 .iter()
                 .chain(&block.variants)
                 .filter(|(index, _)| !chosen.contains_key(index))
                 .map(|(index, line)| (*index, line_of(block, *index, line)))
                 .collect();
-            let cost = |lines: &[(usize, String)]| -> usize {
+            let cost = |lines: &[(At, String)]| -> usize {
                 lines.iter().map(|(_, l)| l.chars().count() + 1).sum()
             };
             if used + cost(&lines) > cap.min(limit) {
@@ -390,13 +405,13 @@ pub fn run(args: &[String], timeout: u64, budget: usize, all: bool) -> Result<St
     }
     let mut selected = String::new();
     let mut last: Option<usize> = None;
-    for (index, line) in chosen {
-        if last.is_some_and(|last| index > last + 1) {
+    for ((number, _), line) in chosen {
+        if last.is_some_and(|last| number > last + 1) {
             selected.push_str("…\n");
         }
         selected.push_str(&line);
         selected.push('\n');
-        last = Some(index);
+        last = Some(number);
     }
     if dropped && !selected.is_empty() {
         selected.push_str("… more (see full log)\n");
@@ -441,7 +456,94 @@ fn finish(selected: String, path: &std::path::Path, exit: Exit, timeout: u64) ->
     }
 }
 
+/// The next line of the log without its `\n`. Of a longer line than two `LINE_PART`s, only the
+/// first and the last `LINE_PART` bytes are kept, as `first…\n…last`, so neither memory nor the
+/// work on a line grows with its length. The `…` also keep the cut from looking like the start
+/// or the end of a line.
+fn next_line(log: &mut impl BufRead) -> std::io::Result<Option<String>> {
+    let limit = LINE_PART as u64;
+    let mut start: Vec<u8> = Vec::new();
+    if log.by_ref().take(limit).read_until(b'\n', &mut start)? == 0 {
+        return Ok(None);
+    }
+    let mut end: Vec<u8> = Vec::new();
+    let (mut more, mut cut) = (!start.ends_with(b"\n"), false);
+    while more {
+        let read = log.by_ref().take(limit).read_until(b'\n', &mut end)?;
+        more = read > 0 && !end.ends_with(b"\n");
+        if end.len() > LINE_PART {
+            end.drain(..end.len() - LINE_PART);
+            cut = true;
+        }
+    }
+    let last = if end.is_empty() { &mut start } else { &mut end };
+    if last.ends_with(b"\n") {
+        last.pop();
+    }
+    Ok(Some(if cut {
+        format!(
+            "{}…\n…{}",
+            String::from_utf8_lossy(&start),
+            String::from_utf8_lossy(&end)
+        )
+    } else {
+        start.append(&mut end);
+        String::from_utf8_lossy(&start).into_owned()
+    }))
+}
+
+/// The hits in a line, as (tier, text to show). Carriage returns separate the states of a line
+/// that a program redraws; each state is read like a line of its own (the `\r` of a CRLF only
+/// adds an empty one), and the same state again in a line is no new hit. Hits that `shown`, the
+/// part of the line that prints anyway, has as well are left out. Both texts have no escapes.
+fn line_hits(line: &str, shown: &str) -> Vec<(Option<usize>, String)> {
+    let mut shown = shown.split('\r');
+    let mut seen = std::collections::HashSet::new();
+    let mut hits = Vec::new();
+    for state in line.split(['\r', '\n']) {
+        let printed = shown.next().and_then(find_hit);
+        if let Some((tier, end)) = find_hit(state) {
+            if printed != Some((tier, end)) && seen.insert(state) {
+                hits.push((Some(tier), around(state, end)));
+            }
+        }
+    }
+    hits
+}
+
+/// The part of `text` to show for a hit that ends at byte `end`: the start if the hit is in it,
+/// otherwise the text around the hit, with `…` for what is left out on either side.
+fn around(text: &str, end: usize) -> String {
+    let before = text[..end].chars().count();
+    if before <= LINE_CHARS {
+        return text.chars().take(LINE_CHARS).collect();
+    }
+    let mut rest = text.chars().skip(before - BEFORE_HIT);
+    let mut window = String::from("…");
+    window.extend(rest.by_ref().take(LINE_CHARS - 2));
+    if rest.next().is_some() {
+        window.push('…');
+    }
+    window
+}
+
+/// What a line without a hit shows: its last state with any text.
+fn last_state(line: &str) -> String {
+    let start = line.split('\n').next().unwrap_or_default();
+    let mut states = start.rsplit('\r');
+    let state = states.find(|state| !state.trim().is_empty());
+    state.unwrap_or_default().chars().take(LINE_CHARS).collect()
+}
+
 const TAIL_LINES: usize = 8;
+/// Most characters of each of the last lines.
+const TAIL_CHARS: usize = 200;
+/// Most characters of any other line, and how many of them come before the end of a hit that
+/// the first ones do not reach.
+const LINE_CHARS: usize = 300;
+const BEFORE_HIT: usize = 120;
+/// Bytes read for hits at each end of a line.
+const LINE_PART: usize = 16 * 1024;
 /// Logs larger than this skip the runner summaries and use the streaming generic path.
 const RUNNER_LOG_MAX: u64 = 64 * 1024 * 1024;
 const MAX_BLOCKS: usize = 400;
@@ -450,6 +552,11 @@ const MAX_VARIANTS: usize = 5;
 
 /// 0 = a line that states a failure; 1 = a line that only mentions one; None = neither.
 pub(crate) fn hit_tier(line: &str) -> Option<usize> {
+    find_hit(line).map(|(tier, _)| tier)
+}
+
+/// The tier of the first strong hit, or else of the first weak one, and the byte it ends at.
+fn find_hit(line: &str) -> Option<(usize, usize)> {
     use regex::Regex;
     use std::sync::OnceLock;
     static PASSING: OnceLock<Regex> = OnceLock::new();
@@ -487,8 +594,9 @@ pub(crate) fn hit_tier(line: &str) -> Option<usize> {
         ))
         .expect("cased strong pattern")
     });
-    if strong.is_match(line) || strong_cased.is_match(line) {
-        return Some(0);
+    let found = [strong.find(line), strong_cased.find(line)];
+    if let Some(first) = found.into_iter().flatten().min_by_key(|m| m.start()) {
+        return Some((0, first.end()));
     }
     let weak = WEAK.get_or_init(|| {
         Regex::new(r"(?i)\b(?:error|errors|fail|failed|failure|failures)\b").expect("weak pattern")
@@ -501,5 +609,18 @@ pub(crate) fn hit_tier(line: &str) -> Option<usize> {
         ))
         .expect("zero pattern")
     });
-    (weak.is_match(line) && !zero.is_match(line)).then_some(1)
+    let first = weak.find(line)?;
+    let mut harmless = zero.find_iter(line).peekable();
+    if harmless.peek().is_none() {
+        return Some((1, first.end()));
+    }
+    // A harmless phrase clears a whole line, but in a long one only its own words: the text
+    // after the visible part must not hide a mention in that part, or the other way round.
+    line.chars().nth(LINE_CHARS)?;
+    weak.find_iter(line)
+        .find(|word| {
+            while harmless.next_if(|m| m.end() <= word.start()).is_some() {}
+            harmless.peek().is_none_or(|m| word.end() <= m.start())
+        })
+        .map(|word| (1, word.end()))
 }

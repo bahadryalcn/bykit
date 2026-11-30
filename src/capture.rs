@@ -494,10 +494,22 @@ impl Browser {
         self.events.push(event);
     }
 
+    /// `timed_out`, but an open dialog is named instead: it holds up the page until it is
+    /// closed, however long the timeout is.
+    fn out_of_time(&self, doing: &str) -> Error {
+        match &self.dialog {
+            Some(kind) => failed(format!(
+                "timed out after {}s while {doing}: a dialog ({kind}) blocks the page",
+                self.timeout.as_secs()
+            )),
+            None => timed_out(self.timeout, doing),
+        }
+    }
+
     /// Read one message if any arrives within the socket's short read timeout.
     fn receive(&mut self) -> Result<Option<Utf8Bytes>> {
         if Instant::now() >= self.deadline {
-            return Err(timed_out(self.timeout, "waiting for the browser"));
+            return Err(self.out_of_time("waiting for the browser"));
         }
         match self.socket.read() {
             Ok(Message::Text(text)) => Ok(Some(text)),
@@ -774,7 +786,7 @@ impl Tab {
             .wait_event("Page.loadEventFired", self.deadline)?
             .is_none()
         {
-            return Err(timed_out(self.timeout, &format!("loading {shown}")));
+            return Err(self.browser.out_of_time(&format!("loading {shown}")));
         }
         Ok(())
     }
@@ -1050,6 +1062,41 @@ pub fn capture(tab: &mut Tab, options: &Options, session: bool) -> Result<String
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_an_open_dialog_is_named_when_time_runs_out() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let stream = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let timeout = Duration::from_secs(3);
+        let mut browser = Browser {
+            socket: WebSocket::from_raw_socket(stream, tungstenite::protocol::Role::Client, None),
+            next_id: 0,
+            events: Vec::new(),
+            network: None,
+            dialog: None,
+            stop_on_dialog: false,
+            crashed: false,
+            deadline: Instant::now(),
+            timeout,
+        };
+        let plain = timed_out(timeout, "waiting for the browser").message;
+        assert_eq!(browser.receive().unwrap_err().message, plain);
+        for kind in ["alert", "beforeunload"] {
+            browser.keep(json!({
+                "method": "Page.javascriptDialogOpening",
+                "params": {"type": kind, "message": "SECRET", "url": "http://SECRET/"},
+            }));
+            let error = browser.receive().unwrap_err();
+            assert_eq!(
+                error.message,
+                format!("timed out after 3s while waiting for the browser: a dialog ({kind}) blocks the page")
+            );
+            let reason = crate::stats::reason("page", &error.message);
+            assert_eq!((error.code, reason), (1, Some("timeout")));
+            browser.keep(json!({"method": "Page.javascriptDialogClosed", "params": {}}));
+            assert_eq!(browser.receive().unwrap_err().message, plain);
+        }
+    }
 
     #[test]
     fn leftovers_keep_the_error_and_add_a_line() {

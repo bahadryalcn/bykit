@@ -542,14 +542,15 @@ fn apply(edit: Edit, documents: &mut BTreeMap<PathBuf, Document>) -> Result<()> 
             }
             let (from, to) = (from.replace("\r\n", "\n"), to.replace("\r\n", "\n"));
             let doc = loaded(documents, &path)?;
-            let count = doc.text.matches(&from).count();
+            let found = occurrences(&doc.text, &from);
+            let count = found.len();
             if count != 1 {
                 let hint = if count == 0 {
                     miss_hint(&doc.text, &from, 0)
                 } else {
                     format!(
                         " ({}); make from longer so it is unique",
-                        match_lines(&doc.text, &from)
+                        match_lines(&doc.text, &found)
                     )
                 };
                 return Err(input(format!(
@@ -557,7 +558,7 @@ fn apply(edit: Edit, documents: &mut BTreeMap<PathBuf, Document>) -> Result<()> 
                     display(&edit.path)
                 )));
             }
-            let start = doc.text.find(&from).expect("counted once");
+            let start = found[0];
             let after = start + from.len();
             let Some(offset) = doc.text[after..].find(&to) else {
                 let line = doc.text[..start].matches('\n').count() + 1;
@@ -592,14 +593,15 @@ fn apply(edit: Edit, documents: &mut BTreeMap<PathBuf, Document>) -> Result<()> 
             // The document is held with LF line ends; an anchor copied with CRLF must match it.
             let (old, new) = (old.replace("\r\n", "\n"), new.replace("\r\n", "\n"));
             let doc = loaded(documents, &path)?;
-            let count = doc.text.matches(&old).count();
+            let found = occurrences(&doc.text, &old);
+            let count = found.len();
             if count == 0 || (!edit.all && count != 1) {
                 let hint = if count == 0 {
-                    miss_hint(&doc.text, &old, 0)
+                    miss_hint(&doc.text, &old, 0) + &already_there(doc, &new)
                 } else {
                     format!(
                         " ({}); add surrounding text to make old unique, use \"lines\", or set \"all\": true",
-                        match_lines(&doc.text, &old)
+                        match_lines(&doc.text, &found)
                     )
                 };
                 return Err(input(format!(
@@ -655,15 +657,78 @@ fn apply_hunk(
     }
 }
 
-/// "lines 3, 9 and 14" for the first few places `anchor` occurs in `text`.
-fn match_lines(text: &str, anchor: &str) -> String {
+/// Where `needle` (not empty) occurs in `text`. Overlapping matches count: `aa` occurs twice
+/// in `aaa`. Takes linear time (Knuth-Morris-Pratt), also in repetitive text.
+fn occurrences(text: &str, needle: &str) -> Vec<usize> {
+    let bytes = needle.as_bytes();
+    // For each prefix, the length of its longest shorter prefix that it also ends with.
+    let mut borders = vec![0; bytes.len()];
+    let mut matched = 0usize;
+    for i in 1..bytes.len() {
+        while matched > 0 && bytes[i] != bytes[matched] {
+            matched = borders[matched - 1];
+        }
+        if bytes[i] == bytes[matched] {
+            matched += 1;
+        }
+        borders[i] = matched;
+    }
+    if matched == 0 {
+        // The needle never ends as it starts, so matches cannot overlap.
+        return text.match_indices(needle).map(|(at, _)| at).collect();
+    }
+    // Whole UTF-8 characters only match at character boundaries, so bytes are enough.
+    let mut found = Vec::new();
+    matched = 0;
+    for (i, &byte) in text.as_bytes().iter().enumerate() {
+        while matched > 0 && byte != bytes[matched] {
+            matched = borders[matched - 1];
+        }
+        if byte == bytes[matched] {
+            matched += 1;
+        }
+        if matched == bytes.len() {
+            found.push(i + 1 - matched);
+            matched = borders[matched - 1];
+        }
+    }
+    found
+}
+
+/// Says where the `new` text of a missed edit already is, if that is exactly one place. It
+/// must also be there before the earlier edits of the plan, and the line is the one on disk:
+/// nothing of the plan is written. A `new` with fewer than 10 characters, not counting
+/// whitespace, could be there by chance, so it says nothing.
+fn already_there(doc: &Document, new: &str) -> String {
+    const MIN: usize = 10;
+    if new.chars().filter(|c| !c.is_whitespace()).count() < MIN
+        || occurrences(&doc.text, new).len() != 1
+    {
+        return String::new();
+    }
+    let [at] = occurrences(&doc.original_text, new)[..] else {
+        return String::new();
+    };
+    // A leading line break belongs to the line before the text.
+    let text = at + new.len() - new.trim_start().len();
+    let line = doc.original_text[..text].matches('\n').count() + 1;
+    let place = if doc.text == doc.original_text {
+        ""
+    } else {
+        " of the file on disk"
+    };
+    format!("; new text already at line {line}{place}")
+}
+
+/// "lines 3, 9 and 14" for the first few of the places `found` in `text`.
+fn match_lines(text: &str, found: &[usize]) -> String {
     const SHOWN: usize = 5;
-    let lines: Vec<String> = text
-        .match_indices(anchor)
-        .map(|(at, _)| (text[..at].matches('\n').count() + 1).to_string())
+    let more = found.len().saturating_sub(SHOWN);
+    let mut shown: Vec<String> = found
+        .iter()
+        .take(SHOWN)
+        .map(|&at| (text[..at].matches('\n').count() + 1).to_string())
         .collect();
-    let more = lines.len().saturating_sub(SHOWN);
-    let mut shown = lines.into_iter().take(SHOWN).collect::<Vec<_>>();
     let last = shown.pop().unwrap_or_default();
     let mut list = if shown.is_empty() {
         format!("line {last}")

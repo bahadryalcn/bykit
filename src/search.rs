@@ -1,24 +1,57 @@
 use crate::{
     failed,
-    files::{commit, display, in_parallel, Document},
+    files::{clip, commit, display, in_parallel, Document},
     input,
     paging::Body,
     Result,
 };
 use globset::{Glob, GlobSetBuilder};
-use grep_regex::RegexMatcherBuilder;
-use grep_searcher::{sinks::UTF8, BinaryDetection, SearcherBuilder};
+use grep_regex::{ErrorKind, RegexMatcherBuilder};
+use grep_searcher::{BinaryDetection, Searcher, SearcherBuilder, Sink, SinkContext, SinkMatch};
 use ignore::{types::TypesBuilder, WalkBuilder, WalkState};
 use regex::RegexBuilder;
 use std::{
-    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
+    borrow::Cow,
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque},
     ffi::OsStr,
+    iter::Peekable,
     path::{Path, PathBuf},
-    sync::Mutex,
+    str::Chars,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Mutex,
+    },
     time::{Duration, Instant},
 };
 
+/// Files and directories that could not be read, each with the reason.
+type Skipped = BTreeMap<PathBuf, String>;
+
+/// The files below `paths`. Anything that cannot be listed is an error, so a caller that
+/// writes never works on an incomplete list.
 pub fn walk(paths: &[PathBuf], globs: &[String], types: &[String]) -> Result<Vec<PathBuf>> {
+    walk_or_skip(paths, globs, types, None)
+}
+
+/// The path that an error of the walk could not read, and the reason. `None` for anything
+/// else, such as a broken ignore rule.
+fn unreadable(error: &ignore::Error) -> Option<(&Path, String)> {
+    match error {
+        ignore::Error::WithPath { path, err } => {
+            Some((path.as_path(), err.io_error()?.to_string()))
+        }
+        ignore::Error::WithDepth { err, .. } => unreadable(err),
+        _ => None,
+    }
+}
+
+/// Like `walk`, but with `skipped` it goes on after a path it cannot read and adds it there.
+fn walk_or_skip(
+    paths: &[PathBuf],
+    globs: &[String],
+    types: &[String],
+    skipped: Option<&Mutex<Skipped>>,
+) -> Result<Vec<PathBuf>> {
     let mut filters = GlobSetBuilder::new();
     let mut excluded = GlobSetBuilder::new();
     for glob in globs {
@@ -70,6 +103,11 @@ pub fn walk(paths: &[PathBuf], globs: &[String], types: &[String]) -> Result<Vec
                 let entry = match entry {
                     Ok(entry) => entry,
                     Err(e) => {
+                        if let (Some(skipped), Some((path, reason))) = (skipped, unreadable(&e)) {
+                            let path = path.strip_prefix(".").unwrap_or(path);
+                            skipped.lock().unwrap().insert(path.to_path_buf(), reason);
+                            return WalkState::Continue;
+                        }
                         *error.lock().unwrap() = Some(failed(e.to_string()));
                         return WalkState::Quit;
                     }
@@ -245,6 +283,246 @@ impl Claims {
     }
 }
 
+/// Whether every match of `pattern` (a valid one) includes a line break, going by its text.
+/// Only a break written on its own counts (`\n`, `\x0A`, `\u{A}`, a raw one), not a class
+/// such as `[\n]`. Verbose mode (`(?x)`) ignores whitespace, so then the answer is no.
+fn needs_line_break(pattern: &str) -> bool {
+    let verbose = pattern.split("(?").skip(1).any(|flags| {
+        flags
+            .chars()
+            .take_while(|c| c.is_ascii_alphabetic() || *c == '-')
+            .any(|c| c == 'x')
+    });
+    !verbose && group_needs_break(&mut pattern.chars().peekable())
+}
+
+/// Reads up to the `)` of a group or the end of the pattern: every alternative must need it.
+fn group_needs_break(chars: &mut Peekable<Chars>) -> bool {
+    let (mut all, mut branch) = (true, false);
+    while let Some(c) = chars.next() {
+        let needed = match c {
+            ')' => break,
+            '|' => {
+                all &= branch;
+                branch = false;
+                false
+            }
+            '(' => {
+                let mut flags_only = false;
+                if chars.next_if_eq(&'?').is_some() {
+                    // `(?:`, `(?i:`, `(?<name>`, or `(?i)`, which is not a group.
+                    flags_only = chars.by_ref().find(|c| ":>)".contains(*c)) == Some(')');
+                }
+                !flags_only && group_needs_break(chars)
+            }
+            '[' => {
+                skip_class(chars);
+                false
+            }
+            '\\' => escapes_break(chars),
+            c => c == '\n',
+        };
+        branch |= needed && !optional(chars);
+    }
+    all && branch
+}
+
+/// Skips the rest of a `[…]` class, which may hold others.
+fn skip_class(chars: &mut Peekable<Chars>) {
+    chars.next_if_eq(&'^');
+    // A `]` right at the start is a plain character.
+    chars.next_if_eq(&']');
+    while let Some(c) = chars.next() {
+        match c {
+            '\\' => {
+                chars.next();
+            }
+            '[' => skip_class(chars),
+            ']' => return,
+            _ => {}
+        }
+    }
+}
+
+/// Reads what follows a `\`: whether it stands for a line break.
+fn escapes_break(chars: &mut Peekable<Chars>) -> bool {
+    let digits = match chars.next() {
+        Some('n') => return true,
+        Some('x') => 2,
+        Some('u') => 4,
+        Some('U') => 8,
+        _ => return false,
+    };
+    let code: String = if chars.next_if_eq(&'{').is_some() {
+        chars.by_ref().take_while(|c| *c != '}').collect()
+    } else {
+        chars.by_ref().take(digits).collect()
+    };
+    u32::from_str_radix(&code, 16) == Ok(10)
+}
+
+/// Reads the quantifiers here: whether they allow no repetition at all.
+fn optional(chars: &mut Peekable<Chars>) -> bool {
+    let mut optional = false;
+    while let Some(c) = chars.next_if(|c| "?*+{".contains(*c)) {
+        optional |= match c {
+            '+' => false,
+            '{' => {
+                let range: String = chars.by_ref().take_while(|c| *c != '}').collect();
+                let least = range.split(',').next().unwrap_or_default().trim();
+                !least.parse::<u32>().is_ok_and(|least| least > 0)
+            }
+            _ => true,
+        };
+        // `+?` repeats as little as possible, at least once.
+        chars.next_if_eq(&'?');
+    }
+    optional
+}
+
+/// What `find` searches for and what it shows.
+pub struct Query<'a> {
+    pub pattern: &'a str,
+    pub paths: &'a [PathBuf],
+    pub globs: &'a [String],
+    pub types: &'a [String],
+    pub ignore_case: bool,
+    pub literal: bool,
+    pub files: bool,
+    pub count: bool,
+    pub chars: usize,
+    /// Lines shown before and after each match; 0 with `files` or `count`.
+    pub context: usize,
+    /// Fail on the first path that cannot be read or matching line that is not UTF-8, and
+    /// accept a pattern that cannot match within a line. Otherwise unreadable paths are
+    /// skipped and reported, and such a line is shown with `�`.
+    pub strict: bool,
+    /// `None` under `--all`.
+    pub deadline: Option<Duration>,
+}
+
+/// The shown lines of one file, with the lines around each match.
+struct Lines<'a> {
+    query: &'a Query<'a>,
+    exact: &'a regex::bytes::Regex,
+    /// Every line comes here as a match, and `exact` decides.
+    decide: bool,
+    /// The pattern names `\r`, so it may also match the one of a CRLF line break.
+    names_cr: bool,
+    clipped: &'a AtomicBool,
+    matches: usize,
+    shown: Vec<String>,
+    /// Number of the last shown line and of the last match (0: none yet).
+    last_shown: u64,
+    last_match: u64,
+    /// The last few lines that were not shown, in case a match follows.
+    before: VecDeque<(u64, Vec<u8>)>,
+}
+
+/// A line without its line break (`\r\n` or `\n`), and without only its `\n`.
+fn without_break(line: &[u8]) -> (&[u8], &[u8]) {
+    let with_cr = line.strip_suffix(b"\n").unwrap_or(line);
+    (line.strip_suffix(b"\r\n").unwrap_or(with_cr), with_cr)
+}
+
+impl Lines<'_> {
+    fn is_match(&self, line: &[u8]) -> bool {
+        let (text, with_cr) = without_break(line);
+        self.exact.is_match(text) || (self.names_cr && self.exact.is_match(with_cr))
+    }
+
+    /// Where the first match starts and ends in the text shown for `line`.
+    fn locate(&self, line: &[u8]) -> (usize, usize) {
+        let (text, with_cr) = without_break(line);
+        let found = self
+            .exact
+            .find(text)
+            .or_else(|| self.exact.find(with_cr))
+            .map_or(0..0, |found| found.range());
+        // Invalid UTF-8 is shown as `�`, which moves everything after it.
+        let shown = |end: usize| String::from_utf8_lossy(&line[..end]).len();
+        (shown(found.start), shown(found.end))
+    }
+
+    fn show(&mut self, number: u64, mark: char, text: &str, at: (usize, usize)) {
+        if self.query.context > 0 && self.last_shown > 0 && number > self.last_shown + 1 {
+            self.shown.push("  --".into());
+        }
+        self.last_shown = number;
+        let chars = self.query.chars;
+        let text = text.trim_end_matches(['\r', '\n']);
+        // A line of at most `chars` bytes fits whole: nothing to count or clip.
+        if text.len() <= chars {
+            self.shown.push(format!("  {number}{mark} {text}"));
+            return;
+        }
+        if text.chars().count() > chars {
+            self.clipped.store(true, Ordering::Relaxed);
+        }
+        self.shown.push(format!(
+            "  {number}{mark} {}",
+            clip_around(text, at.0, at.1, chars)
+        ));
+    }
+
+    /// A line that does not match: shown after a match, else kept for the next one.
+    fn nearby(&mut self, number: u64, line: &[u8]) {
+        let context = self.query.context;
+        if context == 0 {
+            return;
+        }
+        if self.last_match > 0 && number <= self.last_match + context as u64 {
+            self.show(number, '-', &String::from_utf8_lossy(line), (0, 0));
+            return;
+        }
+        if self.before.len() == context {
+            self.before.pop_front();
+        }
+        self.before.push_back((number, line.to_vec()));
+    }
+}
+
+impl Sink for Lines<'_> {
+    type Error = std::io::Error;
+
+    fn matched(&mut self, _: &Searcher, found: &SinkMatch<'_>) -> std::io::Result<bool> {
+        let number = found.line_number().unwrap_or_default();
+        let line = found.bytes();
+        if self.decide && !self.is_match(line) {
+            self.nearby(number, line);
+            return Ok(true);
+        }
+        let text = match std::str::from_utf8(line) {
+            Ok(text) => Cow::Borrowed(text),
+            Err(e) if self.query.strict => return Err(std::io::Error::other(e)),
+            Err(_) => String::from_utf8_lossy(line),
+        };
+        self.matches += 1;
+        if !self.query.count && !self.query.files {
+            for (near, line) in std::mem::take(&mut self.before) {
+                if near + self.query.context as u64 >= number {
+                    self.show(near, '-', &String::from_utf8_lossy(&line), (0, 0));
+                }
+            }
+            // Only a long line has a window to place.
+            let at = if line.len() > self.query.chars {
+                self.locate(line)
+            } else {
+                (0, 0)
+            };
+            self.show(number, ':', &text, at);
+            self.last_match = number;
+        }
+        Ok(!self.query.files)
+    }
+
+    fn context(&mut self, _: &Searcher, line: &SinkContext<'_>) -> std::io::Result<bool> {
+        self.nearby(line.line_number().unwrap_or_default(), line.bytes());
+        Ok(true)
+    }
+}
+
+/// The strict search, for `mv --refs`.
 #[allow(clippy::too_many_arguments)]
 pub fn find(
     pattern: &str,
@@ -258,22 +536,80 @@ pub fn find(
     chars: usize,
     deadline: Option<Duration>,
 ) -> Result<Body> {
-    let pattern = if literal {
-        regex::escape(pattern)
+    search(&Query {
+        pattern,
+        paths,
+        globs,
+        types,
+        ignore_case,
+        literal,
+        files,
+        count,
+        chars,
+        context: 0,
+        strict: true,
+        deadline,
+    })
+}
+
+pub fn search(query: &Query) -> Result<Body> {
+    let &Query {
+        ignore_case,
+        files,
+        count,
+        chars,
+        context,
+        strict,
+        deadline,
+        ..
+    } = query;
+    let pattern = if query.literal {
+        regex::escape(query.pattern)
     } else {
-        pattern.to_owned()
+        query.pattern.to_owned()
     };
-    let matcher = RegexMatcherBuilder::new()
-        .case_insensitive(ignore_case)
-        .build(&pattern)
-        .map_err(|e| input(e.to_string()))?;
-    // Same pattern, used only to place the visible window of a long line on its match.
-    let locate = regex::RegexBuilder::new(&pattern)
+    let mut builder = RegexMatcherBuilder::new();
+    builder.case_insensitive(ignore_case);
+    let mut matcher = builder.build(&pattern).map_err(|e| input(e.to_string()))?;
+    // The same pattern for a single line: it places the visible window of a long line on its
+    // match, and decides about line ends (below).
+    let exact = regex::bytes::RegexBuilder::new(&pattern)
         .case_insensitive(ignore_case)
         .build()
         .map_err(|e| input(e.to_string()))?;
-    let paths = walk(paths, globs, types)?;
-    let clipped = std::sync::atomic::AtomicBool::new(false);
+    if !strict && needs_line_break(&pattern) {
+        // The parser has to agree: told that lines end in `\n`, it refuses a literal one.
+        let parsed = builder.line_terminator(Some(b'\n')).build(&pattern);
+        if parsed.is_err_and(|e| matches!(e.kind(), ErrorKind::NotAllowed(_))) {
+            return Err(input(
+                "the pattern needs a line break, but find searches one line at a time; \
+                 use $ for the end of a line",
+            ));
+        }
+    }
+    // The searcher keeps the `\r` of a CRLF line, so `foo$` would not match there. The CRLF
+    // mode of the matcher is no help: it also takes a `\r` inside a line for a line end, `.`
+    // no longer matches it, and after the `\r` that ends a line `^$` matches. So a pattern
+    // with an end anchor gets every line and `exact` tests it without its line break.
+    // An escaped `$` is no anchor, and must not cost the faster search.
+    let anchors = pattern.replace(r"\\", "").replace(r"\$", "");
+    let decide = !query.literal && (anchors.contains('$') || anchors.contains(r"\z"));
+    if decide {
+        matcher = RegexMatcherBuilder::new()
+            .build("")
+            .map_err(|e| input(e.to_string()))?;
+    }
+    let names_cr = [r"\r", "\r", r"\x0d", r"\x0D"]
+        .iter()
+        .any(|cr| pattern.contains(cr));
+    let skipped = Mutex::new(Skipped::new());
+    let paths = walk_or_skip(
+        query.paths,
+        query.globs,
+        query.types,
+        (!strict).then_some(&skipped),
+    )?;
+    let clipped = AtomicBool::new(false);
     let started = Instant::now();
     // Same text as files::display, with the working directory resolved once instead of per file.
     let cwd = std::env::current_dir()
@@ -291,7 +627,7 @@ pub fn find(
     // always finishes and the first batch is always searched.
     let chunks: Vec<&[PathBuf]> = paths.chunks(CHUNK).collect();
     let claims = Claims::default();
-    let failure = std::sync::atomic::AtomicBool::new(false);
+    let failure = AtomicBool::new(false);
     let threads = std::thread::available_parallelism()
         .map_or(4, |n| n.get())
         .clamp(1, 16)
@@ -299,11 +635,13 @@ pub fn find(
     let work = || {
         let mut searcher = SearcherBuilder::new()
             .line_number(true)
+            .before_context(context)
+            .after_context(context)
             .binary_detection(BinaryDetection::quit(0))
             .build();
         let mut done: Vec<(usize, Result<Vec<Hit>>)> = Vec::new();
         loop {
-            if failure.load(std::sync::atomic::Ordering::Relaxed) {
+            if failure.load(Ordering::Relaxed) {
                 break done;
             }
             let Some(index) = claims.claim(chunks.len(), || {
@@ -315,47 +653,35 @@ pub fn find(
             let result = chunk
                 .iter()
                 .map(|path| -> Result<Option<Hit>> {
-                    let mut lines = Vec::new();
-                    let mut matches = 0;
-                    searcher
-                        .search_path(
-                            &matcher,
-                            path,
-                            UTF8(|line, text| {
-                                matches += 1;
-                                if !count && !files {
-                                    let text = text.trim_end_matches(['\r', '\n']);
-                                    // A line of at most `chars` bytes fits whole: no window to place.
-                                    if text.len() <= chars {
-                                        lines.push(format!("  {line}: {text}"));
-                                    } else {
-                                        let at = locate
-                                            .find(text)
-                                            .map_or((0, 0), |m| (m.start(), m.end()));
-                                        if text.chars().count() > chars {
-                                            clipped
-                                                .store(true, std::sync::atomic::Ordering::Relaxed);
-                                        }
-                                        lines.push(format!(
-                                            "  {line}: {}",
-                                            clip_around(text, at.0, at.1, chars)
-                                        ));
-                                    }
-                                }
-                                Ok(!files)
-                            }),
-                        )
-                        .map_err(|e| failed(format!("{}: {e}", name_of(path))))?;
-                    Ok((matches > 0).then(|| Hit {
+                    let mut lines = Lines {
+                        query,
+                        exact: &exact,
+                        decide,
+                        names_cr,
+                        clipped: &clipped,
+                        matches: 0,
+                        shown: Vec::new(),
+                        last_shown: 0,
+                        last_match: 0,
+                        before: VecDeque::new(),
+                    };
+                    if let Err(e) = searcher.search_path(&matcher, path, &mut lines) {
+                        if strict {
+                            return Err(failed(format!("{}: {e}", name_of(path))));
+                        }
+                        skipped.lock().unwrap().insert(path.clone(), e.to_string());
+                        return Ok(None);
+                    }
+                    Ok((lines.matches > 0).then(|| Hit {
                         path: name_of(path),
-                        matches,
-                        lines,
+                        matches: lines.matches,
+                        lines: lines.shown,
                     }))
                 })
                 .collect::<Result<Vec<_>>>()
                 .map(|hits| hits.into_iter().flatten().collect());
             if result.is_err() {
-                failure.store(true, std::sync::atomic::Ordering::Relaxed);
+                failure.store(true, Ordering::Relaxed);
             }
             done.push((index, result));
         }
@@ -373,11 +699,9 @@ pub fn find(
     };
     results.sort_by_key(|r| r.0);
     let mut hits: Vec<Hit> = Vec::new();
-    let mut stopped = false;
     for (_, result) in results {
         hits.extend(result?);
     }
-    stopped |= claims.stopped();
     let matched: Vec<(String, usize)> = hits
         .iter()
         .map(|h| (h.path.clone(), if files { 1 } else { h.matches }))
@@ -402,17 +726,42 @@ pub fn find(
             "(long lines clipped to {chars} chars around the match; --chars N widens it)"
         ));
     }
+    let mut partial = Vec::new();
+    if claims.stopped() {
+        partial.push(format!(
+            "scan stopped after {}s, narrow the query",
+            deadline.unwrap_or_default().as_secs_f64()
+        ));
+    }
+    let skipped = skipped.into_inner().unwrap();
+    if let Some((path, reason)) = skipped.first_key_value() {
+        let name = match name_of(path) {
+            name if name.is_empty() => ".".to_owned(),
+            name => name,
+        };
+        let note = format!(
+            "skipped {} unreadable {}, e.g. {}: {}",
+            skipped.len(),
+            if skipped.len() == 1 { "path" } else { "paths" },
+            clip(&name),
+            clip(reason)
+        );
+        if deadline.is_none() {
+            // `--all` has no footer.
+            text.insert(0, format!("({note})"));
+        }
+        partial.push(note);
+    }
+    if matched.is_empty() && !partial.is_empty() && !strict {
+        // With text of its own, the result keeps what `partial` says.
+        text.push("no matches".into());
+    }
     Ok(Body {
         text: text.join("\n"),
         summary: Some(summary),
         extra: most(&matched),
         total: Some(total),
-        partial: stopped.then(|| {
-            format!(
-                "scan stopped after {}s, narrow the query",
-                deadline.unwrap_or_default().as_secs_f64()
-            )
-        }),
+        partial: (!partial.is_empty()).then(|| partial.join(" · ")),
         overview: None,
     })
 }

@@ -6,6 +6,7 @@
 
 use crate::process::hit_tier;
 use regex::{Captures, Regex};
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::ops::Range;
 use std::sync::OnceLock;
@@ -37,7 +38,7 @@ pub fn summarize(text: &str, code: i32, limit: usize) -> Option<String> {
             .or_else(|| {
                 npm_install(&plain, code, limit)
                     .or_else(|| docker(&plain, code, limit))
-                    .filter(|summary| saves(summary, &raw))
+                    .filter(|summary| saves(summary, &raw, &plain))
             });
     }
     let mut head = String::new();
@@ -54,14 +55,14 @@ pub fn summarize(text: &str, code: i32, limit: usize) -> Option<String> {
     }
     test_tools(&raw[body.clone()], &plain[body], code, limit - used, true)
         .map(|summary| head + &summary)
-        .filter(|summary| saves(summary, &raw))
+        .filter(|summary| saves(summary, &raw, &plain))
 }
 
 /// False when `summary` is known to be no shorter than the generic output. That output is
 /// exactly the last lines of the log (`TAIL_LINES` in `process`, each clipped to 200 chars) when
-/// no line before them can match its rules; `HIT` is broader than those rules. Otherwise its
-/// size is unknown and the summary is used.
-fn saves(summary: &str, log: &[&str]) -> bool {
+/// its rules can match no line before them and none of them that is clipped; `HIT` is broader
+/// than those rules. Otherwise its size is unknown and the summary is used.
+fn saves(summary: &str, raw: &[&str], plain: &[&str]) -> bool {
     static HIT: OnceLock<Regex> = OnceLock::new();
     let hit = HIT.get_or_init(|| {
         Regex::new(concat!(
@@ -70,8 +71,12 @@ fn saves(summary: &str, log: &[&str]) -> bool {
         ))
         .expect("generic hit")
     });
-    let (before, tail) = log.split_at(log.len().saturating_sub(TAIL));
-    if before.iter().any(|l| hit.is_match(l)) {
+    let (before, tail) = raw.split_at(raw.len().saturating_sub(TAIL));
+    // `plain` lacks the last line of `raw` if that holds only escapes.
+    let mut lines = raw.iter().zip(plain).enumerate();
+    if lines.any(|(at, (raw, plain))| {
+        (at < before.len() || raw.chars().nth(200).is_some()) && hit.is_match(plain)
+    }) {
         return true;
     }
     let shown = tail
@@ -106,18 +111,29 @@ fn test_tools(
         .or_else(|| gotest(plain, code, limit))
 }
 
-/// `text` without ANSI colour/cursor escapes (`ESC [ … letter`).
-fn strip_ansi(text: &str) -> String {
+/// `text` without terminal escapes: colours and cursor moves (`ESC [ … letter`), titles and
+/// link targets (`ESC ] … BEL` or `ESC ] … ESC \`) and short ones such as `ESC ( B`. Of any
+/// other or unfinished sequence only the `ESC` goes, so its text stays.
+pub(crate) fn strip_ansi(text: &str) -> Cow<'_, str> {
     static ANSI: OnceLock<Regex> = OnceLock::new();
-    ANSI.get_or_init(|| Regex::new("\u{1b}\\[[0-9;?]*[ -/]*[@-~]").expect("ansi"))
-        .replace_all(text, "")
-        .into_owned()
+    ANSI.get_or_init(|| {
+        Regex::new(concat!(
+            r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x00-\x1f]*(?:\x07|\x1b\\)",
+            r"|[ -/]+[0-~]|[0-OQ-WYZ\\`-~])?",
+        ))
+        .expect("ansi")
+    })
+    .replace_all(text, "")
 }
 
-/// Whether the generic output would pick `line` as a possible failure, with or without its
-/// colour codes.
+/// Whether the generic output would pick `line` as a possible failure, also without its
+/// escapes and in any state that a carriage return ends.
 fn hit(line: &str) -> bool {
-    hit_tier(line).is_some() || (line.contains('\u{1b}') && hit_tier(&strip_ansi(line)).is_some())
+    hit_tier(line).is_some()
+        || (line.contains(['\u{1b}', '\r'])
+            && strip_ansi(line)
+                .split('\r')
+                .any(|state| hit_tier(state).is_some()))
 }
 
 /// Whether `lines[at]` is one of the last lines, which the generic output always shows.

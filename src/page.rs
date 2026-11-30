@@ -202,20 +202,34 @@ fn press(tab: &mut Tab, key: &str) -> Result<()> {
     tab.pause(50)
 }
 
+/// The error of a `--click` or `--fill` that reached the deadline. An open dialog blocks the
+/// page's scripts, so then it is the cause, whether or not an element matched.
+fn out_of_time(tab: &Tab, flag: &str, selector: &str) -> Error {
+    let seconds = tab.timeout.as_secs();
+    match tab.dialog() {
+        Some(kind) => because(
+            "timeout",
+            failed(format!(
+                "{flag} {selector}: timed out after {seconds}s: a dialog ({kind}) blocks the page"
+            )),
+        ),
+        None => failed(format!(
+            "{flag} {selector}: no element matched within {seconds}s"
+        )),
+    }
+}
+
 fn fill(tab: &mut Tab, selector: &str, value: &str) -> Result<()> {
     let quoted = serde_json::to_string(selector)?;
     let value = serde_json::to_string(value)?;
     loop {
         let result = tab.eval(format!("(()=>{{const e=document.querySelector({quoted});if(!e)return 'missing';if(e instanceof HTMLInputElement&&['checkbox','radio','file','button','submit','image','reset','hidden','range','color'].includes(e.type))return 'invalid';e.scrollIntoView({{block:'nearest'}});e.focus();if(e instanceof HTMLInputElement||e instanceof HTMLTextAreaElement){{const p=e instanceof HTMLInputElement?HTMLInputElement.prototype:HTMLTextAreaElement.prototype;Object.getOwnPropertyDescriptor(p,'value').set.call(e,{value})}}else if(e.isContentEditable){{e.textContent={value}}}else return 'invalid';e.dispatchEvent(new Event('input',{{bubbles:true}}));e.dispatchEvent(new Event('change',{{bubbles:true}}));return 'ok'}})()"))
-            .map_err(|e| if Instant::now() >= tab.deadline { failed(format!("--fill {selector}: no element matched within {}s", tab.timeout.as_secs())) } else { invalid_selector(e, "--fill", &quoted) })?;
+            .map_err(|e| if Instant::now() >= tab.deadline { out_of_time(tab, "--fill", selector) } else { invalid_selector(e, "--fill", &quoted) })?;
         match result.as_str() {
             Some("ok") => return Ok(()),
             Some("invalid") => return Err(failed(format!("--fill {selector}: not a text field"))),
             _ if Instant::now() >= tab.deadline => {
-                return Err(failed(format!(
-                    "--fill {selector}: no element matched within {}s",
-                    tab.timeout.as_secs()
-                )))
+                return Err(out_of_time(tab, "--fill", selector))
             }
             _ => std::thread::sleep(Duration::from_millis(50)),
         }
@@ -377,12 +391,6 @@ fn read_sections(
 /// Wait for `selector` to exist, then click it as a user would (scrolled into view).
 fn click(tab: &mut Tab, selector: &str) -> Result<()> {
     let quoted = serde_json::to_string(selector)?;
-    let missing = |tab: &Tab| {
-        failed(format!(
-            "--click {selector}: no element matched within {}s",
-            tab.timeout.as_secs()
-        ))
-    };
     loop {
         let clicked = match tab.eval(format!(
             "(()=>{{const e=document.querySelector({quoted});if(!e)return false;\
@@ -390,7 +398,9 @@ fn click(tab: &mut Tab, selector: &str) -> Result<()> {
         )) {
             Ok(value) => value,
             // The deadline can pass inside the call; name the selector, not the browser.
-            Err(_) if Instant::now() >= tab.deadline => return Err(missing(tab)),
+            Err(_) if Instant::now() >= tab.deadline => {
+                return Err(out_of_time(tab, "--click", selector));
+            }
             Err(e) => return Err(invalid_selector(e, "--click", &quoted)),
         };
         if clicked == json!(true) {
@@ -398,7 +408,7 @@ fn click(tab: &mut Tab, selector: &str) -> Result<()> {
             return tab.pause(50);
         }
         if Instant::now() >= tab.deadline {
-            return Err(missing(tab));
+            return Err(out_of_time(tab, "--click", selector));
         }
         std::thread::sleep(Duration::from_millis(50));
     }

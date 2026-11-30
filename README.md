@@ -807,7 +807,9 @@ JSON plan:
 ]}
 ```
 
-Anchors must match exactly once, or at least once with `all`. Edits to the same
+Anchors must match exactly once (overlapping matches count: `aa` matches `aaa` twice),
+or at least once with `all`. If `old` is missing but `new` (10 or more characters besides
+whitespace) is in the file exactly once, the error says at which line. Edits to the same
 file run in plan order. CRLF file contents are compared as LF; write anchors
 with `\n`. Empty anchors and ambiguous/missing matches fail with exit 2.
 `create` requires a nonexistent file unless `overwrite: true`; parent directories
@@ -864,14 +866,23 @@ bykit find 'TODO|FIXME' src --glob '*.rs'
 bykit find needle . -i --type rust --count
 bykit find 'literal[' . -F --files
 bykit find needle . --glob '!*.lock'
+bykit find needle src -C 3                   # with 3 lines around each match (at most 20)
 ```
 
 Regex by default (`--regex` explicitly selects it); `-F`/`--literal` selects
-literal matching. Gitignore-aware, including outside Git repositories. Hidden
-files and directories are omitted during walks; explicit files can be searched.
+literal matching. Gitignore-aware, including outside Git repositories. Hidden files
+and directories are searched too, except `.git`; explicit files can be searched.
 Results are sorted/grouped by path with 1-based line numbers; text clips at 200
 Unicode characters. `--files` lists files, `--count` prints matching-line counts
 per file. `--glob` and `--type` can repeat. No matches prints `no matches` and exits 1.
+`-C N` shows the lines around a match as `  41- text`, with `  --` between separate groups;
+totals count only matches. `$` also matches before CRLF line ends. The search is line by
+line, so a pattern that needs a line break (`a\nb`) exits 2. Invalid UTF-8 is shown as `�`.
+
+Files that cannot be read and directories that cannot be listed are skipped, never
+silently: the footer of every page (with `--all`, a line above the results) gives their
+number and one example with its reason, and `--json` has `partial: true`. `replace`
+instead stops at the first such path, before it writes anything.
 
 Parallel ignore-aware enumeration, sorted batches of 64 files, up to eight search
 workers. The scan runs to the end so totals are exact, with a 2-second deadline
@@ -896,7 +907,12 @@ Sorted Git status rows: `path  XY  +A -R`, rename rows `old -> new`, then
 `untracked: N`. Default counts sum staged and unstaged changes; binary textual counts
 are zero. `--staged` shows index status/counts only (untracked count still reported).
 Positional Git pathspecs filter summary. `--file` exclusively selects one tracked
-file's unified unstaged diff, or staged diff with `--staged`; untracked diff is empty.
+file's unified unstaged diff, or staged diff with `--staged`. Its path starts at the current
+directory or, if Git knows nothing there, at the repository root, so a path from the list
+works in any directory. If both exist, the current directory wins, and a first line says
+when the other one has changes. The path is a plain name; only if no such file exists can
+it be a pattern. A file deleted in the index shows that deletion. An untracked file prints
+`untracked file, no diff: PATH` (exit 0), and an unknown one exits 2.
 Works in unborn repositories. Git commands have 30-second deadlines and disable
 external diffs/textconv. Git errors/deadlines exit 1. NUL-delimited parsing supports
 spaces/tabs/renames; paths decode lossily as UTF-8. Git is told not to ask for credentials in
@@ -977,7 +993,8 @@ bykit run --timeout 60 -- cargo test
 ```
 
 `check` selects arbitrary named command arrays from merged `checks` configuration;
-default `changed`. Unknown/empty checks exit 2. `run` accepts an argument vector after
+default `changed`. Unknown/empty checks exit 2; for an unknown one, the error lists the
+configured names (at most 20). `run` accepts an argument vector after
 `--`; no implicit shell. Both inherit environment/current directory, close stdin,
 support Windows package-manager shims, and default to a 300-second deadline.
 `--timeout` requires positive integer seconds. Timeout kills descendants and exits
@@ -992,6 +1009,12 @@ Only lines containing `error`/`fail`/`✖`/`panicked`/`assert` (case-insensitive
 two context lines each side, print within budget. Output ends with log path and exit
 code. Failure summaries use stderr. Mandatory log/exit metadata takes precedence
 over very small budgets; JSON remains valid. Clipped diagnostics point to full log.
+Colour codes and other terminal escapes do not hide a failure, and neither does a redrawn
+line: each text between carriage returns is checked. A shown line has at most 300
+characters; a failure further on shows as a window with `…`. Of a line over 32 KiB, only
+the first and last 16 KiB are checked. The last eight lines print as they are, up to 200
+characters each, and failures beyond that print above them. The log keeps every byte.
+
 Logs of `pytest`, `cargo test`, `tsc`, ESLint (default `stylish` format), Vitest
 (default reporter), jest (default reporter) and `go test` (plain or `-v`) are recognised from their output, so `uv run pytest`, `npx tsc` or
 `pnpm vitest run` count too. They print one line per failing test or error with its
@@ -1042,10 +1065,12 @@ the last parts of the owner path are enough when unambiguous). TypeScript overlo
 signatures fold into their implementation (`(+2 overloads)` in the outline; the symbol
 block starts at the first signature). A name with several declarations exits 2 listing
 the exact selector of each, such as `Engine.open` or `parse#2` (the second `parse`).
-Symbols return numbered declaration blocks; Markdown includes subheadings. Symbol
-extraction uses simple brace/indentation boundaries, not a language parser: braces
-inside strings/comments and complex syntax can confuse it. Missing or ambiguous symbols
-exit 2.
+Symbols return numbered declaration blocks; Markdown includes subheadings and ignores
+`#` lines in fenced code blocks. Symbol extraction scans brackets (or uses indentation for
+Python); it is not a language parser. The scan skips comments, strings, template literals
+and the regular expressions it recognises. When the brackets do not fit together, it
+shows everything up to the next declaration instead of cutting the block. Missing or
+ambiguous symbols exit 2.
 
 ### init
 
@@ -1056,7 +1081,7 @@ bykit init
 Finds the current Git repository root. Writes a starter `bykit.json` only when
 absent, detects npm/pnpm/yarn/bun and obvious check scripts, and appends SPEC's
 agent guidance to existing `AGENTS.md` and `CLAUDE.md`. It refreshes an unchanged
-copy of an earlier generated block, so run it again after upgrading from 0.2.x. The
+copy of an earlier generated block, so run it again after upgrading from 0.3.0 or older. The
 text is the same on every machine: it mentions `ask` only for users who say it is set
 up. Existing configuration and customized guidance are preserved. Repeated runs make
 no changes.
@@ -1121,7 +1146,8 @@ other values as compact JSON), `--html CSS` (outerHTML) and `--text [CSS]` (inne
 the whole body without a selector). With none of these, nor `--a11y` or `--network`,
 `--text` is the default.
 Errors: no browser, cannot load URL, a selector that matches nothing, a script that
-throws, timed out.
+throws, timed out. If a JavaScript dialog that opened during the call is why it timed out,
+the error says so and names its kind (such as `alert`).
 
 `--drag FROM TO` drags with real mouse input, including HTML5 drag and drop; both elements
 must fit in the viewport (try a larger `--size`). `--a11y[=CSS]` prints roles, names, states
@@ -1182,6 +1208,7 @@ Linux reads `/proc`; macOS uses
 bykit serve temp/fixture              # free port; the URL is the first line
 bykit serve dist --port 4173
 bykit serve temp/fixture --for 60     # stop after 60 seconds
+bykit serve dist --spa                # single-page app: unknown routes get index.html
 ```
 
 A static file server for fixtures, for `shot` and `page`: 127.0.0.1 only, `GET` and
@@ -1191,6 +1218,12 @@ encoded or not, backslashes, drive letters, symlinks pointing outside) answer 40
 400. The URL and a `serving DIR` line are printed at once; it runs until stopped, or
 for `--for SECONDS` and then prints the request count. It does not compile anything:
 point it at built output or plain files.
+
+With `--spa`, page navigations that find nothing get the root `index.html` with status 200.
+That needs a path without a dot in its last part and an `Accept` header with `text/html`, so
+missing assets, API calls and paths that leave the directory still get 404. A directory
+without its own `index.html` counts as nothing found. Existing files always win. Without an
+`index.html` in the root it exits 2.
 
 ### wait
 
@@ -1287,7 +1320,8 @@ output instead of the error selection (still ending with `log:` and `exit:`); th
 commands, `ask` and plain `mv` never page. For budgets too small to fit the footer (plus JSON framing),
 the footer takes precedence. JSON is always valid: one object with `output`
 (string), `page`, `pages`, `total` (where known) and `truncatedChars` (integer; `page`
-is `"all"` under `--all`; `partial: true` when a find scan stopped early; `run`/`check`
+is `"all"` under `--all`; `partial: true` when a find scan stopped early or skipped
+unreadable paths; `run`/`check`
 keep `output` and `truncatedChars` only). In JSON mode `stats` puts its serialized
 per-command object in `output`; parse that string for numeric fields. Truncation
 hints live inside `output`. Errors use the same format on stderr; successful

@@ -271,7 +271,10 @@ fn crop(image: &Image, spec: &str, out: &Path) -> Result<String> {
     let [x, y, width, height] = numbers[..] else {
         return Err(input("--crop expects x,y,width,height in pixels"));
     };
-    if width == 0 || height == 0 || x + width > image.width || y + height > image.height {
+    let fits = |start: usize, length: usize, limit: usize| {
+        length > 0 && start.checked_add(length).is_some_and(|end| end <= limit)
+    };
+    if !fits(x, width, image.width) || !fits(y, height, image.height) {
         return Err(input(format!(
             "crop {x},{y},{width},{height} falls outside the {}×{} px image",
             image.width, image.height

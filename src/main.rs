@@ -238,7 +238,7 @@ enum Command {
     },
     /// Serve a directory over HTTP on 127.0.0.1 (prints the URL first; runs until stopped)
     #[command(
-        after_help = "Examples:\n  bykit serve temp/fixture                 # free port; URL on the first line\n  bykit serve dist --port 4173\n  bykit serve temp/fixture --for 60        # stop after 60 seconds\n\nGET and HEAD only, index.html for directories, no caching, nothing outside DIR."
+        after_help = "Examples:\n  bykit serve temp/fixture                 # free port; URL on the first line\n  bykit serve dist --port 4173\n  bykit serve temp/fixture --for 60        # stop after 60 seconds\n  bykit serve dist --spa                   # single-page app: unknown routes get index.html\n\nGET and HEAD only, index.html for directories, no caching, nothing outside DIR."
     )]
     Serve {
         dir: PathBuf,
@@ -248,6 +248,9 @@ enum Command {
         /// Stop after this many seconds
         #[arg(long = "for", value_name = "SECONDS")]
         seconds: Option<u64>,
+        /// Single-page app: missing pages (no extension, Accept: text/html) get DIR/index.html
+        #[arg(long)]
+        spa: bool,
     },
     /// Wait until ports, URLs or files are ready (polls every 100 ms)
     #[command(
@@ -319,7 +322,7 @@ enum Command {
     },
     /// Search regular expressions, respecting ignore files
     #[command(
-        after_help = "Examples:\n  bykit find 'parseCommand|noteCard' host/engine.ts\n  bykit find useMemo src --glob '*.tsx' --glob '!*.test.*'\n  bykit find TODO --files          # matching files only\n  bykit find useMemo src --page 2  # next page; --all for everything"
+        after_help = "Examples:\n  bykit find 'parseCommand|noteCard' host/engine.ts\n  bykit find useMemo src --glob '*.tsx' --glob '!*.test.*'\n  bykit find TODO --files          # matching files only\n  bykit find useMemo src --page 2  # next page; --all for everything\n  bykit find useMemo src -C 3      # with 3 lines before and after each match"
     )]
     Find {
         #[arg(required_unless_present = "pattern_flag")]
@@ -348,6 +351,16 @@ enum Command {
         /// Characters shown per matching line; long lines show a window around the match
         #[arg(long, default_value_t = search::LINE_CHARS)]
         chars: usize,
+        /// Also show N lines (at most 20) before and after each match
+        #[arg(
+            short = 'C',
+            long,
+            value_name = "N",
+            default_value_t = 0,
+            value_parser = clap::value_parser!(u8).range(0..=20),
+            conflicts_with_all = ["files", "count"]
+        )]
+        context: u8,
     },
     /// Query an SQLite database read-only (no query: tables with row counts)
     #[command(after_help = "Examples:
@@ -619,14 +632,15 @@ fn run(cli: &Cli, config: &config::Config, opts: &Opts) -> Result<Body> {
         }
         Command::SessionWatch { .. } => Ok(Body::text("")),
         Command::Port { port, kill } => port::run(*port, *kill).map(Body::text),
-        Command::Serve { dir, port, seconds } => serve::run(dir, *port, *seconds).map(Body::text),
+        Command::Serve {
+            dir,
+            port,
+            seconds,
+            spa,
+        } => serve::run(dir, *port, *seconds, *spa).map(Body::text),
         Command::Wait { targets, timeout } => wait::run(targets, *timeout).map(Body::text),
         Command::Check { name, timeout } => {
-            let name = name.as_deref().unwrap_or("changed");
-            let command = config
-                .checks
-                .get(name)
-                .ok_or_else(|| input(format!("unknown check: {name}")))?;
+            let command = config.check(name.as_deref().unwrap_or("changed"))?;
             process::run(command, *timeout, budget, cli.all).map(Body::text)
         }
         Command::Run { command, timeout } => {
@@ -668,6 +682,7 @@ fn run(cli: &Cli, config: &config::Config, opts: &Opts) -> Result<Body> {
             files,
             count,
             chars,
+            context,
             ..
         } => {
             let (pattern, mut paths) = match pattern_flag {
@@ -679,18 +694,20 @@ fn run(cli: &Cli, config: &config::Config, opts: &Opts) -> Result<Body> {
                 None => (pattern.as_deref().unwrap_or_default(), paths.clone()),
             };
             paths.extend(path_flag.iter().cloned());
-            search::find(
+            search::search(&search::Query {
                 pattern,
-                &paths,
-                glob,
+                paths: &paths,
+                globs: glob,
                 types,
-                *ignore_case,
-                *literal,
-                *files,
-                *count,
-                *chars,
-                (!cli.all).then(scan_deadline),
-            )
+                ignore_case: *ignore_case,
+                literal: *literal,
+                files: *files,
+                count: *count,
+                chars: *chars,
+                context: usize::from(*context),
+                strict: false,
+                deadline: (!cli.all).then(scan_deadline),
+            })
         }
         Command::Read {
             path,

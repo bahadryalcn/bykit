@@ -22,6 +22,24 @@ pub struct Config {
     pub ask: Option<std::result::Result<Vec<String>, String>>,
 }
 impl Config {
+    /// The command of a check. An unknown name's error lists the known names on its second
+    /// line, because stats take the reason from the first.
+    pub fn check(&self, name: &str) -> Result<&[String]> {
+        const SHOWN: usize = 20;
+        if let Some(command) = self.checks.get(name) {
+            return Ok(command);
+        }
+        let names: Vec<&str> = self.checks.keys().map(String::as_str).collect();
+        let known = if names.is_empty() {
+            "no checks are configured (`checks` in bykit.json)".into()
+        } else if names.len() > SHOWN {
+            let more = names.len() - SHOWN;
+            format!("checks: {} and {more} more", names[..SHOWN].join(", "))
+        } else {
+            format!("checks: {}", names.join(", "))
+        };
+        Err(input(format!("unknown check: {name}\n{known}")))
+    }
     /// The program and arguments `ask` runs, at least one, none empty. A missing or
     /// malformed setting is an input error with the stats reason `config`.
     pub fn ask_command(&self) -> Result<&[String]> {
@@ -214,11 +232,21 @@ Use bykit for searches with many results (`find`), big files (`read`), JSON and 
 (`json`, `--has` checks keys across files), SQLite (`sql`), long command output (`run -- <cmd>`),
 long diffs (`diff`), PNGs (`shot`), moving files (`mv`, `--refs` lists mentions of the old path)
 and waiting for a port, URL or file (`wait`, not `sleep`).
+Use `bykit run -- CMD`; do not pipe checks into `tail`, `head` or `grep` (that can hide a failing exit code).
 Use `ask` for typed decisions only when the user says it is set up.
 Read-only scripts only when no bykit command fits; name the gap in your report.
 Output is paged: narrow by path first, then `--page N`; `--all` only when needed.";
-/// The rest of the block that 0.2.x wrote after `BLOCK_START`. Neither it nor the current
-/// block may contain the other, or `init` would not settle.
+/// The rest of the block that 0.3.0 wrote after `BLOCK_START`. Neither an earlier block nor
+/// the current one may contain the other, or `init` would not settle.
+const FOURTH_BLOCK: &str = "Edit with your own edit tool or `bykit edit`/`bykit replace`.
+Use bykit for searches with many results (`find`), big files (`read`), JSON and locale keys
+(`json`, `--has` checks keys across files), SQLite (`sql`), long command output (`run -- <cmd>`),
+long diffs (`diff`), PNGs (`shot`), moving files (`mv`, `--refs` lists mentions of the old path)
+and waiting for a port, URL or file (`wait`, not `sleep`).
+Use `ask` for typed decisions only when the user says it is set up.
+Read-only scripts only when no bykit command fits; name the gap in your report.
+Output is paged: narrow by path first, then `--page N`; `--all` only when needed.";
+/// The same for 0.2.x.
 const THIRD_BLOCK: &str = "Edit with your own edit tool or `bykit edit`/`bykit replace`.
 Use bykit for searches with many results (`find`), big files (`read`), JSON and locale keys
 (`json`, `--has` checks keys across files), SQLite (`sql`), long command output (`run -- <cmd>`),
@@ -284,6 +312,7 @@ pub fn init() -> Result<String> {
     let block = format!("{BLOCK_START}\n{BLOCK}");
     // Generated blocks of earlier versions; `init` refreshes them once.
     let previous_blocks = [
+        format!("{BLOCK_START}\n{FOURTH_BLOCK}"),
         format!("{BLOCK_START}\n{THIRD_BLOCK}"),
         format!(
             "{SECOND_BLOCK_START}\nOtherwise use a suitable tool, including read-only Python, Node or shell commands.\n\

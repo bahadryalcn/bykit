@@ -1,8 +1,10 @@
-use crate::{process, Result};
+use crate::{files::display, input, process, Result};
 use std::{
     collections::BTreeMap,
-    path::{Path, PathBuf},
+    path::{Component, Path, PathBuf},
 };
+
+const NO_CHANGES: &str = "no changes";
 
 fn git(args: Vec<String>, paths: &[PathBuf]) -> Result<String> {
     let mut args = args;
@@ -11,18 +13,170 @@ fn git(args: Vec<String>, paths: &[PathBuf]) -> Result<String> {
     Ok(process::git(&args)?.text)
 }
 
+/// Runs git for one pathspec that starts with `:(…)`. `GIT_LITERAL_PATHSPECS` would make
+/// that a part of the name, so it is turned off.
+fn git_one(args: &[&str], spec: &str) -> Result<String> {
+    let mut all = vec![String::from("--no-literal-pathspecs")];
+    all.extend(args.iter().map(|arg| String::from(*arg)));
+    git(all, &[PathBuf::from(spec)])
+}
+
+fn patch_args(staged: bool) -> Vec<&'static str> {
+    let mut args = vec![
+        "diff",
+        "--no-ext-diff",
+        "--no-textconv",
+        "--no-relative",
+        "--find-renames",
+    ];
+    if staged {
+        args.push("--cached");
+    }
+    args
+}
+
+/// `file` as the list would print it, if it can be such a path: it is relative and has no
+/// `..` and no leading `.`, which always start at the current directory.
+fn from_root(file: &Path) -> Option<String> {
+    let names: Option<Vec<_>> = file
+        .components()
+        .map(|part| match part {
+            Component::Normal(name) => Some(name.to_string_lossy()),
+            _ => None,
+        })
+        .collect();
+    Some(names?.join("/"))
+}
+
+/// The diff of a deletion that is only in the index, so the working-tree diff lacks it.
+fn staged_deletion(spec: &str, staged: bool) -> Result<String> {
+    if staged {
+        return Ok(String::new());
+    }
+    let mut args = patch_args(true);
+    args.push("--diff-filter=D");
+    git_one(&args, spec)
+}
+
+/// The answer for a path with an empty diff, or `None` if git does not know the path.
+/// `deleted` finds its staged deletion.
+fn without_diff(
+    spec: &str,
+    file: &Path,
+    deleted: impl FnOnce() -> Result<String>,
+) -> Result<Option<String>> {
+    let list = [
+        "ls-files",
+        "-t",
+        "-z",
+        "--cached",
+        "--others",
+        "--directory",
+    ];
+    let found = git_one(&list, spec)?;
+    // `?` marks what is untracked or ignored, and a final `/` a whole directory of it.
+    let mut entries = found.split('\0').filter(|entry| !entry.is_empty());
+    if entries.any(|entry| !entry.starts_with('?') || entry.ends_with('/')) {
+        return Ok(Some(NO_CHANGES.into()));
+    }
+    let deleted = deleted()?;
+    if !deleted.is_empty() {
+        return Ok(Some(deleted));
+    }
+    Ok((!found.is_empty()).then(|| format!("untracked file, no diff: {}", display(file))))
+}
+
+/// `--file`: PATH starts at the current directory or, if git knows nothing there, at the
+/// repository root, as the list prints it. Both are read as plain names, not as patterns.
+fn file_diff(file: &Path, staged: bool) -> Result<String> {
+    let here = format!(":(literal){}", file.to_string_lossy());
+    // With `.git` here, both readings are the same, unless the caller chose another repository.
+    let at_root = Path::new(".git").exists()
+        && std::env::var_os("GIT_DIR").is_none()
+        && std::env::var_os("GIT_WORK_TREE").is_none();
+    let top = from_root(file)
+        .filter(|_| !at_root)
+        .map(|path| format!(":(top,literal){path}"));
+    let args = patch_args(staged);
+    let args = args.as_slice();
+    // Below the root, changes of the other file matter for every answer, so both diffs run
+    // concurrently.
+    let (text, other) = std::thread::scope(|s| {
+        let other = top
+            .as_deref()
+            .map(|top| s.spawn(move || git_one(args, top)));
+        let text = git_one(args, &here);
+        (
+            text,
+            other.map(|thread| thread.join().expect("git thread panicked")),
+        )
+    });
+    let text = text?;
+    // Diffs name their file from the root, so equal ones are of the same file.
+    let noted = |answer: String, other: &str| {
+        if other.is_empty() || other == answer {
+            return answer;
+        }
+        let path = display(file);
+        format!(
+            "note: {path} was read from the current directory; {path} at the repository \
+             root has changes (run there to see them)\n{answer}"
+        )
+    };
+    if !text.is_empty() {
+        let other = other.and_then(|other| other.ok()).unwrap_or_default();
+        return Ok(noted(text, &other));
+    }
+    let mut other = other.transpose()?.unwrap_or_default();
+    if let (true, Some(top)) = (other.is_empty(), &top) {
+        other = staged_deletion(top, staged)?;
+    }
+    let on_disk = std::fs::symlink_metadata(file).ok();
+    let answer = if on_disk.as_ref().is_some_and(|found| found.is_dir()) {
+        Some(NO_CHANGES.into())
+    } else {
+        without_diff(&here, file, || staged_deletion(&here, staged))?
+    };
+    if let Some(answer) = answer {
+        return Ok(noted(answer, &other));
+    }
+    if !other.is_empty() {
+        return Ok(other);
+    }
+    if let Some(top) = &top {
+        // `other` is empty, so there is no staged deletion.
+        if let Some(answer) = without_diff(top, file, || Ok(String::new()))? {
+            return Ok(answer);
+        }
+    }
+    // No file has this name, so patterns and pathspec magic keep working.
+    let pattern = file.to_string_lossy();
+    if pattern.starts_with(':') || pattern.contains(['*', '?', '[']) {
+        let paths = [file.to_path_buf()];
+        let args = args.iter().map(|arg| String::from(*arg)).collect();
+        if let Ok(text) = git(args, &paths) {
+            if !text.is_empty() {
+                return Ok(text);
+            }
+            if !git(vec!["ls-files".into(), "-z".into()], &paths)?.is_empty() {
+                return Ok(NO_CHANGES.into());
+            }
+        }
+    }
+    let hint = if on_disk.is_some() {
+        " (it is on disk: check upper and lower case, or run inside its submodule)"
+    } else {
+        ""
+    };
+    Err(input(format!(
+        "file not found in this Git repository: {}{hint}",
+        display(file)
+    )))
+}
+
 pub fn run(paths: &[PathBuf], file: Option<&Path>, staged: bool) -> Result<String> {
     if let Some(file) = file {
-        let mut args = vec![
-            "diff".into(),
-            "--no-ext-diff".into(),
-            "--no-textconv".into(),
-            "--find-renames".into(),
-        ];
-        if staged {
-            args.push("--cached".into());
-        }
-        return git(args, &[file.to_path_buf()]);
+        return file_diff(file, staged);
     }
     let status_args: Vec<String> = vec![
         "status".into(),

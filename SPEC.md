@@ -15,7 +15,7 @@ script/heredoc.
 - Empty find results print `no matches` on stderr and exit 1, including files/count
   modes. Other empty results exit 0: replace `0 matches`, JSON missing-in
   `0 missing`, JSON keys `0 keys`, edit `0 files`, read `0 lines`, outline
-  `0 declarations`, file diff `no changes`.
+  `0 declarations`, file diff `no changes` (or `untracked file, no diff: PATH`).
 
 - Single static Rust binary, fast start (called thousands of times a day). Windows,
   macOS, Linux.
@@ -34,7 +34,8 @@ script/heredoc.
   `--all` conflicts with `--page` (exit 2). `run`, `check`, `ask` and plain `mv` do not page
   and reject `--page` (see below).
 - Plain, compact text output by default; `--json` for machines (adds `page`, `pages`
-  and, where known, `total`; `page` is `"all"` under `--all`; `partial` when a scan stopped early).
+  and, where known, `total`; `page` is `"all"` under `--all`; `partial` when a scan stopped early
+  or `find` skipped paths it could not read).
 - Exit codes: 0 ok, 1 command failed (e.g. check failed), 2 usage/input error
   (e.g. an edit anchor did not match). Never print a stack trace.
 - Never changes line endings or encoding of a file it did not otherwise touch; keeps the
@@ -100,8 +101,16 @@ Apply many exact replacements across many files in one call. Input as JSON on st
 - Grouped form: `{ "path": "src/a.ts", "changes": [{ "old": "…", "new": "…" }, …] }`
   is the same as one edit per change on that path (each change may set `all`).
 - `old` must match exactly once unless `all: true`; zero or multiple matches is an error
-  naming the path and the match count. All edits are validated first; nothing is written
-  unless every edit applies (all-or-nothing).
+  naming the path and the match count. Overlapping matches count (`aa` matches `aaa`
+  twice), for `from` too; `all` replaces matches that do not overlap. All edits are
+  validated first; nothing is written unless every edit applies (all-or-nothing).
+- When `old` (also of a patch fragment) matches 0 times and `new` is in the file exactly
+  once, the error ends with `; new text already at line 84`, after any other hint. The edit
+  still fails, and this does not say that it was applied before. The file on disk and the
+  text after the earlier edits of the plan must both have `new` exactly once. If those
+  edits changed the file, the line is the one on disk and the hint ends with `of the file
+  on disk`. A `new` with fewer than 10 characters, not counting whitespace, gives no such
+  hint; neither do hunks, `from` and `lines` edits.
 - Block form: `{ "path", "from": "first line", "to": "last line", "new": "…" }` replaces
   the text from the start of `from` through the end of the first `to` after it. `from`
   must match exactly once; a missing `to` is an error (naming the line of `from`). An
@@ -202,6 +211,31 @@ the visible part (minified code) is shown as `(col N) …window…`, starting a 
 width before the match; other clipped lines end with `…`. When any line was clipped, a
 final line says so and names `--chars N`. `replace` previews use the same window at 200.
 
+- `-C N`/`--context N` (0 to 20, default 0; not with `--files` or `--count`, else exit 2)
+  also shows the N lines before and after each match as `  41- text` (a match is
+  `  42: text`). Groups that overlap or touch are merged; a `  --` line separates the
+  others within a file. Totals, the summary and `most:` count only matches. Context lines
+  are clipped from their start, and a clipped one also brings the final line about `--chars`.
+- `$` (and `\z`) match before `\r\n` as before `\n`: with one of them in the pattern, each
+  line is tested without its line break. If the pattern names `\r`, it is also tested with
+  the `\r`, so `\r$` finds CRLF lines. A `\r` elsewhere in a line is not a line end. The
+  `\r` of a line break is never shown.
+- Matching is line by line. A pattern in which every alternative needs a line break (`\n`,
+  `\x0A`, `\u{A}` or a raw one, outside classes; also with `-F`) is an input error (exit
+  2). Patterns that only allow one (`foo\s+bar`, `[^x]`, `foo\n?`, `foo|a\nb`) match
+  within a line. Not recognised: a class with only a line break (`[\n]`), patterns with
+  the `x` flag, and patterns such as `(?m)a$\s^b`.
+- Invalid UTF-8 in a shown line appears as `�`.
+- A file that cannot be read or a directory that cannot be listed is skipped, and the
+  result is `partial`: every page has a footer with `skipped 2 unreadable paths, e.g.
+  a.txt: Permission denied (os error 13)` (the first one in path order), also with
+  `--files`, `--count` and `--json`. Under `--all` this is the first line after the
+  header, in parentheses. Without matches, `no matches` comes with the same note (exit 1).
+  A path argument that does not exist exits 2, and a walk error without
+  such a path (a broken ignore rule above a root) still fails the search. Other commands that list files (`replace`, `json --unused-in`) fail on the first
+  path they cannot list. `mv --refs` fails its search on that, on an unreadable file and
+  on a matching line that is not UTF-8.
+
 ### `bykit read <path> [--lines A:B | --symbol NAME | --outline]`
 - default: whole file if within budget, otherwise the outline plus first lines; the
   footer gives the total page count (`outline + first lines · 7 pages · full text: --page 1`).
@@ -226,7 +260,18 @@ final line says so and names `--chars N`. `replace` previews use the same window
   still matches several declarations exits 2 listing up to eight as `LINE: selector`, where
   the selector is `Owner.name` when that is unique among them, else `Owner.name#N` or
   `name#N`. A container's block includes its members; an implementation's block starts at
-  its first overload signature.
+  its first overload signature. In languages with braces, the end comes from a scan of the
+  brackets that skips comments (nested ones in Rust), strings, Rust raw strings and
+  character literals, JS/TS template literals (not their `${}`) and regular expressions.
+  The block ends at a `;` outside brackets, or after the line that closes its `{}` block
+  (in JS/TS, also one that completes its `=`), unless that line or the next one shows that
+  it goes on (`|`, `.`, `=`, `{`, `as`, …). A JS/TS `/` starts a regular expression only
+  where a value has to follow; after `)` or `}` it is a division. When the brackets do not
+  fit together, JSX is outside brackets or a `<` outside them stays open (`a < b` without a
+  `;`), the block goes up to the next declaration at the same level, so it can show too much.
+  Quotes in JSX text can still end it too early.
+- Markdown: `#` lines in fenced code blocks (`` ``` `` or `~~~`, closed or up to the end
+  of the file) are not headings, in the outline and for the end of a section.
 - `--lines A:B`: that range with line numbers.
 - `--page N` (without the modes above): page N of the whole file with line numbers.
   `--lines`, `--symbol`, `--outline` page the same way when they overflow. `--all`
@@ -238,7 +283,9 @@ final line says so and names `--chars N`. `replace` previews use the same window
 ### `bykit init`
 In the current repository: write a starter `bykit.json` (detect package manager/check
 scripts where obvious), append the agent instruction block (below) to `AGENTS.md`
-and/or `CLAUDE.md` if present and not already there. Prints what it changed. Idempotent.
+and/or `CLAUDE.md` if present and not already there. An unchanged block of an earlier version
+(up to 0.3.0) is replaced by the current one; a customized block stays. Prints what it
+changed. Idempotent.
 
 ### `bykit stats [--since 7d] [--json]`
 Reads the stats log (`%LOCALAPPDATA%/bykit/stats.jsonl` / `~/.local/state/bykit/`):
@@ -280,7 +327,7 @@ The early stop on budget is gone; it is replaced by a 2-second scan deadline, ch
 between batches (the first batch always completes). `--all` has no deadline. If the
 deadline is hit, results and page count cover only what was scanned and the footer
 says `page 1/≥7 · <summary> · scan stopped after 2s, narrow the query` (JSON adds
-`"partial": true`). Tests shorten the deadline with `BYKIT_SCAN_DEADLINE_MS`; it is not
+`"partial": true`). The `≥` also appears when unreadable paths were skipped. Tests shorten the deadline with `BYKIT_SCAN_DEADLINE_MS`; it is not
 a user setting.
 
 Footer summary is `412 matches in 63 files` (`--files`: `63 files`). When there is more
@@ -306,7 +353,25 @@ Works before the first commit. Conflicted files retain Git's status code.
 
 `--file PATH` instead prints that tracked file's unified working-tree diff, or index
 diff with `--staged`, within the shared budget. This mode selects PATH exclusively;
-positional path filters are ignored. Untracked files have no Git unified diff.
+positional path filters are ignored.
+- PATH starts at the current directory. If Git knows nothing there (no tracked or untracked
+  file, no staged deletion) and it is not a directory, PATH starts at the repository root, so
+  every path in the list works from any directory. When both exist, the current directory
+  wins; if the one at the root has changes, a first line says so: `note: PATH was read from
+  the current directory; PATH at the repository root has changes (run there to see them)`.
+  Next to a diff, a staged deletion at the root is not looked up without `--staged`.
+  `./PATH`, paths with `..` and absolute paths never start at the root.
+- PATH is a plain name, so `[`, `*` and `:` mean themselves. Only if no file has that name and
+  it starts with `:` or contains `*`, `?` or `[` is it a Git pathspec from the current directory.
+- A file that is deleted in the index shows that deletion, also without `--staged`. A tracked
+  file without other changes, or any directory without changes, prints `no changes`. An untracked
+  or ignored file prints `untracked file, no diff: PATH`. All three exit 0. A file Git does
+  not know exits 2 (`file not found in this Git repository: PATH`); if it is on disk, the
+  error says to check upper and lower case, or to run bykit in its submodule.
+- Files in the diff are always named from the root (`diff.relative` is ignored). At the root, a
+  changed file takes one Git process. Below it, a second diff, of the path from the root, runs
+  concurrently (not for `./PATH`, `..` or absolute paths). Other lookups need an empty diff.
+
 No changes is success; outside Git or Git/deadline failure exits 1. Paths are decoded
 lossily as UTF-8; Git's NUL-delimited records preserve spaces, tabs and rename fields.
 
@@ -472,7 +537,8 @@ below its header, and a TOML root without values above the first header's commen
 
 `check` runs the named `checks` command array from merged `bykit.json`, default
 `changed`. Arbitrary check names are accepted; unknown names or empty commands exit
-2. Runs from invocation directory, with inherited environment and closed stdin.
+2. After `unknown check: NAME`, a second line lists the configured names, sorted (`checks: a,
+b`; the first 20, then `and N more`), or says that no checks are configured. Runs from invocation directory, with inherited environment and closed stdin.
 `run` executes its argument vector directly (no implicit shell); shell syntax requires
 an explicit shell command. Windows PATH resolution supports `.exe/.com/.cmd/.bat`.
 
@@ -559,7 +625,7 @@ not the tool's own. A `$ command` line outside the parts below does so too.
 `tsc`, ESLint, Vitest, jest and `go test` follow the same rules (shape of the log, never argv;
 summary only when the extracted counts equal the tool's own; otherwise the generic path below
 runs unchanged; the same budget cut, with `… N more errors|problems|failed tests in the log`;
-ANSI colour escapes are ignored when matching). A log is tried as pytest, then cargo, then tsc,
+terminal escapes are ignored when matching). A log is tried as pytest, then cargo, then tsc,
 ESLint, Vitest, jest, `go test`, `npm install`, `docker build`. Inside a script only the first
 seven are tried. An unwrapped log with script lines in it is never tried as one of those
 seven.
@@ -745,9 +811,25 @@ header.
 A strong hit whose context does not fit still shows its own line. Chosen lines print in
 log order with `…` between gaps, so a failure in the middle of a long log is not
 crowded out. Unrelated output stays in
-the full log. The last eight lines of output (each clipped to
-200 chars, trailing blank lines dropped) are always shown, after `… last lines:` when
-diagnostics precede them, so a runner's final summary survives a full budget; diagnostics
+the full log.
+
+Lines are matched and shown without terminal escapes (colours, cursor moves, titles, link
+targets); the log keeps every byte. A carriage return inside a line (not the one of a CRLF)
+ends a state that the program then redraws. Each state is checked and counted like a line
+of its own, but the same state again in one line is no new hit. A line without a hit, shown
+as context, shows its last non-blank state. A shown line has at most 300 characters: its
+start, or, when the first strong hit (else the first weak one) ends after character 300, a
+window around that hit, with `…` for the text left out on either side. One window is shown
+per line or state. In a line or state of more than 300 characters, a zero count or a phrase
+like "error handling" clears only its own words, not the whole line. Of a line over 32 KiB
+(with its line end), only the first and last 16 KiB are checked; a failure between them is
+only in the log, and the output does not say so.
+
+The last eight lines of output (each clipped to
+200 chars, trailing blank lines dropped) are always shown as they are, with escapes and
+carriage returns. A hit in them that their visible part lacks is added to the diagnostics
+above, without context, and folds like any other hit; hits they show are not counted. The
+last lines come after `… last lines:` when diagnostics precede them, so a runner's final summary survives a full budget; diagnostics
 use the budget left after them. Output ends with `log: PATH` and `exit: N`
 (plus the deadline notice when bykit killed the command). Failure summaries use stderr; success uses stdout.
 The shared budget/JSON wrapper applies; log path and exit status take precedence
@@ -780,7 +862,8 @@ more is one color (blank capture; a small solid crop is expected). `--compare`:
 `identical`, `sizes differ`, or `N pixels differ (P%)`, the changed region's box and the
 main colors of the changed pixels before → after; `--out` writes a diff image (changes
 red, the rest dimmed). `--crop x,y,width,height` (not x1,y1,x2,y2) writes the region to
-`--out` and echoes the box. Writes are atomic.
+`--out` and echoes the box; a region that is empty or not completely inside the image, however
+large its numbers, exits 2. Writes are atomic.
 
 #### `bykit shot URL --out a.png [--size 1280x900[,800x900]] [--theme light|dark[,…]] [--selector CSS] [--wait MS] [--wait-for CSS] [--full-page] [--reduced-motion] [--timeout 30]`
 URL is `http://`, `https://` or `file://`; `--compare` and `--crop` are refused. Runs the
@@ -869,6 +952,14 @@ current page) and before `--wait-for` and `--wait`. Each action first waits, lik
   `dragstart` handler hid from bykit), releases the mouse and turns interception off. After a native drop, the page can also get a `mouseup`, which a user's
   own drag would not send. Long-press drags are not supported.
 - Errors name the step: `--fill #q: no element matched within Ns`.
+- A JavaScript dialog (`alert`, `confirm`, `prompt`, `beforeunload`) blocks the page. Except
+  for `--drag`, bykit does not close it, so the call runs into its timeout. If the dialog
+  opened during the call and is still open, the error names its kind, never its text:
+  `--click #go: timed out after Ns: a dialog (alert) blocks the page` (also for `--fill`),
+  and otherwise `timed out after Ns while waiting for the browser: a dialog (alert) blocks
+  the page` (or `while loading URL`), also for `shot URL`. In a session the dialog stays open. Later
+  calls to that tab time out without naming it, as they cannot see a dialog that was already
+  open; end it with `--close-tab`, or `--close` for the default tab.
 
 #### `page --a11y[=CSS]`
 Prints Chrome's accessibility tree after the actions and waits: the whole page, or the first
@@ -1060,7 +1151,7 @@ children first, with the same error for those that refuse the signal, or `could 
 N` when the root does), prints `killed pid N and its children`, and polls
 for up to 5 s until the port is free (`port P: free`), else exit 1. Port 0 exits 2.
 
-### `bykit serve DIR [--port 0] [--for SECONDS]`
+### `bykit serve DIR [--port 0] [--for SECONDS] [--spa]`
 Binds 127.0.0.1:PORT (0: a free port) and prints `http://127.0.0.1:PORT/` and
 `serving DIR until stopped` (or `for Ns`), flushed at once, before serving. Thread per
 connection, one request each (`Connection: close`), 10 s read timeout, request head up to
@@ -1068,10 +1159,26 @@ connection, one request each (`Connection: close`), 10 s read timeout, request h
 percent-decoded (invalid encoding or UTF-8: 400); a `..` segment or one with `\`, `:` or NUL
 gives 404, and the canonical file must stay inside the canonical DIR (symlinks out: 404). A
 directory without a trailing slash redirects (301, query kept); with one it serves its
-`index.html`, else 404. Responses carry `Content-Type` by extension (text types with
+`index.html`, else 404. Redirects stay on the same server: the `Location` is one `/`, the
+path's names (no empty or `.` ones), each followed by `/` and with every byte except
+`A-Z a-z 0-9 - . _ ~` percent-encoded, and the query, where only bytes that are not visible
+ASCII are encoded. Responses carry `Content-Type` by extension (text types with
 `charset=utf-8`, unknown: `application/octet-stream`), `Content-Length` and
 `Cache-Control: no-store`. Runs until killed; with `--for`, stops after SECONDS and prints
 `stopped after Ns: R requests`. Not paged; DIR missing or not a directory exits 2.
+
+`--spa` (off by default) is for single-page apps: a page navigation that finds nothing gets
+DIR's own `index.html` with status 200. A page navigation is a `GET` or `HEAD` whose last
+path name has no dot (so no extension, and not `.env`) and whose `Accept` header lists
+`text/html` (any case, `q` above 0). `*/*` alone is not enough, so missing assets and API
+calls still get 404; so do routes with a dot in the last name (`/users/a.b`) or a `:`
+anywhere. Existing files always win. A directory with its own `index.html` works as without `--spa`. One without it
+counts as nothing found, so a page navigation gets the fallback without a redirect, with or
+without the trailing slash. Paths refused as above never get the fallback, and neither
+does one with a part that leads out of DIR, or with a link to nothing, so the answer does not
+show what exists outside. `index.html` must be a file inside DIR (symlinks followed), else
+exit 2 before serving; if it disappears later, 404. The `serving` line ends with
+` · SPA fallback index.html`.
 
 ## Wave 5 commands
 
@@ -1179,6 +1286,7 @@ Use bykit for searches with many results (`find`), big files (`read`), JSON and 
 (`json`, `--has` checks keys across files), SQLite (`sql`), long command output (`run -- <cmd>`),
 long diffs (`diff`), PNGs (`shot`), moving files (`mv`, `--refs` lists mentions of the old path)
 and waiting for a port, URL or file (`wait`, not `sleep`).
+Use `bykit run -- CMD`; do not pipe checks into `tail`, `head` or `grep` (that can hide a failing exit code).
 Use `ask` for typed decisions only when the user says it is set up.
 Read-only scripts only when no bykit command fits; name the gap in your report.
 Output is paged: narrow by path first, then `--page N`; `--all` only when needed.

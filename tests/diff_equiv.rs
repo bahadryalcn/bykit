@@ -190,7 +190,11 @@ fn unstaged_staged_deleted_binary_and_untracked() {
         ],
     );
     repo.check(&["--file", "index.txt"], &["no changes"]);
-    repo.check(&["--file", "new.txt"], &["no changes"]);
+    // The one answer that changed after 0.3.0, so it is not checked for other binaries.
+    if std::env::var_os("BYKIT_DIFF_BIN").is_none() {
+        let untracked = "untracked file, no diff: new.txt";
+        repo.check(&["--file", "new.txt"], &[untracked]);
+    }
 }
 
 #[test]

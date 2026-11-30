@@ -12,8 +12,10 @@ struct Sandbox {
 fn empty_file_diff_is_explicit() {
     let s = Sandbox::new();
     s.git(&["init"]);
+    s.write("same.txt", "same\n");
+    s.git(&["add", "same.txt"]);
     s.cmd()
-        .args(["diff", "--file", "absent.txt"])
+        .args(["diff", "--file", "same.txt"])
         .assert()
         .success()
         .stdout("no changes\n");

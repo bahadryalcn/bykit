@@ -36,13 +36,36 @@ fn indent_of(line: &str) -> usize {
     line.chars().take_while(|c| c.is_whitespace()).count()
 }
 
+/// The Markdown code fence on a line: its character, its length and the text after it.
+fn fence(line: &str) -> Option<(char, usize, &str)> {
+    let text = line.trim_start_matches(' ');
+    let mark = text.chars().next().filter(|c| ['`', '~'].contains(c))?;
+    let info = text.trim_start_matches(mark);
+    let length = text.len() - info.len();
+    (line.len() - text.len() <= 3 && length >= 3).then_some((mark, length, info))
+}
+
 fn declarations(lines: &[&str], markdown: bool, typescript: bool) -> Vec<Decl> {
     if markdown {
+        let mut open: Option<(char, usize)> = None;
         return lines
             .iter()
             .enumerate()
             .filter(|(_, line)| {
-                line.starts_with('#') && line.trim_start_matches('#').starts_with(' ')
+                match (open, fence(line)) {
+                    (None, Some((mark, length, info))) if mark == '~' || !info.contains('`') => {
+                        open = Some((mark, length));
+                    }
+                    (Some((mark, least)), Some((same, length, info)))
+                        if same == mark && length >= least && info.trim().is_empty() =>
+                    {
+                        open = None;
+                    }
+                    _ => {}
+                }
+                open.is_none()
+                    && line.starts_with('#')
+                    && line.trim_start_matches('#').starts_with(' ')
             })
             .map(|(index, line)| Decl {
                 line: index,
@@ -303,6 +326,306 @@ fn numbered(lines: &[&str], start: usize, end: usize) -> String {
         .join("\n")
 }
 
+const SCRIPTS: [&str; 10] = [
+    "ts", "tsx", "mts", "cts", "js", "jsx", "mjs", "cjs", "vue", "svelte",
+];
+/// Words that join two parts of a declaration, so it goes on before and after them.
+const JOINING: [&str; 8] = [
+    "as",
+    "satisfies",
+    "else",
+    "extends",
+    "implements",
+    "instanceof",
+    "in",
+    "where",
+];
+/// Words that something has to follow.
+const LEADING: [&str; 13] = [
+    "return", "typeof", "keyof", "new", "await", "yield", "case", "delete", "throw", "do", "of",
+    "readonly", "infer",
+];
+
+fn is_word(byte: u8) -> bool {
+    byte.is_ascii_alphanumeric() || b"_$".contains(&byte) || !byte.is_ascii()
+}
+
+/// Whether `code` (without trailing spaces) ends with one of the words above.
+fn ends_with_joining_word(code: &[u8]) -> bool {
+    let length = code.iter().rev().take_while(|b| is_word(**b)).count();
+    let last = &code[code.len() - length..];
+    JOINING
+        .iter()
+        .chain(&LEADING)
+        .any(|word| word.as_bytes() == last)
+}
+
+/// Whether a value has to come next, so that `/` starts a regular expression and `<` starts
+/// JSX. After `)` and `}` it could be either; there they count as operators.
+fn expects_value(code: &[u8]) -> bool {
+    let code = code.trim_ascii_end();
+    match code {
+        [] => true,
+        // `x!` is a TypeScript assertion, `!x` a negation.
+        [.., before, b'!'] => !is_word(*before) && !b")]".contains(before),
+        [.., last] if is_word(*last) => ends_with_joining_word(code),
+        [.., last] => code.ends_with(b"=>") || b"(,=:[!&|?{;".contains(last),
+    }
+}
+
+/// Whether a declaration whose line ends like `code` goes on in the next line.
+fn awaits_more(code: &[u8], comma_ends: bool) -> bool {
+    let code = code.trim_ascii_end();
+    match code {
+        [] => true,
+        [.., b','] => !comma_ends,
+        [.., last] if is_word(*last) => ends_with_joining_word(code),
+        [.., last] => {
+            code.ends_with(b"=>") || code.ends_with(b"->") || b"+-*/%^&|=<?:.".contains(last)
+        }
+    }
+}
+
+/// Whether a line that starts like `rest` continues the declaration above it. After a JS/TS
+/// `=`, brackets and template literals do, too (there is no semicolon in between).
+fn continues(rest: &[u8], assigned: bool) -> bool {
+    let word = &rest[..rest.iter().take_while(|b| is_word(**b)).count()];
+    if !word.is_empty() {
+        return JOINING.iter().any(|joining| joining.as_bytes() == word);
+    }
+    match rest[0] {
+        b';' => rest.trim_ascii_end() == b";",
+        b'!' => rest.starts_with(b"!="),
+        b'<' => !rest.starts_with(b"</"),
+        b'(' | b'[' | b'`' => assigned,
+        first => b"|&.?:={,>+-*/%^".contains(&first),
+    }
+}
+
+/// Length of the quoted text or regular expression that starts here, if this line ends it.
+fn delimited(rest: &[u8]) -> Option<usize> {
+    let regex = rest[0] == b'/';
+    // In a class such as `[/]`, a slash does not end a regular expression.
+    let mut class = false;
+    let mut at = 1;
+    while let Some(&byte) = rest.get(at) {
+        match byte {
+            b'\\' => at += 1,
+            b'[' if regex => class = true,
+            b']' if regex => class = false,
+            _ if byte == rest[0] && !class => return Some(at + 1),
+            _ => {}
+        }
+        at += 1;
+    }
+    None
+}
+
+/// Length of the Rust character literal that starts here, or 1 for the `'` of a lifetime.
+fn rust_char(rest: &str) -> usize {
+    let mut chars = rest[1..].chars();
+    match chars.next() {
+        Some('\\') => rest
+            .get(3..)
+            .and_then(|text| text.find('\''))
+            .map_or(1, |end| end + 4),
+        Some(c) if chars.next() == Some('\'') => c.len_utf8() + 2,
+        _ => 1,
+    }
+}
+
+/// How many `#` follow the first byte, as around a Rust raw string.
+fn hashes(rest: &[u8]) -> usize {
+    rest.iter().skip(1).take_while(|b| **b == b'#').count()
+}
+
+/// Whether `<` starts the type parameters of an arrow function in a JSX file, where they
+/// have to look like `<T,` or `<T extends U`.
+fn type_parameters(rest: &[u8]) -> bool {
+    let after = &rest[1..];
+    let name = after.iter().take_while(|b| is_word(**b)).count();
+    name > 0 && (after[name..].starts_with(b",") || after[name..].starts_with(b" extends "))
+}
+
+/// The line after the declaration that starts at `start`, in a language with braces. `limit`
+/// is the next declaration at the same level. The scan goes past it only inside brackets or
+/// text, and it is also the answer when the brackets do not fit together.
+///
+/// A declaration ends at a `;` outside brackets. It also ends after a line that closes its
+/// block (in JS/TS, or that completes its `=`), unless that line or the next one shows that
+/// it goes on.
+fn block_end(lines: &[&str], start: usize, limit: usize, member: bool, extension: &str) -> usize {
+    let rust = extension == "rs";
+    let script = SCRIPTS.contains(&extension);
+    let jsx = ["tsx", "jsx", "js", "mjs", "cjs"].contains(&extension);
+    // Unclosed `(`, `[` and `{`, with "`" for a template literal and `$` for its `${`.
+    let mut open: Vec<u8> = Vec::new();
+    // Unclosed block comments; only Rust nests them.
+    let mut comments = 0usize;
+    // An unclosed Rust string; a raw one has the number of its `#`.
+    let mut string: Option<Option<usize>> = None;
+    // The code so far, without comments and the inside of strings.
+    let mut code: Vec<u8> = Vec::new();
+    // Outside brackets: unclosed `<`, whether a block was closed, whether there was a JS/TS
+    // `=`, and whether there is JSX, whose text can look like anything.
+    let mut angles = 0usize;
+    let mut block = false;
+    let mut assigned = false;
+    let mut markup = false;
+    // Where the declaration ends, unless the next code continues it.
+    let mut end: Option<usize> = None;
+    for (i, line) in lines.iter().enumerate().skip(start) {
+        if i >= limit && open.is_empty() && comments == 0 && string.is_none() {
+            return end.unwrap_or(i);
+        }
+        let bytes = line.as_bytes();
+        let mut at = 0;
+        while let Some(&byte) = bytes.get(at) {
+            let rest = &bytes[at..];
+            if comments > 0 {
+                if rest.starts_with(b"*/") {
+                    comments -= 1;
+                    at += 2;
+                } else if rust && rest.starts_with(b"/*") {
+                    comments += 1;
+                    at += 2;
+                } else {
+                    at += 1;
+                }
+                continue;
+            }
+            if let Some(raw) = string {
+                at += 1;
+                match raw {
+                    None if byte == b'\\' => at += 1,
+                    None if byte == b'"' => string = None,
+                    Some(count) if byte == b'"' && hashes(rest) >= count => {
+                        string = None;
+                        at += count;
+                    }
+                    _ => {}
+                }
+                continue;
+            }
+            if open.last() == Some(&b'`') {
+                at += 1;
+                if byte == b'\\' {
+                    at += 1;
+                } else if byte == b'`' {
+                    open.pop();
+                } else if rest.starts_with(b"${") {
+                    open.push(b'$');
+                    code.push(b'{');
+                    at += 1;
+                }
+                continue;
+            }
+            if byte.is_ascii_whitespace() {
+                code.push(b' ');
+                at += 1;
+                continue;
+            }
+            if rest.starts_with(b"/*") {
+                comments = 1;
+                at += 2;
+                continue;
+            }
+            // The text of a JSX element may hold a URL.
+            if rest.starts_with(b"//") && !(jsx && code.last() == Some(&b':')) {
+                break;
+            }
+            if let Some(found) = end {
+                // A Rust item never starts with `for`, but the rest of an `impl` can.
+                if !continues(rest, assigned) && !(rust && rest.starts_with(b"for ")) {
+                    return found;
+                }
+                end = None;
+            }
+            let outside = open.is_empty();
+            let mut length = 1;
+            match byte {
+                b'"' if rust => string = Some(None),
+                b'r' if rust && rest.get(hashes(rest) + 1) == Some(&b'"') => {
+                    string = Some(Some(hashes(rest)));
+                    length = hashes(rest) + 2;
+                }
+                b'\'' if rust => length = rust_char(&line[at..]),
+                // JSX text may hold apostrophes: one in a word, or without a second one on
+                // the line, starts no string.
+                b'\''
+                    if script
+                        && code.last().is_some_and(|b| is_word(*b))
+                        && !ends_with_joining_word(&code) => {}
+                b'"' | b'\'' => length = delimited(rest).unwrap_or(1),
+                b'`' if !rust => open.push(byte),
+                b'/' if script && expects_value(&code) => {
+                    length = delimited(rest).unwrap_or(1);
+                }
+                b'(' | b'[' | b'{' => open.push(byte),
+                b')' | b']' | b'}' => match (open.pop(), byte) {
+                    (Some(b'('), b')') | (Some(b'['), b']') => {}
+                    (Some(b'{'), b'}') => block |= open.is_empty(),
+                    (Some(b'$'), b'}') => {
+                        // Back in the template literal.
+                        at += 1;
+                        continue;
+                    }
+                    // The end of what the member is in.
+                    (None, _)
+                        if member
+                            && line[..at].trim().is_empty()
+                            && indent_of(line) < indent_of(lines[start]) =>
+                    {
+                        return i.max(start + 1);
+                    }
+                    _ => return limit,
+                },
+                b';' if outside && !markup => return i + 1,
+                b'<' if outside && rest.get(1) != Some(&b'=') => {
+                    if jsx && expects_value(&code) && !type_parameters(rest) {
+                        markup = true;
+                    }
+                    angles += 1;
+                }
+                b'>' if outside
+                    && rest.get(1) != Some(&b'=')
+                    && !matches!(code.last(), Some(b'=' | b'-')) =>
+                {
+                    angles = angles.saturating_sub(1);
+                }
+                b'=' if outside
+                    && script
+                    && angles == 0
+                    && !matches!(rest.get(1), Some(b'=' | b'>'))
+                    && !matches!(code.last(), Some(b'=' | b'!' | b'<' | b'>')) =>
+                {
+                    assigned = true;
+                }
+                _ => {}
+            }
+            // A regular expression is a value, not a division.
+            code.push(if length > 1 { b'"' } else { byte });
+            at += length;
+        }
+        let outside = open.is_empty() && comments == 0 && string.is_none();
+        if end.is_none()
+            && outside
+            && (block || assigned)
+            && angles == 0
+            && !markup
+            && !awaits_more(&code, member && !assigned)
+        {
+            end = Some(i + 1);
+        }
+        code.push(b' ');
+    }
+    if open.is_empty() && comments == 0 && string.is_none() {
+        end.unwrap_or(lines.len())
+    } else {
+        limit
+    }
+}
+
 const AROUND_MATCHES: usize = 5;
 
 /// The text around each occurrence of `needle`: for minified files, where one line holds
@@ -433,8 +756,8 @@ pub fn read(
             .map(|d| d.line)
             .unwrap_or(lines.len());
         if !markdown {
-            // Regex-based outline boundaries, with indentation/closing braces to avoid
-            // swallowing statements between this declaration and the next one.
+            // Regex-based outline boundaries, with indentation or a scan of the brackets to
+            // avoid swallowing statements between this declaration and the next one.
             if matches!(path.extension().and_then(|e| e.to_str()), Some("py")) {
                 let own = if top_level {
                     0
@@ -451,22 +774,11 @@ pub fn read(
                     })
                     .unwrap_or(end);
             } else {
-                let mut balance = 0isize;
-                let mut opened = false;
-                for (i, line) in lines.iter().enumerate().take(end).skip(start) {
-                    for ch in line.chars() {
-                        if ch == '{' {
-                            balance += 1;
-                            opened = true;
-                        } else if ch == '}' {
-                            balance -= 1;
-                        }
-                    }
-                    if (opened && balance <= 0) || (!opened && line.trim_end().ends_with(';')) {
-                        end = i + 1;
-                        break;
-                    }
-                }
+                let extension = path
+                    .extension()
+                    .map(|e| e.to_string_lossy().to_ascii_lowercase())
+                    .unwrap_or_default();
+                end = block_end(&lines, start, end, !top_level, &extension);
             }
         } else {
             let level = lines[start].chars().take_while(|&c| c == '#').count();
