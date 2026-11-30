@@ -612,20 +612,20 @@ fn an_unknown_check_lists_the_known_ones() {
     };
     assert_eq!(
         error(&[], &[]),
-        "error: unknown check: changed\nno checks are configured (`checks` in bykit.json)\n"
+        "unknown check: changed\nno checks are configured (`checks` in bykit.json)\n"
     );
     // A name that reads like another kind of error does not change the stats reason.
     let names = ["web", "full", "os error"].map(String::from);
     assert_eq!(
         error(&names, &["absent"]),
-        "error: unknown check: absent\nchecks: full, os error, web\n"
+        "unknown check: absent\nchecks: full, os error, web\n"
     );
     let names: Vec<String> = (0..25).rev().map(|i| format!("c{i:02}")).collect();
     let first: Vec<String> = (0..20).map(|i| format!("c{i:02}")).collect();
     assert_eq!(
         error(&names, &["absent"]),
         format!(
-            "error: unknown check: absent\nchecks: {} and 5 more\n",
+            "unknown check: absent\nchecks: {} and 5 more\n",
             first.join(", ")
         )
     );
