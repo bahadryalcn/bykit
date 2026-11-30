@@ -7,8 +7,8 @@ use std::{
     io::{Read, Write},
     net::{TcpListener, TcpStream},
     path::{Path, PathBuf},
-    process::Command,
-    sync::{Arc, Mutex, MutexGuard},
+    process::{Child, Command, Output, Stdio},
+    sync::{mpsc, Arc, Mutex, MutexGuard},
     time::{Duration, Instant, SystemTime},
 };
 use tempfile::{tempdir, TempDir};
@@ -39,8 +39,9 @@ impl Guard {
         }
     }
 
-    /// Exit code and stdout followed by stderr. State, config and temp profiles all stay
-    /// in the test's directory, and nothing is logged.
+    /// Exit code and stdout followed by stderr, of a call that must end within two
+    /// minutes. State, config and temp profiles all stay in the test's directory, and
+    /// nothing is logged.
     fn run(&self, args: &[&str]) -> (i32, String) {
         for attempt in 0..2 {
             let mut command = Command::new(assert_cmd::cargo::cargo_bin!("bykit"));
@@ -53,13 +54,13 @@ impl Guard {
                     command.env(name, self.dir.path().join(dir));
                 }
             }
-            let output = command
+            command
                 .current_dir(self.dir.path())
                 .env("BYKIT_STATS", "off")
                 .env_remove("BYKIT_SESSION_IDLE")
-                .args(args)
-                .output()
-                .unwrap();
+                .args(args);
+            let output =
+                output_within(&mut command, 120).unwrap_or_else(|| panic!("{args:?} did not end"));
             let text = format!(
                 "{}{}",
                 String::from_utf8_lossy(&output.stdout),
@@ -145,7 +146,79 @@ impl Guard {
 
 impl Drop for Guard {
     fn drop(&mut self) {
-        let _ = self.session(&["--close"]);
+        // Not `run`: a panic here would hide the failure, or abort.
+        let mut command = Command::new(assert_cmd::cargo::cargo_bin!("bykit"));
+        command
+            .env("LOCALAPPDATA", self.dir.path().join("state"))
+            .env("XDG_STATE_HOME", self.dir.path().join("state"))
+            .env("BYKIT_STATS", "off")
+            .args(["page", "--session", &self.name, "--close"]);
+        run_quietly(&mut command, 60);
+    }
+}
+
+/// Whether `child` ends within `seconds`.
+fn ends_within(child: &mut Child, seconds: u64) -> bool {
+    let limit = Instant::now() + Duration::from_secs(seconds);
+    while matches!(child.try_wait(), Ok(None)) {
+        if Instant::now() >= limit {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    true
+}
+
+/// Run a program without output, and kill it if it does not end within `seconds`. Never
+/// panics.
+fn run_quietly(command: &mut Command, seconds: u64) {
+    command
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    if let Ok(mut child) = command.spawn() {
+        if !ends_within(&mut child, seconds) {
+            let _ = child.kill();
+            ends_within(&mut child, 5);
+        }
+    }
+}
+
+/// Stop a process that did not end in time, and its children. Never panics.
+fn stop(pid: u32) {
+    let pid = pid.to_string();
+    if cfg!(windows) {
+        run_quietly(
+            Command::new("taskkill").args(["/T", "/F", "/PID", &pid]),
+            10,
+        );
+    } else {
+        // The children first: without their parent they cannot be found.
+        run_quietly(Command::new("pkill").args(["-9", "-P", &pid]), 10);
+        run_quietly(Command::new("kill").args(["-9", &pid]), 10);
+    }
+}
+
+/// The output of a program, or `None` if it did not end within `seconds` and was stopped.
+fn output_within(command: &mut Command, seconds: u64) -> Option<Output> {
+    let child = command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let pid = child.id();
+    let (send, receive) = mpsc::channel();
+    // A process that was left running can hold the output open, so this can wait longer.
+    std::thread::spawn(move || {
+        let _ = send.send(child.wait_with_output());
+    });
+    match receive.recv_timeout(Duration::from_secs(seconds)) {
+        Ok(output) => Some(output.unwrap()),
+        Err(_) => {
+            stop(pid);
+            None
+        }
     }
 }
 
@@ -167,20 +240,18 @@ fn fixture(name: &str) -> String {
 fn processes_with(needle: &Path) -> Vec<String> {
     let needle = needle.to_string_lossy().into_owned();
     let listing = if cfg!(windows) {
-        Command::new("powershell")
-            .args([
+        output_within(
+            Command::new("powershell").args([
                 "-NoProfile",
                 "-Command",
                 "Get-CimInstance Win32_Process | ForEach-Object { \"$($_.ProcessId) $($_.CommandLine)\" }",
-            ])
-            .output()
-            .unwrap()
+            ]),
+            120,
+        )
     } else {
-        Command::new("ps")
-            .args(["-eo", "pid=,args="])
-            .output()
-            .unwrap()
+        output_within(Command::new("ps").args(["-eo", "pid=,args="]), 60)
     };
+    let listing = listing.expect("the processes were not listed in time");
     String::from_utf8_lossy(&listing.stdout)
         .lines()
         .filter(|line| line.contains(&needle))
@@ -405,9 +476,9 @@ impl Blocked {
         let mut lines = text.lines();
         let (port, path) = (lines.next().unwrap(), lines.next().unwrap());
         let stream = TcpStream::connect(format!("127.0.0.1:{port}")).unwrap();
-        stream
-            .set_read_timeout(Some(Duration::from_secs(20)))
-            .unwrap();
+        let limit = Some(Duration::from_secs(20));
+        stream.set_read_timeout(limit).unwrap();
+        stream.set_write_timeout(limit).unwrap();
         let url = format!("ws://127.0.0.1:{port}{path}");
         let (socket, _) = tungstenite::client(url, stream).unwrap();
         let mut blocked = Self {
@@ -554,6 +625,13 @@ fn tabs_are_listed_and_closed() {
     blocked.assert_still_blocked();
     assert_eq!(guard.ok(&["--eval", "1"]).lines().last(), Some("1"));
     assert!(guard.ok(&["--tabs"]).contains("\nadmin · Page one · "));
+    // A call for the blocked tab cannot know about the dialog, only that it is possible.
+    let (code, text) = guard.session(&["--tab", "admin", "--eval", "1", "--timeout", "5"]);
+    assert_eq!(code, 1, "{text}");
+    let hint = "\nthe page did not answer: the cause can be a dialog from before this call, \
+                which bykit cannot see or close; --close-tab admin closes the tab";
+    assert!(text.contains("timed out after 5s"), "{text}");
+    assert!(text.contains(hint), "{text}");
     blocked.assert_still_blocked();
     assert_eq!(
         guard.ok(&["--close-tab", "admin"]).trim(),
@@ -984,6 +1062,7 @@ impl Server {
 
 fn serve(mut stream: TcpStream, seen: &Mutex<String>) {
     let _ = stream.set_read_timeout(Some(Duration::from_secs(10)));
+    let _ = stream.set_write_timeout(Some(Duration::from_secs(10)));
     let mut start = [0; 16];
     if stream.peek(&mut start).is_ok() && start.starts_with(b"GET /socket") {
         if let Ok(mut socket) = tungstenite::accept(stream) {
@@ -1039,7 +1118,7 @@ fn serve(mut stream: TcpStream, seen: &Mutex<String>) {
         ),
         path if path.starts_with("/hang") => {
             // Until the browser gives up on it.
-            let _ = stream.set_read_timeout(None);
+            let _ = stream.set_read_timeout(Some(Duration::from_secs(120)));
             let _ = stream.read(&mut chunk);
             return;
         }
@@ -1352,9 +1431,9 @@ fn crash(guard: &Guard, target: &str) {
     let mut lines = text.lines();
     let (port, path) = (lines.next().unwrap(), lines.next().unwrap());
     let stream = TcpStream::connect(format!("127.0.0.1:{port}")).unwrap();
-    stream
-        .set_read_timeout(Some(Duration::from_secs(20)))
-        .unwrap();
+    let limit = Some(Duration::from_secs(20));
+    stream.set_read_timeout(limit).unwrap();
+    stream.set_write_timeout(limit).unwrap();
     let url = format!("ws://127.0.0.1:{port}{path}");
     let (mut socket, _) = tungstenite::client(url, stream).unwrap();
     let started = Instant::now();

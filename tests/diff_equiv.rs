@@ -189,7 +189,25 @@ fn unstaged_staged_deleted_binary_and_untracked() {
             "Binary files a/tree.bin and b/tree.bin differ",
         ],
     );
-    repo.check(&["--file", "index.txt"], &["no changes"]);
+    // A file whose changes are all staged: the 0.3.0 binary printed `no changes`; now it shows
+    // the staged diff, the same text as with --staged.
+    if std::env::var_os("BYKIT_DIFF_BIN").is_some() {
+        repo.check(&["--file", "index.txt"], &["no changes"]);
+    } else {
+        let plain = repo.command(&["--file", "index.txt"]).output().unwrap();
+        let staged = repo
+            .command(&["--staged", "--file", "index.txt"])
+            .output()
+            .unwrap();
+        assert_eq!(plain.status.code(), Some(0), "{plain:?}");
+        assert_eq!(plain.stdout, staged.stdout);
+        let text = String::from_utf8(plain.stdout).unwrap();
+        assert!(
+            text.starts_with("diff --git a/index.txt b/index.txt\n"),
+            "{text}"
+        );
+        assert!(text.lines().any(|line| line == "+more"), "{text}");
+    }
     // The one answer that changed after 0.3.0, so it is not checked for other binaries.
     if std::env::var_os("BYKIT_DIFF_BIN").is_none() {
         let untracked = "untracked file, no diff: new.txt";

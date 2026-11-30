@@ -549,10 +549,16 @@ fn several_merge_bases_use_the_one_git_prints() {
     let chosen = repo.out(&["merge-base", tip.as_str(), "HEAD"]);
     let output = repo.command("", &["--base", "left"]).output().unwrap();
     let all = lines(&output, &[]);
+    // The base line says that there are two, and names the one that git prints first.
     assert_eq!(
         all[0],
-        format!("base: {} (merge base of left and HEAD)", &chosen[..8])
+        format!(
+            "base: {} (merge base of left and HEAD; the first of 2 merge bases)",
+            &chosen[..8]
+        )
     );
+    let first = repo.out(&["merge-base", "--all", tip.as_str(), "HEAD"]);
+    assert_eq!(first.lines().next(), Some(chosen.as_str()));
     assert_eq!(all.len(), 3, "{all:?}");
     assert_eq!(all[2], "untracked: 0");
 }
@@ -762,18 +768,28 @@ fn outside_a_repository_it_fails_like_the_other_modes() {
     }
 }
 
+/// `--base` with `--staged` used to be a usage error; it compares the merge base with the
+/// index now (more of it in tests/diff_gaps.rs).
 #[test]
-fn base_and_staged_cannot_be_used_together() {
+fn base_and_staged_compare_the_merge_base_with_the_index() {
     let repo = diverged();
-    for args in [
-        &["--base", "trunk", "--staged"][..],
-        &["--staged", "--base", "trunk"],
-        &["--base", "trunk", "--staged", "--file", "a.txt"],
-    ] {
-        let text = repo.fails(args, 2);
-        assert!(text.contains("--staged"), "{args:?}: {text}");
-        assert!(text.contains("--base"), "{args:?}: {text}");
-    }
+    // The unstaged line of a.txt is not in the index.
+    let mut expected = vec![repo.base_line("trunk")];
+    expected.extend(strings(&[
+        "a.txt  M  +2 -0",
+        "b.txt  M  +1 -0",
+        "c.txt  A  +3 -0",
+        "untracked: 1",
+    ]));
+    repo.check(&["--base", "trunk", "--staged"], &expected);
+    repo.check(&["--staged", "--base", "trunk"], &expected);
+    let output = repo
+        .command("", &["--base", "trunk", "--staged", "--file", "a.txt"])
+        .output()
+        .unwrap();
+    let all = lines(&output, &[]);
+    assert!(all.iter().any(|line| line == "+feature 2"), "{all:?}");
+    assert!(!all.iter().any(|line| line == "+unstaged"), "{all:?}");
 }
 
 #[test]
@@ -787,8 +803,16 @@ fn without_base_the_output_is_the_old_one() {
         &["--staged"],
         &strings(&["b.txt  M  +1 -0", "untracked: 1"]),
     );
+    // b.txt has only staged changes: the file diff shows them, as with --staged.
     let output = repo.command("", &["--file", "b.txt"]).output().unwrap();
-    assert_eq!(lines(&output, &[]), strings(&["no changes"]));
+    let all = lines(&output, &[]);
+    assert_eq!(all[0], "diff --git a/b.txt b/b.txt");
+    assert!(all.iter().any(|line| line == "+staged"), "{all:?}");
+    let staged = repo
+        .command("", &["--staged", "--file", "b.txt"])
+        .output()
+        .unwrap();
+    assert_eq!(lines(&staged, &[]), all);
     // Starting in another directory does not matter either.
     let sub: PathBuf = repo.path().join("sub");
     fs::create_dir_all(&sub).unwrap();

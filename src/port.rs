@@ -212,7 +212,9 @@ type ProcessTable = Vec<(u32, u32, String)>;
 /// just before the snapshot was taken. None if the snapshot cannot be taken.
 #[cfg(windows)]
 fn process_table() -> Option<(u64, ProcessTable)> {
-    use windows_sys::Win32::Foundation::{CloseHandle, FILETIME, INVALID_HANDLE_VALUE};
+    use windows_sys::Win32::Foundation::{
+        CloseHandle, GetLastError, ERROR_NO_MORE_FILES, FILETIME, INVALID_HANDLE_VALUE,
+    };
     use windows_sys::Win32::System::Diagnostics::ToolHelp::{
         CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W,
         TH32CS_SNAPPROCESS,
@@ -254,8 +256,9 @@ fn process_table() -> Option<(u64, ProcessTable)> {
             ));
             more = Process32NextW(snapshot, &mut entry) != 0;
         }
+        let complete = GetLastError() == ERROR_NO_MORE_FILES;
         CloseHandle(snapshot);
-        Some((taken, names))
+        complete.then_some((taken, names))
     }
 }
 
@@ -362,18 +365,22 @@ fn kill_tree_with(
     taskkill: &mut dyn FnMut(u32) -> Result<()>,
 ) -> Result<()> {
     // Held until the end: the pid must still be this process's while taskkill runs.
-    let held = Held::open(root);
-    match terminate_tree(root, table) {
+    let Ok(held) = Held::open_for_stop(root) else {
+        return taskkill(root);
+    };
+    let mut tree = vec![(root, held)];
+    match terminate_tree(&mut tree, table) {
         Tree::Killed => return Ok(()),
-        Tree::Survivors(alive) => return Err(failed(survivors_message(root, &alive))),
-        Tree::Fallback => {}
+        Tree::Survivors(alive) => {
+            let pids: Vec<u32> = alive.into_iter().map(|(pid, _)| pid).collect();
+            return Err(failed(survivors_message(root, &pids)));
+        }
+        Tree::Fallback(_) => {}
     }
     // The root comes last: without it taskkill could no longer find its children.
     let walked = taskkill(root);
-    let Ok(held) = held else {
-        return walked;
-    };
-    held.terminate();
+    let held = &tree[0].1;
+    let _ = held.terminate();
     let ended = held.exited(Instant::now() + EXIT_GRACE);
     match walked {
         Ok(()) if ended => Ok(()),
@@ -389,19 +396,43 @@ fn kill_tree_with(
 /// `kill_tree` for a browser, `root`, that the caller holds open as `held`. It never runs
 /// `taskkill`, which does not check start times: it would also stop the children of an older
 /// process that had the root's pid. Without a process list only the root is stopped.
-/// False when something may still run.
+/// The reason when something may still run.
 #[cfg(windows)]
 fn kill_held(
     root: u32,
-    held: &Held,
+    held: Held,
     table: &mut dyn FnMut() -> Option<(u64, ProcessTable)>,
-) -> bool {
-    let tree = terminate_tree(root, table);
-    if tree == Tree::Fallback {
-        held.terminate();
-        held.exited(Instant::now() + EXIT_GRACE);
+) -> std::result::Result<(), String> {
+    let mut tree = vec![(root, held)];
+    match terminate_tree(&mut tree, table) {
+        Tree::Killed => Ok(()),
+        Tree::Survivors(alive) => {
+            let mut reason = alive
+                .iter()
+                .take(3)
+                .map(|(_, reason)| reason.as_str())
+                .collect::<Vec<_>>()
+                .join("; ");
+            if alive.len() > 3 {
+                reason.push_str(&format!("; {} other pids unconfirmed", alive.len() - 3));
+            }
+            Err(reason)
+        }
+        Tree::Fallback(mut reason) => {
+            let held = &tree[0].1;
+            if !held.exited(Instant::now()) {
+                let stop = held.terminate();
+                if let Some(issue) = exit_issue(root, stop, held.wait(Instant::now() + EXIT_GRACE))
+                {
+                    if !reason.starts_with(&issue) {
+                        reason.push_str("; ");
+                        reason.push_str(&issue);
+                    }
+                }
+            }
+            Err(reason)
+        }
     }
-    tree == Tree::Killed
 }
 
 /// How long terminated processes may take to end.
@@ -418,10 +449,10 @@ enum Tree {
     /// The root and every child found have ended.
     Killed,
     /// The root has ended but these children still run.
-    Survivors(Vec<u32>),
+    Survivors(Vec<(u32, String)>),
     /// The process table could not be read or the root did not end, so children may still
     /// run. For `port --kill`, taskkill should walk the tree and report.
-    Fallback,
+    Fallback(String),
 }
 
 #[cfg_attr(not(windows), allow(dead_code))]
@@ -453,48 +484,119 @@ struct Held {
     handle: windows_sys::Win32::Foundation::HANDLE,
     /// Creation time as 100 ns ticks, if it could be read from this handle.
     created: Option<u64>,
+    /// Why the handle could only be opened for queries and waiting.
+    terminate_denied: Option<u32>,
 }
 
 #[cfg(windows)]
 impl Held {
-    /// Opens `pid` for termination and creation-time queries; the Win32 error code when it
-    /// cannot be opened (`ERROR_ACCESS_DENIED`: it exists but may not be stopped).
+    /// Open for termination, creation-time queries and waiting.
     fn open(pid: u32) -> std::result::Result<Held, u32> {
+        Self::open_with(pid, None)
+    }
+
+    /// A process that cannot be opened for termination may already be exiting. Try
+    /// without PROCESS_TERMINATE, still pinning the pid and waiting on the process object.
+    fn open_for_stop(pid: u32) -> std::result::Result<Held, u32> {
+        use windows_sys::Win32::Foundation::ERROR_INVALID_PARAMETER;
+        match Self::open(pid) {
+            Ok(held) => Ok(held),
+            Err(ERROR_INVALID_PARAMETER) => Err(ERROR_INVALID_PARAMETER),
+            Err(code) => Self::open_with(pid, Some(code)).map_err(|query_code| {
+                if query_code == ERROR_INVALID_PARAMETER {
+                    query_code
+                } else {
+                    code
+                }
+            }),
+        }
+    }
+
+    fn open_with(pid: u32, terminate_denied: Option<u32>) -> std::result::Result<Held, u32> {
         use windows_sys::Win32::Foundation::GetLastError;
         use windows_sys::Win32::System::Threading::{
             OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE,
         };
+        let mut access = PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE;
+        if terminate_denied.is_none() {
+            access |= PROCESS_TERMINATE;
+        }
         // SAFETY: the handle is checked and owned by the returned `Held`; the error code is
         // read right after the failed call.
         unsafe {
-            let handle = OpenProcess(
-                PROCESS_TERMINATE | PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE,
-                0,
-                pid,
-            );
+            let handle = OpenProcess(access, 0, pid);
             if handle.is_null() {
                 return Err(GetLastError());
             }
             Ok(Held {
                 handle,
                 created: creation_time(handle),
+                terminate_denied,
             })
         }
     }
 
-    fn terminate(&self) -> bool {
+    fn terminate(&self) -> std::result::Result<(), u32> {
+        use windows_sys::Win32::Foundation::GetLastError;
         use windows_sys::Win32::System::Threading::TerminateProcess;
+        if let Some(code) = self.terminate_denied {
+            return Err(code);
+        }
         // SAFETY: `handle` is a valid process handle with PROCESS_TERMINATE access.
-        unsafe { TerminateProcess(self.handle, 1) != 0 }
+        unsafe {
+            if TerminateProcess(self.handle, 1) != 0 {
+                Ok(())
+            } else {
+                Err(GetLastError())
+            }
+        }
     }
 
     /// Wait until `limit` for the process to end; any doubt counts as still running.
     fn exited(&self, limit: Instant) -> bool {
-        use windows_sys::Win32::Foundation::WAIT_OBJECT_0;
+        self.wait(limit) == Ok(true)
+    }
+
+    fn wait(&self, limit: Instant) -> std::result::Result<bool, u32> {
+        use windows_sys::Win32::Foundation::{GetLastError, WAIT_OBJECT_0, WAIT_TIMEOUT};
         use windows_sys::Win32::System::Threading::WaitForSingleObject;
         let wait = limit.saturating_duration_since(Instant::now()).as_millis() as u32;
         // SAFETY: `handle` is a valid process handle with PROCESS_SYNCHRONIZE access.
-        unsafe { WaitForSingleObject(self.handle, wait) == WAIT_OBJECT_0 }
+        unsafe {
+            match WaitForSingleObject(self.handle, wait) {
+                WAIT_OBJECT_0 => Ok(true),
+                WAIT_TIMEOUT => Ok(false),
+                _ => Err(GetLastError()),
+            }
+        }
+    }
+}
+
+#[cfg(windows)]
+fn win32_reason(code: u32) -> String {
+    if code == windows_sys::Win32::Foundation::ERROR_ACCESS_DENIED {
+        "access denied".into()
+    } else {
+        format!("Windows error {code}")
+    }
+}
+
+#[cfg(windows)]
+fn exit_issue(
+    pid: u32,
+    stop: std::result::Result<(), u32>,
+    wait: std::result::Result<bool, u32>,
+) -> Option<String> {
+    match wait {
+        Ok(true) => None,
+        Err(code) => Some(format!(
+            "pid {pid} could not be waited on: {}",
+            win32_reason(code)
+        )),
+        Ok(false) => Some(match stop {
+            Ok(()) => format!("pid {pid} did not exit within {}s", EXIT_GRACE.as_secs()),
+            Err(code) => format!("pid {pid} could not be stopped: {}", win32_reason(code)),
+        }),
     }
 }
 
@@ -514,24 +616,6 @@ pub(crate) fn creation_time(handle: windows_sys::Win32::Foundation::HANDLE) -> O
     ok.then(|| (u64::from(created.dwHighDateTime) << 32) | u64::from(created.dwLowDateTime))
 }
 
-/// Creation time of `pid` read through a query-only handle (for a process that may not be
-/// terminated), if it can be read.
-#[cfg(windows)]
-fn query_creation_time(pid: u32) -> Option<u64> {
-    use windows_sys::Win32::Foundation::CloseHandle;
-    use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
-    // SAFETY: the handle is checked, used once and closed.
-    unsafe {
-        let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
-        if handle.is_null() {
-            return None;
-        }
-        let created = creation_time(handle);
-        CloseHandle(handle);
-        created
-    }
-}
-
 #[cfg(windows)]
 impl Drop for Held {
     fn drop(&mut self) {
@@ -548,87 +632,109 @@ impl Drop for Held {
 /// Windows reuses pids, so a process whose real parent died long ago can carry a parent
 /// pid that now belongs to someone in this tree, and a snapshot entry can exit and hand
 /// its pid to an unrelated process before it is opened. A process only counts as a child
-/// when `is_child` accepts its and its parent's creation times; otherwise it is skipped.
-/// Every accepted process is opened once and its handle is held until the kill is done, so
+/// when `is_child` accepts its and its parent's creation times. An unreadable creation time
+/// leaves the child unverified. Every accepted process's handle is held until the kill is done, so
 /// the pid cannot be reused between the check and `TerminateProcess`. Handles close on drop.
 ///
 /// A process can start another one until it ends (browsers restart their helpers), so the
 /// search is repeated until it finds nothing new.
 #[cfg(windows)]
-fn terminate_tree(root: u32, table: &mut dyn FnMut() -> Option<(u64, ProcessTable)>) -> Tree {
-    let Ok(held) = Held::open(root) else {
-        return Tree::Fallback;
-    };
-    let mut tree: Vec<(u32, Held)> = vec![(root, held)];
-    // children that exist but may not be stopped: reported as survivors, never skipped
-    let mut alive = Vec::new();
+fn terminate_tree(
+    tree: &mut Vec<(u32, Held)>,
+    table: &mut dyn FnMut() -> Option<(u64, ProcessTable)>,
+) -> Tree {
+    let root = tree[0].0;
+    let mut unverified = Vec::new();
+    let mut alive: Vec<(usize, String)> = Vec::new();
     let mut done = 0;
     for _ in 0..MAX_LOOKS {
         let Some((taken, table)) = table() else {
-            return Tree::Fallback;
+            return Tree::Fallback(format!(
+                "pid {root} descendants could not be checked: process snapshot unavailable"
+            ));
         };
-        find_children(&mut tree, &mut alive, taken, &table);
+        find_children(tree, &mut unverified, taken, &table);
         if done == tree.len() {
-            alive.sort_unstable();
-            return if alive.is_empty() {
+            // A late exit needs another look: the child could have started a helper
+            // between this snapshot and that exit.
+            let pending = alive.len();
+            alive.retain(|(index, _)| !tree[*index].1.exited(Instant::now()));
+            if alive.len() < pending {
+                continue;
+            }
+            unverified.extend(
+                alive
+                    .into_iter()
+                    .map(|(index, issue)| (tree[index].0, issue)),
+            );
+            unverified.sort_unstable_by_key(|(pid, _)| *pid);
+            return if unverified.is_empty() {
                 Tree::Killed
             } else {
-                Tree::Survivors(alive)
+                Tree::Survivors(unverified)
             };
         }
-        let found = &tree[done..];
-        for (_, held) in found.iter().rev() {
-            held.terminate();
-        }
+        let stopped: Vec<_> = tree[done..]
+            .iter()
+            .rev()
+            .map(|(_, held)| held.terminate())
+            .collect();
         let limit = Instant::now() + EXIT_GRACE;
-        for (pid, held) in found {
-            if !held.exited(limit) {
+        for (offset, ((pid, held), stop)) in tree[done..]
+            .iter()
+            .zip(stopped.into_iter().rev())
+            .enumerate()
+        {
+            if let Some(issue) = exit_issue(*pid, stop, held.wait(limit)) {
                 if *pid == root {
-                    return Tree::Fallback;
+                    return Tree::Fallback(format!("{issue}, descendants could not be confirmed"));
                 }
-                alive.push(*pid);
+                alive.push((done + offset, issue));
             }
         }
         done = tree.len();
     }
-    Tree::Fallback
+    Tree::Fallback(format!(
+        "pid {root} descendants could not be confirmed after {MAX_LOOKS} snapshots"
+    ))
 }
 
 /// Adds the descendants of the processes in `tree` to it, parents first, and those that
-/// exist but may not be stopped to `denied`.
+/// could not be verified to `unverified`.
 #[cfg(windows)]
 fn find_children(
     tree: &mut Vec<(u32, Held)>,
-    denied: &mut Vec<u32>,
+    unverified: &mut Vec<(u32, String)>,
     taken: u64,
     table: &ProcessTable,
 ) {
-    use windows_sys::Win32::Foundation::ERROR_ACCESS_DENIED;
+    use windows_sys::Win32::Foundation::ERROR_INVALID_PARAMETER;
     let mut at = 0;
     while at < tree.len() {
         let parent = tree[at].0;
         let parent_started = tree[at].1.created;
         for &(pid, ppid, _) in table {
-            if ppid != parent || tree.iter().any(|(p, _)| *p == pid) || denied.contains(&pid) {
+            if ppid != parent
+                || tree.iter().any(|(p, _)| *p == pid)
+                || unverified.iter().any(|(p, _)| *p == pid)
+            {
                 continue;
             }
-            let child = match Held::open(pid) {
+            let child = match Held::open_for_stop(pid) {
                 Ok(child) => child,
+                Err(ERROR_INVALID_PARAMETER) => continue,
                 Err(code) => {
-                    // any other failure means the process is gone: skip it. An access-denied
-                    // child is reported; if even its start time is unreadable, the snapshot
-                    // still lists it under this parent, so report it rather than claim success.
-                    if code == ERROR_ACCESS_DENIED {
-                        let started = query_creation_time(pid);
-                        if started.is_none() || is_child(parent_started, started, taken) {
-                            denied.push(pid);
-                        }
-                    }
+                    unverified.push((
+                        pid,
+                        format!("pid {pid} could not be opened: {}", win32_reason(code)),
+                    ));
                     continue;
                 }
             };
             if is_child(parent_started, child.created, taken) {
                 tree.push((pid, child));
+            } else if parent_started.is_none() || child.created.is_none() {
+                unverified.push((pid, format!("pid {pid} ancestry could not be verified")));
             }
         }
         at += 1;
@@ -779,9 +885,38 @@ pub(crate) fn process_started(pid: u32) -> Option<u64> {
     }
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
 pub(crate) fn process_started(pid: u32) -> Option<u64> {
-    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    started_in(&process_status(pid)?)
+}
+
+/// What the system says about the process, or `None` if it does not exist or the question
+/// failed, see `may_exist`.
+#[cfg(target_os = "linux")]
+fn process_status(pid: u32) -> Option<String> {
+    std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()
+}
+
+#[cfg(all(unix, not(target_os = "linux")))]
+fn process_status(pid: u32) -> Option<String> {
+    helper(&["ps", "-o", "stat=,lstart=", "-p", &pid.to_string()]).ok()
+}
+
+/// Whether there can be a process with this pid, also one that has ended and was not waited
+/// for. Only `ESRCH` rules it out: a sandbox can refuse both `ps` and signals.
+#[cfg(unix)]
+fn may_exist(pid: u32) -> bool {
+    let Some(pid) = i32::try_from(pid).ok().filter(|pid| *pid > 0) else {
+        return false;
+    };
+    // SAFETY: signal 0 only checks; `pid` is a single process, checked to be above 0.
+    let found = unsafe { libc::kill(pid, 0) } == 0;
+    found || std::io::Error::last_os_error().raw_os_error() != Some(libc::ESRCH)
+}
+
+/// The creation time in a `process_status`, or `None` if the process has ended.
+#[cfg(target_os = "linux")]
+fn started_in(stat: &str) -> Option<u64> {
     // `pid (comm) state …`: comm may hold spaces and parentheses, so split after the last `)`.
     let fields: Vec<&str> = stat[stat.rfind(')')? + 1..].split_whitespace().collect();
     if matches!(fields.first(), Some(&"Z") | Some(&"X") | None) {
@@ -791,8 +926,7 @@ pub(crate) fn process_started(pid: u32) -> Option<u64> {
 }
 
 #[cfg(all(unix, not(target_os = "linux")))]
-pub(crate) fn process_started(pid: u32) -> Option<u64> {
-    let text = helper(&["ps", "-o", "stat=,lstart=", "-p", &pid.to_string()]).ok()?;
+fn started_in(text: &str) -> Option<u64> {
     let text = text.trim();
     let (stat, start) = text.split_once(char::is_whitespace)?;
     if stat.starts_with('Z') || start.trim().is_empty() {
@@ -815,16 +949,82 @@ pub(crate) fn process_started(pid: u32) -> Option<u64> {
 /// may still run.
 #[cfg(windows)]
 pub(crate) fn kill_started(pid: u32, started: u64) -> bool {
+    kill_started_detailed(pid, started).is_ok()
+}
+
+/// Like `kill_started`, with a reason safe to show in a session error.
+#[cfg(windows)]
+pub(crate) fn kill_started_detailed(pid: u32, started: u64) -> std::result::Result<(), String> {
     use windows_sys::Win32::Foundation::ERROR_INVALID_PARAMETER;
-    match Held::open(pid) {
-        // While `held` is open the pid cannot be reused, so this kills the checked process.
-        Ok(held) => match held.created {
-            Some(created) if created == started => kill_held(pid, &held, &mut process_table),
-            created => created.is_some(),
-        },
+    match Held::open_for_stop(pid) {
+        // Use the checked handle to stop the tree, including when the root already exited.
+        Ok(held) => {
+            if same_process(pid, &held, started)? {
+                kill_held(pid, held, &mut process_table)
+            } else {
+                Ok(())
+            }
+        }
         // There is no such process.
-        Err(ERROR_INVALID_PARAMETER) => true,
-        Err(_) => query_creation_time(pid).is_some_and(|created| created != started),
+        Err(ERROR_INVALID_PARAMETER) => Ok(()),
+        // Another process has the pid now; less access is enough to see that.
+        Err(_) if process_started(pid).is_some_and(|now| now != started) => Ok(()),
+        Err(code) => Err(format!(
+            "pid {pid} could not be opened: {}",
+            win32_reason(code)
+        )),
+    }
+}
+
+#[cfg(windows)]
+fn same_process(pid: u32, held: &Held, started: u64) -> std::result::Result<bool, String> {
+    held.created
+        .map(|created| created == started)
+        .ok_or_else(|| format!("pid {pid} creation time could not be verified"))
+}
+
+/// Check whether the recorded root is still running. A failed query does not prove exit.
+#[cfg(windows)]
+pub(crate) fn running_started(pid: u32, started: u64) -> std::result::Result<bool, String> {
+    use windows_sys::Win32::Foundation::{ERROR_INVALID_PARAMETER, ERROR_SUCCESS};
+    let held = match Held::open_with(pid, Some(ERROR_SUCCESS)) {
+        Ok(held) => held,
+        Err(ERROR_INVALID_PARAMETER) => return Ok(false),
+        // Another process has the pid now; less access is enough to see that.
+        Err(_) if process_started(pid).is_some_and(|now| now != started) => return Ok(false),
+        Err(code) => {
+            return Err(format!(
+                "pid {pid} could not be opened: {}",
+                win32_reason(code)
+            ))
+        }
+    };
+    if !same_process(pid, &held, started)? {
+        return Ok(false);
+    }
+    held.wait(Instant::now())
+        .map(|exited| !exited)
+        .map_err(|code| format!("pid {pid} could not be waited on: {}", win32_reason(code)))
+}
+
+/// Check whether the recorded root is still running. A failed query does not prove exit.
+#[cfg(unix)]
+pub(crate) fn running_started(pid: u32, started: u64) -> std::result::Result<bool, String> {
+    match process_status(pid) {
+        Some(status) => Ok(started_in(&status) == Some(started)),
+        None if may_exist(pid) => Err(format!("pid {pid} could not be checked")),
+        None => Ok(false),
+    }
+}
+
+#[cfg(unix)]
+pub(crate) fn kill_started_detailed(pid: u32, started: u64) -> std::result::Result<(), String> {
+    if kill_started(pid, started) {
+        Ok(())
+    } else {
+        Err(format!(
+            "pid {pid} or its process group could not be stopped"
+        ))
     }
 }
 
@@ -833,7 +1033,7 @@ pub(crate) fn kill_started(pid: u32, started: u64) -> bool {
 /// process group. Its children are stopped even if it has already exited.
 #[cfg(windows)]
 pub(crate) fn kill_own(pid: u32) -> bool {
-    Held::open(pid).is_ok_and(|held| kill_held(pid, &held, &mut process_table))
+    Held::open_for_stop(pid).is_ok_and(|held| kill_held(pid, held, &mut process_table).is_ok())
 }
 
 #[cfg(unix)]
@@ -866,8 +1066,9 @@ pub(crate) fn kill_started(pid: u32, started: u64) -> bool {
         };
     }
     let fd = fd as libc::c_int;
-    let mut killed = true;
-    if process_started(pid) == Some(started) {
+    let running = running_started(pid, started);
+    let mut killed = running.is_ok();
+    if running == Ok(true) {
         killed = signal(-(pid as i32));
         // SAFETY: pidfd_send_signal(2) on the pinned process with no siginfo and no flags;
         // the fd is ours and closed once.
@@ -897,8 +1098,13 @@ pub(crate) fn kill_started(pid: u32, started: u64) -> bool {
 /// process of the same user would also pass the check.
 #[cfg(unix)]
 fn kill_checked(pid: u32, started: u64) -> bool {
-    if pid <= 1 || pid > i32::MAX as u32 || process_started(pid) != Some(started) {
+    if pid <= 1 || pid > i32::MAX as u32 {
         return true;
+    }
+    match running_started(pid, started) {
+        Ok(true) => {}
+        Ok(false) => return true,
+        Err(_) => return false,
     }
     // The session browser leads its own session and process group.
     let group = signal(-(pid as i32));
@@ -1080,7 +1286,7 @@ mod tests {
     #[cfg(windows)]
     impl Drop for Family {
         fn drop(&mut self) {
-            self.child_held.terminate();
+            let _ = self.child_held.terminate();
             let _ = self.root.kill();
             let _ = self.root.wait();
         }
@@ -1149,7 +1355,10 @@ mod tests {
         let mut family = Family::waiting();
         let root = family.root.id();
         let held = Held::open(root).unwrap();
-        assert!(!kill_held(root, &held, &mut || None));
+        assert_eq!(
+            kill_held(root, held, &mut || None).unwrap_err(),
+            format!("pid {root} descendants could not be checked: process snapshot unavailable")
+        );
         assert_eq!(family.ended(), (true, false));
 
         // The same when the list can be read only once; the child was found in it.
@@ -1157,10 +1366,11 @@ mod tests {
         let root = family.root.id();
         let held = Held::open(root).unwrap();
         let mut looks = 0;
-        assert!(!kill_held(root, &held, &mut || {
+        assert!(kill_held(root, held, &mut || {
             looks += 1;
             process_table().filter(|_| looks == 1)
-        }));
+        })
+        .is_err());
         assert_eq!(family.ended(), (true, true));
 
         // An older process whose parent had the root's pid: taskkill takes it for a child.
@@ -1177,7 +1387,7 @@ mod tests {
             }
             Some((taken, table))
         };
-        assert!(kill_held(root, &held, &mut table));
+        assert!(kill_held(root, held, &mut table).is_ok());
         assert_eq!(family.ended(), (true, true));
         assert_eq!(stranger.ended(), (false, false));
     }
@@ -1196,7 +1406,8 @@ mod tests {
             table.retain(|&(pid, _, _)| looks > 1 || pid != child);
             Some((taken, table))
         };
-        assert_eq!(terminate_tree(root, &mut table), Tree::Killed);
+        let mut tree = vec![(root, Held::open(root).unwrap())];
+        assert_eq!(terminate_tree(&mut tree, &mut table), Tree::Killed);
         assert!(looks >= 3, "{looks}");
         assert_eq!(family.ended(), (true, true));
 
@@ -1207,7 +1418,69 @@ mod tests {
             looks += 1;
             process_table().filter(|_| looks == 1)
         };
-        assert_eq!(terminate_tree(family.root.id(), &mut table), Tree::Fallback);
+        let root = family.root.id();
+        let mut tree = vec![(root, Held::open(root).unwrap())];
+        assert_eq!(
+            terminate_tree(&mut tree, &mut table),
+            Tree::Fallback(format!(
+                "pid {root} descendants could not be checked: process snapshot unavailable"
+            ))
+        );
+    }
+
+    /// A test-owned process that exits when its input closes.
+    #[cfg(windows)]
+    #[allow(clippy::zombie_processes)] // tests wait on its process handle
+    fn wait_for_eof() -> std::process::Child {
+        use std::os::windows::process::CommandExt;
+        std::process::Command::new("cmd")
+            .args(["/D", "/C", "set /p line="])
+            .creation_flags(0x08000000)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap()
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_query_only_root_that_has_exited_is_confirmed() {
+        use windows_sys::Win32::Foundation::ERROR_ACCESS_DENIED;
+        let mut process = wait_for_eof();
+        let pid = process.id();
+        let held = Held::open_with(pid, Some(ERROR_ACCESS_DENIED)).unwrap();
+        let started = held.created.unwrap();
+        assert_eq!(running_started(pid, started), Ok(true));
+        drop(process.stdin.take());
+        assert!(held.exited(Instant::now() + EXIT_GRACE));
+        assert_eq!(kill_held(pid, held, &mut || Some((0, Vec::new()))), Ok(()));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn an_exit_confirmed_during_the_next_snapshot_clears_the_previous_timeout() {
+        use windows_sys::Win32::Foundation::ERROR_ACCESS_DENIED;
+        let root = wait_for_eof();
+        let mut child = wait_for_eof();
+        let watched = Held::open_with(child.id(), Some(ERROR_ACCESS_DENIED)).unwrap();
+        let check = Held::open_with(child.id(), Some(ERROR_ACCESS_DENIED)).unwrap();
+        assert!(!check.exited(Instant::now()));
+        let mut tree = vec![
+            (root.id(), Held::open(root.id()).unwrap()),
+            (child.id(), watched),
+        ];
+        let mut looks = 0;
+        let mut table = || {
+            looks += 1;
+            if looks == 2 {
+                drop(child.stdin.take());
+                assert!(check.exited(Instant::now() + EXIT_GRACE));
+            }
+            Some((0, Vec::new()))
+        };
+        assert_eq!(terminate_tree(&mut tree, &mut table), Tree::Killed);
+        assert_eq!(looks, 3);
     }
 
     /// A child that may not be stopped: its access list is empty.

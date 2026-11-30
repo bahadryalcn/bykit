@@ -1,9 +1,9 @@
 //! A static file server for fixtures: 127.0.0.1 only, GET/HEAD, nothing outside the root.
 use crate::{failed, files, input, Result};
 use std::{
-    fs,
-    io::{ErrorKind, Read, Write},
-    net::{TcpListener, TcpStream},
+    fs::{self, File},
+    io::{self, ErrorKind, Read, Write},
+    net::{IpAddr, Ipv4Addr, Ipv6Addr, TcpListener, TcpStream},
     path::{Path, PathBuf},
     sync::{
         atomic::{AtomicUsize, Ordering},
@@ -12,14 +12,28 @@ use std::{
     time::{Duration, Instant},
 };
 
+const MAX_HEAD: usize = 16 * 1024;
+const FILE_CHUNK: usize = 64 * 1024;
+const ACCEPT_RETRY: Duration = Duration::from_millis(20);
+
+#[derive(Clone, Copy)]
+struct Limits {
+    read: Duration,
+    write: Duration,
+    connections: usize,
+}
+
+const LIMITS: Limits = Limits {
+    read: Duration::from_secs(10),
+    write: Duration::from_secs(10),
+    connections: 32,
+};
+
 /// Serve `dir` until killed, or for `seconds`. The URL is printed (and flushed) at once so a
 /// caller running this in the background can read it from the first line. With `spa`, page
 /// navigations that find nothing get the root's `index.html`.
 pub fn run(dir: &Path, port: u16, seconds: Option<u64>, spa: bool) -> Result<String> {
-    let root = fs::canonicalize(dir).map_err(|e| input(format!("{}: {e}", files::display(dir))))?;
-    if !root.is_dir() {
-        return Err(input(format!("{} is not a directory", files::display(dir))));
-    }
+    let root = Root::open(dir).map_err(|e| input(format!("{}: {e}", files::display(dir))))?;
     if spa && index(&root, "").is_none() {
         return Err(input(format!(
             "--spa needs an index.html file in {}",
@@ -28,7 +42,15 @@ pub fn run(dir: &Path, port: u16, seconds: Option<u64>, spa: bool) -> Result<Str
     }
     let listener = TcpListener::bind(("127.0.0.1", port))
         .map_err(|e| failed(format!("cannot listen on 127.0.0.1:{port}: {e}")))?;
-    let port = listener.local_addr()?.port();
+    let address = listener.local_addr()?;
+    let port = address.port();
+    let deadline = seconds
+        .map(|seconds| {
+            Instant::now()
+                .checked_add(Duration::from_secs(seconds))
+                .ok_or_else(|| input("--for is too large"))
+        })
+        .transpose()?;
     {
         let mut out = std::io::stdout().lock();
         let _ = writeln!(out, "http://127.0.0.1:{port}/");
@@ -45,8 +67,38 @@ pub fn run(dir: &Path, port: u16, seconds: Option<u64>, spa: bool) -> Result<Str
         );
         let _ = out.flush();
     }
+    let served = serve(
+        listener,
+        Arc::new(root),
+        address.ip(),
+        spa,
+        deadline,
+        LIMITS,
+    )?;
+    Ok(format!(
+        "stopped after {}s: {served} requests",
+        seconds.unwrap_or_default(),
+    ))
+}
+
+struct ConnectionSlot(Arc<AtomicUsize>);
+
+impl Drop for ConnectionSlot {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
+fn serve(
+    listener: TcpListener,
+    root: Arc<Root>,
+    bound: IpAddr,
+    spa: bool,
+    deadline: Option<Instant>,
+    limits: Limits,
+) -> Result<usize> {
     let served = Arc::new(AtomicUsize::new(0));
-    let deadline = seconds.map(|s| Instant::now() + Duration::from_secs(s));
+    let active = Arc::new(AtomicUsize::new(0));
     if deadline.is_some() {
         listener.set_nonblocking(true)?;
     }
@@ -54,49 +106,245 @@ pub fn run(dir: &Path, port: u16, seconds: Option<u64>, spa: bool) -> Result<Str
         if deadline.is_some_and(|d| Instant::now() >= d) {
             break;
         }
+        if active.load(Ordering::Relaxed) >= limits.connections {
+            // Until a slot is free, the system keeps new connections waiting.
+            std::thread::sleep(ACCEPT_RETRY);
+            continue;
+        }
         match listener.accept() {
             Ok((stream, _)) => {
-                let (root, served) = (root.clone(), Arc::clone(&served));
-                std::thread::spawn(move || {
-                    let _ = stream.set_nonblocking(false);
-                    if handle(stream, &root, spa).is_ok() {
+                active.fetch_add(1, Ordering::Relaxed);
+                let slot = ConnectionSlot(Arc::clone(&active));
+                let (root, served) = (Arc::clone(&root), Arc::clone(&served));
+                let accepted = Instant::now();
+                let worker = std::thread::Builder::new().spawn(move || {
+                    let _slot = slot;
+                    if handle(stream, &root, bound, spa, limits, accepted).unwrap_or(false) {
                         served.fetch_add(1, Ordering::Relaxed);
                     }
                 });
+                if worker.is_err() {
+                    std::thread::sleep(ACCEPT_RETRY);
+                }
             }
-            Err(e) if e.kind() == ErrorKind::WouldBlock => {
-                std::thread::sleep(Duration::from_millis(20));
+            Err(e) if retry_accept(&e) => {
+                std::thread::sleep(ACCEPT_RETRY);
             }
             Err(e) => return Err(failed(format!("accept failed: {e}"))),
         }
     }
-    Ok(format!(
-        "stopped after {}s: {} requests",
-        seconds.unwrap_or_default(),
-        served.load(Ordering::Relaxed)
-    ))
+    Ok(served.load(Ordering::Relaxed))
 }
 
-fn handle(mut stream: TcpStream, root: &Path, spa: bool) -> std::io::Result<()> {
-    stream.set_read_timeout(Some(Duration::from_secs(10)))?;
+fn retry_accept(error: &io::Error) -> bool {
+    if matches!(
+        error.kind(),
+        ErrorKind::WouldBlock
+            | ErrorKind::Interrupted
+            | ErrorKind::ConnectionAborted
+            | ErrorKind::ConnectionReset
+            | ErrorKind::TimedOut
+    ) {
+        return true;
+    }
+    #[cfg(unix)]
+    {
+        if matches!(
+            error.raw_os_error(),
+            Some(libc::EMFILE | libc::ENFILE | libc::ENOBUFS | libc::ENOMEM | libc::EPROTO)
+        ) {
+            return true;
+        }
+    }
+    #[cfg(target_os = "linux")]
+    {
+        // Linux can report network errors of a pending connection from accept itself.
+        if matches!(
+            error.raw_os_error(),
+            Some(
+                libc::ENETDOWN
+                    | libc::ENOPROTOOPT
+                    | libc::EHOSTDOWN
+                    | libc::ENONET
+                    | libc::EHOSTUNREACH
+                    | libc::ENETUNREACH
+            )
+        ) {
+            return true;
+        }
+    }
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::Networking::WinSock::{WSAEMFILE, WSAENOBUFS};
+        if matches!(error.raw_os_error(), Some(WSAEMFILE | WSAENOBUFS)) {
+            return true;
+        }
+    }
+    false
+}
+
+fn remaining(started: Instant, limit: Duration) -> io::Result<Duration> {
+    limit
+        .checked_sub(started.elapsed())
+        .filter(|left| !left.is_zero())
+        .ok_or_else(|| ErrorKind::TimedOut.into())
+}
+
+fn handle(
+    mut stream: TcpStream,
+    root: &Root,
+    bound: IpAddr,
+    spa: bool,
+    limits: Limits,
+    accepted: Instant,
+) -> io::Result<bool> {
+    stream.set_nonblocking(false)?;
     let mut request = Vec::new();
     let mut buffer = [0u8; 4096];
-    while !request.windows(4).any(|w| w == b"\r\n\r\n") {
-        let read = stream.read(&mut buffer)?;
-        if read == 0 || request.len() > 16 * 1024 {
-            break;
+    while request.len() < MAX_HEAD {
+        let capacity = buffer.len().min(MAX_HEAD - request.len());
+        stream.set_read_timeout(Some(remaining(accepted, limits.read)?))?;
+        let read = match stream.read(&mut buffer[..capacity]) {
+            Err(e) if e.kind() == ErrorKind::Interrupted => continue,
+            result => result?,
+        };
+        if read == 0 {
+            return if request.is_empty() {
+                Ok(false)
+            } else {
+                send_response(&mut stream, plain("400 Bad Request"), false, limits.write)
+            };
         }
+        remaining(accepted, limits.read)?;
+        let search = request.len().saturating_sub(3);
         request.extend_from_slice(&buffer[..read]);
+        if let Some(end) = request[search..].windows(4).position(|w| w == b"\r\n\r\n") {
+            let head = &request[..search + end + 4];
+            let (response, head_only) = request_response(head, root, spa, bound);
+            return send_response(&mut stream, response, head_only, limits.write);
+        }
     }
-    let head = String::from_utf8_lossy(&request);
-    let mut parts = head.lines().next().unwrap_or_default().split_whitespace();
-    let (method, target) = (
-        parts.next().unwrap_or_default(),
-        parts.next().unwrap_or("/"),
-    );
-    let response = respond(method, target, root, spa && accepts_html(&head));
+    send_response(
+        &mut stream,
+        plain("431 Request Header Fields Too Large"),
+        false,
+        limits.write,
+    )
+}
+
+fn request_response(head: &[u8], root: &Root, spa: bool, bound: IpAddr) -> (Response, bool) {
+    let bad = || (plain("400 Bad Request"), false);
+    let Some(line_end) = head.windows(2).position(|w| w == b"\r\n") else {
+        return bad();
+    };
+    let line = &head[..line_end];
+    let mut parts = line.split(|byte| *byte == b' ');
+    let (Some(method), Some(target), Some(version), None) =
+        (parts.next(), parts.next(), parts.next(), parts.next())
+    else {
+        return bad();
+    };
+    let head_only = method == b"HEAD";
+    if !token(method)
+        || !matches!(version, b"HTTP/1.0" | b"HTTP/1.1")
+        || !target.starts_with(b"/")
+        || target.iter().any(u8::is_ascii_control)
+    {
+        return (plain("400 Bad Request"), head_only);
+    }
+    let path = target
+        .split(|byte| matches!(*byte, b'?' | b'#'))
+        .next()
+        .unwrap_or_default();
+    if std::str::from_utf8(path).is_err() {
+        return (plain("400 Bad Request"), head_only);
+    }
+    if !allowed_headers(&String::from_utf8_lossy(&head[line_end + 2..]), bound) {
+        return (plain("400 Bad Request"), head_only);
+    }
+    let method = std::str::from_utf8(method).expect("HTTP token is ASCII");
+    let target = String::from_utf8_lossy(target);
+    let fallback = spa && accepts_html(&String::from_utf8_lossy(head));
+    (respond(method, &target, root, fallback), head_only)
+}
+
+fn token(word: &[u8]) -> bool {
+    !word.is_empty()
+        && word
+            .iter()
+            .all(|byte| byte.is_ascii_alphanumeric() || b"!#$%&'*+-.^`_|~".contains(byte))
+}
+
+fn allowed_headers(headers: &str, bound: IpAddr) -> bool {
+    let mut host = false;
+    for line in headers.split("\r\n").take_while(|line| !line.is_empty()) {
+        let Some((name, value)) = line.split_once(':') else {
+            return false;
+        };
+        if !token(name.as_bytes()) || value.bytes().any(|b| b.is_ascii_control() && b != b'\t') {
+            return false;
+        }
+        if name.eq_ignore_ascii_case("host") {
+            if host || !allowed_host(value.trim_matches([' ', '\t']), bound) {
+                return false;
+            }
+            host = true;
+        }
+    }
+    host
+}
+
+fn allowed_host(authority: &str, bound: IpAddr) -> bool {
+    if let Some(bracketed) = authority.strip_prefix('[') {
+        let Some((ip, rest)) = bracketed.split_once(']') else {
+            return false;
+        };
+        if !ip
+            .parse::<Ipv6Addr>()
+            .is_ok_and(|ip| ip.is_loopback() || bound == IpAddr::V6(ip))
+        {
+            return false;
+        }
+        if rest.is_empty() {
+            return true;
+        }
+        return rest.strip_prefix(':').is_some_and(valid_port);
+    }
+    let name = match authority.split_once(':') {
+        Some((name, port)) if valid_port(port) => name,
+        Some(_) => return false,
+        None => authority,
+    };
+    if let Ok(ip) = name.parse::<Ipv4Addr>() {
+        return ip.is_loopback() || bound == IpAddr::V4(ip);
+    }
+    let name = name.to_ascii_lowercase();
+    name == "localhost"
+        || name.strip_suffix(".localhost").is_some_and(|labels| {
+            labels.split('.').all(|label| {
+                label.starts_with(|c: char| c.is_ascii_alphanumeric())
+                    && label.ends_with(|c: char| c.is_ascii_alphanumeric())
+                    && label
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+            })
+        })
+}
+
+fn valid_port(port: &str) -> bool {
+    port.bytes().all(|b| b.is_ascii_digit()) && port.parse::<u16>().is_ok()
+}
+
+/// `same-site` keeps pages of other sites from loading the files, for example as scripts,
+/// but not local pages on another port.
+fn send_response(
+    stream: &mut TcpStream,
+    response: Response,
+    head_only: bool,
+    limit: Duration,
+) -> io::Result<bool> {
     let mut bytes = format!(
-        "HTTP/1.1 {}\r\nContent-Type: {}\r\nContent-Length: {}\r\nCache-Control: no-store\r\nConnection: close\r\n",
+        "HTTP/1.1 {}\r\nContent-Type: {}\r\nContent-Length: {}\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nCross-Origin-Resource-Policy: same-site\r\nConnection: close\r\n",
         response.status,
         response.content_type,
         response.body.len()
@@ -105,11 +353,45 @@ fn handle(mut stream: TcpStream, root: &Path, spa: bool) -> std::io::Result<()> 
         bytes.push_str(&format!("Location: {location}\r\n"));
     }
     bytes.push_str("\r\n");
-    stream.write_all(bytes.as_bytes())?;
-    if method != "HEAD" {
-        stream.write_all(&response.body)?;
+    write_chunk(stream, bytes.as_bytes(), limit)?;
+    if !head_only {
+        match response.body {
+            Body::Text(text) => write_chunk(stream, text.as_bytes(), limit)?,
+            Body::File(mut file, size) => {
+                copy_file(&mut file, size, |chunk| write_chunk(stream, chunk, limit))?;
+            }
+        }
     }
-    stream.flush()
+    Ok(true)
+}
+
+fn write_chunk(stream: &mut TcpStream, mut chunk: &[u8], limit: Duration) -> io::Result<()> {
+    let started = Instant::now();
+    while !chunk.is_empty() {
+        stream.set_write_timeout(Some(remaining(started, limit)?))?;
+        match stream.write(chunk) {
+            Ok(0) => return Err(ErrorKind::WriteZero.into()),
+            Ok(written) => chunk = &chunk[written..],
+            Err(e) if e.kind() == ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(())
+}
+
+fn copy_file(
+    file: &mut File,
+    mut left: u64,
+    mut write: impl FnMut(&[u8]) -> io::Result<()>,
+) -> io::Result<()> {
+    let mut buffer = [0; FILE_CHUNK];
+    while left != 0 {
+        let size = left.min(buffer.len() as u64) as usize;
+        file.read_exact(&mut buffer[..size])?;
+        write(&buffer[..size])?;
+        left -= size as u64;
+    }
+    Ok(())
 }
 
 /// Whether a complete request head has an `Accept` header that lists `text/html`, as page
@@ -137,25 +419,39 @@ fn accepts_html(request: &str) -> bool {
         })
 }
 
-pub struct Response {
-    pub status: &'static str,
-    pub content_type: &'static str,
-    pub body: Vec<u8>,
-    pub location: Option<String>,
+struct Response {
+    status: &'static str,
+    content_type: &'static str,
+    body: Body,
+    location: Option<String>,
+}
+
+enum Body {
+    Text(&'static str),
+    File(File, u64),
+}
+
+impl Body {
+    fn len(&self) -> u64 {
+        match self {
+            Self::Text(text) => text.len() as u64,
+            Self::File(_, size) => *size,
+        }
+    }
 }
 
 fn plain(status: &'static str) -> Response {
     Response {
         status,
         content_type: "text/plain; charset=utf-8",
-        body: status.as_bytes().to_vec(),
+        body: Body::Text(status),
         location: None,
     }
 }
 
 /// The response for one request; pure apart from reading files under `root`. With
 /// `fallback`, a page route that finds nothing gets the root's `index.html`.
-pub fn respond(method: &str, target: &str, root: &Path, fallback: bool) -> Response {
+fn respond(method: &str, target: &str, root: &Root, fallback: bool) -> Response {
     if method != "GET" && method != "HEAD" {
         return plain("405 Method Not Allowed");
     }
@@ -167,14 +463,14 @@ pub fn respond(method: &str, target: &str, root: &Path, fallback: bool) -> Respo
     let Some(path) = percent_decode(path).filter(|p| p.starts_with('/')) else {
         return plain("400 Bad Request");
     };
-    let found = resolve(root, &path);
-    let is_dir = found.as_ref().is_some_and(|file| file.is_dir());
+    let found = root.resolve(&path);
+    let is_dir = found.as_ref().is_some_and(|file| file.metadata.is_dir());
     let nothing_there = || {
         if is_dir {
             // Its own index.html is what would be served.
-            is_missing(root, &format!("{path}/index.html"))
+            is_missing(&root.path, &format!("{path}/index.html"))
         } else {
-            found.is_none() && is_missing(root, &path)
+            found.is_none() && is_missing(&root.path, &path)
         }
     };
     let file = if fallback && is_route(&path) && nothing_there() {
@@ -189,7 +485,15 @@ pub fn respond(method: &str, target: &str, root: &Path, fallback: bool) -> Respo
     } else {
         found
     };
-    file.map_or_else(|| plain("404 Not Found"), |file| file_response(&file))
+    let Some(file) = file.filter(|file| file.metadata.is_file()) else {
+        return plain("404 Not Found");
+    };
+    Response {
+        status: "200 OK",
+        content_type: mime(&file.path),
+        body: Body::File(file.handle, file.metadata.len()),
+        location: None,
+    }
 }
 
 /// Where a directory's `path` without a trailing slash redirects to. Browsers read a second
@@ -212,19 +516,177 @@ fn directory_url(path: &str, query: Option<&str>) -> String {
 }
 
 /// The `index.html` file of the directory at a URL path.
-fn index(root: &Path, url_path: &str) -> Option<PathBuf> {
-    resolve(root, &format!("{url_path}/index.html")).filter(|file| file.is_file())
+fn index(root: &Root, url_path: &str) -> Option<OpenedFile> {
+    root.resolve(&format!("{url_path}/index.html"))
+        .filter(|file| file.metadata.is_file())
 }
 
-fn file_response(file: &Path) -> Response {
-    match fs::read(file) {
-        Ok(body) => Response {
-            status: "200 OK",
-            content_type: mime(file),
-            body,
-            location: None,
+/// Only the path: a build can delete or move the directory and create it again.
+struct Root {
+    path: PathBuf,
+}
+
+struct OpenedFile {
+    path: PathBuf,
+    handle: File,
+    metadata: fs::Metadata,
+}
+
+impl Root {
+    fn open(path: &Path) -> io::Result<Self> {
+        let path = fs::canonicalize(path)?;
+        if !path.is_dir() {
+            return Err(io::Error::new(ErrorKind::NotADirectory, "not a directory"));
+        }
+        Ok(Self { path })
+    }
+
+    fn resolve(&self, url_path: &str) -> Option<OpenedFile> {
+        let mut candidate = self.path.clone();
+        candidate.extend(segments(url_path)?);
+        let real = fs::canonicalize(candidate).ok()?;
+        real.strip_prefix(&self.path).ok()?;
+        let kind = fs::metadata(&real).ok()?;
+        if !kind.is_file() && !kind.is_dir() {
+            return None;
+        }
+        #[cfg(unix)]
+        let (handle, path) = (open_checked(&real, kind.is_dir(), &self.path).ok()?, real);
+        #[cfg(windows)]
+        let (handle, path) = {
+            let (handle, path) = open_windows(&real, kind.is_dir()).ok()?;
+            path.strip_prefix(&self.path).ok()?;
+            (handle, path)
+        };
+        let metadata = handle.metadata().ok()?;
+        Some(OpenedFile {
+            path,
+            handle,
+            metadata,
+        })
+    }
+}
+
+/// Open a canonical path name by name, forbidding links on the walk. An open directory can
+/// still be moved out of `root` before the next name is looked up in it. So once everything
+/// is open, the system must say that the directory, or the one that holds the file, is in
+/// `root`. The file itself is not asked for: its other hard links can be anywhere.
+#[cfg(unix)]
+fn open_checked(path: &Path, directory: bool, root: &Path) -> io::Result<File> {
+    use std::{
+        ffi::CString,
+        os::{
+            fd::{AsRawFd, FromRawFd},
+            unix::{ffi::OsStrExt, fs::OpenOptionsExt},
         },
-        Err(_) => plain("404 Not Found"),
+    };
+
+    #[cfg(target_os = "linux")]
+    const DIRECTORY_ACCESS: libc::c_int = libc::O_PATH;
+    #[cfg(target_os = "macos")]
+    const DIRECTORY_ACCESS: libc::c_int = libc::O_SEARCH;
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    const DIRECTORY_ACCESS: libc::c_int = libc::O_RDONLY;
+
+    let mut current = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(DIRECTORY_ACCESS)
+        .open("/")?;
+    let mut parent = None;
+    let relative = path.strip_prefix("/").map_err(io::Error::other)?;
+    let mut names = relative.iter().peekable();
+    while let Some(name) = names.next() {
+        let name = CString::new(name.as_bytes()).map_err(io::Error::other)?;
+        let access = if directory || names.peek().is_some() {
+            DIRECTORY_ACCESS | libc::O_DIRECTORY
+        } else {
+            libc::O_RDONLY | libc::O_NONBLOCK | libc::O_NOCTTY
+        };
+        let flags = access | libc::O_NOFOLLOW | libc::O_CLOEXEC;
+        // SAFETY: valid directory descriptor and nul-terminated name; no mode without O_CREAT.
+        let fd = unsafe { libc::openat(current.as_raw_fd(), name.as_ptr(), flags) };
+        if fd < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        // SAFETY: openat just returned a fresh descriptor owned by this File.
+        let opened = unsafe { File::from_raw_fd(fd) };
+        parent = Some(std::mem::replace(&mut current, opened));
+    }
+    let place = match &parent {
+        Some(parent) if !directory => parent,
+        _ => &current,
+    };
+    if !directory_path(place)?.starts_with(root) {
+        return Err(ErrorKind::NotFound.into());
+    }
+    Ok(current)
+}
+
+/// Where an open directory is now.
+#[cfg(target_os = "linux")]
+fn directory_path(directory: &File) -> io::Result<PathBuf> {
+    use std::os::fd::AsRawFd;
+    fs::read_link(format!("/proc/self/fd/{}", directory.as_raw_fd()))
+}
+
+#[cfg(target_os = "macos")]
+fn directory_path(directory: &File) -> io::Result<PathBuf> {
+    use std::os::{fd::AsRawFd, unix::ffi::OsStringExt};
+    let mut name = vec![0_u8; libc::PATH_MAX as usize];
+    // SAFETY: the descriptor is live, and F_GETPATH writes at most PATH_MAX bytes.
+    let result = unsafe { libc::fcntl(directory.as_raw_fd(), libc::F_GETPATH, name.as_mut_ptr()) };
+    if result == -1 {
+        return Err(io::Error::last_os_error());
+    }
+    let end = name.iter().position(|&byte| byte == 0);
+    name.truncate(end.unwrap_or(name.len()));
+    Ok(std::ffi::OsString::from_vec(name).into())
+}
+
+#[cfg(all(unix, not(any(target_os = "linux", target_os = "macos"))))]
+fn directory_path(_: &File) -> io::Result<PathBuf> {
+    Err(ErrorKind::Unsupported.into())
+}
+
+/// Validate the actual handle, so changing a link between path resolution and open cannot
+/// redirect the response to a file outside the root.
+#[cfg(windows)]
+fn open_windows(path: &Path, directory: bool) -> io::Result<(File, PathBuf)> {
+    use std::{
+        ffi::OsString,
+        os::windows::{ffi::OsStringExt, fs::OpenOptionsExt, io::AsRawHandle},
+    };
+    use windows_sys::Win32::Storage::FileSystem::{
+        GetFileType, GetFinalPathNameByHandleW, FILE_FLAG_BACKUP_SEMANTICS, FILE_READ_ATTRIBUTES,
+        FILE_TYPE_DISK,
+    };
+
+    let mut options = fs::OpenOptions::new();
+    options.read(true).custom_flags(FILE_FLAG_BACKUP_SEMANTICS);
+    if directory {
+        // Its files can be readable even if it must not be listed.
+        options.access_mode(FILE_READ_ATTRIBUTES);
+    }
+    let file = options.open(path)?;
+    let handle = file.as_raw_handle();
+    // SAFETY: the handle is live and the supplied buffer follows the documented sizes.
+    unsafe {
+        if GetFileType(handle) != FILE_TYPE_DISK {
+            return Err(ErrorKind::InvalidInput.into());
+        }
+        let capacity = GetFinalPathNameByHandleW(handle, std::ptr::null_mut(), 0, 0);
+        if capacity == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let mut name = vec![0; capacity as usize];
+        let len = GetFinalPathNameByHandleW(handle, name.as_mut_ptr(), capacity, 0);
+        if len == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        if len >= capacity {
+            return Err(ErrorKind::InvalidData.into());
+        }
+        Ok((file, OsString::from_wide(&name[..len as usize]).into()))
     }
 }
 
@@ -267,22 +729,17 @@ fn is_missing(root: &Path, url_path: &str) -> bool {
     false
 }
 
-/// `root` joined with a URL path, or `None` when the path is not safe (`segments`), nothing
-/// is there, or the canonical result (symlinks followed) leaves `root`.
-pub fn resolve(root: &Path, url_path: &str) -> Option<PathBuf> {
-    let mut path = root.to_path_buf();
-    path.extend(segments(url_path)?);
-    let canonical = fs::canonicalize(&path).ok()?;
-    canonical.starts_with(root).then_some(canonical)
-}
-
-pub fn percent_decode(text: &str) -> Option<String> {
+fn percent_decode(text: &str) -> Option<String> {
     let bytes = text.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
     let mut i = 0;
     while i < bytes.len() {
         if bytes[i] == b'%' {
-            let hex = std::str::from_utf8(bytes.get(i + 1..i + 3)?).ok()?;
+            let hex = bytes.get(i + 1..i + 3)?;
+            if !hex.iter().all(u8::is_ascii_hexdigit) {
+                return None;
+            }
+            let hex = std::str::from_utf8(hex).ok()?;
             out.push(u8::from_str_radix(hex, 16).ok()?);
             i += 3;
         } else {
@@ -306,7 +763,7 @@ fn percent_encode(text: &str, keep: impl Fn(u8) -> bool) -> String {
     out
 }
 
-pub fn mime(path: &Path) -> &'static str {
+fn mime(path: &Path) -> &'static str {
     let extension = path
         .extension()
         .and_then(|e| e.to_str())
@@ -343,12 +800,35 @@ pub fn mime(path: &Path) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::{net::SocketAddr, thread};
 
-    fn respond(method: &str, target: &str, root: &Path) -> Response {
+    const TEST_TIMEOUT: Duration = Duration::from_secs(5);
+    const TEST_LIMITS: Limits = Limits {
+        read: Duration::from_millis(300),
+        write: Duration::from_millis(300),
+        connections: 1,
+    };
+
+    fn respond(method: &str, target: &str, root: &Root) -> Response {
         super::respond(method, target, root, false)
     }
 
-    fn fixture() -> (tempfile::TempDir, PathBuf) {
+    fn body(response: Response) -> Vec<u8> {
+        match response.body {
+            Body::Text(text) => text.as_bytes().to_vec(),
+            Body::File(mut file, size) => {
+                let mut bytes = Vec::new();
+                copy_file(&mut file, size, |chunk| {
+                    bytes.extend_from_slice(chunk);
+                    Ok(())
+                })
+                .unwrap();
+                bytes
+            }
+        }
+    }
+
+    fn fixture() -> (tempfile::TempDir, Root) {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().join("site");
         fs::create_dir_all(root.join("sub")).unwrap();
@@ -357,7 +837,7 @@ mod tests {
         fs::write(root.join("sub/index.html"), "sub").unwrap();
         fs::write(root.join("a b.txt"), "spaced").unwrap();
         fs::write(dir.path().join("secret.txt"), "secret").unwrap();
-        let root = fs::canonicalize(root).unwrap();
+        let root = Root::open(&root).unwrap();
         (dir, root)
     }
 
@@ -365,20 +845,32 @@ mod tests {
     fn serves_files_index_and_redirects_directories() {
         let (_dir, root) = fixture();
         let home = respond("GET", "/", &root);
-        assert_eq!(
-            (home.status, home.body.as_slice()),
-            ("200 OK", &b"<h1>home</h1>"[..])
-        );
+        assert_eq!(home.status, "200 OK");
         assert_eq!(home.content_type, "text/html; charset=utf-8");
+        assert_eq!(body(home), b"<h1>home</h1>");
         let js = respond("GET", "/app.js?v=1", &root);
         assert_eq!(js.content_type, "text/javascript; charset=utf-8");
         let sub = respond("GET", "/sub?x=1", &root);
         assert_eq!(sub.status, "301 Moved Permanently");
         assert_eq!(sub.location.as_deref(), Some("/sub/?x=1"));
-        assert_eq!(respond("GET", "/sub/", &root).body, b"sub");
-        assert_eq!(respond("GET", "/a%20b.txt", &root).body, b"spaced");
+        assert_eq!(body(respond("GET", "/sub/", &root)), b"sub");
+        assert_eq!(body(respond("GET", "/a%20b.txt", &root)), b"spaced");
         assert_eq!(respond("GET", "/nope", &root).status, "404 Not Found");
         assert_eq!(respond("POST", "/", &root).status, "405 Method Not Allowed");
+    }
+
+    #[test]
+    fn a_root_that_was_moved_and_created_again_is_served() {
+        let (dir, root) = fixture();
+        assert_eq!(body(respond("GET", "/", &root)), b"<h1>home</h1>");
+        fs::rename(&root.path, dir.path().join("old")).unwrap();
+        assert_eq!(respond("GET", "/", &root).status, "404 Not Found");
+        fs::create_dir(&root.path).unwrap();
+        fs::write(root.path.join("index.html"), "new").unwrap();
+        assert_eq!(body(respond("GET", "/", &root)), b"new");
+        assert_eq!(respond("GET", "/app.js", &root).status, "404 Not Found");
+        let response = super::respond("GET", "/route", &root, true);
+        assert_eq!(body(response), b"new");
     }
 
     #[test]
@@ -395,7 +887,7 @@ mod tests {
         ] {
             let response = respond("GET", target, &root);
             assert_ne!(response.status, "200 OK", "{target}");
-            assert_ne!(response.body, b"secret", "{target}");
+            assert_ne!(body(response), b"secret", "{target}");
         }
         assert_eq!(respond("GET", "%41", &root).status, "400 Bad Request");
         assert_eq!(respond("GET", "/%zz", &root).status, "400 Bad Request");
@@ -463,5 +955,328 @@ mod tests {
         assert!(!accepts_html(""));
         // Cut off, so perhaps before `;q=0`.
         assert!(!accepts_html("GET / HTTP/1.1\r\nAccept: text/html"));
+    }
+
+    #[test]
+    fn validates_the_authority_and_request_line_before_opening_files() {
+        let (_dir, root) = fixture();
+        let bound = Ipv4Addr::LOCALHOST.into();
+        for host in [
+            "localhost",
+            "LOCALHOST:443",
+            "fixture.APP.localhost",
+            "127.255.255.255:1",
+            "127.0.0.1",
+            "[::1]:65535",
+        ] {
+            let request = format!("GET / HTTP/1.1\r\nHost: {host}\r\n\r\n");
+            let (response, _) = request_response(request.as_bytes(), &root, true, bound);
+            assert_eq!(response.status, "200 OK", "{host}");
+        }
+        for request in [
+            "GET / HTTP/1.1\r\n\r\n",
+            "GET / HTTP/1.0\r\n\r\n",
+            "GET / HTTP/1.1\r\nHost: localhost\r\nhost: 127.0.0.1\r\n\r\n",
+            "GET / HTTP/1.1\r\nHost: example.test\r\n\r\n",
+            "GET / HTTP/1.1\r\nHost: ev!l.localhost\r\n\r\n",
+            "GET / HTTP/1.1\r\nHost: localhost.example.test\r\n\r\n",
+            "GET / HTTP/1.1\r\nHost: localhost:65536\r\n\r\n",
+            "GET / HTTP/1.1\r\nHost: localhost:+80\r\n\r\n",
+            "GET / HTTP/1.1\r\nHost: localhost, localhost\r\n\r\n",
+            "GET / HTTP/1.1\r\nHost : localhost\r\n\r\n",
+            "GET / HTTP/1.1\r\nHost: [::2]\r\n\r\n",
+            "GET / HTTP/1.1\r\nHost: 128.0.0.1\r\n\r\n",
+            "GET http://localhost/ HTTP/1.1\r\nHost: localhost\r\n\r\n",
+            "GET /\t HTTP/1.1\r\nHost: localhost\r\n\r\n",
+            "GET /  HTTP/1.1\r\nHost: localhost\r\n\r\n",
+            "GET /\r\nHost: localhost\r\n\r\n",
+            "GET /%+f HTTP/1.1\r\nHost: localhost\r\n\r\n",
+            "GET /%f HTTP/1.1\r\nHost: localhost\r\n\r\n",
+            "GET /%ff HTTP/1.1\r\nHost: localhost\r\n\r\n",
+        ] {
+            let (response, _) = request_response(request.as_bytes(), &root, true, bound);
+            assert_eq!(response.status, "400 Bad Request", "{request:?}");
+        }
+        // Only the path is decoded, and browsers send a lone `%` in a query as it is.
+        let request = b"GET /?x=%+f&y=100% HTTP/1.1\r\nHost: localhost\r\n\r\n";
+        let (response, _) = request_response(request, &root, true, bound);
+        assert_eq!(response.status, "200 OK");
+        assert!(allowed_host(
+            "192.0.2.1:80",
+            Ipv4Addr::new(192, 0, 2, 1).into()
+        ));
+        fs::write(root.path.join("a\u{00a0}b.txt"), "unicode").unwrap();
+        let request = "GET /a\u{00a0}b.txt HTTP/1.0\r\nHost: localhost\r\n\r\n";
+        let (response, _) = request_response(request.as_bytes(), &root, false, bound);
+        assert_eq!(body(response), b"unicode");
+    }
+
+    fn connect(address: SocketAddr) -> TcpStream {
+        let stream = TcpStream::connect_timeout(&address, TEST_TIMEOUT).unwrap();
+        stream.set_read_timeout(Some(TEST_TIMEOUT)).unwrap();
+        stream.set_write_timeout(Some(TEST_TIMEOUT)).unwrap();
+        stream
+    }
+
+    fn accept(listener: &TcpListener) -> TcpStream {
+        listener.set_nonblocking(true).unwrap();
+        let started = Instant::now();
+        loop {
+            match listener.accept() {
+                Ok((stream, _)) => {
+                    stream.set_nonblocking(false).unwrap();
+                    return stream;
+                }
+                Err(error)
+                    if error.kind() == ErrorKind::WouldBlock
+                        && started.elapsed() < TEST_TIMEOUT =>
+                {
+                    thread::sleep(ACCEPT_RETRY)
+                }
+                Err(error) => panic!("accept failed: {error}"),
+            }
+        }
+    }
+
+    #[test]
+    fn excess_connections_wait_until_the_read_deadline_frees_a_slot() {
+        let (_dir, root) = fixture();
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let address = listener.local_addr().unwrap();
+        let mut slow = connect(address);
+        slow.write_all(b"GET / HTTP/1.1\r\n").unwrap();
+        let mut excess = connect(address);
+        excess
+            .write_all(b"GET / HTTP/1.1\r\nHost: localhost\r\n\r\n")
+            .unwrap();
+        let (done, result) = std::sync::mpsc::channel();
+        let started = Instant::now();
+        thread::spawn(move || {
+            let deadline = Instant::now().checked_add(Duration::from_secs(8)).unwrap();
+            let limits = Limits {
+                read: Duration::from_secs(2),
+                ..TEST_LIMITS
+            };
+            let count = serve(
+                listener,
+                Arc::new(root),
+                address.ip(),
+                false,
+                Some(deadline),
+                limits,
+            );
+            done.send(count).unwrap();
+        });
+        let mut byte = [0];
+        excess
+            .set_read_timeout(Some(Duration::from_millis(100)))
+            .unwrap();
+        let early = excess.peek(&mut byte).map_err(|e| e.kind());
+        // On a very slow machine, the slow client can already have lost its slot.
+        assert!(
+            matches!(early, Err(ErrorKind::WouldBlock | ErrorKind::TimedOut))
+                || started.elapsed() >= Duration::from_secs(2),
+            "{early:?}"
+        );
+        assert_closed(slow.read(&mut byte));
+        excess.set_read_timeout(Some(TEST_TIMEOUT)).unwrap();
+        let mut response = String::new();
+        excess.read_to_string(&mut response).unwrap();
+        assert!(response.starts_with("HTTP/1.1 200 OK\r\n"), "{response}");
+        assert_eq!(result.recv_timeout(TEST_TIMEOUT * 3).unwrap().unwrap(), 1);
+    }
+
+    fn assert_closed(read: io::Result<usize>) {
+        match read {
+            Ok(0) => {}
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    ErrorKind::ConnectionReset | ErrorKind::ConnectionAborted
+                ) => {}
+            result => panic!("expected a closed connection, got {result:?}"),
+        }
+    }
+
+    #[test]
+    fn request_time_is_measured_from_accept_and_the_size_limit_is_exact() {
+        let (_dir, root) = fixture();
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let address = listener.local_addr().unwrap();
+        let mut expired = connect(address);
+        expired
+            .write_all(b"GET / HTTP/1.1\r\nHost: localhost\r\n\r\n")
+            .unwrap();
+        let stream = accept(&listener);
+        let accepted = Instant::now().checked_sub(TEST_LIMITS.read).unwrap();
+        let error = handle(stream, &root, address.ip(), false, TEST_LIMITS, accepted).unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::TimedOut);
+
+        let mut request = b"GET / HTTP/1.1\r\nHost: localhost\r\nX-Pad: ".to_vec();
+        request.resize(MAX_HEAD - 4, b'a');
+        request.extend_from_slice(b"\r\n\r\n");
+        let mut incomplete = request.clone();
+        incomplete[MAX_HEAD - 4..].fill(b'a');
+        for (request, status) in [
+            (request, "200 OK"),
+            (incomplete, "431 Request Header Fields Too Large"),
+        ] {
+            let mut client = connect(address);
+            client.write_all(&request).unwrap();
+            let stream = accept(&listener);
+            handle(stream, &root, address.ip(), false, LIMITS, Instant::now()).unwrap();
+            let mut reader = io::BufReader::new(client);
+            use std::io::BufRead;
+            let mut first = String::new();
+            reader.read_line(&mut first).unwrap();
+            assert_eq!(first, format!("HTTP/1.1 {status}\r\n"));
+        }
+    }
+
+    fn small_buffer(stream: &TcpStream, send: bool) {
+        let size = 4096_i32;
+        #[cfg(unix)]
+        {
+            use std::os::fd::AsRawFd;
+            let option = if send {
+                libc::SO_SNDBUF
+            } else {
+                libc::SO_RCVBUF
+            };
+            // SAFETY: valid socket and pointer to the integer option value.
+            let result = unsafe {
+                libc::setsockopt(
+                    stream.as_raw_fd(),
+                    libc::SOL_SOCKET,
+                    option,
+                    (&size as *const i32).cast(),
+                    std::mem::size_of_val(&size) as libc::socklen_t,
+                )
+            };
+            assert_eq!(result, 0, "{}", io::Error::last_os_error());
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::io::AsRawSocket;
+            use windows_sys::Win32::Networking::WinSock::{
+                setsockopt, WSAGetLastError, SOL_SOCKET, SO_RCVBUF, SO_SNDBUF,
+            };
+            let option = if send { SO_SNDBUF } else { SO_RCVBUF };
+            // SAFETY: valid socket and pointer to the integer option value.
+            let result = unsafe {
+                setsockopt(
+                    stream.as_raw_socket() as usize,
+                    SOL_SOCKET,
+                    option,
+                    (&size as *const i32).cast(),
+                    std::mem::size_of_val(&size) as i32,
+                )
+            };
+            if result != 0 {
+                panic!("setsockopt failed: {}", unsafe { WSAGetLastError() });
+            }
+        }
+    }
+
+    #[test]
+    fn a_client_that_does_not_read_times_out_a_response_chunk() {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let client = connect(listener.local_addr().unwrap());
+        let mut stream = accept(&listener);
+        small_buffer(&client, false);
+        small_buffer(&stream, true);
+        let chunk = [b'a'; FILE_CHUNK];
+        for _ in 0..32 {
+            if let Err(error) = write_chunk(&mut stream, &chunk, TEST_LIMITS.write) {
+                assert!(
+                    matches!(error.kind(), ErrorKind::TimedOut | ErrorKind::WouldBlock),
+                    "{error}"
+                );
+                return;
+            }
+        }
+        panic!("all chunks fit despite the client not reading");
+    }
+
+    #[test]
+    fn accept_retries_transient_errors_only() {
+        assert!(retry_accept(&ErrorKind::ConnectionReset.into()));
+        assert!(!retry_accept(&ErrorKind::InvalidInput.into()));
+        #[cfg(unix)]
+        assert!(retry_accept(&io::Error::from_raw_os_error(libc::EMFILE)));
+        #[cfg(windows)]
+        assert!(retry_accept(&io::Error::from_raw_os_error(
+            windows_sys::Win32::Networking::WinSock::WSAEMFILE
+        )));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn open_rejects_a_directory_that_is_outside_the_root() {
+        let (dir, root) = fixture();
+        let sub = root.path.join("sub");
+        let file = sub.join("index.html");
+        for (path, directory) in [(&root.path, true), (&sub, true), (&file, false)] {
+            assert!(open_checked(path, directory, &root.path).is_ok());
+            assert!(open_checked(path, directory, &root.path.join("other")).is_err());
+        }
+        // The answer is about the open directory, not about the name it was opened by.
+        let open = open_checked(&sub, true, &root.path).unwrap();
+        assert_eq!(directory_path(&open).unwrap(), sub);
+        let moved = fs::canonicalize(dir.path()).unwrap().join("moved");
+        fs::rename(&sub, &moved).unwrap();
+        assert_eq!(directory_path(&open).unwrap(), moved);
+        // Another hard link of a served file can be outside.
+        fs::hard_link(root.path.join("app.js"), moved.join("app.js")).unwrap();
+        assert_eq!(respond("GET", "/app.js", &root).status, "200 OK");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn open_rejects_a_link_swapped_in_after_path_validation() {
+        use std::os::unix::fs::symlink;
+
+        let (dir, root) = fixture();
+        symlink("app.js", root.path.join("local")).unwrap();
+        symlink(dir.path().join("secret.txt"), root.path.join("outside")).unwrap();
+        assert_eq!(respond("GET", "/local", &root).status, "200 OK");
+        assert_eq!(respond("GET", "/outside", &root).status, "404 Not Found");
+
+        let path = root.path.join("app.js");
+        let checked = fs::canonicalize(&path).unwrap();
+        fs::remove_file(&path).unwrap();
+        symlink(dir.path().join("secret.txt"), path).unwrap();
+        assert!(open_checked(&checked, false, &root.path).is_err());
+    }
+
+    #[test]
+    fn streams_at_most_the_announced_size_and_detects_truncation() {
+        let (_dir, root) = fixture();
+        let path = root.path.join("file");
+        let initial = vec![b'a'; FILE_CHUNK + 1];
+        fs::write(&path, &initial).unwrap();
+        for shrunk in [false, true] {
+            let Body::File(mut file, size) = respond("GET", "/file", &root).body else {
+                panic!("expected a file response");
+            };
+            assert_eq!(size, initial.len() as u64);
+            let mut bytes = Vec::new();
+            let result = copy_file(&mut file, size, |chunk| {
+                bytes.extend_from_slice(chunk);
+                if bytes.len() == FILE_CHUNK {
+                    let writer = fs::OpenOptions::new().write(true).open(&path)?;
+                    writer.set_len(if shrunk { FILE_CHUNK as u64 } else { size + 1 })?;
+                }
+                Ok(())
+            });
+            if shrunk {
+                assert_eq!(result.unwrap_err().kind(), ErrorKind::UnexpectedEof);
+                assert_eq!(bytes.len(), FILE_CHUNK);
+            } else {
+                result.unwrap();
+                assert_eq!(bytes, initial);
+                fs::write(&path, &initial).unwrap();
+            }
+        }
     }
 }

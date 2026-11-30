@@ -1,6 +1,6 @@
 use assert_cmd::cargo::cargo_bin_cmd;
 use libsqlite3_sys as ffi;
-use std::{ffi::CString, path::Path};
+use std::{ffi::CString, path::Path, time::Duration};
 use tempfile::tempdir;
 
 fn create(path: &Path, sql: &str) {
@@ -26,6 +26,7 @@ fn bykit(args: &[&str]) -> (i32, String) {
     let output = cargo_bin_cmd!("bykit")
         // Keep test calls out of the real stats log.
         .env("BYKIT_STATS", "off")
+        .timeout(Duration::from_secs(20))
         .args(args)
         .output()
         .unwrap();
@@ -95,4 +96,47 @@ line two', NULL);
     assert_eq!(code, 1, "{text}");
     assert!(text.contains("deadline"), "{text}");
     assert!(started.elapsed() < std::time::Duration::from_secs(15));
+}
+
+#[test]
+fn sql_preserves_cell_clipping_and_json_all() {
+    let dir = tempdir().unwrap();
+    let db = dir.path().join("data.db");
+    create(&db, "CREATE TABLE notes (body TEXT);");
+    let path = db.to_string_lossy();
+    let query = "SELECT printf('%.*c', 250, 'é') AS value, zeroblob(1048576) AS data";
+    let (code, text) = bykit(&["--all", "--json", "sql", &path, query]);
+    assert_eq!(code, 0, "{text}");
+    let result: serde_json::Value = serde_json::from_str(&text).unwrap();
+    let expected = format!(
+        "value | data\n{}… | <blob 1048576 bytes>\n1 row",
+        "é".repeat(200)
+    );
+    assert_eq!(result["output"].as_str(), Some(expected.as_str()));
+    assert_eq!(result["page"], "all");
+    assert_eq!(result["pages"], 1);
+}
+
+#[test]
+fn sql_fails_without_partial_output_at_its_result_and_value_limits() {
+    let dir = tempdir().unwrap();
+    let db = dir.path().join("data.db");
+    create(&db, "CREATE TABLE notes (body TEXT);");
+    let path = db.to_string_lossy();
+    let query = "WITH RECURSIVE n(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM n WHERE x<80000)
+                 SELECT printf('%.*c', 200, 'x') AS value FROM n";
+    let (code, text) = bykit(&["--page", "2", "sql", &path, query]);
+    assert_eq!(code, 1, "{text}");
+    assert!(
+        text.contains("query result exceeds the buffering limit"),
+        "{text}"
+    );
+    assert!(!text.contains("xxx"), "{text}");
+
+    let (code, text) = bykit(&["sql", &path, "SELECT zeroblob(67108865)"]);
+    assert_eq!(code, 1, "{text}");
+    assert!(
+        text.contains("SQLite value or row exceeds the 64 MiB size limit"),
+        "{text}"
+    );
 }

@@ -11,6 +11,9 @@ use std::{
 
 const DEADLINE: Duration = Duration::from_secs(5);
 const CELL_CHARS: usize = 200;
+const RESULT_BYTES: usize = 16 * 1024 * 1024;
+const RESULT_LINES: usize = 250_000;
+const SQLITE_VALUE_BYTES: c_int = 64 * 1024 * 1024;
 
 struct Database {
     handle: *mut ffi::sqlite3,
@@ -49,6 +52,55 @@ fn rows_label(count: usize) -> String {
     }
 }
 
+fn result_too_large() -> Error {
+    failed("query result exceeds the buffering limit (16 MiB or 250,000 lines); narrow it with WHERE or LIMIT")
+}
+
+/// SQLite selected the first statement and located its end. Scan only the tail: preparing
+/// another statement to inspect it could itself run a PRAGMA.
+fn check_tail(mut tail: &str) -> Result<()> {
+    loop {
+        tail = tail.trim_start_matches([' ', '\t', '\n', '\r', '\x0c', '\u{feff}', ';']);
+        if tail.is_empty() {
+            return Ok(());
+        }
+        if tail.starts_with("--") {
+            tail = tail.split_once('\n').map_or("", |(_, rest)| rest);
+        } else if let Some(comment) = tail.strip_prefix("/*") {
+            tail = comment
+                .split_once("*/")
+                .ok_or_else(|| input("unfinished comment after statement"))?
+                .1;
+        } else {
+            return Err(input("one statement per call"));
+        }
+    }
+}
+
+#[derive(Default)]
+struct ResultSize {
+    bytes: usize,
+    lines: usize,
+}
+
+impl ResultSize {
+    fn add(&mut self, bytes: usize, lines: usize) -> Result<()> {
+        self.bytes = self.bytes.saturating_add(bytes);
+        self.lines = self.lines.saturating_add(lines);
+        if self.bytes > RESULT_BYTES || self.lines > RESULT_LINES {
+            return Err(result_too_large());
+        }
+        Ok(())
+    }
+
+    fn text(&mut self, value: &String) -> Result<()> {
+        self.add(
+            value.capacity(),
+            value.bytes().filter(|&byte| byte == b'\n').count(),
+        )
+    }
+}
+
 impl Database {
     fn open(path: &Path) -> Result<Self> {
         if !path.is_file() {
@@ -79,6 +131,7 @@ impl Database {
         }
         // SAFETY: the boxed clock lives as long as the connection (both owned by `database`).
         unsafe {
+            ffi::sqlite3_limit(handle, ffi::SQLITE_LIMIT_LENGTH, SQLITE_VALUE_BYTES);
             ffi::sqlite3_busy_timeout(handle, 1000);
             ffi::sqlite3_progress_handler(
                 handle,
@@ -97,6 +150,20 @@ impl Database {
             .into_owned()
     }
 
+    fn query_error(&self, code: c_int, preparing: bool) -> Error {
+        match code {
+            ffi::SQLITE_INTERRUPT => failed(format!(
+                "query stopped after {}s (deadline); narrow it with WHERE or LIMIT",
+                DEADLINE.as_secs()
+            )),
+            ffi::SQLITE_TOOBIG => {
+                failed("SQLite value or row exceeds the 64 MiB size limit; narrow the query")
+            }
+            _ if preparing => input(self.message()),
+            _ => failed(self.message()),
+        }
+    }
+
     fn prepare(&self, sql: &str) -> Result<Statement> {
         let text = CString::new(sql).map_err(|_| input("query contains NUL"))?;
         let mut statement = std::ptr::null_mut();
@@ -107,16 +174,14 @@ impl Database {
         };
         let prepared = Statement(statement);
         if code != ffi::SQLITE_OK {
-            return Err(input(self.message()));
+            return Err(self.query_error(code, true));
         }
         if statement.is_null() {
             return Err(input("empty query"));
         }
         // SAFETY: `tail` points into `text`, which is still alive.
         let rest = unsafe { CStr::from_ptr(tail) }.to_string_lossy();
-        if !rest.trim().trim_matches(';').trim().is_empty() {
-            return Err(input("one statement per call"));
-        }
+        check_tail(&rest)?;
         // SAFETY: valid prepared statement.
         if unsafe { ffi::sqlite3_stmt_readonly(statement) } == 0 {
             return Err(input(
@@ -133,41 +198,51 @@ impl Database {
         let handle = statement.0;
         // SAFETY: valid statement; indexes stay below the column count.
         let columns = unsafe { ffi::sqlite3_column_count(handle) };
-        let names = (0..columns)
-            .map(|index| unsafe {
+        let mut names = Vec::with_capacity(columns as usize);
+        let mut size = ResultSize::default();
+        size.add(names.capacity() * std::mem::size_of::<String>(), 1)?;
+        for index in 0..columns {
+            let name = unsafe {
                 let name = ffi::sqlite3_column_name(handle, index);
                 if name.is_null() {
                     String::new()
                 } else {
                     CStr::from_ptr(name).to_string_lossy().into_owned()
                 }
-            })
-            .collect();
+            };
+            size.text(&name)?;
+            names.push(name);
+        }
         let mut rows = Vec::new();
         loop {
             // SAFETY: valid statement.
             match unsafe { ffi::sqlite3_step(handle) } {
                 ffi::SQLITE_ROW => {
-                    rows.push((0..columns).map(|i| cell(handle, i, limit)).collect())
+                    let mut row = Vec::with_capacity(columns as usize);
+                    size.add(
+                        std::mem::size_of::<Vec<String>>()
+                            + row.capacity() * std::mem::size_of::<String>(),
+                        1,
+                    )?;
+                    for index in 0..columns {
+                        let value = cell(handle, index, limit)?;
+                        size.text(&value)?;
+                        row.push(value);
+                    }
+                    rows.push(row);
                 }
                 ffi::SQLITE_DONE => break,
-                ffi::SQLITE_INTERRUPT => {
-                    return Err(failed(format!(
-                        "query stopped after {}s (deadline); narrow it with WHERE or LIMIT",
-                        DEADLINE.as_secs()
-                    )))
-                }
-                _ => return Err(failed(self.message())),
+                code => return Err(self.query_error(code, false)),
             }
         }
         Ok((names, rows))
     }
 }
 
-fn cell(statement: *mut ffi::sqlite3_stmt, index: c_int, limit: usize) -> String {
+fn cell(statement: *mut ffi::sqlite3_stmt, index: c_int, limit: usize) -> Result<String> {
     // SAFETY: called while the statement is on a row; the text pointer is read before the
     // next step and its length comes from sqlite3_column_bytes.
-    unsafe {
+    Ok(unsafe {
         match ffi::sqlite3_column_type(statement, index) {
             ffi::SQLITE_NULL => "NULL".into(),
             ffi::SQLITE_BLOB => format!(
@@ -176,11 +251,22 @@ fn cell(statement: *mut ffi::sqlite3_stmt, index: c_int, limit: usize) -> String
             ),
             _ => {
                 let text = ffi::sqlite3_column_text(statement, index);
-                let length = ffi::sqlite3_column_bytes(statement, index) as usize;
                 if text.is_null() {
-                    return String::new();
+                    return Err(failed("could not read SQLite text value"));
                 }
+                let length = ffi::sqlite3_column_bytes(statement, index) as usize;
                 let bytes = std::slice::from_raw_parts(text, length);
+                // One more character is enough to detect clipping, and each UTF-8
+                // character (including invalid input interpreted lossily) takes at
+                // most four input bytes.
+                let bytes = if limit == usize::MAX {
+                    if bytes.len() > RESULT_BYTES {
+                        return Err(result_too_large());
+                    }
+                    bytes
+                } else {
+                    &bytes[..bytes.len().min((limit + 1) * 4)]
+                };
                 let value = String::from_utf8_lossy(bytes).replace(['\n', '\r', '\t'], " ");
                 if value.chars().count() > limit {
                     let short: String = value.chars().take(limit).collect();
@@ -190,7 +276,7 @@ fn cell(statement: *mut ffi::sqlite3_stmt, index: c_int, limit: usize) -> String
                 }
             }
         }
-    }
+    })
 }
 
 fn quoted(name: &str) -> String {
@@ -275,14 +361,29 @@ impl Database {
 pub fn run(path: &Path, query: Option<&str>, schema: bool) -> Result<String> {
     let database = Database::open(path)?;
     if schema {
-        let filter = query
-            .map(|name| format!(" AND name = '{}'", name.replace('\'', "''")))
-            .unwrap_or_default();
+        let sql = match query {
+            Some(name) => {
+                let name = name.replace('\'', "''");
+                format!(
+                    "WITH target AS (
+                         SELECT name FROM sqlite_schema WHERE name = '{name}'
+                         AND type IN ('table', 'view')
+                     )
+                     SELECT sql FROM sqlite_schema WHERE sql IS NOT NULL AND (
+                         (name = '{name}' AND (type IN ('table', 'view')
+                                             OR NOT EXISTS (SELECT 1 FROM target)))
+                         OR (type IN ('index', 'trigger')
+                             AND tbl_name COLLATE NOCASE IN (SELECT name FROM target))
+                     )
+                     ORDER BY name, type"
+                )
+            }
+            None => {
+                "SELECT sql FROM sqlite_schema WHERE sql IS NOT NULL ORDER BY name, type".into()
+            }
+        };
         // Schema text is not cut to the cell limit: one CREATE per line, read whole.
-        let (_, rows) = database.rows(
-            &format!("SELECT sql FROM sqlite_schema WHERE sql IS NOT NULL{filter} ORDER BY name"),
-            usize::MAX,
-        )?;
+        let (_, rows) = database.rows(&sql, usize::MAX)?;
         if rows.is_empty() {
             let message = match query {
                 Some(name) => format!("no such table: {name}"),
@@ -327,7 +428,8 @@ pub fn run(path: &Path, query: Option<&str>, schema: bool) -> Result<String> {
         ..error
     })?;
     let mut lines = vec![names.join(" | ")];
-    lines.extend(rows.iter().map(|row| row.join(" | ")));
-    lines.push(rows_label(rows.len()));
+    let count = rows.len();
+    lines.extend(rows.into_iter().map(|row| row.join(" | ")));
+    lines.push(rows_label(count));
     Ok(lines.join("\n"))
 }

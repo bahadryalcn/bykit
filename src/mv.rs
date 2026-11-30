@@ -158,7 +158,7 @@ fn is_missing(error: &io::Error) -> bool {
 
 /// The deepest existing folder of `path` and all of `path`, both resolved. A `..` after a
 /// missing folder removes that folder's name, so the folder is never created.
-fn resolve_folder(path: &Path) -> Result<(PathBuf, PathBuf)> {
+pub(crate) fn resolve_folder(path: &Path) -> Result<(PathBuf, PathBuf)> {
     for known in path.ancestors() {
         let real = if known.as_os_str().is_empty() {
             Path::new(".")
@@ -204,7 +204,7 @@ fn resolve_folder(path: &Path) -> Result<(PathBuf, PathBuf)> {
 
 /// Why Windows would refuse or silently change this name. Resolved paths skip its own
 /// check, so a name such as `nul` or `a.` would be created and then be hard to delete.
-fn windows_name_problem(name: &str) -> Option<&'static str> {
+pub(crate) fn windows_name_problem(name: &str) -> Option<&'static str> {
     if name.contains(|c: char| c < ' ' || r#"<>:"|?*"#.contains(c)) {
         return Some("a name contains a character that Windows does not allow");
     }
@@ -229,24 +229,40 @@ fn windows_name_problem(name: &str) -> Option<&'static str> {
 /// One file or directory, links not followed: the same for every spelling of its path and
 /// for all hard links to it.
 #[cfg(unix)]
-fn identity(path: &Path) -> io::Result<(u64, u64)> {
+pub(crate) fn identity(path: &Path) -> io::Result<(u64, u64)> {
     use std::os::unix::fs::MetadataExt;
     fs::symlink_metadata(path).map(|m| (m.dev(), m.ino()))
 }
 
+/// The same for an open file.
+#[cfg(unix)]
+pub(crate) fn identity_of(file: &fs::File) -> io::Result<(u64, u64)> {
+    use std::os::unix::fs::MetadataExt;
+    file.metadata().map(|m| (m.dev(), m.ino()))
+}
+
 /// As above: volume serial number and file index.
 #[cfg(windows)]
-fn identity(path: &Path) -> io::Result<(u64, u64)> {
-    use std::os::windows::{fs::OpenOptionsExt, io::AsRawHandle};
+pub(crate) fn identity(path: &Path) -> io::Result<(u64, u64)> {
+    use std::os::windows::fs::OpenOptionsExt;
     use windows_sys::Win32::Storage::FileSystem::{
-        GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION, FILE_FLAG_BACKUP_SEMANTICS,
-        FILE_FLAG_OPEN_REPARSE_POINT,
+        FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
     };
     // No access rights are needed, so a file that another program has locked works too.
     let file = fs::OpenOptions::new()
         .access_mode(0)
         .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
         .open(path)?;
+    identity_of(&file)
+}
+
+/// The same for an open file.
+#[cfg(windows)]
+pub(crate) fn identity_of(file: &fs::File) -> io::Result<(u64, u64)> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{
+        GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION,
+    };
     // SAFETY: the handle is live; the struct is an output buffer of plain integers, read
     // only after a successful call.
     unsafe {
@@ -500,7 +516,7 @@ fn create_folders(to: &Place, created: &mut Vec<PathBuf>) -> Result<()> {
 }
 
 /// Removes the given folders, deepest first; `remove_dir` fails on one that has content.
-fn remove_empty(created: &[PathBuf]) {
+pub(crate) fn remove_empty(created: &[PathBuf]) {
     for folder in created.iter().rev() {
         let _ = fs::remove_dir(folder);
     }

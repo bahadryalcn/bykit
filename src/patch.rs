@@ -21,11 +21,13 @@ use crate::{input, Result};
 use std::path::PathBuf;
 
 pub enum Item {
-    /// Replace the whole-line block `old` with `new`; it must occur exactly once.
+    /// Replace the whole-line block `old` with `new`; it must occur exactly once. `kept`
+    /// holds the place of each context line in `old` and in `new`.
     Hunk {
         path: PathBuf,
         old: Vec<String>,
         new: Vec<String>,
+        kept: Vec<(usize, usize)>,
     },
     /// Exact-substring replacement, like a JSON `{old, new, all}` change.
     Fragment {
@@ -52,6 +54,7 @@ enum Open {
         path: PathBuf,
         old: Vec<String>,
         new: Vec<String>,
+        kept: Vec<(usize, usize)>,
         started: usize,
     },
     /// Between `@@ old` and `@@ end`; `in_new` once `@@ new` was seen.
@@ -77,6 +80,7 @@ fn close(open: Open, items: &mut Vec<Item>) -> Result<()> {
             path,
             old,
             new,
+            kept,
             started,
         } => {
             // `started == 0`: the empty remainder after a fragment, nothing to report.
@@ -86,7 +90,12 @@ fn close(open: Open, items: &mut Vec<Item>) -> Result<()> {
             if old.is_empty() && new.is_empty() {
                 return Err(input(format!("line {started}: empty hunk; {PATCH_SHAPE}")));
             }
-            items.push(Item::Hunk { path, old, new });
+            items.push(Item::Hunk {
+                path,
+                old,
+                new,
+                kept,
+            });
         }
         Open::Fragment { started, .. } => {
             return Err(input(format!(
@@ -162,6 +171,7 @@ pub fn parse(text: &str) -> Result<Vec<Item>> {
                             path: section.clone().expect("fragment has a section"),
                             old: Vec::new(),
                             new: Vec::new(),
+                            kept: Vec::new(),
                             started: 0,
                         }
                     };
@@ -218,6 +228,7 @@ pub fn parse(text: &str) -> Result<Vec<Item>> {
                     path: header.into(),
                     old: Vec::new(),
                     new: Vec::new(),
+                    kept: Vec::new(),
                     started: number + 1,
                 };
             }
@@ -237,15 +248,18 @@ pub fn parse(text: &str) -> Result<Vec<Item>> {
                     path,
                     old: Vec::new(),
                     new: Vec::new(),
+                    kept: Vec::new(),
                     started: number + 1,
                 };
             }
-            Open::Hunk { old, new, .. } => match line.chars().next() {
+            Open::Hunk { old, new, kept, .. } => match line.chars().next() {
                 Some(' ') => {
+                    kept.push((old.len(), new.len()));
                     old.push(line[1..].to_string());
                     new.push(line[1..].to_string());
                 }
                 None => {
+                    kept.push((old.len(), new.len()));
                     old.push(String::new());
                     new.push(String::new());
                 }

@@ -6,11 +6,16 @@ use tempfile::tempdir;
 const STAMP: &str = "2026-07-24T09:10:11.1234567Z";
 
 fn run(program: &str, flag: &str, fixture: &str, code: i32, all: bool) -> (String, Value) {
+    run_args(program, &["run", "view", "123", flag], fixture, code, all)
+}
+
+fn run_args(program: &str, args: &[&str], fixture: &str, code: i32, all: bool) -> (String, Value) {
     let home = tempdir().unwrap();
     fs::write(home.path().join("fixture.log"), fixture).unwrap();
     #[cfg(windows)]
     fs::write(
-        home.path().join(format!("{program}.cmd")),
+        home.path()
+            .join(format!("{}.cmd", program.trim_end_matches(".cmd"))),
         format!("@echo off\r\ntype \"%~dp0fixture.log\"\r\nexit /b {code}\r\n"),
     )
     .unwrap();
@@ -39,15 +44,13 @@ fn run(program: &str, flag: &str, fixture: &str, code: i32, all: bool) -> (Strin
         .env("XDG_CONFIG_HOME", home.path())
         .env("HOME", home.path())
         .env_remove("BYKIT_STATS")
+        .env_remove("BYKIT_RUN_LOG_MAX_AGE_DAYS")
         .timeout(Duration::from_secs(20))
         .arg("run");
     if all {
         cmd.arg("--all");
     }
-    let out = cmd
-        .args(["--", program, "run", "view", "123", flag])
-        .output()
-        .unwrap();
+    let out = cmd.args(["--", program]).args(args).output().unwrap();
     assert_eq!(
         out.status.code(),
         Some(code),
@@ -145,4 +148,68 @@ fn generic_fallback_requires_both_gh_arguments_and_a_timestamped_prefix() {
         assert!(!text.contains("needle"));
         assert!(!text.contains("job / step"));
     }
+}
+
+#[test]
+fn github_accepts_repository_and_boolean_log_flags() {
+    let program = if cfg!(windows) { "gh.cmd" } else { "gh" };
+    let fixture = format!(
+        "job\tstep\t{STAMP} ##[error]broken\n{}",
+        "working\n".repeat(9)
+    );
+    for args in [
+        &["run", "-R", "owner/repo", "view", "123", "--log=true"][..],
+        &[
+            "run",
+            "view",
+            "123",
+            "--repo=owner/repo",
+            "--log-failed=true",
+        ],
+    ] {
+        let (text, row) = run_args(program, args, &fixture, 0, false);
+        assert_eq!(row["summaryKind"], "gh_logs");
+        assert!(text.contains("job / step:\n##[error]broken"));
+    }
+    for args in [
+        &["run", "view", "123", "--log=false"][..],
+        &["run", "view", "123", "--", "--log=true"],
+    ] {
+        let (text, row) = run_args(program, args, &fixture, 0, false);
+        // Without the groups, the line is still a hit because of its word "error".
+        assert_eq!(row["summaryKind"], "generic");
+        assert!(!text.contains("job / step:"));
+    }
+}
+
+#[test]
+fn github_headings_distinguish_different_middles_and_find_group_failures() {
+    let job = |middle| format!("{}{middle}{}", "j".repeat(90), "j".repeat(90));
+    let fixture = format!(
+        "{}\tfirst\t{STAMP} ##[group]Error: first group\n\
+         {}\tfirst\t{STAMP} ##[group]Error: second group\n\
+         ordinary\tstep\t{STAMP} ##[group]Run echo FAILED\n\
+         {}",
+        job("alpha"),
+        job("beta"),
+        "working\n".repeat(10)
+    );
+    let (text, _) = run("gh", "--log", &fixture, 0, false);
+    let mut headings = text.lines().filter(|line| line.ends_with(" / first:"));
+    let (first, second) = (headings.next().unwrap(), headings.next().unwrap());
+    assert_ne!(first, second);
+    assert!(text.contains("##[group]Error: first group"));
+    assert!(text.contains("##[group]Error: second group"));
+    assert!(!text.contains("ordinary / step:"));
+}
+
+#[test]
+fn github_log_reports_hits_omitted_by_block_limit() {
+    let mut fixture: String = (0..401)
+        .map(|i| format!("job\tstep {i}\t{STAMP} ##[error]same diagnostic\n"))
+        .collect();
+    fixture.push_str(&"working\n".repeat(9));
+    let (text, _) = run("gh", "--log", &fixture, 0, false);
+    assert!(text.contains("diagnostic block limit reached (see full log)"));
+    assert!(text.contains("working\nlog: "));
 }

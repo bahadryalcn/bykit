@@ -269,9 +269,16 @@ fn unchanged_untracked_and_unknown_files_differ() {
         repo.write(name, "new\n");
     }
     for dir in ["", "sub"] {
-        for path in ["same.txt", "sub/same.txt", "staged.txt"] {
+        for path in ["same.txt", "sub/same.txt"] {
             assert_eq!(repo.diff(dir, &["--file", path]), "no changes\n");
         }
+        // Everything is staged: the staged diff is shown, as with --staged.
+        let staged = repo.diff(dir, &["--file", "staged.txt"]);
+        only(&staged, "staged.txt");
+        assert_eq!(
+            staged,
+            repo.diff(dir, &["--staged", "--file", "staged.txt"])
+        );
         for path in ["new.txt", "ignored.txt", "fresh/new.txt"] {
             let expected = format!("untracked file, no diff: {path}\n");
             assert_eq!(repo.diff(dir, &["--file", path]), expected);
@@ -352,9 +359,12 @@ fn files_before_the_first_commit_and_renamed_files() {
     repo.git(&["add", "sub/staged.txt"]);
     for dir in ["", "sub"] {
         let file = ["--file", "sub/staged.txt"];
-        assert_eq!(repo.diff(dir, &file), "no changes\n");
+        // Only staged: the staged diff is shown, as with --staged.
+        let plain = repo.diff(dir, &file);
+        only(&plain, "sub/staged.txt");
         let staged = repo.diff(dir, &["--staged", "--file", "sub/staged.txt"]);
         only(&staged, "sub/staged.txt");
+        assert_eq!(plain, staged);
         assert_eq!(
             repo.diff(dir, &["--file", "new.txt"]),
             "untracked file, no diff: new.txt\n"
@@ -365,9 +375,10 @@ fn files_before_the_first_commit_and_renamed_files() {
     let repo = Repo::new(&["old.txt", "sub/keep.txt"]);
     repo.git(&["mv", "old.txt", "new.txt"]);
     for dir in ["", "sub"] {
-        assert_eq!(repo.diff(dir, &["--file", "new.txt"]), "no changes\n");
+        // The new name is only staged: the diff of that path is shown, as with --staged.
         let staged = repo.diff(dir, &["--staged", "--file", "new.txt"]);
         only(&staged, "new.txt");
+        assert_eq!(repo.diff(dir, &["--file", "new.txt"]), staged);
         only(&repo.diff(dir, &["--file", "old.txt"]), "old.txt");
     }
 }
@@ -431,11 +442,14 @@ fn early(line: &str) -> String {
     shown(&format!("{line}\n{steps}"))
 }
 
-/// `line` is no hit: only the last eight lines print.
+/// `line` is no hit: only the last eight lines print, after a note if the line is long.
 #[track_caller]
 fn no_hit(line: &str) {
-    let out = early(line);
-    assert!(out.starts_with("step 12 done\n"), "{line:?}:\n{out}");
+    const NOTE: &str =
+        "… long lines may contain unchecked text or additional hits (see full log)\n";
+    let note = if line.chars().count() > 300 { NOTE } else { "" };
+    let last: String = (12..20).map(|i| format!("step {i} done\n")).collect();
+    assert_eq!(early(line), format!("{note}{last}"), "{line:?}");
 }
 
 #[test]
@@ -553,7 +567,7 @@ fn both_ends_of_a_very_long_line_are_checked() {
     assert!(line.ends_with("b FAIL last"), "{line}");
     assert!(!out.contains("only in the log"), "{out}");
     // The place where the line is cut does not count as the start of a line.
-    let cut = "fatal: cut".to_owned() + &"b".repeat(16 * 1024 - 11);
+    let cut = "fatal: cut".to_owned() + &"b".repeat(17 * 1024 - 11);
     no_hit(&format!("{a}{cut}"));
 }
 

@@ -17,6 +17,16 @@ fn write_png(path: &Path, width: u32, height: u32, paint: impl Fn(u32, u32) -> [
     writer.write_image_data(&pixels).unwrap();
 }
 
+/// A PNG file with this size in its header, but without pixels.
+fn write_header(path: &Path, width: u32, height: u32) {
+    let file = std::fs::File::create(path).unwrap();
+    let mut encoder = png::Encoder::new(file, width, height);
+    encoder.set_color(png::ColorType::Rgba);
+    encoder.set_depth(png::BitDepth::Eight);
+    let mut writer = encoder.write_header().unwrap();
+    writer.write_chunk(png::chunk::IDAT, &[0x78, 0x01]).unwrap();
+}
+
 fn bykit(dir: &Path, args: &[&str]) -> (i32, String) {
     let output = cargo_bin_cmd!("bykit")
         // Keep test calls out of the real stats log.
@@ -27,6 +37,8 @@ fn bykit(dir: &Path, args: &[&str]) -> (i32, String) {
         .env("XDG_CONFIG_HOME", dir.join("config"))
         .current_dir(dir)
         .args(args)
+        // It starts no other process, so stopping it ends its output, too.
+        .timeout(std::time::Duration::from_secs(120))
         .output()
         .unwrap();
     let text = format!(
@@ -100,6 +112,23 @@ fn shot_inspects_compares_and_crops() {
         text.starts_with("6×3 px\ncolors: #ffffff 88.9% · #ff0000 11.1%"),
         "{text}"
     );
+
+    // Files that only say that they are huge. This is refused before memory is used for
+    // their pixels.
+    for (width, height) in [(16_385, 16_384), (1, 0x7fff_ffff), (100_000, 100_000)] {
+        write_header(&dir.path().join("huge.png"), width, height);
+        let message =
+            format!("huge.png: PNG too large: {width}×{height} px, at most 268435456 pixels");
+        for args in [
+            &["shot", "huge.png"][..],
+            &["shot", "huge.png", "--crop", "0,0,1,1", "--out", "x.png"],
+            &["shot", "blank.png", "--compare", "huge.png"],
+        ] {
+            let (code, text) = bykit(dir.path(), args);
+            assert_eq!(code, 2, "{width}×{height} {args:?}: {text}");
+            assert!(text.contains(&message), "{text}");
+        }
+    }
 
     for args in [
         &[

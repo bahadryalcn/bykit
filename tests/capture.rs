@@ -1,6 +1,10 @@
 //! URL capture against a local file:// page; skipped when no Chromium-family browser exists.
-use assert_cmd::cargo::cargo_bin_cmd;
-use std::path::Path;
+use std::{
+    path::Path,
+    process::{Child, Command, Output, Stdio},
+    sync::mpsc,
+    time::{Duration, Instant},
+};
 use tempfile::tempdir;
 
 const PAGE: &str = r##"<!doctype html><meta charset=utf-8><style>
@@ -10,18 +14,85 @@ body{margin:0;background:#fff}@media (prefers-color-scheme:dark){body{background
 </style><div id=panel></div><div class=tall></div>
 <script>setTimeout(()=>{const d=document.createElement('i');d.id='late';document.body.append(d)},200)</script>"##;
 
+/// Whether `child` ends within `seconds`.
+fn ends_within(child: &mut Child, seconds: u64) -> bool {
+    let limit = Instant::now() + Duration::from_secs(seconds);
+    while matches!(child.try_wait(), Ok(None)) {
+        if Instant::now() >= limit {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    true
+}
+
+/// Run a program without output, and kill it if it does not end within `seconds`. Never
+/// panics.
+fn run_quietly(command: &mut Command, seconds: u64) {
+    command
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    if let Ok(mut child) = command.spawn() {
+        if !ends_within(&mut child, seconds) {
+            let _ = child.kill();
+            ends_within(&mut child, 5);
+        }
+    }
+}
+
+/// Stop a process that did not end in time, and its children. Never panics.
+fn stop(pid: u32) {
+    let pid = pid.to_string();
+    if cfg!(windows) {
+        run_quietly(
+            Command::new("taskkill").args(["/T", "/F", "/PID", &pid]),
+            10,
+        );
+    } else {
+        // The children first: without their parent they cannot be found.
+        run_quietly(Command::new("pkill").args(["-9", "-P", &pid]), 10);
+        run_quietly(Command::new("kill").args(["-9", &pid]), 10);
+    }
+}
+
+/// The output of a program, or `None` if it did not end within `seconds` and was stopped.
+fn output_within(command: &mut Command, seconds: u64) -> Option<Output> {
+    let child = command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let pid = child.id();
+    let (send, receive) = mpsc::channel();
+    // A process that was left running can hold the output open, so this can wait longer.
+    std::thread::spawn(move || {
+        let _ = send.send(child.wait_with_output());
+    });
+    match receive.recv_timeout(Duration::from_secs(seconds)) {
+        Ok(output) => Some(output.unwrap()),
+        Err(_) => {
+            stop(pid);
+            None
+        }
+    }
+}
+
+/// Exit code and stdout followed by stderr, of a call that must end within three minutes.
 fn run(dir: &Path, args: &[&str]) -> (i32, String) {
     for attempt in 0..2 {
-        let output = cargo_bin_cmd!("bykit")
+        let mut command = Command::new(assert_cmd::cargo::cargo_bin!("bykit"));
+        command
             .current_dir(dir)
             .env("LOCALAPPDATA", dir.join("state"))
             .env("XDG_STATE_HOME", dir.join("state"))
             .env("APPDATA", dir.join("config"))
             .env("XDG_CONFIG_HOME", dir.join("config"))
             .env("BYKIT_STATS", "off")
-            .args(args)
-            .output()
-            .unwrap();
+            .args(args);
+        let output =
+            output_within(&mut command, 180).unwrap_or_else(|| panic!("{args:?} did not end"));
         let result = (
             output.status.code().unwrap_or(-1),
             format!(
@@ -206,22 +277,34 @@ fn capture_selector_full_page_and_errors() {
     assert!(text.contains("cannot load http://127.0.0.1:1/"), "{text}");
 }
 
+/// The exit status of a program, which must end within `seconds` and is stopped otherwise.
+#[cfg(any(windows, target_os = "linux"))]
+fn status_within(command: &mut Command, seconds: u64) -> std::process::ExitStatus {
+    let mut child = command.stdin(Stdio::null()).spawn().unwrap();
+    if !ends_within(&mut child, seconds) {
+        stop(child.id());
+        ends_within(&mut child, 5);
+        panic!("{command:?} did not end");
+    }
+    child.wait().unwrap()
+}
+
 /// Command lines that mention `needle`.
 #[cfg(any(windows, target_os = "linux"))]
 fn processes_with(needle: &str) -> Vec<String> {
-    use std::process::Command;
     let listing = if cfg!(windows) {
-        Command::new("powershell")
-            .args([
+        output_within(
+            Command::new("powershell").args([
                 "-NoProfile",
                 "-Command",
                 "Get-CimInstance Win32_Process | ForEach-Object { $_.CommandLine }",
-            ])
-            .output()
+            ]),
+            120,
+        )
     } else {
-        Command::new("ps").args(["-eo", "args="]).output()
+        output_within(Command::new("ps").args(["-eo", "args="]), 60)
     }
-    .unwrap();
+    .expect("the processes were not listed in time");
     assert!(listing.status.success());
     String::from_utf8_lossy(&listing.stdout)
         .lines()
@@ -254,7 +337,8 @@ fn one_shot_calls_leave_no_profile_and_no_browser() {
     ] {
         // Files, not pipes: a browser left running would hold a pipe open and hang the test.
         let errors = dir.path().join("errors.txt");
-        let status = std::process::Command::new(assert_cmd::cargo::cargo_bin!("bykit"))
+        let mut command = Command::new(assert_cmd::cargo::cargo_bin!("bykit"));
+        command
             .current_dir(dir.path())
             .env("LOCALAPPDATA", dir.path().join("state"))
             .env("XDG_STATE_HOME", dir.path().join("state"))
@@ -265,11 +349,9 @@ fn one_shot_calls_leave_no_profile_and_no_browser() {
             .env("TMP", &temp)
             .env("TMPDIR", &temp)
             .args(args)
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::null())
-            .stderr(std::fs::File::create(&errors).unwrap())
-            .status()
-            .unwrap();
+            .stdout(Stdio::null())
+            .stderr(std::fs::File::create(&errors).unwrap());
+        let status = status_within(&mut command, 120);
         // Checked right away: nothing may be left to finish after bykit exits. The browser
         // makes its own temp folders under other names.
         let profiles: Vec<_> = std::fs::read_dir(&temp)
@@ -300,22 +382,17 @@ fn one_shot_calls_leave_no_profile_and_no_browser() {
 #[cfg(any(windows, target_os = "linux"))]
 #[test]
 fn failed_starts_leave_no_process_and_no_profile() {
-    use std::{
-        fs,
-        process::{Command, Stdio},
-        time::{Duration, Instant},
-    };
+    use std::fs;
     let dir = tempdir().unwrap();
     let temp = dir.path().join("t");
     fs::create_dir(&temp).unwrap();
     let fake = dir.path().join("fake-browser.exe");
     let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/page/fake_browser.rs");
-    let built = Command::new(std::env::var_os("RUSTC").unwrap_or_else(|| "rustc".into()))
+    let mut build = Command::new(std::env::var_os("RUSTC").unwrap_or_else(|| "rustc".into()));
+    build
         .args(["--edition", "2021", "-o"])
-        .args([&fake, &source])
-        .status()
-        .unwrap();
-    assert!(built.success());
+        .args([&fake, &source]);
+    assert!(status_within(&mut build, 300).success());
     let pids = dir.path().join("pids");
     let session = dir.path().join("state/bykit/sessions/fake");
     let profile = session.join("profile");
@@ -372,7 +449,8 @@ fn failed_starts_leave_no_process_and_no_profile() {
         let _ = fs::remove_file(&pids);
         let errors = dir.path().join("errors.txt");
         // Files, not pipes: a process left running could hold a pipe open.
-        let status = Command::new(assert_cmd::cargo::cargo_bin!("bykit"))
+        let mut command = Command::new(assert_cmd::cargo::cargo_bin!("bykit"));
+        command
             .current_dir(dir.path())
             .env("LOCALAPPDATA", dir.path().join("state"))
             .env("XDG_STATE_HOME", dir.path().join("state"))
@@ -387,11 +465,9 @@ fn failed_starts_leave_no_process_and_no_profile() {
             .env("TMPDIR", &temp)
             .args(args)
             .arg("--json")
-            .stdin(Stdio::null())
             .stdout(Stdio::null())
-            .stderr(fs::File::create(&errors).unwrap())
-            .status()
-            .unwrap();
+            .stderr(fs::File::create(&errors).unwrap());
+        let status = status_within(&mut command, 120);
         // Both profiles must already be gone when bykit exits.
         let left: Vec<_> = fs::read_dir(&temp)
             .unwrap()

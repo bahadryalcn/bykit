@@ -1,0 +1,886 @@
+//! `bykit diff`: staged changes of `--file`, a row of the list as PATH, the `.git` check, the
+//! merge base with `--staged`, renames with `--base --file`, the exit code of `merge-base`, the
+//! several kinds of revision, type changes and submodules.
+//!
+//! Every git and bykit call ignores the user's and the system's git config and all `GIT_*`
+//! variables (except the one a test sets for itself). The repositories never assume the name of
+//! the default branch: the first one is always called `trunk`.
+use std::{
+    collections::HashMap,
+    fs,
+    path::Path,
+    process::{Command, Output},
+};
+use tempfile::{tempdir, TempDir};
+
+#[test]
+fn a_row_of_the_list_needs_both_names() {
+    let repo = Repo::new();
+    repo.write("a.txt", "one\n");
+    repo.write("b.txt", "one\n");
+    repo.commit("first");
+    repo.write("b.txt", "two\n");
+    for row in ["a.txt -> ", " -> a.txt", " -> "] {
+        repo.fails(&["--file", row], 2);
+    }
+}
+
+#[test]
+fn a_folder_with_one_new_file_is_not_that_file() {
+    let repo = Repo::new();
+    let text: String = (0..8).map(|i| format!("line {i}\n")).collect();
+    repo.write("old.txt", text);
+    repo.write("sub/keep.txt", "keep\n");
+    repo.commit("first");
+    repo.git(&["branch", "side"]);
+    repo.git(&["mv", "old.txt", "sub/new.txt"]);
+    repo.commit("rename");
+    let folder = repo.show("", &["--base", "side", "--file", "sub"]);
+    assert!(folder[0].starts_with("diff --git "), "{folder:?}");
+    assert!(!folder.iter().any(|line| line.contains("old.txt")));
+    let file = repo.show("", &["--base", "side", "--file", "sub/new.txt"]);
+    assert!(
+        file[0].starts_with("note: renamed from old.txt "),
+        "{file:?}"
+    );
+    // From another folder, with a file that is named like its own folder.
+    repo.git(&["mv", "sub/new.txt", "sub/sub"]);
+    repo.write("work/keep.txt", "keep\n");
+    repo.commit("rename again");
+    let folder = repo.show("work", &["--base", "side", "--file", "sub"]);
+    assert!(folder[0].starts_with("diff --git "), "{folder:?}");
+    assert!(!folder.iter().any(|line| line.contains("old.txt")));
+    let file = repo.show("work", &["--base", "side", "--file", "sub/sub"]);
+    assert!(
+        file[0].starts_with("note: renamed from old.txt "),
+        "{file:?}"
+    );
+}
+
+struct Repo {
+    root: TempDir,
+    home: TempDir,
+}
+
+impl Repo {
+    /// A repository without commits whose first branch is `trunk`.
+    fn new() -> Self {
+        let repo = Self {
+            root: tempdir().unwrap(),
+            home: tempdir().unwrap(),
+        };
+        fs::write(repo.home.path().join("empty.gitconfig"), "").unwrap();
+        repo.git(&["init", "-q"]);
+        repo.git(&["symbolic-ref", "HEAD", "refs/heads/trunk"]);
+        for (key, value) in [
+            ("user.name", "Test"),
+            ("user.email", "test@example.invalid"),
+            ("commit.gpgsign", "false"),
+            ("tag.gpgsign", "false"),
+            ("core.autocrlf", "false"),
+            ("core.safecrlf", "false"),
+        ] {
+            repo.git(&["config", key, value]);
+        }
+        repo
+    }
+
+    fn path(&self) -> &Path {
+        self.root.path()
+    }
+
+    fn write(&self, name: &str, data: impl AsRef<[u8]>) {
+        let path = self.path().join(name);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, data).unwrap();
+    }
+
+    /// Adds `more` to the end of a file.
+    fn append(&self, name: &str, more: &str) {
+        let mut data = fs::read(self.path().join(name)).unwrap();
+        data.extend_from_slice(more.as_bytes());
+        self.write(name, data);
+    }
+
+    fn commit(&self, message: &str) {
+        self.git(&["add", "-A"]);
+        self.git(&["commit", "-qm", message]);
+    }
+
+    fn isolate(&self, command: &mut Command) {
+        let home = self.home.path();
+        for (key, _) in std::env::vars_os() {
+            if key.to_string_lossy().to_uppercase().starts_with("GIT_") {
+                command.env_remove(key);
+            }
+        }
+        let config = home.join("empty.gitconfig");
+        command
+            .current_dir(self.path())
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_SYSTEM", &config)
+            .env("GIT_CONFIG_GLOBAL", &config)
+            // A repository above the temp folder must not be found.
+            .env("GIT_CEILING_DIRECTORIES", self.path().parent().unwrap())
+            .env("LC_ALL", "C")
+            .env("LANGUAGE", "C")
+            .env("BYKIT_STATS", "off")
+            .env("APPDATA", home)
+            .env("LOCALAPPDATA", home)
+            .env("XDG_STATE_HOME", home)
+            .env("XDG_CONFIG_HOME", home)
+            .env("HOME", home);
+    }
+
+    /// Runs git, which must succeed, and returns its output without the final line break.
+    fn out(&self, args: &[&str]) -> String {
+        let mut command = Command::new("git");
+        self.isolate(&mut command);
+        let output = command.args(args).output().unwrap();
+        assert!(
+            output.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8(output.stdout)
+            .unwrap()
+            .trim_end()
+            .to_owned()
+    }
+
+    fn git(&self, args: &[&str]) {
+        self.out(args);
+    }
+
+    /// `bykit diff ARGS`, started in `dir` (a path below the repository root; empty for the root).
+    fn command(&self, dir: &str, args: &[&str]) -> Command {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_bykit"));
+        self.isolate(&mut command);
+        command.current_dir(self.path().join(dir));
+        command.arg("diff").args(args);
+        command
+    }
+
+    /// The first line of the list: the merge base of `rev` and HEAD, as git finds it.
+    fn base_line(&self, rev: &str) -> String {
+        let id = self.out(&["merge-base", rev, "HEAD"]);
+        format!("base: {} (merge base of {rev} and HEAD)", &id[..8])
+    }
+
+    /// What `bykit diff ARGS` prints in `dir`, which must succeed, without the `index` lines.
+    fn show(&self, dir: &str, args: &[&str]) -> Vec<String> {
+        let output = self.command(dir, args).output().unwrap();
+        lines(&output, dir, args)
+    }
+
+    /// `bykit diff ARGS` must fail with `code` and nothing on stdout; returns the error text.
+    fn fails(&self, args: &[&str], code: i32) -> String {
+        let output = self.command("", args).output().unwrap();
+        assert_eq!(
+            output.status.code(),
+            Some(code),
+            "diff {args:?}: {output:?}"
+        );
+        assert!(output.stdout.is_empty(), "diff {args:?}: {output:?}");
+        String::from_utf8_lossy(&output.stderr)
+            .trim_end()
+            .to_owned()
+    }
+
+    /// How many git processes `bykit diff ARGS` starts in `dir`, as git's own trace counts them.
+    fn git_processes(&self, dir: &str, args: &[&str]) -> usize {
+        let trace = self.home.path().join("trace.txt");
+        let _ = fs::remove_file(&trace);
+        let mut command = self.command(dir, args);
+        command.env("GIT_TRACE", &trace);
+        command.output().unwrap();
+        let text = fs::read_to_string(&trace).unwrap_or_default();
+        text.lines()
+            .filter(|line| line.contains("trace: built-in: git"))
+            .count()
+    }
+}
+
+fn lines(output: &Output, dir: &str, args: &[&str]) -> Vec<String> {
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "diff {args:?} in {dir:?}: {output:?}"
+    );
+    assert!(
+        output.stderr.is_empty(),
+        "diff {args:?} in {dir:?}: {output:?}"
+    );
+    String::from_utf8(output.stdout.clone())
+        .unwrap()
+        .lines()
+        .filter(|line| !line.starts_with("index "))
+        .map(String::from)
+        .collect()
+}
+
+fn strings(lines: &[&str]) -> Vec<String> {
+    lines.iter().map(|line| String::from(*line)).collect()
+}
+
+/// Text that looks like no other file's, so git never pairs two files as a rename by accident.
+fn body(name: &str) -> String {
+    (1..=8)
+        .map(|line| format!("{name} has its own line {line}\n"))
+        .collect()
+}
+
+/// Text that shares nothing with `body`, so git does not see a rename in it.
+fn unrelated() -> String {
+    (1..=8)
+        .map(|line| format!("zz{line} qqqq wwww eeee {line}\n"))
+        .collect()
+}
+
+fn has(all: &[String], line: &str) -> bool {
+    all.iter().any(|one| one == line)
+}
+
+/// `trunk` has moved on after `feature` started, and `feature` has committed, staged, unstaged
+/// and untracked changes. Only trunk changed `side.txt` and added `trunk_only.txt`.
+fn diverged() -> Repo {
+    let repo = Repo::new();
+    for name in ["a.txt", "b.txt", "side.txt", "keep.txt"] {
+        repo.write(name, body(name));
+    }
+    repo.commit("base");
+    repo.git(&["checkout", "-q", "-b", "feature"]);
+    repo.append("a.txt", "feature 1\nfeature 2\n");
+    repo.write("c.txt", "1\n2\n3\n");
+    repo.commit("feature work");
+    repo.git(&["checkout", "-q", "trunk"]);
+    repo.append("side.txt", "trunk only\n");
+    repo.write("trunk_only.txt", "x\n");
+    repo.commit("trunk work");
+    repo.git(&["checkout", "-q", "feature"]);
+    repo.append("b.txt", "staged\n");
+    repo.git(&["add", "b.txt"]);
+    repo.append("a.txt", "unstaged\n");
+    repo.write("new.txt", "new\n");
+    repo
+}
+
+// ------------------------------------------------------------------ G48: the exit code of git
+
+#[test]
+fn a_warning_from_git_does_not_hide_no_common_ancestor() {
+    let repo = diverged();
+    let tree = repo.out(&["rev-parse", "HEAD^{tree}"]);
+    let lone = repo.out(&["commit-tree", "-m", "lone", tree.as_str()]);
+    repo.git(&["branch", "lone", lone.as_str()]);
+    for args in [
+        &["--base", "lone"][..],
+        &["--base", "lone", "--file", "a.txt"],
+        &["--base", "lone", "--staged"],
+    ] {
+        // Git then writes a line to its error stream for every call, as a warning does.
+        let mut command = repo.command("", args);
+        command.env("GIT_TRACE", "1");
+        let output = command.output().unwrap();
+        assert_eq!(output.status.code(), Some(2), "diff {args:?}: {output:?}");
+        assert!(output.stdout.is_empty(), "diff {args:?}: {output:?}");
+        let text = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(
+            text.trim_end(),
+            "error: no common ancestor of lone and HEAD",
+            "{args:?}"
+        );
+    }
+}
+
+// ----------------------------------------------------------- G40: staged changes of --file
+
+#[test]
+fn a_file_with_only_staged_changes_shows_them_without_staged() {
+    let repo = diverged();
+    fs::create_dir_all(repo.path().join("sub")).unwrap();
+    for dir in ["", "sub"] {
+        let plain = repo.show(dir, &["--file", "b.txt"]);
+        assert_eq!(plain[0], "diff --git a/b.txt b/b.txt", "{dir:?}");
+        assert!(has(&plain, "+staged"), "{dir:?}: {plain:?}");
+        assert_eq!(
+            plain,
+            repo.show(dir, &["--staged", "--file", "b.txt"]),
+            "{dir:?}"
+        );
+    }
+    // A file with unstaged changes still shows those.
+    let all = repo.show("", &["--file", "a.txt"]);
+    assert!(has(&all, "+unstaged"), "{all:?}");
+    assert!(!has(&all, "+feature 1"), "{all:?}");
+    // A file without any change is still `no changes`.
+    for dir in ["", "sub"] {
+        assert_eq!(
+            repo.show(dir, &["--file", "keep.txt"]),
+            strings(&["no changes"])
+        );
+    }
+}
+
+#[test]
+fn a_directory_with_a_staged_deletion() {
+    let repo = Repo::new();
+    for name in ["d/a.txt", "d/b.txt", "e/c.txt"] {
+        repo.write(name, body(name));
+    }
+    repo.commit("base");
+    repo.git(&["rm", "-q", "d/a.txt"]);
+    let at_root = repo.show("", &["--file", "d"]);
+    assert_eq!(
+        at_root[..2],
+        strings(&["diff --git a/d/a.txt b/d/a.txt", "deleted file mode 100644"])
+    );
+    // The same from another folder, where the path starts at the repository root.
+    assert_eq!(repo.show("e", &["--file", "d"]), at_root);
+    assert_eq!(repo.show("", &["--staged", "--file", "d"]), at_root);
+    // A directory without changes.
+    assert_eq!(repo.show("", &["--file", "e"]), strings(&["no changes"]));
+    // A staged deletion of a file is shown as before.
+    assert_eq!(repo.show("", &["--file", "d/a.txt"])[..2], at_root[..2]);
+}
+
+#[test]
+fn a_row_of_the_list_is_a_path() {
+    let repo = Repo::new();
+    for name in ["old name.txt", "keep.txt", "sub/other.txt"] {
+        repo.write(name, body(name));
+    }
+    repo.commit("base");
+    repo.git(&["checkout", "-q", "-b", "feature"]);
+    repo.git(&["mv", "old name.txt", "new name.txt"]);
+    let list = repo.show("", &[]);
+    assert_eq!(
+        list,
+        strings(&["old name.txt -> new name.txt  R   +0 -0", "untracked: 0"])
+    );
+    let row = "old name.txt -> new name.txt";
+    let rename = repo.show("", &["--file", row]);
+    assert_eq!(rename[0], "diff --git a/old name.txt b/new name.txt");
+    assert!(has(&rename, "similarity index 100%"), "{rename:?}");
+    assert!(has(&rename, "rename from old name.txt"), "{rename:?}");
+    assert!(has(&rename, "rename to new name.txt"), "{rename:?}");
+    // With --staged it is the same diff, and a folder below the root reads the row from the root.
+    assert_eq!(repo.show("", &["--staged", "--file", row]), rename);
+    assert_eq!(repo.show("sub", &["--file", row]), rename);
+    assert_eq!(repo.show("sub", &["--staged", "--file", row]), rename);
+    // An edit that is not staged is part of it: the row stands for the file as the list counts it.
+    repo.append("new name.txt", "unstaged\n");
+    let edited = repo.show("", &["--file", row]);
+    assert!(has(&edited, "rename from old name.txt"), "{edited:?}");
+    assert!(has(&edited, "+unstaged"), "{edited:?}");
+    let staged = repo.show("", &["--staged", "--file", row]);
+    assert!(has(&staged, "rename from old name.txt"), "{staged:?}");
+    assert!(!has(&staged, "+unstaged"), "{staged:?}");
+    // With --base, after the rename is committed.
+    repo.git(&["add", "-A"]);
+    repo.git(&["commit", "-qm", "rename"]);
+    let list = repo.show("", &["--base", "trunk"]);
+    assert_eq!(
+        list[1], "old name.txt -> new name.txt  R  +1 -0",
+        "{list:?}"
+    );
+    for dir in ["", "sub"] {
+        let all = repo.show(dir, &["--base", "trunk", "--file", row]);
+        assert_eq!(
+            all[0], "diff --git a/old name.txt b/new name.txt",
+            "{dir:?}"
+        );
+        assert!(has(&all, "rename to new name.txt"), "{all:?}");
+        let all = repo.show(dir, &["--base", "trunk", "--staged", "--file", row]);
+        assert!(has(&all, "rename to new name.txt"), "{all:?}");
+    }
+    // A row of files that are not renamed is an unknown file.
+    for dir in ["", "sub"] {
+        let output = repo
+            .command(dir, &["--file", "keep.txt -> sub/other.txt"])
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(2), "{output:?}");
+        assert_eq!(
+            String::from_utf8_lossy(&output.stderr).trim_end(),
+            "error: file not found in this Git repository: keep.txt -> sub/other.txt"
+        );
+    }
+}
+
+/// A file name cannot hold `>` on Windows.
+#[cfg(unix)]
+#[test]
+fn a_real_file_named_like_a_row_comes_first() {
+    let repo = Repo::new();
+    for name in ["a", "b", "a -> b"] {
+        repo.write(name, body(name));
+    }
+    repo.commit("base");
+    for name in ["a", "b", "a -> b"] {
+        repo.append(name, "changed\n");
+    }
+    for dir in ["", "sub"] {
+        fs::create_dir_all(repo.path().join(dir)).unwrap();
+        let all = repo.show(dir, &["--file", "a -> b"]);
+        // From a folder below the root, the file at the root is read from there.
+        assert_eq!(all[0], "diff --git a/a -> b b/a -> b", "{dir:?}");
+        assert_eq!(
+            all.iter()
+                .filter(|line| line.starts_with("diff --git "))
+                .count(),
+            1,
+            "{dir:?}: {all:?}"
+        );
+    }
+}
+
+// ------------------------------------------------------------------- G41: the .git check
+
+#[test]
+fn an_empty_or_old_git_folder_below_the_root_does_not_turn_off_paths_from_the_root() {
+    let repo = Repo::new();
+    repo.write("top.txt", "1\n2\n3\n");
+    repo.write("sub/inner.txt", "a\nb\n");
+    repo.commit("base");
+    repo.write("top.txt", "1\ntwo\n3\n");
+    let expected = strings(&[
+        "diff --git a/top.txt b/top.txt",
+        "--- a/top.txt",
+        "+++ b/top.txt",
+        "@@ -1,3 +1,3 @@",
+        " 1",
+        "-2",
+        "+two",
+        " 3",
+    ]);
+    assert_eq!(repo.show("sub", &["--file", "top.txt"]), expected);
+    let old = repo.path().join("sub/.git");
+    // Git skips these as it goes up to the repository above.
+    fs::create_dir_all(&old).unwrap();
+    assert_eq!(repo.show("sub", &["--file", "top.txt"]), expected);
+    fs::write(old.join("config"), "[core]\n").unwrap();
+    assert_eq!(repo.show("sub", &["--file", "top.txt"]), expected);
+}
+
+#[test]
+fn the_number_of_git_processes_of_a_file_lookup() {
+    let repo = Repo::new();
+    repo.write("top.txt", "1\n2\n3\n");
+    repo.write("sub/inner.txt", "a\nb\n");
+    repo.commit("base");
+    repo.write("top.txt", "1\ntwo\n3\n");
+    // At the root, a changed file takes one process.
+    assert_eq!(repo.git_processes("", &["--file", "top.txt"]), 1);
+    // The diff, what is staged, and what git knows.
+    assert!(repo.git_processes("", &["--file", "absent.txt"]) <= 3);
+    assert!(repo.git_processes("", &["--file", "sub/inner.txt"]) <= 3);
+    // Below the root, both diffs, one probe for what is staged at both places, and what git knows
+    // at both places.
+    assert!(repo.git_processes("sub", &["--file", "absent.txt"]) <= 5);
+    assert!(repo.git_processes("sub", &["--file", "inner.txt"]) <= 4);
+    assert!(repo.git_processes("sub", &["--file", "top.txt"]) <= 4);
+    // With --staged nothing staged is looked up.
+    assert!(repo.git_processes("", &["--staged", "--file", "absent.txt"]) <= 2);
+    assert!(repo.git_processes("sub", &["--staged", "--file", "absent.txt"]) <= 4);
+}
+
+// ------------------------------------------------------------ G44: several merge bases
+
+#[test]
+fn the_base_line_counts_the_merge_bases_and_a_single_one_stays_plain() {
+    let repo = Repo::new();
+    repo.write("c0.txt", body("c0.txt"));
+    repo.commit("base");
+    repo.git(&["checkout", "-q", "-b", "left"]);
+    repo.write("left.txt", body("left.txt"));
+    repo.commit("left");
+    let left = repo.out(&["rev-parse", "HEAD"]);
+    repo.git(&["checkout", "-q", "-b", "right", "trunk"]);
+    repo.write("right.txt", body("right.txt"));
+    repo.commit("right");
+    let right = repo.out(&["rev-parse", "HEAD"]);
+    // One merge base: the line is the plain one.
+    let single = repo.show("", &["--base", "left"]);
+    assert_eq!(single[0], repo.base_line("left"));
+    repo.git(&["merge", "-q", "--no-edit", left.as_str()]);
+    repo.git(&["checkout", "-q", "left"]);
+    repo.git(&["merge", "-q", "--no-edit", right.as_str()]);
+    repo.git(&["checkout", "-q", "right"]);
+    let all = repo.out(&["merge-base", "--all", "left", "HEAD"]);
+    assert_eq!(all.lines().count(), 2, "{all}");
+    // The base that is used is the one that `git merge-base` prints.
+    let plain = repo.out(&["merge-base", "left", "HEAD"]);
+    assert_eq!(all.lines().next(), Some(plain.as_str()));
+    let all = repo.show("", &["--base", "left"]);
+    assert_eq!(
+        all[0],
+        format!(
+            "base: {} (merge base of left and HEAD; the first of 2 merge bases)",
+            &plain[..8]
+        )
+    );
+}
+
+// ------------------------------------------------------------- G46: --base with --staged
+
+#[test]
+fn base_with_staged_lists_the_index_against_the_merge_base() {
+    let repo = diverged();
+    let mut expected = vec![repo.base_line("trunk")];
+    expected.extend(strings(&[
+        "a.txt  M  +2 -0",
+        "b.txt  M  +1 -0",
+        "c.txt  A  +3 -0",
+        "untracked: 1",
+    ]));
+    assert_eq!(repo.show("", &["--base", "trunk", "--staged"]), expected);
+    // A deletion in the index is listed, one in the working tree only is not.
+    repo.git(&["rm", "-q", "keep.txt"]);
+    fs::remove_file(repo.path().join("side.txt")).unwrap();
+    let mut expected = vec![repo.base_line("trunk")];
+    expected.extend(strings(&[
+        "a.txt  M  +2 -0",
+        "b.txt  M  +1 -0",
+        "c.txt  A  +3 -0",
+        "keep.txt  D  +0 -8",
+        "untracked: 1",
+    ]));
+    assert_eq!(repo.show("", &["--base", "trunk", "--staged"]), expected);
+    // Against the working tree, both deletions are there.
+    let tree = repo.show("", &["--base", "trunk"]);
+    assert!(has(&tree, "keep.txt  D  +0 -8"), "{tree:?}");
+    assert!(has(&tree, "side.txt  D  +0 -8"), "{tree:?}");
+    // Paths filter the rows and the untracked count.
+    let mut expected = vec![repo.base_line("trunk")];
+    expected.extend(strings(&["c.txt  A  +3 -0", "untracked: 0"]));
+    assert_eq!(
+        repo.show("", &["--base", "trunk", "--staged", "c.txt"]),
+        expected
+    );
+    // The summary of a list, and JSON.
+    let output = repo
+        .command("", &["--base", "trunk", "--staged", "--json"])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    let value: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert!(value["output"].as_str().unwrap().contains("keep.txt  D"));
+}
+
+#[test]
+fn base_with_staged_and_file() {
+    let repo = diverged();
+    repo.git(&["rm", "-q", "keep.txt"]);
+    fs::remove_file(repo.path().join("side.txt")).unwrap();
+    // The unstaged line is not in the index.
+    let all = repo.show("", &["--base", "trunk", "--staged", "--file", "a.txt"]);
+    assert!(has(&all, "+feature 2"), "{all:?}");
+    assert!(!has(&all, "+unstaged"), "{all:?}");
+    let all = repo.show("", &["--base", "trunk", "--staged", "--file", "keep.txt"]);
+    assert_eq!(all[1], "deleted file mode 100644", "{all:?}");
+    // Deleted in the working tree only: the index still holds it, unchanged since the base.
+    assert_eq!(
+        repo.show("", &["--base", "trunk", "--staged", "--file", "side.txt"]),
+        strings(&["no changes"])
+    );
+    let all = repo.show("", &["--base", "trunk", "--file", "side.txt"]);
+    assert_eq!(all[1], "deleted file mode 100644", "{all:?}");
+    assert_eq!(
+        repo.show("", &["--base", "trunk", "--staged", "--file", "new.txt"]),
+        strings(&["untracked file, no diff: new.txt"])
+    );
+    let text = repo.fails(
+        &["--base", "trunk", "--staged", "--file", "trunk_only.txt"],
+        2,
+    );
+    assert_eq!(
+        text,
+        "error: file not found in this Git repository: trunk_only.txt"
+    );
+}
+
+#[test]
+fn base_with_staged_marks_conflicts() {
+    let repo = Repo::new();
+    repo.write("a.txt", body("a"));
+    repo.commit("first");
+    repo.git(&["checkout", "-q", "-b", "side"]);
+    repo.append("a.txt", "side\n");
+    repo.write("both.txt", body("side"));
+    repo.commit("side");
+    repo.git(&["checkout", "-q", "trunk"]);
+    repo.append("a.txt", "trunk\n");
+    repo.write("both.txt", body("trunk"));
+    repo.commit("trunk");
+    let mut merge = Command::new("git");
+    repo.isolate(&mut merge);
+    let merge = merge.args(["merge", "-q", "side"]).output().unwrap();
+    assert!(!merge.status.success(), "{merge:?}");
+    let all = repo.show("", &["--base", "side", "--staged"]);
+    assert_eq!(all[0], repo.base_line("side"));
+    assert!(
+        all.iter().any(|line| line.starts_with("a.txt  U  +")),
+        "{all:?}"
+    );
+    assert!(
+        all.iter().any(|line| line.starts_with("both.txt  U  +")),
+        "{all:?}"
+    );
+    assert_eq!(all.last().unwrap(), "untracked: 0");
+}
+
+// --------------------------------------------------------------- G45: renames with --base
+
+fn renamed() -> Repo {
+    let repo = Repo::new();
+    for name in ["old name.txt", "keep.txt", "sub/old.txt"] {
+        repo.write(name, body(name));
+    }
+    repo.commit("base");
+    repo.git(&["checkout", "-q", "-b", "feature"]);
+    repo.git(&["mv", "old name.txt", "new name.txt"]);
+    repo.git(&["mv", "sub/old.txt", "sub/new.txt"]);
+    repo.append("new name.txt", "extra\n");
+    repo.git(&["add", "-A"]);
+    repo
+}
+
+#[test]
+fn a_new_file_that_is_a_rename_is_shown_as_one() {
+    let repo = renamed();
+    let described = repo.base_line("trunk")["base: ".len()..].to_owned();
+    // Staged and not committed; the same text with and without --staged.
+    let args = ["--base", "trunk", "--file", "new name.txt"];
+    let all = repo.show("", &args);
+    assert_eq!(
+        all[0],
+        format!("note: renamed from old name.txt since the base {described}")
+    );
+    assert_eq!(all[1], "diff --git a/old name.txt b/new name.txt");
+    assert!(all[2].starts_with("similarity index "), "{all:?}");
+    assert!(has(&all, "rename from old name.txt"), "{all:?}");
+    assert!(has(&all, "rename to new name.txt"), "{all:?}");
+    assert!(has(&all, "+extra"), "{all:?}");
+    let staged = ["--base", "trunk", "--staged", "--file", "new name.txt"];
+    assert_eq!(repo.show("", &staged), all);
+    // Committed, and read from a folder below the root: the old name is named from the root.
+    repo.commit("renames");
+    assert_eq!(repo.show("", &args), all);
+    let all = repo.show("sub", &["--base", "trunk", "--file", "new.txt"]);
+    assert_eq!(
+        all[0],
+        format!("note: renamed from sub/old.txt since the base {described}")
+    );
+    assert_eq!(all[1], "diff --git a/sub/old.txt b/sub/new.txt");
+    // The old name alone is a deletion.
+    let all = repo.show("", &["--base", "trunk", "--file", "old name.txt"]);
+    assert_eq!(all[0], "diff --git a/old name.txt b/old name.txt");
+    assert_eq!(all[1], "deleted file mode 100644");
+}
+
+#[test]
+fn a_new_file_that_is_no_detected_rename_stays_new() {
+    let repo = Repo::new();
+    repo.write("old.txt", body("old.txt"));
+    repo.write("keep.txt", body("keep.txt"));
+    repo.commit("base");
+    repo.git(&["checkout", "-q", "-b", "feature"]);
+    // Nothing of the old file is left, so this is not a rename; and a copy is not looked for.
+    fs::remove_file(repo.path().join("old.txt")).unwrap();
+    repo.write("new.txt", unrelated());
+    repo.write("copy.txt", body("keep.txt"));
+    repo.commit("work");
+    for name in ["new.txt", "copy.txt"] {
+        let all = repo.show("", &["--base", "trunk", "--file", name]);
+        assert_eq!(all[0], format!("diff --git a/{name} b/{name}"), "{all:?}");
+        assert_eq!(all[1], "new file mode 100644", "{all:?}");
+        assert!(
+            !all.iter()
+                .any(|line| line.starts_with("note:") || line.contains("rename")),
+            "{all:?}"
+        );
+    }
+}
+
+// --------------------------------------------------------------------- G47: the revision
+
+#[test]
+fn an_ambiguous_short_id_is_told_from_an_unknown_one() {
+    let repo = diverged();
+    // Blobs whose IDs start alike, so that git cannot tell which one is meant.
+    let names: Vec<String> = (0..2000).map(|index| format!("o/{index}")).collect();
+    for name in &names {
+        repo.write(name, format!("blob {name}\n"));
+    }
+    let mut args = vec!["hash-object"];
+    args.extend(names.iter().map(String::as_str));
+    let ids = repo.out(&args);
+    let mut seen: HashMap<&str, usize> = HashMap::new();
+    let mut pair = None;
+    for (index, id) in ids.lines().enumerate() {
+        if let Some(&earlier) = seen.get(&id[..4]) {
+            pair = Some((earlier, index));
+            break;
+        }
+        seen.insert(&id[..4], index);
+    }
+    let (first, second) = pair.expect("2000 blobs have two IDs that start alike");
+    repo.git(&[
+        "hash-object",
+        "-w",
+        names[first].as_str(),
+        names[second].as_str(),
+    ]);
+    fs::remove_dir_all(repo.path().join("o")).unwrap();
+    let prefix = ids.lines().nth(first).unwrap()[..4].to_owned();
+    let option = format!("--disambiguate={prefix}");
+    let matches = repo.out(&["rev-parse", option.as_str()]).lines().count();
+    assert!(matches >= 2, "{prefix}");
+    for args in [
+        &["--base", prefix.as_str()][..],
+        &["--base", prefix.as_str(), "--file", "a.txt"],
+    ] {
+        let text = repo.fails(args, 2);
+        assert_eq!(
+            text,
+            format!("error: ambiguous short ID: {prefix} matches {matches} objects"),
+            "{args:?}"
+        );
+    }
+    // An ID that matches nothing is unknown, whatever its length.
+    for unknown in ["eeeeeeee", "eeee"] {
+        let text = repo.fails(&["--base", unknown], 2);
+        assert_eq!(
+            text,
+            format!("error: unknown or ambiguous revision: {unknown}")
+        );
+    }
+}
+
+#[test]
+fn a_search_for_a_commit_message_is_a_revision() {
+    let repo = diverged();
+    let mut expected = vec![repo.base_line(":/trunk work")];
+    expected.extend(strings(&[
+        "a.txt  M  +3 -0",
+        "b.txt  M  +1 -0",
+        "c.txt  A  +3 -0",
+        "untracked: 1",
+    ]));
+    assert_eq!(repo.show("", &["--base", ":/trunk work"]), expected);
+    let all = repo.show("", &["--base", ":/trunk work", "--file", "c.txt"]);
+    assert_eq!(all[0], "diff --git a/c.txt b/c.txt");
+    // Nothing found is unknown, and is no commit of another kind.
+    let text = repo.fails(&["--base", ":/no such message"], 2);
+    assert_eq!(
+        text,
+        "error: unknown or ambiguous revision: :/no such message"
+    );
+}
+
+#[test]
+fn a_path_in_a_revision_is_never_read_as_a_commit() {
+    let repo = diverged();
+    // A file whose name is the name of another file with `^{commit}` after it.
+    let other = repo.home.path().join("other.txt");
+    fs::write(&other, "other\n").unwrap();
+    let blob = repo.out(&["hash-object", "-w", other.to_str().unwrap()]);
+    let entry = format!("100644,{blob},keep.txt^{{commit}}");
+    repo.git(&["update-index", "--add", "--cacheinfo", entry.as_str()]);
+    repo.git(&["commit", "-qm", "odd name"]);
+    for rev in [
+        "HEAD:keep.txt",
+        "HEAD:keep.txt^{commit}",
+        ":keep.txt",
+        ":0:keep.txt",
+        "HEAD:",
+    ] {
+        for args in [
+            &["--base", rev][..],
+            &["--base", rev, "--file", "a.txt"],
+            &["--base", rev, "--staged"],
+        ] {
+            let text = repo.fails(args, 2);
+            assert_eq!(text, format!("error: {rev} is not a commit"), "{args:?}");
+        }
+    }
+    let text = repo.fails(&["--base", "HEAD:no_such_file.txt"], 2);
+    assert_eq!(
+        text,
+        "error: unknown or ambiguous revision: HEAD:no_such_file.txt"
+    );
+    // A colon inside braces is part of a pattern, not of a path.
+    let text = repo.fails(&["--base", "HEAD^{/nothing: here}"], 2);
+    assert_eq!(
+        text,
+        "error: unknown or ambiguous revision: HEAD^{/nothing: here}"
+    );
+}
+
+#[test]
+fn a_type_change_is_marked_t() {
+    let repo = Repo::new();
+    repo.write("link.txt", body("link.txt"));
+    repo.write("plain.txt", body("plain.txt"));
+    repo.commit("base");
+    repo.git(&["checkout", "-q", "-b", "feature"]);
+    // A symbolic link, written to the index directly: no support of the file system is needed.
+    let target = repo.home.path().join("target.txt");
+    fs::write(&target, "plain.txt").unwrap();
+    let blob = repo.out(&["hash-object", "-w", target.to_str().unwrap()]);
+    let entry = format!("120000,{blob},link.txt");
+    repo.git(&["update-index", "--add", "--cacheinfo", entry.as_str()]);
+    repo.git(&["commit", "-qm", "link"]);
+    let all = repo.show("", &["--base", "trunk", "--staged"]);
+    assert_eq!(all.len(), 3, "{all:?}");
+    assert!(all[1].starts_with("link.txt  T  +"), "{all:?}");
+    assert_eq!(all[2], "untracked: 0");
+    let all = repo.show("", &["--base", "trunk", "--staged", "--file", "link.txt"]);
+    assert!(has(&all, "deleted file mode 100644"), "{all:?}");
+    assert!(has(&all, "new file mode 120000"), "{all:?}");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_file_replaced_by_a_symbolic_link() {
+    let repo = Repo::new();
+    repo.write("link.txt", body("link.txt"));
+    repo.commit("base");
+    repo.git(&["checkout", "-q", "-b", "feature"]);
+    fs::remove_file(repo.path().join("link.txt")).unwrap();
+    std::os::unix::fs::symlink("elsewhere", repo.path().join("link.txt")).unwrap();
+    repo.commit("link");
+    let all = repo.show("", &["--base", "trunk"]);
+    assert_eq!(all.len(), 3, "{all:?}");
+    assert!(all[1].starts_with("link.txt  T  +"), "{all:?}");
+    let all = repo.show("", &["--base", "trunk", "--file", "link.txt"]);
+    assert!(has(&all, "new file mode 120000"), "{all:?}");
+}
+
+#[test]
+fn a_submodule_entry() {
+    let repo = Repo::new();
+    repo.write("a.txt", body("a.txt"));
+    repo.commit("base");
+    repo.git(&["checkout", "-q", "-b", "feature"]);
+    // An entry of mode 160000, written to the index directly: no clone is needed. Its folder is
+    // empty, as that of a submodule that is not checked out.
+    let id = repo.out(&["rev-parse", "HEAD"]);
+    let entry = format!("160000,{id},sub");
+    repo.git(&["update-index", "--add", "--cacheinfo", entry.as_str()]);
+    fs::create_dir_all(repo.path().join("sub")).unwrap();
+    repo.git(&["commit", "-qm", "submodule"]);
+    for staged in [false, true] {
+        let mut args = vec!["--base", "trunk"];
+        args.extend(staged.then_some("--staged"));
+        let all = repo.show("", &args);
+        assert_eq!(all.len(), 3, "{all:?}");
+        assert!(all[1].starts_with("sub  A  +"), "{all:?}");
+        assert_eq!(all[2], "untracked: 0");
+        args.extend(["--file", "sub"]);
+        let all = repo.show("", &args);
+        assert!(has(&all, "new file mode 160000"), "{all:?}");
+        assert!(has(&all, &format!("+Subproject commit {id}")), "{all:?}");
+    }
+}

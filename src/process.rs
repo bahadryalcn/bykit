@@ -9,7 +9,7 @@ use crate::{
 use std::{
     fs,
     io::{BufRead, BufReader, Read, Seek, SeekFrom},
-    path::Path,
+    path::{Path, PathBuf},
     process::{Command, Stdio},
     rc::Rc,
     time::{Duration, Instant},
@@ -36,19 +36,28 @@ pub(crate) fn no_core_dumps() {
 
 pub struct Captured {
     pub text: String,
+    /// The exit code: 0, or one that the caller allowed (see `git_exit`).
+    pub code: i32,
 }
 
-/// How a captured command ended: its exit code (124 when killed at the deadline) and
-/// whether bykit killed it, so a command that itself exits 124 is not called a timeout.
+/// The child's exit status or bykit's deadline result.
 #[derive(Clone, Copy)]
 pub struct Exit {
     pub code: i32,
     pub timed_out: bool,
+    signal: Option<i32>,
+    stopped_tree: bool,
 }
 
 // Redirect to disk: large output cannot fill a pipe or consume unbounded RAM while running.
-fn capture(args: &[String], timeout: u64, log: &fs::File, started: &mut bool) -> Result<Exit> {
-    capture_streams(args, timeout, log, log, &[], false, Some(started))
+fn capture(
+    args: &[String],
+    timeout: u64,
+    grace: Option<u64>,
+    log: &fs::File,
+    started: &mut bool,
+) -> Result<Exit> {
+    capture_streams(args, timeout, log, log, &[], false, Some((started, grace)))
 }
 
 /// Stops child processes from inheriting bykit's own stdin, stdout and stderr. Call it
@@ -91,7 +100,7 @@ fn capture_streams(
     stderr: &std::fs::File,
     variables: &[(&str, &str)],
     share_console: bool,
-    started: Option<&mut bool>,
+    run: Option<(&mut bool, Option<u64>)>,
 ) -> Result<Exit> {
     let program = args
         .first()
@@ -125,44 +134,80 @@ fn capture_streams(
     let mut child = command
         .spawn()
         .map_err(|e| failed(format!("{program}: {e}")))?;
-    if let Some(started) = started {
+    let mut grace = None;
+    if let Some((started, requested_grace)) = run {
         *started = true;
+        grace = requested_grace;
     }
     let start = Instant::now();
     loop {
         if let Some(status) = child.try_wait()? {
+            #[cfg(unix)]
+            let signal = std::os::unix::process::ExitStatusExt::signal(&status);
+            #[cfg(not(unix))]
+            let signal = None;
             return Ok(Exit {
-                code: status.code().unwrap_or(1),
+                code: signal.map_or_else(|| status.code().unwrap_or(1), |n| 128 + n),
                 timed_out: false,
+                signal,
+                stopped_tree: false,
             });
         }
         if start.elapsed() >= Duration::from_secs(timeout) {
             #[cfg(windows)]
-            {
-                use std::os::windows::process::CommandExt;
-                let _ = Command::new("taskkill")
-                    .args(["/PID", &child.id().to_string(), "/T", "/F"])
-                    .creation_flags(0x08000000)
-                    .stdout(Stdio::null())
-                    .stderr(Stdio::null())
-                    .status();
-            }
+            let stopped_tree = crate::port::kill_own(child.id());
             #[cfg(unix)]
-            {
-                // Child owns this process group, so descendants share its deadline.
-                unsafe {
-                    libc::kill(-(child.id() as i32), libc::SIGKILL);
-                }
+            let stopped_tree = stop_unix_group(child.id(), grace);
+            if !stopped_tree {
+                let _ = child.kill();
             }
-            let _ = child.kill();
-            let _ = child.wait();
+            let reaped = wait_briefly(&mut child, Duration::from_secs(1)).is_some();
+            #[cfg(unix)]
+            let stopped_tree = stopped_tree || (reaped && unix_group_is_gone(child.id()));
             return Ok(Exit {
                 code: 124,
                 timed_out: true,
+                signal: None,
+                stopped_tree: stopped_tree && reaped,
             });
         }
         std::thread::sleep(Duration::from_millis(5));
     }
+}
+
+fn wait_briefly(
+    child: &mut std::process::Child,
+    limit: Duration,
+) -> Option<std::process::ExitStatus> {
+    let start = Instant::now();
+    loop {
+        match child.try_wait() {
+            Ok(None) if start.elapsed() < limit => std::thread::sleep(Duration::from_millis(5)),
+            other => return other.ok().flatten(),
+        }
+    }
+}
+
+#[cfg(unix)]
+fn stop_unix_group(pid: u32, grace: Option<u64>) -> bool {
+    let group = -(pid as i32);
+    if let Some(seconds) = grace {
+        // Keep the leader unreaped until escalation so its process group ID
+        // cannot be reused while descendants are given time to exit.
+        if unsafe { libc::kill(group, libc::SIGTERM) } == 0 {
+            std::thread::sleep(Duration::from_secs(seconds));
+        }
+    }
+    unsafe { libc::kill(group, libc::SIGKILL) == 0 }
+}
+
+/// macOS can refuse to signal a group that only holds an unreaped leader. Once the leader is
+/// reaped, such a group no longer exists. This only checks: signal 0 is never delivered.
+#[cfg(unix)]
+fn unix_group_is_gone(pid: u32) -> bool {
+    // SAFETY: kill takes no pointers.
+    let result = unsafe { libc::kill(-(pid as i32), 0) };
+    result != 0 && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH)
 }
 
 /// Whether this process has a console, visible or hidden. Git for Windows checks the same way
@@ -180,6 +225,13 @@ const NO_PROMPTS: [(&str, &str); 2] = [("GIT_TERMINAL_PROMPT", "0"), ("GCM_INTER
 // git shares bykit's console: a hidden console of its own makes Windows start conhost.exe,
 // which costs `diff` about 15-20 ms.
 pub fn git(args: &[String]) -> Result<Captured> {
+    git_exit(args, &[])
+}
+
+/// Like `git`, but an exit code in `accept` is not an error: it comes back in `Captured::code`
+/// with the standard output. For commands such as `git merge-base`, where 1 is an answer and
+/// every other failure is an error.
+pub fn git_exit(args: &[String], accept: &[i32]) -> Result<Captured> {
     let mut command = vec![
         "git".into(),
         "--no-pager".into(),
@@ -187,13 +239,13 @@ pub fn git(args: &[String]) -> Result<Captured> {
         "core.quotepath=false".into(),
     ];
     command.extend_from_slice(args);
-    output_with(&command, 30, &NO_PROMPTS, true)
+    output_with(&command, 30, &NO_PROMPTS, true, accept)
 }
 
 /// Run a helper program to completion (killed after `timeout` seconds) and return its
 /// stdout, decoded lossily; a non-zero exit is an error carrying stderr.
 pub fn output(command: &[String], timeout: u64) -> Result<Captured> {
-    output_with(command, timeout, &[], false)
+    output_with(command, timeout, &[], false, &[])
 }
 
 fn output_with(
@@ -201,6 +253,7 @@ fn output_with(
     timeout: u64,
     variables: &[(&str, &str)],
     share_console: bool,
+    accept: &[i32],
 ) -> Result<Captured> {
     let mut log = tempfile::tempfile()?;
     let mut errors = tempfile::tempfile()?;
@@ -218,7 +271,7 @@ fn output_with(
     let mut bytes = Vec::new();
     log.read_to_end(&mut bytes)?;
     let text = String::from_utf8_lossy(&bytes).into_owned();
-    if code != 0 {
+    if code != 0 && !accept.contains(&code) {
         errors.seek(SeekFrom::Start(0))?;
         let mut bytes = Vec::new();
         errors.read_to_end(&mut bytes)?;
@@ -228,45 +281,325 @@ fn output_with(
             String::from_utf8_lossy(&bytes)
         )));
     }
-    Ok(Captured { text })
+    Ok(Captured { text, code })
+}
+
+/// The directory `name` for files that bykit keeps. It may not exist yet.
+#[cfg(windows)]
+pub(crate) fn state_directory(name: &str) -> Result<PathBuf> {
+    let base = std::env::var_os("LOCALAPPDATA")
+        .filter(|path| !path.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(std::env::temp_dir);
+    Ok(base.join("bykit").join(name))
+}
+
+/// The directory `name` for files that bykit keeps. The one in `XDG_STATE_HOME` may not exist
+/// yet, and bykit does not check it. Otherwise no other user can get into the directory or
+/// replace it: it is below HOME or, if that is not usable, in the temporary directory. The
+/// directories above HOME and the temporary directory itself are not checked.
+#[cfg(unix)]
+pub(crate) fn state_directory(name: &str) -> Result<PathBuf> {
+    use std::os::unix::fs::MetadataExt;
+    // A relative path would change with the current directory.
+    let absolute = |name: &str| {
+        std::env::var_os(name)
+            .map(PathBuf::from)
+            .filter(|path| path.is_absolute())
+    };
+    if let Some(state) = absolute("XDG_STATE_HOME") {
+        return Ok(state.join("bykit").join(name));
+    }
+    // Who owns one of these, or everyone if it is open to all, could replace what is in it.
+    let own = |home: &PathBuf| {
+        ["", ".local", ".local/state"]
+            .iter()
+            .filter_map(|part| fs::metadata(home.join(part)).ok())
+            .all(|meta| owned(&meta) && meta.mode() & 0o002 == 0)
+    };
+    let home = absolute("HOME")
+        .filter(own)
+        .map(|home| home.join(".local/state/bykit"));
+    // SAFETY: geteuid has no inputs.
+    let temp = std::env::temp_dir().join(format!("bykit-{}", unsafe { libc::geteuid() }));
+    for root in home.iter().chain([&temp]) {
+        let directory = root.join(name);
+        if make_private(root, 0o022) && make_private(&directory, 0o077) {
+            return Ok(directory);
+        }
+    }
+    Err(failed(format!(
+        "no private directory for {name}: {} cannot be used safely (set XDG_STATE_HOME)",
+        temp.display()
+    )))
+}
+
+#[cfg(unix)]
+fn owned(meta: &fs::Metadata) -> bool {
+    // SAFETY: geteuid has no inputs.
+    std::os::unix::fs::MetadataExt::uid(meta) == unsafe { libc::geteuid() }
+}
+
+/// Creates the directory if it is missing and takes the permissions in `forbidden` away from
+/// it. False if it is a link, belongs to another user or cannot be written to. Then nothing
+/// is changed.
+#[cfg(unix)]
+fn make_private(path: &Path, forbidden: u32) -> bool {
+    use std::os::unix::{
+        ffi::OsStrExt,
+        fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt},
+    };
+    let _ = fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(path);
+    // The checks and the change are for this open directory, whatever the path means later.
+    let Ok(directory) = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
+        .open(path)
+    else {
+        return false;
+    };
+    let Ok(meta) = directory.metadata() else {
+        return false;
+    };
+    let Ok(name) = std::ffi::CString::new(path.as_os_str().as_bytes()) else {
+        return false;
+    };
+    // SAFETY: `name` is a string that lives during the call.
+    let access = unsafe { libc::access(name.as_ptr(), libc::W_OK | libc::X_OK) };
+    let usable = owned(&meta) && access == 0;
+    let mode = meta.mode() & 0o7777;
+    usable
+        && (mode & forbidden == 0
+            || directory
+                .set_permissions(fs::Permissions::from_mode(mode & !forbidden))
+                .is_ok())
+}
+
+fn log_directory() -> Result<PathBuf> {
+    let directory = state_directory("logs")?;
+    let mut builder = fs::DirBuilder::new();
+    builder.recursive(true);
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+    builder.create(&directory)?;
+    Ok(directory)
+}
+
+#[cfg(unix)]
+fn owned_log_directory(path: &Path, forbidden: u32) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    // SAFETY: geteuid has no inputs.
+    let owner = unsafe { libc::geteuid() };
+    fs::symlink_metadata(path)
+        .is_ok_and(|meta| meta.is_dir() && meta.uid() == owner && meta.mode() & forbidden == 0)
+}
+
+const RETAINED_LOG_PREFIX: &str = "run-kept-";
+
+fn create_run_log(directory: &Path) -> Result<(fs::File, PathBuf)> {
+    let mut builder = tempfile::Builder::new();
+    #[cfg(unix)]
+    builder.prefix("run-");
+    #[cfg(windows)]
+    builder.prefix(RETAINED_LOG_PREFIX);
+    let log = builder
+        .suffix(".log")
+        .rand_bytes(6)
+        .tempfile_in(directory)?;
+    #[cfg(unix)]
+    if lock_log(log.as_file()) {
+        let name = log.path().file_name().and_then(|s| s.to_str()).unwrap();
+        let path = directory.join(format!("{RETAINED_LOG_PREFIX}{}", &name[4..]));
+        return match log.persist_noclobber(&path) {
+            Ok(file) => Ok((file, path)),
+            // The staging name is outside the pruning pattern.
+            Err(error) => Ok(error.file.keep().map_err(|e| e.error)?),
+        };
+    }
+    Ok(log.keep().map_err(|e| e.error)?)
+}
+
+#[cfg(unix)]
+fn lock_log(file: &fs::File) -> bool {
+    use std::os::fd::AsRawFd;
+    // SAFETY: file holds the descriptor open for this call.
+    unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) == 0 }
+}
+
+fn prune_logs(directory: &Path) {
+    let Some(age) = std::env::var("BYKIT_RUN_LOG_MAX_AGE_DAYS")
+        .ok()
+        .and_then(|value| value.parse::<u64>().ok())
+        .filter(|&days| days > 0)
+        .and_then(|days| days.checked_mul(86_400))
+        .map(Duration::from_secs)
+    else {
+        return;
+    };
+    #[cfg(unix)]
+    if !owned_log_directory(directory, 0o022)
+        || !directory
+            .parent()
+            .is_some_and(|p| owned_log_directory(p, 0o022))
+    {
+        return;
+    }
+    #[cfg(windows)]
+    if !std::env::var_os("LOCALAPPDATA").is_some_and(|path| Path::new(&path).is_absolute())
+        || [Some(directory), directory.parent()]
+            .into_iter()
+            .flatten()
+            .any(|path| {
+                use std::os::windows::fs::MetadataExt;
+                use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
+                !fs::symlink_metadata(path).is_ok_and(|m| {
+                    m.is_dir() && m.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT == 0
+                })
+            })
+    {
+        return;
+    }
+    let Ok(entries) = fs::read_dir(directory) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let valid = name
+            .to_str()
+            .and_then(|s| s.strip_prefix(RETAINED_LOG_PREFIX))
+            .and_then(|s| s.strip_suffix(".log"))
+            .is_some_and(|s| s.len() == 6 && s.bytes().all(|b| b.is_ascii_alphanumeric()));
+        if valid && entry.file_type().is_ok_and(|kind| kind.is_file()) {
+            remove_old_log(&entry.path(), age);
+        }
+    }
+}
+
+fn old_log(meta: &fs::Metadata, age: Duration) -> bool {
+    meta.is_file()
+        && meta
+            .modified()
+            .ok()
+            .and_then(|t| t.elapsed().ok())
+            .is_some_and(|t| t >= age)
+}
+
+#[cfg(unix)]
+fn remove_old_log(path: &Path, age: Duration) {
+    use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+    // The lock belongs to the open file description shared with every writer
+    // that inherited the redirect, even after bykit or the command exits.
+    let Ok(file) = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)
+    else {
+        return;
+    };
+    if lock_log(&file) {
+        if let Ok(meta) = file.metadata() {
+            if old_log(&meta, age)
+                && fs::symlink_metadata(path).is_ok_and(|current| {
+                    current.is_file() && (current.dev(), current.ino()) == (meta.dev(), meta.ino())
+                })
+            {
+                let _ = fs::remove_file(path);
+            }
+        }
+    }
+}
+
+#[cfg(windows)]
+fn remove_old_log(path: &Path, age: Duration) {
+    use std::os::windows::{
+        fs::{MetadataExt, OpenOptionsExt},
+        io::AsRawHandle,
+    };
+    use windows_sys::Win32::Foundation::GENERIC_READ;
+    use windows_sys::Win32::Storage::FileSystem::{
+        FileDispositionInfo, SetFileInformationByHandle, DELETE, FILE_ATTRIBUTE_REPARSE_POINT,
+        FILE_DISPOSITION_INFO, FILE_FLAG_OPEN_REPARSE_POINT,
+    };
+    // Exclusive access fails while a bykit run or any inherited redirect is open.
+    let Ok(file) = fs::OpenOptions::new()
+        .read(true)
+        .access_mode(GENERIC_READ | DELETE)
+        .share_mode(0)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(path)
+    else {
+        return;
+    };
+    if file.metadata().is_ok_and(|meta| {
+        old_log(&meta, age) && meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT == 0
+    }) {
+        let info = FILE_DISPOSITION_INFO { DeleteFile: true };
+        // SAFETY: file and info remain valid throughout the call. The selected
+        // information class takes a FILE_DISPOSITION_INFO.
+        unsafe {
+            SetFileInformationByHandle(
+                file.as_raw_handle(),
+                FileDispositionInfo,
+                std::ptr::from_ref(&info).cast(),
+                std::mem::size_of_val(&info) as u32,
+            );
+        }
+    }
 }
 
 pub fn run(
     args: &[String],
     timeout: u64,
+    grace: Option<u64>,
     budget: usize,
     all: bool,
     run_output: &mut Option<RunOutput>,
 ) -> Result<String> {
-    let directory = if cfg!(windows) {
-        std::env::var_os("LOCALAPPDATA").map(std::path::PathBuf::from)
-    } else {
-        std::env::var_os("XDG_STATE_HOME").map(std::path::PathBuf::from)
+    if let Some(seconds) = grace {
+        if cfg!(windows) {
+            return Err(input("--grace is supported only on Unix"));
+        }
+        if !(1..=60).contains(&seconds) {
+            return Err(input("--grace must be between 1 and 60 seconds"));
+        }
     }
-    .unwrap_or_else(std::env::temp_dir)
-    .join("bykit/logs");
-    fs::create_dir_all(&directory)?;
-    let log = tempfile::Builder::new()
-        .prefix("run-")
-        .suffix(".log")
-        .tempfile_in(directory)?;
+    let directory = log_directory()?;
+    prune_logs(&directory);
+    // Persist before spawn. Forced bykit termination leaves a discoverable log.
+    let (log, path) = create_run_log(&directory)?;
     let mut started = false;
-    let exit = capture(args, timeout, log.as_file(), &mut started);
+    let exit = capture(args, timeout, grace, &log, &mut started);
     // The shared redirect counts bytes on disk as the child writes. Snapshot its
     // size here, even if waiting failed. Detached descendants may write more later.
     if started {
-        if let Ok(meta) = log.as_file().metadata() {
+        if let Ok(meta) = log.metadata() {
             *run_output = Some(RunOutput {
                 raw_bytes: meta.len(),
                 summary_kind: SummaryKind::Unavailable,
             });
         }
     }
-    let exit = exit?;
+    let exit = match exit {
+        Ok(exit) => exit,
+        Err(error) if !started => {
+            drop(log);
+            let _ = fs::remove_file(&path);
+            return Err(error);
+        }
+        Err(mut error) => {
+            error
+                .message
+                .push_str(&format!("\nlog: {}", crate::files::display(&path)));
+            return Err(error);
+        }
+    };
     let code = exit.code;
-    let (_, path) = log.keep().map_err(|e| failed(e.to_string()))?;
     if all {
-        let mut whole = String::from_utf8_lossy(&fs::read(&path)?).into_owned();
+        let mut whole = read_log(&path)?;
         if !whole.is_empty() && !whole.ends_with('\n') {
             whole.push('\n');
         }
@@ -281,7 +614,7 @@ pub fn run(
     // A complete pytest / cargo test log gets a per-failure summary; anything else (compile
     // errors, collection errors, count mismatches, other tools) takes the generic path below.
     if !gh_logs && fs::metadata(&path)?.len() <= RUNNER_LOG_MAX {
-        let text = String::from_utf8_lossy(&fs::read(&path)?).into_owned();
+        let text = read_log(&path)?;
         let limit = budget.saturating_sub(path.to_string_lossy().len() + 60);
         if let Some((summary, kind)) = crate::runners::summarize(&text, code, limit) {
             return finish(summary, &path, exit, timeout, run_output, kind);
@@ -315,14 +648,16 @@ pub fn run(
     let mut open: Option<(usize, usize)> = None; // (tier, lines still to follow)
     let mut section: Option<Rc<LogSection>> = None;
     let mut source_key: Option<(String, String)> = None;
-    let mut log = BufReader::new(fs::File::open(&path)?);
+    let mut log = open_log(&path)?;
     let mut number = 0;
+    let mut long_line = false;
+    let mut block_limit_hit = false;
     while let Some(raw) = next_line(&mut log)? {
         // A process left running can write more after the count.
         if number >= total {
             break;
         }
-        let line = strip_ansi(&raw);
+        let line = raw.diagnostics();
         let current_source = source_key
             .as_ref()
             .map(|(job, step)| (job.as_str(), step.as_str()));
@@ -333,6 +668,11 @@ pub fn run(
         } else {
             (None, line.as_ref())
         };
+        long_line = long_line
+            || raw.end.is_some()
+            || message
+                .split('\r')
+                .any(|state| state.chars().nth(LINE_CHARS).is_some());
         if source != current_source {
             // Context and similar hits must stay with their own job and step.
             source_key = source.map(|(job, step)| (job.to_owned(), step.to_owned()));
@@ -352,7 +692,7 @@ pub fn run(
         } else {
             // The last lines print anyway: only a hit that their visible part lacks is added,
             // without context.
-            let visible: String = raw.chars().take(TAIL_CHARS).collect();
+            let visible: String = raw.start.chars().take(TAIL_CHARS).collect();
             let stripped = strip_ansi(&visible);
             let shown = if let Some((job, step)) = source {
                 gh_row(&stripped, source)
@@ -393,6 +733,7 @@ pub fn run(
                     });
                     open = Some((tier, if tier == 0 { 6 } else { 2 }));
                 } else {
+                    block_limit_hit = true;
                     open = None;
                 }
             } else if let Some((tier, left)) = open {
@@ -514,18 +855,30 @@ pub fn run(
         selected.push('\n');
         last = Some(number);
     }
-    if dropped && !selected.is_empty() {
+    let shows_hits = !selected.is_empty();
+    if dropped {
         selected.push_str("… more (see full log)\n");
     }
-    if !selected.is_empty() && !tail_text.is_empty() {
+    let notices = [
+        block_limit_hit.then_some("… diagnostic block limit reached (see full log)\n"),
+        long_line.then_some(
+            "… long lines may contain unchecked text or additional hits (see full log)\n",
+        ),
+    ];
+    let has_diagnostics = !selected.is_empty();
+    // Before the last lines: a small budget keeps the end of the output, with the totals.
+    for notice in notices.into_iter().flatten() {
+        selected.push_str(notice);
+    }
+    if shows_hits && !tail_text.is_empty() {
         selected.push_str("… last lines:\n");
     }
     let kind = if gh_logs {
         SummaryKind::GhLogs
-    } else if selected.is_empty() {
-        SummaryKind::Plain
-    } else {
+    } else if has_diagnostics {
         SummaryKind::Generic
+    } else {
+        SummaryKind::Plain
     };
     selected.push_str(&tail_text);
     finish(selected, &path, exit, timeout, run_output, kind)
@@ -542,17 +895,24 @@ fn finish(
     if let Some(data) = run_output {
         data.summary_kind = kind;
     }
-    let Exit { code, timed_out } = exit;
-    // The hint follows the exit line so budget clipping (which keeps everything from
-    // `log: ` on) never drops it; it must not contain "log: " itself. Only a kill at the
-    // deadline gets it: a command that exits 124 on its own keeps a plain `exit: 124`.
+    let Exit {
+        code,
+        timed_out,
+        signal,
+        stopped_tree,
+    } = exit;
     let footer = format!(
         "log: {}\nexit: {code}{}",
         crate::files::display(path),
         if timed_out {
-            format!(
-                " (deadline exceeded)\ntimed out after {timeout}s and was killed; raise with --timeout N, or start long-running servers in the background and use bykit wait PORT"
-            )
+            let outcome = if stopped_tree {
+                "and was killed"
+            } else {
+                "(processes may still be running)"
+            };
+            format!(" (deadline exceeded)\ntimed out after {timeout}s {outcome}; raise with --timeout N, or start long-running servers in the background and use bykit wait PORT")
+        } else if let Some(signal) = signal {
+            format!(" (signal {signal})")
         } else {
             String::new()
         }
@@ -575,7 +935,7 @@ fn finish(
 }
 
 fn is_gh_log_command(args: &[String]) -> bool {
-    let [program, run, view, rest @ ..] = args else {
+    let [program, run, rest @ ..] = args else {
         return false;
     };
     let gh = Path::new(program)
@@ -583,17 +943,49 @@ fn is_gh_log_command(args: &[String]) -> bool {
         .and_then(|name| name.to_str())
         .is_some_and(|name| {
             if cfg!(windows) {
-                name.eq_ignore_ascii_case("gh") || name.eq_ignore_ascii_case("gh.exe")
+                ["gh", "gh.exe", "gh.cmd"]
+                    .iter()
+                    .any(|candidate| name.eq_ignore_ascii_case(candidate))
             } else {
                 name == "gh"
             }
         });
-    gh && run == "run"
-        && view == "view"
-        && rest
-            .iter()
-            .take_while(|arg| arg.as_str() != "--")
-            .any(|arg| matches!(arg.as_str(), "--log" | "--log-failed"))
+    if !gh || run != "run" {
+        return false;
+    }
+    let rest = match rest {
+        [flag, repo, rest @ ..]
+            if matches!(flag.as_str(), "-R" | "--repo") && !repo.starts_with('-') =>
+        {
+            rest
+        }
+        [flag, rest @ ..] if flag.starts_with("--repo=") => rest,
+        _ => rest,
+    };
+    let [view, rest @ ..] = rest else {
+        return false;
+    };
+    if view != "view" {
+        return false;
+    }
+    let mut flags = rest.iter().map(String::as_str);
+    let (mut log, mut failed) = (false, false);
+    while let Some(arg) = flags.next() {
+        match arg {
+            "--" => break,
+            "-R" | "--repo" => {
+                if flags.next().is_none_or(|repo| repo.starts_with('-')) {
+                    return false;
+                }
+            }
+            "--log" | "--log=true" => log = true,
+            "--log=false" => log = false,
+            "--log-failed" | "--log-failed=true" => failed = true,
+            "--log-failed=false" => failed = false,
+            _ => {}
+        }
+    }
+    log || failed
 }
 
 fn gh_log_line(line: &str) -> Option<(&str, &str, &str)> {
@@ -629,13 +1021,88 @@ fn gh_row<'a>(line: &'a str, current: Option<(&str, &str)>) -> Option<(&'a str, 
     })
 }
 
+fn open_log(path: &Path) -> std::io::Result<Box<dyn BufRead>> {
+    let mut file = BufReader::new(fs::File::open(path)?);
+    let order: fn([u8; 2]) -> u16 = match file.fill_buf()? {
+        [0xff, 0xfe, ..] => u16::from_le_bytes,
+        [0xfe, 0xff, ..] => u16::from_be_bytes,
+        _ => return Ok(Box::new(file)),
+    };
+    file.consume(2);
+    Ok(Box::new(BufReader::new(Utf16Log {
+        bytes: file.bytes(),
+        order,
+        pending_unit: None,
+        utf8: [0; 4],
+        pending_bytes: 0..0,
+    })))
+}
+
+fn read_log(path: &Path) -> std::io::Result<String> {
+    let mut bytes = Vec::new();
+    open_log(path)?.read_to_end(&mut bytes)?;
+    Ok(String::from_utf8_lossy(&bytes).into_owned())
+}
+
+struct Utf16Log {
+    bytes: std::io::Bytes<BufReader<fs::File>>,
+    order: fn([u8; 2]) -> u16,
+    pending_unit: Option<u16>,
+    utf8: [u8; 4],
+    pending_bytes: std::ops::Range<usize>,
+}
+
+impl Utf16Log {
+    fn unit(&mut self) -> std::io::Result<Option<u16>> {
+        if let Some(unit) = self.pending_unit.take() {
+            return Ok(Some(unit));
+        }
+        let Some(first) = self.bytes.next().transpose()? else {
+            return Ok(None);
+        };
+        Ok(Some(match self.bytes.next().transpose()? {
+            Some(second) => (self.order)([first, second]),
+            None => 0xfffd,
+        }))
+    }
+}
+
+impl Read for Utf16Log {
+    fn read(&mut self, output: &mut [u8]) -> std::io::Result<usize> {
+        for (written, byte) in output.iter_mut().enumerate() {
+            if self.pending_bytes.is_empty() {
+                let Some(unit) = self.unit()? else {
+                    return Ok(written);
+                };
+                let scalar = if (0xd800..=0xdbff).contains(&unit) {
+                    match self.unit()? {
+                        Some(low @ 0xdc00..=0xdfff) => {
+                            0x10000 + (u32::from(unit - 0xd800) << 10) + u32::from(low - 0xdc00)
+                        }
+                        other => {
+                            self.pending_unit = other;
+                            0xfffd
+                        }
+                    }
+                } else {
+                    u32::from(unit)
+                };
+                let ch = char::from_u32(scalar).unwrap_or(char::REPLACEMENT_CHARACTER);
+                self.pending_bytes = 0..ch.encode_utf8(&mut self.utf8).len();
+            }
+            *byte = self.utf8[self.pending_bytes.next().unwrap()];
+        }
+        Ok(output.len())
+    }
+}
+
 fn scan_log(path: &Path, check_gh: bool) -> std::io::Result<(usize, bool)> {
-    let mut log = BufReader::new(fs::File::open(path)?);
+    let mut log = open_log(path)?;
     let mut total = 0;
     let mut gh_logs = false;
     while let Some(line) = next_line(&mut log)? {
         if check_gh && !gh_logs {
-            gh_logs = gh_log_line(&strip_ansi(&line)).is_some();
+            gh_logs = gh_log_line(&strip_ansi(&line.start)).is_some();
         }
         total += 1;
     }
@@ -661,25 +1128,43 @@ impl LogSection {
 }
 
 fn short_label(label: &str) -> String {
-    // Keep both ends so labels with the same long prefix can still differ.
-    const SIDE: usize = 39;
+    // Keep both ends and fingerprint the full label, including the omitted middle.
+    const SIDE: usize = 31;
     let mut start = label.chars();
     let head: String = start.by_ref().take(SIDE).collect();
-    if start.clone().nth(SIDE + 1).is_none() {
+    if start.clone().nth(80 - SIDE).is_none() {
         return head + start.as_str();
     }
     let mut end = label.chars();
     for _ in 0..SIDE {
         end.next_back();
     }
-    format!("{head}…{}", &label[end.as_str().len()..])
+    let hash = label.bytes().fold(0xcbf29ce484222325u64, |hash, b| {
+        (hash ^ u64::from(b)).wrapping_mul(0x100000001b3)
+    });
+    format!("{head}…{hash:016x}…{}", &label[end.as_str().len()..])
 }
 
-/// The next line of the log without its `\n`. Of a longer line than two `LINE_PART`s, only the
-/// first and the last `LINE_PART` bytes are kept, as `first…\n…last`, so neither memory nor the
-/// work on a line grows with its length. The `…` also keep the cut from looking like the start
-/// or the end of a line.
-fn next_line(log: &mut impl BufRead) -> std::io::Result<Option<String>> {
+struct LogLine {
+    start: String,
+    end: Option<String>,
+}
+
+impl LogLine {
+    fn diagnostics(&self) -> std::borrow::Cow<'_, str> {
+        let start = strip_ansi(&self.start);
+        match &self.end {
+            // Strip the two pieces independently: an escape that starts in the
+            // first piece must never consume the end across the omitted bytes.
+            Some(end) => format!("{start}…\n…{}", strip_ansi(end)).into(),
+            None => start,
+        }
+    }
+}
+
+/// Keep both ends of a long line, with lookbehind to catch escapes split at
+/// the usual suffix boundary. The omitted middle is reported separately.
+fn next_line(log: &mut impl BufRead) -> std::io::Result<Option<LogLine>> {
     let limit = LINE_PART as u64;
     let mut start: Vec<u8> = Vec::new();
     if log.by_ref().take(limit).read_until(b'\n', &mut start)? == 0 {
@@ -690,8 +1175,8 @@ fn next_line(log: &mut impl BufRead) -> std::io::Result<Option<String>> {
     while more {
         let read = log.by_ref().take(limit).read_until(b'\n', &mut end)?;
         more = read > 0 && !end.ends_with(b"\n");
-        if end.len() > LINE_PART {
-            end.drain(..end.len() - LINE_PART);
+        if end.len() > LINE_PART + ANSI_LOOKBEHIND {
+            end.drain(..end.len() - LINE_PART - ANSI_LOOKBEHIND);
             cut = true;
         }
     }
@@ -699,16 +1184,19 @@ fn next_line(log: &mut impl BufRead) -> std::io::Result<Option<String>> {
     if last.ends_with(b"\n") {
         last.pop();
     }
-    Ok(Some(if cut {
-        format!(
-            "{}…\n…{}",
-            String::from_utf8_lossy(&start),
-            String::from_utf8_lossy(&end)
-        )
+    let line = if cut {
+        LogLine {
+            start: String::from_utf8_lossy(&start).into_owned(),
+            end: Some(String::from_utf8_lossy(&end).into_owned()),
+        }
     } else {
         start.append(&mut end);
-        String::from_utf8_lossy(&start).into_owned()
-    }))
+        LogLine {
+            start: String::from_utf8_lossy(&start).into_owned(),
+            end: None,
+        }
+    };
+    Ok(Some(line))
 }
 
 /// The hits in a line, as (tier, text to show). Carriage returns separate the states of a line
@@ -737,7 +1225,16 @@ fn gh_hit(line: &str) -> Option<(usize, usize)> {
     if text.starts_with("##[error]") {
         return Some((0, line.len() - text.len() + "##[error]".len()));
     }
-    if text.starts_with("##[group]") || text.starts_with("##[endgroup]") {
+    if let Some(title) = text.strip_prefix("##[group]") {
+        let title = title.trim_start();
+        if title.starts_with("Run ") {
+            return None;
+        }
+        return find_hit(title)
+            .filter(|(tier, _)| *tier == 0)
+            .map(|(tier, end)| (tier, line.len() - title.len() + end));
+    }
+    if text.starts_with("##[endgroup]") {
         return None;
     }
     find_hit(line)
@@ -776,6 +1273,7 @@ const LINE_CHARS: usize = 300;
 const BEFORE_HIT: usize = 120;
 /// Bytes read for hits at each end of a line.
 const LINE_PART: usize = 16 * 1024;
+const ANSI_LOOKBEHIND: usize = 1024;
 /// Logs larger than this skip the runner summaries and use the streaming generic path.
 const RUNNER_LOG_MAX: u64 = 64 * 1024 * 1024;
 const MAX_BLOCKS: usize = 400;
@@ -860,6 +1358,34 @@ fn find_hit(line: &str) -> Option<(usize, usize)> {
 #[cfg(test)]
 mod tests {
     use super::{gh_hit, gh_log_line, line_hits, strip_ansi};
+
+    #[test]
+    fn a_timeout_says_when_processes_may_still_run() {
+        let error = super::finish(
+            String::new(),
+            std::path::Path::new("fixture.log"),
+            super::Exit {
+                code: 124,
+                timed_out: true,
+                signal: None,
+                stopped_tree: false,
+            },
+            1,
+            &mut None,
+            super::SummaryKind::Plain,
+        )
+        .err()
+        .unwrap();
+        assert!(error.message.contains("processes may still be running"));
+        assert!(!error.message.contains("was killed"));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn github_explicit_executable_name() {
+        let args = [r"C:\tools\GH.EXE", "run", "view", "1", "--log"].map(str::to_owned);
+        assert!(super::is_gh_log_command(&args));
+    }
 
     #[test]
     fn github_row_uses_shortened_text_for_hit_matching() {

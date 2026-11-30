@@ -202,7 +202,7 @@ fn check_and_reports_keep_measured_and_legacy_totals_apart() {
     let report = s.cmd().arg("stats").assert().success();
     let text = std::str::from_utf8(&report.get_output().stdout).unwrap();
     assert!(text.contains(&format!(
-        "; measured: 1 calls, {} raw bytes, {shown} shown chars (generic 1)",
+        "; measured: 1 calls, {} log bytes at wait end, {shown} printed Unicode chars including footer/newline/JSON (generic 1)",
         row["rawBytes"]
     )));
     assert!(!text
@@ -210,6 +210,42 @@ fn check_and_reports_keep_measured_and_legacy_totals_apart() {
         .find(|line| line.starts_with("run: "))
         .unwrap()
         .contains("measured"));
+}
+
+#[test]
+fn non_string_summary_kind_keeps_legacy_totals() {
+    let s = Sandbox::new();
+    fs::create_dir_all(s.log_path().parent().unwrap()).unwrap();
+    let records = [
+        json!({"unexpected": 1}),
+        json!(true),
+        json!("future"),
+        Value::Null,
+    ]
+    .into_iter()
+    .map(|kind| {
+        json!({
+            "ts": 1, "cmd": "run", "cwdHash": "abc", "exit": 7,
+            "outChars": 12, "truncatedChars": 3, "ms": 1, "rawBytes": 21,
+            "summaryKind": kind
+        })
+        .to_string()
+    })
+    .collect::<Vec<_>>()
+    .join("\n");
+    fs::write(s.log_path(), records).unwrap();
+    let output = s.cmd().args(["stats", "--json"]).assert().success();
+    let envelope: Value = serde_json::from_slice(&output.get_output().stdout).unwrap();
+    let totals: Value = serde_json::from_str(envelope["output"].as_str().unwrap()).unwrap();
+    let run = &totals["run"];
+    assert_eq!(run["count"], 4);
+    assert_eq!(run["outChars"], 48);
+    assert_eq!(run["truncatedChars"], 12);
+    assert_eq!(run["failures"], 4);
+    assert_eq!(
+        run["runOutput"],
+        json!({"count": 3, "rawBytes": 63, "outChars": 36, "kinds": {"unknown": 3}})
+    );
 }
 
 #[test]

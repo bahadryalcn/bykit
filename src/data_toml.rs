@@ -16,10 +16,125 @@ use toml_edit::{ArrayOfTables, ImDocument, Item, Table, Value};
 /// The only key of the object that the reader returns for a date or time.
 const DATETIME: &str = "$__toml_private_datetime";
 
+/// Far more than real files need. The parser limits brackets and the parts of one key, but
+/// not both together with table headers.
+const MAX_DEPTH: usize = 100;
+
+/// Runs `work`, which reads, changes or drops TOML values. All of that is recursive, and in
+/// a debug build one level can take so much stack that the main thread has too little.
+pub fn with_stack<T: Send>(work: impl FnOnce() -> Result<T> + Send) -> Result<T> {
+    std::thread::scope(|scope| {
+        std::thread::Builder::new()
+            .stack_size(32 << 20)
+            .spawn_scoped(scope, work)?
+            .join()
+            .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+    })
+}
+
+/// Refuses `text` when it is nested too deep to be read. Call it before every parse.
+pub fn check_depth(text: &str) -> Result<()> {
+    if too_deep(text.as_bytes()) {
+        let message = format!("TOML is nested more than {MAX_DEPTH} levels deep");
+        return Err(input(message));
+    }
+    Ok(())
+}
+
+/// Counts keys, arrays and inline tables without a parser. Each key of a table header counts
+/// twice, because it can stand for an array of tables. For invalid TOML, only the part up to
+/// the first error has to be counted correctly: the parser stops there.
+fn too_deep(text: &[u8]) -> bool {
+    // The levels of the current table, and those at this place.
+    let (mut table, mut level) = (0, 1);
+    // For each open bracket, whether it is a `{`, and the levels inside it.
+    let mut open: Vec<(bool, usize)> = Vec::new();
+    // Whether this is a key or a table header, not a value, and whether it is a header.
+    let (mut key, mut header) = (true, false);
+    let mut at = 0;
+    while let Some(&byte) = text.get(at) {
+        at += 1;
+        match byte {
+            b'"' | b'\'' => at = string_end(text, at - 1),
+            b'#' => {
+                while text.get(at).is_some_and(|&byte| byte != b'\n') {
+                    at += 1;
+                }
+            }
+            b'\n' if open.is_empty() => {
+                if header {
+                    table = level;
+                }
+                level = table + 1;
+                (key, header) = (true, false);
+            }
+            b'[' if key && open.is_empty() => {
+                level = 2;
+                header = true;
+            }
+            b'[' | b'{' => {
+                level += 1;
+                key = byte == b'{';
+                open.push((key, level));
+                level += usize::from(key);
+            }
+            b']' | b'}' => {
+                if let Some((_, inside)) = open.pop() {
+                    level = inside - 1;
+                    key = false;
+                }
+            }
+            b',' => {
+                if let Some(&(inline, inside)) = open.last() {
+                    level = inside + usize::from(inline);
+                    key = inline;
+                }
+            }
+            b'.' if key => level += if header { 2 } else { 1 },
+            b'=' if !header => key = false,
+            _ => {}
+        }
+        if level > MAX_DEPTH {
+            return true;
+        }
+    }
+    false
+}
+
+/// Where the string that starts at `start` ends, or the line when it is not closed there.
+fn string_end(text: &[u8], start: usize) -> usize {
+    let quote = text[start];
+    let long = text[start..].starts_with(&[quote; 3]);
+    let mut at = start + if long { 3 } else { 1 };
+    while let Some(&byte) = text.get(at) {
+        if byte == b'\\' && quote == b'"' {
+            at += 2;
+            continue;
+        }
+        if byte == b'\n' && !long {
+            return at;
+        }
+        if byte == quote && !long {
+            return at + 1;
+        }
+        if byte == quote && text[at..].starts_with(&[quote; 3]) {
+            // Up to two quotes can come right before the three that close it.
+            let more = text[at + 3..].iter().take(2);
+            return at + 3 + more.take_while(|&&byte| byte == quote).count();
+        }
+        at += 1;
+    }
+    at
+}
+
 /// `text` with `mutations` applied in order. `text` is `Document::text`: LF line endings
 /// and no BOM; `Document::bytes` restores the file's own style. An error's message is the
 /// reason the edit is refused.
 pub fn apply(text: &str, mutations: &[Mutation]) -> Result<String> {
+    with_stack(|| apply_all(text, mutations))
+}
+
+fn apply_all(text: &str, mutations: &[Mutation]) -> Result<String> {
     // The JSON value is what bykit shows. The TOML value also tells `inf` and `nan` apart,
     // which are both null in JSON.
     let mut value = read(text)?;
@@ -45,6 +160,7 @@ pub fn apply(text: &str, mutations: &[Mutation]) -> Result<String> {
                 continue;
             }
         }
+        check_depth(&text)?;
         let document = ImDocument::parse(text.as_str()).map_err(|e| input(e.message()))?;
         let edits = edit(&text, document.as_table(), path, new.as_ref())?;
         drop(document);
@@ -66,6 +182,7 @@ pub fn apply(text: &str, mutations: &[Mutation]) -> Result<String> {
 }
 
 fn read(text: &str) -> Result<Toml> {
+    check_depth(text)?;
     toml::from_str(text).map_err(|e| input(e.message()))
 }
 
@@ -804,6 +921,70 @@ mod tests {
 
     fn key(name: &str) -> Part {
         Part::Key(name.to_owned())
+    }
+
+    #[test]
+    fn the_depth_counts_headers_keys_and_brackets_but_no_strings_or_comments() {
+        let deep = |text: &str| too_deep(text.as_bytes());
+        let keys = |count| vec!["k"; count].join(".");
+        let arrays = |count| format!("{}{}", "[".repeat(count), "]".repeat(count));
+        let inline = |count| format!("{}1{}", "{a = ".repeat(count), "}".repeat(count));
+        for (text, expected) in [
+            // One level for the key.
+            (format!("a = {}", arrays(99)), false),
+            (format!("a = {}", arrays(100)), true),
+            (format!("a = {}", "[".repeat(20_000)), true),
+            // Two levels for each inline table: its own and its key's.
+            (format!("a = {}", inline(49)), false),
+            (format!("a = {}", inline(50)), true),
+            (format!("{} = 1", keys(100)), false),
+            (format!("{} = 1", keys(101)), true),
+            (format!("[{}]", keys(50)), false),
+            (format!("[{}]", keys(51)), true),
+            (format!("[[{}]]", keys(51)), true),
+            // All together.
+            (
+                format!("[{}]\n{} = {}", keys(20), keys(30), arrays(30)),
+                false,
+            ),
+            (
+                format!("[{}]\n{} = {}", keys(20), keys(30), arrays(31)),
+                true,
+            ),
+            (format!("a = [{{ {} = 1 }}]", keys(98)), true),
+            // Only what is open at the same time counts.
+            (format!("a = [{}1]", "[1.5, 1], ".repeat(200)), false),
+            (format!("a = [{}]", "{ b.c = 1.5 },\n".repeat(200)), false),
+            (format!("[{}]\n[a]\n{} = 1", keys(45), keys(90)), false),
+            ("[a.b]\nc.d = 1.5\n".repeat(200), false),
+            (format!("a = {{ {}z = 1 }}", "b.c = 1, ".repeat(200)), false),
+        ] {
+            assert_eq!(deep(&text), expected, "{text:.200}");
+        }
+        let many = "[".repeat(200);
+        for text in [
+            format!("# {many}\na = 1 # {many}\n"),
+            format!("a = \"\\\"{many}\"\nb = '\\'\n# '{many}\n"),
+            format!("a = \"\"\"\n\\\"\"\"{many}\n\"\"\"\"\"\nb = ''\n"),
+            format!("a = '''\n{many}''\\''''\n"),
+            format!("\"{}\" = 1\n['{}']\n", keys(200), keys(199)),
+        ] {
+            assert!(!deep(&text), "{text:.200}");
+            assert!(read(&text).is_ok(), "{text:.200}");
+        }
+        // Invalid text must not stop or crash the scan.
+        for text in ["", "\"", "'''", "\"\"\"\\", "\"\\", "]}", "{", ",.=", "[["] {
+            assert!(!deep(text), "{text:?}");
+        }
+    }
+
+    #[test]
+    fn a_new_value_that_is_nested_too_deep_is_an_error() {
+        let nested = |depth| (0..depth).fold(json!(1), |value, _| json!([value]));
+        let set = |depth| apply("b = 1\n", &[(vec![key("a")], Some(nested(depth)))]);
+        assert!(set(30).is_ok());
+        let error = set(110).unwrap_err();
+        assert!(error.message.contains("nested more than 100"), "{error:?}");
     }
 
     #[test]

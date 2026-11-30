@@ -1,7 +1,9 @@
 use crate::{
     data_toml, data_yaml,
     files::{commit, Document},
-    input, Error, Result,
+    input,
+    paging::Body,
+    Error, Result,
 };
 use serde::{
     de::{MapAccess, Visitor},
@@ -403,10 +405,11 @@ impl Format {
     fn parse(self, text: &str) -> Result<Value> {
         Ok(match self {
             Self::Yaml => serde_yaml::from_str(text).map_err(|e| input(e.to_string()))?,
-            Self::Toml => {
+            Self::Toml => data_toml::with_stack(|| {
+                data_toml::check_depth(text)?;
                 let value: toml::Value = toml::from_str(text).map_err(|e| input(e.to_string()))?;
-                serde_json::to_value(value)?
-            }
+                Ok(serde_json::to_value(value)?)
+            })?,
             Self::Jsonc => json5::from_str(text).map_err(|e| input(e.to_string()))?,
             Self::Json => serde_json::from_str(text)?,
         })
@@ -739,8 +742,9 @@ fn apply(
                 "it has a bare CR, which not every reader takes as a line break",
             ));
         }
-        // `Document` writes one line ending for the whole file.
-        if document.original.as_ref() != Some(&document.bytes()) {
+        // `Document` finds the endings of a text that is set directly by comparing lines,
+        // which can mix up equal ones.
+        if document.mixed() || document.original.as_ref() != Some(&document.bytes()) {
             return Err(refusal(
                 name,
                 "it mixes CRLF and LF line endings, so other lines would change",
@@ -964,7 +968,8 @@ fn leaf_keys(value: &Value, prefix: &str, output: &mut Vec<String>) {
 /// Leaf keys of `file` that no file under `paths` holds as a quoted literal (`"key"`,
 /// `'key'` or `` `key` ``). Files in the locale file's own directory are skipped, since the
 /// other locales hold every key too. Keys built at runtime cannot be seen and show as unused.
-pub fn unused(file: &Path, paths: &[PathBuf]) -> Result<String> {
+/// The result is partial when something could not be read: a key can be used there.
+pub fn unused(file: &Path, paths: &[PathBuf]) -> Result<Body> {
     let (_, value, _) = load(file)?;
     let mut leaves = Vec::new();
     leaf_keys(&value, "", &mut leaves);
@@ -990,15 +995,20 @@ pub fn unused(file: &Path, paths: &[PathBuf]) -> Result<String> {
     let mut used = vec![false; leaves.len()];
     let quote = |byte: Option<&u8>| matches!(byte, Some(b'"' | b'\'' | b'`'));
     let mut scanned = 0usize;
-    for source in crate::search::walk(paths, &[], &[])? {
+    let (sources, mut skipped) = crate::search::walk_and_skip(paths)?;
+    for source in sources {
         let parent = fs::canonicalize(&source)
             .ok()
             .and_then(|p| p.parent().map(Path::to_path_buf));
         if parent.is_some() && parent == locale_dir {
             continue;
         }
-        let Ok(bytes) = fs::read(&source) else {
-            continue;
+        let bytes = match fs::read(&source) {
+            Ok(bytes) => bytes,
+            Err(e) => {
+                skipped.add_path(&source, e);
+                continue;
+            }
         };
         if bytes.contains(&0) {
             continue;
@@ -1022,11 +1032,20 @@ pub fn unused(file: &Path, paths: &[PathBuf]) -> Result<String> {
         unused.len(),
         leaves.len()
     );
+    let partial = skipped.note();
+    if let Some(note) = &partial {
+        // Also under `--all`, which has no footer: someone may delete these keys.
+        text = format!("incomplete, keys may be used in what was skipped ({note})\n{text}");
+    }
     for key in unused {
         text.push('\n');
         text.push_str(key);
     }
-    Ok(text)
+    Ok(Body {
+        text,
+        partial,
+        ..Default::default()
+    })
 }
 
 /// The entries of a JSON object in order. Unlike a map, it keeps a key that is there twice.

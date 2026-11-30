@@ -2,7 +2,7 @@
 //! without a Chromium-family browser. Tests run one at a time, as in `page_features.rs`.
 use std::{
     fs,
-    process::{Child, Command, Stdio},
+    process::{Child, Command, Output, Stdio},
     sync::{mpsc, Mutex, MutexGuard},
     time::{Duration, Instant},
 };
@@ -47,24 +47,13 @@ impl Guard {
                     command.env(name, self.dir.path().join(dir));
                 }
             }
-            let child = command
+            command
                 .current_dir(self.dir.path())
                 .env("BYKIT_STATS", "off")
                 .env_remove("BYKIT_SESSION_IDLE")
-                .args(args)
-                .stdin(Stdio::null())
-                .stdout(Stdio::piped())
-                .stderr(Stdio::piped())
-                .spawn()
-                .unwrap();
-            let (send, receive) = mpsc::channel();
-            std::thread::spawn(move || {
-                let _ = send.send(child.wait_with_output());
-            });
-            let output = receive
-                .recv_timeout(Duration::from_secs(120))
-                .unwrap_or_else(|_| panic!("{args:?} did not end"))
-                .unwrap();
+                .args(args);
+            let output =
+                output_within(&mut command, 120).unwrap_or_else(|| panic!("{args:?} did not end"));
             let text = format!(
                 "{}{}",
                 String::from_utf8_lossy(&output.stdout),
@@ -129,31 +118,77 @@ impl Guard {
 impl Drop for Guard {
     fn drop(&mut self) {
         // Not `run`: a panic here would hide the failure, or abort.
-        let child = Command::new(assert_cmd::cargo::cargo_bin!("bykit"))
+        let mut command = Command::new(assert_cmd::cargo::cargo_bin!("bykit"));
+        command
             .env("LOCALAPPDATA", self.dir.path().join("state"))
             .env("XDG_STATE_HOME", self.dir.path().join("state"))
             .env("BYKIT_STATS", "off")
-            .args(["page", "--session", &self.name, "--close"])
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn();
-        let Ok(mut child) = child else {
-            return;
-        };
-        let ends_within = |child: &mut Child, seconds| {
-            let limit = Instant::now() + Duration::from_secs(seconds);
-            while matches!(child.try_wait(), Ok(None)) {
-                if Instant::now() >= limit {
-                    return false;
-                }
-                std::thread::sleep(Duration::from_millis(20));
-            }
-            true
-        };
-        if !ends_within(&mut child, 60) {
+            .args(["page", "--session", &self.name, "--close"]);
+        run_quietly(&mut command, 60);
+    }
+}
+
+/// Whether `child` ends within `seconds`.
+fn ends_within(child: &mut Child, seconds: u64) -> bool {
+    let limit = Instant::now() + Duration::from_secs(seconds);
+    while matches!(child.try_wait(), Ok(None)) {
+        if Instant::now() >= limit {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    true
+}
+
+/// Run a program without output, and kill it if it does not end within `seconds`. Never
+/// panics.
+fn run_quietly(command: &mut Command, seconds: u64) {
+    command
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    if let Ok(mut child) = command.spawn() {
+        if !ends_within(&mut child, seconds) {
             let _ = child.kill();
             ends_within(&mut child, 5);
+        }
+    }
+}
+
+/// Stop a process that did not end in time, and its children. Never panics.
+fn stop(pid: u32) {
+    let pid = pid.to_string();
+    if cfg!(windows) {
+        run_quietly(
+            Command::new("taskkill").args(["/T", "/F", "/PID", &pid]),
+            10,
+        );
+    } else {
+        // The children first: without their parent they cannot be found.
+        run_quietly(Command::new("pkill").args(["-9", "-P", &pid]), 10);
+        run_quietly(Command::new("kill").args(["-9", &pid]), 10);
+    }
+}
+
+/// The output of a program, or `None` if it did not end within `seconds` and was stopped.
+fn output_within(command: &mut Command, seconds: u64) -> Option<Output> {
+    let child = command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let pid = child.id();
+    let (send, receive) = mpsc::channel();
+    // A process that was left running can hold the output open, so this can wait longer.
+    std::thread::spawn(move || {
+        let _ = send.send(child.wait_with_output());
+    });
+    match receive.recv_timeout(Duration::from_secs(seconds)) {
+        Ok(output) => Some(output.unwrap()),
+        Err(_) => {
+            stop(pid);
+            None
         }
     }
 }
@@ -288,7 +323,8 @@ fn dialogs_are_dismissed_unless_they_are_to_be_accepted() {
     assert_eq!(code, 2, "{text}");
     assert!(
         text.contains(
-            "--html: no element matches #absent\n--- dialogs: 1 ---\nconfirm: dismissed\n"
+            "--html: no element matches #absent\n1 of 1 action completed before this error\n\
+             --- dialogs: 1 ---\nconfirm: dismissed\n"
         ),
         "{text}"
     );

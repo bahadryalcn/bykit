@@ -5,7 +5,10 @@ use crate::{
     failed, input, Error, Result,
 };
 use serde_json::{json, Value};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::{
+    collections::VecDeque,
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+};
 
 pub struct Options<'a> {
     /// Always set without `--session`; `None` keeps a session tab on its current page.
@@ -34,9 +37,16 @@ pub struct Options<'a> {
 
 /// Longest console line kept; stack-heavy messages are clipped.
 const CONSOLE_CHARS: usize = 400;
+/// Console lines kept: the first half and the last half of them.
+const MAX_CONSOLE: usize = 5000;
+/// Longest console message, in bytes, that is searched for URLs.
+const MAX_REDACTED: usize = 64 << 10;
 /// How long a found element may stay covered, disabled or otherwise unusable, e.g. behind
 /// a spinner.
 const SETTLE: Duration = Duration::from_secs(1);
+/// How long a dialog may take to close before a mouse button or key is released, and the
+/// release of the button to be answered, if the deadline passes.
+const RELEASE_GRACE: Duration = Duration::from_millis(500);
 
 pub enum Action {
     Click(String),
@@ -211,36 +221,128 @@ fn press(tab: &mut Tab, key: &str) -> Result<()> {
         "Tab" => "\t",
         _ => "",
     };
-    tab.call(
+    let character = actual.chars().count() == 1;
+    // A character can be a part of a password or PIN, so errors do not show it.
+    let shown = if character && key != "Space" {
+        "(one character)"
+    } else {
+        key
+    };
+    let down = tab.call(
         "Input.dispatchKeyEvent",
         json!({"type":"keyDown", "key":actual, "code":code, "windowsVirtualKeyCode":virtual_key, "text":event_text}),
-    )?;
-    if actual.chars().count() == 1 {
+    );
+    if !tab.call_sent() {
+        // Then there is nothing to release.
+        let when = " before its input was sent";
+        return match down {
+            Err(e) => Err(step_failed(tab, "--press", shown, when, e)),
+            Ok(_) => Ok(()),
+        };
+    }
+    let typed = if down.is_ok() && character {
         tab.call(
             "Input.dispatchKeyEvent",
             json!({"type":"char", "key":actual, "code":code, "windowsVirtualKeyCode":virtual_key, "text":actual}),
-        )?;
+        )
+    } else {
+        Ok(Value::Null)
+    };
+    if down.is_err() || typed.is_err() {
+        // The page ignores input while a dialog is open, for example one that the key
+        // opened.
+        let _ = tab.with_grace(RELEASE_GRACE, Tab::catch_up);
     }
-    // Also sent if the deadline has just passed, so that the key is not left down.
-    tab.with_grace(Duration::ZERO, |tab| {
+    // Sent in any case, also after the deadline, so that the key is not left down. It is
+    // never sent twice: the page could take that for another key.
+    let up = tab.with_grace(Duration::ZERO, |tab| {
         tab.call(
             "Input.dispatchKeyEvent",
             json!({"type":"keyUp", "key":actual, "code":code, "windowsVirtualKeyCode":virtual_key}),
         )
-    })?;
-    tab.pause(50)
+    });
+    let when = " after its input was sent, which can still take effect";
+    match down.and(typed).and(up) {
+        Err(e) => Err(step_failed(tab, "--press", shown, when, e)),
+        Ok(_) => Ok(()),
+    }
 }
 
-/// The error of a `--click` or `--fill` that reached the deadline. Dialogs block the page's
-/// scripts, so if one is open, or opened while the script ran, an element may have matched.
-fn out_of_time(tab: &Tab, flag: &str, selector: &str) -> Error {
-    if tab.dialog().is_some() || tab.dialog_during_call() {
-        return no_answer(tab, flag, selector, "");
+/// The steps of `--click` and `--fill`. `script(false)` changes nothing and returns
+/// `missing` or `found`. `script(true)` can change the page unless it returns `missing`,
+/// and only after that answer is it sent again. Returns its result. `what` is what it does.
+fn change(
+    tab: &mut Tab,
+    flag: &str,
+    selector: &str,
+    what: &str,
+    script: impl Fn(bool) -> String,
+) -> Result<String> {
+    let quoted = serde_json::to_string(selector)?;
+    // Whether the last answer was that the element exists.
+    let mut found = None;
+    loop {
+        let commit = found == Some(true);
+        match tab.eval(script(commit)) {
+            Ok(Value::String(state)) => match state.as_str() {
+                "found" => {
+                    found = Some(true);
+                    continue;
+                }
+                "missing" => found = Some(false),
+                _ => return Ok(state),
+            },
+            Ok(_) => {
+                return Err(because(
+                    "browser",
+                    failed(format!(
+                        "{flag} {selector}: unexpected answer from the page"
+                    )),
+                ))
+            }
+            Err(e) if e.reason.is_some() => return Err(e),
+            // The script ran, so this is an answer, also after the deadline.
+            Err(e) if e.message.starts_with("page script failed: ") => {
+                return Err(invalid_selector(e, flag, &quoted));
+            }
+            Err(e) if commit => {
+                let when = if tab.call_sent() {
+                    " after its script was sent, which can still take effect".into()
+                } else {
+                    format!(" before {what} was sent")
+                };
+                return Err(step_failed(tab, flag, selector, &when, e));
+            }
+            // The deadline can pass inside the call. Dialogs block the page's scripts, so
+            // after one, nothing is known about the element.
+            Err(_) if Instant::now() >= tab.deadline => {
+                return Err(if tab.dialog().is_some() || tab.dialog_during_call() {
+                    no_answer(tab, flag, selector, "")
+                } else if found.is_some() {
+                    not_matched(tab, flag, selector)
+                } else if tab.call_sent() {
+                    no_answer(tab, flag, selector, "")
+                } else {
+                    too_late(tab, flag, selector, &format!(" before {what} was sent"))
+                });
+            }
+            Err(e) => return Err(e),
+        }
+        if Instant::now() >= tab.deadline {
+            return Err(not_matched(tab, flag, selector));
+        }
+        std::thread::sleep(Duration::from_millis(50));
     }
-    failed(format!(
-        "{flag} {selector}: no element matched within {}s",
-        tab.timeout.as_secs()
-    ))
+}
+
+fn not_matched(tab: &Tab, flag: &str, selector: &str) -> Error {
+    because(
+        "not_found",
+        failed(format!(
+            "{flag} {selector}: no element matched within {}s",
+            tab.timeout.as_secs()
+        )),
+    )
 }
 
 /// The error of an action when the page did not answer by the deadline.
@@ -294,17 +396,12 @@ fn too_late(tab: &Tab, flag: &str, selector: &str, when: &str) -> Error {
 fn fill(tab: &mut Tab, selector: &str, value: &str) -> Result<()> {
     let quoted = serde_json::to_string(selector)?;
     let value = serde_json::to_string(value)?;
-    loop {
-        let result = tab.eval(format!("(()=>{{const e=document.querySelector({quoted});if(!e)return 'missing';if(e instanceof HTMLInputElement&&['checkbox','radio','file','button','submit','image','reset','hidden','range','color'].includes(e.type))return 'invalid';e.scrollIntoView({{block:'nearest'}});e.focus();if(e instanceof HTMLInputElement||e instanceof HTMLTextAreaElement){{const p=e instanceof HTMLInputElement?HTMLInputElement.prototype:HTMLTextAreaElement.prototype;Object.getOwnPropertyDescriptor(p,'value').set.call(e,{value})}}else if(e.isContentEditable){{e.textContent={value}}}else return 'invalid';e.dispatchEvent(new Event('input',{{bubbles:true}}));e.dispatchEvent(new Event('change',{{bubbles:true}}));return 'ok'}})()"))
-            .map_err(|e| if Instant::now() >= tab.deadline { out_of_time(tab, "--fill", selector) } else { invalid_selector(e, "--fill", &quoted) })?;
-        match result.as_str() {
-            Some("ok") => return Ok(()),
-            Some("invalid") => return Err(failed(format!("--fill {selector}: not a text field"))),
-            _ if Instant::now() >= tab.deadline => {
-                return Err(out_of_time(tab, "--fill", selector))
-            }
-            _ => std::thread::sleep(Duration::from_millis(50)),
-        }
+    let script = |commit: bool| {
+        format!("(()=>{{const e=document.querySelector({quoted});if(!e)return 'missing';if(!{commit})return 'found';if(e instanceof HTMLInputElement&&['checkbox','radio','file','button','submit','image','reset','hidden','range','color'].includes(e.type))return 'invalid';e.scrollIntoView({{block:'nearest'}});e.focus();if(e instanceof HTMLInputElement||e instanceof HTMLTextAreaElement){{const p=e instanceof HTMLInputElement?HTMLInputElement.prototype:HTMLTextAreaElement.prototype;Object.getOwnPropertyDescriptor(p,'value').set.call(e,{value})}}else if(e.isContentEditable){{e.textContent={value}}}else return 'invalid';e.dispatchEvent(new Event('input',{{bubbles:true}}));e.dispatchEvent(new Event('change',{{bubbles:true}}));return 'ok'}})()")
+    };
+    match change(tab, "--fill", selector, "the change", script)?.as_str() {
+        "invalid" => Err(failed(format!("--fill {selector}: not a text field"))),
+        _ => Ok(()),
     }
 }
 
@@ -318,13 +415,24 @@ pub fn run(options: &Options) -> Result<String> {
 /// the output sections. `since` (ms since the epoch) drops older console messages, which
 /// `Runtime.enable` replays on a tab that was already open; `suffix` ends the header line.
 pub fn read(tab: &mut Tab, options: &Options, since: Option<f64>, suffix: &str) -> Result<String> {
-    let result = match read_sections(tab, options, since, suffix) {
+    let mut done = 0;
+    let result = match read_sections(tab, options, since, suffix, &mut done) {
         Ok(mut sections) => {
             // Last, so that dialogs opened by `--eval` are listed too.
             sections.splice(1..1, tab.finish_dialogs());
             Ok(sections.join("\n"))
         }
-        Err(e) => Err(tab.finish_failed(e)),
+        Err(mut e) => {
+            // Not repeating them can matter, for example for a form that was sent. The
+            // first line stays the error, also for the statistics.
+            if done > 0 {
+                let total = options.actions.len();
+                let noun = if total == 1 { "action" } else { "actions" };
+                let line = format!("\n{done} of {total} {noun} completed before this error");
+                e.message.push_str(&line);
+            }
+            Err(tab.finish_failed(e))
+        }
     };
     if !options.network {
         return result;
@@ -354,17 +462,17 @@ pub(crate) fn flat(text: &str, max: usize) -> String {
     network::clip(&words.join(" "), max)
 }
 
-/// The header line, then the lines of each section.
+/// The header line, then the lines of each section. `done` counts the completed actions.
 fn read_sections(
     tab: &mut Tab,
     options: &Options,
     since: Option<f64>,
     suffix: &str,
+    done: &mut usize,
 ) -> Result<Vec<String>> {
     tab.emulate(options.size, options.theme, false)?;
     if options.console {
-        tab.call("Runtime.enable", json!({}))?;
-        tab.call("Log.enable", json!({}))?;
+        tab.watch_console(Console::new(since, options.network))?;
     }
     if options.network {
         tab.watch_network()?;
@@ -381,6 +489,12 @@ fn read_sections(
             Action::Fill(selector, value) => fill(tab, selector, value)?,
             Action::Press(key) => press(tab, key)?,
             Action::Drag(from, to) => drag::run(tab, from, to, options.size)?,
+        }
+        *done += 1;
+        // Let handlers and the re-render they start run before the next step. `drag::run`
+        // has done that.
+        if !matches!(action, Action::Fill(..) | Action::Drag(..)) {
+            tab.pause(50)?;
         }
     }
     if let Some(selector) = options.wait_for {
@@ -423,21 +537,8 @@ fn read_sections(
         None if text_only => Some(None),
         other => other,
     };
-    if options.console {
-        let lines = match since {
-            None => console_lines(tab.events(), options.network),
-            Some(since) => {
-                let fresh: Vec<Value> = tab
-                    .events()
-                    .iter()
-                    .filter(|e| event_time(e).is_none_or(|t| t >= since))
-                    .cloned()
-                    .collect();
-                console_lines(&fresh, options.network)
-            }
-        };
-        sections.push(format!("--- console: {} ---", lines.len()));
-        sections.extend(lines);
+    if let Some(console) = tab.console() {
+        sections.extend(console.lines());
     }
     // Filled in last, so that requests started by `--eval` are listed too.
     let network_at = sections.len();
@@ -476,27 +577,15 @@ fn read_sections(
 /// Wait for `selector` to exist, then click it as a user would (scrolled into view).
 fn click(tab: &mut Tab, selector: &str) -> Result<()> {
     let quoted = serde_json::to_string(selector)?;
-    loop {
-        let clicked = match tab.eval(format!(
-            "(()=>{{const e=document.querySelector({quoted});if(!e)return false;\
-             e.scrollIntoView({{block:'nearest'}});e.focus();e.click();return true}})()"
-        )) {
-            Ok(value) => value,
-            // The deadline can pass inside the call; name the selector, not the browser.
-            Err(_) if Instant::now() >= tab.deadline => {
-                return Err(out_of_time(tab, "--click", selector));
-            }
-            Err(e) => return Err(invalid_selector(e, "--click", &quoted)),
-        };
-        if clicked == json!(true) {
-            // Let handlers and the re-render they start run before the next step.
-            return tab.pause(50);
-        }
-        if Instant::now() >= tab.deadline {
-            return Err(out_of_time(tab, "--click", selector));
-        }
-        std::thread::sleep(Duration::from_millis(50));
-    }
+    let script = |commit: bool| {
+        format!(
+            "(()=>{{const e=document.querySelector({quoted});if(!e)return 'missing';\
+             if(!{commit})return 'found';\
+             e.scrollIntoView({{block:'nearest'}});e.focus();e.click();return 'ok'}})()"
+        )
+    };
+    change(tab, "--click", selector, "the click", script)?;
+    Ok(())
 }
 
 fn element_property(
@@ -540,78 +629,144 @@ pub fn render_value(result: &Value) -> String {
     }
 }
 
-/// Console calls, uncaught exceptions and browser log entries (failed requests, CSP, …).
-/// `redact` treats the URLs in them like those of `--network`.
-pub fn console_lines(events: &[Value], redact: bool) -> Vec<String> {
+/// The console output of a page. A page can log any number of messages of any size, so
+/// each becomes a short line when it arrives, and only the first and last lines are kept.
+pub(crate) struct Console {
+    /// Older messages are skipped (ms since the epoch).
+    since: Option<f64>,
+    redact: bool,
+    first: Vec<String>,
+    last: VecDeque<String>,
+    /// How many lines between these were dropped, and how many of them were errors.
+    dropped: usize,
+    dropped_errors: usize,
+}
+
+impl Console {
+    pub(crate) fn new(since: Option<f64>, redact: bool) -> Self {
+        Self {
+            since,
+            redact,
+            first: Vec::new(),
+            last: VecDeque::new(),
+            dropped: 0,
+            dropped_errors: 0,
+        }
+    }
+
+    /// Drop all messages so far.
+    pub(crate) fn clear(&mut self) {
+        *self = Self::new(self.since, self.redact);
+    }
+
+    /// Take in an event.
+    pub(crate) fn event(&mut self, event: &Value) {
+        let times = self.since.zip(event_time(event));
+        if times.is_some_and(|(since, time)| time < since) {
+            return;
+        }
+        let Some(line) = console_line(event, self.redact) else {
+            return;
+        };
+        if self.first.len() < MAX_CONSOLE / 2 {
+            self.first.push(line);
+            return;
+        }
+        self.last.push_back(line);
+        if self.last.len() > MAX_CONSOLE / 2 {
+            let dropped = self.last.pop_front().unwrap_or_default();
+            let errors = ["error: ", "exception: ", "assert: "];
+            self.dropped += 1;
+            self.dropped_errors += usize::from(errors.iter().any(|e| dropped.starts_with(e)));
+        }
+    }
+
+    /// The output section.
+    pub(crate) fn lines(&self) -> Vec<String> {
+        let total = self.first.len() + self.dropped + self.last.len();
+        let mut lines = vec![format!("--- console: {total} ---")];
+        lines.extend(self.first.iter().cloned());
+        if self.dropped > 0 {
+            lines.push(format!(
+                "({} messages left out here, {} of them errors)",
+                self.dropped, self.dropped_errors
+            ));
+        }
+        lines.extend(self.last.iter().cloned());
+        lines
+    }
+}
+
+/// The line for a console call, an uncaught exception or a browser log entry (a failed
+/// request, CSP, …). `redact` treats the URLs in it like those of `--network`.
+fn console_line(event: &Value, redact: bool) -> Option<String> {
     let location = |url: &Value, line: &Value| match url.as_str().filter(|_| redact) {
         Some(url) => location(&json!(network::redact_url(url)), line),
         None => location(url, line),
     };
     let message = |text: String| {
-        if redact {
+        if redact && text.len() > MAX_REDACTED {
+            // Only its start would be printed, but a part could end inside a login.
+            format!("({} characters, too long to redact)", text.chars().count())
+        } else if redact {
             network::redact_text(&text)
         } else {
             text
         }
     };
-    let mut lines = Vec::new();
-    for event in events {
-        let params = &event["params"];
-        let line = match event["method"].as_str() {
-            Some("Runtime.consoleAPICalled") => {
-                let args: Vec<String> = params["args"]
-                    .as_array()
-                    .map(|args| args.iter().map(render_value).collect())
-                    .unwrap_or_default();
-                let frame = &params["stackTrace"]["callFrames"][0];
-                format!(
-                    "{}: {}{}",
-                    params["type"].as_str().unwrap_or("log"),
-                    message(args.join(" ")),
-                    location(&frame["url"], &frame["lineNumber"])
-                )
+    let params = &event["params"];
+    let line = match event["method"].as_str() {
+        Some("Runtime.consoleAPICalled") => {
+            let args: Vec<String> = params["args"]
+                .as_array()
+                .map(|args| args.iter().map(render_value).collect())
+                .unwrap_or_default();
+            let frame = &params["stackTrace"]["callFrames"][0];
+            format!(
+                "{}: {}{}",
+                params["type"].as_str().unwrap_or("log"),
+                message(args.join(" ")),
+                location(&frame["url"], &frame["lineNumber"])
+            )
+        }
+        Some("Runtime.exceptionThrown") => {
+            let details = &params["exceptionDetails"];
+            let text = details["exception"]["description"]
+                .as_str()
+                .or(details["text"].as_str())
+                .unwrap_or("exception");
+            format!(
+                "exception: {}{}",
+                message(text.to_owned()).lines().next().unwrap_or_default(),
+                location(&details["url"], &details["lineNumber"])
+            )
+        }
+        Some("Log.entryAdded") => {
+            let entry = &params["entry"];
+            // The browser asks for a favicon on its own; its 404 says nothing about the page.
+            if entry["url"]
+                .as_str()
+                .is_some_and(|u| u.ends_with("/favicon.ico"))
+            {
+                return None;
             }
-            Some("Runtime.exceptionThrown") => {
-                let details = &params["exceptionDetails"];
-                let text = details["exception"]["description"]
-                    .as_str()
-                    .or(details["text"].as_str())
-                    .unwrap_or("exception");
-                format!(
-                    "exception: {}{}",
-                    message(text.to_owned()).lines().next().unwrap_or_default(),
-                    location(&details["url"], &details["lineNumber"])
-                )
-            }
-            Some("Log.entryAdded") => {
-                let entry = &params["entry"];
-                // The browser asks for a favicon on its own; its 404 says nothing about the page.
-                if entry["url"]
-                    .as_str()
-                    .is_some_and(|u| u.ends_with("/favicon.ico"))
-                {
-                    continue;
-                }
-                let mut text = entry["text"].as_str().unwrap_or_default();
-                // `… a status of 404 (REASON)`: the reason is free text from the server.
-                if let Some((status, _)) = text
-                    .split_once(" (")
-                    .filter(|(status, _)| redact && status.contains(" with a status of "))
-                {
-                    text = status;
-                }
-                format!(
-                    "{}: {}{}",
-                    entry["level"].as_str().unwrap_or("log"),
-                    message(text.to_owned()),
-                    location(&entry["url"], &entry["lineNumber"])
-                )
-            }
-            _ => continue,
-        };
-        lines.push(clip(&line));
-    }
-    lines
+            let text = message(entry["text"].as_str().unwrap_or_default().to_owned());
+            // `… a status of 404 (REASON)`: the reason is free text from the server. It is
+            // cut off after the redaction, which needs all of a login.
+            let text = match text.split_once(" (") {
+                Some((status, _)) if redact && status.contains(" with a status of ") => status,
+                _ => text.as_str(),
+            };
+            format!(
+                "{}: {}{}",
+                entry["level"].as_str().unwrap_or("log"),
+                text,
+                location(&entry["url"], &entry["lineNumber"])
+            )
+        }
+        _ => return None,
+    };
+    Some(clip(&line))
 }
 
 /// When a console event happened, in ms since the epoch (`Runtime.Timestamp`).
@@ -655,8 +810,11 @@ fn clip(line: &str) -> String {
 /// new one.
 struct World {
     context: Option<Value>,
-    /// Marks this world. The id of one that has ended can mean another one in a new page.
+    /// Marks the current world: the id of one that has ended can mean another one in a new
+    /// page. It is made of `started` and `count`, how many worlds there were.
     key: String,
+    started: u128,
+    count: u32,
     /// The last result of a check.
     previous: Value,
     /// What the checks that were answered say about the element: the result to report if
@@ -669,7 +827,9 @@ impl World {
         let now = SystemTime::now().duration_since(UNIX_EPOCH);
         Self {
             context: None,
-            key: format!("'{:x}'", now.unwrap_or_default().as_nanos()),
+            key: String::new(),
+            started: now.unwrap_or_default().as_nanos(),
+            count: 0,
             previous: Value::Null,
             problem: None,
         }
@@ -677,26 +837,46 @@ impl World {
 
     /// The value of `script`, an expression with a `state`. It is `lost` if the world has
     /// ended, and then the script did not run.
+    /// The first script in a new world must change nothing, as it can run elsewhere.
     fn eval(&mut self, tab: &mut Tab, script: &str) -> Result<Value> {
-        let key = &self.key;
         // Taken out, so that after an error the next call makes a new world.
-        let (context, check) = match self.context.take() {
-            Some(context) => (context, format!("globalThis.bykitWorld==={key}")),
+        let (context, check, page) = match self.context.take() {
+            Some(context) => {
+                let check = format!("globalThis.bykitWorld==={}", self.key);
+                (context, check, None)
+            }
             None => {
-                let tree = tab.call("Page.getFrameTree", json!({}))?;
-                let frame = &tree["frameTree"]["frame"]["id"];
-                let options = json!({"frameId": frame, "worldName": "bykit"});
+                let frame = main_frame(tab)?;
+                let options = json!({"frameId": frame["id"], "worldName": "bykit"});
                 let world = tab.call("Page.createIsolatedWorld", options)?;
-                let check = format!("self===top&&(globalThis.bykitWorld={key},true)");
-                (world["executionContextId"].clone(), check)
+                self.count += 1;
+                self.key = format!("'{:x}-{}'", self.started, self.count);
+                let check = format!("self===top&&(globalThis.bykitWorld={},true)", self.key);
+                let context = world["executionContextId"].clone();
+                (context, check, Some(frame["loaderId"].clone()))
             }
         };
         let seen = tab.eval_in(&context, format!("{check}?{script}:{{state:'lost'}}"))?;
-        if seen["state"] != "lost" {
-            self.context = Some(context);
+        if seen["state"] == "lost" {
+            return Ok(seen);
         }
+        // If the page was replaced before its first script ran, the id can already have
+        // meant another world, even one of page code. The old page never comes back with
+        // a new world, so if it is still there, the script ran in the right one.
+        if let Some(page) = page {
+            if main_frame(tab)?["loaderId"] != page {
+                return Ok(json!({"state": "lost"}));
+            }
+        }
+        self.context = Some(context);
         Ok(seen)
     }
+}
+
+/// The page's main frame. Its `loaderId` changes with each new page.
+fn main_frame(tab: &mut Tab) -> Result<Value> {
+    let tree = tab.call("Page.getFrameTree", json!({}))?;
+    Ok(tree["frameTree"]["frame"].clone())
 }
 
 /// Run `script`, which changes nothing but the scroll position and returns `{state, …}`,
@@ -784,6 +964,14 @@ fn unusable(tab: &Tab, flag: &str, selector: &str, seen: &Value) -> Error {
         "moving" => ("refused", "the element did not stop moving"),
         "covered" => ("refused", "covered by "),
         "disabled" => ("refused", "the element is disabled"),
+        "native-list" => (
+            "refused",
+            "a click would open a native list, which bykit cannot use (use --select)",
+        ),
+        "file-input" => (
+            "refused",
+            "a click would open a file dialog, which bykit cannot use",
+        ),
         "not-select" => ("refused", "not a select element"),
         "no-option" => ("not_found", "no option has this value or label"),
         "same-label" => (
@@ -811,7 +999,7 @@ fn unusable(tab: &Tab, flag: &str, selector: &str, seen: &Value) -> Error {
 /// nothing was changed. The element gets no focus: a focus handler could change the
 /// options, or replace the element.
 const SELECT: &str = r#"
-const e=document.querySelector(selector);
+const e=Document.prototype.querySelector.call(document,selector);
 if(!e)return{state:'missing'};
 if(!(e instanceof HTMLSelectElement))return{state:'not-select'};
 if(e.matches(':disabled'))return{state:'disabled'};
@@ -847,8 +1035,7 @@ fn select(tab: &mut Tab, selector: &str, option: &str) -> Result<()> {
         poll(tab, &mut world, flag, selector, &script(false), |_, _| true)?;
         // Only this can change the page. After an error it is never sent again.
         match world.eval(tab, &script(true)) {
-            // Let handlers and the re-render they start run before the next step.
-            Ok(seen) if seen["state"] == "ok" => return tab.pause(50),
+            Ok(seen) if seen["state"] == "ok" => return Ok(()),
             // The page has changed since the check, and the script did nothing.
             Ok(seen) if seen["state"].is_string() => {
                 world.problem = Some(seen);
@@ -891,71 +1078,98 @@ fn mouse(tab: &mut Tab, kind: &str, point: Point, buttons: u32) -> Result<()> {
     Ok(())
 }
 
-/// `middle(element, clip)`: the middle of its part in the viewport or, with `clip`, of the
-/// part that elements around it do not cut off; `null` when there is none. `hitAt(point)`:
-/// the element on top, also inside open shadow roots. `within(node, element)`: whether
-/// `node` is `element` or inside it, also across shadow roots.
+/// In a form or the document, an element whose name is that of a property hides it, so
+/// `get` and `call` return functions that use the property or method of the prototype.
+/// `up(node)`: the parent, or the host of a shadow root. `middle(element, clip)`: the
+/// middle of its part in the viewport or, with `clip`, of the part that elements around it
+/// do not cut off; `null` when there is none. `hitAt(point)`: the element on top, also
+/// inside open shadow roots, each inside the last one, so this ends. `within(node,
+/// element)`: whether `node` is `element` or inside it, also across shadow roots.
 const HIT: &str = r#"
-const middle=(e,clip)=>{for(const r of e.getClientRects()){
+const get=(type,key)=>{
+ const read=Object.getOwnPropertyDescriptor(globalThis[type].prototype,key)?.get;
+ return n=>read?read.call(n):n[key]};
+const call=(type,key)=>{
+ const method=globalThis[type].prototype[key];
+ return(n,...values)=>method.apply(n,values)};
+const query=call('Document','querySelector'),matches=call('Element','matches'),closest=call('Element','closest');
+const rectsOf=call('Element','getClientRects'),boxOf=call('Element','getBoundingClientRect'),reveal=call('Element','scrollIntoView');
+const parentOf=get('Node','parentNode'),outerOf=get('Node','parentElement'),hostOf=get('ShadowRoot','host');
+const up=n=>parentOf(n)??(n instanceof ShadowRoot?hostOf(n):null);
+const tops=[get('Document','body')(document),get('Document','documentElement')(document)];
+const middle=(e,clip)=>{for(const r of rectsOf(e)){
  let b=[Math.max(r.left,0),Math.max(r.top,0),Math.min(r.right,innerWidth),Math.min(r.bottom,innerHeight)];
- if(clip)for(let p=e.parentElement;p&&p!==document.body&&p!==document.documentElement;p=p.parentElement){
+ if(clip)for(let p=outerOf(e);p&&!tops.includes(p);p=outerOf(p)){
   if(getComputedStyle(p).overflow==='visible')continue;
-  const c=p.getBoundingClientRect();
+  const c=boxOf(p);
   b=[Math.max(b[0],c.left),Math.max(b[1],c.top),Math.min(b[2],c.right),Math.min(b[3],c.bottom)]}
  if(b[2]-b[0]>=1&&b[3]-b[1]>=1)return[(b[0]+b[2])/2,(b[1]+b[3])/2]}
  return null};
+const onPage=call('Document','elementFromPoint'),inShadow=call('ShadowRoot','elementFromPoint');
+const shadowOf=get('Element','shadowRoot'),rootOf=call('Node','getRootNode');
 const hitAt=([x,y])=>{
- let hit=document.elementFromPoint(x,y);
- for(let inner;(inner=hit?.shadowRoot?.elementFromPoint(x,y))&&inner!==hit;)hit=inner;
+ let hit=onPage(document,x,y);
+ for(let root;root=hit&&shadowOf(hit);){
+  const inner=inShadow(root,x,y);
+  if(!inner||rootOf(inner)!==root)break;
+  hit=inner}
  return hit};
-const within=(n,e)=>{for(;n;n=n.parentNode??n.host)if(n===e)return true;return false};"#;
+const within=(n,e)=>{for(;n;n=up(n))if(n===e)return true;return false};"#;
 
 /// `--real-click` and `--hover`: real mouse input on one element.
 mod pointer {
     use super::*;
-
-    /// How long a dialog may take to close before the release, and the release to be
-    /// answered, if the deadline passes.
-    const RELEASE_GRACE: Duration = Duration::from_millis(500);
 
     /// `(selector, click, at)`: `there` if the mouse, which is at the point `at`, reaches
     /// the element. Otherwise, or if `at` is null, where it can reach the element, with as
     /// little scrolling as possible, or what is in the way. A click on a label goes to its
     /// control, so for a click either may be on top of the other, unless the click would go
     /// to a link or another control inside the label. These are what HTML calls interactive
-    /// content.
+    /// content. A click that would open a native list or a file dialog is refused, also on
+    /// a label: these are not part of the page, and can block it.
     const REACH: &str = r#"
-const e=document.querySelector(selector);
+const e=query(document,selector);
 if(!e)return{state:'missing'};
 const control=e instanceof HTMLLabelElement?e.control:null;
-if([e,e.closest('button'),control].some(n=>n?.matches(':disabled')))return{state:'disabled'};
-const rects=[...e.getClientRects()];
+if([e,closest(e,'button'),control].some(n=>n&&matches(n,':disabled')))return{state:'disabled'};
+const rects=[...rectsOf(e)];
 if(!rects.length||getComputedStyle(e).visibility!=='visible')return{state:'hidden'};
 if(!rects.some(r=>r.width>=1&&r.height>=1))return{state:'empty'};
 const interactive='a[href],audio[controls],button,details,embed,iframe,img[usemap],input,label,select,textarea,video[controls]';
+const slotOf=get('Element','assignedSlot');
 const target=n=>{
- while(n&&n!==control&&!(n instanceof Element&&n.matches(interactive)))n=n.assignedSlot??n.parentNode??n.host;
+ while(n&&n!==control&&!(n instanceof Element&&matches(n,interactive)))n=(n instanceof Element?slotOf(n):null)??up(n);
  return n};
 const reaches=hit=>{
  if(click&&e instanceof HTMLLabelElement)return!!hit&&[e,control].includes(target(hit)??0);
  if(within(hit,e))return true;
  const to=click&&target(hit);
  return to instanceof HTMLLabelElement&&to.control===e};
-if(at&&reaches(hitAt(at)))return{state:'ok',there:true};
+const checked=(hit,seen)=>{
+ let n=click?target(hit):null;
+ if(n instanceof HTMLLabelElement)n=n.control;
+ if(!n||matches(n,':disabled'))return seen;
+ if(n instanceof HTMLSelectElement&&!n.multiple&&n.size<=1&&getComputedStyle(n).appearance!=='base-select')return{state:'native-list'};
+ if(n instanceof HTMLInputElement&&n.type==='file')return{state:'file-input'};
+ return seen};
+if(at){
+ const hit=hitAt(at);
+ if(reaches(hit))return checked(hit,{state:'ok',there:true})}
 let cover;
 for(const block of['nearest','center','start','end']){
- e.scrollIntoView({block,inline:block,behavior:'instant'});
+ reveal(e,{block,inline:block,behavior:'instant'});
  for(const clip of[false,true]){
   const point=middle(e,clip);
   if(!point)break;
   const hit=hitAt(point);
   if(reaches(hit)){
-   const{x,y,width,height}=e.getBoundingClientRect();
-   return{state:'ok',point,box:[x,y,width,height]}}
+   const{x,y,width,height}=boxOf(e);
+   return checked(hit,{state:'ok',point,box:[x,y,width,height]})}
   cover=hit}}
 if(cover===undefined)return{state:'outside'};
-const id=cover?.getAttribute('id'),name=cover?.classList[0];
-return{state:'covered',by:!cover?'something':cover.localName+(id?'#'+id:name?'.'+name:'')}"#;
+if(!cover)return{state:'covered',by:'something'};
+const id=call('Element','getAttribute')(cover,'id'),name=get('Element','classList')(cover)[0];
+return{state:'covered',by:get('Element','localName')(cover)+(id?'#'+id:name?'.'+name:'')}"#;
 
     pub fn click(tab: &mut Tab, selector: &str) -> Result<()> {
         let flag = "--real-click";
@@ -976,9 +1190,7 @@ return{state:'covered',by:!cover?'something':cover.localName+(id?'#'+id:name?'.'
         pressed
             .and(closed)
             .and(released)
-            .map_err(|e| step_failed(tab, flag, selector, when, e))?;
-        // Let handlers and the re-render they start run before the next step.
-        tab.pause(50)
+            .map_err(|e| step_failed(tab, flag, selector, when, e))
     }
 
     pub fn hover(tab: &mut Tab, selector: &str) -> Result<()> {
@@ -991,7 +1203,14 @@ return{state:'covered',by:!cover?'something':cover.localName+(id?'#'+id:name?'.'
     /// If it does not, the mouse follows the element until the deadline.
     fn reach(tab: &mut Tab, flag: &str, selector: &str, click: bool) -> Result<Point> {
         // A hidden tab gets no input; a popup from an earlier action would hide this one.
-        tab.call("Page.bringToFront", json!({}))?;
+        if let Err(e) = tab.call("Page.bringToFront", json!({})) {
+            let when = if click {
+                " before the click was sent"
+            } else {
+                " before its input was sent"
+            };
+            return Err(step_failed(tab, flag, selector, when, e));
+        }
         let quoted = serde_json::to_string(selector)?;
         let mut world = World::new();
         let mut at: Option<Point> = None;
@@ -1021,11 +1240,11 @@ return{state:'covered',by:!cover?'something':cover.localName+(id?'#'+id:name?'.'
                 };
                 return Err(step_failed(tab, flag, selector, when, e));
             }
-            // Let handlers and the re-render they start run before the next step.
-            tab.pause(50)?;
             if !click {
                 return Ok(point);
             }
+            // Let handlers and the re-render they start run before the next check.
+            tab.pause(50)?;
             at = Some(point);
         }
     }
@@ -1046,7 +1265,7 @@ mod drag {
     /// is in view, or `{covered}` when something else is on top there.
     const LOOK: &str = r#"
 const look=e=>{
- const onTop=hit=>within(hit,e)||!!hit&&getComputedStyle(e).pointerEvents==='none'&&hit.contains(e);
+ const onTop=hit=>within(hit,e)||!!hit&&getComputedStyle(e).pointerEvents==='none'&&call('Node','contains')(hit,e);
  for(const clip of[false,true]){
   const point=middle(e,clip);
   if(!point)return{far:true};
@@ -1056,15 +1275,15 @@ const look=e=>{
     /// Both elements' points with as little scrolling as possible, or what is wrong (`0` is
     /// FROM, `1` is TO).
     const LOCATE: &str = r#"
-const find=s=>{try{return document.querySelector(s)}catch{return false}};
+const find=s=>{try{return query(document,s)}catch{return false}};
 const all=[find(from),find(to)];
 for(const i of[0,1])if(all[i]===false)return{invalid:i};
 for(const i of[0,1])if(!all[i])return{missing:i};
-for(const i of[0,1])if(![...all[i].getClientRects()].some(r=>r.width>=1&&r.height>=1))return{empty:i};
+for(const i of[0,1])if(![...rectsOf(all[i])].some(r=>r.width>=1&&r.height>=1))return{empty:i};
 let problem={far:true};
 for(const block of['nearest','center','start','end'])for(const[first,second]of[[0,1],[1,0]]){
- all[first].scrollIntoView({block,inline:block,behavior:'instant'});
- all[second].scrollIntoView({block:'nearest',inline:'nearest',behavior:'instant'});
+ reveal(all[first],{block,inline:block,behavior:'instant'});
+ reveal(all[second],{block:'nearest',inline:'nearest',behavior:'instant'});
  const seen=all.map(look);
  if(seen.every(s=>s.point))return{points:seen.map(s=>s.point)};
  if(!seen.some(s=>s.far))problem={covered:seen.findIndex(s=>s.covered)}}
@@ -1075,6 +1294,8 @@ return problem"#;
     struct Held {
         intercepting: bool,
         pressed: bool,
+        /// The release was sent, at least in part, even if it was never answered.
+        released: bool,
         at: Point,
         /// The payload of a native drag that was not dropped yet.
         data: Option<Value>,
@@ -1236,7 +1457,9 @@ return problem"#;
         }
         // Pages often move things when a drag starts.
         let target = serde_json::to_string(to)?;
-        let moved = format!("(to=>{{{HIT}{LOOK}const e=document.querySelector(to);return e?look(e).point:null}})({target})");
+        let moved = format!(
+            "(to=>{{{HIT}{LOOK}const e=query(document,to);return e?look(e).point:null}})({target})"
+        );
         let moved = eval_in(tab, &world, &moved)?;
         let end = match (moved[0].as_f64(), moved[1].as_f64()) {
             (Some(x), Some(y)) => [x, y],
@@ -1265,8 +1488,17 @@ return problem"#;
             }
             held.data = None;
         }
+        // With a dialog open, the page would ignore the release, so cleanup closes the
+        // dialog and sends it then. So let the page handle the earlier input first, which
+        // can also replace the page and end this world. The browser process answers the
+        // second call, which fails if a dialog is open.
+        let _ = eval_in(tab, &world, "new Promise(r=>setTimeout(r))");
+        tab.call("Page.getNavigationHistory", json!({}))?;
         // After a native drop too: the page must never be left with the button down.
-        mouse(tab, "mouseReleased", held.at, 0)?;
+        let released = mouse(tab, "mouseReleased", held.at, 0);
+        // Never sent twice: if the first one did arrive, another could be a second click.
+        held.released = tab.call_sent();
+        released?;
         held.pressed = false;
         // Let handlers and the re-render they start run before the next step.
         tab.pause(50)
@@ -1326,7 +1558,7 @@ return problem"#;
         if let Some(data) = data {
             result = result.and(drag_event(tab, "dragCancel", held.at, &data));
         }
-        if held.pressed {
+        if held.pressed && !held.released {
             result = result.and(mouse(tab, "mouseReleased", held.at, 0));
         }
         if held.intercepting {
@@ -2034,9 +2266,142 @@ pub(crate) mod network {
         }
     }
 
+    /// How often text can be percent-encoded and still be searched for a login. After
+    /// that, it counts as one.
+    const MAX_ENCODED: usize = 5;
+
+    /// Closing punctuation of the sentence around a URL, as in `'URL'` or `(URL)`.
+    const CLOSING: [char; 7] = ['\'', ')', ']', ',', '.', ';', ':'];
+
+    /// `text` with each `%XX` decoded once, or `None` if there is none. Control characters
+    /// are left out: browsers drop some of them.
+    fn decode(text: &[u8]) -> Option<Vec<u8>> {
+        let hex = |at: usize| char::from(*text.get(at)?).to_digit(16);
+        let mut decoded = Vec::with_capacity(text.len());
+        let (mut at, mut any) = (0, false);
+        while at < text.len() {
+            let escape = hex(at + 1).zip(hex(at + 2));
+            let byte = match escape.filter(|_| text[at] == b'%') {
+                Some((high, low)) => {
+                    any = true;
+                    at += 3;
+                    (high * 16 + low) as u8
+                }
+                None => {
+                    at += 1;
+                    text[at - 1]
+                }
+            };
+            if !byte.is_ascii_control() {
+                decoded.push(byte);
+            }
+        }
+        any.then_some(decoded)
+    }
+
+    /// Whether `found` is true for `text` after it was percent-decoded, once or more, or
+    /// cannot be checked as it was encoded too often. Decoded text must not be printed.
+    fn any_decoded(text: &str, found: impl Fn(&[u8]) -> bool) -> bool {
+        let decoded = std::iter::successors(decode(text.as_bytes()), |text| decode(text));
+        decoded
+            .take(MAX_ENCODED + 1)
+            .enumerate()
+            .any(|(count, text)| count == MAX_ENCODED || found(&text))
+    }
+
+    /// Whether there is a URL with a login in `text`, or with an invalid port, which can be
+    /// a part of a password.
+    fn has_login(text: &[u8]) -> bool {
+        static LOGIN: OnceLock<regex::bytes::Regex> = OnceLock::new();
+        let login = LOGIN.get_or_init(|| {
+            // Like browsers, with any number of slashes and backslashes.
+            const SPECIAL: &str = r"(?:https?|ftp|file|\bwss?):[/\\]*";
+            let pattern = [
+                "(?i-u)(?:",
+                SPECIAL,
+                r"|[/\\]{2})[^/\\?#]+@|(?:",
+                SPECIAL,
+                r"|[a-z][a-z0-9+.-]*:[/\\]{2})[^/\\?#:@\[\]]*:[0-9]*[^/\\?#0-9]",
+            ];
+            regex::bytes::Regex::new(&pattern.concat()).expect("constant regex")
+        });
+        login.is_match(text)
+    }
+
+    /// Whether there is a token or key in `text` that its form makes certain. Ids, hashes
+    /// and names have none of these forms.
+    fn has_token(text: &[u8]) -> bool {
+        static TOKEN: OnceLock<regex::bytes::Regex> = OnceLock::new();
+        let token = TOKEN.get_or_init(|| {
+            let kinds = [
+                // GitHub, GitLab, npm
+                "gh[pousr]_[A-Za-z0-9]{36,}",
+                "github_pat_[A-Za-z0-9_]{40,}",
+                "glpat-[A-Za-z0-9_-]{20,}",
+                "npm_[A-Za-z0-9]{36}",
+                // Stripe, AWS, Slack, Telegram
+                "[rs]k_(?:live|test)_[A-Za-z0-9]{16,}",
+                "(?:AKIA|ASIA)[A-Z0-9]{16}",
+                "xox[abeoprs]-[0-9]{8,}-[A-Za-z0-9-]{8,}",
+                "(?:bot)?[0-9]{6,}:[A-Za-z0-9_-]{35}",
+                // JWT: the header is JSON. The rest can be short, or encrypted.
+                r"eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]*\.[A-Za-z0-9_-]+",
+                // Others, but also names: see below.
+                "(?P<key>sk-[A-Za-z0-9_-]{32,})",
+            ];
+            let (kinds, edge) = (kinds.join("|"), "[^A-Za-z0-9]");
+            let pattern = format!("(?-u)(?:^|{edge})(?:{kinds})(?:{edge}|$)");
+            regex::bytes::Regex::new(&pattern).expect("constant regex")
+        });
+        token.captures_iter(text).any(|found| {
+            found.name("key").is_none_or(|key| {
+                let has = |kind: fn(&u8) -> bool| key.as_bytes().iter().any(kind);
+                has(u8::is_ascii_digit) && has(u8::is_ascii_uppercase)
+            })
+        })
+    }
+
+    /// A URL's path. If there is a URL with a login in it, also an encoded one, all of it
+    /// becomes `…`. Otherwise only segments with a certain token do.
+    fn redact_path(path: &str) -> String {
+        if has_login(path.as_bytes()) || any_decoded(path, has_login) {
+            return "/…".into();
+        }
+        let slashes = ['/', '\\'];
+        let segments = path.split_inclusive(slashes).map(|part| {
+            let segment = part.trim_end_matches(slashes);
+            if has_token(segment.as_bytes()) || any_decoded(segment, has_token) {
+                format!("…{}", &part[segment.len()..])
+            } else {
+                part.to_owned()
+            }
+        });
+        segments.collect()
+    }
+
+    /// `text` with `…` for each word that has a percent-encoded URL with a login in it.
+    fn redact_encoded(text: &str) -> String {
+        if !text.contains('%') {
+            return text.to_owned();
+        }
+        let is_end = |c: char| c.is_whitespace() || "\"<>`".contains(c);
+        let words = text.split_inclusive(is_end).map(|part| {
+            let word = part.trim_end_matches(is_end);
+            if !any_decoded(word, has_login) {
+                return part.to_owned();
+            }
+            let bare = word.trim_start_matches(['(', '[', '\'']);
+            let start = word.len() - bare.len();
+            let end = start + bare.trim_end_matches(CLOSING).len();
+            format!("{}…{}", &part[..start], &part[end..])
+        });
+        words.collect()
+    }
+
     /// A URL that is safe to print: no userinfo or fragment, every query value replaced by
     /// `…`, `data:` as type and size, and only the scheme of other schemes whose rest is
-    /// not a location. Host and path stay, so a secret in a path segment is shown.
+    /// not a location. Host and path stay, except for a path with a URL that has a login
+    /// and for certain tokens. So another secret in a path segment is shown.
     pub fn redact_url(raw: &str) -> String {
         // Browsers drop these characters before they parse a URL.
         let raw = raw.trim_start_matches(|c: char| c <= ' ');
@@ -2077,7 +2442,12 @@ pub(crate) mod network {
             None => host.find(':').map_or("", |at| &host[at..]),
         };
         let digits = port.strip_prefix(':').unwrap_or(port);
-        if !digits.bytes().all(|b| b.is_ascii_digit()) {
+        // Nor a login in which the characters around the password are encoded.
+        let marks = |text: &[u8]| text.iter().filter(|b| b"@:/\\?#".contains(b)).count();
+        let plain = marks(host.as_bytes());
+        if !digits.bytes().all(|b| b.is_ascii_digit())
+            || any_decoded(host, |text| marks(text) > plain)
+        {
             return format!("{scheme}://…");
         }
         let rest = rest.split('#').next().unwrap_or_default();
@@ -2085,6 +2455,7 @@ pub(crate) mod network {
             Some((path, query)) => (path, Some(query)),
             None => (rest, None),
         };
+        let path = redact_path(path);
         let mut out = format!("{scheme}://{host}");
         for (index, part) in path.split(';').enumerate() {
             if index == 0 {
@@ -2164,7 +2535,7 @@ pub(crate) mod network {
     /// place to the last `@` before the next `/`, `\`, `?` or `#` as a login. If one of
     /// these characters is in it, the text may be ordinary and the host is not known, so
     /// all of it becomes `…`. The login can also be in a URL inside another one, as in
-    /// `?next=URL`.
+    /// `?next=URL`, or in one that is percent-encoded.
     pub fn redact_text(text: &str) -> String {
         static FOUND: OnceLock<Regex> = OnceLock::new();
         let found = FOUND.get_or_init(|| {
@@ -2211,29 +2582,27 @@ pub(crate) mod network {
             let pattern = pattern.concat().replace('~', r"[\t\n\r]*");
             Regex::new(&pattern).expect("constant regex")
         });
-        found
-            .replace_all(text, |found: &regex::Captures| {
-                if let Some(name) = found.get(2) {
-                    return format!("{}…", name.as_str());
-                }
-                if let Some(slashes) = found.get(3) {
-                    return slashes.as_str().to_owned();
-                }
-                let url = &found[0];
-                // Closing punctuation of the sentence around it, as in `'URL'` or `(URL)`.
-                let bare = url.trim_end_matches(['\'', ')', ']', ',', '.', ';', ':']);
-                let safe = if found.get(1).is_none() {
-                    redact_url(bare)
-                } else if url.starts_with(['/', '\\']) {
-                    "//…".into()
-                } else {
-                    // This port is invalid, so only the scheme is printed.
-                    let scheme = url.split(':').next().unwrap_or_default();
-                    redact_url(&format!("{scheme}://:…"))
-                };
-                format!("{safe}{}", &url[bare.len()..])
-            })
-            .into_owned()
+        let safe = found.replace_all(text, |found: &regex::Captures| {
+            if let Some(name) = found.get(2) {
+                return format!("{}…", name.as_str());
+            }
+            if let Some(slashes) = found.get(3) {
+                return slashes.as_str().to_owned();
+            }
+            let url = &found[0];
+            let bare = url.trim_end_matches(CLOSING);
+            let safe = if found.get(1).is_none() {
+                redact_url(bare)
+            } else if url.starts_with(['/', '\\']) {
+                "//…".into()
+            } else {
+                // This port is invalid, so only the scheme is printed.
+                let scheme = url.split(':').next().unwrap_or_default();
+                redact_url(&format!("{scheme}://:…"))
+            };
+            format!("{safe}{}", &url[bare.len()..])
+        });
+        redact_encoded(&safe)
     }
 
     /// Bytes as `512 B`, `1.2 kB` or `3.4 MB`.
@@ -2457,7 +2826,7 @@ pub(crate) mod network {
         fn start(&mut self, id: &str, request: &Value, kind: Option<String>, start: f64) {
             let url = request["url"].as_str().unwrap_or_default();
             let kind = kind.unwrap_or_else(|| "Other".into());
-            // The browser asks for a favicon on its own, as `console_lines` says.
+            // The browser asks for a favicon on its own, as `console_line` says.
             if kind == "Other" && url.ends_with("/favicon.ico") {
                 self.current.remove(id);
                 return;
@@ -2584,6 +2953,41 @@ pub(crate) mod network {
                 ("data:,S", "data:text/plain (1 B)"),
                 ("data:S/x;p=S,S", "data:(unknown type) (1 B)"),
                 ("data:S", "data:…"),
+                // A login in another URL in the path, also percent-encoded, once or more.
+                ("http://h/http://u:S@x/?t=S", "http://h/…?t=…"),
+                ("http://h/a/http:u:S@x/b", "http://h/…"),
+                ("http://h\\http:\\u:S@x", "http://h/…"),
+                ("http://h/http://u:S/S@x", "http://h/…"),
+                ("http://h/in/http%3A%2F%2Fu%3AS%40x%2Fp", "http://h/…"),
+                ("http://h/HTTP%3a%2f%2fS%40x", "http://h/…"),
+                ("http://h/http%3A%2F%2Fu%3AS%2FS%40x", "http://h/…"),
+                ("http://h/ht%0Atp%3Au%3AS%40x", "http://h/…"),
+                ("http://h/%2F%2Fu:S%40x;a=S", "http://h/…"),
+                ("http://h/http%253A%252F%252Fu%253AS%2540x/", "http://h/…"),
+                ("http://h/%25%32%46/u%3AS%40x", "http://h/…"),
+                ("file:///C:/http%3A%2F%2Fu%3AS%40x", "file:///…"),
+                // Encoded too often to be sure.
+                ("http://h/%25252525252525", "http://h/…"),
+                // In the place of the host.
+                ("http://u%3AS%40h/p", "http://…"),
+                ("http://u%253AS%2540h/p", "http://…"),
+                ("http://S%40h", "http://…"),
+                (
+                    "http://[fe80::1%25eth0]:80/p",
+                    "http://[fe80::1%25eth0]:80/p",
+                ),
+                // Ordinary paths.
+                (
+                    "http://h/react@18/a%20b%25.js",
+                    "http://h/react@18/a%20b%25.js",
+                ),
+                ("http://h/@scope%2Fpkg", "http://h/@scope%2Fpkg"),
+                ("http://h/http://x:80/@me/p", "http://h/http://x:80/@me/p"),
+                (
+                    "http://h/http%3A%2F%2Fx%3A80%2Fp",
+                    "http://h/http%3A%2F%2Fx%3A80%2Fp",
+                ),
+                ("http://h/a.js:1:2", "http://h/a.js:1:2"),
             ] {
                 assert_eq!(redact_url(raw), safe, "{raw}");
                 // Text that was redacted already stays as it is.
@@ -2599,6 +3003,69 @@ pub(crate) mod network {
             assert_eq!(long, format!("http://h/{}?…", "p".repeat(190)));
             let long = redact_url(&format!("http://h/{}", "é".repeat(500)));
             assert_eq!(long.chars().count(), URL_CHARS + 1);
+        }
+
+        #[test]
+        fn only_certain_tokens_in_a_path_are_hidden() {
+            let (short, long) = ("aB3x".repeat(4), "aB3x".repeat(10));
+            for token in [
+                format!("ghp_{long}"),
+                format!("github_pat_{long}_{long}"),
+                format!("glpat-{long}"),
+                format!("npm_{}", &long[..36]),
+                format!("sk_live_{short}"),
+                format!("AKIA{}", short.to_uppercase()),
+                format!("xoxb-1234567890-{short}"),
+                format!("bot123456789:{}", &long[..35]),
+                format!("123456789:{}", &long[..35]),
+                "eyJhbGciOiJIUzI1NiJ9.eyJ4IjoxfQ.sig".into(),
+                format!("eyJ{short}.eyJ{short}.{short}"),
+                format!("sk-proj-{long}"),
+            ] {
+                for (raw, safe) in [
+                    (format!("http://h/a/{token}/b"), "http://h/a/…/b"),
+                    (format!("http://h/{token}?t=S"), "http://h/…?t=…"),
+                    (format!("http://h/a%2F{token}"), "http://h/…"),
+                    (format!("http://h\\{token}\\b"), "http://h\\…\\b"),
+                ] {
+                    assert_eq!(redact_url(&raw), safe, "{raw}");
+                    assert_eq!(redact_text(&raw), safe, "{raw}");
+                }
+            }
+            for same in [
+                "http://h/3f2b8c1e-9d47-4c1b-8a55-0123456789ab",
+                "http://h/e83c5163316f89bfbde7d9ab23ca2e25604af290/a.js",
+                "http://h/sk-learn-tutorial-2023-with-a-very-long-name",
+                "http://h/assets/index-Bx3kQ9aZ.js",
+                "http://h/ghp_notes.md",
+                "http://h/npm_config",
+                "http://h/eyJhbGciOi.txt",
+            ] {
+                assert_eq!(redact_url(same), same);
+            }
+        }
+
+        #[test]
+        fn encoded_logins_inside_text_are_hidden() {
+            for (raw, safe) in [
+                ("GET /in/http%3A%2F%2Fu%3AS%40x%2Fp 404", "GET … 404"),
+                ("to 'http%3A%2F%2Fu%3AS'S%40x'.", "to '…'."),
+                ("(http%253A%252F%252Fu%253AS%2540x)\tend", "(…)\tend"),
+                ("{\"to\":\"%2F%2Fu%3AS%40x\"}", "{\"to\":\"…\"}"),
+                ("http://h/http%3A%2F%2Fu%3AS%40x, end", "http://h/…, end"),
+                ("http%3A//u:S@x/ end", "http%3A//x/ end"),
+                ("é%20http%3A%2F%2Fu%3AS%40x%2Fé é", "… é"),
+            ] {
+                assert_eq!(redact_text(raw), safe, "{raw}");
+                assert_eq!(redact_text(safe), safe, "{raw}");
+            }
+            for same in [
+                "loaded /a%20b/c@1.js, 100%25 done",
+                "to http%3A%2F%2Fx%3A80%2Fp, mailto:a%40b.c",
+                "100% of a%b and %zz, %, %4",
+            ] {
+                assert_eq!(redact_text(same), same);
+            }
         }
 
         #[test]
@@ -2759,8 +3226,8 @@ pub(crate) mod network {
             let event = json!({"method": "Runtime.exceptionThrown", "params": {
                 "exceptionDetails": {"exception": {"description":
                     "TypeError: cannot fetch http://u:12\nS@h/p\n    at f (http://h/a.js:1:2)"}}}});
-            let lines = super::super::console_lines(&[event], true);
-            assert_eq!(lines, ["exception: TypeError: cannot fetch http://…"]);
+            let line = super::super::console_line(&event, true).unwrap();
+            assert_eq!(line, "exception: TypeError: cannot fetch http://…");
         }
 
         fn log(events: &[Value]) -> Vec<String> {
@@ -3037,8 +3504,12 @@ mod tests {
         let script = params["expression"].as_str().unwrap_or_default();
         match call["method"].as_str().unwrap() {
             "Runtime.evaluate" if script.ends_with(",true):{state:'lost'}") => "commit",
+            // Of `--click` and `--fill`.
+            "Runtime.evaluate" if script.contains("if(!true)return 'found'") => "commit",
             "Runtime.evaluate" => "check",
-            "Input.dispatchMouseEvent" => params["type"].as_str().unwrap(),
+            "Input.dispatchMouseEvent" | "Input.dispatchKeyEvent" => {
+                params["type"].as_str().unwrap()
+            }
             "Page.getNavigationHistory" => "catch up",
             "Page.handleJavaScriptDialog" => "answer",
             method => method,
@@ -3203,7 +3674,301 @@ mod tests {
         assert!(select(&mut tab, "#a", "b").is_err());
         assert!(click(&mut tab, "#a").is_err());
         assert!(fill(&mut tab, "#a", "b").is_err());
+        assert!(drag::run(&mut tab, "#a", "#b", (800, 600)).is_err());
+        assert_eq!(
+            press(&mut tab, "7").unwrap_err().message,
+            "--press (one character): timed out after 0s before its input was sent \
+             (raise --timeout)"
+        );
         assert!(all_calls(tab, calls).is_empty());
+    }
+
+    #[test]
+    fn a_click_or_fill_is_sent_once() {
+        type Action = fn(&mut Tab) -> Result<()>;
+        let click_it: Action = |tab| click(tab, "#refused");
+        let fill_it: Action = |tab| fill(tab, "#refused", "SECRET");
+        let sent = "after its script was sent, which can still take effect";
+        let silent = "the page did not answer (raise --timeout)";
+        for (flag, action) in [("--click", click_it), ("--fill", fill_it)] {
+            // The element goes away for a moment. The first attempt changed nothing.
+            let mut states = vec!["missing", "found", "missing", "found", "ok"].into_iter();
+            let (mut tab, calls) = page_tab(20, move |step, call| {
+                let script = step == "check" || step == "commit";
+                script.then(|| vec![value(call, json!(states.next().unwrap()))])
+            });
+            action(&mut tab).unwrap();
+            assert_eq!(
+                steps(&all_calls(tab, calls)),
+                ["check", "check", "commit", "check", "commit"]
+            );
+
+            for (checks, commits, problem, all) in [
+                // A slow handler holds up the reply, or the page was replaced.
+                (
+                    vec!["found"],
+                    Vec::new(),
+                    format!("timed out after 2s {sent}: {silent}"),
+                    vec!["check", "commit"],
+                ),
+                (
+                    vec!["found"],
+                    vec!["error"],
+                    format!("failed {sent}: Runtime.evaluate: no"),
+                    vec!["check", "commit"],
+                ),
+                // Nothing is known about the element, or it was not there.
+                (
+                    Vec::new(),
+                    Vec::new(),
+                    format!("timed out after 2s: {silent}"),
+                    vec!["check"],
+                ),
+                (
+                    vec!["missing"],
+                    Vec::new(),
+                    "no element matched within 2s".into(),
+                    vec!["check", "check"],
+                ),
+                (
+                    vec!["missing", "dialog"],
+                    Vec::new(),
+                    "timed out after 2s: a dialog (alert) blocks the page".into(),
+                    vec!["check", "check", "answer"],
+                ),
+            ] {
+                let (mut checks, mut commits) = (checks.into_iter(), commits.into_iter());
+                let (mut tab, calls) = page_tab(2, move |step, call| {
+                    let answer = match step {
+                        "check" => checks.next(),
+                        "commit" => commits.next(),
+                        _ => return None,
+                    };
+                    Some(match answer {
+                        None => Vec::new(),
+                        Some("dialog") => vec![opening("alert")],
+                        Some("error") => {
+                            vec![json!({"id": call["id"], "error": {"message": "no"}})]
+                        }
+                        Some(state) => vec![value(call, json!(state))],
+                    })
+                });
+                let error = action(&mut tab).unwrap_err();
+                assert_eq!(error.message, format!("{flag} #refused: {problem}"));
+                // Not from the words of the selector.
+                let reason = match problem.split(' ').next() {
+                    Some("timed") => "timeout",
+                    Some("no") => "not_found",
+                    _ => "browser",
+                };
+                assert_eq!((error.code, error.reason), (1, Some(reason)));
+                assert_eq!(steps(&all_calls(tab, calls)), all);
+            }
+        }
+    }
+
+    /// The key is always released if it may be down, but never twice.
+    #[test]
+    fn a_key_gets_one_release() {
+        let sent = "after its input was sent, which can still take effect";
+        let silent = "the page did not answer (raise --timeout)";
+        for (key, shown, fails, answers, all) in [
+            (
+                "7",
+                "(one character)",
+                "char",
+                true,
+                &["keyDown", "char", "catch up", "keyUp"][..],
+            ),
+            (
+                "7",
+                "(one character)",
+                "keyDown",
+                true,
+                &["keyDown", "catch up", "keyUp"],
+            ),
+            (
+                "Enter",
+                "Enter",
+                "keyDown",
+                false,
+                &["keyDown", "catch up", "keyUp"],
+            ),
+            (
+                "Space",
+                "Space",
+                "keyUp",
+                false,
+                &["keyDown", "char", "keyUp"],
+            ),
+        ] {
+            let (mut tab, calls) = page_tab(2, move |step, call| {
+                let refused = json!({"id": call["id"], "error": {"message": "no"}});
+                (step == fails).then(|| if answers { vec![refused] } else { Vec::new() })
+            });
+            let problem = if answers {
+                format!("failed {sent}: Input.dispatchKeyEvent: no")
+            } else {
+                format!("timed out after 2s {sent}: {silent}")
+            };
+            let error = press(&mut tab, key).unwrap_err();
+            assert_eq!(error.message, format!("--press {shown}: {problem}"));
+            assert_eq!(steps(&all_calls(tab, calls)), all);
+        }
+        let (mut tab, calls) = page_tab(20, |_, _| None);
+        press(&mut tab, "Enter").unwrap();
+        assert_eq!(steps(&all_calls(tab, calls)), ["keyDown", "keyUp"]);
+    }
+
+    /// A tab for a drag between two elements; `special` as for `page_tab`.
+    fn drag_tab(
+        seconds: u64,
+        mut special: impl FnMut(&str, &Value) -> Option<Vec<Value>> + Send + 'static,
+    ) -> (Tab, JoinHandle<Vec<Value>>) {
+        page_tab(seconds, move |step, call| {
+            if step == "check" && call["params"].get("contextId").is_none() {
+                let points = json!({"points": [[10, 10], [100, 10]]});
+                return Some(vec![value(call, points)]);
+            }
+            special(step, call)
+        })
+    }
+
+    #[test]
+    fn a_drag_gets_one_release() {
+        let count = |calls: &[Value], wanted: &str| {
+            let found = calls.iter().filter(|call| step(call) == wanted);
+            found.count()
+        };
+        // Without an answer, the first release can still arrive.
+        let (mut tab, calls) = drag_tab(5, |step, _| (step == "mouseReleased").then(Vec::new));
+        let error = drag::run(&mut tab, "#a", "#b", (800, 600)).unwrap_err();
+        assert_eq!(
+            error.message,
+            "--drag #a #b: timed out after 5s during the drag (raise --timeout)"
+        );
+        let calls = all_calls(tab, calls);
+        assert_eq!(count(&calls, "mouseReleased"), 1);
+        assert_eq!(count(&calls, "Input.setInterceptDrags"), 2);
+
+        // With a dialog open, the page would ignore the release, so it waits.
+        let (mut tab, calls) = drag_tab(20, |step, call| match step {
+            "catch up" => Some(vec![opening("alert"), result(call, json!({}))]),
+            "answer" => Some(vec![closed(false), result(call, json!({}))]),
+            _ => None,
+        });
+        let error = drag::run(&mut tab, "#a", "#b", (800, 600)).unwrap_err();
+        assert_eq!(
+            error.message,
+            "--drag #a #b: the page opened a dialog (alert); \
+             it was dismissed and the mouse released"
+        );
+        let calls = all_calls(tab, calls);
+        let steps = steps(&calls);
+        let end = steps.len() - 3;
+        assert_eq!(steps[end..], ["catch up", "answer", "mouseReleased"]);
+        assert_eq!(count(&calls, "mouseReleased"), 1);
+
+        let (mut tab, calls) = drag_tab(20, |_, _| None);
+        drag::run(&mut tab, "#a", "#b", (800, 600)).unwrap();
+        assert_eq!(count(&all_calls(tab, calls), "mouseReleased"), 1);
+    }
+
+    #[test]
+    fn errors_name_the_action_also_before_its_first_check() {
+        type Action = fn(&mut Tab) -> Result<()>;
+        let click: Action = |tab| pointer::click(tab, "#a");
+        let hover: Action = |tab| pointer::hover(tab, "#a");
+        for (action, message) in [
+            (click, "--real-click #a: failed before the click was sent"),
+            (hover, "--hover #a: failed before its input was sent"),
+        ] {
+            let (mut tab, calls) = page_tab(20, |step, call| {
+                let refused = json!({"id": call["id"], "error": {"message": "no"}});
+                (step == "Page.bringToFront").then(|| vec![refused])
+            });
+            let error = action(&mut tab).unwrap_err();
+            assert_eq!(error.message, format!("{message}: Page.bringToFront: no"));
+            assert_eq!(error.reason, Some("browser"));
+            assert!(steps(&all_calls(tab, calls)).is_empty());
+        }
+    }
+
+    #[test]
+    fn clicks_that_open_something_native_are_refused() {
+        for (state, problem) in [
+            (
+                "native-list",
+                "a native list, which bykit cannot use (use --select)",
+            ),
+            ("file-input", "a file dialog, which bykit cannot use"),
+        ] {
+            let (mut tab, calls) = page_tab(20, move |step, call| {
+                (step == "check").then(|| vec![value(call, json!({ "state": state }))])
+            });
+            let error = pointer::click(&mut tab, "#a").unwrap_err();
+            assert_eq!(
+                error.message,
+                format!("--real-click #a: a click would open {problem}")
+            );
+            assert_eq!(error.reason, Some("refused"));
+            let steps = steps(&all_calls(tab, calls));
+            assert!(steps.iter().all(|step| step == "check"), "{steps:?}");
+        }
+    }
+
+    #[test]
+    fn errors_count_the_actions_before_them() {
+        let press = || Action::Press("7".into());
+        let click = || Action::Click("#SECRET".into());
+        for (actions, line) in [
+            (vec![click(), press()], ""),
+            (
+                vec![press(), click(), press()],
+                "\n1 of 3 actions completed before this error",
+            ),
+            // The output can fail, too.
+            (vec![press()], "\n1 of 1 action completed before this error"),
+        ] {
+            let pressed = !line.is_empty();
+            let (mut tab, calls) = page_tab(20, |step, call| match step {
+                "check" => Some(vec![json!({"id": call["id"], "error": {"message": "no"}})]),
+                "keyDown" => Some(vec![opening("alert"), result(call, json!({}))]),
+                "answer" => Some(vec![closed(false), result(call, json!({}))]),
+                _ => None,
+            });
+            let options = Options {
+                url: None,
+                size: (800, 600),
+                theme: None,
+                text: None,
+                html: None,
+                eval: None,
+                console: false,
+                actions: &actions,
+                wait_ms: 0,
+                wait_for: None,
+                timeout: Duration::from_secs(20),
+                tab: None,
+                tabs: false,
+                close_tab: None,
+                a11y: None,
+                network: false,
+                on_dialog: OnDialog::Dismiss,
+            };
+            let error = read(&mut tab, &options, None, "").unwrap_err();
+            let dialogs = if pressed {
+                "\n--- dialogs: 1 ---\nalert: dismissed"
+            } else {
+                ""
+            };
+            assert_eq!(
+                error.message,
+                format!("Runtime.evaluate: no{line}{dialogs}")
+            );
+            drop(tab);
+            calls.join().unwrap();
+        }
     }
 
     #[test]
@@ -3287,6 +4052,32 @@ mod tests {
         assert_eq!(is_new, [true, false, true, false, true, false]);
         let new = |call: &&Value| call["method"] == "Page.createIsolatedWorld";
         assert_eq!(calls.iter().filter(new).count(), 3);
+    }
+
+    /// The page is replaced after its world was made and before its first script ran. Then
+    /// the id of the world can mean one of page code.
+    #[test]
+    fn a_world_is_used_only_if_the_page_stayed_the_same() {
+        let mut pages = vec!["old", "new", "new", "new"].into_iter();
+        let (mut tab, calls) = page_tab(20, move |step, call| match step {
+            "Page.getFrameTree" => {
+                let frame = json!({"id": "F", "loaderId": pages.next().unwrap()});
+                Some(vec![result(call, json!({"frameTree": {"frame": frame}}))])
+            }
+            "check" | "commit" => Some(vec![value(call, json!({"state": "ok"}))]),
+            _ => None,
+        });
+        select(&mut tab, "#s", "b").unwrap();
+        let calls = all_calls(tab, calls);
+        assert_eq!(steps(&calls), ["check", "check", "commit"]);
+        // Each world has its own mark, and the commit asks for the last one.
+        let marks: Vec<&str> = calls
+            .iter()
+            .filter_map(|call| call["params"]["expression"].as_str())
+            .map(|script| script.split('\'').nth(1).unwrap())
+            .collect();
+        assert_ne!(marks[0], marks[1]);
+        assert_eq!(marks[1], marks[2]);
     }
 
     /// The error must not depend on when the last check runs: here, all checks are
@@ -3554,8 +4345,14 @@ mod tests {
                 "text": "Failed to load resource: 404", "url": "http://x/missing.css"}}}),
             json!({"method": "Page.frameNavigated", "params": {}}),
         ];
+        let lines = |events: &[Value], redact| -> Vec<String> {
+            let lines = events
+                .iter()
+                .filter_map(|event| console_line(event, redact));
+            lines.collect()
+        };
         assert_eq!(
-            console_lines(&events, false),
+            lines(&events, false),
             [
                 "error: boom 2 (app.js:12)",
                 "exception: TypeError: x is undefined (x:1)",
@@ -3566,10 +4363,7 @@ mod tests {
             json!({"method": "Runtime.consoleAPICalled", "params": {"type": "log",
             "args": [{"type": "string", "value": "y".repeat(1000)}]}}),
         ];
-        assert_eq!(
-            console_lines(&long, false)[0].chars().count(),
-            CONSOLE_CHARS + 1
-        );
+        assert_eq!(lines(&long, false)[0].chars().count(), CONSOLE_CHARS + 1);
         let secret = vec![
             json!({"method": "Runtime.consoleAPICalled", "params": {"type": "log",
             "args": [{"type": "string", "value": "got http://u:S@h/?t=S"}],
@@ -3579,10 +4373,63 @@ mod tests {
             "url": "http://h/a.css?t=S"}}}),
         ];
         assert_eq!(
-            console_lines(&secret, true),
+            lines(&secret, true),
             [
                 "log: got http://h/?t=… (app.js?t=…:5)",
                 "error: Failed to load resource: the server responded with a status of 404 (a.css?t=…)"
+            ]
+        );
+    }
+
+    #[test]
+    fn console_output_is_limited_and_says_so() {
+        let event = |kind: &str, text: String, time: usize| {
+            json!({"method": "Runtime.consoleAPICalled", "params": {"type": kind,
+                "timestamp": time, "args": [{"type": "string", "value": text}]}})
+        };
+        let mut console = Console::new(Some(1000.0), false);
+        assert_eq!(console.lines(), ["--- console: 0 ---"]);
+        let half = MAX_CONSOLE / 2;
+        for index in 0..MAX_CONSOLE + 10 {
+            // Messages from before this call are not counted.
+            console.event(&event("log", "old".into(), 999));
+            let kind = if index % 5 == 0 { "error" } else { "log" };
+            console.event(&event(kind, index.to_string(), 1000 + index));
+            if index + 1 == MAX_CONSOLE {
+                let lines = console.lines();
+                assert_eq!(lines.len(), 1 + MAX_CONSOLE);
+                assert_eq!(lines[0], format!("--- console: {MAX_CONSOLE} ---"));
+                assert_eq!(lines[1..3], ["error: 0", "log: 1"]);
+            }
+        }
+        let lines = console.lines();
+        assert_eq!(lines.len(), 1 + MAX_CONSOLE + 1);
+        assert_eq!(lines[0], format!("--- console: {} ---", MAX_CONSOLE + 10));
+        assert_eq!(lines[half], format!("log: {}", half - 1));
+        assert_eq!(
+            lines[half + 1],
+            "(10 messages left out here, 2 of them errors)"
+        );
+        assert_eq!(lines[half + 2], format!("error: {}", half + 10));
+        assert_eq!(lines.last().unwrap(), &format!("log: {}", MAX_CONSOLE + 9));
+
+        // A new page starts again, with the same limit for old messages.
+        console.clear();
+        console.event(&event("log", "old".into(), 999));
+        console.event(&event("log", "new".into(), 1000));
+        assert_eq!(console.lines(), ["--- console: 1 ---", "log: new"]);
+
+        // A long text can end anywhere, so no part of it is shown.
+        let mut console = Console::new(None, true);
+        let long = format!("http://u:SECRET{}@h/", "é".repeat(MAX_REDACTED));
+        let length = long.chars().count();
+        console.event(&event("log", long, 1));
+        console.event(&event("log", "http://u:SECRET@h/".into(), 1));
+        assert_eq!(
+            console.lines()[1..],
+            [
+                format!("log: ({length} characters, too long to redact)"),
+                "log: http://h/".into(),
             ]
         );
     }

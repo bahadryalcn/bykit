@@ -12,8 +12,11 @@ struct Sandbox {
 fn empty_file_diff_is_explicit() {
     let s = Sandbox::new();
     s.git(&["init"]);
+    s.git(&["config", "user.email", "test@example.invalid"]);
+    s.git(&["config", "user.name", "Test"]);
     s.write("same.txt", "same\n");
     s.git(&["add", "same.txt"]);
+    s.git(&["commit", "-qm", "initial"]);
     s.cmd()
         .args(["diff", "--file", "same.txt"])
         .assert()

@@ -15,7 +15,8 @@ script/heredoc.
 - Empty find results print `no matches` on stderr and exit 1, including files/count
   modes. Other empty results exit 0: replace `0 matches`, JSON missing-in
   `0 missing`, JSON keys `0 keys`, edit `0 files`, read `0 lines`, outline
-  `0 declarations`, file diff `no changes` (or `untracked file, no diff: PATH`).
+  `0 declarations` (a note can follow, see `read`), file diff `no changes` (or
+  `untracked file, no diff: PATH`).
 
 - Single static Rust binary, fast start (called thousands of times a day). Windows,
   macOS, Linux.
@@ -35,11 +36,12 @@ script/heredoc.
   and reject `--page` (see below).
 - Plain, compact text output by default; `--json` for machines (adds `page`, `pages`
   and, where known, `total`; `page` is `"all"` under `--all`; `partial` when a scan stopped early
-  or `find` skipped paths it could not read).
+  or `find` or `json --unused-in` skipped paths it could not read or broken ignore rules).
 - Exit codes: 0 ok, 1 command failed (e.g. check failed), 2 usage/input error
   (e.g. an edit anchor did not match). Never print a stack trace.
 - Never changes line endings or encoding of a file it did not otherwise touch; keeps the
-  existing line ending style (LF/CRLF) and BOM of each edited file.
+  existing line ending style (LF/CRLF) and BOM of each edited file. In a file with both
+  endings, every line keeps its own (see `edit`).
 - Writes are atomic (temp file + rename in the same directory).
 - Every parsed subcommand appends one line to the stats log (see `stats`). Argument parse
   errors are logged too (exit 2), with reason `usage_unknown_flag`, `usage_missing_arg`,
@@ -124,14 +126,33 @@ Apply many exact replacements across many files in one call. Input as JSON on st
   see the file as earlier edits left it. No anchor text, so no escaping to get wrong.
 - Append form: `{ "path", "append": "text" }` adds text at the end of the file,
   inserting a newline first when the file does not end with one.
-- `create` fails if the file exists unless `"overwrite": true`.
+- `create` fails if the file exists unless `"overwrite": true`. Missing parent directories
+  are created when the files are written, so not if the plan does not apply. If the write
+  fails, only the directories that this call created and that are empty are removed. A
+  broken link or a file in place of a directory is an error. On Unix, so is a `..` that
+  leads from a missing directory back to an existing one. A new file never replaces one that
+  another process creates meanwhile: the call fails instead (exit 1) and restores the
+  other files. This also goes for a broken link at that path, with or without
+  `overwrite`. The rollback leaves a new file that was changed or replaced since, and the
+  error names it. On a file system that has neither a rename that cannot replace a file
+  nor hard links, a new file is written under its final name at once. It still never
+  replaces another file, but a crash can leave it incomplete.
 - After writing, run the configured formatter on the touched files that match its
   extensions (if configured), then print one line per file: `path  +A -R lines`. The
   formatter gets an empty stdin. A process it leaves running does not hold up bykit or its
   caller (limits as for `run`).
-- Matching normalises nothing; the agent's `old` is compared against the file with its
-  own line endings converted to `\n` for comparison only, and the file's original style
-  is written back.
+- Matching normalises nothing except line endings: CRLF in the file and in the plan's
+  texts counts as `\n`, and the file's original style is written back.
+- In a file with both CRLF and LF, every line that no edit touches keeps its ending, also
+  next to equal lines. Context lines of a hunk count as untouched. Within the lines that
+  an edit touches, a line that stays the same keeps its ending. Where lines are replaced,
+  the first new line takes the ending of the first old one, and so on. Any other new line
+  takes the ending of the line above it, or at the top of the file that of the first line.
+  If no line ending is left to go by, the file gets CRLF. A `\r` before a CRLF stays on
+  untouched lines.
+- When the whole text is new (`create` with `overwrite`, JSON and JSONC writes, `init`, a
+  formatter's output), the old and new lines are compared. Equal lines keep their ending,
+  but where equal lines repeat, one can get the ending of another.
 
 #### Raw patch input
 
@@ -187,7 +208,8 @@ whole file content
 - `*** create PATH` creates a file whose content is the following lines verbatim (each
   ends with a newline; no prefix characters; `@@` lines are content) until the next
   `*** ` line. `*** append PATH` is the append form with the same content rules. Both
-  need a path. Create fails if the file exists, as with the JSON `create`.
+  need a path. Create works like the JSON `create`: it fails if the file exists and makes
+  missing directories.
 - Items apply in patch order and see earlier results; validation, all-or-nothing writing,
   line-ending and BOM preservation, formatting and the per-file summary are those of the
   JSON plan. A trailing `\r` on any patch line is ignored. An empty patch (no hunk,
@@ -199,7 +221,7 @@ Default is a dry run: print `N matches in M files` and the first matches per fil
 budget. `--apply` writes and prints the header `N matches in M files (applied)` plus one
 line per file, `path: COUNT`, without the replaced text. `--max N` refuses to apply above
 N matches (default 2000).
-Keeps line endings like `edit`.
+Keeps line endings like `edit`, also in a file with both kinds.
 
 ### `bykit find <pattern> [paths…]`
 Ripgrep-style search (respect `.gitignore`, `--glob`, `--type`, `-i`, `--regex`
@@ -220,27 +242,51 @@ final line says so and names `--chars N`. `replace` previews use the same window
   line is tested without its line break. If the pattern names `\r`, it is also tested with
   the `\r`, so `\r$` finds CRLF lines. A `\r` elsewhere in a line is not a line end. The
   `\r` of a line break is never shown.
-- Matching is line by line. A pattern in which every alternative needs a line break (`\n`,
-  `\x0A`, `\u{A}` or a raw one, outside classes; also with `-F`) is an input error (exit
-  2). Patterns that only allow one (`foo\s+bar`, `[^x]`, `foo\n?`, `foo|a\nb`) match
-  within a line. Not recognised: a class with only a line break (`[\n]`), patterns with
-  the `x` flag, and patterns such as `(?m)a$\s^b`.
+- Matching is line by line. A pattern that can match only text with a line break is an
+  input error (exit 2), however the break is written: `\n`, `\x0A`, `[\n]`, a raw one
+  (also with `-F`), with the `x` flag, or only through anchors, as in `(?m)a$\s^b`. For
+  this check, `^`, `$`, `\A` and `\z` count as line anchors, with or without the `m` flag;
+  with the `R` flag they are ignored. The regex parser decides what each part can match.
+  Patterns that only allow a break (`foo\s+bar`, `[^x]`, `foo\n?`, `foo|a\nb`) match
+  within a line, and one that can match nothing (`a^b`) gives `no matches`. Word
+  boundaries and upper repetition limits are not taken into account, so a few patterns
+  that need a break only because of them give `no matches`, too.
 - Invalid UTF-8 in a shown line appears as `�`.
 - A file that cannot be read or a directory that cannot be listed is skipped, and the
   result is `partial`: every page has a footer with `skipped 2 unreadable paths, e.g.
   a.txt: Permission denied (os error 13)` (the first one in path order), also with
   `--files`, `--count` and `--json`. Under `--all` this is the first line after the
   header, in parentheses. Without matches, `no matches` comes with the same note (exit 1).
-  A path argument that does not exist exits 2, and a walk error without
-  such a path (a broken ignore rule above a root) still fails the search. Other commands that list files (`replace`, `json --unused-in`) fail on the first
-  path they cannot list. `mv --refs` fails its search on that, on an unreadable file and
-  on a matching line that is not UTF-8.
+  A path argument that does not exist exits 2.
+- A broken rule in an ignore file above a search root is skipped in the same way; the
+  other rules still apply. The note is `skipped 1 broken ignore rule, e.g. ../.gitignore
+  line 3: error parsing glob …`, after the one about unreadable paths (` · ` between
+  them). Files that the rule was meant to ignore are then searched. Any other walk error
+  fails the search. Broken rules in an ignore file at or below a root are still skipped
+  without a note.
+- `json --unused-in` also goes on and reports both (see there). `replace` fails on the
+  first path it cannot list and on a broken rule above a root, and writes nothing. `mv
+  --refs` fails its search on those, on an unreadable file and on a matching line that is
+  not UTF-8.
 
 ### `bykit read <path> [--lines A:B | --symbol NAME | --outline]`
 - default: whole file if within budget, otherwise the outline plus first lines; the
   footer gives the total page count (`outline + first lines · 7 pages · full text: --page 1`).
-- `--outline`: declarations with line numbers (functions, classes, types, exports;
-  TS/JS/Rust/Python/Markdown headings at minimum, regex-based is fine). Members of a
+- `--outline`: declarations with line numbers (functions, classes, types, exports),
+  regex-based, for TS/JS, Rust, Python (`.py`, `.pyi`) and Markdown (headings). For Go, it
+  lists the top level and the lines in groups such as `const (`; a method belongs to its
+  receiver type (`Server.Start`), and a line in a group to its keyword (`const.Max`). For
+  Java, it lists the types, also those directly inside another one. A note is the first line of these two outlines:
+  `(top level only)` or `(types only)`. Every other file, including `.vue` and
+  `.svelte`, gets the general code patterns and the note
+  `(may be incomplete: no rules for this file type)`. If nothing is found, the note follows
+  `0 declarations`; a blank file has no note. The note is also in the outline of the default
+  view. It is part of the text, so it is on page 1 only and, with `--json`, in `output`.
+  Lines that start in a comment, a template literal or another string over several lines
+  are not declarations (TS/JS, Rust, Python, Go, Java). If brackets or quotes in the file do
+  not fit together, no line is hidden. From the first unclear place on, no more lines are:
+  JSX, or a `/` that could be a division or start a regular expression with quotes or
+  brackets in it. Members of a
   class, interface, TS `namespace`, Rust `impl`/`trait`/`mod` or Python class are listed
   indented under their container, two spaces per level at any depth, as `LINE: signature`
   trimmed and clipped to 110 characters: TS/JS methods, properties, getters/setters,
@@ -260,16 +306,29 @@ final line says so and names `--chars N`. `replace` previews use the same window
   still matches several declarations exits 2 listing up to eight as `LINE: selector`, where
   the selector is `Owner.name` when that is unique among them, else `Owner.name#N` or
   `name#N`. A container's block includes its members; an implementation's block starts at
-  its first overload signature. In languages with braces, the end comes from a scan of the
-  brackets that skips comments (nested ones in Rust), strings, Rust raw strings and
-  character literals, JS/TS template literals (not their `${}`) and regular expressions.
-  The block ends at a `;` outside brackets, or after the line that closes its `{}` block
-  (in JS/TS, also one that completes its `=`), unless that line or the next one shows that
-  it goes on (`|`, `.`, `=`, `{`, `as`, …). A JS/TS `/` starts a regular expression only
-  where a value has to follow; after `)` or `}` it is a division. When the brackets do not
-  fit together, JSX is outside brackets or a `<` outside them stays open (`a < b` without a
-  `;`), the block goes up to the next declaration at the same level, so it can show too much.
-  Quotes in JSX text can still end it too early.
+  its first overload signature. In TS/JS, Rust, Python, Go and Java, the block also has what
+  is directly above it: doc comments (`/** */`, Rust `///`, any Go comment), attributes,
+  annotations and decorators, also over several lines. A decorator must be at the indentation
+  of the declaration, with its other lines indented further or starting with a closing
+  bracket. Other line comments count only below one of these. A blank line outside a comment
+  or any other code ends the search, also code on the same line as an attribute. Line numbers
+  stay those of the file, and the outline shows the line of the declaration itself.
+  In Python, a block ends at the next line with the same or less indentation, except inside
+  brackets or a string, and except comments and closing brackets. In languages with braces, the
+  end comes from a scan of the brackets that skips comments (nested ones in Rust), strings,
+  JS/TS strings that go on after a `\` at the end of a line, Rust and Go raw strings, Java
+  text blocks, Rust character literals, JS/TS template literals (not their `${}`) and regular
+  expressions. The block ends at a `;` outside brackets, or after the line that closes its
+  `{}` block (in JS/TS, also one that completes its `=`; in Go, after any line outside
+  brackets), unless that line or the next one shows that it goes on (`|`, `.`, `=`, `{`,
+  `as`, …). A JS/TS `/` starts a regular expression only where a value has to follow. After
+  `)` or `}` it is a division, but without a space after it, it is unclear if it could also
+  start a regular expression with quotes or brackets in it (not after `}` in files that can
+  hold JSX). The block goes up to the next declaration at the same level, so it can show too
+  much, when a `/` is unclear, the brackets or strings do not fit together, JSX is outside
+  brackets or a `<` outside them stays open (`a < b` without a `;`; not in Go). It can still
+  end too early because of quotes in JSX text, other unrecognised regular expressions, and
+  strings over several lines in other languages (such as Kotlin or C#).
 - Markdown: `#` lines in fenced code blocks (`` ``` `` or `~~~`, closed or up to the end
   of the file) are not headings, in the outline and for the end of a section.
 - `--lines A:B`: that range with line numbers.
@@ -315,17 +374,21 @@ After a `run` or `check` child starts, `rawBytes` records the size of the shared
 log when bykit finishes waiting, if known. The file grows as the child writes, and a detached
 descendant can append more after the measurement. `outChars` still counts Unicode characters
 in bykit's printed output, including its footer, the final newline and any JSON wrapper.
-The counts use different units and include different content. The fixed `summaryKind` values
+The counts use different units and include different content, so subtracting them
+does not measure a saving. Counting characters in every raw log would require a
+read on paths that only use file metadata for the measurement. The fixed `summaryKind` values
 are `plain` (only the tail, or `--all`), `generic` (diagnostics selected by the general rules),
 `gh_logs`, `pytest`, `cargo_test`, `tsc`, `eslint`, `vitest`, `jest`, `go_test`,
 `npm_install`, `docker_build`, and `unavailable` (a size was known, but waiting for the
 command or processing its output failed). The runner name also covers its summary inside a script wrapper. Failures and
 timeouts can carry both fields. The kind can identify the tool, but it always comes from this
 list: it never holds arguments, paths, check names or text from the output. Records from before these fields still count in the existing totals.
-Text adds a measured call count, raw byte total, shown character total and counts by kind.
-JSON adds `runOutput` with `count`, `rawBytes`, `outChars` and a `kinds` map, once per
-measured command. The addition only includes records with both fields and is omitted when
-there are none. A kind from a newer writer is reported as `unknown`.
+Text adds a measured call count, log bytes at wait end, printed Unicode characters
+including footer, newline and JSON wrapper, and counts by kind. JSON adds
+`runOutput` with `count`, `rawBytes`, `outChars` and a `kinds` map, once per
+measured command. The addition only includes records with both fields and is omitted
+when there are none. Unrecognized non-null kinds, including non-string values,
+are reported as `unknown`. Missing or null kinds still count in the overall totals.
 
 `BYKIT_STATS` set to `off`, `0`, `false` or `no` (any case) disables logging for that process;
 any other value leaves it on.
@@ -344,7 +407,7 @@ The early stop on budget is gone; it is replaced by a 2-second scan deadline, ch
 between batches (the first batch always completes). `--all` has no deadline. If the
 deadline is hit, results and page count cover only what was scanned and the footer
 says `page 1/≥7 · <summary> · scan stopped after 2s, narrow the query` (JSON adds
-`"partial": true`). The `≥` also appears when unreadable paths were skipped. Tests shorten the deadline with `BYKIT_SCAN_DEADLINE_MS`; it is not
+`"partial": true`). The `≥` also appears when unreadable paths or broken ignore rules were skipped. Tests shorten the deadline with `BYKIT_SCAN_DEADLINE_MS`; it is not
 a user setting.
 
 Footer summary is `412 matches in 63 files` (`--files`: `63 files`). When there is more
@@ -357,7 +420,7 @@ covers output not shown on the requested page.
 
 ## Wave 2 commands
 
-### `bykit diff [paths…] [--staged | --base REV] [--file PATH]`
+### `bykit diff [paths…] [--staged] [--base REV] [--file PATH]`
 
 Uses Git CLI (30-second deadline for each invocation; no external diff/textconv).
 Default prints sorted tracked-change rows `path  XY  +A -R`, where `XY` is Git's
@@ -370,65 +433,122 @@ Works before the first commit. Conflicted files retain Git's status code.
 
 `--base REV` lists what changed since the merge base of REV and HEAD, up to and including
 the working tree: commits on this branch, staged and unstaged changes, and untracked files
-(counted, as always). Changes that only REV's side made do not appear. bykit does not run
-`git fetch`; in a partial clone, Git may still download missing objects.
+(counted, as always). With `--staged` it stops at the index: the merge base against the index,
+so unstaged edits and deletions that are only in the working tree are left out (conflicts, the
+untracked count and the status letters work as without `--staged`). Changes that only REV's side
+made do not appear. bykit does not run `git fetch`; in a partial clone, Git may still download
+missing objects.
 The first line names the merge base, `base: ID8 (merge base of REV and HEAD)` (the first 8
-characters of its ID); the rows then have the format of `--staged`, one status letter
+characters of its ID); with several merge bases it says so,
+`base: ID8 (merge base of REV and HEAD; the first of N merge bases)`. The rows then have the
+format of `--staged`, one status letter
 (`A`, `M`, `D`, `R`, `T`, or `U` for every conflicted file, also one that is the same as in
-the merge base), counts from the merge base to the working tree, and
+the merge base), counts from the merge base to the working tree (with `--staged`, to the
+index), and
 `old -> new` for a rename. Path arguments filter the rows and the untracked count. The
 `N changed files` summary and JSON (`output`, `page`, `pages`, `truncatedChars`) work as
 without `--base`; the base line is not a changed file. With `--file`, there is no base line:
-the output is the diff, or the answer, of the `--file` rules.
-- `--base` with `--staged` is a usage error (exit 2).
+the output is the diff, or the answer, of the `--file` rules, which can put a note about a
+rename first.
+- `--base` and `--staged` can be used together (they were a usage error before). Git compares
+  the merge base with the index (`git diff --cached ID`), for the list and for `--file`.
 - REV is resolved once, to the full ID of a commit (`git rev-parse --verify REV^{commit}`,
   so an annotated tag works and a branch, tag, ID or `HEAD~2` are fine); the diff gets only
-  that ID. If REV cannot be resolved, Git gets it again to find out why. A REV that starts with `-` is refused before Git runs, so it can
-  never be read as an option, and so is one with `..` in it (`A..B` and `A...B` are not
-  revisions). An empty REV is refused too.
+  that ID. If REV cannot be resolved, Git gets it again to find out why. A REV that starts with
+  `-` is refused before Git runs, so it can never be read as an option, and so is one with `..`
+  in it (`A..B` and `A...B` are not revisions). An empty REV is refused too.
+- `:/TEXT` (the newest commit whose message matches) works: it takes the rest of REV as its
+  text, so `^{commit}` is not added to it. `REV:PATH`, `:PATH` and `:N:PATH` name a file, a
+  folder or a submodule entry of a tree, never a commit: they are told apart by a colon outside
+  `{…}` (a colon inside braces, as in `HEAD@{yesterday 10:00}`, belongs to a date or a
+  pattern), `^{commit}` is not added to them (it would become a part of the path and could find
+  another file), and they end in `REV:PATH is not a commit`, or in `unknown or ambiguous
+  revision` if the path is not there.
 - If REV and HEAD have several merge bases (after merges that cross), the one that
-  `git merge-base REV HEAD` prints is used.
+  `git merge-base REV HEAD` prints is used. bykit asks for `git merge-base --all`, whose first
+  line is that same one, and the base line says how many there are (see above).
 - Errors, all exit 2 with one line: `--base REV: a revision cannot start with '-'`,
   `--base REV: give one revision, not a range`, `--base needs a revision`,
-  `unknown or ambiguous revision: REV`, `REV is not a commit` (a blob, a tree, or a tag of
-  one; a full ID that is not here is unknown), `no common ancestor of REV and HEAD`, and `HEAD has no commits yet`. The
-  error about the common ancestor adds ` (shallow clone: the common history may be missing)`
-  only if Git says that the repository is shallow (`git rev-parse --is-shallow-repository`
-  prints `true`). Outside a Git repository the error is the usual one (exit 1).
+  `unknown or ambiguous revision: REV`, `ambiguous short ID: REV matches N objects`,
+  `REV is not a commit` (a blob, a tree, a path in a tree, or a tag of one; a full ID that is
+  not here is unknown), `no common ancestor of REV and HEAD`, and `HEAD has no commits yet`.
+  A REV of 4 to 39 hexadecimal digits that `git rev-parse --disambiguate=REV` finds several
+  objects for gets the ambiguous-ID error; that option does not depend on the language or
+  version of Git's messages, and the count is of objects of any kind, so two blobs count too.
+  Any other REV that cannot be resolved stays `unknown or ambiguous revision`, because Git
+  words these cases only in text. "No common ancestor" is the exit code 1 of `git merge-base`,
+  not its text, so a warning on Git's error stream cannot hide it; any other exit code is a
+  Git failure and is reported as one, except that bykit then looks if HEAD has no commits or
+  if the ID is no commit. The error about the common ancestor adds
+  ` (shallow clone: the common history may be missing)` only if Git says that the repository
+  is shallow (`git rev-parse --is-shallow-repository` prints `true`). Outside a Git repository
+  the error is the usual one (exit 1).
 - Git processes: 4 for the list. The status runs at the same time as the other three, which
-  run one after the other: REV, the merge base and the changes. `--file` needs the first two
-  of these and its diffs. Without `--base` nothing is added. An error that needs to
-  find out its cause (an unknown REV, a HEAD without commits) runs up to 4 more.
+  run one after the other: REV, the merge base (`merge-base --all`) and the changes. `--file`
+  needs the first two of these and its diffs. Without `--base` nothing is added. An error that
+  needs to find out its cause (an unknown REV, a HEAD without commits, a short ID, a path in
+  REV) runs up to 5 more.
 
 `--file PATH` instead prints that tracked file's unified working-tree diff, or index
 diff with `--staged`, within the shared budget. This mode selects PATH exclusively;
 positional path filters are ignored.
 - PATH starts at the current directory. If Git knows nothing there (no tracked or untracked
-  file, no staged deletion) and it is not a directory, PATH starts at the repository root, so
+  file, nothing staged) and it is not a directory, PATH starts at the repository root, so
   every path in the list works from any directory. When both exist, the current directory
-  wins; if the one at the root has changes, a first line says so: `note: PATH was read from
+  wins; if the one at the root has changes (unstaged, or staged when there is nothing
+  unstaged), a first line says so: `note: PATH was read from
   the current directory; PATH at the repository root has changes (run there to see them)`.
-  Next to a diff, a staged deletion at the root is not looked up without `--staged`.
-  `./PATH`, paths with `..` and absolute paths never start at the root.
+  Next to an unstaged diff, staged changes at the root are not looked up without `--staged`.
+  `./PATH`, paths with `..` and absolute paths never start at the root. The root is the
+  current directory itself if it holds a repository: a `.git` folder with `HEAD`, `objects` and
+  `refs`, or a `.git` file `gitdir: PATH` whose folder has a `HEAD` (a worktree or a submodule),
+  and `GIT_DIR` and `GIT_WORK_TREE` are not set. An empty or old `.git` that Git skips does not
+  count, so the paths from the root keep working below it.
 - PATH is a plain name, so `[`, `*` and `:` mean themselves. Only if no file has that name and
   it starts with `:` or contains `*`, `?` or `[` is it a Git pathspec from the current directory.
-- A file that is deleted in the index shows that deletion, also without `--staged`. A tracked
-  file without other changes, or any directory without changes, prints `no changes`. An untracked
-  or ignored file prints `untracked file, no diff: PATH`. All three exit 0. A file Git does
+- A whole row of the list, `old -> new`, is accepted as PATH, but only if no file or folder has
+  that name (a file with that exact name comes first). Both names are read from the repository
+  root, as the list prints them, whatever the current directory is, and the output is the
+  diff of the two together, which shows the rename if Git finds one (the row does not have
+  to be in the list): `git diff -M HEAD` for both
+  (changes in the working tree included, as the counts of the row are), the index with
+  `--staged`, the merge base with `--base`. A name that holds ` -> ` itself is not split,
+  and neither name can be empty. A row without a diff is an unknown file.
+- Without `--staged`, the diff is the working tree against the index. If it is empty and
+  something is staged for PATH, the staged diff is shown, with no line before it. This holds for a
+  file, a folder, and a deletion, and is the text that `--staged` prints. It is the change
+  against HEAD, except for a file that was only removed from the index (`git rm --cached`) and
+  is still on disk: that shows its staged deletion. A file that has
+  unstaged changes shows only those, as `git diff` does.
+  A tracked file without changes, or any directory without changes, prints `no changes`. An
+  untracked or ignored file prints `untracked file, no diff: PATH`. All exit 0. A file Git does
   not know exits 2 (`file not found in this Git repository: PATH`); if it is on disk, the
   error says to check upper and lower case, or to run bykit in its submodule.
-- With `--base REV`, the diff is the merge base against the working tree, so it also holds a
-  deletion that is only in the index, which is not looked up. A file that the diff does not
-  show is "known" as before (tracked, untracked or ignored, or a directory), or when a
-  commit between the merge base and HEAD touched it, so a file that was added and deleted
-  again on this branch prints `no changes` (one or two more `git rev-list`, only for a path
-  that is otherwise unknown). A file that exists only on REV's side is unknown: exit 2. The note
-  and the lookup from the repository root work as without `--base`. The diff of a path
-  alone does not pair a renamed file with its old name (as with `--staged`), so a renamed
-  file shows as a new file; the list shows the rename.
+- With `--base REV`, the diff is the merge base against the working tree (against the index
+  with `--staged`), so it also holds a deletion that is only in the index, which is not looked
+  up. A file that the diff does not show is "known" as before (tracked, untracked or ignored,
+  or a directory), or when a commit between the merge base and HEAD touched it, so a file that
+  was added and deleted again on this branch prints `no changes` (one or two more `git
+  rev-list`, only for a path that is otherwise unknown). A file that exists only on REV's side
+  is unknown: exit 2. The note and the lookup from the repository root work as without
+  `--base`.
+- With `--base REV`, a file that is new compared with the merge base but is a rename of
+  another file shows as the rename: a first line `note: renamed from OLD since the base ID8
+  (merge base of REV and HEAD)`, then the diff with `rename from` and `rename to`. The old name
+  is looked up only for such a file (one `git diff --raw --find-renames` of the whole tree and
+  one diff of both names). The first line is not part of the patch: `git apply` and `patch`
+  skip it, as they do the `note:` above. A copy is not looked for, a rename below Git's
+  similarity limit (or one that Git skips because there are too many files) stays a new
+  file, as does one when Git names files with quotes or other prefixes (`diff.noprefix`,
+  `diff.mnemonicPrefix`) than `a/` and `b/`, and a folder or a type change is never changed.
+  The old name alone shows its deletion.
 - Files in the diff are always named from the root (`diff.relative` is ignored). At the root, a
-  changed file takes one Git process. Below it, a second diff, of the path from the root, runs
-  concurrently (not for `./PATH`, `..` or absolute paths). Other lookups need an empty diff.
+  changed file takes one Git process; a file without an unstaged diff takes up to 3 (the diff,
+  what is staged, what Git knows). Below it, a second diff, of the path from the root, runs
+  concurrently (not for `./PATH`, `..` or absolute paths); one more process tells if anything
+  is staged at either place, and the lookups of what is staged run only if it is: an unknown
+  path takes 5 processes instead of 6 (and `--staged` or `--base` skip the staged lookup).
+  Other lookups need an empty diff.
 
 No changes is success; outside Git or Git/deadline failure exits 1. Paths are decoded
 lossily as UTF-8; Git's NUL-delimited records preserve spaces, tabs and rename fields.
@@ -470,6 +590,13 @@ Missing paths, malformed paths, invalid data and wrong container types exit 2. A
 error names the failing segment and what is there (`path not found: no key "biuld" in
 scripts; keys: build, test (+4 more)`, `items has 3 elements, no [7]`, `name is a string, not
 an object`; up to 8 keys in document order).
+
+TOML that is nested more than 100 levels deep is invalid data (exit 2, `TOML is nested
+more than 100 levels deep`), also when an edit would make it so. Arrays, inline tables and
+keys that are open at the same time count, with each part of a dotted key. Each key of a
+table header counts twice, as it can stand for an array of tables. Strings and comments do
+not count. The parser's own limits (fewer than 80 nested brackets, or parts in one key)
+come first where they are lower. TOML is read and edited on a thread with a 32 MiB stack.
 
 - `--keys`: immediate object keys in document order (JSON/JSONC), or array indices,
   at the optional query. Scalars fail. YAML/TOML parser ordering is not guaranteed.
@@ -522,7 +649,13 @@ an object`; up to 8 keys in document order).
   respects ignore files like `find`, skips binary files and every file in FILE's own
   directory (other locales hold the same keys). Output: `N of M keys unused in F files (only
   quoted literals count; keys built at runtime show as unused)`, then one key per line in
-  document order. It cannot combine with the other json modes.
+  document order. It cannot combine with the other json modes. When a file could not be
+  read, a directory could not be listed or an ignore rule above a path is broken, the
+  list is incomplete, because keys may be used there. The walk goes on, but the result is
+  `partial`, the exit code is 1 and everything goes to stderr, so a script that deletes
+  the listed keys gets none. The first line (after the size line of `--all`) is then
+  `incomplete, keys may be used in what was skipped (NOTE)`, with the notes of `find`.
+  Files that are skipped on purpose are not reported.
 - `--delete path`: remove existing object key or array element (later indices shift).
   Root mutation/deletion is rejected. Mutations and `--missing-in` cannot combine
   with queries/`--keys`, or with each other.
@@ -540,7 +673,7 @@ and TOML dates. Otherwise, or when an edit is unclear, exit 2 with
 `cannot edit FILE safely: <reason>; nothing written` (stats reason `refused`). Setting a
 value that is already there writes nothing, except for YAML text that needs quotes (below).
 Files with a bare CR, or with both CRLF and
-LF, are refused. Deleting takes the lines from the key, `-` or `[header]` to the end of
+LF, are still refused. Deleting takes the lines from the key, `-` or `[header]` to the end of
 the value (for a TOML table, the last value of each of its sections), with the comments
 on and between them. Comments and blank lines above and below stay. A new key goes right
 after the last value, before any comment below it. A TOML table without values gets it
@@ -590,8 +723,8 @@ below its header, and a TOML root without values above the first header's commen
   parent disappear; deleting from inline tables with dotted keys; unclear comments (right
   below a deleted section, or beside a deleted element that shares its line).
 
-### `bykit check [name] [--timeout SECONDS]`
-### `bykit run [--timeout SECONDS] -- command [args…]`
+### `bykit check [name] [--timeout SECONDS] [--grace SECONDS]`
+### `bykit run [--timeout SECONDS] [--grace SECONDS] -- command [args…]`
 
 `check` runs the named `checks` command array from merged `bykit.json`, default
 `changed`. Arbitrary check names are accepted; unknown names or empty commands exit
@@ -600,19 +733,43 @@ b`; the first 20, then `and N more`), or says that no checks are configured. Run
 `run` executes its argument vector directly (no implicit shell); shell syntax requires
 an explicit shell command. Windows PATH resolution supports `.exe/.com/.cmd/.bat`.
 
-Deadline defaults to 300 positive integer seconds; `--timeout` overrides it. Timeout
-kills the command tree (Windows taskkill; Unix process group) and exits 124. After
-`exit: 124 (deadline exceeded)` one more line follows: `timed out after Ns and was killed;
-raise with --timeout N, or start long-running servers in the background and use bykit wait
-PORT`. Both the notice and that line appear only when bykit killed the command at its
-deadline; a command that exits 124 by itself shows a plain `exit: 124`. Normal
-exit codes pass through; signal-only termination maps to 1. Spawn failures exit 1.
+The deadline defaults to 300 seconds. `--timeout` takes a positive integer in seconds.
+At the deadline, Unix sends SIGKILL to the command's process group by default.
+`--grace SECONDS` (1–60, Unix only) sends SIGTERM, then gives the group that long
+before sending SIGKILL to the remaining group. It always waits that long, even if the
+command ends sooner. Windows rejects `--grace` (exit 2). On Windows, bykit stops the
+command and its children like a browser of `page` (no `taskkill`). If that fails, it
+tries to stop the direct child and reports `processes may still be running`. It cannot
+find a process whose own parent has already ended.
+Both platforms exit 124 for a deadline and print
+`exit: 124 (deadline exceeded)` with a hint to raise `--timeout` or use
+`bykit wait PORT` for a background server. A command that exits 124 on its own
+prints plain `exit: 124`. Normal exit codes pass through. On Unix a signal
+produces `exit: N (signal S)`, with N equal to 128 + S. Spawn failures exit 1.
 
-Full stdout/stderr share a unique `run-*.log` in `%LOCALAPPDATA%/bykit/logs` on
-Windows, `$XDG_STATE_HOME/bykit/logs` when set elsewhere, otherwise OS temp/bykit/logs.
-Logs remain after completion and failures; no automatic rotation. Streams may
-interleave, as with a shared shell redirect. Git's internal captures use separate
-temporary stdout/stderr files so warnings never become status records.
+Full stdout/stderr share a persistent `run-*.log` in `%LOCALAPPDATA%/bykit/logs`
+on Windows (OS temp/bykit/logs if unset), or in `$XDG_STATE_HOME/bykit/logs` for
+an absolute XDG state path on Unix. Otherwise, Unix uses a private
+`~/.local/state/bykit/logs` directory, or `bykit-UID/logs` under OS temp if that one
+cannot be used. It skips a HOME, `.local` or `.local/state` that belongs to another
+user or that everyone can write to. It does not check the directories above HOME, or
+the temp directory itself. Bykit removes group and other write access from the `bykit` or
+`bykit-UID` directory, and all group and other access from `logs`. It uses neither
+through a link, nor if they belong to another user or cannot be written to. If no
+directory can be used, it fails before it starts the command. Bykit creates the log
+before it starts the command, so stopping bykit can still leave a log there. The
+child can outlive bykit and keep writing to it. Streams may interleave, as with a
+shared shell redirect. UTF-16 with a byte-order mark is decoded for display
+including `--all`. The log retains its original bytes. Git's internal captures
+use separate temporary stdout/stderr files so warnings never become status records.
+
+Logs are kept by default. To prune eligible logs older than N days at the start
+of a run or check, set `BYKIT_RUN_LOG_MAX_AGE_DAYS=N` to a positive integer.
+Pruning checks the modification time and only considers regular files named
+`run-kept-<six alphanumerics>.log` directly in the log directory. Files with open
+inherited redirects, links, legacy log names and files that cannot be checked
+safely are skipped. Windows requires an absolute LOCALAPPDATA path to prune.
+Deletion is best effort.
 
 When the command exits, bykit exits too, even if the command left a process running. That
 process keeps writing to the log, but not to bykit's own output, so the caller's pipe closes
@@ -847,10 +1004,15 @@ other than the default, ESLint formatters other than `stylish`, docker builds an
 installs run inside scripts, the legacy docker builder, compose and bake.
 
 For a direct `gh run view ID --log-failed` or `gh run view ID --log`, bykit also looks for
-lines with a job, a tab, a step, a tab, then a timestamp and the step's output. A matching
-log uses the general diagnostic selection on the step output and groups it under compact
-job and step headings. A leading BOM and terminal escapes stay out of the diagnostics.
-`##[error]` is a strong hit. Group markers can appear as context. A line without a timestamp
+lines with a job, a tab, a step, a tab, then a timestamp and the step's output.
+The detector accepts `=true` on either log flag, a repository option such as
+`gh run -R OWNER/REPO view ID --log`, and `gh.exe` or `gh.cmd` on Windows.
+A matching log uses the general diagnostic selection on the step output and groups it
+under compact job and step headings. Shortened names include a fingerprint of
+the full name. A leading BOM and terminal escapes stay out of the diagnostics.
+`##[error]` is a strong hit. A group title that states a failure is a strong hit.
+Command titles starting with `Run ` and other group markers can appear as context.
+A line without a timestamp
 stays with the job and step of the line before it if it names the same ones, like the later
 lines of a message. Any other line uses the general rules and has no job or step; after a
 job's section, such lines get the heading `(no job or step):`. Context and folded hits stay within
@@ -891,9 +1053,10 @@ as context, shows its last non-blank state. A shown line has at most 300 charact
 start, or, when the first strong hit (else the first weak one) ends after character 300, a
 window around that hit, with `…` for the text left out on either side. One window is shown
 per line or state. In a line or state of more than 300 characters, a zero count or a phrase
-like "error handling" clears only its own words, not the whole line. Of a line over 32 KiB
-(with its line end), only the first and last 16 KiB are checked; a failure between them is
-only in the log, and the output does not say so.
+like "error handling" clears only its own words. Long lines are sampled with bounded
+memory, keeping the first 16 KiB and the last 16 KiB plus up to 1 KiB of lookbehind
+for terminal escapes. The selection warns that long lines can contain unchecked
+text or additional hits and when the diagnostic block limit omits hits.
 
 The last eight lines of output (each clipped to
 200 chars, trailing blank lines dropped) are always shown as they are, with escapes and
@@ -901,10 +1064,15 @@ carriage returns. A hit in them that their visible part lacks is added to the di
 above, without context, and folds like any other hit; hits they show are not counted. The
 last lines come after `… last lines:` when diagnostics precede them, so a runner's final summary survives a full budget; diagnostics
 use the budget left after them. Output ends with `log: PATH` and `exit: N`
-(plus the deadline notice when bykit killed the command). Failure summaries use stderr; success uses stdout.
-The shared budget/JSON wrapper applies; log path and exit status take precedence
-when even mandatory metadata cannot fit, like the shared truncation footer.
-Clipped diagnostics say `… more (see full log)`; log contents never enter stats.
+(plus the deadline hint when a deadline is exceeded). Failure summaries use stderr
+and success uses stdout. The budget counts the encoded output, including JSON escapes
+and the final newline. When clipping is needed, bykit keeps the footer and takes the
+last rows first, preserving the totals and last lines that fit. The deadline hint can
+be dropped to fit the log path and exit status. If those two lines cannot fit, bykit
+keeps just the exit line when possible. Smaller budgets get an ellipsis or empty
+plain output, or valid JSON `{}` or `0`. JSON uses a minimum effective budget of
+one character and omits the newline when the budget is one. Clipped output adds
+`… more (see full log)` or `…` when room permits. Log contents never enter stats.
 `run`/`check` never page and reject `--page` (exit 2). With `--all` the whole captured
 output replaces the selection above (header line `~N chars` first, still ending with
 `log:` and `exit:`).
@@ -912,18 +1080,33 @@ output replaces the selection above (header line `~N chars` first, still ending 
 ## Wave 3 commands
 
 ### `bykit sql DATABASE [query] [--schema]`
-Read-only SQLite (bundled; no `sqlite3` install needed). The database opens read-only,
-a statement SQLite reports as able to write is refused before it runs (exit 2), one
-statement per call, and each query stops after 5 s with a "narrow it" error (exit 1).
+Read-only SQLite (bundled, no `sqlite3` install needed). The main database opens
+read-only. SQLite can still create an empty `-wal` file and create, rebuild or
+update the `-shm` WAL index when the filesystem permits it. SQLite also applies
+its normal close-time WAL cleanup if it can take an exclusive lock and the
+checkpoint succeeds. This can remove the sidecars. On a read-only filesystem a
+WAL query can fail if SQLite cannot use or initialize the sidecars. bykit uses
+normal SQLite locking for live databases.
+
+A statement SQLite reports as able to write is refused before it runs (exit 2).
+Each call takes one statement. Whitespace, comments and empty semicolons can
+follow its final `;`. An unfinished block comment after it or another statement
+gives exit 2. Each query stops after 5 s with a "narrow it" error (exit 1).
 A missing table lists the database's tables (`; tables: a, b`, up to 12, `(+N more)`); a
 missing column lists the columns of the tables named after FROM/JOIN, or `; see --schema`
 when none resolve. The write refusal reads `read-only: the statement could change the
 database (bykit sql never writes)`.
 - no query: `N tables and views`, then `name  R rows` (`1 row`) per table/view; a table
   too slow to count shows `rows not counted (too slow)` instead of failing the listing.
-- `--schema [table]`: CREATE statements, one per line.
+- `--schema [table]`: CREATE statements, one per line in name and type order. A
+  named table includes its explicit indexes and triggers. A named view still
+  shows its CREATE statement and any triggers it owns.
 - query: `col | col` header, rows (cells clipped to 200 chars, newlines flattened,
-  `NULL`, `<blob N bytes>`), then `R rows`. Pages like every command.
+  `NULL`, `<blob N bytes>`), then `R rows`. Pages like every command. Before paging,
+  a result is limited to 16 MiB of buffered row data and 250,000 buffered lines.
+  SQLite values and encoded rows have a 64 MiB limit. Exceeding a limit exits 1
+  with an error and no partial result. These limits also apply to `--all` and
+  `--json`. SQLite can use its own working memory while running the query.
 
 ### `bykit shot IMAGE.png [--compare OTHER.png [--out diff.png] [--tolerance 8] | --crop x,y,w,h --out OUT.png]`
 PNG only (screenshots). Plain: `W×H px`, the four main colors with shares (antialiasing
@@ -933,7 +1116,11 @@ more is one color (blank capture; a small solid crop is expected). `--compare`:
 main colors of the changed pixels before → after; `--out` writes a diff image (changes
 red, the rest dimmed). `--crop x,y,width,height` (not x1,y1,x2,y2) writes the region to
 `--out` and echoes the box; a region that is empty or not completely inside the image, however
-large its numbers, exits 2. Writes are atomic.
+large its numbers, exits 2. Writes are atomic. An image may have at most 268,435,456 pixels
+(16,384 × 16,384, the largest `--size`). This is checked with the size in its header, before
+memory is used for its pixels: `PATH: PNG too large: W×H px, at most 268435456 pixels`
+(exit 2). An image of that size takes 1 GiB of memory, and up to about twice as much while
+it is read. `--compare` reads two.
 
 #### `bykit shot URL --out a.png [--size 1280x900[,800x900]] [--theme light|dark[,…]] [--selector CSS] [--wait MS] [--wait-for CSS] [--full-page] [--reduced-motion] [--timeout 30]`
 URL is `http://`, `https://` or `file://`; `--compare` and `--crop` are refused. Runs the
@@ -959,13 +1146,26 @@ navigate, wait for `load`, then `--wait-for` (polled until it matches), then `--
 the content size; neither: the viewport. Beyond the graphics texture limit (usually 16,384
 px) Chromium repeats the start of the page, so a clip longer than 8,192 px on a side is
 captured in pieces of at most that size, one after another, and joined. A page that changes
-between the pieces can show a seam. Files: one per theme × size, in that order;
+between the pieces can show a seam. A clip of more than 268,435,456 pixels is refused before
+its first piece is taken (exit 1): `a capture of W×H px is too large (at most 268435456
+pixels): capture a smaller part with --selector`. Files: one per theme × size, in that order;
 `--out a.png` gives `a.png` for one combination, else `a[-theme][-width].png` (theme part
 only with 2+ themes, size part only with 2+ sizes; `-WxH` if two sizes share a width),
 e.g. `a-dark-1280.png`. Output: one line per file, `path: W×H px`, plus
 `· CSS at x X, y Y, W×H` (page CSS pixels) with `--selector`. Errors: no browser (exit 2),
 `cannot load URL: <net error>`, `selector not found: CSS`, element with no size,
-invalid `--size`/`--theme`/selector (exit 2).
+invalid `--size`/`--theme`/selector (exit 2). If `--wait-for` runs out of time, the error
+names its selector: `timed out after Ns while waiting for CSS`, followed by ` (raise
+--timeout)`, `: the page did not answer (raise --timeout)` if it never did, or `: a dialog
+(alert) blocks the page`.
+
+For `shot URL`, `page` and sessions, `--timeout` and `--wait` can have any value that the
+option accepts. Times of more than about ten years count as ten years. Sending a message to
+the browser is limited by the deadline, or by the cleanup's own limit, but gets at least 50 ms.
+After that: `timed out after Ns while sending to the browser (raise --timeout)`. The browser
+can have received a part of that message, so nothing more is sent on this connection.
+Everything after it fails with `browser connection lost: an earlier message was not sent
+completely`, including cleanup calls. A one-shot browser is still stopped.
 
 ## Wave 4 commands
 
@@ -981,7 +1181,12 @@ order (`--click`: polled until the first match exists, then `scrollIntoView`, fo
 - `--- console: N ---` and one line per `Runtime.consoleAPICalled` (`type: args`),
   `Runtime.exceptionThrown` (`exception: first line of the description`) and
   `Log.entryAdded` (`level: text`), each with ` (file:line)` when known, newlines
-  flattened, clipped to 400 characters; the browser's own `favicon.ico` request is skipped;
+  flattened, clipped to 400 characters; the browser's own `favicon.ico` request is skipped.
+  N counts all of them, but only the first 2,500 and the last 2,500 lines are kept, with
+  `(N messages left out here, E of them errors)` between them. Errors are lines of the types
+  `error`, `exception` and `assert`. With `--network`, a message of more than 64 KiB becomes
+  `(N characters, too long to redact)`. Each message becomes a line when it arrives, and
+  browser events that bykit does not need are not kept;
 - `--- network: N requests, F failed ---` and its rows (see `--network`);
 - `--- eval ---` and the `Runtime.evaluate` result (`returnByValue`, `awaitPromise`):
   strings raw, `undefined`, other values compact JSON, unserializable ones by description;
@@ -991,8 +1196,13 @@ order (`--click`: polled until the first match exists, then `scrollIntoView`, fo
 Without `--text`, `--html`, `--eval`, `--console`, `--a11y` and `--network`, `--text` is
 implied. Errors: not a URL, an invalid selector (also for `--a11y` and every action),
 `--text`/`--html`/`--a11y` matching nothing (exit 2); `--click CSS: no element matched within
-Ns`, other action errors, `page script failed: …`, cannot load URL, timed out (exit 1). If
-dialogs opened, the dialogs section follows the error message.
+Ns`, other action errors, `page script failed: …`, cannot load URL, timed out (exit 1).
+`--wait-for` names its selector when time runs out, as for `shot URL`. If actions were
+completed before the error, the line below its message says how many, without their
+selectors or values: `1 of 3 actions completed before this error` (`1 of 1 action …`). This
+covers failures in a later action, in the waits and in the output. The failed action is not
+counted, even if it can still take effect. If dialogs opened, the dialogs section comes next.
+The first line is always the error, which `stats` uses.
 
 #### Page actions: `--click CSS`, `--real-click CSS`, `--hover CSS`, `--fill CSS=TEXT`, `--select CSS=VALUE`, `--press KEY`, `--drag FROM TO` (all repeatable)
 Actions run in the order they appear on the command line, mixed freely (`--fill '#q=bykit'
@@ -1000,6 +1210,19 @@ Actions run in the order they appear on the command line, mixed freely (`--fill 
 current page) and before `--wait-for` and `--wait`. Each action first waits, like
 `--click`, until its selector matches (`--press` needs none) within `--timeout`.
 - Clicking also focuses the element.
+- `--click` and `--fill` first check that the element exists, which changes nothing, and then
+  send the script that acts on it. That script is sent again only if it answers that the
+  element is gone, as then it changed nothing. Errors (exit 1), each after `--click CSS: `
+  or `--fill CSS: `:
+  - `no element matched within Ns`: the last answer was that nothing matches.
+  - `timed out after Ns: the page did not answer (raise --timeout)`: no check was answered,
+    or a dialog opened during the last one. Nothing was changed.
+  - `timed out after Ns before the click was sent (raise --timeout)` (`before the change was
+    sent` for `--fill`): nothing was changed.
+  - `timed out after Ns after its script was sent, which can still take effect: the page did
+    not answer (raise --timeout)`: for example, because of a slow handler. `failed after its
+    script was sent, which can still take effect: …` means that the browser answered with an
+    error, for example because the page was replaced.
 - `--fill CSS=TEXT`: split at the first `=` outside `[...]` and quotes, so
   `--fill '[name="q"]=a=b'` fills `[name="q"]` with `a=b`; no such `=` exits 2. The first
   match is scrolled into view and focused; for `input`
@@ -1013,13 +1236,25 @@ current page) and before `--wait-for` and `--wait`. Each action first waits, lik
   `ArrowUp`, `ArrowDown`, `ArrowLeft`, `ArrowRight`, `Home`, `End`, `PageUp`, `PageDown`;
   anything else exits 2 listing the names. A single character is also sent as text
   (`char` event) so it types. 50 ms for handlers after each press, as after a click.
+  If `keyDown` was sent, even if only in part or without a reply, one `keyUp` follows, also
+  after the deadline. It is never sent twice. `char` is sent only if `keyDown` worked. If it
+  did not, bykit first waits up to 0.5 s for open dialogs to close, as the page ignores input
+  while one is open. Errors begin with `--press KEY: ` and say how far it got, as for
+  `--real-click`: `before its input was sent` or `after its input was sent, which can still
+  take effect`. A single character is shown as `(one character)`, as it can be part of a
+  password. If the connection is lost, the `keyUp` cannot be sent.
 - `--real-click CSS` and `--hover CSS` send real (trusted) mouse input to the first match.
   `--click` is still a scripted click. The tab is brought to the front. The element is
   scrolled into view, and the mouse moves to the middle of its visible part. A hover moves it
   once and leaves it there. Both then wait 50 ms, as after a click.
   - Before the mouse moves, the element must be at the same place in two checks about 50 ms
     apart, and the topmost element at that point must be the element or something inside it.
-    This looks into open shadow roots.
+    This looks into open shadow roots, each inside the one before, so it always ends. It
+    cannot look into closed ones: whatever is inside counts as their host. That also applies
+    to disabled controls, native lists and file inputs in there. Form fields and other
+    elements that are named like DOM properties, such as `parentNode` or `matches`, do not
+    affect these checks. All of this also applies to `--drag`, except for the checks of
+    controls.
   - A click waits for the reply to the move and another 50 ms, then checks that the mouse
     still reaches the element, as handlers of the move can cover or move it. If the element
     has moved away, the mouse follows it, with the same two checks before each move, until
@@ -1034,6 +1269,15 @@ current page) and before `--wait-for` and `--wait`. Each action first waits, lik
     `button`, `details`, `embed`, `iframe`, `img[usemap]`, `input`, `label`, `select`,
     `textarea` or `video[controls]`. This also applies to a label named by CSS: if such
     content is at its middle, the label counts as covered by it.
+  - A click that would open a native list or a file dialog is refused, also if it would do so
+    through a label. These are not part of the page, so bykit cannot use them. This means a
+    `<input type=file>`, and a `<select>` without `multiple`, with a `size` of at most 1 and
+    without `appearance: base-select`. It is checked before the mouse moves and again before
+    the press. If it still applies after one second: `a click would open a native list, which
+    bykit cannot use (use --select)` or `a click would open a file dialog, which bykit cannot
+    use` (exit 1). Nothing is pressed. Disabled controls are not refused for this reason, and
+    hovers never are. If the page's own code opens a list or a file dialog, bykit cannot know
+    that before the click.
   - Elements that are missing, hidden (`display: none` or `visibility`), without a size, out
     of view or moving have until `--timeout`: `no element matched within Ns`, `the element did
     not become visible within Ns`, `… did not get a size …`, `… did not come into view …` and
@@ -1045,8 +1289,13 @@ current page) and before `--wait-for` and `--wait`. Each action first waits, lik
     cannot be selected.
   - These checks and the script of `--select` run in an isolated world of the main frame. It
     shares the page's elements, but page code cannot replace its functions. If the page is
-    replaced while bykit waits, the checks go on in the new page. If no check can run for
-    one second: `the page could not be checked: …`.
+    replaced while bykit waits, the checks go on in the new page. The first script in a new
+    world is always a check, which changes nothing but the scroll position. Its result counts
+    only if the main frame's `loaderId` is the same before the world is made and after the
+    check. Otherwise the world's id could already belong to another one. If no check can run
+    for one second: `the page could not be checked: …`.
+  - If the tab cannot be brought to the front, the error names the action and says `before
+    the click was sent` or `before its input was sent`.
 - If the deadline passes before `--real-click`, `--hover` or `--select` has sent its input or
   change, the error names the last known problem, as above, whenever the last check ran. If
   checks were answered but found no problem, it is `timed out after Ns before it could be checked again (raise
@@ -1080,7 +1329,11 @@ current page) and before `--wait-for` and `--wait`. Each action first waits, lik
   (also with `--dialog accept`, as the page ignores input while it is open). An invalid
   selector exits 2. Cleanup always runs, with up to 2 s extra: it answers dialogs as
   `--dialog` says, cancels an unfinished native drag (also one that a dialog or a slow
-  `dragstart` handler hid from bykit), releases the mouse and turns interception off. After a native drop, the page can also get a `mouseup`, which a user's
+  `dragstart` handler hid from bykit), releases the mouse and turns interception off. The
+  mouse is released only once. Before that, the page gets time to handle the earlier input,
+  and bykit checks that no dialog is open. If one is, cleanup closes it first and then
+  releases the mouse. If a release was sent but not answered, it is not sent again, as it can
+  still arrive. After a native drop, the page can also get a `mouseup`, which a user's
   own drag would not send. Long-press drags are not supported.
 - After the deadline, bykit sends the browser nothing but cleanup, such as the release of
   `--real-click`, the `keyUp` of `--press` (which then does not wait for a reply), the cleanup
@@ -1101,7 +1354,7 @@ current page) and before `--wait-for` and `--wait`. Each action first waits, lik
   shows as `beforeunload: dismissed, so the page stayed open`, and `(+N more…)` says so, too,
   if that dialog is not among the first 20. If it stopped the URL of this call from loading,
   the call fails (exit 1): `cannot load URL: the open page asked to stay (beforeunload) and
-  its dialog was dismissed, so it is still open (--dialog accept leaves it)`. If the page was
+  its dialog was dismissed, so it is still open (page --dialog accept leaves it)`. If the page was
   leaving on its own, for example after a click on a link, the section is the only sign.
   Accepting allows the navigation, which can discard unsaved changes. `--close-tab` and
   `--close` do not use `--dialog`. `--close` kills a browser that has not closed within its
@@ -1111,20 +1364,32 @@ current page) and before `--wait-for` and `--wait`. Each action first waits, lik
   even after the deadline. This includes calls that failed after they attached to the tab,
   for example because a session's tab has no page yet. Without a dialog, it only waits for
   one reply from the browser. A browser that has crashed, closed or stopped answering adds no
-  more than this 1 s, and the error stays the same.
-- If a dialog could not be answered, errors name its kind: `--click #go: timed out after Ns: a
-  dialog (alert) blocks the page` (also for the other actions that use a selector, except
-  `--drag`), and otherwise `timed out after Ns while waiting for the browser: a dialog (alert)
-  blocks the page`. If dialogs were answered but `--click` or `--fill` still got no reply, the
-  error is `timed out after Ns: the page did not answer (raise --timeout)`.
+  more than this 1 s, and the first line of the error stays the same.
+- If the last step runs out of time, the page can stay blocked. Unless it crashed or the
+  connection is broken, the dialogs section then ends with one of these lines: `the page
+  keeps opening dialogs, and the last one (KIND) blocks it`, `the last dialog (KIND) is still
+  open and blocks the page`, or `the page keeps opening dialogs, so another one can block
+  it`. The last one is used if none is known to be open. In a session, the line goes on with
+  what to do: `; --close ends the session`, or `; --close-tab NAME closes the tab` for a
+  named tab. The exit code does not change.
+- If a dialog could not be answered, errors name its kind. They end with `: a dialog (alert)
+  blocks the page`, such as `--click #go: timed out after Ns after its script was sent, which
+  can still take effect: a dialog (alert) blocks the page`. This applies to all actions
+  except `--drag`, to `--wait-for`, and otherwise to `timed out after Ns while waiting for
+  the browser` (or `while loading URL`). If dialogs were answered but an action other than
+  `--drag` still got no reply, its error ends with `: the page did not answer (raise --timeout)`.
 - Limits: this covers the selected tab with the frames whose dialogs the browser reports for
   it, but not popups or other tabs. In a session, a dialog that opens between two calls stays
-  open, also one from a page that never stops opening them. Later calls to that tab time out
-  without naming it, as a new connection can neither see nor answer it. End it with
-  `--close-tab`, or `--close` for the default tab. An action whose input arrives while a
-  dialog is open can be ignored by the page.
-- `shot URL` and `shot --session` do not answer dialogs. They time out and name the kind, as
-  above (or `while loading URL`). In a session, the dialog stays open.
+  open, also one from a page that never stops opening them. Later calls to that tab time out,
+  as a new connection can neither see nor answer it. If nothing in the page of a tab from an
+  earlier call answered by the deadline, and no dialog was reported, the error gets this
+  line: `the page did not answer: the cause can be a dialog from before this call, which
+  bykit cannot see or close; --close ends the session` (`--close-tab NAME closes the tab` for
+  a named tab). A slow page can cause this, too. An action whose input arrives while a dialog
+  is open can be ignored by the page.
+- `shot URL` and `shot --session` also answer dialogs. They have no `--dialog` option and
+  always dismiss. Everything else in this part applies to them, too. The dialogs section is
+  below the lines for the files.
 
 #### `page --a11y[=CSS]`
 Prints Chrome's accessibility tree after the actions and waits: the whole page, or the first
@@ -1168,8 +1433,17 @@ never requested. URLs lose userinfo and fragment; query values and path paramete
 become `…`, and a query part without a plain name of at most 40 characters becomes `…`
 entirely. `data:` URLs print only type and size. `blob:`, `javascript:` and similar URLs
 print only their scheme; unknown schemes print as `(other scheme):…`. URLs are clipped to 200
-characters after redaction. **Hosts and path segments are printed, and path segments can hold
-tokens.** With `--network`, the header, error messages and URLs in `--console` use the same
+characters after redaction. If a path contains another URL with a login, or with a port that
+is not a number (which can be part of a password), the whole path becomes `/…`. This also
+applies if that URL is percent-encoded, up to five times, and to a path that is encoded more
+often than that. Decoded text is never printed. If a host is encoded that often, or hides
+one of `@ : / \ ? #` behind encoding, the URL becomes `scheme://…`. A path segment, also an
+encoded one, becomes `…` if it has a token whose form makes it certain: GitHub (`ghp_…` and
+similar, `github_pat_…`), GitLab (`glpat-…`), npm (`npm_…`), Stripe (`sk_live_…` and
+similar), AWS key ids (`AKIA…`, `ASIA…`), Slack (`xoxb-…` and similar), Telegram bot tokens,
+JWTs, and `sk-…` with at least 32 more characters that include a digit and an uppercase
+letter. Ids and hashes stay. **Hosts and all other path segments are printed, and path
+segments can hold other tokens.** With `--network`, the header, error messages and URLs in `--console` use the same
 redaction, and HTTP reason phrases are left out of browser log entries. This covers the forms
 browsers accept: any number of slashes or backslashes after `http:`, `https:`, `ws:`, `wss:`
 and `ftp:` (without one, only if a `@`, `?` or `#` follows), `//user:pw@host`, tabs and line
@@ -1182,7 +1456,12 @@ has one of these characters, all of it, with the host and path after it, becomes
 becomes `server http://… now`. This also applies after `http:` without slashes and after any
 `//`. Ordinary text there is lost too, but the login is not shown and a host is never made
 up from such text. The same goes for a login in a URL inside another URL or a query value
-(`?to=https://u:my pw@h`), but not if the inner URL is percent-encoded. The text stays when no such `@` follows: `http://h:80/ is up; mail a@b.c`.
+(`?to=https://u:my pw@h`). The text stays when no such `@` follows: `http://h:80/ is up; mail a@b.c`.
+After that, a word of the text (up to whitespace, `"`, `<`, `>` or a backtick) that still
+has a login in a percent-encoded URL becomes `…`, with the same five rounds: `GET
+/in/http%3A%2F%2Fu%3Apw%40h 404` becomes `GET … 404`. Punctuation around the word stays. If
+such a login has one of these characters in it without encoding, it is split into several
+words and may not be found. Any word that is encoded more often than that becomes `…`, too.
 An exception is redacted before it is cut to its first line. Browsers end the login at a raw
 `/`, `\`, `?` or `#`, so what follows is a path, query or fragment and is treated as one.
 Other console text and content requested with `--text`, `--html`, `--eval` or `--a11y` is not redacted.
@@ -1200,15 +1479,18 @@ the next call sets its own (`page` re-applies `--size`/`--theme` on every call).
 With one file: `path: W×H px` (plus the `· CSS at …` box with `--selector`). With two or
 more files written to the same directory: first `N files in DIR`, then one line per file
 with the file name only (`card-dark-1280.png: 1280×900 px · CSS at x 24, y 96, 480×320`).
-Files in different directories keep full paths. With `--session` a last line says
+Files in different directories keep full paths. If dialogs opened, their section comes next
+(`--- dialogs: N ---`, see "JavaScript dialogs"). With `--session` a last line says
 `session NAME` (`session NAME (new)` when this call launched it).
 
 #### `bykit page --session NAME [URL] [same flags]` and `bykit page --session NAME --close`
 Opt-in: without `--session`, `page` is unchanged (one browser per call). NAME is 1-32 of
 `A-Za-z0-9_-` (else exit 2). A session is one headless browser with a default tab and
 optional named tabs, kept running between calls so follow-up calls skip the launch and the reload:
-- State: `<state>/bykit/sessions/NAME/` (`<state>` = `LOCALAPPDATA` on Windows,
-  `XDG_STATE_HOME` elsewhere, else the temp dir, as for `run` logs) holds `profile/`
+- State: `sessions/NAME/`, in the same directory and with the same checks as the `logs`
+  directory of `run`: in `LOCALAPPDATA/bykit` on Windows, elsewhere in `bykit` in an absolute
+  `XDG_STATE_HOME`, else in a private `~/.local/state/bykit` or `bykit-UID` in the temp dir.
+  A session that an older version opened in another place is not found. It holds `profile/`
   (the browser's `--user-data-dir`, never the user's own profile) and `session.json`
   (`{pid, started, target, tabs?}`: browser pid, its creation time, the default tab's target
   id, and a map of named tabs to target ids), and `lock`, which bykit never deletes. `tabs` is
@@ -1226,8 +1508,13 @@ optional named tabs, kept running between calls so follow-up calls skip the laun
   creation time, that pid owns the listening TCP port named in `profile/DevToolsActivePort`,
   and the websocket there answers `Browser.getVersion`. Then bykit attaches to the
   selected tab; a missing default tab is recreated.
+  If the recorded browser still runs but `--timeout` passes before it answers, the call
+  fails (exit 1, `timed out after Ns`) and the browser and its pages stay. A browser gets at
+  most 3 s to answer, also with a longer `--timeout`. If one that does not answer may still
+  run after the kill, the call fails (exit 1, `session NAME: its browser does not answer
+  and could not be stopped`) and it stays recorded.
   Anything else (no file, dead or reused pid, a port file naming a port the pid does not
-  own) relaunches:
+  own, a connection that fails earlier) relaunches:
   a matching pid is killed first (leftovers are reported as for `shot URL`), the profile is
   kept, `session.json` is rewritten.
 - URL is optional with `--session`: given, the tab navigates there and waits for `load`
@@ -1280,15 +1567,20 @@ optional named tabs, kept running between calls so follow-up calls skip the laun
   browser and watcher break away from the caller's job object; when that job forbids
   breakaway they are started inside it, so the session may not outlive the caller (a job
   closed with kill-on-close ends it) and the next call relaunches.
-- `--close`: `Browser.close` over the websocket (only when the recorded pid owns its port),
-  then a kill of the recorded pid (only if its creation time still matches) if it is still
-  running after 2 s, or at once when the port is not its own; `session.json` and `profile/`
-  are removed while the lock is held, the lock file stays.
-  Output `session NAME closed`, or `session NAME: not running` (exit 0) when nothing was
-  live. If some of its processes may still be running: exit 1, `session NAME was not closed
-  completely: browser processes may still be running`. While the browser itself still runs,
-  it stays recorded, so `--close` can be repeated. `--close` takes no URL and no other `page` flag (exit 2); it waits up to 30 s for
-  the lock.
+- `--close` uses one 6 s deadline to connect to the recorded browser's DevTools port,
+  send `Browser.close`, wait for its reply, and let the browser finish saving its profile
+  and exit. The deadline also covers the websocket handshake. If a
+  connection cannot be made, or the browser is still running at the end of the grace
+  period, bykit falls back to a kill guarded by the recorded pid and creation time.
+  On Windows, forced cleanup can wait up to 2 s per process snapshot, with at most
+  10 snapshots and one final root wait of up to 2 s (22 s of process waits).
+  `session.json` and `profile/` are removed while the lock is held. The lock file stays.
+  Output is `session NAME closed`, or `session NAME: not running` (exit 0) when nothing
+  was live. If some processes may still be running, exit 1 with `session NAME was not
+  closed completely: browser processes may still be running` on the first line and
+  the relevant pids and reason on the next line. If the recorded browser may still be
+  running, its state is kept so `--close` can be repeated. `--close` takes no URL and no
+  other `page` flag (exit 2). It waits up to 30 s for the lock.
 - Errors from the page itself (load failure, script error, selector not found) leave the
   session running; `--timeout` on a session call stops the call, not the browser.
 
@@ -1302,35 +1594,69 @@ fails; image names from one ToolHelp process snapshot
 `/proc/*/fd`, `comm` and `cmdline`; a socket whose process cannot be seen is an error. Other
 Unix: `lsof -nP -iTCP:P -sTCP:LISTEN -Fpc` (exit 1 means free) and `ps -o command=`. Each
 helper runs with a 15 s deadline. `--kill` refuses bykit's own pid and pids up to 4, then
-kills each listener's tree (Windows: descendants from the ToolHelp snapshot, each opened once
-and terminated through that handle, children first; since pids are reused, a process counts
-as a child only if it was created at or after its parent and before the snapshot. They get
-2 s to end, and the search repeats until it finds nothing new, as a process can start
-children until it ends. If the process list cannot be read or the root does not end,
-`taskkill /T /F` runs while a handle still keeps the root's pid from being reused; the root
-is terminated only after that, and both must work, else exit 1 (`killed pid N, but its
-children may still be running: …` when only taskkill failed). If a child cannot be opened
-(access denied) or does not end, exit 1 with `killed pid N, but could not kill its children:
+kills each listener's tree (Windows: descendants from ToolHelp snapshots are held by
+process handles and terminated children first. A process counts as a child only if it
+was created at or after its parent and before the snapshot. When a process cannot be
+opened for termination, bykit tries to open it to verify its creation time and wait
+for its exit. The processes in each snapshot get up to 2 s to end. The search repeats
+until it finds nothing new, up to 10 snapshots, because a process can start children
+until it exits. If the process list cannot be read, the root does not end, or the search
+limit is reached, `taskkill /T /F` runs. An open root handle keeps its pid from being
+reused while taskkill runs. Bykit then tries to terminate the held root and waits up
+to 2 s for its exit. Both must work, else exit 1 (`killed pid N, but its children may
+still be running: …` when only taskkill failed). If a child's exit cannot be confirmed,
+exit 1 with `killed pid N, but could not kill its children:
 pid A, B still running`. Unix: SIGKILL to the descendants from `ps -A -o pid=,ppid=`,
 children first, with the same error for those that refuse the signal, or `could not kill pid
 N` when the root does), prints `killed pid N and its children`, and polls
 for up to 5 s until the port is free (`port P: free`), else exit 1. Port 0 exits 2.
 
 ### `bykit serve DIR [--port 0] [--for SECONDS] [--spa]`
-Binds 127.0.0.1:PORT (0: a free port) and prints `http://127.0.0.1:PORT/` and
-`serving DIR until stopped` (or `for Ns`), flushed at once, before serving. Thread per
-connection, one request each (`Connection: close`), 10 s read timeout, request head up to
-16 KiB. `GET`/`HEAD` only (else 405). The path, without query and fragment, is
-percent-decoded (invalid encoding or UTF-8: 400); a `..` segment or one with `\`, `:` or NUL
-gives 404, and the canonical file must stay inside the canonical DIR (symlinks out: 404). A
-directory without a trailing slash redirects (301, query kept); with one it serves its
-`index.html`, else 404. Redirects stay on the same server: the `Location` is one `/`, the
-path's names (no empty or `.` ones), each followed by `/` and with every byte except
-`A-Z a-z 0-9 - . _ ~` percent-encoded, and the query, where only bytes that are not visible
-ASCII are encoded. Responses carry `Content-Type` by extension (text types with
-`charset=utf-8`, unknown: `application/octet-stream`), `Content-Length` and
-`Cache-Control: no-store`. Runs until killed; with `--for`, stops after SECONDS and prints
-`stopped after Ns: R requests`. Not paged; DIR missing or not a directory exits 2.
+Binds 127.0.0.1:PORT (0 picks a free port) and flushes `http://127.0.0.1:PORT/`
+and `serving DIR until stopped` (or `for Ns`) before serving. At most 32
+connections have workers at once. Until one is free, the system keeps new
+connections waiting, as far as its queue allows. Temporary
+accept errors retry after 20 ms. Permanent accept errors exit 1.
+
+Each connection handles one request and closes. The complete request head must
+arrive within 10 s of acceptance. Reaching 16 KiB without the final blank line
+gives 431. HTTP/1.0 and HTTP/1.1 both require exactly one `Host`. Allowed hosts
+are `localhost`, names ending in `.localhost`, IPv4 addresses in 127.0.0.0/8,
+`[::1]` and the bound address. Case is ignored and an optional numeric port
+may be given. Absolute URLs, invalid or repeated Host headers and malformed
+request lines give 400 before file lookup. Request line fields are separated
+by ASCII spaces. `GET` and `HEAD` are supported (else 405).
+
+The path, without query and fragment, is percent-decoded: each escape must have
+exactly two hex digits, and the result must be UTF-8 (else 400). The query is not
+decoded. DIR can be deleted or moved and created again while `serve` runs.
+A `..` segment or one with `\`, `:` or NUL gives 404. Files must stay inside
+the canonical DIR when opened: on Windows the open file is checked, on Linux (which
+needs `/proc` for it) and macOS the open directory that held the file. This does not
+make DIR safe against a local program that keeps moving its files and directories.
+Other systems have no such check, so every path gives 404 there.
+A directory without a trailing slash
+redirects (301, query kept). With one it serves `index.html` or gives 404.
+Redirects stay on the same server. The `Location` is one `/`, the path's names
+(with empty names and `.` removed), each followed by `/` and with every byte
+except `A-Z a-z 0-9 - . _ ~` percent-encoded, and the query, where only bytes
+outside visible ASCII are encoded (invalid UTF-8 in it first becomes `�`).
+
+Responses carry `Content-Type` by extension (text types with `charset=utf-8`,
+unknown types use `application/octet-stream`), `Content-Length`,
+`Cache-Control: no-store`, `X-Content-Type-Options: nosniff`,
+`Cross-Origin-Resource-Policy: same-site` and `Connection: close`. With these and the
+`Host` check, current browsers do not let pages of other sites read the files or load
+them as scripts. Local pages on another port of the same host can still load them, but
+there are no CORS headers. Headers and each body chunk
+of at most 64 KiB have 10 s each to write to the socket. There is no total
+download timeout. A file is streamed up to its size when opened. Growth adds
+no bytes to that response. Early EOF closes the connection. `HEAD` sends the
+headers only.
+
+Runs until killed. With `--for`, stops after SECONDS and prints
+`stopped after Ns: R requests`. Output is unpaged. A missing or non-directory
+DIR or an unrepresentable `--for` duration exits 2.
 
 `--spa` (off by default) is for single-page apps: a page navigation that finds nothing gets
 DIR's own `index.html` with status 200. A page navigation is a `GET` or `HEAD` whose last

@@ -1,6 +1,6 @@
 use assert_cmd::cargo::cargo_bin_cmd;
 use libsqlite3_sys as ffi;
-use std::{ffi::CString, path::Path};
+use std::{ffi::CString, path::Path, time::Duration};
 use tempfile::{tempdir, TempDir};
 
 fn create(path: &Path, sql: &str) {
@@ -44,6 +44,7 @@ impl Db {
             .env("XDG_CONFIG_HOME", self.home.path())
             .env("XDG_STATE_HOME", self.home.path())
             .env("HOME", self.home.path())
+            .timeout(Duration::from_secs(20))
             .args(["sql", "app.db"])
             .args(args)
             .output()
@@ -144,4 +145,70 @@ fn writes_are_refused_with_an_explicit_reason() {
     assert!(text.contains("one statement per call"), "{text}");
     let text = db.fails(&["selec 1"]);
     assert!(text.contains("syntax error"), "{text}");
+}
+
+#[test]
+fn trailing_sql_comments_and_empty_separators_do_not_add_a_statement() {
+    let db = Db::new(SCHEMA);
+    for query in [
+        "SELECT ';' AS value /* ; */; -- a semicolon ; and a SELECT",
+        "SELECT ';' AS value; /* ; another comment */ ; -- tail\n ;",
+    ] {
+        let (code, text) = db.sql(&[query]);
+        assert_eq!(code, 0, "{query}: {text}");
+        assert_eq!(text.trim_end(), "value\n;\n1 row");
+    }
+    for query in [
+        "SELECT 1; /* ; */ SELECT 2",
+        "SELECT 1; -- ;\n PRAGMA user_version",
+        "SELECT 1; ; nonsense",
+    ] {
+        let text = db.fails(&[query]);
+        assert!(text.contains("one statement per call"), "{query}: {text}");
+    }
+    let text = db.fails(&["SELECT 1; /* still open"]);
+    assert!(
+        text.contains("unfinished comment after statement"),
+        "{text}"
+    );
+    let text = db.fails(&[" ; /* ; */ -- empty"]);
+    assert!(text.contains("empty query"), "{text}");
+}
+
+#[test]
+fn schema_includes_indexes_and_triggers_for_the_requested_table() {
+    let db = Db::new(
+        "CREATE TABLE notes (body TEXT);
+         CREATE INDEX b_index ON notes (body);
+         CREATE TRIGGER c_trigger AFTER INSERT ON NoTeS BEGIN SELECT 'a;b'; END;
+         CREATE TRIGGER z_trigger AFTER DELETE ON notes BEGIN SELECT 2; END;
+         CREATE TABLE other (body TEXT);
+         CREATE INDEX unrelated ON other (body);
+         CREATE TRIGGER notes AFTER INSERT ON other BEGIN SELECT 4; END;
+         CREATE TRIGGER unrelated_trigger AFTER INSERT ON other BEGIN SELECT 3; END;
+         CREATE VIEW recent AS SELECT body FROM notes;",
+    );
+    let (code, text) = db.sql(&["--schema", "notes"]);
+    assert_eq!(code, 0, "{text}");
+    assert_eq!(
+        text.lines().collect::<Vec<_>>(),
+        [
+            "CREATE INDEX b_index ON notes (body);",
+            "CREATE TRIGGER c_trigger AFTER INSERT ON NoTeS BEGIN SELECT 'a;b'; END;",
+            "CREATE TABLE notes (body TEXT);",
+            "CREATE TRIGGER z_trigger AFTER DELETE ON notes BEGIN SELECT 2; END;",
+        ]
+    );
+    let (code, text) = db.sql(&["--schema", "recent"]);
+    assert_eq!(code, 0, "{text}");
+    assert_eq!(
+        text.trim_end(),
+        "CREATE VIEW recent AS SELECT body FROM notes;"
+    );
+    let (code, text) = db.sql(&["--schema", "unrelated_trigger"]);
+    assert_eq!(code, 0, "{text}");
+    assert_eq!(
+        text.trim_end(),
+        "CREATE TRIGGER unrelated_trigger AFTER INSERT ON other BEGIN SELECT 3; END;"
+    );
 }

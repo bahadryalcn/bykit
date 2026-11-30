@@ -31,6 +31,44 @@ fn helper_role() {
         // the child sleeps as long as this process; both are killed long before
         child.wait();
     }
+    if let Some(out) = std::env::var_os("BYKIT_CLOSE_FIXTURE") {
+        let ready = Path::new(&out);
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        std::fs::write(ready, format!("{port} fixture")).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(30);
+        let stream = loop {
+            match listener.accept() {
+                Ok((stream, _)) => break stream,
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                    assert!(Instant::now() < deadline, "close did not connect");
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+                Err(e) => panic!("accept: {e}"),
+            }
+        };
+        stream.set_nonblocking(false).unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(8)))
+            .unwrap();
+        stream
+            .set_write_timeout(Some(Duration::from_secs(8)))
+            .unwrap();
+        let mut socket = tungstenite::accept(stream).unwrap();
+        let request = socket.read().unwrap();
+        let request: serde_json::Value = serde_json::from_str(request.to_text().unwrap()).unwrap();
+        assert_eq!(request["method"], "Browser.close");
+        let reply = serde_json::json!({"id": request["id"], "result": {}});
+        socket
+            .send(tungstenite::Message::text(reply.to_string()))
+            .unwrap();
+        drop(socket);
+
+        // A browser can answer and still need time to save its profile.
+        std::thread::sleep(Duration::from_secs(3));
+        std::fs::write(ready.with_file_name("saved"), "saved").unwrap();
+    }
 }
 
 /// A helper process started by this test; killed and reaped on drop.
@@ -57,6 +95,7 @@ fn spawn_self(envs: &[(&str, &str)]) -> Started {
     cmd.args(["--exact", "helper_role", "--test-threads=1"])
         .env_remove("BYKIT_KILL_CHILD")
         .env_remove("BYKIT_KILL_LISTENER")
+        .env_remove("BYKIT_CLOSE_FIXTURE")
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
@@ -156,6 +195,55 @@ fn created(pid: u32) -> u64 {
     }
 }
 
+#[test]
+fn close_leaves_time_for_profile_saves_after_the_reply() {
+    let dir = tempfile::tempdir().unwrap();
+    let ready = dir.path().join("ready");
+    let root = spawn_self(&[("BYKIT_CLOSE_FIXTURE", ready.to_str().unwrap())]);
+    let info = wait_for(&ready);
+    let (port, _) = info.split_once(' ').unwrap();
+    let watched = Watched::open(root.id());
+    let state = dir.path().join("state");
+    let session = state.join("bykit/sessions/s");
+    let profile = session.join("profile");
+    std::fs::create_dir_all(&profile).unwrap();
+    std::fs::write(
+        session.join("session.json"),
+        format!(
+            r#"{{"pid":{},"started":{},"target":"T"}}"#,
+            root.id(),
+            created(root.id())
+        ),
+    )
+    .unwrap();
+    std::fs::write(
+        profile.join("DevToolsActivePort"),
+        format!("{port}\n/devtools/browser/fixture\n"),
+    )
+    .unwrap();
+    let output = cargo_bin_cmd!("bykit")
+        .current_dir(dir.path())
+        .env("LOCALAPPDATA", &state)
+        .env("BYKIT_STATS", "off")
+        .args(["page", "--session", "s", "--close"])
+        .timeout(Duration::from_secs(35))
+        .output()
+        .unwrap();
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(
+        std::fs::read_to_string(dir.path().join("saved")).unwrap(),
+        "saved"
+    );
+    assert!(watched.exits_within(Duration::ZERO));
+    assert!(!session.join("session.json").exists());
+    assert!(!profile.exists());
+}
+
 /// A child that cannot be stopped: every command that should stop it says so, and keeps
 /// its exit code and one JSON value on stderr.
 #[test]
@@ -165,7 +253,7 @@ fn a_surviving_child_is_never_reported_as_success() {
         (
             Some(&["--close"][..]),
             1,
-            "error: session s was not closed completely: browser processes may still be running",
+            "error: session s was not closed completely: browser processes may still be running\npid CHILD could not be opened: access denied",
         ),
         // The recorded browser does not answer, so it is stopped. The error is the usual
         // one, with a line about the rest.

@@ -44,8 +44,19 @@ struct Entry {
     v: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     raw_bytes: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "read_summary_kind",
+        skip_serializing_if = "Option::is_none"
+    )]
     summary_kind: Option<SummaryKind>,
+}
+
+fn read_summary_kind<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> std::result::Result<Option<SummaryKind>, D::Error> {
+    Ok(Option::<serde_json::Value>::deserialize(d)?
+        .map(|value| SummaryKind::deserialize(value).unwrap_or(SummaryKind::Unknown)))
 }
 
 #[derive(Clone, Copy, Deserialize, Serialize)]
@@ -506,7 +517,7 @@ pub fn summary(since: Option<&str>, json: bool) -> Result<String> {
                     .map(|(kind, count)| format!("{kind} {count}"))
                     .collect();
                 line.push_str(&format!(
-                    "; measured: {} calls, {} raw bytes, {} shown chars ({})",
+                    "; measured: {} calls, {} log bytes at wait end, {} printed Unicode chars including footer/newline/JSON ({})",
                     run.count,
                     run.raw_bytes,
                     run.out_chars,

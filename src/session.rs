@@ -24,8 +24,8 @@ use std::{
 
 /// Seconds without a call before the watcher closes the browser (`BYKIT_SESSION_IDLE`).
 const DEFAULT_IDLE: u64 = 15 * 60;
-/// How long `Browser.close` may take before the browser is killed.
-const CLOSE_GRACE: Duration = Duration::from_secs(2);
+/// Shared grace for connecting, asking the browser to close, and waiting for profile saves.
+const CLOSE_GRACE: Duration = Duration::from_secs(6);
 /// How long closing a new tab that could not be recorded may take, even after the deadline.
 const UNDO_GRACE: Duration = Duration::from_secs(1);
 /// How long a closed tab may take to disappear.
@@ -96,16 +96,8 @@ fn check_tab_name(name: &str) -> Result<()> {
     ))
 }
 
-fn root() -> PathBuf {
-    if cfg!(windows) {
-        std::env::var_os("LOCALAPPDATA").map(PathBuf::from)
-    } else {
-        std::env::var_os("XDG_STATE_HOME").map(PathBuf::from)
-    }
-    .filter(|p| !p.as_os_str().is_empty())
-    .unwrap_or_else(std::env::temp_dir)
-    .join("bykit")
-    .join("sessions")
+fn root() -> Result<PathBuf> {
+    crate::process::state_directory("sessions")
 }
 
 /// The per-session lock; released when dropped (the file handle closes).
@@ -462,9 +454,14 @@ pub fn with_tab(
     timeout: Duration,
     use_tab: impl FnOnce(&mut Tab, bool) -> Result<String>,
 ) -> Result<String> {
-    with_selected(name, None, url, timeout, OnDialog::Leave, |tab, new, _| {
-        use_tab(tab, new)
-    })
+    with_selected(
+        name,
+        None,
+        url,
+        timeout,
+        OnDialog::Dismiss,
+        |tab, new, _| use_tab(tab, new),
+    )
 }
 
 /// How a call came by its tab.
@@ -507,8 +504,8 @@ fn select_tab(
     stopped: &mut bool,
     use_tab: impl FnOnce(&mut Tab, bool, Origin) -> Result<String>,
 ) -> Result<String> {
-    let deadline = Instant::now() + timeout;
-    let dir = root().join(name);
+    let deadline = capture::from_now(timeout);
+    let dir = root()?.join(name);
     let lock = Lock::acquire(&dir, name, deadline)?;
     lock.touch();
     // Declared after `lock`, so it runs before the lock is released, on every return.
@@ -520,9 +517,20 @@ fn select_tab(
     let (mut browser, mut state, new) = match (live, recorded) {
         (Some(browser), Some(state)) => (browser, state, false),
         (_, recorded) => {
+            // Too little time was left to tell whether a running browser answers: it and
+            // its pages stay.
+            if recorded.as_ref().is_some_and(alive) && Instant::now() >= deadline {
+                return Err(capture::timed_out(timeout, "connecting to the session"));
+            }
             // Stale: a recorded browser that still runs but does not answer is ours; stop it.
             if let Some(state) = &recorded {
                 *stopped = port::kill_started(state.pid, state.started);
+                // Another browser could not use its profile, and it must stay recorded.
+                if !*stopped && port::running_started(state.pid, state.started) != Ok(false) {
+                    return Err(failed(format!(
+                        "session {name}: its browser does not answer and could not be stopped"
+                    )));
+                }
             }
             if url.is_none() {
                 return Err(no_page(name));
@@ -533,6 +541,7 @@ fn select_tab(
     };
     let named = tab_name.filter(|tab| *tab != DEFAULT_TAB);
     let mut pages = 1;
+    let mut older = !new;
     let mut selected = (state.target.clone(), Origin::Known);
     if !new || named.is_some() {
         let open = page_targets(&mut browser)?;
@@ -547,6 +556,7 @@ fn select_tab(
             write_state(&dir, &state)?;
             selected.0 = state.target.clone();
             pages += 1;
+            older = false;
         }
     }
     let (target, origin) = selected;
@@ -555,6 +565,11 @@ fn select_tab(
         browser.call(None, "Target.activateTarget", json!({"targetId": target}))?;
     }
     browser.on_dialog = on_dialog;
+    browser.unanswered = older && !matches!(origin, Origin::New);
+    browser.way_out = Some(match named {
+        Some(tab) => format!("--close-tab {tab} closes the tab"),
+        None => "--close ends the session".into(),
+    });
     let mut tab = Tab::attach(browser, &target, timeout, url.is_some())?;
     if url.is_none() {
         let adopted = matches!(origin, Origin::Adopted);
@@ -651,11 +666,11 @@ fn with_live(
     work: impl FnOnce(&Path, &mut Browser, &mut State, &[PageTarget]) -> Result<String>,
 ) -> Result<String> {
     let not_running = format!("session {name}: not running");
-    let dir = root().join(name);
+    let dir = root()?.join(name);
     if !dir.is_dir() {
         return Ok(not_running);
     }
-    let deadline = Instant::now() + timeout;
+    let deadline = capture::from_now(timeout);
     let lock = Lock::acquire(&dir, name, deadline)?;
     let Some(mut state) = read_state(&dir).filter(alive) else {
         return Ok(not_running);
@@ -827,22 +842,22 @@ fn adopt(name: &str, dir: &Path, browser: &mut Browser, pid: u32, started: u64) 
 }
 
 pub fn close(name: &str, timeout: Duration) -> Result<String> {
-    let dir = root().join(name);
+    let dir = root()?.join(name);
     if !dir.is_dir() {
         return Ok(format!("session {name}: not running"));
     }
-    let lock = Lock::acquire(&dir, name, Instant::now() + timeout)?;
+    let lock = Lock::acquire(&dir, name, capture::from_now(timeout))?;
     let closed = match read_state(&dir) {
-        Some(state) if alive(&state) => {
-            if !shut_down(&dir, &state) {
-                if !alive(&state) {
+        Some(state) if port::running_started(state.pid, state.started) != Ok(false) => {
+            if let Err(reason) = shut_down(&dir, &state) {
+                if port::running_started(state.pid, state.started) == Ok(false) {
                     remove(&dir, lock);
                 }
                 // Otherwise it stays recorded, so closing it can be tried again.
                 return Err(because(
                     "browser",
                     failed(format!(
-                        "session {name} was not closed completely: browser processes may still be running"
+                        "session {name} was not closed completely: browser processes may still be running\n{reason}"
                     )),
                 ));
             }
@@ -859,24 +874,31 @@ pub fn close(name: &str, timeout: Duration) -> Result<String> {
 }
 
 /// `Browser.close` (only over a port the recorded browser owns), then a guarded kill if the
-/// browser still runs after `CLOSE_GRACE`, or at once when the port is not its own. False
-/// when some of its processes may still be running after the kill.
-fn shut_down(dir: &Path, state: &State) -> bool {
-    let asked = owned_endpoint(dir, state).is_some_and(|endpoint| {
+/// browser still runs after the shared deadline, or at once when no connection was made.
+fn shut_down(dir: &Path, state: &State) -> std::result::Result<(), String> {
+    let running = || port::running_started(state.pid, state.started);
+    if let Some(endpoint) = owned_endpoint(dir, state) {
         let limit = Instant::now() + CLOSE_GRACE;
-        Browser::connect(&endpoint, limit, CLOSE_GRACE).is_ok_and(|mut browser| {
+        if let Ok(mut browser) = Browser::connect(&endpoint, limit, CLOSE_GRACE) {
             // The browser may drop the connection before it answers.
-            let _ = browser.clean_up(CLOSE_GRACE, "Browser.close", json!({}));
-            true
-        })
-    });
-    if asked {
-        let limit = Instant::now() + CLOSE_GRACE;
-        while alive(state) && Instant::now() < limit {
-            std::thread::sleep(Duration::from_millis(50));
+            let _ = browser.call(None, "Browser.close", json!({}));
+            drop(browser);
+            loop {
+                if running() == Ok(false) {
+                    return Ok(());
+                }
+                let left = limit.saturating_duration_since(Instant::now());
+                if left.is_zero() {
+                    break;
+                }
+                std::thread::sleep(left.min(Duration::from_millis(50)));
+            }
         }
     }
-    !alive(state) || port::kill_started(state.pid, state.started)
+    if running() == Ok(false) {
+        return Ok(());
+    }
+    port::kill_started_detailed(state.pid, state.started)
 }
 
 /// Remove the session's state while holding its lock. The lock file itself stays: deleting
@@ -897,14 +919,17 @@ fn start_watcher(name: &str, state: &State) -> Result<()> {
         state.started.to_string(),
     ];
     // Its working directory is the sessions root, so it never pins the caller's directory.
-    let watcher = spawn_detached(&exe, &args, &root())?;
+    let watcher = spawn_detached(&exe, &args, &root()?)?;
     watcher.started(&exe).map(|_| ())
 }
 
 /// `bykit __session-watch NAME PID STARTED`: close the browser after the idle limit; exit
 /// when the session ends, is relaunched (another pid) or the browser dies.
 pub fn watch(name: &str, pid: u32, started: u64) {
-    let dir = root().join(name);
+    let Ok(root) = root() else {
+        return;
+    };
+    let dir = root.join(name);
     let idle = std::env::var("BYKIT_SESSION_IDLE")
         .ok()
         .and_then(|v| v.trim().parse::<u64>().ok())
@@ -919,7 +944,7 @@ pub fn watch(name: &str, pid: u32, started: u64) {
     loop {
         std::thread::sleep(poll);
         let state = read_state(&dir);
-        if !ours(&state) || port::process_started(pid) != Some(started) {
+        if !ours(&state) || port::running_started(pid, started) == Ok(false) {
             return;
         }
         if idle_for(&dir).is_none_or(|t| t < idle) {
@@ -934,7 +959,8 @@ pub fn watch(name: &str, pid: u32, started: u64) {
             continue;
         }
         if let Some(state) = state {
-            if !shut_down(&dir, &state) && alive(&state) {
+            if shut_down(&dir, &state).is_err() && port::running_started(pid, started) != Ok(false)
+            {
                 // Try again after another idle period.
                 lock.touch();
                 continue;

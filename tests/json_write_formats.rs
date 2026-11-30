@@ -1899,8 +1899,8 @@ fn odd_input_never_panics() {
             assert_eq!(s.text(file), *text, "{action:?}");
         }
     });
-    // Deep nesting is an error, not a stack overflow. (TOML stays below 60 levels: beyond
-    // that the toml crate overflows the stack of a debug build, also when only reading.)
+    // Deep nesting is an error, not a stack overflow. (The depth limit of TOML is
+    // tested in `edit_find_json_gaps.rs`.)
     let s = Sandbox::new();
     for (file, text) in [
         ("a.yaml", format!("a: {}", "[".repeat(20_000))),

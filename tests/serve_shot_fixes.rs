@@ -95,7 +95,9 @@ impl Server {
 
     /// `headers` are complete lines.
     fn request(&self, method: &str, target: &str, headers: &str) -> (String, String) {
-        self.send(format!("{method} {target} HTTP/1.1\r\nHost: x\r\n{headers}\r\n").as_bytes())
+        self.send(
+            format!("{method} {target} HTTP/1.1\r\nHost: localhost\r\n{headers}\r\n").as_bytes(),
+        )
     }
 
     fn status(&self, target: &str, headers: &str) -> String {
@@ -105,7 +107,12 @@ impl Server {
 
     /// The redirect's `Location`, after checking that the head has the usual lines only.
     fn location(&self, target: &[u8]) -> String {
-        let request = [&b"GET "[..], target, b" HTTP/1.1\r\nHost: x\r\n\r\n"].concat();
+        let request = [
+            &b"GET "[..],
+            target,
+            b" HTTP/1.1\r\nHost: localhost\r\n\r\n",
+        ]
+        .concat();
         let (head, _) = self.send(&request);
         assert!(head.starts_with("HTTP/1.1 301 "), "{head}");
         let names: Vec<&str> = head
@@ -120,6 +127,8 @@ impl Server {
                 "Content-Type",
                 "Content-Length",
                 "Cache-Control",
+                "X-Content-Type-Options",
+                "Cross-Origin-Resource-Policy",
                 "Connection",
                 "Location"
             ],
@@ -131,6 +140,13 @@ impl Server {
     fn assert_app(&self, target: &str, headers: &str) {
         let (head, body) = self.request("GET", target, headers);
         assert!(head.starts_with("HTTP/1.1 200 OK\r\n"), "{target}: {head}");
+        for line in [
+            "X-Content-Type-Options: nosniff",
+            "Cross-Origin-Resource-Policy: same-site",
+        ] {
+            let line = format!("\r\n{line}\r\n");
+            assert!(head.contains(&line), "{target}: {head}");
+        }
         assert!(
             head.contains("\r\nContent-Type: text/html; charset=utf-8\r\n"),
             "{target}: {head}"
@@ -182,20 +198,59 @@ fn redirects_stay_on_the_server() {
     ] {
         assert_eq!(server.location(target.as_bytes()), location, "{target}");
     }
-    // Control characters and bytes that are not UTF-8 in the query.
-    assert_eq!(
-        server.location(b"/sub?a=\x01\x7f\xff"),
-        "/sub/?a=%01%7F%EF%BF%BD"
-    );
-    // A line break or tab ends the target, so the rest is never part of the answer.
-    for target in [&b"/sub?a\rX: y"[..], b"/sub?a\tX: y", b"/sub?a\nX: y"] {
-        assert_eq!(server.location(target), "/sub/?a", "{target:?}");
+    // Bytes that are not UTF-8 in the query still get encoded in Location.
+    assert_eq!(server.location(b"/sub?a=\xff"), "/sub/?a=%EF%BF%BD");
+    // Raw controls make the request line malformed, including inside the query.
+    for target in [
+        &b"/sub?a\rX: y"[..],
+        b"/sub?a\tX: y",
+        b"/sub?a\nX: y",
+        b"/sub?a=\x01",
+        b"/sub?a=\x7f",
+    ] {
+        let request = [
+            &b"GET "[..],
+            target,
+            b" HTTP/1.1\r\nHost: localhost\r\n\r\n",
+        ]
+        .concat();
+        let (head, _) = server.send(&request);
+        assert!(head.starts_with("HTTP/1.1 400 "), "{head}");
+        assert!(!head.contains("Location:"), "{head}");
     }
     for target in ["/\\sub", "/%5csub", "/%5c/sub", "/../site/sub", "/C:/sub"] {
         assert_eq!(server.status(target, ""), "404", "{target}");
     }
     // With the slash there is nothing to redirect.
     assert_eq!(server.request("GET", "/sub/", "").1, "sub page");
+}
+
+#[test]
+fn serve_reports_an_overflowing_duration_as_usage_error() {
+    let dir = site();
+    let (code, output) = run(
+        dir.path(),
+        &["serve", "site", "--for", &u64::MAX.to_string()],
+    );
+    assert_eq!(code, 2, "{output}");
+    assert!(output.contains("--for is too large"), "{output}");
+    assert!(!output.contains("http://"), "{output}");
+}
+
+#[test]
+fn serve_refuses_foreign_hosts_before_disclosing_a_file() {
+    let dir = site();
+    let server = Server::start(dir.path(), &["--spa"]);
+    let (head, body) = server.send(b"GET / HTTP/1.1\r\nHost: UI.localhost:42\r\n\r\n");
+    assert!(head.starts_with("HTTP/1.1 200 "), "{head}");
+    assert_eq!(body, APP);
+
+    for target in ["/", "/missing", "/%+f"] {
+        let request = format!("GET {target} HTTP/1.1\r\nHost: example.test\r\n{HTML}\r\n");
+        let (head, body) = server.send(request.as_bytes());
+        assert!(head.starts_with("HTTP/1.1 400 "), "{head}");
+        assert_eq!(body, "400 Bad Request");
+    }
 }
 
 /// Names that Windows does not allow.

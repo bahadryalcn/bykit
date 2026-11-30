@@ -2,6 +2,10 @@
 use crate::{failed, files, input, Result};
 use std::{collections::HashMap, fs, io::Write, path::Path};
 
+/// The most pixels of an image, as many as the largest `--size` has. They take 1 GiB of
+/// memory, and up to twice as much while a file is read.
+pub(crate) const MAX_PIXELS: u64 = 1 << 28;
+
 struct Image {
     width: usize,
     height: usize,
@@ -26,6 +30,14 @@ impl Image {
                 files::display(path)
             ))
         })?;
+        // The size is only what the file says, so it is checked before memory is used.
+        let (width, height) = reader.info().size();
+        if u64::from(width) * u64::from(height) > MAX_PIXELS {
+            return Err(input(format!(
+                "{}: PNG too large: {width}×{height} px, at most {MAX_PIXELS} pixels",
+                files::display(path)
+            )));
+        }
         let mut buffer = vec![
             0;
             reader
@@ -87,11 +99,12 @@ pub(crate) fn join(rows: &[Vec<Vec<u8>>]) -> Result<Vec<u8>> {
     let size = |piece: &[u8]| crate::capture::png_size(piece);
     let mismatch = || failed("the parts of the screenshot do not fit together");
     let first = rows.first().ok_or_else(mismatch)?;
-    let width: u32 = first.iter().map(|piece| size(piece).0).sum();
-    let height: u32 = rows
-        .iter()
-        .map(|row| row.first().map_or(0, |piece| size(piece).1))
-        .sum();
+    let width: u64 = first.iter().map(|piece| u64::from(size(piece).0)).sum();
+    let heights = rows.iter().map(|row| row.first().map_or(0, |p| size(p).1));
+    let height: u64 = heights.map(u64::from).sum();
+    let (Ok(width), Ok(height)) = (u32::try_from(width), u32::try_from(height)) else {
+        return Err(mismatch());
+    };
     let mut bytes = Vec::new();
     let mut encoder = png::Encoder::new(&mut bytes, width, height);
     encoder.set_color(png::ColorType::Rgba);

@@ -12,6 +12,7 @@ use serde::{
 use serde_json::{json, Map, Value};
 use std::{
     fs,
+    io::{self, Read as _, Write as _},
     net::TcpStream,
     path::{Path, PathBuf},
     process::{Child, Command, ExitStatus, Stdio},
@@ -397,6 +398,15 @@ fn exited(child: &mut Child) -> bool {
     }
 }
 
+/// Times are cut to about ten years. Longer ones have the same effect, but the time that
+/// many years from now may not exist for the system's clock.
+const MAX_TIME: Duration = Duration::from_secs(10 * 365 * 24 * 60 * 60);
+
+/// The moment after `time`, for times of any length.
+pub(crate) fn from_now(time: Duration) -> Instant {
+    Instant::now() + time.min(MAX_TIME)
+}
+
 /// Run `use_tab` on a page of a fresh headless browser, which is stopped afterwards.
 pub(crate) fn one_shot(
     timeout: Duration,
@@ -406,7 +416,7 @@ pub(crate) fn one_shot(
     let program = find_browser()?;
     let mut started = OneShot::default();
     let result = started
-        .launch(&program, Instant::now() + timeout, timeout)
+        .launch(&program, from_now(timeout), timeout)
         .and_then(|mut browser| {
             browser.on_dialog = on_dialog;
             Tab::open(browser, timeout)
@@ -434,6 +444,92 @@ impl<T> Incoming<T> {
         event.insert("method".into(), self.method?.into());
         event.insert("params".into(), self.params);
         Some(event.into())
+    }
+}
+
+/// The most time that one write may take. Some systems refuse very long limits.
+const MAX_WRITE: Duration = Duration::from_secs(60 * 60);
+/// The least time for sending one message, also after the deadline. It is enough when the
+/// browser reads at all.
+const MIN_SEND: Duration = Duration::from_millis(50);
+
+/// The socket of a connection. Reads and writes fail once `limit` has passed, also when the
+/// browser reads very slowly or sends a message in many small parts.
+struct Stream {
+    tcp: TcpStream,
+    limit: Instant,
+    /// While the connection is being set up, one read can take until `limit`. Later, it
+    /// has a short timeout of its own.
+    connecting: bool,
+    /// A write failed. The browser can have got a part of a message, and some systems do
+    /// not say how much was sent, so nothing more can be sent on this connection.
+    broken: bool,
+}
+
+impl Stream {
+    fn new(tcp: TcpStream, limit: Instant) -> Self {
+        Self {
+            tcp,
+            limit,
+            connecting: false,
+            broken: false,
+        }
+    }
+
+    /// The time until `limit`, or an error if there is none.
+    fn left(&self) -> io::Result<Duration> {
+        let left = self.limit.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Err(io::ErrorKind::TimedOut.into());
+        }
+        Ok(left)
+    }
+
+    fn write_some(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        if self.broken {
+            return Err(io::ErrorKind::BrokenPipe.into());
+        }
+        loop {
+            let left = self.left()?;
+            self.tcp.set_write_timeout(Some(left.min(MAX_WRITE)))?;
+            match self.tcp.write(bytes) {
+                // A signal came before anything was sent.
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+                result => return result,
+            }
+        }
+    }
+}
+
+impl io::Read for Stream {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        loop {
+            // On an error, what has arrived of a message stays in the buffer of tungstenite.
+            let left = self.left()?;
+            if self.connecting {
+                self.tcp.set_read_timeout(Some(left))?;
+            }
+            match self.tcp.read(buffer) {
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+                result => return result,
+            }
+        }
+    }
+}
+
+impl io::Write for Stream {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        let written = self.write_some(bytes);
+        self.broken |= written.is_err();
+        written.map_err(|e| match e.kind() {
+            // The name for a timeout on Unix. tungstenite would try again later.
+            io::ErrorKind::WouldBlock => io::ErrorKind::TimedOut.into(),
+            _ => e,
+        })
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.tcp.flush()
     }
 }
 
@@ -519,11 +615,19 @@ impl Dialogs {
     }
 }
 
+/// The most `Page.frameNavigated` events kept while a page loads; older ones are dropped.
+const MAX_NAVIGATIONS: usize = 1000;
+
 /// A connection to a browser; dropping it leaves the browser running.
 pub(crate) struct Browser {
-    socket: WebSocket<TcpStream>,
+    socket: WebSocket<Stream>,
     next_id: u64,
+    /// The events that something can wait for; see `keep`.
     events: Vec<Value>,
+    /// `Tab::load` is running.
+    loading: bool,
+    /// Set by `Tab::watch_console`. Console events are reduced to lines when they arrive.
+    console: Option<page::Console>,
     /// Set by `Tab::watch_network`. Network events carry headers and post data, so each is
     /// reduced to a redacted row when it arrives and never kept.
     network: Option<network::Log>,
@@ -539,6 +643,12 @@ pub(crate) struct Browser {
     sent: bool,
     /// Cleanup is running. Its calls are sent even after the deadline.
     cleaning: bool,
+    /// What ends a session's tab, for errors about a page that is blocked.
+    pub(crate) way_out: Option<String>,
+    /// The tab is older than this connection, and its page has not answered yet. The cause
+    /// can be a dialog from before: only a connection that was there when it opened knows
+    /// about it and can answer it.
+    pub(crate) unanswered: bool,
     pub(crate) deadline: Instant,
     timeout: Duration,
 }
@@ -555,20 +665,28 @@ impl Browser {
             .max(Duration::from_millis(1));
         let stream = TcpStream::connect_timeout(&address, left.min(Duration::from_secs(2)))?;
         stream.set_nodelay(true)?;
-        stream.set_read_timeout(Some(left.min(Duration::from_secs(10))))?;
-        let (socket, _) = tungstenite::client(format!("ws://{host}/{path}"), stream)
+        let limit = deadline
+            .min(from_now(Duration::from_secs(10)))
+            .max(from_now(Duration::from_millis(1)));
+        let mut stream = Stream::new(stream, limit);
+        stream.connecting = true;
+        let (mut socket, _) = tungstenite::client(format!("ws://{host}/{path}"), stream)
             .map_err(|e| failed(format!("browser DevTools handshake failed: {e}")))?;
-        socket
-            .get_ref()
+        let stream = socket.get_mut();
+        stream.connecting = false;
+        stream
+            .tcp
             .set_read_timeout(Some(Duration::from_millis(50)))?;
         Ok(Self::new(socket, deadline, timeout))
     }
 
-    fn new(socket: WebSocket<TcpStream>, deadline: Instant, timeout: Duration) -> Self {
+    fn new(socket: WebSocket<Stream>, deadline: Instant, timeout: Duration) -> Self {
         Self {
             socket,
             next_id: 0,
             events: Vec::new(),
+            loading: false,
+            console: None,
             network: None,
             on_dialog: OnDialog::default(),
             dialogs: Dialogs::default(),
@@ -576,34 +694,61 @@ impl Browser {
             crashed: false,
             sent: false,
             cleaning: false,
+            way_out: None,
+            unanswered: false,
             deadline,
             timeout,
         }
     }
 
-    /// Store an event that arrived while waiting for something else.
+    /// Take in an event that arrived while waiting for something else. A page can cause
+    /// any number of events of any size, so only what is needed of them is kept.
     fn keep(&mut self, event: Value) {
-        match event["method"].as_str() {
-            // Not stored: they hold the dialog's text, and a page can open any number.
-            Some("Page.javascriptDialogOpening") => {
-                self.dialogs.opened(event["params"]["type"].as_str());
-                return;
+        let params = &event["params"];
+        match event["method"].as_str().unwrap_or_default() {
+            // Not stored: they hold the dialog's text.
+            "Page.javascriptDialogOpening" => self.dialogs.opened(params["type"].as_str()),
+            "Page.javascriptDialogClosed" => self.dialogs.closed(params["result"] == true),
+            "Inspector.targetCrashed" => self.crashed = true,
+            "Inspector.targetReloadedAfterCrash" => {
+                self.crashed = false;
+                self.events.push(event);
             }
-            Some("Page.javascriptDialogClosed") => {
-                self.dialogs.closed(event["params"]["result"] == true);
-                return;
+            // The result of bykit's own mouse input.
+            "Input.dragIntercepted" => self.events.push(event),
+            // For `Tab::load`, which needs only the order of these two.
+            "Page.frameNavigated" if self.loading && params["frame"]["parentId"].is_null() => {
+                let is_navigation = |event: &Value| event["method"] == "Page.frameNavigated";
+                let count = self.events.iter().filter(|e| is_navigation(e)).count();
+                if count >= MAX_NAVIGATIONS {
+                    if let Some(oldest) = self.events.iter().position(is_navigation) {
+                        self.events.remove(oldest);
+                    }
+                }
+                let frame = json!({"loaderId": params["frame"]["loaderId"]});
+                let params = json!({ "frame": frame });
+                let event = json!({"method": "Page.frameNavigated", "params": params});
+                self.events.push(event);
             }
-            Some("Inspector.targetCrashed") => self.crashed = true,
-            Some("Inspector.targetReloadedAfterCrash") => self.crashed = false,
-            Some(method) if method.starts_with("Network.") => {
+            "Page.loadEventFired" if self.loading => {
+                // A second one directly after the first adds nothing.
+                let last = self.events.last();
+                if last.is_none_or(|last| last["method"] != "Page.loadEventFired") {
+                    self.events.push(json!({"method": "Page.loadEventFired"}));
+                }
+            }
+            "Runtime.consoleAPICalled" | "Runtime.exceptionThrown" | "Log.entryAdded" => {
+                if let Some(console) = &mut self.console {
+                    console.event(&event);
+                }
+            }
+            method if method.starts_with("Network.") => {
                 if let Some(log) = &mut self.network {
                     log.event(&event);
                 }
-                return;
             }
             _ => {}
         }
-        self.events.push(event);
     }
 
     /// `timed_out`, but an open dialog is named instead: it holds up the page until it is
@@ -655,15 +800,19 @@ impl Browser {
     /// short read timeout.
     fn read(&mut self) -> Result<Option<Utf8Bytes>> {
         self.answer_dialog()?;
+        self.check_connection()?;
+        // Reading also answers the browser's pings.
+        self.limit_io();
         match self.socket.read() {
             Ok(Message::Text(text)) => Ok(Some(text)),
             Ok(Message::Close(_)) => Err(failed("browser closed the connection")),
             Ok(_) => Ok(None),
             Err(tungstenite::Error::Io(e))
-                if matches!(
-                    e.kind(),
-                    std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
-                ) =>
+                if !self.broken()
+                    && matches!(
+                        e.kind(),
+                        io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
+                    ) =>
             {
                 Ok(None)
             }
@@ -684,18 +833,48 @@ impl Browser {
         Ok(())
     }
 
+    /// Whether an earlier message was not sent completely.
+    fn broken(&self) -> bool {
+        self.socket.get_ref().broken
+    }
+
+    /// Fail if nothing more can be sent.
+    fn check_connection(&self) -> Result<()> {
+        if self.broken() {
+            let problem = "browser connection lost: an earlier message was not sent completely";
+            return Err(page::because("browser", failed(problem)));
+        }
+        Ok(())
+    }
+
+    /// Limit the next reads and writes. During cleanup, `deadline` is its own limit.
+    fn limit_io(&mut self) {
+        let limit = self.deadline.max(Instant::now() + MIN_SEND);
+        self.socket.get_mut().limit = limit;
+    }
+
     /// Send a call without waiting for its reply. Returns the id that the reply will have.
     fn send(&mut self, session: Option<&str>, method: &str, params: Value) -> Result<u64> {
+        self.check_connection()?;
         self.next_id += 1;
         let id = self.next_id;
         let mut request = json!({"id": id, "method": method, "params": params});
         if let Some(session) = session {
             request["sessionId"] = json!(session);
         }
-        self.socket
-            .send(Message::text(request.to_string()))
-            .map_err(|e| failed(format!("browser connection lost: {e}")))?;
-        Ok(id)
+        self.limit_io();
+        match self.socket.send(Message::text(request.to_string())) {
+            Ok(()) => Ok(id),
+            Err(e) => {
+                self.socket.get_mut().broken = true;
+                Err(match e {
+                    tungstenite::Error::Io(e) if e.kind() == io::ErrorKind::TimedOut => {
+                        self.out_of_time("sending to the browser")
+                    }
+                    e => failed(format!("browser connection lost: {e}")),
+                })
+            }
+        }
     }
 
     pub(crate) fn call(
@@ -721,6 +900,7 @@ impl Browser {
             self.check_crashed()?;
             return Err(self.out_of_time("waiting for the browser"));
         }
+        self.check_connection()?;
         self.sent = true;
         let id = self.send(session, method, params)?;
         loop {
@@ -742,6 +922,9 @@ impl Browser {
             drop(text);
             if message.id == Some(id) {
                 self.dialogs.during_call = false;
+                if ["Runtime.evaluate", "Page.navigate"].contains(&method) {
+                    self.unanswered = false;
+                }
                 return match message.error {
                     Some(error) => Err(call_failed(method, &error)),
                     None => Ok(message.result),
@@ -758,7 +941,7 @@ impl Browser {
     /// `end_cleanup`.
     fn start_cleanup(&mut self, grace: Duration) -> Instant {
         self.cleaning = true;
-        let limit = self.deadline.max(Instant::now() + grace);
+        let limit = self.deadline.max(from_now(grace));
         std::mem::replace(&mut self.deadline, limit)
     }
 
@@ -973,6 +1156,13 @@ impl Tab {
 
     /// Navigate and wait for `load`. Events from before the navigation are dropped.
     pub fn load(&mut self, url: &str) -> Result<()> {
+        self.browser.loading = true;
+        let loaded = self.load_page(url);
+        self.browser.loading = false;
+        loaded
+    }
+
+    fn load_page(&mut self, url: &str) -> Result<()> {
         // With network output on, no error may bring the raw URL back.
         let shown = match &self.browser.network {
             Some(_) => network::redact_url(url),
@@ -1009,9 +1199,13 @@ impl Tab {
         Ok(())
     }
 
-    /// Drop earlier events and requests, then start loading `url` (`shown` in errors).
+    /// Drop earlier events, messages and requests, then start loading `url` (`shown` in
+    /// errors).
     fn navigate(&mut self, url: &str, shown: &str) -> Result<Value> {
         self.browser.events.clear();
+        if let Some(console) = &mut self.browser.console {
+            console.clear();
+        }
         if let Some(log) = &mut self.browser.network {
             *log = network::Log::default();
         }
@@ -1026,7 +1220,7 @@ impl Tab {
                     "refused",
                     failed(format!(
                         "cannot load {shown}: the open page asked to stay (beforeunload) and \
-                         its dialog was dismissed, so it is still open (--dialog accept leaves it)"
+                         its dialog was dismissed, so it is still open (page --dialog accept leaves it)"
                     )),
                 ));
             }
@@ -1035,6 +1229,19 @@ impl Tab {
             Some(error) => Err(failed(format!("cannot load {shown}: {error}"))),
             None => Ok(navigated),
         }
+    }
+
+    /// Record console output from now on. A tab that was already open first repeats its
+    /// older messages.
+    pub(crate) fn watch_console(&mut self, console: page::Console) -> Result<()> {
+        self.browser.console = Some(console);
+        self.call("Runtime.enable", json!({}))?;
+        self.call("Log.enable", json!({}))?;
+        Ok(())
+    }
+
+    pub(crate) fn console(&self) -> Option<&page::Console> {
+        self.browser.console.as_ref()
     }
 
     /// Record requests from now on; the browser keeps no response bodies for it.
@@ -1063,7 +1270,7 @@ impl Tab {
 
     /// Take the first event named `method`, waiting for it for at most `wait`.
     pub(crate) fn take_event(&mut self, method: &str, wait: Duration) -> Result<Option<Value>> {
-        let limit = (Instant::now() + wait).min(self.deadline);
+        let limit = from_now(wait).min(self.deadline);
         self.browser.wait_event(method, limit)
     }
 
@@ -1119,23 +1326,61 @@ impl Tab {
         if self.browser.on_dialog == OnDialog::Leave {
             return Vec::new();
         }
+        let before = self.browser.dialogs.total;
         // Not the rest of the timeout: the browser may have stopped answering.
         let limit = Instant::now() + DIALOG_GRACE;
         let deadline = std::mem::replace(&mut self.browser.deadline, limit);
-        let _ = self.catch_up();
+        let finished = self.catch_up();
         self.browser.deadline = deadline;
-        self.browser.dialogs.lines()
+        let mut lines = self.browser.dialogs.lines();
+        let in_time = finished.is_ok() || Instant::now() < limit;
+        if !in_time && !self.browser.crashed && !self.browser.broken() {
+            let several = self.browser.dialogs.total > before + 1;
+            let problem = match (self.browser.dialogs.open, several) {
+                (Some(kind), true) => {
+                    format!("the page keeps opening dialogs, and the last one ({kind}) blocks it")
+                }
+                (Some(kind), false) => {
+                    format!("the last dialog ({kind}) is still open and blocks the page")
+                }
+                (None, true) => {
+                    "the page keeps opening dialogs, so another one can block it".into()
+                }
+                (None, false) => return lines,
+            };
+            lines.push(problem + &self.way_out());
+        }
+        lines
+    }
+
+    /// `; --close-tab NAME ends the tab` or similar, or nothing without a session.
+    fn way_out(&self) -> String {
+        match &self.browser.way_out {
+            Some(way_out) => format!("; {way_out}"),
+            None => String::new(),
+        }
     }
 
     /// `finish_dialogs` after a failure. The error gets the section, as an accepted dialog
     /// can have changed something.
     pub(crate) fn finish_failed(&mut self, error: Error) -> Error {
-        let dialogs = self.finish_dialogs();
-        if dialogs.is_empty() {
-            return error;
+        // Checked first: the browser process answers the call of the last step.
+        let silent = self.browser.unanswered
+            && self.browser.sent
+            && !self.browser.crashed
+            && !self.browser.broken()
+            && Instant::now() >= self.browser.deadline;
+        let mut lines = vec![error.message];
+        lines.extend(self.finish_dialogs());
+        if silent && lines.len() == 1 {
+            lines.push(format!(
+                "the page did not answer: the cause can be a dialog from before this call, \
+                 which bykit cannot see or close{}",
+                self.way_out()
+            ));
         }
         Error {
-            message: format!("{}\n{}", error.message, dialogs.join("\n")),
+            message: lines.join("\n"),
             ..error
         }
     }
@@ -1163,32 +1408,51 @@ impl Tab {
     /// Poll until `selector` matches; `flag` names the option in error messages.
     pub fn wait_for(&mut self, selector: &str, flag: &str) -> Result<()> {
         let quoted = serde_json::to_string(selector)?;
+        let mut answered = false;
         loop {
-            let found = self
-                .eval(format!("!!document.querySelector({quoted})"))
-                .map_err(|e| invalid_selector(e, flag, &quoted))?;
-            if found == json!(true) {
-                return Ok(());
+            match self.eval(format!("!!document.querySelector({quoted})")) {
+                Ok(found) if found == json!(true) => return Ok(()),
+                Ok(_) => answered = true,
+                Err(e) if e.reason.is_some() => return Err(e),
+                // The script ran, so this is an answer, also after the deadline.
+                Err(e) if e.message.starts_with("page script failed: ") => {
+                    return Err(invalid_selector(e, flag, &quoted));
+                }
+                // The deadline can pass inside the call; name the selector.
+                Err(_) if Instant::now() >= self.deadline => {
+                    let silent = !answered && self.browser.sent && self.dialog().is_none();
+                    return Err(self.not_found_in_time(selector, silent));
+                }
+                Err(e) => return Err(invalid_selector(e, flag, &quoted)),
             }
             if Instant::now() >= self.deadline {
-                return Err(timed_out(self.timeout, &format!("waiting for {selector}")));
+                return Err(self.not_found_in_time(selector, false));
             }
             std::thread::sleep(Duration::from_millis(50));
         }
     }
 
+    /// The error of `wait_for` at the deadline. With `silent`, the page never answered.
+    fn not_found_in_time(&self, selector: &str, silent: bool) -> Error {
+        let doing = format!("waiting for {selector}");
+        let error = if silent {
+            failed(format!(
+                "timed out after {}s while {doing}: the page did not answer (raise --timeout)",
+                self.timeout.as_secs()
+            ))
+        } else {
+            self.browser.out_of_time(&doing)
+        };
+        page::because("timeout", error)
+    }
+
     /// Sleep `ms` (capped by the deadline) while draining events so the socket never backs up.
     pub fn pause(&mut self, ms: u64) -> Result<()> {
         if ms > 0 {
-            let limit = (Instant::now() + Duration::from_millis(ms)).min(self.deadline);
+            let limit = from_now(Duration::from_millis(ms)).min(self.deadline);
             self.browser.wait_event("bykit.never", limit)?;
         }
         Ok(())
-    }
-
-    /// Events received since the last `load`, in arrival order.
-    pub fn events(&self) -> &[Value] {
-        &self.browser.events
     }
 }
 
@@ -1245,6 +1509,19 @@ fn screenshot(tab: &mut Tab, clip: Option<[f64; 4]>) -> Result<Vec<u8>> {
     let Some([x, y, width, height]) = clip else {
         return take(json!({"format": "png"}));
     };
+    // Before any part is taken, as each can need a lot of memory.
+    let most = crate::shot::MAX_PIXELS;
+    if width * height > most as f64 {
+        return Err(page::because(
+            "refused",
+            failed(format!(
+                "a capture of {}×{} px is too large (at most {most} pixels): \
+                 capture a smaller part with --selector",
+                width.ceil(),
+                height.ceil()
+            )),
+        ));
+    }
     let mut rows = Vec::new();
     for (y, height) in pieces(y, height) {
         let mut row = Vec::new();
@@ -1273,12 +1550,24 @@ pub(crate) fn png_size(bytes: &[u8]) -> (u32, u32) {
 }
 
 pub fn run(options: &Options) -> Result<String> {
-    one_shot(options.timeout, OnDialog::Leave, |tab| {
+    one_shot(options.timeout, OnDialog::Dismiss, |tab| {
         capture(tab, options, false)
     })
 }
 
+/// Take the screenshots. The output is a line for each file, then the section about
+/// dialogs if any opened.
 pub fn capture(tab: &mut Tab, options: &Options, session: bool) -> Result<String> {
+    match capture_files(tab, options, session) {
+        Ok(mut lines) => {
+            lines.extend(tab.finish_dialogs());
+            Ok(lines.join("\n"))
+        }
+        Err(e) => Err(tab.finish_failed(e)),
+    }
+}
+
+fn capture_files(tab: &mut Tab, options: &Options, session: bool) -> Result<Vec<String>> {
     let names = output_names(options.out, &options.sizes, &options.themes);
     let grouped = names.len() > 1
         && names
@@ -1358,7 +1647,7 @@ pub fn capture(tab: &mut Tab, options: &Options, session: bool) -> Result<String
         }
         lines.push(line);
     }
-    Ok(lines.join("\n"))
+    Ok(lines)
 }
 
 #[cfg(test)]
@@ -1379,8 +1668,10 @@ pub(crate) mod tests {
             let limit = Some(Duration::from_millis(limit));
             stream.set_read_timeout(limit).unwrap();
         }
+        let deadline = from_now(timeout);
+        let stream = Stream::new(stream, deadline);
         let socket = WebSocket::from_raw_socket(stream, Role::Client, None);
-        let mut browser = Browser::new(socket, Instant::now() + timeout, timeout);
+        let mut browser = Browser::new(socket, deadline, timeout);
         browser.dialogs.session = "S".into();
         let other = WebSocket::from_raw_socket(other, Role::Server, None);
         (browser, other)
@@ -1500,7 +1791,7 @@ pub(crate) mod tests {
                     // A prompt never gets a text.
                     assert_eq!(answer["params"], json!({"accept": accept}));
                     for message in [
-                        json!({"method": "Other.event", "params": {}}),
+                        json!({"method": "Input.dragIntercepted", "params": {}}),
                         closed(accept),
                         json!({"id": answer["id"], "result": {}}),
                     ] {
@@ -1516,7 +1807,8 @@ pub(crate) mod tests {
             assert_eq!(result["value"], 7);
             // No other event is lost, and nothing of the dialogs is stored with them.
             assert_eq!(browser.events.len(), 2);
-            assert!(browser.events.iter().all(|e| e["method"] == "Other.event"));
+            let is_drag = |event: &Value| event["method"] == "Input.dragIntercepted";
+            assert!(browser.events.iter().all(is_drag));
             assert_eq!(
                 browser.dialogs.lines(),
                 [
@@ -1800,6 +2092,302 @@ pub(crate) mod tests {
             browser.keep(closed(false));
             assert_eq!(browser.receive().unwrap_err().message, plain);
         }
+    }
+
+    #[test]
+    fn a_page_that_never_stops_opening_dialogs_is_reported() {
+        // A busy machine can be slow, so one try with several dialogs is enough.
+        let reported = (0..5).any(|_| {
+            let timeout = Duration::from_secs(20);
+            let (mut tab, calls) = fake_tab(timeout, OnDialog::Dismiss, |call| {
+                if call["method"] == "Page.handleJavaScriptDialog" {
+                    vec![closed(false), opening("alert")]
+                } else {
+                    vec![opening("alert"), result(call, json!({}))]
+                }
+            });
+            tab.browser.way_out = Some("--close-tab a ends the tab".into());
+            let started = Instant::now();
+            let lines = tab.finish_dialogs();
+            assert!(started.elapsed() < Duration::from_secs(15));
+            let last = lines.last().unwrap().clone();
+            drop(tab);
+            calls.join().unwrap();
+            last.starts_with("the page keeps opening dialogs, ")
+                && last.ends_with("; --close-tab a ends the tab")
+        });
+        assert!(reported);
+    }
+
+    #[test]
+    fn a_dialog_that_stays_open_is_reported() {
+        let timeout = Duration::from_secs(20);
+        let (mut tab, calls) = fake_tab(timeout, OnDialog::Dismiss, |call| {
+            if call["method"] == "Page.handleJavaScriptDialog" {
+                return vec![json!({"id": call["id"], "error": {"message": "no"}})];
+            }
+            vec![opening("alert"), result(call, json!({}))]
+        });
+        assert_eq!(
+            tab.finish_dialogs()[2..],
+            ["the last dialog (alert) is still open and blocks the page"]
+        );
+        drop(tab);
+        calls.join().unwrap();
+    }
+
+    #[test]
+    fn an_older_tab_that_never_answers_may_have_an_open_dialog() {
+        for answers in [false, true] {
+            let mut evaluated = false;
+            let (mut tab, calls) =
+                fake_tab(Duration::from_secs(3), OnDialog::Dismiss, move |call| {
+                    if call["method"] == "Runtime.evaluate" {
+                        if evaluated || !answers {
+                            return Vec::new();
+                        }
+                        evaluated = true;
+                    }
+                    vec![result(call, json!({}))]
+                });
+            tab.browser.unanswered = true;
+            tab.browser.way_out = Some("--close ends the session".into());
+            if answers {
+                tab.eval("1".into()).unwrap();
+            }
+            let error = tab.eval("1".into()).unwrap_err();
+            let error = tab.finish_failed(error);
+            let mut lines = error.message.lines();
+            let first = lines.next().unwrap();
+            assert!(first.starts_with("timed out after 3s"), "{first}");
+            let more = lines.next();
+            if answers {
+                assert_eq!(more, None);
+            } else {
+                let line = "the page did not answer: the cause can be a dialog from before this \
+                            call, which bykit cannot see or close; --close ends the session";
+                assert_eq!(more, Some(line));
+            }
+            assert_eq!(lines.next(), None);
+            drop(tab);
+            calls.join().unwrap();
+        }
+    }
+
+    /// The buffers of a socket take some messages, even if the browser never reads.
+    #[test]
+    fn sending_is_limited_and_breaks_the_connection() {
+        let (done, results) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let (mut browser, _other) = connection(Duration::from_secs(1));
+            let text = "x".repeat(8 << 20);
+            let error = (0..16).find_map(|_| {
+                let params = json!({ "text": text });
+                browser.send(None, "Test.large", params).err()
+            });
+            let again = browser.clean_up(Duration::from_secs(5), "Test.last", json!({}));
+            let read = browser.read();
+            let messages = [error, again.err(), read.err()].map(|e| e.map(|e| e.message));
+            let _ = done.send((messages, browser.sent));
+        });
+        let (messages, sent) = results.recv_timeout(Duration::from_secs(90)).unwrap();
+        let lost = "browser connection lost: an earlier message was not sent completely";
+        assert_eq!(
+            messages.each_ref().map(Option::as_deref),
+            [
+                Some("timed out after 1s while sending to the browser (raise --timeout)"),
+                Some(lost),
+                Some(lost),
+            ]
+        );
+        assert!(!sent);
+    }
+
+    #[test]
+    fn very_long_times_do_not_overflow() {
+        let now = Instant::now();
+        assert!(from_now(Duration::MAX) > now + Duration::from_secs(1 << 20));
+        assert!(from_now(Duration::ZERO) < now + Duration::from_secs(1 << 20));
+        let (mut tab, calls) = fake_tab(Duration::MAX, OnDialog::Leave, |call| {
+            vec![result(call, json!({}))]
+        });
+        tab.with_grace(Duration::MAX, |tab| tab.call("Test.call", json!({})))
+            .unwrap();
+        let wait = Duration::from_millis(100);
+        assert!(tab.take_event("Test.event", wait).unwrap().is_none());
+        // Both end at the deadline.
+        tab.deadline = Instant::now();
+        assert!(tab
+            .take_event("Test.event", Duration::MAX)
+            .unwrap()
+            .is_none());
+        tab.pause(u64::MAX).unwrap();
+        assert_eq!(methods(&all_calls(tab, calls)), ["Test.call"]);
+    }
+
+    #[test]
+    fn only_needed_events_are_kept() {
+        let (mut browser, _other) = connection(Duration::from_secs(20));
+        let event = |method: &str| json!({"method": method, "params": {"large": "x"}});
+        let navigated = |loader: usize| {
+            let frame = json!({"id": "F", "loaderId": loader, "url": "http://h/"});
+            json!({"method": "Page.frameNavigated", "params": {"frame": frame}})
+        };
+        let console = json!({"method": "Runtime.consoleAPICalled", "params": {"type": "log",
+            "args": [{"type": "string", "value": "hi"}]}});
+        let unneeded = [
+            console.clone(),
+            event("Page.frameStartedLoading"),
+            event("Runtime.executionContextCreated"),
+            event("Network.requestWillBeSent"),
+            event("Other.event"),
+        ];
+        for event in unneeded.clone().into_iter().chain([
+            // Only for `load`.
+            event("Page.loadEventFired"),
+            navigated(1),
+        ]) {
+            browser.keep(event);
+        }
+        assert!(browser.events.is_empty());
+
+        browser.loading = true;
+        browser.console = Some(page::Console::new(None, false));
+        let mut iframe = navigated(1);
+        iframe["params"]["frame"]["parentId"] = json!("F");
+        let load = || json!({"method": "Page.loadEventFired"});
+        let small = |loader: usize| {
+            let params = json!({"frame": {"loaderId": loader}});
+            json!({"method": "Page.frameNavigated", "params": params})
+        };
+        for event in unneeded.into_iter().chain([
+            event("Page.loadEventFired"),
+            event("Page.loadEventFired"),
+            navigated(1),
+            iframe,
+            event("Page.loadEventFired"),
+            event("Input.dragIntercepted"),
+        ]) {
+            browser.keep(event);
+        }
+        let drag = event("Input.dragIntercepted");
+        assert_eq!(browser.events, [load(), small(1), load(), drag.clone()]);
+        let lines = browser.console.as_ref().unwrap().lines();
+        assert_eq!(lines, ["--- console: 1 ---", "log: hi"]);
+
+        // Only old navigations are dropped.
+        for loader in 2..MAX_NAVIGATIONS + 3 {
+            browser.keep(navigated(loader));
+        }
+        assert_eq!(browser.events.len(), MAX_NAVIGATIONS + 3);
+        assert_eq!(browser.events[..3], [load(), load(), drag]);
+        assert_eq!(browser.events[3], small(3));
+        assert_eq!(browser.events.last(), Some(&small(MAX_NAVIGATIONS + 2)));
+
+        // A crash is always noticed, and so is the end of its recovery.
+        browser.loading = false;
+        browser.keep(event("Inspector.targetCrashed"));
+        assert!(browser.crashed);
+        let reloaded = "Inspector.targetReloadedAfterCrash";
+        browser.keep(event(reloaded));
+        assert!(!browser.crashed);
+        assert_eq!(browser.events.last().unwrap()["method"], reloaded);
+    }
+
+    #[test]
+    fn waiting_for_an_element_names_it_when_time_runs_out() {
+        let found = |call: &Value, found: bool| {
+            let found = json!({"type": "boolean", "value": found});
+            result(call, json!({ "result": found }))
+        };
+        for (answer, message) in [
+            ("missing", " (raise --timeout)"),
+            ("missing, then nothing", " (raise --timeout)"),
+            ("nothing", ": the page did not answer (raise --timeout)"),
+            ("dialog", ": a dialog (alert) blocks the page"),
+        ] {
+            let mut first = true;
+            let (mut tab, calls) = fake_tab(Duration::from_secs(1), OnDialog::Leave, move |call| {
+                let first = std::mem::take(&mut first);
+                match answer {
+                    "missing" => vec![found(call, false)],
+                    "missing, then nothing" if first => vec![found(call, false)],
+                    "dialog" if first => vec![opening("alert")],
+                    _ => Vec::new(),
+                }
+            });
+            // A selector can hold any word that the statistics look for.
+            let error = tab.wait_for("#refused", "--wait-for").unwrap_err();
+            assert_eq!(
+                error.message,
+                format!("timed out after 1s while waiting for #refused{message}")
+            );
+            assert_eq!((error.code, error.reason), (1, Some("timeout")));
+            drop(tab);
+            calls.join().unwrap();
+        }
+    }
+
+    #[test]
+    fn a_screenshot_reports_dialogs_after_its_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let out = dir.path().join("a.png");
+        // Only the size in the header is read.
+        let mut png = vec![0u8; 24];
+        (png[18], png[19], png[23]) = (1, 2, 3);
+        let data = data_encoding::BASE64.encode(&png);
+        for fails in [false, true] {
+            let data = data.clone();
+            let timeout = Duration::from_secs(20);
+            let (mut tab, calls) = fake_tab(timeout, OnDialog::Dismiss, move |call| {
+                match call["method"].as_str().unwrap() {
+                    "Page.captureScreenshot" if fails => {
+                        vec![json!({"id": call["id"], "error": {"message": "no"}})]
+                    }
+                    "Page.captureScreenshot" => vec![result(call, json!({ "data": data }))],
+                    "Page.handleJavaScriptDialog" => vec![closed(false)],
+                    "Emulation.setEmulatedMedia" => {
+                        vec![opening("confirm"), result(call, json!({}))]
+                    }
+                    _ => vec![result(call, json!({}))],
+                }
+            });
+            let options = Options {
+                url: None,
+                out: &out,
+                sizes: vec![(800, 600)],
+                themes: Vec::new(),
+                selector: None,
+                wait_ms: 0,
+                wait_for: None,
+                full_page: false,
+                reduced_motion: false,
+                timeout,
+            };
+            let dialogs = "--- dialogs: 1 ---\nconfirm: dismissed";
+            let (text, first) = match capture(&mut tab, &options, false) {
+                Ok(text) => (text, format!("{}: 258×3 px", files::display(&out))),
+                Err(e) => (e.message, "Page.captureScreenshot: no".into()),
+            };
+            assert_eq!(text, format!("{first}\n{dialogs}"));
+            assert_eq!(first.ends_with(": no"), fails);
+            drop(tab);
+            calls.join().unwrap();
+        }
+    }
+
+    #[test]
+    fn a_capture_that_is_too_large_is_refused_first() {
+        let (mut tab, calls) = fake_tab(Duration::from_secs(20), OnDialog::Leave, |_| Vec::new());
+        let error = screenshot(&mut tab, Some([0.0, 0.0, 1280.0, 300_000.5])).unwrap_err();
+        assert_eq!(
+            error.message,
+            "a capture of 1280×300001 px is too large (at most 268435456 pixels): \
+             capture a smaller part with --selector"
+        );
+        assert_eq!((error.code, error.reason), (1, Some("refused")));
+        drop(tab);
+        assert!(calls.join().unwrap().is_empty());
     }
 
     #[test]

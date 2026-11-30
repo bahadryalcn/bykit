@@ -128,8 +128,8 @@ enum Command {
         file: Option<PathBuf>,
         #[arg(long)]
         staged: bool,
-        /// Changes since the merge base of REV and HEAD, up to the working tree
-        #[arg(long, value_name = "REV", conflicts_with = "staged")]
+        /// Changes since the merge base of REV and HEAD, up to the working tree (with --staged: up to the index)
+        #[arg(long, value_name = "REV")]
         base: Option<String>,
     },
     /// Query or edit structured data
@@ -149,7 +149,8 @@ enum Command {
         delete: Option<String>,
         #[arg(long, conflicts_with_all = ["query", "keys"])]
         missing_in: Option<PathBuf>,
-        /// List leaf keys no file under these paths holds as a quoted literal (repeatable)
+        /// List leaf keys no file under these paths holds as a quoted literal (repeatable);
+        /// exit 1 when something could not be read, as keys may be used there
         #[arg(long, num_args = 1.., conflicts_with_all = ["set", "delete", "missing_in", "query", "keys", "has", "set_each"])]
         unused_in: Vec<PathBuf>,
         /// Report which files hold each key (repeatable); FILE may be a directory
@@ -283,11 +284,17 @@ enum Command {
         name: Option<String>,
         #[arg(long, default_value_t = 300)]
         timeout: u64,
+        /// Unix only. Seconds to wait between SIGTERM and SIGKILL (1–60).
+        #[arg(long, value_name = "SECONDS")]
+        grace: Option<u64>,
     },
     /// Run a command, saving full output to a log
     Run {
         #[arg(long, default_value_t = 300)]
         timeout: u64,
+        /// Unix only. Seconds to wait between SIGTERM and SIGKILL (1–60).
+        #[arg(long, value_name = "SECONDS")]
+        grace: Option<u64>,
         #[arg(last = true, required = true)]
         command: Vec<String>,
     },
@@ -561,7 +568,7 @@ fn run(
         } if !has.is_empty() => data::has(file, has).map(Body::text),
         Command::Json {
             file, unused_in, ..
-        } if !unused_in.is_empty() => data::unused(file, unused_in).map(Body::text),
+        } if !unused_in.is_empty() => data::unused(file, unused_in),
         Command::Json {
             file,
             set_each: Some(plan),
@@ -672,13 +679,19 @@ fn run(
             spa,
         } => serve::run(dir, *port, *seconds, *spa).map(Body::text),
         Command::Wait { targets, timeout } => wait::run(targets, *timeout).map(Body::text),
-        Command::Check { name, timeout } => {
+        Command::Check {
+            name,
+            timeout,
+            grace,
+        } => {
             let command = config.check(name.as_deref().unwrap_or("changed"))?;
-            process::run(command, *timeout, budget, cli.all, run_output).map(Body::text)
+            process::run(command, *timeout, *grace, budget, cli.all, run_output).map(Body::text)
         }
-        Command::Run { command, timeout } => {
-            process::run(command, *timeout, budget, cli.all, run_output).map(Body::text)
-        }
+        Command::Run {
+            command,
+            timeout,
+            grace,
+        } => process::run(command, *timeout, *grace, budget, cli.all, run_output).map(Body::text),
         Command::Edit { file } => {
             let plan = if let Some(path) = file {
                 std::fs::read_to_string(path)?
@@ -946,10 +959,12 @@ fn main() {
     let command_output = matches!(cli.command, Command::Run { .. } | Command::Check { .. });
     let (body, code, failed) = match result {
         Ok(body) => {
-            let code = i32::from(
-                matches!(cli.command, Command::Find { .. })
-                    && body.text.lines().last() == Some("no matches"),
-            );
+            // A partial `--unused-in` fails, so no script deletes keys that are in use.
+            let code = i32::from(match cli.command {
+                Command::Find { .. } => body.text.lines().last() == Some("no matches"),
+                Command::Json { .. } => body.partial.is_some(),
+                _ => false,
+            });
             (body, code, false)
         }
         Err(e) => {
@@ -980,7 +995,7 @@ fn main() {
         } else {
             body.text
         };
-        output::render_command(&text, everything, cli.json)
+        output::render_command(&text, everything.max(usize::from(cli.json)), cli.json)
     } else if failed {
         paging::render_plain(&body.text, everything, cli.json)
     } else {
@@ -1003,7 +1018,11 @@ fn main() {
             }
         }
     };
-    output::print(&rendered.text, code);
+    if command_output && everything <= 1 {
+        output::print_command(&rendered, code);
+    } else {
+        output::print(&rendered.text, code);
+    }
     stats::log(
         cli.command.name(),
         code,
