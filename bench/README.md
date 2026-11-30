@@ -15,7 +15,13 @@ python bench/gen_fixtures.py              # regenerate bench/fixtures (synthetic
   "EOL damage" column. The python arm's CRLF task uses the common text-mode read pattern.
 - Read arms: grep (emulated, sorted), cat, python scripts vs `bykit find / json / sql`; coverage is the
   share of required facts present in the output.
-- bykit runs use a temp `LOCALAPPDATA`/`XDG_STATE_HOME`.
+- bykit runs use a temp `LOCALAPPDATA`/`XDG_STATE_HOME` and `BYKIT_STATS=off` (`make_env` in `run.py`,
+  shared by `compare.py` and `compare_rivals.py`; `arms_patch.py` and `ab.py` set it too), so benchmark
+  calls never reach the real stats log.
+- `benchenv.py` holds what the scripts share: temp folders removed at exit, process cleanup, the recorded
+  environment and the filter for personal data.
+- `usage.py` counts these subcommands in agent transcripts: diff, json, check, run, edit, replace, find,
+  sql, shot, page, port, serve, wait, read, init, stats, mv, ask.
 - `--corpus DIR` expects `DIR/good.pkl` (list of dicts: `rev`, `rel`, `path`, `reps`, `body`) and blobs
   from `--corpus-repo` (or `BENCH_CORPUS_REPO`). The pickle is loaded with `pickle`: use only your own files.
   Python-script results on a corpus depend on the OS (default text-mode writes use CRLF on Windows).
@@ -23,24 +29,299 @@ python bench/gen_fixtures.py              # regenerate bench/fixtures (synthetic
 ## Speed and tokens against other tools
 
 ```
-python bench/compare.py [--scale small|large|both] [--runs N] [--skip-browser] [--out FILE.md] [--json FILE.json]
-python bench/compare_rivals.py --rtk PATH/rtk.exe --agent-browser PATH/agent-browser.exe \
-    [--browser PATH/chrome.exe] [--scale small|large|both] [--runs N] [--out FILE.md]
+python bench/compare.py [--scale small|large|both] [--runs N] [--browser PATH | --skip-browser] \
+    [--label TEXT] [--out FILE.md] [--json FILE.json]
+python bench/compare_rivals.py [--rtk PATH/rtk] [--agent-browser PATH/agent-browser] [--browser PATH] \
+    [--scale small|large|both] [--runs N] [--label TEXT] [--out FILE.md] [--json FILE.json]
+python bench/ab.py OLD NEW [--scenario NAME]... [--runs 30] [--warmup 3] [--label TEXT] [--out FILE.md] [--json FILE.json]
 ```
 
-- `compare.py`: bykit against `rg`, `grep`, `git grep`, `cat`, `sed`, `sqlite3`, `git diff`,
-  PowerShell/netstat (Windows) or `lsof` (Unix), `python -` / `node -e` scripts and a Python
-  Playwright script (`pip install playwright`; it drives the installed Edge, nothing is downloaded).
-  `--skip-browser` leaves out `shot` and `page`.
+- `compare.py`: bykit against `rg`, `grep`, `git grep`, `cat`, `sed`, `jq`, `sqlite3`, `git diff`,
+  PowerShell/netstat (Windows) or `lsof` (Linux, macOS), `python -` / `node -e` scripts and a Python
+  Playwright script (`pip install playwright`; nothing is downloaded). Also: YAML and TOML edits
+  against Python scripts, and `wait` against `curl` and Python loops (with their usual pause, and
+  with bykit's 0.1 s). `--skip-browser` leaves out `shot` and `page`.
+- Browser choice in `compare.py`: without `--browser` on Windows, Playwright uses Edge and bykit
+  its own choice, as in the results before 0.3.0. These can differ: bykit takes Chrome in
+  `C:\Program Files` before Edge in `C:\Program Files (x86)`. With `--browser` both use that one;
+  on Linux and macOS both always use the same one. The environment line names each browser.
+- YAML/TOML rows: correct means the original file with only that value changed. Otherwise the cell
+  says whether all values still match, and counts lost comments, changed lines and changed line
+  endings as damage. Their Python scripts need PyYAML, tomli-w or tomlkit; without them, their
+  rows are skipped.
 - `compare_rivals.py`: bykit against RTK (Rust Token Killer) and Vercel agent-browser, plus real
   `pytest`, `cargo test`, `tsc`, ESLint and Vitest runs (each only when installed; Vitest from
   `PATH` or `$BENCH_VITEST`). RTK state goes to a temp dir (`RTK_DB_PATH` and friends), so a
-  local RTK history is not touched; agent-browser gets a fresh session and temp profile per run.
-  Both browser tools drive `--browser` (bykit through `BYKIT_BROWSER`).
+  local RTK history is not touched; agent-browser gets a fresh session and temp profile per run,
+  and its sockets go to a temp dir (`AGENT_BROWSER_SOCKET_DIR`, which its help does not list).
+  Both browser tools drive `--browser` (bykit through `BYKIT_BROWSER`). Use agent-browser's native
+  binary, not its Node launcher (see the versions below).
+- jest through `npm test`: real jest from `PATH` or `$BENCH_JEST`. Without it, npm replays
+  `fixtures/jest/npm-test-jest-30.5.2.log`, recorded from real jest 30.5.2 on the same generated
+  suite (its one time value is replaced by `1 s`). The table says which one ran; a replay's times
+  are not jest's. `rtk jest` needs real jest. A bykit that prints only its generic digest here
+  keeps its row and its score, with a note.
+- `page --network` and `--a11y` run against `agent-browser network requests` and
+  `agent-browser snapshot` (`snapshot -s CSS` for one part of the page). Except for `read` and
+  the open-page latency table, agent-browser runs twice in each browser table: one call per
+  step, and all steps in one `agent-browser batch` call.
+- `rtk lint` must name the linter (`rtk lint eslint src`). `rtk lint src` takes `src` as the linter
+  and runs `npx --no-install -- src`, which asks the npm registry for a package of that name: do not
+  run it. RTK starts `pytest` from `PATH`, so the script folder of the Python that runs the
+  benchmark comes first; if that still finds another Python's pytest, the row is skipped.
+- `ab.py` compares two bykit binaries: each has its own state folder and session, they alternate
+  and swap which goes first. Scenarios: `diff`, `find`, `page`, `shot`, `session`, `session-click`
+  (`--scenario`, repeatable). Exit code, stdout, stderr and PNG bytes must match on every timed run.
+  Only the session name and state folder are normalised; any other difference is reported as a
+  mismatch, and the script exits 1. `diff` also times the git commands behind it (read from git's
+  own trace of each binary), one by one and all at once, plus `git diff --stat`. This shows the
+  lowest time possible. Differences come with a 95 % interval: if it includes 0, there is no clear difference.
+- `--label TEXT` is printed above every table, so a copied table keeps it. Every report records the
+  OS, architecture, CPUs, commit, and the versions of bykit, rg, git, Python and Node, plus RTK,
+  agent-browser and the browser where used. User names, host names, home and temp paths are
+  replaced, and a file is not written if any are still found.
+- An arm that cannot run keeps its row with `skipped: <reason>` (not installed, another platform,
+  a rival not given, a bykit without the feature). A hang shows as `failed`. Only bykit's
+  "not implemented", "unexpected argument", "unrecognized subcommand" or "YAML and TOML are
+  read-only" counts as a missing feature. That check runs the bykit arm once, so every other arm
+  in that table gets one extra warmup too.
 - Every row has a correctness column (share of required facts, or byte-identical files). Token and
-  time ratios compare with the first bykit arm whose answer is complete (marked `base`).
-- Inputs are generated in a temp dir and removed afterwards. Port arms kill only listeners the
-  script started. rg is taken from `PATH`, `$BENCH_RG`, or the newest rg bundled with VS Code or
-  Cursor.
-- Both scripts have only been run on Windows so far.
+  time ratios compare with the first bykit arm whose answer is complete (marked `base`). Where tools
+  word the same total differently, each wording counts (`3 failed` or `FAIL (3)`). The `tsc` total
+  is not scored, because `tsc` prints none when its output is piped. Names and numbers must
+  match as whole words, and 100 % means nothing is missing. Screenshot, `serve` and
+  `port --kill` cells cover every run, warmups too; old PNGs are deleted before each run.
+- Arms take turns in every table, and no arm always goes first. `port --kill` and `serve` also
+  have 1 warmup. The generated repo sets `core.autocrlf=false`, so every git, also one started by a
+  wrapper, sees the same content.
+- Known differences that are not evened out: bykit's `shot` and `page` times include deleting their
+  browser profile, and agent-browser's profiles are deleted after the run, untimed. `run` keeps a
+  full log on disk; the plain commands don't. The smaller read and find pages are real
+  output, but their cells say how much they hold.
+- Inputs are generated in a temp dir and removed afterwards, also after an error. Port arms kill
+  only listeners the script started; other leftovers are stopped only if their command line names
+  this run's random temp folder. On Linux and macOS, child processes also get their own `TMPDIR`,
+  because a killed Chromium leaves folders there. rg is taken from `PATH`, `$BENCH_RG`, or the
+  newest rg bundled with VS Code or Cursor.
+- On Windows, use the base Python. `compare.py` and `compare_rivals.py` refuse to run in a venv:
+  its `python.exe` starts the real Python as a second process, which slows the Python arms and
+  gives the port rows the wrong process ID. Put extra packages in a folder on `PYTHONPATH`.
+- Status: the 0.3.0 results in [results/](results/README.md) come from these scripts, on Windows and
+  in Linux (Docker). The macOS workflow has never run.
+
+### Changes since the older results
+
+The files in `results/` from before 0.3.0 are unchanged, but their rows can't be compared with the
+0.3.0 rows:
+
+- **ESLint against RTK:** the published `rtk lint` row (53 tokens, 0 %) ran `rtk lint src`, the wrong
+  call described above. It says nothing about RTK's ESLint filter. On Linux with RTK 1.2.1,
+  `rtk lint eslint src` shows every file, rule and the total. Why the Windows run printed counts
+  was not checked. Both the call and the score have changed.
+- **Scores:** `tsc` (plain `tsc` was 86 % only because of the missing total), `rtk jest`, and any
+  cell that used to match part of a longer name or number or round up to 100 %. Tokens and
+  times are unaffected.
+- **Times:** `port --kill` and `serve` (arms used to run one after another, without a warmup),
+  `diff` and `rtk git …` where the user's `core.autocrlf` is not `false`, and `rtk pytest`,
+  which may have used another Python's pytest.
+- **Screenshots:** the old count also included PNGs left by earlier runs, so 4/4 didn't show that
+  every run worked.
+- **New arms, not in the older tables:** `agent-browser batch`, `grep` and `rtk grep` without
+  `node_modules`, the faster `wait` loops and `rg --path-separator // | xargs sed` (Windows).
+  In the older browser tables, agent-browser was never given its one-call mode.
+- **Agent shell:** the 0.3.0 runs set `CLAUDECODE=1`, which shortens Vitest's and jest's plain output
+  (see [Final runs](#final-runs)). The older runs did not record whether it was set.
+
+### Pinned tools
+
+| tool | version | source |
+|---|---|---|
+| Docker base images | `node:24.22.1-trixie-slim`, `rust:1.99.0-trixie` | by the digest of each multi-platform index, read from the Docker Hub registry |
+| GitHub actions | checkout v4.4.0, upload-artifact v4.6.2 | `bench.yml` only, by commit: the commit each `v4` tag pointed to |
+| RTK | 1.2.1 | GitHub release of [rtk-ai/rtk](https://github.com/rtk-ai/rtk/releases/tag/v1.2.1), checked against its published SHA-256. Other packages share the name, including the `rtk` crate. |
+| agent-browser | 0.45.0 | npm `agent-browser`, installed with `--ignore-scripts`. Its install script only relinks the launcher, and downloads the native binary if its package is missing. The binary comes from `@agent-browser/cli-*` (`bin/agent-browser[.exe]`) and runs without that script. It never installs a browser here. |
+| ripgrep | 15.1.0 | GitHub release (Linux and macOS), checked against its published SHA-256 |
+| npm | typescript 5.9.2, eslint 9.36.0, vitest 5.1.0, jest 30.5.2 | with `--ignore-scripts` |
+| Python | tiktoken 0.12.0, pytest 9.0.0, playwright 1.65.2, PyYAML 6.0.2, tomlkit 0.15.3, tomli-w 1.2.0 | PyPI |
+
+Not pinned:
+
+- **What the npm and Python packages depend on.** Only the packages in the table have fixed versions.
+  Lock files would not stay small: `package-lock.json` has 6,171 lines for 441 packages, 69 of them
+  for one platform only, and hashes for every platform's Python files would be more than 300. A
+  later build can therefore get newer dependencies. Use one image for all runs you compare.
+- **Debian packages** (Chromium, git, SQLite, Python, …), which come from the current Debian
+  repository. Reports record the Chromium, git, SQLite and Python versions.
+- **macOS:** `macos-latest`, with the Rust, Python, Node, git and browser it comes with. Reports
+  record these versions, except Rust (in the workflow log) and the macOS runner image.
+- **Windows:** whatever is installed, apart from the tools in the commands below.
+
+### Final runs
+
+Run these on an idle machine, with no other builds, agents or containers running. Build once, then
+run one job at a time, and do not rebuild between them. Use the same files for every report from one
+platform. Every table needs a label.
+
+1. Build the release binary once: `cargo build --release --locked`.
+2. Windows: `compare.py`, then `compare_rivals.py`, then `ab.py`.
+3. Linux: build the image, then run `linux.sh all` in one container. Do not run it alongside step 2.
+4. macOS: start the workflow by hand (below).
+
+**Agent shell.** Vitest and jest print a shorter report when they detect a coding agent's shell. bykit
+is compared for agents, so the runs set `CLAUDECODE=1`, on Windows and in the container. In a
+check of the plain commands on Windows, with everything else unchanged, this reduced Vitest's output
+from 1,072 to 721 tokens and jest's (through `npm test`) from 747 to 558; bykit's and RTK's
+answers differed by at most 3 tokens, about as much as from run to run. The plain output of tsc,
+ESLint and pytest did not change.
+
+Windows (PowerShell, from the repo root). `$tools` is any folder outside the repo. The Git Bash tools
+(`grep`, `sed`, `cat`, `xargs`, `bash`, `curl`) must come first on `PATH`, before Windows' own
+`bash.exe`. All three scripts use the same browser; without `--browser`, the last two would choose
+Chrome if it is installed:
+
+```powershell
+$env:PYTHONDONTWRITEBYTECODE = '1'; $env:CLAUDECODE = '1'
+python -m pip install --no-deps --target $tools\pydeps tomlkit==0.15.3 tomli-w==1.2.0
+Push-Location $tools; '{"private":true}' | Set-Content package.json
+npm install --ignore-scripts --save-exact agent-browser@0.45.0 vitest@5.1.0 jest@30.5.2; Pop-Location
+# rtk.exe: unpack rtk-x86_64-pc-windows-msvc.zip (SHA-256 08671cb746e779c50dc530eec0114a7cd6cbbd1ea4f66c98dd9f0572f5f96c43)
+# jq.exe: rename jq-windows-amd64.exe from the jq 1.8.2 release (SHA-256 a6fc67fedaf9128a3309a1e2ebb8b986aeccf70122ee46d2cb4849e423f0c627)
+$env:PATH += ";$tools\jq"
+$env:PYTHONPATH = "$tools\pydeps"
+$env:BENCH_VITEST = "$tools\node_modules\.bin\vitest.cmd"
+$env:BENCH_JEST = "$tools\node_modules\.bin\jest.cmd"
+$new = "target\release\bykit.exe"; $label = "Windows 11, bare metal"
+$edge = "C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe"
+python bench/compare.py --bykit $new --browser $edge --label $label --out $out\compare-windows.md --json $out\compare-windows.json
+python bench/compare_rivals.py --bykit $new --browser $edge --label $label --rtk $tools\rtk.exe `
+    --agent-browser $tools\node_modules\@agent-browser\cli-win32-x64-msvc\bin\agent-browser.exe `
+    --out $out\rivals-windows.md --json $out\rivals-windows.json
+python bench/ab.py OLD.exe $new --browser $edge --label $label --out $out\ab-windows.md --json $out\ab-windows.json
+```
+
+### Linux in Docker
+
+`Dockerfile.linux` holds Rust 1.99.0, Node 24.22.1, Python, git, Chromium, SQLite and the tools
+above, for x86_64 only (the build checks). Sources are copied in through the allowlist in
+`Dockerfile.linux.dockerignore` (about 1 MB; the repo root needs no `.dockerignore`), and bykit is
+built as a release build. Benchmarks run as a normal user, with their workspace on the container's
+own disk; nothing is mounted. Chromium cannot start a sandbox under Docker's default profile ("No
+usable sandbox!"), so the wrapper `chromium-bench` adds `--no-sandbox`, only in the container and
+through `BYKIT_BROWSER`. `--init` is needed: without it, no process collects exited browsers, and a
+closed one can still look alive. `--shm-size` gives Chromium more than Docker's 64 MB.
+
+The image freezes the sources, so build it after the last source change. `git archive` below only
+reads the repo; the old version is then built in the container with the same toolchain. Use
+PowerShell (Git Bash rewrites `/paths`; set `MSYS_NO_PATHCONV=1` there):
+
+```powershell
+docker --context=default buildx build --builder default --load -f bench/Dockerfile.linux -t bykit-bench-linux:0.3.0-dev `
+    --build-arg BENCH_COMMIT="$(git rev-parse --short HEAD) + uncommitted changes" .
+git archive --format=tar -o $out\old.tar v0.2.5
+docker create --init --shm-size=1g -e CLAUDECODE=1 --name bykit-bench-run bykit-bench-linux:0.3.0-dev bench/linux.sh all /tmp/old.tar
+docker cp $out\old.tar bykit-bench-run:/tmp/old.tar
+docker start -a bykit-bench-run
+docker cp bykit-bench-run:/home/bench/out $out\linux
+docker rm bykit-bench-run
+```
+
+- Keep `--builder default`. Without it, `docker buildx build` uses your selected builder, and
+  starts it if it is stopped. buildx only accepts the builder of another Docker context if the
+  command also names that context, so `--context=default` is there too (it changes no setting).
+  Check that this context and your current one reach the same engine (`docker --context=default
+  info` and `docker info`); otherwise the image ends up in another engine. The build uses that
+  builder's cache.
+- One job: replace `all /tmp/old.tar` with `compare`, `rivals`, or `ab /tmp/old.tar`, plus options.
+  Without an archive, `all` says it skipped `ab.py`.
+- bykit's tests: `docker run --rm --init --shm-size=1g bykit-bench-linux:0.3.0-dev bench/linux.sh test`
+  (sets `BYKIT_REQUIRE_BROWSER=1`). Only the benchmark scripts set `BYKIT_STATS=off`, because
+  some of these tests check the stats log.
+- Every table carries this label, with the architecture from `uname -m`: "Linux x86_64 in Docker
+  (WSL2 VM on a Windows 11 host), not bare metal. Compare arms within this table only, never with
+  the Windows rows." `linux.sh` checks that the kernel is WSL2 and stops otherwise unless
+  `BENCH_LABEL` is set. A container cannot check that the host is Windows 11. Reports record the
+  CPUs and any CPU quota; with the Kiri engine, `docker info` says 2 CPUs but the container has 32.
+
+### macOS
+
+`.github/workflows/bench.yml` runs on `macos-latest`, only when started by hand. It builds this
+version and `old_ref` (default `v0.2.5`), runs all three scripts one after another, and uploads the
+results as `bench-macos`. **It has never run.** Its YAML parses and `actionlint` accepts it, but
+macOS behaviour (BSD `sed` and `grep`, `lsof`, the browser, the tools above) is untested. ripgrep
+and RTK are pinned for Apple silicon; on another runner, RTK rows are skipped, and ripgrep rows
+are too unless the runner already has `rg`. The runner is a shared virtual machine, so each
+table is labelled to be compared only within itself.
+
 - Current results: [results/README.md](results/README.md).
+
+## Charts and demo
+
+Both tools read or record real results; no number is typed in. Run them after the final runs,
+with the variables from there (PowerShell, from the repo root):
+
+```powershell
+cmd /c "python bench/charts.py --windows $out --linux $out\linux --out assets > $out\charts.md"
+python bench/demo/demo.py --bykit $new --browser $edge --out assets
+```
+
+Both print the `<picture>` Markdown for the README. For each platform, `charts.py` prints `summary`
+and then `scripts`, each below a sentence that says what it compares; keep both visible and in this
+order. Every other chart is in its own `<details>` block (keep the blank lines, GitHub needs them). `cmd /c`
+keeps the file in UTF-8; `>` in Windows PowerShell 5.1 writes UTF-16. `--link` changes the image path
+in the Markdown (default: the name of the `--out` folder).
+
+**`charts.py`** (standard library only) writes `summary`, `scripts`, `tokens`, `time`, `rivals-tokens`,
+`rivals-time` and `versions` as `NAME-PLATFORM-light.svg` and `-dark.svg`: 14 files per platform.
+Without `--linux` it makes only the Windows charts. It lists everything it left out and exits 1 when
+a file is missing or refused, or when the files of one platform have different versions, commits or
+labels.
+
+- `summary` (tokens only) has seven tasks, one per kind of work. The list and the rule behind it are
+  in `SUMMARY` in the script. The rule uses the README's "Why" table and the order of the reports,
+  never a result: do not change the list because of one.
+- Each summary row compares bykit's `base` arm with the best other tool: the lowest complete arm
+  from both `compare.py` and `compare_rivals.py`, which give these tasks the same input and checks
+  (editing is only in `compare.py`). So it needs both files, from the same version, commit, label,
+  system and workspace size. A row says why when there is nothing to compare: for example when no
+  RTK or agent-browser arm ran, or when bykit's own count differs by more than 5% between the files.
+- Summary bars start at zero and can be compared only within a row. The headline and percentages come
+  from the data, and so does the note on how many of all measured tasks bykit loses. Times are only
+  in the detailed charts: they depend on the machine and are noisy.
+- `scripts` (tokens only, drawn like `summary`) compares bykit only with the kinds of script in the
+  README's "Why" table. It needs only the `compare.py` file. `SCRIPTS` in the script maps every row
+  of that table, in its order, to every `compare.py` task that does the same work, with a reason. It
+  never uses a result: do not change it because of one. Image crops have no task, and JSON updates
+  only have the locale tasks; the chart says so. The YAML and TOML edits are left out because that
+  row counts JSON. Reading one method and waiting for a server fit no row.
+- A script is code the agent writes (inline Python or Node). Ports are the exception: their row is
+  about commands that differ by OS, so PowerShell and `netstat`, or `lsof`, count. Ordinary tools do
+  not: `jq`, `sqlite3`, `sed`, the agent's edit tool, or `python -m http.server`, which starts a
+  finished server. Of the listed scripts, the lowest complete one counts. All of them must have run,
+  or the task is not compared. If none is complete, the row has no script bar, win or loss. It shows
+  the best share that was right (such as 7 of 8) if every listed script has one below 100%.
+- Because it has no other tools, its footer says how the compared tasks end against the best usual
+  tool, and where that changes the result. Its scripts are the benchmark's own, not transcript ones.
+- Both short charts use one layout for laptops and phones (text is at least 10 px at 360 px wide). GitHub's
+  Markdown API keeps `media="(prefers-color-scheme: dark) and (max-width: 600px)"`. But for readers
+  who chose a light or dark theme, its page script replaces that value and drops the width, so a
+  separate phone version could show up on a laptop (checked in November 2026).
+- The detailed charts have a fixed list of every measured task, from the largest workspace in the
+  file. Arms that failed the correctness check are counted, never drawn. bykit's number is always its
+  `base` arm; the others show their lowest complete arm. The alt text names every task bykit loses.
+- Linux files need the Docker label, which is on every Linux chart. The platforms never share one.
+- For test runs, add `--draft` and an `--out` outside the repo. A label or commit with "smoke",
+  "draft", "provisional" or "worthless" always makes a draft. Drafts cannot be written to the repo.
+- The same input gives the same bytes. Charts use the reader's system font.
+
+**`demo/demo.py`** needs Pillow, pytest, git, ffmpeg and a Chromium-family browser, and port 5173
+must be free. It records bykit on a small temporary project and writes `demo.gif` (about 24 s, at
+most 3 MB) and `demo.png` (a still of the last scene). It stops when a command fails, its result is
+wrong, or private data would be shown. Only pytest's time and the log path are replaced, by
+`<time>` and `<log file>`.
+
+- The font is an installed Ubuntu Mono, or `--font FILE`. Use only fonts whose licence allows this.
+- The same bykit, pytest, Pillow, font and browser give the same frames; compare the printed
+  checksum. Another ffmpeg version can still change the GIF's colours and size.
+- The Markdown shows `demo.png` to people who prefer less motion. GitHub's Markdown API keeps
+  `media="(prefers-reduced-motion: reduce)"` (checked in November 2026). Whether github.com then
+  shows the still has not been checked: look at the pushed page with reduced motion turned on.

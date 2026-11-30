@@ -21,13 +21,14 @@ import shutil
 import sqlite3
 import subprocess
 import sys
-import tempfile
+import time
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import tokens  # noqa: E402
 import arms_patch  # noqa: E402
+import benchenv as E  # noqa: E402
 
 T = tokens.count
 FIX = HERE / "fixtures"
@@ -46,8 +47,10 @@ def find_bykit(arg):
 
 
 def make_env():
-    tmp = tempfile.mkdtemp(prefix="bykit-bench-state-")
-    return dict(os.environ, LOCALAPPDATA=tmp, XDG_STATE_HOME=tmp, PYTHONIOENCODING="utf-8", NO_COLOR="1")
+    tmp = E.temp_dir("bykit-bench-state-", browser=True)
+    # BYKIT_STATS=off: benchmark calls never reach a stats log (the temp state dir is a second guard).
+    return dict(os.environ, LOCALAPPDATA=tmp, XDG_STATE_HOME=tmp, BYKIT_STATS="off", PYTHONIOENCODING="utf-8", NO_COLOR="1",
+                **E.child_tmp())
 
 
 def run(cmd, cwd, env, stdin=None):
@@ -57,7 +60,7 @@ def run(cmd, cwd, env, stdin=None):
 
 
 def sandbox(files):
-    d = Path(tempfile.mkdtemp(prefix="bykit-bench-"))
+    d = Path(E.temp_dir("bykit-bench-"))
     for rel, data in files.items():
         p = d / rel
         p.parent.mkdir(parents=True, exist_ok=True)
@@ -66,7 +69,19 @@ def sandbox(files):
 
 
 def read_tree(d):
-    return {p.relative_to(d).as_posix(): p.read_bytes() for p in d.rglob("*") if p.is_file()}
+    """Every file's bytes. On a busy Windows machine a `.TMP*.tmp` file can still be listed for a
+    moment after `bykit edit` exits and then vanish, so a snapshot that loses a file is taken again
+    (up to 2 s). A file that stays is in the result and counts as a wrong one."""
+    end = time.monotonic() + 2
+    while True:
+        try:
+            tree = {p.relative_to(d).as_posix(): p.read_bytes() for p in d.rglob("*") if p.is_file()}
+            if not any(Path(name).name.startswith(".TMP") for name in tree) or time.monotonic() >= end:
+                return tree
+        except (FileNotFoundError, PermissionError):
+            if time.monotonic() >= end:
+                raise
+        time.sleep(0.05)
 
 
 # ------------------------------------------------------------------ edit tasks
@@ -434,7 +449,7 @@ def main():
     os.environ["BYKIT"] = str(bykit)  # arms_patch runs the same binary
     env = make_env()
     ver = run([bykit, "--version"], None, env)[1].strip()
-    print(f"# bykit token benchmark\n\nbinary: `{bykit}` ({ver}); tokens: {tokens.LABEL}")
+    print(f"# bykit token benchmark\n\nbinary: `{E.scrub(bykit)}` ({ver}); tokens: {tokens.LABEL}")
     result = {}
     if a.only != "read":
         result["edit"] = edit_report(load_fixture_tasks(), bykit, env, "Edit tasks (synthetic fixtures)")
@@ -445,7 +460,7 @@ def main():
     if a.only != "edit":
         result["read"] = read_report(bykit, env)
     if a.json:
-        Path(a.json).write_text(json.dumps(result, indent=1), encoding="utf-8")
+        E.save_json(a.json, result)
 
 
 if __name__ == "__main__":

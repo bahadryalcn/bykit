@@ -1,0 +1,79 @@
+FAIL ./case15.test.js
+  ● case 15
+
+    TypeError: Cannot read properties of undefined (reading 'id')
+
+    > 1 | test('case 15', () => { const user = undefined; expect(user.id).toBe(1); });
+        |                                                             ^
+      2 |
+
+      at Object.id (case15.test.js:1:61)
+
+FAIL ./case7.test.js
+  ● case 7
+
+    expect(received).toBe(expected) // Object.is equality
+
+    Expected: 3
+    Received: 2
+
+    > 1 | test('case 7', () => { expect(1 + 1).toBe(3); });
+        |                                      ^
+      2 |
+
+      at Object.toBe (case7.test.js:1:38)
+
+FAIL ./case22.test.js
+  ● case 22
+
+    upstream timed out after 5000 ms
+
+    > 1 | test('case 22', () => { throw new Error('upstream timed out after 5000 ms'); });
+        |                               ^
+      2 |
+
+      at Object.<anonymous> (case22.test.js:1:31)
+
+Summary of all failing tests
+FAIL ./case15.test.js
+  ● case 15
+
+    TypeError: Cannot read properties of undefined (reading 'id')
+
+    > 1 | test('case 15', () => { const user = undefined; expect(user.id).toBe(1); });
+        |                                                             ^
+      2 |
+
+      at Object.id (case15.test.js:1:61)
+
+FAIL ./case7.test.js
+  ● case 7
+
+    expect(received).toBe(expected) // Object.is equality
+
+    Expected: 3
+    Received: 2
+
+    > 1 | test('case 7', () => { expect(1 + 1).toBe(3); });
+        |                                      ^
+      2 |
+
+      at Object.toBe (case7.test.js:1:38)
+
+FAIL ./case22.test.js
+  ● case 22
+
+    upstream timed out after 5000 ms
+
+    > 1 | test('case 22', () => { throw new Error('upstream timed out after 5000 ms'); });
+        |                               ^
+      2 |
+
+      at Object.<anonymous> (case22.test.js:1:31)
+
+
+Test Suites: 3 failed, 27 passed, 30 total
+Tests:       3 failed, 27 passed, 30 total
+Snapshots:   0 total
+Time:        1 s
+Ran all test suites.

@@ -6,8 +6,11 @@
     python bench/compare.py --skip-browser --out bench/results/compare.md
 
 "The usual tools" = what coding agents reach for instead of bykit: rg, grep, git grep, cat,
-sed, sqlite3, git diff, PowerShell/netstat, `python -` / `node -e` scripts, a Python
-Playwright script, and the agent's native Edit tool (simulated, tokens only).
+sed, jq, sqlite3, git diff, PowerShell/netstat or lsof, curl, `python -` / `node -e` scripts, a
+Python Playwright script, and the agent's native Edit tool (simulated, tokens only).
+
+Runs on Windows, Linux and macOS. An arm that cannot run there keeps its row, with the reason
+("skipped: ..."); so does a bykit arm whose feature this binary does not have.
 
 Per row: written tokens (what the agent types), output tokens (what it reads back), the
 correctness column (coverage of required facts, or byte-identical result files), and wall
@@ -20,17 +23,19 @@ goes to a temp LOCALAPPDATA / XDG_STATE_HOME. The port arms kill only listeners 
 started on a free port.
 """
 import argparse
+import difflib
+import importlib.util
 import json
 import os
-import platform
 import random
+import re
 import shutil
 import socket
 import sqlite3
 import statistics
 import subprocess
 import sys
-import tempfile
+import threading
 import time
 import urllib.request
 from pathlib import Path
@@ -39,10 +44,11 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import tokens  # noqa: E402
 import arms_patch  # noqa: E402
+import benchenv as E  # noqa: E402
 import run as R  # noqa: E402  (edit-task arms and helpers from the token benchmark)
 
 T = tokens.count
-WIN = os.name == "nt"
+WIN = E.WIN
 PY = sys.executable
 TIMEOUT = 120
 SCALES = {
@@ -64,6 +70,8 @@ def which(name):
     cands = list(home.glob("Microsoft VS Code/*/resources/app/node_modules/@vscode/ripgrep/bin/rg.exe"))
     cands += list(home.glob("Microsoft VS Code/resources/app/node_modules/@vscode/ripgrep/bin/rg.exe"))
     cands += list(home.glob("cursor/resources/app/node_modules/@cursor/ripgrep-*/bin/rg.exe"))
+    for app in ("/Applications/Visual Studio Code.app/Contents/Resources/app", "/usr/share/code/resources/app"):
+        cands += list(Path(app).glob("node_modules/@vscode/ripgrep/bin/rg"))
 
     def ver(c):
         out = subprocess.run([str(c), "--version"], capture_output=True, text=True).stdout.split()
@@ -75,13 +83,34 @@ def which(name):
 RG = None
 
 
+def need(*names):
+    """'' when every tool is installed, else why the arm is skipped."""
+    missing = [n for n in names if not which(n)]
+    return f"{', '.join(missing)} not installed" if missing else ""
+
+
+def only(ok, where):
+    return "" if ok else f"{where} only"
+
+
+def bash_env(env):
+    """rg may come from outside PATH (see which()); a shell pipeline needs its folder there too."""
+    if not RG or shutil.which("rg"):
+        return env
+    return dict(env, PATH=str(Path(RG).parent) + os.pathsep + env.get("PATH", ""))
+
+
 # ------------------------------------------------------------------ timing core
 class Arm:
-    """steps: list of dict(cmd=[...], stdin=str|None, cwd=Path, setup=callable|None).
-    Time = sum of the steps' wall times; setup runs untimed before its step."""
+    """steps: list of dict(cmd=[...] or a callable returning it, stdin=str|None, cwd=Path, env=dict,
+    setup=callable|None, after=callable|None). Time = sum of the steps' wall times; setup and
+    after run untimed around their step. skip: why the arm cannot run here ('' = it runs).
+    before and check run untimed around every whole run, warmups too; check's results go to found,
+    so a cell can say whether every run worked, not just the last one."""
 
-    def __init__(self, name, written, steps, note=""):
-        self.name, self.written, self.steps, self.note = name, written, steps, note
+    def __init__(self, name, written, steps, note="", skip="", before=None, check=None):
+        self.name, self.written, self.steps, self.note, self.skip = name, written, steps, note, skip
+        self.before, self.check, self.found = before, check, []
         self.times, self.cold, self.out, self.rc = [], None, "", 0
 
 
@@ -90,27 +119,84 @@ def run_once(arm, env):
     for s in arm.steps:
         if s.get("setup"):
             s["setup"]()
-        data = s["stdin"].encode("utf-8") if s.get("stdin") is not None else None
-        t0 = time.perf_counter()
-        r = subprocess.run(s["cmd"], cwd=s.get("cwd"), env=env, input=data, capture_output=True, timeout=TIMEOUT,
-                           **({} if data is not None else {"stdin": subprocess.DEVNULL}))
-        total += time.perf_counter() - t0
+        try:
+            cmd = s["cmd"]() if callable(s["cmd"]) else s["cmd"]
+            data = s["stdin"].encode("utf-8") if s.get("stdin") is not None else None
+            t0 = time.perf_counter()
+            r = E.run_capture(cmd, TIMEOUT, input=data, cwd=s.get("cwd"), env=s.get("env") or env)
+            total += time.perf_counter() - t0
+        finally:
+            if s.get("after"):
+                s["after"]()
         outs.append((r.stdout + r.stderr).decode("utf-8", "replace"))
         rc = rc or r.returncode
     return total, "\n".join(o.rstrip("\n") for o in outs), rc
 
 
-def measure(arms, env, runs, warmup):
-    for i in range(warmup + runs):
-        order = arms[i % len(arms):] + arms[:i % len(arms)]  # rotate: no arm always first
+def measure(arms, env, runs, warmup, once=None, probed=()):
+    """Interleaved runs. An arm that cannot start, or hangs, keeps its row with the reason.
+    probed: arms E.missing_feature already ran once; every other arm gets one extra warmup for it."""
+    once = once or run_once
+    arms = [a for a in arms if not a.skip]
+    for i in range(-1 if probed else 0, warmup + runs):
+        order = arms[i % len(arms):] + arms[:i % len(arms)] if arms else []  # rotate: no arm always first
         for a in order:
-            t, out, rc = run_once(a, env)
+            if a.skip or (i < 0 and a in probed):
+                continue
+            if a.before:
+                a.before()
+            try:
+                t, out, rc = once(a, env)
+            except subprocess.TimeoutExpired as e:
+                a.skip = f"failed: no answer within {e.timeout:.0f} s"
+                continue
+            except OSError as e:
+                a.skip = f"could not start ({e.strerror or e})"
+                continue
             if a.cold is None:
                 a.cold = t
             if i >= warmup:
                 a.times.append(t)
             a.out, a.rc = out, rc
+            if a.check:
+                a.found.append(a.check())
     return arms
+
+
+def percent(n, total):
+    """Rounded, but 100% only when nothing is missing."""
+    return "100%" if n == total else f"{min(99, round(100 * n / total))}%"
+
+
+def has(fact, text):
+    """A fact is a text, a compiled pattern, or a tuple of equally good ones: tools word the same
+    total differently, and no arm may lose points for not using bykit's words."""
+    if isinstance(fact, tuple):
+        return any(has(f, text) for f in fact)
+    return bool(fact.search(text)) if isinstance(fact, re.Pattern) else fact in text
+
+
+def share(facts):
+    """Correctness cell: the share of the facts an arm's output holds."""
+    return lambda a: percent(sum(has(f, a.out) for f in facts), len(facts))
+
+
+def word(name):
+    """A whole word: `method1` must not count because `method10` is listed."""
+    return re.compile(rf"\b{re.escape(name)}\b")
+
+
+FAILED_3 = ("3 failed", "FAIL (3)")  # the second is how `rtk jest` prints it
+
+
+def png_checks(folder):
+    """before and check for a screenshot arm: no old file may count as a new screenshot."""
+    def before():
+        for p in folder.glob("*.png"):
+            p.unlink()
+
+    return dict(before=before, check=lambda: sum(
+        p.read_bytes().startswith(b"\x89PNG\r\n\x1a\n") for p in folder.glob("*.png")))
 
 
 def ms(x):
@@ -200,6 +286,8 @@ def gen_workspace(root, sc):
     # git repo for git grep / diff
     g = ["git", "-c", "user.email=b@e.x", "-c", "user.name=bench", "-c", "core.autocrlf=false"]
     subprocess.run(["git", "init", "-q"], cwd=root, check=True)
+    # every arm's git, also the one a wrapper starts, must see the same content whatever the user's setting is
+    subprocess.run(["git", "config", "core.autocrlf", "false"], cwd=root, check=True)
     subprocess.run(g + ["add", "-A"], cwd=root, check=True)
     subprocess.run(g + ["commit", "-qm", "init"], cwd=root, check=True)
     return dict(exp_hits=exp_hits, missing=sorted(missing), keys=keys, pkg=pkg)
@@ -229,29 +317,50 @@ def hits_any(output):
 
 # ------------------------------------------------------------------ reporting
 class Report:
-    def __init__(self):
-        self.lines = []
+    """Markdown lines, printed as they come and free of personal data. The label, if any, is
+    repeated above every table, so a copied table keeps it."""
+
+    def __init__(self, label=""):
+        self.lines, self.label = [], label
 
     def p(self, s=""):
+        s = E.scrub(s)
         print(s, flush=True)
         self.lines.append(s)
+
+    def title(self, title, intro=""):
+        self.p(f"\n#### {title}\n")
+        if self.label:
+            self.p(f"**{self.label}**\n")
+        if intro:
+            self.p(intro + "\n")
+
+    def environment(self, env):
+        self.p("- environment: " + "; ".join(f"{k}: {v or 'not found'}" for k, v in env.items() if k != "label"))
+
+    def save(self, path):
+        E.save(path, "\n".join(self.lines) + "\n")
 
     def table(self, title, arms, cov_fn=None, intro=""):
         """One row per arm. The token and time ratios compare against the first bykit arm with
         complete coverage (marked "base"), so a paged first answer is never the yardstick."""
-        self.p(f"\n#### {title}\n")
-        if intro:
-            self.p(intro + "\n")
+        self.title(title, intro)
         self.p("| arm | written tok | output tok | total tok | vs base | correct | median ms | min ms | p90 ms | × base time |")
         self.p("|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|")
-        covs = {id(a): (cov_fn(a) if cov_fn else "") for a in arms}
-        bykits = [a for a in arms if a.name.startswith("bykit")] or arms[:1]
-        base = next((a for a in bykits if complete(covs[id(a)])), bykits[0])
+        live = [a for a in arms if not a.skip]
+        covs = {id(a): (cov_fn(a) if cov_fn else "") for a in live}
+        bykits = [a for a in live if a.name.startswith("bykit")]
+        base = next((a for a in bykits if complete(covs[id(a)])), bykits[0] if bykits else None)
         out_tok = lambda a: T(a.out) if a.out else getattr(a, "out_tok", 0)
-        bt = base.written + out_tok(base)
-        bmed = statistics.median(base.times) if base.times else None
+        bt = base.written + out_tok(base) if base else 0
+        bmed = statistics.median(base.times) if base and base.times else None
         rows = []
         for a in arms:
+            if a.skip:
+                why = a.skip if a.skip.startswith("failed") else "skipped: " + a.skip
+                self.p(f"| {a.name} | — | — | — | — | {why.replace('|', '/')} | — | — | — | — |")
+                rows.append(dict(arm=a.name, skipped=why))
+                continue
             o = out_tok(a)
             tot = a.written + o
             med = statistics.median(a.times) if a.times else None
@@ -263,7 +372,7 @@ class Report:
             self.p(f"| {nm} | {a.written:,} | {o:,} | {tot:,} | {vs} | {cov} | {ms(med)} | {ms(min(a.times) if a.times else None)} | {ms(p90)} | {xt} |")
             rows.append(dict(arm=a.name, written=a.written, output=o, total=tot, correct=cov, median=med,
                              min=min(a.times) if a.times else None, p90=p90, base=a is base))
-        notes = [f"{a.name}: {a.note}" for a in arms if a.note]
+        notes = [f"{a.name}: {a.note}" for a in live if a.note]
         if notes:
             self.p("\n¹ " + " · ".join(notes))
         return rows
@@ -271,13 +380,12 @@ class Report:
 
 def complete(cov):
     """True when a correctness cell says nothing required is missing."""
-    import re as _re
     cov = str(cov).strip()
     if not cov:
         return True
     if cov.startswith("100%") or cov.startswith("all files identical") or cov in ("PID found", "200 OK"):
         return True
-    m = _re.match(r"(?:freed )?(\d+)/(\d+)\b", cov)
+    m = re.match(r"(?:freed )?(\d+)/(\d+)\b", cov)
     return bool(m) and m.group(1) == m.group(2) and "damage" not in cov
 
 
@@ -288,16 +396,19 @@ def task_find(ws, info, bk, env, rep, runs, warm):
     arms = [
         Arm("bykit find (page 1)", T(f"bykit find {pat} ."), [dict(cmd=[bk, "find", pat, "."], cwd=ws)]),
         Arm("bykit find --all", T(f"bykit find {pat} . --all"), [dict(cmd=[bk, "find", pat, ".", "--all"], cwd=ws)]),
-        Arm("rg -n", T(f"rg -n {pat}"), [dict(cmd=[RG, "-n", pat, "."], cwd=ws)]),
+        Arm("rg -n", T(f"rg -n {pat}"), [dict(cmd=[RG, "-n", pat, "."], cwd=ws)], skip=need("rg")),
         Arm("git grep -n", T(f"git grep -n {pat}"), [dict(cmd=["git", "grep", "-n", pat], cwd=ws)]),
         Arm("grep -rn (excl. .git)", T(f"grep -rn {pat} . --exclude-dir=.git"),
-            [dict(cmd=[grep, "-rn", pat, ".", "--exclude-dir=.git"], cwd=ws)],
+            [dict(cmd=[grep, "-rn", pat, ".", "--exclude-dir=.git"], cwd=ws)], skip=need("grep"),
             note="grep does not read .gitignore, so it also prints the node_modules hits"),
+        Arm("grep -rn (excl. .git, node_modules)", T(f"grep -rn {pat} . --exclude-dir=.git --exclude-dir=node_modules"),
+            [dict(cmd=[grep, "-rn", pat, ".", "--exclude-dir=.git", "--exclude-dir=node_modules"], cwd=ws)],
+            skip=need("grep"), note="searches what bykit, rg and git grep search"),
     ]
     measure(arms, env, runs, warm)
     exp = info["exp_hits"]
     return rep.table(f"Search a repo: every `{pat}` ({len(exp)} hits in {len({p for p, _ in exp})} files)", arms,
-                     lambda a: f"{len(hits_any(a.out) & exp) / len(exp):.0%}")
+                     lambda a: percent(len(hits_any(a.out) & exp), len(exp)))
 
 
 def task_outline(ws, info, bk, env, rep, runs, warm, sc):
@@ -310,14 +421,14 @@ def task_outline(ws, info, bk, env, rep, runs, warm, sc):
             note="first page only when the outline overflows the budget"),
         Arm("bykit read --outline --all", T(f"bykit read {f} --outline --all"),
             [dict(cmd=[bk, "read", f, "--outline", "--all"], cwd=ws)]),
-        Arm("cat", T(f"cat {f}"), [dict(cmd=[which("cat"), f], cwd=ws)]),
-        Arm("grep -nE declarations", T(f"grep -nE '{pat}' {f}"), [dict(cmd=[grep, "-nE", pat, f], cwd=ws)]),
-        Arm("rg -n declarations", T(f"rg -n '{pat}' {f}"), [dict(cmd=[RG, "-n", pat, f], cwd=ws)]),
+        Arm("cat", T(f"cat {f}"), [dict(cmd=[which("cat"), f], cwd=ws)], skip=need("cat")),
+        Arm("grep -nE declarations", T(f"grep -nE '{pat}' {f}"), [dict(cmd=[grep, "-nE", pat, f], cwd=ws)], skip=need("grep")),
+        Arm("rg -n declarations", T(f"rg -n '{pat}' {f}"), [dict(cmd=[RG, "-n", pat, f], cwd=ws)], skip=need("rg")),
     ]
     measure(arms, env, runs, warm)
     names = [f"method{m}" for m in range(sc["methods"])] + ["Engine"] + [f"helper{k}" for k in range(sc["methods"] // 5)]
     return rep.table(f"Understand a {n_lines:,}-line file (declarations: {len(names)})", arms,
-                     lambda a: f"{sum(1 for n in names if n in a.out) / len(names):.0%}")
+                     share([word(n) for n in names]))
 
 
 def task_symbol(ws, info, bk, env, rep, runs, warm, sc):
@@ -333,14 +444,14 @@ def task_symbol(ws, info, bk, env, rep, runs, warm, sc):
             [dict(cmd=[bk, "read", f, "--symbol", f"Engine.method{m}"], cwd=ws)]),
         Arm("grep -n + sed -n (2 calls)", T(f"grep -n 'method{m}(' {f}") + T(f"sed -n '{start},{start + 39}p' {f}"),
             [dict(cmd=[grep, "-n", f"method{m}(", f], cwd=ws), dict(cmd=[sed, "-n", f"{start},{start + 39}p", f], cwd=ws)],
-            note="the agent guesses a 40-line window after seeing the grep line"),
+            note="the agent guesses a 40-line window after seeing the grep line", skip=need("grep", "sed")),
         Arm("python script", T("python - <<'EOF'\n" + py + "\nEOF"), [dict(cmd=[PY, "-"], stdin=py, cwd=ws)]),
     ]
     measure(arms, env, runs, warm)
     body = text[start - 1:start + 30]
-    need = [l.strip() for l in body if l.strip()]
+    wanted = [l.strip() for l in body if l.strip()]
     return rep.table(f"Read one method (`Engine.method{m}`, 31 lines) of that file", arms,
-                     lambda a: f"{sum(1 for l in need if l in a.out) / len(need):.0%}")
+                     share(wanted))
 
 
 def task_json(ws, info, bk, env, rep, runs, warm):
@@ -348,15 +459,13 @@ def task_json(ws, info, bk, env, rep, runs, warm):
     js = "console.log(JSON.stringify(require('./package.json').scripts,null,2))"
     arms = [
         Arm("bykit json", T("bykit json package.json scripts"), [dict(cmd=[bk, "json", "package.json", "scripts"], cwd=ws)]),
-        Arm("cat", T("cat package.json"), [dict(cmd=[which("cat"), "package.json"], cwd=ws)]),
+        Arm("cat", T("cat package.json"), [dict(cmd=[which("cat"), "package.json"], cwd=ws)], skip=need("cat")),
+        Arm("jq", T("jq .scripts package.json"), [dict(cmd=[which("jq"), ".scripts", "package.json"], cwd=ws)], skip=need("jq")),
         Arm("python -c", T(f'python -c "{py}"'), [dict(cmd=[PY, "-c", py], cwd=ws)]),
-        Arm("node -e", T(f'node -e "{js}"'), [dict(cmd=["node", "-e", js], cwd=ws)]),
+        Arm("node -e", T(f'node -e "{js}"'), [dict(cmd=["node", "-e", js], cwd=ws)], skip=need("node")),
     ]
     measure(arms, env, runs, warm)
-    facts = list(info["pkg"]["scripts"].values())
-    return rep.table("Read `scripts` from package.json", arms,
-                     lambda a: f"{sum(1 for f in facts if f in a.out) / len(facts):.0%}",
-                     intro="jq is not installed on this machine, so it is not measured.")
+    return rep.table("Read `scripts` from package.json", arms, share(list(info["pkg"]["scripts"].values())))
 
 
 def task_missing(ws, info, bk, env, rep, runs, warm):
@@ -368,12 +477,12 @@ def task_missing(ws, info, bk, env, rep, runs, warm):
         Arm("bykit json --missing-in", T("bykit json locales/en.json --missing-in locales/de.json"),
             [dict(cmd=[bk, "json", "locales/en.json", "--missing-in", "locales/de.json"], cwd=ws)]),
         Arm("python script", T("python - <<'EOF'\n" + py + "\nEOF"), [dict(cmd=[PY, "-"], stdin=py, cwd=ws)]),
-        Arm("node -e", T(f'node -e "{js}"'), [dict(cmd=["node", "-e", js], cwd=ws)]),
+        Arm("node -e", T(f'node -e "{js}"'), [dict(cmd=["node", "-e", js], cwd=ws)], skip=need("node")),
     ]
     measure(arms, env, runs, warm)
     miss = info["missing"]
     return rep.table(f"Keys missing in de.json ({len(info['keys']):,} keys, {len(miss)} missing)", arms,
-                     lambda a: f"{sum(1 for k in miss if k in a.out) / len(miss):.0%}")
+                     share([word(k) for k in miss]))
 
 
 def task_set_each(ws, info, bk, env, rep, runs, warm):
@@ -402,23 +511,15 @@ def task_set_each(ws, info, bk, env, rep, runs, warm):
     js = ("const fs=require('fs');const V=" + json.dumps(vals, ensure_ascii=False) + ";"
           "for(const[f,v]of Object.entries(V)){const p='locales/'+f;const d=JSON.parse(fs.readFileSync(p,'utf8'));"
           "d['Copy link']=v;fs.writeFileSync(p,JSON.stringify(d,null,2)+'\\n')}")
-    results = {}
-
-    def snap(name):
-        def f():
-            results[name] = {x: (ws / "locales" / x).read_bytes() for x in vals}
-            reset()
-        return f
-
     arms = [
         Arm("bykit json --set-each", T(f"bykit json locales --set-each '{plan}'"),
             [dict(cmd=[bk, "json", "locales", "--set-each", plan], cwd=ws, setup=reset)]),
         Arm("python script", T("python - <<'EOF'\n" + py + "\nEOF"), [dict(cmd=[PY, "-"], stdin=py, cwd=ws, setup=reset)]),
-        Arm("node -e", T(f'node -e "{js}"'), [dict(cmd=["node", "-e", js], cwd=ws, setup=reset)]),
+        Arm("node -e", T(f'node -e "{js}"'), [dict(cmd=["node", "-e", js], cwd=ws, setup=reset)], skip=need("node")),
     ]
     measure(arms, env, runs, warm)
     verdict = {}
-    for a in arms:  # one more untimed run each to capture the files it wrote
+    for a in (x for x in arms if not x.skip):  # one more untimed run each to capture the files it wrote
         reset()
         run_once(a, env)
         got = {x: (ws / "locales" / x).read_bytes() for x in vals}
@@ -432,29 +533,30 @@ def task_sql(ws, info, bk, env, rep, runs, warm, sc):
     q = "SELECT id, title, status FROM sessions ORDER BY created_at DESC LIMIT 8"
     s3 = which("sqlite3")
     py = f"import sqlite3\nc=sqlite3.connect('file:app.db?mode=ro',uri=True)\nfor r in c.execute({q!r}): print(r)"
-    top = [str(r[0]) for r in sqlite3.connect(ws / "app.db").execute(q)]
+    con = sqlite3.connect(ws / "app.db")
+    # title, then status, whatever separates them: a bare id could match inside another number
+    top = [re.compile(re.escape(title) + r"\W+" + status + r"\b") for _, title, status in con.execute(q)]
+    con.close()
     arms = [Arm("bykit sql", T(f'bykit sql app.db "{q}"'), [dict(cmd=[bk, "sql", "app.db", q], cwd=ws)])]
-    if s3:
-        arms.append(Arm("sqlite3 -readonly", T(f'sqlite3 -readonly app.db "{q}"'), [dict(cmd=[s3, "-readonly", "app.db", q], cwd=ws)]))
+    arms.append(Arm("sqlite3 -readonly", T(f'sqlite3 -readonly app.db "{q}"'), [dict(cmd=[s3, "-readonly", "app.db", q], cwd=ws)],
+                    skip=need("sqlite3")))
     arms.append(Arm("python script", T("python - <<'EOF'\n" + py + "\nEOF"), [dict(cmd=[PY, "-"], stdin=py, cwd=ws)]))
     measure(arms, env, runs, warm)
-    rows = rep.table(f"SQLite: latest 8 sessions ({sc['rows']:,} rows)", arms,
-                     lambda a: f"{sum(1 for i in top if i in a.out) / len(top):.0%}")
+    rows = rep.table(f"SQLite: latest 8 sessions ({sc['rows']:,} rows)", arms, share(top))
 
     pyt = ("import sqlite3\nc=sqlite3.connect('file:app.db?mode=ro',uri=True)\n"
            "for (n,) in c.execute(\"select name from sqlite_master where type='table'\").fetchall():\n"
            "    print(n,c.execute(f'select count(*) from {n}').fetchone()[0])")
     cq = "select 'sessions',count(*) from sessions union all select 'messages',count(*) from messages"
     arms = [Arm("bykit sql (no query)", T("bykit sql app.db"), [dict(cmd=[bk, "sql", "app.db"], cwd=ws)])]
-    if s3:
-        arms.append(Arm("sqlite3 .tables + count (2 calls)", T("sqlite3 app.db .tables") + T(f'sqlite3 -readonly app.db "{cq}"'),
-                        [dict(cmd=[s3, "-readonly", "app.db", ".tables"], cwd=ws), dict(cmd=[s3, "-readonly", "app.db", cq], cwd=ws)]))
+    arms.append(Arm("sqlite3 .tables + count (2 calls)", T("sqlite3 app.db .tables") + T(f'sqlite3 -readonly app.db "{cq}"'),
+                    [dict(cmd=[s3, "-readonly", "app.db", ".tables"], cwd=ws), dict(cmd=[s3, "-readonly", "app.db", cq], cwd=ws)],
+                    skip=need("sqlite3")))
     arms.append(Arm("python script", T("python - <<'EOF'\n" + pyt + "\nEOF"), [dict(cmd=[PY, "-"], stdin=pyt, cwd=ws)]))
     measure(arms, env, runs, warm)
-    facts = ["sessions", "messages", f"{sc['rows']}", f"{3 * sc['rows']}"]
-    facts_alt = ["sessions", "messages", f"{sc['rows']:,}", f"{3 * sc['rows']:,}"]
+    count = lambda n: (word(f"{n}"), word(f"{n:,}"))
     rows += rep.table("SQLite: tables with row counts", arms,
-                      lambda a: f"{max(sum(1 for f in facts if f in a.out), sum(1 for f in facts_alt if f in a.out)) / 4:.0%}")
+                      share(["sessions", "messages", count(sc["rows"]), count(3 * sc["rows"])]))
     return rows
 
 
@@ -485,7 +587,7 @@ def task_edit(bk, env, rep, runs, warm):
         exp = R.apply_spec(before, t["edits"])
         if exp is None:
             continue
-        d = Path(tempfile.mkdtemp(prefix="bykit-cmp-edit-"))
+        d = Path(E.temp_dir("bykit-cmp-edit-"))
         sandboxes.append(d)
 
         def reset(d=d, before=before):
@@ -511,9 +613,9 @@ def task_edit(bk, env, rep, runs, warm):
         groups["node script"].append(dict(cmd=["node", "-"], stdin=js, cwd=d, setup=reset, check=check))
         written["node script"] += T("node - <<'EOF'\n" + js + "\nEOF")
     arms = [Arm(k, written[k], v, note="throws on the CRLF task: its LF old text is not found, so nothing is written"
-                if k == "node script" else "") for k, v in groups.items()]
+                if k == "node script" else "", skip=need("node") if k == "node script" else "") for k, v in groups.items()]
     measure(arms, env, runs, warm)
-    for a in arms:  # untimed verification pass
+    for a in (x for x in arms if not x.skip):  # untimed verification pass
         for s in a.steps:
             s["setup"]()
             subprocess.run(s["cmd"], cwd=s["cwd"], env=env, input=s["stdin"].encode(), capture_output=True)
@@ -542,7 +644,7 @@ def task_edit(bk, env, rep, runs, warm):
         return f"{good}/{n}" + (f" ({eol} EOL damage)" if eol else "")
 
     for d in sandboxes:
-        shutil.rmtree(d, ignore_errors=True)
+        E.remove_tree(d)
     return rep.table(f"Edit files: the {n} benchmark edit tasks, run back to back (byte-identical result)", arms, cov,
                      intro="Time is the sum of the 8 processes; resetting the files between runs is not timed.")
 
@@ -563,21 +665,28 @@ def task_replace(ws, info, bk, env, rep, runs, warm, settle=0.0):
     py = ("import pathlib\nfor p in pathlib.Path('src').rglob('*.tsx'):\n"
           "    s=p.read_text(encoding='utf-8')\n    if 'useTranslation' in s:\n"
           "        p.write_text(s.replace('useTranslation','useT'),encoding='utf-8',newline='')")
-    bash = which("bash")
-    pipe = "grep -rl useTranslation src | xargs sed -i 's/useTranslation/useT/g'"
-    pipe_rg = "rg -l useTranslation src | xargs sed -i 's/useTranslation/useT/g'"
+    bash, sed = which("bash"), which("sed")
+    inplace = "-i" if WIN or (sed and "GNU" in (E.version([sed, "--version"]) or "")) else "-i ''"  # BSD sed (macOS)
+    pipe = f"grep -rl useTranslation src | xargs sed {inplace} 's/useTranslation/useT/g'"
+    pipe_rg = f"rg -l useTranslation src | xargs sed {inplace} 's/useTranslation/useT/g'"
+    # `//` is how Git Bash passes a lone `/` to a Windows program
+    pipe_rg_sep = f"rg -l --path-separator // useTranslation src | xargs sed {inplace} 's/useTranslation/useT/g'"
     arms = [
         Arm("bykit replace --apply", T("bykit replace useTranslation useT src --apply"),
             [dict(cmd=[bk, "replace", "useTranslation", "useT", "src", "--apply"], cwd=ws, setup=reset)]),
         Arm("python script", T("python - <<'EOF'\n" + py + "\nEOF"), [dict(cmd=[PY, "-"], stdin=py, cwd=ws, setup=reset)]),
-        Arm("grep -rl | xargs sed -i", T(pipe), [dict(cmd=[bash, "-c", pipe], cwd=ws, setup=reset)],
+        Arm("grep -rl | xargs sed -i", T(pipe), [dict(cmd=[bash, "-c", pipe], cwd=ws, setup=reset)], skip=need("bash", "grep", "sed", "xargs"),
             note="a bash pipeline: includes bash startup (see the floor table); sed prints nothing, so the agent sees no count"),
-        Arm("rg -l | xargs sed -i", T(pipe_rg), [dict(cmd=[bash, "-c", pipe_rg], cwd=ws, setup=reset)],
+        Arm("rg -l | xargs sed -i", T(pipe_rg), [dict(cmd=[bash, "-c", pipe_rg], cwd=ws, setup=reset, env=bash_env(env))],
+            skip=need("bash", "rg", "sed", "xargs"),
             note="on Windows rg prints `src\…` paths and xargs strips the backslashes, so sed gets paths that do not exist" if WIN else ""),
+        Arm("rg -l --path-separator // | xargs sed -i", T(pipe_rg_sep),
+            [dict(cmd=[bash, "-c", pipe_rg_sep], cwd=ws, setup=reset, env=bash_env(env))],
+            skip=only(WIN, "Windows") or need("bash", "rg", "sed", "xargs"), note="the working form of the arm above in Git Bash"),
     ]
     measure(arms, env, runs, warm)
     ver = {}
-    for a in arms:
+    for a in (x for x in arms if not x.skip):
         reset()
         run_once(a, env)
         got = {p: p.read_bytes() for p in files}
@@ -589,21 +698,28 @@ def task_replace(ws, info, bk, env, rep, runs, warm, settle=0.0):
                             "antivirus scan of the restore is not timed." if settle else ""))
 
 
-def task_diff(ws, info, bk, env, rep, runs, warm, sc):
+def change_files(ws, sc):
+    """Modify sc["changed"] tracked files (60 at large scale); returns their original bytes."""
     files = sorted((ws / "src").rglob("*.tsx"))[: sc["changed"]]
     orig = {p: p.read_bytes() for p in files}
     for i, p in enumerate(files):
         p.write_bytes(orig[p].replace(b"compute1(", b"computeNext(") + (f"// touched {i}\n".encode()))
+    return orig
+
+
+def task_diff(ws, info, bk, env, rep, runs, warm, sc):
+    orig = change_files(ws, sc)
+    files = list(orig)
     rels = [p.relative_to(ws).as_posix() for p in files]
     arms = [
         Arm("bykit diff", T("bykit diff"), [dict(cmd=[bk, "diff"], cwd=ws)]),
-        Arm("git diff --stat", T("git diff --stat"), [dict(cmd=["git", "-c", "core.autocrlf=false", "diff", "--stat"], cwd=ws)],
+        Arm("git diff --stat", T("git diff --stat"), [dict(cmd=["git", "diff", "--stat"], cwd=ws)],
             note="--stat shortens long paths with '…/', so a path may be partly hidden"),
-        Arm("git diff", T("git diff"), [dict(cmd=["git", "-c", "core.autocrlf=false", "diff"], cwd=ws)]),
+        Arm("git diff", T("git diff"), [dict(cmd=["git", "diff"], cwd=ws)]),
     ]
     measure(arms, env, runs, warm)
     rows = rep.table(f"What changed? ({len(files)} modified files)", arms,
-                     lambda a: f"{sum(1 for r in rels if r in a.out or r.split('/')[-1] in a.out) / len(rels):.0%} files named")
+                     lambda a: f"{percent(sum(r.split('/')[-1] in a.out for r in rels), len(rels))} files named")
     for p, b in orig.items():
         p.write_bytes(b)
     return rows
@@ -636,19 +752,171 @@ def task_run(ws, info, bk, env, rep, runs, warm, sc, similar=False):
         Arm("raw output", T("python fake_test.py"), [dict(cmd=[PY, "fake_test.py"], cwd=ws)]),
         Arm("| tail -40", T("python fake_test.py 2>&1 | tail -40"),
             [dict(cmd=[bash, "-c", f"'{Path(PY).as_posix()}' fake_test.py 2>&1 | tail -40"], cwd=ws)],
-            note="bash pipeline (includes bash startup)"),
+            note="bash pipeline (includes bash startup)", skip=need("bash", "tail")),
         Arm("| grep -E 'FAIL|Error'", T("python fake_test.py 2>&1 | grep -E 'FAIL|Error'"),
             [dict(cmd=[bash, "-c", f"'{Path(PY).as_posix()}' fake_test.py 2>&1 | grep -E 'FAIL|Error'"], cwd=ws)],
-            note="the agent must already know what to grep for, and loses the summary line"),
+            note="the agent must already know what to grep for, and loses the summary line", skip=need("bash", "grep")),
     ]
     measure(arms, env, runs, warm)
-    facts = [f"case_{i}.test.ts" for i in fails] + [m.strip() for m in msgs.values()] + ["3 failed"]
+    facts = [f"case_{i}.test.ts" for i in fails] + [m.strip() for m in msgs.values()] + [FAILED_3]
     kind = "3 failures with the same message" if similar else "3 different failures"
-    return rep.table(f"Run a failing test suite ({n:,} output lines, {kind})", arms,
-                     lambda a: f"{sum(1 for f in facts if f in a.out) / len(facts):.0%}")
+    return rep.table(f"Run a failing test suite ({n:,} output lines, {kind})", arms, share(facts))
 
 
-# ------------------------------------------------------------------ processes: port, serve
+# ------------------------------------------------------------------ YAML and TOML edits
+YAML_FILE = """\
+# Deployment settings, reviewed by hand: keep the order.
+version: "3.10"  # quoted: a bare 3.10 is the number 3.1
+
+defaults: &defaults
+  retries: 3
+  timeout: 30s  # per request
+
+server:
+  # Public listener.
+  host: 0.0.0.0
+  port: 8080  # also set in the load balancer
+  tags: [web, 'blue', "eu-1"]
+  limits: {cpu: 500m, memory: 256Mi}
+
+metrics:
+  <<: *defaults
+  port: 9090  # scraped every 15 s
+  enabled: true
+
+notes: |
+  Restart after a change.
+  Ask the on-call engineer first.
+
+features:
+  - name: search
+    owners: [ana, li]
+  # Off until the index is rebuilt.
+  - name: export
+    owners: []
+"""
+
+TOML_FILE = """\
+# Build and deploy settings.
+title = "demo"  # shown in the header
+
+[server]
+# Public listener.
+host = "0.0.0.0"
+port = 8080  # also set in the load balancer
+tags = ["web", 'blue']
+limits = { cpu = 2, memory = "256Mi" }
+
+[metrics]
+port    = 9090  # scraped every 15 s
+since   = 2026-01-15T08:00:00Z
+targets = [
+  "eu-1",  # primary
+  "us-1",
+]
+
+[[feature]]
+name = "search"
+
+# Off until the index is rebuilt.
+[[feature]]
+name = 'export'
+mask = 0xff
+"""
+
+
+def load_config(kind, data):
+    """Parsed data, or None when this Python has no parser for it."""
+    text = data.decode("utf-8")
+    if kind == "yaml":
+        if not importlib.util.find_spec("yaml"):
+            return None
+        import yaml
+        return yaml.safe_load(text)
+    if not importlib.util.find_spec("tomllib"):
+        return None
+    import tomllib
+    return tomllib.loads(text)
+
+
+def config_damage(kind, expected, got):
+    """Correctness cell for an edited config file: the wanted file is the original with only the
+    value changed. The parsed data must match it; lost comments and reformatted lines are damage."""
+    if got == expected:
+        return "100% (no damage)"
+    comments = lambda t: [m.group(1) for m in re.finditer(r"(?m)(?:^|\s)(# .*)$", t)]
+
+    def code(t):  # lines without their comments; comment-only lines are counted as comments, not here
+        rows = [(ln, re.sub(r"(?:^|\s+)# .*$", "", ln)) for ln in t.splitlines()]
+        return [body for ln, body in rows if body or not ln.strip()]
+
+    want, have = expected.decode("utf-8"), got.decode("utf-8", "replace")
+    try:
+        parsed = load_config(kind, got)
+        value = ("values not checked (no parser in this Python)" if parsed is None else
+                 "values ok" if parsed == load_config(kind, expected) else "WRONG VALUES")
+    except Exception as e:  # any parser error: the edit broke the file
+        value = f"BROKEN FILE ({type(e).__name__})"
+    want_c, have_c = comments(want), comments(have)
+    lost = sum(1 for c in set(want_c) for _ in range(max(0, want_c.count(c) - have_c.count(c))))
+    a, b = code(want), code(have)
+    kept = sum(m.size for m in difflib.SequenceMatcher(None, a, b, autojunk=False).get_matching_blocks())
+    out = f"{value}; damage: {lost}/{len(want_c)} comments lost, {len(a) - kept}/{len(a)} other lines changed"
+    if got.count(b"\r\n") != expected.count(b"\r\n"):
+        out += ", line endings changed"
+    return out
+
+
+def task_config(bk, env, rep, runs, warm):
+    d = Path(E.temp_dir("bykit-cmp-config-"))
+    rows = []
+    has_py = lambda mod, pkg: "" if importlib.util.find_spec(mod) else f"Python package {pkg} not installed"
+    py = lambda body: "python - <<'EOF'\n" + body + "\nEOF"
+    load_dump = ("import yaml\nd=yaml.safe_load(open('config.yaml',encoding='utf-8'))\nd['server']['port']=8443\n"
+                 "yaml.safe_dump(d,open('config.yaml','w',encoding='utf-8'),sort_keys=False)")
+    toml_dump = ("import tomllib,tomli_w\nd=tomllib.load(open('config.toml','rb'))\nd['server']['port']=8443\n"
+                 "tomli_w.dump(d,open('config.toml','wb'))")
+    toml_kit = ("import tomlkit\np='config.toml'\nd=tomlkit.parse(open(p,encoding='utf-8',newline='').read())\n"
+                "d['server']['port']=8443\nopen(p,'w',encoding='utf-8',newline='').write(tomlkit.dumps(d))")
+    regex = lambda f, head, key: (
+        f"import re\np='{f}'\ns=open(p,encoding='utf-8',newline='').read()\n"
+        f"s,n=re.subn(r'(?s)(\\n{head}\\n.*?\\n{key})\\d+',r'\\g<1>8443',s,count=1)\nassert n\n"
+        "open(p,'w',encoding='utf-8',newline='').write(s)")
+    for kind, name, text, old, new, rivals in (
+            ("yaml", "config.yaml", YAML_FILE, "  port: 8080 ", "  port: 8443 ",
+             [("python PyYAML script", load_dump, has_py("yaml", "PyYAML")),
+              ("python regex script", regex("config.yaml", "server:", "  port: "), "")]),
+            ("toml", "config.toml", TOML_FILE, "port = 8080 ", "port = 8443 ",
+             [("python tomllib + tomli_w script", toml_dump, has_py("tomllib", "tomllib (Python 3.11+)") or has_py("tomli_w", "tomli-w")),
+              ("python tomlkit script", toml_kit, has_py("tomlkit", "tomlkit")),
+              ("python regex script", regex("config.toml", r"\[server\]", "port = "), "")])):
+        path, before = d / name, text.encode()
+        expected = text.replace(old, new).encode()
+        assert text.count(old) == 1
+
+        def reset(path=path, before=before):
+            path.write_bytes(before)
+
+        reset()
+        cmd = [bk, "json", name, "--set", "server.port=8443"]
+        arms = [Arm("bykit json --set", T(f"bykit json {name} --set server.port=8443"), [dict(cmd=cmd, cwd=d, setup=reset)],
+                    skip=E.missing_feature(cmd, env, d))]
+        arms += [Arm(n, T(py(body)), [dict(cmd=[PY, "-"], stdin=body, cwd=d, setup=reset)], skip=skip)
+                 for n, body, skip in rivals]
+        measure(arms, env, runs, warm, probed=arms[:1])
+        cells = {}
+        for a in (x for x in arms if not x.skip):  # one more untimed run each to check the file it wrote
+            run_once(a, env)
+            cells[a.name] = config_damage(kind, expected, path.read_bytes())
+        rows += rep.table(f"Change one nested value in a {kind.upper()} file (`server.port`; another `port` follows)", arms,
+                          lambda a: cells[a.name],
+                          intro="Correct = the original file with only that value changed. The load-and-dump script is what "
+                                "agents usually write; the regex script keeps the text but only knows this file's layout.")
+    E.remove_tree(d)
+    return rows
+
+
+# ------------------------------------------------------------------ processes: port, serve, wait
 def free_port():
     s = socket.socket()
     s.bind(("127.0.0.1", 0))
@@ -661,84 +929,85 @@ def start_listener(port):
     code = ("import socket,time\ns=socket.socket()\ns.setsockopt(socket.SOL_SOCKET,socket.SO_REUSEADDR,1)\n"
             f"s.bind(('127.0.0.1',{port}))\ns.listen()\ntime.sleep(600)")
     p = subprocess.Popen([PY, "-c", code], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    if not WIN:  # a killed child must not stay a zombie: a process that waits for its exit would hang
+        threading.Thread(target=p.wait, daemon=True).start()
     for _ in range(200):
         try:
             socket.create_connection(("127.0.0.1", port), timeout=0.2).close()
             return p
         except OSError:
             time.sleep(0.02)
-    p.kill()
+    stop(p)
     raise RuntimeError("listener did not start")
+
+
+def stop(p):
+    p.kill()
+    p.wait()
 
 
 def task_port(ws, bk, env, rep, runs, warm):
     port = free_port()
     lst = start_listener(port)
     pid = str(lst.pid)
-    arms = [Arm("bykit port", T(f"bykit port {port}"), [dict(cmd=[bk, "port", str(port)])])]
-    if WIN:
-        ps = (f"Get-NetTCPConnection -LocalPort {port} -State Listen | ForEach-Object "
-              "{ Get-Process -Id $_.OwningProcess | Select-Object Id,ProcessName,Path }")
-        arms += [Arm("PowerShell Get-NetTCPConnection", T(f'powershell -NoProfile -c "{ps}"'),
-                     [dict(cmd=["powershell", "-NoProfile", "-c", ps])]),
-                 Arm("netstat -ano | findstr", T(f"netstat -ano | findstr :{port}"),
-                     [dict(cmd=["cmd", "/c", f"netstat -ano | findstr :{port}"])],
-                     note="gives a PID only; a second call (tasklist) is needed for the process name")]
-    else:
-        arms += [Arm("lsof -i", T(f"lsof -nP -iTCP:{port} -sTCP:LISTEN"), [dict(cmd=["lsof", "-nP", f"-iTCP:{port}", "-sTCP:LISTEN"])])]
+    ps = (f"Get-NetTCPConnection -LocalPort {port} -State Listen | ForEach-Object "
+          "{ Get-Process -Id $_.OwningProcess | Select-Object Id,ProcessName,Path }")
+    no_lsof = only(not WIN, "Linux/macOS") or need("lsof")
+    arms = [Arm("bykit port", T(f"bykit port {port}"), [dict(cmd=[bk, "port", str(port)])]),
+            Arm("PowerShell Get-NetTCPConnection", T(f'powershell -NoProfile -c "{ps}"'),
+                [dict(cmd=["powershell", "-NoProfile", "-c", ps])], skip=only(WIN, "Windows")),
+            Arm("netstat -ano | findstr", T(f"netstat -ano | findstr :{port}"),
+                [dict(cmd=["cmd", "/c", f"netstat -ano | findstr :{port}"])], skip=only(WIN, "Windows"),
+                note="gives a PID only; a second call (tasklist) is needed for the process name"),
+            Arm("lsof -i", T(f"lsof -nP -iTCP:{port} -sTCP:LISTEN"),
+                [dict(cmd=["lsof", "-nP", f"-iTCP:{port}", "-sTCP:LISTEN"])], skip=no_lsof)]
     try:
         measure(arms, env, runs, warm)
     finally:
-        lst.kill()
+        stop(lst)
     rows = rep.table(f"Who is listening on port {port}?", arms, lambda a: "PID found" if pid in a.out else "no PID")
 
     # --kill: a fresh listener per run, started untimed
     kr = max(3, min(runs, 8))
-    karms = []
-    cur = {}
-
-    def mk_setup():
-        def f():
-            cur["port"] = free_port()
-            cur["proc"] = start_listener(cur["port"])
-        return f
-
-    def kill_cmd_bykit():
-        return [bk, "port", str(cur["port"]), "--kill"]
-
-    if WIN:
-        kps = lambda: ["powershell", "-NoProfile", "-c",
-                       f"Get-NetTCPConnection -LocalPort {cur['port']} -State Listen | ForEach-Object {{ Stop-Process -Id $_.OwningProcess -Force }}"]
-        karms = [("bykit port --kill", T("bykit port 5173 --kill"), kill_cmd_bykit),
-                 ("PowerShell Stop-Process", T("powershell -NoProfile -c \"Get-NetTCPConnection -LocalPort 5173 -State Listen | ForEach-Object { Stop-Process -Id $_.OwningProcess -Force }\""), kps)]
-    else:
-        karms = [("bykit port --kill", T("bykit port 5173 --kill"), kill_cmd_bykit),
-                 ("lsof -t | xargs kill", T("lsof -ti tcp:5173 | xargs kill"), lambda: ["sh", "-c", f"lsof -ti tcp:{cur['port']} | xargs kill"])]
+    kill_bykit = lambda p: [bk, "port", str(p), "--kill"]
+    kill_ps = lambda p: ["powershell", "-NoProfile", "-c",
+                         f"Get-NetTCPConnection -LocalPort {p} -State Listen | ForEach-Object {{ Stop-Process -Id $_.OwningProcess -Force }}"]
+    # -sTCP:LISTEN: without it lsof also lists clients of the port, this script included
+    kill_lsof = lambda p: ["sh", "-c", f"lsof -ti tcp:{p} -sTCP:LISTEN | xargs kill"]
     arms = []
-    for name, w, mk in karms:
-        a = Arm(name, w, [])
-        for _ in range(kr):
-            mk_setup()()
+    for name, w, make, skip in (
+            ("bykit port --kill", T("bykit port 5173 --kill"), kill_bykit, ""),
+            ("PowerShell Stop-Process", T(f'powershell -NoProfile -c "{kill_ps(5173)[-1]}"'), kill_ps, only(WIN, "Windows")),
+            ("lsof -t | xargs kill", T(kill_lsof(5173)[-1]), kill_lsof, no_lsof)):
+        arms.append(Arm(name, w, [], skip=skip))
+        arms[-1].make = make
+
+    def kill_once(a, e):
+        port = free_port()
+        listener = start_listener(port)
+        freed = False
+        try:
             t0 = time.perf_counter()
-            r = subprocess.run(mk(), env=env, capture_output=True, timeout=TIMEOUT)
+            r = E.run_capture(a.make(port), TIMEOUT, env=e)
             # done = the port is free again (what the agent needs before restarting a server)
-            freed = False
             while time.perf_counter() - t0 < 20:
                 try:
-                    socket.create_connection(("127.0.0.1", cur["port"]), timeout=0.1).close()
+                    socket.create_connection(("127.0.0.1", port), timeout=0.1).close()
                     time.sleep(0.01)
                 except OSError:
                     freed = True
                     break
-            a.freed = getattr(a, "freed", 0) + freed
             dt = time.perf_counter() - t0
-            a.cold = a.cold or dt
-            a.times.append(dt)
-            a.out = (r.stdout + r.stderr).decode("utf-8", "replace")
-            cur["proc"].kill()
-        arms.append(a)
+        finally:
+            stop(listener)
+        a.found.append(freed)
+        return dt, (r.stdout + r.stderr).decode("utf-8", "replace"), r.returncode
+
+    measure(arms, env, kr, 1, kill_once)
     rows += rep.table("Free a port: kill the listener until the port accepts no connection", arms,
-                      lambda a: f"freed {a.freed}/{kr}", intro=f"{kr} runs each, a new listener per run (started untimed). The written tokens use a generic port number.")
+                      lambda a: f"freed {sum(a.found)}/{len(a.found)}",
+                      intro=f"{kr} timed runs after 1 warmup, arms interleaved, a new listener per run (started untimed). "
+                            "The written tokens use a generic port number.")
     return rows
 
 
@@ -770,18 +1039,20 @@ def task_serve(ws, bk, env, rep, runs):
     sr = max(3, min(runs, 10))
     (ws / "server.cjs").write_text(newline="", data=NODE_SERVER, encoding="utf-8")
     defs = [
-        ("bykit serve", T("bykit serve site --port 8080"), lambda port: [bk, "serve", str(site), "--port", str(port)]),
-        ("python -m http.server", T("python -m http.server 8080 -d site"), lambda port: [PY, "-m", "http.server", str(port), "-d", str(site), "--bind", "127.0.0.1"]),
-        ("node inline server", T("node - site 8080 <<'EOF'\n" + NODE_SERVER + "\nEOF"), lambda port: ["node", str(ws / "server.cjs"), str(site), str(port)]),
+        ("bykit serve", T("bykit serve site --port 8080"), lambda port: [bk, "serve", str(site), "--port", str(port)], ""),
+        ("python -m http.server", T("python -m http.server 8080 -d site"), lambda port: [PY, "-m", "http.server", str(port), "-d", str(site), "--bind", "127.0.0.1"], ""),
+        ("node inline server", T("node - site 8080 <<'EOF'\n" + NODE_SERVER + "\nEOF"), lambda port: ["node", str(ws / "server.cjs"), str(site), str(port)], need("node")),
     ]
     arms = []
-    for name, w, mk in defs:
-        a = Arm(name, w, [])
-        for _ in range(sr):
-            port = free_port()
-            t0 = time.perf_counter()
-            p = subprocess.Popen(mk(port), env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
-            ok = False
+    for name, w, make, skip in defs:
+        arms.append(Arm(name, w, [], skip=skip))
+        arms[-1].make = make
+
+    def serve_once(a, e):
+        port, ok = free_port(), False
+        t0 = time.perf_counter()
+        p = subprocess.Popen(a.make(port), env=e, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        try:
             while time.perf_counter() - t0 < 20:
                 try:
                     socket.create_connection(("127.0.0.1", port), timeout=0.02).close()
@@ -794,23 +1065,76 @@ def task_serve(ws, bk, env, rep, runs):
                 except Exception:
                     time.sleep(0.005)
             dt = time.perf_counter() - t0
+        finally:
             p.kill()
             out = p.communicate(timeout=10)[0].decode("utf-8", "replace")
-            a.cold = a.cold or dt
-            a.times.append(dt)
-            a.out = "\n".join(out.splitlines()[:3])
-            a.ok = ok
-        arms.append(a)
+        a.found.append(ok)
+        return dt, "\n".join(out.splitlines()[:3]), 0  # it was stopped, so its exit code says nothing
+
+    measure(arms, env, sr, 1, serve_once)
     return rep.table("Serve a fixture directory: start → first HTTP 200", arms,
-                     lambda a: "200 OK" if getattr(a, "ok", False) else "FAILED",
-                     intro=f"{sr} runs each. Output = the first lines the server printed. The written tokens count the server code the agent has to write.")
+                     lambda a: "200 OK" if all(a.found) else f"FAILED in {a.found.count(False)} of {len(a.found)} runs",
+                     intro=f"{sr} timed runs after 1 warmup, arms interleaved. Output = the first lines the server printed. "
+                           "The written tokens count the server code the agent has to write.")
+
+
+def task_wait(bk, env, rep, runs):
+    """A server that starts answering 0.7 s after it was launched; one wait command per run."""
+    delay, wr = 0.7, max(3, min(runs, 10))
+    code = (f"import sys,time,socketserver,http.server as h\ntime.sleep({delay})\n"
+            "class H(h.BaseHTTPRequestHandler):\n    def do_GET(s):\n"
+            "        s.send_response(200);s.send_header('Content-Length','2');s.end_headers();s.wfile.write(b'ok')\n"
+            "    def log_message(s,*a): pass\n"  # plain TCPServer: HTTPServer looks up the host name, slow on macOS
+            "socketserver.ThreadingTCPServer(('127.0.0.1',int(sys.argv[1])),H).serve_forever()")
+    cur = {}
+    url = lambda: f"http://127.0.0.1:{cur['port']}/"
+
+    def start():
+        cur["port"] = free_port()
+        cur["proc"] = subprocess.Popen([PY, "-c", code, str(cur["port"])], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+    # each rival as an agent usually writes it, and polling as often as bykit does (0.1 s)
+    py = lambda u, pause: ("import time,urllib.request\nwhile True:\n    try:\n        urllib.request.urlopen('" + u
+                           + f"',timeout=1);break\n    except OSError:\n        time.sleep({pause})")
+    loop = lambda u, pause: f"until curl -sf -o /dev/null {u}; do sleep {pause}; done"
+    gurl = "http://127.0.0.1:5173/"
+    defs = [("bykit wait URL", T(f"bykit wait {gurl}"), lambda: [bk, "wait", url()],
+             E.missing_feature([bk, "wait", "--help"], env), "")]
+    for pause in (0.5, 0.1):
+        defs.append((f"curl loop ({pause} s)", T(loop(gurl, pause)),
+                     lambda pause=pause: [which("bash"), "-c", loop(url(), pause)], need("bash", "curl"),
+                     "no time limit: it never ends if the server does not start"))
+    for pause in (0.2, 0.1):
+        defs.append((f"python polling script ({pause} s)", T("python - <<'EOF'\n" + py(gurl, pause) + "\nEOF"),
+                     lambda pause=pause: [PY, "-c", py(url(), pause)], "", "no time limit either"))
+    arms = []
+    for name, w, cmd, skip, note in defs:
+        arm = Arm(name, w, [], note=note, skip=skip)
+        arm.ready = []
+
+        def after(arm=arm):
+            try:
+                with urllib.request.urlopen(url(), timeout=2) as r:
+                    arm.ready.append(r.status == 200)
+            except OSError:
+                arm.ready.append(False)
+            finally:
+                stop(cur["proc"])
+
+        arm.steps = [dict(cmd=cmd, setup=start, after=after)]
+        arms.append(arm)
+    measure(arms, env, wr, 1, probed=arms[:1])
+    return rep.table("Wait until a server answers", arms,
+                     lambda a: "200 OK" if a.ready and all(a.ready) and a.rc == 0 else "returned too early",
+                     intro=f"{wr} runs after 1 warmup. Each run launches (untimed) a server that answers about {delay} s later, so "
+                           "the times include that delay; differences come from startup and polling interval.")
 
 
 # ------------------------------------------------------------------ browser: shot, page
 PW_SHOT = """from playwright.sync_api import sync_playwright
 url = "{url}"
 with sync_playwright() as p:
-    b = p.chromium.launch(channel="msedge")
+    b = p.chromium.launch({launch})
     for theme in ("light", "dark"):
         for w in (1280, 800):
             pg = b.new_page(viewport={{"width": w, "height": 900}}, color_scheme=theme)
@@ -823,7 +1147,7 @@ print("saved 4 screenshots")"""
 PW_PAGE = """from playwright.sync_api import sync_playwright
 url = "{url}"
 with sync_playwright() as p:
-    b = p.chromium.launch(channel="msedge")
+    b = p.chromium.launch({launch})
     pg = b.new_page()
     logs = []
     pg.on("console", lambda m: logs.append(f"{{m.type}}: {{m.text}}"))
@@ -836,70 +1160,101 @@ with sync_playwright() as p:
     b.close()"""
 
 
-def task_browser(ws, bk, env, rep, runs):
-    site = ws / "site"
-    make_site(site)
+def start_site(bk, site, env):
+    """`bykit serve` on a free port, once it answers: (process, URL)."""
     port = free_port()
     srv = subprocess.Popen([bk, "serve", str(site), "--port", str(port)], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     url = f"http://127.0.0.1:{port}/"
-    for _ in range(200):
-        try:
-            urllib.request.urlopen(url, timeout=0.5).read()
-            break
-        except Exception:
-            time.sleep(0.02)
+    try:
+        for _ in range(200):
+            try:
+                urllib.request.urlopen(url, timeout=0.5).read()
+                break
+            except Exception:
+                time.sleep(0.02)
+    except BaseException:
+        stop(srv)
+        raise
+    return srv, url
+
+
+def playwright_browser(chosen):
+    """(launch arguments, why the arm is skipped, note). Windows without --browser keeps the
+    installed Edge of the published rows; otherwise Playwright gets the browser bykit uses."""
+    skip = "" if importlib.util.find_spec("playwright") else "Python package playwright not installed"
+    if WIN and not chosen:
+        return 'channel="msedge"', skip, "drives the installed Edge (channel=msedge), nothing downloaded"
+    if not chosen:
+        return "", "no Chromium-family browser found", ""
+    return (f"executable_path={json.dumps(Path(chosen).as_posix())}", skip,
+            "same browser binary as bykit, nothing downloaded; written tokens count a bare launch()")
+
+
+def task_browser(ws, bk, env, rep, runs, chosen=None):
+    """`chosen`: the browser both arms drive (None = Windows defaults, see playwright_browser)."""
+    launch, pw_skip, pw_note = playwright_browser(chosen)
+    no_browser = "" if E.find_browser() or chosen else "no Chromium-family browser found"
+    if chosen:
+        env = dict(env, BYKIT_BROWSER=chosen)
+    shown = launch if "channel" in launch else ""
+    which_browser = ("both arms drive the same browser" if chosen else
+                     "without --browser, bykit and Playwright each pick a browser (see the environment line)")
+    site = ws / "site"
+    make_site(site)
     br = max(3, min(runs, 5))
     rows = []
+    srv, url = start_site(bk, site, env)
     try:
         outd, pwd = ws / "shots-bykit", ws / "shots-pw"
         outd.mkdir(exist_ok=True)
         pwd.mkdir(exist_ok=True)
-        pw = PW_SHOT.format(url=url, out=pwd.as_posix())
-        pw_written = PW_SHOT.format(url="http://127.0.0.1:5173/", out="temp")
+        pw = PW_SHOT.format(url=url, out=pwd.as_posix(), launch=launch)
+        pw_written = PW_SHOT.format(url="http://127.0.0.1:5173/", out="temp", launch=shown)
         arms = [
             Arm("bykit shot URL", T("bykit shot http://127.0.0.1:5173/ --out temp/card.png --theme light,dark --size 1280x900,800x900 --selector '#card'"),
-                [dict(cmd=[bk, "shot", url, "--out", str(outd / "card.png"), "--theme", "light,dark", "--size", "1280x900,800x900", "--selector", "#card"])]),
+                [dict(cmd=[bk, "shot", url, "--out", str(outd / "card.png"), "--theme", "light,dark", "--size", "1280x900,800x900", "--selector", "#card"])],
+                skip=no_browser, **png_checks(outd)),
             Arm("Python Playwright script", T("python - <<'EOF'\n" + pw_written + "\nEOF"), [dict(cmd=[PY, "-"], stdin=pw)],
-                note="same installed Edge (channel=msedge), nothing downloaded"),
+                skip=pw_skip, note=pw_note, **png_checks(pwd)),
         ]
         measure(arms, env, br, 1)
-        npng = {arms[0].name: len(list(outd.glob("*.png"))), arms[1].name: len(list(pwd.glob("*.png")))}
         rows += rep.table("Screenshot one element: 2 themes × 2 widths (4 PNGs)", arms,
-                          lambda a: f"{npng[a.name]}/4 PNGs",
-                          intro=f"{br} timed runs after 1 warmup, both arms drive the same browser.")
-        pp = PW_PAGE.format(url=url)
-        pp_written = PW_PAGE.format(url="http://127.0.0.1:5173/")
+                          lambda a: f"{min(a.found)}/4 PNGs",
+                          intro=f"{br} timed runs after 1 warmup; {which_browser}. Old PNGs are deleted before every "
+                                "run; correct = the worst run.")
+        pp = PW_PAGE.format(url=url, launch=launch)
+        pp_written = PW_PAGE.format(url="http://127.0.0.1:5173/", launch=shown)
         arms = [
             Arm("bykit page --click --text --console", T("bykit page http://127.0.0.1:5173/ --click '#save' --text --console"),
-                [dict(cmd=[bk, "page", url, "--click", "#save", "--text", "--console"])]),
-            Arm("Python Playwright script", T("python - <<'EOF'\n" + pp_written + "\nEOF"), [dict(cmd=[PY, "-"], stdin=pp)]),
+                [dict(cmd=[bk, "page", url, "--click", "#save", "--text", "--console"])], skip=no_browser),
+            Arm("Python Playwright script", T("python - <<'EOF'\n" + pp_written + "\nEOF"), [dict(cmd=[PY, "-"], stdin=pp)],
+                skip=pw_skip, note=pw_note),
         ]
         measure(arms, env, br, 1)
         facts = ["Bench fixture", "Settings", "Saved settings", "widget failed: missing token"]
-        rows += rep.table("Probe a page: click, read text, collect console errors", arms,
-                          lambda a: f"{sum(1 for f in facts if f in a.out) / len(facts):.0%}")
+        rows += rep.table("Probe a page: click, read text, collect console errors", arms, share(facts))
     finally:
-        srv.kill()
+        stop(srv)
     return rows
 
 
 # ------------------------------------------------------------------ floor
 def floor(bk, env, rep, runs, warm):
     arms = [Arm("bykit --version", 0, [dict(cmd=[bk, "--version"])]),
-            Arm("rg --version", 0, [dict(cmd=[RG, "--version"])]),
+            Arm("rg --version", 0, [dict(cmd=[RG, "--version"])], skip=need("rg")),
             Arm("git --version", 0, [dict(cmd=["git", "--version"])]),
             Arm("python -c pass", 0, [dict(cmd=[PY, "-c", "pass"])]),
-            Arm("node -e 0", 0, [dict(cmd=["node", "-e", "0"])]),
-            Arm("bash -c :", 0, [dict(cmd=[which("bash"), "-c", ":"])])]
-    if WIN:
-        arms.append(Arm("powershell -NoProfile -c 0", 0, [dict(cmd=["powershell", "-NoProfile", "-c", "0"])]))
+            Arm("node -e 0", 0, [dict(cmd=["node", "-e", "0"])], skip=need("node")),
+            Arm("bash -c :", 0, [dict(cmd=[which("bash"), "-c", ":"])], skip=need("bash")),
+            Arm("powershell -NoProfile -c 0", 0, [dict(cmd=["powershell", "-NoProfile", "-c", "0"])], skip=only(WIN, "Windows"))]
     measure(arms, env, runs, warm)
-    rep.p("\n#### Floor: process startup alone\n")
+    rep.title("Floor: process startup alone")
     rep.p("| process | median ms | min ms |")
     rep.p("|---|---:|---:|")
     for a in arms:
-        rep.p(f"| {a.name} | {ms(statistics.median(a.times))} | {ms(min(a.times))} |")
-    return {a.name: statistics.median(a.times) for a in arms}
+        rep.p(f"| {a.name} | skipped: {a.skip} | — |" if a.skip else
+              f"| {a.name} | {ms(statistics.median(a.times))} | {ms(min(a.times))} |")
+    return {a.name: statistics.median(a.times) for a in arms if not a.skip}
 
 
 # ------------------------------------------------------------------ main
@@ -910,44 +1265,45 @@ def main():
     ap.add_argument("--runs", type=int, default=20)
     ap.add_argument("--warmup", type=int, default=3)
     ap.add_argument("--skip-browser", action="store_true")
+    ap.add_argument("--browser", help="Chromium-family browser for both browser arms (default: Edge for Playwright and "
+                                      "bykit's own choice on Windows, the first one found elsewhere)")
+    ap.add_argument("--label", default="", help="text shown above every table")
     ap.add_argument("--out", help="write the markdown report here")
     ap.add_argument("--json", help="write raw rows here")
     a = ap.parse_args()
     sys.stdout.reconfigure(encoding="utf-8")
+    E.check_python()
+    E.exit_on_signals()
     bk = R.find_bykit(a.bykit)
     os.environ["BYKIT"] = bk
     env = R.make_env()
-    rep = Report()
-    ver = subprocess.run([bk, "--version"], capture_output=True, text=True).stdout.strip()
-    commit = subprocess.run(["git", "-C", str(HERE.parent), "rev-parse", "--short", "HEAD"], capture_output=True, text=True).stdout.strip()
-    dirty = subprocess.run(["git", "-C", str(HERE.parent), "status", "--porcelain", "--untracked-files=no"],
-                           capture_output=True, text=True).stdout.strip()
-    if dirty:
-        commit += " + uncommitted changes"
+    rep = Report(a.label)
     global RG
     RG = which("rg")
-    rgv = subprocess.run([RG, "--version"], capture_output=True, text=True).stdout.split("\n")[0]
+    browser = a.browser or (None if WIN else E.find_browser())
+    tools = {"sqlite3": E.version([which("sqlite3"), "--version"]),
+             "grep": "GNU grep/sed from Git for Windows" if WIN else E.version([which("grep"), "--version"])}
+    if not a.skip_browser:
+        tools["bykit's browser"] = E.browser_version(browser or E.find_browser())
+        tools["Playwright's browser"] = E.browser_version(browser) if browser else "the installed Edge (channel=msedge)" if WIN else None
+    info_env = E.environment(bk, RG, a.label, **tools)
     rep.p("# bykit vs the usual tools: speed and tokens\n")
-    rep.p(f"- binary: {ver} (commit `{commit}`), {platform.system()} {platform.release()}, {platform.machine()}, "
-          f"{os.cpu_count()} logical CPUs, Python {platform.python_version()}")
-    rep.p(f"- competitors: {rgv}; {subprocess.run(['git', '--version'], capture_output=True, text=True).stdout.strip()}; "
-          f"node {subprocess.run(['node', '--version'], capture_output=True, text=True).stdout.strip()}; "
-          f"sqlite3 {(subprocess.run([which('sqlite3'), '--version'], capture_output=True, text=True).stdout.split(' ')[0]) if which('sqlite3') else 'missing'}; "
-          f"GNU grep/sed from Git for Windows" if WIN else "")
-    missing = [t for t in ("jq", "yq", "fd", "sd", "ast-grep", "hyperfine") if not which(t)]
+    rep.environment(info_env)
+    missing = [t for t in ("yq", "fd", "sd", "ast-grep", "hyperfine") if not which(t)]
     if missing:
         rep.p(f"- not installed, so not measured: {', '.join(missing)}")
     rep.p(f"- tokens: {tokens.LABEL} (an approximation for Claude's tokenizer); time: median/min of {a.runs} runs after {a.warmup} warmups, arms interleaved; p90 = 90th percentile of the timed runs")
     rep.p("- written tok = what the agent types (command or script); output tok = stdout+stderr it reads back")
     rep.p("- `vs base` / `× base time` compare with the first bykit arm whose answer is complete (marked base); > 1× means slower than it")
-    results = {}
+    results = {"environment": info_env}
     floor(bk, env, rep, a.runs, a.warmup)
     scales = ["small", "large"] if a.scale == "both" else [a.scale]
     rep.p("\n## Edit\n")
     results["edit"] = task_edit(bk, env, rep, a.runs, a.warmup)
+    results["config"] = task_config(bk, env, rep, a.runs, a.warmup)
     for s in scales:
         sc = SCALES[s]
-        ws = Path(tempfile.mkdtemp(prefix=f"bykit-cmp-{s}-"))
+        ws = Path(E.temp_dir(f"bykit-cmp-{s}-"))
         t0 = time.perf_counter()
         info = gen_workspace(ws, sc)
         rep.p(f"\n## Scale: {s}\n")
@@ -971,14 +1327,16 @@ def main():
             rep.p("\n## Processes and browser (scale-independent)\n")
             results["port"] = task_port(ws, bk, env, rep, a.runs, a.warmup)
             results["serve"] = task_serve(ws, bk, env, rep, a.runs)
-            if not a.skip_browser:
-                results["browser"] = task_browser(ws, bk, env, rep, a.runs)
-        shutil.rmtree(ws, ignore_errors=True)
+            results["wait"] = task_wait(bk, env, rep, a.runs)
+            if a.skip_browser:
+                rep.p("\nBrowser rows (shot, page): skipped, --skip-browser was given.")
+            else:
+                results["browser"] = task_browser(ws, bk, env, rep, a.runs, browser)
+        E.remove_tree(ws)
     if a.out:
-        Path(a.out).parent.mkdir(parents=True, exist_ok=True)
-        Path(a.out).write_text(newline="", data="\n".join(rep.lines) + "\n", encoding="utf-8")
+        rep.save(a.out)
     if a.json:
-        Path(a.json).write_text(newline="", data=json.dumps(results, indent=1, default=str), encoding="utf-8")
+        E.save_json(a.json, results)
 
 
 if __name__ == "__main__":

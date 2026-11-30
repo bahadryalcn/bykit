@@ -1,0 +1,973 @@
+{
+ "environment": {
+  "label": "Linux x86_64 in Docker (WSL2 VM on a Windows 11 host), not bare metal. Compare arms within this table only, never with the Windows rows.",
+  "os": "Debian GNU/Linux 13 (trixie), kernel 6.18.33.2-microsoft-standard-WSL2",
+  "machine": "x86_64",
+  "logical CPUs": 32,
+  "bykit": "bykit 0.3.0",
+  "commit": "6ddb747 + uncommitted changes",
+  "rg": "ripgrep 15.1.0 (rev af60c2de9d)",
+  "git": "git version 2.47.3",
+  "python": "3.13.5",
+  "node": "v24.22.1",
+  "rtk": "rtk 1.2.1",
+  "agent-browser": "agent-browser 0.45.0",
+  "browser": "chromium-bench Chromium 156.0.8078.114 built on Debian GNU/Linux 13 (trixie)"
+ },
+ "small": {
+  "search": [
+   {
+    "arm": "bykit find (page 1)",
+    "written": 6,
+    "output": 1236,
+    "total": 1242,
+    "correct": "76%",
+    "median": 0.005499997001606971,
+    "min": 0.005075092994957231,
+    "p90": 0.007304911996470764,
+    "base": false
+   },
+   {
+    "arm": "bykit find --all",
+    "written": 8,
+    "output": 1562,
+    "total": 1570,
+    "correct": "100%",
+    "median": 0.005641823998303153,
+    "min": 0.004664464999223128,
+    "p90": 0.00785490800626576,
+    "base": true
+   },
+   {
+    "arm": "rtk rg -n",
+    "written": 8,
+    "output": 1858,
+    "total": 1866,
+    "correct": "100%",
+    "median": 0.01497013500193134,
+    "min": 0.013886373999412172,
+    "p90": 0.018290042004082352,
+    "base": false
+   },
+   {
+    "arm": "rtk grep -rn",
+    "written": 8,
+    "output": 5304,
+    "total": 5312,
+    "correct": "0%",
+    "median": 0.055770557999494486,
+    "min": 0.047301528000389226,
+    "p90": 0.06807142700563418,
+    "base": false
+   },
+   {
+    "arm": "rtk grep -rn (excl. node_modules)",
+    "written": 13,
+    "output": 1858,
+    "total": 1871,
+    "correct": "100%",
+    "median": 0.016726818001188803,
+    "min": 0.014706902002217248,
+    "p90": 0.018620962000568397,
+    "base": false
+   },
+   {
+    "arm": "rg -n (no wrapper)",
+    "written": 6,
+    "output": 1858,
+    "total": 1864,
+    "correct": "100%",
+    "median": 0.005805724998936057,
+    "min": 0.0046816839967505075,
+    "p90": 0.00662431900127558,
+    "base": false
+   }
+  ],
+  "outline": [
+   {
+    "arm": "bykit read --outline",
+    "written": 9,
+    "output": 769,
+    "total": 778,
+    "correct": "100%",
+    "median": 0.006696290001855232,
+    "min": 0.005072633000963833,
+    "p90": 0.008587964002799708,
+    "base": true
+   },
+   {
+    "arm": "bykit read --outline --all",
+    "written": 11,
+    "output": 775,
+    "total": 786,
+    "correct": "100%",
+    "median": 0.006013412996253464,
+    "min": 0.0051886810033465736,
+    "p90": 0.008673359996464569,
+    "base": false
+   },
+   {
+    "arm": "rtk read -m 100",
+    "written": 11,
+    "output": 615,
+    "total": 626,
+    "correct": "22%",
+    "median": 0.010633502999553457,
+    "min": 0.009162476999335922,
+    "p90": 0.016342487004294526,
+    "base": false
+   },
+   {
+    "arm": "rtk read --level aggressive",
+    "written": 10,
+    "output": 10931,
+    "total": 10941,
+    "correct": "0%",
+    "median": 0.012433897005394101,
+    "min": 0.008755141003348399,
+    "p90": 0.016027671998017468,
+    "base": false
+   },
+   {
+    "arm": "rtk read (default)",
+    "written": 7,
+    "output": 12154,
+    "total": 12161,
+    "correct": "100%",
+    "median": 0.010100400999363046,
+    "min": 0.008144353996613063,
+    "p90": 0.013605101994471624,
+    "base": false
+   }
+  ],
+  "json": [
+   {
+    "arm": "bykit json package.json scripts",
+    "written": 6,
+    "output": 59,
+    "total": 65,
+    "correct": "100%",
+    "median": 0.0025524339944240637,
+    "min": 0.001728691000607796,
+    "p90": 0.0035085779963992536,
+    "base": true
+   },
+   {
+    "arm": "rtk json package.json",
+    "written": 5,
+    "output": 698,
+    "total": 703,
+    "correct": "100%",
+    "median": 0.010454144998220727,
+    "min": 0.009282457998779137,
+    "p90": 0.013004745997022837,
+    "base": false
+   },
+   {
+    "arm": "rtk json --keys-only",
+    "written": 8,
+    "output": 259,
+    "total": 267,
+    "correct": "0%",
+    "median": 0.01070203899871558,
+    "min": 0.008279456000309438,
+    "p90": 0.013948646999779157,
+    "base": false
+   }
+  ],
+  "diff": [
+   {
+    "arm": "bykit diff",
+    "written": 3,
+    "output": 141,
+    "total": 144,
+    "correct": "100% files named",
+    "median": 0.0075023250028607436,
+    "min": 0.00735133899434004,
+    "p90": 0.008607942996604834,
+    "base": true
+   },
+   {
+    "arm": "rtk git diff",
+    "written": 4,
+    "output": 2372,
+    "total": 2376,
+    "correct": "100% files named",
+    "median": 0.01696783400257118,
+    "min": 0.013692546999664046,
+    "p90": 0.02060347399674356,
+    "base": false
+   },
+   {
+    "arm": "rtk git status",
+    "written": 4,
+    "output": 90,
+    "total": 94,
+    "correct": "100% files named",
+    "median": 0.015469860001758207,
+    "min": 0.013937125004304107,
+    "p90": 0.017248625998036005,
+    "base": false
+   },
+   {
+    "arm": "git diff --stat (no wrapper)",
+    "written": 4,
+    "output": 140,
+    "total": 144,
+    "correct": "100% files named",
+    "median": 0.002986971005157102,
+    "min": 0.002656085998751223,
+    "p90": 0.004278323998732958,
+    "base": false
+   }
+  ],
+  "run": [
+   {
+    "arm": "bykit run --",
+    "written": 8,
+    "output": 675,
+    "total": 683,
+    "correct": "100%",
+    "median": 0.020962953996786382,
+    "min": 0.019062112005485687,
+    "p90": 0.02553781000460731,
+    "base": true
+   },
+   {
+    "arm": "rtk test",
+    "written": 7,
+    "output": 118,
+    "total": 125,
+    "correct": "14%",
+    "median": 0.02399391799553996,
+    "min": 0.0222826309982338,
+    "p90": 0.02657823399931658,
+    "base": false
+   },
+   {
+    "arm": "rtk err",
+    "written": 7,
+    "output": 4507,
+    "total": 4514,
+    "correct": "57%",
+    "median": 0.026163458001974504,
+    "min": 0.02165285000228323,
+    "p90": 0.028667736005445477,
+    "base": false
+   },
+   {
+    "arm": "rtk summary",
+    "written": 7,
+    "output": 111,
+    "total": 118,
+    "correct": "57%",
+    "median": 0.02958081899851095,
+    "min": 0.02566004599793814,
+    "p90": 0.03173339299974032,
+    "base": false
+   },
+   {
+    "arm": "raw output",
+    "written": 4,
+    "output": 6035,
+    "total": 6039,
+    "correct": "100%",
+    "median": 0.009498567000264302,
+    "min": 0.008348496005055495,
+    "p90": 0.011176667001564056,
+    "base": false
+   }
+  ]
+ },
+ "large": {
+  "search": [
+   {
+    "arm": "bykit find (page 1)",
+    "written": 6,
+    "output": 1254,
+    "total": 1260,
+    "correct": "4%",
+    "median": 0.01697634599986486,
+    "min": 0.014913439001247752,
+    "p90": 0.019866679998813197,
+    "base": false
+   },
+   {
+    "arm": "bykit find --all",
+    "written": 8,
+    "output": 31549,
+    "total": 31557,
+    "correct": "100%",
+    "median": 0.01689302399609005,
+    "min": 0.014227073996153194,
+    "p90": 0.018873621003876906,
+    "base": true
+   },
+   {
+    "arm": "rtk rg -n",
+    "written": 8,
+    "output": 4720,
+    "total": 4728,
+    "correct": "12%",
+    "median": 0.04516501699981745,
+    "min": 0.03986720799730392,
+    "p90": 0.048658728002919815,
+    "base": false
+   },
+   {
+    "arm": "rtk grep -rn",
+    "written": 8,
+    "output": 5309,
+    "total": 5317,
+    "correct": "0%",
+    "median": 0.13768211499700556,
+    "min": 0.12047948699910194,
+    "p90": 0.15270149400021182,
+    "base": false
+   },
+   {
+    "arm": "rtk grep -rn (excl. node_modules)",
+    "written": 13,
+    "output": 4720,
+    "total": 4733,
+    "correct": "12%",
+    "median": 0.0942030229998636,
+    "min": 0.08751717799896142,
+    "p90": 0.09885448900604388,
+    "base": false
+   },
+   {
+    "arm": "rg -n (no wrapper)",
+    "written": 6,
+    "output": 38270,
+    "total": 38276,
+    "correct": "100%",
+    "median": 0.02249617099732859,
+    "min": 0.018324773001950234,
+    "p90": 0.024999061999551486,
+    "base": false
+   }
+  ],
+  "outline": [
+   {
+    "arm": "bykit read --outline",
+    "written": 9,
+    "output": 1164,
+    "total": 1173,
+    "correct": "18%",
+    "median": 0.00600213700090535,
+    "min": 0.005491687006724533,
+    "p90": 0.007770251999318134,
+    "base": false
+   },
+   {
+    "arm": "bykit read --outline --all",
+    "written": 11,
+    "output": 4435,
+    "total": 4446,
+    "correct": "100%",
+    "median": 0.00604177700006403,
+    "min": 0.005337750000762753,
+    "p90": 0.007687295001232997,
+    "base": true
+   },
+   {
+    "arm": "rtk read -m 100",
+    "written": 11,
+    "output": 311,
+    "total": 322,
+    "correct": "0%",
+    "median": 0.009848724999756087,
+    "min": 0.009087439000722952,
+    "p90": 0.012125601999287028,
+    "base": false
+   },
+   {
+    "arm": "rtk read --level aggressive",
+    "written": 10,
+    "output": 65471,
+    "total": 65481,
+    "correct": "0%",
+    "median": 0.010888151002291124,
+    "min": 0.009170921999611892,
+    "p90": 0.013439388996630441,
+    "base": false
+   },
+   {
+    "arm": "rtk read (default)",
+    "written": 7,
+    "output": 72294,
+    "total": 72301,
+    "correct": "100%",
+    "median": 0.00865910500579048,
+    "min": 0.007801491999998689,
+    "p90": 0.010946367001452018,
+    "base": false
+   }
+  ],
+  "json": [
+   {
+    "arm": "bykit json package.json scripts",
+    "written": 6,
+    "output": 59,
+    "total": 65,
+    "correct": "100%",
+    "median": 0.0018836540039046668,
+    "min": 0.0016139389990712516,
+    "p90": 0.002918771999247838,
+    "base": true
+   },
+   {
+    "arm": "rtk json package.json",
+    "written": 5,
+    "output": 698,
+    "total": 703,
+    "correct": "100%",
+    "median": 0.008624253998277709,
+    "min": 0.007411922997562215,
+    "p90": 0.012750134002999403,
+    "base": false
+   },
+   {
+    "arm": "rtk json --keys-only",
+    "written": 8,
+    "output": 259,
+    "total": 267,
+    "correct": "0%",
+    "median": 0.009510765004961286,
+    "min": 0.007927759994345251,
+    "p90": 0.01283768499706639,
+    "base": false
+   }
+  ],
+  "diff": [
+   {
+    "arm": "bykit diff",
+    "written": 3,
+    "output": 1065,
+    "total": 1068,
+    "correct": "100% files named",
+    "median": 0.013386578000790905,
+    "min": 0.012434988995664753,
+    "p90": 0.018066028998873662,
+    "base": true
+   },
+   {
+    "arm": "rtk git diff",
+    "written": 4,
+    "output": 7929,
+    "total": 7933,
+    "correct": "100% files named",
+    "median": 0.030346544001076836,
+    "min": 0.02826612199714873,
+    "p90": 0.032979907002300024,
+    "base": false
+   },
+   {
+    "arm": "rtk git status",
+    "written": 4,
+    "output": 702,
+    "total": 706,
+    "correct": "100% files named",
+    "median": 0.028681618001428433,
+    "min": 0.02567585199722089,
+    "p90": 0.030921646997740027,
+    "base": false
+   },
+   {
+    "arm": "git diff --stat (no wrapper)",
+    "written": 4,
+    "output": 968,
+    "total": 972,
+    "correct": "100% files named",
+    "median": 0.008801937998214271,
+    "min": 0.008202930999686942,
+    "p90": 0.011512832999869715,
+    "base": false
+   }
+  ],
+  "run": [
+   {
+    "arm": "bykit run --",
+    "written": 8,
+    "output": 739,
+    "total": 747,
+    "correct": "100%",
+    "median": 0.023951146999024786,
+    "min": 0.021732183995482046,
+    "p90": 0.029780162003589794,
+    "base": true
+   },
+   {
+    "arm": "rtk test",
+    "written": 7,
+    "output": 127,
+    "total": 134,
+    "correct": "14%",
+    "median": 0.027558213005249854,
+    "min": 0.024328560997673776,
+    "p90": 0.03001170499919681,
+    "base": false
+   },
+   {
+    "arm": "rtk err",
+    "written": 7,
+    "output": 82504,
+    "total": 82511,
+    "correct": "57%",
+    "median": 0.033746256995073054,
+    "min": 0.030959358002291992,
+    "p90": 0.03864994600007776,
+    "base": false
+   },
+   {
+    "arm": "rtk summary",
+    "written": 7,
+    "output": 121,
+    "total": 128,
+    "correct": "57%",
+    "median": 0.18371985699923243,
+    "min": 0.1701901730048121,
+    "p90": 0.1966149250001763,
+    "base": false
+   },
+   {
+    "arm": "raw output",
+    "written": 4,
+    "output": 108039,
+    "total": 108043,
+    "correct": "100%",
+    "median": 0.011472096004581545,
+    "min": 0.010082252003485337,
+    "p90": 0.013645492996147368,
+    "base": false
+   }
+  ],
+  "runners": [
+   {
+    "arm": "bykit run -- pytest",
+    "written": 8,
+    "output": 109,
+    "total": 117,
+    "correct": "100%",
+    "median": 0.3548166719992878,
+    "min": 0.33543130299949553,
+    "p90": 0.3667765220016008,
+    "base": true
+   },
+   {
+    "arm": "rtk pytest",
+    "written": 3,
+    "output": 191,
+    "total": 194,
+    "correct": "100%",
+    "median": 0.37090143599925796,
+    "min": 0.3403404960045009,
+    "p90": 0.398054407996824,
+    "base": false
+   },
+   {
+    "arm": "raw pytest",
+    "written": 4,
+    "output": 389,
+    "total": 393,
+    "correct": "100%",
+    "median": 0.3725089529980323,
+    "min": 0.3085767320008017,
+    "p90": 0.3842117509993841,
+    "base": false
+   },
+   {
+    "arm": "bykit run -- cargo test",
+    "written": 6,
+    "output": 124,
+    "total": 130,
+    "correct": "100%",
+    "median": 0.0738588929962134,
+    "min": 0.05930768899997929,
+    "p90": 0.07669574000465218,
+    "base": true
+   },
+   {
+    "arm": "rtk cargo test",
+    "written": 4,
+    "output": 214,
+    "total": 218,
+    "correct": "100%",
+    "median": 0.06571098499989603,
+    "min": 0.05471335099718999,
+    "p90": 0.06745466999564087,
+    "base": false
+   },
+   {
+    "arm": "raw cargo test",
+    "written": 2,
+    "output": 2994,
+    "total": 2996,
+    "correct": "100%",
+    "median": 0.0447979049931746,
+    "min": 0.03891804900194984,
+    "p90": 0.04885323700000299,
+    "base": false
+   },
+   {
+    "arm": "bykit run -- tsc",
+    "written": 9,
+    "output": 108,
+    "total": 117,
+    "correct": "100%",
+    "median": 0.87639525099803,
+    "min": 0.8407201669979258,
+    "p90": 0.9201938769983826,
+    "base": true
+   },
+   {
+    "arm": "rtk tsc",
+    "written": 7,
+    "output": 112,
+    "total": 119,
+    "correct": "100%",
+    "median": 0.8505988249962684,
+    "min": 0.8114694059986505,
+    "p90": 0.8659057129989378,
+    "base": false
+   },
+   {
+    "arm": "raw tsc",
+    "written": 5,
+    "output": 77,
+    "total": 82,
+    "correct": "100%",
+    "median": 0.825880149997829,
+    "min": 0.8063383240005351,
+    "p90": 0.8695226769996225,
+    "base": false
+   },
+   {
+    "arm": "bykit run -- eslint",
+    "written": 6,
+    "output": 104,
+    "total": 110,
+    "correct": "100%",
+    "median": 0.21263039000041317,
+    "min": 0.19583660500211408,
+    "p90": 0.22204997199878562,
+    "base": true
+   },
+   {
+    "arm": "rtk lint eslint",
+    "written": 5,
+    "output": 111,
+    "total": 116,
+    "correct": "100%",
+    "median": 0.19714216500142356,
+    "min": 0.18785432699951343,
+    "p90": 0.21068563500011805,
+    "base": false
+   },
+   {
+    "arm": "raw eslint",
+    "written": 2,
+    "output": 124,
+    "total": 126,
+    "correct": "100%",
+    "median": 0.19162188599875662,
+    "min": 0.17729585400229553,
+    "p90": 0.19743764300073963,
+    "base": false
+   },
+   {
+    "arm": "bykit run -- vitest",
+    "written": 7,
+    "output": 141,
+    "total": 148,
+    "correct": "100%",
+    "median": 0.565084105997812,
+    "min": 0.5095952509946073,
+    "p90": 0.5934206140009337,
+    "base": true
+   },
+   {
+    "arm": "rtk vitest",
+    "written": 5,
+    "output": 41,
+    "total": 46,
+    "correct": "0%",
+    "median": 0.559980459001963,
+    "min": 0.5173477190037374,
+    "p90": 0.5695216210006038,
+    "base": false
+   },
+   {
+    "arm": "raw vitest",
+    "written": 3,
+    "output": 710,
+    "total": 713,
+    "correct": "100%",
+    "median": 0.5636011349997716,
+    "min": 0.5232313410015195,
+    "p90": 0.604915775002155,
+    "base": false
+   },
+   {
+    "arm": "bykit run -- npm test",
+    "written": 6,
+    "output": 149,
+    "total": 155,
+    "correct": "100%",
+    "median": 1.087540420005098,
+    "min": 0.9331095499946969,
+    "p90": 1.262121390995162,
+    "base": true
+   },
+   {
+    "arm": "rtk npm test",
+    "written": 4,
+    "output": 551,
+    "total": 555,
+    "correct": "100%",
+    "median": 1.0636711240003933,
+    "min": 0.9546226070015109,
+    "p90": 1.1303153310000198,
+    "base": false
+   },
+   {
+    "arm": "rtk test npm test",
+    "written": 5,
+    "output": 107,
+    "total": 112,
+    "correct": "57%",
+    "median": 1.0495737140008714,
+    "min": 0.9291834100004053,
+    "p90": 1.2160055639978964,
+    "base": false
+   },
+   {
+    "arm": "rtk jest",
+    "written": 3,
+    "output": 1306,
+    "total": 1309,
+    "correct": "100%",
+    "median": 0.9783805010010838,
+    "min": 0.8110928579990286,
+    "p90": 1.0191837530001067,
+    "base": false
+   },
+   {
+    "arm": "raw npm test",
+    "written": 2,
+    "output": 563,
+    "total": 565,
+    "correct": "100%",
+    "median": 1.0052309120001155,
+    "min": 0.9420482310015359,
+    "p90": 1.114845445001265,
+    "base": false
+   }
+  ],
+  "browser": [
+   {
+    "arm": "bykit shot URL (1 call)",
+    "written": 42,
+    "output": 132,
+    "total": 174,
+    "correct": "4/4 PNGs",
+    "median": 0.6454627490020357,
+    "min": 0.6027372550015571,
+    "p90": 0.6560378820067854,
+    "base": true
+   },
+   {
+    "arm": "agent-browser (12 calls)",
+    "written": 113,
+    "output": 140,
+    "total": 253,
+    "correct": "4/4 PNGs",
+    "median": 1.097964671003865,
+    "min": 1.0667355609984952,
+    "p90": 1.1180339569909847,
+    "base": false
+   },
+   {
+    "arm": "agent-browser batch (1 call)",
+    "written": 119,
+    "output": 140,
+    "total": 259,
+    "correct": "4/4 PNGs",
+    "median": 0.6989614700069069,
+    "min": 0.6635551629951806,
+    "p90": 0.7041467290036962,
+    "base": false
+   },
+   {
+    "arm": "bykit page (1 call)",
+    "written": 25,
+    "output": 65,
+    "total": 90,
+    "correct": "100%",
+    "median": 0.39385709400085034,
+    "min": 0.3738700059984694,
+    "p90": 0.41027273399959086,
+    "base": true
+   },
+   {
+    "arm": "bykit page --session (2 calls)",
+    "written": 36,
+    "output": 74,
+    "total": 110,
+    "correct": "100%",
+    "median": 0.4686997400058317,
+    "min": 0.4153135349988588,
+    "p90": 0.4729272789991228,
+    "base": false
+   },
+   {
+    "arm": "agent-browser (6 calls)",
+    "written": 36,
+    "output": 52,
+    "total": 88,
+    "correct": "100%",
+    "median": 0.8095326589973411,
+    "min": 0.7578379720071098,
+    "p90": 0.8185216300116736,
+    "base": false
+   },
+   {
+    "arm": "agent-browser batch (1 call)",
+    "written": 37,
+    "output": 52,
+    "total": 89,
+    "correct": "100%",
+    "median": 0.5801789010001812,
+    "min": 0.5422106440018979,
+    "p90": 0.6072450539941201,
+    "base": false
+   },
+   {
+    "arm": "agent-browser read (1 call)",
+    "written": 16,
+    "output": 12,
+    "total": 28,
+    "correct": "50%",
+    "median": 0.1403439290006645,
+    "min": 0.13946241200028453,
+    "p90": 0.14048804799676873,
+    "base": false
+   },
+   {
+    "arm": "bykit page (1 call)",
+    "written": 27,
+    "output": 141,
+    "total": 168,
+    "correct": "100%",
+    "median": 0.36939559999882476,
+    "min": 0.31204614500165917,
+    "p90": 0.3769080109996139,
+    "base": true
+   },
+   {
+    "arm": "agent-browser (4 calls)",
+    "written": 32,
+    "output": 160,
+    "total": 192,
+    "correct": "100%",
+    "median": 0.6481872599979397,
+    "min": 0.6141138449966093,
+    "p90": 0.7123007999980473,
+    "base": false
+   },
+   {
+    "arm": "agent-browser batch (1 call)",
+    "written": 34,
+    "output": 154,
+    "total": 188,
+    "correct": "100%",
+    "median": 0.5474840780007071,
+    "min": 0.5268217409975477,
+    "p90": 0.5673185369960265,
+    "base": false
+   },
+   {
+    "arm": "bykit page (1 call)",
+    "written": 29,
+    "output": 119,
+    "total": 148,
+    "correct": "100%",
+    "median": 0.3645056469977135,
+    "min": 0.30805731500004185,
+    "p90": 0.3779660909931408,
+    "base": true
+   },
+   {
+    "arm": "agent-browser (4 calls)",
+    "written": 31,
+    "output": 147,
+    "total": 178,
+    "correct": "100%",
+    "median": 0.6530429939957685,
+    "min": 0.6321942080030567,
+    "p90": 0.6598328370018862,
+    "base": false
+   },
+   {
+    "arm": "agent-browser batch (1 call)",
+    "written": 33,
+    "output": 147,
+    "total": 180,
+    "correct": "100%",
+    "median": 0.5574018030019943,
+    "min": 0.5260285379990819,
+    "p90": 0.5615488109979196,
+    "base": false
+   },
+   {
+    "arm": "bykit page (1 call)",
+    "written": 32,
+    "output": 81,
+    "total": 113,
+    "correct": "100%",
+    "median": 0.33068241699947976,
+    "min": 0.3255612459979602,
+    "p90": 0.39293989400175633,
+    "base": true
+   },
+   {
+    "arm": "agent-browser (4 calls)",
+    "written": 36,
+    "output": 95,
+    "total": 131,
+    "correct": "100%",
+    "median": 0.6603842219847138,
+    "min": 0.6566859090089565,
+    "p90": 0.6786752499974682,
+    "base": false
+   },
+   {
+    "arm": "agent-browser batch (1 call)",
+    "written": 37,
+    "output": 95,
+    "total": 132,
+    "correct": "100%",
+    "median": 0.5500143460012623,
+    "min": 0.5393987459974596,
+    "p90": 0.559041968001111,
+    "base": false
+   },
+   {
+    "call": "get text body",
+    "agent_browser": 0.037376915501226904,
+    "bykit": 0.013847563004674157
+   },
+   {
+    "call": "console",
+    "agent_browser": 0.03213203450286528,
+    "bykit": 0.01447274450038094
+   },
+   {
+    "call": "screenshot #card",
+    "agent_browser": 0.0683827580032812,
+    "bykit": 0.05069023149917484
+   }
+  ]
+ }
+}

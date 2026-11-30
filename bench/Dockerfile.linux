@@ -1,0 +1,83 @@
+# Linux benchmark image. Build from the repo root (see "Linux in Docker" in bench/README.md):
+#   docker buildx build --builder default --load -f bench/Dockerfile.linux -t bykit-bench-linux:0.3.0-dev .
+# The context is the allowlist in bench/Dockerfile.linux.dockerignore. Nothing is mounted:
+# sources are copied in, and the generated workspaces live on the container's own disk.
+# Both base images are pinned by the digest of their multi-platform index; the tag is only for reading.
+FROM node:24.22.1-trixie-slim@sha256:89c5244bc22a9bc3287d89ebc7e49b9cb5bb84cd40e6175ac3421d5a9f68b95a AS node
+
+FROM rust:1.99.0-trixie@sha256:81015672d6939b0265f09adf96d5de125482bb1330106076956b0518e74edc90
+SHELL ["/bin/bash", "-euo", "pipefail", "-c"]
+
+# RTK and ripgrep below are x86_64 builds; stop early on anything else.
+RUN [ "$(uname -m)" = x86_64 ] || { echo "only x86_64 is pinned here, this is $(uname -m)" >&2; exit 1; }
+
+# chromium, git and python3 come from Debian, so their versions are recorded in every report.
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends chromium fonts-liberation git sqlite3 lsof procps jq curl python3 python3-venv \
+ && rm -rf /var/lib/apt/lists/*
+
+# Same Node as the Windows machine.
+COPY --from=node /usr/local/bin/node /usr/local/bin/node
+COPY --from=node /usr/local/lib/node_modules /usr/local/lib/node_modules
+RUN ln -s ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm \
+ && ln -s ../lib/node_modules/npm/bin/npx-cli.js /usr/local/bin/npx
+
+# ripgrep 15.1.0, the version of the Windows rows; digest as published on the GitHub release.
+ADD --checksum=sha256:1c9297be4a084eea7ecaedf93eb03d058d6faae29bbc57ecdaf5063921491599 \
+    https://github.com/BurntSushi/ripgrep/releases/download/15.1.0/ripgrep-15.1.0-x86_64-unknown-linux-musl.tar.gz /tmp/rg.tgz
+# Rust Token Killer 1.2.1 from github.com/rtk-ai/rtk (the "rtk" crate on crates.io is something else).
+ADD --checksum=sha256:75f64525711be935657a6b228d929c24bd9d1ab7d640ea374a8b913e5b5bac05 \
+    https://github.com/rtk-ai/rtk/releases/download/v1.2.1/rtk-x86_64-unknown-linux-musl.tar.gz /tmp/rtk.tgz
+RUN tar -xzf /tmp/rg.tgz -C /usr/local/bin --strip-components=1 --wildcards '*/rg' \
+ && mkdir /opt/rtk && tar -xzf /tmp/rtk.tgz -C /opt/rtk && ln -s /opt/rtk/rtk /usr/local/bin/rtk \
+ && rm /tmp/rg.tgz /tmp/rtk.tgz && rg --version && rtk --version
+
+# npm tools, no install scripts (agent-browser's would only relink its launcher, or download the
+# native binary when the platform package is missing). The arms call the native binary directly.
+RUN mkdir -p /opt/npm && cd /opt/npm && echo '{"name":"bench-tools","private":true}' > package.json \
+ && npm install --ignore-scripts --no-audit --no-fund --save-exact \
+      agent-browser@0.45.0 typescript@5.9.2 eslint@9.36.0 vitest@5.1.0 jest@30.5.2 \
+ && rm -rf /root/.npm \
+ && bin=node_modules/@agent-browser/cli-linux-x64-gnu/bin/agent-browser \
+ && chmod 755 "$bin" && ln -s "/opt/npm/$bin" /usr/local/bin/agent-browser && agent-browser --version
+
+# Python tools; tiktoken's encoding is fetched now, so token counts match the Windows rows offline.
+ENV TIKTOKEN_CACHE_DIR=/opt/tiktoken
+RUN python3 -m venv /opt/venv \
+ && /opt/venv/bin/pip install --no-cache-dir --disable-pip-version-check \
+      tiktoken==0.12.0 pytest==9.0.0 playwright==1.65.2 PyYAML==6.0.2 tomlkit==0.15.3 tomli-w==1.2.0 \
+ && mkdir -p /opt/tiktoken && /opt/venv/bin/python -c "import tiktoken; tiktoken.get_encoding('o200k_base')" \
+ && chmod -R a+rX /opt/tiktoken
+
+# Docker's default seccomp profile gives a normal user no sandbox namespaces, so Chromium needs
+# --no-sandbox here. Only this container uses the wrapper; bykit itself is unchanged.
+RUN printf '#!/bin/sh\nexec /usr/bin/chromium --no-sandbox "$@"\n' > /usr/local/bin/chromium-bench \
+ && chmod 755 /usr/local/bin/chromium-bench
+
+RUN useradd --create-home --shell /bin/bash bench \
+ && mkdir -p /work /opt/bykit /home/bench/out && chown bench:bench /work /opt/bykit /home/bench/out
+USER bench
+WORKDIR /work
+ENV PATH=/opt/venv/bin:/opt/npm/node_modules/.bin:/usr/local/cargo/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
+    BYKIT_BROWSER=/usr/local/bin/chromium-bench BYKIT=/opt/bykit/bykit \
+    PYTHONDONTWRITEBYTECODE=1
+# BYKIT_STATS=off is set by every benchmark script, not here: bykit's own tests check the stats log.
+
+# Crates first, so a source change does not download them again.
+COPY --chown=bench:bench Cargo.toml Cargo.lock ./
+RUN mkdir src && echo 'fn main() {}' > src/main.rs && cargo fetch --locked && rm -r src
+
+COPY --chown=bench:bench .cargo .cargo
+COPY --chown=bench:bench src src
+COPY --chown=bench:bench tests tests
+RUN CARGO_TARGET_DIR=/tmp/bykit-build cargo build --release --locked \
+ && cp /tmp/bykit-build/release/bykit /opt/bykit/bykit && rm -rf /tmp/bykit-build \
+ && BYKIT_STATS=off /opt/bykit/bykit --version
+
+COPY --chown=bench:bench bench bench
+# A Windows checkout may have CRLF line endings.
+RUN sed -i 's/\r$//' bench/linux.sh && chmod +x bench/linux.sh
+# .git is not in the context: pass the commit with --build-arg BENCH_COMMIT=...
+ARG BENCH_COMMIT=unknown
+ENV BENCH_COMMIT=${BENCH_COMMIT}
+CMD ["bash"]

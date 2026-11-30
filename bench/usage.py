@@ -14,7 +14,7 @@ import sys
 from collections import Counter, defaultdict
 from pathlib import Path
 
-SUBS = ["diff", "json", "check", "run", "edit", "replace", "find", "sql", "shot", "read", "init", "stats"]
+SUBS = ["diff", "json", "check", "run", "edit", "replace", "find", "sql", "shot", "page", "port", "serve", "wait", "read", "init", "stats", "mv", "ask"]
 BYKIT = re.compile(r"(?:^|[\s;&|(`$])bykit(?:\.exe)?\s+(?:--?\S+\s+)*(" + "|".join(SUBS) + r")\b")
 INLINE = re.compile(r"(?:^|[\s;&|(`])(?:python3?|py|node)(?:\.exe)?\s+(?:-[A-Za-z-]*\s+(?:\S+\s+)?)?(?:-c\b|-e\b|-p\b|-\s*(?:<<|$)|--eval\b|--input-type\S*)|(?:^|[\s;&|(`])(?:python3?|node)(?:\.exe)?\s*<<", re.M)
 WRITES = re.compile(r"open\([^)]*[\"'][wa]b?\+?[\"']|\.write_text\(|\.write_bytes\(|\.write\(|writeFileSync|writeFile\(|appendFileSync|\.replace\(|re\.sub\(|\.sub\(")

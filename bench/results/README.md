@@ -1,6 +1,134 @@
 # Benchmark results
 
-Current:
+## bykit 0.3.0
+
+Measured on 30 November 2026 with a release build of commit `6ddb747` plus the uncommitted 0.3.0
+changes. Windows and Linux in Docker have separate files; never compare rows between them. macOS was
+not measured: its workflow has never run.
+
+| Report | Windows 11, bare metal | Linux x86_64 in Docker (WSL2) |
+|---|---|---|
+| Usual tools and scripts (`compare.py`) | [report](compare-0.3.0-windows.md), [data](compare-0.3.0-windows.json) | [report](compare-0.3.0-linux-docker.md), [data](compare-0.3.0-linux-docker.json) |
+| RTK and agent-browser (`compare_rivals.py`) | [report](compare-rivals-0.3.0-windows.md), [data](compare-rivals-0.3.0-windows.json) | [report](compare-rivals-0.3.0-linux-docker.md), [data](compare-rivals-0.3.0-linux-docker.json) |
+| bykit 0.2.5 against 0.3.0 (`ab.py`) | [report](ab-0.3.0-windows.md), [data](ab-0.3.0-windows.json) | [report](ab-0.3.0-linux-docker.md), [data](ab-0.3.0-linux-docker.json) |
+
+- **Names in the charts.** The notes under the charts name the files as the scripts wrote them. The
+  files here are exact copies with the version in the name:
+  - `compare-windows.json` is [`compare-0.3.0-windows.json`](compare-0.3.0-windows.json)
+  - `rivals-windows.json` is [`compare-rivals-0.3.0-windows.json`](compare-rivals-0.3.0-windows.json)
+  - `ab-windows.json` is [`ab-0.3.0-windows.json`](ab-0.3.0-windows.json)
+  - `compare-linux-docker.json` is [`compare-0.3.0-linux-docker.json`](compare-0.3.0-linux-docker.json)
+  - `compare-rivals-linux-docker.json` is [`compare-rivals-0.3.0-linux-docker.json`](compare-rivals-0.3.0-linux-docker.json)
+  - `ab-linux-docker.json` is [`ab-0.3.0-linux-docker.json`](ab-0.3.0-linux-docker.json)
+- **Arm names with `|`** (for example `| tail -40`): by GitHub's Markdown rules, that character
+  starts a new column. In the rendered reports, the numbers of these rows would then move to the
+  right, and the last ones would be cut off. How GitHub shows them was not checked. The plain text
+  of the reports and the JSON files are right.
+
+### Setup
+
+- **Order:** one job at a time. The Windows binaries were not rebuilt in between. Windows: `compare.py`, `compare_rivals.py`,
+  `ab.py`; then `linux.sh all` in one container, which
+  builds 0.2.5 just before its `ab.py`. Run counts are the defaults. Commands and tool
+  versions: [bench/README.md](../README.md#final-runs). Each report names the versions it found.
+- **Windows machine:** Windows 11 (build 26300), x86_64, 32 logical CPUs. All browser rows, in all
+  three reports, use Microsoft Edge 158.0.4370.45.
+- **Windows binaries (SHA-256):** 0.3.0 `8b690c62c089058ee5774a67b0dddb880222f49ea54734db12a4806fb1166d2f`; 0.2.5 (the `v0.2.5` tag, built with the same toolchain)
+  `4a2c476a26ac9a2638a2edc6959d656cdc922b349cf1a6d700bbe13f54b1fbbd`.
+- **Linux:** the image of `Dockerfile.linux`, built from the same sources, with Chromium from Debian.
+  Version 0.3.0 was built with the image, and 0.2.5 in the container. bykit's own tests passed there before the runs:
+  456 passed, 0 failed, 0 ignored.
+- **Agent shell:** `CLAUDECODE=1` was set on both platforms, so Vitest and jest print their shorter
+  report for agents ([details](../README.md#final-runs)).
+- **Not installed on Windows, so not measured:** `yq`, `fd`, `sd`, `ast-grep` and `hyperfine`. The
+  scripts only list them and have no rows for them. The `lsof` rows are for Linux and macOS only.
+- **From other programs' folders on Windows:** `rg` 15.1.0 came with the Cursor editor, and `sqlite3`
+  3.44.4 (32-bit) with Android platform-tools. `grep`, `sed`, `cat`, `bash`, `xargs` and `curl` came
+  with Git for Windows. `jq` 1.8.2 was added to `PATH` for the runs only.
+
+### Load
+
+Share of all 32 logical CPUs that was busy, measured every 20 s over the whole machine. It includes the
+benchmark itself.
+
+| Job | Time (local) | Average | Median | Highest 20 s |
+|---|---|---:|---:|---:|
+| Windows `compare.py` | 11:38–11:52 | 25 % | 23 % | 40 % |
+| Windows `compare_rivals.py` | 12:17–12:23 | 34 % | 32 % | 55 % |
+| Windows `ab.py` | 12:25–12:28 | 28 % | 27 % | 32 % |
+| Linux in Docker, all three (load of the Windows host) | 12:30–12:38 | 32 % | 26 % | 66 % |
+
+The machine was in normal use, so it was never completely idle. Nothing that belongs to its owner was
+stopped. These kinds of programs were running: an antivirus, an Android emulator, a remote-desktop
+tool, a game launcher and its helpers, a browser, editor and chat apps, search indexing, and a
+database container in WSL2. Occasional process checks during `compare_rivals.py`, `ab.py` and the
+Linux run found no game. During `ab.py` and the Linux run, they also found no Rust build on
+Windows. These checks were samples, not a continuous log.
+
+Before each job, the machine had to be at most 22 % busy in four 20 s windows in a row, with no
+game or build running. `compare.py` started after a game had ended. After it, the next job waited
+for a second game and for a build of another project. The load limit doesn't apply during a job, because
+the job itself uses the CPUs. The table above shows those values.
+
+CPU parking was sampled only after `compare.py` had ended. In the four samples during the second
+game, Windows had parked all of the CPUs 16–31. In the
+later samples, the parked CPUs differed: in some, only CPUs below 16, and in others, lower and higher
+ones together. That the game caused the difference is only an observation, but it supports the
+rule that no job runs during a game.
+
+The work done next to the runs was small: reading files, small edits, reading the logs, process
+and git checks, and polling every 30–45 s. There were also some Docker queries during
+`compare.py`, one load sample during `compare_rivals.py`, and one `docker stats`, one small text
+check of a chart and one file hash during the Linux run. The charts and the README were made after
+the runs.
+
+### Checks and differences
+
+Nothing was run again. Every job finished with exit code 0 on its first run. The slow spots and
+differences below stay in the results.
+
+- **Incomplete answers** are in the reports and never count as wins.
+  - On both platforms: the edit scripts and the simulated Edit tool got 7 of 8 files. The PyYAML and
+    tomllib + tomli_w scripts lost all 7 comments. `| tail -40` and `| grep` cut failures off. The
+    first page of bykit's `find` and `read --outline` on large inputs is a summary. Several
+    RTK answers that are capped or filtered miss hits, declarations or failures, and
+    `agent-browser read` has half of the facts.
+  - Only on Windows: `rg -l | xargs sed -i` changed nothing, because of the backslashes in the paths.
+    On Linux it works, and it is the fastest rename.
+- **Skipped for the platform:** the `lsof` rows on Windows. On Linux, the PowerShell and netstat rows
+  and `rg --path-separator`.
+- **Wide spreads.** The causes are not known. There was no clear problem with the setup or the load,
+  so nothing was repeated.
+  - Windows, only in small tables that the README and the charts don't use: in the small `diff` table
+    of the rivals report, the 90th percentile was 1.6 to 2 times the median for all four rows.
+    In the small search table, `bykit find --all` had a median of 27 ms and a 90th percentile of 43 ms.
+  - Linux, large `diff` in `compare.py`, which the README and the charts use (minimum, median and
+    90th percentile in ms): bykit 13/18/28, `git diff --stat` 8/12/19, `git diff` 10/13/23.
+    `lsof -t | xargs kill` had 10/34/48. Some rows of 2–3 ms, and the small `rtk read -m 100`
+    (9/11/16), also vary a lot for their size.
+  - When a task has a small and a large workspace, the README and the charts use only the large one.
+- **The same task in two files:** bykit's token counts are equal in `compare.py` and
+  `compare_rivals.py`, except for two tasks. The first number is from `compare.py`:
+  - the failing test run: 760 and 759 on Windows. On Linux, 749 and 747 (large workspace), and 684
+    and 683 (small one);
+  - the four screenshots: 187 and 184 on Windows, 176 and 174 on Linux.
+
+  Both answers print paths with random parts. On Windows, the same kind of change in a path moved the
+  count by a few tokens. That is consistent with these differences, but the exact cause was not
+  isolated, and the Linux paths were not tested.
+- **`ab.py`, both platforms:** in each of the six scenarios, all 60 runs gave the same output. For the
+  two session scenarios, that is after the session name and the state folder were normalised. On
+  Linux, no scenario has a clear difference between the versions.
+- **`ab.py`, Windows:** its test server printed 14 "connection reset" errors. All of them came while
+  it waited for the next request on an open connection.
+- **Not explained:** `rtk jest` has 3,655 tokens on Windows and 1,309 on Linux. The agent-browser
+  network task has 160 output tokens with 4 calls and 154 with one batch on Linux, and 158 with both
+  on Windows.
+
+## Older results
+
+These files are unchanged. Their rows can't be compared with the 0.3.0 rows: see
+[what changed](../README.md#changes-since-the-older-results).
 
 - [runners-0.2.5.md](runners-0.2.5.md) (bykit 0.2.5): `run` against RTK and the plain tools for
   pytest, cargo test, tsc, ESLint and Vitest. Tokens and correctness only; times were left out
@@ -9,19 +137,16 @@ Current:
   agent-browser, real `pytest` / `cargo test` suites with the runner summaries, and
   `page --session` against agent-browser's daemon.
 - [compare-final.md](compare-final.md) (bykit 0.2.3): bykit against the usual tools and scripts,
-  speed and tokens (raw rows in `compare-final.json`). Not rerun for 0.2.4; only `run` (pytest,
-  cargo), `port` on Windows and `page --session` changed, and those are measured in the file
-  above or in README.
-- [compare-rivals.md](compare-rivals.md) (bykit 0.2.3): the previous rivals run, before the
-  runner summaries and sessions.
+  speed and tokens (raw rows in `compare-final.json`).
+- [compare-rivals.md](compare-rivals.md) (bykit 0.2.3): the rivals run before the runner summaries
+  and sessions.
 
-History, kept for the record. These describe problems that 0.2.3 fixes, so do not quote them as
-current:
+History, kept for the record. These describe problems that 0.2.3 fixed:
 
 - [compare-baseline.md](compare-baseline.md), [compare.md](compare.md) (`compare.json`): bykit 0.2.2
   before the speed work. `replace`, `port` and `diff` were slow, and `run` hid failing test names.
 - [compare-after.md](compare-after.md) (`compare-after.json`): after the first round of speed fixes,
   when `run` still dropped pytest's `E   TypeError:` lines.
 
-All runs: one Windows 11 machine with 32 logical CPUs. Absolute times move between runs with
+The older runs: one Windows 11 machine with 32 logical CPUs. Absolute times move between runs with
 machine load, so compare rows within one file.

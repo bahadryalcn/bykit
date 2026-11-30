@@ -1,0 +1,13 @@
+# Build context allowlist for bench/Dockerfile.linux (BuildKit reads this file instead of a
+# .dockerignore in the repo root). Everything not listed stays out: target/, temp/, .git/, .claude/.
+*
+!Cargo.toml
+!Cargo.lock
+!.cargo
+!src
+!tests
+!bench
+bench/results
+bench/live
+**/__pycache__
+**/*.pyc

@@ -197,7 +197,7 @@ def render(task):
     bykit = _find_bykit()
 
     def run(sandbox: Path, env: dict):
-        r = subprocess.run([bykit, "edit"], cwd=sandbox, env=env, input=patch.encode("utf-8"),
+        r = subprocess.run([bykit, "edit"], cwd=sandbox, env=dict(env, BYKIT_STATS="off"), input=patch.encode("utf-8"),
                            capture_output=True, timeout=60)
         return r.returncode, (r.stdout + r.stderr).decode("utf-8", "replace")
 
