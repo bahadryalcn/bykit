@@ -2,7 +2,7 @@
 //! without a Chromium-family browser. Tests run one at a time, as in `page_features.rs`.
 use std::{
     fs,
-    process::{Command, Stdio},
+    process::{Child, Command, Stdio},
     sync::{mpsc, Mutex, MutexGuard},
     time::{Duration, Instant},
 };
@@ -129,13 +129,32 @@ impl Guard {
 impl Drop for Guard {
     fn drop(&mut self) {
         // Not `run`: a panic here would hide the failure, or abort.
-        let _ = Command::new(assert_cmd::cargo::cargo_bin!("bykit"))
+        let child = Command::new(assert_cmd::cargo::cargo_bin!("bykit"))
             .env("LOCALAPPDATA", self.dir.path().join("state"))
             .env("XDG_STATE_HOME", self.dir.path().join("state"))
             .env("BYKIT_STATS", "off")
             .args(["page", "--session", &self.name, "--close"])
             .stdin(Stdio::null())
-            .output();
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn();
+        let Ok(mut child) = child else {
+            return;
+        };
+        let ends_within = |child: &mut Child, seconds| {
+            let limit = Instant::now() + Duration::from_secs(seconds);
+            while matches!(child.try_wait(), Ok(None)) {
+                if Instant::now() >= limit {
+                    return false;
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            true
+        };
+        if !ends_within(&mut child, 60) {
+            let _ = child.kill();
+            ends_within(&mut child, 5);
+        }
     }
 }
 
@@ -463,6 +482,190 @@ fn real_clicks_are_trusted_and_happen_once() {
     guard.finish();
 }
 
+const MOVES: &str = r#"
+<style>
+  #over { position: fixed; inset: 0; display: none }
+  #dodge { position: relative }
+</style>
+<button id=dodge>dodge</button>
+<p><button id=trap>trap</button></p>
+<div id=over></div>
+<script>
+  const on = (id, run, options) =>
+    document.getElementById(id).addEventListener('mouseenter', run, options);
+  on('dodge', e => { e.target.style.left = '300px' }, { once: true });
+  on('trap', () => { document.getElementById('over').style.display = 'block' });
+</script>"#;
+
+#[test]
+fn handlers_of_the_mouse_move_cannot_redirect_a_click() {
+    let guard = Guard::new("moves");
+    if !browser_available(&guard) {
+        return;
+    }
+    let url = guard.write("moves", MOVES);
+    // The mouse follows the element to its new place.
+    let log = "log.splice(0).join(' ')";
+    let text = guard.ok(&[&url, "--real-click", "#dodge", "--eval", log]);
+    assert_eq!(last(&text), clicked("dodge"));
+    // What covers the element after the move gets no click.
+    let (code, text) = guard.session(&["--real-click", "#trap", "--timeout", "30"]);
+    assert_eq!(code, 1, "{text}");
+    let message = "--real-click #trap: covered by div#over\n";
+    assert!(text.contains(message), "{text}");
+    assert_eq!(guard.eval("log.length"), "0");
+    guard.finish();
+}
+
+const PRESSES: &str = r#"
+<button id=ask>ask</button>
+<button id=busy>busy</button>
+<button id=stuck>stuck</button>
+<button id=go>go</button>
+<script>
+  const on = (id, run) => document.getElementById(id).addEventListener('mousedown', run);
+  const wait = ms => { for (const end = Date.now() + ms; Date.now() < end;); };
+  on('ask', () => alert('SECRET'));
+  on('busy', () => wait(1500));
+  on('stuck', () => wait(9000));
+  addEventListener('mouseup', () => { document.body.dataset.released = '1' });
+</script>"#;
+
+/// Whether a dialog or a late reply prevents the click is up to the browser, but there must
+/// never be a second one, and the button must not stay down.
+#[test]
+fn a_press_that_is_held_up_is_released_once() {
+    let guard = Guard::new("presses");
+    if !browser_available(&guard) {
+        return;
+    }
+    let url = guard.write("presses", PRESSES);
+    let log = "log.splice(0).join(' ')";
+    for id in ["busy", "ask", "stuck"] {
+        guard.ok(&[&url, "--eval", "1"]);
+        let selector = format!("#{id}");
+        let timeout = if id == "stuck" { "6" } else { "60" };
+        let args = ["--real-click", selector.as_str(), "--timeout", timeout];
+        let (code, text) = guard.session(&[&args[..], &["--eval", "1"]].concat());
+        assert_eq!(code, i32::from(id == "stuck"), "{text}");
+        assert_eq!(text.contains("\nalert: dismissed\n"), id == "ask", "{text}");
+        let late = "--real-click #stuck: timed out after 6s after its input was sent, \
+                    which can still take effect";
+        assert_eq!(text.contains(late), id == "stuck", "{text}");
+
+        // The browser can deliver the release after the call. A click follows it at once.
+        let text = guard.ok(&["--wait-for", "body[data-released]", "--eval", log]);
+        let events = last(&text);
+        if id == "busy" {
+            assert_eq!(events, clicked(id));
+        }
+        assert!(
+            events.starts_with(&format!("mousedown:{id}:true mouseup:")),
+            "{events}"
+        );
+        let count = |kind: &str| events.matches(kind).count();
+        assert_eq!([count("mousedown:"), count("mouseup:")], [1, 1], "{events}");
+        assert!(count("click:") <= 1, "{events}");
+        // The next click is complete and the only one.
+        let text = guard.ok(&["--real-click", "#go", "--eval", log]);
+        assert_eq!(last(&text), clicked("go"), "after {id}");
+    }
+    guard.finish();
+}
+
+const LABELS: &str = r#"
+<style>
+  .wide { position: relative; display: block; width: 200px; height: 40px; margin: 10px }
+  .wide > * { position: absolute; inset: 0 }
+  #agree { inset: auto; left: 0; top: 0 }
+</style>
+<label id=linked class=wide><input type=checkbox><a id=link href=#there>link</a></label>
+<label id=custom class=wide><input type=checkbox><span id=host></span></label>
+<label id=plain class=wide><input type=checkbox id=agree><span>plain</span></label>
+<div class=wide><button id=under>under</button><div id=veil></div></div>
+<select id=pick><option value=a>A</option><option value=b>B</option></select>
+<script>
+  const $ = id => document.getElementById(id);
+  $('host').attachShadow({ mode: 'open' }).innerHTML =
+    '<button id=inner style="width: 200px; height: 40px">inner</button>';
+</script>"#;
+
+/// A page can replace the functions that bykit's scripts would use in its own world.
+const REPLACED: &str = "
+<script>
+  document.elementFromPoint = Document.prototype.elementFromPoint = () => $('under');
+  document.querySelector = Document.prototype.querySelector = () => $('link');
+  Element.prototype.getClientRects = () => [];
+  Object.defineProperty(HTMLSelectElement.prototype, 'options', { get: () => [] });
+  Object.defineProperty(HTMLSelectElement.prototype, 'selectedIndex', { get: () => 0, set() {} });
+  // Like frameworks that compare the value with the last one that a script set.
+  const native = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value');
+  let tracked = 'a';
+  Object.defineProperty($('pick'), 'value', {
+    get() { return native.get.call(this) },
+    set(value) { tracked = value; native.set.call(this, value) },
+  });
+  $('pick').addEventListener('change', e => log.push(`changed:${tracked}:${e.target.value}`));
+</script>";
+
+#[test]
+fn neither_labels_nor_page_code_redirect_the_input() {
+    let guard = Guard::new("labels");
+    if !browser_available(&guard) {
+        return;
+    }
+    let plain = guard.write("labels", LABELS);
+    let replaced = guard.write("replaced", &format!("{LABELS}{REPLACED}"));
+    for url in [&plain, &replaced] {
+        guard.ok(&[url, "--eval", "1"]);
+        for (flag, selector, cover) in [
+            ("--real-click", "#linked", "a#link"),
+            ("--real-click", "#custom", "button#inner"),
+            ("--real-click", "#under", "div#veil"),
+            ("--hover", "#under", "div#veil"),
+        ] {
+            let (code, text) = guard.session(&[flag, selector, "--timeout", "30"]);
+            assert_eq!(code, 1, "{text}");
+            let message = format!("{flag} {selector}: covered by {cover}\n");
+            assert!(text.contains(&message), "{message}: {text}");
+        }
+        assert_eq!(guard.eval("log.length + location.hash"), "0");
+        // Elsewhere, a click on the label goes to its control.
+        let state = "$('agree').checked";
+        let text = guard.ok(&["--real-click", "#plain", "--eval", state]);
+        assert_eq!(last(&text), "true");
+        guard.eval("log.length = 0");
+    }
+    // The change and its events reach the page, and its own copy of the value is old.
+    let log = "log.splice(0).join(' ')";
+    let text = guard.ok(&["--select", "#pick=b", "--eval", log]);
+    assert_eq!(last(&text), "input:pick:b changed:a:b change:pick:b");
+    guard.finish();
+}
+
+#[test]
+fn waiting_for_an_element_goes_on_in_the_next_page() {
+    let guard = Guard::new("next-page");
+    if !browser_available(&guard) {
+        return;
+    }
+    guard.write(
+        "second",
+        "<button id=there>there</button>
+<select id=pick><option value=a>A</option><option value=b>B</option></select>",
+    );
+    let first = guard.write(
+        "first",
+        "<script>setTimeout(() => { location.href = 'second.html' }, 500)</script>",
+    );
+    let log = "log.join(' ')";
+    let text = guard.ok(&[&first, "--real-click", "#there", "--eval", log]);
+    assert_eq!(last(&text), clicked("there"));
+    let text = guard.ok(&[&first, "--select", "#pick=b", "--eval", log]);
+    assert_eq!(last(&text), "input:pick:b change:pick:b");
+    guard.finish();
+}
+
 #[test]
 fn hovering_is_real_and_stays_for_the_next_action() {
     let guard = Guard::new("hover");
@@ -508,13 +711,19 @@ fn elements_the_mouse_cannot_reach_get_no_input() {
         ("--real-click", "#hidden", hidden),
         ("--hover", "#unseen", hidden),
         ("--real-click", "#away", outside),
+        ("--hover", "#away", outside),
         ("--real-click", "#absent", "no element matched within 6s"),
+        ("--hover", "#absent", "no element matched within 6s"),
     ] {
         let (code, text) = guard.session(&[flag, selector, "--timeout", "6"]);
         assert_eq!(code, 1, "{text}");
         let message = format!("{flag} {selector}: {problem}");
         assert!(text.contains(&message), "{message}: {text}");
     }
+    let (code, text) = guard.session(&["--select", "#absent=SECRET", "--timeout", "6"]);
+    assert_eq!(code, 1, "{text}");
+    let message = "--select #absent: no element matched within 6s";
+    assert!(text.contains(message), "{text}");
     for (flag, value) in [
         ("--real-click", "p:::"),
         ("--hover", "p:::"),
@@ -577,7 +786,7 @@ fn options_are_selected_by_value_or_unique_label() {
     }
     let selected = "[...document.querySelector('#many').selectedOptions].map(o => o.value).join()";
     assert_eq!(guard.eval(selected), "c");
-    // In command-line order, with the focus on the select element.
+    // In command-line order. The focus stays where the click put it.
     let text = guard.ok(&[
         "--select",
         "#one=a",
@@ -590,8 +799,43 @@ fn options_are_selected_by_value_or_unique_label() {
     ]);
     assert_eq!(
         last(&text),
-        "input:one:a change:one:a copy:a input:one:b change:one:b one"
+        "input:one:a change:one:a copy:a input:one:b change:one:b copy"
     );
+    guard.finish();
+}
+
+#[test]
+fn a_select_gets_no_focus_and_says_when_its_change_can_still_come() {
+    let guard = Guard::new("select-focus");
+    if !browser_available(&guard) {
+        return;
+    }
+    let url = guard.write(
+        "focus",
+        r#"<select id=lost><option value=a>A</option><option value=b>B</option></select>
+<select id=slow><option value=a>A</option><option value=b>B</option></select>
+<script>
+  const on = (id, type, run) => document.getElementById(id).addEventListener(type, run);
+  on('lost', 'focus', e => { e.target.outerHTML = '<select id=lost><option value=a>A</select>' });
+  on('slow', 'change', () => {
+    log.push('changed');
+    for (const end = Date.now() + 9000; Date.now() < end;);
+  });
+</script>"#,
+    );
+    let state = "[...log.splice(0), document.querySelector('#lost').value, document.activeElement.localName].join(' ')";
+    let text = guard.ok(&[&url, "--select", "#lost=b", "--eval", state]);
+    assert_eq!(last(&text), "input:lost:b change:lost:b b body");
+
+    let (code, text) = guard.session(&["--select", "#slow=b", "--timeout", "6"]);
+    assert_eq!(code, 1, "{text}");
+    let message = "--select #slow: timed out after 6s after its script was sent, \
+                   which can still take effect";
+    assert!(text.contains(message), "{text}");
+    // It did take effect, once. Whether the rest of the script still runs is up to the browser.
+    let log = guard.eval("[document.querySelector('#slow').value, ...log].join(' ')");
+    assert!(log.starts_with("b input:slow:b changed"), "{log}");
+    assert_eq!(log.matches("changed").count(), 1, "{log}");
     guard.finish();
 }
 

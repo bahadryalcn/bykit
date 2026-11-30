@@ -1015,31 +1015,60 @@ current page) and before `--wait-for` and `--wait`. Each action first waits, lik
   (`char` event) so it types. 50 ms for handlers after each press, as after a click.
 - `--real-click CSS` and `--hover CSS` send real (trusted) mouse input to the first match.
   `--click` is still a scripted click. The tab is brought to the front. The element is
-  scrolled into view, and the mouse goes to the middle of its visible part. A click is a
-  move, a press and a release. They are sent together, and never again, whatever the reply.
-  A hover only moves the mouse, which stays there. Both then wait 50 ms, as after a click.
-  - Before any input, the element must be at the same place in two checks about 50 ms apart,
-and the topmost element at that point must be the element or something inside it. This
-looks into open shadow roots. For a click, a label and its control can stand in for each
-other, but not if the click would go to a link or another control inside the label.
+  scrolled into view, and the mouse moves to the middle of its visible part. A hover moves it
+  once and leaves it there. Both then wait 50 ms, as after a click.
+  - Before the mouse moves, the element must be at the same place in two checks about 50 ms
+    apart, and the topmost element at that point must be the element or something inside it.
+    This looks into open shadow roots.
+  - A click waits for the reply to the move and another 50 ms, then checks that the mouse
+    still reaches the element, as handlers of the move can cover or move it. If the element
+    has moved away, the mouse follows it, with the same two checks before each move, until
+    `--timeout`. If it is covered, nothing is pressed. Something can still change between
+    the last check and the press.
+  - The button is pressed once. It is released once, after the page has answered the press
+    and open dialogs have closed, or when the time for that is up. After the deadline, the
+    dialogs and the reply to the release can each take up to 0.5 s more. Neither is ever
+    sent again, and if no press was sent, no release is.
+  - For a click, a label and its control can stand in for each other, but not if the click
+    would go to other interactive content inside the label: `a[href]`, `audio[controls]`,
+    `button`, `details`, `embed`, `iframe`, `img[usemap]`, `input`, `label`, `select`,
+    `textarea` or `video[controls]`. This also applies to a label named by CSS: if such
+    content is at its middle, the label counts as covered by it.
   - Elements that are missing, hidden (`display: none` or `visibility`), without a size, out
-of view or moving have until `--timeout`: `no element matched within Ns`, `the element did
-not become visible within Ns`, `… did not get a size …`, `… did not come into view …` and
-`… did not stop moving …`. Covered or disabled elements have one second: `covered by
-div#id` and `the element is disabled` (all exit 1). What covers an element is named by its
-tag and its id, or else its first class, in at most 60 characters, never by its text.
+    of view or moving have until `--timeout`: `no element matched within Ns`, `the element did
+    not become visible within Ns`, `… did not get a size …`, `… did not come into view …` and
+    `… did not stop moving …`. Covered or disabled elements have one second: `covered by
+    div#id` and `the element is disabled` (all exit 1). What covers an element is named by its
+    tag and its id, or else its first class, in at most 60 characters, never by its text.
   - Disabled means `:disabled`, a `:disabled` button around the element, or a label whose
-control is disabled. `aria-disabled` and `opacity` do not count. Contents of iframes
-cannot be selected.
-  - If the page has not answered the input by the deadline: `--real-click CSS: timed out after
-Ns after its input was sent, which can still take effect: …` (exit 1).
+    control is disabled. `aria-disabled` and `opacity` do not count. Contents of iframes
+    cannot be selected.
+  - These checks and the script of `--select` run in an isolated world of the main frame. It
+    shares the page's elements, but page code cannot replace its functions. If the page is
+    replaced while bykit waits, the checks go on in the new page. If no check can run for
+    one second: `the page could not be checked: …`.
+- If the deadline passes before `--real-click`, `--hover` or `--select` has sent its input or
+  change, the error names the last known problem, as above, whenever the last check ran. If
+  there was none, it is `timed out after Ns before it could be checked again (raise
+  --timeout)`. `the page did not answer` means that no check was answered, or that a step was
+  sent and its outcome is unknown. A dialog that is still open is named instead. The text
+  after `timed out after Ns` or `failed` says how far the action got: `before the click was
+  sent` (the mouse may have moved), `before its input was sent`, `before the change was
+  sent`, `after its input was sent, which can still take effect` or `after its script was
+  sent, which can still take effect` (all exit 1).
 - `--select CSS=VALUE` is split like `--fill`. It chooses the first option whose value is
   exactly VALUE. If there is none, it chooses the option whose label is exactly VALUE, if
   there is only one. That option becomes the only selected one, also in a `<select
-  multiple>`. The element is scrolled into view and focused. If the selection changes,
-  `input` and `change` (bubbling) are dispatched once each. This is scripted, so the element
-  need not be visible. Anything else fails after one second without changing the selection
-  (exit 1): `not a select element`, `the element is disabled`, `the option is disabled` (also
+  multiple>`. The element is scrolled into view but not focused, as a focus handler could
+  change the options or replace the element. If the selection changes, `input` and `change`
+  (bubbling) are dispatched once each, and the page's handlers get them. The last check, the
+  choice and the events are one script, and no page code runs between the check and the
+  choice. The script is sent again only if its check failed, as then it changed nothing. If
+  it was sent but not answered in time, the change can still take effect, and the error says
+  so. This is scripted, so the element need not be visible. A missing element has until
+  `--timeout`: `no element matched within Ns`. A matching element that cannot be used, or
+  has no such option, has one second. Then this fails without changing the selection (exit
+  1): `not a select element`, `the element is disabled`, `the option is disabled` (also
   through its `optgroup`), `no option has this value or label`, or `no option has this value,
   and several have this label`. Errors never show VALUE or the page's options.
 - `--drag FROM TO` waits for both elements, scrolls both into view and drags from center to
@@ -1053,12 +1082,17 @@ Ns after its input was sent, which can still take effect: …` (exit 1).
   `--dialog` says, cancels an unfinished native drag (also one that a dialog or a slow
   `dragstart` handler hid from bykit), releases the mouse and turns interception off. After a native drop, the page can also get a `mouseup`, which a user's
   own drag would not send. Long-press drags are not supported.
+- After the deadline, bykit sends the browser nothing but cleanup, such as the release of
+  `--real-click`, the `keyUp` of `--press` (which then does not wait for a reply), the cleanup
+  of `--drag` and the last step for dialogs (see below). Each has its own time limit. Limits
+  can be exceeded by about 50 ms, or by more while a large message arrives.
 - Errors name the step: `--fill #q: no element matched within Ns`.
 
 #### JavaScript dialogs: `page --dialog accept|dismiss`
 - A JavaScript dialog (`alert`, `confirm`, `prompt`, `beforeunload`) blocks the page. `page`
   answers the ones that open during the call, also while it waits for a script or for input.
-  They are dismissed, or accepted with `--dialog accept`. A prompt never gets a text.
+  They are dismissed, or accepted with `--dialog accept`. The answer to a prompt never has a
+  `promptText`. If it is accepted, the page gets a string, but bykit does not choose which.
 - `--- dialogs: N ---`, right below the header line, lists the first 20 in order, such as
   `confirm: dismissed`, then `(+N more)`. The outcome is the one the browser reports. `not
   answered` means that it reported none. After an error, the section follows the message. A
@@ -1069,11 +1103,15 @@ Ns after its input was sent, which can still take effect: …` (exit 1).
   the call fails (exit 1): `cannot load URL: the open page asked to stay (beforeunload) and
   its dialog was dismissed, so it is still open (--dialog accept leaves it)`. If the page was
   leaving on its own, for example after a click on a link, the section is the only sign.
-  Accepting leaves the page and loses the changes. `--close-tab` and `--close` do not use
-  `--dialog`. `--close` kills a browser that has not closed within its grace period.
-- Dialogs do not extend the timeout. A page that keeps opening them runs into it. At the end
-  of every call, also of a failed one, bykit takes up to 1 s more to answer a dialog that is
-  still open.
+  Accepting allows the navigation, which can discard unsaved changes. `--close-tab` and
+  `--close` do not use `--dialog`. `--close` kills a browser that has not closed within its
+  grace period.
+- Dialogs do not extend the timeout. A page that keeps opening them runs into it. The last
+  step of every call looks for open dialogs and answers them, for at most about 1 s in total,
+  even after the deadline. This includes calls that failed after they attached to the tab,
+  for example because a session's tab has no page yet. Without a dialog, it only waits for
+  one reply from the browser. A browser that has crashed, closed or stopped answering adds no
+  more than this 1 s, and the error stays the same.
 - If a dialog could not be answered, errors name its kind: `--click #go: timed out after Ns: a
   dialog (alert) blocks the page` (also for the other actions that use a selector, except
   `--drag`), and otherwise `timed out after Ns while waiting for the browser: a dialog (alert)

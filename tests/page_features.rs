@@ -387,6 +387,97 @@ fn the_only_unnamed_tab_is_adopted() {
     guard.finish();
 }
 
+/// A page with an open dialog, and the test's own connection to it, which can tell whether
+/// the dialog is still open. Nobody answers it.
+struct Blocked {
+    socket: tungstenite::WebSocket<TcpStream>,
+    session: Value,
+    last_id: u64,
+    /// The methods of the events that were read.
+    events: Vec<String>,
+}
+
+impl Blocked {
+    /// Open a dialog on the page of `target`, and wait for the browser to report it.
+    fn new(guard: &Guard, target: &str) -> Self {
+        let file = guard.session_dir().join("profile/DevToolsActivePort");
+        let text = fs::read_to_string(file).unwrap();
+        let mut lines = text.lines();
+        let (port, path) = (lines.next().unwrap(), lines.next().unwrap());
+        let stream = TcpStream::connect(format!("127.0.0.1:{port}")).unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(20)))
+            .unwrap();
+        let url = format!("ws://127.0.0.1:{port}{path}");
+        let (socket, _) = tungstenite::client(url, stream).unwrap();
+        let mut blocked = Self {
+            socket,
+            session: Value::Null,
+            last_id: 0,
+            events: Vec::new(),
+        };
+        let attach = serde_json::json!({"targetId": target, "flatten": true});
+        let attached = blocked.call("Target.attachToTarget", attach);
+        blocked.session = attached["sessionId"].clone();
+        assert!(blocked.session.is_string(), "{attached}");
+        blocked.call("Page.enable", serde_json::json!({}));
+        let open = serde_json::json!({"expression": "void setTimeout(() => alert('blocked'))"});
+        blocked.call("Runtime.evaluate", open);
+        let limit = Instant::now() + Duration::from_secs(20);
+        while blocked.count("Page.javascriptDialogOpening") == 0 {
+            assert!(Instant::now() < limit, "no dialog: {:?}", blocked.events);
+            blocked.read();
+        }
+        blocked
+    }
+
+    /// The next message. If it is an event, its method is kept.
+    fn read(&mut self) -> Value {
+        use tungstenite::Message;
+        match self.socket.read() {
+            Ok(Message::Text(text)) => {
+                let message: Value = serde_json::from_str(&text).unwrap();
+                let method = message["method"].as_str();
+                self.events.extend(method.map(str::to_owned));
+                message
+            }
+            Ok(_) => Value::Null,
+            Err(error) => panic!("no message: {error}; {:?}", self.events),
+        }
+    }
+
+    fn call(&mut self, method: &str, params: Value) -> Value {
+        self.last_id += 1;
+        let mut call = serde_json::json!({"id": self.last_id, "method": method, "params": params});
+        if self.session.is_string() {
+            call["sessionId"] = self.session.clone();
+        }
+        let call = tungstenite::Message::text(call.to_string());
+        self.socket.send(call).unwrap();
+        let limit = Instant::now() + Duration::from_secs(20);
+        loop {
+            let message = self.read();
+            if message["id"] == self.last_id {
+                assert!(message.get("error").is_none(), "{method}: {message}");
+                return message["result"].clone();
+            }
+            assert!(Instant::now() < limit, "{method}: {:?}", self.events);
+        }
+    }
+
+    fn count(&self, method: &str) -> usize {
+        self.events.iter().filter(|event| *event == method).count()
+    }
+
+    fn assert_still_blocked(&mut self) {
+        // The browser process answers this after the events that it has already sent.
+        self.call("Page.getNavigationHistory", serde_json::json!({}));
+        let opened = self.count("Page.javascriptDialogOpening");
+        let closed = self.count("Page.javascriptDialogClosed");
+        assert_eq!((opened, closed), (1, 0), "{:?}", self.events);
+    }
+}
+
 #[test]
 fn tabs_are_listed_and_closed() {
     let guard = Guard::new("list");
@@ -456,12 +547,14 @@ fn tabs_are_listed_and_closed() {
     assert!(text.contains("has no tab nobody"), "{text}");
     guard.assert_restarts_idle_clock(&["--close-tab", "nobody"]);
 
-    // A dialog blocks one tab. The others, the list and closing the tab still work.
-    let blocked = "setTimeout(() => alert('blocked'), 100)";
-    guard.ok(&["--tab", "admin", "--eval", blocked]);
-    std::thread::sleep(Duration::from_millis(500));
+    // A dialog blocks one tab. The others, the list and closing the tab still work. bykit
+    // would answer the dialog, so the test opens it on its own connection, which stays open.
+    let target = guard.state()["tabs"]["admin"].clone();
+    let mut blocked = Blocked::new(&guard, target.as_str().unwrap());
+    blocked.assert_still_blocked();
     assert_eq!(guard.ok(&["--eval", "1"]).lines().last(), Some("1"));
     assert!(guard.ok(&["--tabs"]).contains("\nadmin · Page one · "));
+    blocked.assert_still_blocked();
     assert_eq!(
         guard.ok(&["--close-tab", "admin"]).trim(),
         format!("tab admin of session {} closed", guard.name)

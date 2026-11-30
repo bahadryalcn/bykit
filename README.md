@@ -1155,14 +1155,17 @@ Errors: no browser, cannot load URL, a selector that matches nothing, a script t
 throws, timed out.
 
 `--real-click CSS` and `--hover CSS` use real mouse input, for pages that check for it or
-show menus on hover. They wait until the element is visible and still. If it is disabled
-or covered, they fail before sending anything, and `covered by div#id` names what is in the
-way. A click is sent only once.
+show menus on hover. They wait until the element is visible and still. If it is disabled or
+covered, they fail, and `covered by div#id` names what is in the way. A click checks this
+again once the mouse is there, so something that only appears on hover can also stop it. The
+button is then pressed and released once. If time runs out after that has started, or after
+the change of `--select` was sent, the error says that it can still take effect.
 
 JavaScript dialogs that open during a `page` call are dismissed, or accepted with
 `--dialog accept`, and listed by kind (`confirm: dismissed`), never with their text. A page
-with unsaved changes (`beforeunload`) therefore stays open unless you accept. If that stops
-your URL from loading, the call fails and says so. `shot` does not answer dialogs.
+with unsaved changes that asks before closing (`beforeunload`) therefore stays open. If that
+stops your URL from loading, the call fails and says so. Accepting allows the navigation,
+which can discard the changes. `shot` does not answer dialogs.
 
 `--drag FROM TO` drags with real mouse input, including HTML5 drag and drop; both elements
 must fit in the viewport (try a larger `--size`). `--a11y[=CSS]` prints roles, names, states

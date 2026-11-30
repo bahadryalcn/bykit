@@ -5,7 +5,7 @@ use crate::{
     failed, input, Error, Result,
 };
 use serde_json::{json, Value};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 pub struct Options<'a> {
     /// Always set without `--session`; `None` keeps a session tab on its current page.
@@ -221,10 +221,13 @@ fn press(tab: &mut Tab, key: &str) -> Result<()> {
             json!({"type":"char", "key":actual, "code":code, "windowsVirtualKeyCode":virtual_key, "text":actual}),
         )?;
     }
-    tab.call(
-        "Input.dispatchKeyEvent",
-        json!({"type":"keyUp", "key":actual, "code":code, "windowsVirtualKeyCode":virtual_key}),
-    )?;
+    // Also sent if the deadline has just passed, so that the key is not left down.
+    tab.with_grace(Duration::ZERO, |tab| {
+        tab.call(
+            "Input.dispatchKeyEvent",
+            json!({"type":"keyUp", "key":actual, "code":code, "windowsVirtualKeyCode":virtual_key}),
+        )
+    })?;
     tab.pause(50)
 }
 
@@ -251,6 +254,39 @@ fn no_answer(tab: &Tab, flag: &str, selector: &str, when: &str) -> Error {
         "timeout",
         failed(format!(
             "{flag} {selector}: timed out after {seconds}s{when}: {cause}"
+        )),
+    )
+}
+
+/// The error of the step of an action that can change the page. `when` says whether that
+/// step was sent.
+fn step_failed(tab: &Tab, flag: &str, selector: &str, when: &str, error: Error) -> Error {
+    if error.reason.is_some() {
+        return error;
+    }
+    if Instant::now() >= tab.deadline {
+        return if tab.call_sent() || tab.dialog().is_some() {
+            no_answer(tab, flag, selector, when)
+        } else {
+            too_late(tab, flag, selector, when)
+        };
+    }
+    because(
+        "browser",
+        failed(format!(
+            "{flag} {selector}: failed{when}: {}",
+            error.message
+        )),
+    )
+}
+
+/// The error of an action when the deadline passed, but not because of the page.
+fn too_late(tab: &Tab, flag: &str, selector: &str, when: &str) -> Error {
+    let seconds = tab.timeout.as_secs();
+    because(
+        "timeout",
+        failed(format!(
+            "{flag} {selector}: timed out after {seconds}s{when} (raise --timeout)"
         )),
     )
 }
@@ -282,20 +318,13 @@ pub fn run(options: &Options) -> Result<String> {
 /// the output sections. `since` (ms since the epoch) drops older console messages, which
 /// `Runtime.enable` replays on a tab that was already open; `suffix` ends the header line.
 pub fn read(tab: &mut Tab, options: &Options, since: Option<f64>, suffix: &str) -> Result<String> {
-    let result = read_sections(tab, options, since, suffix);
-    // Last, so that dialogs opened by `--eval` are listed too, and also in errors: an
-    // accepted dialog can have changed something.
-    let dialogs = tab.finish_dialogs();
-    let result = match result {
+    let result = match read_sections(tab, options, since, suffix) {
         Ok(mut sections) => {
-            sections.splice(1..1, dialogs);
+            // Last, so that dialogs opened by `--eval` are listed too.
+            sections.splice(1..1, tab.finish_dialogs());
             Ok(sections.join("\n"))
         }
-        Err(e) if dialogs.is_empty() => Err(e),
-        Err(e) => Err(Error {
-            message: format!("{}\n{}", e.message, dialogs.join("\n")),
-            ..e
-        }),
+        Err(e) => Err(tab.finish_failed(e)),
     };
     if !options.network {
         return result;
@@ -620,116 +649,224 @@ fn clip(line: &str) -> String {
     clipped
 }
 
-/// Run `script`, which returns `{state, …}`, until the state is `ok` and
-/// `done(previous result, result)` is true. An element that is missing, hidden, moving or
-/// out of view has until the deadline, any other problem only `SETTLE`.
+/// The scripts of one action. They run in an isolated world in the page's main frame, like
+/// those of browser extensions: it shares the page's elements and their events, but page
+/// code cannot replace its functions. A new page ends it, and then the next script gets a
+/// new one.
+struct World {
+    context: Option<Value>,
+    /// Marks this world. The id of one that has ended can mean another one in a new page.
+    key: String,
+    /// The last result of a check.
+    previous: Value,
+    /// What the checks that were answered say about the element: the result to report if
+    /// the deadline passes before the action goes on.
+    problem: Option<Value>,
+}
+
+impl World {
+    fn new() -> Self {
+        let now = SystemTime::now().duration_since(UNIX_EPOCH);
+        Self {
+            context: None,
+            key: format!("'{:x}'", now.unwrap_or_default().as_nanos()),
+            previous: Value::Null,
+            problem: None,
+        }
+    }
+
+    /// The value of `script`, an expression with a `state`. It is `lost` if the world has
+    /// ended, and then the script did not run.
+    fn eval(&mut self, tab: &mut Tab, script: &str) -> Result<Value> {
+        let key = &self.key;
+        // Taken out, so that after an error the next call makes a new world.
+        let (context, check) = match self.context.take() {
+            Some(context) => (context, format!("globalThis.bykitWorld==={key}")),
+            None => {
+                let tree = tab.call("Page.getFrameTree", json!({}))?;
+                let frame = &tree["frameTree"]["frame"]["id"];
+                let options = json!({"frameId": frame, "worldName": "bykit"});
+                let world = tab.call("Page.createIsolatedWorld", options)?;
+                let check = format!("self===top&&(globalThis.bykitWorld={key},true)");
+                (world["executionContextId"].clone(), check)
+            }
+        };
+        let seen = tab.eval_in(&context, format!("{check}?{script}:{{state:'lost'}}"))?;
+        if seen["state"] != "lost" {
+            self.context = Some(context);
+        }
+        Ok(seen)
+    }
+}
+
+/// Run `script`, which changes nothing but the scroll position and returns `{state, …}`,
+/// until the state is `ok` and `done(previous result, result)` is true. An element that is
+/// missing, hidden, moving or out of view has until the deadline, any other problem only
+/// `SETTLE`.
 fn poll(
     tab: &mut Tab,
+    world: &mut World,
     flag: &str,
     selector: &str,
     script: &str,
     done: impl Fn(&Value, &Value) -> bool,
 ) -> Result<Value> {
     let quoted = serde_json::to_string(selector)?;
-    let mut previous = Value::Null;
     let mut since: Option<Instant> = None;
     loop {
-        let seen = match tab.eval(script.to_owned()) {
+        let seen = match world.eval(tab, script) {
             Ok(seen) => seen,
             Err(e) if e.reason.is_some() => return Err(e),
-            // The deadline can pass inside the call.
+            // The deadline passed before this check was sent or answered. That says nothing
+            // about the element, so what earlier checks found still counts.
             Err(_) if Instant::now() >= tab.deadline => {
-                return Err(no_answer(tab, flag, selector, ""));
+                return Err(match &world.problem {
+                    Some(problem) if tab.dialog().is_none() => {
+                        unusable(tab, flag, selector, problem)
+                    }
+                    _ => no_answer(tab, flag, selector, ""),
+                });
+            }
+            // An error from the browser starts with the method: the page was just replaced.
+            Err(e)
+                if ["Page.", "Runtime."]
+                    .iter()
+                    .any(|d| e.message.starts_with(d)) =>
+            {
+                json!({"state": "lost", "why": e.message})
             }
             Err(e) => return Err(invalid_selector(e, flag, &quoted)),
         };
+        let previous = std::mem::replace(&mut world.previous, seen.clone());
         let state = seen["state"].as_str().unwrap_or_default();
         if state == "ok" && done(&previous, &seen) {
+            world.problem = Some(json!({"state": "unchecked"}));
             return Ok(seen);
         }
-        let until_deadline = ["missing", "hidden", "empty", "outside", "ok"].contains(&state);
-        if until_deadline {
+        world.problem = match state {
+            "ok" if previous["state"] == "ok" => Some(json!({"state": "moving"})),
+            // Nothing is wrong so far, but it has to be at the same place again.
+            "ok" => Some(json!({"state": "unchecked"})),
+            // No answer either.
+            "lost" if world.problem.is_some() => world.problem.take(),
+            _ => Some(seen.clone()),
+        };
+        if state == "ok" || until_deadline(state) {
             since = None;
+        } else if since.get_or_insert_with(Instant::now).elapsed() >= SETTLE {
+            return Err(unusable(tab, flag, selector, &seen));
         }
-        let settled = !until_deadline && since.get_or_insert_with(Instant::now).elapsed() >= SETTLE;
-        if settled || Instant::now() >= tab.deadline {
-            let (reason, problem) = match state {
-                "missing" => ("not_found", "no element matched"),
-                "hidden" => ("refused", "the element did not become visible"),
-                "empty" => ("refused", "the element did not get a size"),
-                "outside" => ("refused", "the element did not come into view"),
-                "ok" => ("refused", "the element did not stop moving"),
-                "covered" => ("refused", "covered by "),
-                "disabled" => ("refused", "the element is disabled"),
-                "not-select" => ("refused", "not a select element"),
-                "no-option" => ("not_found", "no option has this value or label"),
-                "same-label" => (
-                    "multiple_matches",
-                    "no option has this value, and several have this label",
-                ),
-                "option-disabled" => ("refused", "the option is disabled"),
-                _ => ("browser", "unexpected answer from the page"),
-            };
-            let more = match state {
-                "covered" => flat(seen["by"].as_str().unwrap_or_default(), 60),
-                _ if until_deadline => format!(" within {}s", tab.timeout.as_secs()),
-                _ => String::new(),
-            };
-            return Err(because(
-                reason,
-                failed(format!("{flag} {selector}: {problem}{more}")),
-            ));
-        }
-        previous = seen;
         std::thread::sleep(Duration::from_millis(50));
     }
 }
 
-/// `(selector, wanted)`: choose one option. The option is looked up again after the focus,
-/// as a focus handler can change the options.
+/// Whether `poll` waits for this state to change until the deadline.
+fn until_deadline(state: &str) -> bool {
+    ["missing", "hidden", "empty", "outside", "moving"].contains(&state)
+}
+
+/// The error for an element that `poll` waited for. `seen` is a result of the script or a
+/// state that `poll` made from several.
+fn unusable(tab: &Tab, flag: &str, selector: &str, seen: &Value) -> Error {
+    let state = seen["state"].as_str().unwrap_or_default();
+    if state == "unchecked" {
+        return too_late(tab, flag, selector, " before it could be checked again");
+    }
+    let (reason, problem) = match state {
+        "missing" => ("not_found", "no element matched"),
+        "hidden" => ("refused", "the element did not become visible"),
+        "empty" => ("refused", "the element did not get a size"),
+        "outside" => ("refused", "the element did not come into view"),
+        "moving" => ("refused", "the element did not stop moving"),
+        "covered" => ("refused", "covered by "),
+        "disabled" => ("refused", "the element is disabled"),
+        "not-select" => ("refused", "not a select element"),
+        "no-option" => ("not_found", "no option has this value or label"),
+        "same-label" => (
+            "multiple_matches",
+            "no option has this value, and several have this label",
+        ),
+        "option-disabled" => ("refused", "the option is disabled"),
+        "lost" => ("browser", "the page could not be checked: "),
+        _ => ("browser", "unexpected answer from the page"),
+    };
+    let more = match state {
+        "covered" => flat(seen["by"].as_str().unwrap_or_default(), 60),
+        "lost" => seen["why"].as_str().unwrap_or("it was replaced").to_owned(),
+        _ if until_deadline(state) => format!(" within {}s", tab.timeout.as_secs()),
+        _ => String::new(),
+    };
+    because(
+        reason,
+        failed(format!("{flag} {selector}: {problem}{more}")),
+    )
+}
+
+/// `(selector, wanted, commit)`: find one option and, with `commit`, choose it. No page
+/// code can run between the checks and the choice, so a state other than `ok` means that
+/// nothing was changed. The element gets no focus: a focus handler could change the
+/// options, or replace the element.
 const SELECT: &str = r#"
 const e=document.querySelector(selector);
 if(!e)return{state:'missing'};
 if(!(e instanceof HTMLSelectElement))return{state:'not-select'};
-const find=()=>{
- if(e.matches(':disabled'))return{state:'disabled'};
- const all=[...e.options];
- let option=all.find(o=>o.value===wanted);
- if(!option){
-  const named=all.filter(o=>o.label===wanted);
-  if(named.length!==1)return{state:named.length?'same-label':'no-option'};
-  option=named[0]}
- if(option.disabled||option.closest('optgroup')?.disabled)return{state:'option-disabled'};
- return{option}};
-let found=find();
-if(found.state)return found;
+if(e.matches(':disabled'))return{state:'disabled'};
+const all=[...e.options];
+let option=all.find(o=>o.value===wanted);
+if(!option){
+ const named=all.filter(o=>o.label===wanted);
+ if(named.length!==1)return{state:named.length?'same-label':'no-option'};
+ option=named[0]}
+if(option.disabled||option.closest('optgroup')?.disabled)return{state:'option-disabled'};
+if(!commit)return{state:'ok'};
 e.scrollIntoView({block:'nearest'});
-e.focus();
-found=find();
-if(found.state)return found;
 const chosen=[...e.selectedOptions];
-if(chosen.length!==1||chosen[0]!==found.option){
- e.selectedIndex=found.option.index;
+if(chosen.length!==1||chosen[0]!==option){
+ e.selectedIndex=option.index;
  e.dispatchEvent(new Event('input',{bubbles:true}));
  e.dispatchEvent(new Event('change',{bubbles:true}))}
 return{state:'ok'}"#;
 
-/// Wait for the select element, then make the option its only selected one. Neither the
-/// option asked for nor the page's options are ever part of an error.
+/// Wait for the select element and the option, then make it the only selected one. Neither
+/// the option asked for nor the page's options are ever part of an error.
 fn select(tab: &mut Tab, selector: &str, option: &str) -> Result<()> {
-    let script = format!(
-        "((selector,wanted)=>{{{SELECT}}})({},{})",
+    let flag = "--select";
+    let (quoted, wanted) = (
         serde_json::to_string(selector)?,
-        serde_json::to_string(option)?
+        serde_json::to_string(option)?,
     );
-    poll(tab, "--select", selector, &script, |_, _| true)?;
-    // Let handlers and the re-render they start run before the next step.
-    tab.pause(50)
+    let script = |commit: bool| {
+        format!("((selector,wanted,commit)=>{{{SELECT}}})({quoted},{wanted},{commit})")
+    };
+    let mut world = World::new();
+    loop {
+        poll(tab, &mut world, flag, selector, &script(false), |_, _| true)?;
+        // Only this can change the page. After an error it is never sent again.
+        match world.eval(tab, &script(true)) {
+            // Let handlers and the re-render they start run before the next step.
+            Ok(seen) if seen["state"] == "ok" => return tab.pause(50),
+            // The page has changed since the check, and the script did nothing.
+            Ok(seen) => {
+                world.problem = Some(seen);
+                tab.pause(50)?;
+            }
+            Err(e) => {
+                let when = if tab.call_sent() {
+                    " after its script was sent, which can still take effect"
+                } else {
+                    " before the change was sent"
+                };
+                return Err(step_failed(tab, flag, selector, when, e));
+            }
+        }
+    }
 }
+
+type Point = [f64; 2];
 
 /// The parameters of `Input.dispatchMouseEvent`. `buttons` is 1 while the left button is
 /// down after the event.
-fn mouse_event(kind: &str, [x, y]: [f64; 2], buttons: u32) -> Value {
+fn mouse_event(kind: &str, [x, y]: Point, buttons: u32) -> Value {
     let moving = kind == "mouseMoved";
     let button = if moving && buttons == 0 {
         "none"
@@ -738,6 +875,12 @@ fn mouse_event(kind: &str, [x, y]: [f64; 2], buttons: u32) -> Value {
     };
     json!({"type": kind, "x": x, "y": y, "button": button, "buttons": buttons,
         "clickCount": u32::from(!moving)})
+}
+
+fn mouse(tab: &mut Tab, kind: &str, point: Point, buttons: u32) -> Result<()> {
+    let event = mouse_event(kind, point, buttons);
+    tab.call("Input.dispatchMouseEvent", event)?;
+    Ok(())
 }
 
 /// `middle(element, clip)`: the middle of its part in the viewport or, with `clip`, of the
@@ -763,10 +906,16 @@ const within=(n,e)=>{for(;n;n=n.parentNode??n.host)if(n===e)return true;return f
 mod pointer {
     use super::*;
 
-    /// `(selector, click)`: where the mouse can reach the element, with as little scrolling
-    /// as possible, or what is in the way. A click on a label goes to its control, so for a
-    /// click either may be on top of the other, unless the click would go to a link or
-    /// another control inside the label.
+    /// How long a dialog may take to close before the release, and the release to be
+    /// answered, if the deadline passes.
+    const RELEASE_GRACE: Duration = Duration::from_millis(500);
+
+    /// `(selector, click, at)`: `there` if the mouse, which is at the point `at`, reaches
+    /// the element. Otherwise, or if `at` is null, where it can reach the element, with as
+    /// little scrolling as possible, or what is in the way. A click on a label goes to its
+    /// control, so for a click either may be on top of the other, unless the click would go
+    /// to a link or another control inside the label. These are what HTML calls interactive
+    /// content.
     const REACH: &str = r#"
 const e=document.querySelector(selector);
 if(!e)return{state:'missing'};
@@ -775,12 +924,16 @@ if([e,e.closest('button'),control].some(n=>n?.matches(':disabled')))return{state
 const rects=[...e.getClientRects()];
 if(!rects.length||getComputedStyle(e).visibility!=='visible')return{state:'hidden'};
 if(!rects.some(r=>r.width>=1&&r.height>=1))return{state:'empty'};
+const interactive='a[href],audio[controls],button,details,embed,iframe,img[usemap],input,label,select,textarea,video[controls]';
+const target=n=>{
+ while(n&&!(n instanceof Element&&n.matches(interactive)))n=n.assignedSlot??n.parentNode??n.host;
+ return n};
 const reaches=hit=>{
+ if(click&&e instanceof HTMLLabelElement)return target(hit)===e||!!control&&within(hit,control);
  if(within(hit,e))return true;
- if(!click||!hit)return false;
- if(control&&within(hit,control))return true;
- const near=hit.closest('a[href],button,input,select,textarea,label');
- return near instanceof HTMLLabelElement&&near.control===e};
+ const to=click&&target(hit);
+ return to instanceof HTMLLabelElement&&to.control===e};
+if(at&&reaches(hitAt(at)))return{state:'ok',there:true};
 let cover;
 for(const block of['nearest','center','start','end']){
  e.scrollIntoView({block,inline:block,behavior:'instant'});
@@ -797,50 +950,75 @@ const id=cover?.getAttribute('id'),name=cover?.classList[0];
 return{state:'covered',by:!cover?'something':cover.localName+(id?'#'+id:name?'.'+name:'')}"#;
 
     pub fn click(tab: &mut Tab, selector: &str) -> Result<()> {
-        // Sent together and never again. If bykit waited for the press, a dialog could open
-        // before the release. The page ignores input then, so the button would stay down.
-        let steps = [("mouseMoved", 0), ("mousePressed", 1), ("mouseReleased", 0)];
-        act(tab, "--real-click", selector, true, &steps)
+        let flag = "--real-click";
+        let point = reach(tab, flag, selector, true)?;
+        let pressed = mouse(tab, "mousePressed", point, 1);
+        if !tab.call_sent() {
+            // Then there is nothing to release.
+            let when = " before the click was sent";
+            return pressed.map_err(|e| step_failed(tab, flag, selector, when, e));
+        }
+        // The page can ignore input while a dialog is open, for example one that the press
+        // opened. So the release waits for the reply to the press and for open dialogs. It
+        // is sent in any case, but never twice: if the first one did arrive after all, a
+        // second one could be another click.
+        let closed = tab.with_grace(RELEASE_GRACE, Tab::catch_up);
+        let released = tab.with_grace(RELEASE_GRACE, |tab| mouse(tab, "mouseReleased", point, 0));
+        let when = " after its input was sent, which can still take effect";
+        pressed
+            .and(closed)
+            .and(released)
+            .map_err(|e| step_failed(tab, flag, selector, when, e))?;
+        // Let handlers and the re-render they start run before the next step.
+        tab.pause(50)
     }
 
     pub fn hover(tab: &mut Tab, selector: &str) -> Result<()> {
-        act(tab, "--hover", selector, false, &[("mouseMoved", 0)])
+        reach(tab, "--hover", selector, false)?;
+        Ok(())
     }
 
-    fn act(
-        tab: &mut Tab,
-        flag: &str,
-        selector: &str,
-        click: bool,
-        steps: &[(&str, u32)],
-    ) -> Result<()> {
+    /// Move the mouse to the element and return where it is. For a click, handlers of the
+    /// move can cover or move the element, so this checks again that the mouse reaches it.
+    /// If it does not, the mouse follows the element until the deadline.
+    fn reach(tab: &mut Tab, flag: &str, selector: &str, click: bool) -> Result<Point> {
         // A hidden tab gets no input; a popup from an earlier action would hide this one.
         tab.call("Page.bringToFront", json!({}))?;
-        let script = format!(
-            "((selector,click)=>{{{HIT}{REACH}}})({},{click})",
-            serde_json::to_string(selector)?
-        );
-        // Twice the same: the element does not move.
-        let seen = poll(tab, flag, selector, &script, |previous, seen| {
-            previous == seen
-        })?;
-        let point = [0usize, 1].map(|axis| seen["point"][axis].as_f64().unwrap_or(0.0));
-        let events = steps
-            .iter()
-            .map(|(kind, buttons)| mouse_event(kind, point, *buttons))
-            .collect();
-        match tab.call_each("Input.dispatchMouseEvent", events) {
-            // Let handlers and the re-render they start run before the next step.
-            Ok(()) => tab.pause(50),
-            Err(e) if e.reason.is_some() => Err(e),
-            Err(_) if Instant::now() >= tab.deadline => {
-                let sent = " after its input was sent, which can still take effect";
-                Err(no_answer(tab, flag, selector, sent))
+        let quoted = serde_json::to_string(selector)?;
+        let mut world = World::new();
+        let mut at: Option<Point> = None;
+        loop {
+            let script = format!(
+                "((selector,click,at)=>{{{HIT}{REACH}}})({quoted},{click},{})",
+                json!(at)
+            );
+            // Twice the same: the element does not move.
+            let seen = poll(
+                tab,
+                &mut world,
+                flag,
+                selector,
+                &script,
+                |previous, seen| seen["there"] == true || previous == seen,
+            )?;
+            if let Some(point) = at.filter(|_| seen["there"] == true) {
+                return Ok(point);
             }
-            Err(e) => Err(because(
-                "browser",
-                failed(format!("{flag} {selector}: {}", e.message)),
-            )),
+            let point = [0usize, 1].map(|axis| seen["point"][axis].as_f64().unwrap_or(0.0));
+            if let Err(e) = mouse(tab, "mouseMoved", point, 0) {
+                let when = match (click, tab.call_sent()) {
+                    (true, _) => " before the click was sent",
+                    (false, true) => " after its input was sent, which can still take effect",
+                    (false, false) => " before its input was sent",
+                };
+                return Err(step_failed(tab, flag, selector, when, e));
+            }
+            // Let handlers and the re-render they start run before the next step.
+            tab.pause(50)?;
+            if !click {
+                return Ok(point);
+            }
+            at = Some(point);
         }
     }
 }
@@ -855,8 +1033,6 @@ mod drag {
     /// Time for cleanup, also after the deadline.
     const GRACE: Duration = Duration::from_secs(2);
     const STEPS: u32 = 10;
-
-    type Point = [f64; 2];
 
     /// `look(element)`: `{point}` in the middle of its visible part, `{far}` when none of it
     /// is in view, or `{covered}` when something else is on top there.
@@ -1026,8 +1202,10 @@ return problem"#;
         tab.call("Input.setInterceptDrags", json!({"enabled": true}))?;
         held.at = start;
         mouse(tab, "mouseMoved", start, 0)?;
-        held.pressed = true;
-        mouse(tab, "mousePressed", start, 1)?;
+        let pressed = mouse(tab, "mousePressed", start, 1);
+        // Not if the deadline has just passed: a release without a press could be a click.
+        held.pressed = tab.call_sent();
+        pressed?;
         // Small moves first: drags start only after a few pixels.
         let (dx, dy) = (end[0] - start[0], end[1] - start[1]);
         let length = dx.hypot(dy);
@@ -1115,12 +1293,6 @@ return problem"#;
         held.at = point;
         mouse(tab, "mouseMoved", point, 1)?;
         tab.pause(16)
-    }
-
-    fn mouse(tab: &mut Tab, kind: &str, point: Point, buttons: u32) -> Result<()> {
-        let event = mouse_event(kind, point, buttons);
-        tab.call("Input.dispatchMouseEvent", event)?;
-        Ok(())
     }
 
     fn drag_event(tab: &mut Tab, kind: &str, [x, y]: Point, data: &Value) -> Result<()> {
@@ -2848,6 +3020,379 @@ pub(crate) mod network {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::capture::tests::{all_calls, closed, fake_tab, opening, result};
+    use std::thread::JoinHandle;
+
+    /// A short name for a call that asks or changes the page; other calls keep the method.
+    fn step(call: &Value) -> String {
+        let params = &call["params"];
+        let script = params["expression"].as_str().unwrap_or_default();
+        match call["method"].as_str().unwrap() {
+            "Runtime.evaluate" if script.ends_with(",true):{state:'lost'}") => "commit",
+            "Runtime.evaluate" => "check",
+            "Input.dispatchMouseEvent" => params["type"].as_str().unwrap(),
+            "Page.getNavigationHistory" => "catch up",
+            "Page.handleJavaScriptDialog" => "answer",
+            method => method,
+        }
+        .to_owned()
+    }
+
+    /// The short names among `calls`.
+    fn steps(calls: &[Value]) -> Vec<String> {
+        let all = calls.iter().map(step);
+        all.filter(|step| !step.contains('.')).collect()
+    }
+
+    /// A tab whose browser answers as `special` says, if it does, for a step and its call.
+    fn page_tab(
+        seconds: u64,
+        mut special: impl FnMut(&str, &Value) -> Option<Vec<Value>> + Send + 'static,
+    ) -> (Tab, JoinHandle<Vec<Value>>) {
+        let timeout = Duration::from_secs(seconds);
+        fake_tab(timeout, OnDialog::Dismiss, move |call| {
+            special(&step(call), call).unwrap_or_else(|| {
+                let plain = match call["method"].as_str().unwrap() {
+                    "Page.getFrameTree" => json!({"frameTree": {"frame": {"id": "F"}}}),
+                    "Page.createIsolatedWorld" => json!({"executionContextId": 7}),
+                    _ => json!({}),
+                };
+                vec![result(call, plain)]
+            })
+        })
+    }
+
+    /// The reply to a script that returns `value`.
+    fn value(call: &Value, value: Value) -> Value {
+        result(call, json!({"result": {"value": value}}))
+    }
+
+    /// The result of a check that finds the element with its middle at `x`.
+    fn found(x: u32) -> Value {
+        json!({"state": "ok", "point": [x, 5], "box": [x - 1, 4, 2, 2]})
+    }
+
+    /// The reply to a check of an element that never moves.
+    fn still(call: &Value) -> Value {
+        let script = call["params"]["expression"].as_str().unwrap();
+        let moved = !script.ends_with(",null):{state:'lost'}");
+        value(
+            call,
+            if moved {
+                json!({"state": "ok", "there": true})
+            } else {
+                found(1)
+            },
+        )
+    }
+
+    #[test]
+    fn a_click_is_checked_after_each_move() {
+        // The element moves away from the mouse once.
+        let there = json!({"state": "ok", "there": true});
+        let mut seen = vec![found(1), found(1), found(50), found(50), there].into_iter();
+        let (mut tab, calls) = page_tab(20, move |step, call| {
+            (step == "check").then(|| vec![value(call, seen.next().unwrap())])
+        });
+        pointer::click(&mut tab, "#a").unwrap();
+        let calls = all_calls(tab, calls);
+        assert_eq!(
+            steps(&calls),
+            [
+                "check",
+                "check",
+                "mouseMoved",
+                "check",
+                "check",
+                "mouseMoved",
+                "check",
+                "mousePressed",
+                "catch up",
+                "mouseReleased",
+            ]
+        );
+        let at: Vec<f64> = calls
+            .iter()
+            .filter_map(|call| call["params"]["x"].as_f64())
+            .collect();
+        assert_eq!(at, [1.0, 50.0, 50.0, 50.0]);
+
+        // Something covers it after the move, so nothing is pressed.
+        let mut seen = vec![found(1), found(1)].into_iter();
+        let covered = json!({"state": "covered", "by": "div#over"});
+        let (mut tab, calls) = page_tab(20, move |step, call| {
+            let next = || vec![value(call, seen.next().unwrap_or(covered.clone()))];
+            (step == "check").then(next)
+        });
+        let error = pointer::click(&mut tab, "#a").unwrap_err();
+        assert_eq!(error.message, "--real-click #a: covered by div#over");
+        let steps = steps(&all_calls(tab, calls));
+        assert_eq!(steps[..4], ["check", "check", "mouseMoved", "check"]);
+        assert!(steps[4..].iter().all(|step| step == "check"), "{steps:?}");
+    }
+
+    #[test]
+    fn the_release_waits_until_the_dialog_of_the_press_is_closed() {
+        let mut reads = 0;
+        let (mut tab, calls) = page_tab(20, move |step, call| match step {
+            "check" => Some(vec![still(call)]),
+            "mousePressed" => Some(vec![opening("alert"), result(call, json!({}))]),
+            "catch up" => {
+                reads += 1;
+                // Closed only after the reply.
+                (reads == 1).then(|| vec![result(call, json!({})), closed(false)])
+            }
+            _ => None,
+        });
+        pointer::click(&mut tab, "#a").unwrap();
+        assert_eq!(
+            steps(&all_calls(tab, calls)),
+            [
+                "check",
+                "check",
+                "mouseMoved",
+                "check",
+                "mousePressed",
+                "answer",
+                "catch up",
+                "catch up",
+                "mouseReleased",
+            ]
+        );
+    }
+
+    /// Neither a page nor a browser that stops answering gets a second press or release.
+    #[test]
+    fn a_press_without_an_answer_gets_one_release() {
+        for browser_answers in [true, false] {
+            let (mut tab, calls) = page_tab(3, move |step, call| match step {
+                "check" => Some(vec![still(call)]),
+                "mousePressed" | "mouseReleased" => Some(Vec::new()),
+                "catch up" if !browser_answers => Some(Vec::new()),
+                _ => None,
+            });
+            let started = Instant::now();
+            let error = pointer::click(&mut tab, "#a").unwrap_err();
+            assert!(started.elapsed() < Duration::from_secs(20));
+            assert_eq!(
+                error.message,
+                "--real-click #a: timed out after 3s after its input was sent, which can still \
+                 take effect: the page did not answer (raise --timeout)"
+            );
+            assert_eq!(error.reason, Some("timeout"));
+            assert_eq!(
+                steps(&all_calls(tab, calls))[4..],
+                ["mousePressed", "catch up", "mouseReleased"]
+            );
+        }
+    }
+
+    #[test]
+    fn actions_send_nothing_after_the_deadline() {
+        let (mut tab, calls) = page_tab(0, |_, _| None);
+        assert!(pointer::click(&mut tab, "#a").is_err());
+        assert!(pointer::hover(&mut tab, "#a").is_err());
+        assert!(select(&mut tab, "#a", "b").is_err());
+        assert!(click(&mut tab, "#a").is_err());
+        assert!(fill(&mut tab, "#a", "b").is_err());
+        assert!(all_calls(tab, calls).is_empty());
+    }
+
+    #[test]
+    fn a_select_is_changed_once() {
+        // The option is missing for a moment. The first attempt changed nothing.
+        let mut attempts = 0;
+        let (mut tab, calls) = page_tab(20, move |step, call| {
+            let state = match step {
+                "check" => "ok",
+                "commit" => {
+                    attempts += 1;
+                    ["no-option", "ok"][usize::from(attempts > 1)]
+                }
+                _ => return None,
+            };
+            Some(vec![value(call, json!({ "state": state }))])
+        });
+        select(&mut tab, "#s", "SECRET").unwrap();
+        assert_eq!(
+            steps(&all_calls(tab, calls)),
+            ["check", "commit", "check", "commit"]
+        );
+
+        // Nobody knows whether these attempts changed something, so there is only one.
+        for (answers, problem) in [
+            (true, "failed after its script was sent, which can still take effect: Runtime.evaluate: no context"),
+            (false, "timed out after 3s after its script was sent, which can still take effect: the page did not answer (raise --timeout)"),
+        ] {
+            let (mut tab, calls) = page_tab(3, move |step, call| match step {
+                "check" => Some(vec![value(call, json!({"state": "ok"}))]),
+                "commit" => {
+                    let refused = json!({"id": call["id"], "error": {"message": "no context"}});
+                    Some(if answers { vec![refused] } else { Vec::new() })
+                }
+                _ => None,
+            });
+            let error = select(&mut tab, "#s", "SECRET").unwrap_err();
+            assert_eq!(error.message, format!("--select #s: {problem}"));
+            assert_eq!(steps(&all_calls(tab, calls)), ["check", "commit"]);
+        }
+    }
+
+    #[test]
+    fn a_check_goes_on_in_a_new_world_when_the_page_was_replaced() {
+        let mut checks = 0;
+        let (mut tab, calls) = page_tab(20, move |step, call| {
+            if step == "commit" {
+                return Some(vec![value(call, json!({"state": "ok"}))]);
+            }
+            if step != "check" {
+                return None;
+            }
+            checks += 1;
+            Some(vec![match checks {
+                1 | 3 => value(call, json!({"state": "missing"})),
+                // The old world is gone, or its id means another one.
+                2 => json!({"id": call["id"], "error": {"message": "no context"}}),
+                4 => value(call, json!({"state": "lost"})),
+                _ => value(call, json!({"state": "ok"})),
+            }])
+        });
+        select(&mut tab, "#s", "b").unwrap();
+        let calls = all_calls(tab, calls);
+        let is_new: Vec<bool> = calls
+            .iter()
+            .filter_map(|call| call["params"]["expression"].as_str())
+            .map(|script| script.starts_with("self===top&&(globalThis.bykitWorld="))
+            .collect();
+        assert_eq!(is_new, [true, false, true, false, true, false]);
+        let new = |call: &&Value| call["method"] == "Page.createIsolatedWorld";
+        assert_eq!(calls.iter().filter(new).count(), 3);
+    }
+
+    /// The error must not depend on when the last check runs: here, all checks are
+    /// answered, or only the first two.
+    #[test]
+    fn the_deadline_reports_what_the_answered_checks_found() {
+        type Action = fn(&mut Tab) -> Result<()>;
+        let click: Action = |tab| pointer::click(tab, "#a");
+        let hover: Action = |tab| pointer::hover(tab, "#a");
+        let choose: Action = |tab| select(tab, "#a", "SECRET");
+        let mut cases = Vec::new();
+        for (flag, action) in [("--real-click", click), ("--hover", hover)] {
+            for (state, problem) in [
+                ("missing", "no element matched"),
+                ("hidden", "the element did not become visible"),
+                ("empty", "the element did not get a size"),
+                ("outside", "the element did not come into view"),
+                ("moving", "the element did not stop moving"),
+            ] {
+                cases.push((flag, action, state, problem));
+            }
+        }
+        cases.push(("--select", choose, "missing", "no element matched"));
+        std::thread::scope(|scope| {
+            for (flag, action, state, problem) in cases {
+                for answered in [u32::MAX, 2] {
+                    scope.spawn(move || {
+                        let mut checks = 0;
+                        let (mut tab, calls) = page_tab(3, move |step, call| {
+                            if step != "check" {
+                                return None;
+                            }
+                            checks += 1;
+                            if checks > answered {
+                                return Some(Vec::new());
+                            }
+                            let seen = match state {
+                                "moving" => found(checks),
+                                state => json!({ "state": state }),
+                            };
+                            Some(vec![value(call, seen)])
+                        });
+                        let error = action(&mut tab).unwrap_err();
+                        assert_eq!(error.message, format!("{flag} #a: {problem} within 3s"));
+                        // Nothing was sent that could change the page.
+                        let steps = steps(&all_calls(tab, calls));
+                        assert!(steps.iter().all(|step| step == "check"), "{steps:?}");
+                    });
+                }
+            }
+        });
+    }
+
+    #[test]
+    fn a_page_that_stops_answering_is_named_only_if_nothing_else_is_known() {
+        type Action = fn(&mut Tab) -> Result<()>;
+        let click: Action = |tab| pointer::click(tab, "#a");
+        let hover: Action = |tab| pointer::hover(tab, "#a");
+        let choose: Action = |tab| select(tab, "#a", "SECRET");
+        let silent = "timed out after 3s: the page did not answer (raise --timeout)";
+        let again = "timed out after 3s before it could be checked again (raise --timeout)";
+        let cases = [
+            // The action, how many checks are answered, whether the move is, the error.
+            ("--real-click", click, 0, true, silent),
+            ("--hover", hover, 0, true, silent),
+            ("--select", choose, 0, true, silent),
+            ("--real-click", click, 1, true, again),
+            ("--hover", hover, 1, true, again),
+            // The check after the move has no answer.
+            ("--real-click", click, 2, true, again),
+            (
+                "--real-click",
+                click,
+                2,
+                false,
+                "timed out after 3s before the click was sent: the page did not answer (raise --timeout)",
+            ),
+            (
+                "--hover",
+                hover,
+                2,
+                false,
+                "timed out after 3s after its input was sent, which can still take effect: the page did not answer (raise --timeout)",
+            ),
+        ];
+        std::thread::scope(|scope| {
+            for (flag, action, answered, moves, problem) in cases {
+                scope.spawn(move || {
+                    let mut checks = 0;
+                    let (mut tab, calls) = page_tab(3, move |step, call| match step {
+                        "check" => {
+                            checks += 1;
+                            let seen = (checks <= answered).then(|| value(call, found(1)));
+                            Some(seen.into_iter().collect())
+                        }
+                        "mouseMoved" if !moves => Some(Vec::new()),
+                        _ => None,
+                    });
+                    let error = action(&mut tab).unwrap_err();
+                    assert_eq!(error.message, format!("{flag} #a: {problem}"));
+                    assert_eq!(error.reason, Some("timeout"));
+                    let steps = steps(&all_calls(tab, calls));
+                    assert!(!steps.contains(&"mousePressed".to_owned()), "{steps:?}");
+                });
+            }
+        });
+
+        // A dialog that stays open is why the page does not answer.
+        let mut checks = 0;
+        let (mut tab, calls) = page_tab(3, move |step, call| {
+            if step != "check" {
+                return None;
+            }
+            checks += 1;
+            Some(vec![match checks {
+                1 => value(call, json!({"state": "missing"})),
+                _ => opening("alert"),
+            }])
+        });
+        let error = select(&mut tab, "#a", "SECRET").unwrap_err();
+        assert_eq!(
+            error.message,
+            "--select #a: timed out after 3s: a dialog (alert) blocks the page"
+        );
+        all_calls(tab, calls);
+    }
 
     #[test]
     fn fill_separator_respects_brackets_quotes_and_escapes() {

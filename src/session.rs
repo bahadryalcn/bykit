@@ -11,7 +11,7 @@ use crate::{
     capture::{self, Browser, OnDialog, Tab},
     failed, files, input,
     page::{self, because},
-    port, Result,
+    port, Error, Result,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -26,6 +26,8 @@ use std::{
 const DEFAULT_IDLE: u64 = 15 * 60;
 /// How long `Browser.close` may take before the browser is killed.
 const CLOSE_GRACE: Duration = Duration::from_secs(2);
+/// How long closing a new tab that could not be recorded may take, even after the deadline.
+const UNDO_GRACE: Duration = Duration::from_secs(1);
 /// How long a closed tab may take to disappear.
 const CLOSE_TAB_GRACE: Duration = Duration::from_secs(5);
 /// The name of the tab every session has; it cannot be closed on its own.
@@ -515,7 +517,6 @@ fn select_tab(
     let live = recorded
         .as_ref()
         .and_then(|state| connect_live(&dir, state, deadline, timeout));
-    let no_page = || input(format!("session {name} has no page yet: give a URL"));
     let (mut browser, mut state, new) = match (live, recorded) {
         (Some(browser), Some(state)) => (browser, state, false),
         (_, recorded) => {
@@ -524,7 +525,7 @@ fn select_tab(
                 *stopped = port::kill_started(state.pid, state.started);
             }
             if url.is_none() {
-                return Err(no_page());
+                return Err(no_page(name));
             }
             let (browser, state) = start(name, &dir, deadline, timeout, stopped)?;
             (browser, state, true)
@@ -555,10 +556,25 @@ fn select_tab(
     }
     browser.on_dialog = on_dialog;
     let mut tab = Tab::attach(browser, &target, timeout, url.is_some())?;
-    if let (None, Some(tab_name)) = (url, named) {
+    if url.is_none() {
+        let adopted = matches!(origin, Origin::Adopted);
+        if let Err(e) = check_page(&mut tab, name, named, adopted) {
+            return Err(tab.finish_failed(e));
+        }
+    }
+    use_tab(&mut tab, new, origin)
+}
+
+fn no_page(name: &str) -> Error {
+    input(format!("session {name} has no page yet: give a URL"))
+}
+
+/// Fail if the tab has no page yet. `named` is its name unless it is the default one.
+fn check_page(tab: &mut Tab, name: &str, named: Option<&str>, adopted: bool) -> Result<()> {
+    if let Some(tab_name) = named {
         // A popup can be written to at `about:blank`, or still be loading when adopted.
         let blank = "location.href==='about:blank'&&!document.body?.childNodes.length";
-        if !matches!(origin, Origin::Adopted) && tab.eval(blank.into())? == json!(true) {
+        if !adopted && tab.eval(blank.into())? == json!(true) {
             return Err(because(
                 "usage",
                 input(format!(
@@ -566,10 +582,10 @@ fn select_tab(
                 )),
             ));
         }
-    } else if url.is_none() && tab.eval("location.href".into())? == json!("about:blank") {
-        return Err(no_page());
+    } else if tab.eval("location.href".into())? == json!("about:blank") {
+        return Err(no_page(name));
     }
-    use_tab(&mut tab, new, origin)
+    Ok(())
 }
 
 /// The target of the tab `tab`: the recorded one, a new one when there is a URL to load,
@@ -591,7 +607,8 @@ fn named_tab(
         state.tabs.insert(tab.to_owned(), target.clone());
         if let Err(e) = write_state(dir, state) {
             // Unrecorded, it would look like a popup to later calls.
-            let _ = browser.call(None, "Target.closeTarget", json!({"targetId": target}));
+            let close = json!({"targetId": target});
+            let _ = browser.clean_up(UNDO_GRACE, "Target.closeTarget", close);
             return Err(e);
         }
         return Ok((target, Origin::New));
@@ -726,7 +743,8 @@ fn page_title(browser: &mut Browser, target: &str) -> Result<String> {
     // A crash of this page must not end the calls for the others.
     browser.forget_crash();
     let detach = json!({"sessionId": session});
-    let _ = browser.call(None, "Target.detachFromTarget", detach);
+    // Sent even after the deadline, but not waited for then.
+    let _ = browser.clean_up(Duration::ZERO, "Target.detachFromTarget", detach);
     let history = match history {
         Ok(history) => history,
         Err(e) if Instant::now() >= browser.deadline => return Err(e),
@@ -848,7 +866,7 @@ fn shut_down(dir: &Path, state: &State) -> bool {
         let limit = Instant::now() + CLOSE_GRACE;
         Browser::connect(&endpoint, limit, CLOSE_GRACE).is_ok_and(|mut browser| {
             // The browser may drop the connection before it answers.
-            let _ = browser.call(None, "Browser.close", json!({}));
+            let _ = browser.clean_up(CLOSE_GRACE, "Browser.close", json!({}));
             true
         })
     });

@@ -189,7 +189,8 @@ fn check_and_reports_keep_measured_and_legacy_totals_apart() {
     assert_eq!(row["outChars"], json!(shown));
     assert!(!records.contains("private-check-name"));
     let report = s.cmd().args(["stats", "--json"]).assert().success();
-    let result: Value = serde_json::from_slice(&report.get_output().stdout).unwrap();
+    let envelope: Value = serde_json::from_slice(&report.get_output().stdout).unwrap();
+    let result: Value = serde_json::from_str(envelope["output"].as_str().unwrap()).unwrap();
     assert_eq!(result["check"]["count"], 2);
     assert_eq!(result["check"]["outChars"], json!(900 + shown));
     assert_eq!(result["check"]["truncatedChars"], 6);
