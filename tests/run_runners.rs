@@ -522,6 +522,260 @@ Error: Cannot find module './missing.js' imported from C:/work/app/a.test.js
 
 ";
 
+// ESLint prints absolute paths; `{CWD}` becomes the directory `bykit run` runs in.
+const ESLINT_ABSOLUTE: &str = "
+{CWD}/src/f1.js
+  1:1  error  Unexpected var, use let or const instead  no-var
+  2:5  error  'x' is not defined                        no-undef
+
+{CWD}/src/f2.js
+  4:9  error  Expected '===' and instead saw '=='  eqeqeq
+
+✖ 3 problems (3 errors, 0 warnings)
+
+";
+
+// The jest and go fixtures below follow the piped (non-terminal, colourless) output of jest
+// 29/30's default reporter and go 1.22+'s `go test`.
+const JEST_FAILING: &str = "\
+PASS src/util.test.js
+FAIL src/sum.test.js
+  ● math › adds numbers
+
+    expect(received).toBe(expected) // Object.is equality
+
+    Expected: 4
+    Received: 3
+
+      3 | describe('math', () => {
+      4 |   test('adds numbers', () => {
+    > 5 |     expect(sum(1, 2)).toBe(4);
+        |                       ^
+      6 |   });
+      7 |
+
+      at Object.toBe (src/sum.test.js:5:23)
+
+  ● math › throws on bad input
+
+    TypeError: Cannot read properties of undefined (reading 'x')
+
+       8 |   test('throws on bad input', () => {
+       9 |     const obj = undefined;
+    > 10 |     return obj.x;
+         |                ^
+      11 |   });
+
+      at Object.x (src/sum.test.js:10:16)
+
+FAIL src/api.test.js (5.123 s)
+  ● fetches user
+
+    expect(received).toEqual(expected) // deep equality
+
+    - Expected  - 1
+    + Received  + 1
+
+      Object {
+    -   \"id\": 2,
+    +   \"id\": 1,
+      }
+
+      14 |   const user = await fetchUser(1);
+    > 15 |   expect(user).toEqual({ id: 2 });
+         |                ^
+
+      at Object.toEqual (src/api.test.js:15:16)
+
+Test Suites: 2 failed, 1 passed, 3 total
+Tests:       3 failed, 5 passed, 8 total
+Snapshots:   0 total
+Time:        6.012 s
+Ran all test suites.
+";
+
+// One test file runs in verbose mode by default: describe names and ✓/✕/○ rows.
+const JEST_VERBOSE: &str = "\
+FAIL src/sum.test.js
+  math
+    ✓ subtracts (2 ms)
+    ✕ adds numbers (4 ms)
+  ○ skipped later
+
+  ● math › adds numbers
+
+    expect(received).toBe(expected) // Object.is equality
+
+    Expected: 4
+    Received: 3
+
+      at Object.toBe (src/sum.test.js:5:23)
+
+Test Suites: 1 failed, 1 total
+Tests:       1 failed, 1 skipped, 1 passed, 3 total
+Snapshots:   0 total
+Time:        0.512 s, estimated 1 s
+Ran all test suites.
+";
+
+const JEST_PASSING: &str = "\
+PASS src/util.test.js
+PASS src/sum.test.js (1.204 s)
+
+Test Suites: 2 passed, 2 total
+Tests:       8 passed, 8 total
+Snapshots:   0 total
+Time:        1.52 s
+Ran all test suites.
+";
+
+const JEST_SUITE_ERROR: &str = "\
+FAIL src/broken.test.js
+  ● Test suite failed to run
+
+    Cannot find module './missing' from 'src/broken.test.js'
+
+    > 1 | const m = require('./missing');
+        |           ^
+
+      at Resolver._throwModNotFoundError (node_modules/jest-resolve/build/resolver.js:427:11)
+
+Test Suites: 1 failed, 1 total
+Tests:       0 total
+Snapshots:   0 total
+Time:        0.3 s
+Ran all test suites.
+";
+
+const JEST_MISMATCH: &str = "\
+FAIL src/sum.test.js
+  ● adds
+
+    Error: only one block for two failures
+
+      at Object.<anonymous> (src/sum.test.js:3:9)
+
+Test Suites: 1 failed, 1 total
+Tests:       2 failed, 2 total
+Snapshots:   0 total
+Time:        0.4 s
+Ran all test suites.
+";
+
+const GO_FAILING: &str = "\
+--- FAIL: TestAdd (0.00s)
+    math_test.go:12: Add(1, 2) = 4, want 3
+--- FAIL: TestSub (0.00s)
+    --- FAIL: TestSub/negative (0.00s)
+        math_test.go:25: Sub(1, 2) = 1, want -1
+            got sign +
+FAIL
+FAIL\texample.com/demo/math\t0.004s
+ok  \texample.com/demo/util\t0.002s
+?   \texample.com/demo/cmd\t[no test files]
+--- FAIL: TestFetch (0.01s)
+    api_test.go:40: status = 500, want 200
+FAIL
+FAIL\texample.com/demo/api\t0.013s
+ok  \texample.com/demo/store\t(cached)
+FAIL
+";
+
+const GO_VERBOSE: &str = "\
+=== RUN   TestAdd
+    math_test.go:12: Add(1, 2) = 4, want 3
+--- FAIL: TestAdd (0.00s)
+=== RUN   TestMul
+    math_test.go:30: checking 2*3
+--- PASS: TestMul (0.00s)
+=== RUN   TestSkip
+    math_test.go:40: needs network
+--- SKIP: TestSkip (0.00s)
+=== RUN   TestSub
+=== RUN   TestSub/negative
+    math_test.go:25: Sub(1, 2) = 1, want -1
+=== RUN   TestSub/positive
+--- FAIL: TestSub (0.00s)
+    --- FAIL: TestSub/negative (0.00s)
+    --- PASS: TestSub/positive (0.00s)
+FAIL
+FAIL\texample.com/demo/math\t0.004s
+FAIL
+";
+
+const GO_PASSING: &str = "\
+ok  \texample.com/demo/math\t0.004s
+ok  \texample.com/demo/util\t(cached)
+?   \texample.com/demo/cmd\t[no test files]
+";
+
+const GO_BUILD: &str = "\
+# example.com/demo/api
+api/api.go:9:2: undefined: fetchUser
+api/api.go:14:5: declared and not used: resp
+FAIL\texample.com/demo/api [build failed]
+FAIL\texample.com/demo/web [build failed]
+ok  \texample.com/demo/math\t0.004s
+FAIL
+";
+
+const GO_PANIC: &str = "\
+--- FAIL: TestIndex (0.00s)
+panic: runtime error: index out of range [5] with length 3 [recovered]
+\tpanic: runtime error: index out of range [5] with length 3
+
+goroutine 7 [running]:
+testing.tRunner.func1.2({0x5d8f40, 0xc000016150})
+\t/usr/local/go/src/testing/testing.go:1632 +0x230
+testing.tRunner.func1()
+\t/usr/local/go/src/testing/testing.go:1635 +0x35e
+panic({0x5d8f40?, 0xc000016150?})
+\t/usr/local/go/src/runtime/panic.go:785 +0x132
+example.com/demo/store.lookup(...)
+\t/work/demo/store/store.go:21
+example.com/demo/store.TestIndex(0xc000007860?)
+\t/work/demo/store/store_test.go:9 +0x1d
+testing.tRunner(0xc000007860, 0x61b0a8)
+\t/usr/local/go/src/testing/testing.go:1690 +0xf4
+created by testing.(*T).Run in goroutine 1
+\t/usr/local/go/src/testing/testing.go:1743 +0x390
+FAIL\texample.com/demo/store\t0.010s
+ok  \texample.com/demo/math\t0.004s
+FAIL
+";
+
+// `go test -v -timeout 2s`: the panic belongs to no `--- FAIL` line.
+const GO_TIMEOUT: &str = "\
+=== RUN   TestSlow
+panic: test timed out after 2s
+\trunning tests:
+\t\tTestSlow (2s)
+
+goroutine 18 [running]:
+testing.(*M).startAlarm.func1()
+\t/usr/local/go/src/testing/testing.go:2373 +0x385
+created by time.goFunc
+\t/usr/local/go/src/time/sleep.go:215 +0x2d
+
+goroutine 1 [chan receive]:
+testing.(*T).Run(0xc0000076c0, {0x5c1b2a?, 0x0?}, 0x5e9a40)
+\t/usr/local/go/src/testing/testing.go:1751 +0x3ab
+main.main()
+\t_testmain.go:45 +0x9b
+
+goroutine 6 [sleep]:
+time.Sleep(0x12a05f200)
+\t/usr/local/go/src/runtime/time.go:300 +0xf2
+example.com/demo/slow.TestSlow(0xc000007860?)
+\t/work/demo/slow/slow_test.go:8 +0x1e
+testing.tRunner(0xc000007860, 0x5e9a38)
+\t/usr/local/go/src/testing/testing.go:1690 +0xf4
+created by testing.(*T).Run in goroutine 1
+\t/usr/local/go/src/testing/testing.go:1743 +0x390
+FAIL\texample.com/demo/slow\t2.012s
+FAIL
+";
+
 #[test]
 fn runner_fixture() {
     let Ok(mode) = std::env::var("BYKIT_RUNNER_CHILD") else {
@@ -604,6 +858,7 @@ fn run(mode: &str, extra: &[&str]) -> (String, String, i32) {
         .env("XDG_STATE_HOME", home.path())
         .env("XDG_CONFIG_HOME", home.path())
         .env("HOME", home.path())
+        .env("BYKIT_STATS", "off")
         .env("BYKIT_RUNNER_CHILD", mode)
         .arg("run")
         .args(extra)
@@ -619,8 +874,8 @@ fn run(mode: &str, extra: &[&str]) -> (String, String, i32) {
     )
 }
 
-/// The tsc/eslint/vitest logs. They must not carry the libtest harness's own `running 1 test`
-/// line (those summaries reject stray output), so they are printed by a script, not by the
+/// The tsc/eslint/vitest/jest/go logs. They must not carry the libtest harness's own `running 1
+/// test` line (those summaries reject stray output), so they are printed by a script, not by the
 /// fixture child above.
 fn js_log(mode: &str) -> Option<(String, i32)> {
     Some(match mode {
@@ -672,6 +927,71 @@ fn js_log(mode: &str) -> Option<(String, i32)> {
         "vitest-pass" => (VITEST_PASSING.to_owned(), 0),
         "vitest-mismatch" => (VITEST_MISMATCH.to_owned(), 1),
         "vitest-crash" => (VITEST_CRASH.to_owned(), 1),
+        "eslint-absolute" => (ESLINT_ABSOLUTE.to_owned(), 1),
+        "jest" => (JEST_FAILING.to_owned(), 1),
+        "jest-verbose" => (JEST_VERBOSE.to_owned(), 1),
+        "jest-pass" => (JEST_PASSING.to_owned(), 0),
+        "jest-suite-error" => (JEST_SUITE_ERROR.to_owned(), 1),
+        "jest-mismatch" => (JEST_MISMATCH.to_owned(), 1),
+        "jest-console" => (
+            JEST_FAILING.replacen(
+                "FAIL src/sum.test.js\n",
+                "FAIL src/sum.test.js\n  console.log\n    debug value 42\n\n      at Object.log (src/sum.test.js:4:13)\n\n",
+                1,
+            ),
+            1,
+        ),
+        "jest-open-handles" => (
+            format!(
+                "{JEST_FAILING}Jest did not exit one second after the test run has completed.\n"
+            ),
+            1,
+        ),
+        "jest-pass-exit-1" => (JEST_PASSING.to_owned(), 1),
+        "jest-repeat" => {
+            // More than 20 suites: jest repeats every failure under this banner.
+            let blocks = &JEST_FAILING[JEST_FAILING.find("FAIL src/sum").unwrap()
+                ..JEST_FAILING.find("Test Suites:").unwrap()];
+            (
+                JEST_FAILING.replacen(
+                    "Test Suites:",
+                    &format!("Summary of all failing tests\n{blocks}Test Suites:"),
+                    1,
+                ),
+                1,
+            )
+        }
+        "go" => (GO_FAILING.to_owned(), 1),
+        "go-verbose" => (GO_VERBOSE.to_owned(), 1),
+        "go-pass" => (GO_PASSING.to_owned(), 0),
+        "go-pass-verbose" => (
+            "=== RUN   TestAdd\n--- PASS: TestAdd (0.00s)\nPASS\nok  \texample.com/demo/math\t0.004s\n"
+                .to_owned(),
+            0,
+        ),
+        "go-build" => (GO_BUILD.to_owned(), 1),
+        "go-vet" => (
+            "# example.com/demo/api\n# [example.com/demo/api]\napi/api_test.go:9:2: fmt.Sprintf format %d has arg name of wrong type string\nFAIL\texample.com/demo/api [build failed]\nFAIL\n"
+                .to_owned(),
+            1,
+        ),
+        "go-panic" => (GO_PANIC.to_owned(), 1),
+        "go-timeout" => (GO_TIMEOUT.to_owned(), 1),
+        "go-unexplained" => (
+            "ok  \texample.com/demo/util\t0.002s\nFAIL\texample.com/demo/math\t0.004s\nFAIL\n"
+                .to_owned(),
+            1,
+        ),
+        "go-stray" => (format!("{GO_FAILING}deploy: skipped\n"), 1),
+        "go-print" => (
+            GO_VERBOSE.replacen("=== RUN   TestMul\n", "=== RUN   TestMul\nraw print 7\n", 1),
+            1,
+        ),
+        "go-incomplete" => (
+            format!("{GO_PASSING}=== RUN   TestSlow\n    slow_test.go:5: waiting\n"),
+            1,
+        ),
+        "go-pass-exit-1" => (GO_PASSING.to_owned(), 1),
         _ => return None,
     })
 }
@@ -679,6 +999,7 @@ fn js_log(mode: &str) -> Option<(String, i32)> {
 /// `bykit run` on a script that prints `text` and exits with `code`.
 fn run_script(text: &str, code: i32) -> (String, i32) {
     let home = tempdir().unwrap();
+    let text = text.replace("{CWD}", &home.path().display().to_string());
     std::fs::write(home.path().join("log.txt"), text).unwrap();
     let (script, args): (std::path::PathBuf, Vec<String>) = if cfg!(windows) {
         let script = home.path().join("print.cmd");
@@ -708,6 +1029,7 @@ fn run_script(text: &str, code: i32) -> (String, i32) {
         .env("XDG_STATE_HOME", home.path())
         .env("XDG_CONFIG_HOME", home.path())
         .env("HOME", home.path())
+        .env("BYKIT_STATS", "off")
         .args(["run", "--"])
         .arg(&script)
         .args(args);
@@ -965,8 +1287,10 @@ fn tsc_errors_across_files_are_grouped_with_every_message() {
     let (text, code) = shown("tsc");
     assert_eq!(code, 2, "{text}");
     for fact in [
-        "src/m1.ts\n  (2,14) TS2322 Type 'number' is not assignable to type 'string'.\n  (3,70) TS2552 Cannot find name 'undefinedVar1'. Did you mean 'undefined'?\n  (5,31) TS2322 Type 'string' is not assignable to type 'number'.\nsrc/m2.ts\n  (2,14) TS2322",
-        "src/multi.ts\n  (2,34) TS2345 Argument of type 'string' is not assignable to parameter of type 'number'. | Type 'string' is not assignable to type 'number'.\n  (3,18) TS2554 Expected 2 arguments, but got 1.",
+        "src/m1.ts\n  2:14 TS2322 Type 'number' is not assignable to type 'string'.\n  3:70 TS2552 Cannot find name 'undefinedVar1'. Did you mean 'undefined'?\n  5:31 TS2322 Type 'string' is not assignable to type 'number'.\n",
+        // A file with a single diagnostic is one line.
+        "\nsrc/m2.ts:2:14 TS2322 Type 'number' is not assignable to type 'string'.\nsrc/multi.ts\n",
+        "src/multi.ts\n  2:34 TS2345 Argument of type 'string' is not assignable to parameter of type 'number'. | Type 'string' is not assignable to type 'number'.\n  3:18 TS2554 Expected 2 arguments, but got 1.",
         "tsc: 6 errors in 3 files",
         "exit: 2",
     ] {
@@ -1119,4 +1443,226 @@ fn vitest_count_mismatch_and_failed_suites_fall_back() {
     assert_eq!(code, 1, "{text}");
     assert!(text.contains("Cannot find module './missing.js'"), "{text}");
     assert!(text.contains("Failed Suites 1"), "{text}");
+}
+
+#[test]
+fn eslint_paths_inside_the_working_directory_print_relative() {
+    let (text, code) = shown("eslint-absolute");
+    assert_eq!(code, 1, "{text}");
+    assert!(
+        text.starts_with(
+            "src/f1.js\n  1:1 error Unexpected var, use let or const instead (no-var)\n  2:5 error 'x' is not defined (no-undef)\nsrc/f2.js:4:9 error Expected '===' and instead saw '==' (eqeqeq)\n✖ 3 problems (3 errors, 0 warnings)\nlog: "
+        ),
+        "{text}"
+    );
+}
+
+#[test]
+fn jest_failures_show_suite_title_location_and_message_then_the_totals() {
+    let (text, code) = shown("jest");
+    assert_eq!(code, 1, "{text}");
+    assert!(
+        text.starts_with(concat!(
+            "FAIL src/sum.test.js > math › adds numbers (5:23): expect(received).toBe(expected) // Object.is equality | Expected: 4 | Received: 3\n",
+            "FAIL src/sum.test.js > math › throws on bad input (10:16): TypeError: Cannot read properties of undefined (reading 'x')\n",
+            "FAIL src/api.test.js > fetches user (15:16): expect(received).toEqual(expected) // deep equality\n",
+            "Test Suites: 2 failed, 1 passed, 3 total\n",
+            "Tests: 3 failed, 5 passed, 8 total\n",
+            "log: ",
+        )),
+        "{text}"
+    );
+    assert!(text.trim_end().ends_with("exit: 1"), "{text}");
+    for gone in [
+        "PASS src/util.test.js",
+        "Snapshots:",
+        "Time:",
+        "> 5 |",
+        "\"id\": 2",
+    ] {
+        assert!(!text.contains(gone), "{gone:?}: {text}");
+    }
+}
+
+#[test]
+fn jest_verbose_rows_are_dropped() {
+    let (text, _) = shown("jest-verbose");
+    assert!(
+        text.starts_with(concat!(
+            "FAIL src/sum.test.js > math › adds numbers (5:23): expect(received).toBe(expected) // Object.is equality | Expected: 4 | Received: 3\n",
+            "Test Suites: 1 failed, 1 total\n",
+            "Tests: 1 failed, 1 skipped, 1 passed, 3 total\n",
+        )),
+        "{text}"
+    );
+    assert!(!text.contains("✓ subtracts"), "{text}");
+}
+
+#[test]
+fn jest_repeated_failure_summary_lists_each_failure_once() {
+    let (text, _) = shown("jest-repeat");
+    assert_eq!(
+        text.matches("FAIL src/sum.test.js > math › adds numbers")
+            .count(),
+        1,
+        "{text}"
+    );
+    assert_eq!(
+        text.matches("FAIL src/api.test.js > fetches user").count(),
+        1,
+        "{text}"
+    );
+    assert!(
+        text.contains("Tests: 3 failed, 5 passed, 8 total"),
+        "{text}"
+    );
+    assert!(!text.contains("Summary of all failing tests"), "{text}");
+}
+
+#[test]
+fn passing_jest_prints_only_the_totals() {
+    let (text, code) = shown("jest-pass");
+    assert_eq!(code, 0, "{text}");
+    assert!(
+        text.starts_with("Test Suites: 2 passed, 2 total\nTests: 8 passed, 8 total\nlog: "),
+        "{text}"
+    );
+}
+
+#[test]
+fn jest_suite_errors_mismatches_and_stray_output_fall_back() {
+    let (text, _) = shown("jest-suite-error");
+    assert!(text.contains("Test suite failed to run"), "{text}");
+    assert!(text.contains("Cannot find module './missing'"), "{text}");
+    let (text, _) = shown("jest-mismatch");
+    assert!(text.contains("Tests:       2 failed, 2 total"), "{text}");
+    let (text, _) = shown("jest-console");
+    assert!(text.contains("console.log"), "{text}");
+    let (text, _) = shown("jest-open-handles");
+    assert!(text.contains("Jest did not exit"), "{text}");
+    let (text, code) = shown("jest-pass-exit-1");
+    assert_eq!(code, 1, "{text}");
+    assert!(text.contains("PASS src/util.test.js"), "{text}");
+}
+
+#[test]
+fn go_failures_group_under_their_package_with_a_totals_line() {
+    let (text, code) = shown("go");
+    assert_eq!(code, 1, "{text}");
+    assert!(
+        text.starts_with(concat!(
+            "FAIL example.com/demo/math\n",
+            "  TestAdd: math_test.go:12: Add(1, 2) = 4, want 3\n",
+            "  TestSub/negative: math_test.go:25: Sub(1, 2) = 1, want -1 | got sign +\n",
+            "FAIL example.com/demo/api\n",
+            "  TestFetch: api_test.go:40: status = 500, want 200\n",
+            "go test: 3 failures in 2 of 4 packages\n",
+            "log: ",
+        )),
+        "{text}"
+    );
+    assert!(!text.contains("example.com/demo/util"), "{text}");
+}
+
+#[test]
+fn go_verbose_run_drops_run_pass_and_skip_lines() {
+    let (text, _) = shown("go-verbose");
+    assert!(
+        text.starts_with(concat!(
+            "FAIL example.com/demo/math\n",
+            "  TestAdd: math_test.go:12: Add(1, 2) = 4, want 3\n",
+            "  TestSub/negative: math_test.go:25: Sub(1, 2) = 1, want -1\n",
+            "go test: 2 failures in 1 of 1 package\n",
+        )),
+        "{text}"
+    );
+    for gone in ["=== RUN", "--- PASS", "checking 2*3", "needs network"] {
+        assert!(!text.contains(gone), "{gone:?}: {text}");
+    }
+}
+
+#[test]
+fn passing_go_test_prints_only_the_totals() {
+    let (text, code) = shown("go-pass");
+    assert_eq!(code, 0, "{text}");
+    assert!(
+        text.starts_with("go test: ok in 2 packages\nlog: "),
+        "{text}"
+    );
+    let (text, _) = shown("go-pass-verbose");
+    assert!(
+        text.starts_with("go test: ok in 1 package\nlog: "),
+        "{text}"
+    );
+}
+
+#[test]
+fn go_build_failure_shows_the_compile_errors() {
+    let (text, code) = shown("go-build");
+    assert_eq!(code, 1, "{text}");
+    assert!(
+        text.starts_with(concat!(
+            "# example.com/demo/api\n",
+            "api/api.go:9:2: undefined: fetchUser\n",
+            "api/api.go:14:5: declared and not used: resp\n",
+            "FAIL example.com/demo/api [build failed]\n",
+            "FAIL example.com/demo/web [build failed]\n",
+            "go test: 2 build failed in 2 of 3 packages\n",
+        )),
+        "{text}"
+    );
+    // go vet failures add a `# [pkg]` header line.
+    let (text, _) = shown("go-vet");
+    assert!(
+        text.starts_with(concat!(
+            "# example.com/demo/api\n# [example.com/demo/api]\n",
+            "api/api_test.go:9:2: fmt.Sprintf format %d has arg name of wrong type string\n",
+            "FAIL example.com/demo/api [build failed]\n",
+            "go test: 1 build failed in 1 of 1 package\n",
+        )),
+        "{text}"
+    );
+}
+
+#[test]
+fn go_panic_keeps_the_message_and_first_own_frame_only() {
+    let (text, _) = shown("go-panic");
+    assert!(
+        text.starts_with(concat!(
+            "FAIL example.com/demo/store\n",
+            "  TestIndex: panic: runtime error: index out of range [5] with length 3 [recovered] | store.lookup at /work/demo/store/store.go:21\n",
+            "go test: 1 failure in 1 of 2 packages\n",
+        )),
+        "{text}"
+    );
+    assert!(!text.contains("goroutine"), "{text}");
+    assert!(!text.contains("testing.tRunner"), "{text}");
+    let (text, _) = shown("go-timeout");
+    assert!(
+        text.starts_with(concat!(
+            "FAIL example.com/demo/slow\n",
+            "  panic: test timed out after 2s | running tests: | TestSlow (2s) | slow.TestSlow at /work/demo/slow/slow_test.go:8\n",
+            "go test: 1 failure in 1 of 1 package\n",
+        )),
+        "{text}"
+    );
+}
+
+#[test]
+fn go_unexplained_stray_or_incomplete_logs_fall_back() {
+    // A FAIL package with no failing test (TestMain calling os.Exit) is left to the generic path.
+    let (text, _) = shown("go-unexplained");
+    assert!(
+        text.contains("FAIL\texample.com/demo/math\t0.004s"),
+        "{text}"
+    );
+    let (text, _) = shown("go-stray");
+    assert!(text.contains("deploy: skipped"), "{text}");
+    let (text, _) = shown("go-print");
+    assert!(text.contains("raw print 7"), "{text}");
+    let (text, _) = shown("go-incomplete");
+    assert!(text.contains("waiting"), "{text}");
+    assert!(!text.contains("go test: ok"), "{text}");
+    let (text, _) = shown("go-pass-exit-1");
+    assert!(!text.contains("go test: ok"), "{text}");
 }

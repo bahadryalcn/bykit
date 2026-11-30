@@ -23,7 +23,12 @@ fn create(path: &Path, sql: &str) {
 }
 
 fn bykit(args: &[&str]) -> (i32, String) {
-    let output = cargo_bin_cmd!("bykit").args(args).output().unwrap();
+    let output = cargo_bin_cmd!("bykit")
+        // Keep test calls out of the real stats log.
+        .env("BYKIT_STATS", "off")
+        .args(args)
+        .output()
+        .unwrap();
     let text = format!(
         "{}{}",
         String::from_utf8_lossy(&output.stdout),

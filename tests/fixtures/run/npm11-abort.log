@@ -1,0 +1,22 @@
+
+> demo@1.0.0 abort
+> node -e "process.abort()"
+
+----- Native stack trace -----
+
+ 1: 00007FF628D56536 node::SetAbortHandler+54
+ 2: 00007FF628C8FBE3 node::GetNodeReport+76259
+ 3: 00000288FD88F64D 
+
+----- JavaScript stack trace -----
+
+1: [eval]:1:9
+2: runScriptInThisContext (node:internal/vm:219:10)
+3: node:internal/process/execution:451:12
+4: [eval]-wrapper:6:24
+5: runScriptInContext (node:internal/process/execution:449:60)
+6: evalFunction (node:internal/process/execution:283:30)
+7: evalTypeScript (node:internal/process/execution:295:3)
+8: node:internal/main/eval_string:71:3
+
+

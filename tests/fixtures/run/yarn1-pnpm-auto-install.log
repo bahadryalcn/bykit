@@ -1,0 +1,55 @@
+yarn run v1.22.22
+$ pnpm run test
+Progress: resolved 0, reused 1, downloaded 0, added 0
+[WARN] deprecated eslint@9.39.5. 10.16.0 is not deprecated, outside the range you declared.
+Packages are hard linked from the content-addressable store to the virtual store.
+  Content-addressable store is at: C:\pnpm\store\v11
+  Virtual store is at:             node_modules/.pnpm
+[WARN] 1 deprecated subdependencies found: glob@10.5.0
+Downloading @rolldown/binding-win32-x64-msvc@1.3.4: 0.00 B/9.53 MB
+Progress: resolved 120, reused 186, downloaded 185, added 105
+Progress: resolved 292, reused 186, downloaded 185, added 275
+Packages: +371
+++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+Progress: resolved 371, reused 186, downloaded 185, added 371, done
+
+dependencies:
++ eslint 9.39.5
++ jest 30.5.2
++ typescript 5.9.3
++ vitest 4.1.12
+
+Error: ERR_PNPM_IGNORED_BUILDS
+
+  × installing dependencies
+  ╰─▶ Ignored build scripts: @parcel/watcher@2.6.0
+  help: Run "pnpm approve-builds" to pick which dependencies should be allowed
+        to run scripts.
+
+[WARN] The install that runs before scripts failed, so your node_modules may be out of sync with your lockfile. Set "verifyDepsBeforeRun: false" to skip this install.
+$ jest jest/fail.test.js jest/pass.test.js
+FAIL jest/fail.test.js
+  ● math › adds wrong
+
+    expect(received).toBe(expected) // Object.is equality
+
+    Expected: 3
+    Received: 2
+
+    [0m [90m 1 |[39m describe([32m'math'[39m[33m,[39m () [33m=>[39m {
+    [31m[1m>[22m[39m[90m 2 |[39m   test([32m'adds wrong'[39m[33m,[39m () [33m=>[39m { expect([35m1[39m [33m+[39m [35m1[39m)[33m.[39mtoBe([35m3[39m)[33m;[39m })[33m;[39m
+     [90m   |[39m                                            [31m[1m^[22m[39m
+     [90m 3 |[39m })[33m;[39m
+     [90m 4 |[39m[0m
+
+      at Object.toBe (jest/fail.test.js:2:44)
+
+
+Test Suites: 1 failed, 1 passed, 2 total
+Tests:       1 failed, 1 passed, 2 total
+Snapshots:   0 total
+Time:        0.748 s, estimated 1 s
+Ran all test suites matching jest/fail.test.js|jest/pass.test.js.
+[ELIFECYCLE] Test failed. See above for more details.
+error Command failed with exit code 1.
+info Visit https://yarnpkg.com/en/docs/cli/run for documentation about this command.

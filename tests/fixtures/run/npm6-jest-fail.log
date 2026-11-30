@@ -1,0 +1,28 @@
+
+> demo@1.0.0 test C:\work\js
+> jest jest/fail.test.js jest/pass.test.js
+
+FAIL jest/fail.test.js
+  ● math › adds wrong
+
+    expect(received).toBe(expected) // Object.is equality
+
+    Expected: 3
+    Received: 2
+
+      1 | describe('math', () => {
+    > 2 |   test('adds wrong', () => { expect(1 + 1).toBe(3); });
+        |                                            ^
+      3 | });
+      4 |
+
+      at Object.toBe (jest/fail.test.js:2:44)
+
+PASS jest/pass.test.js
+
+Test Suites: 1 failed, 1 passed, 2 total
+Tests:       1 failed, 1 passed, 2 total
+Snapshots:   0 total
+Time:        0.43 s, estimated 1 s
+Ran all test suites matching jest/fail.test.js|jest/pass.test.js.
+npm ERR! Test failed.  See above for more details.

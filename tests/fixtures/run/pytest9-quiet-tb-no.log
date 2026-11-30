@@ -1,0 +1,6 @@
+.F..FEsx..                                                               [100%]
+=========================== short test summary info ===========================
+FAILED tests/test_fail.py::test_bad - assert 3 == 4
+FAILED tests/test_fail.py::test_dict - AssertionError: assert {'a': 1, 'b': [...
+ERROR tests/test_fail.py::test_uses - RuntimeError: database is locked
+2 failed, 5 passed, 1 skipped, 1 xfailed, 1 error in 0.11s

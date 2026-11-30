@@ -1,0 +1,77 @@
+============================= test session starts =============================
+platform win32 -- Python 3.12.10, pytest-9.0.0, pluggy-1.6.0
+rootdir: C:\work\demo
+plugins: cov-7.1.0, xdist-3.8.0, anyio-4.11.0, Faker-40.11.0, timeout-2.4.0, typeguard-4.4.4
+collected 10 items
+
+tests\test_fail.py .F..FEsx                                              [ 80%]
+tests\test_ok.py ..                                                      [100%]
+
+=================================== ERRORS ====================================
+_________________________ ERROR at setup of test_uses _________________________
+
+    @pytest.fixture
+    def broken():
+>       raise RuntimeError("database is locked")
+E       RuntimeError: database is locked
+
+tests\test_fail.py:20: RuntimeError
+================================== FAILURES ===================================
+__________________________________ test_bad ___________________________________
+
+    def test_bad():
+        print("captured line before the failure")
+>       assert add(1, 2) == 4
+E       assert 3 == 4
+E        +  where 3 = add(1, 2)
+
+tests\test_fail.py:9: AssertionError
+---------------------------- Captured stdout call -----------------------------
+captured line before the failure
+__________________________________ test_dict __________________________________
+
+    def test_dict():
+>       assert {"a": 1, "b": [1, 2, 3]} == {"a": 1, "b": [1, 2, 4]}
+E       AssertionError: assert {'a': 1, 'b': [1, 2, 3]} == {'a': 1, 'b': [1, 2, 4]}
+E         
+E         Omitting 1 identical items, use -vv to show
+E         Differing items:
+E         {'b': [1, 2, 3]} != {'b': [1, 2, 4]}
+E         
+E         Full diff:
+E           {
+E               'a': 1,
+E               'b': [
+E                   1,
+E                   2,
+E         -         4,
+E         ?         ^
+E         +         3,
+E         ?         ^
+E               ],
+E           }
+
+tests\test_fail.py:16: AssertionError
+=========================== short test summary info ===========================
+FAILED tests/test_fail.py::test_bad - assert 3 == 4
+ +  where 3 = add(1, 2)
+FAILED tests/test_fail.py::test_dict - AssertionError: assert {'a': 1, 'b': [1, 2, 3]} == {'a': 1, 'b': [1, 2, 4]}
+  
+  Omitting 1 identical items, use -vv to show
+  Differing items:
+  {'b': [1, 2, 3]} != {'b': [1, 2, 4]}
+  
+  Full diff:
+    {
+        'a': 1,
+        'b': [
+            1,
+            2,
+  -         4,
+  ?         ^
+  +         3,
+  ?         ^
+        ],
+    }
+ERROR tests/test_fail.py::test_uses - RuntimeError: database is locked
+========= 2 failed, 5 passed, 1 skipped, 1 xfailed, 1 error in 0.19s ==========

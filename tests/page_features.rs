@@ -1,0 +1,1151 @@
+//! `page` tabs, `--drag`, `--a11y` and `--network` in a real browser; skipped without a
+//! Chromium-family browser. Tests run one at a time, as in `page_session.rs`, and each ends
+//! by checking that no browser process and no profile is left (`Guard::finish`).
+use serde_json::Value;
+use std::{
+    fs,
+    io::{Read, Write},
+    net::{TcpListener, TcpStream},
+    path::{Path, PathBuf},
+    process::Command,
+    sync::{Arc, Mutex, MutexGuard},
+    time::{Duration, Instant, SystemTime},
+};
+use tempfile::{tempdir, TempDir};
+
+static SERIAL: Mutex<()> = Mutex::new(());
+
+/// A test's state, temp and fixture directories, and its session, closed on drop.
+struct Guard {
+    dir: TempDir,
+    name: String,
+    // Declared last: released only after `Drop` has closed the session and the dir is gone.
+    _serial: MutexGuard<'static, ()>,
+}
+
+impl Guard {
+    fn new(prefix: &str) -> Self {
+        let serial = SERIAL
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let dir = tempdir().unwrap();
+        for sub in ["state", "config", "temp"] {
+            fs::create_dir(dir.path().join(sub)).unwrap();
+        }
+        Self {
+            dir,
+            name: format!("{prefix}-{}", std::process::id()),
+            _serial: serial,
+        }
+    }
+
+    /// Exit code and stdout followed by stderr. State, config and temp profiles all stay
+    /// in the test's directory, and nothing is logged.
+    fn run(&self, args: &[&str]) -> (i32, String) {
+        for attempt in 0..2 {
+            let mut command = Command::new(assert_cmd::cargo::cargo_bin!("bykit"));
+            for (dir, names) in [
+                ("state", &["LOCALAPPDATA", "XDG_STATE_HOME"][..]),
+                ("config", &["APPDATA", "XDG_CONFIG_HOME"]),
+                ("temp", &["TEMP", "TMP", "TMPDIR"]),
+            ] {
+                for name in names {
+                    command.env(name, self.dir.path().join(dir));
+                }
+            }
+            let output = command
+                .current_dir(self.dir.path())
+                .env("BYKIT_STATS", "off")
+                .env_remove("BYKIT_SESSION_IDLE")
+                .args(args)
+                .output()
+                .unwrap();
+            let text = format!(
+                "{}{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+            if attempt == 1 || !text.contains("browser DevTools handshake failed") {
+                return (output.status.code().unwrap_or(-1), text);
+            }
+        }
+        unreachable!()
+    }
+
+    fn session(&self, args: &[&str]) -> (i32, String) {
+        self.run(&[&["page", "--session", &self.name], args].concat())
+    }
+
+    /// A session call that must succeed.
+    fn ok(&self, args: &[&str]) -> String {
+        let (code, text) = self.session(args);
+        assert_eq!(code, 0, "{args:?}: {text}");
+        text
+    }
+
+    fn write(&self, name: &str, html: &str) -> String {
+        let path = self.dir.path().join(name);
+        fs::write(&path, html).unwrap();
+        file_url(&path)
+    }
+
+    fn session_dir(&self) -> PathBuf {
+        self.dir
+            .path()
+            .join("state/bykit/sessions")
+            .join(&self.name)
+    }
+
+    fn state(&self) -> Value {
+        let text = fs::read_to_string(self.session_dir().join("session.json")).unwrap();
+        serde_json::from_str(&text).unwrap()
+    }
+
+    /// Set the idle clock back an hour, run the call, and check that it was restarted.
+    fn assert_restarts_idle_clock(&self, args: &[&str]) {
+        let lock = self.session_dir().join("lock");
+        fs::File::options()
+            .write(true)
+            .open(&lock)
+            .unwrap()
+            .set_modified(SystemTime::now() - Duration::from_secs(3600))
+            .unwrap();
+        let (_, text) = self.session(args);
+        let modified = fs::metadata(&lock).unwrap().modified().unwrap();
+        let age = modified.elapsed().unwrap_or_default();
+        assert!(age < Duration::from_secs(60), "{args:?}: {age:?} {text}");
+    }
+
+    /// Close the session, then wait until no process uses this test's directory and no
+    /// profile is left in it.
+    fn finish(&self) {
+        let (code, text) = self.session(&["--close"]);
+        assert_eq!(code, 0, "{text}");
+        let limit = Instant::now() + Duration::from_secs(15);
+        loop {
+            let processes = processes_with(self.dir.path());
+            let profiles: Vec<PathBuf> = fs::read_dir(self.dir.path().join("temp"))
+                .unwrap()
+                .map(|entry| entry.unwrap().path())
+                .filter(|path| path.join("Default").exists() || path.join("Local State").exists())
+                .chain([self.session_dir().join("profile")])
+                .filter(|path| path.exists())
+                .collect();
+            if processes.is_empty() && profiles.is_empty() {
+                return;
+            }
+            assert!(
+                Instant::now() < limit,
+                "left behind: {processes:?} {profiles:?}"
+            );
+            std::thread::sleep(Duration::from_millis(300));
+        }
+    }
+}
+
+impl Drop for Guard {
+    fn drop(&mut self) {
+        let _ = self.session(&["--close"]);
+    }
+}
+
+fn file_url(path: &Path) -> String {
+    let path = path.to_string_lossy().replace('\\', "/");
+    if path.starts_with('/') {
+        format!("file://{path}")
+    } else {
+        format!("file:///{path}")
+    }
+}
+
+fn fixture(name: &str) -> String {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/page");
+    file_url(&dir.join(name))
+}
+
+/// Processes whose command line mentions `needle` (the browser and its helpers).
+fn processes_with(needle: &Path) -> Vec<String> {
+    let needle = needle.to_string_lossy().into_owned();
+    let listing = if cfg!(windows) {
+        Command::new("powershell")
+            .args([
+                "-NoProfile",
+                "-Command",
+                "Get-CimInstance Win32_Process | ForEach-Object { \"$($_.ProcessId) $($_.CommandLine)\" }",
+            ])
+            .output()
+            .unwrap()
+    } else {
+        Command::new("ps")
+            .args(["-eo", "pid=,args="])
+            .output()
+            .unwrap()
+    };
+    String::from_utf8_lossy(&listing.stdout)
+        .lines()
+        .filter(|line| line.contains(&needle))
+        .map(|line| line.chars().take(160).collect())
+        .collect()
+}
+
+/// `false` (skip) without a browser, unless `BYKIT_REQUIRE_BROWSER` is set.
+fn browser_available(guard: &Guard) -> bool {
+    let probe = "file:///nonexistent-bykit-probe.html";
+    let (_, text) = guard.run(&["page", probe, "--timeout", "1"]);
+    let available = !text.contains("no Chromium-family browser found");
+    assert!(
+        available || std::env::var_os("BYKIT_REQUIRE_BROWSER").is_none(),
+        "BYKIT_REQUIRE_BROWSER is set but no Chromium-family browser was found"
+    );
+    if !available {
+        eprintln!("skipped: no Chromium-family browser");
+    }
+    available
+}
+
+fn header(text: &str) -> &str {
+    text.lines().next().unwrap_or_default()
+}
+
+/// The lines below the header line.
+fn body(text: &str) -> Vec<&str> {
+    text.lines().skip(1).collect()
+}
+
+const TWO: &str = "<!doctype html><title>Page NAME</title>
+<button id=go onclick=\"window.hits=(window.hits||0)+1;console.log('NAME hit',hits)\">go</button>
+<input id=q><p>text NAME</p>";
+
+#[test]
+fn tabs_keep_their_own_pages_console_and_input() {
+    let guard = Guard::new("two-tabs");
+    if !browser_available(&guard) {
+        return;
+    }
+    let one = guard.write("one.html", &TWO.replace("NAME", "one"));
+    let two = guard.write("two.html", &TWO.replace("NAME", "two"));
+    let session = format!(" · session {}", guard.name);
+
+    // Without tabs, the state file is the one older versions write.
+    let text = guard.ok(&[&one, "--click", "#go", "--eval", "hits"]);
+    assert!(
+        header(&text).ends_with(&format!("{session} (new)")),
+        "{text}"
+    );
+    let old = guard.state();
+    assert_eq!(
+        old.as_object().unwrap().keys().collect::<Vec<_>>(),
+        ["pid", "started", "target"]
+    );
+
+    // That file loads, and the named tab is added to it.
+    let text = guard.ok(&["--tab", "admin", &two, "--eval", "document.visibilityState"]);
+    assert!(
+        header(&text).starts_with("Page two · ")
+            && header(&text).ends_with(&format!("{session} · tab admin (new)")),
+        "{text}"
+    );
+    assert_eq!(body(&text), ["--- eval ---", "visible"]);
+    let state = guard.state();
+    for key in ["pid", "started", "target"] {
+        assert_eq!(state[key], old[key]);
+    }
+    assert_ne!(state["tabs"]["admin"], state["target"]);
+
+    // The default tab kept its page. Input reaches it although another tab was in front,
+    // and the console shows only its messages.
+    let text = guard.ok(&[
+        "--click",
+        "#go",
+        "--click",
+        "#q",
+        "--press",
+        "x",
+        "--console",
+        "--eval",
+        "[hits, document.querySelector('#q').value, document.visibilityState].join()",
+    ]);
+    assert!(header(&text).starts_with("Page one · "), "{text}");
+    assert!(header(&text).ends_with(&session), "{text}");
+    assert_eq!(
+        body(&text),
+        [
+            "--- console: 1 ---",
+            "log: one hit 2 (one.html:2)",
+            "--- eval ---",
+            "2,x,visible"
+        ]
+    );
+    let text = guard.ok(&["--tab", "admin", "--click", "#go", "--console"]);
+    assert!(
+        header(&text).ends_with(&format!("{session} · tab admin")),
+        "{text}"
+    );
+    assert_eq!(
+        body(&text),
+        ["--- console: 1 ---", "log: two hit 1 (two.html:2)"]
+    );
+    // `default` names the tab that calls without --tab use.
+    let text = guard.ok(&["--tab", "default", "--eval", "hits"]);
+    assert!(
+        header(&text).ends_with(&format!("{session} · tab default")),
+        "{text}"
+    );
+    assert_eq!(body(&text), ["--- eval ---", "2"]);
+
+    // A screenshot of the default tab after the other one was in front.
+    guard.ok(&["--tab", "admin"]);
+    let shot = ["shot", "--session", &guard.name, "--out", "s.png"];
+    let (code, text) = guard.run(&shot);
+    assert_eq!(code, 0, "{text}");
+
+    // Loading again reuses the tab.
+    let text = guard.ok(&["--tab", "admin", &one]);
+    assert!(header(&text).ends_with(" · tab admin"), "{text}");
+    assert_eq!(guard.state(), state);
+
+    // A relaunch starts over without named tabs.
+    guard.ok(&["--close"]);
+    let (code, text) = guard.session(&["--tab", "admin"]);
+    assert_eq!(code, 2, "{text}");
+    assert!(text.contains("has no page yet: give a URL"), "{text}");
+    let text = guard.ok(&["--tab", "admin", &two]);
+    assert!(
+        header(&text).ends_with(&format!("{session} (new) · tab admin (new)")),
+        "{text}"
+    );
+    let (code, text) = guard.session(&["--text"]);
+    assert_eq!(code, 2, "{text}");
+    assert!(text.contains("has no page yet: give a URL"), "{text}");
+    guard.finish();
+}
+
+#[test]
+fn the_only_unnamed_tab_is_adopted() {
+    let guard = Guard::new("popup");
+    if !browser_available(&guard) {
+        return;
+    }
+    let popup = guard.write("popup.html", &TWO.replace("NAME", "popup"));
+    let opener = guard.write(
+        "opener.html",
+        "<!doctype html><title>Opener</title>
+        <button id=open onclick=\"window.open('popup.html?token=SECRET#SECRET')\">open</button>",
+    );
+    guard.ok(&[&opener]);
+    let (code, text) = guard.session(&["--tab", "pop"]);
+    assert_eq!(code, 2, "{text}");
+    assert!(
+        text.contains("has no tab pop and no unnamed tab to adopt"),
+        "{text}"
+    );
+    assert!(guard.state().get("tabs").is_none());
+
+    // A real key press, which popup blockers accept.
+    let open = ["--click", "#nothing-here", "--timeout", "1"];
+    let (code, _) = guard.session(&open);
+    assert_eq!(code, 1);
+    let focus = "document.querySelector('#open').focus()";
+    guard.ok(&["--eval", focus]);
+    guard.ok(&["--press", "Enter"]);
+    let text = guard.ok(&["--tab", "pop", "--wait-for", "#go", "--text", "p"]);
+    assert!(header(&text).starts_with("Page popup · "), "{text}");
+    assert!(header(&text).ends_with(" · tab pop (adopted)"), "{text}");
+    assert_eq!(body(&text), ["--- text p ---", "text popup"]);
+    let text = guard.ok(&["--tab", "pop"]);
+    assert!(header(&text).ends_with(" · tab pop"), "{text}");
+
+    // With several candidates none is taken; a URL still opens a new tab.
+    guard.ok(&["--press", "Enter"]);
+    guard.ok(&["--press", "Enter"]);
+    let before = guard.state();
+    let (code, text) = guard.session(&["--tab", "other"]);
+    assert_eq!(code, 2, "{text}");
+    assert!(text.contains("which of 2 unnamed tabs to adopt"), "{text}");
+    assert_eq!(guard.state(), before);
+    let text = guard.ok(&["--tab", "other", &popup]);
+    assert!(header(&text).ends_with(" · tab other (new)"), "{text}");
+    let text = guard.ok(&["--tabs"]);
+    assert_eq!(
+        text.matches("(unnamed) · Page popup · ").count(),
+        2,
+        "{text}"
+    );
+    assert_eq!(text.matches("popup.html?token=…").count(), 3, "{text}");
+    assert!(!text.contains("SECRET"), "{text}");
+
+    // A tab that closed itself, as popups may, is forgotten.
+    let close = "setTimeout(() => window.close(), 100)";
+    guard.ok(&["--tab", "pop", "--eval", close]);
+    std::thread::sleep(Duration::from_millis(800));
+    assert_eq!(
+        guard.ok(&["--close-tab", "pop"]).trim(),
+        format!("tab pop of session {} was already closed", guard.name)
+    );
+    assert!(guard.state()["tabs"].get("pop").is_none());
+    assert!(guard.state()["tabs"].get("other").is_some());
+    guard.finish();
+}
+
+#[test]
+fn tabs_are_listed_and_closed() {
+    let guard = Guard::new("list");
+    // Nothing is started, or even created, for a session that is not running.
+    let not_running = format!("session {}: not running", guard.name);
+    for args in [&["--tabs"][..], &["--close-tab", "a"]] {
+        assert_eq!(guard.ok(args).trim(), not_running);
+    }
+    assert!(!guard.session_dir().exists());
+    fs::create_dir_all(guard.session_dir()).unwrap();
+    let state = guard.session_dir().join("session.json");
+    let other = format!(
+        r#"{{"pid":{},"started":1,"target":"T","tabs":{{"a":"A"}}}}"#,
+        std::process::id()
+    );
+    // A pid that some other process (this test) uses now.
+    fs::write(&state, &other).unwrap();
+    for args in [&["--tabs"][..], &["--close-tab", "a"]] {
+        assert_eq!(guard.ok(args).trim(), not_running);
+    }
+    assert_eq!(fs::read_to_string(&state).unwrap(), other);
+    assert!(!guard.session_dir().join("profile").exists());
+    fs::remove_file(&state).unwrap();
+
+    for name in ["", "a b", "../x", &"n".repeat(33)] {
+        for flag in ["--tab", "--close-tab"] {
+            let (code, text) = guard.session(&[flag, name]);
+            assert_eq!(code, 2, "{flag} {name}: {text}");
+            assert!(text.contains("invalid tab name"), "{text}");
+        }
+    }
+    let protected = "the default tab cannot be closed: use --close to end the session";
+    let (code, text) = guard.session(&["--close-tab", "default"]);
+    assert_eq!((code, text.contains(protected)), (2, true), "{text}");
+    if !browser_available(&guard) {
+        return;
+    }
+
+    // An untitled page: the browser itself would use its URL as the title.
+    let one = guard.write("one.html", &TWO.replace("NAME", "one"));
+    let untitled = guard.write("untitled.html", "<p>untitled");
+    let secret = format!("{untitled}?token=SECRET&SECRET#SECRET");
+    guard.ok(&[&one]);
+    guard.ok(&["--tab", "zed", &secret]);
+    guard.ok(&["--tab", "admin", &one]);
+    let expected = format!(
+        "session {}: 3 tabs\ndefault · Page one · {one}\nadmin · Page one · {one}\nzed · (no title) · {untitled}?token=…&…",
+        guard.name
+    );
+    assert_eq!(
+        guard
+            .ok(&["--tabs", "--all"])
+            .lines()
+            .skip(1)
+            .collect::<Vec<_>>()
+            .join("\n"),
+        expected
+    );
+    let json: Value = serde_json::from_str(&guard.ok(&["--tabs", "--json"])).unwrap();
+    assert_eq!(json["output"], expected);
+    guard.assert_restarts_idle_clock(&["--tabs"]);
+
+    let (code, text) = guard.session(&["--close-tab", "default"]);
+    assert_eq!((code, text.contains(protected)), (2, true), "{text}");
+    let (code, text) = guard.session(&["--close-tab", "nobody"]);
+    assert_eq!(code, 2, "{text}");
+    assert!(text.contains("has no tab nobody"), "{text}");
+    guard.assert_restarts_idle_clock(&["--close-tab", "nobody"]);
+
+    // A dialog blocks one tab. The others, the list and closing the tab still work.
+    let blocked = "setTimeout(() => alert('blocked'), 100)";
+    guard.ok(&["--tab", "admin", "--eval", blocked]);
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(guard.ok(&["--eval", "1"]).lines().last(), Some("1"));
+    assert!(guard.ok(&["--tabs"]).contains("\nadmin · Page one · "));
+    assert_eq!(
+        guard.ok(&["--close-tab", "admin"]).trim(),
+        format!("tab admin of session {} closed", guard.name)
+    );
+    assert!(guard.state()["tabs"].get("admin").is_none());
+    assert!(guard.state()["tabs"].get("zed").is_some());
+
+    // The last named tab: the state file is again the one older versions write.
+    guard.ok(&["--close-tab", "zed"]);
+    assert!(guard.state().get("tabs").is_none());
+    assert_eq!(
+        guard.ok(&["--tabs"]).trim(),
+        format!("session {}: 1 tab\ndefault · Page one · {one}", guard.name)
+    );
+    guard.finish();
+}
+
+/// `--tabs` and `--close-tab` keep the rules of other session calls: one call at a time,
+/// and only the recorded browser's own port is ever connected to.
+#[test]
+fn tab_management_respects_the_lock_and_port_ownership() {
+    let guard = Guard::new("owner");
+    if !browser_available(&guard) {
+        return;
+    }
+    let url = guard.write("one.html", &TWO.replace("NAME", "one"));
+    guard.ok(&[&url]);
+    let state = guard.state();
+    let calls = [&["--tabs"][..], &["--close-tab", "a"]];
+    let lock = fs::File::options()
+        .write(true)
+        .open(guard.session_dir().join("lock"))
+        .unwrap();
+    lock.lock().unwrap();
+    for call in calls {
+        let (code, text) = guard.session(&[call, &["--timeout", "1"]].concat());
+        assert_eq!(code, 1, "{text}");
+        assert!(text.contains("is busy"), "{text}");
+    }
+    drop(lock);
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let port_file = guard.session_dir().join("profile/DevToolsActivePort");
+    let own = fs::read_to_string(&port_file).unwrap();
+    let port = listener.local_addr().unwrap().port();
+    fs::write(&port_file, format!("{port}\n/devtools/browser/foreign\n")).unwrap();
+    for call in calls {
+        let (code, text) = guard.session(call);
+        assert_eq!(code, 1, "{text}");
+        assert!(
+            text.contains("does not answer: end it with --close"),
+            "{text}"
+        );
+    }
+    assert!(
+        matches!(listener.accept(), Err(e) if e.kind() == std::io::ErrorKind::WouldBlock),
+        "bykit connected to a port the session browser does not own"
+    );
+    // The browser was neither stopped nor replaced.
+    assert_eq!(guard.state(), state);
+    fs::write(&port_file, own).unwrap();
+    assert!(guard.ok(&["--tabs"]).contains("\ndefault · Page one · "));
+    guard.finish();
+}
+
+#[test]
+fn drags_move_things_with_real_input() {
+    let guard = Guard::new("drag");
+    if !browser_available(&guard) {
+        return;
+    }
+    let url = fixture("drag.html");
+    let log = "document.querySelector('#log').textContent";
+
+    // Native drag and drop, onto a target that moves when the drag starts. The mouse is
+    // released afterwards, so a click and a pointer drag in the same call work too.
+    let text = guard.ok(&[
+        &url, "--drag", "#card", "#zone", "--text", "#zone", "--eval", log,
+    ]);
+    assert!(
+        text.contains("--- text #zone ---\ngot payload-card"),
+        "{text}"
+    );
+    assert!(
+        text.contains(
+            "mousedown:card dragstart:card pointercancel:card drop:zone dragend:card mouseup:"
+        ),
+        "{text}"
+    );
+    // A drop the page does not accept ends the drag without a drop event.
+    let text = guard.ok(&[&url, "--drag", "#card", "#closed", "--eval", log]);
+    assert!(text.contains("dragend:card"), "{text}");
+    assert!(!text.contains("drop:"), "{text}");
+
+    // Pointer drag: trusted moves with the button held, released over the target. Two
+    // drags in a row keep their order, also with a native one in between.
+    let text = guard.ok(&[
+        &url, "--drag", "#handle", "#closed", "--drag", "#card", "#zone", "--drag", "#handle",
+        "#zone", "--eval",
+        "[document.querySelector('#handle').textContent, document.querySelector('#zone').textContent, Number(document.querySelector('#handle').dataset.moves) > 20].join()",
+    ]);
+    assert!(
+        text.ends_with("--- eval ---\nmoved to zone,got payload-card,true\n"),
+        "{text}"
+    );
+
+    // In a tab that was behind another one.
+    guard.ok(&["--tab", "other", &url]);
+    let text = guard.ok(&[&url, "--drag", "#card", "#zone", "--text", "#zone"]);
+    assert!(text.ends_with("got payload-card\n"), "{text}");
+
+    // Both far apart: a clear error, which the suggested larger viewport solves.
+    let (code, text) = guard.session(&[&url, "--drag", "#card", "#far"]);
+    assert_eq!(code, 1, "{text}");
+    assert!(
+        text.contains("--drag #card #far: both elements cannot be in the 1280×900 viewport at once (try a larger --size)"),
+        "{text}"
+    );
+    let text = guard.ok(&[
+        "--size",
+        "1280x5000",
+        "--drag",
+        "#card",
+        "#far",
+        "--eval",
+        log,
+    ]);
+    assert!(text.contains("dragend:card"), "{text}");
+    guard.finish();
+}
+
+#[test]
+fn drag_errors_leave_the_page_usable() {
+    let guard = Guard::new("drag-errors");
+    if !browser_available(&guard) {
+        return;
+    }
+    let url = fixture("drag.html");
+    for (from, to, code, message) in [
+        ("#card", "#absent", 1, "--drag #card #absent: no element matched #absent within 8s"),
+        ("#absent", "#card", 1, "--drag #absent #card: no element matched #absent within 8s"),
+        ("a[", "#absent", 2, "invalid --drag \"a[\""),
+        ("#absent", "b[", 2, "invalid --drag \"b[\""),
+        ("#covered", "#zone", 1, "--drag #covered #zone: another element covers #covered"),
+        ("#card", "#empty", 1, "--drag #card #empty: #empty matched an element with no size"),
+        // A dialog from the drop handler, and one that blocks the moves after the press.
+        ("#alert", "#zone", 1, "--drag #alert #zone: the page opened a dialog (alert); it was dismissed and the mouse released"),
+        ("#alert-down", "#zone", 1, "--drag #alert-down #zone: the page opened a dialog (confirm); it was dismissed and the mouse released"),
+    ] {
+        let start = Instant::now();
+        let (found, text) = guard.session(&[&url, "--drag", from, to, "--timeout", "8"]);
+        assert_eq!(found, code, "{text}");
+        assert!(text.contains(message), "{text}");
+        if !message.contains("within 8s") {
+            assert!(start.elapsed() < Duration::from_secs(8), "{from} {to}");
+        }
+        // The same page still answers, has no button down, and takes the next drag,
+        // which would do nothing if interception or the mouse were stuck.
+        let last = "document.querySelector('#log').textContent.split(' ').pop()";
+        let text = guard.ok(&["--eval", last, "--timeout", "8"]);
+        assert!(!text.contains("mousedown:"), "{from} {to}: {text}");
+        let text = guard.ok(&["--drag", "#card", "#zone", "--text", "#zone"]);
+        assert!(text.ends_with("got payload-card\n"), "{from} {to}: {text}");
+    }
+    guard.finish();
+}
+
+/// A native drag that starts but whose payload bykit never gets to read: a dialog or a slow
+/// handler is in the way. Left alone, it makes the tab ignore all later keys and drags.
+#[test]
+fn a_drag_that_fails_while_it_starts_does_not_block_the_tab() {
+    let guard = Guard::new("drag-start");
+    if !browser_available(&guard) {
+        return;
+    }
+    let url = fixture("drag.html");
+    let timed_out = "--drag #slow-start #zone: timed out after 5s during the drag";
+    for (query, from, message) in [
+        (
+            "",
+            "#alert-start",
+            "--drag #alert-start #zone: the page opened a dialog (alert); it was dismissed and the mouse released",
+        ),
+        // The handler ends while the cleanup runs, and long after the call.
+        ("?busy=5500", "#slow-start", timed_out),
+        ("?busy=10000", "#slow-start", timed_out),
+    ] {
+        guard.ok(&[&format!("{url}{query}"), "--timeout", "20"]);
+        let (code, text) = guard.session(&["--drag", from, "#zone", "--timeout", "5"]);
+        assert_eq!(code, 1, "{query}: {text}");
+        assert!(text.contains(message), "{query}: {text}");
+        // Wait for the handler.
+        guard.ok(&["--eval", "1", "--timeout", "30"]);
+        let last = "document.querySelector('#log').textContent.split(' ').pop()";
+        let text = guard.ok(&["--press", "k", "--eval", last]);
+        assert!(text.ends_with("\nkey:k\n"), "{from} {query}: {text}");
+        let text = guard.ok(&["--drag", "#card", "#zone", "--text", "#zone"]);
+        assert!(text.ends_with("got payload-card\n"), "{from} {query}: {text}");
+        let text = guard.ok(&["--press", "j", "--eval", last]);
+        assert!(text.ends_with("\nkey:j\n"), "{from} {query}: {text}");
+    }
+    guard.finish();
+}
+
+#[test]
+fn masked_text_never_shows_its_length() {
+    let guard = Guard::new("masks");
+    if !browser_available(&guard) {
+        return;
+    }
+    let mut html = "<!doctype html><title>Masks</title>".to_owned();
+    for (length, style) in [(4, "disc"), (5, "circle"), (6, "square")] {
+        let secret = "x".repeat(length);
+        html.push_str(&format!(
+            "<p style='-webkit-text-security: {style}'>{secret}</p>\
+             <div role=textbox aria-label=Box contenteditable=plaintext-only \
+             style='-webkit-text-security: {style}'>{secret}</div>\
+             <button style='-webkit-text-security: {style}'>{secret}</button>\
+             <input aria-label=Input value={secret} style='-webkit-text-security: {style}'>"
+        ));
+    }
+    let url = guard.write("masks.html", &html);
+    let text = guard.ok(&[&url, "--a11y"]);
+    let mut expected = vec!["--- a11y: 16 nodes ---", r#"RootWebArea "Masks""#];
+    for _ in 0..3 {
+        expected.extend([
+            "  paragraph",
+            r#"    StaticText "•••""#,
+            r#"  textbox "Box" value hidden"#,
+            r#"  button "•••""#,
+            r#"  textbox "Input" value hidden"#,
+        ]);
+    }
+    assert_eq!(body(&text), expected, "{text}");
+    guard.finish();
+}
+
+#[test]
+fn the_accessibility_tree_hides_passwords() {
+    let guard = Guard::new("a11y");
+    if !browser_available(&guard) {
+        return;
+    }
+    let url = fixture("form.html");
+    let (code, text) = guard.run(&["page", &url, "--a11y"]);
+    assert_eq!(code, 0, "{text}");
+    assert_eq!(
+        body(&text),
+        [
+            "--- a11y: 27 nodes ---",
+            r#"RootWebArea "Form""#,
+            "  main",
+            r#"    heading "Sign in" level=1"#,
+            r#"    form "Login""#,
+            "      LabelText",
+            r#"        StaticText "Email""#,
+            r#"        textbox "Email" value="a@b.c" required"#,
+            "      LabelText",
+            r#"        StaticText "Password""#,
+            r#"        textbox "Password" value hidden"#,
+            "      LabelText",
+            r#"        StaticText "Shown""#,
+            r#"        textbox "Shown" value hidden"#,
+            "      LabelText",
+            r#"        StaticText "Styled""#,
+            r#"        textbox "Styled" value hidden"#,
+            r#"      button "Odd" value hidden"#,
+            // The disabled role=none field: only its masked text is in the tree.
+            r#"      StaticText "•••""#,
+            "      LabelText",
+            r#"        checkbox "Remember •••" checked=true"#,
+            r#"        StaticText "Remember""#,
+            "        textbox value hidden",
+            r#"      button "Go" disabled expanded=false"#,
+            r#"    StaticText "loose text""#,
+            r#"    link "Next""#,
+            r#"    textbox "Closed" value hidden"#,
+            r#"    Iframe "Ad" (content not shown)"#,
+        ]
+    );
+    let (_, all) = guard.run(&["page", &url, "--a11y", "--all", "--json"]);
+    let json: Value = serde_json::from_str(&all).unwrap();
+    assert_eq!(json["output"], text.trim_end());
+    for output in [&text, &all] {
+        assert!(!output.contains("hunter2"), "{output}");
+    }
+
+    // After the actions, in a session, and only the element asked for.
+    let typed = "#password=hunter2-filled";
+    let text = guard.ok(&[
+        &url,
+        "--fill",
+        typed,
+        "--fill",
+        "#email=new@b.c",
+        "--click",
+        "#password",
+        "--a11y=#login",
+    ]);
+    assert!(
+        text.contains("--- a11y #login: 20 nodes ---\nform \"Login\"\n  LabelText\n"),
+        "{text}"
+    );
+    assert!(
+        text.contains(r#"textbox "Email" value="new@b.c" required"#),
+        "{text}"
+    );
+    assert!(
+        text.contains(r#"textbox "Password" value hidden focused"#),
+        "{text}"
+    );
+    assert!(
+        !text.contains("Sign in") && !text.contains("hunter2"),
+        "{text}"
+    );
+    // An element that is not in the tree itself, though what it holds is.
+    let text = guard.ok(&["--a11y=#wrapper"]);
+    assert_eq!(
+        body(&text),
+        [
+            "--- a11y #wrapper: 2 nodes ---",
+            r#"StaticText "loose text""#,
+            r#"link "Next""#
+        ]
+    );
+    for selector in ["--a11y=#gone", "--a11y=#outside"] {
+        let text = guard.ok(&[selector]);
+        assert!(
+            text.ends_with(": 0 nodes ---\n(nothing here is exposed to assistive technology)\n"),
+            "{text}"
+        );
+    }
+    let (code, text) = guard.session(&["--a11y=#absent"]);
+    assert_eq!(code, 2, "{text}");
+    assert!(
+        text.contains("--a11y: no element matches #absent"),
+        "{text}"
+    );
+    let (code, text) = guard.session(&["--a11y=a["]);
+    assert_eq!(code, 2, "{text}");
+    assert!(text.contains("invalid --a11y \"a[\""), "{text}");
+    guard.finish();
+}
+
+/// The reply for this page is more than the 16 MiB a websocket frame may hold by default.
+#[test]
+fn a_large_accessibility_tree_is_cut_with_a_count() {
+    let guard = Guard::new("a11y-large");
+    if !browser_available(&guard) {
+        return;
+    }
+    let url = format!("{}?buttons=20000", fixture("form.html"));
+    let text = guard.ok(&[&url, "--a11y", "--all", "--timeout", "90"]);
+    let lines: Vec<&str> = text.lines().collect();
+    assert_eq!(lines[2], "--- a11y: 20002 nodes ---");
+    assert_eq!(lines[4], r#"  button "only""#);
+    assert_eq!(lines.len(), 3 + 5_000 + 1);
+    assert_eq!(
+        lines.last(),
+        Some(&"(+15002 more nodes: narrow with --a11y=CSS)")
+    );
+    // The output pages like any other, and the hint works.
+    let text = guard.ok(&["--a11y", "--page", "2", "--timeout", "90"]);
+    assert!(
+        text.lines().last().unwrap().starts_with("page 2/"),
+        "{text}"
+    );
+    let text = guard.ok(&["--a11y=#first"]);
+    assert_eq!(
+        body(&text),
+        ["--- a11y #first: 1 nodes ---", r#"button "only""#]
+    );
+    guard.finish();
+}
+
+/// Serves `network.html`, sets a cookie, and keeps every request it got.
+struct Server {
+    host: String,
+    requests: Arc<Mutex<String>>,
+}
+
+impl Server {
+    fn start() -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let host = listener.local_addr().unwrap().to_string();
+        let requests = Arc::new(Mutex::new(String::new()));
+        let seen = requests.clone();
+        // Ends with the test process; connections are handled on their own threads.
+        std::thread::spawn(move || {
+            for stream in listener.incoming().flatten() {
+                let seen = seen.clone();
+                std::thread::spawn(move || serve(stream, &seen));
+            }
+        });
+        Self { host, requests }
+    }
+}
+
+fn serve(mut stream: TcpStream, seen: &Mutex<String>) {
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(10)));
+    let mut start = [0; 16];
+    if stream.peek(&mut start).is_ok() && start.starts_with(b"GET /socket") {
+        if let Ok(mut socket) = tungstenite::accept(stream) {
+            let _ = socket.send(tungstenite::Message::text("FRAME-SECRET"));
+            while socket.read().is_ok() {}
+        }
+        return;
+    }
+    let mut request = Vec::new();
+    let mut chunk = [0; 4096];
+    // Enough for these small requests: read until the head and its body are complete.
+    loop {
+        let text = String::from_utf8_lossy(&request).into_owned();
+        if let Some((head, body)) = text.split_once("\r\n\r\n") {
+            let length = head
+                .lines()
+                .find_map(|line| {
+                    line.to_ascii_lowercase()
+                        .strip_prefix("content-length:")
+                        .and_then(|n| n.trim().parse().ok())
+                })
+                .unwrap_or(0);
+            if body.len() >= length {
+                break;
+            }
+        }
+        match stream.read(&mut chunk) {
+            Ok(read) if read > 0 => request.extend_from_slice(&chunk[..read]),
+            _ => return,
+        }
+    }
+    let request = String::from_utf8_lossy(&request).into_owned();
+    seen.lock().unwrap().push_str(&request);
+    let path = request.split(' ').nth(1).unwrap_or_default();
+    let path = path.split('?').next().unwrap_or_default();
+    let (status, extra, body) = match path {
+        "/page" => (
+            "200 OK",
+            "Content-Type: text/html\r\nSet-Cookie: sid=COOKIE-SECRET\r\n",
+            include_str!("fixtures/page/network.html"),
+        ),
+        "/redirect" => (
+            "302 Found",
+            "Location: /pixel?key=QUERY-SECRET#FRAGMENT-SECRET\r\n",
+            "",
+        ),
+        "/missing.css" => ("404 REASON-SECRET", "X-Key: HEADER-SECRET\r\n", "gone"),
+        "/refused" => ("403 REASON-SECRET", "", ""),
+        "/empty" => (
+            "200 OK",
+            "Content-Type: text/html\r\n",
+            "<title>Empty</title>",
+        ),
+        path if path.starts_with("/hang") => {
+            // Until the browser gives up on it.
+            let _ = stream.set_read_timeout(None);
+            let _ = stream.read(&mut chunk);
+            return;
+        }
+        _ => ("200 OK", "Content-Type: text/plain\r\n", "fine"),
+    };
+    let _ = write!(
+        stream,
+        "HTTP/1.1 {status}\r\n{extra}Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    );
+}
+
+/// Lines of the network section, without the header line.
+fn network_rows(text: &str) -> Vec<&str> {
+    text.lines()
+        .skip_while(|line| !line.starts_with("--- network: "))
+        .skip(1)
+        .take_while(|line| !line.starts_with("---"))
+        .collect()
+}
+
+#[test]
+fn network_output_holds_no_secrets() {
+    let guard = Guard::new("network");
+    if !browser_available(&guard) {
+        return;
+    }
+    let server = Server::start();
+    let host = &server.host;
+    let url = format!(
+        "http://user:USERINFO-SECRET@{host}/page?token=QUERY-SECRET&QUERY-SECRET#FRAGMENT-SECRET"
+    );
+    let mut outputs = Vec::new();
+    // A first call stores the cookie, so the second one sends it. Its URL differs: a tab
+    // that is already at a URL with a fragment does not load it again.
+    let other = url.replace("/page?", "/page?first&");
+    let (code, first) = guard.session(&[&other, "--network", "--wait-for", ".done"]);
+    assert_eq!(code, 0, "{first}");
+    let (code, text) = guard.session(&[
+        &url,
+        "--network",
+        "--console",
+        "--wait-for",
+        ".done",
+        "--wait",
+        "300",
+        "--all",
+    ]);
+    assert_eq!(code, 0, "{text}");
+    let shown = format!("http://{host}/page?token=…&…");
+    assert!(
+        text.lines()
+            .nth(1)
+            .unwrap()
+            .starts_with(&format!("At {shown} · {shown} · 1280×900 · session ")),
+        "{text}"
+    );
+    let rows = network_rows(&text);
+    assert!(
+        rows[0].starts_with(&format!(
+            "GET 404 http://{host}/missing.css?key=… · Stylesheet · "
+        )),
+        "{text}"
+    );
+    let failed = rows
+        .iter()
+        .take_while(|row| !row.starts_with("GET 200 ") && !row.starts_with("GET 302 "))
+        .count();
+    assert_eq!(failed, 4, "{text}");
+    let section = format!("--- network: {} requests, 4 failed ---", rows.len());
+    assert!(text.contains(&section), "{text}");
+    for (index, start) in [
+        (
+            1,
+            "GET net::ERR_UNSAFE_PORT http://localhost:1/?key=… · Fetch · - · ".to_owned(),
+        ),
+        (
+            2,
+            format!("GET 403 ws://{host}/refused?token=… · WebSocket · - · "),
+        ),
+        (
+            3,
+            format!("GET canceled http://{host}/hang-aborted · Fetch · - · "),
+        ),
+        (4, format!("GET 200 {shown} · Document · ")),
+    ] {
+        assert!(rows[index].starts_with(&start), "{start}: {text}");
+    }
+    for start in [
+        format!("GET 302 http://{host}/redirect?key=… · Image · "),
+        format!("GET 200 http://{host}/pixel?key=… · Image · "),
+        format!("GET pending http://{host}/hang?key=… · Fetch · - · -"),
+        format!("POST 200 http://{host}/api?token=…&… · Fetch · "),
+        format!("GET 200 http://{host}/login · XHR · "),
+        "GET 200 data:text/plain (11 B) · Other · ".to_owned(),
+        "GET 200 blob:… · Fetch · ".to_owned(),
+        format!("GET 101 ws://{host}/socket?token=… · WebSocket · - · "),
+    ] {
+        assert_eq!(
+            rows.iter().filter(|row| row.starts_with(&start)).count(),
+            1,
+            "{start}: {text}"
+        );
+    }
+    assert!(!text.contains("favicon"), "{text}");
+    // Console messages and their locations go through the same redaction, and the
+    // server's own words for a status are left out.
+    assert!(
+        text.contains("responded with a status of 404 (missing.css?key=…)"),
+        "{text}"
+    );
+    assert!(
+        text.contains(&format!(
+            "log: log {shown} http://{host}/x (page?token=…&…:"
+        )),
+        "{text}"
+    );
+    assert!(text.contains("error: relative /api?token=…"), "{text}");
+    assert!(
+        text.contains(&format!(
+            "warning: forms http://{host}/x http://{host}/x wss://{host}/x //{host}/x \
+             http://… http://{host}/x ("
+        )),
+        "{text}"
+    );
+    assert!(
+        text.contains(&format!("exception: Error: late {shown}")),
+        "{text}"
+    );
+    // The secrets really were in the traffic.
+    let traffic = server.requests.lock().unwrap().clone();
+    for sent in [
+        "COOKIE-SECRET",
+        "Bearer HEADER-SECRET",
+        "BODY-SECRET",
+        "QUERY-SECRET",
+    ] {
+        assert!(traffic.contains(sent), "{sent} was never sent: {traffic}");
+    }
+    outputs.extend([first, text]);
+
+    let json = [
+        "page",
+        &url,
+        "--network",
+        "--console",
+        "--wait-for",
+        ".done",
+        "--json",
+        "--all",
+    ];
+    let (code, text) = guard.run(&json);
+    assert_eq!(code, 0, "{text}");
+    let parsed: Value = serde_json::from_str(&text).unwrap();
+    let output = parsed["output"].as_str().unwrap();
+    assert!(network_rows(output)[0].starts_with("GET 404 "), "{output}");
+    outputs.push(text);
+
+    // Errors: a load that fails, one that never ends, and scripts that quote the URL.
+    let dead = "http://user:USERINFO-SECRET@127.0.0.1:1/a?key=QUERY SECRET#FRAGMENT SECRET";
+    let broken = "http://user:USERINFO/SECRET@127.0.0.1/";
+    let hang = format!("http://{host}/hang?key=QUERY-SECRET#FRAGMENT-SECRET");
+    let quote = "throw new Error('at ' + location.href)";
+    for (args, code, message) in [
+        (
+            &[dead, "--network"][..],
+            1,
+            "cannot load http://127.0.0.1:1/a?key=…: net::ERR_UNSAFE_PORT",
+        ),
+        (&[broken, "--network"], 1, "Cannot navigate to invalid URL"),
+        (
+            &[&hang, "--network", "--timeout", "8"],
+            1,
+            "timed out after 8s",
+        ),
+        (
+            &[&url, "--network", "--eval", quote],
+            1,
+            "page script failed: Error: at http://",
+        ),
+    ] {
+        for json in [false, true] {
+            let mut all = [&["page"], args].concat();
+            all.extend(json.then_some("--json"));
+            let (found, text) = guard.run(&all);
+            assert_eq!(found, code, "{text}");
+            assert!(text.contains(message), "{text}");
+            outputs.push(text);
+        }
+    }
+    for output in &outputs {
+        assert!(!output.contains("SECRET"), "{output}");
+    }
+    guard.finish();
+}
+
+#[test]
+fn network_covers_only_the_current_call() {
+    let guard = Guard::new("network-call");
+    if !browser_available(&guard) {
+        return;
+    }
+    let server = Server::start();
+    let host = &server.host;
+    guard.ok(&[&format!("http://{host}/empty")]);
+    let get = |path: &str| format!("fetch('{path}?id=1').then(r => r.text())");
+    guard.ok(&["--eval", "void fetch('/hang-earlier').catch(() => {})"]);
+    guard.ok(&["--eval", &get("/first")]);
+    let text = guard.ok(&["--eval", &get("/second"), "--network"]);
+    let rows = network_rows(&text);
+    assert_eq!(rows.len(), 1, "{text}");
+    assert!(
+        rows[0].starts_with(&format!("GET 200 http://{host}/second?id=… · Fetch · ")),
+        "{text}"
+    );
+    // The section comes before the script result, and no page text is added.
+    let lines = body(&text);
+    assert_eq!(lines[0], "--- network: 1 requests, 0 failed ---");
+    assert_eq!(lines[2..], ["--- eval ---", "fine"]);
+    // Loading a page ends the hanging request of the old one; it is not listed.
+    let text = guard.ok(&[&format!("http://{host}/empty"), "--network"]);
+    assert_eq!(body(&text)[0], "--- network: 1 requests, 0 failed ---");
+    assert!(
+        network_rows(&text)[0].contains("/empty · Document · "),
+        "{text}"
+    );
+    let text = guard.ok(&["--network"]);
+    assert_eq!(body(&text), ["--- network: 0 requests, 0 failed ---"]);
+    guard.finish();
+}

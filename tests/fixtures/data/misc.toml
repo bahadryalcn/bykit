@@ -1,0 +1,37 @@
+title = "TOML örneği 😀"
+created = 1979-05-27T07:32:00-08:00
+day = 1979-05-27 # a date
+at = 07:32:00
+mask = 0xFF_FF
+ratio = 1_000.5
+huge = 1e100
+limit = inf
+odd = nan
+matrix = [[1, 2], [3, 4,]]
+mixed = [ 1, "two", 3.0, { x = 1, y = { z = true } } ]
+dates = [1979-05-27, 1979-05-28]
+lines = [
+  1, 2,
+  3 ]
+raw = '''
+C:\path
+'''
+point = { x.a = 1, x.b = 2, y = 3 }
+fruit.apple.color = "red"
+between = true
+fruit.apple.size = 2
+fruit.pear = "green"
+
+[ servers . "alpha one" ]
+ip = "10.0.0.1"
+
+[servers.beta]
+ip = "10.0.0.2"
+
+[a.b.c]
+only = 1
+
+[deep]
+apple.color = 1
+[deep.apple.taste]
+sweet = true

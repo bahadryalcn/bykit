@@ -1,0 +1,35 @@
+
+> demo@1.0.0 vt
+> vitest run vitest/fail.test.mjs
+
+
+ RUN  v4.1.12 C:/work/js
+
+ ❯ vitest/fail.test.mjs (1 test | 1 failed) 6ms
+   × adds wrong 5ms
+
+⎯⎯⎯⎯⎯⎯⎯ Failed Tests 1 ⎯⎯⎯⎯⎯⎯⎯
+
+ FAIL  vitest/fail.test.mjs > adds wrong
+AssertionError: expected 2 to be 3 // Object.is equality
+
+- Expected
++ Received
+
+- 3
++ 2
+
+ ❯ vitest/fail.test.mjs:2:42
+      1| import { test, expect } from 'vitest';
+      2| test('adds wrong', () => { expect(1 + 1).toBe(3); });
+       |                                          ^
+      3|
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[1/1]⎯
+
+
+ Test Files  1 failed (1)
+      Tests  1 failed (1)
+   Start at  02:16:14
+   Duration  256ms (transform 23ms, setup 0ms, import 42ms, tests 6ms, environment 0ms)
+

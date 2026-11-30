@@ -5,6 +5,8 @@ use std::net::TcpListener;
 
 fn lookup(port: u16) -> String {
     let output = cargo_bin_cmd!("bykit")
+        // Keep test calls out of the real stats log.
+        .env("BYKIT_STATS", "off")
         .args(["port", &port.to_string()])
         .output()
         .unwrap();

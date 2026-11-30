@@ -19,6 +19,9 @@ fn bykit(state: &Path) -> Command {
     command
         .env("LOCALAPPDATA", state)
         .env("XDG_STATE_HOME", state)
+        .env("APPDATA", state.join("config"))
+        .env("XDG_CONFIG_HOME", state.join("config"))
+        .env("BYKIT_STATS", "off")
         .env_remove("BYKIT_SESSION_IDLE");
     command
 }
@@ -745,7 +748,15 @@ fn a_session_killed_with_the_callers_job_relaunches() {
     let mut env: Vec<u16> = Vec::new();
     for (key, value) in std::env::vars_os() {
         let upper = key.to_string_lossy().to_ascii_uppercase();
-        if ["LOCALAPPDATA", "XDG_STATE_HOME", "BYKIT_SESSION_IDLE"].contains(&upper.as_str()) {
+        let replaced = [
+            "LOCALAPPDATA",
+            "XDG_STATE_HOME",
+            "APPDATA",
+            "XDG_CONFIG_HOME",
+            "BYKIT_STATS",
+            "BYKIT_SESSION_IDLE",
+        ];
+        if replaced.contains(&upper.as_str()) {
             continue;
         }
         env.extend(key.encode_wide());
@@ -753,8 +764,12 @@ fn a_session_killed_with_the_callers_job_relaunches() {
         env.extend(value.encode_wide());
         env.push(0);
     }
-    env.extend(std::ffi::OsStr::new("LOCALAPPDATA=").encode_wide());
-    env.extend(guard.state().as_os_str().encode_wide());
+    for name in ["LOCALAPPDATA=", "APPDATA="] {
+        env.extend(std::ffi::OsStr::new(name).encode_wide());
+        env.extend(guard.state().as_os_str().encode_wide());
+        env.push(0);
+    }
+    env.extend(std::ffi::OsStr::new("BYKIT_STATS=off").encode_wide());
     env.extend([0, 0]);
     // SAFETY: Win32 calls on handles this test creates and closes; the structs are plain
     // data zeroed before use; the command line and environment are NUL-terminated buffers

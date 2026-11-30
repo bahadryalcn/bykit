@@ -1,0 +1,30 @@
+============================= test session starts =============================
+platform win32 -- Python 3.12.10, pytest-9.0.0, pluggy-1.6.0
+rootdir: C:\work\demo
+plugins: cov-7.1.0, xdist-3.8.0, anyio-4.11.0, Faker-40.11.0, timeout-2.4.0, typeguard-4.4.4
+collected 10 items
+
+tests\test_fail.py .F..FEsx                                              [ 80%]
+tests\test_ok.py ..                                                      [100%]
+
+=================================== ERRORS ====================================
+_________________________ ERROR at setup of test_uses _________________________
+E   RuntimeError: database is locked
+================================== FAILURES ===================================
+E   assert 3 == 4
+     +  where 3 = add(1, 2)
+---------------------------- Captured stdout call -----------------------------
+captured line before the failure
+C:\work\demo\tests\test_fail.py:9: assert 3 == 4
+E   AssertionError: assert {'a': 1, 'b': [1, 2, 3]} == {'a': 1, 'b': [1, 2, 4]}
+      
+      Omitting 1 identical items, use -vv to show
+      Differing items:
+      {'b': [1, 2, 3]} != {'b': [1, 2, 4]}
+      Use -v to get more diff
+C:\work\demo\tests\test_fail.py:16: AssertionError: assert {'a': 1, 'b': [1, 2, 3]} == {'a': 1, 'b': [1, 2, 4]}
+=========================== short test summary info ===========================
+FAILED tests/test_fail.py::test_bad - assert 3 == 4
+FAILED tests/test_fail.py::test_dict - AssertionError: assert {'a': 1, 'b': [...
+ERROR tests/test_fail.py::test_uses - RuntimeError: database is locked
+========= 2 failed, 5 passed, 1 skipped, 1 xfailed, 1 error in 0.10s ==========

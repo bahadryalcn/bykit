@@ -1,0 +1,15 @@
+
+> demo@1.0.0 ny
+> yarn run test:pass
+
+yarn run v1.22.22
+$ jest jest/pass.test.js
+PASS jest/pass.test.js
+  √ adds (1 ms)
+
+Test Suites: 1 passed, 1 total
+Tests:       1 passed, 1 total
+Snapshots:   0 total
+Time:        0.281 s, estimated 1 s
+Ran all test suites matching jest/pass.test.js.
+Done in 0.71s.

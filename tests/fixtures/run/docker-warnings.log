@@ -1,0 +1,40 @@
+#0 building with "bykit-p4" instance using docker-container driver
+
+#1 [internal] load build definition from Dockerfile
+#1 transferring dockerfile: 109B 0.0s done
+#1 WARN: ConsistentInstructionCasing: Command 'from' should match the case of the command majority (uppercase) (line 1)
+#1 DONE 0.1s
+
+#2 [internal] load metadata for docker.io/library/alpine:latest
+#2 DONE 0.3s
+
+#3 [internal] load .dockerignore
+#3 transferring context: 2B done
+#3 DONE 0.0s
+
+#4 [1/2] FROM docker.io/library/alpine:latest@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf
+#4 resolve docker.io/library/alpine:latest@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf 0.0s done
+#4 DONE 0.0s
+
+#5 [2/2] WORKDIR app
+#5 CACHED
+
+#6 exporting to docker image format
+#6 exporting layers done
+#6 exporting manifest sha256:dd2731b0b8a7a080c33348150588f62fd017036e84c231be7b64be70ce2e248d 0.0s done
+#6 exporting config sha256:0436d0316bc626817d1dc7204741565103f453c313a5dcb9232341501218429a
+#6 exporting config sha256:0436d0316bc626817d1dc7204741565103f453c313a5dcb9232341501218429a 0.0s done
+#6 sending tarball
+#6 sending tarball 0.1s done
+#6 DONE 0.2s
+
+#7 importing to docker
+#7 DONE 0.0s
+
+ [33m4 warnings found (use docker --debug to expand):
+[0m - ConsistentInstructionCasing: Command 'from' should match the case of the command majority (uppercase) (line 1)
+ - SecretsUsedInArgOrEnv: Do not use ARG or ENV instructions for sensitive data (ENV "SECRET_TOKEN") (line 2)
+ - WorkdirRelativePath: Relative workdir "app" can have unexpected results if the base image changes (line 3)
+ - JSONArgsRecommended: JSON arguments recommended for CMD to prevent unintended behavior related to OS signals (line 4)
+
+View build details: docker-desktop://dashboard/build/bykit-p4/bykit-p40/luzqfugnhb89q3fav1zf7qkw5

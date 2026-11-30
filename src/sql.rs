@@ -119,7 +119,9 @@ impl Database {
         }
         // SAFETY: valid prepared statement.
         if unsafe { ffi::sqlite3_stmt_readonly(statement) } == 0 {
-            return Err(input("read-only: the statement could change the database"));
+            return Err(input(
+                "read-only: the statement could change the database (bykit sql never writes)",
+            ));
         }
         Ok(prepared)
     }
@@ -195,6 +197,79 @@ fn quoted(name: &str) -> String {
     format!("\"{}\"", name.replace('"', "\"\""))
 }
 
+/// `names` joined with `, `, at most `cap` of them, then `(+N more)`.
+fn capped(names: &[String], cap: usize) -> String {
+    let mut text = names
+        .iter()
+        .take(cap)
+        .cloned()
+        .collect::<Vec<_>>()
+        .join(", ");
+    if names.len() > cap {
+        text += &format!(" (+{} more)", names.len() - cap);
+    }
+    text
+}
+
+impl Database {
+    fn tables(&self) -> Result<Vec<String>> {
+        let (_, rows) = self.rows(
+            "SELECT name FROM sqlite_schema WHERE type IN ('table', 'view') AND name NOT LIKE 'sqlite_%' ORDER BY name",
+            CELL_CHARS,
+        )?;
+        Ok(rows.into_iter().map(|mut row| row.swap_remove(0)).collect())
+    }
+
+    fn columns(&self, table: &str) -> Result<Vec<String>> {
+        let (_, rows) = self.rows(
+            &format!(
+                "SELECT name FROM pragma_table_info('{}')",
+                table.replace('\'', "''")
+            ),
+            CELL_CHARS,
+        )?;
+        Ok(rows.into_iter().map(|mut row| row.swap_remove(0)).collect())
+    }
+
+    /// `message` with what would have worked: the tables for a missing table, the columns
+    /// of the queried tables for a missing column. Lookups that fail add nothing.
+    fn explain(&self, query: &str, message: String) -> String {
+        if message.starts_with("no such table") {
+            return match self.tables() {
+                Ok(tables) if tables.is_empty() => format!("{message}; the database has no tables"),
+                Ok(tables) => format!("{message}; tables: {}", capped(&tables, 12)),
+                Err(_) => message,
+            };
+        }
+        if !message.starts_with("no such column") {
+            return message;
+        }
+        let pattern = regex::Regex::new(
+            r#"(?i)\b(?:from|join)\s+(?:(?:\w+|"[^"]+")\.)?(\w+|"[^"]+"|`[^`]+`|\[[^\]]+\])"#,
+        )
+        .expect("constant regex");
+        let mut seen = Vec::new();
+        let mut parts = Vec::new();
+        for capture in pattern.captures_iter(query) {
+            let name = capture[1].trim_matches(['"', '`', '[', ']']).to_owned();
+            if seen.contains(&name) {
+                continue;
+            }
+            seen.push(name.clone());
+            if let Ok(columns) = self.columns(&name) {
+                if !columns.is_empty() {
+                    parts.push(format!("{name}: {}", capped(&columns, 30)));
+                }
+            }
+        }
+        if parts.is_empty() {
+            format!("{message}; see --schema")
+        } else {
+            format!("{message}; columns of {}", parts.join("; "))
+        }
+    }
+}
+
 /// No query lists tables and views with row counts; `schema` prints CREATE statements
 /// (all, or the one named by `query`); otherwise `query` runs read-only.
 pub fn run(path: &Path, query: Option<&str>, schema: bool) -> Result<String> {
@@ -209,7 +284,11 @@ pub fn run(path: &Path, query: Option<&str>, schema: bool) -> Result<String> {
             usize::MAX,
         )?;
         if rows.is_empty() {
-            return Err(input("no such table"));
+            let message = match query {
+                Some(name) => format!("no such table: {name}"),
+                None => "no such table".to_owned(),
+            };
+            return Err(input(database.explain("", message)));
         }
         return Ok(rows
             .into_iter()
@@ -243,7 +322,10 @@ pub fn run(path: &Path, query: Option<&str>, schema: bool) -> Result<String> {
         }
         return Ok(lines.join("\n"));
     };
-    let (names, rows) = database.rows(query, CELL_CHARS)?;
+    let (names, rows) = database.rows(query, CELL_CHARS).map_err(|error| Error {
+        message: database.explain(query, error.message),
+        ..error
+    })?;
     let mut lines = vec![names.join(" | ")];
     lines.extend(rows.iter().map(|row| row.join(" | ")));
     lines.push(rows_label(rows.len()));

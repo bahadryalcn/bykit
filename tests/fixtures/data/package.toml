@@ -1,0 +1,53 @@
+# Workspace package — örnek
+cargo-features = ["edition2024"]
+
+[package]
+name = "demo" # crate name
+version = "0.1.0"
+authors = [
+  # Maintainers
+  "Ayşe <ayse@example.com>", # lead
+  "Bob #2 <bob@example.com>",
+  "Carol <carol@example.com>" # last, no comma
+]
+description = """
+A demo crate.
+It "does" nothing.
+"""
+license = 'MIT OR Apache-2.0'
+metadata.docs.all-features = true
+metadata.docs.targets = ["a", "b"]
+metadata.wix = {}
+
+[dependencies]
+serde = { version = "1", features = ["derive", "rc"] } # json
+regex = "1.10"
+  indented = "0.1" # odd indent
+
+# Only for Unix
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.60", default-features = false }
+
+[features]
+
+[[bin]]
+name = "one"
+path = 'src\bin\one.rs'
+
+# The second binary
+[[bin]]
+name = "two"
+
+[[bin]]
+name = "three"
+[bin.extra]
+key = 1
+
+[profile.release]
+lto = true
+opt-level = 3
+# codegen-units = 1
+# end of file

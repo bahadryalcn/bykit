@@ -1,0 +1,17 @@
+"settings.title": "Ayarlar" # başlık
+'Copy link.': 'Bağlantıyı kopyala'
+greeting: Merhaba dünya 😀
+multi: "bir
+  iki" # two lines
+plain: one
+  two three
+nested:
+    deep:
+        a: 1
+        b: [1, {x: ~, y: "z"}, three]
+list:
+- - 1
+  - 2
+-   key: v
+    other: w
+- last

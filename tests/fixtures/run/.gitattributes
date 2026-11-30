@@ -1,0 +1,2 @@
+# Recorded logs: keep every byte, including the CRLF lines tools print on Windows.
+*.log -text

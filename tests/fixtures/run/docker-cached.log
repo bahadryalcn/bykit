@@ -1,0 +1,44 @@
+#0 building with "bykit-p4" instance using docker-container driver
+
+#1 [internal] load build definition from Dockerfile
+#1 DONE 0.0s
+
+#1 [internal] load build definition from Dockerfile
+#1 transferring dockerfile: 110B done
+#1 DONE 0.0s
+
+#2 [internal] load metadata for docker.io/library/alpine:latest
+#2 DONE 0.3s
+
+#3 [internal] load .dockerignore
+#3 transferring context: 2B 0.0s done
+#3 DONE 0.0s
+
+#4 [1/4] FROM docker.io/library/alpine:latest@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf
+#4 resolve docker.io/library/alpine:latest@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf 0.0s done
+#4 DONE 0.0s
+
+#5 [internal] load build context
+#5 transferring context: 26B done
+#5 DONE 0.0s
+
+#6 [2/4] WORKDIR /app
+#6 CACHED
+
+#7 [3/4] COPY a.txt .
+#7 CACHED
+
+#8 [4/4] RUN cat a.txt && echo built
+#8 CACHED
+
+#9 importing to docker
+#9 DONE 0.0s
+
+#10 exporting to docker image format
+#10 exporting layers done
+#10 exporting manifest sha256:e7961d15afdad4c693b9d4a9099e4ee41be0d950c8acee7790410c221a1fd870 done
+#10 exporting config sha256:b7774a2be13a962babfc5309c79f1d7c8f3271cc4bdaaef48a1c8263951097d1 done
+#10 sending tarball 0.1s done
+#10 DONE 0.1s
+
+View build details: docker-desktop://dashboard/build/bykit-p4/bykit-p40/ko2yaxxrqkhlarrgv8wo2btf0

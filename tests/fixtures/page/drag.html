@@ -1,0 +1,60 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Drag</title>
+<style>
+  .box { width: 120px; height: 60px; margin: 20px; background: #ddd; user-select: none; }
+  #stack { position: relative; width: 120px; }
+  #cover { position: absolute; inset: 0; background: #fff; }
+  #far { margin-top: 3000px; }
+</style>
+<div class="box" id="card" draggable="true">card</div>
+<div class="box" id="zone">zone</div>
+<div class="box" id="closed">closed</div>
+<div class="box" id="handle">handle</div>
+<div class="box" id="alert" draggable="true">alert</div>
+<div class="box" id="alert-down">alert down</div>
+<div class="box" id="alert-start" draggable="true">alert start</div>
+<div class="box" id="slow-start" draggable="true">slow start</div>
+<div id="stack"><div class="box" id="covered">covered</div><div id="cover"></div></div>
+<div id="empty"></div>
+<div class="box" id="far">far</div>
+<p id="log"></p>
+<script>
+  const $ = id => document.getElementById(id);
+  const seen = [];
+  const note = text => { if (seen.at(-1) !== text) seen.push(text); $('log').textContent = seen.join(' '); };
+  for (const type of ['dragstart', 'drop', 'dragend', 'pointercancel', 'mousedown', 'mouseup'])
+    addEventListener(type, e => note(type + ':' + (e.target.id || e.target.nodeName)), true);
+  addEventListener('keydown', e => note('key:' + e.key));
+  for (const id of ['card', 'alert'])
+    $(id).addEventListener('dragstart', e => e.dataTransfer.setData('text/plain', 'payload-' + id));
+  // Like many boards: the target moves as soon as a drag starts.
+  $('card').addEventListener('dragstart', () => setTimeout(() => { $('zone').style.marginTop = '90px'; }));
+  $('card').addEventListener('dragend', () => { $('zone').style.marginTop = ''; });
+  $('zone').addEventListener('dragover', e => e.preventDefault());
+  $('zone').addEventListener('drop', e => {
+    e.preventDefault();
+    const text = e.dataTransfer.getData('text/plain');
+    $('zone').textContent = 'got ' + text;
+    if (text === 'payload-alert') alert('dropped');
+  });
+  $('alert-start').addEventListener('dragstart', () => alert('started'));
+  // Busy for longer than the drag's timeout and cleanup, unless ?busy= says otherwise.
+  const busy = Number(new URLSearchParams(location.search).get('busy') || 5000);
+  $('slow-start').addEventListener('dragstart', e => {
+    e.dataTransfer.setData('text/plain', 'payload-slow-start');
+    for (const end = Date.now() + busy; Date.now() < end;);
+  });
+  let held = false;
+  $('handle').addEventListener('pointerdown', e => { held = true; $('handle').setPointerCapture(e.pointerId); });
+  $('handle').addEventListener('pointermove', e => {
+    if (held && e.isTrusted && e.buttons === 1) $('handle').dataset.moves = 1 + Number($('handle').dataset.moves || 0);
+  });
+  $('handle').addEventListener('pointerup', e => {
+    held = false;
+    const box = $('zone').getBoundingClientRect();
+    const inside = e.clientX > box.left && e.clientX < box.right && e.clientY > box.top && e.clientY < box.bottom;
+    $('handle').textContent = inside ? 'moved to zone' : 'missed';
+  });
+  $('alert-down').addEventListener('mousedown', () => setTimeout(() => confirm('sure?')));
+</script>

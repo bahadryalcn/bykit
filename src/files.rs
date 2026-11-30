@@ -3,9 +3,9 @@ use serde::Deserialize;
 use std::{
     collections::BTreeMap,
     fs,
-    io::Write,
+    io::{Read, Seek, Write},
     path::{Path, PathBuf},
-    process::Command,
+    process::{Command, Stdio},
     sync::Mutex,
 };
 use tempfile::NamedTempFile;
@@ -454,7 +454,11 @@ fn report(total: usize, errors: Vec<(String, crate::Error)>) -> crate::Error {
             errors.len()
         )
     };
-    crate::Error { message, code }
+    crate::Error {
+        message,
+        code,
+        reason: None,
+    }
 }
 
 fn apply(edit: Edit, documents: &mut BTreeMap<PathBuf, Document>) -> Result<()> {
@@ -687,11 +691,17 @@ fn finish(mut documents: BTreeMap<PathBuf, Document>, config: &Config) -> Result
                 .command
                 .first()
                 .ok_or_else(|| input("format.command is empty"))?;
-            // Capture formatter chatter: it must obey the same output budget.
-            let result = Command::new(formatter_program(program))
+            // Capture formatter chatter: it must obey the same output budget. Files, not
+            // pipes: a background process it leaves running would keep a pipe open.
+            let mut errors = tempfile::tempfile()?;
+            crate::process::keep_own_handles();
+            let status = Command::new(formatter_program(program))
                 .args(&format.command[1..])
                 .args(paths)
-                .output()?;
+                .stdin(Stdio::null())
+                .stdout(tempfile::tempfile()?)
+                .stderr(errors.try_clone()?)
+                .status()?;
             // Formatters may rewrite encoding; restore each document's original style/BOM.
             let mut formatted = BTreeMap::new();
             for (path, original) in &documents {
@@ -705,10 +715,13 @@ fn finish(mut documents: BTreeMap<PathBuf, Document>, config: &Config) -> Result
             for (path, formatted) in formatted {
                 documents.get_mut(&path).expect("touched file").text = formatted.text;
             }
-            if !result.status.success() {
+            if !status.success() {
+                let mut text = Vec::new();
+                errors.rewind()?;
+                errors.read_to_end(&mut text)?;
                 return Err(failed(format!(
                     "edits written; formatter failed: {}",
-                    String::from_utf8_lossy(&result.stderr)
+                    String::from_utf8_lossy(&text)
                 )));
             }
         }

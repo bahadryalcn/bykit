@@ -1,0 +1,35 @@
+#0 building with "bykit-p4" instance using docker-container driver
+
+#1 [internal] load build definition from Dockerfile
+#1 transferring dockerfile: 120B 0.0s done
+#1 DONE 0.1s
+
+#2 [internal] load metadata for docker.io/library/alpine:latest
+#2 DONE 0.3s
+
+#3 [internal] load .dockerignore
+#3 transferring context: 2B done
+#3 DONE 0.0s
+
+#4 [1/2] FROM docker.io/library/alpine:latest@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf
+#4 resolve docker.io/library/alpine:latest@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf 0.0s done
+#4 CACHED
+
+#5 [2/2] RUN echo before && echo "src/x.c:3: error: bad thing" && exit 3
+#5 0.123 before
+#5 0.123 src/x.c:3: error: bad thing
+#5 ERROR: process "/bin/sh -c echo before && echo \"src/x.c:3: error: bad thing\" && exit 3" did not complete successfully: exit code: 3
+------
+ > [2/2] RUN echo before && echo "src/x.c:3: error: bad thing" && exit 3:
+0.123 before
+0.123 src/x.c:3: error: bad thing
+------
+Dockerfile:2
+--------------------
+   1 |     FROM alpine:latest
+   2 | >>> RUN echo before && echo "src/x.c:3: error: bad thing" && exit 3
+   3 |     
+--------------------
+ERROR: failed to build: failed to solve: process "/bin/sh -c echo before && echo \"src/x.c:3: error: bad thing\" && exit 3" did not complete successfully: exit code: 3
+
+View build details: docker-desktop://dashboard/build/bykit-p4/bykit-p40/6arc0cvv603xd35rkadgezk98

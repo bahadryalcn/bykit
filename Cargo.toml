@@ -1,6 +1,6 @@
 [package]
 name = "bykit"
-version = "0.2.5"
+version = "0.3.0"
 edition = "2021"
 license = "MIT"
 description = "Compact, safe file work for coding agents"
@@ -11,6 +11,8 @@ serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 serde_yaml = "0.9"
 toml = "0.8"
+toml_edit = "0.22"
+saphyr-parser = "0.4.1"
 json5 = "0.4"
 libc = "0.2"
 ignore = "0.4"

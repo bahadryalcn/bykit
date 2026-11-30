@@ -4,16 +4,20 @@
 //! to `DevToolsActivePort` in the profile), not `--remote-debugging-pipe`: the pipe needs
 //! inherited fds 3 and 4, which `std::process::Command` cannot hand over on Windows. The port
 //! listens on 127.0.0.1 only and lives as long as the throwaway profile.
-use crate::{failed, files, input, Result};
-use serde_json::{json, Value};
+use crate::{failed, files, input, output, page::network, port, Error, Result};
+use serde::{
+    de::{DeserializeOwned, IgnoredAny},
+    Deserialize,
+};
+use serde_json::{json, Map, Value};
 use std::{
     fs,
     net::TcpStream,
     path::{Path, PathBuf},
-    process::{Child, Command, Stdio},
+    process::{Child, Command, ExitStatus, Stdio},
     time::{Duration, Instant},
 };
-use tungstenite::{Message, WebSocket};
+use tungstenite::{Message, Utf8Bytes, WebSocket};
 
 #[derive(Debug, PartialEq, Clone, Copy)]
 pub enum Theme {
@@ -242,50 +246,53 @@ pub(crate) fn read_endpoint(profile: &Path) -> Option<String> {
         .then(|| format!("127.0.0.1:{port}{path}"))
 }
 
-pub(crate) struct Browser {
-    /// Set when this connection owns the browser: it is killed with its tree on drop.
-    /// `None` for a session browser, which outlives the connection.
-    child: Option<Child>,
-    // Dropped after `child` is killed so the profile is not in use.
-    _profile: Option<tempfile::TempDir>,
-    socket: WebSocket<TcpStream>,
-    next_id: u64,
-    events: Vec<Value>,
-    pub(crate) deadline: Instant,
-    timeout: Duration,
-}
+/// How long deleting a stopped browser's profile is retried.
+const PROFILE_GRACE: Duration = Duration::from_secs(3);
 
-impl Drop for Browser {
-    fn drop(&mut self) {
-        let Some(child) = self.child.as_mut() else {
-            return;
-        };
-        #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt;
-            let _ = Command::new("taskkill")
-                .args(["/PID", &child.id().to_string(), "/T", "/F"])
-                .creation_flags(0x08000000)
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .status();
-        }
-        #[cfg(unix)]
-        unsafe {
-            // The browser leads its own process group, so helpers die with it.
-            libc::kill(-(child.id() as i32), libc::SIGKILL);
-        }
-        let _ = child.kill();
-        let _ = child.wait();
+/// Delete the profile of a stopped browser before bykit exits. Helper processes that were
+/// just stopped can hold its files for a moment, so this retries briefly.
+pub(crate) fn remove_profile(profile: &Path) {
+    let limit = Instant::now() + PROFILE_GRACE;
+    while profile.exists() && fs::remove_dir_all(profile).is_err() && Instant::now() < limit {
+        std::thread::sleep(Duration::from_millis(5));
     }
 }
 
-impl Browser {
-    fn launch(program: &Path, deadline: Instant, timeout: Duration) -> Result<Self> {
-        let profile = tempfile::tempdir()?;
+/// Tell when a browser could not be stopped completely: as a line of the error if the call
+/// failed (with `--json`, stderr holds only the JSON error), else as a line on stderr.
+pub(crate) fn report_leftovers<T>(result: Result<T>, stopped: bool) -> Result<T> {
+    const LEFT: &str = "warning: browser processes may still be running";
+    match result {
+        Err(e) if !stopped => Err(Error {
+            message: format!("{}\n{LEFT}", e.message),
+            ..e
+        }),
+        result => {
+            if !stopped {
+                output::print(LEFT, 1);
+            }
+            result
+        }
+    }
+}
+
+/// The browser of a one-shot call and its profile. Each is put here as soon as it exists,
+/// so however the call ends, the browser is stopped with its children and the profile is
+/// deleted.
+#[derive(Default)]
+struct OneShot {
+    child: Option<Child>,
+    profile: Option<tempfile::TempDir>,
+    /// Processes may still be running.
+    left: bool,
+}
+
+impl OneShot {
+    fn launch(&mut self, program: &Path, deadline: Instant, timeout: Duration) -> Result<Browser> {
+        let profile = self.profile.insert(tempfile::tempdir()?).path().to_owned();
         let mut command = Command::new(program);
         command
-            .args(browser_args(profile.path()))
+            .args(browser_args(&profile))
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null());
@@ -296,43 +303,138 @@ impl Browser {
         }
         #[cfg(unix)]
         {
+            // Its own process group, so helpers are stopped with it.
             use std::os::unix::process::CommandExt;
             command.process_group(0);
         }
-        let mut child = command
+        crate::process::keep_own_handles();
+        let child = command
             .spawn()
             .map_err(|e| failed(format!("cannot start {}: {e}", program.display())))?;
+        let child = self.child.insert(child);
         let endpoint = loop {
-            if let Some(endpoint) = read_endpoint(profile.path()) {
+            if let Some(endpoint) = read_endpoint(&profile) {
                 break endpoint;
             }
-            if let Ok(Some(status)) = child.try_wait() {
+            if exited(child) {
+                let status = self
+                    .stop_browser()
+                    .map_or_else(|| "unknown status".into(), |status| status.to_string());
                 return Err(failed(format!(
                     "browser exited before it was ready ({status}); is another instance holding the profile?"
                 )));
             }
             if Instant::now() >= deadline {
-                let _ = child.kill();
-                let _ = child.wait();
                 return Err(timed_out(timeout, "starting the browser"));
             }
             std::thread::sleep(Duration::from_millis(25));
         };
-        let mut browser = match Self::connect(&endpoint, deadline, timeout) {
-            Ok(browser) => browser,
-            Err(e) => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err(e);
-            }
-        };
-        browser.child = Some(child);
-        browser._profile = Some(profile);
-        Ok(browser)
+        Browser::connect(&endpoint, deadline, timeout)
     }
 
-    /// Connect to a running browser's DevTools websocket (`127.0.0.1:PORT/PATH`) without
-    /// owning it: dropping the connection leaves the browser running.
+    /// Stop the browser and its children. `child` still has its pid here: on Windows it is
+    /// a handle, and on Unix it is waited for only afterwards.
+    fn stop_browser(&mut self) -> Option<ExitStatus> {
+        let mut child = self.child.take()?;
+        let stopped = port::kill_own(child.id());
+        let _ = child.kill();
+        #[cfg(windows)]
+        // `kill_own` has waited already; waiting without a limit could hang.
+        let status = child.try_wait().ok().flatten();
+        #[cfg(unix)]
+        let status = child.wait().ok();
+        self.left |= !stopped || status.is_none();
+        status
+    }
+
+    /// Stop the browser and delete the profile; false when processes may still be running.
+    fn clean_up(&mut self) -> bool {
+        self.stop_browser();
+        if let Some(profile) = self.profile.take() {
+            remove_profile(profile.path());
+        }
+        !self.left
+    }
+}
+
+impl Drop for OneShot {
+    fn drop(&mut self) {
+        self.clean_up();
+    }
+}
+
+/// Whether `child` has exited, without giving up its pid (`try_wait` does, on Unix).
+fn exited(child: &mut Child) -> bool {
+    #[cfg(windows)]
+    {
+        matches!(child.try_wait(), Ok(Some(_)))
+    }
+    #[cfg(unix)]
+    {
+        // SAFETY: `info` is a plain output buffer; WNOWAIT leaves the child waitable.
+        unsafe {
+            let mut info: libc::siginfo_t = std::mem::zeroed();
+            let flags = libc::WEXITED | libc::WNOHANG | libc::WNOWAIT;
+            libc::waitid(libc::P_PID, child.id() as libc::id_t, &mut info, flags) == 0
+                && info.si_signo == libc::SIGCHLD
+        }
+    }
+}
+
+/// Run `use_tab` on a page of a fresh headless browser, which is stopped afterwards.
+pub(crate) fn one_shot(
+    timeout: Duration,
+    use_tab: impl FnOnce(&mut Tab) -> Result<String>,
+) -> Result<String> {
+    let program = find_browser()?;
+    let mut started = OneShot::default();
+    let result = started
+        .launch(&program, Instant::now() + timeout, timeout)
+        .and_then(|browser| Tab::open(browser, timeout))
+        .and_then(|mut tab| use_tab(&mut tab));
+    report_leftovers(result, started.clean_up())
+}
+
+/// A message from the browser: the answer to a call (with `id`) or an event (with `method`).
+#[derive(Deserialize)]
+struct Incoming<T> {
+    id: Option<u64>,
+    #[serde(default)]
+    result: T,
+    error: Option<Value>,
+    method: Option<String>,
+    #[serde(default)]
+    params: Value,
+}
+
+impl<T> Incoming<T> {
+    /// `{"method": …, "params": …}` of an event.
+    fn event(self) -> Option<Value> {
+        let mut event = Map::new();
+        event.insert("method".into(), self.method?.into());
+        event.insert("params".into(), self.params);
+        Some(event.into())
+    }
+}
+
+/// A connection to a browser; dropping it leaves the browser running.
+pub(crate) struct Browser {
+    socket: WebSocket<TcpStream>,
+    next_id: u64,
+    events: Vec<Value>,
+    /// Set by `Tab::watch_network`. Network events carry headers and post data, so each is
+    /// reduced to a redacted row when it arrives and never kept.
+    network: Option<network::Log>,
+    /// The kind of dialog (`alert`, `confirm`, …) open on the page, from its events.
+    dialog: Option<String>,
+    /// Fail calls while a dialog is open: until it is closed the page ignores input.
+    stop_on_dialog: bool,
+    pub(crate) deadline: Instant,
+    timeout: Duration,
+}
+
+impl Browser {
+    /// Connect to a running browser's DevTools websocket (`127.0.0.1:PORT/PATH`).
     pub(crate) fn connect(endpoint: &str, deadline: Instant, timeout: Duration) -> Result<Self> {
         let (host, path) = endpoint.split_once('/').unwrap_or((endpoint, ""));
         let address: std::net::SocketAddr = host
@@ -350,23 +452,43 @@ impl Browser {
             .get_ref()
             .set_read_timeout(Some(Duration::from_millis(50)))?;
         Ok(Self {
-            child: None,
-            _profile: None,
             socket,
             next_id: 0,
             events: Vec::new(),
+            network: None,
+            dialog: None,
+            stop_on_dialog: false,
             deadline,
             timeout,
         })
     }
 
+    /// Store an event that arrived while waiting for something else.
+    fn keep(&mut self, event: Value) {
+        match event["method"].as_str() {
+            Some("Page.javascriptDialogOpening") => {
+                let kind = event["params"]["type"].as_str().unwrap_or("unknown");
+                self.dialog = Some(kind.to_owned());
+            }
+            Some("Page.javascriptDialogClosed") => self.dialog = None,
+            Some(method) if method.starts_with("Network.") => {
+                if let Some(log) = &mut self.network {
+                    log.event(&event);
+                }
+                return;
+            }
+            _ => {}
+        }
+        self.events.push(event);
+    }
+
     /// Read one message if any arrives within the socket's short read timeout.
-    fn pump(&mut self) -> Result<Option<Value>> {
+    fn receive(&mut self) -> Result<Option<Utf8Bytes>> {
         if Instant::now() >= self.deadline {
             return Err(timed_out(self.timeout, "waiting for the browser"));
         }
         match self.socket.read() {
-            Ok(Message::Text(text)) => Ok(serde_json::from_str(text.as_str()).ok()),
+            Ok(Message::Text(text)) => Ok(Some(text)),
             Ok(Message::Close(_)) => Err(failed("browser closed the connection")),
             Ok(_) => Ok(None),
             Err(tungstenite::Error::Io(e))
@@ -387,6 +509,17 @@ impl Browser {
         method: &str,
         params: Value,
     ) -> Result<Value> {
+        self.call_as(session, method, params)
+    }
+
+    /// `call` that parses the result straight into `T`. A large result takes many times its
+    /// size as a `Value`, so `T` should hold only the fields that are needed.
+    fn call_as<T: DeserializeOwned + Default>(
+        &mut self,
+        session: Option<&str>,
+        method: &str,
+        params: Value,
+    ) -> Result<T> {
         self.next_id += 1;
         let id = self.next_id;
         let mut request = json!({"id": id, "method": method, "params": params});
@@ -397,38 +530,51 @@ impl Browser {
             .send(Message::text(request.to_string()))
             .map_err(|e| failed(format!("browser connection lost: {e}")))?;
         loop {
-            let Some(message) = self.pump()? else {
+            if let Some(kind) = self.dialog.as_ref().filter(|_| self.stop_on_dialog) {
+                return Err(failed(format!("the page opened a dialog ({kind})")));
+            }
+            let Some(text) = self.receive()? else {
                 continue;
             };
-            if message["id"] == id {
-                if let Some(error) = message.get("error") {
-                    return Err(failed(format!(
+            let Ok(message) = serde_json::from_str::<Incoming<T>>(&text) else {
+                // Skipping the answer itself would mean waiting for it until the deadline.
+                let answer = serde_json::from_str::<Incoming<IgnoredAny>>(&text);
+                if answer.is_ok_and(|message| message.id == Some(id)) {
+                    return Err(failed(format!("{method}: unexpected answer")));
+                }
+                continue;
+            };
+            drop(text);
+            if message.id == Some(id) {
+                return match message.error {
+                    Some(error) => Err(failed(format!(
                         "{method}: {}",
                         error["message"].as_str().unwrap_or("browser error")
-                    )));
-                }
-                return Ok(message["result"].clone());
+                    ))),
+                    None => Ok(message.result),
+                };
             }
-            if message.get("method").is_some() {
-                self.events.push(message);
+            if let Some(event) = message.event() {
+                self.keep(event);
             }
         }
     }
 
-    /// Wait for a page event; `false` when `limit` passes first.
-    fn wait_event(&mut self, method: &str, limit: Instant) -> Result<bool> {
+    /// Wait for a page event and take it; `None` when `limit` passes first.
+    fn wait_event(&mut self, method: &str, limit: Instant) -> Result<Option<Value>> {
         loop {
             if let Some(at) = self.events.iter().position(|e| e["method"] == method) {
-                self.events.remove(at);
-                return Ok(true);
+                return Ok(Some(self.events.remove(at)));
             }
             if Instant::now() >= limit {
-                return Ok(false);
+                return Ok(None);
             }
-            if let Some(message) = self.pump()? {
-                if message.get("method").is_some() {
-                    self.events.push(message);
-                }
+            let event = self.receive()?.and_then(|text| {
+                let message = serde_json::from_str::<Incoming<IgnoredAny>>(&text).ok()?;
+                message.event()
+            });
+            if let Some(event) = event {
+                self.keep(event);
             }
         }
     }
@@ -441,7 +587,7 @@ pub(crate) fn timed_out(timeout: Duration, doing: &str) -> crate::Error {
     ))
 }
 
-/// One page in a fresh headless browser; the browser dies with it.
+/// One page of a connected browser.
 pub struct Tab {
     browser: Browser,
     session: String,
@@ -450,10 +596,8 @@ pub struct Tab {
 }
 
 impl Tab {
-    pub fn open(timeout: Duration) -> Result<Self> {
-        let program = find_browser()?;
-        let deadline = Instant::now() + timeout;
-        let mut browser = Browser::launch(&program, deadline, timeout)?;
+    /// Open a new page.
+    fn open(mut browser: Browser, timeout: Duration) -> Result<Self> {
         let target = browser.call(None, "Target.createTarget", json!({"url": "about:blank"}))?;
         let target_id = target["targetId"].as_str().unwrap_or_default().to_owned();
         Self::attach(browser, &target_id, timeout)
@@ -481,6 +625,15 @@ impl Tab {
 
     pub fn call(&mut self, method: &str, params: Value) -> Result<Value> {
         self.browser.call(Some(&self.session), method, params)
+    }
+
+    /// See `Browser::call_as`.
+    pub(crate) fn call_as<T: DeserializeOwned + Default>(
+        &mut self,
+        method: &str,
+        params: Value,
+    ) -> Result<T> {
+        self.browser.call_as(Some(&self.session), method, params)
     }
 
     /// The `Runtime.evaluate` result object (`type`, `value`, `description`); promises are awaited.
@@ -529,17 +682,80 @@ impl Tab {
     /// Navigate and wait for `load`. Events from before the navigation are dropped.
     pub fn load(&mut self, url: &str) -> Result<()> {
         self.browser.events.clear();
+        // With network output on, no error may bring the raw URL back.
+        let mut shown = url.to_owned();
+        if let Some(log) = &mut self.browser.network {
+            *log = network::Log::default();
+            shown = network::redact_url(url);
+        }
         let navigated = self.call("Page.navigate", json!({"url": url}))?;
         if let Some(error) = navigated["errorText"].as_str() {
-            return Err(failed(format!("cannot load {url}: {error}")));
+            return Err(failed(format!("cannot load {shown}: {error}")));
         }
-        if !self
+        if self
             .browser
             .wait_event("Page.loadEventFired", self.deadline)?
+            .is_none()
         {
-            return Err(timed_out(self.timeout, &format!("loading {url}")));
+            return Err(timed_out(self.timeout, &format!("loading {shown}")));
         }
         Ok(())
+    }
+
+    /// Record requests from now on; the browser keeps no response bodies for it.
+    pub(crate) fn watch_network(&mut self) -> Result<()> {
+        self.browser.network = Some(network::Log::default());
+        self.call(
+            "Network.enable",
+            json!({"maxTotalBufferSize": 0, "maxResourceBufferSize": 0}),
+        )?;
+        Ok(())
+    }
+
+    pub(crate) fn network(&self) -> Option<&network::Log> {
+        self.browser.network.as_ref()
+    }
+
+    /// Accept replies of up to 128 MiB: the accessibility tree of a large page is more
+    /// than the default 16 MiB frame. This much is a tree of about 100,000 printed nodes,
+    /// and reading it takes about 300 MiB of memory.
+    pub(crate) fn allow_large_replies(&mut self) {
+        self.browser.socket.set_config(|config| {
+            config.max_message_size = Some(128 << 20);
+            config.max_frame_size = Some(128 << 20);
+        });
+    }
+
+    /// Take the first event named `method`, waiting for it for at most `wait`.
+    pub(crate) fn take_event(&mut self, method: &str, wait: Duration) -> Result<Option<Value>> {
+        let limit = (Instant::now() + wait).min(self.deadline);
+        self.browser.wait_event(method, limit)
+    }
+
+    /// The kind of dialog that is open on the page, if any.
+    pub(crate) fn dialog(&self) -> Option<&str> {
+        self.browser.dialog.as_deref()
+    }
+
+    /// Run `work`; its calls fail as soon as a dialog is open.
+    pub(crate) fn stop_on_dialog<T>(&mut self, work: impl FnOnce(&mut Self) -> T) -> T {
+        self.browser.stop_on_dialog = true;
+        let result = work(self);
+        self.browser.stop_on_dialog = false;
+        result
+    }
+
+    /// Run cleanup calls with at least `grace` to finish, even after the deadline.
+    pub(crate) fn with_grace<T>(
+        &mut self,
+        grace: Duration,
+        work: impl FnOnce(&mut Self) -> T,
+    ) -> T {
+        let deadline = self.browser.deadline;
+        self.browser.deadline = deadline.max(Instant::now() + grace);
+        let result = work(self);
+        self.browser.deadline = deadline;
+        result
     }
 
     /// Poll until `selector` matches; `flag` names the option in error messages.
@@ -609,8 +825,7 @@ fn png_size(bytes: &[u8]) -> (u32, u32) {
 }
 
 pub fn run(options: &Options) -> Result<String> {
-    let mut tab = Tab::open(options.timeout)?;
-    capture(&mut tab, options, false)
+    one_shot(options.timeout, |tab| capture(tab, options, false))
 }
 
 pub fn capture(tab: &mut Tab, options: &Options, session: bool) -> Result<String> {
@@ -705,6 +920,25 @@ pub fn capture(tab: &mut Tab, options: &Options, session: bool) -> Result<String
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn leftovers_keep_the_error_and_add_a_line() {
+        let error = || Error {
+            reason: Some("timeout"),
+            ..input("bad")
+        };
+        for (stopped, message) in [
+            (true, "bad"),
+            (
+                false,
+                "bad\nwarning: browser processes may still be running",
+            ),
+        ] {
+            let error = report_leftovers::<()>(Err(error()), stopped).unwrap_err();
+            assert_eq!(error.message, message);
+            assert_eq!((error.code, error.reason), (2, Some("timeout")));
+        }
+    }
 
     #[test]
     fn urls_are_recognised_by_scheme() {

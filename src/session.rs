@@ -1,18 +1,22 @@
-//! `page --session NAME`: one detached headless browser with one tab, kept between calls.
+//! `page --session NAME`: one detached headless browser, kept between calls with its
+//! default tab and any named ones (`--tab`).
 //!
 //! State lives in `<state>/bykit/sessions/NAME/`: `profile/` (the browser's user data dir),
-//! `session.json` (`{pid, started, target}`) and `lock`. The lock file serializes calls
+//! `session.json` (`{pid, started, target, tabs?}`) and `lock`. The lock file serializes calls
 //! (an exclusive `File::try_lock`) and its modification time is the idle clock: every call
 //! touches it, and the watcher (`bykit __session-watch`, started with the browser) closes
 //! the browser once it is older than the idle limit. A recorded pid only counts while it
 //! runs with the recorded creation time, so a reused pid is never touched.
 use crate::{
     capture::{self, Browser, Tab},
-    failed, files, input, page, port, Result,
+    failed, files, input,
+    page::{self, because},
+    port, Result,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::{
+    collections::BTreeMap,
     fs::{self, File, OpenOptions, TryLockError},
     path::{Path, PathBuf},
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
@@ -22,26 +26,72 @@ use std::{
 const DEFAULT_IDLE: u64 = 15 * 60;
 /// How long `Browser.close` may take before the browser is killed.
 const CLOSE_GRACE: Duration = Duration::from_secs(2);
+/// How long a closed tab may take to disappear.
+const CLOSE_TAB_GRACE: Duration = Duration::from_secs(5);
+/// The name of the tab every session has; it cannot be closed on its own.
+const DEFAULT_TAB: &str = "default";
+/// Tabs listed by `--tabs`, and characters of a title shown there.
+const MAX_TABS: usize = 50;
+const TITLE_CHARS: usize = 120;
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
 struct State {
     pid: u32,
     started: u64,
+    /// The default tab.
     target: String,
+    /// Named tabs and their target ids. Left out when empty; older versions ignore it.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    tabs: BTreeMap<String, String>,
+}
+
+impl State {
+    /// Drop named tabs that are not among the open `pages`; whether any was dropped.
+    fn forget_closed(&mut self, pages: &[PageTarget]) -> bool {
+        let before = self.tabs.len();
+        self.tabs
+            .retain(|_, target| pages.iter().any(|page| page.id == *target));
+        self.tabs.len() != before
+    }
+
+    fn name_of(&self, target: &str) -> Option<&str> {
+        if self.target == target {
+            return Some(DEFAULT_TAB);
+        }
+        self.tabs
+            .iter()
+            .find(|(_, id)| *id == target)
+            .map(|(name, _)| name.as_str())
+    }
+}
+
+fn valid_name(name: &str) -> bool {
+    (1..=32).contains(&name.len())
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
 }
 
 pub fn check_name(name: &str) -> Result<()> {
-    let valid = (1..=32).contains(&name.len())
-        && name
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-');
-    if valid {
+    if valid_name(name) {
         Ok(())
     } else {
         Err(input(format!(
             "invalid session name `{name}`: use 1-32 of A-Z a-z 0-9 _ -"
         )))
     }
+}
+
+fn check_tab_name(name: &str) -> Result<()> {
+    if valid_name(name) {
+        return Ok(());
+    }
+    Err(because(
+        "usage",
+        input(format!(
+            "invalid tab name `{name}`: use 1-32 of A-Z a-z 0-9 _ -"
+        )),
+    ))
 }
 
 fn root() -> PathBuf {
@@ -225,47 +275,131 @@ fn connect_live(
     Some(browser)
 }
 
-/// Start the browser detached on the session profile and connect to it.
-fn launch(dir: &Path, deadline: Instant, timeout: Duration) -> Result<(Browser, u32, u64)> {
-    let program = capture::find_browser()?;
-    let profile = dir.join("profile");
-    fs::create_dir_all(&profile)?;
-    // A port file left by a crashed browser must not be mistaken for the new one.
-    let _ = fs::remove_file(profile.join("DevToolsActivePort"));
-    let (pid, started) = spawn_detached(&program, &capture::browser_args(&profile), dir)?;
-    let endpoint = loop {
-        if let Some(endpoint) = capture::read_endpoint(&profile) {
-            break endpoint;
+/// A browser that the session does not own yet. However a failed start ends, it is
+/// stopped with its children.
+#[derive(Default)]
+struct Starting {
+    browser: Option<Detached>,
+    /// Set only if this call made the profile. One that was there before holds the
+    /// session's data, and another browser could be using it, so it stays.
+    profile: Option<PathBuf>,
+}
+
+impl Starting {
+    /// Start the browser detached on the session profile and connect to it.
+    fn launch(
+        &mut self,
+        dir: &Path,
+        deadline: Instant,
+        timeout: Duration,
+    ) -> Result<(Browser, u32, u64)> {
+        let program = capture::find_browser()?;
+        let profile = dir.join("profile");
+        match fs::create_dir(&profile) {
+            Ok(()) => self.profile = Some(profile.clone()),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(e) => return Err(e.into()),
         }
-        if port::process_started(pid) != Some(started) {
-            return Err(failed(
-                "browser exited before it was ready; is another instance holding the session profile?",
-            ));
+        // A port file left by a crashed browser must not be mistaken for the new one.
+        let _ = fs::remove_file(profile.join("DevToolsActivePort"));
+        let args = capture::browser_args(&profile);
+        let browser = self.browser.insert(spawn_detached(&program, &args, dir)?);
+        let (pid, started) = (browser.pid, browser.started(&program)?);
+        let endpoint = loop {
+            if let Some(endpoint) = capture::read_endpoint(&profile) {
+                break endpoint;
+            }
+            if port::process_started(pid) != Some(started) {
+                return Err(failed(
+                    "browser exited before it was ready; is another instance holding the session profile?",
+                ));
+            }
+            if Instant::now() >= deadline {
+                return Err(capture::timed_out(timeout, "starting the browser"));
+            }
+            std::thread::sleep(Duration::from_millis(25));
+        };
+        Ok((
+            Browser::connect(&endpoint, deadline, timeout)?,
+            pid,
+            started,
+        ))
+    }
+
+    /// The session owns the browser and the profile now.
+    fn keep(mut self) {
+        (self.browser, self.profile) = (None, None);
+    }
+
+    /// Stop the browser and delete the profile if it is new; false when processes may
+    /// still be running.
+    fn clean_up(&mut self) -> bool {
+        // `browser` is dropped only after the kill, so its pid is still its own.
+        let stopped = self
+            .browser
+            .take()
+            .is_none_or(|browser| port::kill_own(browser.pid));
+        if let Some(profile) = self.profile.take() {
+            capture::remove_profile(&profile);
         }
-        if Instant::now() >= deadline {
-            port::kill_started(pid, started);
-            return Err(capture::timed_out(timeout, "starting the browser"));
+        stopped
+    }
+}
+
+impl Drop for Starting {
+    fn drop(&mut self) {
+        self.clean_up();
+    }
+}
+
+/// Start the session's browser, record it and start its watcher. If any of it fails,
+/// nothing of it stays. `stopped` becomes false when processes may still be running.
+fn start(
+    name: &str,
+    dir: &Path,
+    deadline: Instant,
+    timeout: Duration,
+    stopped: &mut bool,
+) -> Result<(Browser, State)> {
+    let mut starting = Starting::default();
+    let result = starting
+        .launch(dir, deadline, timeout)
+        .and_then(|(mut browser, pid, started)| {
+            let state = adopt(name, dir, &mut browser, pid, started)?;
+            Ok((browser, state))
+        });
+    match result {
+        Ok(session) => {
+            starting.keep();
+            Ok(session)
         }
-        std::thread::sleep(Duration::from_millis(25));
-    };
-    match Browser::connect(&endpoint, deadline, timeout) {
-        Ok(browser) => Ok((browser, pid, started)),
         Err(e) => {
-            port::kill_started(pid, started);
+            *stopped &= starting.clean_up();
             Err(e)
         }
     }
 }
 
-/// The page targets of a browser, oldest first.
-fn page_targets(browser: &mut Browser) -> Result<Vec<String>> {
+struct PageTarget {
+    id: String,
+    url: String,
+}
+
+/// The open pages of a browser, in the browser's own order. Prerendered pages are not
+/// tabs yet.
+fn page_targets(browser: &mut Browser) -> Result<Vec<PageTarget>> {
     let targets = browser.call(None, "Target.getTargets", json!({}))?;
     Ok(targets["targetInfos"]
         .as_array()
         .map(|all| {
             all.iter()
-                .filter(|t| t["type"] == "page")
-                .filter_map(|t| t["targetId"].as_str().map(str::to_owned))
+                .filter(|t| t["type"] == "page" && t["subtype"] != "prerender")
+                .filter_map(|t| {
+                    Some(PageTarget {
+                        id: t["targetId"].as_str()?.to_owned(),
+                        url: t["url"].as_str().unwrap_or_default().to_owned(),
+                    })
+                })
                 .collect()
         })
         .unwrap_or_default())
@@ -285,22 +419,78 @@ fn epoch_ms() -> f64 {
 }
 
 pub fn run(name: &str, options: &page::Options) -> Result<String> {
+    if options.tabs {
+        return list_tabs(name, options.timeout);
+    }
+    if let Some(tab) = options.close_tab {
+        return close_tab(name, tab, options.timeout);
+    }
+    if let Some(tab) = options.tab {
+        check_tab_name(tab)?;
+    }
     let since = epoch_ms();
-    with_tab(name, options.url, options.timeout, |tab, new| {
-        let suffix = if new {
-            format!(" · session {name} (new)")
-        } else {
-            format!(" · session {name}")
-        };
-        page::read(tab, options, Some(since), &suffix)
-    })
+    with_selected(
+        name,
+        options.tab,
+        options.url,
+        options.timeout,
+        |tab, new, origin| {
+            let mut suffix = format!(" · session {name}");
+            if new {
+                suffix.push_str(" (new)");
+            }
+            if let Some(tab_name) = options.tab {
+                suffix.push_str(&format!(" · tab {tab_name}"));
+                suffix.push_str(match origin {
+                    Origin::Known => "",
+                    Origin::New => " (new)",
+                    Origin::Adopted => " (adopted)",
+                });
+            }
+            page::read(tab, options, Some(since), &suffix)
+        },
+    )
 }
 
+/// Run `use_tab` on the session's default tab.
 pub fn with_tab(
     name: &str,
     url: Option<&str>,
     timeout: Duration,
     use_tab: impl FnOnce(&mut Tab, bool) -> Result<String>,
+) -> Result<String> {
+    with_selected(name, None, url, timeout, |tab, new, _| use_tab(tab, new))
+}
+
+/// How a call came by its tab.
+enum Origin {
+    Known,
+    New,
+    Adopted,
+}
+
+/// Run `use_tab` on the tab called `tab_name`, or on the default one.
+fn with_selected(
+    name: &str,
+    tab_name: Option<&str>,
+    url: Option<&str>,
+    timeout: Duration,
+    use_tab: impl FnOnce(&mut Tab, bool, Origin) -> Result<String>,
+) -> Result<String> {
+    let mut stopped = true;
+    let result = select_tab(name, tab_name, url, timeout, &mut stopped, use_tab);
+    capture::report_leftovers(result, stopped)
+}
+
+/// `with_selected`; `stopped` becomes false when a browser this call had to stop may still
+/// be running.
+fn select_tab(
+    name: &str,
+    tab_name: Option<&str>,
+    url: Option<&str>,
+    timeout: Duration,
+    stopped: &mut bool,
+    use_tab: impl FnOnce(&mut Tab, bool, Origin) -> Result<String>,
 ) -> Result<String> {
     let deadline = Instant::now() + timeout;
     let dir = root().join(name);
@@ -318,32 +508,263 @@ pub fn with_tab(
         (_, recorded) => {
             // Stale: a recorded browser that still runs but does not answer is ours; stop it.
             if let Some(state) = &recorded {
-                port::kill_started(state.pid, state.started);
+                *stopped = port::kill_started(state.pid, state.started);
             }
             if url.is_none() {
                 return Err(no_page());
             }
-            let (mut browser, pid, started) = launch(&dir, deadline, timeout)?;
-            match adopt(name, &dir, &mut browser, pid, started) {
-                Ok(state) => (browser, state, true),
-                Err(e) => {
-                    // Nothing owns this browser yet (no watcher, maybe no session.json).
-                    port::kill_started(pid, started);
-                    let _ = fs::remove_file(dir.join("session.json"));
-                    return Err(e);
-                }
-            }
+            let (browser, state) = start(name, &dir, deadline, timeout, stopped)?;
+            (browser, state, true)
         }
     };
-    if !new && !page_targets(&mut browser)?.contains(&state.target) {
-        state.target = new_tab(&mut browser)?;
-        write_state(&dir, &state)?;
+    let named = tab_name.filter(|tab| *tab != DEFAULT_TAB);
+    let mut pages = 1;
+    let mut selected = (state.target.clone(), Origin::Known);
+    if !new || named.is_some() {
+        let open = page_targets(&mut browser)?;
+        if state.forget_closed(&open) {
+            write_state(&dir, &state)?;
+        }
+        pages = open.len();
+        if let Some(tab) = named {
+            selected = named_tab(name, tab, url, &dir, &mut browser, &mut state, &open)?;
+        } else if !open.iter().any(|page| page.id == state.target) {
+            state.target = new_tab(&mut browser)?;
+            write_state(&dir, &state)?;
+            selected.0 = state.target.clone();
+            pages += 1;
+        }
     }
-    let mut tab = Tab::attach(browser, &state.target, timeout)?;
-    if url.is_none() && tab.eval("location.href".into())? == json!("about:blank") {
+    let (target, origin) = selected;
+    if pages > 1 || matches!(origin, Origin::New) {
+        // Only the active tab is visible; input and screenshots hang on a hidden one.
+        browser.call(None, "Target.activateTarget", json!({"targetId": target}))?;
+    }
+    let mut tab = Tab::attach(browser, &target, timeout)?;
+    if let (None, Some(tab_name)) = (url, named) {
+        // A popup can be written to at `about:blank`, or still be loading when adopted.
+        let blank = "location.href==='about:blank'&&!document.body?.childNodes.length";
+        if !matches!(origin, Origin::Adopted) && tab.eval(blank.into())? == json!(true) {
+            return Err(because(
+                "usage",
+                input(format!(
+                    "tab {tab_name} of session {name} has no page yet: give a URL"
+                )),
+            ));
+        }
+    } else if url.is_none() && tab.eval("location.href".into())? == json!("about:blank") {
         return Err(no_page());
     }
-    use_tab(&mut tab, new)
+    use_tab(&mut tab, new, origin)
+}
+
+/// The target of the tab `tab`: the recorded one, a new one when there is a URL to load,
+/// else the only open page without a name (usually a popup), which gets this name.
+fn named_tab(
+    name: &str,
+    tab: &str,
+    url: Option<&str>,
+    dir: &Path,
+    browser: &mut Browser,
+    state: &mut State,
+    open: &[PageTarget],
+) -> Result<(String, Origin)> {
+    if let Some(target) = state.tabs.get(tab) {
+        return Ok((target.clone(), Origin::Known));
+    }
+    if url.is_some() {
+        let target = new_tab(browser)?;
+        state.tabs.insert(tab.to_owned(), target.clone());
+        if let Err(e) = write_state(dir, state) {
+            // Unrecorded, it would look like a popup to later calls.
+            let _ = browser.call(None, "Target.closeTarget", json!({"targetId": target}));
+            return Err(e);
+        }
+        return Ok((target, Origin::New));
+    }
+    let unnamed: Vec<&PageTarget> = open
+        .iter()
+        .filter(|page| state.name_of(&page.id).is_none())
+        .collect();
+    match unnamed[..] {
+        [page] => {
+            let target = page.id.clone();
+            state.tabs.insert(tab.to_owned(), target.clone());
+            write_state(dir, state)?;
+            Ok((target, Origin::Adopted))
+        }
+        [] => Err(because(
+            "not_found",
+            input(format!(
+                "session {name} has no tab {tab} and no unnamed tab to adopt: \
+                 give a URL to open a new one"
+            )),
+        )),
+        _ => Err(because(
+            "multiple_matches",
+            input(format!(
+                "session {name} has no tab {tab}, and it is unclear which of {} unnamed tabs \
+                 to adopt (--tabs lists them): give a URL to open a new one",
+                unnamed.len()
+            )),
+        )),
+    }
+}
+
+/// Run `work` on a live session; never starts or stops its browser. Like every call it
+/// restarts the idle clock and forgets named tabs that were closed. `work` still sees
+/// those names, so it can tell "closed" from "never there".
+fn with_live(
+    name: &str,
+    timeout: Duration,
+    work: impl FnOnce(&Path, &mut Browser, &mut State, &[PageTarget]) -> Result<String>,
+) -> Result<String> {
+    let not_running = format!("session {name}: not running");
+    let dir = root().join(name);
+    if !dir.is_dir() {
+        return Ok(not_running);
+    }
+    let deadline = Instant::now() + timeout;
+    let lock = Lock::acquire(&dir, name, deadline)?;
+    let Some(mut state) = read_state(&dir).filter(alive) else {
+        return Ok(not_running);
+    };
+    lock.touch();
+    let _touch = Touch(&lock);
+    let Some(mut browser) = connect_live(&dir, &state, deadline, timeout) else {
+        return Err(because(
+            "browser",
+            failed(format!(
+                "the browser of session {name} does not answer: end it with --close"
+            )),
+        ));
+    };
+    let open = page_targets(&mut browser)?;
+    let known = state.tabs.clone();
+    if state.forget_closed(&open) {
+        write_state(&dir, &state)?;
+        state.tabs = known;
+    }
+    work(&dir, &mut browser, &mut state, &open)
+}
+
+/// One line per open page: the default tab, named tabs by name, then unnamed ones.
+fn list_tabs(name: &str, timeout: Duration) -> Result<String> {
+    with_live(name, timeout, |_, browser, state, open| {
+        let mut pages: Vec<(Option<&str>, &PageTarget)> = open
+            .iter()
+            .map(|page| (state.name_of(&page.id), page))
+            .collect();
+        // The browser promises no order, so ids settle the order of unnamed tabs.
+        pages.sort_by_key(|&(tab, page)| {
+            let default = tab == Some(DEFAULT_TAB);
+            (!default, tab.is_none(), tab, page.id.as_str())
+        });
+        let count = pages.len();
+        let mut rows = Vec::new();
+        for (tab, page) in pages.into_iter().take(MAX_TABS) {
+            let title = page_title(browser, &page.id)?;
+            rows.push(tab_row(tab, &title, &page.url));
+        }
+        Ok(tab_list(name, count, rows))
+    })
+}
+
+fn tab_row(tab: Option<&str>, title: &str, url: &str) -> String {
+    let title = page::flat(&page::network::redact_text(title), TITLE_CHARS);
+    format!(
+        "{} · {} · {}",
+        tab.unwrap_or("(unnamed)"),
+        if title.is_empty() {
+            "(no title)"
+        } else {
+            &title
+        },
+        page::network::redact_url(url)
+    )
+}
+
+/// `rows` are those of the first `MAX_TABS` of `count` tabs.
+fn tab_list(name: &str, count: usize, rows: Vec<String>) -> String {
+    let noun = if count == 1 { "tab" } else { "tabs" };
+    let mut lines = vec![format!("session {name}: {count} {noun}")];
+    let more = count - rows.len();
+    lines.extend(rows);
+    if more > 0 {
+        lines.push(format!("(+{more} more)"));
+    }
+    lines.join("\n")
+}
+
+/// A page's own title. For a page without one, `Target.getTargets` makes a title from the
+/// URL, query values included, so this asks for the navigation history instead. The
+/// browser process answers that, even while a dialog blocks the page.
+fn page_title(browser: &mut Browser, target: &str) -> Result<String> {
+    let attach = json!({"targetId": target, "flatten": true});
+    let attached = match browser.call(None, "Target.attachToTarget", attach) {
+        Ok(attached) => attached,
+        Err(e) if Instant::now() >= browser.deadline => return Err(e),
+        // The page can close at any moment.
+        Err(_) => return Ok("(closed)".into()),
+    };
+    let session = attached["sessionId"].as_str().unwrap_or_default();
+    let history = browser.call(Some(session), "Page.getNavigationHistory", json!({}));
+    let detach = json!({"sessionId": session});
+    let _ = browser.call(None, "Target.detachFromTarget", detach);
+    let history = match history {
+        Ok(history) => history,
+        Err(e) if Instant::now() >= browser.deadline => return Err(e),
+        Err(_) => return Ok("(closed)".into()),
+    };
+    let at = history["currentIndex"].as_u64().unwrap_or_default() as usize;
+    let title = history["entries"][at]["title"].as_str().unwrap_or_default();
+    Ok(title.to_owned())
+}
+
+/// Close a named tab; the session keeps running.
+fn close_tab(name: &str, tab: &str, timeout: Duration) -> Result<String> {
+    check_tab_name(tab)?;
+    if tab == DEFAULT_TAB {
+        return Err(because(
+            "usage",
+            input("the default tab cannot be closed: use --close to end the session"),
+        ));
+    }
+    with_live(name, timeout, |dir, browser, state, open| {
+        let Some(target) = state.tabs.get(tab).cloned() else {
+            return Err(because(
+                "not_found",
+                input(format!(
+                    "session {name} has no tab {tab} (--tabs lists them)"
+                )),
+            ));
+        };
+        let is_open = |pages: &[PageTarget], id: &str| pages.iter().any(|page| page.id == id);
+        if !is_open(open, &target) {
+            return Ok(format!("tab {tab} of session {name} was already closed"));
+        }
+        state.forget_closed(open);
+        if !is_open(open, &state.target) {
+            // A browser without any page left may exit, which would end the session.
+            state.target = new_tab(browser)?;
+            write_state(dir, state)?;
+        }
+        browser.call(None, "Target.closeTarget", json!({"targetId": target}))?;
+        let limit = browser.deadline.min(Instant::now() + CLOSE_TAB_GRACE);
+        while is_open(&page_targets(browser)?, &target) {
+            if Instant::now() >= limit {
+                // It stays recorded, so closing it can be tried again.
+                return Err(because(
+                    "timeout",
+                    failed(format!("tab {tab} of session {name} did not close")),
+                ));
+            }
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        state.tabs.remove(tab);
+        write_state(dir, state)?;
+        Ok(format!("tab {tab} of session {name} closed"))
+    })
 }
 
 /// Make a just-launched browser the session's: pick its tab, record it, start the watcher.
@@ -351,7 +772,8 @@ fn adopt(name: &str, dir: &Path, browser: &mut Browser, pid: u32, started: u64) 
     // The browser's own first tab, so a session really has one tab.
     let started_tab = page_targets(browser)
         .ok()
-        .and_then(|pages| pages.into_iter().next());
+        .and_then(|pages| pages.into_iter().next())
+        .map(|page| page.id);
     let target = match started_tab {
         Some(target) => target,
         None => new_tab(browser)?,
@@ -360,9 +782,13 @@ fn adopt(name: &str, dir: &Path, browser: &mut Browser, pid: u32, started: u64) 
         pid,
         started,
         target,
+        tabs: BTreeMap::new(),
     };
     write_state(dir, &state)?;
-    start_watcher(name, &state)?;
+    if let Err(e) = start_watcher(name, &state) {
+        let _ = fs::remove_file(dir.join("session.json"));
+        return Err(e);
+    }
     Ok(state)
 }
 
@@ -374,7 +800,18 @@ pub fn close(name: &str, timeout: Duration) -> Result<String> {
     let lock = Lock::acquire(&dir, name, Instant::now() + timeout)?;
     let closed = match read_state(&dir) {
         Some(state) if alive(&state) => {
-            shut_down(&dir, &state);
+            if !shut_down(&dir, &state) {
+                if !alive(&state) {
+                    remove(&dir, lock);
+                }
+                // Otherwise it stays recorded, so closing it can be tried again.
+                return Err(because(
+                    "browser",
+                    failed(format!(
+                        "session {name} was not closed completely: browser processes may still be running"
+                    )),
+                ));
+            }
             true
         }
         _ => false,
@@ -388,8 +825,9 @@ pub fn close(name: &str, timeout: Duration) -> Result<String> {
 }
 
 /// `Browser.close` (only over a port the recorded browser owns), then a guarded kill if the
-/// browser still runs after `CLOSE_GRACE`, or at once when the port is not its own.
-fn shut_down(dir: &Path, state: &State) {
+/// browser still runs after `CLOSE_GRACE`, or at once when the port is not its own. False
+/// when some of its processes may still be running after the kill.
+fn shut_down(dir: &Path, state: &State) -> bool {
     let asked = owned_endpoint(dir, state).is_some_and(|endpoint| {
         let limit = Instant::now() + CLOSE_GRACE;
         Browser::connect(&endpoint, limit, CLOSE_GRACE).is_ok_and(|mut browser| {
@@ -404,22 +842,15 @@ fn shut_down(dir: &Path, state: &State) {
             std::thread::sleep(Duration::from_millis(50));
         }
     }
-    if alive(state) {
-        port::kill_started(state.pid, state.started);
-    }
+    !alive(state) || port::kill_started(state.pid, state.started)
 }
 
-/// Remove the session's state while holding its lock. Helper processes can hold profile
-/// files for a moment after the browser exits, so the profile is retried briefly. The lock
-/// file itself stays: deleting it would let a call that waits on the old file and a call
-/// that creates a new one run at the same time.
+/// Remove the session's state while holding its lock. The lock file itself stays: deleting
+/// it would let a call that waits on the old file and a call that creates a new one run at
+/// the same time.
 fn remove(dir: &Path, lock: Lock) {
     let _ = fs::remove_file(dir.join("session.json"));
-    let profile = dir.join("profile");
-    let limit = Instant::now() + Duration::from_secs(3);
-    while profile.exists() && fs::remove_dir_all(&profile).is_err() && Instant::now() < limit {
-        std::thread::sleep(Duration::from_millis(100));
-    }
+    capture::remove_profile(&dir.join("profile"));
     drop(lock);
 }
 
@@ -432,7 +863,8 @@ fn start_watcher(name: &str, state: &State) -> Result<()> {
         state.started.to_string(),
     ];
     // Its working directory is the sessions root, so it never pins the caller's directory.
-    spawn_detached(&exe, &args, &root()).map(|_| ())
+    let watcher = spawn_detached(&exe, &args, &root())?;
+    watcher.started(&exe).map(|_| ())
 }
 
 /// `bykit __session-watch NAME PID STARTED`: close the browser after the idle limit; exit
@@ -468,19 +900,53 @@ pub fn watch(name: &str, pid: u32, started: u64) {
             continue;
         }
         if let Some(state) = state {
-            shut_down(&dir, &state);
+            if !shut_down(&dir, &state) && alive(&state) {
+                // Try again after another idle period.
+                lock.touch();
+                continue;
+            }
         }
         remove(&dir, lock);
         return;
     }
 }
 
+/// A process from `spawn_detached`, which outlives this value. Until it is dropped, the
+/// pid is not reused: on Windows because of the handle, on Unix because bykit never waits
+/// for the process.
+struct Detached {
+    pid: u32,
+    #[cfg(windows)]
+    handle: std::os::windows::io::OwnedHandle,
+}
+
+impl Detached {
+    /// The creation time, as `port::process_started` gives it.
+    fn started(&self, program: &Path) -> Result<u64> {
+        #[cfg(windows)]
+        {
+            use std::os::windows::io::AsRawHandle;
+            port::creation_time(self.handle.as_raw_handle()).ok_or_else(|| {
+                failed(format!(
+                    "cannot read the start time of {}",
+                    program.display()
+                ))
+            })
+        }
+        #[cfg(unix)]
+        port::process_started(self.pid)
+            .ok_or_else(|| failed(format!("{} exited at once", program.display())))
+    }
+}
+
 /// Start `program` outside bykit's process group, job and console, with null stdio and no
-/// inherited handles, so a caller reading bykit's pipes sees EOF when bykit exits. Returns
-/// the pid and its creation time.
+/// inherited handles, so a caller reading bykit's pipes sees EOF when bykit exits.
 #[cfg(windows)]
-fn spawn_detached(program: &Path, args: &[String], cwd: &Path) -> Result<(u32, u64)> {
-    use std::os::windows::ffi::OsStrExt;
+fn spawn_detached(program: &Path, args: &[String], cwd: &Path) -> Result<Detached> {
+    use std::os::windows::{
+        ffi::OsStrExt,
+        io::{FromRawHandle, OwnedHandle},
+    };
     use windows_sys::Win32::Foundation::{CloseHandle, GetLastError, ERROR_ACCESS_DENIED};
     use windows_sys::Win32::System::Threading::{
         CreateProcessW, CREATE_BREAKAWAY_FROM_JOB, CREATE_NEW_PROCESS_GROUP, CREATE_NO_WINDOW,
@@ -500,7 +966,8 @@ fn spawn_detached(program: &Path, args: &[String], cwd: &Path) -> Result<(u32, u
     for flags in [base | CREATE_BREAKAWAY_FROM_JOB, base] {
         let mut command_line: Vec<u16> = line.encode_utf16().chain([0]).collect();
         // SAFETY: plain-data structs, zero is a valid initial state; every pointer passed
-        // points into a live, NUL-terminated buffer; returned handles are closed here.
+        // points into a live, NUL-terminated buffer; of the returned handles, the thread's
+        // is closed here and the process's is owned by the result.
         unsafe {
             let mut startup: STARTUPINFOW = std::mem::zeroed();
             startup.cb = std::mem::size_of::<STARTUPINFOW>() as u32;
@@ -521,14 +988,10 @@ fn spawn_detached(program: &Path, args: &[String], cwd: &Path) -> Result<(u32, u
                 &mut info,
             );
             if ok != 0 {
-                let started = port::creation_time(info.hProcess);
                 CloseHandle(info.hThread);
-                CloseHandle(info.hProcess);
-                return started.map(|s| (info.dwProcessId, s)).ok_or_else(|| {
-                    failed(format!(
-                        "cannot read the start time of {}",
-                        program.display()
-                    ))
+                return Ok(Detached {
+                    pid: info.dwProcessId,
+                    handle: OwnedHandle::from_raw_handle(info.hProcess),
                 });
             }
             let code = GetLastError();
@@ -545,7 +1008,7 @@ fn spawn_detached(program: &Path, args: &[String], cwd: &Path) -> Result<(u32, u
 }
 
 #[cfg(unix)]
-fn spawn_detached(program: &Path, args: &[String], cwd: &Path) -> Result<(u32, u64)> {
+fn spawn_detached(program: &Path, args: &[String], cwd: &Path) -> Result<Detached> {
     use std::os::unix::process::CommandExt;
     use std::process::{Command, Stdio};
     let mut command = Command::new(program);
@@ -566,12 +1029,8 @@ fn spawn_detached(program: &Path, args: &[String], cwd: &Path) -> Result<(u32, u
     let child = command
         .spawn()
         .map_err(|e| failed(format!("cannot start {}: {e}", program.display())))?;
-    let pid = child.id();
     // Not waited for: it outlives this process and is reaped by init.
-    drop(child);
-    port::process_started(pid)
-        .map(|started| (pid, started))
-        .ok_or_else(|| failed(format!("{} exited at once", program.display())))
+    Ok(Detached { pid: child.id() })
 }
 
 /// One argument quoted for the MSVC command-line parser (`CommandLineToArgvW` rules).
@@ -631,13 +1090,79 @@ mod tests {
 
     #[test]
     fn state_round_trips_as_spec_json() {
-        let state = State {
+        let mut state = State {
             pid: 7,
             started: 9,
             target: "T".into(),
+            tabs: BTreeMap::new(),
         };
         let text = serde_json::to_string(&state).unwrap();
         assert_eq!(text, r#"{"pid":7,"started":9,"target":"T"}"#);
         assert_eq!(serde_json::from_str::<State>(&text).unwrap(), state);
+        state.tabs.insert("admin".into(), "U".into());
+        let text = serde_json::to_string(&state).unwrap();
+        assert_eq!(
+            text,
+            r#"{"pid":7,"started":9,"target":"T","tabs":{"admin":"U"}}"#
+        );
+        assert_eq!(serde_json::from_str::<State>(&text).unwrap(), state);
+    }
+
+    #[test]
+    fn closed_tabs_are_forgotten_but_the_default_stays() {
+        let page = |id: &str| PageTarget {
+            id: id.into(),
+            url: String::new(),
+        };
+        let mut state = State {
+            pid: 7,
+            started: 9,
+            target: "gone".into(),
+            tabs: [("a", "A"), ("b", "B")]
+                .map(|(name, id)| (name.to_owned(), id.to_owned()))
+                .into(),
+        };
+        assert!(!state.forget_closed(&[page("A"), page("B")]));
+        assert!(state.forget_closed(&[page("B"), page("C")]));
+        assert_eq!(state.tabs.keys().collect::<Vec<_>>(), ["b"]);
+        assert_eq!(state.target, "gone");
+        assert_eq!(state.name_of("B"), Some("b"));
+        assert_eq!(state.name_of("gone"), Some("default"));
+        assert_eq!(state.name_of("C"), None);
+    }
+
+    #[test]
+    fn tab_names_have_their_own_error() {
+        assert!(check_tab_name("admin_1").is_ok());
+        for bad in ["", "a b", "../x", "é", &"x".repeat(33)] {
+            let error = check_tab_name(bad).unwrap_err();
+            assert_eq!((error.code, error.reason), (2, Some("usage")), "{bad}");
+            assert!(error.message.starts_with("invalid tab name"), "{bad}");
+        }
+    }
+
+    #[test]
+    fn tab_lists_are_redacted_and_limited() {
+        assert_eq!(
+            tab_row(Some("a"), " Two\n lines ", "http://u:S@h/p?t=S#S"),
+            "a · Two lines · http://h/p?t=…"
+        );
+        assert_eq!(
+            tab_row(None, "", "blob:http://h/S"),
+            "(unnamed) · (no title) · blob:…"
+        );
+        let long = tab_row(None, &"t".repeat(500), "about:blank");
+        assert_eq!(
+            long,
+            format!("(unnamed) · {}… · about:blank", "t".repeat(TITLE_CHARS))
+        );
+        assert_eq!(
+            tab_list("s", 1, vec!["one".into()]),
+            "session s: 1 tab\none"
+        );
+        let list = tab_list("s", MAX_TABS + 3, vec!["row".into(); MAX_TABS]);
+        assert_eq!(list.lines().count(), 1 + MAX_TABS + 1);
+        assert!(list.starts_with("session s: 53 tabs\nrow\n"));
+        assert!(list.ends_with("row\n(+3 more)"));
     }
 }

@@ -1,0 +1,5 @@
+
+> demo@1.0.0 preq
+> tsc --noEmit -p .
+
+bad.ts(1,7): error TS2322: Type 'number' is not assignable to type 'string'.

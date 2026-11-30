@@ -19,6 +19,12 @@ fn write_png(path: &Path, width: u32, height: u32, paint: impl Fn(u32, u32) -> [
 
 fn bykit(dir: &Path, args: &[&str]) -> (i32, String) {
     let output = cargo_bin_cmd!("bykit")
+        // Keep test calls out of the real stats log.
+        .env("BYKIT_STATS", "off")
+        .env("LOCALAPPDATA", dir.join("state"))
+        .env("XDG_STATE_HOME", dir.join("state"))
+        .env("APPDATA", dir.join("config"))
+        .env("XDG_CONFIG_HOME", dir.join("config"))
         .current_dir(dir)
         .args(args)
         .output()

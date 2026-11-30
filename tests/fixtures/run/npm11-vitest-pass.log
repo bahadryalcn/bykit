@@ -1,0 +1,14 @@
+
+> demo@1.0.0 vt:pass
+> vitest run vitest/pass.test.mjs
+
+
+ RUN  v4.1.12 C:/work/js
+
+ ✓ vitest/pass.test.mjs (1 test) 2ms
+
+ Test Files  1 passed (1)
+      Tests  1 passed (1)
+   Start at  02:20:44
+   Duration  219ms (transform 18ms, setup 0ms, import 33ms, tests 2ms, environment 0ms)
+

@@ -106,6 +106,119 @@ fn wait_for(file: &Path) -> String {
     }
 }
 
+/// Take every right to a process away from everyone, with an empty access list. Handles
+/// opened before keep theirs. False when this account may open any process anyway.
+fn forbid_access(pid: u32) -> bool {
+    use windows_sys::Win32::Security::{
+        InitializeAcl, InitializeSecurityDescriptor, SetKernelObjectSecurity,
+        SetSecurityDescriptorDacl, ACL, ACL_REVISION, DACL_SECURITY_INFORMATION,
+        SECURITY_DESCRIPTOR,
+    };
+    const WRITE_DAC: u32 = 0x0004_0000;
+    // SAFETY: plain-data structs filled in by the calls that initialize them, and checked
+    // handles that are closed here.
+    unsafe {
+        let handle = OpenProcess(WRITE_DAC, 0, pid);
+        assert!(!handle.is_null());
+        let mut acl: ACL = std::mem::zeroed();
+        let mut descriptor: SECURITY_DESCRIPTOR = std::mem::zeroed();
+        let descriptor = (&raw mut descriptor).cast();
+        let size = std::mem::size_of::<ACL>() as u32;
+        assert_ne!(InitializeAcl(&mut acl, size, ACL_REVISION), 0);
+        assert_ne!(InitializeSecurityDescriptor(descriptor, 1), 0);
+        assert_ne!(SetSecurityDescriptorDacl(descriptor, 1, &acl, 0), 0);
+        let set = SetKernelObjectSecurity(handle, DACL_SECURITY_INFORMATION, descriptor);
+        assert_ne!(set, 0);
+        CloseHandle(handle);
+        let opened = OpenProcess(PROCESS_TERMINATE, 0, pid);
+        if !opened.is_null() {
+            CloseHandle(opened);
+        }
+        opened.is_null()
+    }
+}
+
+/// Creation time as 100 ns ticks, as `session.json` records it.
+fn created(pid: u32) -> u64 {
+    use windows_sys::Win32::{
+        Foundation::FILETIME,
+        System::Threading::{GetProcessTimes, PROCESS_QUERY_LIMITED_INFORMATION},
+    };
+    // SAFETY: a checked handle that is closed here, and plain output buffers.
+    unsafe {
+        let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        assert!(!handle.is_null());
+        let mut times: [FILETIME; 4] = std::mem::zeroed();
+        let [created, exited, kernel, user] = &mut times;
+        assert_ne!(GetProcessTimes(handle, created, exited, kernel, user), 0);
+        CloseHandle(handle);
+        (u64::from(times[0].dwHighDateTime) << 32) | u64::from(times[0].dwLowDateTime)
+    }
+}
+
+/// A child that cannot be stopped: every command that should stop it says so, and keeps
+/// its exit code and one JSON value on stderr.
+#[test]
+fn a_surviving_child_is_never_reported_as_success() {
+    for (session_args, code, message) in [
+        (None, 1, "error: killed pid ROOT, but could not kill its children: pid CHILD still running"),
+        (
+            Some(&["--close"][..]),
+            1,
+            "error: session s was not closed completely: browser processes may still be running",
+        ),
+        // The recorded browser does not answer, so it is stopped. The error is the usual
+        // one, with a line about the rest.
+        (
+            Some(&["--text"]),
+            2,
+            "error: session s has no page yet: give a URL\nwarning: browser processes may still be running",
+        ),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let ready = dir.path().join("ready");
+        let root = spawn_self(&[("BYKIT_KILL_LISTENER", ready.to_str().unwrap())]);
+        let info = wait_for(&ready);
+        let (port, child) = info.split_once(' ').unwrap();
+        let child_pid: u32 = child.parse().unwrap();
+        let child = Watched::open(child_pid);
+        if !forbid_access(child_pid) {
+            eprintln!("skipped: this account may open any process");
+            return;
+        }
+        let mut args = vec!["port", port, "--kill"];
+        if let Some(session_args) = session_args {
+            let session = dir.path().join("state/bykit/sessions/s");
+            std::fs::create_dir_all(&session).unwrap();
+            let state = format!(
+                r#"{{"pid":{},"started":{},"target":"T"}}"#,
+                root.id(),
+                created(root.id())
+            );
+            std::fs::write(session.join("session.json"), state).unwrap();
+            args = [&["page", "--session", "s"], session_args].concat();
+        }
+        let output = cargo_bin_cmd!("bykit")
+            .current_dir(dir.path())
+            .env("LOCALAPPDATA", dir.path().join("state"))
+            .env("BYKIT_STATS", "off")
+            .args(&args)
+            .arg("--json")
+            .output()
+            .unwrap();
+        let text = String::from_utf8_lossy(&output.stderr);
+        let json: serde_json::Value = serde_json::from_str(&text).expect(&text);
+        let message = message
+            .replace("ROOT", &root.id().to_string())
+            .replace("CHILD", &child_pid.to_string());
+        assert_eq!(json["output"], *message, "{args:?}");
+        assert_eq!(output.status.code(), Some(code), "{args:?}");
+        assert!(output.stdout.is_empty(), "{args:?}");
+        assert!(Watched::open(root.id()).exits_within(Duration::ZERO));
+        assert!(!child.exits_within(Duration::ZERO), "{args:?}");
+    }
+}
+
 #[test]
 fn kill_stops_the_listener_and_its_child_but_not_a_bystander() {
     let dir = tempfile::tempdir().unwrap();
@@ -128,6 +241,7 @@ fn kill_stops_the_listener_and_its_child_but_not_a_bystander() {
     let output = cargo_bin_cmd!("bykit")
         .current_dir(dir.path())
         .env("LOCALAPPDATA", dir.path().join("state"))
+        .env("BYKIT_STATS", "off")
         .args(["port", port, "--kill"])
         .output()
         .unwrap();

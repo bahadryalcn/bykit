@@ -1,1 +1,3 @@
 bench/fixtures/** -text
+bench/linux.sh text eol=lf
+tests/fixtures/** -text

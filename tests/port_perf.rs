@@ -13,6 +13,8 @@ fn lookup_names_this_process() {
 
     let out = Command::cargo_bin("bykit")
         .unwrap()
+        // Keep test calls out of the real stats log.
+        .env("BYKIT_STATS", "off")
         .args(["port", &port.to_string()])
         .output()
         .unwrap();

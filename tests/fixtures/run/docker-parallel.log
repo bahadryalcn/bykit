@@ -1,0 +1,50 @@
+#0 building with "bykit-p4" instance using docker-container driver
+
+#1 [internal] load build definition from Dockerfile
+#1 transferring dockerfile: 304B 0.0s done
+#1 DONE 0.0s
+
+#2 [internal] load metadata for docker.io/library/alpine:latest
+#2 DONE 0.3s
+
+#3 [internal] load .dockerignore
+#3 transferring context: 2B done
+#3 DONE 0.0s
+
+#4 [two 1/2] FROM docker.io/library/alpine:latest@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf
+#4 resolve docker.io/library/alpine:latest@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf 0.0s done
+#4 CACHED
+
+#5 [one 2/2] RUN for i in 1 2 3; do echo "one $i"; sleep 0.4; done; echo one > /one
+#5 0.134 one 1
+#5 0.536 one 2
+#5 0.938 one 3
+#5 DONE 1.4s
+
+#6 [two 2/2] RUN for i in 1 2 3; do echo "two $i"; sleep 0.5; done; echo two > /two
+#6 0.136 two 1
+#6 0.638 two 2
+#6 1.139 two 3
+#6 ...
+
+#7 [stage-2 2/3] COPY --from=one /one /one
+#7 DONE 0.0s
+
+#6 [two 2/2] RUN for i in 1 2 3; do echo "two $i"; sleep 0.5; done; echo two > /two
+#6 DONE 1.7s
+
+#8 [stage-2 3/3] COPY --from=two /two /two
+#8 DONE 0.0s
+
+#9 exporting to docker image format
+#9 exporting layers 0.1s done
+#9 exporting manifest sha256:c533e08672a7cbf2886b8d2ccf0ee4894b42e9fbc4aa74afd1c2687b86cbbf06 0.0s done
+#9 exporting config sha256:712d34f6456ada08b0e8ac9b9db47b562e4f0e0d0efd4c3d04ba4be00626ec32 0.0s done
+#9 sending tarball
+#9 sending tarball 0.1s done
+#9 DONE 0.2s
+
+#10 importing to docker
+#10 DONE 0.0s
+
+View build details: docker-desktop://dashboard/build/bykit-p4/bykit-p40/tenf9kduouk9kk2563yqi46ud

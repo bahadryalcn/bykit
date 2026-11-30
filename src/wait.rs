@@ -1,0 +1,558 @@
+use crate::{failed, input, Result};
+use std::{
+    io::{self, Read, Write},
+    net::{IpAddr, SocketAddr, TcpStream, ToSocketAddrs},
+    path::PathBuf,
+    sync::mpsc,
+    time::{Duration, Instant},
+};
+
+const POLL: Duration = Duration::from_millis(100);
+/// Longest single lookup, connect or read attempt, so one slow target cannot stall the
+/// others.
+const ATTEMPT: Duration = Duration::from_secs(1);
+
+/// How long one attempt may take now.
+fn attempt(deadline: Instant) -> Duration {
+    let left = deadline.saturating_duration_since(Instant::now());
+    left.clamp(Duration::from_millis(50), ATTEMPT)
+}
+
+type Resolve = fn(&str, u16) -> io::Result<Vec<SocketAddr>>;
+
+fn system_resolve(host: &str, port: u16) -> io::Result<Vec<SocketAddr>> {
+    Ok((host, port).to_socket_addrs()?.collect())
+}
+
+/// Looks up one target's host name on a thread of its own, because the system's lookup has
+/// no time limit. Each lookup that takes too long keeps running, and later checks wait for
+/// it instead of starting another, so a target never has more than one such thread. Nobody
+/// joins the thread, and it ends with the process.
+struct Lookup {
+    resolve: Resolve,
+    running: Option<mpsc::Receiver<io::Result<Vec<SocketAddr>>>>,
+}
+
+impl Lookup {
+    fn addresses(
+        &mut self,
+        host: &str,
+        port: u16,
+        limit: Duration,
+    ) -> std::result::Result<Vec<SocketAddr>, String> {
+        if let Ok(ip) = host.parse::<IpAddr>() {
+            return Ok(vec![(ip, port).into()]);
+        }
+        let running = self.running.take().unwrap_or_else(|| {
+            let (send, receive) = mpsc::channel();
+            let (resolve, host) = (self.resolve, host.to_owned());
+            // Without a thread, `send` is dropped and the lookup counts as failed.
+            let _ = std::thread::Builder::new().spawn(move || {
+                let _ = send.send(resolve(&host, port));
+            });
+            receive
+        });
+        match running.recv_timeout(limit) {
+            Ok(Ok(addresses)) if !addresses.is_empty() => Ok(addresses),
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                self.running = Some(running);
+                Err(format!("still resolving {host}"))
+            }
+            _ => Err(format!("cannot resolve {host}")),
+        }
+    }
+
+    fn connect(
+        &mut self,
+        host: &str,
+        port: u16,
+        deadline: Instant,
+    ) -> std::result::Result<TcpStream, String> {
+        let addresses = self.addresses(host, port, attempt(deadline))?;
+        connect_any(addresses, attempt(deadline))
+    }
+}
+
+enum Target {
+    Port(u16),
+    Http {
+        url: String,
+        host: String,
+        port: u16,
+        path: String,
+    },
+    Https {
+        url: String,
+        host: String,
+        port: u16,
+    },
+    Path(PathBuf),
+}
+
+impl Target {
+    fn parse(text: &str) -> Result<Self> {
+        let port_text = text.strip_prefix(':').unwrap_or(text);
+        if !port_text.is_empty() && port_text.bytes().all(|b| b.is_ascii_digit()) {
+            return match port_text.parse::<u16>() {
+                Ok(port) if port > 0 => Ok(Self::Port(port)),
+                _ => Err(input(format!("invalid port: {text} (1-65535)"))),
+            };
+        }
+        let lower = text.to_ascii_lowercase();
+        if lower.starts_with("http://") || lower.starts_with("https://") {
+            // CR/LF would end the request line early and add headers of their own.
+            if text.chars().any(char::is_control) {
+                return Err(input(format!(
+                    "invalid URL: {text:?} contains control characters"
+                )));
+            }
+            let secure = lower.starts_with("https://");
+            let rest = &text[if secure { 8 } else { 7 }..];
+            let (authority, path) = match rest.find(['/', '?', '#']) {
+                Some(i) => (&rest[..i], &rest[i..]),
+                None => (rest, "/"),
+            };
+            let path = path.split('#').next().unwrap_or("/");
+            let path = encode(&if path.starts_with('/') {
+                path.to_owned()
+            } else {
+                format!("/{path}")
+            });
+            let authority = authority.rsplit('@').next().unwrap_or(authority);
+            let default = if secure { 443 } else { 80 };
+            let (host, port) = split_host_port(authority, default)
+                .ok_or_else(|| input(format!("invalid URL: {text}")))?;
+            return Ok(if secure {
+                Self::Https {
+                    url: text.to_owned(),
+                    host,
+                    port,
+                }
+            } else {
+                Self::Http {
+                    url: text.to_owned(),
+                    host,
+                    port,
+                    path,
+                }
+            });
+        }
+        if text.contains("://") {
+            return Err(input(format!(
+                "unsupported URL scheme: {text} (http://, https://, a port or a path)"
+            )));
+        }
+        Ok(Self::Path(PathBuf::from(text)))
+    }
+
+    fn label(&self) -> String {
+        match self {
+            Self::Port(port) => format!("port {port}"),
+            Self::Http { url, .. } | Self::Https { url, .. } => url.clone(),
+            Self::Path(path) => path.to_string_lossy().replace('\\', "/"),
+        }
+    }
+
+    /// Ok(detail) when ready (`detail` is e.g. the HTTP status), Err(short reason) otherwise.
+    fn check(
+        &self,
+        lookup: &mut Lookup,
+        deadline: Instant,
+    ) -> std::result::Result<Option<String>, String> {
+        match self {
+            Self::Port(port) => connect_any(
+                vec![
+                    ([127, 0, 0, 1], *port).into(),
+                    (std::net::Ipv6Addr::LOCALHOST, *port).into(),
+                ],
+                attempt(deadline),
+            )
+            .map(|_| None),
+            Self::Https { host, port, .. } => lookup.connect(host, *port, deadline).map(|_| None),
+            Self::Http {
+                host, port, path, ..
+            } => {
+                let mut stream = lookup.connect(host, *port, deadline)?;
+                let _ = stream.set_write_timeout(Some(attempt(deadline)));
+                let host_header = if *port == 80 {
+                    bracket(host)
+                } else {
+                    format!("{}:{port}", bracket(host))
+                };
+                let request = format!(
+                    "GET {path} HTTP/1.1\r\nHost: {host_header}\r\nUser-Agent: bykit-wait\r\nAccept: */*\r\nConnection: close\r\n\r\n"
+                );
+                stream
+                    .write_all(request.as_bytes())
+                    .map_err(|e| short(&e))?;
+                let mut head = Vec::new();
+                let mut buf = [0u8; 512];
+                while !head.contains(&b'\n') && head.len() < 4096 {
+                    // A server that sends its status line byte by byte has no more time.
+                    if !head.is_empty() && Instant::now() >= deadline {
+                        return Err("no complete response".into());
+                    }
+                    let _ = stream.set_read_timeout(Some(attempt(deadline)));
+                    match stream.read(&mut buf) {
+                        Ok(0) => break,
+                        Ok(n) => head.extend_from_slice(&buf[..n]),
+                        Err(e) if head.is_empty() => {
+                            return Err(match e.kind() {
+                                std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut => {
+                                    "no response".into()
+                                }
+                                _ => short(&e),
+                            })
+                        }
+                        // Never judge a part of the line: `HTTP/1.1 20` may become `HTTP/1.1 200`.
+                        Err(_) => return Err("no complete response".into()),
+                    }
+                }
+                if head.is_empty() {
+                    return Err("closed without a response".into());
+                }
+                let line = String::from_utf8_lossy(&head);
+                let line = line.lines().next().unwrap_or_default();
+                let status = line
+                    .strip_prefix("HTTP/")
+                    .and_then(|rest| rest.split_whitespace().nth(1))
+                    .and_then(|code| code.parse::<u16>().ok())
+                    .ok_or_else(|| "not an HTTP response".to_owned())?;
+                if status < 500 {
+                    Ok(Some(status.to_string()))
+                } else {
+                    Err(format!("status {status}"))
+                }
+            }
+            Self::Path(path) => {
+                if path.exists() {
+                    Ok(None)
+                } else {
+                    Err("missing".into())
+                }
+            }
+        }
+    }
+}
+
+fn split_host_port(authority: &str, default: u16) -> Option<(String, u16)> {
+    let (host, port) = if let Some(rest) = authority.strip_prefix('[') {
+        let end = rest.find(']')?;
+        let after = &rest[end + 1..];
+        let port = match after.strip_prefix(':') {
+            Some(p) => Some(p),
+            None if after.is_empty() => None,
+            None => return None,
+        };
+        (rest[..end].to_owned(), port)
+    } else {
+        match authority.rsplit_once(':') {
+            Some((host, port)) => (host.to_owned(), Some(port)),
+            None => (authority.to_owned(), None),
+        }
+    };
+    if host.is_empty() {
+        return None;
+    }
+    let port = match port {
+        None | Some("") => default,
+        Some(p) => p.parse::<u16>().ok().filter(|p| *p > 0)?,
+    };
+    Some((host, port))
+}
+
+/// Percent-encodes every byte of a path and query outside the URL-safe set (unreserved,
+/// sub-delims, `:@/?`); an existing `%XX` escape is kept, a lone `%` becomes `%25`.
+fn encode(path: &str) -> String {
+    let bytes = path.as_bytes();
+    let mut out = String::with_capacity(path.len());
+    for (i, &byte) in bytes.iter().enumerate() {
+        let escape = byte == b'%'
+            && bytes.get(i + 1).is_some_and(u8::is_ascii_hexdigit)
+            && bytes.get(i + 2).is_some_and(u8::is_ascii_hexdigit);
+        if escape || byte.is_ascii_alphanumeric() || b"-._~!$&'()*+,;=:@/?".contains(&byte) {
+            out.push(char::from(byte));
+        } else {
+            out.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    out
+}
+
+fn bracket(host: &str) -> String {
+    if host.contains(':') {
+        format!("[{host}]")
+    } else {
+        host.to_owned()
+    }
+}
+
+/// Connect to every address at once (localhost may listen on 127.0.0.1 or [::1] only);
+/// the first connection wins, otherwise the first address's error is reported.
+fn connect_any(addrs: Vec<SocketAddr>, limit: Duration) -> std::result::Result<TcpStream, String> {
+    let attempt = move |addr: SocketAddr| {
+        TcpStream::connect_timeout(&addr, limit).map_err(|e| connect_error(&e, addr))
+    };
+    if let [addr] = addrs[..] {
+        return attempt(addr);
+    }
+    let (send, receive) = mpsc::channel();
+    for (index, addr) in addrs.iter().copied().enumerate() {
+        let send = send.clone();
+        // A losing attempt ends by itself within `limit`; nobody waits for it.
+        std::thread::spawn(move || {
+            let _ = send.send((index, attempt(addr)));
+        });
+    }
+    drop(send);
+    let mut errors: Vec<Option<String>> = vec![None; addrs.len()];
+    let give_up = Instant::now() + limit + Duration::from_millis(100);
+    while let Ok((index, result)) =
+        receive.recv_timeout(give_up.saturating_duration_since(Instant::now()))
+    {
+        match result {
+            Ok(stream) => return Ok(stream),
+            Err(e) => errors[index] = Some(e),
+        }
+    }
+    Err(errors
+        .into_iter()
+        .flatten()
+        .next()
+        .unwrap_or_else(|| "timed out".into()))
+}
+
+fn connect_error(error: &std::io::Error, addr: SocketAddr) -> String {
+    // Windows answers a refused loopback connect only after ~2 s of SYN retries, so an
+    // attempt cut short on loopback means nothing is listening there.
+    if cfg!(windows)
+        && addr.ip().is_loopback()
+        && matches!(
+            error.kind(),
+            std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock
+        )
+    {
+        return "connection refused".into();
+    }
+    short(error)
+}
+
+fn short(error: &std::io::Error) -> String {
+    use std::io::ErrorKind::*;
+    match error.kind() {
+        ConnectionRefused => "connection refused".into(),
+        ConnectionReset => "connection reset".into(),
+        ConnectionAborted => "connection aborted".into(),
+        TimedOut | WouldBlock => "timed out".into(),
+        AddrNotAvailable => "address not available".into(),
+        _ => {
+            let text = error.to_string();
+            // Drop the platform's " (os error N)" tail and keep the message short.
+            let text = text.split(" (os error").next().unwrap_or(&text).trim();
+            text.chars().take(80).collect()
+        }
+    }
+}
+
+fn seconds(duration: Duration) -> String {
+    format!("{:.1}s", duration.as_secs_f64())
+}
+
+pub fn run(targets: &[String], timeout: f64) -> Result<String> {
+    run_with(targets, timeout, system_resolve)
+}
+
+fn run_with(targets: &[String], timeout: f64, resolve: Resolve) -> Result<String> {
+    if !timeout.is_finite() || timeout <= 0.0 || timeout > 1e9 {
+        return Err(input("--timeout must be positive seconds"));
+    }
+    if targets.is_empty() {
+        return Err(input(
+            "wait needs at least one target: PORT, :PORT, http(s)://URL or a file path",
+        ));
+    }
+    let parsed = targets
+        .iter()
+        .map(|t| Target::parse(t))
+        .collect::<Result<Vec<_>>>()?;
+    let mut lookups: Vec<Lookup> = parsed
+        .iter()
+        .map(|_| Lookup {
+            resolve,
+            running: None,
+        })
+        .collect();
+    let start = Instant::now();
+    let deadline = start + Duration::from_secs_f64(timeout);
+    // Per target: Ok((elapsed, detail)) once ready, Err(last reason) until then.
+    let mut state: Vec<std::result::Result<(Duration, Option<String>), String>> =
+        vec![Err("not checked".into()); parsed.len()];
+    loop {
+        for ((target, lookup), slot) in parsed.iter().zip(&mut lookups).zip(&mut state) {
+            if slot.is_ok() {
+                continue;
+            }
+            *slot = target
+                .check(lookup, deadline)
+                .map(|detail| (start.elapsed(), detail));
+        }
+        if state.iter().all(|s| s.is_ok()) {
+            break;
+        }
+        let now = Instant::now();
+        if now >= deadline {
+            let lines: Vec<String> = parsed
+                .iter()
+                .zip(&state)
+                .filter_map(|(target, slot)| {
+                    slot.as_ref().err().map(|reason| {
+                        format!("not ready after {timeout}s: {} ({reason})", target.label())
+                    })
+                })
+                .collect();
+            return Err(failed(lines.join("\n")));
+        }
+        std::thread::sleep(POLL.min(deadline - now));
+    }
+    Ok(parsed
+        .iter()
+        .zip(state)
+        .map(|(target, slot)| {
+            let (after, detail) = slot.expect("all ready");
+            match detail {
+                Some(status) => format!(
+                    "ready: {} ({status}) after {}",
+                    target.label(),
+                    seconds(after)
+                ),
+                None => format!("ready: {} after {}", target.label(), seconds(after)),
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{
+        net::TcpListener,
+        sync::atomic::{AtomicU16, AtomicUsize, Ordering::SeqCst},
+    };
+
+    #[test]
+    fn a_stuck_lookup_keeps_the_deadline_and_one_thread() {
+        static STARTED: AtomicUsize = AtomicUsize::new(0);
+        fn stuck(_: &str, _: u16) -> io::Result<Vec<SocketAddr>> {
+            STARTED.fetch_add(1, SeqCst);
+            std::thread::sleep(Duration::from_secs(60));
+            unreachable!("the test is over by now");
+        }
+        let start = Instant::now();
+        let targets = ["http://stuck.invalid/".to_owned()];
+        let error = run_with(&targets, 2.5, stuck).unwrap_err();
+        let took = start.elapsed();
+        assert_eq!(
+            (error.code, error.message.as_str()),
+            (
+                1,
+                "not ready after 2.5s: http://stuck.invalid/ (still resolving stuck.invalid)"
+            )
+        );
+        assert!(took >= Duration::from_millis(2500), "{took:?}");
+        assert!(took < Duration::from_secs(10), "{took:?}");
+        // At least three checks, at most 1 s each, all waited for the same lookup.
+        assert_eq!(STARTED.load(SeqCst), 1);
+    }
+
+    #[test]
+    fn a_slow_lookup_is_used_and_does_not_hold_up_other_targets() {
+        static PORT: AtomicU16 = AtomicU16::new(0);
+        static STARTED: AtomicUsize = AtomicUsize::new(0);
+        fn slow(host: &str, _: u16) -> io::Result<Vec<SocketAddr>> {
+            assert_eq!(host, "slow.invalid");
+            STARTED.fetch_add(1, SeqCst);
+            std::thread::sleep(Duration::from_millis(1500));
+            Ok(vec![([127, 0, 0, 1], PORT.load(SeqCst)).into()])
+        }
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        PORT.store(port, SeqCst);
+        // An IP address needs no lookup; `slow` would panic on it.
+        let targets = [
+            "https://slow.invalid/".into(),
+            format!("https://127.0.0.1:{port}"),
+        ];
+        let out = run_with(&targets, 30.0, slow).unwrap();
+        let lines: Vec<&str> = out.lines().collect();
+        let after = |line: &str| -> f64 {
+            let (_, text) = line.rsplit_once(" after ").unwrap();
+            text.trim_end_matches('s').parse().unwrap()
+        };
+        assert!(after(lines[0]) >= 1.4, "{out}");
+        assert!(after(lines[1]) < after(lines[0]), "{out}");
+        assert_eq!(STARTED.load(SeqCst), 1);
+    }
+
+    #[test]
+    fn a_failed_lookup_is_tried_again() {
+        static STARTED: AtomicUsize = AtomicUsize::new(0);
+        fn failing(_: &str, _: u16) -> io::Result<Vec<SocketAddr>> {
+            match STARTED.fetch_add(1, SeqCst) % 2 {
+                0 => Err(io::ErrorKind::NotFound.into()),
+                _ => Ok(Vec::new()),
+            }
+        }
+        let error = run_with(&["http://none.invalid/".into()], 0.5, failing).unwrap_err();
+        assert!(
+            error.message.ends_with("(cannot resolve none.invalid)"),
+            "{}",
+            error.message
+        );
+        assert!(STARTED.load(SeqCst) >= 2);
+    }
+
+    #[test]
+    fn a_status_line_sent_byte_by_byte_keeps_the_deadline() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            while stream.write_all(b"x").is_ok() {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        });
+        let start = Instant::now();
+        let targets = [format!("http://127.0.0.1:{port}/")];
+        let error = run_with(&targets, 1.0, system_resolve).unwrap_err();
+        let took = start.elapsed();
+        assert!(
+            error.message.ends_with("(no complete response)"),
+            "{}",
+            error.message
+        );
+        assert!(took < Duration::from_secs(5), "{took:?}");
+    }
+
+    #[test]
+    fn a_status_line_that_stops_halfway_is_not_ready() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            // Every check gets the same part of a line, and its connection stays open.
+            let mut open = Vec::new();
+            for stream in listener.incoming() {
+                let mut stream = stream.unwrap();
+                let _ = stream.write_all(b"HTTP/1.1 20");
+                open.push(stream);
+            }
+        });
+        let targets = [format!("http://127.0.0.1:{port}/")];
+        let error = run_with(&targets, 1.0, system_resolve).unwrap_err();
+        assert!(
+            error.message.ends_with("(no complete response)"),
+            "{}",
+            error.message
+        );
+    }
+}

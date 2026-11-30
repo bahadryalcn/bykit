@@ -844,7 +844,7 @@ fn json_set_each_updates_many_files_in_one_call_all_or_nothing() {
 }
 "
     );
-    // one bad file (missing, outside the directory, or YAML) leaves every file untouched
+    // one bad file (missing, outside the directory, or a YAML value that cannot be written) leaves every file untouched
     s.write(
         "loc/x.yaml",
         "A: a
@@ -854,7 +854,7 @@ fn json_set_each_updates_many_files_in_one_call_all_or_nothing() {
     for bad in [
         r#"{"de.json": {"Z": "z"}, "nope.json": {"Z": "z"}}"#,
         r#"{"de.json": {"Z": "z"}, "../a.json": {"Z": "z"}}"#,
-        r#"{"de.json": {"Z": "z"}, "x.yaml": {"Z": "z"}}"#,
+        r#"{"de.json": {"Z": "z"}, "x.yaml": {"Z": ["z"]}}"#,
         r#"{"de.json": "z"}"#,
         r#"["de.json"]"#,
     ] {
@@ -925,7 +925,15 @@ fn help_version_and_parse_errors_are_not_logged_as_commands() {
         .get_output()
         .stdout
         .clone();
-    assert!(!String::from_utf8(out).unwrap().contains("cli"));
+    // Help and version add nothing and the legacy reason-less `cli` line stays hidden; the
+    // parse error is the one `cli` call, shown with its reason.
+    let text = String::from_utf8(out).unwrap();
+    let lines: Vec<&str> = text.lines().filter(|l| l.contains("cli")).collect();
+    assert_eq!(lines.len(), 1, "{text}");
+    assert!(
+        lines[0].starts_with("cli: 1 calls,") && lines[0].ends_with("1 failures (usage 1)"),
+        "{text}"
+    );
 }
 
 #[test]
@@ -1054,7 +1062,7 @@ fn stats_logs_private_fields_failures_and_saved_chars() {
     assert!(!log.contains("secret-path"));
     assert!(!log.contains("private-content"));
     let entry: Value = serde_json::from_str(log.lines().next().unwrap()).unwrap();
-    assert_eq!(entry.as_object().unwrap().len(), 8);
+    assert_eq!(entry.as_object().unwrap().len(), 9);
     assert_eq!(entry["page"], 1);
     assert!(entry["truncatedChars"].as_u64().unwrap() > 0);
     let out = s
@@ -1194,15 +1202,24 @@ fn edit_rolls_back_on_late_filesystem_write_failure() {
     assert_eq!(fs::read_to_string(s.path().join("a")).unwrap(), "one");
     assert_eq!(fs::read_to_string(&path).unwrap(), "two");
     fs::set_permissions(path, original_permissions).unwrap();
-    let files: Vec<_> = fs::read_dir(s.path())
-        .unwrap()
-        .map(|e| e.unwrap().file_name())
-        .collect();
-    assert_eq!(
-        files.len(),
-        2,
-        "temporary files must be cleaned after rollback: {files:?}"
-    );
+    // Antivirus software may add its own file for a moment, so a wrong list is read again
+    // for up to 2 s.
+    let start = std::time::Instant::now();
+    loop {
+        let mut files: Vec<_> = fs::read_dir(s.path())
+            .unwrap()
+            .filter_map(|entry| Some(entry.ok()?.file_name()))
+            .collect();
+        files.sort();
+        if files == ["a", "z"] {
+            break;
+        }
+        assert!(
+            start.elapsed() < std::time::Duration::from_secs(2),
+            "temporary files must be cleaned after rollback: {files:?}"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
 }
 
 #[test]
@@ -1315,6 +1332,52 @@ fn read_preserves_trailing_blank_lines_and_warning_survives_errors() {
     assert!(String::from_utf8(out)
         .unwrap()
         .contains("warning: unknown config keys ignored: unknown"));
+}
+
+#[test]
+fn init_refreshes_third_generation_guidance_once() {
+    let s = Sandbox::new();
+    fs::create_dir(s.path().join(".git")).unwrap();
+    let third = r#"Never write files with Python, Node or shell scripts or heredocs: they change line endings.
+Edit with your own edit tool or `bykit edit`/`bykit replace`.
+Use bykit for searches with many results (`find`), big files (`read`), JSON and locale keys
+(`json`, `--has` checks keys across files), SQLite (`sql`), long command output (`run -- <cmd>`),
+long diffs (`diff`) and PNGs (`shot`).
+Read-only scripts only when no bykit command fits; name the gap in your report.
+Output is paged: narrow by path first, then `--page N`; `--all` only when needed."#;
+    let old = format!("Owner\n\n{third}\n\nTail\n").replace('\n', "\r\n");
+    s.write("AGENTS.md", old);
+    let custom = third.replace("(`shot`).", "(`shot`). Custom.");
+    s.write("CLAUDE.md", &custom);
+
+    s.cmd().arg("init").assert().success();
+    let text = fs::read_to_string(s.path().join("AGENTS.md")).unwrap();
+    assert_eq!(text.matches('\n').count(), text.matches("\r\n").count());
+    let lf = text.replace("\r\n", "\n");
+    let block = lf
+        .strip_prefix("Owner\n\n")
+        .and_then(|t| t.strip_suffix("\n\nTail\n"))
+        .unwrap();
+    assert!(!block.contains("(`diff`) and PNGs"));
+    for new in [
+        "`wait`",
+        "`mv`",
+        "Use `ask` for typed decisions only when the user says it is set up.",
+    ] {
+        assert!(block.contains(new), "{new}: {block}");
+    }
+    // SPEC.md shows the generated block word for word.
+    let spec = include_str!("../SPEC.md").replace("\r\n", "\n");
+    assert!(spec.contains(&format!("```\n{block}\n```")), "{block}");
+    let read_custom = || fs::read_to_string(s.path().join("CLAUDE.md")).unwrap();
+    assert_eq!(custom, read_custom());
+
+    s.cmd().arg("init").assert().success();
+    assert_eq!(
+        text,
+        fs::read_to_string(s.path().join("AGENTS.md")).unwrap()
+    );
+    assert_eq!(custom, read_custom());
 }
 
 #[test]

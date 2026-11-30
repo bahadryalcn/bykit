@@ -1,0 +1,75 @@
+============================= test session starts =============================
+platform win32 -- Python 3.12.10, pytest-9.0.0, pluggy-1.6.0 -- C:\work\venv\Scripts\python.exe
+rootdir: C:\work\demo
+plugins: cov-7.1.0, xdist-3.8.0, anyio-4.11.0, Faker-40.11.0, timeout-2.4.0, typeguard-4.4.4
+created: 2/2 workers
+2 workers [10 items]
+
+scheduling tests via LoadScheduling
+
+tests/test_fail.py::test_param[error case] 
+tests/test_fail.py::test_ok 
+[gw1] [ 10%] PASSED tests/test_fail.py::test_param[error case] 
+tests/test_fail.py::test_param[plain] 
+[gw1] [ 20%] PASSED tests/test_fail.py::test_param[plain] 
+tests/test_fail.py::test_dict 
+[gw0] [ 30%] PASSED tests/test_fail.py::test_ok 
+tests/test_fail.py::test_bad 
+[gw0] [ 40%] FAILED tests/test_fail.py::test_bad 
+tests/test_fail.py::test_skipped 
+[gw0] [ 50%] SKIPPED tests/test_fail.py::test_skipped 
+tests/test_fail.py::test_x 
+[gw0] [ 60%] XFAIL tests/test_fail.py::test_x 
+tests/test_ok.py::test_one 
+[gw0] [ 70%] PASSED tests/test_ok.py::test_one 
+tests/test_ok.py::test_two 
+[gw0] [ 80%] PASSED tests/test_ok.py::test_two 
+[gw1] [ 90%] FAILED tests/test_fail.py::test_dict 
+tests/test_fail.py::test_uses 
+[gw1] [100%] ERROR tests/test_fail.py::test_uses 
+
+=================================== ERRORS ====================================
+_________________________ ERROR at setup of test_uses _________________________
+[gw1] win32 -- Python 3.12.10 C:\work\venv\Scripts\python.exe
+
+    @pytest.fixture
+    def broken():
+>       raise RuntimeError("database is locked")
+E       RuntimeError: database is locked
+
+tests\test_fail.py:20: RuntimeError
+================================== FAILURES ===================================
+__________________________________ test_bad ___________________________________
+[gw0] win32 -- Python 3.12.10 C:\work\venv\Scripts\python.exe
+
+    def test_bad():
+        print("captured line before the failure")
+>       assert add(1, 2) == 4
+E       assert 3 == 4
+E        +  where 3 = add(1, 2)
+
+tests\test_fail.py:9: AssertionError
+---------------------------- Captured stdout call -----------------------------
+captured line before the failure
+__________________________________ test_dict __________________________________
+[gw1] win32 -- Python 3.12.10 C:\work\venv\Scripts\python.exe
+
+    def test_dict():
+>       assert {"a": 1, "b": [1, 2, 3]} == {"a": 1, "b": [1, 2, 4]}
+E       AssertionError: assert {'a': 1, 'b': [1, 2, 3]} == {'a': 1, 'b': [1, 2, 4]}
+E         
+E         Omitting 1 identical items, use -vv to show
+E         Differing items:
+E         [0m{[33m'[39;49;00m[33mb[39;49;00m[33m'[39;49;00m: [[94m1[39;49;00m, [94m2[39;49;00m, [94m3[39;49;00m]}[90m[39;49;00m != [0m{[33m'[39;49;00m[33mb[39;49;00m[33m'[39;49;00m: [[94m1[39;49;00m, [94m2[39;49;00m, [94m4[39;49;00m]}[90m[39;49;00m
+E         
+E         Full diff:
+E         [0m[90m [39;49;00m {[90m[39;49;00m...
+E         
+E         ...Full output truncated (10 lines hidden), use '-vv' to show
+
+tests\test_fail.py:16: AssertionError
+=========================== short test summary info ===========================
+FAILED tests/test_fail.py::test_bad - assert 3 == 4
+FAILED tests/test_fail.py::test_dict - AssertionError: assert {'a': 1, 'b': [...
+ERROR tests/test_fail.py::test_uses - RuntimeError: database is locked
+========= 2 failed, 5 passed, 1 skipped, 1 xfailed, 1 error in 1.54s ==========

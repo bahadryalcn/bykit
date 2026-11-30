@@ -184,13 +184,14 @@ fn json_query_keys_missing_and_formats() {
     assert_eq!(s.output(&["json", "data.yaml", "a.b[1]"]), "4\n");
     s.write("data.toml", "[a]\nb = [5, 6]\n");
     assert_eq!(s.output(&["json", "data.toml", "a.b[0]"]), "5\n");
-    for file in ["data.yaml", "data.toml"] {
+    // TOML replaces the array; YAML refuses to replace a sequence that is not empty.
+    for (file, code) in [("data.yaml", 2), ("data.toml", 0)] {
         s.cmd()
             .args(["json", file, "--set", "a.b=7"])
             .assert()
-            .code(2);
+            .code(code);
     }
-    for query in ["a.b[9]", "a..b", "a.b[", "a.b[-1]", "z.x"] {
+    for query in ["a.b[9]", "a..b", "a.b[", "a.b[-9]", "a.b[]", "z.x"] {
         s.cmd().args(["json", "data.json", query]).assert().code(2);
     }
 }
@@ -305,6 +306,11 @@ fn process_fixture() {
     if mode == "fail" {
         std::process::exit(7);
     }
+    // Text that would match stats families, then the timeout code without any deadline.
+    if mode == "exit124" {
+        println!("syntax error near token; request timed out; no such table");
+        std::process::exit(124);
+    }
 }
 
 fn fixture() -> Vec<String> {
@@ -396,6 +402,76 @@ fn check_default_named_unknown_and_timeout() {
         .args(["run", "--", "bykit-command-does-not-exist"])
         .assert()
         .code(1);
+}
+
+#[test]
+fn only_a_deadline_kill_is_a_timeout_and_child_output_never_sets_the_reason() {
+    let s = Sandbox::new();
+    s.write(
+        "bykit.json",
+        json!({"checks": {"changed": fixture()}}).to_string(),
+    );
+    // A command that exits 124 by itself: plain exit line, no deadline notice or hint.
+    let output = s
+        .cmd()
+        .env("BYKIT_TEST_CHILD", "exit124")
+        .arg("run")
+        .arg("--")
+        .args(fixture())
+        .assert()
+        .code(124)
+        .get_output()
+        .stderr
+        .clone();
+    let text = String::from_utf8_lossy(&output);
+    assert!(text.trim_end().ends_with("exit: 124"), "{text}");
+    assert!(!text.contains("deadline exceeded"), "{text}");
+    assert!(!text.contains("was killed"), "{text}");
+    s.cmd()
+        .env("BYKIT_TEST_CHILD", "fail")
+        .args(["check"])
+        .assert()
+        .code(7);
+    let output = s
+        .cmd()
+        .env("BYKIT_TEST_CHILD", "timeout")
+        .args(["run", "--timeout", "1", "--"])
+        .args(fixture())
+        .assert()
+        .code(124)
+        .get_output()
+        .stderr
+        .clone();
+    let text = String::from_utf8_lossy(&output);
+    assert!(text.contains("exit: 124 (deadline exceeded)\ntimed out after 1s and was killed"));
+    // bykit's own input errors are still classified by their text.
+    s.cmd().args(["check", "absent"]).assert().code(2);
+    s.cmd().args(["run", "--", ""]).assert().code(2);
+    let rows: Vec<serde_json::Value> = fs::read_to_string(s.home.path().join("bykit/stats.jsonl"))
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    let got: Vec<(&str, i64, &str)> = rows
+        .iter()
+        .map(|row| {
+            (
+                row["cmd"].as_str().unwrap(),
+                row["exit"].as_i64().unwrap(),
+                row["reason"].as_str().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        got,
+        [
+            ("run", 124, "command_failed"),
+            ("check", 7, "command_failed"),
+            ("run", 124, "timeout"),
+            ("check", 2, "not_found"),
+            ("run", 2, "usage"),
+        ]
+    );
 }
 
 #[test]

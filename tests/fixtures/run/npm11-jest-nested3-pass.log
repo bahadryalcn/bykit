@@ -1,0 +1,20 @@
+
+> demo@1.0.0 outer
+> npm run unit
+
+
+> demo@1.0.0 unit
+> npm run test:pass
+
+
+> demo@1.0.0 test:pass
+> jest jest/pass.test.js
+
+PASS jest/pass.test.js
+  √ adds (2 ms)
+
+Test Suites: 1 passed, 1 total
+Tests:       1 passed, 1 total
+Snapshots:   0 total
+Time:        0.313 s, estimated 1 s
+Ran all test suites matching jest/pass.test.js.

@@ -1,8 +1,12 @@
+mod ask;
 mod capture;
 mod config;
 mod data;
+mod data_toml;
+mod data_yaml;
 mod diff;
 mod files;
+mod mv;
 mod output;
 mod page;
 mod paging;
@@ -17,8 +21,9 @@ mod session;
 mod shot;
 mod sql;
 mod stats;
+mod wait;
 
-use clap::{Parser, Subcommand};
+use clap::{CommandFactory, Parser, Subcommand};
 use paging::{Body, Opts};
 use std::{
     io::Read,
@@ -31,17 +36,22 @@ type Result<T> = std::result::Result<T, Error>;
 struct Error {
     message: String,
     code: i32,
+    /// A stats category fixed by the code that failed; `None` lets `stats::reason` match
+    /// the message text.
+    reason: Option<&'static str>,
 }
 fn input(message: impl Into<String>) -> Error {
     Error {
         message: message.into(),
         code: 2,
+        reason: None,
     }
 }
 fn failed(message: impl Into<String>) -> Error {
     Error {
         message: message.into(),
         code: 1,
+        reason: None,
     }
 }
 impl From<std::io::Error> for Error {
@@ -147,20 +157,30 @@ enum Command {
         #[arg(long, conflicts_with_all = ["set", "delete", "missing_in", "query", "keys", "has"])]
         set_each: Option<String>,
     },
-    /// Read a live page: text, HTML, a script result or console output, after clicks
+    /// Read a live page after optional actions: text, HTML, script result, console,
+    /// accessibility tree or network requests
     #[command(
-        after_help = "Examples:\n  bykit page http://127.0.0.1:5173/                     # title and visible text\n  bykit page http://127.0.0.1:5173/ --console           # console messages, exceptions, failed loads\n  bykit page URL --click '#settings' --wait-for '.panel' --text .panel\n  bykit page URL --eval 'document.querySelectorAll(\"li\").length'\n  bykit page URL --html 'main > header' --theme dark --size 800x900\n  bykit page --session dev URL                          # keep the browser and tab for later calls\n  bykit page --session dev --click '#next' --text main  # same tab, no reload\n  bykit page --session dev --close\n\nOrder: load, clicks (each waits for its element), --wait-for, --wait, then output. Uses the same browser as `shot` (override: BYKIT_BROWSER). A session closes after 15 idle minutes."
+        after_help = "Examples:\n  bykit page http://127.0.0.1:5173/                     # title and visible text\n  bykit page http://127.0.0.1:5173/ --console           # console messages, exceptions, failed loads\n  bykit page URL --click '#settings' --wait-for '.panel' --text .panel\n  bykit page URL --eval 'document.querySelectorAll(\"li\").length'\n  bykit page URL --html 'main > header' --theme dark --size 800x900\n  bykit page --session dev URL                          # keep the browser and tab for later calls\n  bykit page --session dev --click '#next' --text main  # same tab, no reload\n  bykit page --session dev --tab admin URL              # a second, named tab\n  bykit page --session dev --tabs                       # list the tabs (no URL)\n  bykit page --session dev --close-tab admin\n  bykit page --session dev --close\n  bykit page URL --drag '#card' '#done' --text '#done'\n  bykit page URL --a11y                                 # accessibility tree of the page\n  bykit page URL --a11y='#menu' --network               # `=` is required: --a11y CSS reads CSS as the URL\n\nOrder: load, actions in command-line order (each waits for its element), --wait-for, --wait, then output. Uses the same browser as `shot` (override: BYKIT_BROWSER). A session closes after 15 idle minutes."
     )]
     Page {
         /// http(s) or file URL (optional with --session: stay on the current page)
         #[arg(required_unless_present = "session")]
         url: Option<String>,
-        /// Keep one headless browser and tab running under NAME between calls
+        /// Keep one headless browser and its tabs running under NAME between calls
         #[arg(long, value_name = "NAME")]
         session: Option<String>,
         /// Close the session's browser and remove its state
-        #[arg(long, requires = "session", conflicts_with_all = ["url", "text", "html", "eval", "console", "click", "fill", "press", "size", "theme", "wait", "wait_for", "timeout"])]
+        #[arg(long, requires = "session", conflicts_with_all = ["url", "text", "html", "eval", "console", "click", "fill", "press", "size", "theme", "wait", "wait_for", "timeout", "tab", "tabs", "close_tab", "drag", "a11y", "network"])]
         close: bool,
+        /// Use the session's tab NAME
+        #[arg(long, value_name = "NAME", requires = "session")]
+        tab: Option<String>,
+        /// List the session's tabs
+        #[arg(long, requires = "session", conflicts_with_all = ["url", "text", "html", "eval", "console", "click", "fill", "press", "size", "theme", "wait", "wait_for", "tab", "close_tab", "drag", "a11y", "network"])]
+        tabs: bool,
+        /// Close the session's tab NAME
+        #[arg(long, value_name = "NAME", requires = "session", conflicts_with_all = ["url", "text", "html", "eval", "console", "click", "fill", "press", "size", "theme", "wait", "wait_for", "tab", "drag", "a11y", "network"])]
+        close_tab: Option<String>,
         /// innerText of the first match, or of the whole body without a selector
         #[arg(long, num_args = 0..=1, default_missing_value = "")]
         text: Option<String>,
@@ -182,6 +202,15 @@ enum Command {
         /// Press a key on the focused element
         #[arg(long)]
         press: Vec<String>,
+        /// Drag the first match of FROM onto the first match of TO (repeatable, in order)
+        #[arg(long, num_args = 2, value_names = ["FROM", "TO"])]
+        drag: Vec<String>,
+        /// Accessibility tree of the page, or of the first match with --a11y=CSS (`=` required)
+        #[arg(long, value_name = "CSS", num_args = 0..=1, require_equals = true, default_missing_value = "")]
+        a11y: Option<String>,
+        /// Report the page's network requests
+        #[arg(long)]
+        network: bool,
         /// Viewport WIDTHxHEIGHT
         #[arg(long, default_value = "1280x900")]
         size: String,
@@ -220,6 +249,17 @@ enum Command {
         #[arg(long = "for", value_name = "SECONDS")]
         seconds: Option<u64>,
     },
+    /// Wait until ports, URLs or files are ready (polls every 100 ms)
+    #[command(
+        after_help = "Examples:\n  bykit wait 5173                                  # TCP port on 127.0.0.1 or [::1], tried at once\n  bykit wait http://127.0.0.1:5173/ --timeout 60   # an HTTP GET answers below 500\n  bykit wait :8080 dist/index.html                 # every target must be ready\n\nTargets: PORT or :PORT (TCP connect), http://URL (GET; any status below 500 is ready), https://URL (TCP connect to host:port only, no TLS or status check), anything else is a path that must exist. Prints one `ready:` line per target (exit 0); on timeout lists each target still not ready with its last error (exit 1)."
+    )]
+    Wait {
+        /// PORT, :PORT, http(s)://URL or a file path
+        targets: Vec<String>,
+        /// Seconds before giving up
+        #[arg(long, default_value_t = 30.0, allow_negative_numbers = true)]
+        timeout: f64,
+    },
     /// Run a configured check (default: changed)
     Check {
         name: Option<String>,
@@ -238,6 +278,29 @@ enum Command {
     Edit {
         #[arg(long)]
         file: Option<PathBuf>,
+    },
+    /// Move or rename a file or directory
+    #[command(
+        after_help = "Examples:\n  bykit mv src/old.ts src/new.ts\n  bykit mv src/old.ts src/new.ts --refs   # also list files that still mention src/old.ts"
+    )]
+    Mv {
+        src: PathBuf,
+        dst: PathBuf,
+        /// List the files that still mention the old path
+        #[arg(long)]
+        refs: bool,
+    },
+    /// Ask the decision command set as ask.command in the user config
+    #[command(
+        after_help = "Examples:\n  bykit ask --file request.json\n  bykit ask --timeout 30 < request.json                  # bash\n  Get-Content -Raw request.json | bykit ask --timeout 30   # PowerShell\n\nThe command comes only from the user config (%APPDATA%/bykit/bykit.json or ~/.config/bykit/bykit.json), e.g. {\"ask\": {\"command\": [\"node\", \"C:/tools/ask.mjs\"]}}; a project bykit.json cannot set it. Output is not paged."
+    )]
+    Ask {
+        /// Request file (default: stdin)
+        #[arg(long, value_name = "REQ.json")]
+        file: Option<PathBuf>,
+        /// Seconds before the command is stopped
+        #[arg(long, value_name = "SECONDS", default_value_t = 120)]
+        timeout: u64,
     },
     /// Preview replacements; writes only with --apply
     #[command(
@@ -390,9 +453,12 @@ impl Command {
             Self::SessionWatch { .. } => "session-watch",
             Self::Port { .. } => "port",
             Self::Serve { .. } => "serve",
+            Self::Wait { .. } => "wait",
             Self::Check { .. } => "check",
             Self::Run { .. } => "run",
             Self::Edit { .. } => "edit",
+            Self::Mv { .. } => "mv",
+            Self::Ask { .. } => "ask",
             Self::Replace { .. } => "replace",
             Self::Find { .. } => "find",
             Self::Read { .. } => "read",
@@ -417,10 +483,20 @@ fn scan_deadline() -> Duration {
 
 fn run(cli: &Cli, config: &config::Config, opts: &Opts) -> Result<Body> {
     let budget = opts.budget;
-    if cli.page.is_some() && matches!(cli.command, Command::Run { .. } | Command::Check { .. }) {
-        return Err(input(
-            "run/check output is not paged; use --all for the full output",
-        ));
+    if cli.page.is_some() {
+        // Refused before `ask` and `mv` do anything.
+        match cli.command {
+            Command::Run { .. } | Command::Check { .. } => {
+                return Err(input(
+                    "run/check output is not paged; use --all for the full output",
+                ))
+            }
+            Command::Ask { .. } => return Err(input("ask output is not paged")),
+            Command::Mv { refs: false, .. } => {
+                return Err(input("mv output is not paged without --refs"))
+            }
+            _ => {}
+        }
     }
     match &cli.command {
         Command::Diff {
@@ -481,11 +557,17 @@ fn run(cli: &Cli, config: &config::Config, opts: &Opts) -> Result<Body> {
             click: _,
             fill: _,
             press: _,
+            drag: _,
             size,
             theme,
             wait,
             wait_for,
             timeout,
+            tab,
+            tabs,
+            close_tab,
+            a11y,
+            network,
         } => {
             if let Some(name) = session {
                 session::check_name(name)?;
@@ -523,6 +605,11 @@ fn run(cli: &Cli, config: &config::Config, opts: &Opts) -> Result<Body> {
                 wait_ms: *wait,
                 wait_for: wait_for.as_deref(),
                 timeout: Duration::from_secs(*timeout),
+                tab: tab.as_deref(),
+                tabs: *tabs,
+                close_tab: close_tab.as_deref(),
+                a11y: a11y.as_deref().map(|s| Some(s).filter(|s| !s.is_empty())),
+                network: *network,
             };
             match session {
                 Some(name) => session::run(name, &options),
@@ -533,6 +620,7 @@ fn run(cli: &Cli, config: &config::Config, opts: &Opts) -> Result<Body> {
         Command::SessionWatch { .. } => Ok(Body::text("")),
         Command::Port { port, kill } => port::run(*port, *kill).map(Body::text),
         Command::Serve { dir, port, seconds } => serve::run(dir, *port, *seconds).map(Body::text),
+        Command::Wait { targets, timeout } => wait::run(targets, *timeout).map(Body::text),
         Command::Check { name, timeout } => {
             let name = name.as_deref().unwrap_or("changed");
             let command = config
@@ -553,6 +641,12 @@ fn run(cli: &Cli, config: &config::Config, opts: &Opts) -> Result<Body> {
                 plan
             };
             files::edit(&plan, config).map(Body::text)
+        }
+        Command::Mv { src, dst, refs } => {
+            mv::run(src, dst, *refs, opts, (!cli.all).then(scan_deadline))
+        }
+        Command::Ask { file, timeout } => {
+            ask::run(file.as_deref(), *timeout, config).map(Body::text)
         }
         Command::Replace {
             pattern,
@@ -727,6 +821,18 @@ fn main() {
                 .unwrap_or(config.budget);
             let rendered = paging::render_plain(&error.to_string(), budget, json);
             output::print(&rendered.text, code);
+            if error.use_stderr() {
+                stats::log(
+                    &parse_error_command(&args, error.kind()),
+                    code,
+                    rendered.chars,
+                    rendered.saved,
+                    start.elapsed(),
+                    config.stats_enabled,
+                    None,
+                    Some(parse_error_reason(error.kind())),
+                );
+            }
             std::process::exit(code);
         }
     };
@@ -741,11 +847,19 @@ fn main() {
         .map(|c| (cli.budget.unwrap_or(c.budget), c.stats_enabled))
         .unwrap_or((cli.budget.unwrap_or(4000), true));
     let opts = Opts {
-        budget,
+        // `ask` prints its whole answer: another page would run the command again.
+        budget: if matches!(cli.command, Command::Ask { .. }) {
+            usize::MAX
+        } else {
+            budget
+        },
         json: cli.json,
         page: cli.page,
-        all: cli.all,
+        // Plain `ask` output stays pure JSON: no `~N chars` line above the answer.
+        all: cli.all && (cli.json || !matches!(cli.command, Command::Ask { .. })),
     };
+    let mut reason = None;
+    let mut failure_warning = String::new();
     let result = loaded.and_then(|c| {
         let mut body = match run(&cli, &c, &opts) {
             Ok(body) if body.text.is_empty() => match &cli.command {
@@ -762,20 +876,22 @@ fn main() {
                 _ => body,
             },
             Ok(body) => body,
-            Err(mut error) => {
-                if !c.warning.is_empty() {
-                    error.message = format!("{}\n{}", c.warning, error.message);
-                }
+            Err(error) => {
+                failure_warning = c.warning;
                 return Err(error);
             }
         };
         if !c.warning.is_empty() {
-            body.text = format!("{}\n{}", c.warning, body.text);
+            if matches!(cli.command, Command::Ask { .. }) {
+                // stdout holds only the answer.
+                output::print(&c.warning, 1);
+            } else {
+                body.text = format!("{}\n{}", c.warning, body.text);
+            }
         }
         Ok(body)
     });
     let command_output = matches!(cli.command, Command::Run { .. } | Command::Check { .. });
-    let mut reason = None;
     let (body, code, failed) = match result {
         Ok(body) => {
             let code = i32::from(
@@ -785,16 +901,20 @@ fn main() {
             (body, code, false)
         }
         Err(e) => {
-            reason = stats::reason(cli.command.name(), &e.message);
-            (
-                Body::text(if command_output {
-                    e.message
-                } else {
-                    format!("error: {}", e.message)
-                }),
-                e.code,
-                true,
-            )
+            reason = failure_reason(cli.command.name(), &e);
+            // A wait timeout lists the targets that are not ready; it is a result, not a crash.
+            let bare =
+                command_output || (matches!(cli.command, Command::Wait { .. }) && e.code == 1);
+            let mut text = if bare {
+                e.message
+            } else {
+                format!("error: {}", e.message)
+            };
+            // Config warnings are lines of their own above the error, also inside `--json`.
+            if !failure_warning.is_empty() {
+                text = format!("{failure_warning}\n{text}");
+            }
+            (Body::text(text), e.code, true)
         }
     };
     let everything = if cli.all { usize::MAX } else { budget };
@@ -824,7 +944,7 @@ fn main() {
                     start.elapsed(),
                     enabled,
                     page_log(&cli),
-                    None,
+                    Some("page_range"),
                 );
                 std::process::exit(2);
             }
@@ -844,11 +964,224 @@ fn main() {
     std::process::exit(code);
 }
 
+// The category the failing code set, whatever the command; else one from the message text.
+fn failure_reason(command: &str, error: &Error) -> Option<&'static str> {
+    error
+        .reason
+        .or_else(|| stats::reason(command, &error.message))
+}
+
 // Which page an agent asked for; null for commands whose output never pages.
 fn page_log(cli: &Cli) -> Option<serde_json::Value> {
     match cli.command {
-        Command::Run { .. } | Command::Check { .. } | Command::Serve { .. } => None,
+        Command::Run { .. }
+        | Command::Check { .. }
+        | Command::Serve { .. }
+        | Command::Wait { .. }
+        | Command::Ask { .. }
+        | Command::Mv { refs: false, .. } => None,
         _ if cli.all => Some("all".into()),
         _ => Some(cli.page.unwrap_or(1).into()),
+    }
+}
+
+// Stats name for a failed parse: the first token that is neither an option nor the value
+// of a top-level option that takes one, if it names a subcommand; else `cli`. An unknown or
+// missing subcommand is always `cli`, so an option value such as `grep run` never counts.
+fn parse_error_command(args: &[String], kind: clap::error::ErrorKind) -> String {
+    use clap::error::ErrorKind;
+    if matches!(
+        kind,
+        ErrorKind::InvalidSubcommand
+            | ErrorKind::MissingSubcommand
+            | ErrorKind::DisplayHelpOnMissingArgumentOrSubcommand
+    ) {
+        return "cli".into();
+    }
+    let command = Cli::command();
+    let takes_value = |flag: &str| {
+        let long = flag.strip_prefix("--");
+        let short = flag
+            .strip_prefix('-')
+            .filter(|s| s.chars().count() == 1)
+            .and_then(|s| s.chars().next());
+        command.get_arguments().any(|arg| {
+            arg.get_action().takes_values()
+                && ((long.is_some() && arg.get_long() == long)
+                    || (short.is_some() && arg.get_short() == short))
+        })
+    };
+    let mut tokens = args.iter().skip(1).take_while(|arg| *arg != "--");
+    let mut first = None;
+    while let Some(arg) = tokens.next() {
+        if arg.starts_with('-') && arg.len() > 1 {
+            // `--budget 400` consumes the next token; `--budget=400` does not.
+            if !arg.contains('=') && takes_value(arg) {
+                tokens.next();
+            }
+            continue;
+        }
+        first = Some(arg);
+        break;
+    }
+    let name = first.filter(|arg| command.get_subcommands().any(|sub| sub.get_name() == *arg));
+    match name.map(String::as_str) {
+        Some("__session-watch") => "session-watch".into(),
+        Some(name) => name.into(),
+        None => "cli".into(),
+    }
+}
+
+fn parse_error_reason(kind: clap::error::ErrorKind) -> &'static str {
+    use clap::error::ErrorKind;
+    match kind {
+        ErrorKind::UnknownArgument => "usage_unknown_flag",
+        ErrorKind::MissingRequiredArgument => "usage_missing_arg",
+        ErrorKind::ArgumentConflict => "usage_conflict",
+        ErrorKind::InvalidValue | ErrorKind::ValueValidation => "usage_bad_value",
+        _ => "usage",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use clap::error::ErrorKind;
+
+    fn parse(args: &[&str]) -> std::result::Result<Command, ErrorKind> {
+        Cli::try_parse_from([&["bykit"], args].concat())
+            .map(|cli| cli.command)
+            .map_err(|error| error.kind())
+    }
+
+    #[test]
+    fn a_set_reason_wins_for_every_command() {
+        let command = Cli::command();
+        let names: Vec<&str> = command.get_subcommands().map(|s| s.get_name()).collect();
+        for expected in ["mv", "ask", "edit", "run", "page"] {
+            assert!(names.contains(&expected), "{names:?}");
+        }
+        for name in names {
+            // The text alone is `io` for every command.
+            let mut error = failed("file.txt: os error 2");
+            assert_eq!(failure_reason(name, &error), Some("io"), "{name}");
+            error.reason = Some("some_reason");
+            assert_eq!(failure_reason(name, &error), Some("some_reason"), "{name}");
+        }
+    }
+
+    #[test]
+    fn a11y_never_takes_the_url() {
+        for (args, value, page) in [
+            (&["page", "--a11y", "http://x/"][..], "", "http://x/"),
+            (&["page", "http://x/", "--a11y"], "", "http://x/"),
+            (&["page", "--a11y=", "http://x/"], "", "http://x/"),
+            (&["page", "--a11y=#m", "http://x/"], "#m", "http://x/"),
+            // Without `=` the selector is read as the URL, which `page` then refuses.
+            (&["page", "--a11y", "main"], "", "main"),
+        ] {
+            let Ok(Command::Page { a11y, url, .. }) = parse(args) else {
+                panic!("{args:?}");
+            };
+            assert_eq!(a11y.as_deref(), Some(value), "{args:?}");
+            assert_eq!(url.as_deref(), Some(page), "{args:?}");
+        }
+        assert_eq!(
+            parse(&["page", "http://x/", "--a11y", "main"]).err(),
+            Some(ErrorKind::UnknownArgument)
+        );
+    }
+
+    #[test]
+    fn drag_takes_two_values_each_time() {
+        let Ok(Command::Page { drag, url, .. }) = parse(&[
+            "page",
+            "--drag",
+            "#a",
+            "#b",
+            "http://x/",
+            "--drag",
+            "#c",
+            "#d",
+        ]) else {
+            panic!("--drag before the URL");
+        };
+        assert_eq!(drag, ["#a", "#b", "#c", "#d"]);
+        assert_eq!(url.as_deref(), Some("http://x/"));
+        for args in [
+            &["page", "http://x/", "--drag", "#a"][..],
+            &["page", "http://x/", "--drag=#a", "#b"],
+        ] {
+            assert!(parse(args).is_err(), "{args:?}");
+        }
+    }
+
+    #[test]
+    fn tab_flags_need_a_session_and_manage_alone() {
+        for flag in [&["--tab", "t"][..], &["--tabs"], &["--close-tab", "t"]] {
+            let args = [&["page", "http://x/"], flag].concat();
+            assert!(parse(&args).is_err(), "{args:?}");
+            let args = [&["page", "--session", "s"], flag].concat();
+            assert!(parse(&args).is_ok(), "{args:?}");
+        }
+        let page = ["page", "--session", "s", "http://x/", "--tab", "t"];
+        let with = ["--click", "#a", "--a11y", "--network", "--drag", "#a", "#b"];
+        assert!(parse(&[&page[..], &with].concat()).is_ok());
+        let others: [&[&str]; 16] = [
+            &["http://x/"],
+            &["--tab", "u"],
+            &["--text"],
+            &["--html", "p"],
+            &["--eval", "1"],
+            &["--console"],
+            &["--click", "#a"],
+            &["--fill", "#a=b"],
+            &["--press", "Tab"],
+            &["--drag", "#a", "#b"],
+            &["--a11y"],
+            &["--network"],
+            &["--size", "800x600"],
+            &["--theme", "dark"],
+            &["--wait", "1"],
+            &["--wait-for", "#a"],
+        ];
+        let manage: [&[&str]; 3] = [&["--close"], &["--tabs"], &["--close-tab", "t"]];
+        for (index, action) in manage.iter().enumerate() {
+            for other in others.iter().chain(&manage[index + 1..]) {
+                let args = [&["page", "--session", "s"], *action, *other].concat();
+                assert_eq!(
+                    parse(&args).err(),
+                    Some(ErrorKind::ArgumentConflict),
+                    "{args:?}"
+                );
+            }
+        }
+        // How long to wait for the session can still be set.
+        assert!(parse(&["page", "--session", "s", "--tabs", "--timeout", "5"]).is_ok());
+    }
+
+    #[test]
+    fn mv_and_ask_arguments() {
+        assert!(matches!(
+            parse(&["mv", "a", "b", "--refs"]),
+            Ok(Command::Mv { refs: true, .. })
+        ));
+        assert_eq!(
+            parse(&["mv", "a"]).err(),
+            Some(ErrorKind::MissingRequiredArgument)
+        );
+        assert!(matches!(
+            parse(&["ask"]),
+            Ok(Command::Ask {
+                file: None,
+                timeout: 120
+            })
+        ));
+        let Ok(Command::Ask { file, timeout: 5 }) =
+            parse(&["ask", "--file", "r.json", "--timeout", "5"])
+        else {
+            panic!("ask with both flags");
+        };
+        assert_eq!(file, Some(PathBuf::from("r.json")));
     }
 }

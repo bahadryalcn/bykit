@@ -1,0 +1,26 @@
+============================= test session starts =============================
+platform win32 -- Python 3.12.10, pytest-9.0.0, pluggy-1.6.0
+rootdir: C:\work\demo
+plugins: cov-7.1.0, xdist-3.8.0, anyio-4.11.0, Faker-40.11.0, timeout-2.4.0, typeguard-4.4.4
+collected 1 item
+
+tests\warn_me.py F                                                       [100%]
+
+================================== FAILURES ===================================
+___________________________________ test_w ____________________________________
+
+    def test_w():
+        warnings.warn("old api", DeprecationWarning)
+>       assert 1 == 2
+E       assert 1 == 2
+
+tests\warn_me.py:4: AssertionError
+============================== warnings summary ===============================
+tests/warn_me.py::test_w
+  C:\work\demo\tests\warn_me.py:3: DeprecationWarning: old api
+    warnings.warn("old api", DeprecationWarning)
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+=========================== short test summary info ===========================
+FAILED tests/warn_me.py::test_w - assert 1 == 2
+======================== 1 failed, 1 warning in 0.31s =========================

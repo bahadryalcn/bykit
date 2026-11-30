@@ -10,17 +10,60 @@ pub struct Captured {
     pub text: String,
 }
 
-// Redirect to disk: large output cannot fill a pipe or consume unbounded RAM while running.
-pub fn capture(args: &[String], timeout: u64, log: &std::fs::File) -> Result<i32> {
-    capture_streams(args, timeout, log, log)
+/// How a captured command ended: its exit code (124 when killed at the deadline) and
+/// whether bykit killed it, so a command that itself exits 124 is not called a timeout.
+#[derive(Clone, Copy)]
+pub struct Exit {
+    pub code: i32,
+    pub timed_out: bool,
 }
 
+// Redirect to disk: large output cannot fill a pipe or consume unbounded RAM while running.
+pub fn capture(args: &[String], timeout: u64, log: &std::fs::File) -> Result<Exit> {
+    capture_streams(args, timeout, log, log, &[], false)
+}
+
+/// Stops child processes from inheriting bykit's own stdin, stdout and stderr. Call it
+/// before every start of a child that bykit does not stop itself.
+///
+/// A Windows child inherits every inheritable handle, also those it does not use. A process
+/// it leaves running would then keep bykit's output open, and whoever reads that output
+/// would wait for that process. Children still get the streams bykit sets for them, even
+/// `Stdio::inherit()`, because `Command` hands them inheritable copies and starts one child
+/// at a time while those exist. The flags are only ever cleared, so the order in which
+/// several threads call this does not matter: each clears them before its own child starts.
+/// Other handles are left alone: some shells pass bykit their own output that way, so a
+/// program that reads a shell's output can still wait.
+pub fn keep_own_handles() {
+    #[cfg(windows)]
+    {
+        use std::os::windows::io::AsRawHandle;
+        use windows_sys::Win32::Foundation::{SetHandleInformation, HANDLE_FLAG_INHERIT};
+        for handle in [
+            std::io::stdin().as_raw_handle(),
+            std::io::stdout().as_raw_handle(),
+            std::io::stderr().as_raw_handle(),
+        ] {
+            // SAFETY: plain system call on this process's standard handles; it fails
+            // without any effect on a missing one.
+            unsafe {
+                SetHandleInformation(handle, HANDLE_FLAG_INHERIT, 0);
+            }
+        }
+    }
+}
+
+/// `share_console` (Windows only): the command uses bykit's console when there is one,
+/// instead of a hidden console of its own.
+#[cfg_attr(not(windows), allow(unused_variables))]
 fn capture_streams(
     args: &[String],
     timeout: u64,
     stdout: &std::fs::File,
     stderr: &std::fs::File,
-) -> Result<i32> {
+    variables: &[(&str, &str)],
+    share_console: bool,
+) -> Result<Exit> {
     let program = args
         .first()
         .filter(|s| !s.is_empty())
@@ -31,26 +74,35 @@ fn capture_streams(
     let mut command = Command::new(formatter_program(program));
     command
         .args(&args[1..])
+        .envs(variables.iter().copied())
         .stdin(Stdio::null())
         .stdout(stdout.try_clone()?)
         .stderr(stderr.try_clone()?);
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
-        command.creation_flags(0x08000000);
+        // Without a console to share, Windows would open a visible window, so the flag
+        // (CREATE_NO_WINDOW) stays.
+        if !(share_console && has_console()) {
+            command.creation_flags(0x08000000);
+        }
     }
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;
         command.process_group(0);
     }
+    keep_own_handles();
     let mut child = command
         .spawn()
         .map_err(|e| failed(format!("{program}: {e}")))?;
     let start = Instant::now();
     loop {
         if let Some(status) = child.try_wait()? {
-            return Ok(status.code().unwrap_or(1));
+            return Ok(Exit {
+                code: status.code().unwrap_or(1),
+                timed_out: false,
+            });
         }
         if start.elapsed() >= Duration::from_secs(timeout) {
             #[cfg(windows)]
@@ -72,12 +124,29 @@ fn capture_streams(
             }
             let _ = child.kill();
             let _ = child.wait();
-            return Ok(124);
+            return Ok(Exit {
+                code: 124,
+                timed_out: true,
+            });
         }
         std::thread::sleep(Duration::from_millis(5));
     }
 }
 
+/// Whether this process has a console, visible or hidden. Git for Windows checks the same way
+/// before it starts its own child processes.
+#[cfg(windows)]
+fn has_console() -> bool {
+    fs::OpenOptions::new().write(true).open("CONOUT$").is_ok()
+}
+
+/// Set for git, which may need credentials to fetch an object that a partial clone lacks.
+/// git then does not ask in the terminal, and Git Credential Manager opens no window; saved
+/// credentials still work. Nothing here changes the user's ssh setup or askpass program.
+const NO_PROMPTS: [(&str, &str); 2] = [("GIT_TERMINAL_PROMPT", "0"), ("GCM_INTERACTIVE", "never")];
+
+// git shares bykit's console: a hidden console of its own makes Windows start conhost.exe,
+// which costs `diff` about 15-20 ms.
 pub fn git(args: &[String]) -> Result<Captured> {
     let mut command = vec![
         "git".into(),
@@ -86,15 +155,24 @@ pub fn git(args: &[String]) -> Result<Captured> {
         "core.quotepath=false".into(),
     ];
     command.extend_from_slice(args);
-    output(&command, 30)
+    output_with(&command, 30, &NO_PROMPTS, true)
 }
 
 /// Run a helper program to completion (killed after `timeout` seconds) and return its
 /// stdout, decoded lossily; a non-zero exit is an error carrying stderr.
 pub fn output(command: &[String], timeout: u64) -> Result<Captured> {
+    output_with(command, timeout, &[], false)
+}
+
+fn output_with(
+    command: &[String],
+    timeout: u64,
+    variables: &[(&str, &str)],
+    share_console: bool,
+) -> Result<Captured> {
     let mut log = tempfile::tempfile()?;
     let mut errors = tempfile::tempfile()?;
-    let code = capture_streams(command, timeout, &log, &errors)?;
+    let code = capture_streams(command, timeout, &log, &errors, variables, share_console)?.code;
     log.seek(SeekFrom::Start(0))?;
     let mut bytes = Vec::new();
     log.read_to_end(&mut bytes)?;
@@ -125,14 +203,15 @@ pub fn run(args: &[String], timeout: u64, budget: usize, all: bool) -> Result<St
         .prefix("run-")
         .suffix(".log")
         .tempfile_in(directory)?;
-    let code = capture(args, timeout, log.as_file())?;
+    let exit = capture(args, timeout, log.as_file())?;
+    let code = exit.code;
     let (_, path) = log.keep().map_err(|e| failed(e.to_string()))?;
     if all {
         let mut whole = String::from_utf8_lossy(&fs::read(&path)?).into_owned();
         if !whole.is_empty() && !whole.ends_with('\n') {
             whole.push('\n');
         }
-        return finish(whole, &path, code);
+        return finish(whole, &path, exit, timeout);
     }
     // A complete pytest / cargo test log gets a per-failure summary; anything else (compile
     // errors, collection errors, count mismatches, other tools) takes the generic path below.
@@ -140,7 +219,7 @@ pub fn run(args: &[String], timeout: u64, budget: usize, all: bool) -> Result<St
         let text = String::from_utf8_lossy(&fs::read(&path)?).into_owned();
         let limit = budget.saturating_sub(path.to_string_lossy().len() + 60);
         if let Some(summary) = crate::runners::summarize(&text, code, limit) {
-            return finish(summary, &path, code);
+            return finish(summary, &path, exit, timeout);
         }
     }
     use std::io::BufRead;
@@ -307,26 +386,38 @@ pub fn run(args: &[String], timeout: u64, budget: usize, all: bool) -> Result<St
         selected.push_str("… last lines:\n");
     }
     selected.push_str(&tail_text);
-    finish(selected, &path, code)
+    finish(selected, &path, exit, timeout)
 }
 
-fn finish(selected: String, path: &std::path::Path, code: i32) -> Result<String> {
+fn finish(selected: String, path: &std::path::Path, exit: Exit, timeout: u64) -> Result<String> {
+    let Exit { code, timed_out } = exit;
+    // The hint follows the exit line so budget clipping (which keeps everything from
+    // `log: ` on) never drops it; it must not contain "log: " itself. Only a kill at the
+    // deadline gets it: a command that exits 124 on its own keeps a plain `exit: 124`.
     let footer = format!(
         "log: {}\nexit: {code}{}",
         crate::files::display(path),
-        if code == 124 {
-            " (deadline exceeded)"
+        if timed_out {
+            format!(
+                " (deadline exceeded)\ntimed out after {timeout}s and was killed; raise with --timeout N, or start long-running servers in the background and use bykit wait PORT"
+            )
         } else {
-            ""
+            String::new()
         }
     );
     let text = format!("{selected}{footer}");
     if code == 0 {
         Ok(text)
     } else {
+        // The child's output is never matched for a stats reason.
         Err(Error {
             message: text,
             code,
+            reason: Some(if timed_out {
+                "timeout"
+            } else {
+                "command_failed"
+            }),
         })
     }
 }
@@ -339,7 +430,7 @@ const MAX_BLOCKS: usize = 400;
 const MAX_VARIANTS: usize = 5;
 
 /// 0 = a line that states a failure; 1 = a line that only mentions one; None = neither.
-fn hit_tier(line: &str) -> Option<usize> {
+pub(crate) fn hit_tier(line: &str) -> Option<usize> {
     use regex::Regex;
     use std::sync::OnceLock;
     static PASSING: OnceLock<Regex> = OnceLock::new();

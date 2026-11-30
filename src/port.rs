@@ -346,26 +346,81 @@ fn listeners(port: u16) -> Result<Vec<Listener>> {
 
 #[cfg(windows)]
 fn kill_tree(pid: u32) -> Result<()> {
-    // Terminate in-process (children first); spawning taskkill costs ~400 ms. If the
-    // process table cannot be read, or the root cannot be terminated, let taskkill run so
-    // the tree is still walked and its error message is reported.
-    match terminate_tree(pid) {
-        Tree::Killed => Ok(()),
-        Tree::Survivors(alive) => Err(failed(survivors_message(pid, &alive))),
-        Tree::Fallback => helper(&["taskkill", "/PID", &pid.to_string(), "/T", "/F"]).map(|_| ()),
+    kill_tree_with(pid, &mut process_table, &mut |pid| {
+        helper(&["taskkill", "/PID", &pid.to_string(), "/T", "/F"]).map(|_| ())
+    })
+}
+
+/// Stops `root` and its children, or says what may still run. Done in-process (children
+/// first), because starting taskkill costs ~400 ms. If the process table cannot be read or
+/// the root does not end, `taskkill` walks the tree instead, and its error is reported. The
+/// table and `taskkill` are parameters for the tests.
+#[cfg(windows)]
+fn kill_tree_with(
+    root: u32,
+    table: &mut dyn FnMut() -> Option<(u64, ProcessTable)>,
+    taskkill: &mut dyn FnMut(u32) -> Result<()>,
+) -> Result<()> {
+    // Held until the end: the pid must still be this process's while taskkill runs.
+    let held = Held::open(root);
+    match terminate_tree(root, table) {
+        Tree::Killed => return Ok(()),
+        Tree::Survivors(alive) => return Err(failed(survivors_message(root, &alive))),
+        Tree::Fallback => {}
+    }
+    // The root comes last: without it taskkill could no longer find its children.
+    let walked = taskkill(root);
+    let Ok(held) = held else {
+        return walked;
+    };
+    held.terminate();
+    let ended = held.exited(Instant::now() + EXIT_GRACE);
+    match walked {
+        Ok(()) if ended => Ok(()),
+        Ok(()) => Err(failed(format!("pid {root} is still running"))),
+        Err(e) if ended => Err(failed(format!(
+            "killed pid {root}, but its children may still be running: {}",
+            e.message
+        ))),
+        Err(e) => Err(e),
     }
 }
+
+/// `kill_tree` for a browser, `root`, that the caller holds open as `held`. It never runs
+/// `taskkill`, which does not check start times: it would also stop the children of an older
+/// process that had the root's pid. Without a process list only the root is stopped.
+/// False when something may still run.
+#[cfg(windows)]
+fn kill_held(
+    root: u32,
+    held: &Held,
+    table: &mut dyn FnMut() -> Option<(u64, ProcessTable)>,
+) -> bool {
+    let tree = terminate_tree(root, table);
+    if tree == Tree::Fallback {
+        held.terminate();
+        held.exited(Instant::now() + EXIT_GRACE);
+    }
+    tree == Tree::Killed
+}
+
+/// How long terminated processes may take to end.
+#[cfg(windows)]
+const EXIT_GRACE: Duration = Duration::from_secs(2);
+/// How often a tree is searched for processes that were started while it was stopped.
+#[cfg(windows)]
+const MAX_LOOKS: u32 = 10;
 
 /// What `terminate_tree` managed to do.
 #[cfg(windows)]
 #[derive(Debug, PartialEq)]
 enum Tree {
-    /// The root and every child found are gone (or going).
+    /// The root and every child found have ended.
     Killed,
-    /// The root is gone but these children could not be terminated and still run.
+    /// The root has ended but these children still run.
     Survivors(Vec<u32>),
-    /// The tree could not be read (nothing was terminated) or the root could not be
-    /// terminated; taskkill should walk it and report.
+    /// The process table could not be read or the root did not end, so children may still
+    /// run. For `port --kill`, taskkill should walk the tree and report.
     Fallback,
 }
 
@@ -407,13 +462,13 @@ impl Held {
     fn open(pid: u32) -> std::result::Result<Held, u32> {
         use windows_sys::Win32::Foundation::GetLastError;
         use windows_sys::Win32::System::Threading::{
-            OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_TERMINATE,
+            OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE,
         };
         // SAFETY: the handle is checked and owned by the returned `Held`; the error code is
         // read right after the failed call.
         unsafe {
             let handle = OpenProcess(
-                PROCESS_TERMINATE | PROCESS_QUERY_LIMITED_INFORMATION,
+                PROCESS_TERMINATE | PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE,
                 0,
                 pid,
             );
@@ -433,14 +488,13 @@ impl Held {
         unsafe { TerminateProcess(self.handle, 1) != 0 }
     }
 
-    /// False only once the process has certainly exited; any doubt counts as running.
-    fn running(&self) -> bool {
-        use windows_sys::Win32::Foundation::STILL_ACTIVE;
-        use windows_sys::Win32::System::Threading::GetExitCodeProcess;
-        let mut code = 0u32;
-        // SAFETY: `handle` has PROCESS_QUERY_LIMITED_INFORMATION; `code` is an out buffer.
-        let ok = unsafe { GetExitCodeProcess(self.handle, &mut code) } != 0;
-        !ok || code == STILL_ACTIVE as u32
+    /// Wait until `limit` for the process to end; any doubt counts as still running.
+    fn exited(&self, limit: Instant) -> bool {
+        use windows_sys::Win32::Foundation::WAIT_OBJECT_0;
+        use windows_sys::Win32::System::Threading::WaitForSingleObject;
+        let wait = limit.saturating_duration_since(Instant::now()).as_millis() as u32;
+        // SAFETY: `handle` is a valid process handle with PROCESS_SYNCHRONIZE access.
+        unsafe { WaitForSingleObject(self.handle, wait) == WAIT_OBJECT_0 }
     }
 }
 
@@ -488,7 +542,8 @@ impl Drop for Held {
     }
 }
 
-/// Terminates `root` and its descendants, deepest first.
+/// Terminates `root` and its descendants, deepest first, and waits for them to end. Also
+/// works when `root` has already exited, as long as someone still holds a handle to it.
 ///
 /// Windows reuses pids, so a process whose real parent died long ago can carry a parent
 /// pid that now belongs to someone in this tree, and a snapshot entry can exit and hand
@@ -496,24 +551,65 @@ impl Drop for Held {
 /// when `is_child` accepts its and its parent's creation times; otherwise it is skipped.
 /// Every accepted process is opened once and its handle is held until the kill is done, so
 /// the pid cannot be reused between the check and `TerminateProcess`. Handles close on drop.
+///
+/// A process can start another one until it ends (browsers restart their helpers), so the
+/// search is repeated until it finds nothing new.
 #[cfg(windows)]
-fn terminate_tree(root: u32) -> Tree {
-    use windows_sys::Win32::Foundation::ERROR_ACCESS_DENIED;
-    let Ok(root_held) = Held::open(root) else {
+fn terminate_tree(root: u32, table: &mut dyn FnMut() -> Option<(u64, ProcessTable)>) -> Tree {
+    let Ok(held) = Held::open(root) else {
         return Tree::Fallback;
     };
-    let Some((taken, table)) = process_table() else {
-        return Tree::Fallback;
-    };
-    let mut order: Vec<(u32, Held)> = vec![(root, root_held)];
+    let mut tree: Vec<(u32, Held)> = vec![(root, held)];
     // children that exist but may not be stopped: reported as survivors, never skipped
-    let mut denied = Vec::new();
+    let mut alive = Vec::new();
+    let mut done = 0;
+    for _ in 0..MAX_LOOKS {
+        let Some((taken, table)) = table() else {
+            return Tree::Fallback;
+        };
+        find_children(&mut tree, &mut alive, taken, &table);
+        if done == tree.len() {
+            alive.sort_unstable();
+            return if alive.is_empty() {
+                Tree::Killed
+            } else {
+                Tree::Survivors(alive)
+            };
+        }
+        let found = &tree[done..];
+        for (_, held) in found.iter().rev() {
+            held.terminate();
+        }
+        let limit = Instant::now() + EXIT_GRACE;
+        for (pid, held) in found {
+            if !held.exited(limit) {
+                if *pid == root {
+                    return Tree::Fallback;
+                }
+                alive.push(*pid);
+            }
+        }
+        done = tree.len();
+    }
+    Tree::Fallback
+}
+
+/// Adds the descendants of the processes in `tree` to it, parents first, and those that
+/// exist but may not be stopped to `denied`.
+#[cfg(windows)]
+fn find_children(
+    tree: &mut Vec<(u32, Held)>,
+    denied: &mut Vec<u32>,
+    taken: u64,
+    table: &ProcessTable,
+) {
+    use windows_sys::Win32::Foundation::ERROR_ACCESS_DENIED;
     let mut at = 0;
-    while at < order.len() {
-        let parent = order[at].0;
-        let parent_started = order[at].1.created;
-        for &(pid, ppid, _) in &table {
-            if ppid != parent || order.iter().any(|(p, _)| *p == pid) || denied.contains(&pid) {
+    while at < tree.len() {
+        let parent = tree[at].0;
+        let parent_started = tree[at].1.created;
+        for &(pid, ppid, _) in table {
+            if ppid != parent || tree.iter().any(|(p, _)| *p == pid) || denied.contains(&pid) {
                 continue;
             }
             let child = match Held::open(pid) {
@@ -532,41 +628,39 @@ fn terminate_tree(root: u32) -> Tree {
                 }
             };
             if is_child(parent_started, child.created, taken) {
-                order.push((pid, child));
+                tree.push((pid, child));
             }
         }
         at += 1;
-    }
-    let mut alive = denied;
-    let mut root_done = false;
-    for (pid, held) in order.iter().rev() {
-        let done = held.terminate() || !held.running();
-        if *pid == root {
-            root_done = done;
-        } else if !done {
-            alive.push(*pid);
-        }
-    }
-    match (root_done, alive.is_empty()) {
-        (false, _) => Tree::Fallback,
-        (true, true) => Tree::Killed,
-        (true, false) => {
-            alive.sort_unstable();
-            Tree::Survivors(alive)
-        }
     }
 }
 
 #[cfg(unix)]
 fn kill_tree(pid: u32) -> Result<()> {
     let table = helper(&["ps", "-A", "-o", "pid=,ppid="])?;
-    for victim in descendants_first(&table, pid) {
-        // SAFETY: plain kill(2) on a pid read from the process table.
-        unsafe {
-            libc::kill(victim as i32, libc::SIGKILL);
-        }
+    let mut alive: Vec<u32> = descendants_first(&table, pid)
+        .into_iter()
+        .filter(|&victim| !signal(victim as i32))
+        .collect();
+    if alive.contains(&pid) {
+        return Err(failed(format!("could not kill pid {pid}")));
     }
-    Ok(())
+    if alive.is_empty() {
+        return Ok(());
+    }
+    alive.sort_unstable();
+    Err(failed(survivors_message(pid, &alive)))
+}
+
+/// SIGKILL to a process, or to a process group as a negative number. False when there is
+/// something to kill that refuses the signal.
+#[cfg(unix)]
+fn signal(target: i32) -> bool {
+    // SAFETY: plain kill(2); the callers made sure whose pid this is.
+    let sent = unsafe { libc::kill(target, libc::SIGKILL) } == 0;
+    let gone = || std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH);
+    // macOS refuses to signal a group in which only exited processes are left.
+    sent || gone() || process_started(target.unsigned_abs()).is_none()
 }
 
 #[cfg_attr(not(windows), allow(dead_code))]
@@ -715,21 +809,36 @@ pub(crate) fn process_started(pid: u32) -> Option<u64> {
     )
 }
 
-/// Kill `pid` and its tree only if it still runs with creation time `started`; whether it
-/// was killed.
+/// Stop the process `pid` that was created at `started`, and its children. Never touches
+/// another process that got the pid since. True once none of them runs, also when the
+/// process was gone before (its children cannot be told apart then); false when something
+/// may still run.
 #[cfg(windows)]
 pub(crate) fn kill_started(pid: u32, started: u64) -> bool {
-    let Ok(held) = Held::open(pid) else {
-        return false;
-    };
-    if held.created != Some(started) || !held.running() {
-        return false;
+    use windows_sys::Win32::Foundation::ERROR_INVALID_PARAMETER;
+    match Held::open(pid) {
+        // While `held` is open the pid cannot be reused, so this kills the checked process.
+        Ok(held) => match held.created {
+            Some(created) if created == started => kill_held(pid, &held, &mut process_table),
+            created => created.is_some(),
+        },
+        // There is no such process.
+        Err(ERROR_INVALID_PARAMETER) => true,
+        Err(_) => query_creation_time(pid).is_some_and(|created| created != started),
     }
-    // While `held` is open the pid cannot be reused, so the walk starts at the same process.
-    match terminate_tree(pid) {
-        Tree::Killed | Tree::Survivors(_) => true,
-        Tree::Fallback => held.terminate(),
-    }
+}
+
+/// `kill_started` for a process that this call started and whose pid is still its own:
+/// on Windows its handle is open, on Unix nobody waited for it and it leads its own
+/// process group. Its children are stopped even if it has already exited.
+#[cfg(windows)]
+pub(crate) fn kill_own(pid: u32) -> bool {
+    Held::open(pid).is_ok_and(|held| kill_held(pid, &held, &mut process_table))
+}
+
+#[cfg(unix)]
+pub(crate) fn kill_own(pid: u32) -> bool {
+    signal(-(pid as i32))
 }
 
 /// Linux: a pidfd pins the process, so the start time is checked on the process that is
@@ -742,23 +851,27 @@ pub(crate) fn kill_started(pid: u32, started: u64) -> bool {
 #[cfg(target_os = "linux")]
 pub(crate) fn kill_started(pid: u32, started: u64) -> bool {
     if pid <= 1 || pid > i32::MAX as u32 {
-        return false;
+        return true;
     }
     // `pid` fits: checked against i32::MAX above.
     let (pid_arg, no_flags): (libc::c_long, libc::c_long) = (pid as libc::c_long, 0);
     // SAFETY: pidfd_open(2) takes a pid and flags and returns an fd or -1; it is closed below.
     let fd = unsafe { libc::syscall(libc::SYS_pidfd_open, pid_arg, no_flags) };
     if fd < 0 {
-        let unsupported = std::io::Error::last_os_error().raw_os_error() == Some(libc::ENOSYS);
-        return unsupported && kill_checked(pid, started);
+        return match std::io::Error::last_os_error().raw_os_error() {
+            Some(libc::ESRCH) => true,
+            Some(libc::ENOSYS) => kill_checked(pid, started),
+            // It may still run, but without a pidfd it must not be signalled.
+            _ => false,
+        };
     }
     let fd = fd as libc::c_int;
-    let ours = process_started(pid) == Some(started);
-    if ours {
-        // SAFETY: kill(2) on the verified group, then pidfd_send_signal(2) on the pinned
-        // process with no siginfo and no flags; the fd is ours and closed once.
+    let mut killed = true;
+    if process_started(pid) == Some(started) {
+        killed = signal(-(pid as i32));
+        // SAFETY: pidfd_send_signal(2) on the pinned process with no siginfo and no flags;
+        // the fd is ours and closed once.
         unsafe {
-            libc::kill(-(pid as i32), libc::SIGKILL);
             libc::syscall(
                 libc::SYS_pidfd_send_signal,
                 libc::c_long::from(fd),
@@ -770,7 +883,7 @@ pub(crate) fn kill_started(pid: u32, started: u64) -> bool {
     }
     // SAFETY: closing the fd opened above.
     unsafe { libc::close(fd) };
-    ours
+    killed
 }
 
 #[cfg(all(unix, not(target_os = "linux")))]
@@ -785,14 +898,11 @@ pub(crate) fn kill_started(pid: u32, started: u64) -> bool {
 #[cfg(unix)]
 fn kill_checked(pid: u32, started: u64) -> bool {
     if pid <= 1 || pid > i32::MAX as u32 || process_started(pid) != Some(started) {
-        return false;
+        return true;
     }
-    // SAFETY: plain kill(2). The session browser leads its own session and process group.
-    unsafe {
-        libc::kill(-(pid as i32), libc::SIGKILL);
-        libc::kill(pid as i32, libc::SIGKILL);
-    }
-    true
+    // The session browser leads its own session and process group.
+    let group = signal(-(pid as i32));
+    signal(pid as i32) && group
 }
 
 /// Whether `pid` owns a listening TCP socket on `port` (any local address). Used to prove a
@@ -904,6 +1014,247 @@ mod tests {
         assert!(!is_child(parent, Some(900), snapshot));
         assert!(!is_child(None, Some(200), snapshot));
         assert!(!is_child(parent, None, snapshot));
+    }
+
+    /// `cmd` with a `ping` child; whatever still runs is stopped on drop.
+    #[cfg(windows)]
+    struct Family {
+        root: std::process::Child,
+        child: u32,
+        child_held: Held,
+    }
+
+    #[cfg(windows)]
+    impl Family {
+        /// `command` starts `ping`, which runs for a minute. This returns after its first
+        /// output: a process that is still starting ends when its parent is killed. Input
+        /// and output stay open.
+        #[allow(clippy::zombie_processes)] // `drop` waits for it
+        fn start(command: &str) -> Self {
+            use std::os::windows::process::CommandExt;
+            let mut root = std::process::Command::new("cmd")
+                .args(["/D", "/C", command])
+                .creation_flags(0x08000000)
+                .stdin(std::process::Stdio::piped())
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::null())
+                .spawn()
+                .unwrap();
+            let limit = Instant::now() + Duration::from_secs(20);
+            loop {
+                let (_, table) = process_table().unwrap();
+                let found = table.iter().find(|(_, parent, name)| {
+                    *parent == root.id() && name.eq_ignore_ascii_case("ping.exe")
+                });
+                if let Some(&(child, _, _)) = found {
+                    let child_held = Held::open(child).unwrap();
+                    let mut family = Self {
+                        root,
+                        child,
+                        child_held,
+                    };
+                    let output = family.root.stdout.as_mut().unwrap();
+                    std::io::Read::read_exact(output, &mut [0]).unwrap();
+                    return family;
+                }
+                if Instant::now() > limit {
+                    let _ = root.kill();
+                    let _ = root.wait();
+                    panic!("ping did not start");
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        }
+
+        fn waiting() -> Self {
+            Self::start("ping -n 60 127.0.0.1")
+        }
+
+        /// Whether the root and the child have ended.
+        fn ended(&mut self) -> (bool, bool) {
+            let root = matches!(self.root.try_wait(), Ok(Some(_)));
+            (root, self.child_held.exited(Instant::now()))
+        }
+    }
+
+    #[cfg(windows)]
+    impl Drop for Family {
+        fn drop(&mut self) {
+            self.child_held.terminate();
+            let _ = self.root.kill();
+            let _ = self.root.wait();
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn only_the_recorded_process_is_stopped_and_with_its_children() {
+        let mut family = Family::waiting();
+        let pid = family.root.id();
+        let started = process_started(pid).unwrap();
+        // Another process that reused the pid: the recorded one is gone.
+        assert!(kill_started(pid, started + 1));
+        assert_eq!(family.ended(), (false, false));
+        assert!(kill_started(pid, started));
+        assert_eq!(family.ended(), (true, true));
+        assert!(kill_started(pid, started));
+
+        // A process that has exited still leads to its children while its pid is held.
+        let mut family = Family::start("start /b ping -n 60 127.0.0.1");
+        family.root.wait().unwrap();
+        assert_eq!(family.ended(), (true, false));
+        assert!(kill_own(family.root.id()));
+        assert_eq!(family.ended(), (true, true));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn without_a_process_list_taskkill_runs_before_the_root_ends() {
+        // taskkill fails: the root is stopped, but that is no success.
+        let mut family = Family::waiting();
+        let pid = family.root.id();
+        let mut seen = Vec::new();
+        let result = kill_tree_with(pid, &mut || None, &mut |root| {
+            seen.push((root, process_started(root).is_some()));
+            Err(failed("taskkill failed"))
+        });
+        assert_eq!(
+            result.unwrap_err().message,
+            format!("killed pid {pid}, but its children may still be running: taskkill failed")
+        );
+        assert_eq!(seen, [(pid, true)]);
+        assert_eq!(family.ended(), (true, false));
+
+        // It says that it worked: the root is stopped here if it still runs.
+        let mut family = Family::waiting();
+        let result = kill_tree_with(family.root.id(), &mut || None, &mut |_| Ok(()));
+        assert!(result.is_ok());
+        assert!(family.ended().0);
+
+        // The real one finds the child. It stops children first and fails if the root has
+        // ended by itself before its turn, so this root waits for input after `ping`.
+        let mut family = Family::start("ping -n 60 127.0.0.1 & set /p x=");
+        let result = kill_tree_with(family.root.id(), &mut || None, &mut |root| {
+            helper(&["taskkill", "/PID", &root.to_string(), "/T", "/F"]).map(|_| ())
+        });
+        assert!(result.is_ok(), "{}", result.unwrap_err().message);
+        assert!(family.child_held.exited(Instant::now() + EXIT_GRACE));
+        assert_eq!(family.ended(), (true, true));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_browser_is_stopped_without_taskkill_and_without_strangers() {
+        // Without a process list only the root is stopped. taskkill would stop the child.
+        let mut family = Family::waiting();
+        let root = family.root.id();
+        let held = Held::open(root).unwrap();
+        assert!(!kill_held(root, &held, &mut || None));
+        assert_eq!(family.ended(), (true, false));
+
+        // The same when the list can be read only once; the child was found in it.
+        let mut family = Family::waiting();
+        let root = family.root.id();
+        let held = Held::open(root).unwrap();
+        let mut looks = 0;
+        assert!(!kill_held(root, &held, &mut || {
+            looks += 1;
+            process_table().filter(|_| looks == 1)
+        }));
+        assert_eq!(family.ended(), (true, true));
+
+        // An older process whose parent had the root's pid: taskkill takes it for a child.
+        let mut stranger = Family::waiting();
+        let mut family = Family::waiting();
+        let root = family.root.id();
+        let held = Held::open(root).unwrap();
+        let mut table = || {
+            let (taken, mut table) = process_table()?;
+            for (pid, parent, _) in &mut table {
+                if *pid == stranger.child {
+                    *parent = root;
+                }
+            }
+            Some((taken, table))
+        };
+        assert!(kill_held(root, &held, &mut table));
+        assert_eq!(family.ended(), (true, true));
+        assert_eq!(stranger.ended(), (false, false));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_process_started_during_the_kill_is_found_by_the_next_look() {
+        let mut family = Family::waiting();
+        let (root, child) = (family.root.id(), family.child);
+        let mut looks = 0;
+        let mut table = || {
+            looks += 1;
+            let (taken, mut table) = process_table()?;
+            // The first look is from before the child existed. Later ones must still list
+            // it although its parent has ended.
+            table.retain(|&(pid, _, _)| looks > 1 || pid != child);
+            Some((taken, table))
+        };
+        assert_eq!(terminate_tree(root, &mut table), Tree::Killed);
+        assert!(looks >= 3, "{looks}");
+        assert_eq!(family.ended(), (true, true));
+
+        // The list can be read once, but not to check that nothing is left.
+        let family = Family::waiting();
+        let mut looks = 0;
+        let mut table = || {
+            looks += 1;
+            process_table().filter(|_| looks == 1)
+        };
+        assert_eq!(terminate_tree(family.root.id(), &mut table), Tree::Fallback);
+    }
+
+    /// A child that may not be stopped: its access list is empty.
+    #[cfg(windows)]
+    #[test]
+    fn a_surviving_child_is_no_success() {
+        use windows_sys::Win32::{
+            Foundation::{CloseHandle, ERROR_ACCESS_DENIED},
+            Security::{
+                InitializeAcl, InitializeSecurityDescriptor, SetKernelObjectSecurity,
+                SetSecurityDescriptorDacl, ACL, ACL_REVISION, DACL_SECURITY_INFORMATION,
+                SECURITY_DESCRIPTOR,
+            },
+            System::Threading::OpenProcess,
+        };
+        const WRITE_DAC: u32 = 0x0004_0000;
+        let mut family = Family::waiting();
+        // SAFETY: plain-data structs filled in by the calls that initialize them, and a
+        // checked handle that is closed here.
+        unsafe {
+            let handle = OpenProcess(WRITE_DAC, 0, family.child);
+            assert!(!handle.is_null());
+            let mut acl: ACL = std::mem::zeroed();
+            let mut descriptor: SECURITY_DESCRIPTOR = std::mem::zeroed();
+            let descriptor = (&raw mut descriptor).cast();
+            let size = std::mem::size_of::<ACL>() as u32;
+            assert_ne!(InitializeAcl(&mut acl, size, ACL_REVISION), 0);
+            assert_ne!(InitializeSecurityDescriptor(descriptor, 1), 0);
+            assert_ne!(SetSecurityDescriptorDacl(descriptor, 1, &acl, 0), 0);
+            let set = SetKernelObjectSecurity(handle, DACL_SECURITY_INFORMATION, descriptor);
+            assert_ne!(set, 0);
+            CloseHandle(handle);
+        }
+        if !matches!(Held::open(family.child), Err(ERROR_ACCESS_DENIED)) {
+            eprintln!("skipped: this account may open any process");
+            return;
+        }
+        let pid = family.root.id();
+        let started = process_started(pid).unwrap();
+        assert!(!kill_started(pid, started));
+        // `child_held` was opened before, so it can still stop the child on drop.
+        assert_eq!(family.ended(), (true, false));
+        assert_eq!(
+            kill_tree(pid).unwrap_err().message,
+            survivors_message(pid, &[family.child])
+        );
+        assert!(!kill_own(pid));
     }
 
     #[test]

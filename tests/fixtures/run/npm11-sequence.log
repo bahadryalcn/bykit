@@ -1,0 +1,17 @@
+
+> demo@1.0.0 seq
+> npm run types:ok && npm run test:pass
+
+
+> demo@1.0.0 types:ok
+> tsc --noEmit -p tsconfig.ok.json
+
+
+> demo@1.0.0 test:pass
+> jest jest/pass.test.js
+
+Test Suites: 1 passed, 1 total
+Tests:       1 passed, 1 total
+Snapshots:   0 total
+Time:        0.279 s, estimated 1 s
+Ran all test suites matching jest/pass.test.js.

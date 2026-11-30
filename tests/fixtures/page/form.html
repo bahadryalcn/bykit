@@ -1,0 +1,27 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Form</title>
+<main>
+  <h1>Sign   in</h1>
+  <form id="login" aria-label="Login">
+    <label>Email <input id="email" value="a@b.c" required></label>
+    <label>Password <input id="password" type="password" value="hunter2-typed"></label>
+    <label>Shown <input autocomplete="current-password" value="hunter2-shown"></label>
+    <label>Styled <input style="-webkit-text-security: disc" value="hunter2-styled"></label>
+    <input type="password" role="button" aria-label="Odd" value="hunter2-odd">
+    <input type="password" role="none" disabled value="hunter2-none" id="outside">
+    <label><input type="checkbox" checked> Remember <input type="password" value="hunter2-named"></label>
+    <div><div><button disabled aria-expanded="false">Go</button></div></div>
+  </form>
+  <div id="wrapper" role="none">loose text <a href="/next?token=hunter2-link">Next</a></div>
+  <div id="host"></div>
+  <p id="gone" style="display: none">not shown</p>
+  <iframe title="Ad" srcdoc="<p>inside the frame</p>"></iframe>
+</main>
+<script>
+  document.getElementById('host').attachShadow({ mode: 'closed' }).innerHTML =
+    '<input type="password" aria-label="Closed" value="hunter2-shadow">';
+  const count = Number(new URLSearchParams(location.search).get('buttons'));
+  if (count) document.body.innerHTML = '<div id="first"><button>only</button></div>' +
+    Array.from({ length: count }, (_, i) => `<button>b${i}</button>`).join('');
+</script>

@@ -1,0 +1,50 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Network</title>
+<link rel="stylesheet" href="/missing.css?key=QUERY-SECRET">
+<img src="/redirect?key=QUERY-SECRET">
+<p id="state">loading</p>
+<script>
+  // Every secret holds the word SECRET; the test looks for that word in all output.
+  document.title = 'At ' + location.href;
+  // Absolute URLs: fetch refuses relative ones on a page opened with userinfo.
+  const base = location.host;
+  const settled = work => Promise.resolve().then(work).catch(() => {});
+  const xhr = url => new Promise(done => {
+    const request = new XMLHttpRequest();
+    request.onloadend = done;
+    request.open('GET', url);
+    request.send();
+  });
+  const socket = path => new Promise(done => {
+    const ws = new WebSocket(`ws://${base}${path}?token=QUERY-SECRET`);
+    ws.onopen = ws.onerror = done;
+  });
+  const abort = new AbortController();
+  fetch(`http://${base}/hang?key=QUERY-SECRET`).catch(() => {});
+  (async () => {
+    await settled(() => fetch(`http://${base}/api?token=QUERY-SECRET&QUERY-SECRET#FRAGMENT-SECRET`, {
+      method: 'POST',
+      headers: { Authorization: 'Bearer HEADER-SECRET' },
+      body: 'BODY-SECRET',
+    }).then(reply => reply.text()));
+    await settled(() => xhr(`http://user:USERINFO-SECRET@${base}/login`));
+    await settled(() => fetch('data:text/plain;name=DATA-SECRET,DATA-SECRET').then(reply => reply.text()));
+    await settled(() => fetch(URL.createObjectURL(new Blob(['BLOB-SECRET']))).then(reply => reply.text()));
+    await settled(() => fetch('http://localhost:1/?key=QUERY-SECRET'));
+    await settled(() => socket('/socket'));
+    await settled(() => socket('/refused'));
+    settled(() => fetch(`http://${base}/hang-aborted`, { signal: abort.signal }));
+    setTimeout(() => abort.abort(), 50);
+    console.log('log', location.href, `http://user:USERINFO-SECRET@${base}/x#FRAGMENT-SECRET`);
+    console.error('relative /api?token=QUERY-SECRET');
+    // Forms that browsers accept, as a script may log them.
+    const user = `user:USERINFO-SECRET@${base}/x`;
+    console.warn('forms', `http:/${user}`, 'http:\\' + user, `wss:${user}`, `//${user}`,
+      `http://user:USERINFO "SECRET"@${base}/x`, `ht\ntp:/${user}`);
+    setTimeout(() => {
+      document.getElementById('state').className = 'done';
+      throw new Error('late ' + location.href);
+    }, 200);
+  })();
+</script>

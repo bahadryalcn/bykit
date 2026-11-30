@@ -36,20 +36,164 @@ struct Entry {
     ms: u128,
     #[serde(default)]
     page: Option<serde_json::Value>,
-    /// Why a failed `edit` failed (see `reason`); absent on success and for other commands.
+    /// Why a call failed (see `reason`, or a caller-supplied category); absent on success.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     reason: Option<String>,
+    /// The bykit version that wrote the record; absent on records from before 0.2.6.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    v: Option<String>,
 }
 
-/// A short failure category for a failed `edit`, so `stats` shows what to improve next.
+/// Failure categories for every command but `edit`, checked in order against the first
+/// error line; the first family with a matching (case-sensitive) needle wins.
+const FAMILIES: &[(&str, &[&str])] = &[
+    (
+        "io",
+        &[
+            "os error",
+            "no such database",
+            "not a directory",
+            "path does not exist",
+            "unable to open",
+            "database is locked",
+            "changed during validation",
+        ],
+    ),
+    (
+        "path_syntax",
+        &[
+            "invalid path",
+            "unclosed index",
+            "index must",
+            "error parsing glob",
+            "regex parse error",
+        ],
+    ),
+    (
+        "not_found",
+        &[
+            "not found",
+            "no such table",
+            "no such column",
+            "no such function",
+            "no element matches",
+            "no element matched",
+            "out of bounds",
+            "falls outside",
+            "no data files",
+            "wrong container",
+            "expected object",
+            "expected array",
+            "matched 0 declarations",
+            "declarations, so",
+            "with no size",
+            "unknown check",
+            "not a text field",
+        ],
+    ),
+    ("multiple_matches", &["declarations; select one"]),
+    ("read_only", &["read-only", "readonly"]),
+    (
+        "sql_syntax",
+        &[
+            "syntax error",
+            "one statement",
+            "incomplete input",
+            "unrecognized token",
+        ],
+    ),
+    (
+        "timeout",
+        &[
+            "timed out",
+            "(deadline)",
+            "deadline exceeded",
+            "still in use",
+        ],
+    ),
+    (
+        "refused",
+        &["refusing", "could not kill", "not visible", "exceeds --max"],
+    ),
+    (
+        "usage",
+        &[
+            "expects",
+            "needs",
+            "takes one",
+            "must be",
+            "must not",
+            "must satisfy",
+            "requires",
+            "invalid range",
+            "invalid --since",
+            "invalid session name",
+            "invalid port",
+            "invalid URL",
+            "unsupported URL scheme",
+            "has no page yet",
+            "contains NUL",
+            "empty command",
+            "empty query",
+            "not paged",
+            "not URLs",
+            "unrecognized file type",
+        ],
+    ),
+    (
+        "browser",
+        &[
+            "no Chromium",
+            "BYKIT_BROWSER",
+            "browser",
+            "DevTools",
+            "is busy",
+            "exited at once",
+            "cannot read the start time",
+        ],
+    ),
+    ("network", &["cannot load", "net::ERR"]),
+    ("script", &["page script failed"]),
+    ("git", &["git exit"]),
+    (
+        "data",
+        &[
+            "at line",
+            "-->",
+            "not a readable PNG",
+            "PNG too large",
+            "indexed PNG",
+            "not a database",
+            "UTF-8",
+            "UTF-16",
+            "expected an object",
+        ],
+    ),
+];
+
+/// A short failure category from the first non-empty error line, so `stats` shows what to
+/// improve next. Always `Some` (`other` when nothing matches); `edit` has its own table.
 pub fn reason(cmd: &str, message: &str) -> Option<&'static str> {
-    if cmd != "edit" {
-        return None;
-    }
     let first = message
         .lines()
         .find(|line| !line.trim().is_empty())
         .unwrap_or(message);
+    if cmd != "edit" {
+        // `invalid --click "#a["`: a CSS selector the browser rejected.
+        if first.starts_with("invalid --") && first.contains(" \"") {
+            return Some("path_syntax");
+        }
+        // `wait` gave up; the target's last error (often an os error) follows.
+        if first.starts_with("not ready after") {
+            return Some("timeout");
+        }
+        return Some(
+            FAMILIES
+                .iter()
+                .find(|(_, needles)| needles.iter().any(|needle| first.contains(needle)))
+                .map_or("other", |(name, _)| name),
+        );
+    }
     let matched = regex::Regex::new(r"matched (\d+) times").expect("constant regex");
     Some(if first.contains("os error") {
         "io"
@@ -87,7 +231,18 @@ pub fn reason(cmd: &str, message: &str) -> Option<&'static str> {
     })
 }
 
+/// `BYKIT_STATS=off` (or `0`, `false`, `no`; any case) turns logging off for one process
+/// tree (tests, benchmarks).
+fn opted_out() -> bool {
+    std::env::var("BYKIT_STATS").is_ok_and(|value| {
+        ["off", "0", "false", "no"]
+            .iter()
+            .any(|off| value.trim().eq_ignore_ascii_case(off))
+    })
+}
+
 // One flat record per invocation; a parameter struct would only rename these fields.
+// `reason` may be any short category: `reason()` output or one the caller chose.
 #[allow(clippy::too_many_arguments)]
 pub fn log(
     cmd: &str,
@@ -99,7 +254,7 @@ pub fn log(
     page: Option<serde_json::Value>,
     reason: Option<&str>,
 ) {
-    if !enabled {
+    if !enabled || opted_out() {
         return;
     }
     let attempt = || -> std::io::Result<()> {
@@ -122,6 +277,7 @@ pub fn log(
             ms: elapsed.as_millis(),
             page,
             reason: reason.map(str::to_owned),
+            v: Some(env!("CARGO_PKG_VERSION").into()),
         };
         let mut line = serde_json::to_vec(&entry)?;
         line.push(b'\n');
@@ -143,6 +299,36 @@ struct Totals {
     failures: usize,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     reasons: BTreeMap<String, usize>,
+    /// Per writing version (`unversioned` for records without `v`).
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    versions: BTreeMap<String, VersionTotals>,
+    /// Requested page buckets: `1`, `2+` or `all`; commands that never page are absent.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pages: BTreeMap<String, usize>,
+}
+#[derive(Default, Serialize)]
+struct VersionTotals {
+    count: usize,
+    failures: usize,
+}
+const UNVERSIONED: &str = "unversioned";
+
+/// Oldest first: `unversioned`, then numeric version order (0.2.10 after 0.2.9).
+fn version_key(version: &str) -> (bool, Vec<u64>, String) {
+    let numbers = version
+        .split(|c: char| !c.is_ascii_digit())
+        .filter(|part| !part.is_empty())
+        .map(|part| part.parse().unwrap_or(u64::MAX))
+        .collect();
+    (version != UNVERSIONED, numbers, version.to_owned())
+}
+
+fn page_bucket(page: &serde_json::Value) -> Option<&'static str> {
+    match page {
+        serde_json::Value::String(s) if s == "all" => Some("all"),
+        serde_json::Value::Number(n) => Some(if n.as_u64() == Some(1) { "1" } else { "2+" }),
+        _ => None,
+    }
 }
 pub fn summary(since: Option<&str>, json: bool) -> Result<String> {
     let seconds = if let Some(since) = since {
@@ -173,7 +359,9 @@ pub fn summary(since: Option<&str>, json: bool) -> Result<String> {
     for line in content.lines() {
         // An interrupted append or an older record must not break the report.
         if let Ok(entry) = serde_json::from_str::<Entry>(line) {
-            if entry.ts < cutoff || entry.cmd == "cli" {
+            // `cli` lines with a reason are argument errors outside any subcommand; older
+            // `cli` lines without one stay hidden.
+            if entry.ts < cutoff || (entry.cmd == "cli" && entry.reason.is_none()) {
                 continue;
             }
             let total = totals.entry(entry.cmd).or_default();
@@ -184,6 +372,13 @@ pub fn summary(since: Option<&str>, json: bool) -> Result<String> {
             if let Some(reason) = entry.reason {
                 *total.reasons.entry(reason).or_default() += 1;
             }
+            let version = entry.v.unwrap_or_else(|| UNVERSIONED.into());
+            let per_version = total.versions.entry(version).or_default();
+            per_version.count += 1;
+            per_version.failures += usize::from(entry.exit != 0);
+            if let Some(bucket) = entry.page.as_ref().and_then(page_bucket) {
+                *total.pages.entry(bucket.into()).or_default() += 1;
+            }
         }
     }
     if json {
@@ -192,6 +387,11 @@ pub fn summary(since: Option<&str>, json: bool) -> Result<String> {
     if totals.is_empty() {
         return Ok("No recorded invocations".into());
     }
+    let mut window_versions: Vec<&String> =
+        totals.values().flat_map(|t| t.versions.keys()).collect();
+    window_versions.sort_unstable();
+    window_versions.dedup();
+    let mixed = window_versions.len() > 1;
     Ok(totals
         .into_iter()
         .map(|(cmd, t)| {
@@ -207,6 +407,22 @@ pub fn summary(since: Option<&str>, json: bool) -> Result<String> {
                     .map(|(reason, count)| format!("{reason} {count}"))
                     .collect();
                 line.push_str(&format!(" ({})", parts.join(" · ")));
+            }
+            if mixed {
+                let mut versions: Vec<_> = t.versions.iter().collect();
+                versions.sort_by_cached_key(|(version, _)| version_key(version));
+                let parts: Vec<String> = versions
+                    .iter()
+                    .map(|(version, v)| format!("{version}: {}/{} failed", v.failures, v.count))
+                    .collect();
+                line.push_str(&format!(" [{}]", parts.join(" · ")));
+            }
+            let pages: Vec<String> = ["2+", "all"]
+                .iter()
+                .filter_map(|bucket| t.pages.get(*bucket).map(|n| format!("{bucket} ×{n}")))
+                .collect();
+            if !pages.is_empty() {
+                line.push_str(&format!("; pages: {}", pages.join(" · ")));
             }
             line
         })

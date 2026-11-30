@@ -1,0 +1,5 @@
+yarn run v1.22.22
+$ tsc --noEmit -p .
+bad.ts(1,7): error TS2322: Type 'number' is not assignable to type 'string'.
+error Command failed with exit code 2.
+info Visit https://yarnpkg.com/en/docs/cli/run for documentation about this command.

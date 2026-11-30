@@ -1,0 +1,35 @@
+warning: unused variable: `unused_thing`
+ --> src\lib.rs:5:41
+  |
+5 | pub fn add(a: i32, b: i32) -> i32 { let unused_thing = 1; a + b }
+  |                                         ^^^^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_unused_thing`
+  |
+  = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
+
+
+running 6 tests
+tests::bad --- FAILED
+tests::bad_err --- FAILED
+i...
+failures:
+
+---- tests::bad stdout ----
+noise
+
+thread 'tests::bad' (156628) panicked at src\lib.rs:25:43:
+assertion `left == right` failed: sum is wrong
+  left: 3
+ right: 4
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+---- tests::bad_err stdout ----
+Error: "file is missing"
+
+
+failures:
+    tests::bad
+    tests::bad_err
+
+test result: FAILED. 3 passed; 2 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+error: test failed, to rerun pass `--lib`

@@ -1,10 +1,14 @@
 use crate::{
     files::{commit, Document},
-    input, Result,
+    input, Error, Result,
 };
 use serde::Deserialize;
 use serde_json::{json, Value};
-use std::{collections::BTreeMap, fs, path::PathBuf};
+use std::{
+    collections::BTreeMap,
+    fs,
+    path::{Path, PathBuf},
+};
 
 #[derive(Default)]
 pub struct Config {
@@ -13,7 +17,32 @@ pub struct Config {
     pub format: Option<Format>,
     pub warning: String,
     pub checks: BTreeMap<String, Vec<String>>,
+    /// `ask.command` from the user config, never from a project's: it runs a program.
+    /// `None` when unset, `Some(Err(message))` when malformed, which only `ask` reports.
+    pub ask: Option<std::result::Result<Vec<String>, String>>,
 }
+impl Config {
+    /// The program and arguments `ask` runs, at least one, none empty. A missing or
+    /// malformed setting is an input error with the stats reason `config`.
+    pub fn ask_command(&self) -> Result<&[String]> {
+        let message = match &self.ask {
+            Some(Ok(command)) => return Ok(command),
+            Some(Err(message)) => message.clone(),
+            None => {
+                let place = user_path()
+                    .filter(|path| path.is_absolute())
+                    .map_or_else(String::new, |p| format!(" ({})", crate::files::display(&p)));
+                format!("ask needs ask.command in the user config{place}, such as {ASK_EXAMPLE}")
+            }
+        };
+        Err(Error {
+            reason: Some("config"),
+            ..input(message)
+        })
+    }
+}
+const ASK_EXAMPLE: &str = r#"{"ask": {"command": ["node", "C:/tools/ask.mjs"]}}"#;
+
 #[derive(Deserialize)]
 pub struct Format {
     pub command: Vec<String>,
@@ -29,6 +58,26 @@ fn user_path() -> Option<PathBuf> {
             .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))
     }
     .map(|p| p.join("bykit/bykit.json"))
+}
+/// The user file's `ask` value; an object without `command` sets nothing.
+fn ask_command(ask: &Value, path: &Path) -> Option<std::result::Result<Vec<String>, String>> {
+    let command = if ask.is_object() {
+        ask.get("command")?
+    } else {
+        ask
+    };
+    let argv = serde_json::from_value::<Vec<String>>(command.clone())
+        .ok()
+        .filter(|argv| ask.is_object() && !argv.is_empty() && !argv.iter().any(String::is_empty));
+    Some(argv.ok_or_else(|| {
+        format!(
+            "{}: ask.command must be a non-empty array of non-empty strings, such as {ASK_EXAMPLE}",
+            crate::files::display(path)
+        )
+    }))
+}
+fn same_file(a: &Path, b: &Path) -> bool {
+    fs::canonicalize(a).is_ok_and(|a| fs::canonicalize(b).is_ok_and(|b| a == b))
 }
 fn merge(target: &mut Value, source: Value) {
     if let (Some(to), Some(from)) = (target.as_object_mut(), source.as_object()) {
@@ -48,6 +97,7 @@ fn unknown(value: &Value, prefix: &str, result: &mut Vec<String>) {
         "" => &["budget", "format", "checks", "decision", "stats"],
         "format" => &["command", "extensions"],
         "checks" => return,
+        "ask" => &["command"],
         "decision" => &["sources"],
         "stats" => &["enabled"],
         "decision.sources[]" => &["id", "endpoint", "model", "threshold"],
@@ -80,20 +130,37 @@ pub fn load() -> Result<Config> {
         .ancestors()
         .map(|p| p.join("bykit.json"))
         .find(|p| p.is_file());
+    load_from(user_path(), project)
+}
+fn load_from(user: Option<PathBuf>, project: Option<PathBuf>) -> Result<Config> {
+    // A relative user path (from an empty or relative APPDATA, XDG_CONFIG_HOME or HOME)
+    // points into the current directory, maybe a checkout, so its `ask` is not trusted.
+    let trusted = user.clone().filter(|path| path.is_absolute());
     let mut value = json!({"budget": 4000, "stats": {"enabled": true}});
     let mut warnings = Vec::new();
-    for path in user_path().into_iter().chain(project) {
+    let (mut ask, mut ask_ignored) = (None, false);
+    let paths = user.into_iter().map(|path| (path, true));
+    for (path, is_user) in paths.chain(project.map(|path| (path, false))) {
         if !path.exists() {
             continue;
         }
         let bytes = fs::read(&path)?;
         let bytes = bytes.strip_prefix(&[0xef, 0xbb, 0xbf]).unwrap_or(&bytes);
-        let next: Value = serde_json::from_slice(bytes)?;
-        if !next.is_object() {
+        let mut next: Value = serde_json::from_slice(bytes)?;
+        let Some(map) = next.as_object_mut() else {
             return Err(input(format!(
                 "{}: config must be an object",
                 crate::files::display(&path)
             )));
+        };
+        // Taken out before the merge, so no project value can reach the merged config.
+        if let Some(found) = map.shift_remove("ask") {
+            if is_user && trusted.is_some() {
+                unknown(&found, "ask", &mut warnings);
+                ask = ask_command(&found, &path);
+            } else if !trusted.as_deref().is_some_and(|t| same_file(t, &path)) {
+                ask_ignored = true;
+            }
         }
         unknown(&next, "", &mut warnings);
         merge(&mut value, next);
@@ -114,6 +181,18 @@ pub fn load() -> Result<Config> {
     }
     warnings.sort();
     warnings.dedup();
+    let mut warning = Vec::new();
+    if !warnings.is_empty() {
+        warning.push(format!(
+            "warning: unknown config keys ignored: {}",
+            warnings.join(", ")
+        ));
+    }
+    if ask_ignored {
+        warning.push(
+            "warning: ask.command in a project bykit.json is ignored (user config only)".into(),
+        );
+    }
     Ok(Config {
         budget,
         stats_enabled,
@@ -123,20 +202,24 @@ pub fn load() -> Result<Config> {
             .map(|v| serde_json::from_value(v.clone()))
             .transpose()?
             .unwrap_or_default(),
-        warning: if warnings.is_empty() {
-            String::new()
-        } else {
-            format!(
-                "warning: unknown config keys ignored: {}",
-                warnings.join(", ")
-            )
-        },
+        warning: warning.join("\n"),
+        ask,
     })
 }
 
 const BLOCK_START: &str =
     "Never write files with Python, Node or shell scripts or heredocs: they change line endings.";
 const BLOCK: &str = "Edit with your own edit tool or `bykit edit`/`bykit replace`.
+Use bykit for searches with many results (`find`), big files (`read`), JSON and locale keys
+(`json`, `--has` checks keys across files), SQLite (`sql`), long command output (`run -- <cmd>`),
+long diffs (`diff`), PNGs (`shot`), moving files (`mv`, `--refs` lists mentions of the old path)
+and waiting for a port, URL or file (`wait`, not `sleep`).
+Use `ask` for typed decisions only when the user says it is set up.
+Read-only scripts only when no bykit command fits; name the gap in your report.
+Output is paged: narrow by path first, then `--page N`; `--all` only when needed.";
+/// The rest of the block that 0.2.x wrote after `BLOCK_START`. Neither it nor the current
+/// block may contain the other, or `init` would not settle.
+const THIRD_BLOCK: &str = "Edit with your own edit tool or `bykit edit`/`bykit replace`.
 Use bykit for searches with many results (`find`), big files (`read`), JSON and locale keys
 (`json`, `--has` checks keys across files), SQLite (`sql`), long command output (`run -- <cmd>`),
 long diffs (`diff`) and PNGs (`shot`).
@@ -201,6 +284,7 @@ pub fn init() -> Result<String> {
     let block = format!("{BLOCK_START}\n{BLOCK}");
     // Generated blocks of earlier versions; `init` refreshes them once.
     let previous_blocks = [
+        format!("{BLOCK_START}\n{THIRD_BLOCK}"),
         format!(
             "{SECOND_BLOCK_START}\nOtherwise use a suitable tool, including read-only Python, Node or shell commands.\n\
              For authorized edits, patches and scoped scripts (including heredocs) are fine.\n\
@@ -246,5 +330,146 @@ pub fn init() -> Result<String> {
             .map(|p| format!("updated {}", crate::files::display(p)))
             .collect::<Vec<_>>()
             .join("\n"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct Files {
+        dir: tempfile::TempDir,
+    }
+
+    impl Files {
+        fn new() -> Self {
+            Self {
+                dir: tempfile::tempdir().unwrap(),
+            }
+        }
+        fn write(&self, name: &str, text: &str) -> PathBuf {
+            let path = self.dir.path().join(name);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(&path, text).unwrap();
+            path
+        }
+    }
+
+    const USER: &str = r#"{"ask": {"command": ["user-tool", "--x"]}}"#;
+    const PROJECT: &str = r#"{"budget": 300, "ask": {"command": ["project-tool"]}}"#;
+    const IGNORED: &str =
+        "warning: ask.command in a project bykit.json is ignored (user config only)";
+
+    fn command(config: &Config) -> &[String] {
+        config.ask_command().unwrap()
+    }
+
+    #[test]
+    fn project_ask_never_wins() {
+        let files = Files::new();
+        let user = files.write("home/bykit/bykit.json", USER);
+        let project = files.write("repo/bykit.json", PROJECT);
+        let config = load_from(Some(user.clone()), Some(project.clone())).unwrap();
+        assert_eq!(command(&config), ["user-tool", "--x"]);
+        assert_eq!(config.budget, 300);
+        assert_eq!(config.warning, IGNORED);
+
+        // Without a user value, the project's is not a fallback: not with a user file that
+        // has no `ask`, nor with a missing one, nor with none at all.
+        let empty = files.write("empty/bykit/bykit.json", "{}");
+        let missing = files.dir.path().join("none/bykit.json");
+        for user in [Some(empty), Some(missing), None] {
+            let config = load_from(user, Some(project.clone())).unwrap();
+            assert!(config.ask.is_none(), "{:?}", config.ask);
+            assert_eq!(config.warning, IGNORED);
+        }
+
+        // A malformed user value is not replaced by a valid project one either.
+        let bad = files.write("bad/bykit/bykit.json", r#"{"ask": {"command": []}}"#);
+        let config = load_from(Some(bad), Some(project)).unwrap();
+        assert!(matches!(config.ask, Some(Err(_))), "{:?}", config.ask);
+
+        // Any project `ask` warns, whatever its shape, next to the unknown-key warning.
+        let odd = files.write("odd/bykit.json", r#"{"zzz": 1, "ask": null}"#);
+        let config = load_from(Some(user), Some(odd)).unwrap();
+        assert_eq!(command(&config), ["user-tool", "--x"]);
+        assert_eq!(
+            config.warning,
+            format!("warning: unknown config keys ignored: zzz\n{IGNORED}")
+        );
+    }
+
+    #[test]
+    fn one_file_found_by_both_lookups_is_the_user_file() {
+        let files = Files::new();
+        let user = files.write("home/bykit/bykit.json", USER);
+        // The same file under another spelling.
+        let other = files.dir.path().join("home/bykit/../bykit/bykit.json");
+        assert_ne!(user, other);
+        for project in [user.clone(), other] {
+            let config = load_from(Some(user.clone()), Some(project)).unwrap();
+            assert_eq!(command(&config), ["user-tool", "--x"]);
+            assert_eq!(config.warning, "");
+        }
+    }
+
+    #[test]
+    fn malformed_ask_is_an_error_only_for_ask() {
+        let files = Files::new();
+        for value in [
+            r#"{"command": "tool"}"#,
+            r#"{"command": []}"#,
+            r#"{"command": [""]}"#,
+            r#"{"command": ["tool", ""]}"#,
+            r#"{"command": ["tool", 1]}"#,
+            r#"{"command": null}"#,
+            r#"["tool"]"#,
+            r#""tool""#,
+            "null",
+        ] {
+            let text = format!(r#"{{"budget": 500, "ask": {value}}}"#);
+            let user = files.write("home/bykit/bykit.json", &text);
+            let config = load_from(Some(user), None).unwrap();
+            assert_eq!(config.budget, 500, "{value}");
+            assert_eq!(config.warning, "", "{value}");
+            let error = config.ask_command().unwrap_err();
+            assert_eq!((error.code, error.reason), (2, Some("config")), "{value}");
+            assert!(
+                error
+                    .message
+                    .contains("ask.command must be a non-empty array of non-empty strings"),
+                "{value}: {}",
+                error.message
+            );
+        }
+    }
+
+    #[test]
+    fn unset_ask_and_unknown_ask_keys() {
+        let files = Files::new();
+        let user = files.write("home/bykit/bykit.json", r#"{"ask": {"comand": ["x"]}}"#);
+        let config = load_from(Some(user), None).unwrap();
+        assert_eq!(
+            config.warning,
+            "warning: unknown config keys ignored: ask.comand"
+        );
+        let error = config.ask_command().unwrap_err();
+        assert_eq!((error.code, error.reason), (2, Some("config")));
+        assert!(
+            error.message.starts_with("ask needs ask.command"),
+            "{}",
+            error.message
+        );
+    }
+
+    #[test]
+    fn decision_is_still_accepted() {
+        let files = Files::new();
+        let text = r#"{"decision": {"sources": [{"id": "clef", "endpoint": "e", "model": "m", "threshold": 0.85}]}}"#;
+        let user = files.write("home/bykit/bykit.json", text);
+        let project = files.write("repo/bykit.json", text);
+        let config = load_from(Some(user), Some(project)).unwrap();
+        assert_eq!(config.warning, "");
+        assert!(config.ask.is_none());
     }
 }
