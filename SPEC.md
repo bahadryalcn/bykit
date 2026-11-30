@@ -881,7 +881,8 @@ with a `…` line between them. If the limit would be under 40 characters, the o
 out and the first line ends with ` (output left out, see the logs)`. If even the lines do not
 fit, they hold only name and exit code, without the first line and the logs. `--all` prints
 the whole log of each failed check, and the `~N chars` line as for `run`. With `--json` the
-text above is the `output` field of the usual `{"output": …, "truncatedChars": N}`;
+text above is the `output` field of the usual
+`{"output": …, "page": 1, "pages": 1, "truncatedChars": N}`;
 `truncatedChars` is 0 unless the lines themselves do not fit the budget.
 
 The deadline defaults to 300 seconds. `--timeout` takes a positive integer in seconds.

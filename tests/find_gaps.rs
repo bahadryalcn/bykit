@@ -47,7 +47,7 @@ impl Sandbox {
 }
 
 const NONE: &[&str] = &[];
-const RULE: &str = "error parsing glob '[z-a].txt': invalid range";
+const RULE: &str = "error parsing glob '[z-a].txt': invalid range; 'z' > 'a'";
 
 fn note(place: &str) -> String {
     format!("skipped 1 broken ignore rule, e.g. {place}: {RULE}")

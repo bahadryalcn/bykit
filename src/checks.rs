@@ -181,17 +181,11 @@ pub fn run(
     }
 }
 
-/// What `main` counts against the budget: the text, or its JSON wrapper, and the newline.
-fn size(text: &str, json: bool) -> usize {
-    if json {
-        serde_json::json!({"output": text, "truncatedChars": 0})
-            .to_string()
-            .chars()
-            .count()
-            + 1
-    } else {
-        text.chars().count() + 1
-    }
+/// Whether `main` prints the whole text within the limit. With `--json`, the wrapper counts,
+/// too.
+fn fits(text: &str, limit: usize, json: bool) -> bool {
+    let rendered = crate::paging::render_plain(text, limit, json);
+    rendered.saved == 0 && rendered.chars <= limit
 }
 
 /// The report of the call. The lines of all checks come first and are kept whole; what is
@@ -203,7 +197,7 @@ fn render(done: &[Outcome], skipped: &[&str], options: &Options) -> String {
     } else {
         options.budget
     };
-    let fits = |text: &str| size(text, options.json) <= limit;
+    let fits = |text: &str| fits(text, limit, options.json);
     let longest = done
         .iter()
         .map(|outcome| outcome.detail.chars().count())
@@ -396,7 +390,7 @@ mod tests {
         ];
         for json in [false, true] {
             let text = render(&done, &["d"], &options(700, json));
-            assert!(size(&text, json) <= 700, "{text}");
+            assert!(fits(&text, 700, json), "{text}");
             for name in ["a", "b"] {
                 assert!(text.contains(&format!("== {name} ==")), "{text}");
                 assert!(text.contains(&format!("end-{name}")), "{text}");

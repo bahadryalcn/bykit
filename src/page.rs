@@ -3306,6 +3306,17 @@ pub(crate) mod network {
                 return &url[..closing];
             }
         }
+        // An unsigned JWT ends with a dot.
+        if url[bare.len()..].starts_with('.') {
+            let dotted = &url[..bare.len() + 1];
+            let ends_in_token = |url: &str| {
+                let segment = url.rsplit(['/', '\\']).next().unwrap_or_default();
+                has_token(segment.as_bytes()) || any_decoded(segment, has_token)
+            };
+            if ends_in_token(dotted) && !ends_in_token(bare) {
+                return dotted;
+            }
+        }
         bare
     }
 
@@ -3815,6 +3826,7 @@ pub(crate) mod network {
             ] {
                 for (raw, safe) in [
                     (format!("http://h/a/{token}/b"), "http://h/a/…/b"),
+                    (format!("http://h/{token}"), "http://h/…"),
                     (format!("http://h/{token}?t=S"), "http://h/…?t=…"),
                     (format!("http://h/a%2F{token}"), "http://h/…"),
                     (format!("http://h\\{token}\\b"), "http://h\\…\\b"),

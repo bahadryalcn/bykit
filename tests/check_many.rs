@@ -4,7 +4,7 @@
 
 use assert_cmd::{cargo::cargo_bin_cmd, Command};
 use serde_json::{json, Value};
-use std::{fs, io::Write, time::Duration};
+use std::{fs, io::Write, path::PathBuf, time::Duration};
 use tempfile::{tempdir, TempDir};
 
 const GATE: &str = "BYKIT_CHECK_MANY_CHILD";
@@ -122,13 +122,14 @@ impl Sandbox {
     }
 }
 
-/// The checks of a report with their log paths, in the order of the report.
-fn logs(text: &str) -> Vec<(String, String)> {
+/// The checks of a report with their log paths, in the order of the report. Paths can be
+/// relative to the directory in which bykit ran.
+fn logs(s: &Sandbox, text: &str) -> Vec<(String, PathBuf)> {
     text.lines()
         .filter_map(|line| {
             let (name, rest) = line.split_once(": exit ")?;
             let (_, path) = rest.split_once("  log: ")?;
-            Some((name.to_owned(), path.to_owned()))
+            Some((name.to_owned(), s.0.path().join(path)))
         })
         .collect()
 }
@@ -155,7 +156,7 @@ fn without_keep_going_the_first_failure_stops_the_rest() {
     assert!(!text.contains("== a =="), "{text}");
     assert!(!text.contains("all good"), "{text}");
     assert!(s.ran("pass") && s.ran("three"));
-    assert_eq!(logs(&text).len(), 2);
+    assert_eq!(logs(&s, &text).len(), 2);
 }
 
 #[test]
@@ -172,13 +173,13 @@ fn keep_going_runs_all_with_one_log_each_and_the_first_failure_sets_the_code() {
     assert!(text.starts_with("checks: 2 passed, 2 failed\n"), "{text}");
     assert!(!text.contains("not run"), "{text}");
     assert!(s.ran("pass") && s.ran("three") && s.ran("five"));
-    let found = logs(&text);
+    let found = logs(&s, &text);
     let names: Vec<&str> = found.iter().map(|(name, _)| name.as_str()).collect();
     assert_eq!(names, ["a", "b", "c", "d"], "{text}");
     for (_, path) in &found {
-        assert!(fs::metadata(path).is_ok(), "{path}");
+        assert!(fs::metadata(path).is_ok(), "{path:?}");
     }
-    let mut paths: Vec<&String> = found.iter().map(|(_, path)| path).collect();
+    let mut paths: Vec<&PathBuf> = found.iter().map(|(_, path)| path).collect();
     paths.sort();
     paths.dedup();
     assert_eq!(paths.len(), 4, "every check has its own log");
@@ -207,7 +208,7 @@ fn passing_checks_exit_0_and_stay_short() {
     let (code, text) = s.run(&["check", "a", "d"]);
     assert_eq!(code, 0, "{text}");
     assert!(text.starts_with("checks: 2 passed\n"), "{text}");
-    assert_eq!(logs(&text).len(), 2, "{text}");
+    assert_eq!(logs(&s, &text).len(), 2, "{text}");
     assert!(!text.contains("=="), "{text}");
     assert!(!text.contains("all good"), "{text}");
 }
@@ -300,7 +301,7 @@ fn failed_checks_share_the_budget_and_every_log_and_code_stays() {
         assert!(text.contains(&format!("\n== {name} ==\n")), "{text}");
         assert!(text.contains(&format!("tail-marker-{name}")), "{text}");
     }
-    assert_eq!(logs(&text).len(), 2);
+    assert_eq!(logs(&s, &text).len(), 2);
     // With `--all`, the whole logs are there.
     let (code, text) = s.run(&["check", "a", "b", "--keep-going", "--all"]);
     assert_eq!(code, 3);
@@ -350,7 +351,7 @@ fn stats_get_one_record_for_the_call() {
     assert_eq!(row["exit"], 3);
     assert_eq!(row["reason"], "command_failed");
     assert_eq!(row["outChars"], json!(text.chars().count()));
-    let size: u64 = logs(&text)
+    let size: u64 = logs(&s, &text)
         .iter()
         .map(|(_, path)| fs::metadata(path).unwrap().len())
         .sum();
@@ -362,7 +363,7 @@ fn stats_get_one_record_for_the_call() {
     assert_eq!(code, 3, "{text}");
     let records = fs::read_to_string(s.0.path().join("bykit/stats.jsonl")).unwrap();
     let row: Value = serde_json::from_str(records.lines().last().unwrap()).unwrap();
-    let first = &logs(&text)[0].1;
+    let first = &logs(&s, &text)[0].1;
     assert_eq!(row["rawBytes"], json!(fs::metadata(first).unwrap().len()));
 }
 

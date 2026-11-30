@@ -169,7 +169,7 @@ mod tests {
 
     #[test]
     fn json_room_is_exactly_what_fits() {
-        let end = "log: a\\b.log\nexit: 1";
+        let end = "\nlog: a\\b.log\nexit: 1";
         let room = json_room(end, 100);
         let fits = "\"".repeat(room / 2) + &"x".repeat(room % 2);
         assert_eq!(json_chars(&fits), room);

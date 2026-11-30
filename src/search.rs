@@ -403,9 +403,8 @@ impl Claims {
     }
 }
 
-/// What can be next to a place in the text: no character, a line break, another character
-/// that is not part of a word (`\W`), or one that is (`\w`).
-const EDGE: usize = 0;
+/// What can be next to a place in the text: no character (0), a line break, another
+/// character that is not part of a word (`\W`), or one that is (`\w`).
 const BREAK: usize = 1;
 const OTHER: usize = 2;
 const WORD: usize = 3;

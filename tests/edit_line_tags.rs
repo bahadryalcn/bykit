@@ -63,7 +63,7 @@ fn tagged_edits_never_change_other_lines_than_the_tagged_ones() {
         ),
         (
             "A\nB\nC\n",
-            [("1:1", "X"), ("3:3", "new")],
+            [("1:1", "X"), ("3:3", "new\n")],
             Ok("X\nB\nnew\n"),
         ),
     ];

@@ -414,7 +414,6 @@ fn stop_held_tree(
     mut tree: Vec<(u32, Held)>,
     table: &mut dyn FnMut() -> Option<(u64, ProcessTable)>,
 ) -> std::result::Result<(), String> {
-    let root = tree[0].0;
     match terminate_tree(&mut tree, table) {
         Tree::Killed => Ok(()),
         Tree::Survivors(alive) => {
