@@ -555,7 +555,7 @@ impl Pattern<'_> {
                     Some(c) if c.is_ascii_alphanumeric() => self.ask_parser(start),
                     _ => one(true, false),
                 },
-                Some(c) => one(c != '\n', c == '\n'),
+                Some(c) => one(c != '\n', self.breaks && c == '\n'),
             };
             branch = then(branch, self.repeat(step));
         }

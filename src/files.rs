@@ -359,7 +359,8 @@ fn stage(path: &Path, bytes: &[u8], durable: bool) -> Result<NamedTempFile> {
         .unwrap_or(Path::new("."));
     let mut temp = NamedTempFile::new_in(parent)?;
     temp.write_all(bytes)?;
-    if let Ok(metadata) = fs::metadata(path) {
+    // Windows refuses the attributes of a directory, which cannot be replaced anyway.
+    if let Some(metadata) = fs::metadata(path).ok().filter(|found| found.is_file()) {
         temp.as_file().set_permissions(metadata.permissions())?;
     }
     if durable {

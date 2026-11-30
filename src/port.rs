@@ -1455,13 +1455,14 @@ mod tests {
         drop(process.stdin.take());
         assert!(held.exited(Instant::now() + EXIT_GRACE));
         assert_eq!(kill_held(pid, held, &mut || Some((0, Vec::new()))), Ok(()));
+        process.wait().unwrap();
     }
 
     #[cfg(windows)]
     #[test]
     fn an_exit_confirmed_during_the_next_snapshot_clears_the_previous_timeout() {
         use windows_sys::Win32::Foundation::ERROR_ACCESS_DENIED;
-        let root = wait_for_eof();
+        let mut root = wait_for_eof();
         let mut child = wait_for_eof();
         let watched = Held::open_with(child.id(), Some(ERROR_ACCESS_DENIED)).unwrap();
         let check = Held::open_with(child.id(), Some(ERROR_ACCESS_DENIED)).unwrap();
@@ -1481,6 +1482,8 @@ mod tests {
         };
         assert_eq!(terminate_tree(&mut tree, &mut table), Tree::Killed);
         assert_eq!(looks, 3);
+        root.wait().unwrap();
+        child.wait().unwrap();
     }
 
     /// A child that may not be stopped: its access list is empty.

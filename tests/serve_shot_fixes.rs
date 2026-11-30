@@ -127,7 +127,6 @@ impl Server {
                 "Content-Type",
                 "Content-Length",
                 "Cache-Control",
-                "X-Content-Type-Options",
                 "Cross-Origin-Resource-Policy",
                 "Connection",
                 "Location"

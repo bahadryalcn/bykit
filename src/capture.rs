@@ -12,7 +12,7 @@ use serde::{
 use serde_json::{json, Map, Value};
 use std::{
     fs,
-    io::{self, Read as _, Write as _},
+    io::{self, Write as _},
     net::TcpStream,
     path::{Path, PathBuf},
     process::{Child, Command, ExitStatus, Stdio},
@@ -1411,7 +1411,7 @@ impl Tab {
         let mut answered = false;
         loop {
             match self.eval(format!("!!document.querySelector({quoted})")) {
-                Ok(found) if found == json!(true) => return Ok(()),
+                Ok(Value::Bool(true)) => return Ok(()),
                 Ok(_) => answered = true,
                 Err(e) if e.reason.is_some() => return Err(e),
                 // The script ran, so this is an answer, also after the deadline.

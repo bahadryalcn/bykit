@@ -134,11 +134,11 @@ fn capture_streams(
     let mut child = command
         .spawn()
         .map_err(|e| failed(format!("{program}: {e}")))?;
-    let mut grace = None;
-    if let Some((started, requested_grace)) = run {
+    #[cfg_attr(windows, allow(unused_variables))]
+    let grace = run.and_then(|(started, grace)| {
         *started = true;
-        grace = requested_grace;
-    }
+        grace
+    });
     let start = Instant::now();
     loop {
         if let Some(status) = child.try_wait()? {

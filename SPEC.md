@@ -1644,8 +1644,8 @@ outside visible ASCII are encoded (invalid UTF-8 in it first becomes `�`).
 
 Responses carry `Content-Type` by extension (text types with `charset=utf-8`,
 unknown types use `application/octet-stream`), `Content-Length`,
-`Cache-Control: no-store`, `X-Content-Type-Options: nosniff`,
-`Cross-Origin-Resource-Policy: same-site` and `Connection: close`. With these and the
+`Cache-Control: no-store`, `Cross-Origin-Resource-Policy: same-site` and
+`Connection: close`, and files also `X-Content-Type-Options: nosniff`. With these and the
 `Host` check, current browsers do not let pages of other sites read the files or load
 them as scripts. Local pages on another port of the same host can still load them, but
 there are no CORS headers. Headers and each body chunk

@@ -120,6 +120,7 @@ struct Cli {
     command: Command,
 }
 #[derive(Subcommand)]
+#[allow(clippy::large_enum_variant)] // there is only one, parsed once per call
 enum Command {
     /// Summarize Git changes or show one unified diff
     Diff {
