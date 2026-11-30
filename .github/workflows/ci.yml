@@ -18,4 +18,4 @@ jobs:
       BYKIT_REQUIRE_BROWSER: '1'
     steps:
       - uses: actions/checkout@v4
-      - run: cargo test --locked
+      - run: cargo test --locked --no-fail-fast

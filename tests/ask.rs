@@ -389,7 +389,13 @@ fn a_failing_program_shows_the_end_of_its_stderr() {
     }
     s.command(&[broken.to_str().unwrap()]);
     let out = s.fails(&[], REQUEST.as_bytes(), 1, "command_failed");
-    assert!(out.contains("cannot start the ask command "), "{out}");
+    // macOS hands a file it cannot run to the shell, which then exits with code 126.
+    let by_shell =
+        cfg!(target_os = "macos") && out.contains("the ask command exited with code 126; stderr: ");
+    assert!(
+        by_shell || out.contains("cannot start the ask command "),
+        "{out}"
+    );
 
     if !s.advisor("fail") {
         return;
