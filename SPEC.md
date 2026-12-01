@@ -253,6 +253,18 @@ whole file content
   hunks and their text is ignored. Delete, move, end-of-file and unknown directives
   fail with exit 2 before writing.
 
+- After `@@ new`, a line that starts with `*** ` is text if the fragment ends with `@@ end`.
+  If an `@@ old` ends it instead, the call exits 2 (``line N: `*** PATH` is inside the new
+  text of a fragment: …``). Usually the `@@ end` before the next file is missing.
+- If every line of an anchor or hunk is in the file but the first or last one only as a part
+  of its line, the error says what else that line has, e.g. `line 8 of the file goes on
+  with " = read();"`.
+- Errors about a missing file or `--file` name it. For a relative path they end with
+  `; looked in DIR`. `find` and `replace` do the same for a missing path.
+- A new file gets LF, also if its `create` text has CRLF. Later edits of the same plan see
+  it with LF, so their anchors match.
+- If only an extra `\r` before a line break keeps an anchor from matching, the error says so.
+
 ### `bykit replace <pattern> <replacement> [paths/globs…]`
 Repository-wide literal (default) or `--regex` replacement, respecting `.gitignore`.
 Default is a dry run: print `N matches in M files` and the first matches per file within
@@ -269,6 +281,9 @@ refuses`. Otherwise, for example with a broken rule in a vendored folder without
 it writes. A file that is itself one of the paths is never ignored, so on its own it can be
 changed.
 Keeps line endings like `edit`, also in a file with both kinds.
+Pattern and replacement can start with `-`, such as `- item`, `-1` or `->`. Text that looks
+like an option (`-x`, `--name`, `--name=value`) exits 2 with `unexpected option`, unless `--`
+comes before the pattern.
 
 ### `bykit find <pattern> [paths…]`
 Ripgrep-style search (respect `.gitignore`, `--glob`, `--type`, `-i`, `--regex`
@@ -285,6 +300,8 @@ final line says so and names `--chars N`. `replace` previews use the same window
   `  42: text`). Groups that overlap or touch are merged; a `  --` line separates the
   others within a file. Totals, the summary and `most:` count only matches. Context lines
   are clipped from their start, and a clipped one also brings the final line about `--chars`.
+  `-B N`/`--before-context N` and `-A N`/`--after-context N` set only the lines before or
+  after, also together with `-C`. `-n` is accepted and changes nothing.
 - `$` (and `\z`) match before `\r\n` as before `\n`: with one of them in the pattern, each
   line is tested without its line break. If the pattern names `\r`, it is also tested with
   the `\r`, so `\r$` finds CRLF lines. A `\r` elsewhere in a line is not a line end. The
@@ -307,7 +324,10 @@ final line says so and names `--chars N`. `replace` previews use the same window
   a.txt: Permission denied (os error 13)` (the first one in path order), also with
   `--files`, `--count` and `--json`. Under `--all` this is the first line after the
   header, in parentheses. Without matches, `no matches` comes with the same note (exit 1).
-  A path argument that does not exist exits 2.
+- If only some of several path arguments do not exist, the others are searched. The first
+  line (under `--all` the one after the header) is then `path does not exist, not searched:
+  gone; looked in DIR`, the result is `partial`, and the exit code is 2, with or without
+  matches. If none exists, it is an error (exit 2).
 - A broken rule in an ignore file above a search root is skipped in the same way; the
   other rules still apply. The note is `skipped 1 broken ignore rule, e.g. ../.gitignore
   line 3: error parsing glob …`, after the one about unreadable paths (` · ` between
@@ -317,7 +337,7 @@ final line says so and names `--chars N`. `replace` previews use the same window
   several paths reach counts once. An ignore file that cannot be read, and the rest of one
   after text that is not UTF-8, are left out without a note of their own.
 - `json --unused-in` also goes on and reports unreadable paths and broken rules above a
-  path (see there), but not broken rules at or below one. `replace` fails on the first
+  path and at or below one (see there). `replace` fails on the first
   path it cannot list and on a broken rule above a root, and writes nothing; for rules at
   or below a root, see there. `mv --refs` fails its search on those, on an unreadable file
   and on a matching line that is not UTF-8. Broken rules at or below the current directory
@@ -363,6 +383,9 @@ final line says so and names `--chars N`. `replace` previews use the same window
   async/override/abstract/declare/accessor`, and `export`ed `function/async function/const/
   let/var/type/enum` in a namespace; Rust `fn` (including `fn new`), `const`, `type`,
   `struct`, `enum`, `union`, `static`; Python `def`/`async def` and class-body assignments.
+  A Rust container header may span several lines, including an unindented `where`
+  or opening brace. Members of `impl a::B` have owner `B`. Macro invocations such
+  as `foo::bar! { … }` are omitted from the member list.
   A container inside a
   container (a nested class, namespace, `mod`, `trait` or `impl`) opens a new level. A Rust
   `impl<T> Trait for Type` is named `Type`. In TS files, overload signatures (a line with
@@ -428,7 +451,7 @@ final line says so and names `--chars N`. `replace` previews use the same window
 In the current repository: write a starter `bykit.json` (detect package manager/check
 scripts where obvious), append the agent instruction block (below) to `AGENTS.md`
 and/or `CLAUDE.md` if present and not already there. An unchanged block of an earlier version
-(up to 0.3.0) is replaced by the current one; a customized block stays. Prints what it
+(up to 0.3.1) is replaced by the current one; a customized block stays. Prints what it
 changed. Idempotent.
 
 ### `bykit stats [--since 7d] [--json]`
@@ -438,13 +461,16 @@ Each log line: `{ts, cmd, cwdHash, exit, outChars, truncatedChars, ms, page, rea
 rawBytes?, summaryKind?}` — `page` is the requested page number, `"all"`, or null for
 commands that never page (`run`, `check`,
 `serve`, `wait`, `ask`, `mv` without `--refs`); `v` is the bykit version that wrote the line (absent before 0.2.6; such lines
-still count). `reason` is present only on a failure: a short category from the first line of
-bykit's own error (computed before any config warning is put above it) — no file contents, no
-paths, no arguments. A `run`/`check` command that ran and failed is `timeout` when bykit killed
+still count). `reason` is present on nonzero exits and contains a short category. A complete
+`find` with no matches records `no_matches` (exit 1). An incomplete scan for `find` (exit 1)
+or `json --unused-in` records `partial`. Other errors are classified before any config warning
+is put above them. No file contents, paths, or arguments are logged.
+A `run`/`check` command that ran and failed is `timeout` when bykit killed
 it at its deadline, otherwise `command_failed`; the command's output is never matched. Input
 errors of `run`/`check` themselves (empty command, unknown check, bad `--timeout`) are
 classified like any other error. `edit`: `not_found`, `multiple_matches`, `schema`,
-`exists`, `io` or `other`. Other commands: `io`, `path_syntax`, `not_found`, `multiple_matches`,
+`exists`, `changed`, `io` or `other`; of several failed edits, the first one counts. Other
+commands: `io`, `path_syntax`, `not_found`, `multiple_matches`,
 `read_only`, `sql_syntax`, `timeout`, `refused`, `usage`, `browser`, `network`, `script`, `git`,
 `data`, `config`, `command_failed` or `other`; argument errors and page-range errors carry `usage_unknown_flag`,
 `usage_missing_arg`, `usage_conflict`, `usage_bad_value`, `usage` or `page_range`. The text
@@ -760,15 +786,19 @@ come first where they are lower. TOML is read and edited on a thread with a 32 M
   directory (other locales hold the same keys). Output: `N of M keys unused in F files (only
   quoted literals count; keys built at runtime show as unused)`, then one key per line in
   document order. It cannot combine with the other json modes. When a file could not be
-  read, a directory could not be listed or an ignore rule above a path is broken, the
+  read, a directory could not be listed or an ignore rule above, at or below a path is broken, the
   list is incomplete, because keys may be used there. The walk goes on, but the result is
   `partial`, the exit code is 1 and everything goes to stderr, so a script that deletes
   the listed keys gets none. The first line (after the size line of `--all`) is then
   `incomplete, keys may be used in what was skipped (NOTE)`, with the notes of `find`.
   Files that are skipped on purpose are not reported.
 - `--delete path`: remove existing object key or array element (later indices shift).
+  Repeatable: all paths are removed in order, or none. Root keys are recognized as they
+  were before the call, and array indices shift after each removal. If a path with a space
+  cannot be parsed, the error also says `no root key has exactly this name`.
   Root mutation/deletion is rejected. Mutations and `--missing-in` cannot combine
   with queries/`--keys`, or with each other.
+- A link stays: the file that it leads to is changed. `init` does the same.
 
 JSON/JSONC mutations validate fully before writing, then use existing same-directory
 atomic write and concurrent-change detection. `serde_json` preserve_order retains
@@ -873,7 +903,8 @@ The first line counts only what is not zero. Each check has one line: its name, 
 `run` prints after `exit:` (`1`, `124 (deadline exceeded)`, `137 (signal 9)`), then its log. A
 check that could not start has no log, and its message is its output. The hint that follows
 `exit:` on a deadline stays in the output of that check. Passed checks print nothing else.
-All of it shares the `--budget` (with `--json` including the wrapper). The lines of all checks
+All of it shares the `--budget`, including any config warning. With `--json`, only the
+combined report budgets for JSON escapes and the wrapper. The lines of all checks
 come first and stay whole. What is left is divided between the failed checks with one common
 limit of characters for each, so a short output leaves its room to the others and the first
 failure cannot use all of it. An output over the limit keeps its first and its last lines
@@ -1227,7 +1258,8 @@ characters, a zero count or a phrase like "error handling" clears only its own w
 The whole line is checked, whatever its length. Lines are read in parts of 32 KiB with
 bounded memory. Parts overlap, so a hit or color code where a part ends is still found.
 For states too long to be checked as a whole:
-- Only their start can mark them as a passing test, not `... ok` at their end.
+- A passing marker at the start still applies. A state starting with `test ` also
+  counts as passing when it ends in `... ok`, including across parts.
 - Matches longer than 2 KiB can be missed.
 - An escape sequence of more than 4 KiB that a part ends in counts as text.
 - They are not compared to find a repeated state. For other states, up to 10,000 different
@@ -1243,11 +1275,12 @@ The last eight lines of output (each clipped to
 carriage returns. A hit in them that their visible part lacks is added to the diagnostics
 above, without context, and folds like any other hit; hits they show are not counted. The
 last lines come after `… last lines:` when diagnostics precede them, so a runner's final summary survives a full budget; diagnostics
-use the budget left after them. With `--json`, what is left for the diagnostics also counts
-the escapes, the gaps between lines and the JSON wrapper, so the first errors and headings
+use the budget left after them. The selection counts the gaps between lines and the
+deadline hint. With `--json` it also counts escapes and the JSON wrapper, so the first errors and headings
 are not cut off later. A summary of a known tool that is too long with its escapes is made
 again with a lower limit; if it then does not fit its own rules, the general selection is
-used. A config warning above the output is not counted. Output ends with `log: PATH` and `exit: N`
+used. The budget also counts any config warning above the output. Output ends with
+`log: PATH` and `exit: N`
 (plus the deadline hint when a deadline is exceeded). Failure summaries use stderr
 and success uses stdout. The budget counts the encoded output, including JSON escapes
 and the final newline. When clipping is needed, bykit keeps the footer and takes the
@@ -1342,6 +1375,9 @@ large its numbers, exits 2. Writes are atomic. An image may have at most 268,435
 memory is used for its pixels: `PATH: PNG too large: W×H px, at most 268435456 pixels`
 (exit 2). An image of that size takes 1 GiB of memory, or 1.5 GiB while a grayscale one is
 read. `--compare` reads two, and with `--out` it also makes the diff image.
+If a reservation for a large PNG buffer fails, `shot` reports
+`PATH: cannot allocate memory for PNG` (exit 1). PNG codec allocations and
+systems that terminate a process when memory runs out remain limits.
 
 #### `bykit shot URL --out a.png [--size 1280x900[,800x900]] [--theme light|dark[,…]] [--selector CSS] [--wait MS] [--wait-for CSS] [--full-page] [--reduced-motion] [--timeout 30]`
 URL is `http://`, `https://` or `file://`; `--compare` and `--crop` are refused. Runs the
@@ -1369,9 +1405,9 @@ px) Chromium repeats the start of the page, so a clip longer than 8,192 px on a 
 captured in pieces of at most that size, one after another, and joined. A page that changes
 between the pieces can show a seam. A clip of more than 268,435,456 pixels is refused before
 its first piece is taken (exit 1): `a capture of W×H px is too large (at most 268435456
-pixels): capture a smaller part with --selector`. This uses the size of the clip, which can
-have fractions. If the browser rounds it up, a capture close to the limit can have slightly
-more pixels, and bykit does not read that file again. Pieces are joined one row at a time.
+pixels): capture a smaller part with --selector`. For this, the width and the height of the
+clip are rounded up. The size of the finished image is checked, too, before it is written,
+as the browser can round differently. Pieces are joined one row at a time.
 The captured PNG of a piece is dropped once it is decoded. Files: one per theme × size, in that order;
 `--out a.png` gives `a.png` for one combination, else `a[-theme][-width].png` (theme part
 only with 2+ themes, size part only with 2+ sizes; `-WxH` if two sizes share a width),
@@ -1408,9 +1444,12 @@ order (`--click`: polled until the first match exists, then `scrollIntoView`, fo
   flattened, clipped to 400 characters; the browser's own `favicon.ico` request is skipped.
   N counts all of them, but only the first 2,500 and the last 2,500 lines are kept, with
   `(N messages left out here, E of them errors)` between them. Errors are lines of the types
-  `error`, `exception` and `assert`. With `--network`, a message of more than 4 KiB becomes
-  `(N characters, too long to redact)`. Each message becomes a line when it arrives, and
-  browser events that bykit does not need are not kept;
+  `error`, `exception` and `assert`. With `--network`, only the start of a message of more
+  than 4 KiB is used, or `(N characters, too long to redact)` (see `--network`). Each message
+  becomes a line when it arrives, and browser events that bykit does not need are not kept.
+  Limit: with `--console`, one browser message can have up to 128 MiB. A longer console
+  message ends the connection, and the call fails with `browser connection lost: …`. Without
+  `--console` or `--a11y`, the limit for replies is 16 MiB;
 - `--- network: N requests, F failed ---` and its rows (see `--network`);
 - `--- eval ---` and the `Runtime.evaluate` result (`returnByValue`, `awaitPromise`):
   strings raw, `undefined`, other values compact JSON, unserializable ones by description;
@@ -1459,7 +1498,8 @@ current page) and before `--wait-for` and `--wait`. Each action first waits, lik
     name with invalid quoting, a name with a masked part (two or more mask characters, such
     as `•••`), and a name of exactly 121 characters that ends with `…`, which is how
     `--a11y` shortens one. Give the whole name instead. Names with a masked part never
-    match. Values are never compared, and neither is anything below a field whose value
+    match, also if the masked part is the value of a secret field (see `--a11y`).
+    Values are never compared, and neither is anything below a field whose value
     `--a11y` hides. Limit: the few names that really look masked or shortened need
     `--click CSS`.
   - Nodes that the tree ignores and text that `--a11y` leaves out as repeated do not match.
@@ -1705,6 +1745,22 @@ two or more mask characters (`•`, `◦` and `■`, the `-webkit-text-security`
 names and values become `•••`. A password field the page changed to a
 plain text input is recognised only by that `autocomplete`.
 
+The browser masks `type=password` itself, but not the values of fields that only CSS masks,
+or that are a password only by their `autocomplete`. The name of another element, such as
+the label's checkbox, can repeat such a value, and so can the text in a field that is not in
+the tree itself (`role=none` and disabled). So these values become `•••` in all names, texts
+and values. A value of fewer than 4 characters is replaced only as a whole word. Other text
+stays. The values come from the tree and from a read-only script in an isolated world, which
+also finds fields outside the tree or the part of it that was asked for. They are only
+compared in memory. `--click-role` uses the same rules for names. If the script does not
+run, for example because the page keeps being replaced, the command fails and prints no
+tree. Limits: the script cannot see fields in closed shadow roots. Those are covered only if
+they are in the part of the tree that was read and have a text or numeric value, up to 5,000 nodes for
+the ones known only by `autocomplete`. A value that changes between the two reads, that a
+name repeats only in part or in another form, or that is fewer than 4 characters long and
+joined to other letters or digits, can still be shown. Ordinary text that is the same as
+such a value is hidden, too, so `--click-role` cannot match it (use `--click`).
+
 #### `page --network`
 Reports the main page's requests during this call; in a session, only this call's. The
 section is printed after the console but collected last, so requests started by `--eval` are
@@ -1741,10 +1797,21 @@ decimal bot ID of at least six digits and 35 base64url characters, with an optio
 hidden. Recognizable tokens in otherwise plain query or path parameter names are
 also hidden. Hosts, ordinary parameter names, and path segments and flags without
 a recognized secret form are printed. This includes IDs, hashes, and custom or
-unrecognized tokens in those positions. Each URL, title, error message and console
+unrecognized tokens in those positions. In titles, error messages and console messages,
+JWTs outside URLs become `…` too, with everything joined to them by letters, digits, `.`,
+`_` or `-`. A JWT needs both of its first two dots. The recognizable token formats used
+for URL paths are also hidden in plain text. Each URL, title, error message and console
 message passed through redaction has a 4 KiB input limit. Larger inputs are replaced
 in full by `(N characters, too long to redact)`, where N counts Unicode characters.
-With `--network`, the header, error messages and URLs in `--console` use the same
+Of a larger console message, the start is shown instead, if it can be cut safely within the
+first 4 KiB: `START… (+N characters, too long to redact)`. The line is still clipped to 400
+characters, so this note is often not visible. A safe cut is before a space, `"`, `<`, `>`
+or a backtick, so a URL or token that goes on after the limit is left out as a whole. Line
+breaks and tabs are not used, as they can be inside a URL. In the whole message, the next of
+`@`, `/`, `\`, `?` and `#` after the cut must not be an `@`, as it could end a login that
+began before the cut. So the start is redacted exactly as in the whole message. Without such
+a place, the message is still replaced in full.
+With `--network`, the header, error messages and `--console` lines use the same
 redaction, and HTTP reason phrases are left out of browser log entries. This covers the forms
 browsers accept: any number of slashes or backslashes after `http:`, `https:`, `ws:`, `wss:`
 and `ftp:` (without one, only if a `@`, `?` or `#` follows), `//user:pw@host`, tabs and line
@@ -1770,7 +1837,8 @@ such a login has one of these characters in it without encoding, it is split int
 words and may not be found. Any word that is encoded more often than that becomes `…`, too.
 An exception is redacted before it is cut to its first line. Browsers end the login at a raw
 `/`, `\`, `?` or `#`, so what follows is a path, query or fragment and is treated as one.
-Other console text and content requested with `--text`, `--html`, `--eval` or `--a11y` is not redacted.
+Content requested with `--text`, `--html` and `--eval` is printed as provided.
+`--a11y` uses its own password masking.
 
 #### `bykit shot URL --session NAME` and `bykit shot --session NAME --out a.png`
 `shot` accepts `--session NAME` with the same session as `page` (same state dir, lock,
@@ -2114,5 +2182,7 @@ and waiting for a port, URL or file (`wait`, not `sleep`).
 Use `bykit run -- CMD`; do not pipe checks into `tail`, `head` or `grep` (that can hide a failing exit code).
 Use `ask` for typed decisions only when the user says it is set up.
 Read-only scripts only when no bykit command fits; name the gap in your report.
-Output is paged: narrow by path first, then `--page N`; `--all` only when needed.
+Output is short and paged, so it needs no pipe. Narrow `find` with paths, `--glob '!*.test.*'`
+or `--files`, then use `--page N`; `--all` only when needed.
+`bykit --help` shows which command fits; read `bykit edit --help` before your first patch.
 ```

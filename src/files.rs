@@ -356,6 +356,17 @@ impl Document {
         }
         self.text = text;
     }
+    /// A file that does not exist yet. It gets LF line endings, and is held with them from
+    /// the start, so that later edits of the plan match it. A `\r` that is not part of a
+    /// line ending stays.
+    fn create(path: &Path, text: String, existing: Option<PathBuf>) -> Result<Self> {
+        Ok(Self {
+            original: None,
+            original_text: String::new(),
+            existing,
+            ..Self::from_bytes(path, text.replace("\r\n", "\n").into_bytes())?
+        })
+    }
     /// Replaces the whole text.
     fn set(&mut self, text: String) {
         self.text = text;
@@ -452,6 +463,16 @@ fn temporary(folder: &Path, _private: bool) -> std::io::Result<NamedTempFile> {
 /// `durable` flushes it to disk before returning. Until the text is written and the
 /// permissions are set, a `private` file can only be opened by this user.
 fn stage(path: &Path, bytes: &[u8], durable: bool, private: bool) -> Result<NamedTempFile> {
+    stage_beside(path, bytes, durable, private)
+        .map_err(|e| failed(format!("{}: cannot write: {e}", display(path))))
+}
+
+fn stage_beside(
+    path: &Path,
+    bytes: &[u8],
+    durable: bool,
+    private: bool,
+) -> std::io::Result<NamedTempFile> {
     let parent = path
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
@@ -971,7 +992,13 @@ pub fn edit(plan: &str, config: &Config) -> Result<String> {
     // leaves the in-memory text unchanged; later edits are checked against that text.
     let mut errors = Vec::new();
     for Labeled { label, edit } in edits {
-        if let Err(error) = apply(edit, &mut documents) {
+        let place = looked_in(&edit.path);
+        let unread = edit.create.is_none() && !edit.path.exists();
+        if let Err(mut error) = apply(edit, &mut documents) {
+            // Code 1: the file could not be read.
+            if unread && error.code == 1 {
+                error.message += &place;
+            }
             errors.push((label, error));
         }
     }
@@ -1021,7 +1048,11 @@ fn folder_of(
         .unwrap_or(Path::new("."));
     let error = match fs::canonicalize(parent) {
         Ok(folder) => return Ok((folder, None)),
-        Err(e) => input(format!("{}: {e}", display(&edit.path))),
+        Err(e) => input(format!(
+            "{}: {e}{}",
+            display(&edit.path),
+            looked_in(&edit.path)
+        )),
     };
     let Some(name) = edit.path.file_name() else {
         return Err(error);
@@ -1049,6 +1080,15 @@ fn folder_of(
         return Err(error);
     }
     Ok((folder, Some(existing)))
+}
+
+/// For an error about a missing relative path: the directory it was looked for in. The cause
+/// is often a call from another directory.
+pub fn looked_in(path: &Path) -> String {
+    match std::env::current_dir() {
+        Ok(cwd) if path.is_relative() => format!("; looked in {}", cwd.display()),
+        _ => String::new(),
+    }
 }
 
 fn apply(edit: Edit, documents: &mut BTreeMap<PathBuf, Document>) -> Result<()> {
@@ -1081,22 +1121,24 @@ fn apply(edit: Edit, documents: &mut BTreeMap<PathBuf, Document>) -> Result<()> 
             if (path.exists() || documents.contains_key(&path)) && !edit.overwrite {
                 return Err(input(format!("{}: file exists", display(&edit.path))));
             }
-            let doc = if let Some(doc) = documents.get_mut(&path) {
-                doc
+            if let Some(doc) = documents.get_mut(&path) {
+                if doc.original.is_none() {
+                    *doc = Document::create(&path, create, doc.existing.take())?;
+                } else {
+                    doc.set(create);
+                }
             } else {
                 // Without `overwrite`, it did not exist above. If it does by now, it must
                 // not be replaced, so it is not loaded.
                 let doc = if edit.overwrite && path.exists() {
-                    Document::load(&path)?
+                    let mut doc = Document::load(&path)?;
+                    doc.set(create);
+                    doc
                 } else {
-                    Document {
-                        existing,
-                        ..Document::new(String::new())
-                    }
+                    Document::create(&path, create, existing)?
                 };
-                documents.entry(path).or_insert(doc)
-            };
-            doc.set(create);
+                documents.insert(path, doc);
+            }
         } else if let Some(hunk) = edit.hunk {
             let doc = loaded(documents, &path)?;
             let edits = hunk_edits(&doc.text, &hunk)
@@ -1510,10 +1552,36 @@ fn miss_hint(text: &str, anchor: &str, offset: usize) -> String {
              drop them from the anchor"
         )
     } else {
-        format!(
-            "; every line matches from line {line}, but the line breaks differ (a trailing \
-             line break the file lacks, or a line that continues past the anchor)"
-        )
+        // Every line is there, so one at an end is only a part of its line in the file, or
+        // the anchor ends with a line break or blank line that is not there.
+        let returns = |(a, b): (&str, &&str)| a.strip_suffix('\r') == Some(*b);
+        if text[at..].split('\n').zip(lines).any(returns) {
+            return format!(
+                "; every line matches from line {line}, but the file has an extra \\r before \
+                 a line break"
+            );
+        }
+        let last = line + lines.len() - 1;
+        let start = text[..at].rfind('\n').map_or(0, |n| n + 1);
+        let shown = text[at..].lines().nth(lines.len() - 1).unwrap_or_default();
+        let rest = shown.strip_prefix(lines[lines.len() - 1]);
+        let whole = "copy the whole line, or use an `@@ old` fragment or JSON `old` for a part";
+        match rest.filter(|rest| !rest.is_empty()) {
+            Some(rest) => format!(
+                "; every line matches from line {line}, but line {last} of the file goes on \
+                 with {:?}: {whole}",
+                clip(rest)
+            ),
+            None if start < at => format!(
+                "; every line matches from line {line}, but that line of the file starts with \
+                 {:?}: {whole}",
+                clip(&text[start..at])
+            ),
+            None => format!(
+                "; every line matches from line {line}, but the file does not have the line \
+                 break or blank line after line {last}"
+            ),
+        }
     }
 }
 

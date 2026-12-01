@@ -157,7 +157,7 @@ fn walk(paths: &[PathBuf]) -> Result<(Vec<PathBuf>, Skipped)> {
 /// result says what was left out.
 pub fn walk_and_skip(paths: &[PathBuf]) -> Result<(Vec<PathBuf>, Skipped)> {
     let skipped = Mutex::new(Skipped::default());
-    let files = walk_or_skip(paths, &[], &[], Some(&skipped), None)?;
+    let files = walk_or_skip(paths, &[], &[], Some(&skipped), Some(&skipped))?;
     Ok((files, skipped.into_inner().unwrap()))
 }
 
@@ -187,13 +187,15 @@ fn walk_or_skip(
     for path in paths {
         if path.exists() {
             roots.push(path.clone());
-        } else if path.to_string_lossy().contains(['*', '?', '[', '{']) {
+        } else if !is_missing(path) {
             includes.add(
                 Glob::new(&path.to_string_lossy().replace('\\', "/"))
                     .map_err(|e| input(e.to_string()))?,
             );
         } else {
-            return Err(input(format!("{}: path does not exist", display(path))));
+            let place = crate::files::looked_in(path);
+            let name = display(path);
+            return Err(input(format!("{name}: path does not exist{place}")));
         }
     }
     let includes = includes.build().map_err(|e| input(e.to_string()))?;
@@ -844,8 +846,10 @@ pub struct Query<'a> {
     pub files: bool,
     pub count: bool,
     pub chars: usize,
-    /// Lines shown before and after each match; 0 with `files` or `count`.
-    pub context: usize,
+    /// Lines shown before each match; 0 with `files` or `count`.
+    pub before: usize,
+    /// The same after each match.
+    pub after: usize,
     /// Fail on the first path that cannot be read or matching line that is not UTF-8, and
     /// accept a pattern that cannot match within a line. Otherwise unreadable paths and
     /// broken ignore rules above a search root are skipped and reported, and such a line is
@@ -899,7 +903,8 @@ impl Lines<'_> {
     }
 
     fn show(&mut self, number: u64, mark: char, text: &str, at: (usize, usize)) {
-        if self.query.context > 0 && self.last_shown > 0 && number > self.last_shown + 1 {
+        let context = self.query.before + self.query.after > 0;
+        if context && self.last_shown > 0 && number > self.last_shown + 1 {
             self.shown.push("  --".into());
         }
         self.last_shown = number;
@@ -921,15 +926,15 @@ impl Lines<'_> {
 
     /// A line that does not match: shown after a match, else kept for the next one.
     fn nearby(&mut self, number: u64, line: &[u8]) {
-        let context = self.query.context;
-        if context == 0 {
-            return;
-        }
-        if self.last_match > 0 && number <= self.last_match + context as u64 {
+        let after = self.query.after as u64;
+        if self.last_match > 0 && number <= self.last_match + after {
             self.show(number, '-', &String::from_utf8_lossy(line), (0, 0));
             return;
         }
-        if self.before.len() == context {
+        if self.query.before == 0 {
+            return;
+        }
+        if self.before.len() == self.query.before {
             self.before.pop_front();
         }
         self.before.push_back((number, line.to_vec()));
@@ -954,7 +959,7 @@ impl Sink for Lines<'_> {
         self.matches += 1;
         if !self.query.count && !self.query.files {
             for (near, line) in std::mem::take(&mut self.before) {
-                if near + self.query.context as u64 >= number {
+                if near + self.query.before as u64 >= number {
                     self.show(near, '-', &String::from_utf8_lossy(&line), (0, 0));
                 }
             }
@@ -1000,10 +1005,19 @@ pub fn find(
         files,
         count,
         chars,
-        context: 0,
+        before: 0,
+        after: 0,
         strict: true,
         deadline,
     })
+}
+
+/// How the text starts when some of several paths do not exist. The call then fails.
+pub const NOT_SEARCHED: &str = "path does not exist, not searched: ";
+
+/// Whether `path` neither exists nor can be a pattern for paths.
+fn is_missing(path: &Path) -> bool {
+    !path.exists() && !path.to_string_lossy().contains(['*', '?', '[', '{'])
 }
 
 /// How `partial` starts when the deadline ended the scan.
@@ -1020,7 +1034,8 @@ pub fn search(query: &Query) -> Result<Body> {
         files,
         count,
         chars,
-        context,
+        before,
+        after,
         strict,
         deadline,
         ..
@@ -1062,8 +1077,21 @@ pub fn search(query: &Query) -> Result<Body> {
         .iter()
         .any(|cr| pattern.contains(cr));
     let skipped = Mutex::new(Skipped::default());
+    // One wrong path must not cost the results of the others. With no other path, the walk
+    // below refuses it.
+    let (mut roots, mut missing) = (Vec::new(), Vec::new());
+    for path in query.paths {
+        if is_missing(path) {
+            missing.push(path.clone());
+        } else {
+            roots.push(path.clone());
+        }
+    }
+    if strict || roots.is_empty() {
+        roots.append(&mut missing);
+    }
     let paths = walk_or_skip(
-        query.paths,
+        &roots,
         query.globs,
         query.types,
         (!strict).then_some(&skipped),
@@ -1095,8 +1123,8 @@ pub fn search(query: &Query) -> Result<Body> {
     let work = || {
         let mut searcher = SearcherBuilder::new()
             .line_number(true)
-            .before_context(context)
-            .after_context(context)
+            .before_context(before)
+            .after_context(after)
             .binary_detection(BinaryDetection::quit(0))
             .build();
         let mut done: Vec<(usize, Result<Vec<Hit>>)> = Vec::new();
@@ -1195,6 +1223,13 @@ pub fn search(query: &Query) -> Result<Body> {
             // `--all` has no footer.
             text.insert(0, format!("({note})"));
         }
+        partial.push(note);
+    }
+    if !missing.is_empty() {
+        let names: Vec<String> = missing.iter().map(|path| display(path)).collect();
+        let note = format!("{NOT_SEARCHED}{}", clip(&names.join(", ")));
+        let place = crate::files::looked_in(&missing[0]);
+        text.insert(0, format!("{note}{place}"));
         partial.push(note);
     }
     if matched.is_empty() && !partial.is_empty() && !strict {

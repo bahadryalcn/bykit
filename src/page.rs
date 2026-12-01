@@ -39,7 +39,8 @@ pub struct Options<'a> {
 const CONSOLE_CHARS: usize = 400;
 /// Console lines kept: the first half and the last half of them.
 const MAX_CONSOLE: usize = 5000;
-/// Longest console message, in bytes, that is searched for URLs.
+/// Longest text, in bytes, that is searched for URLs and tokens. Only the start of a longer
+/// console message is searched and shown.
 const MAX_REDACTED: usize = 4 << 10;
 /// How long a found element may stay covered, disabled or otherwise unusable, e.g. behind
 /// a spinner.
@@ -753,7 +754,7 @@ fn console_line(event: &Value, redact: bool) -> Option<String> {
     };
     let message = |text: String| {
         if redact {
-            network::redact_text(&text)
+            network::redact_start(&text)
         } else {
             text
         }
@@ -1858,6 +1859,10 @@ mod click_role {
                             "nodeName": "BUTTON", "attributes": ["class", "main x"]}}),
                         "DOM.resolveNode" => json!({"object": {"objectId": "O"}}),
                         "Runtime.callFunctionOn" => json!({"result": {"value": "ok"}}),
+                        // No field has a value that must be hidden.
+                        "Runtime.evaluate" => {
+                            json!({"result": {"value": {"state": "found", "values": []}}})
+                        }
                         _ => json!({}),
                     };
                     vec![result(call, plain)]
@@ -1933,8 +1938,10 @@ mod click_role {
                 }
                 "Page.getFrameTree" => {
                     frames += 1;
-                    // The second check is the only one with a new page after the lookup.
-                    let page = if frames < 3 { "old" } else { "new" };
+                    // Each look has one check before the tree is read, two for the script
+                    // that reads values, and one after the lookup, which the first look
+                    // does not reach. Only the second look gets a new page there.
+                    let page = if frames < 7 { "old" } else { "new" };
                     let frame = json!({"id": "F", "loaderId": page});
                     Some(vec![result(call, json!({"frameTree": {"frame": frame}}))])
                 }
@@ -2101,7 +2108,7 @@ mod a11y {
     }
 
     pub fn section(tab: &mut Tab, selector: Option<&str>) -> Result<Vec<String>> {
-        tab.allow_large_replies();
+        tab.allow_large_messages();
         let mut complete = true;
         let groups = match selector {
             None => {
@@ -2114,7 +2121,25 @@ mod a11y {
                 groups
             }
         };
-        let (lines, total) = render(&groups, &mut |id| is_password(tab, id))?;
+        let since = Instant::now();
+        let plain = loop {
+            match plain_values(tab) {
+                // An error from the browser starts with the method: the page was just
+                // replaced.
+                Err(e)
+                    if e.reason.is_none()
+                        && ["Page.", "Runtime."]
+                            .iter()
+                            .any(|d| e.message.starts_with(d))
+                        && since.elapsed() < SETTLE
+                        && Instant::now() < tab.deadline =>
+                {
+                    tab.pause(50)?;
+                }
+                result => break result?,
+            }
+        };
+        let (lines, total) = render(&groups, plain, &mut |id| is_password(tab, id))?;
         let label = selector.map_or(String::new(), |selector| format!(" {selector}"));
         let mut section = vec![format!("--- a11y{label}: {total} nodes ---")];
         section.extend(lines);
@@ -2244,6 +2269,116 @@ mod a11y {
                 || has("autocomplete", &["current-password", "new-password"]))
     }
 
+    /// `{state, values}`: the values of secret fields that the browser does not mask in the
+    /// tree. Those are fields that CSS masks, and inputs that are a password only by their
+    /// `autocomplete`. They can be anywhere, also outside the tree: the name of another
+    /// element can repeat a value, and so can the text below a field that is not in the
+    /// tree. Scripts cannot look into closed shadow roots.
+    const PLAIN_VALUES: &str = r#"(()=>{
+const get=(type,key)=>Object.getOwnPropertyDescriptor(type.prototype,key).get;
+const shadowOf=get(Element,'shadowRoot'),textOf=get(Node,'textContent');
+const has=Element.prototype.hasAttribute,values=new Set(),roots=[document];
+const other=/^(button|checkbox|color|file|hidden|image|password|radio|range|reset|submit)$/;
+const password=/(^|\s)(current|new)-password(\s|$)/i;
+for(const root of roots){
+ const all=(root===document?Document:DocumentFragment).prototype.querySelectorAll;
+ for(const e of all.call(root,'*')){
+  const inner=shadowOf.call(e);
+  if(inner)roots.push(inner);
+  const isInput=e instanceof HTMLInputElement;
+  const isField=isInput||e instanceof HTMLTextAreaElement;
+  if(isInput?other.test(e.type):!isField&&!has.call(e,'contenteditable'))continue;
+  const mask=getComputedStyle(e).getPropertyValue('-webkit-text-security');
+  const named=isInput&&password.test(e.getAttribute('autocomplete')??'');
+  if(!named&&(!mask||mask==='none'))continue;
+  const value=isField?e.value:textOf.call(e);
+  if(!value)continue;
+  values.add(value);
+  if(isInput&&e.type==='number')values.add(String(e.valueAsNumber))}}
+return{state:'found',values:[...values]}})()"#;
+
+    /// See `PLAIN_VALUES`. The values are only compared, never printed. Without a complete
+    /// answer, this is an error, so that nothing is printed unchecked.
+    fn plain_values(tab: &mut Tab) -> Result<Vec<String>> {
+        let mut seen = World::new().eval(tab, PLAIN_VALUES)?;
+        if seen["state"] != "found" {
+            return Err(failed("Runtime.evaluate: the page was replaced"));
+        }
+        Ok(serde_json::from_value(seen["values"].take())?)
+    }
+
+    /// The values of secret fields, each on one line, the longest first.
+    #[derive(Default)]
+    struct Secrets(Vec<String>);
+
+    impl Secrets {
+        /// Shorter values are common in ordinary text, so only whole words are hidden.
+        /// Otherwise, the gaps in the text would tell the value.
+        const MIN_PART: usize = 4;
+
+        fn new(values: Vec<String>) -> Self {
+            let mut values: Vec<String> = values
+                .iter()
+                .map(|value| flat(value, usize::MAX))
+                .filter(|value| !value.chars().all(|c| MASKS.contains(&c)))
+                .collect();
+            values.sort_unstable_by(|a, b| b.len().cmp(&a.len()).then_with(|| a.cmp(b)));
+            values.dedup();
+            Self(values)
+        }
+
+        /// The function `text` without these values.
+        fn text(&self, raw: &str) -> String {
+            network::clip(&self.full(raw), TEXT_CHARS)
+        }
+
+        /// The function `full` without these values. They are looked for in the whole text,
+        /// as a part of one could be left after it is shortened.
+        fn full(&self, raw: &str) -> String {
+            if self.0.is_empty() {
+                return full(raw);
+            }
+            let text = flat(raw, usize::MAX);
+            // All are found before any is replaced: one value can end with the start of
+            // another one.
+            let mut hidden = vec![false; text.len()];
+            for secret in &self.0 {
+                Self::mark(&text, secret, &mut hidden);
+            }
+            let mut out = String::new();
+            let mut inside = false;
+            for (at, c) in text.char_indices() {
+                if !hidden[at] {
+                    out.push(c);
+                } else if !inside {
+                    out.push_str("•••");
+                }
+                inside = hidden[at];
+            }
+            full(&out)
+        }
+
+        /// Sets `hidden` for the bytes of `text` that belong to `secret`.
+        fn mark(text: &str, secret: &str, hidden: &mut [bool]) {
+            let part = secret.chars().count() >= Self::MIN_PART;
+            let mut from = 0;
+            while let Some(at) = text[from..].find(secret).map(|found| from + found) {
+                let end = at + secret.len();
+                // What a longer value hides is not a part of this word.
+                let in_word = |next: Option<(usize, char)>| {
+                    next.is_some_and(|(at, c)| !hidden[at] && c.is_alphanumeric())
+                };
+                let before = text[..at].char_indices().next_back();
+                let after = text[end..].chars().next().map(|c| (end, c));
+                if part || !in_word(before) && !in_word(after) {
+                    hidden[at..end].fill(true);
+                }
+                // The next one can start inside this one.
+                from = at + text[at..].chars().next().map_or(1, char::len_utf8);
+            }
+        }
+    }
+
     fn text(raw: &str) -> String {
         network::clip(&full(raw), TEXT_CHARS)
     }
@@ -2303,8 +2438,8 @@ mod a11y {
         name: &'a str,
         /// ` value=…`, or nothing.
         shown: &'a str,
-        /// The value is text, which can be a secret.
-        has_text: bool,
+        /// The value may belong to a password field.
+        check_value: bool,
         /// The value is shown as mask characters.
         masked: bool,
         /// There are nodes below it, unless its value is hidden.
@@ -2315,24 +2450,72 @@ mod a11y {
         /// Whether its value and all nodes below it must be hidden. `password` tells that
         /// for the value of a DOM node.
         fn is_hidden(&self, password: &mut dyn FnMut(Option<i64>) -> Result<bool>) -> Result<bool> {
-            Ok(self.has_text && (self.masked || password(self.node.dom_id)?))
+            Ok(self.check_value && (self.masked || password(self.node.dom_id)?))
         }
     }
 
+    /// `password` that asks only once about each DOM node.
+    fn once<'a>(
+        password: &'a mut dyn FnMut(Option<i64>) -> Result<bool>,
+    ) -> impl FnMut(Option<i64>) -> Result<bool> + 'a {
+        let mut known = HashMap::new();
+        move |id| {
+            if let Some(&hidden) = known.get(&id) {
+                return Ok(hidden);
+            }
+            let hidden = password(id)?;
+            known.insert(id, hidden);
+            Ok(hidden)
+        }
+    }
+
+    /// `plain` and the hidden values in the tree, also of fields that scripts cannot see. A
+    /// name can repeat the value of a later field, so this comes before any output. After
+    /// `MAX_NODES` nodes, the DOM is not asked.
+    fn find_secrets(
+        groups: &[Vec<Node>],
+        plain: Vec<String>,
+        password: &mut dyn FnMut(Option<i64>) -> Result<bool>,
+    ) -> Result<Secrets> {
+        let mut values = plain;
+        let mut seen = 0;
+        walk(groups, &Secrets::default(), &mut |entry| {
+            seen += 1;
+            let hidden = if seen > MAX_NODES {
+                entry.masked
+            } else {
+                entry.is_hidden(password)?
+            };
+            if hidden {
+                match &entry.node.value {
+                    Value::String(value) => values.push(value.clone()),
+                    Value::Number(value) => values.push(value.to_string()),
+                    _ => {}
+                }
+            }
+            Ok(hidden)
+        })?;
+        Ok(Secrets::new(values))
+    }
+
     /// The lines of the first `MAX_NODES` nodes and the number of all nodes. `groups` are
-    /// separate trees. `password` tells whether the value of a DOM node must be hidden.
+    /// separate trees. `plain` is from `plain_values`. `password` tells whether the value
+    /// of a DOM node must be hidden.
     fn render(
         groups: &[Vec<Node>],
+        plain: Vec<String>,
         password: &mut dyn FnMut(Option<i64>) -> Result<bool>,
     ) -> Result<(Vec<String>, usize)> {
+        let mut password = once(password);
+        let secrets = find_secrets(groups, plain, &mut password)?;
         let mut lines = Vec::new();
         let mut total = 0;
-        walk(groups, &mut |entry| {
+        walk(groups, &secrets, &mut |entry| {
             total += 1;
             if total > MAX_NODES {
                 return Ok(false);
             }
-            let hidden = entry.is_hidden(password)?;
+            let hidden = entry.is_hidden(&mut password)?;
             let indent = "  ".repeat(entry.depth.min(MAX_INDENT));
             let mut line = format!("{indent}{}", entry.role);
             if !entry.name.is_empty() {
@@ -2349,9 +2532,14 @@ mod a11y {
         Ok((lines, total))
     }
 
-    /// Call `visit` for each node that is printed, in order. If it returns `true`, the
-    /// node's value is hidden, and the nodes below it are skipped.
-    fn walk(groups: &[Vec<Node>], visit: &mut dyn FnMut(&Entry) -> Result<bool>) -> Result<()> {
+    /// Call `visit` for each node that is printed, in order, with `secrets` hidden in its
+    /// texts. If it returns `true`, the node's value is hidden, and the nodes below it are
+    /// skipped.
+    fn walk(
+        groups: &[Vec<Node>],
+        secrets: &Secrets,
+        visit: &mut dyn FnMut(&Entry) -> Result<bool>,
+    ) -> Result<()> {
         for group in groups {
             let by_id: HashMap<&str, &Node> =
                 group.iter().map(|node| (&*node.node_id, node)).collect();
@@ -2393,7 +2581,7 @@ mod a11y {
                 if !seen.insert(&*node.node_id) {
                     continue;
                 }
-                let name = text(node.name.as_deref().unwrap_or_default());
+                let name = secrets.text(node.name.as_deref().unwrap_or_default());
                 let is_text = role == "StaticText";
                 if is_text && (name.is_empty() || said.contains(&name)) {
                     continue;
@@ -2405,9 +2593,9 @@ mod a11y {
                 let plain = matches!(role.as_str(), "generic" | "none") && name.is_empty();
                 if !node.ignored && !plain {
                     let mut value = match &node.value {
-                        Value::String(raw) => text(raw),
+                        Value::String(raw) => secrets.text(raw),
                         Value::Null => String::new(),
-                        value => value.to_string(),
+                        value => secrets.text(&value.to_string()),
                     };
                     let shown = match &node.value {
                         // The text of rich editors is in their children.
@@ -2418,6 +2606,7 @@ mod a11y {
                         _ => format!(" value={value}"),
                     };
                     let has_text = node.value.is_string() && !shown.is_empty();
+                    let check_value = has_text || (node.value.is_number() && node.dom_id.is_some());
                     // Chrome gives the plain value of a field that only CSS masks.
                     let masked = || below.iter().any(|child| shows_mask(child, &children));
                     let entry = Entry {
@@ -2426,8 +2615,8 @@ mod a11y {
                         role: &role,
                         name: &name,
                         shown: &shown,
-                        has_text,
-                        masked: has_text && field && masked(),
+                        check_value,
+                        masked: check_value && field && masked(),
                         more: below.iter().any(inner),
                     };
                     if visit(&entry)? {
@@ -2497,31 +2686,37 @@ mod a11y {
     /// The first `MAX_MATCHES` nodes of the main frame that `--a11y` would print, without
     /// its limit, with this role and whole name, and how many there are.
     pub fn matches(tab: &mut Tab, role: &str, name: &str) -> Result<(Vec<Match>, usize)> {
-        tab.allow_large_replies();
+        tab.allow_large_messages();
         let too_large = format!(
             "--click-role {}: the accessibility tree is too large (use --click CSS)",
             show_target(role, name)
         );
         let method = "Accessibility.getFullAXTree";
         let tree = nodes(tab, method, json!({}), &too_large)?;
-        find(&[tree], role, name, &mut |id| is_password(tab, id))
+        let plain = plain_values(tab)?;
+        find(&[tree], plain, role, name, &mut |id| is_password(tab, id))
     }
 
-    /// `matches` in `groups`; `password` as for `render`. Nothing below a node with a
-    /// hidden value is compared.
+    /// `matches` in `groups`; `plain` and `password` as for `render`. Names are compared as
+    /// they are printed, but not shortened. Nothing below a node with a hidden value is
+    /// compared.
     fn find(
         groups: &[Vec<Node>],
+        plain: Vec<String>,
         role: &str,
         name: &str,
         password: &mut dyn FnMut(Option<i64>) -> Result<bool>,
     ) -> Result<(Vec<Match>, usize)> {
+        let mut password = once(password);
+        let secrets = find_secrets(groups, plain, &mut password)?;
         let mut found = Vec::new();
         let mut total = 0;
         // The nodes around the current one, outermost first; empty without a name.
         let mut around: Vec<String> = Vec::new();
-        walk(groups, &mut |entry| {
+        walk(groups, &secrets, &mut |entry| {
             around.truncate(entry.depth);
-            if entry.role == role && full(entry.node.name.as_deref().unwrap_or_default()) == name {
+            let whole = || secrets.full(entry.node.name.as_deref().unwrap_or_default());
+            if entry.role == role && whole() == name {
                 total += 1;
                 if found.len() < MAX_MATCHES {
                     let mut about = states(entry.node);
@@ -2542,7 +2737,7 @@ mod a11y {
                 format!("{} {name}", entry.role)
             };
             around.push(label);
-            Ok(entry.more && entry.is_hidden(password)?)
+            Ok(entry.more && entry.is_hidden(&mut password)?)
         })?;
         Ok((found, total))
     }
@@ -2593,6 +2788,96 @@ mod a11y {
     #[cfg(test)]
     mod tests {
         use super::*;
+
+        /// Without values from scripts.
+        fn render(
+            groups: &[Vec<Node>],
+            password: &mut dyn FnMut(Option<i64>) -> Result<bool>,
+        ) -> Result<(Vec<String>, usize)> {
+            super::render(groups, Vec::new(), password)
+        }
+
+        fn find(
+            groups: &[Vec<Node>],
+            role: &str,
+            name: &str,
+            password: &mut dyn FnMut(Option<i64>) -> Result<bool>,
+        ) -> Result<(Vec<Match>, usize)> {
+            super::find(groups, Vec::new(), role, name, password)
+        }
+
+        /// The names come before the fields whose values they repeat.
+        #[test]
+        fn names_and_texts_do_not_repeat_hidden_values() {
+            let none = || json!({});
+            let field = |value: &str| with(json!(value), &[("editable", json!("plaintext"))]);
+            let long = format!("{}SECRET", "x".repeat(TEXT_CHARS - 2));
+            let tree = vec![
+                node(1, "main", "", &[2, 3, 4, 6, 9, 10, 11, 12, 13], none()),
+                node(2, "checkbox", "Remember  my SECRET now", &[], none()),
+                node(3, "button", "Go on", &[], none()),
+                // Only CSS masks this one.
+                node(4, "textbox", "Pin my SECRET", &[5], field("my\n SECRET")),
+                node(5, "StaticText", "••••••", &[], none()),
+                // The text of a field that is not in the tree, which only scripts know.
+                node(6, "none", "", &[7], json!({"ignored": true})),
+                node(7, "generic", "", &[8], none()),
+                node(8, "StaticText", "SECRET", &[], none()),
+                // Found by its DOM node.
+                node(9, "textbox", "", &[], field("7")),
+                node(10, "group", "Step 7 of 17, 7x", &[], none()),
+                node(11, "spinbutton", "Code", &[], with(json!(4321), &[])),
+                // Not even a part of one is left where the text is cut.
+                node(12, "heading", &long, &[], none()),
+                node(13, "textbox", "Email", &[], field("a@b.c")),
+            ];
+            let groups = [tree];
+            let plain = || ["SECRET", "4321", "••••", " "].map(str::to_owned).to_vec();
+            let mut password = |id: Option<i64>| -> Result<bool> { Ok(id == Some(9)) };
+            let (lines, _) = super::render(&groups, plain(), &mut password).unwrap();
+            let cut = format!("  heading \"{}••…\"", "x".repeat(TEXT_CHARS - 2));
+            assert_eq!(
+                lines,
+                [
+                    "main",
+                    r#"  checkbox "Remember ••• now""#,
+                    r#"  button "Go on""#,
+                    r#"  textbox "Pin •••" value hidden"#,
+                    r#"  StaticText "•••""#,
+                    "  textbox value hidden",
+                    r#"  group "Step ••• of 17, 7x""#,
+                    r#"  spinbutton "Code" value=•••"#,
+                    cut.as_str(),
+                    r#"  textbox "Email" value="a@b.c""#,
+                ]
+            );
+            for (role, name, count) in [
+                ("button", "Go on", 1),
+                ("checkbox", "Remember my SECRET now", 0),
+                ("StaticText", "SECRET", 0),
+            ] {
+                let (_, total) = super::find(&groups, plain(), role, name, &mut password).unwrap();
+                assert_eq!(total, count, "{role}={name}");
+            }
+        }
+
+        #[test]
+        fn overlapping_secrets_are_hidden_whole() {
+            let secrets = Secrets::new(
+                ["abcde", "defgh", "xyxy", "ü1üü", "7"]
+                    .map(str::to_owned)
+                    .to_vec(),
+            );
+            for (raw, expected) in [
+                ("an abcdefgh here", "an ••• here"),
+                ("xyxyxy!", "•••!"),
+                ("ü1üü1üü.", "•••."),
+                ("abcde7 and x7", "••• and x7"),
+                ("abcd efgh 77", "abcd efgh 77"),
+            ] {
+                assert_eq!(secrets.full(raw), expected, "{raw}");
+            }
+        }
 
         /// A node from `(id, role, name, children)` with more fields from `extra`.
         fn node(id: u64, role: &str, name: &str, children: &[u64], extra: Value) -> Node {
@@ -2714,7 +2999,7 @@ mod a11y {
                 ]
             );
             assert_eq!(total, lines.len());
-            assert_eq!(asked, [5, 8]);
+            assert_eq!(asked, [5, 8, 18]);
         }
 
         #[test]
@@ -3029,9 +3314,9 @@ pub(crate) mod network {
         login.is_match(text)
     }
 
-    /// Whether there is a token or key in `text` that its form makes certain. Ids, hashes
-    /// and names have none of these forms.
-    fn has_token(text: &[u8]) -> bool {
+    /// Recognizable tokens, also in percent-decoded data that may not be UTF-8.
+    /// Delimiters stay outside the match so adjacent tokens can share one.
+    fn token_ranges(text: &[u8]) -> impl Iterator<Item = std::ops::Range<usize>> + '_ {
         static TOKEN: OnceLock<regex::bytes::Regex> = OnceLock::new();
         let token = TOKEN.get_or_init(|| {
             let kinds = [
@@ -3048,16 +3333,43 @@ pub(crate) mod network {
                 // Others, but also names: see below.
                 "(?P<key>sk-[A-Za-z0-9_-]{32,})",
             ];
-            let (kinds, edge) = (kinds.join("|"), "[^A-Za-z0-9]");
-            let pattern = format!("(?-u)(?:^|{edge})(?:{kinds})(?:{edge}|$)");
+            let pattern = format!("(?-u)(?:{})", kinds.join("|"));
             regex::bytes::Regex::new(&pattern).expect("constant regex")
         });
-        token.captures_iter(text).any(|found| {
-            found.name("key").is_none_or(|key| {
+        token.captures_iter(text).filter_map(|found| {
+            let range = found.get(0).expect("whole match").range();
+            if (range.start > 0 && text[range.start - 1].is_ascii_alphanumeric())
+                || text.get(range.end).is_some_and(u8::is_ascii_alphanumeric)
+            {
+                return None;
+            }
+            let known = found.name("key").is_none_or(|key| {
                 let has = |kind: fn(&u8) -> bool| key.as_bytes().iter().any(kind);
                 has(u8::is_ascii_digit) && has(u8::is_ascii_uppercase)
-            })
-        }) || has_jwt(text)
+            });
+            known.then_some(range)
+        })
+    }
+
+    fn has_token(text: &[u8]) -> bool {
+        token_ranges(text).next().is_some() || has_jwt(text)
+    }
+
+    fn redact_tokens(text: &mut String) {
+        let mut ranges = token_ranges(text.as_bytes());
+        let Some(first) = ranges.next() else {
+            return;
+        };
+        let mut out = String::new();
+        let mut end = 0;
+        for range in std::iter::once(first).chain(ranges) {
+            // Token patterns match ASCII, so both indices are UTF-8 boundaries.
+            out.push_str(&text[end..range.start]);
+            out.push('…');
+            end = range.end;
+        }
+        out.push_str(&text[end..]);
+        *text = out;
     }
 
     fn has_jwt(text: &[u8]) -> bool {
@@ -3106,6 +3418,27 @@ pub(crate) mod network {
             }
         }
         serde_json::from_slice::<serde_json::Map<String, Value>>(&decoded).is_ok()
+    }
+
+    /// Hide JWTs, with all that is joined to them by the characters of a JWT. Text can touch
+    /// the header, as in `\neyJ…` with a backslash, so it can begin anywhere in a part.
+    fn redact_jwts(text: &str) -> String {
+        static DOTTED: OnceLock<Regex> = OnceLock::new();
+        let dotted = DOTTED.get_or_init(|| {
+            Regex::new(r"[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]*){2,}").expect("constant regex")
+        });
+        let redacted = dotted.replace_all(text, |found: &regex::Captures| {
+            let run = &found[0];
+            let mut parts = run.split('.');
+            let hidden = has_jwt(run.as_bytes())
+                || parts.any(|part| {
+                    let mut starts = part.match_indices("eyJ");
+                    starts.any(|(at, _)| jwt_header(&part.as_bytes()[at..]))
+                });
+            let safe = if hidden { "…" } else { run };
+            safe.to_owned()
+        });
+        redacted.into_owned()
     }
 
     /// A URL's path. If there is a URL with a login in it, also an encoded one, all of it
@@ -3320,6 +3653,40 @@ pub(crate) mod network {
         bare
     }
 
+    /// Where text that is too long can be cut so that its start is redacted in the same way
+    /// as in the whole text. URLs, tokens and encoded words end before whitespace, `"`, `<`,
+    /// `>` and a backtick; but line breaks and tabs can be inside a scheme, so they are not
+    /// used. Only a login can go on after such a character, up to an `@` before the next
+    /// `/`, `\`, `?` or `#`. So the whole text is searched for what comes first after the
+    /// cut.
+    fn safe_cut(text: &str) -> Option<usize> {
+        let bytes = text.as_bytes();
+        let (start, rest) = bytes.split_at_checked(super::MAX_REDACTED)?;
+        let mut login = rest.iter().find(|b| b"@/\\?#".contains(b)) == Some(&b'@');
+        for (at, byte) in start.iter().enumerate().skip(1).rev() {
+            match byte {
+                b'@' => login = true,
+                b'/' | b'\\' | b'?' | b'#' => login = false,
+                b' ' | b'"' | b'<' | b'>' | b'`' if !login => return Some(at),
+                _ => {}
+            }
+        }
+        None
+    }
+
+    /// `redact_text`, but of a text that is too long, the start is shown if there is a safe
+    /// place to cut it.
+    pub fn redact_start(text: &str) -> String {
+        match safe_cut(text).filter(|_| text.len() > super::MAX_REDACTED) {
+            Some(cut) => {
+                let more = text[cut..].chars().count();
+                let start = redact_text(&text[..cut]);
+                format!("{start}… (+{more} characters, too long to redact)")
+            }
+            None => redact_text(text),
+        }
+    }
+
     pub fn redact_text(text: &str) -> String {
         if let Some(omitted) = omit_long(text) {
             return omitted;
@@ -3402,7 +3769,9 @@ pub(crate) mod network {
             };
             format!("{safe}{}", &url[bare.len()..])
         });
-        redact_encoded(&safe)
+        let mut safe = redact_jwts(&redact_encoded(&safe));
+        redact_tokens(&mut safe);
+        safe
     }
 
     /// Bytes as `512 B`, `1.2 kB` or `3.4 MB`.
@@ -3912,6 +4281,80 @@ pub(crate) mod network {
         }
 
         #[test]
+        fn the_start_of_a_long_text_is_redacted_as_in_the_whole_text() {
+            let limit = super::super::MAX_REDACTED;
+            let jwt = "eyJhbGciOiJIUzI1NiJ9.eyJ4IjoxfQ.sig";
+            let fill = |end: &str| format!("failed {}{end}", "x ".repeat((limit - 20) / 2));
+            for (middle, shown) in [
+                // Each one goes on after the limit.
+                (format!("{}{jwt}", "a".repeat(30)), true),
+                (format!("//h/{}?t=SECRET", "p".repeat(30)), true),
+                (format!("http://h/{}/{jwt}", "p".repeat(30)), true),
+                (format!("http%3A%2F%2FSECRET{}", "%41%40h".repeat(9)), true),
+                // Only a later `@` shows that these are logins.
+                (format!("http://u:SECRET {}SECRET@h", "b ".repeat(30)), true),
+                (format!("ht\ntp://SECRET {}SECRET@h", "b ".repeat(9)), true),
+                // Without a `/` before it, the login could be all of the text.
+                (format!("http:SECRET {}SECRET@h", "b ".repeat(30)), false),
+                (format!("{}@h/", "b ".repeat(3 * limit)), false),
+            ] {
+                let text = fill(&format!("{middle} and {}", "more ".repeat(20)));
+                assert!(text.len() > limit);
+                let safe = redact_start(&text);
+                assert!(!safe.contains("SECRET") && !safe.contains("eyJ"), "{safe}");
+                assert_eq!(safe.starts_with("failed x x "), shown, "{middle}");
+                assert!(safe.ends_with(" characters, too long to redact)"), "{safe}");
+                if let Some(cut) = safe_cut(&text).filter(|_| shown) {
+                    let more = text[cut..].chars().count();
+                    let start = redact_text(&text[..cut]);
+                    let note = format!("… (+{more} characters, too long to redact)");
+                    assert_eq!(safe, start + &note);
+                }
+            }
+
+            // A login and a token in the part that is shown.
+            let long = "é ".repeat(limit);
+            let text = format!("GET http://u:my S@h/ {jwt} {long}");
+            assert!(redact_start(&text).starts_with("GET http://… … é é "));
+            // No place to cut, also because line breaks can be inside a scheme.
+            for text in ["é".repeat(limit), "h\n".repeat(limit)] {
+                let omitted = format!("({} characters, too long to redact)", text.chars().count());
+                assert_eq!(redact_start(&text), omitted);
+            }
+            // Text up to the limit is complete.
+            for length in [0, 1, limit] {
+                let text = " ".repeat(length);
+                assert_eq!(redact_start(&text), text);
+            }
+        }
+
+        #[test]
+        fn jwts_in_plain_text_are_hidden() {
+            let jwt = "eyJhbGciOiJIUzI1NiJ9.eyJ4IjoxfQ.sig";
+            for (raw, safe) in [
+                (format!("token {jwt}, sent"), "token …, sent"),
+                (format!("Bearer {jwt}"), "Bearer …"),
+                (format!("{{\"jwt\":\"{jwt}\"}}"), "{\"jwt\":\"…\"}"),
+                (format!("jwt={jwt}\nnext"), "jwt=…\nnext"),
+                (format!("id-{jwt}"), "…"),
+                (format!("a\\n{jwt}"), "a\\…"),
+                (format!("auth.{jwt}"), "…"),
+                ("eyJhbGciOiJub25lIn0.e30. done".into(), "… done"),
+                ("eyJlbmMiOiJBMjU2R0NNIn0..a.b.c".into(), "…"),
+            ] {
+                assert_eq!(redact_text(&raw), safe, "{raw}");
+                assert_eq!(redact_text(safe), safe, "{raw}");
+            }
+            for same in [
+                "app.module.js 1.2.3 www.example.com ... a..b",
+                "eyJxYWJjZGVm.txt.sig and eyJ.a.b",
+                "eyJhbGciOiJIUzI1NiJ9 is a header",
+            ] {
+                assert_eq!(redact_text(same), same);
+            }
+        }
+
+        #[test]
         fn known_tokens_are_hidden_in_parameter_names_and_encoded_words() {
             let token = format!("ghp_{}", "a".repeat(36));
             assert_eq!(redact_url(&format!("http://h/?{token}=1")), "http://h/?…");
@@ -3920,6 +4363,16 @@ pub(crate) mod network {
                 redact_text(&format!("GET /p/%67{} finished", &token[1..])),
                 "GET … finished"
             );
+        }
+
+        #[test]
+        fn known_tokens_in_plain_text_keep_their_delimiters() {
+            let github = format!("ghp_{}", "a".repeat(36));
+            let npm = format!("npm_{}", "b".repeat(36));
+            let text = format!("é: [{github},{npm}] & ({github})");
+            assert_eq!(redact_text(&text), "é: […,…] & (…)");
+            let name = "sk-a-long-ordinary-component-name-with-dashes";
+            assert_eq!(redact_text(name), name);
         }
 
         /// Each form was checked against `new URL(form, base)` in Edge.

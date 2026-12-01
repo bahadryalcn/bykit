@@ -35,7 +35,11 @@ pub fn json_chars(text: &str) -> usize {
 
 /// How many characters of the `--json` output of `run` are left for text before `end`.
 pub fn json_room(end: &str, budget: usize) -> usize {
-    budget.saturating_sub(encode_command(end, 0, true).chars)
+    command_room(end, budget, true)
+}
+
+pub(crate) fn command_room(end: &str, budget: usize, json: bool) -> usize {
+    budget.saturating_sub(encode_command(end, 0, json).chars)
 }
 
 // Log location and exit status remain available even when diagnostic context is clipped.
@@ -165,7 +169,19 @@ pub fn print(text: &str, code: i32) {
 
 #[cfg(test)]
 mod tests {
-    use super::{json_chars, json_room, render_command};
+    use super::{command_room, json_chars, json_room, render_command};
+
+    #[test]
+    fn text_budget_counts_gaps_and_the_full_timeout_footer() {
+        let footer = "log: /tmp/run.log\nexit: 124 (deadline exceeded)\n\
+                      timed out after 1s (processes may still be running)";
+        let head = "error: first\n…\nerror: second\n";
+        let budget = head.chars().count() + footer.chars().count() + 1;
+        assert_eq!(command_room(footer, budget, false), head.chars().count());
+        let rendered = render_command(&format!("{head}{footer}"), budget, false);
+        assert_eq!(rendered.saved, 0);
+        assert!(rendered.text.starts_with(head));
+    }
 
     #[test]
     fn json_room_is_exactly_what_fits() {

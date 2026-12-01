@@ -248,6 +248,35 @@ fn java_types_by_indentation(lines: &[&str], places: &[Place]) -> Vec<Decl> {
     found
 }
 
+// The body of a Rust container can start on an unindented continuation line.
+fn rust_header_end(lines: &[&str], start: usize, first: &str) -> usize {
+    let mut scan = Scan::new("rs");
+    let mut angles = 0usize;
+    for (index, line) in lines.iter().enumerate().skip(start) {
+        let line = if index == start { first } else { line };
+        let Some(mut at) = scan.begin(line.as_bytes()) else {
+            break;
+        };
+        while let Some(next) = scan.next_code(line.as_bytes(), at) {
+            if scan.open.is_empty() {
+                match line.as_bytes()[next] {
+                    b'<' => angles += 1,
+                    b'>' if next == 0 || line.as_bytes()[next - 1] != b'-' => {
+                        angles = angles.saturating_sub(1);
+                    }
+                    b'{' | b';' if angles == 0 => return index,
+                    _ => {}
+                }
+            }
+            let Some(length) = scan.token(line, next) else {
+                return start;
+            };
+            at = next + length;
+        }
+    }
+    start
+}
+
 fn declarations(lines: &[&str], places: &[Place], extension: &str) -> Vec<Decl> {
     match extension {
         "go" => return go_declarations(lines, places),
@@ -294,6 +323,11 @@ fn declarations(lines: &[&str], places: &[Place], extension: &str) -> Vec<Decl> 
     };
     let union = rust(r"^(?:pub(?:\([^)]*\))?\s+)?union\s+(?:r#)?(\w+)");
     let foreign = rust(r#"^(?:unsafe\s+)?(extern)\s*(?:"[^"]*"\s*)?\{"#);
+    let rust_impl = rust(
+        r"^(?:unsafe\s+)?impl(?:<[^>{]*>)?\s+(?:!?[\w:#]+(?:<[^{]*?>)?\s+for\s+)?&?(?:::\s*)?(?:(?:r#)?\w+\s*::\s*)*(?:r#)?(\w+)",
+    );
+    let implementation = rust_impl.as_ref().unwrap_or(&implementation);
+    let macro_call = rust(r"^(?:::\s*)?(?:(?:r#)?\w+\s*::\s*)*(?:r#)?\w+\s*!");
     // A default export without a name. `export default name` only refers to a declaration.
     let unnamed = script.then(|| {
         Regex::new(r"^export\s+(default)(?:\s+(?:abstract\s+class|class|function|async|new|await)\b\s*[^\s/]|\s+[\w$.]+\s*[^\w$.;/\s]|\s*[^\w$;/\s])").expect("constant default export regex")
@@ -310,7 +344,11 @@ fn declarations(lines: &[&str], places: &[Place], extension: &str) -> Vec<Decl> 
     };
     let mut found: Vec<Decl> = Vec::new();
     let mut open: Vec<Open> = Vec::new();
+    let mut header_end = 0;
     for (index, line) in lines.iter().enumerate() {
+        if index < header_end {
+            continue;
+        }
         // A Python declaration is never in brackets. The other lines there may have any
         // indentation, so they do not end a class.
         if places[index] == Place::Text || (python && places[index] == Place::Brackets) {
@@ -345,6 +383,9 @@ fn declarations(lines: &[&str], places: &[Place], extension: &str) -> Vec<Decl> 
                 open.clear();
                 found.push(Decl::new(index, &name, None, 0));
                 if block || container.is_match(code) {
+                    if extension == "rs" && places[index] != Place::Unsure && !block {
+                        header_end = rust_header_end(lines, index, code) + 1;
+                    }
                     open.push(Open {
                         path: if block { String::new() } else { name },
                         indent: 0,
@@ -391,6 +432,9 @@ fn declarations(lines: &[&str], places: &[Place], extension: &str) -> Vec<Decl> 
             .or_else(|| nested.captures(code))
             .and_then(first_name);
         if let Some(name) = inner {
+            if extension == "rs" && places[index] != Place::Unsure {
+                header_end = rust_header_end(lines, index, code) + 1;
+            }
             let decl = Decl::new(index, &name, owner, depth);
             open.push(Open {
                 path: qualified(&decl),
@@ -404,7 +448,11 @@ fn declarations(lines: &[&str], places: &[Place], extension: &str) -> Vec<Decl> 
         // `fn new` or `def new` is a real member.
         let name = member.captures(code).and_then(|c| {
             let bare = c.get(4).is_some();
-            first_name(c).filter(|n| !bare || !NOT_MEMBERS.contains(&n.as_str()))
+            first_name(c).filter(|n| {
+                !bare
+                    || (!NOT_MEMBERS.contains(&n.as_str())
+                        && !macro_call.as_ref().is_some_and(|r| r.is_match(code)))
+            })
         });
         if let Some(name) = name {
             found.push(Decl::new(index, &name, owner, depth));

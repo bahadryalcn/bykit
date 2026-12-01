@@ -84,8 +84,9 @@ python bench/gaps.py OLD NEW [--part find|shot]... [--label TEXT] [--out FILE.md
     files. The number of matches is checked. Versions before 0.3.0 can miss matches of an
     anchor on CRLF; the report then says that the times are not for the same result.
   - `shot`: NEW only, `--full-page` on pages of 8,000 px (one capture), 16,000 px (2 joined
-    pieces) and 48,000 px (6 pieces). It reports the time and, on Linux and macOS, the highest
-    sampled memory of bykit alone and together with the browser, from separate runs.
+    pieces) and 48,000 px (6 pieces). It measures time and memory in separate runs. Memory
+    sampling covers bykit and its browser processes, using `ps` on Linux and macOS or the
+    optional Python package `psutil` on Windows.
 - `--label TEXT` is printed above every table, so a copied table keeps it. Every report records the
   OS, architecture, CPUs, commit, and the versions of bykit, rg, git, Python and Node, plus RTK,
   agent-browser and the browser where used. User names, host names, home and temp paths are

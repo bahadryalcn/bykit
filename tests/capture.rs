@@ -1,11 +1,11 @@
 //! URL capture against a local file:// page; skipped when no Chromium-family browser exists.
 use std::{
+    io::{Read, Seek},
     path::Path,
     process::{Child, Command, Output, Stdio},
-    sync::mpsc,
     time::{Duration, Instant},
 };
-use tempfile::tempdir;
+use tempfile::{tempdir, tempfile};
 
 const PAGE: &str = r##"<!doctype html><meta charset=utf-8><style>
 body{margin:0;background:#fff}@media (prefers-color-scheme:dark){body{background:#101010}}
@@ -57,26 +57,33 @@ fn stop(pid: u32) {
 }
 
 /// The output of a program, or `None` if it did not end within `seconds` and was stopped.
+/// It goes to files, not to pipes: a process that was left running could hold a pipe open,
+/// and its reader would never end. `page_session.rs` tests that none is held open.
 fn output_within(command: &mut Command, seconds: u64) -> Option<Output> {
-    let child = command
+    let (mut out, mut err) = (tempfile().unwrap(), tempfile().unwrap());
+    let mut child = command
         .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
+        .stdout(out.try_clone().unwrap())
+        .stderr(err.try_clone().unwrap())
         .spawn()
         .unwrap();
-    let pid = child.id();
-    let (send, receive) = mpsc::channel();
-    // A process that was left running can hold the output open, so this can wait longer.
-    std::thread::spawn(move || {
-        let _ = send.send(child.wait_with_output());
-    });
-    match receive.recv_timeout(Duration::from_secs(seconds)) {
-        Ok(output) => Some(output.unwrap()),
-        Err(_) => {
-            stop(pid);
-            None
-        }
+    if !ends_within(&mut child, seconds) {
+        stop(child.id());
+        ends_within(&mut child, 5);
+        return None;
     }
+    let status = child.wait().unwrap();
+    let [stdout, stderr] = [&mut out, &mut err].map(|file| {
+        let mut bytes = Vec::new();
+        file.rewind().unwrap();
+        file.read_to_end(&mut bytes).unwrap();
+        bytes
+    });
+    Some(Output {
+        status,
+        stdout,
+        stderr,
+    })
 }
 
 /// Exit code and stdout followed by stderr, of a call that must end within three minutes.

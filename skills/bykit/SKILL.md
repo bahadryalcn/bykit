@@ -1,0 +1,64 @@
+---
+name: bykit
+description: Use when bykit is installed and a task needs code search, parts of large files, edits in several places, test or build runs, JSON or locale keys, long diffs, SQLite, web page checks, screenshots, or waiting for a server, or when a bykit command fails.
+---
+
+# bykit
+
+A CLI with short, exact output for coding agents. Examples and all options: `bykit COMMAND --help`.
+
+| Task | Command |
+|---|---|
+| Search code | `bykit find PATTERN src --glob '!*.test.*'` (`-C 3`, `--files`, `--count`) |
+| Read a large file | `bykit read FILE --outline`, then `--symbol NAME` or `--lines 40:90` |
+| Replace text everywhere | `bykit replace OLD NEW src` (preview), then add `--apply` |
+| Replace text like `--name` | Options first, then `--`: `bykit replace --apply -- --old --new src` |
+| Edit several places | `bykit edit` with a patch (below) |
+| Run tests or builds | `bykit run -- npm test` |
+| Run project checks | `bykit check lint test --keep-going` (names from `bykit.json`) |
+| Review changes | `bykit diff`, then `bykit diff --file PATH` |
+| JSON, YAML, TOML | `bykit json FILE a.b`, `--set a.b=1`, `--delete 'Copy link' --delete 'It ends.'`, `--has KEY` |
+| SQLite, read-only | `bykit sql app.db 'select …'` |
+| Page or screenshot | `bykit page URL --console`, `bykit shot URL --out a.png` |
+| Wait for a server | `bykit wait 5173` (not `sleep`) |
+| Move a file | `bykit mv OLD NEW --refs` |
+
+PATTERN is a regular expression: `'a|b'` finds either, and `-F` searches for the exact text.
+
+Run these commands without `| head`, `| tail` or `| grep`. The output is already short, and a
+pipe hides the exit code. Narrow the query, or use `--page N`.
+
+## Patches
+
+```bash
+bykit edit <<'EOF'
+*** src/a.ts
+ a whole unchanged line
+-old line
++new line
+*** src/b.ts
+@@ old
+text inside a line
+@@ new
+replacement
+@@ end
+*** create src/c.ts
+the whole file
+EOF
+```
+
+- Lines need a leading space, `-` or `+`, and must be complete. A line that is cut off does not match.
+- For a part of a line, use `@@ old`, `@@ new` and `@@ end`. Put `@@ end` before the next `*** PATH`.
+- The old text must occur exactly once. Add lines around it, or use `@@ old all` for every match.
+- Nothing is written unless every edit applies. The error lists all the edits that failed: fix
+  those and send the whole patch again.
+
+## Common errors
+
+| Error | Fix |
+|---|---|
+| `looked in DIR` | Wrong directory: use `cd`, or an absolute path |
+| `goes on with "…"` | Copy the whole line from the file |
+| `unexpected option "--x"` | For text: `bykit replace --apply -- --x --y src` |
+| `path does not exist, not searched` | Only the other paths were searched: correct the path |
+| `no root key has exactly this name` | Check the key: `bykit json FILE --keys` |

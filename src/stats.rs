@@ -117,6 +117,7 @@ const FAMILIES: &[(&str, &[&str])] = &[
             "not a directory",
             "path does not exist",
             "unable to open",
+            "must open or create its -wal",
             "database is locked",
             "changed during validation",
         ],
@@ -256,6 +257,13 @@ pub fn reason(cmd: &str, message: &str) -> Option<&'static str> {
                 .map_or("other", |(name, _)| name),
         );
     }
+    // Of several failed edits, the first one counts: the others can follow from it.
+    let first = if first.ends_with("edits failed; nothing was written") {
+        let edit = message.lines().find(|line| line.starts_with("edit "));
+        edit.unwrap_or(first)
+    } else {
+        first
+    };
     let matched = regex::Regex::new(r"matched (\d+) times").expect("constant regex");
     Some(if first.contains("os error") {
         "io"
@@ -269,9 +277,15 @@ pub fn reason(cmd: &str, message: &str) -> Option<&'static str> {
         "not_found"
     } else if first.contains("file exists") {
         "exists"
+    } else if ["line tag", "earlier edits", "changed during validation"]
+        .iter()
+        .any(|needle| first.contains(needle))
+    {
+        "changed"
     } else if [
         "edit plan",
         "hunk",
+        "fragment",
         "needs a path",
         "cannot include",
         "need non-empty",

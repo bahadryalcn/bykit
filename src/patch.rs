@@ -11,7 +11,7 @@
 //! exact text, may start or end mid-line, may span lines
 //! @@ new
 //! replacement (`@@ old all` replaces every match)
-//! @@ end
+//! @@ end                      (needed before the next `*** ` line)
 //! *** create path/new.ts
 //! whole file content verbatim until the next *** line
 //! *** append path/a.ts
@@ -153,6 +153,16 @@ pub fn parse(text: &str) -> Result<Vec<Item>> {
             match (line, *in_new) {
                 ("@@ new", false) => *in_new = true,
                 (_, true) if next || line == "@@ end" => {
+                    // Without its `@@ end`, a fragment takes in the next file's header, and
+                    // the next one would change the wrong file.
+                    let header = new.iter().position(|text| text.starts_with("*** "));
+                    if let Some(at) = header.filter(|_| next) {
+                        return Err(input(format!(
+                            "line {}: `{}` is inside the new text of a fragment: put `@@ end` before it, or before line {number} if it is text",
+                            number - new.len() + at,
+                            crate::files::clip(&new[at])
+                        )));
+                    }
                     let (old, new) = (old.join("\n"), new.join("\n"));
                     if old.is_empty() {
                         return Err(input(format!(

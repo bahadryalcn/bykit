@@ -18,10 +18,11 @@ limit that image is wrong, so there is nothing to compare. Each run must give a 
 right size; its pixels are not checked (bykit's tests do that).
 
 Time and memory come from separate runs, as the samples below slow a run down. Memory is the
-highest of the samples that `ps` gives during a run, so a short peak between two samples can be
+highest of the samples taken during a run, so a short peak between two samples can be
 missed. "bykit" is the resident memory of its process, which joins the pieces. "bykit +
 browser" adds that of all the processes below it; memory they share counts once for each, so
-this is more than they really use. Without `ps` (Windows), memory is skipped.
+this is more than they really use. Linux and macOS sample with `ps`; Windows uses optional
+`psutil`. Without a sampler, memory is skipped.
 
 These results have their own files: charts.py draws every scenario that it finds in those of
 ab.py. Any wrong answer or failed run is reported, and the script exits 1.
@@ -152,14 +153,39 @@ def memory(root):
     return resident[root], total
 
 
-def run_sampled(side, args):
+def windows_sampler():
+    try:
+        import psutil
+    except ImportError:
+        return None
+
+    def sample(pid):
+        try:
+            root = psutil.Process(pid)
+            own = root.memory_info().rss
+            children = root.children(recursive=True)
+        except psutil.NoSuchProcess:
+            return None
+        total = own
+        for child in children:
+            try:
+                total += child.memory_info().rss
+            except psutil.NoSuchProcess:
+                continue
+        mib = 1024 ** 2
+        return own / mib, total / mib
+
+    return sample
+
+
+def run_sampled(side, args, sample):
     """Like side.call(), but returns (result, highest of bykit, highest of all, number of samples)."""
     p = subprocess.Popen([side.binary, *args], cwd=side.cwd, env=side.env, stdin=subprocess.DEVNULL,
                          stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     end, own, everything, samples = time.monotonic() + A.TIMEOUT, 0.0, 0.0, 0
     try:
         while True:
-            now = memory(p.pid)
+            now = sample(p.pid)
             if now:
                 own, everything, samples = max(own, now[0]), max(everything, now[1]), samples + 1
             try:
@@ -214,16 +240,17 @@ def shot_part(side, a, notes):
             check_png(side, r, height)
             if i >= a.shot_warmup:
                 times[height].append(dt)
-        if C.which("ps") and not E.WIN:
+        sample = windows_sampler() if E.WIN else (memory if C.which("ps") else None)
+        if sample:
             print("running shot, memory", file=sys.stderr)
             for _, height, args in rounds(a.memory_runs):
-                r, own, everything, samples = run_sampled(side, args)
+                r, own, everything, samples = run_sampled(side, args, sample)
                 check_png(side, r, height)
                 if not samples:
                     raise RuntimeError("no memory sample of bykit")
                 peaks[height].append(dict(bykit=own, all=everything, samples=samples))
         else:
-            notes.append("memory: skipped: it needs `ps` on Linux or macOS")
+            notes.append("memory: skipped: needs `psutil` on Windows or `ps` on Linux/macOS")
     finally:
         if server:
             server.shutdown()
@@ -292,7 +319,8 @@ def main():
         rep.p(f"- find: {a.runs} timed runs per binary after {a.warmup} warmups; the two alternate and swap which "
               "goes first; new - old = median of the per-round differences, with a 95% bootstrap interval")
     if "shot" in results:
-        rep.p(f"- shot memory: the highest of the samples taken with `ps`, {PAUSE * 1000:g} ms plus the time of `ps` "
+        sampler = "psutil" if E.WIN else "ps"
+        rep.p(f"- shot memory: the highest of the samples taken with `{sampler}`, {PAUSE * 1000:g} ms plus sampling time "
               "apart; short peaks can be missed. Memory that the browser's processes share counts once for each")
     A.report(rep, results.get("find", {}), [])
     if "shot" in results:

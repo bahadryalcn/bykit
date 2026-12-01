@@ -13,6 +13,53 @@ const GAP: u32 = 16;
 /// The most boxes of separate changes that are listed.
 const MAX_BOXES: usize = 8;
 
+fn memory(path: &Path) -> crate::Error {
+    failed(format!(
+        "{}: cannot allocate memory for PNG",
+        files::display(path)
+    ))
+}
+
+fn buffer<T>(length: usize, path: &Path) -> Result<Vec<T>> {
+    let mut data = Vec::new();
+    data.try_reserve_exact(length).map_err(|_| memory(path))?;
+    Ok(data)
+}
+
+fn push<T>(data: &mut Vec<T>, value: T, path: &Path) -> Result<()> {
+    data.try_reserve(1).map_err(|_| memory(path))?;
+    data.push(value);
+    Ok(())
+}
+
+fn color_entry<'a, V>(
+    counts: &'a mut HashMap<[u8; 3], V>,
+    color: [u8; 3],
+    path: &Path,
+) -> Result<std::collections::hash_map::Entry<'a, [u8; 3], V>> {
+    if counts.len() == counts.capacity() {
+        counts.try_reserve(1).map_err(|_| memory(path))?;
+    }
+    Ok(counts.entry(color))
+}
+
+#[derive(Default)]
+struct PngBytes(Vec<u8>);
+
+impl Write for PngBytes {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0
+            .try_reserve(bytes.len())
+            .map_err(|_| std::io::Error::other("cannot allocate memory for PNG"))?;
+        self.0.extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
 struct Image {
     width: usize,
     height: usize,
@@ -45,22 +92,21 @@ impl Image {
                 files::display(path)
             )));
         }
-        let mut buffer = vec![
-            0;
-            reader
-                .output_buffer_size()
-                .ok_or_else(|| input("PNG too large"))?
-        ];
+        let length = reader
+            .output_buffer_size()
+            .ok_or_else(|| input(format!("{}: PNG too large", files::display(path))))?;
+        let mut decoded = buffer(length, path)?;
+        decoded.resize(length, 0);
         let frame = reader
-            .next_frame(&mut buffer)
+            .next_frame(&mut decoded)
             .map_err(|e| input(format!("{}: {e}", files::display(path))))?;
-        buffer.truncate(frame.buffer_size());
+        decoded.truncate(frame.buffer_size());
         // `ALPHA` adds the alpha channel and expands palettes, so nothing else is left.
         let pixels = match frame.color_type {
-            png::ColorType::Rgba => buffer,
+            png::ColorType::Rgba => decoded,
             png::ColorType::GrayscaleAlpha => {
-                let mut pixels = Vec::with_capacity(buffer.len() * 2);
-                for &[gray, alpha] in buffer.as_chunks::<2>().0 {
+                let mut pixels = buffer(decoded.len() * 2, path)?;
+                for &[gray, alpha] in decoded.as_chunks::<2>().0 {
                     pixels.extend_from_slice(&[gray, gray, gray, alpha]);
                 }
                 pixels
@@ -80,17 +126,21 @@ impl Image {
     }
 
     fn save(&self, path: &Path) -> Result<()> {
-        let mut bytes = Vec::new();
+        let mut bytes = PngBytes::default();
+        let encode_error = |e: png::EncodingError| failed(format!("{}: {e}", files::display(path)));
         {
             let mut encoder = png::Encoder::new(&mut bytes, self.width as u32, self.height as u32);
             encoder.set_color(png::ColorType::Rgba);
             encoder.set_depth(png::BitDepth::Eight);
-            let mut writer = encoder.write_header().map_err(|e| failed(e.to_string()))?;
-            writer
-                .write_image_data(&self.pixels)
-                .map_err(|e| failed(e.to_string()))?;
+            let mut writer = encoder.write_header().map_err(encode_error)?;
+            let mut stream = writer.stream_writer().map_err(encode_error)?;
+            stream
+                .write_all(&self.pixels)
+                .map_err(|e| failed(format!("{}: {e}", files::display(path))))?;
+            stream.finish().map_err(encode_error)?;
+            writer.finish().map_err(encode_error)?;
         }
-        files::atomic_shared(path, &bytes)?
+        files::atomic_shared(path, &bytes.0)?
             .persist(path)
             .map_err(|e| failed(format!("{}: {}", files::display(path), e.error)))?;
         Ok(())
@@ -109,7 +159,7 @@ pub(crate) fn join(rows: Vec<Vec<Vec<u8>>>) -> Result<Vec<u8>> {
     let (Ok(width), Ok(height)) = (u32::try_from(width), u32::try_from(height)) else {
         return Err(mismatch());
     };
-    let mut bytes = Vec::new();
+    let mut bytes = PngBytes::default();
     let mut encoder = png::Encoder::new(&mut bytes, width, height);
     encoder.set_color(png::ColorType::Rgba);
     encoder.set_depth(png::BitDepth::Eight);
@@ -141,7 +191,7 @@ pub(crate) fn join(rows: Vec<Vec<Vec<u8>>>) -> Result<Vec<u8>> {
     }
     stream.finish().map_err(|e| broken(&e))?;
     writer.finish().map_err(|e| broken(&e))?;
-    Ok(bytes)
+    Ok(bytes.0)
 }
 
 fn hex(pixel: &[u8]) -> String {
@@ -158,20 +208,24 @@ fn percent(part: usize, whole: usize) -> String {
 }
 
 /// Size and dominant colors; flags a picture that is almost one color (blank capture).
-fn inspect(image: &Image) -> String {
+fn inspect(image: &Image, path: &Path) -> Result<String> {
     let total = image.width * image.height;
     // Bucket by 4 levels per channel so antialiasing does not split one color; each bucket
     // is shown by the first exact color seen in it.
     let mut counts: HashMap<[u8; 3], (usize, [u8; 3])> = HashMap::new();
     for pixel in image.pixels.as_chunks::<4>().0 {
         let exact = [pixel[0], pixel[1], pixel[2]];
-        counts
-            .entry([pixel[0] & !3, pixel[1] & !3, pixel[2] & !3])
-            .or_insert((0, exact))
-            .0 += 1;
+        color_entry(
+            &mut counts,
+            [pixel[0] & !3, pixel[1] & !3, pixel[2] & !3],
+            path,
+        )?
+        .or_insert((0, exact))
+        .0 += 1;
     }
-    let mut ranked: Vec<_> = counts.into_values().collect();
-    ranked.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
+    let mut ranked = buffer(counts.len(), path)?;
+    ranked.extend(counts.into_values());
+    ranked.sort_unstable_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
     let top: Vec<String> = ranked
         .iter()
         .take(4)
@@ -200,7 +254,7 @@ fn inspect(image: &Image) -> String {
     {
         lines.push("note: almost one color, likely a blank or unloaded capture".into());
     }
-    lines.join("\n")
+    Ok(lines.join("\n"))
 }
 
 /// The box around some pixels. `right` and `bottom` are its last column and row.
@@ -269,13 +323,16 @@ struct Changes {
 }
 
 impl Changes {
-    fn new(width: usize, height: usize) -> Self {
+    fn new(width: usize, height: usize, path: &Path) -> Result<Self> {
         let columns = width.div_ceil(GAP as usize);
-        Self {
+        let length = columns * height.div_ceil(GAP as usize);
+        let mut cells = buffer(length, path)?;
+        cells.resize(length, Bounds::EMPTY);
+        Ok(Self {
             all: Bounds::EMPTY,
             columns,
-            cells: vec![Bounds::EMPTY; columns * height.div_ceil(GAP as usize)],
-        }
+            cells,
+        })
     }
 
     fn add(&mut self, x: usize, y: usize) {
@@ -290,7 +347,7 @@ impl Changes {
     }
 
     /// The boxes of changes that are not near each other. Each cell is taken out once.
-    fn separate(mut self) -> Vec<Bounds> {
+    fn separate(mut self, path: &Path) -> Result<Vec<Bounds>> {
         let mut boxes = Vec::new();
         let mut waiting = Vec::new();
         for start in 0..self.cells.len() {
@@ -298,7 +355,7 @@ impl Changes {
             if change.is_empty() {
                 continue;
             }
-            waiting.push((start, change));
+            push(&mut waiting, (start, change), path)?;
             while let Some((at, cell)) = waiting.pop() {
                 let (row, column) = (at / self.columns, at % self.columns);
                 for y in row.saturating_sub(1)..=row + 1 {
@@ -307,14 +364,14 @@ impl Changes {
                         if self.cells.get(next).is_some_and(|other| other.near(&cell)) {
                             let found = std::mem::replace(&mut self.cells[next], Bounds::EMPTY);
                             change.include(found);
-                            waiting.push((next, found));
+                            push(&mut waiting, (next, found), path)?;
                         }
                     }
                 }
             }
-            boxes.push(change);
+            push(&mut boxes, change, path)?;
         }
-        boxes
+        Ok(boxes)
     }
 }
 
@@ -369,6 +426,7 @@ fn compare(
     ignore: &[Area],
     tolerance: u8,
     out: Option<&Path>,
+    path: &Path,
 ) -> Result<String> {
     let same_size = (before.width, before.height) == (after.width, after.height);
     let outside = |area: &&Area| !area.fits(before) && !area.fits(after);
@@ -409,19 +467,22 @@ fn compare(
     }
     corners.sort_unstable();
     let mut corners = corners.into_iter().peekable();
-    let mut steps = vec![0_i64; before.width + 1];
+    let mut steps = buffer(before.width + 1, path)?;
+    steps.resize(before.width + 1, 0_i64);
     let (mut changed, mut ignored) = (0, 0);
-    let mut changes = Changes::new(before.width, before.height);
+    let mut changes = Changes::new(before.width, before.height, path)?;
     let (mut was, mut now): (HashMap<[u8; 3], usize>, HashMap<[u8; 3], usize>) =
         (HashMap::new(), HashMap::new());
-    let mut diff = out.map(|out| {
+    let mut diff = if let Some(out) = out {
         let image = Image {
             width: before.width,
             height: before.height,
-            pixels: Vec::with_capacity(before.pixels.len()),
+            pixels: buffer(before.pixels.len(), out)?,
         };
-        (out, image)
-    });
+        Some((out, image))
+    } else {
+        None
+    };
     for y in 0..before.height {
         while let Some((_, x, step)) = corners.next_if(|(row, _, _)| *row == y) {
             steps[x] += step;
@@ -438,8 +499,8 @@ fn compare(
             if differs {
                 changed += 1;
                 changes.add(x, y);
-                *was.entry([a[0], a[1], a[2]]).or_default() += 1;
-                *now.entry([b[0], b[1], b[2]]).or_default() += 1;
+                *color_entry(&mut was, [a[0], a[1], a[2]], path)?.or_default() += 1;
+                *color_entry(&mut now, [b[0], b[1], b[2]], path)?.or_default() += 1;
             }
             if let Some((_, diff)) = &mut diff {
                 // Unchanged pixels are dimmed so the red changes stand out. Ignored ones
@@ -483,7 +544,7 @@ fn compare(
         return Ok(lines.join("\n"));
     }
     lines.push(format!("changed region: {}", changes.all));
-    let mut boxes = changes.separate();
+    let mut boxes = changes.separate(path)?;
     let count = boxes.len();
     if count > 1 {
         lines.push(format!("separate changes: {count}, largest first"));
@@ -500,8 +561,8 @@ fn compare(
     }
     lines.push(format!(
         "changed pixels: before {} → after {}",
-        main_colors(was, changed),
-        main_colors(now, changed)
+        main_colors(was, changed, path)?,
+        main_colors(now, changed, path)?
     ));
     if let Some((out, diff)) = diff {
         diff.save(out)?;
@@ -511,15 +572,16 @@ fn compare(
 }
 
 /// The two most common exact colors with their share, e.g. `#2563eb 100%`.
-fn main_colors(counts: HashMap<[u8; 3], usize>, total: usize) -> String {
-    let mut ranked: Vec<_> = counts.into_iter().collect();
-    ranked.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
-    ranked
+fn main_colors(counts: HashMap<[u8; 3], usize>, total: usize, path: &Path) -> Result<String> {
+    let mut ranked = buffer(counts.len(), path)?;
+    ranked.extend(counts);
+    ranked.sort_unstable_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
+    Ok(ranked
         .iter()
         .take(2)
         .map(|(color, count)| format!("{} {}", hex(color), percent(*count, total)))
         .collect::<Vec<_>>()
-        .join(" · ")
+        .join(" · "))
 }
 
 fn crop(image: &Image, spec: &str, out: &Path) -> Result<String> {
@@ -545,7 +607,7 @@ fn crop(image: &Image, spec: &str, out: &Path) -> Result<String> {
             image.width, image.height
         )));
     }
-    let mut pixels = Vec::with_capacity(width * height * 4);
+    let mut pixels = buffer(width * height * 4, out)?;
     for row in y..y + height {
         let start = (row * image.width + x) * 4;
         pixels.extend_from_slice(&image.pixels[start..start + width * 4]);
@@ -578,13 +640,13 @@ pub fn run(
         .collect::<Result<Vec<_>>>()?;
     let image = Image::load(path)?;
     if let Some(other) = compare_with {
-        return compare(&image, &Image::load(other)?, &ignore, tolerance, out);
+        return compare(&image, &Image::load(other)?, &ignore, tolerance, out, path);
     }
     if let Some(spec) = crop_spec {
         let out = out.ok_or_else(|| input("--crop needs --out <file.png>"))?;
         return crop(&image, spec, out);
     }
-    Ok(inspect(&image))
+    inspect(&image, path)
 }
 
 #[cfg(test)]
@@ -611,6 +673,14 @@ mod tests {
 
     fn decode(bytes: Vec<u8>) -> Image {
         Image::read(std::io::Cursor::new(bytes), Path::new("a.png")).unwrap()
+    }
+
+    #[test]
+    fn impossible_buffer_reservation_names_the_png() {
+        let error = buffer::<u8>(usize::MAX, Path::new("large.png"))
+            .err()
+            .unwrap();
+        assert_eq!(error.message, "large.png: cannot allocate memory for PNG");
     }
 
     #[test]

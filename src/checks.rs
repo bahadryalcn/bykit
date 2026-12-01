@@ -135,12 +135,13 @@ pub fn run(
     let mut kind_of_failure = false;
     for (name, command) in names.iter().zip(commands) {
         let mut one = None;
-        let result = process::run(
+        let result = process::run_with_format(
             command,
             options.timeout,
             options.grace,
             options.budget,
             options.all,
+            false,
             &mut one,
         );
         // A usage error of the first check (bad `--timeout` or `--grace`) is the same for
@@ -170,7 +171,7 @@ pub fn run(
     }
     *run_output = measured;
     let skipped: Vec<&str> = names[done.len()..].iter().map(String::as_str).collect();
-    let text = render(&done, &skipped, options);
+    let text = render(&done, &skipped, options, &config.warning);
     match done.iter().find(|outcome| outcome.failed()) {
         None => Ok(text),
         Some(first) => Err(Error {
@@ -191,13 +192,20 @@ fn fits(text: &str, limit: usize, json: bool) -> bool {
 /// The report of the call. The lines of all checks come first and are kept whole; what is
 /// left of the budget is divided between the failed checks by one limit for each of them, so
 /// a short output leaves its room to the others and none can use up all of it.
-fn render(done: &[Outcome], skipped: &[&str], options: &Options) -> String {
+fn render(done: &[Outcome], skipped: &[&str], options: &Options, warning: &str) -> String {
     let limit = if options.all {
         usize::MAX
     } else {
         options.budget
     };
-    let fits = |text: &str| fits(text, limit, options.json);
+    // main prepends this warning to either result before encoding it.
+    let fits = |text: &str| {
+        if warning.is_empty() {
+            fits(text, limit, options.json)
+        } else {
+            fits(&format!("{warning}\n{text}"), limit, options.json)
+        }
+    };
     let longest = done
         .iter()
         .map(|outcome| outcome.detail.chars().count())
@@ -389,7 +397,7 @@ mod tests {
             },
         ];
         for json in [false, true] {
-            let text = render(&done, &["d"], &options(700, json));
+            let text = render(&done, &["d"], &options(700, json), "");
             assert!(fits(&text, 700, json), "{text}");
             for name in ["a", "b"] {
                 assert!(text.contains(&format!("== {name} ==")), "{text}");
@@ -403,14 +411,29 @@ mod tests {
     }
 
     #[test]
+    fn json_budget_reserves_the_config_warning() {
+        let warning = format!("warning: {}", "\"\\".repeat(80));
+        let done = [
+            failed("a", "first a\n".repeat(60)),
+            failed("b", "first b\n".repeat(60)),
+        ];
+        let options = options(700, true);
+        let text = render(&done, &[], &options, &warning);
+        let unreserved = render(&done, &[], &options, "");
+        assert!(fits(&format!("{warning}\n{text}"), 700, true));
+        assert!(!fits(&format!("{warning}\n{unreserved}"), 700, true));
+        assert!(text.contains("== a ==") && text.contains("== b =="));
+    }
+
+    #[test]
     fn a_tiny_budget_keeps_the_exit_codes_before_the_logs() {
         let done = [
             failed("a", "boom".repeat(20)),
             failed("b", "boom".repeat(20)),
         ];
-        let text = render(&done, &[], &options(30, false));
+        let text = render(&done, &[], &options(30, false), "");
         assert_eq!(text, "a: exit 1\nb: exit 1");
-        let text = render(&done, &[], &options(150, false));
+        let text = render(&done, &[], &options(150, false), "");
         assert!(text.contains("(output left out, see the logs)"), "{text}");
         assert!(text.contains("/logs/a.log") && text.contains("/logs/b.log"));
         assert!(!text.contains("=="));

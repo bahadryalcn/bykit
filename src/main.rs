@@ -24,7 +24,7 @@ mod sql;
 mod stats;
 mod wait;
 
-use clap::{CommandFactory, Parser, Subcommand};
+use clap::{Args, CommandFactory, Parser, Subcommand};
 use paging::{Body, Opts};
 use std::{
     io::Read,
@@ -66,7 +66,32 @@ impl From<serde_json::Error> for Error {
     }
 }
 
+const GUIDE: &str = "\
+Which command:
+  search code                    bykit find 'a|b' src --glob '*.ts' --glob '!*.test.*'  (-C 3, --files, --count)
+  read part of a file            bykit read FILE --outline, then --symbol NAME or --lines 40:90
+  change files                   bykit edit <<'EOF' (patch, see edit --help), or bykit replace OLD NEW src --apply
+  run tests or builds            bykit run -- npm test  (errors first, the full log in a file, the real exit code)
+  run the project's checks       bykit check lint test --keep-going
+  review changes                 bykit diff, then bykit diff --file PATH
+  JSON, YAML, TOML, locale keys  bykit json FILE a.b  (--keys, --set, --delete, --has, --missing-in, --unused-in)
+  SQLite, read-only              bykit sql app.db 'select ...'
+  web pages and screenshots      bykit page URL --console, bykit shot URL --out a.png
+  servers and ports              bykit serve DIR, bykit wait 5173 (not sleep), bykit port 5173 --kill
+  move a file                    bykit mv OLD NEW --refs
+
+Output is short and paged, so do not pipe it into head, tail or grep: that also hides the
+exit code. Narrow the query, or use --page N. Edits are exact: nothing is written unless all
+of them apply. Examples: bykit COMMAND --help";
+
 const EDIT_HELP: &str = r#"Apply edits from stdin or --file: a raw patch (no escaping) or, if the input starts with `{`, a JSON plan.
+
+  bykit edit <<'EOF'
+  *** src/a.ts
+   context line
+  -removed line
+  +added line
+  EOF
 
 Raw patch:
   *** src/a.ts
@@ -78,11 +103,11 @@ Raw patch:
   text to find
   @@ new
   replacement
-  @@ end
+  @@ end                   (needed before the next `*** ` line)
   *** append src/a.ts      (text added at the end of the file)
   *** create src/new.ts    (new file; content verbatim until the next `*** ` line)
-A hunk's old text (context + `-`) as whole lines must occur exactly once: add context to make
-it unique. An empty line in a hunk is a blank context line. Fragment text has no trailing
+A hunk's old text (context + `-`) must occur exactly once: add context to make it unique.
+Copy whole lines, also the last one: a line that is cut off does not match. An empty line in a hunk is a blank context line. Fragment text has no trailing
 newline (add an empty line before the marker for one); only exact marker lines count inside.
 Consecutive fragments need only one closing `@@ end`: an `@@ old` after `@@ new` starts the next.
 
@@ -110,7 +135,11 @@ with the closest line. Line endings, BOM and encoding are kept.
   any shell:   bykit edit --file plan.json"#;
 
 #[derive(Parser)]
-#[command(version, about = "Compact, safe file work for coding agents")]
+#[command(
+    version,
+    about = "Compact, safe file work for coding agents",
+    after_help = GUIDE
+)]
 struct Cli {
     /// Page size in characters
     #[arg(long, global = true)]
@@ -121,6 +150,7 @@ struct Cli {
     /// Print everything: no budget, no paging
     #[arg(long, global = true)]
     all: bool,
+    /// Print the result as JSON
     #[arg(long, global = true)]
     json: bool,
     #[command(subcommand)]
@@ -131,9 +161,12 @@ struct Cli {
 enum Command {
     /// Summarize Git changes or show one unified diff
     Diff {
+        /// Only these paths
         paths: Vec<PathBuf>,
+        /// Show the whole diff of this file
         #[arg(long)]
         file: Option<PathBuf>,
+        /// Compare the index with HEAD
         #[arg(long)]
         staged: bool,
         /// Changes since the merge base of REV and HEAD, up to the working tree (with --staged: up to the index)
@@ -142,19 +175,24 @@ enum Command {
     },
     /// Query or edit structured data
     #[command(
-        after_help = "Examples:\n  bykit json package.json scripts\n  bykit json en.json --missing-in de.json\n  bykit json src/locales --has \"Save\" --has \"Copy link\"   # which locale files hold each key\n  bykit json de.json --set '{\"Copy\": \"Kopieren\", \"Save\": \"Speichern\"}'
+        after_help = "Examples:\n  bykit json package.json scripts\n  bykit json en.json --missing-in de.json\n  bykit json src/locales --has \"Save\" --has \"Copy link\"   # which locale files hold each key\n  bykit json en.json --delete 'Copy link' --delete 'A whole sentence.'   # a root key as it is\n  bykit json de.json --set '{\"Copy\": \"Kopieren\", \"Save\": \"Speichern\"}'
   bykit json src/locales --set-each '{\"de.json\": {\"Save\": \"Speichern\"}, \"fr.json\": {\"Save\": \"Enregistrer\"}}'   # one key, many files\n  bykit json config.json --set server.port=8080 --set debug=true"
     )]
     Json {
+        /// JSON, JSONC, YAML or TOML file
         file: PathBuf,
+        /// Path such as a.b[0].c, or a root key as it is
         query: Option<String>,
+        /// List the keys of the object, or the indices of the array
         #[arg(long)]
         keys: bool,
         /// `path=value` (repeatable), or a JSON object of root keys to add or replace
         #[arg(long, conflicts_with_all = ["delete", "missing_in", "query", "keys"])]
         set: Vec<String>,
-        #[arg(long, conflicts_with_all = ["missing_in", "query", "keys"])]
-        delete: Option<String>,
+        /// Remove the value at this path or root key (repeatable, in order); all or nothing
+        #[arg(long, value_name = "PATH", conflicts_with_all = ["missing_in", "query", "keys"])]
+        delete: Vec<String>,
+        /// List the keys of FILE that this file does not have
         #[arg(long, conflicts_with_all = ["query", "keys"])]
         missing_in: Option<PathBuf>,
         /// List leaf keys no file under these paths holds as a quoted literal (repeatable);
@@ -174,92 +212,14 @@ enum Command {
     #[command(
         after_help = "Examples:\n  bykit page http://127.0.0.1:5173/                     # title and visible text\n  bykit page http://127.0.0.1:5173/ --console           # console messages, exceptions, failed loads\n  bykit page URL --click '#settings' --wait-for '.panel' --text .panel\n  bykit page URL --eval 'document.querySelectorAll(\"li\").length'\n  bykit page URL --html 'main > header' --theme dark --size 800x900\n  bykit page --session dev URL                          # keep the browser and tab for later calls\n  bykit page --session dev --click '#next' --text main  # same tab, no reload\n  bykit page --session dev --tab admin URL              # a second, named tab\n  bykit page --session dev --tabs                       # list the tabs (no URL)\n  bykit page --session dev --close-tab admin\n  bykit page --session dev --close\n  bykit page URL --drag '#card' '#done' --text '#done'\n  bykit page URL --hover '#menu' --real-click '#save'    # real mouse input\n  bykit page URL --select '#lang=de' --dialog accept    # accept confirm() and other dialogs\n  bykit page URL --a11y                                 # accessibility tree of the page\n  bykit page URL --click-role 'button=Save'             # role and name as --a11y prints them\n  bykit page URL --a11y='#menu' --network               # `=` is required: --a11y CSS reads CSS as the URL\n\nOrder: load, actions in command-line order (each waits for its element), --wait-for, --wait, then output. Uses the same browser as `shot` (override: BYKIT_BROWSER). A session closes after 15 idle minutes."
     )]
-    Page {
-        /// http(s) or file URL (optional with --session: stay on the current page)
-        #[arg(required_unless_present = "session")]
-        url: Option<String>,
-        /// Keep one headless browser and its tabs running under NAME between calls
-        #[arg(long, value_name = "NAME")]
-        session: Option<String>,
-        /// Close the session's browser and remove its state
-        #[arg(long, requires = "session", conflicts_with_all = ["url", "text", "html", "eval", "console", "click", "click_role", "fill", "press", "size", "theme", "wait", "wait_for", "timeout", "tab", "tabs", "close_tab", "drag", "a11y", "network", "real_click", "hover", "select", "dialog"])]
-        close: bool,
-        /// Use the session's tab NAME
-        #[arg(long, value_name = "NAME", requires = "session")]
-        tab: Option<String>,
-        /// List the session's tabs
-        #[arg(long, requires = "session", conflicts_with_all = ["url", "text", "html", "eval", "console", "click", "click_role", "fill", "press", "size", "theme", "wait", "wait_for", "tab", "close_tab", "drag", "a11y", "network", "real_click", "hover", "select", "dialog"])]
-        tabs: bool,
-        /// Close the session's tab NAME
-        #[arg(long, value_name = "NAME", requires = "session", conflicts_with_all = ["url", "text", "html", "eval", "console", "click", "click_role", "fill", "press", "size", "theme", "wait", "wait_for", "tab", "drag", "a11y", "network", "real_click", "hover", "select", "dialog"])]
-        close_tab: Option<String>,
-        /// innerText of the first match, or of the whole body without a selector
-        #[arg(long, num_args = 0..=1, default_missing_value = "")]
-        text: Option<String>,
-        /// outerHTML of the first element matching this selector
-        #[arg(long)]
-        html: Option<String>,
-        /// JavaScript expression to evaluate (promises are awaited); prints the result
-        #[arg(long)]
-        eval: Option<String>,
-        /// Collect console messages, uncaught exceptions and browser log entries
-        #[arg(long)]
-        console: bool,
-        /// Click the first element matching this selector (repeatable, in order)
-        #[arg(long)]
-        click: Vec<String>,
-        /// Click like --click, but the only element with this role and whole name of --a11y
-        #[arg(long, value_name = "ROLE=NAME")]
-        click_role: Vec<String>,
-        /// Click with real mouse input; fails if the element is hidden, covered or disabled
-        #[arg(long, value_name = "CSS")]
-        real_click: Vec<String>,
-        /// Move the real mouse over the first match; fails like --real-click
-        #[arg(long, value_name = "CSS")]
-        hover: Vec<String>,
-        /// Choose one option of a <select> by its value, or else by its label: CSS=VALUE
-        #[arg(long, value_name = "CSS=VALUE")]
-        select: Vec<String>,
-        /// Answer for JavaScript dialogs that open during the call [default: dismiss]
-        #[arg(long, value_parser = ["accept", "dismiss"])]
-        dialog: Option<String>,
-        /// Fill the first matching field: CSS=TEXT
-        #[arg(long)]
-        fill: Vec<String>,
-        /// Press a key on the focused element
-        #[arg(long)]
-        press: Vec<String>,
-        /// Drag the first match of FROM onto the first match of TO (repeatable, in order)
-        #[arg(long, num_args = 2, value_names = ["FROM", "TO"])]
-        drag: Vec<String>,
-        /// Accessibility tree of the page, or of the first match with --a11y=CSS (`=` required)
-        #[arg(long, value_name = "CSS", num_args = 0..=1, require_equals = true, default_missing_value = "")]
-        a11y: Option<String>,
-        /// Report the page's network requests
-        #[arg(long)]
-        network: bool,
-        /// Viewport WIDTHxHEIGHT
-        #[arg(long, default_value = "1280x900")]
-        size: String,
-        /// prefers-color-scheme: light or dark
-        #[arg(long)]
-        theme: Option<String>,
-        /// Extra milliseconds to wait before reading
-        #[arg(long, default_value_t = 0)]
-        wait: u64,
-        /// Wait until a CSS selector matches (after the clicks)
-        #[arg(long)]
-        wait_for: Option<String>,
-        /// Seconds before the browser is killed
-        #[arg(long, default_value_t = 30)]
-        timeout: u64,
-    },
+    Page(PageArgs),
     /// Show the process listening on a TCP port; --kill stops it and its children
     #[command(
         after_help = "Examples:\n  bykit port 5173\n  bykit port 5173 --kill     # kill the listener's process tree, then confirm the port is free"
     )]
     Port {
         port: u16,
+        /// Stop the process and its children
         #[arg(long)]
         kill: bool,
     },
@@ -295,8 +255,10 @@ enum Command {
         after_help = "Examples:\n  bykit check                          # the check `changed`\n  bykit check lint test                # in this order; stops at the first failure\n  bykit check lint test --keep-going   # runs all, one result and log each\n\nSeveral names: unknown or repeated names exit 2 before any check starts. The exit code is that of the first failed check. --timeout and --grace apply to each check."
     )]
     Check {
+        /// Names from `checks` in bykit.json
         #[arg(value_name = "NAME")]
         names: Vec<String>,
+        /// Seconds before a check is stopped
         #[arg(long, default_value_t = 300)]
         timeout: u64,
         /// Unix only. Seconds to wait between SIGTERM and SIGKILL (1–60).
@@ -307,18 +269,24 @@ enum Command {
         keep_going: bool,
     },
     /// Run a command, saving full output to a log
+    #[command(
+        after_help = "Examples:\n  bykit run -- npm test\n  bykit run --timeout 900 -- cargo test\n  bykit run -- bash -c 'npm run lint && npm test'   # shell syntax needs a shell\n\nShows the errors, the exit code of the command and the path of the full log. Do not add `| tail` or `| grep`: the output is already short, and a pipe hides the exit code."
+    )]
     Run {
+        /// Seconds before the command is stopped
         #[arg(long, default_value_t = 300)]
         timeout: u64,
         /// Unix only. Seconds to wait between SIGTERM and SIGKILL (1–60).
         #[arg(long, value_name = "SECONDS")]
         grace: Option<u64>,
+        /// The command and its arguments, after `--`
         #[arg(last = true, required = true)]
         command: Vec<String>,
     },
     /// Apply exact edits from stdin or --file: a raw patch, or a JSON plan
     #[command(after_help = EDIT_HELP)]
     Edit {
+        /// Read the patch or plan from this file (default: stdin)
         #[arg(long)]
         file: Option<PathBuf>,
     },
@@ -347,61 +315,32 @@ enum Command {
     },
     /// Preview replacements; writes only with --apply
     #[command(
-        after_help = "Examples:\n  bykit replace oldName newName src            # literal, dry run\n  bykit replace '\\boldName\\b' newName --regex --apply\n  bykit replace 'v(\\d+)' 'version $1' docs --regex --apply"
+        after_help = "Examples:\n  bykit replace oldName newName src            # literal, dry run\n  bykit replace '\\boldName\\b' newName --regex --apply\n  bykit replace 'v(\\d+)' 'version $1' docs --regex --apply\n  bykit replace '- old item' '- new item' README.md --apply\n  bykit replace --apply -- --old-flag --new-flag docs   # text that looks like an option"
     )]
     Replace {
+        /// Text to find, or a regular expression with --regex
+        #[arg(allow_hyphen_values = true)]
         pattern: String,
+        /// New text; with --regex, $1 is the first group
+        #[arg(allow_hyphen_values = true)]
         replacement: String,
+        /// Files, directories or globs (default: everything here)
         paths: Vec<PathBuf>,
+        /// Read PATTERN as a regular expression
         #[arg(long)]
         regex: bool,
+        /// Write the changes
         #[arg(long)]
         apply: bool,
+        /// Write nothing if there are more matches than this
         #[arg(long, default_value_t = 2000)]
         max: usize,
     },
     /// Search regular expressions, respecting ignore files
     #[command(
-        after_help = "Examples:\n  bykit find 'parseCommand|noteCard' host/engine.ts\n  bykit find useMemo src --glob '*.tsx' --glob '!*.test.*'\n  bykit find TODO --files          # matching files only\n  bykit find useMemo src --page 2  # next page; --all for everything\n  bykit find useMemo src -C 3      # with 3 lines before and after each match"
+        after_help = "Examples:\n  bykit find 'parseCommand|noteCard' host/engine.ts\n  bykit find useMemo src --glob '*.tsx' --glob '!*.test.*'\n  bykit find TODO --files          # matching files only\n  bykit find useMemo src --page 2  # next page; --all for everything\n  bykit find useMemo src -C 3      # with 3 lines before and after each match (-B 3: before, -A 3: after)\n  bykit find -e '- item' docs      # a pattern that starts with -\n\nResults are short and paged: use a path, --glob '!*.test.*' or --files instead of a pipe."
     )]
-    Find {
-        #[arg(required_unless_present = "pattern_flag")]
-        pattern: Option<String>,
-        paths: Vec<PathBuf>,
-        /// rg/grep habit: `-e PATTERN`; every positional is then a path.
-        #[arg(short = 'e', long = "pattern", hide = true)]
-        pattern_flag: Option<String>,
-        /// rg habit: `--path DIR`, same as a positional path.
-        #[arg(long = "path", hide = true)]
-        path_flag: Vec<PathBuf>,
-        #[arg(long)]
-        glob: Vec<String>,
-        #[arg(long = "type")]
-        types: Vec<String>,
-        #[arg(short = 'i', long)]
-        ignore_case: bool,
-        #[arg(long, conflicts_with = "literal")]
-        regex: bool,
-        #[arg(short = 'F', long)]
-        literal: bool,
-        #[arg(long, conflicts_with = "count")]
-        files: bool,
-        #[arg(long)]
-        count: bool,
-        /// Characters shown per matching line; long lines show a window around the match
-        #[arg(long, default_value_t = search::LINE_CHARS)]
-        chars: usize,
-        /// Also show N lines (at most 20) before and after each match
-        #[arg(
-            short = 'C',
-            long,
-            value_name = "N",
-            default_value_t = 0,
-            value_parser = clap::value_parser!(u8).range(0..=20),
-            conflicts_with_all = ["files", "count"]
-        )]
-        context: u8,
-    },
+    Find(FindArgs),
     /// Query an SQLite database read-only (no query: tables with row counts)
     #[command(after_help = "Examples:
   bykit sql host.db                       # tables and views with row counts
@@ -420,71 +359,23 @@ enum Command {
     #[command(
         after_help = "Examples:\n  bykit shot before.png                              # size, main colors, blank check\n  bykit shot before.png --compare after.png --out diff.png\n  bykit shot before.png --compare after.png --ignore 0,0,200,40\n  bykit shot page.png --crop 0,0,400,300 --out header.png\n  bykit shot http://127.0.0.1:1468/app.html --out app.png --size 1280x900,800x900 --theme light,dark --selector '#panel' --reduced-motion\n\nURL capture (http, https or file) uses Edge, Chrome or Chromium (override: BYKIT_BROWSER), headless with a temp profile. Several --size/--theme values write one file per combination: app-light-1280.png, app-light-800.png, app-dark-1280.png, ..."
     )]
-    Shot {
-        /// PNG file to inspect, or an http(s)/file URL to capture (needs --out)
-        #[arg(required_unless_present = "session")]
-        image: Option<PathBuf>,
-        /// Capture the current page in a named browser session
-        #[arg(long)]
-        session: Option<String>,
-        /// Capture: WIDTHxHEIGHT list, e.g. 1280x900,800x900 (a bare width keeps height 900)
-        #[arg(long, default_value = "1280x900")]
-        size: String,
-        /// Capture: prefers-color-scheme list, light and/or dark (default: browser default)
-        #[arg(long)]
-        theme: Option<String>,
-        /// Capture only the first element matching this CSS selector
-        #[arg(long)]
-        selector: Option<String>,
-        /// Capture: extra milliseconds to wait after load
-        #[arg(long, default_value_t = 0)]
-        wait: u64,
-        /// Capture: wait until a CSS selector matches
-        #[arg(long)]
-        wait_for: Option<String>,
-        /// Capture the whole scrollable page
-        #[arg(long)]
-        full_page: bool,
-        /// Capture with prefers-reduced-motion: reduce
-        #[arg(long)]
-        reduced_motion: bool,
-        /// Capture: seconds before the browser is killed
-        #[arg(long, default_value_t = 30)]
-        timeout: u64,
-        #[arg(long, conflicts_with = "crop")]
-        compare: Option<PathBuf>,
-        /// Area that --compare ignores, in pixels: left, top, width, height (repeatable)
-        // `requires` alone would allow --crop, which conflicts with --compare.
-        #[arg(
-            long,
-            value_name = "X,Y,W,H",
-            requires = "compare",
-            conflicts_with = "crop"
-        )]
-        ignore: Vec<String>,
-        /// x,y,width,height in pixels (not x1,y1,x2,y2), e.g. 560,400,120,36
-        #[arg(long)]
-        crop: Option<String>,
-        /// Where --crop writes, or where --compare writes the diff image
-        #[arg(long)]
-        out: Option<PathBuf>,
-        /// Per-channel difference ignored by --compare (0-255)
-        #[arg(long, default_value_t = 8)]
-        tolerance: u8,
-    },
+    Shot(ShotArgs),
     /// Read source, a line range, an outline or a declaration
     #[command(
         after_help = "Examples:\n  bykit read host/engine.ts --outline\n  bykit read host/engine.ts --symbol parseCommand\n  bykit read host/engine.ts --lines 200:270\n  bykit read host/engine.ts --page 3\n  bykit read dist/chunk.js --around 'tn=e=>' --chars 200   # minified or very long lines"
     )]
     Read {
         path: PathBuf,
-        #[arg(long, conflicts_with_all = ["symbol", "outline"])]
+        /// Only lines A:B (1-based, inclusive)
+        #[arg(long, value_name = "A:B", conflicts_with_all = ["symbol", "outline"])]
         lines: Option<String>,
         /// Print a tag for the exact bytes of the selected lines
         #[arg(long, requires = "lines")]
         tag: bool,
-        #[arg(long, conflicts_with = "outline")]
+        /// Only the declaration with this name
+        #[arg(long, value_name = "NAME", conflicts_with = "outline")]
         symbol: Option<String>,
+        /// List the declarations with their line numbers
         #[arg(long)]
         outline: bool,
         /// Show the text around each occurrence (for minified or very long lines)
@@ -495,6 +386,9 @@ enum Command {
         chars: usize,
     },
     /// Add starter configuration and instructions, idempotently
+    #[command(
+        after_help = "Creates bykit.json in the root of the Git repository if it is missing. Adds short\ninstructions for agents to AGENTS.md and CLAUDE.md if they exist, and updates instructions\nthat an earlier version added if nobody changed them."
+    )]
     Init,
     /// Internal: the idle watcher a `page --session` browser is started with
     #[command(name = "__session-watch", hide = true)]
@@ -505,16 +399,225 @@ enum Command {
     },
     /// Summarize local invocation statistics
     Stats {
+        /// Only the time since then, such as 7d
         #[arg(long)]
         since: Option<String>,
     },
 }
+// Derive the larger argument groups separately to limit Clap's debug stack frames.
+#[derive(Args)]
+struct PageArgs {
+    /// http(s) or file URL (optional with --session: stay on the current page)
+    #[arg(required_unless_present = "session")]
+    url: Option<String>,
+    /// Keep one headless browser and its tabs running under NAME between calls
+    #[arg(long, value_name = "NAME")]
+    session: Option<String>,
+    /// Close the session's browser and remove its state
+    #[arg(long, requires = "session", conflicts_with_all = ["url", "text", "html", "eval", "console", "click", "click_role", "fill", "press", "size", "theme", "wait", "wait_for", "timeout", "tab", "tabs", "close_tab", "drag", "a11y", "network", "real_click", "hover", "select", "dialog"])]
+    close: bool,
+    /// Use the session's tab NAME
+    #[arg(long, value_name = "NAME", requires = "session")]
+    tab: Option<String>,
+    /// List the session's tabs
+    #[arg(long, requires = "session", conflicts_with_all = ["url", "text", "html", "eval", "console", "click", "click_role", "fill", "press", "size", "theme", "wait", "wait_for", "tab", "close_tab", "drag", "a11y", "network", "real_click", "hover", "select", "dialog"])]
+    tabs: bool,
+    /// Close the session's tab NAME
+    #[arg(long, value_name = "NAME", requires = "session", conflicts_with_all = ["url", "text", "html", "eval", "console", "click", "click_role", "fill", "press", "size", "theme", "wait", "wait_for", "tab", "drag", "a11y", "network", "real_click", "hover", "select", "dialog"])]
+    close_tab: Option<String>,
+    /// innerText of the first match, or of the whole body without a selector
+    #[arg(long, num_args = 0..=1, default_missing_value = "")]
+    text: Option<String>,
+    /// outerHTML of the first element matching this selector
+    #[arg(long)]
+    html: Option<String>,
+    /// JavaScript expression to evaluate (promises are awaited); prints the result
+    #[arg(long)]
+    eval: Option<String>,
+    /// Collect console messages, uncaught exceptions and browser log entries
+    #[arg(long)]
+    console: bool,
+    /// Click the first element matching this selector (repeatable, in order)
+    #[arg(long)]
+    click: Vec<String>,
+    /// Click like --click, but the only element with this role and whole name of --a11y
+    #[arg(long, value_name = "ROLE=NAME")]
+    click_role: Vec<String>,
+    /// Click with real mouse input; fails if the element is hidden, covered or disabled
+    #[arg(long, value_name = "CSS")]
+    real_click: Vec<String>,
+    /// Move the real mouse over the first match; fails like --real-click
+    #[arg(long, value_name = "CSS")]
+    hover: Vec<String>,
+    /// Choose one option of a <select> by its value, or else by its label: CSS=VALUE
+    #[arg(long, value_name = "CSS=VALUE")]
+    select: Vec<String>,
+    /// Answer for JavaScript dialogs that open during the call [default: dismiss]
+    #[arg(long, value_parser = ["accept", "dismiss"])]
+    dialog: Option<String>,
+    /// Fill the first matching field: CSS=TEXT
+    #[arg(long)]
+    fill: Vec<String>,
+    /// Press a key on the focused element
+    #[arg(long)]
+    press: Vec<String>,
+    /// Drag the first match of FROM onto the first match of TO (repeatable, in order)
+    #[arg(long, num_args = 2, value_names = ["FROM", "TO"])]
+    drag: Vec<String>,
+    /// Accessibility tree of the page, or of the first match with --a11y=CSS (`=` required)
+    #[arg(long, value_name = "CSS", num_args = 0..=1, require_equals = true, default_missing_value = "")]
+    a11y: Option<String>,
+    /// Report the page's network requests
+    #[arg(long)]
+    network: bool,
+    /// Viewport WIDTHxHEIGHT
+    #[arg(long, default_value = "1280x900")]
+    size: String,
+    /// prefers-color-scheme: light or dark
+    #[arg(long)]
+    theme: Option<String>,
+    /// Extra milliseconds to wait before reading
+    #[arg(long, default_value_t = 0)]
+    wait: u64,
+    /// Wait until a CSS selector matches (after the clicks)
+    #[arg(long)]
+    wait_for: Option<String>,
+    /// Seconds before the browser is killed
+    #[arg(long, default_value_t = 30)]
+    timeout: u64,
+}
+
+#[derive(Args)]
+struct FindArgs {
+    /// Regular expression (with -F: exact text); a|b finds either
+    #[arg(required_unless_present = "pattern_flag")]
+    pattern: Option<String>,
+    /// Files, directories or globs (default: everything here)
+    paths: Vec<PathBuf>,
+    /// rg/grep habit: `-e PATTERN`; every positional is then a path.
+    #[arg(short = 'e', long = "pattern", hide = true, allow_hyphen_values = true)]
+    pattern_flag: Option<String>,
+    /// rg/grep habit: line numbers are always shown.
+    #[arg(short = 'n', long = "line-number", hide = true)]
+    line_number: bool,
+    /// rg habit: `--path DIR`, same as a positional path.
+    #[arg(long = "path", hide = true)]
+    path_flag: Vec<PathBuf>,
+    /// Only paths or file names that match; with ! in front, all others (repeatable)
+    #[arg(long)]
+    glob: Vec<String>,
+    /// Only files of this type, such as ts, rust or py (repeatable)
+    #[arg(long = "type")]
+    types: Vec<String>,
+    /// Ignore upper and lower case
+    #[arg(short = 'i', long)]
+    ignore_case: bool,
+    /// Regular expression (the default)
+    #[arg(long, conflicts_with = "literal")]
+    regex: bool,
+    /// Exact text, no regular expression
+    #[arg(short = 'F', long)]
+    literal: bool,
+    /// Only the names of the files with matches
+    #[arg(long, conflicts_with = "count")]
+    files: bool,
+    /// Only the number of matching lines in each file
+    #[arg(long)]
+    count: bool,
+    /// Characters shown per matching line; long lines show a window around the match
+    #[arg(long, default_value_t = search::LINE_CHARS)]
+    chars: usize,
+    /// Also show N lines (at most 20) before and after each match
+    #[arg(
+        short = 'C',
+        long,
+        value_name = "N",
+        default_value_t = 0,
+        value_parser = clap::value_parser!(u8).range(0..=20),
+        conflicts_with_all = ["files", "count"]
+    )]
+    context: u8,
+    /// Like --context, but only after each match
+    #[arg(
+        short = 'A',
+        long,
+        value_name = "N",
+        value_parser = clap::value_parser!(u8).range(0..=20),
+        conflicts_with_all = ["files", "count"]
+    )]
+    after_context: Option<u8>,
+    /// Like --context, but only before each match
+    #[arg(
+        short = 'B',
+        long,
+        value_name = "N",
+        value_parser = clap::value_parser!(u8).range(0..=20),
+        conflicts_with_all = ["files", "count"]
+    )]
+    before_context: Option<u8>,
+}
+
+#[derive(Args)]
+struct ShotArgs {
+    /// PNG file to inspect, or an http(s)/file URL to capture (needs --out)
+    #[arg(required_unless_present = "session")]
+    image: Option<PathBuf>,
+    /// Capture the current page in a named browser session
+    #[arg(long)]
+    session: Option<String>,
+    /// Capture: WIDTHxHEIGHT list, e.g. 1280x900,800x900 (a bare width keeps height 900)
+    #[arg(long, default_value = "1280x900")]
+    size: String,
+    /// Capture: prefers-color-scheme list, light and/or dark (default: browser default)
+    #[arg(long)]
+    theme: Option<String>,
+    /// Capture only the first element matching this CSS selector
+    #[arg(long)]
+    selector: Option<String>,
+    /// Capture: extra milliseconds to wait after load
+    #[arg(long, default_value_t = 0)]
+    wait: u64,
+    /// Capture: wait until a CSS selector matches
+    #[arg(long)]
+    wait_for: Option<String>,
+    /// Capture the whole scrollable page
+    #[arg(long)]
+    full_page: bool,
+    /// Capture with prefers-reduced-motion: reduce
+    #[arg(long)]
+    reduced_motion: bool,
+    /// Capture: seconds before the browser is killed
+    #[arg(long, default_value_t = 30)]
+    timeout: u64,
+    /// Compare with this PNG
+    #[arg(long, conflicts_with = "crop")]
+    compare: Option<PathBuf>,
+    /// Area that --compare ignores, in pixels: left, top, width, height (repeatable)
+    // `requires` alone would allow --crop, which conflicts with --compare.
+    #[arg(
+        long,
+        value_name = "X,Y,W,H",
+        requires = "compare",
+        conflicts_with = "crop"
+    )]
+    ignore: Vec<String>,
+    /// x,y,width,height in pixels (not x1,y1,x2,y2), e.g. 560,400,120,36
+    #[arg(long)]
+    crop: Option<String>,
+    /// Where --crop writes, or where --compare writes the diff image
+    #[arg(long)]
+    out: Option<PathBuf>,
+    /// Per-channel difference ignored by --compare (0-255)
+    #[arg(long, default_value_t = 8)]
+    tolerance: u8,
+}
+
 impl Command {
     fn name(&self) -> &'static str {
         match self {
             Self::Diff { .. } => "diff",
             Self::Json { .. } => "json",
-            Self::Page { .. } => "page",
+            Self::Page(_) => "page",
             Self::SessionWatch { .. } => "session-watch",
             Self::Port { .. } => "port",
             Self::Serve { .. } => "serve",
@@ -525,14 +628,28 @@ impl Command {
             Self::Mv { .. } => "mv",
             Self::Ask { .. } => "ask",
             Self::Replace { .. } => "replace",
-            Self::Find { .. } => "find",
+            Self::Find(..) => "find",
             Self::Read { .. } => "read",
             Self::Init => "init",
             Self::Stats { .. } => "stats",
             Self::Sql { .. } => "sql",
-            Self::Shot { .. } => "shot",
+            Self::Shot(..) => "shot",
         }
     }
+}
+
+/// Whether `text` has the form of an option, such as `-x`, `--name` or `--name=value`. Text
+/// such as `- item`, `-1`, `->` and `---` has not.
+fn looks_like_option(text: &str) -> bool {
+    let Some(name) = text.strip_prefix('-') else {
+        return false;
+    };
+    let name = name.strip_prefix('-').unwrap_or(name);
+    let name = name.split_once('=').map_or(name, |(name, _)| name);
+    name.starts_with(|c: char| c.is_ascii_alphabetic())
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
 }
 
 const SCAN_DEADLINE: Duration = Duration::from_secs(2);
@@ -553,6 +670,17 @@ fn run(
     run_output: &mut Option<stats::RunOutput>,
 ) -> Result<Body> {
     let budget = opts.budget;
+    // `main` puts a config warning above the output of a command, within the same budget.
+    let command_budget = if config.warning.is_empty() {
+        budget
+    } else {
+        let prefix = format!("{}\n", config.warning);
+        budget.saturating_sub(if cli.json {
+            output::json_chars(&prefix)
+        } else {
+            prefix.chars().count()
+        })
+    };
     if cli.page.is_some() {
         // Refused before `ask` and `mv` do anything.
         match cli.command {
@@ -617,11 +745,11 @@ fn run(
             query.as_deref(),
             *keys,
             set,
-            delete.as_deref(),
+            delete,
             missing_in.as_deref(),
         )
         .map(Body::text),
-        Command::Page {
+        Command::Page(PageArgs {
             url,
             session,
             close,
@@ -648,7 +776,7 @@ fn run(
             close_tab,
             a11y,
             network,
-        } => {
+        }) => {
             if let Some(name) = session {
                 session::check_name(name)?;
             }
@@ -728,16 +856,39 @@ fn run(
                 return checks::run(config, names, &options, run_output).map(Body::text);
             }
             let command = config.check(names.first().map_or("changed", String::as_str))?;
-            process::run(command, *timeout, *grace, budget, cli.all, run_output).map(Body::text)
+            process::run(
+                command,
+                *timeout,
+                *grace,
+                command_budget,
+                cli.all,
+                run_output,
+            )
+            .map(Body::text)
         }
         Command::Run {
             command,
             timeout,
             grace,
-        } => process::run(command, *timeout, *grace, budget, cli.all, run_output).map(Body::text),
+        } => process::run(
+            command,
+            *timeout,
+            *grace,
+            command_budget,
+            cli.all,
+            run_output,
+        )
+        .map(Body::text),
         Command::Edit { file } => {
             let plan = if let Some(path) = file {
-                std::fs::read_to_string(path)?
+                std::fs::read_to_string(path).map_err(|e| {
+                    let place = if path.exists() {
+                        String::new()
+                    } else {
+                        files::looked_in(path)
+                    };
+                    failed(format!("--file {}: {e}{place}", path.display()))
+                })?
             } else {
                 let mut plan = String::new();
                 std::io::stdin().read_to_string(&mut plan)?;
@@ -758,8 +909,28 @@ fn run(
             regex,
             apply,
             max,
-        } => search::replace(pattern, replacement, paths, *regex, *apply, *max),
-        Command::Find {
+        } => {
+            // A mistyped option must not be taken as text. After `--`, everything is text.
+            let after = std::env::args_os()
+                .skip_while(|arg| arg != "--")
+                .skip(1)
+                .count();
+            let before = (2 + paths.len()).saturating_sub(after);
+            let option = [pattern, replacement]
+                .into_iter()
+                .take(before)
+                .find(|text| looks_like_option(text));
+            if let Some(text) = option {
+                return Err(Error {
+                    reason: Some("usage_unknown_flag"),
+                    ..input(format!(
+                        "unexpected option {text:?}; if it is text, put -- before PATTERN and the options before that"
+                    ))
+                });
+            }
+            search::replace(pattern, replacement, paths, *regex, *apply, *max)
+        }
+        Command::Find(FindArgs {
             pattern,
             paths,
             pattern_flag,
@@ -772,8 +943,10 @@ fn run(
             count,
             chars,
             context,
+            after_context,
+            before_context,
             ..
-        } => {
+        }) => {
             let (pattern, mut paths) = match pattern_flag {
                 Some(flag) => {
                     let mut all: Vec<PathBuf> = pattern.iter().map(PathBuf::from).collect();
@@ -793,7 +966,8 @@ fn run(
                 files: *files,
                 count: *count,
                 chars: *chars,
-                context: usize::from(*context),
+                before: usize::from(before_context.unwrap_or(*context)),
+                after: usize::from(after_context.unwrap_or(*context)),
                 strict: false,
                 deadline: (!cli.all).then(scan_deadline),
             })
@@ -825,7 +999,7 @@ fn run(
             query,
             schema,
         } => sql::run(database, query.as_deref(), *schema).map(Body::text),
-        Command::Shot {
+        Command::Shot(ShotArgs {
             image,
             session,
             size,
@@ -841,7 +1015,7 @@ fn run(
             crop,
             out,
             tolerance,
-        } if session.is_some()
+        }) if session.is_some()
             || image
                 .as_ref()
                 .is_some_and(|image| capture::is_url(&image.to_string_lossy())) =>
@@ -890,7 +1064,7 @@ fn run(
             }
             .map(Body::text)
         }
-        Command::Shot {
+        Command::Shot(ShotArgs {
             image,
             compare,
             ignore,
@@ -898,7 +1072,7 @@ fn run(
             out,
             tolerance,
             ..
-        } => shot::run(
+        }) => shot::run(
             image
                 .as_deref()
                 .ok_or_else(|| input("shot needs an image"))?,
@@ -935,7 +1109,12 @@ fn main() {
                     args.iter()
                         .find_map(|arg| arg.strip_prefix("--budget=").and_then(|s| s.parse().ok()))
                 })
-                .unwrap_or(config.budget);
+                // Examples come last in the help, so it is only cut on request.
+                .unwrap_or(if error.use_stderr() {
+                    config.budget
+                } else {
+                    usize::MAX
+                });
             let rendered = paging::render_plain(&error.to_string(), budget, json);
             output::print(&rendered.text, code);
             if error.use_stderr() {
@@ -982,7 +1161,10 @@ fn main() {
     let result = loaded.and_then(|c| {
         let mut body = match run(&cli, &c, &opts, &mut run_output) {
             Ok(body) if body.text.is_empty() => match &cli.command {
-                Command::Find { .. } => Body::text("no matches"),
+                Command::Find(_) => Body {
+                    text: "no matches".into(),
+                    ..body
+                },
                 Command::Json {
                     missing_in: Some(_),
                     ..
@@ -1014,11 +1196,31 @@ fn main() {
     let (body, code, failed) = match result {
         Ok(body) => {
             // A partial `--unused-in` fails, so no script deletes keys that are in use.
-            let code = i32::from(match cli.command {
-                Command::Find { .. } => body.text.lines().last() == Some("no matches"),
-                Command::Json { .. } => body.partial.is_some(),
-                _ => false,
-            });
+            let code = match cli.command {
+                // Not the text: a config warning can be above it.
+                Command::Find(_)
+                    if body
+                        .partial
+                        .as_deref()
+                        .is_some_and(|note| note.contains(search::NOT_SEARCHED)) =>
+                {
+                    reason = Some("io");
+                    2
+                }
+                Command::Find(_) if body.total == Some(0) => {
+                    reason = Some(if body.partial.is_some() {
+                        "partial"
+                    } else {
+                        "no_matches"
+                    });
+                    1
+                }
+                Command::Json { .. } if body.partial.is_some() => {
+                    reason = Some("partial");
+                    1
+                }
+                _ => 0,
+            };
             (body, code, false)
         }
         Err(e) => {
@@ -1207,7 +1409,7 @@ mod tests {
             // Without `=` the selector is read as the URL, which `page` then refuses.
             (&["page", "--a11y", "main"], "", "main"),
         ] {
-            let Ok(Command::Page { a11y, url, .. }) = parse(args) else {
+            let Ok(Command::Page(PageArgs { a11y, url, .. })) = parse(args) else {
                 panic!("{args:?}");
             };
             assert_eq!(a11y.as_deref(), Some(value), "{args:?}");
@@ -1221,7 +1423,7 @@ mod tests {
 
     #[test]
     fn drag_takes_two_values_each_time() {
-        let Ok(Command::Page { drag, url, .. }) = parse(&[
+        let Ok(Command::Page(PageArgs { drag, url, .. })) = parse(&[
             "page",
             "--drag",
             "#a",
@@ -1285,6 +1487,42 @@ mod tests {
         }
         // How long to wait for the session can still be set.
         assert!(parse(&["page", "--session", "s", "--tabs", "--timeout", "5"]).is_ok());
+    }
+
+    #[test]
+    fn text_is_told_from_options() {
+        for option in ["-x", "-w4", "--aply", "--max-count", "--max=3"] {
+            assert!(looks_like_option(option), "{option}");
+        }
+        for text in [
+            "", "-", "--", "---", "- item", "-1", "->", "-x y", "a-b", "--> x",
+        ] {
+            assert!(!looks_like_option(text), "{text}");
+        }
+        let args = ["replace", "- old", "- new", "a.md", "--apply"];
+        assert!(matches!(
+            parse(&args),
+            Ok(Command::Replace { apply: true, regex: false, pattern, replacement, .. })
+                if pattern == "- old" && replacement == "- new"
+        ));
+        // Real options are still read before the text and after it.
+        for args in [
+            ["replace", "--apply", "a", "b", "--regex"],
+            ["replace", "a", "--regex", "b", "--apply"],
+        ] {
+            assert!(matches!(
+                parse(&args),
+                Ok(Command::Replace {
+                    apply: true,
+                    regex: true,
+                    ..
+                })
+            ));
+        }
+        assert_eq!(
+            parse(&["replace", "a", "b", "--aply"]).err(),
+            Some(ErrorKind::UnknownArgument)
+        );
     }
 
     #[test]

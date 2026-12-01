@@ -716,6 +716,11 @@ runtime.
 Run `bykit init` in a repository to add a starter `bykit.json` and the agent guidance
 block to existing `AGENTS.md` / `CLAUDE.md`.
 
+[skills/bykit](skills/bykit/SKILL.md) is a short skill that tells agents which command fits,
+how patches look and how to fix common errors. To use it in every project, copy that folder
+to the skill folder of your agent, for example `~/.claude/skills/` for Claude Code.
+`bykit --help` has the same guide to the commands.
+
 `page` and `shot URL` use an installed Edge, Chrome or Chromium (set `BYKIT_BROWSER`
 for another one); nothing is downloaded.
 
@@ -891,8 +896,10 @@ and directories are searched too, except `.git`; explicit files can be searched.
 Results are sorted/grouped by path with 1-based line numbers; text clips at 200
 Unicode characters. `--files` lists files, `--count` prints matching-line counts
 per file. `--glob` and `--type` can repeat. No matches prints `no matches` and exits 1.
-`-C N` shows the lines around a match as `  41- text`, with `  --` between separate groups;
-totals count only matches. `$` also matches before CRLF line ends. The search is line by
+`-C N` shows the lines around a match as `  41- text`, with `  --` between separate groups
+(`-B N`: only before it, `-A N`: only after it); totals count only matches. If only some of
+the given paths do not exist, the others are searched, the first line names the missing
+ones, and the call exits 2. `$` also matches before CRLF line ends. The search is line by
 line, so a pattern that needs a line break (`a\nb`, `[\n]`, `(?m)a$\s^b`, `a\b\n?b`) exits 2. Invalid
 UTF-8 is shown as `�`.
 
@@ -956,6 +963,7 @@ bykit json config.yaml --keys
 bykit json en.json --missing-in tr.json
 bykit json data.json --set 'a.b[0].c=true'
 bykit json data.json --delete 'a.b[1]'
+bykit json en.json --delete 'Copy link' --delete 'A whole sentence.'
 bykit json compose.yaml --set services.web.image=nginx:1.27   # comments and layout stay
 bykit json src/locales --set-each '{"de.json": {"Save": "Speichern"}, "fr.json": {"Save": "Enregistrer"}}'
 bykit json src/locales/en.json --unused-in src host
@@ -980,7 +988,7 @@ works) and parses right side as JSON, else string; parent must exist (where it c
 error suggests tested `--set`s that create every missing parent of the call, e.g.
 `--set 'a={}' --set 'a.b={}'` for `a.b.c=1`; they work pasted as is in bash, PowerShell 7 and Windows PowerShell 5.1),
 final object keys may be new, array index must exist. `--delete` removes existing
-key/element; array indices shift. Root mutation is rejected. Mutation/missing modes
+key/element; it can be repeated (in order, all or nothing), and array indices shift. Root mutation is rejected. Mutation/missing modes
 are mutually exclusive and cannot combine with query/keys. `--set-each` takes a
 directory and `{file: {rootKey: value}}` (or `-` for stdin): one call sets root keys in
 many files, all or nothing, each file keeping its own formatting; formats can be mixed.
@@ -1121,7 +1129,9 @@ such as `(top level only)` says so. The outline of any other file starts with
 `0 declarations`.
 A JS/TS default export without a name is listed as `default`, and a Rust raw name such as
 `r#type` as `type` (`--symbol` accepts both). Declarations can follow attributes or
-decorators on the same line.
+decorators on the same line. Rust container headers can put `where` or the
+opening brace on its own line. Use `B.method` to select a method of
+`impl a::B`. Macro calls inside a container are omitted from the outline.
 Text that looks like a declaration in a comment or a string over several lines is left out
 where the scan is sure, but not after JSX whose tags do not fit together, for example.
 `--symbol Class.method` selects a member (`Outer.Inner.method` or `a::X::f` when nested;
@@ -1148,7 +1158,7 @@ bykit init
 Finds the current Git repository root. Writes a starter `bykit.json` only when
 absent, detects npm/pnpm/yarn/bun and obvious check scripts, and appends SPEC's
 agent guidance to existing `AGENTS.md` and `CLAUDE.md`. It refreshes an unchanged
-copy of an earlier generated block, so run it again after upgrading from 0.3.0 or older. The
+copy of an earlier generated block, so run it again after upgrading from 0.3.1 or older. The
 text is the same on every machine: it mentions `ask` only for users who say it is set
 up. Existing configuration and customized guidance are preserved. Repeated runs make
 no changes.
@@ -1192,6 +1202,8 @@ print `N files in DIR` once and then file names only. JavaScript dialogs are dis
 listed by kind below the files. Errors: no browser found, cannot load URL, selector not
 found, timed out. If some files were already written, the error names them. Images and
 captures can have at most 268,435,456 pixels (16,384 × 16,384).
+Failed reservations for large PNG buffers report a file error. The PNG codec
+and operating system can still run out of memory independently.
 
 `shot --session NAME` uses the same kept browser as `page --session`: with a URL the tab
 navigates there first, without one it captures the page as it is (after the clicks and
@@ -1272,12 +1284,13 @@ this call's requests, failures first, without headers, cookies, bodies, userinfo
 or query values. A path that contains another URL with a login is hidden, also if that URL
 is percent-encoded, and so are path segments with well-known kinds of tokens, such as
 GitHub tokens and JWTs. Hosts, ordinary parameter names, and other path segments
-stay visible and can contain custom secrets. Redaction replaces inputs over 4 KiB
-in full with `(N characters, too long to redact)`. In `--console` text, browsers accept
-spaces and quotes in a URL's login, so
+stay visible and can contain custom secrets. With `--network`, recognizable tokens, including
+GitHub tokens and JWTs, are also hidden in titles, errors and `--console` text. Redaction
+replaces inputs over 4 KiB with `(N characters, too long to redact)`, but shows the start of a
+long console message if it can be cut safely. Browsers accept spaces and quotes in a URL's login,
+so in console text
 everything up to the last `@` that could end it becomes `http://…`, even if that also hides
-ordinary text. Content you request yourself with `--text`, `--html`, `--eval` or `--a11y` is not
-redacted.
+ordinary text. `--a11y` has its own password masking.
 
 `--session NAME` keeps one headless browser and its tabs running between calls, so
 follow-up calls skip the browser start and act on the page as it is, without a reload:

@@ -79,6 +79,9 @@ fn real_errors_of_each_family_get_a_reason() {
     fs::write(root.join("bad.json"), r#"{"a":"#).unwrap();
     fs::write(root.join("a.yaml"), "a: 1\n").unwrap();
     fs::write(root.join("notpng.png"), "x").unwrap();
+    fs::create_dir(root.join("src")).unwrap();
+    fs::write(root.join("src/.gitignore"), "junk\n![z-a].txt\n").unwrap();
+    fs::write(root.join("src/ok.txt"), "\"a\"\n").unwrap();
     create_db(&root.join("t.db"));
 
     let cases: &[(&[&str], &str)] = &[
@@ -86,6 +89,10 @@ fn real_errors_of_each_family_get_a_reason() {
         (&["sql", "missing.db", "SELECT 1"], "io"),
         (&["serve", "a.txt"], "io"),
         (&["find", "x", "no-such-dir"], "io"),
+        (&["find", "absent", "a.txt", "--all"], "no_matches"),
+        (&["find", "absent", "a.txt", "no-such-dir"], "io"),
+        (&["find", "absent", "src"], "partial"),
+        (&["json", "a.json", "--unused-in", "src"], "partial"),
         (&["json", "a.json", "a["], "path_syntax"),
         (&["find", "(", ".", "--regex"], "path_syntax"),
         (&["json", "a.json", "a.zz"], "not_found"),

@@ -235,9 +235,21 @@ and waiting for a port, URL or file (`wait`, not `sleep`).
 Use `bykit run -- CMD`; do not pipe checks into `tail`, `head` or `grep` (that can hide a failing exit code).
 Use `ask` for typed decisions only when the user says it is set up.
 Read-only scripts only when no bykit command fits; name the gap in your report.
-Output is paged: narrow by path first, then `--page N`; `--all` only when needed.";
-/// The rest of the block that 0.3.0 wrote after `BLOCK_START`. Neither an earlier block nor
+Output is short and paged, so it needs no pipe. Narrow `find` with paths, `--glob '!*.test.*'`
+or `--files`, then use `--page N`; `--all` only when needed.
+`bykit --help` shows which command fits; read `bykit edit --help` before your first patch.";
+/// The rest of the block that 0.3.1 wrote after `BLOCK_START`. Neither an earlier block nor
 /// the current one may contain the other, or `init` would not settle.
+const FIFTH_BLOCK: &str = "Edit with your own edit tool or `bykit edit`/`bykit replace`.
+Use bykit for searches with many results (`find`), big files (`read`), JSON and locale keys
+(`json`, `--has` checks keys across files), SQLite (`sql`), long command output (`run -- <cmd>`),
+long diffs (`diff`), PNGs (`shot`), moving files (`mv`, `--refs` lists mentions of the old path)
+and waiting for a port, URL or file (`wait`, not `sleep`).
+Use `bykit run -- CMD`; do not pipe checks into `tail`, `head` or `grep` (that can hide a failing exit code).
+Use `ask` for typed decisions only when the user says it is set up.
+Read-only scripts only when no bykit command fits; name the gap in your report.
+Output is paged: narrow by path first, then `--page N`; `--all` only when needed.";
+/// The same for 0.3.0.
 const FOURTH_BLOCK: &str = "Edit with your own edit tool or `bykit edit`/`bykit replace`.
 Use bykit for searches with many results (`find`), big files (`read`), JSON and locale keys
 (`json`, `--has` checks keys across files), SQLite (`sql`), long command output (`run -- <cmd>`),
@@ -312,6 +324,7 @@ pub fn init() -> Result<String> {
     let block = format!("{BLOCK_START}\n{BLOCK}");
     // Generated blocks of earlier versions; `init` refreshes them once.
     let previous_blocks = [
+        format!("{BLOCK_START}\n{FIFTH_BLOCK}"),
         format!("{BLOCK_START}\n{FOURTH_BLOCK}"),
         format!("{BLOCK_START}\n{THIRD_BLOCK}"),
         format!(
@@ -328,6 +341,8 @@ pub fn init() -> Result<String> {
     for name in ["AGENTS.md", "CLAUDE.md"] {
         let path = root.join(name);
         if path.is_file() {
+            // One of them can be a link to the other, and it stays one.
+            let path = fs::canonicalize(&path).unwrap_or(path);
             let mut doc = Document::load(&path)?;
             if let Some(previous) = previous_blocks
                 .iter()
@@ -356,7 +371,11 @@ pub fn init() -> Result<String> {
     } else {
         Ok(docs
             .keys()
-            .map(|p| format!("updated {}", crate::files::display(p)))
+            .map(|p| {
+                // A resolved path outside the current directory has this prefix on Windows.
+                let shown = crate::files::display(p);
+                format!("updated {}", shown.strip_prefix("//?/").unwrap_or(&shown))
+            })
             .collect::<Vec<_>>()
             .join("\n"))
     }

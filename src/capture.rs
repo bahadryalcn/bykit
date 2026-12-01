@@ -1235,8 +1235,10 @@ impl Tab {
     }
 
     /// Record console output from now on. A tab that was already open first repeats its
-    /// older messages.
+    /// older messages. A page can log very long text, and a message above the limit ends
+    /// the connection.
     pub(crate) fn watch_console(&mut self, console: page::Console) -> Result<()> {
+        self.allow_large_messages();
         self.browser.console = Some(console);
         self.call("Runtime.enable", json!({}))?;
         self.call("Log.enable", json!({}))?;
@@ -1261,10 +1263,10 @@ impl Tab {
         self.browser.network.as_ref()
     }
 
-    /// Accept replies of up to 128 MiB: the accessibility tree of a large page is more
+    /// Accept messages of up to 128 MiB: the accessibility tree of a large page is more
     /// than the default 16 MiB frame. This much is a tree of about 100,000 printed nodes,
     /// and reading it takes about 300 MiB of memory.
-    pub(crate) fn allow_large_replies(&mut self) {
+    pub(crate) fn allow_large_messages(&mut self) {
         self.browser.socket.set_config(|config| {
             config.max_message_size = Some(128 << 20);
             config.max_frame_size = Some(128 << 20);
@@ -1545,18 +1547,20 @@ fn screenshot(tab: &mut Tab, clip: Option<[f64; 4]>) -> Result<Vec<u8>> {
     let Some([x, y, width, height]) = clip else {
         return take(json!({"format": "png"}));
     };
-    // Before any part is taken, as each can need a lot of memory.
     let most = crate::shot::MAX_PIXELS;
-    if width * height > most as f64 {
-        return Err(page::because(
+    let too_large = |width: f64, height: f64| {
+        page::because(
             "refused",
             failed(format!(
-                "a capture of {}×{} px is too large (at most {most} pixels): \
-                 capture a smaller part with --selector",
-                width.ceil(),
-                height.ceil()
+                "a capture of {width}×{height} px is too large (at most {most} pixels): \
+                 capture a smaller part with --selector"
             )),
-        ));
+        )
+    };
+    // Before any part is taken, as each can need a lot of memory.
+    let (whole_width, whole_height) = (width.ceil(), height.ceil());
+    if whole_width * whole_height > most as f64 {
+        return Err(too_large(whole_width, whole_height));
     }
     let mut rows = Vec::new();
     for (y, height) in pieces(y, height) {
@@ -1570,10 +1574,17 @@ fn screenshot(tab: &mut Tab, clip: Option<[f64; 4]>) -> Result<Vec<u8>> {
         }
         rows.push(row);
     }
-    if rows.len() == 1 && rows[0].len() == 1 {
-        return Ok(rows.remove(0).remove(0));
+    let png = if rows.len() == 1 && rows[0].len() == 1 {
+        rows.remove(0).remove(0)
+    } else {
+        crate::shot::join(rows)?
+    };
+    // The browser can round the size up further, and `shot` must be able to read its files.
+    let (width, height) = png_size(&png);
+    if u64::from(width) * u64::from(height) > most {
+        return Err(too_large(f64::from(width), f64::from(height)));
     }
-    crate::shot::join(rows)
+    Ok(png)
 }
 
 pub(crate) fn png_size(bytes: &[u8]) -> (u32, u32) {
@@ -2254,6 +2265,30 @@ pub(crate) mod tests {
         assert!(!sent);
     }
 
+    /// The message is more than the 16 MiB that a websocket frame may hold by default.
+    #[test]
+    fn a_very_long_console_message_keeps_the_connection() {
+        let timeout = Duration::from_secs(90);
+        let (mut tab, calls) = fake_tab(timeout, OnDialog::Leave, |call| {
+            let mut messages = Vec::new();
+            if call["method"] == "Runtime.enable" {
+                let args = json!([{"type": "string", "value": "x".repeat(17 << 20)}]);
+                let params = json!({"type": "log", "args": args});
+                messages.push(json!({"method": "Runtime.consoleAPICalled", "params": params}));
+            }
+            messages.push(result(call, json!({})));
+            messages
+        });
+        let console = page::Console::new(None, false);
+        tab.watch_console(console).unwrap();
+        let lines = tab.console().unwrap().lines();
+        assert_eq!(lines[0], "--- console: 1 ---");
+        let line = &lines[1];
+        assert!(line.starts_with("log: xxx") && line.ends_with("x…"));
+        let calls = all_calls(tab, calls);
+        assert_eq!(methods(&calls), ["Runtime.enable", "Log.enable"]);
+    }
+
     #[test]
     fn very_long_times_do_not_overflow() {
         let now = Instant::now();
@@ -2439,6 +2474,34 @@ pub(crate) mod tests {
         assert_eq!((error.code, error.reason), (1, Some("refused")));
         drop(tab);
         assert!(calls.join().unwrap().is_empty());
+    }
+
+    #[test]
+    fn rounding_cannot_make_a_capture_too_large() {
+        let refused = |error: Error| {
+            assert_eq!(
+                error.message,
+                "a capture of 16385×16384 px is too large (at most 268435456 pixels): \
+                 capture a smaller part with --selector"
+            );
+            assert_eq!((error.code, error.reason), (1, Some("refused")));
+        };
+        let timeout = Duration::from_secs(20);
+        // The size itself is just below the limit.
+        let (mut tab, calls) = fake_tab(timeout, OnDialog::Leave, |_| Vec::new());
+        refused(screenshot(&mut tab, Some([0.0, 0.0, 16384.001, 16383.999])).unwrap_err());
+        drop(tab);
+        assert!(calls.join().unwrap().is_empty());
+        // A browser that returns a larger image. Only the size in the header is read.
+        let mut png = vec![0u8; 24];
+        (png[18], png[19], png[22]) = (0x40, 1, 0x40);
+        let data = data_encoding::BASE64.encode(&png);
+        let (mut tab, calls) = fake_tab(timeout, OnDialog::Leave, move |call| {
+            vec![result(call, json!({ "data": data }))]
+        });
+        refused(screenshot(&mut tab, Some([0.0, 0.0, 10.0, 10.0])).unwrap_err());
+        drop(tab);
+        assert_eq!(calls.join().unwrap().len(), 1);
     }
 
     #[test]

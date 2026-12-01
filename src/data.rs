@@ -350,7 +350,13 @@ fn path_with(value: &Value, text: &str, dollar_key: bool) -> Result<Vec<Part>> {
     if value.as_object().is_some_and(|map| map.contains_key(text)) {
         return Ok(vec![Part::Key(text.to_owned())]);
     }
-    parts(text, dollar_key)
+    parts(text, dollar_key).map_err(|mut error| {
+        // A sentence is meant as a key, as in locale files.
+        if value.is_object() && text.contains(' ') {
+            error.message += "; no root key has exactly this name";
+        }
+        error
+    })
 }
 
 /// The changes that `--set` arguments make: each is `path=value`, or a JSON object whose
@@ -431,6 +437,11 @@ fn load(path: &Path) -> Result<(Document, Value, Format)> {
     let format = Format::of(path);
     let value = format.parse(&document.text)?;
     Ok((document, value, format))
+}
+
+/// The file to write: behind a link, the file it leads to, so that the link stays.
+fn target(path: &Path) -> PathBuf {
+    fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
 }
 
 /// `load` for a write; `name` is the file's name in errors. Unlike `load`, it says in the
@@ -893,10 +904,10 @@ pub fn run(
     query: Option<&str>,
     list_keys: bool,
     set: &[String],
-    delete: Option<&str>,
+    delete: &[String],
     missing: Option<&Path>,
 ) -> Result<String> {
-    let editing = !set.is_empty() || delete.is_some();
+    let editing = !set.is_empty() || !delete.is_empty();
     let name = crate::files::display(file);
     let (mut document, mut value, format) = if editing {
         load_for_edit(file, &name)?
@@ -917,7 +928,7 @@ pub fn run(
     if editing {
         // All mutations apply, or none.
         let mut mutations = assignments(&value, set)?;
-        if let Some(path) = delete {
+        for path in delete {
             mutations.push((path_in(&value, path)?, None));
         }
         let applied = apply(&mut document, &mut value, &mutations, format, &name);
@@ -929,7 +940,7 @@ pub fn run(
             error
         })?;
         if write {
-            commit(&BTreeMap::from([(file.to_path_buf(), document)]))?;
+            commit(&BTreeMap::from([(target(file), document)]))?;
         }
         return Ok(format!("updated {name}: {changes}"));
     }
@@ -1189,7 +1200,7 @@ pub fn set_each(dir: &Path, plan: &str) -> Result<String> {
         }
         let (_, write) = apply(&mut document, &mut value, &mutations, format, &name)?;
         if write {
-            documents.insert(path, document);
+            documents.insert(target(&path), document);
         }
     }
     if count == 0 {

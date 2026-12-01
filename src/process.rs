@@ -658,6 +658,26 @@ pub fn run(
     all: bool,
     run_output: &mut Option<RunOutput>,
 ) -> Result<String> {
+    run_with_format(
+        args,
+        timeout,
+        grace,
+        budget,
+        all,
+        crate::output::json_flag(),
+        run_output,
+    )
+}
+
+pub(crate) fn run_with_format(
+    args: &[String],
+    timeout: u64,
+    grace: Option<u64>,
+    budget: usize,
+    all: bool,
+    json: bool,
+    run_output: &mut Option<RunOutput>,
+) -> Result<String> {
     if let Some(seconds) = grace {
         if cfg!(windows) {
             return Err(input("--grace is supported only on Unix"));
@@ -704,7 +724,6 @@ pub fn run(
         }
         return finish(whole, &path, exit, timeout, run_output, SummaryKind::Plain);
     }
-    let json = crate::output::json_flag();
     let footer = command_footer(&path, &exit, timeout);
     let scanned = if is_gh_log_command(args) {
         Some(scan_log(&path, true)?)
@@ -910,13 +929,13 @@ pub fn run(
     ];
     const DROPPED: &str = "… more (see full log)\n";
     const LAST_LINES: &str = "… last lines:\n";
-    let mut limit =
+    let limit =
         budget.saturating_sub(path.to_string_lossy().len() + 180 + tail_text.chars().count());
-    if json {
-        let notices: String = notices.iter().flatten().copied().collect();
-        let end = format!("{DROPPED}{notices}{LAST_LINES}{tail_text}{footer}");
-        limit = limit.min(crate::output::json_room(&end, budget));
-    }
+    let notice_text: String = notices.iter().flatten().copied().collect();
+    let last_lines = if tail_text.is_empty() { "" } else { LAST_LINES };
+    let end = format!("{DROPPED}{notice_text}{last_lines}{tail_text}{footer}");
+    let room = crate::output::command_room(&end, budget, json);
+    let limit = limit.min(room);
     // What a line and its line break need in the output.
     let size = |line: &str| {
         if json {
@@ -966,9 +985,10 @@ pub fn run(
                 .filter(|(index, _)| !chosen.contains_key(index))
                 .map(|(index, line)| (*index, line_of(block, *index, line)))
                 .collect();
+            lines.sort_unstable_by_key(|(index, _)| *index);
             let cost = |lines: &[(At, String)]| -> usize {
                 let mut cost = heading_cost + lines.iter().map(|(_, l)| size(l)).sum::<usize>();
-                if json && !lines.is_empty() {
+                if !lines.is_empty() {
                     // Each run of lines adds at most one gap.
                     let apart = |pair: &&[(At, String)]| pair[0].0 .0.abs_diff(pair[1].0 .0) > 1;
                     cost += (1 + lines.windows(2).filter(apart).count()) * size("…");
@@ -1416,11 +1436,44 @@ struct LineScan<'a> {
     seen: std::collections::HashSet<u64>,
     /// The end of a state that is not complete yet.
     waiting: String,
+    pending: Vec<Entry>,
     state: StateScan,
 }
 
 #[derive(Default)]
+enum PassSuffix {
+    #[default]
+    None,
+    Dot,
+    TwoDots,
+    Dots,
+    Space,
+    O,
+    Ok,
+}
+
+impl PassSuffix {
+    fn push(&mut self, text: &str) {
+        use PassSuffix::*;
+        for ch in text.chars() {
+            *self = match (&*self, ch) {
+                (Dot, '.') => TwoDots,
+                (TwoDots | Dots, '.') => Dots,
+                (_, '.') => Dot,
+                (Dots | Space, 'o') => O,
+                (O, 'k') => Ok,
+                (Dots | Space, ch) if ch.is_whitespace() => Space,
+                (Ok, ch) if ch.is_whitespace() => Ok,
+                _ => None,
+            };
+        }
+    }
+}
+
+#[derive(Default)]
 struct StateScan {
+    suffix: PassSuffix,
+    test_line: bool,
     /// The text to check is not the start of the state.
     cut: bool,
     /// No text in this state is a hit.
@@ -1442,6 +1495,7 @@ impl<'a> LineScan<'a> {
             shown: shown.split('\r'),
             seen: std::collections::HashSet::new(),
             waiting: String::new(),
+            pending: Vec::new(),
             state: StateScan::default(),
         }
     }
@@ -1459,11 +1513,24 @@ impl<'a> LineScan<'a> {
             return hits;
         }
         self.waiting.push_str(rest);
+        if self.state.test_line {
+            self.state.suffix.push(rest);
+        }
         if self.waiting.len() >= LINE_PART {
             let mut text = std::mem::take(&mut self.waiting);
+            if !self.state.cut && text.trim_start().starts_with("test ") {
+                self.state.test_line = true;
+                self.state.suffix.push(&text);
+            }
             // So the end of this part never matches as the end of the state.
             text.push('…');
-            self.check(&text, false, &mut hits);
+            if self.state.test_line {
+                let mut pending = std::mem::take(&mut self.pending);
+                self.check(&text, false, &mut pending);
+                self.pending = pending;
+            } else {
+                self.check(&text, false, &mut hits);
+            }
             text.pop();
             let state = &mut self.state;
             state.cut = true;
@@ -1482,9 +1549,18 @@ impl<'a> LineScan<'a> {
         if self.waiting.is_empty() && !self.state.cut {
             self.check(end, true, hits);
         } else {
-            self.waiting.push_str(end);
-            let text = std::mem::take(&mut self.waiting);
-            self.check(&text, true, hits);
+            if self.state.test_line {
+                self.state.suffix.push(end);
+            }
+            if !matches!(self.state.suffix, PassSuffix::Ok) {
+                self.waiting.push_str(end);
+                let text = std::mem::take(&mut self.waiting);
+                hits.append(&mut self.pending);
+                self.check(&text, true, hits);
+            } else {
+                self.waiting.clear();
+                self.pending.clear();
+            }
         }
         self.state = StateScan::default();
     }
@@ -1814,6 +1890,27 @@ mod tests {
         hits.into_iter()
             .map(|hit| (hit.tier.unwrap(), hit.text, hit.later))
             .collect()
+    }
+
+    #[test]
+    fn long_passing_states_discard_only_their_own_hits() {
+        let long = format!(
+            "test error TS7: {}...{}ok{}",
+            "x".repeat(LINE_PART),
+            " ".repeat(LINE_PART),
+            " ".repeat(LINE_PART)
+        );
+        assert!(read_hits(long.as_bytes(), false).is_empty());
+        let failed = format!("{long}\rerror TS8: real failure");
+        let hits = read_hits(failed.as_bytes(), false);
+        assert_eq!(hits.len(), 1);
+        assert!(hits[0].1.contains("real failure"));
+        let explicit = format!("##[error]{long}");
+        assert!(!read_hits(explicit.as_bytes(), true).is_empty());
+        let diagnostic = format!("error TS7: {long}");
+        assert!(!read_hits(diagnostic.as_bytes(), false).is_empty());
+        let failed = format!("{long} FAILED");
+        assert!(!read_hits(failed.as_bytes(), false).is_empty());
     }
 
     #[test]

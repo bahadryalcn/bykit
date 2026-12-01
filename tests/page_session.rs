@@ -3,12 +3,13 @@
 //! what it starts, also when it fails (`Guard`).
 use std::{
     fs,
+    io::{Read, Seek},
     path::{Path, PathBuf},
-    process::{Command, Stdio},
+    process::{Child, Command, Output, Stdio},
     sync::mpsc,
     time::{Duration, Instant},
 };
-use tempfile::{tempdir, TempDir};
+use tempfile::{tempdir, tempfile, TempDir};
 
 const PAGE: &str = r#"<!doctype html><meta charset=utf-8><title>Session fixture</title>
 <button id=go onclick="window.hits=(window.hits||0)+1;console.log('hit',window.hits)">go</button>
@@ -26,24 +27,80 @@ fn bykit(state: &Path) -> Command {
     command
 }
 
-/// Run to completion with piped stdout/stderr; panics if the pipes are not closed (and the
-/// process has not exited) within `limit`, which is what an inherited pipe would cause.
-fn run_piped(mut command: Command, limit: Duration) -> (i32, String, Duration) {
-    let start = Instant::now();
-    let child = command
+/// Whether `child` ends within `seconds`.
+fn ends_within(child: &mut Child, seconds: u64) -> bool {
+    let limit = Instant::now() + Duration::from_secs(seconds);
+    while matches!(child.try_wait(), Ok(None)) {
+        if Instant::now() >= limit {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    true
+}
+
+/// Run a program without output, and kill it if it does not end within `seconds`. Never
+/// panics.
+fn run_quietly(command: &mut Command, seconds: u64) {
+    command
         .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    if let Ok(mut child) = command.spawn() {
+        if !ends_within(&mut child, seconds) {
+            let _ = child.kill();
+            ends_within(&mut child, 5);
+        }
+    }
+}
+
+/// Stop a process that did not end in time, and its children. Never panics.
+fn stop(pid: u32) {
+    let pid = pid.to_string();
+    if cfg!(windows) {
+        run_quietly(
+            Command::new("taskkill").args(["/T", "/F", "/PID", &pid]),
+            10,
+        );
+    } else {
+        // The children first: without their parent they cannot be found.
+        run_quietly(Command::new("pkill").args(["-9", "-P", &pid]), 10);
+        run_quietly(Command::new("kill").args(["-9", &pid]), 10);
+    }
+}
+
+/// The output of a program, or `None` if it did not end within `seconds` and was stopped.
+/// It goes to files, not to pipes: a process that was left running could hold a pipe open,
+/// and its reader would never end.
+fn output_within(command: &mut Command, seconds: u64) -> Option<Output> {
+    let (mut out, mut err) = (tempfile().unwrap(), tempfile().unwrap());
+    let mut child = command
+        .stdin(Stdio::null())
+        .stdout(out.try_clone().unwrap())
+        .stderr(err.try_clone().unwrap())
         .spawn()
         .unwrap();
-    let (send, receive) = mpsc::channel();
-    std::thread::spawn(move || {
-        let _ = send.send(child.wait_with_output());
+    if !ends_within(&mut child, seconds) {
+        stop(child.id());
+        ends_within(&mut child, 5);
+        return None;
+    }
+    let status = child.wait().unwrap();
+    let [stdout, stderr] = [&mut out, &mut err].map(|file| {
+        let mut bytes = Vec::new();
+        file.rewind().unwrap();
+        file.read_to_end(&mut bytes).unwrap();
+        bytes
     });
-    let output = receive
-        .recv_timeout(limit)
-        .unwrap_or_else(|_| panic!("bykit output still open after {limit:?}"))
-        .unwrap();
+    Some(Output {
+        status,
+        stdout,
+        stderr,
+    })
+}
+
+/// Exit code, stdout followed by stderr, and how long it took.
+fn result(output: Output, start: Instant) -> (i32, String, Duration) {
     (
         output.status.code().unwrap_or(-1),
         format!(
@@ -55,11 +112,79 @@ fn run_piped(mut command: Command, limit: Duration) -> (i32, String, Duration) {
     )
 }
 
+/// Run a call that must end within a minute.
+fn run_to_end(mut command: Command) -> (i32, String, Duration) {
+    let start = Instant::now();
+    let output = output_within(&mut command, 60);
+    result(
+        output.unwrap_or_else(|| panic!("{command:?} did not end")),
+        start,
+    )
+}
+
+/// `run_to_end` with pipes, for calls that start a browser: the pipes must be closed within
+/// the time, too, which an inherited pipe would prevent. Then the call is stopped, and the
+/// readers end when `Guard` closes the browser.
+fn run_piped(mut command: Command) -> (i32, String, Duration) {
+    let start = Instant::now();
+    let mut child = command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let pipes: [Box<dyn Read + Send>; 2] = [
+        Box::new(child.stdout.take().unwrap()),
+        Box::new(child.stderr.take().unwrap()),
+    ];
+    let (send, receive) = mpsc::channel();
+    for (index, mut pipe) in pipes.into_iter().enumerate() {
+        let send = send.clone();
+        std::thread::spawn(move || {
+            let mut bytes = Vec::new();
+            let read = pipe.read_to_end(&mut bytes);
+            let _ = send.send((index, read.map(|_| bytes)));
+        });
+    }
+    let mut texts = [Vec::new(), Vec::new()];
+    let mut closed = 0;
+    while closed < texts.len() {
+        let left = Duration::from_secs(60).saturating_sub(start.elapsed());
+        let Ok((index, bytes)) = receive.recv_timeout(left) else {
+            break;
+        };
+        texts[index] = bytes.unwrap();
+        closed += 1;
+    }
+    // Only this thread waits for the child, so nothing else can get its id before that.
+    if closed < texts.len() || !ends_within(&mut child, 10) {
+        stop(child.id());
+        ends_within(&mut child, 5);
+        panic!("{command:?} did not end, or its output was still open");
+    }
+    let status = child.wait().unwrap();
+    let [stdout, stderr] = texts;
+    let output = Output {
+        status,
+        stdout,
+        stderr,
+    };
+    result(output, start)
+}
+
 fn run(state: &Path, args: &[&str]) -> (i32, String, Duration) {
+    run_with(state, args, run_to_end)
+}
+
+fn run_with(
+    state: &Path,
+    args: &[&str],
+    call: fn(Command) -> (i32, String, Duration),
+) -> (i32, String, Duration) {
     for attempt in 0..2 {
         let mut command = bykit(state);
         command.args(args);
-        let result = run_piped(command, Duration::from_secs(60));
+        let result = call(command);
         if attempt == 1 || !result.1.contains("browser DevTools handshake failed") {
             return result;
         }
@@ -148,7 +273,10 @@ impl Guard {
 
 impl Drop for Guard {
     fn drop(&mut self) {
-        let _ = self.page(&["--close"]);
+        // Not `page`: a panic here would hide the failure, or abort.
+        let mut command = bykit(&self.state());
+        command.args(["page", "--session", &self.name, "--close"]);
+        run_quietly(&mut command, 60);
     }
 }
 
@@ -304,20 +432,18 @@ fn key_events_have_codes_and_tab_moves_focus() {
 fn processes_with(needle: &Path) -> Vec<String> {
     let needle = needle.to_string_lossy().into_owned();
     let listing = if cfg!(windows) {
-        Command::new("powershell")
-            .args([
+        output_within(
+            Command::new("powershell").args([
                 "-NoProfile",
                 "-Command",
                 "Get-CimInstance Win32_Process | ForEach-Object { \"$($_.ProcessId) $($_.CommandLine)\" }",
-            ])
-            .output()
-            .unwrap()
+            ]),
+            120,
+        )
     } else {
-        Command::new("ps")
-            .args(["-eo", "pid=,args="])
-            .output()
-            .unwrap()
+        output_within(Command::new("ps").args(["-eo", "pid=,args="]), 60)
     };
+    let listing = listing.expect("the processes were not listed in time");
     String::from_utf8_lossy(&listing.stdout)
         .lines()
         .filter(|line| line.contains(&needle))
@@ -347,7 +473,9 @@ fn session_keeps_the_tab_between_calls_and_closes() {
     let guard = Guard::new("keep");
     let url = guard.url();
     // First call, as an agent would run it: piped output must reach EOF when bykit exits.
-    let (code, text, cold) = guard.page(&[&url, "--click", "#go", "--eval", "window.hits"]);
+    let args = ["page", "--session", &guard.name, &url];
+    let args = [&args[..], &["--click", "#go", "--eval", "window.hits"]].concat();
+    let (code, text, cold) = run_with(&guard.state(), &args, run_piped);
     assert_eq!(code, 0, "{text}");
     let mut lines = text.lines();
     let header = lines.next().unwrap();
@@ -430,6 +558,7 @@ fn stale_session_state_relaunches() {
     }
     let mut gone = gone.spawn().unwrap();
     let dead = gone.id();
+    assert!(ends_within(&mut gone, 60));
     gone.wait().unwrap();
     let write_state = |pid: u32| {
         fs::write(
@@ -485,7 +614,7 @@ fn idle_watcher_closes_the_browser() {
     command
         .env("BYKIT_SESSION_IDLE", "3")
         .args(["page", "--session", &guard.name, &url]);
-    let (code, text, _) = run_piped(command, Duration::from_secs(60));
+    let (code, text, _) = run_piped(command);
     assert_eq!(code, 0, "{text}");
     // A call within the idle limit keeps it open and restarts the clock.
     std::thread::sleep(Duration::from_secs(2));
@@ -588,7 +717,7 @@ fn a_lock_on_a_replaced_lock_file_is_taken_again() {
     old.lock().unwrap();
     let mut command = bykit(&guard.state());
     command.args(["page", "--session", &guard.name, "--text", "--timeout", "3"]);
-    let waiter = std::thread::spawn(move || run_piped(command, Duration::from_secs(60)));
+    let waiter = std::thread::spawn(move || run_to_end(command));
     std::thread::sleep(Duration::from_millis(800));
     // Someone replaces the lock file and holds the new one, then the old lock is released.
     fs::rename(&path, guard.session_dir().join("lock.old")).unwrap();
@@ -690,7 +819,7 @@ fn a_failed_call_refreshes_the_idle_clock() {
         "--timeout",
         "2",
     ]);
-    let call = std::thread::spawn(move || run_piped(command, Duration::from_secs(60)));
+    let call = std::thread::spawn(move || run_to_end(command));
     // After the call took the lock and touched the clock at its start.
     std::thread::sleep(Duration::from_millis(800));
     let lock = guard.session_dir().join("lock");
