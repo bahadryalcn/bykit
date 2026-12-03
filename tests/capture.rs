@@ -264,11 +264,14 @@ fn capture_selector_full_page_and_errors() {
             "--wait-for",
             "#never",
             "--timeout",
-            "3",
+            "12",
         ],
     );
     assert_eq!(code, 1);
-    assert!(text.contains("timed out after 3s"), "{text}");
+    assert!(
+        text.contains("timed out after 12s while waiting for #never"),
+        "{text}"
+    );
     let (code, text) = run(
         dir.path(),
         &[
