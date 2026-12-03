@@ -665,12 +665,15 @@ and waiting for a port, URL or file (`wait`, not `sleep`).
 Use `ask` for typed decisions only when the user says it is set up.
 Read-only scripts only when no bykit command fits; name the gap in your report.
 Output is paged: narrow by path first, then `--page N`; `--all` only when needed."#;
-    let line = "Use `bykit run -- CMD`; do not pipe checks into `tail`, `head` or `grep` (that can hide a failing exit code).\n";
+    let run_guidance =
+        "Start tests and builds with `bykit run -- CMD`. For more context, use `bykit find` or
+`bykit read --lines` on the saved `log:` path. Use `run --all` only for complete output.
+Piping into `tail`, `head` or `grep` can hide a failing exit code.\n";
     let end = "Output is short and paged, so it needs no pipe. Narrow `find` with paths, `--glob '!*.test.*'`
 or `--files`, then use `--page N`; `--all` only when needed.
 `bykit --help` shows which command fits; read `bykit edit --help` before your first patch.";
     let refreshed = released
-        .replace("Use `ask`", &format!("{line}Use `ask`"))
+        .replace("Use `ask`", &format!("{run_guidance}Use `ask`"))
         .replace(
             "Output is paged: narrow by path first, then `--page N`; `--all` only when needed.",
             end,
