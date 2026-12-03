@@ -28,6 +28,11 @@ PATTERN is a regular expression: `'a|b'` finds either, and `-F` searches for the
 Run these commands without `| head`, `| tail` or `| grep`. The output is already short, and a
 pipe hides the exit code. Narrow the query, or use `--page N`.
 
+For builds and tests, start with `bykit run -- CMD` or `bykit check NAME`.
+The summary includes a `log:` path. If you need more context, use
+`bykit find PATTERN LOG -C 3` or `bykit read LOG --lines A:B` on that saved file.
+Use `run --all` or `check --all` only when the task needs the complete output.
+
 ## Patches
 
 ```bash

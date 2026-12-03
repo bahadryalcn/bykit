@@ -457,7 +457,7 @@ changed. Idempotent.
 ### `bykit stats [--since 7d] [--json]`
 Reads the stats log (`%LOCALAPPDATA%/bykit/stats.jsonl` / `~/.local/state/bykit/`):
 per command count, total output chars, truncated chars saved, failures.
-Each log line: `{ts, cmd, cwdHash, exit, outChars, truncatedChars, ms, page, reason?, v?,
+Each log line: `{ts, cmd, cwdHash, exit, outChars, truncatedChars, ms, page, reason?, timeoutPhase?, v?,
 rawBytes?, summaryKind?}` — `page` is the requested page number, `"all"`, or null for
 commands that never page (`run`, `check`,
 `serve`, `wait`, `ask`, `mv` without `--refs`); `v` is the bykit version that wrote the line (absent before 0.2.6; such lines
@@ -465,6 +465,10 @@ still count). `reason` is present on nonzero exits and contains a short category
 `find` with no matches records `no_matches` (exit 1). An incomplete scan for `find` (exit 1)
 or `json --unused-in` records `partial`. Other errors are classified before any config warning
 is put above them. No file contents, paths, or arguments are logged.
+Browser timeouts in `page` and `shot` can include a fixed `timeoutPhase`
+(for example, `browser_connect`, `navigation`, `load`, `selector`, or `capture`).
+The summary counts phases separately under `timeout phases` (JSON: `timeoutPhases`).
+Older records still count toward `timeout` with no phase.
 A `run`/`check` command that ran and failed is `timeout` when bykit killed
 it at its deadline, otherwise `command_failed`; the command's output is never matched. Input
 errors of `run`/`check` themselves (empty command, unknown check, bad `--timeout`) are
@@ -472,7 +476,9 @@ classified like any other error. `edit`: `not_found`, `multiple_matches`, `schem
 `exists`, `changed`, `io` or `other`; of several failed edits, the first one counts. Other
 commands: `io`, `path_syntax`, `not_found`, `multiple_matches`,
 `read_only`, `sql_syntax`, `timeout`, `refused`, `usage`, `browser`, `network`, `script`, `git`,
-`data`, `config`, `command_failed` or `other`; argument errors and page-range errors carry `usage_unknown_flag`,
+`data`, `config`, `command_failed` or `other`. SQLite lock errors use `database_locked`.
+Port failures distinguish `port_lookup`, `port_stop_failed`, `port_still_in_use`, and
+`port_protected`. Argument errors and page-range errors carry `usage_unknown_flag`,
 `usage_missing_arg`, `usage_conflict`, `usage_bad_value`, `usage` or `page_range`. The text
 report appends the reasons per command, most frequent first: `(not_found 3 · schema 1)`; when
 the window holds more than one version, each line adds per-version failures oldest first,
@@ -488,7 +494,7 @@ in bykit's printed output, including its footer, the final newline and any JSON 
 The counts use different units and include different content, so subtracting them
 does not measure a saving. Counting characters in every raw log would require a
 read on paths that only use file metadata for the measurement. The fixed `summaryKind` values
-are `plain` (only the tail, or `--all`), `generic` (diagnostics selected by the general rules),
+are `plain` (only the tail), `full` (`--all`), `generic` (diagnostics selected by the general rules),
 `gh_logs`, `pytest`, `cargo_test`, `tsc`, `eslint`, `vitest`, `jest`, `go_test`,
 `npm_install`, `docker_build`, and `unavailable` (a size was known, but waiting for the
 command or processing its output failed). The runner name also covers its summary inside a script wrapper. Failures and
@@ -1318,6 +1324,8 @@ A missing table lists the database's tables (`; tables: a, b`, up to 12, `(+N mo
 missing column lists the columns of the tables named after FROM/JOIN, or `; see --schema`
 when none resolve. The write refusal reads `read-only: the statement could change the
 database (bykit sql never writes)`.
+- Waiting for a database lock uses the same five-second deadline as the statement.
+  If SQLite still reports a lock, the error suggests retrying after the other transaction finishes.
 - no query: `N tables and views`, then `name  R rows` (`1 row`) per table/view; a table
   too slow to count shows `rows not counted (too slow)` instead of failing the listing.
 - `--schema [table]`: CREATE statements, one per line in name and type order. A

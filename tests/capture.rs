@@ -341,6 +341,19 @@ fn one_shot_calls_leave_no_profile_and_no_browser() {
             &["page", &page, "--wait-for", "#never", "--timeout", "3"],
             1,
         ),
+        (
+            &[
+                "shot",
+                &page,
+                "--out",
+                "never.png",
+                "--wait-for",
+                "#never",
+                "--timeout",
+                "3",
+            ],
+            1,
+        ),
     ] {
         // Files, not pipes: a browser left running would hold a pipe open and hang the test.
         let errors = dir.path().join("errors.txt");
@@ -351,7 +364,7 @@ fn one_shot_calls_leave_no_profile_and_no_browser() {
             .env("XDG_STATE_HOME", dir.path().join("state"))
             .env("APPDATA", dir.path().join("config"))
             .env("XDG_CONFIG_HOME", dir.path().join("config"))
-            .env("BYKIT_STATS", "off")
+            .env_remove("BYKIT_STATS")
             .env("TEMP", &temp)
             .env("TMP", &temp)
             .env("TMPDIR", &temp)
@@ -369,6 +382,47 @@ fn one_shot_calls_leave_no_profile_and_no_browser() {
         let text = std::fs::read_to_string(&errors).unwrap_or_default();
         assert_eq!(status.code(), Some(want), "{args:?}: {text}");
         assert_eq!(profiles, [""; 0], "{args:?}");
+    }
+    let log = std::fs::read_to_string(dir.path().join("state/bykit/stats.jsonl")).unwrap();
+    assert!(!log.contains("#never"), "{log}");
+    assert!(!log.contains(&page), "{log}");
+    let records: Vec<serde_json::Value> = log
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert_eq!(records.len(), 5);
+    assert!(records[..3]
+        .iter()
+        .all(|entry| entry.get("timeoutPhase").is_none()));
+    for (entry, command) in records[3..].iter().zip(["page", "shot"]) {
+        assert_eq!(entry["cmd"], command);
+        assert_eq!(entry["reason"], "timeout");
+        assert_eq!(entry["timeoutPhase"], "selector");
+    }
+
+    let mut stats = Command::new(assert_cmd::cargo::cargo_bin!("bykit"));
+    stats
+        .current_dir(dir.path())
+        .env("LOCALAPPDATA", dir.path().join("state"))
+        .env("XDG_STATE_HOME", dir.path().join("state"))
+        .env("BYKIT_STATS", "off")
+        .arg("stats");
+    let report = output_within(&mut stats, 10).unwrap();
+    assert!(report.status.success());
+    let report = String::from_utf8(report.stdout).unwrap();
+    assert_eq!(
+        report.matches("timeout phases: selector 1").count(),
+        2,
+        "{report}"
+    );
+    let report = output_within(stats.arg("--json"), 10).unwrap();
+    assert!(report.status.success());
+    let envelope: serde_json::Value = serde_json::from_slice(&report.stdout).unwrap();
+    let totals: serde_json::Value =
+        serde_json::from_str(envelope["output"].as_str().unwrap()).unwrap();
+    for command in ["page", "shot"] {
+        assert_eq!(totals[command]["reasons"]["timeout"], 1);
+        assert_eq!(totals[command]["timeoutPhases"]["selector"], 1);
     }
     // Helpers that were just killed can be listed for a moment.
     let profiles = temp.join(".tmp").to_string_lossy().into_owned();

@@ -39,6 +39,9 @@ struct Entry {
     /// Why a call failed (see `reason`, or a caller-supplied category); absent on success.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     reason: Option<String>,
+    /// Fixed browser operation name, never a URL, selector or other argument.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    timeout_phase: Option<String>,
     /// The bykit version that wrote the record; absent on records from before 0.2.6.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     v: Option<String>,
@@ -63,6 +66,7 @@ fn read_summary_kind<'de, D: serde::Deserializer<'de>>(
 #[serde(rename_all = "snake_case")]
 pub enum SummaryKind {
     Plain,
+    Full,
     Generic,
     Unavailable,
     Pytest,
@@ -83,6 +87,7 @@ impl SummaryKind {
     fn name(self) -> &'static str {
         match self {
             Self::Plain => "plain",
+            Self::Full => "full",
             Self::Generic => "generic",
             Self::Unavailable => "unavailable",
             Self::Pytest => "pytest",
@@ -329,6 +334,7 @@ pub fn log(
     enabled: bool,
     page: Option<serde_json::Value>,
     reason: Option<&str>,
+    timeout_phase: Option<&str>,
     run_output: Option<RunOutput>,
 ) {
     if !enabled || opted_out() {
@@ -354,6 +360,7 @@ pub fn log(
             ms: elapsed.as_millis(),
             page,
             reason: reason.map(str::to_owned),
+            timeout_phase: timeout_phase.map(str::to_owned),
             v: Some(env!("CARGO_PKG_VERSION").into()),
             raw_bytes: run_output.map(|data| data.raw_bytes),
             summary_kind: run_output.map(|data| data.summary_kind),
@@ -378,6 +385,8 @@ struct Totals {
     failures: usize,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     reasons: BTreeMap<String, usize>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    timeout_phases: BTreeMap<String, usize>,
     /// Per writing version (`unversioned` for records without `v`).
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     versions: BTreeMap<String, VersionTotals>,
@@ -469,6 +478,9 @@ pub fn summary(since: Option<&str>, json: bool) -> Result<String> {
                 run.out_chars += entry.out_chars;
                 *run.kinds.entry(kind.name().into()).or_default() += 1;
             }
+            if let Some(phase) = entry.timeout_phase {
+                *total.timeout_phases.entry(phase).or_default() += 1;
+            }
             if let Some(reason) = entry.reason {
                 *total.reasons.entry(reason).or_default() += 1;
             }
@@ -507,6 +519,14 @@ pub fn summary(since: Option<&str>, json: bool) -> Result<String> {
                     .map(|(reason, count)| format!("{reason} {count}"))
                     .collect();
                 line.push_str(&format!(" ({})", parts.join(" · ")));
+            }
+            if !t.timeout_phases.is_empty() {
+                let phases: Vec<_> = t
+                    .timeout_phases
+                    .iter()
+                    .map(|(phase, count)| format!("{phase} {count}"))
+                    .collect();
+                line.push_str(&format!("; timeout phases: {}", phases.join(" · ")));
             }
             if mixed {
                 let mut versions: Vec<_> = t.versions.iter().collect();

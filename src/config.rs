@@ -232,6 +232,19 @@ Use bykit for searches with many results (`find`), big files (`read`), JSON and 
 (`json`, `--has` checks keys across files), SQLite (`sql`), long command output (`run -- <cmd>`),
 long diffs (`diff`), PNGs (`shot`), moving files (`mv`, `--refs` lists mentions of the old path)
 and waiting for a port, URL or file (`wait`, not `sleep`).
+Start tests and builds with `bykit run -- CMD`. For more context, use `bykit find` or
+`bykit read --lines` on the saved `log:` path. Use `run --all` only for complete output.
+Use `ask` for typed decisions only when the user says it is set up.
+Read-only scripts only when no bykit command fits; name the gap in your report.
+Output is short and paged, so it needs no pipe. Narrow `find` with paths, `--glob '!*.test.*'`
+or `--files`, then use `--page N`; `--all` only when needed.
+`bykit --help` shows which command fits; read `bykit edit --help` before your first patch.";
+/// The rest of the block that 0.3.2 wrote after `BLOCK_START`.
+const SIXTH_BLOCK: &str = "Edit with your own edit tool or `bykit edit`/`bykit replace`.
+Use bykit for searches with many results (`find`), big files (`read`), JSON and locale keys
+(`json`, `--has` checks keys across files), SQLite (`sql`), long command output (`run -- <cmd>`),
+long diffs (`diff`), PNGs (`shot`), moving files (`mv`, `--refs` lists mentions of the old path)
+and waiting for a port, URL or file (`wait`, not `sleep`).
 Use `bykit run -- CMD`; do not pipe checks into `tail`, `head` or `grep` (that can hide a failing exit code).
 Use `ask` for typed decisions only when the user says it is set up.
 Read-only scripts only when no bykit command fits; name the gap in your report.
@@ -324,6 +337,7 @@ pub fn init() -> Result<String> {
     let block = format!("{BLOCK_START}\n{BLOCK}");
     // Generated blocks of earlier versions; `init` refreshes them once.
     let previous_blocks = [
+        format!("{BLOCK_START}\n{SIXTH_BLOCK}"),
         format!("{BLOCK_START}\n{FIFTH_BLOCK}"),
         format!("{BLOCK_START}\n{FOURTH_BLOCK}"),
         format!("{BLOCK_START}\n{THIRD_BLOCK}"),

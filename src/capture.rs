@@ -342,7 +342,7 @@ impl OneShot {
                 )));
             }
             if Instant::now() >= deadline {
-                return Err(timed_out(timeout, "starting the browser"));
+                return Err(timed_out(timeout, "starting the browser").in_phase("browser_start"));
             }
             std::thread::sleep(Duration::from_millis(25));
         };
@@ -419,7 +419,7 @@ pub(crate) fn one_shot(
         .launch(&program, from_now(timeout), timeout)
         .and_then(|mut browser| {
             browser.on_dialog = on_dialog;
-            Tab::open(browser, timeout)
+            Tab::open(browser, timeout).map_err(|e| e.in_phase("tab_setup"))
         })
         .and_then(|mut tab| use_tab(&mut tab));
     report_leftovers(result, started.clean_up())
@@ -511,6 +511,10 @@ impl io::Read for Stream {
             }
             match self.tcp.read(buffer) {
                 Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+                // A blocking handshake uses the remaining deadline as its socket timeout.
+                Err(e) if self.connecting && e.kind() == io::ErrorKind::WouldBlock => {
+                    return Err(io::ErrorKind::TimedOut.into());
+                }
                 result => return result,
             }
         }
@@ -665,15 +669,24 @@ impl Browser {
         let left = deadline
             .saturating_duration_since(Instant::now())
             .max(Duration::from_millis(1));
-        let stream = TcpStream::connect_timeout(&address, left.min(Duration::from_secs(2)))?;
+        let stream = TcpStream::connect_timeout(&address, left.min(Duration::from_secs(2)))
+            .map_err(|e| connection_error(e.kind(), e.to_string()))?;
         stream.set_nodelay(true)?;
         let limit = deadline
             .min(from_now(Duration::from_secs(10)))
             .max(from_now(Duration::from_millis(1)));
         let mut stream = Stream::new(stream, limit);
         stream.connecting = true;
-        let (mut socket, _) = tungstenite::client(format!("ws://{host}/{path}"), stream)
-            .map_err(|e| failed(format!("browser DevTools handshake failed: {e}")))?;
+        let (mut socket, _) =
+            tungstenite::client(format!("ws://{host}/{path}"), stream).map_err(|e| {
+                let message = format!("browser DevTools handshake failed: {e}");
+                match e {
+                    tungstenite::HandshakeError::Failure(tungstenite::Error::Io(e)) => {
+                        connection_error(e.kind(), message)
+                    }
+                    _ => failed(message),
+                }
+            })?;
         let stream = socket.get_mut();
         stream.connecting = false;
         stream
@@ -1012,6 +1025,14 @@ fn call_failed(method: &str, error: &Value) -> Error {
     ))
 }
 
+fn connection_error(kind: io::ErrorKind, message: String) -> Error {
+    let error = failed(message);
+    if matches!(kind, io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock) {
+        return error.with_reason("timeout").in_phase("browser_connect");
+    }
+    error
+}
+
 pub(crate) fn timed_out(timeout: Duration, doing: &str) -> crate::Error {
     failed(format!(
         "timed out after {}s while {doing} (raise --timeout)",
@@ -1068,7 +1089,9 @@ impl Tab {
             browser.call(Some(&session), "Page.navigate", blank)?;
             let reloaded = "Inspector.targetReloadedAfterCrash";
             if browser.wait_event(reloaded, browser.deadline)?.is_none() {
-                return Err(timed_out(timeout, "recovering the crashed page"));
+                return Err(
+                    timed_out(timeout, "recovering the crashed page").in_phase("tab_recovery")
+                );
             }
         } else {
             enabled?;
@@ -1162,7 +1185,7 @@ impl Tab {
         self.browser.loading = true;
         let loaded = self.load_page(url);
         self.browser.loading = false;
-        loaded
+        loaded.map_err(|e| e.in_phase("load"))
     }
 
     fn load_page(&mut self, url: &str) -> Result<()> {
@@ -1205,6 +1228,11 @@ impl Tab {
     /// Drop earlier events, messages and requests, then start loading `url` (`shown` in
     /// errors).
     fn navigate(&mut self, url: &str, shown: &str) -> Result<Value> {
+        self.navigate_page(url, shown)
+            .map_err(|e| e.in_phase("navigation"))
+    }
+
+    fn navigate_page(&mut self, url: &str, shown: &str) -> Result<Value> {
         self.browser.events.clear();
         if let Some(console) = &mut self.browser.console {
             console.clear();
@@ -1481,7 +1509,7 @@ impl Tab {
         } else {
             self.browser.out_of_time(&doing)
         };
-        page::because("timeout", error)
+        error.with_reason("timeout").in_phase("selector")
     }
 
     /// Sleep `ms` (capped by the deadline) while draining events so the socket never backs up.
@@ -1652,18 +1680,22 @@ fn capture_files(
         fs::create_dir_all(parent)?;
     }
     for (index, (path, theme, (width, height))) in names.into_iter().enumerate() {
-        tab.emulate((width, height), theme, options.reduced_motion)?;
+        tab.emulate((width, height), theme, options.reduced_motion)
+            .map_err(|e| e.in_phase("tab_setup"))?;
         if let Some(url) = options.url.filter(|_| !session || index == 0) {
             tab.load(url)?;
         }
         if let Some(wait_for) = options.wait_for {
-            tab.wait_for(wait_for, "--wait-for")?;
+            tab.wait_for(wait_for, "--wait-for")
+                .map_err(|e| e.in_phase("selector"))?;
         }
-        tab.pause(options.wait_ms)?;
+        tab.pause(options.wait_ms).map_err(|e| e.in_phase("wait"))?;
         let mut clip = None;
         let mut boxed = None;
         if let Some(selector) = options.selector {
-            let Some([x, y, w, h]) = element_box(tab, selector)? else {
+            let Some([x, y, w, h]) =
+                element_box(tab, selector).map_err(|e| e.in_phase("selector"))?
+            else {
                 return Err(failed(format!(
                     "selector not found: {selector} (page: {})",
                     options.url.unwrap_or("current page")
@@ -1677,7 +1709,9 @@ fn capture_files(
             boxed = Some([x, y, w, h]);
             clip = boxed;
         } else if options.full_page {
-            let metrics = tab.call("Page.getLayoutMetrics", json!({}))?;
+            let metrics = tab
+                .call("Page.getLayoutMetrics", json!({}))
+                .map_err(|e| e.in_phase("capture"))?;
             let size = &metrics["cssContentSize"];
             let (w, h) = (
                 size["width"].as_f64().unwrap_or(width as f64).ceil(),
@@ -1685,7 +1719,7 @@ fn capture_files(
             );
             clip = Some([0.0, 0.0, w, h]);
         }
-        let bytes = screenshot(tab, clip)?;
+        let bytes = screenshot(tab, clip).map_err(|e| e.in_phase("capture"))?;
         files::atomic_shared(&path, &bytes)?
             .persist(&path)
             .map_err(|e| failed(format!("{}: {}", files::display(&path), e.error)))?;
@@ -1786,6 +1820,24 @@ pub(crate) mod tests {
     ) -> (Tab, JoinHandle<Vec<Value>>) {
         let (browser, calls) = fake_browser(timeout, on_dialog, answers);
         (tab(browser), calls)
+    }
+
+    #[test]
+    fn a_navigation_reply_and_a_load_event_have_distinct_timeout_phases() {
+        for (replied, phase) in [(false, "navigation"), (true, "load")] {
+            let (mut tab, calls) =
+                fake_tab(Duration::from_millis(300), OnDialog::Dismiss, move |call| {
+                    if replied {
+                        vec![json!({"id": call["id"], "result": {"loaderId": "new"}})]
+                    } else {
+                        Vec::new()
+                    }
+                });
+            let error = tab.load("https://example.invalid/private").unwrap_err();
+            assert_eq!(error.phase, Some(phase), "{}", error.message);
+            drop(tab);
+            assert_eq!(calls.join().unwrap()[0]["method"], "Page.navigate");
+        }
     }
 
     fn tab(browser: Browser) -> Tab {

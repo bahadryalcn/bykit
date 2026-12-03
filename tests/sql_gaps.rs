@@ -57,6 +57,43 @@ fn bykit(args: &[&str]) -> (i32, String) {
 }
 
 #[test]
+fn a_read_waits_for_a_transient_exclusive_lock() {
+    let dir = tempdir().unwrap();
+    let db = dir.path().join("locked.db");
+    let writer = Connection::open(&db);
+    writer.exec(
+        "CREATE TABLE notes (body TEXT);
+         BEGIN EXCLUSIVE;
+         INSERT INTO notes VALUES ('after commit');",
+    );
+    std::thread::scope(|scope| {
+        let reader =
+            scope.spawn(|| bykit(&["sql", db.to_str().unwrap(), "SELECT body FROM notes"]));
+        // Longer than the previous busy wait, including SQLite's lock retries.
+        std::thread::sleep(Duration::from_millis(3300));
+        writer.exec("COMMIT");
+        let (code, text) = reader.join().unwrap();
+        assert_eq!(code, 0, "{text}");
+        assert!(text.contains("after commit"), "{text}");
+    });
+}
+
+#[test]
+fn an_exclusive_lock_that_outlasts_the_deadline_has_a_retry_hint() {
+    let dir = tempdir().unwrap();
+    let db = dir.path().join("locked.db");
+    let writer = Connection::open(&db);
+    writer.exec("CREATE TABLE notes (body TEXT); BEGIN EXCLUSIVE;");
+    let (code, text) = bykit(&["sql", db.to_str().unwrap(), "SELECT body FROM notes"]);
+    assert_eq!(code, 1, "{text}");
+    assert!(text.contains("database is locked"), "{text}");
+    assert!(
+        text.contains("retry after the other transaction finishes"),
+        "{text}"
+    );
+}
+
+#[test]
 fn a_stored_blob_over_the_limit_can_be_measured_but_not_shown() {
     let dir = tempdir().unwrap();
     let db = dir.path().join("data.db");

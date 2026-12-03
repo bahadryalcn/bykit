@@ -178,6 +178,7 @@ pub fn run(
             message: text,
             code: first.code,
             reason: first.reason,
+            phase: None,
         }),
     }
 }

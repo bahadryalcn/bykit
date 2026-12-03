@@ -1032,6 +1032,7 @@ fn report(total: usize, errors: Vec<(String, crate::Error)>) -> crate::Error {
         message,
         code,
         reason: None,
+        phase: None,
     }
 }
 
@@ -1635,7 +1636,9 @@ fn first_line_hint(text: &str, first: &str, line_at: &dyn Fn(usize) -> usize) ->
             line_at(at),
             clip(candidate)
         ),
-        None => "; its first line is not in the file".into(),
+        None => {
+            "; its first line is not in the file; reread the file and copy the current text".into()
+        }
     }
 }
 

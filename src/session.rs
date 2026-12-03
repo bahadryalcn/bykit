@@ -160,7 +160,9 @@ impl Lock {
                     Ok(()) => break,
                     Err(TryLockError::WouldBlock) => {
                         if Instant::now() >= deadline {
-                            return Err(failed(format!("session {name} is busy")));
+                            return Err(failed(format!("session {name} is busy"))
+                                .with_reason("timeout")
+                                .in_phase("session_lock"));
                         }
                         std::thread::sleep(Duration::from_millis(25));
                     }
@@ -281,7 +283,9 @@ fn connect_live(
 
 fn probe_browser(endpoint: &str, deadline: Instant, timeout: Duration) -> Result<Browser> {
     let mut browser = Browser::connect(endpoint, deadline, timeout)?;
-    let version = browser.call(None, "Browser.getVersion", json!({}))?;
+    let version = browser
+        .call(None, "Browser.getVersion", json!({}))
+        .map_err(|e| e.in_phase("browser_connect"))?;
     if version.get("product").is_none() {
         return Err(failed("invalid Browser.getVersion reply"));
     }
@@ -328,7 +332,9 @@ impl Starting {
                 ));
             }
             if Instant::now() >= deadline {
-                return Err(capture::timed_out(timeout, "starting the browser"));
+                return Err(
+                    capture::timed_out(timeout, "starting the browser").in_phase("browser_start")
+                );
             }
             std::thread::sleep(Duration::from_millis(25));
         };
@@ -401,7 +407,9 @@ struct PageTarget {
 /// The open pages of a browser, in the browser's own order. Prerendered pages are not
 /// tabs yet.
 fn page_targets(browser: &mut Browser) -> Result<Vec<PageTarget>> {
-    let targets = browser.call(None, "Target.getTargets", json!({}))?;
+    let targets = browser
+        .call(None, "Target.getTargets", json!({}))
+        .map_err(|e| e.in_phase("tab_setup"))?;
     Ok(targets["targetInfos"]
         .as_array()
         .map(|all| {
@@ -419,7 +427,9 @@ fn page_targets(browser: &mut Browser) -> Result<Vec<PageTarget>> {
 }
 
 fn new_tab(browser: &mut Browser) -> Result<String> {
-    let created = browser.call(None, "Target.createTarget", json!({"url": "about:blank"}))?;
+    let created = browser
+        .call(None, "Target.createTarget", json!({"url": "about:blank"}))
+        .map_err(|e| e.in_phase("tab_setup"))?;
     Ok(created["targetId"].as_str().unwrap_or_default().to_owned())
 }
 
@@ -553,7 +563,8 @@ fn select_tab(
             // Too little time was left to tell whether a running browser answers: it and
             // its pages stay.
             if running == Some(true) && Instant::now() >= deadline {
-                return Err(capture::timed_out(timeout, "connecting to the session"));
+                return Err(capture::timed_out(timeout, "connecting to the session")
+                    .in_phase("browser_connect"));
             }
             // Stale: a recorded browser that still runs but does not answer is ours; stop it.
             if let Some(state) = &recorded.filter(|_| running == Some(true)) {
@@ -595,7 +606,9 @@ fn select_tab(
     let (target, origin) = selected;
     if pages > 1 || matches!(origin, Origin::New) {
         // Only the active tab is visible; input and screenshots hang on a hidden one.
-        browser.call(None, "Target.activateTarget", json!({"targetId": target}))?;
+        browser
+            .call(None, "Target.activateTarget", json!({"targetId": target}))
+            .map_err(|e| e.in_phase("tab_setup"))?;
     }
     browser.on_dialog = on_dialog;
     browser.unanswered = older && !matches!(origin, Origin::New);
@@ -603,11 +616,12 @@ fn select_tab(
         Some(tab) => format!("--close-tab {tab} closes the tab"),
         None => "--close ends the session".into(),
     });
-    let mut tab = Tab::attach(browser, &target, timeout, url.is_some())?;
+    let mut tab = Tab::attach(browser, &target, timeout, url.is_some())
+        .map_err(|e| e.in_phase("tab_setup"))?;
     if url.is_none() {
         let adopted = matches!(origin, Origin::Adopted);
         if let Err(e) = check_page(&mut tab, name, named, adopted) {
-            return Err(tab.finish_failed(e));
+            return Err(tab.finish_failed(e.in_phase("tab_setup")));
         }
     }
     use_tab(&mut tab, new, origin)
@@ -834,15 +848,16 @@ fn close_tab(name: &str, tab: &str, timeout: Duration) -> Result<String> {
             state.target = new_tab(browser)?;
             write_state(dir, state)?;
         }
-        browser.call(None, "Target.closeTarget", json!({"targetId": target}))?;
+        browser
+            .call(None, "Target.closeTarget", json!({"targetId": target}))
+            .map_err(|e| e.in_phase("tab_close"))?;
         let limit = browser.deadline.min(Instant::now() + CLOSE_TAB_GRACE);
         while is_open(&page_targets(browser)?, &target) {
             if Instant::now() >= limit {
                 // It stays recorded, so closing it can be tried again.
-                return Err(because(
-                    "timeout",
-                    failed(format!("tab {tab} of session {name} did not close")),
-                ));
+                return Err(failed(format!("tab {tab} of session {name} did not close"))
+                    .with_reason("timeout")
+                    .in_phase("tab_close"));
             }
             std::thread::sleep(Duration::from_millis(25));
         }

@@ -395,7 +395,10 @@ fn a_rename_can_change_only_the_letter_case() {
     let before = s.tree();
     let out = s.mv(&["Note.txt", "note.TXT", "--refs", "--page", "2"]);
     let out = text(&out);
-    assert!(out.contains("page 2 out of range (1 pages)"), "{out}");
+    assert!(
+        out.contains("page 2 out of range (1 page); use --page 1"),
+        "{out}"
+    );
     s.check_tree(&before, "");
     // The search needs the stored spelling, so a different one is refused up front.
     s.refuse(

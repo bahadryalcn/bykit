@@ -127,6 +127,12 @@ fn out_of_range_page_exits_2() {
     let mut args = base.to_vec();
     args.extend(["--page", "0"]);
     s.stderr(&args, 2);
+
+    assert_eq!(
+        s.stderr(&["read", "lines.txt", "--lines", "1:1", "--page", "2"], 2)
+            .trim(),
+        "error: page 2 out of range (1 page); use --page 1"
+    );
 }
 
 #[test]

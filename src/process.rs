@@ -722,7 +722,7 @@ pub(crate) fn run_with_format(
         if !whole.is_empty() && !whole.ends_with('\n') {
             whole.push('\n');
         }
-        return finish(whole, &path, exit, timeout, run_output, SummaryKind::Plain);
+        return finish(whole, &path, exit, timeout, run_output, SummaryKind::Full);
     }
     let footer = command_footer(&path, &exit, timeout);
     let scanned = if is_gh_log_command(args) {
@@ -1092,6 +1092,7 @@ fn finish(
             } else {
                 "command_failed"
             }),
+            phase: None,
         })
     }
 }

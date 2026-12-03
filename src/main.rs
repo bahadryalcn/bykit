@@ -40,12 +40,34 @@ struct Error {
     /// A stats category fixed by the code that failed; `None` lets `stats::reason` match
     /// the message text.
     reason: Option<&'static str>,
+    /// The browser operation in progress. Recorded only for timeouts.
+    phase: Option<&'static str>,
+}
+impl Error {
+    fn in_phase(mut self, phase: &'static str) -> Self {
+        self.phase.get_or_insert(phase);
+        self
+    }
+
+    fn with_reason(mut self, reason: &'static str) -> Self {
+        self.reason = Some(reason);
+        self
+    }
+
+    fn timeout_phase(&self) -> Option<&'static str> {
+        match self.reason {
+            Some("timeout") => self.phase,
+            None if self.message.starts_with("timed out after ") => self.phase,
+            _ => None,
+        }
+    }
 }
 fn input(message: impl Into<String>) -> Error {
     Error {
         message: message.into(),
         code: 2,
         reason: None,
+        phase: None,
     }
 }
 fn failed(message: impl Into<String>) -> Error {
@@ -53,6 +75,7 @@ fn failed(message: impl Into<String>) -> Error {
         message: message.into(),
         code: 1,
         reason: None,
+        phase: None,
     }
 }
 impl From<std::io::Error> for Error {
@@ -270,7 +293,7 @@ enum Command {
     },
     /// Run a command, saving full output to a log
     #[command(
-        after_help = "Examples:\n  bykit run -- npm test\n  bykit run --timeout 900 -- cargo test\n  bykit run -- bash -c 'npm run lint && npm test'   # shell syntax needs a shell\n\nShows the errors, the exit code of the command and the path of the full log. Do not add `| tail` or `| grep`: the output is already short, and a pipe hides the exit code."
+        after_help = "Examples:\n  bykit run -- npm test\n  bykit run --timeout 900 -- cargo test\n  bykit run -- bash -c 'npm run lint && npm test'   # shell syntax needs a shell\n\nShows the errors, the exit code of the command and a log: path. For more context, use bykit find or bykit read --lines on that saved log. Use --all when you need the whole output. A pipe such as | tail or | grep can hide the exit code."
     )]
     Run {
         /// Seconds before the command is stopped
@@ -1128,6 +1151,7 @@ fn main() {
                     None,
                     Some(parse_error_reason(error.kind())),
                     None,
+                    None,
                 );
             }
             std::process::exit(code);
@@ -1156,6 +1180,7 @@ fn main() {
         all: cli.all && (cli.json || !matches!(cli.command, Command::Ask { .. })),
     };
     let mut reason = None;
+    let mut timeout_phase = None;
     let mut failure_warning = String::new();
     let mut run_output = None;
     let result = loaded.and_then(|c| {
@@ -1225,6 +1250,7 @@ fn main() {
         }
         Err(e) => {
             reason = failure_reason(cli.command.name(), &e);
+            timeout_phase = e.timeout_phase();
             // A wait timeout lists the targets that are not ready; it is a result, not a crash.
             let bare =
                 command_output || (matches!(cli.command, Command::Wait { .. }) && e.code == 1);
@@ -1269,6 +1295,7 @@ fn main() {
                     page_log(&cli),
                     Some("page_range"),
                     None,
+                    None,
                 );
                 std::process::exit(2);
             }
@@ -1288,6 +1315,7 @@ fn main() {
         enabled,
         page_log(&cli),
         reason,
+        timeout_phase,
         run_output,
     );
     std::process::exit(code);
@@ -1295,6 +1323,9 @@ fn main() {
 
 // The category the failing code set, whatever the command; else one from the message text.
 fn failure_reason(command: &str, error: &Error) -> Option<&'static str> {
+    if error.timeout_phase().is_some() {
+        return Some("timeout");
+    }
     error
         .reason
         .or_else(|| stats::reason(command, &error.message))

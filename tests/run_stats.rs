@@ -113,7 +113,7 @@ fn run_records_raw_bytes_and_kind_on_every_exit() {
             "generic",
             &["--all"][..],
             7,
-            "plain",
+            "full",
             json!("command_failed"),
         ),
         ("pytest", &[][..], 1, "pytest", json!("command_failed")),

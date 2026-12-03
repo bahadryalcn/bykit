@@ -470,6 +470,7 @@ pub fn read(tab: &mut Tab, options: &Options, since: Option<f64>, suffix: &str) 
             Ok(sections.join("\n"))
         }
         Err(mut e) => {
+            e = e.in_phase("page_read");
             // Not repeating them can matter, for example for a form that was sent. The
             // first line stays the error, also for the statistics.
             if done > 0 {
@@ -517,38 +518,42 @@ fn read_sections(
     suffix: &str,
     done: &mut usize,
 ) -> Result<Vec<String>> {
-    tab.emulate(options.size, options.theme, false)?;
+    tab.emulate(options.size, options.theme, false)
+        .map_err(|e| e.in_phase("tab_setup"))?;
     if options.console {
-        tab.watch_console(Console::new(since, options.network))?;
+        tab.watch_console(Console::new(since, options.network))
+            .map_err(|e| e.in_phase("tab_setup"))?;
     }
     if options.network {
-        tab.watch_network()?;
+        tab.watch_network().map_err(|e| e.in_phase("tab_setup"))?;
     }
     if let Some(url) = options.url {
         tab.load(url)?;
     }
     for action in options.actions {
         match action {
-            Action::Click(selector) => click(tab, selector)?,
-            Action::ClickRole(role, name) => click_role::run(tab, role, name)?,
-            Action::RealClick(selector) => pointer::click(tab, selector)?,
-            Action::Hover(selector) => pointer::hover(tab, selector)?,
-            Action::Select(selector, option) => select(tab, selector, option)?,
-            Action::Fill(selector, value) => fill(tab, selector, value)?,
-            Action::Press(key) => press(tab, key)?,
-            Action::Drag(from, to) => drag::run(tab, from, to, options.size)?,
+            Action::Click(selector) => click(tab, selector),
+            Action::ClickRole(role, name) => click_role::run(tab, role, name),
+            Action::RealClick(selector) => pointer::click(tab, selector),
+            Action::Hover(selector) => pointer::hover(tab, selector),
+            Action::Select(selector, option) => select(tab, selector, option),
+            Action::Fill(selector, value) => fill(tab, selector, value),
+            Action::Press(key) => press(tab, key),
+            Action::Drag(from, to) => drag::run(tab, from, to, options.size),
         }
+        .map_err(|e| e.in_phase("action"))?;
         *done += 1;
         // Let handlers and the re-render they start run before the next step. `drag::run`
         // has done that.
         if !matches!(action, Action::Fill(..) | Action::Drag(..)) {
-            tab.pause(50)?;
+            tab.pause(50).map_err(|e| e.in_phase("action"))?;
         }
     }
     if let Some(selector) = options.wait_for {
-        tab.wait_for(selector, "--wait-for")?;
+        tab.wait_for(selector, "--wait-for")
+            .map_err(|e| e.in_phase("selector"))?;
     }
-    tab.pause(options.wait_ms)?;
+    tab.pause(options.wait_ms).map_err(|e| e.in_phase("wait"))?;
     let text_only = options.html.is_none()
         && options.eval.is_none()
         && !options.console

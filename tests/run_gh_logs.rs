@@ -130,7 +130,7 @@ fn github_log_flag_preserves_gh_exit_and_all_mode() {
     assert!(text.contains(" / check:\n##[error]broken\n"));
     assert!(text.ends_with("exit: 7\n"));
     let (full, row) = run("gh", "--log", &fixture, 0, true);
-    assert_eq!(row["summaryKind"], "plain");
+    assert_eq!(row["summaryKind"], "full");
     assert!(full.contains(&fixture));
     assert!(!full.contains(" / check:\n"));
 }

@@ -63,6 +63,17 @@ extern "C" fn past_deadline(clock: *mut c_void) -> c_int {
     c_int::from(clock.get().elapsed() >= DEADLINE)
 }
 
+extern "C" fn wait_for_lock(clock: *mut c_void, _attempt: c_int) -> c_int {
+    // SAFETY: same connection-owned clock as the progress handler.
+    let clock = unsafe { &*(clock as *const Cell<Instant>) };
+    let left = DEADLINE.saturating_sub(clock.get().elapsed());
+    if left.is_zero() {
+        return 0;
+    }
+    std::thread::sleep(left.min(Duration::from_millis(25)));
+    c_int::from(clock.get().elapsed() < DEADLINE)
+}
+
 fn rows_label(count: usize) -> String {
     if count == 1 {
         "1 row".into()
@@ -154,7 +165,11 @@ impl Database {
             ffi::sqlite3_limit(handle, ffi::SQLITE_LIMIT_LENGTH, SQLITE_VALUE_BYTES);
             // Process-wide, and this is the only SQLite user of bykit.
             ffi::sqlite3_hard_heap_limit64(SQLITE_HEAP_BYTES);
-            ffi::sqlite3_busy_timeout(handle, 1000);
+            ffi::sqlite3_busy_handler(
+                handle,
+                Some(wait_for_lock),
+                &*database.clock as *const Cell<Instant> as *mut c_void,
+            );
             ffi::sqlite3_progress_handler(
                 handle,
                 1000,
@@ -174,6 +189,11 @@ impl Database {
 
     fn query_error(&self, code: c_int, preparing: bool) -> Error {
         match code {
+            ffi::SQLITE_BUSY | ffi::SQLITE_LOCKED => failed(format!(
+                "{}; retry after the other transaction finishes",
+                self.message()
+            ))
+            .with_reason("database_locked"),
             ffi::SQLITE_INTERRUPT => failed(format!(
                 "query stopped after {}s (deadline); narrow it with WHERE or LIMIT",
                 DEADLINE.as_secs()

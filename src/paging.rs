@@ -248,7 +248,11 @@ pub fn render(body: &Body, opts: &Opts) -> std::result::Result<Rendered, String>
     }
     let page = opts.page.unwrap_or(1);
     if page < 1 || page > pages.len() {
-        return Err(format!("page {page} out of range ({} pages)", pages.len()));
+        return Err(if pages.len() == 1 {
+            format!("page {page} out of range (1 page); use --page 1")
+        } else {
+            format!("page {page} out of range ({} pages)", pages.len())
+        });
     }
     let saved = total_raw.saturating_sub(raw(&pages[page - 1]));
     let mut value = pages[page - 1].join("\n");

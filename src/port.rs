@@ -16,7 +16,7 @@ pub fn run(port: u16, kill: bool) -> Result<String> {
     if port == 0 {
         return Err(input("port must be 1-65535"));
     }
-    let found = listeners(port)?;
+    let found = listeners(port).map_err(|e| e.with_reason("port_lookup"))?;
     if found.is_empty() {
         return Ok(format!("port {port}: free"));
     }
@@ -36,33 +36,52 @@ pub fn run(port: u16, kill: bool) -> Result<String> {
     let own = std::process::id();
     for listener in &found {
         if listener.pid == own {
-            return Err(input("refusing to kill bykit itself"));
+            return Err(input("refusing to kill bykit itself").with_reason("port_protected"));
         }
         if listener.pid <= 4 {
             return Err(input(format!(
                 "refusing to kill system process {} (pid {})",
                 listener.name, listener.pid
-            )));
+            ))
+            .with_reason("port_protected"));
         }
     }
     for listener in &found {
-        kill_tree(listener.pid)?;
+        kill_tree(listener.pid).map_err(|e| e.with_reason("port_stop_failed"))?;
         lines.push(format!("killed pid {} and its children", listener.pid));
     }
-    let deadline = Instant::now() + Duration::from_secs(5);
+    wait_for_free(port, Instant::now() + Duration::from_secs(5), listeners)?;
+    lines.push(format!("port {port}: free"));
+    Ok(lines.join("\n"))
+}
+
+fn wait_for_free(
+    port: u16,
+    deadline: Instant,
+    mut lookup: impl FnMut(u16) -> Result<Vec<Listener>>,
+) -> Result<()> {
     loop {
         // While a killed process is torn down its fds close before its socket leaves
-        // LISTEN, so "in use by no visible process" here means "still closing".
-        if listeners(port).is_ok_and(|l| l.is_empty()) {
-            lines.push(format!("port {port}: free"));
-            return Ok(lines.join("\n"));
+        // LISTEN. Retry while the socket is still listed or the lookup itself fails.
+        let observation = lookup(port);
+        if observation.as_ref().is_ok_and(Vec::is_empty) {
+            return Ok(());
         }
-        if Instant::now() >= deadline {
-            return Err(failed(format!(
-                "port {port} is still in use 5s after killing its process"
-            )));
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return Err(match observation {
+                Ok(_) => failed(format!(
+                    "port {port} is still in use after stopping its listener"
+                ))
+                .with_reason("port_still_in_use"),
+                Err(error) => failed(format!(
+                    "could not verify port {port} is free: {}",
+                    error.message
+                ))
+                .with_reason("port_lookup"),
+            });
         }
-        std::thread::sleep(Duration::from_millis(100));
+        std::thread::sleep(remaining.min(Duration::from_millis(100)));
     }
 }
 
@@ -1296,6 +1315,30 @@ pub(crate) fn listens_on(pid: u32, port: u16) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn checking_port_release_distinguishes_occupied_from_unverified() {
+        let check = |result: Result<Vec<Listener>>| {
+            let mut result = Some(result);
+            wait_for_free(8080, Instant::now(), |_| result.take().unwrap())
+        };
+        assert!(check(Ok(Vec::new())).is_ok());
+
+        let error = check(Ok(vec![Listener {
+            pid: 123,
+            name: "replacement".into(),
+            command: None,
+        }]))
+        .unwrap_err();
+        assert_eq!(error.reason, Some("port_still_in_use"));
+
+        let error = check(Err(failed("listener query failed"))).unwrap_err();
+        assert_eq!(error.reason, Some("port_lookup"));
+        assert_eq!(
+            error.message,
+            "could not verify port 8080 is free: listener query failed"
+        );
+    }
 
     #[cfg(any(windows, target_os = "linux"))]
     #[test]
