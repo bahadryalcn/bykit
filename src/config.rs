@@ -234,6 +234,7 @@ long diffs (`diff`), PNGs (`shot`), moving files (`mv`, `--refs` lists mentions 
 and waiting for a port, URL or file (`wait`, not `sleep`).
 Start tests and builds with `bykit run -- CMD`. For more context, use `bykit find` or
 `bykit read --lines` on the saved `log:` path. Use `run --all` only for complete output.
+Piping into `tail`, `head` or `grep` can hide a failing exit code.
 Use `ask` for typed decisions only when the user says it is set up.
 Read-only scripts only when no bykit command fits; name the gap in your report.
 Output is short and paged, so it needs no pipe. Narrow `find` with paths, `--glob '!*.test.*'`
