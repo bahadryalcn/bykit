@@ -780,6 +780,21 @@ come first where they are lower. TOML is read and edited on a thread with a 32 M
   compared by device and file id, and also by real path, because some file systems have no
   ids. Two files that differ only in case are fine. Output: `updated N files: A added,
   R replaced`. It cannot combine with the other json modes.
+- `--expect path=value` (repeatable): a value FILE must hold before `--set` or `--delete`
+  writes, read like `--set` (`path=value`, or a JSON object of literal root keys). Values
+  compare as JSON (`1` and `1.0` differ); the text after `=` also matches a string equal to
+  it, so `--expect version=1.0` accepts `"1.0"`. All are checked in the file as read,
+  before any change. One that differs or is missing: exit 1, nothing written, `N of M
+  expected values differ; nothing written`, then one line per difference such as
+  `de.json "Save": found "Speichern", expected "Sichern"` or `de.json "Gone": missing,
+  expected "x"` (values cut after 120 characters). On success the summary adds `(M values
+  as expected)`. Without `--set` or `--delete` it only checks: `checked FILE: M values as
+  expected`. The stats reason is `changed`.
+- `--expect-each JSON` (with `--set-each` only): `{"de.json": {"Key": "old text"}, …}` (or
+  `-` for stdin, but not for both plans), literal root keys per file, compared as the
+  JSON-object form of `--expect`. Files may be named that `--set-each` does not change;
+  they are only checked. Every file is checked before any is written, with the same exit
+  code, error and summary as `--expect`.
 - `--has KEY` (repeatable): FILE may be a directory, read as its data files. One line per
   key, `"KEY": all N` or `"KEY": missing in a.json, b.json`, after a summary line. A
   literal root key is tried first (locale keys contain dots), then a path. A file that

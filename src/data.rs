@@ -387,6 +387,89 @@ fn assignments(value: &Value, set: &[String]) -> Result<Vec<Mutation>> {
     Ok(mutations)
 }
 
+/// One `--expect`: a path, the value it must hold, and for `path=value` the text after `=`,
+/// which a string also matches, so `version=1.0` accepts `"1.0"` as well as `1.0`.
+type Expectation = (Vec<Part>, Value, Option<String>);
+
+/// The values that `--expect` arguments require, read like `--set`: `path=value`, or a JSON
+/// object whose entries are literal root keys.
+fn expectations(value: &Value, expect: &[String]) -> Result<Vec<Expectation>> {
+    let mut wanted = Vec::new();
+    for item in expect {
+        if let Ok(Value::Object(entries)) = serde_json::from_str::<Value>(item) {
+            wanted.extend(
+                entries
+                    .into_iter()
+                    .map(|(key, value)| (vec![Part::Key(key)], value, None)),
+            );
+            continue;
+        }
+        let (path, text) = split_assignment(item)
+            .ok_or_else(|| input("--expect expects path=value or a JSON object"))?;
+        wanted.push((
+            path_in(value, path)?,
+            serde_json::from_str(text).unwrap_or_else(|_| Value::String(text.into())),
+            Some(text.to_owned()),
+        ));
+    }
+    Ok(wanted)
+}
+
+/// One line for each expectation that `value` does not meet: what is there and what was
+/// expected. `name` is the file's name.
+fn unmet(value: &Value, expected: &[Expectation], name: &str) -> Vec<String> {
+    expected
+        .iter()
+        .filter_map(|(path, want, text)| {
+            let found = get(value, path).ok();
+            let met = found.is_some_and(|found| {
+                same(found, want) || matches!((found, text), (Value::String(s), Some(t)) if s == t)
+            });
+            let path = match path.as_slice() {
+                [Part::Key(key)] => serde_json::to_string(key).unwrap_or_default(),
+                _ => show(path),
+            };
+            (!met).then(|| {
+                let found =
+                    found.map_or_else(|| "missing".to_owned(), |v| format!("found {}", brief(v)));
+                format!("{name} {path}: {found}, expected {}", brief(want))
+            })
+        })
+        .collect()
+}
+
+/// `value` as JSON, cut after 120 characters.
+fn brief(value: &Value) -> String {
+    let text = value.to_string();
+    match text.char_indices().nth(120) {
+        Some((at, _)) => format!("{}…", &text[..at]),
+        None => text,
+    }
+}
+
+/// The error for expectations that were not met; nothing has been written.
+fn differ(unmet: &[String], checked: usize) -> Error {
+    Error {
+        code: 1,
+        reason: Some("changed"),
+        ..input(format!(
+            "{} of {checked} expected value{} differ{}; nothing written\n{}",
+            unmet.len(),
+            if checked == 1 { "" } else { "s" },
+            if unmet.len() == 1 { "s" } else { "" },
+            unmet.join("\n")
+        ))
+    }
+}
+
+/// `N values as expected`, for the summary line.
+fn as_expected(checked: usize) -> String {
+    format!(
+        "{checked} value{} as expected",
+        if checked == 1 { "" } else { "s" }
+    )
+}
+
 /// Returns the text with the mutations applied, or the reason it refuses.
 type Editor = fn(&str, &[Mutation]) -> Result<String>;
 
@@ -905,11 +988,12 @@ pub fn run(
     list_keys: bool,
     set: &[String],
     delete: &[String],
+    expect: &[String],
     missing: Option<&Path>,
 ) -> Result<String> {
     let editing = !set.is_empty() || !delete.is_empty();
     let name = crate::files::display(file);
-    let (mut document, mut value, format) = if editing {
+    let (mut document, mut value, format) = if editing || !expect.is_empty() {
         load_for_edit(file, &name)?
     } else {
         load(file)?
@@ -924,6 +1008,19 @@ pub fn run(
             .cloned()
             .collect::<Vec<_>>()
             .join("\n"));
+    }
+    // Checked against the file as read, before any change.
+    let mut checked = None;
+    if !expect.is_empty() {
+        let expected = expectations(&value, expect)?;
+        let unmet = unmet(&value, &expected, &name);
+        if !unmet.is_empty() {
+            return Err(differ(&unmet, expected.len()));
+        }
+        if !editing {
+            return Ok(format!("checked {name}: {}", as_expected(expected.len())));
+        }
+        checked = Some(as_expected(expected.len()));
     }
     if editing {
         // All mutations apply, or none.
@@ -942,7 +1039,10 @@ pub fn run(
         if write {
             commit(&BTreeMap::from([(target(file), document)]))?;
         }
-        return Ok(format!("updated {name}: {changes}"));
+        return Ok(match checked {
+            Some(checked) => format!("updated {name}: {changes} ({checked})"),
+            None => format!("updated {name}: {changes}"),
+        });
     }
     let value = get(&value, &path_in(&value, query.unwrap_or(""))?)?;
     if list_keys {
@@ -1140,39 +1240,36 @@ fn file_id(path: &Path) -> Option<(u64, u64)> {
 /// literal root keys, as in a JSON-object `--set`. Every file is validated and rendered
 /// before any is written, and the writes roll back together. A file that is named twice
 /// is refused, because only the changes of one entry would be kept.
-pub fn set_each(dir: &Path, plan: &str) -> Result<String> {
-    let text = if plan == "-" {
-        let mut text = String::new();
-        std::io::Read::read_to_string(&mut std::io::stdin(), &mut text)?;
-        text
-    } else {
-        plan.to_owned()
-    };
-    let invalid = |e| input(format!("--set-each expects a JSON object: {e}"));
-    let value: Value = serde_json::from_str(&text).map_err(invalid)?;
-    if !value.is_object() {
-        return Err(input(
-            r#"--set-each expects {"file.json": {"Key": "value"}, ...}"#,
-        ));
+pub fn set_each(dir: &Path, plan: &str, expect: Option<&str>) -> Result<String> {
+    if plan == "-" && expect == Some("-") {
+        return Err(input("--set-each and --expect-each cannot both read stdin"));
     }
-    let Plan(files) = serde_json::from_str(&text).map_err(invalid)?;
+    let files = read_plan(plan, "--set-each")?;
     if !dir.is_dir() {
         return Err(input(
             "--set-each needs a directory to resolve file names in",
         ));
     }
+    let mut expected: Vec<(String, Vec<Expectation>)> = Vec::new();
+    for (name, entries) in expect
+        .map(|e| read_plan(e, "--expect-each"))
+        .transpose()?
+        .unwrap_or_default()
+    {
+        inside(dir, &name)?;
+        let Value::Object(entries) = entries else {
+            return Err(input(format!(
+                "{name}: expected an object of keys to values"
+            )));
+        };
+        let wanted = entries
+            .into_iter()
+            .map(|(key, value)| (vec![Part::Key(key)], value, None));
+        expected.push((name, wanted.collect()));
+    }
     let mut named: Vec<(&str, Identity)> = Vec::new();
     for (name, _) in &files {
-        let relative = Path::new(name);
-        if !relative
-            .components()
-            .all(|c| matches!(c, std::path::Component::Normal(_)))
-        {
-            return Err(input(format!(
-                "{name}: must be a path inside {}",
-                dir.display()
-            )));
-        }
+        let relative = inside(dir, name)?;
         let identity = Identity::of(&dir.join(relative));
         if let Some((other, _)) = named.iter().find(|(_, other)| other.same(&identity)) {
             return Err(input(format!(
@@ -1182,6 +1279,7 @@ pub fn set_each(dir: &Path, plan: &str) -> Result<String> {
         named.push((name, identity));
     }
     let (mut documents, mut totals) = (BTreeMap::new(), [0usize; 3]);
+    let (mut checked, mut misses) = (0, Vec::new());
     let count = files.len();
     for (name, entries) in files {
         let Value::Object(entries) = entries else {
@@ -1191,6 +1289,12 @@ pub fn set_each(dir: &Path, plan: &str) -> Result<String> {
         };
         let path = dir.join(&name);
         let (mut document, mut value, format) = load_for_edit(&path, &name)?;
+        // Checked against the file as read, before its changes.
+        if let Some(at) = expected.iter().position(|(other, _)| *other == name) {
+            let (_, wanted) = expected.remove(at);
+            checked += wanted.len();
+            misses.extend(unmet(&value, &wanted, &name));
+        }
         let mutations = entries
             .into_iter()
             .map(|(key, value)| (vec![Part::Key(key)], Some(value)))
@@ -1203,21 +1307,70 @@ pub fn set_each(dir: &Path, plan: &str) -> Result<String> {
             documents.insert(target(&path), document);
         }
     }
+    // Files that are only checked.
+    for (name, wanted) in &expected {
+        let (_, value, _) = load(&dir.join(name))?;
+        checked += wanted.len();
+        misses.extend(unmet(&value, wanted, name));
+    }
+    if !misses.is_empty() {
+        return Err(differ(&misses, checked));
+    }
     if count == 0 {
         return Ok("0 files".to_owned());
     }
     commit(&documents)?;
     let [added, replaced, _] = totals;
-    let changes = [(added, "added"), (replaced, "replaced")]
+    let mut changes = [(added, "added"), (replaced, "replaced")]
         .iter()
         .filter(|(count, _)| *count > 0)
         .map(|(count, what)| format!("{count} {what}"))
         .collect::<Vec<_>>()
         .join(", ");
+    if expect.is_some() {
+        changes += &format!(" ({})", as_expected(checked));
+    }
     Ok(format!(
         "updated {count} file{}: {changes}",
         if count == 1 { "" } else { "s" }
     ))
+}
+
+/// A plan of `{"file": {...}, ...}` given to `flag`, or read from stdin for `-`; entries keep
+/// their order.
+fn read_plan(plan: &str, flag: &str) -> Result<Vec<(String, Value)>> {
+    let text = if plan == "-" {
+        let mut text = String::new();
+        std::io::Read::read_to_string(&mut std::io::stdin(), &mut text)?;
+        text
+    } else {
+        plan.to_owned()
+    };
+    let invalid = |e| input(format!("{flag} expects a JSON object: {e}"));
+    let value: Value = serde_json::from_str(&text).map_err(invalid)?;
+    if !value.is_object() {
+        return Err(input(format!(
+            r#"{flag} expects {{"file.json": {{"Key": "value"}}, ...}}"#
+        )));
+    }
+    let Plan(files) = serde_json::from_str(&text).map_err(invalid)?;
+    Ok(files)
+}
+
+/// `name` as a path below `dir`: no `..`, root or drive.
+fn inside<'a>(dir: &Path, name: &'a str) -> Result<&'a Path> {
+    let relative = Path::new(name);
+    if relative
+        .components()
+        .all(|c| matches!(c, std::path::Component::Normal(_)))
+    {
+        Ok(relative)
+    } else {
+        Err(input(format!(
+            "{name}: must be a path inside {}",
+            dir.display()
+        )))
+    }
 }
 
 #[cfg(test)]

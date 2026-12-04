@@ -18,6 +18,7 @@ A CLI with short, exact output for coding agents. Examples and all options: `byk
 | Run project checks | `bykit check lint test --keep-going` (names from `bykit.json`) |
 | Review changes | `bykit diff`, then `bykit diff --file PATH` |
 | JSON, YAML, TOML | `bykit json FILE a.b`, `--set a.b=1`, `--delete 'Copy link' --delete 'It ends.'`, `--has KEY` |
+| Change a value only if it is unchanged | `bykit json de.json --expect Save=Sichern --set Save=Speichern`; many files: `--set-each PLAN --expect-each OLD` |
 | SQLite, read-only | `bykit sql app.db 'select …'` |
 | Page or screenshot | `bykit page URL --console`, `bykit shot URL --out a.png` |
 | Wait for a server | `bykit wait 5173` (not `sleep`) |
@@ -67,3 +68,4 @@ EOF
 | `unexpected option "--x"` | For text: `bykit replace --apply -- --x --y src` |
 | `path does not exist, not searched` | Only the other paths were searched: correct the path |
 | `no root key has exactly this name` | Check the key: `bykit json FILE --keys` |
+| `expected values differ; nothing written` | The file changed since you read it: read the listed keys again, then decide |

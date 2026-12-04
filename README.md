@@ -967,6 +967,7 @@ bykit json en.json --delete 'Copy link' --delete 'A whole sentence.'
 bykit json compose.yaml --set services.web.image=nginx:1.27   # comments and layout stay
 bykit json src/locales --set-each '{"de.json": {"Save": "Speichern"}, "fr.json": {"Save": "Enregistrer"}}'
 bykit json src/locales/en.json --unused-in src host
+bykit json de.json --expect Save=Sichern --set Save=Speichern   # only while Save is still Sichern
 ```
 
 JSON, JSONC comments/trailing commas (JSON5-compatible), YAML and TOML input;
@@ -993,6 +994,10 @@ are mutually exclusive and cannot combine with query/keys. `--set-each` takes a
 directory and `{file: {rootKey: value}}` (or `-` for stdin): one call sets root keys in
 many files, all or nothing, each file keeping its own formatting; formats can be mixed.
 Naming one file twice (another spelling or a link counts) is an error.
+`--expect path=value` (with `--set`/`--delete`, or alone to only check) and
+`--expect-each {file: {rootKey: value}}` (with `--set-each`) name the values the files
+must still hold: if one differs, the call exits 1, lists each difference and writes
+nothing, so an agent does not overwrite a change made since it read the file.
 `--unused-in PATHS`
 lists the leaf keys that no file under PATHS (ignore files respected, the locale's own
 directory skipped) holds as a quoted literal (`"key"`, `'key'` or `` `key` ``), after a

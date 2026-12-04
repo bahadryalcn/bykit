@@ -867,6 +867,128 @@ fn json_set_each_updates_many_files_in_one_call_all_or_nothing() {
 }
 
 #[test]
+fn json_expect_writes_only_while_the_old_values_are_there() {
+    let s = Sandbox::new();
+    let original = "{\n  \"Save\": \"Sichern\",\n  \"Copy link\": \"Link kopieren\",\n  \"n\": {\"v\": \"1.0\", \"x\": 2}\n}\n";
+    s.write("de.json", original);
+    let read = || fs::read_to_string(s.root.path().join("de.json")).unwrap();
+    // A value that differs or is missing: exit 1, every difference listed, nothing written.
+    s.cmd()
+        .args(["json", "de.json", "--expect", "Save=Gespeichert"])
+        .args(["--expect", r#"{"Copy link": "Link kopieren", "Gone": "x"}"#])
+        .args(["--set", "Save=Speichern"])
+        .assert()
+        .code(1)
+        .stdout("")
+        .stderr(
+            "error: 2 of 3 expected values differ; nothing written\n\
+             de.json \"Save\": found \"Sichern\", expected \"Gespeichert\"\n\
+             de.json \"Gone\": missing, expected \"x\"\n",
+        );
+    assert_eq!(read(), original);
+    // Alone, it only checks. `1.0` matches the string "1.0" as well as the number.
+    s.cmd()
+        .args([
+            "json", "de.json", "--expect", "n.v=1.0", "--expect", "n.x=2",
+        ])
+        .assert()
+        .success()
+        .stdout("checked de.json: 2 values as expected\n");
+    s.cmd()
+        .args(["json", "de.json", "--expect", "n.x=\"2\""])
+        .assert()
+        .code(1);
+    s.cmd()
+        .args([
+            "json",
+            "de.json",
+            "--expect",
+            "Save=Sichern",
+            "--set",
+            "Save=Speichern",
+        ])
+        .assert()
+        .success()
+        .stdout("updated de.json: 1 replaced (1 value as expected)\n");
+    s.cmd()
+        .args(["json", "de.json", "--expect", "Save=Speichern"])
+        .args(["--delete", "Copy link"])
+        .assert()
+        .success()
+        .stdout("updated de.json: 1 deleted (1 value as expected)\n");
+    assert!(read().contains("\"Save\": \"Speichern\""));
+    s.cmd()
+        .args(["json", "de.json", "--expect", "Save"])
+        .assert()
+        .code(2)
+        .stderr("error: --expect expects path=value or a JSON object\n");
+    // YAML keeps its layout.
+    s.write("c.yaml", "# web\nport: 80 # http\n");
+    s.cmd()
+        .args([
+            "json",
+            "c.yaml",
+            "--expect",
+            "port=80",
+            "--set",
+            "port=8080",
+        ])
+        .assert()
+        .success();
+    assert_eq!(
+        fs::read_to_string(s.root.path().join("c.yaml")).unwrap(),
+        "# web\nport: 8080 # http\n"
+    );
+}
+
+#[test]
+fn json_expect_each_checks_every_file_before_set_each_writes() {
+    let s = Sandbox::new();
+    fs::create_dir(s.path().join("loc")).unwrap();
+    s.write("loc/de.json", "{\"Save\": \"Sichern\"}");
+    s.write("loc/fr.json", "{\"Save\": \"Enregistrer\"}");
+    let read = |name: &str| fs::read_to_string(s.root.path().join("loc").join(name)).unwrap();
+    let plan = r#"{"de.json": {"Save": "Speichern"}}"#;
+    // fr.json is only checked, and it differs: de.json is not written either.
+    s.cmd()
+        .args(["json", "loc", "--set-each", plan, "--expect-each"])
+        .arg(r#"{"de.json": {"Save": "Sichern"}, "fr.json": {"Save": "Sauver"}}"#)
+        .assert()
+        .code(1)
+        .stderr(
+            "error: 1 of 2 expected values differs; nothing written\n\
+             fr.json \"Save\": found \"Enregistrer\", expected \"Sauver\"\n",
+        );
+    assert_eq!(read("de.json"), "{\"Save\": \"Sichern\"}");
+    s.cmd()
+        .args(["json", "loc", "--set-each", plan, "--expect-each"])
+        .arg(r#"{"de.json": {"Save": "Sichern"}, "fr.json": {"Save": "Enregistrer"}}"#)
+        .assert()
+        .success()
+        .stdout("updated 1 file: 1 replaced (2 values as expected)\n");
+    assert_eq!(read("de.json"), "{\"Save\":\"Speichern\"}");
+    for (expect, message) in [
+        ("-", "--set-each and --expect-each cannot both read stdin"),
+        (
+            r#"{"../de.json": {}}"#,
+            "../de.json: must be a path inside loc",
+        ),
+    ] {
+        let set = if expect == "-" { "-" } else { plan };
+        s.cmd()
+            .args(["json", "loc", "--set-each", set, "--expect-each", expect])
+            .assert()
+            .code(2)
+            .stderr(format!("error: {message}\n"));
+    }
+    // --expect-each needs --set-each.
+    s.cmd()
+        .args(["json", "loc/de.json", "--expect-each", "{}"])
+        .assert()
+        .code(2);
+}
+
+#[test]
 fn output_budget_unicode_json_and_truncation_hint() {
     let s = Sandbox::new();
     s.write("long.txt", "界".repeat(2000));

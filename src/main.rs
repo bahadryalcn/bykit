@@ -199,7 +199,9 @@ enum Command {
     /// Query or edit structured data
     #[command(
         after_help = "Examples:\n  bykit json package.json scripts\n  bykit json en.json --missing-in de.json\n  bykit json src/locales --has \"Save\" --has \"Copy link\"   # which locale files hold each key\n  bykit json en.json --delete 'Copy link' --delete 'A whole sentence.'   # a root key as it is\n  bykit json de.json --set '{\"Copy\": \"Kopieren\", \"Save\": \"Speichern\"}'
-  bykit json src/locales --set-each '{\"de.json\": {\"Save\": \"Speichern\"}, \"fr.json\": {\"Save\": \"Enregistrer\"}}'   # one key, many files\n  bykit json config.json --set server.port=8080 --set debug=true"
+  bykit json src/locales --set-each '{\"de.json\": {\"Save\": \"Speichern\"}, \"fr.json\": {\"Save\": \"Enregistrer\"}}'   # one key, many files\n  bykit json config.json --set server.port=8080 --set debug=true
+  bykit json de.json --expect Save=Sichern --set Save=Speichern   # only if Save is still Sichern
+  bykit json src/locales --set-each '{\"de.json\": {\"Save\": \"Speichern\"}}' --expect-each '{\"de.json\": {\"Save\": \"Sichern\"}}'"
     )]
     Json {
         /// JSON, JSONC, YAML or TOML file
@@ -229,6 +231,16 @@ enum Command {
         /// `{"de.json": {"Key": "text"}, ...}` (`-` reads it from stdin); all or nothing
         #[arg(long, conflicts_with_all = ["set", "delete", "missing_in", "query", "keys", "has"])]
         set_each: Option<String>,
+        /// `path=value` (repeatable), or a JSON object of root keys, that FILE must hold
+        /// before --set or --delete changes it; alone, it only checks. A value that
+        /// differs: exit 1, nothing written
+        #[arg(long, value_name = "PATH=VALUE", conflicts_with_all = ["missing_in", "query", "keys", "has", "unused_in", "set_each"])]
+        expect: Vec<String>,
+        /// `{"de.json": {"Key": "old text"}, ...}` that the files must hold before
+        /// --set-each writes (`-` reads it from stdin). A value that differs: exit 1,
+        /// nothing written
+        #[arg(long, value_name = "JSON", requires = "set_each")]
+        expect_each: Option<String>,
     },
     /// Read a live page after optional actions: text, HTML, script result, console,
     /// accessibility tree or network requests
@@ -753,14 +765,16 @@ fn run(
         Command::Json {
             file,
             set_each: Some(plan),
+            expect_each,
             ..
-        } => data::set_each(file, plan).map(Body::text),
+        } => data::set_each(file, plan, expect_each.as_deref()).map(Body::text),
         Command::Json {
             file,
             query,
             keys,
             set,
             delete,
+            expect,
             missing_in,
             ..
         } => data::run(
@@ -769,6 +783,7 @@ fn run(
             *keys,
             set,
             delete,
+            expect,
             missing_in.as_deref(),
         )
         .map(Body::text),
