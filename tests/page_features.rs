@@ -905,14 +905,17 @@ fn masked_text_never_shows_its_length() {
     }
     let url = guard.write("masks.html", &html);
     let text = guard.ok(&[&url, "--a11y"]);
-    let mut expected = vec!["--- a11y: 16 nodes ---", r#"RootWebArea "Masks""#];
-    for _ in 0..3 {
+    let mut expected = vec![
+        "--- a11y: 16 nodes ---".to_owned(),
+        r#"RootWebArea "Masks""#.to_owned(),
+    ];
+    for first_ref in [1, 4, 7] {
         expected.extend([
-            "  paragraph",
-            r#"    StaticText "•••""#,
-            r#"  textbox "Box" value hidden"#,
-            r#"  button "•••""#,
-            r#"  textbox "Input" value hidden"#,
+            "  paragraph".to_owned(),
+            r#"    StaticText "•••""#.to_owned(),
+            format!(r#"  textbox "Box" value hidden [@e{first_ref}]"#),
+            format!(r#"  button "•••" [@e{}]"#, first_ref + 1),
+            format!(r#"  textbox "Input" value hidden [@e{}]"#, first_ref + 2),
         ]);
     }
     assert_eq!(body(&text), expected, "{text}");
@@ -1004,7 +1007,7 @@ fn the_accessibility_tree_hides_passwords() {
         [
             "--- a11y #wrapper: 2 nodes ---",
             r#"StaticText "loose text""#,
-            r#"link "Next""#
+            r#"link "Next" [@e9]"#
         ]
     );
     for selector in ["--a11y=#gone", "--a11y=#outside"] {
@@ -1037,7 +1040,7 @@ fn a_large_accessibility_tree_is_cut_with_a_count() {
     let text = guard.ok(&[&url, "--a11y", "--all", "--timeout", "90"]);
     let lines: Vec<&str> = text.lines().collect();
     assert_eq!(lines[2], "--- a11y: 20002 nodes ---");
-    assert_eq!(lines[4], r#"  button "only""#);
+    assert_eq!(lines[4], r#"  button "only" [@e1]"#);
     assert_eq!(lines.len(), 3 + 5_000 + 1);
     assert_eq!(
         lines.last(),
@@ -1050,10 +1053,13 @@ fn a_large_accessibility_tree_is_cut_with_a_count() {
         "{text}"
     );
     let text = guard.ok(&["--a11y=#first"]);
-    assert_eq!(
-        body(&text),
-        ["--- a11y #first: 1 nodes ---", r#"button "only""#]
-    );
+    let [heading, button]: [&str; 2] = body(&text).try_into().unwrap();
+    assert_eq!(heading, "--- a11y #first: 1 nodes ---");
+    let reference = button
+        .strip_prefix(r#"button "only" [@e"#)
+        .and_then(|suffix| suffix.strip_suffix(']'))
+        .and_then(|number| number.parse::<usize>().ok());
+    assert!(reference.is_some_and(|number| number > 1), "{text}");
     guard.finish();
 }
 

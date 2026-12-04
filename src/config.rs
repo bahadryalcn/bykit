@@ -378,6 +378,8 @@ pub fn init(install_skill: bool) -> Result<String> {
         }
     }
     if install_skill {
+        // Windows checkouts can embed CRLF while Document::load normalizes to LF.
+        let skill = SKILL.replace("\r\n", "\n");
         let canonical_root = root.canonicalize()?;
         let mut skill_targets = vec![root
             .join(".agents")
@@ -413,13 +415,13 @@ pub fn init(install_skill: bool) -> Result<String> {
             }
             if path.is_file() {
                 let mut doc = Document::load(&path)?;
-                if doc.text != SKILL {
-                    doc.text = SKILL.to_owned();
+                if doc.text != skill {
+                    doc.text.clone_from(&skill);
                     docs.insert(path, doc);
                 }
             } else {
                 create_dirs.push(parent);
-                docs.insert(path, Document::new(SKILL.to_owned()));
+                docs.insert(path, Document::new(skill.clone()));
             }
         }
         for parent in create_dirs {
