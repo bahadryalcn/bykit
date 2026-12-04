@@ -344,10 +344,15 @@ final line says so and names `--chars N`. `replace` previews use the same window
   don't stop it: the move is already done and the search only reads. It gives the note of
   `find`.
 
-### `bykit read <path> [--lines A:B | --symbol NAME | --outline]`
+### `bykit read <path> [--lines A:B | --symbol NAME | --at LINE | --outline]`
 - default: whole file if within budget, otherwise the outline plus first lines; the
   footer gives the total page count (`outline + first lines · 7 pages · full text: --page 1`).
-- `--outline`: declarations with line numbers (functions, classes, types, exports),
+- `--at LINE`: the narrowest declaration block enclosing 1-based `LINE` (with its docs
+  and attributes, numbered like `--symbol`). Out-of-bounds lines or lines outside any
+  declaration exit 2.
+- `--outline [--match PATTERN]`: declarations with line numbers (functions, classes, types, exports),
+  also accepts a directory (walks non-ignored text files); `--match PATTERN` keeps only matching
+  outline lines (regex).
   regex-based, for TS/JS, Rust, Python (`.py`, `.pyi`) and Markdown (headings). For Go, it
   lists the top level and the lines in groups such as `const (`; a method belongs to its
   receiver type (`Server.Start`), and a line in a group to its keyword (`const.Max`). For
@@ -447,12 +452,26 @@ final line says so and names `--chars N`. `replace` previews use the same window
   five) as `match i/n at line L, column C:` with N characters (default 300) on each
   side; `…` marks cut text.
 
-### `bykit init`
+### `bykit init [--skill]`
 In the current repository: write a starter `bykit.json` (detect package manager/check
 scripts where obvious), append the agent instruction block (below) to `AGENTS.md`
 and/or `CLAUDE.md` if present and not already there. An unchanged block of an earlier version
-(up to 0.3.1) is replaced by the current one; a customized block stays. Prints what it
+(up to 0.3.2) is replaced by the current one; a customized block stays. Prints what it
 changed. Idempotent.
+With `--skill`, install the bundled skill under `.agents/skills/bykit/SKILL.md`.
+When `.claude/` or `CLAUDE.md` exists, install it under `.claude/skills/bykit/SKILL.md` too.
+
+### `bykit hook install` and `bykit hook uninstall`
+
+Opt in to a Claude Code Bash PreToolUse hook in this Git repository's
+`.claude/settings.local.json`. Run `bykit hook uninstall` to remove its entry.
+Both commands preserve other hooks and settings. Bykit must be on the agent's PATH.
+The hook rewrites bare `npm test`, `cat FILE`, and `grep [-F] WORD FILE` into
+compact Bykit commands. File arguments must be plain project-relative paths to regular
+files. Regex searches, shell operators, and flags outside these forms stay as written.
+Claude Code applies its permission rules to the rewritten command. Plan-mode and
+outside-sandbox calls keep their original input. The hook protocol prints JSON only
+when it rewrites a command.
 
 ### `bykit stats [--since 7d] [--json]`
 Reads the stats log (`%LOCALAPPDATA%/bykit/stats.jsonl` / `~/.local/state/bykit/`):
@@ -1478,8 +1497,14 @@ order (`--click`: polled until the first match exists, then `scrollIntoView`, fo
   strings raw, `undefined`, other values compact JSON, unserializable ones by description;
 - `--- html CSS ---` and the first match's `outerHTML`;
 - `--- a11y: N nodes ---` or `--- a11y CSS: N nodes ---` and its tree (see `--a11y`);
+- `--- a11y changes ---` or `--- a11y changes CSS ---` and `- old` / `+ new` diff lines
+  (or `(no changes)`) comparing the password-redacted accessibility tree before and after
+  the call's actions (`--a11y-changes[=CSS]`; requires at least one action, `=` required
+  for a selector);
+- `--- axe: N violations ---` (`--axe FILE`): runs the user's local `axe-core` script on the
+  page and prints each violation's impact, rule id, node count, help text and first targets;
 - `--- text CSS ---` (or `body`) and its `innerText`, trailing whitespace trimmed.
-Without `--text`, `--html`, `--eval`, `--console`, `--a11y` and `--network`, `--text` is
+Without `--text`, `--html`, `--eval`, `--console`, `--a11y`, `--a11y-changes`, `--axe` and `--network`, `--text` is
 implied. Errors: not a URL, an invalid selector (also for `--a11y` and every action),
 `--text`/`--html`/`--a11y` matching nothing (exit 2); `--click CSS: no element matched within
 Ns`, other action errors, `page script failed: …`, cannot load URL, timed out (exit 1).
@@ -1490,7 +1515,13 @@ covers failures in a later action, in the waits and in the output. The failed ac
 counted, even if it can still take effect. If dialogs opened, the dialogs section comes next.
 The first line is always the error, which `stats` uses.
 
-#### Page actions: `--click CSS`, `--click-role ROLE=NAME`, `--real-click CSS`, `--hover CSS`, `--fill CSS=TEXT`, `--select CSS=VALUE`, `--press KEY`, `--drag FROM TO` (all repeatable)
+#### Page actions: `--click CSS`, `--click-role ROLE=NAME`, `--click-ref REF`, `--real-click CSS`, `--hover CSS`, `--fill CSS=TEXT`, `--select CSS=VALUE`, `--press KEY`, `--drag FROM TO` (all repeatable)
+
+With `--session`, `--a11y` labels interactive elements with references such as `[@e1]`.
+Pass `--click-ref '@e1'` to click the DOM element from the most recent snapshot in that
+session. Use the same tab, and omit the URL when clicking by reference. The reference
+expires on a new snapshot, navigation, or element removal. Refresh `--a11y` when that
+happens. Reference clicks run in command-line order alongside other actions.
 Actions run in the order they appear on the command line, mixed freely (`--fill '#q=bykit'
 --press Enter --click '#go'`), after navigation (or, in a session without URL, on the
 current page) and before `--wait-for` and `--wait`. Each action first waits, like

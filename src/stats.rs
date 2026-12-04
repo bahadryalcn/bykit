@@ -153,6 +153,7 @@ const FAMILIES: &[(&str, &[&str])] = &[
             "expected object",
             "expected array",
             "matched 0 declarations",
+            "not inside a declaration",
             "declarations, so",
             "with no size",
             "unknown check",
@@ -177,11 +178,19 @@ const FAMILIES: &[(&str, &[&str])] = &[
             "(deadline)",
             "deadline exceeded",
             "still in use",
+            "still running",
         ],
     ),
     (
         "refused",
-        &["refusing", "could not kill", "not visible", "exceeds --max"],
+        &[
+            "refusing",
+            "could not kill",
+            "could not be stopped",
+            "could not be checked",
+            "not visible",
+            "exceeds --max",
+        ],
     ),
     (
         "usage",
@@ -291,6 +300,8 @@ pub fn reason(cmd: &str, message: &str) -> Option<&'static str> {
         "edit plan",
         "hunk",
         "fragment",
+        "in patch",
+        "*** End Patch",
         "needs a path",
         "cannot include",
         "need non-empty",
@@ -562,4 +573,24 @@ pub fn summary(since: Option<&str>, json: bool) -> Result<String> {
         })
         .collect::<Vec<_>>()
         .join("\n"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::reason;
+
+    #[test]
+    fn codex_patch_and_port_errors_keep_specific_reasons() {
+        assert_eq!(reason("edit", "missing `*** End Patch`"), Some("schema"));
+        assert_eq!(reason("edit", "no edits in patch"), Some("schema"));
+        assert_eq!(
+            reason("edit", "unexpected text after `*** End Patch`"),
+            Some("schema")
+        );
+        assert_eq!(
+            reason("port", "pid 42 could not be stopped: access denied"),
+            Some("refused")
+        );
+        assert_eq!(reason("port", "pid 42 is still running"), Some("timeout"));
+    }
 }

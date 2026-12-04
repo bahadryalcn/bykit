@@ -10,7 +10,7 @@ A CLI with short, exact output for coding agents. Examples and all options: `byk
 | Task | Command |
 |---|---|
 | Search code | `bykit find PATTERN src --glob '!*.test.*'` (`-C 3`, `--files`, `--count`) |
-| Read a large file | `bykit read FILE --outline`, then `--symbol NAME` or `--lines 40:90` |
+| Read a large file | `bykit read FILE --outline` (`--match PAT`, also accepts a directory), then `--symbol NAME`, `--at LINE` or `--lines 40:90` |
 | Replace text everywhere | `bykit replace OLD NEW src` (preview), then add `--apply` |
 | Replace text like `--name` | Options first, then `--`: `bykit replace --apply -- --old --new src` |
 | Edit several places | `bykit edit` with a patch (below) |
@@ -19,10 +19,15 @@ A CLI with short, exact output for coding agents. Examples and all options: `byk
 | Review changes | `bykit diff`, then `bykit diff --file PATH` |
 | JSON, YAML, TOML | `bykit json FILE a.b`, `--set a.b=1`, `--delete 'Copy link' --delete 'It ends.'`, `--has KEY` |
 | Change a value only if it is unchanged | `bykit json de.json --expect Save=Sichern --set Save=Speichern`; many files: `--set-each PLAN --expect-each OLD` |
-| SQLite, read-only | `bykit sql app.db 'select …'` |
-| Page or screenshot | `bykit page URL --console`, `bykit shot URL --out a.png` |
-| Wait for a server | `bykit wait 5173` (not `sleep`) |
+| SQLite, CSV, JSONL (read-only) | `bykit sql app.db 'select …'`, `bykit sql events.jsonl 'select * from data limit 5'` |
+| Page or screenshot | `bykit page URL --console` (`--a11y`, `--a11y-changes`, `--axe FILE`), `bykit shot URL --out a.png` |
+| Wait for a server or log | `bykit wait 5173`, `bykit wait --log app.log --contains 'ready'` (not `sleep`) |
 | Move a file | `bykit mv OLD NEW --refs` |
+| Reuse a page element | `bykit page URL --session NAME --a11y`, then `bykit page --session NAME --click-ref '@e1'` using a reference from the latest snapshot |
+
+`bykit init --skill` installs this skill in a repository. Claude Code users can
+opt into simple Bash rewrites with `bykit hook install` and undo them with
+`bykit hook uninstall`.
 
 PATTERN is a regular expression: `'a|b'` finds either, and `-F` searches for the exact text.
 

@@ -87,6 +87,10 @@ enum Target {
         port: u16,
     },
     Path(PathBuf),
+    Log {
+        path: PathBuf,
+        contains: String,
+    },
 }
 
 impl Target {
@@ -149,7 +153,7 @@ impl Target {
         match self {
             Self::Port(port) => format!("port {port}"),
             Self::Http { url, .. } | Self::Https { url, .. } => url.clone(),
-            Self::Path(path) => path.to_string_lossy().replace('\\', "/"),
+            Self::Path(path) | Self::Log { path, .. } => path.to_string_lossy().replace('\\', "/"),
         }
     }
 
@@ -231,6 +235,17 @@ impl Target {
                     Err("missing".into())
                 }
             }
+            Self::Log { path, contains } => match std::fs::read(path) {
+                Ok(bytes) => {
+                    if String::from_utf8_lossy(&bytes).contains(contains.as_str()) {
+                        Ok(Some("matched".into()))
+                    } else {
+                        Err("text not found yet".into())
+                    }
+                }
+                Err(e) if e.kind() == io::ErrorKind::NotFound => Err("missing".into()),
+                Err(e) => Err(short(&e)),
+            },
         }
     }
 }
@@ -358,23 +373,49 @@ fn seconds(duration: Duration) -> String {
     format!("{:.1}s", duration.as_secs_f64())
 }
 
-pub fn run(targets: &[String], timeout: f64) -> Result<String> {
-    run_with(targets, timeout, system_resolve)
-}
-
-fn run_with(targets: &[String], timeout: f64, resolve: Resolve) -> Result<String> {
+pub fn run(
+    targets: &[String],
+    log: Option<&std::path::Path>,
+    contains: Option<&str>,
+    timeout: f64,
+) -> Result<String> {
     if !timeout.is_finite() || timeout <= 0.0 || timeout > 1e9 {
         return Err(input("--timeout must be positive seconds"));
     }
-    if targets.is_empty() {
-        return Err(input(
-            "wait needs at least one target: PORT, :PORT, http(s)://URL or a file path",
-        ));
+    let mut parsed = targets
+        .iter()
+        .map(|t| Target::parse(t))
+        .collect::<Result<Vec<_>>>()?;
+    if let (Some(path), Some(text)) = (log, contains) {
+        if text.is_empty() {
+            return Err(input("--contains must not be empty"));
+        }
+        parsed.push(Target::Log {
+            path: path.to_path_buf(),
+            contains: text.to_owned(),
+        });
+    }
+    run_targets(parsed, timeout, system_resolve)
+}
+
+#[cfg(test)]
+fn run_with(targets: &[String], timeout: f64, resolve: Resolve) -> Result<String> {
+    if !timeout.is_finite() || timeout <= 0.0 || timeout > 1e9 {
+        return Err(input("--timeout must be positive seconds"));
     }
     let parsed = targets
         .iter()
         .map(|t| Target::parse(t))
         .collect::<Result<Vec<_>>>()?;
+    run_targets(parsed, timeout, resolve)
+}
+
+fn run_targets(parsed: Vec<Target>, timeout: f64, resolve: Resolve) -> Result<String> {
+    if parsed.is_empty() {
+        return Err(input(
+            "wait needs at least one target: PORT, :PORT, http(s)://URL, a file path, or --log FILE --contains TEXT",
+        ));
+    }
     let mut lookups: Vec<Lookup> = parsed
         .iter()
         .map(|_| Lookup {

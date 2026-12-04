@@ -1,0 +1,414 @@
+use super::{mask, mask_output, mask_tokens, path_token, secret_name};
+
+/// The text of the summary, without its kind.
+fn summarize(text: &str, code: i32, limit: usize) -> Option<String> {
+    super::summarize(text, code, limit).map(|(summary, _)| summary)
+}
+
+const CLEAN: &str = "\
+============================= test session starts =============================
+platform linux -- Python 3.12.1, pytest-8.1.1, pluggy-1.4.0
+rootdir: /work
+collected 3 items
+
+tests/test_api.py ...                                                    [100%]
+
+============================== 3 passed in 0.04s ===============================
+";
+
+#[test]
+fn clean_pytest_run_collapses_to_totals() {
+    assert_eq!(
+        summarize(CLEAN, 0, 4000).as_deref(),
+        Some("3 passed in 0.04s\n")
+    );
+}
+
+#[test]
+fn clean_pytest_run_with_other_lines_does_not_collapse() {
+    let warned = CLEAN.replace(
+        "\n====",
+        "\n=== warnings summary ===\nx.py:1: DeprecationWarning: old\n====",
+    );
+    assert_eq!(summarize(&warned, 0, 4000), None);
+    assert_eq!(summarize(&format!("{CLEAN}deploy done\n"), 0, 4000), None);
+    assert_eq!(summarize(CLEAN, 1, 4000), None);
+}
+
+#[test]
+fn pytest_totals_above_the_short_summary_take_the_generic_path() {
+    let log = "=== 1 failed in 0.04s ===
+=== short test summary info ===
+FAILED a.py::b
+";
+    assert_eq!(summarize(log, 1, 4000), None);
+}
+
+const VITEST_CLEAN: &str = "\n RUN  v5.1.0 /work/app\n\n\n Test Files  1 passed (1)\n      Tests  2 passed (2)\n   Start at  02:48:56\n   Duration  273ms (import 39%)\n";
+
+#[test]
+fn clean_vitest_run_collapses_to_totals() {
+    assert_eq!(
+        summarize(VITEST_CLEAN, 0, 4000).as_deref(),
+        Some("Test Files  1 passed (1)\nTests  2 passed (2)\n")
+    );
+    // Colour codes do not hide the shape.
+    let coloured = VITEST_CLEAN.replace("RUN", "\u{1b}[7m RUN \u{1b}[0m");
+    assert!(summarize(&coloured, 0, 4000).is_some());
+}
+
+#[test]
+fn clean_vitest_run_with_other_output_does_not_collapse() {
+    let printed = VITEST_CLEAN.replace("\n\n Test", "\nstdout | a.test.js\nhello\n\n Test");
+    assert_eq!(summarize(&printed, 0, 4000), None);
+    assert_eq!(summarize(&format!("{VITEST_CLEAN}deploy\n"), 0, 4000), None);
+    assert_eq!(summarize(VITEST_CLEAN, 1, 4000), None);
+}
+
+#[test]
+fn paths_are_made_relative_only_inside_the_base() {
+    use super::relative_to;
+    use std::path::Path;
+    let base = Path::new(if cfg!(windows) {
+        r"C:\work\app"
+    } else {
+        "/work/app"
+    });
+    let inside = if cfg!(windows) {
+        r"C:\work\app\src\a.js"
+    } else {
+        "/work/app/src/a.js"
+    };
+    assert_eq!(
+        relative_to(inside, base),
+        if cfg!(windows) {
+            r"src\a.js"
+        } else {
+            "src/a.js"
+        }
+    );
+    // go prints forward slashes on Windows too.
+    if cfg!(windows) {
+        assert_eq!(relative_to("c:/work/app/x/y.go:3", base), "x/y.go:3");
+    }
+    // A sibling that only shares the prefix, the base itself and outside paths stay as they are.
+    for path in [
+        "/work/application/a.js",
+        "/work/app",
+        "/other/a.js",
+        r"C:\work\apps\a.js",
+    ] {
+        assert_eq!(relative_to(path, base), path);
+    }
+}
+
+#[test]
+fn empty_tsc_and_eslint_logs_have_nothing_to_summarize() {
+    assert_eq!(summarize("", 0, 4000), None);
+    assert_eq!(summarize("\n", 0, 4000), None);
+}
+
+#[test]
+fn tsc_summary_needs_a_failing_exit_and_only_diagnostics() {
+    let log = "a.ts(1,2): error TS2322: bad\n";
+    assert!(summarize(log, 2, 4000).is_some());
+    assert_eq!(summarize(log, 0, 4000), None);
+    assert_eq!(summarize(&format!("{log}note\n"), 2, 4000), None);
+    // A continuation line with nothing above it is not a tsc log.
+    assert_eq!(summarize("  detail\n", 2, 4000), None);
+}
+
+#[test]
+fn values_of_secret_names_are_masked() {
+    for (text, masked) in [
+        ("API_KEY=abc jest", "API_KEY=*** jest"),
+        ("apiKey=abc,x=1", "apiKey=***"),
+        ("set DB_PASSWORD=a&& jest", "set DB_PASSWORD=*** jest"),
+        ("PGPASSWORD='a b' psql", "PGPASSWORD=*** psql"),
+        ("MY_SECRET=\"a \\\" b\" jest", "MY_SECRET=*** jest"),
+        ("TOKEN=ab\"c d\"e jest", "TOKEN=*** jest"),
+        ("TOKEN=\"never closed jest", "TOKEN=***"),
+        (r#"sh -c \"TOKEN=a jest\""#, r#"sh -c \"TOKEN=*** jest\""#),
+        (r#"{\"token\":\"a\"}"#, r#"{\"token\":***}"#),
+        (
+            "{\"password\": \"a\", \"user\": \"b\"}",
+            "{\"password\": ***, \"user\": \"b\"}",
+        ),
+        ("password: 'a'", "password: ***"),
+        ("GOOGLE_CREDENTIALS := a", "GOOGLE_CREDENTIALS := ***"),
+        ("_auth=YWJj", "_auth=***"),
+        ("_auth: \"YWJj\"", "_auth: ***"),
+        (
+            "//npm.example.com/:_authToken=a",
+            "//npm.example.com/:_authToken=***",
+        ),
+        (
+            "//npm.example.com/:_password = \"a\"",
+            "//npm.example.com/:_password = ***",
+        ),
+        ("x --api-key a y", "x --api-key *** y"),
+        ("x --api-key=a y", "x --api-key=*** y"),
+        ("x --password \"a b\" y", "x --password *** y"),
+        ("x --auth a --passwd b", "x --auth *** --passwd ***"),
+        ("[\"--token\", \"a\"]", "[\"--token\", ***]"),
+        ("curl -H 'X-Api-Key: a b' u", "curl -H 'X-Api-Key: ***' u"),
+        (
+            "curl -H \"Private-Token: a\" u",
+            "curl -H \"Private-Token: ***\" u",
+        ),
+    ] {
+        let got = mask(text);
+        assert!(
+            got == masked || (masked == "apiKey=***" && got.starts_with(masked)),
+            "{text}: {got}"
+        );
+    }
+    // Ordinary words, messages without a value and names that only contain such a word.
+    for text in [
+        "--author me monkey=1 keyboard=us keywords=a tokenizer=bpe authority=x secretary=y",
+        "git commit --author \"A B <a@example.com>\"",
+        "invalid token at line 3",
+        "SyntaxError: Unexpected token: 'x'",
+        "key: \"name\" is missing",
+        "Primary key: 'id'",
+        "_auth: must be base64 encoded",
+        "password: required",
+        "option --token is required",
+        "--no-auth jest",
+        "--token --verbose",
+        "if (token == null || key => x)",
+        "TOKEN= jest",
+        "TOKEN=\"\" jest",
+        "authentication failed: no login",
+        "https://example.com/a/b?x=1",
+        "sk-learn-contrib-project-templates",
+        "task-runner sk_",
+    ] {
+        assert_eq!(mask(text), text);
+    }
+    for name in [
+        "key",
+        "SSH_KEY",
+        "sshKey",
+        "Auth",
+        "X-Auth-Token",
+        "authorToken",
+        "keyboardSecret",
+    ] {
+        assert!(secret_name(name), "{name}");
+    }
+    for name in [
+        "author",
+        "AUTHORS",
+        "git-author",
+        "monkey",
+        "keyboard",
+        "keywords",
+        "tokenize",
+        "user",
+    ] {
+        assert!(!secret_name(name), "{name}");
+    }
+}
+
+#[test]
+fn authorization_headers_and_url_logins_are_masked() {
+    for (text, masked) in [
+        ("Authorization: Bearer abc", "Authorization: ***"),
+        ("authorization: ApiKey abc rest", "authorization: *** rest"),
+        ("Authorization: abc", "Authorization: ***"),
+        (
+            "Authorization: Digest username=\"a\", response=\"b\"",
+            "Authorization: ***",
+        ),
+        (
+            "Authorization: AWS4-HMAC-SHA256 Credential=a/b, Signature=c",
+            "Authorization: ***",
+        ),
+        (
+            "Authorization: Custom k=\"a\", s=\"b\"",
+            "Authorization: ***",
+        ),
+        (
+            "curl -H 'Authorization: token a b' u",
+            "curl -H 'Authorization: ***' u",
+        ),
+        (
+            r#"sh -c "curl -H \"Authorization: Basic a b\" u""#,
+            r#"sh -c "curl -H \"Authorization: ***\" u""#,
+        ),
+        (
+            "{\"Authorization\": \"Bearer a\", \"b\": 1}",
+            "{\"Authorization\": ***, \"b\": 1}",
+        ),
+        ("Proxy-Authorization: Basic abc", "Proxy-Authorization: ***"),
+        (
+            "http.extraheader=Authorization: basic abc",
+            "http.extraheader=Authorization: ***",
+        ),
+        ("AUTHORIZATION=abc jest", "AUTHORIZATION=*** jest"),
+        ("authorization=Bearer abc", "authorization=***"),
+        (
+            "git clone https://u:p@example.com/a.git",
+            "git clone https://***@example.com/a.git",
+        ),
+        ("redis://:p@q@host:1/0", "redis://***@host:1/0"),
+    ] {
+        assert_eq!(mask(text), masked, "{text}");
+    }
+    for text in [
+        "Authorization failed",
+        "https://registry.npmjs.org/@types/node",
+        "https://registry.npmjs.org/@types%2fnode/-/node-1.0.0.tgz",
+    ] {
+        assert_eq!(mask(text), text);
+    }
+}
+
+#[test]
+fn known_token_formats_are_masked_everywhere() {
+    let long = "a1B2".repeat(9);
+    for prefix in [
+        "ghp_",
+        "gho_",
+        "ghs_",
+        "github_pat_",
+        "glpat-",
+        "sk-",
+        "sk_",
+        "sk_live_",
+        "sk-proj-",
+        "xoxb-",
+        "xoxp-",
+        "npm_",
+    ] {
+        let got = mask_tokens(&format!("a {prefix}{long}, b")).into_owned();
+        assert!(
+            !got.contains(&long[..8]) && got.starts_with("a ") && got.ends_with("***, b"),
+            "{got}"
+        );
+    }
+    for (text, masked) in [
+        ("AKIAIOSFODNN7EXAMPLE.", "AKIA***."),
+        ("(ASIAIOSFODNN7EXAMPLE)", "(ASIA***)"),
+        (
+            "jwt eyJhbGciOiJI.eyJzdWIiOiIx.SflKxwRJ end",
+            "jwt eyJ*** end",
+        ),
+        (
+            "-----BEGIN RSA PRIVATE KEY----- MIIE -----END RSA PRIVATE KEY----- end",
+            "-----BEGIN RSA PRIVATE KEY-----*** end",
+        ),
+        (
+            "-----BEGIN PRIVATE KEY-----MIIE",
+            "-----BEGIN PRIVATE KEY-----***",
+        ),
+    ] {
+        assert_eq!(mask_tokens(text), masked);
+    }
+    for text in [
+        "npm_config_registry npm_lifecycle_event",
+        "-----BEGIN CERTIFICATE-----",
+        "sk-learn-contrib-project-templates",
+        "AKIA",
+        "eyJ",
+        "xox-files",
+    ] {
+        assert_eq!(mask_tokens(text), text);
+    }
+    // Rows of the test tools too, also where a row is cut in the middle of a token.
+    let start = "x".repeat(215);
+    let log = format!("a.ts(1,2): error TS2322: {start} ghp_{long}\n");
+    let summary = summarize(&log, 2, 4000).unwrap();
+    assert!(
+        summary.contains('x') && !summary.contains("a1B2"),
+        "{summary}"
+    );
+    let summary = summarize(&log.replace(&start, "bad"), 2, 4000).unwrap();
+    assert!(summary.contains("TS2322 bad ghp_***\n"), "{summary}");
+}
+
+#[test]
+fn private_keys_in_step_output_are_masked_or_refused() {
+    let lines = [
+        "0.1 a",
+        "0.1 -----BEGIN EC PRIVATE KEY-----",
+        "0.1 Proc-Type: 4,ENCRYPTED",
+        "0.1",
+        "0.1 MIIE+/=",
+        "0.1 -----END EC PRIVATE KEY-----",
+        "0.2 b",
+    ];
+    let masked = [
+        "a",
+        "-----BEGIN EC PRIVATE KEY-----***",
+        "***",
+        "***",
+        "***",
+        "***",
+        "b",
+    ];
+    assert_eq!(mask_output(&lines).unwrap(), masked);
+    assert_eq!(mask_output(&lines[..5]), None);
+    assert_eq!(mask_output(&[lines[1], "0.1 not a key", lines[5]]), None);
+    assert_eq!(mask_output(&[lines[1], "0.1 Error", lines[5]]), None);
+    assert_eq!(mask_output(&[]).unwrap(), Vec::<String>::new());
+}
+
+#[test]
+fn url_paths_that_may_hold_a_token_are_found() {
+    for path in [
+        "https://npm.example.com/PATHTOKEN/x",
+        "https://u:p@npm.example.com:8443/a/x7Fq2Lm9ZpR4/",
+        "http://npm.example.com/9b2f6f0e-52c1-4b8e-9d3a-0f6f2f6f7a11/npm",
+        "see https://dl.example.com/aBcDeFgHiJkLmNoP/basic/npm/.",
+        "https://npm.example.com/t/0a1b2c3d4e5f6071/x",
+        "https://registry.npmjs.org.example.com/PATHTOKEN/x",
+    ] {
+        assert!(path_token(path), "{path}");
+    }
+    for path in [
+        "https://npm.example.com",
+        "https://npm.example.com/repository/npm-group/@types%2freact-dom/-/react-dom-18.2.1.tgz",
+        "https://npm.example.com/artifactory/api/npm/npm-local/is-arrayish/-/is-arrayish-0.3.2.tgz",
+        "https://npm.example.com/babel-plugin-transform-es2015-modules-commonjs",
+        "https://example.com/blog/2024-01-31/MyComponent",
+        "https://registry.npmjs.org/PATHTOKEN/x7Fq2Lm9ZpR4",
+        "https://github.com/a/b/commit/0a1b2c3d4e5f60718293a4b5c6d7e8f901234567",
+        "PATHTOKEN/x7Fq2Lm9ZpR4 without a host",
+    ] {
+        assert!(!path_token(path), "{path}");
+    }
+}
+
+/// Looking every line up in a list made 150,000 different warnings take over a minute, also
+/// in a release build; this takes a few seconds in a debug build.
+#[test]
+fn many_different_lines_take_linear_time() {
+    const WARNINGS: usize = 150_000;
+    const FAILURES: usize = 40_000;
+    let failed = "npm error code E404\nnpm error 404 Not Found\nnpm error 404\nnpm error 404 a\nnpm error 404 b\nnpm error 404 c\nnpm error 404 d\nnpm error A complete log of this run can be found in: /l\n";
+    let list = |n: usize, row: &dyn Fn(usize) -> String| (0..n).map(row).collect::<String>();
+    // `error-prone` is a failure word before the last lines, so length does not decide.
+    let npm = list(WARNINGS, &|i| {
+        let text = if i == 0 { "error-prone" } else { "old" };
+        format!("npm warn deprecated pkg{i}@1.0.0: {text}\n")
+    }) + failed;
+    let tsc = list(FAILURES, &|i| {
+        format!("src/f{i}.ts(1,2): error TS2322: bad\n")
+    });
+    let tests = list(FAILURES, &|i| {
+        format!("--- FAIL: Test{i} (0.00s)\n    a_test.go:{i}: bad\n")
+    });
+    let go = format!("{tests}FAIL\nFAIL\texample.com/a\t0.1s\nFAIL\n");
+    let start = std::time::Instant::now();
+    let summary = summarize(&npm, 1, 4000).unwrap();
+    assert!(
+        summary.contains(&format!("… {} more npm warnings", WARNINGS - 10)),
+        "{summary}"
+    );
+    assert!(summarize(&tsc, 2, 4000).is_some_and(|s| s.contains(&format!("in {FAILURES} files"))));
+    assert!(summarize(&go, 1, 4000).is_some_and(|s| s.contains(&format!("{FAILURES} failures"))));
+    let took = start.elapsed();
+    assert!(took.as_secs() < 40, "{took:?}");
+}

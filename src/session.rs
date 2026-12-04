@@ -471,7 +471,29 @@ pub fn run(name: &str, options: &page::Options) -> Result<String> {
                     Origin::Adopted => " (adopted)",
                 });
             }
-            page::read(tab, options, Some(since), &suffix)
+            let uses_refs = options.a11y.is_some()
+                || options
+                    .actions
+                    .iter()
+                    .any(|action| matches!(action, page::Action::ClickRef(_)));
+            if !uses_refs {
+                return page::read(tab, options, Some(since), &suffix, None);
+            }
+            // with_selected holds the session lock through both the read and the save.
+            let path = root()?.join(name).join("a11y-refs.json");
+            let mut refs = page::refs::Snapshot::load(&path)?;
+            let output = page::read(tab, options, Some(since), &suffix, Some(&mut refs))?;
+            if options.a11y.is_some() {
+                refs.save(&path).map_err(|mut error| {
+                    if !options.actions.is_empty() {
+                        error.message.push_str(
+                            "\nAll requested actions completed before the snapshot could be saved.",
+                        );
+                    }
+                    error
+                })?;
+            }
+            Ok(output)
         },
     )
 }

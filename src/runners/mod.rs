@@ -1,0 +1,230 @@
+//! Runner-specific summaries for `bykit run`: pytest, `cargo test`, TypeScript `tsc`, ESLint,
+//! Vitest, jest and `go test` (also when run through npm, pnpm or yarn v1 scripts),
+//! `npm install`/`npm ci` and BuildKit's plain `docker build` output, recognised from the shape
+//! of the log (never from argv). A summary is produced only when every check on the whole log
+//! agrees; anything unusual falls back to the generic selection in `process::run`.
+
+use crate::{process::hit_tier, stats::SummaryKind};
+use regex::{Captures, Regex};
+use std::borrow::Cow;
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::ops::Range;
+use std::sync::OnceLock;
+
+/// Longest single failure line, in chars.
+const LINE_CLIP: usize = 240;
+
+/// How many lines at the end of a log the generic output always shows (`TAIL_LINES` in
+/// `process`).
+const TAIL: usize = 8;
+
+/// Most message-chain continuation lines a single tsc diagnostic may carry.
+const MAX_CONTINUATIONS: usize = 8;
+
+/// Summary lines (no `log:`/`exit:` footer, each ending in `\n`) when `text` is a complete log
+/// of a known tool whose failures were all extracted; `None` means use the generic path.
+/// `limit` is the char budget for the summary; failures beyond it are counted, not listed.
+pub fn summarize(text: &str, code: i32, limit: usize) -> Option<(String, SummaryKind)> {
+    // Escapes never span lines, so `raw` and `plain` have the same line numbers.
+    let stripped = strip_ansi(text);
+    let raw: Vec<&str> = text.lines().map(|l| l.trim_end_matches('\r')).collect();
+    let plain: Vec<&str> = stripped.lines().map(|l| l.trim_end_matches('\r')).collect();
+    let (scripts, body) = unwrap_scripts(&plain, code)?;
+    if scripts.is_empty() {
+        // Script lines inside an unwrapped log mean that more than one command ran.
+        return (!has_wrapper_lines(&plain))
+            .then(|| test_tools(&raw, &plain, code, limit, false))
+            .flatten()
+            .or_else(|| {
+                npm_install(&plain, code, limit)
+                    .map(|text| (text, SummaryKind::NpmInstall))
+                    .or_else(|| {
+                        docker(&plain, code, limit).map(|text| (text, SummaryKind::DockerBuild))
+                    })
+                    .filter(|(summary, _)| saves(summary, &raw, &plain))
+            });
+    }
+    let mut head = String::new();
+    let mut package = "";
+    for script in &scripts {
+        head.push_str(&script.label(package));
+        head.push('\n');
+        package = script.package;
+    }
+    let used = head.chars().count();
+    // The script lines may never push the failures out of a small budget.
+    if used * 3 > limit {
+        return None;
+    }
+    test_tools(&raw[body.clone()], &plain[body], code, limit - used, true)
+        .map(|(summary, kind)| (head + &summary, kind))
+        .filter(|(summary, _)| saves(summary, &raw, &plain))
+}
+
+/// False when `summary` is known to be no shorter than the generic output. That output is
+/// exactly the last lines of the log (`TAIL_LINES` in `process`, each clipped to 200 chars) when
+/// its rules can match no line before them and none of them that is clipped; `HIT` is broader
+/// than those rules. Otherwise its size is unknown and the summary is used.
+fn saves(summary: &str, raw: &[&str], plain: &[&str]) -> bool {
+    static HIT: OnceLock<Regex> = OnceLock::new();
+    let hit = HIT.get_or_init(|| {
+        Regex::new(concat!(
+            r"(?i)error|fail|fatal|exception|panicked|traceback|not ok|[✖✗]|exit(?:ed with)? ?code",
+            r#"|"(?:success|ok)":|deadline|timed out|baseline|regression|increases"#,
+        ))
+        .expect("generic hit")
+    });
+    let (before, tail) = raw.split_at(raw.len().saturating_sub(TAIL));
+    // `plain` lacks the last line of `raw` if that holds only escapes.
+    let mut lines = raw.iter().zip(plain).enumerate();
+    if lines.any(|(at, (raw, plain))| {
+        (at < before.len() || raw.chars().nth(200).is_some()) && hit.is_match(plain)
+    }) {
+        return true;
+    }
+    let shown = tail
+        .iter()
+        .rposition(|l| !l.trim().is_empty())
+        .map_or(0, |last| last + 1);
+    let generic: usize = tail[..shown]
+        .iter()
+        .map(|l| l.chars().take(200).count() + 1)
+        .sum();
+    summary.chars().count() < generic
+}
+
+/// The test and lint tools. `raw` keeps colour codes, `plain` does not (the JS tools may colour
+/// their output, so their shapes are matched on plain text). The pytest and cargo summaries
+/// accept other lines while the generic output would not show them either, so a `wrapped` log
+/// of theirs must be framed.
+fn test_tools(
+    raw: &[&str],
+    plain: &[&str],
+    code: i32,
+    limit: usize,
+    wrapped: bool,
+) -> Option<(String, SummaryKind)> {
+    pytest(raw, code, limit)
+        .filter(|_| !wrapped || pytest_framed(raw))
+        .map(|text| (text, SummaryKind::Pytest))
+        .or_else(|| {
+            cargo(raw, code, limit)
+                .filter(|_| !wrapped || cargo_framed(raw))
+                .map(|text| (text, SummaryKind::CargoTest))
+        })
+        .or_else(|| tsc(plain, code, limit).map(|text| (text, SummaryKind::Tsc)))
+        .or_else(|| eslint(plain, code, limit).map(|text| (text, SummaryKind::Eslint)))
+        .or_else(|| vitest(plain, code, limit).map(|text| (text, SummaryKind::Vitest)))
+        .or_else(|| jest(plain, code, limit).map(|text| (text, SummaryKind::Jest)))
+        .or_else(|| gotest(plain, code, limit).map(|text| (text, SummaryKind::GoTest)))
+}
+
+/// `text` without terminal escapes: colours and cursor moves (`ESC [ … letter`), titles and
+/// link targets (`ESC ] … BEL` or `ESC ] … ESC \`) and short ones such as `ESC ( B`. Of any
+/// other or unfinished sequence only the `ESC` goes, so its text stays.
+pub(crate) fn strip_ansi(text: &str) -> Cow<'_, str> {
+    static ANSI: OnceLock<Regex> = OnceLock::new();
+    ANSI.get_or_init(|| {
+        Regex::new(concat!(
+            r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x00-\x1f]*(?:\x07|\x1b\\)",
+            r"|[ -/]+[0-~]|[0-OQ-WYZ\\`-~])?",
+        ))
+        .expect("ansi")
+    })
+    .replace_all(text, "")
+}
+
+/// Whether the generic output would pick `line` as a possible failure, also without its
+/// escapes and in any state that a carriage return ends.
+fn hit(line: &str) -> bool {
+    hit_tier(line).is_some()
+        || (line.contains(['\u{1b}', '\r'])
+            && strip_ansi(line)
+                .split('\r')
+                .any(|state| hit_tier(state).is_some()))
+}
+
+/// Whether `lines[at]` is one of the last lines, which the generic output always shows.
+fn in_tail(lines: &[&str], at: usize) -> bool {
+    at + TAIL >= lines.len()
+}
+
+/// Whether the generic output would show `lines[at]`: for what it says or where it stands.
+fn exposed(lines: &[&str], at: usize) -> bool {
+    !lines[at].trim().is_empty() && (in_tail(lines, at) || hit(lines[at]))
+}
+
+/// A warning or a crash that `hit` does not pick; the generic output shows it only near the end.
+fn states_warning(line: &str) -> bool {
+    static WARNING: OnceLock<Regex> = OnceLock::new();
+    WARNING
+        .get_or_init(|| {
+            Regex::new(concat!(
+                r"\bWARN(?:ING)?\b|(?i:\bwarn(?:ing)?:|level=warn|\bfatal\b",
+                r"|segmentation fault|core dumped)",
+            ))
+            .expect("stated warning")
+        })
+        .is_match(line)
+}
+
+/// `text`, with known token formats hidden, cut to `max` chars.
+fn clip(text: &str, max: usize) -> String {
+    let text = mask_tokens(text);
+    if text.chars().count() <= max {
+        text.into_owned()
+    } else {
+        let head: String = text.chars().take(max.saturating_sub(1)).collect();
+        format!("{head}…")
+    }
+}
+
+/// Failure lines that fit in `limit`, then a count of those left out.
+fn assemble(failures: Vec<String>, totals: &[String], limit: usize, noun: &str) -> String {
+    let reserved: usize = totals.iter().map(|t| t.chars().count() + 1).sum::<usize>() + 60;
+    let mut room = limit.saturating_sub(reserved);
+    let mut out = String::new();
+    let mut shown = 0;
+    for line in &failures {
+        let cost = line.chars().count() + 1;
+        // Always list the first failure, so a tiny budget still names something.
+        if cost > room && shown > 0 {
+            break;
+        }
+        room = room.saturating_sub(cost);
+        out.push_str(line);
+        out.push('\n');
+        shown += 1;
+    }
+    if shown < failures.len() {
+        out.push_str(&format!(
+            "… {} more {noun} in the log\n",
+            failures.len() - shown
+        ));
+    }
+    for total in totals {
+        out.push_str(total);
+        out.push('\n');
+    }
+    out
+}
+
+mod cargo;
+mod docker;
+mod gotest;
+mod js;
+mod mask;
+mod npm;
+mod pytest;
+#[cfg(test)]
+mod tests;
+
+use cargo::{cargo, cargo_framed, join};
+use docker::{docker, output_trouble};
+use gotest::gotest;
+use js::{eslint, jest, relative_to, tsc, vitest};
+#[cfg(test)]
+use mask::secret_name;
+use mask::{mask, mask_output, mask_tokens, opens_private_key, path_token};
+use npm::{has_wrapper_lines, npm_install, unwrap_scripts};
+use pytest::{pytest, pytest_framed};

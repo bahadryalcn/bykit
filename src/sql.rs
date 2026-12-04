@@ -136,6 +136,13 @@ impl Database {
         if !path.is_file() {
             return Err(input(format!("{}: no such database", path.display())));
         }
+        let ext = path
+            .extension()
+            .map(|e| e.to_string_lossy().to_ascii_lowercase())
+            .unwrap_or_default();
+        if matches!(ext.as_str(), "csv" | "jsonl" | "ndjson") {
+            return Self::open_tabular(path, &ext);
+        }
         let name = CString::new(path.to_string_lossy().as_bytes())
             .map_err(|_| input("database path contains NUL"))?;
         let mut handle = std::ptr::null_mut();
@@ -160,24 +167,153 @@ impl Database {
                 database.message()
             )));
         }
-        // SAFETY: the boxed clock lives as long as the connection (both owned by `database`).
+        database.configure();
+        Ok(database)
+    }
+
+    fn configure(&self) {
+        // SAFETY: the boxed clock lives as long as the connection (both owned by `self`).
         unsafe {
-            ffi::sqlite3_limit(handle, ffi::SQLITE_LIMIT_LENGTH, SQLITE_VALUE_BYTES);
+            ffi::sqlite3_limit(self.handle, ffi::SQLITE_LIMIT_LENGTH, SQLITE_VALUE_BYTES);
             // Process-wide, and this is the only SQLite user of bykit.
             ffi::sqlite3_hard_heap_limit64(SQLITE_HEAP_BYTES);
             ffi::sqlite3_busy_handler(
-                handle,
+                self.handle,
                 Some(wait_for_lock),
-                &*database.clock as *const Cell<Instant> as *mut c_void,
+                &*self.clock as *const Cell<Instant> as *mut c_void,
             );
             ffi::sqlite3_progress_handler(
-                handle,
+                self.handle,
                 1000,
                 Some(past_deadline),
-                &*database.clock as *const Cell<Instant> as *mut c_void,
+                &*self.clock as *const Cell<Instant> as *mut c_void,
             );
         }
+    }
+
+    /// Load a `.csv`, `.jsonl` or `.ndjson` file into an in-memory SQLite table named `data`,
+    /// then lock the connection with `PRAGMA query_only = ON`.
+    fn open_tabular(path: &Path, ext: &str) -> Result<Self> {
+        let size = std::fs::metadata(path)?.len();
+        if size > SQLITE_VALUE_BYTES as u64 {
+            return Err(failed(format!(
+                "{}: file exceeds the 64 MiB limit for in-memory SQL",
+                path.display()
+            )));
+        }
+        let text =
+            std::fs::read_to_string(path).map_err(|e| input(format!("{}: {e}", path.display())))?;
+        let mut handle = std::ptr::null_mut();
+        let mem = c":memory:";
+        // SAFETY: valid C string and out-pointer; handle closed by Drop even on error.
+        let code = unsafe {
+            ffi::sqlite3_open_v2(
+                mem.as_ptr(),
+                &mut handle,
+                ffi::SQLITE_OPEN_READWRITE | ffi::SQLITE_OPEN_CREATE | ffi::SQLITE_OPEN_MEMORY,
+                std::ptr::null(),
+            )
+        };
+        let database = Self {
+            handle,
+            clock: Box::new(Cell::new(Instant::now())),
+            path: path.to_path_buf(),
+        };
+        if code != ffi::SQLITE_OK {
+            return Err(failed(database.message()));
+        }
+        database.configure();
+        let (columns, rows) = if ext == "csv" {
+            parse_csv(&text)?
+        } else {
+            parse_jsonl(&text, path)?
+        };
+        database.load_table(&columns, &rows)?;
+        database.exec("PRAGMA query_only = ON")?;
         Ok(database)
+    }
+
+    fn exec(&self, sql: &str) -> Result<()> {
+        let text = CString::new(sql).map_err(|_| input("query contains NUL"))?;
+        // SAFETY: valid handle and NUL-terminated SQL.
+        let code = unsafe {
+            ffi::sqlite3_exec(
+                self.handle,
+                text.as_ptr(),
+                None,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+            )
+        };
+        if code != ffi::SQLITE_OK {
+            return Err(self.query_error(code, false));
+        }
+        Ok(())
+    }
+
+    fn load_table(&self, columns: &[String], rows: &[Vec<CellValue>]) -> Result<()> {
+        let quoted: Vec<String> = columns
+            .iter()
+            .map(|c| format!("\"{}\"", c.replace('"', "\"\"")))
+            .collect();
+        self.exec(&format!("CREATE TABLE data ({})", quoted.join(", ")))?;
+        if rows.is_empty() {
+            return Ok(());
+        }
+        self.exec("BEGIN")?;
+        let placeholders = vec!["?"; columns.len()].join(", ");
+        let insert = CString::new(format!("INSERT INTO data VALUES ({placeholders})"))
+            .map_err(|_| input("query contains NUL"))?;
+        let mut raw = std::ptr::null_mut();
+        // SAFETY: valid handle, C string and out-pointer.
+        let code = unsafe {
+            ffi::sqlite3_prepare_v2(
+                self.handle,
+                insert.as_ptr(),
+                -1,
+                &mut raw,
+                std::ptr::null_mut(),
+            )
+        };
+        let stmt = Statement(raw);
+        if code != ffi::SQLITE_OK {
+            return Err(self.query_error(code, false));
+        }
+        for row in rows {
+            // SAFETY: stmt is prepared and finalized by Drop.
+            unsafe {
+                ffi::sqlite3_reset(stmt.0);
+                ffi::sqlite3_clear_bindings(stmt.0);
+            }
+            for (idx, value) in row.iter().enumerate() {
+                let col = c_int::try_from(idx + 1).map_err(|_| failed("too many columns"))?;
+                // SAFETY: col is 1-based within parameter count; SQLITE_TRANSIENT copies text.
+                let rc = unsafe {
+                    match value {
+                        CellValue::Null => ffi::sqlite3_bind_null(stmt.0, col),
+                        CellValue::Int(n) => ffi::sqlite3_bind_int64(stmt.0, col, *n),
+                        CellValue::Real(f) => ffi::sqlite3_bind_double(stmt.0, col, *f),
+                        CellValue::Text(s) => ffi::sqlite3_bind_text(
+                            stmt.0,
+                            col,
+                            s.as_ptr().cast(),
+                            c_int::try_from(s.len()).map_err(|_| failed(TOO_BIG))?,
+                            ffi::SQLITE_TRANSIENT(),
+                        ),
+                    }
+                };
+                if rc != ffi::SQLITE_OK {
+                    return Err(self.query_error(rc, false));
+                }
+            }
+            // SAFETY: stmt is bound and ready to step.
+            let step = unsafe { ffi::sqlite3_step(stmt.0) };
+            if step != ffi::SQLITE_DONE {
+                return Err(self.query_error(step, false));
+            }
+        }
+        drop(stmt);
+        self.exec("COMMIT")
     }
 
     fn message(&self) -> String {
@@ -481,6 +617,170 @@ pub fn run(path: &Path, query: Option<&str>, schema: bool) -> Result<String> {
     lines.extend(rows.into_iter().map(|row| row.join(" | ")));
     lines.push(rows_label(count));
     Ok(lines.join("\n"))
+}
+
+enum CellValue {
+    Null,
+    Int(i64),
+    Real(f64),
+    Text(String),
+}
+
+/// Deduplicate and sanitize column names (`""` -> `col_N`, duplicates -> `name_2`, ...).
+fn normalize_columns(raw: Vec<String>) -> Vec<String> {
+    let mut seen = std::collections::HashMap::<String, usize>::new();
+    raw.into_iter()
+        .enumerate()
+        .map(|(i, name)| {
+            let base = if name.trim().is_empty() {
+                format!("col_{}", i + 1)
+            } else {
+                name
+            };
+            let count = seen.entry(base.clone()).or_insert(0);
+            *count += 1;
+            if *count == 1 {
+                base
+            } else {
+                format!("{base}_{count}")
+            }
+        })
+        .collect()
+}
+
+/// RFC 4180 CSV parser: header row defines columns, remaining rows become TEXT/NULL cells.
+fn parse_csv(text: &str) -> Result<(Vec<String>, Vec<Vec<CellValue>>)> {
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+    let mut records: Vec<Vec<String>> = Vec::new();
+    let mut row: Vec<String> = Vec::new();
+    let mut field = String::new();
+    let mut chars = text.chars().peekable();
+    let mut in_quotes = false;
+    while let Some(c) = chars.next() {
+        if in_quotes {
+            if c == '"' {
+                if chars.peek() == Some(&'"') {
+                    chars.next();
+                    field.push('"');
+                } else {
+                    in_quotes = false;
+                }
+            } else {
+                field.push(c);
+            }
+        } else {
+            match c {
+                '"' if field.is_empty() => in_quotes = true,
+                ',' => {
+                    row.push(std::mem::take(&mut field));
+                }
+                '\r' => {
+                    if chars.peek() == Some(&'\n') {
+                        chars.next();
+                    }
+                    row.push(std::mem::take(&mut field));
+                    records.push(std::mem::take(&mut row));
+                }
+                '\n' => {
+                    row.push(std::mem::take(&mut field));
+                    records.push(std::mem::take(&mut row));
+                }
+                _ => field.push(c),
+            }
+        }
+    }
+    if !field.is_empty() || !row.is_empty() {
+        row.push(field);
+        records.push(row);
+    }
+    if records.is_empty() {
+        return Err(input("CSV file is empty"));
+    }
+    let header = records.remove(0);
+    let width = header.len();
+    let columns = normalize_columns(header);
+    let rows = records
+        .into_iter()
+        .filter(|r| !(r.len() == 1 && r[0].is_empty()))
+        .map(|mut r| {
+            r.truncate(width);
+            let mut cells: Vec<CellValue> = r.into_iter().map(CellValue::Text).collect();
+            while cells.len() < width {
+                cells.push(CellValue::Null);
+            }
+            cells
+        })
+        .collect();
+    Ok((columns, rows))
+}
+
+/// JSONL/NDJSON parser: object keys become columns in first-seen order; scalar lines use `value`.
+fn parse_jsonl(text: &str, path: &Path) -> Result<(Vec<String>, Vec<Vec<CellValue>>)> {
+    let mut parsed = Vec::new();
+    let mut all_objects = true;
+    for (idx, line) in text.lines().enumerate() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let val: serde_json::Value = serde_json::from_str(trimmed).map_err(|e| {
+            input(format!(
+                "{}: invalid JSON at line {}: {e}",
+                path.display(),
+                idx + 1
+            ))
+        })?;
+        if !val.is_object() {
+            all_objects = false;
+        }
+        parsed.push(val);
+    }
+    if parsed.is_empty() {
+        return Err(input("JSONL file is empty"));
+    }
+    let to_cell = |v: &serde_json::Value| match v {
+        serde_json::Value::Null => CellValue::Null,
+        serde_json::Value::Bool(b) => CellValue::Int(i64::from(*b)),
+        serde_json::Value::Number(n) => n
+            .as_i64()
+            .map(CellValue::Int)
+            .or_else(|| n.as_f64().map(CellValue::Real))
+            .unwrap_or_else(|| CellValue::Text(n.to_string())),
+        serde_json::Value::String(s) => CellValue::Text(s.clone()),
+        other => CellValue::Text(other.to_string()),
+    };
+    if !all_objects {
+        let rows = parsed.iter().map(|v| vec![to_cell(v)]).collect();
+        return Ok((vec!["value".into()], rows));
+    }
+    let mut columns: Vec<String> = Vec::new();
+    let mut index = std::collections::HashMap::<String, usize>::new();
+    for val in &parsed {
+        if let Some(map) = val.as_object() {
+            for key in map.keys() {
+                if !index.contains_key(key) {
+                    index.insert(key.clone(), columns.len());
+                    columns.push(key.clone());
+                }
+            }
+        }
+    }
+    if columns.is_empty() {
+        columns.push("value".into());
+        let rows = parsed.iter().map(|v| vec![to_cell(v)]).collect();
+        return Ok((columns, rows));
+    }
+    let rows = parsed
+        .iter()
+        .map(|val| {
+            let map = val.as_object().expect("checked object");
+            columns
+                .iter()
+                .map(|key| map.get(key).map_or(CellValue::Null, to_cell))
+                .collect()
+        })
+        .collect();
+    Ok((columns, rows))
 }
 
 #[cfg(test)]

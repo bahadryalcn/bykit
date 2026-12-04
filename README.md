@@ -1163,10 +1163,14 @@ bykit init
 Finds the current Git repository root. Writes a starter `bykit.json` only when
 absent, detects npm/pnpm/yarn/bun and obvious check scripts, and appends SPEC's
 agent guidance to existing `AGENTS.md` and `CLAUDE.md`. It refreshes an unchanged
-copy of an earlier generated block, so run it again after upgrading from 0.3.1 or older. The
+copy of an earlier generated block, so run it again after upgrading from 0.3.2 or older. The
 text is the same on every machine: it mentions `ask` only for users who say it is set
 up. Existing configuration and customized guidance are preserved. Repeated runs make
 no changes.
+
+`bykit init --skill` installs the bundled skill for agents in the repository.
+Claude Code users can opt into compact Bash output for simple commands with
+`bykit hook install`, and remove the hook with `bykit hook uninstall`.
 
 ### sql
 
@@ -1231,6 +1235,8 @@ bykit page URL --hover '#menu' --real-click '#save'     # real mouse input
 bykit page URL --select '#lang=de' --dialog accept      # accept confirm() and other dialogs
 bykit page URL --a11y                                   # accessibility tree; --a11y=CSS for one part
 bykit page URL --click-role 'button=Save'               # role and name as --a11y prints them
+bykit page URL --session demo --a11y                    # snapshot labels interactive elements
+bykit page --session demo --click-ref '@e1'             # click a label from that snapshot
 bykit page URL --network                                # requests, failures first, secrets redacted
 ```
 

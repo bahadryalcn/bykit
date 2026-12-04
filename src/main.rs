@@ -7,6 +7,7 @@ mod data_toml;
 mod data_yaml;
 mod diff;
 mod files;
+mod hook;
 mod mv;
 mod output;
 mod page;
@@ -281,6 +282,12 @@ enum Command {
     Wait {
         /// PORT, :PORT, http(s)://URL or a file path
         targets: Vec<String>,
+        /// Wait until this log file exists and contains --contains TEXT
+        #[arg(long, value_name = "FILE", requires = "contains")]
+        log: Option<PathBuf>,
+        /// Exact text that --log FILE must contain
+        #[arg(long, value_name = "TEXT", requires = "log")]
+        contains: Option<String>,
         /// Seconds before giving up
         #[arg(long, default_value_t = 30.0, allow_negative_numbers = true)]
         timeout: f64,
@@ -397,24 +404,30 @@ enum Command {
     Shot(ShotArgs),
     /// Read source, a line range, an outline or a declaration
     #[command(
-        after_help = "Examples:\n  bykit read host/engine.ts --outline\n  bykit read host/engine.ts --symbol parseCommand\n  bykit read host/engine.ts --lines 200:270\n  bykit read host/engine.ts --page 3\n  bykit read dist/chunk.js --around 'tn=e=>' --chars 200   # minified or very long lines"
+        after_help = "Examples:\n  bykit read host/engine.ts --outline\n  bykit read host/engine.ts --symbol parseCommand\n  bykit read host/engine.ts --at 240\n  bykit read host/engine.ts --lines 200:270\n  bykit read host/engine.ts --page 3\n  bykit read dist/chunk.js --around 'tn=e=>' --chars 200   # minified or very long lines"
     )]
     Read {
         path: PathBuf,
         /// Only lines A:B (1-based, inclusive)
-        #[arg(long, value_name = "A:B", conflicts_with_all = ["symbol", "outline"])]
+        #[arg(long, value_name = "A:B", conflicts_with_all = ["symbol", "at", "outline"])]
         lines: Option<String>,
         /// Print a tag for the exact bytes of the selected lines
         #[arg(long, requires = "lines")]
         tag: bool,
         /// Only the declaration with this name
-        #[arg(long, value_name = "NAME", conflicts_with = "outline")]
+        #[arg(long, value_name = "NAME", conflicts_with_all = ["at", "outline"])]
         symbol: Option<String>,
-        /// List the declarations with their line numbers
+        /// Only the declaration enclosing 1-based line LINE
+        #[arg(long, value_name = "LINE", conflicts_with_all = ["lines", "symbol", "outline", "around"])]
+        at: Option<usize>,
+        /// List the declarations with their line numbers (also accepts a directory)
         #[arg(long)]
         outline: bool,
+        /// Only --outline declarations matching this regular expression
+        #[arg(long = "match", value_name = "PATTERN", requires = "outline")]
+        pattern: Option<String>,
         /// Show the text around each occurrence (for minified or very long lines)
-        #[arg(long, conflicts_with_all = ["lines", "symbol", "outline"])]
+        #[arg(long, conflicts_with_all = ["lines", "symbol", "at", "outline"])]
         around: Option<String>,
         /// Characters shown on each side of an --around match
         #[arg(long, default_value_t = 300, requires = "around")]
@@ -422,9 +435,18 @@ enum Command {
     },
     /// Add starter configuration and instructions, idempotently
     #[command(
-        after_help = "Creates bykit.json in the root of the Git repository if it is missing. Adds short\ninstructions for agents to AGENTS.md and CLAUDE.md if they exist, and updates instructions\nthat an earlier version added if nobody changed them."
+        after_help = "Creates bykit.json in the root of the Git repository if it is missing. Adds short\ninstructions for agents to AGENTS.md and CLAUDE.md if they exist, and updates instructions\nthat an earlier version added if nobody changed them. With --skill, also installs or updates\nthe bundled bykit Agent Skill under .agents/skills/bykit/SKILL.md (and .claude/skills/bykit/SKILL.md\nwhen Claude Code files exist)."
     )]
-    Init,
+    Init {
+        /// Also install or update the bundled bykit Agent Skill
+        #[arg(long)]
+        skill: bool,
+    },
+    /// Opt in to compact Bash output in Claude Code for this project
+    Hook {
+        #[command(subcommand)]
+        action: hook::Action,
+    },
     /// Internal: the idle watcher a `page --session` browser is started with
     #[command(name = "__session-watch", hide = true)]
     SessionWatch {
@@ -449,16 +471,16 @@ struct PageArgs {
     #[arg(long, value_name = "NAME")]
     session: Option<String>,
     /// Close the session's browser and remove its state
-    #[arg(long, requires = "session", conflicts_with_all = ["url", "text", "html", "eval", "console", "click", "click_role", "fill", "press", "size", "theme", "wait", "wait_for", "timeout", "tab", "tabs", "close_tab", "drag", "a11y", "network", "real_click", "hover", "select", "dialog"])]
+    #[arg(long, requires = "session", conflicts_with_all = ["url", "text", "html", "eval", "console", "click", "click_role", "fill", "press", "size", "theme", "wait", "wait_for", "timeout", "tab", "tabs", "close_tab", "drag", "a11y", "a11y_changes", "axe", "network", "real_click", "hover", "select", "dialog"])]
     close: bool,
     /// Use the session's tab NAME
     #[arg(long, value_name = "NAME", requires = "session")]
     tab: Option<String>,
     /// List the session's tabs
-    #[arg(long, requires = "session", conflicts_with_all = ["url", "text", "html", "eval", "console", "click", "click_role", "fill", "press", "size", "theme", "wait", "wait_for", "tab", "close_tab", "drag", "a11y", "network", "real_click", "hover", "select", "dialog"])]
+    #[arg(long, requires = "session", conflicts_with_all = ["url", "text", "html", "eval", "console", "click", "click_role", "fill", "press", "size", "theme", "wait", "wait_for", "tab", "close_tab", "drag", "a11y", "a11y_changes", "axe", "network", "real_click", "hover", "select", "dialog"])]
     tabs: bool,
     /// Close the session's tab NAME
-    #[arg(long, value_name = "NAME", requires = "session", conflicts_with_all = ["url", "text", "html", "eval", "console", "click", "click_role", "fill", "press", "size", "theme", "wait", "wait_for", "tab", "drag", "a11y", "network", "real_click", "hover", "select", "dialog"])]
+    #[arg(long, value_name = "NAME", requires = "session", conflicts_with_all = ["url", "text", "html", "eval", "console", "click", "click_role", "fill", "press", "size", "theme", "wait", "wait_for", "tab", "drag", "a11y", "a11y_changes", "axe", "network", "real_click", "hover", "select", "dialog"])]
     close_tab: Option<String>,
     /// innerText of the first match, or of the whole body without a selector
     #[arg(long, num_args = 0..=1, default_missing_value = "")]
@@ -478,6 +500,9 @@ struct PageArgs {
     /// Click like --click, but the only element with this role and whole name of --a11y
     #[arg(long, value_name = "ROLE=NAME")]
     click_role: Vec<String>,
+    /// Click a reference from this session's latest --a11y snapshot (for example @e1)
+    #[arg(long, value_name = "REF", requires = "session", conflicts_with_all = ["url", "close", "tabs", "close_tab"])]
+    click_ref: Vec<String>,
     /// Click with real mouse input; fails if the element is hidden, covered or disabled
     #[arg(long, value_name = "CSS")]
     real_click: Vec<String>,
@@ -502,6 +527,12 @@ struct PageArgs {
     /// Accessibility tree of the page, or of the first match with --a11y=CSS (`=` required)
     #[arg(long, value_name = "CSS", num_args = 0..=1, require_equals = true, default_missing_value = "")]
     a11y: Option<String>,
+    /// Accessibility tree changes caused by actions, or for --a11y-changes=CSS (`=` required)
+    #[arg(long, value_name = "CSS", num_args = 0..=1, require_equals = true, default_missing_value = "")]
+    a11y_changes: Option<String>,
+    /// Run a local axe-core script FILE on the page and report accessibility violations
+    #[arg(long, value_name = "FILE")]
+    axe: Option<PathBuf>,
     /// Report the page's network requests
     #[arg(long)]
     network: bool,
@@ -665,7 +696,8 @@ impl Command {
             Self::Replace { .. } => "replace",
             Self::Find(..) => "find",
             Self::Read { .. } => "read",
-            Self::Init => "init",
+            Self::Init { .. } => "init",
+            Self::Hook { .. } => "hook",
             Self::Stats { .. } => "stats",
             Self::Sql { .. } => "sql",
             Self::Shot(..) => "shot",
@@ -797,6 +829,7 @@ fn run(
             console,
             click: _,
             click_role: _,
+            click_ref: _,
             real_click: _,
             hover: _,
             select: _,
@@ -813,6 +846,8 @@ fn run(
             tabs,
             close_tab,
             a11y,
+            a11y_changes,
+            axe,
             network,
         }) => {
             if let Some(name) = session {
@@ -839,6 +874,17 @@ fn run(
             if themes.len() > 1 {
                 return Err(input("page takes one --theme"));
             }
+            if let Some(path) = axe {
+                if !path.is_file() {
+                    return Err(input(format!("--axe {}: file not found", path.display())));
+                }
+            }
+            let actions = page::actions_from_args(std::env::args().skip(1))?;
+            if a11y_changes.is_some() && actions.is_empty() {
+                return Err(input(
+                    "--a11y-changes requires at least one action such as --click or --fill",
+                ));
+            }
             let options = page::Options {
                 url: url.as_deref(),
                 size: *size,
@@ -847,7 +893,7 @@ fn run(
                 html: html.as_deref(),
                 eval: eval.as_deref(),
                 console: *console,
-                actions: &page::actions_from_args(std::env::args().skip(1))?,
+                actions: &actions,
                 wait_ms: *wait,
                 wait_for: wait_for.as_deref(),
                 timeout: Duration::from_secs(*timeout),
@@ -855,6 +901,10 @@ fn run(
                 tabs: *tabs,
                 close_tab: close_tab.as_deref(),
                 a11y: a11y.as_deref().map(|s| Some(s).filter(|s| !s.is_empty())),
+                a11y_changes: a11y_changes
+                    .as_deref()
+                    .map(|s| Some(s).filter(|s| !s.is_empty())),
+                axe: axe.as_deref(),
                 network: *network,
                 on_dialog: match dialog.as_deref() {
                     Some("accept") => capture::OnDialog::Accept,
@@ -875,7 +925,12 @@ fn run(
             seconds,
             spa,
         } => serve::run(dir, *port, *seconds, *spa).map(Body::text),
-        Command::Wait { targets, timeout } => wait::run(targets, *timeout).map(Body::text),
+        Command::Wait {
+            targets,
+            log,
+            contains,
+            timeout,
+        } => wait::run(targets, log.as_deref(), contains.as_deref(), *timeout).map(Body::text),
         Command::Check {
             names,
             timeout,
@@ -1021,17 +1076,22 @@ fn run(
             lines,
             tag,
             symbol,
+            at,
             outline,
+            pattern,
             ..
         } => read::read(
             path,
             lines.as_deref(),
             *tag,
             symbol.as_deref(),
+            *at,
             *outline,
+            pattern.as_deref(),
             opts,
         ),
-        Command::Init => config::init().map(Body::text),
+        Command::Init { skill } => config::init(*skill).map(Body::text),
+        Command::Hook { action } => hook::configure(action).map(Body::text),
         Command::Sql {
             database,
             query,
@@ -1176,6 +1236,13 @@ fn main() {
     if let Command::SessionWatch { name, pid, started } = &cli.command {
         session::watch(name, *pid, *started);
         std::process::exit(0);
+    }
+    if let Command::Hook {
+        action: hook::Action::Claude,
+    } = cli.command
+    {
+        hook::claude();
+        return;
     }
     let loaded = config::load();
     let (budget, enabled) = loaded

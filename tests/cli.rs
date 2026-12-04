@@ -9,6 +9,123 @@ struct Sandbox {
 }
 
 #[test]
+#[cfg(unix)]
+fn init_skill_rejects_a_link_outside_the_repository() {
+    let s = Sandbox::new();
+    let outside = tempdir().unwrap();
+    fs::create_dir(s.path().join(".git")).unwrap();
+    std::os::unix::fs::symlink(outside.path(), s.path().join(".agents")).unwrap();
+    let result = s.cmd().args(["init", "--skill"]).output().unwrap();
+    assert_eq!(result.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&result.stderr).contains("skill path must stay inside"));
+    assert_eq!(fs::read_dir(outside.path()).unwrap().count(), 0);
+    assert!(!s.path().join("bykit.json").exists());
+}
+
+#[test]
+fn claude_hook_install_and_uninstall_preserve_other_settings() {
+    let s = Sandbox::new();
+    fs::create_dir(s.path().join(".git")).unwrap();
+    fs::create_dir(s.path().join(".claude")).unwrap();
+    let path = ".claude/settings.local.json";
+    let settings = json!({
+        "permissions": {"deny": ["Bash(example)"]},
+        "hooks": {"PreToolUse":[{"matcher":"Read","hooks":[{"type":"command","command":"original"}]}]}
+    });
+    s.write(path, settings.to_string());
+    s.cmd().args(["hook", "install"]).assert().success();
+    let installed = fs::read_to_string(s.path().join(path)).unwrap();
+    let parsed: Value = serde_json::from_str(&installed).unwrap();
+    assert_eq!(parsed["permissions"], settings["permissions"]);
+    assert_eq!(
+        parsed["hooks"]["PreToolUse"][0],
+        settings["hooks"]["PreToolUse"][0]
+    );
+    assert_eq!(
+        parsed["hooks"]["PreToolUse"][1]["hooks"][0]["command"],
+        "bykit hook claude"
+    );
+    s.cmd().args(["hook", "install"]).assert().success();
+    assert_eq!(fs::read_to_string(s.path().join(path)).unwrap(), installed);
+    s.cmd().args(["hook", "uninstall"]).assert().success();
+    let restored: Value =
+        serde_json::from_str(&fs::read_to_string(s.path().join(path)).unwrap()).unwrap();
+    assert_eq!(restored, settings);
+}
+
+#[test]
+fn claude_hook_rewrites_only_literal_supported_bash_commands() {
+    let s = Sandbox::new();
+    s.write("sample.txt", "hello\n");
+    let invoke = |tool: &str, command: &str| {
+        s.cmd()
+            .args(["hook", "claude"])
+            .write_stdin(
+                json!({
+                    "hook_event_name":"PreToolUse", "cwd":s.path(),
+                    "tool_name":tool, "tool_input":{"command":command,"timeout":1234}
+                })
+                .to_string(),
+            )
+            .assert()
+            .success()
+            .get_output()
+            .stdout
+            .clone()
+    };
+    for (command, expected) in [
+        ("cat sample.txt", "bykit read -- sample.txt"),
+        (
+            "grep hello sample.txt",
+            "bykit find -F -e hello -- sample.txt",
+        ),
+        (
+            "grep -F a.b sample.txt",
+            "bykit find -F -e a.b -- sample.txt",
+        ),
+        ("npm test", "bykit run -- npm test"),
+    ] {
+        let output: Value = serde_json::from_slice(&invoke("Bash", command)).unwrap();
+        let hook = &output["hookSpecificOutput"];
+        assert_eq!(
+            hook["updatedInput"],
+            json!({"command":expected,"timeout":1234})
+        );
+        assert!(hook.get("permissionDecision").is_none());
+    }
+    for command in [
+        "cat missing.txt",
+        "cat ../sample.txt",
+        "cat //server/share/file",
+        "cat sample.txt | sort",
+        "cat sample.txt > out",
+        "grep a.b sample.txt",
+        "cat $FILE",
+        "npm test\nnpm run lint",
+        "npm test -- --watch",
+        "bykit run -- npm test",
+    ] {
+        assert!(invoke("Bash", command).is_empty(), "{command}");
+    }
+    assert!(invoke("Read", "cat sample.txt").is_empty());
+    for (mode, unsandboxed) in [("plan", false), ("default", true)] {
+        s.cmd()
+            .args(["hook", "claude"])
+            .write_stdin(
+                json!({
+                    "hook_event_name":"PreToolUse", "cwd":s.path(), "tool_name":"Bash",
+                    "permission_mode":mode,
+                    "tool_input":{"command":"npm test","dangerouslyDisableSandbox":unsandboxed}
+                })
+                .to_string(),
+            )
+            .assert()
+            .success()
+            .stdout("");
+    }
+}
+
+#[test]
 fn empty_results_are_explicit() {
     let s = Sandbox::new();
     s.write("a.json", "{}");
@@ -449,6 +566,225 @@ fn find_ignore_glob_type_case_files_count_and_literal() {
         fs::read_to_string(s.path().join("ignored.txt")).unwrap(),
         "needle"
     );
+}
+
+#[test]
+fn read_at_selects_the_narrowest_enclosing_declaration() {
+    let s = Sandbox::new();
+    s.write(
+        "engine.ts",
+        concat!(
+            "import { x } from './x';\n",   // 1
+            "\n",                           // 2
+            "export class Engine {\n",      // 3
+            "  /** Start the engine. */\n", // 4
+            "  start(): number {\n",        // 5
+            "    return x + 1;\n",          // 6
+            "  }\n",                        // 7
+            "}\n",                          // 8
+        ),
+    );
+    // Inside a method: returns only the method (including its doc comment), not the whole class.
+    let out = s
+        .cmd()
+        .args(["read", "engine.ts", "--at", "6"])
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    let text = String::from_utf8(out).unwrap();
+    assert!(text.contains("4:   /** Start the engine. */"), "{text}");
+    assert!(text.contains("6:     return x + 1;"), "{text}");
+    assert!(!text.contains("export class Engine"), "{text}");
+    // On the class header itself: returns the whole class.
+    let out = s
+        .cmd()
+        .args(["read", "engine.ts", "--at", "3"])
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    let text = String::from_utf8(out).unwrap();
+    assert!(text.contains("3: export class Engine {"), "{text}");
+    assert!(text.contains("8: }"), "{text}");
+    // Outside any declaration: exit 2 with a hint.
+    s.cmd()
+        .args(["read", "engine.ts", "--at", "1"])
+        .assert()
+        .code(2)
+        .stderr("error: engine.ts: line 1 is not inside a declaration; use --lines A:B\n");
+    // Out of bounds: exit 2.
+    s.cmd()
+        .args(["read", "engine.ts", "--at", "0"])
+        .assert()
+        .code(2)
+        .stderr("error: engine.ts: line 0 falls outside 1..=8\n");
+    s.cmd()
+        .args(["read", "engine.ts", "--at", "9"])
+        .assert()
+        .code(2)
+        .stderr("error: engine.ts: line 9 falls outside 1..=8\n");
+}
+
+#[test]
+fn page_a11y_changes_requires_an_action() {
+    let s = Sandbox::new();
+    s.cmd()
+        .args(["page", "http://127.0.0.1:1", "--a11y-changes"])
+        .assert()
+        .code(2)
+        .stderr("error: --a11y-changes requires at least one action such as --click or --fill\n");
+    s.cmd()
+        .args(["page", "http://127.0.0.1:1", "--axe", "missing-axe.js"])
+        .assert()
+        .code(2)
+        .stderr("error: --axe missing-axe.js: file not found\n");
+}
+
+#[test]
+fn read_dir_outline_and_match_filters_declarations() {
+    let s = Sandbox::new();
+    fs::create_dir(s.path().join("pkg")).unwrap();
+    s.write(
+        "pkg/a.ts",
+        "export function alphaOne() {}\nexport function betaTwo() {}\n",
+    );
+    s.write(
+        "pkg/b.rs",
+        "pub fn alpha_rust() {}\npub fn gamma_rust() {}\n",
+    );
+    let out = s
+        .cmd()
+        .args(["read", "pkg", "--outline", "--match", "alpha"])
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    let text = String::from_utf8(out).unwrap();
+    assert!(text.contains("pkg/a.ts"), "{text}");
+    assert!(text.contains("alphaOne"), "{text}");
+    assert!(text.contains("pkg/b.rs"), "{text}");
+    assert!(text.contains("alpha_rust"), "{text}");
+    assert!(!text.contains("betaTwo"), "{text}");
+    assert!(!text.contains("gamma_rust"), "{text}");
+}
+
+#[test]
+fn wait_log_contains_matches_or_times_out() {
+    let s = Sandbox::new();
+    s.write("app.log", "booting...\nserver ready on 5173\n");
+    let out = s
+        .cmd()
+        .args([
+            "wait",
+            "--log",
+            "app.log",
+            "--contains",
+            "server ready",
+            "--timeout",
+            "2",
+        ])
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    let text = String::from_utf8(out).unwrap();
+    assert!(text.contains("ready: app.log (matched)"), "{text}");
+    s.cmd()
+        .args([
+            "wait",
+            "--log",
+            "app.log",
+            "--contains",
+            "never appears",
+            "--timeout",
+            "0.2",
+        ])
+        .assert()
+        .code(1);
+}
+
+#[test]
+fn sql_queries_csv_and_jsonl_in_memory_read_only() {
+    let s = Sandbox::new();
+    s.write(
+        "items.csv",
+        "id,name,price\n1,\"Alpha, Inc\",10\n2,Beta,25\n",
+    );
+    s.write(
+        "events.jsonl",
+        "{\"id\":1,\"kind\":\"ok\",\"ms\":12}\n{\"id\":2,\"kind\":\"err\",\"ms\":45}\n",
+    );
+    let out = s
+        .cmd()
+        .args([
+            "sql",
+            "items.csv",
+            "select name, price from data where id = '1'",
+        ])
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    let text = String::from_utf8(out).unwrap();
+    assert!(text.contains("name | price"), "{text}");
+    assert!(text.contains("Alpha, Inc | 10"), "{text}");
+
+    let out = s
+        .cmd()
+        .args([
+            "sql",
+            "events.jsonl",
+            "select kind, ms from data order by ms desc limit 1",
+        ])
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    let text = String::from_utf8(out).unwrap();
+    assert!(text.contains("err | 45"), "{text}");
+
+    // Read-only enforcement still applies to in-memory tabular files.
+    s.cmd()
+        .args(["sql", "events.jsonl", "delete from data"])
+        .assert()
+        .code(2);
+}
+
+#[test]
+fn init_skill_installs_and_updates_bundled_skill_idempotently() {
+    let s = Sandbox::new();
+    fs::create_dir(s.path().join(".git")).unwrap();
+    s.write("CLAUDE.md", "# Project\n");
+    let out = s
+        .cmd()
+        .args(["init", "--skill"])
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    let text = String::from_utf8(out).unwrap();
+    assert!(text.contains(".agents/skills/bykit/SKILL.md"), "{text}");
+    assert!(text.contains(".claude/skills/bykit/SKILL.md"), "{text}");
+    let installed = fs::read_to_string(s.path().join(".agents/skills/bykit/SKILL.md")).unwrap();
+    assert!(installed.contains("name: bykit"), "{installed}");
+    assert_eq!(
+        installed,
+        fs::read_to_string(s.path().join(".claude/skills/bykit/SKILL.md")).unwrap()
+    );
+    // Second run is a clean no-op.
+    s.cmd()
+        .args(["init", "--skill"])
+        .assert()
+        .success()
+        .stdout("Already initialized; no changes\n");
 }
 
 #[test]
@@ -986,6 +1322,31 @@ fn json_expect_each_checks_every_file_before_set_each_writes() {
         .args(["json", "loc/de.json", "--expect-each", "{}"])
         .assert()
         .code(2);
+    // Empty plan or empty per-file change still reports checked expectations cleanly.
+    s.cmd()
+        .args([
+            "json",
+            "loc",
+            "--set-each",
+            "{}",
+            "--expect-each",
+            r#"{"de.json": {"Save": "Speichern"}}"#,
+        ])
+        .assert()
+        .success()
+        .stdout("0 files (1 value as expected)\n");
+    s.cmd()
+        .args([
+            "json",
+            "loc",
+            "--set-each",
+            r#"{"de.json": {}}"#,
+            "--expect-each",
+            r#"{"de.json": {"Save": "Speichern"}}"#,
+        ])
+        .assert()
+        .success()
+        .stdout("updated 1 file: (1 value as expected)\n");
 }
 
 #[test]

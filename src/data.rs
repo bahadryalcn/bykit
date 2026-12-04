@@ -1317,7 +1317,10 @@ pub fn set_each(dir: &Path, plan: &str, expect: Option<&str>) -> Result<String> 
         return Err(differ(&misses, checked));
     }
     if count == 0 {
-        return Ok("0 files".to_owned());
+        return Ok(match expect {
+            Some(_) => format!("0 files ({})", as_expected(checked)),
+            None => "0 files".to_owned(),
+        });
     }
     commit(&documents)?;
     let [added, replaced, _] = totals;
@@ -1328,7 +1331,13 @@ pub fn set_each(dir: &Path, plan: &str, expect: Option<&str>) -> Result<String> 
         .collect::<Vec<_>>()
         .join(", ");
     if expect.is_some() {
-        changes += &format!(" ({})", as_expected(checked));
+        let note = format!("({})", as_expected(checked));
+        if changes.is_empty() {
+            changes = note;
+        } else {
+            changes.push(' ');
+            changes.push_str(&note);
+        }
     }
     Ok(format!(
         "updated {count} file{}: {changes}",

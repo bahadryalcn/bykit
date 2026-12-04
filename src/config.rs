@@ -291,13 +291,10 @@ repo-wide scans, before a bulk change), `bykit edit`/`replace` for multi-place
 edits, `bykit json` for JSON (`--has` checks keys across locale files), `bykit sql` for SQLite, `bykit shot` for screenshots.";
 const BLOCK_PAGING: &str = "Output is paged: narrow by path first, then
 `--page N`; `--all` only when the task needs every result.";
+const SKILL: &str = include_str!("../skills/bykit/SKILL.md");
 
-pub fn init() -> Result<String> {
-    let cwd = std::env::current_dir()?;
-    let root = cwd
-        .ancestors()
-        .find(|p| p.join(".git").exists())
-        .ok_or_else(|| input("init requires a Git repository"))?;
+pub fn init(install_skill: bool) -> Result<String> {
+    let root = project_root("init")?;
     let mut docs = BTreeMap::new();
     let config_path = root.join("bykit.json");
     if !config_path.exists() {
@@ -380,6 +377,55 @@ pub fn init() -> Result<String> {
             docs.insert(path, doc);
         }
     }
+    if install_skill {
+        let canonical_root = root.canonicalize()?;
+        let mut skill_targets = vec![root
+            .join(".agents")
+            .join("skills")
+            .join("bykit")
+            .join("SKILL.md")];
+        if root.join(".claude").is_dir() || root.join("CLAUDE.md").is_file() {
+            skill_targets.push(
+                root.join(".claude")
+                    .join("skills")
+                    .join("bykit")
+                    .join("SKILL.md"),
+            );
+        }
+        let mut create_dirs = Vec::new();
+        for path in skill_targets {
+            let (_, parent) =
+                crate::mv::resolve_folder(path.parent().expect("skill has a parent"))?;
+            let path = parent.join("SKILL.md");
+            let path = match path.canonicalize() {
+                Ok(resolved) => resolved,
+                Err(error)
+                    if error.kind() == std::io::ErrorKind::NotFound
+                        && fs::symlink_metadata(&path)
+                            .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound) =>
+                {
+                    path
+                }
+                Err(error) => return Err(error.into()),
+            };
+            if !path.starts_with(&canonical_root) {
+                return Err(input("the skill path must stay inside the repository"));
+            }
+            if path.is_file() {
+                let mut doc = Document::load(&path)?;
+                if doc.text != SKILL {
+                    doc.text = SKILL.to_owned();
+                    docs.insert(path, doc);
+                }
+            } else {
+                create_dirs.push(parent);
+                docs.insert(path, Document::new(SKILL.to_owned()));
+            }
+        }
+        for parent in create_dirs {
+            fs::create_dir_all(parent)?;
+        }
+    }
     commit(&docs)?;
     if docs.is_empty() {
         Ok("Already initialized; no changes".into())
@@ -394,6 +440,14 @@ pub fn init() -> Result<String> {
             .collect::<Vec<_>>()
             .join("\n"))
     }
+}
+
+pub(crate) fn project_root(command: &str) -> Result<PathBuf> {
+    std::env::current_dir()?
+        .ancestors()
+        .find(|path| path.join(".git").exists())
+        .map(Path::to_path_buf)
+        .ok_or_else(|| input(format!("{command} requires a Git repository")))
 }
 
 #[cfg(test)]

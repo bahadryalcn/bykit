@@ -300,6 +300,73 @@ fn browser_available() -> bool {
 }
 
 #[test]
+fn short_refs_target_the_snapshot_element_and_reject_stale_refs() {
+    if !browser_available() {
+        return;
+    }
+    let guard = Guard::new("refs");
+    fs::write(
+        guard.dir.path().join("page.html"),
+        r#"<!doctype html><button id="first" onclick="document.body.dataset.result='first'">Save</button>
+<button id="second" onclick="document.body.dataset.result='second'">Save</button>"#,
+    )
+    .unwrap();
+    let snapshot = |args: &[&str]| {
+        let (code, text, _) = guard.page(args);
+        assert_eq!(code, 0, "{text}");
+        let refs: Vec<String> = text
+            .lines()
+            .filter_map(|line| {
+                line.contains("button \"Save\"")
+                    .then(|| line.rsplit_once(" ["))
+                    .flatten()
+                    .and_then(|(_, reference)| reference.strip_suffix(']'))
+                    .map(str::to_owned)
+            })
+            .collect();
+        assert_eq!(refs.len(), 2, "{text}");
+        refs
+    };
+    let before = snapshot(&[&guard.url(), "--a11y"]);
+    let click = |reference: &str, extra: &[&str]| {
+        let mut args = vec![
+            "--click-ref",
+            reference,
+            "--eval",
+            "document.body.dataset.result",
+        ];
+        args.extend_from_slice(extra);
+        guard.page(&args)
+    };
+    let (code, text, _) = click(&before[1], &[]);
+    assert_eq!(code, 0, "{text}");
+    assert!(text.contains("second"), "{text}");
+
+    let after = snapshot(&["--a11y"]);
+    let (code, text, _) = click(&before[0], &[]);
+    assert_eq!(code, 1, "{text}");
+    assert!(text.contains("stale or unknown"), "{text}");
+
+    let (code, text, _) = guard.page(&[&guard.url(), "--tab", "other"]);
+    assert_eq!(code, 0, "{text}");
+    let (code, text, _) = click(&after[0], &["--tab", "other"]);
+    assert_eq!(code, 1, "{text}");
+    assert!(
+        text.contains("take a new --a11y snapshot in this tab"),
+        "{text}"
+    );
+
+    let (code, text, _) = guard.page(&[&guard.url()]);
+    assert_eq!(code, 0, "{text}");
+    let (code, text, _) = click(&after[0], &[]);
+    assert_eq!(code, 1, "{text}");
+    assert!(
+        text.contains("take a new --a11y snapshot in this tab"),
+        "{text}"
+    );
+}
+
+#[test]
 fn actions_and_screenshot_share_session() {
     if !browser_available() {
         return;

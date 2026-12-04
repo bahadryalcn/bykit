@@ -1,0 +1,546 @@
+use crate::{
+    files::Document,
+    input,
+    paging::{self, Body, Opts, Overview},
+    Result,
+};
+use regex::Regex;
+use std::path::Path;
+
+struct Decl {
+    /// The line that the outline shows. It has the name.
+    line: usize,
+    /// The first line. Only a Java header can start above its name.
+    start: usize,
+    name: String,
+    /// The path of containers (class, interface, namespace, impl, trait, module) a member
+    /// belongs to, joined with `.`, e.g. `outer.Engine`; `None` at top level, except for a Go
+    /// method, which belongs to its receiver type. A Rust `extern` block is not in the path.
+    owner: Option<String>,
+    /// Containers around it: 0 at top level.
+    depth: usize,
+    /// Lines of TypeScript overload signatures merged into this implementation.
+    overloads: Vec<usize>,
+}
+
+impl Decl {
+    fn new(line: usize, name: &str, owner: Option<&str>, depth: usize) -> Self {
+        Self {
+            line,
+            start: line,
+            name: name.to_owned(),
+            owner: owner.map(str::to_owned),
+            depth,
+            overloads: Vec::new(),
+        }
+    }
+}
+
+/// A container still open while scanning, by indentation.
+struct Open {
+    path: String,
+    indent: usize,
+    /// Indentation of its members, learned from the first one.
+    members: Option<usize>,
+}
+
+const NOT_MEMBERS: [&str; 16] = [
+    "if", "for", "while", "switch", "catch", "return", "else", "do", "try", "with", "new", "throw",
+    "await", "yield", "super", "delete",
+];
+
+fn indent_of(line: &str) -> usize {
+    line.chars().take_while(|c| c.is_whitespace()).count()
+}
+
+/// The Markdown code fence on a line: its character, its length and the text after it.
+fn fence(line: &str) -> Option<(char, usize, &str)> {
+    let text = line.trim_start_matches(' ');
+    let mark = text.chars().next().filter(|c| ['`', '~'].contains(c))?;
+    let info = text.trim_start_matches(mark);
+    let length = text.len() - info.len();
+    (line.len() - text.len() <= 3 && length >= 3).then_some((mark, length, info))
+}
+
+/// TypeScript overloads: signatures (`f(a: string): void;`) directly followed by a
+/// declaration of the same name and owner fold into that implementation.
+fn merge_overloads(lines: &[&str], found: Vec<Decl>) -> Vec<Decl> {
+    let mut merged: Vec<Decl> = Vec::with_capacity(found.len());
+    let mut pending: Vec<Decl> = Vec::new();
+    for mut decl in found {
+        let signature = lines[decl.line].trim_end().ends_with(';')
+            && lines[decl.line].contains('(')
+            && !lines[decl.line].contains('{');
+        // The pending ones have the same name and owner, so one of them is enough.
+        let differs = |other: &Decl| other.name != decl.name || other.owner != decl.owner;
+        if pending.last().is_some_and(differs) {
+            merged.append(&mut pending);
+        }
+        if signature {
+            pending.push(decl);
+            continue;
+        }
+        if !pending.is_empty() {
+            decl.overloads = pending.drain(..).map(|d| d.line).collect();
+        }
+        merged.push(decl);
+    }
+    merged.append(&mut pending);
+    merged
+}
+
+fn outline_line(lines: &[&str], decl: &Decl) -> String {
+    let text = lines[decl.line];
+    let overloads = match decl.overloads.len() {
+        0 => String::new(),
+        n => format!("  (+{n} overload{})", if n == 1 { "" } else { "s" }),
+    };
+    if decl.depth == 0 {
+        return format!("{}: {text}{overloads}", decl.line + 1);
+    }
+    let shown: String = text.trim().chars().take(110).collect();
+    format!(
+        "{}{}: {shown}{overloads}",
+        "  ".repeat(decl.depth),
+        decl.line + 1
+    )
+}
+
+/// A note about what the outline can leave out: members, or anything in other languages.
+fn outline_note(extension: &str) -> Option<&'static str> {
+    match extension {
+        "go" => Some("(top level only)"),
+        "java" => Some("(types only)"),
+        "rs" => None,
+        _ if PYTHON.contains(&extension) || MARKDOWN.contains(&extension) => None,
+        _ if SCRIPTS.contains(&extension) && !MARKUP.contains(&extension) => None,
+        _ => Some("(may be incomplete: no rules for this file type)"),
+    }
+}
+
+fn qualified(decl: &Decl) -> String {
+    match &decl.owner {
+        Some(owner) => format!("{owner}.{}", decl.name),
+        None => decl.name.clone(),
+    }
+}
+
+/// `symbol` and an optional 1-based occurrence: `parse#2` is the second `parse`.
+/// A private member such as `#count` is a name, not an occurrence.
+fn split_occurrence(symbol: &str) -> (&str, Option<usize>) {
+    match symbol.rsplit_once('#') {
+        Some((base, n)) if !base.is_empty() && !base.ends_with('.') => match n.parse() {
+            Ok(n) => (base, Some(n)),
+            Err(_) => (symbol, None),
+        },
+        _ => (symbol, None),
+    }
+}
+
+/// `symbol` with `name` for each Rust raw name `r#name` in it. `r#2` is the second `r`.
+fn without_raw(symbol: &str) -> String {
+    symbol
+        .replace("::", ".")
+        .split('.')
+        .map(|name| match name.strip_prefix("r#") {
+            Some(raw) if !raw.starts_with(|c: char| c.is_ascii_digit()) => raw,
+            _ => name,
+        })
+        .collect::<Vec<_>>()
+        .join(".")
+}
+
+/// Exact selectors for the first `count` of several hits: `Owner.name` where that is unique
+/// among all of them, else with `#N`.
+fn selectors(hits: &[(usize, &Decl)], count: usize) -> Vec<String> {
+    hits.iter()
+        .take(count)
+        .map(|(_, decl)| {
+            let name = qualified(decl);
+            let same: Vec<_> = hits.iter().filter(|(_, d)| qualified(d) == name).collect();
+            if same.len() == 1 {
+                format!("{}: {name}", decl.line + 1)
+            } else {
+                let n = same
+                    .iter()
+                    .position(|(_, d)| d.line == decl.line)
+                    .unwrap_or(0)
+                    + 1;
+                format!("{}: {name}#{n}", decl.line + 1)
+            }
+        })
+        .collect()
+}
+
+/// Declarations that `symbol` names: `name` prefers top-level hits and falls back to
+/// members; `Owner.name` (or `Owner::name`, or a nested `Outer.Owner.name`) selects members
+/// of that owner; an owner path that matches no owner exactly may match its last parts.
+fn find_symbol<'a>(declarations: &'a [Decl], symbol: &str) -> Vec<(usize, &'a Decl)> {
+    let symbol = symbol.replace("::", ".");
+    if let Some((owner, name)) = symbol.rsplit_once('.') {
+        let member_of = |exact: bool| -> Vec<(usize, &'a Decl)> {
+            declarations
+                .iter()
+                .enumerate()
+                .filter(|(_, d)| {
+                    d.name == name
+                        && d.owner.as_deref().is_some_and(|o| {
+                            o == owner || (!exact && o.ends_with(&format!(".{owner}")))
+                        })
+                })
+                .collect()
+        };
+        let exact = member_of(true);
+        if !exact.is_empty() {
+            return exact;
+        }
+        let tail = member_of(false);
+        if !tail.is_empty() {
+            return tail;
+        }
+    }
+    let named: Vec<_> = declarations
+        .iter()
+        .enumerate()
+        .filter(|(_, d)| d.name == symbol)
+        .collect();
+    let top: Vec<_> = named
+        .iter()
+        .copied()
+        .filter(|(_, d)| d.owner.is_none())
+        .collect();
+    if top.is_empty() {
+        named
+    } else {
+        top
+    }
+}
+
+fn numbered(lines: &[&str], start: usize, end: usize) -> String {
+    lines
+        .iter()
+        .enumerate()
+        .take(end)
+        .skip(start)
+        .map(|(i, text)| format!("{}: {text}", i + 1))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+const AROUND_MATCHES: usize = 5;
+
+/// The text around each occurrence of `needle`: for minified files, where one line holds
+/// the whole program and line ranges are useless.
+pub fn around(path: &Path, needle: &str, chars: usize) -> Result<String> {
+    if needle.is_empty() {
+        return Err(input("--around needs text to find"));
+    }
+    let doc = Document::load(path)?;
+    let text = &doc.text;
+    let starts: Vec<usize> = text.match_indices(needle).map(|(at, _)| at).collect();
+    if starts.is_empty() {
+        return Err(input(format!("{needle:?} not found")));
+    }
+    let mut parts = Vec::new();
+    for (number, &at) in starts.iter().take(AROUND_MATCHES).enumerate() {
+        let line = text[..at].matches('\n').count() + 1;
+        let column = text[text[..at].rfind('\n').map_or(0, |n| n + 1)..at]
+            .chars()
+            .count()
+            + 1;
+        let before: String = {
+            let mut taken: Vec<char> = text[..at].chars().rev().take(chars).collect();
+            taken.reverse();
+            taken.into_iter().collect()
+        };
+        let after: String = text[at + needle.len()..].chars().take(chars).collect();
+        let head = if before.len() < at { "…" } else { "" };
+        let tail = if at + needle.len() + after.len() < text.len() {
+            "…"
+        } else {
+            ""
+        };
+        parts.push(format!(
+            "match {}/{} at line {line}, column {column}:\n{head}{before}{needle}{after}{tail}",
+            number + 1,
+            starts.len()
+        ));
+    }
+    if starts.len() > AROUND_MATCHES {
+        parts.push(format!(
+            "… {} more matches; use a longer --around text",
+            starts.len() - AROUND_MATCHES
+        ));
+    }
+    Ok(parts.join("\n\n"))
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn read(
+    path: &Path,
+    range: Option<&str>,
+    tag: bool,
+    symbol: Option<&str>,
+    at: Option<usize>,
+    outline: bool,
+    pattern: Option<&str>,
+    opts: &Opts,
+) -> Result<Body> {
+    let filter = pattern
+        .map(Regex::new)
+        .transpose()
+        .map_err(|e| input(format!("regex parse error: {e}")))?;
+    if path.is_dir() {
+        if !outline {
+            return Err(input(format!(
+                "{}: is a directory; use --outline to list its declarations",
+                crate::files::display(path)
+            )));
+        }
+        return outline_dir(path, filter.as_ref());
+    }
+    let doc = Document::load(path)?;
+    let lines: Vec<_> = doc.text.lines().collect();
+    if let Some(range) = range {
+        let (start, end) = range.split_once([':', '-', ',']).ok_or_else(|| {
+            input("--lines expects A:B, e.g. --lines 120:180 (inclusive, 1-based)")
+        })?;
+        let start: usize = start.parse().map_err(|_| input("invalid range start"))?;
+        let end: usize = end.parse().map_err(|_| input("invalid range end"))?;
+        if start == 0 || end < start {
+            return Err(input("line range must satisfy 1 <= A <= B"));
+        }
+        let mut output = numbered(&lines, start - 1, end);
+        if tag {
+            let value = crate::files::line_tag(&doc, start, end).ok_or_else(|| {
+                input(format!(
+                    "lines {start}:{end} outside the file's {} lines",
+                    lines.len()
+                ))
+            })?;
+            output = format!("tag: {value}\n{output}");
+        }
+        return Ok(Body::text(output));
+    }
+    let extension = path
+        .extension()
+        .map(|e| e.to_string_lossy().to_ascii_lowercase())
+        .unwrap_or_default();
+    let extension = extension.as_str();
+    if symbol.is_none() && at.is_none() && !outline {
+        // Only the views below need the declarations.
+        if opts.all {
+            return Ok(Body::text(doc.text));
+        }
+        // An explicit --page reads the whole file, numbered, page by page.
+        if opts.page.is_some() {
+            return Ok(Body::text(numbered(&lines, 0, lines.len())));
+        }
+        if doc.text.chars().count() <= opts.budget {
+            return Ok(Body::text(doc.text));
+        }
+    }
+    let places = places(&lines, extension);
+    let declarations = declarations(&lines, &places, extension);
+    if let Some(symbol) = symbol {
+        let plain = match extension {
+            "rs" => without_raw(symbol),
+            _ => symbol.to_owned(),
+        };
+        // A literal name first (a heading such as `Issue #2`), then `name#N`.
+        let direct = find_symbol(&declarations, &plain);
+        let (base, occurrence) = if direct.is_empty() {
+            split_occurrence(&plain)
+        } else {
+            (plain.as_str(), None)
+        };
+        let mut hits = if occurrence.is_some() {
+            find_symbol(&declarations, base)
+        } else {
+            direct
+        };
+        if let Some(n) = occurrence {
+            if n == 0 || n > hits.len() {
+                return Err(input(format!(
+                    "{}: {base:?} has {} declarations, so #{n} does not exist",
+                    crate::files::display(path),
+                    hits.len()
+                )));
+            }
+            hits = vec![hits[n - 1]];
+        }
+        if hits.len() != 1 {
+            let mut message = format!(
+                "{}: symbol {symbol:?} matched {} declarations",
+                crate::files::display(path),
+                hits.len()
+            );
+            if hits.len() > 1 {
+                const SHOWN: usize = 8;
+                let mut shown = selectors(&hits, SHOWN);
+                let more = hits.len().saturating_sub(SHOWN);
+                if more > 0 {
+                    shown.push(format!("… {more} more"));
+                }
+                message.push_str(&format!(
+                    "; select one with --symbol and the name after its line number:\n{}",
+                    shown.join("\n")
+                ));
+            }
+            return Err(input(message));
+        }
+        let (first, end) = block(&lines, &places, &declarations, hits[0].0, extension);
+        return Ok(Body::text(numbered(&lines, first, end)));
+    }
+    if let Some(line) = at {
+        if lines.is_empty() {
+            return Err(input(format!(
+                "{}: file is empty, so line {line} does not exist",
+                crate::files::display(path)
+            )));
+        }
+        if line == 0 || line > lines.len() {
+            return Err(input(format!(
+                "{}: line {line} falls outside 1..={}",
+                crate::files::display(path),
+                lines.len()
+            )));
+        }
+        let (first, end) = enclosing(&lines, &places, &declarations, line - 1, extension)
+            .ok_or_else(|| {
+                input(format!(
+                    "{}: line {line} is not inside a declaration; use --lines A:B",
+                    crate::files::display(path)
+                ))
+            })?;
+        return Ok(Body::text(numbered(&lines, first, end)));
+    }
+    let listing = declarations
+        .iter()
+        .map(|d| outline_line(&lines, d))
+        .filter(|line| filter.as_ref().is_none_or(|re| re.is_match(line)))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let note = outline_note(extension);
+    if outline {
+        return Ok(Body::text(match note {
+            Some(note) if !listing.is_empty() => format!("{note}\n{listing}"),
+            Some(note) if filter.is_none() && !doc.text.trim().is_empty() => {
+                format!("0 declarations\n{note}")
+            }
+            _ => listing,
+        }));
+    }
+    let whole = numbered(&lines, 0, lines.len());
+    let outline_limit = opts.budget / 3;
+    let outline_text: String = listing.chars().take(outline_limit).collect();
+    let outline_hint = if listing.chars().count() > outline_limit {
+        "\n(use --outline for full outline)"
+    } else {
+        ""
+    };
+    let outline_text = match note {
+        Some(note) if outline_text.is_empty() => note.to_owned(),
+        Some(note) => format!("{note}\n{outline_text}"),
+        None => outline_text,
+    };
+    let pages = paging::page_count(&whole, opts);
+    Ok(Body {
+        text: format!(
+            "Outline:\n{outline_text}{outline_hint}\nFirst lines (use --lines A:B or --symbol NAME):\n{whole}"
+        ),
+        overview: Some(Overview {
+            footer: format!(
+                "outline + first lines · {pages} {} · full text: --page 1",
+                if pages == 1 { "page" } else { "pages" }
+            ),
+            pages,
+        }),
+        ..Default::default()
+    })
+}
+
+/// The narrowest declaration block `(first, end)` enclosing 0-based `target`.
+fn enclosing(
+    lines: &[&str],
+    places: &[Place],
+    declarations: &[Decl],
+    target: usize,
+    extension: &str,
+) -> Option<(usize, usize)> {
+    let mut best: Option<((usize, usize), usize, usize, usize)> = None;
+    for (idx, decl) in declarations.iter().enumerate() {
+        let (first, end) = block(lines, places, declarations, idx, extension);
+        if target < first || target >= end {
+            continue;
+        }
+        let span = end - first;
+        let better = best.is_none_or(|(_, best_span, best_depth, best_line)| {
+            span < best_span
+                || (span == best_span
+                    && (decl.depth > best_depth
+                        || (decl.depth == best_depth && decl.line > best_line)))
+        });
+        if better {
+            best = Some(((first, end), span, decl.depth, decl.line));
+        }
+    }
+    best.map(|(range, _, _, _)| range)
+}
+
+/// Outlines of every readable text file under `dir`, optionally filtered by `filter`.
+fn outline_dir(dir: &Path, filter: Option<&Regex>) -> Result<Body> {
+    let (sources, mut skipped) = crate::search::walk_and_skip(&[dir.to_path_buf()])?;
+    let mut out = Vec::new();
+    for source in sources {
+        let bytes = match std::fs::read(&source) {
+            Ok(bytes) => bytes,
+            Err(e) => {
+                skipped.add_path(&source, e);
+                continue;
+            }
+        };
+        if bytes.contains(&0) {
+            continue;
+        }
+        let Ok(text) = std::str::from_utf8(&bytes) else {
+            continue;
+        };
+        let extension = source
+            .extension()
+            .map(|e| e.to_string_lossy().to_ascii_lowercase())
+            .unwrap_or_default();
+        let lines: Vec<_> = text.lines().collect();
+        let places = places(&lines, &extension);
+        let found = declarations(&lines, &places, &extension);
+        let matched: Vec<String> = found
+            .iter()
+            .map(|d| outline_line(&lines, d))
+            .filter(|line| filter.is_none_or(|re| re.is_match(line)))
+            .collect();
+        if !matched.is_empty() {
+            out.push(crate::files::display(&source));
+            for line in matched {
+                out.push(format!("  {line}"));
+            }
+        }
+    }
+    Ok(Body {
+        text: out.join("\n"),
+        partial: skipped.note(),
+        ..Default::default()
+    })
+}
+
+mod outline;
+#[cfg(test)]
+#[path = "tests.rs"]
+mod outline_tests;
+mod scan;
+
+use outline::declarations;
+#[cfg(test)]
+use scan::element;
+use scan::{
+    after_attributes, block, is_word, places, Place, Scan, MARKDOWN, MARKUP, PYTHON, SCRIPTS,
+};
