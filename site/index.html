@@ -1,0 +1,137 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="description" content="Bykit is an open-source command-line toolkit that gives coding agents focused output from searches, tests, diffs and browser checks.">
+    <meta name="theme-color" content="#000000">
+    <meta property="og:title" content="Bykit | Less output. More context.">
+    <meta property="og:description" content="A command-line toolkit for coding agents.">
+    <meta property="og:type" content="website">
+    <meta property="og:url" content="https://bykit.bycoda.codes/">
+    <meta property="og:image" content="https://bykit.bycoda.codes/assets/bykit-hero.webp">
+    <link rel="canonical" href="https://bykit.bycoda.codes/">
+    <link rel="icon" href="assets/favicon.png" type="image/png">
+    <link rel="preload" href="assets/mona-sans.woff2" as="font" type="font/woff2" crossorigin>
+    <link rel="stylesheet" href="styles.css">
+    <script src="site.js" defer></script>
+    <title>Bykit | Less output. More context.</title>
+  </head>
+  <body id="top">
+    <a class="skip-link" href="#main">Skip to content</a>
+    <header class="header content-width">
+      <a class="wordmark" href="#top" aria-label="Bykit home"><span class="mark" aria-hidden="true">&gt;_</span>bykit</a>
+      <nav class="header-links" aria-label="Main navigation">
+        <a href="#examples">Examples</a>
+        <a href="#benchmarks">Benchmarks</a>
+        <a class="button button-small" href="https://github.com/bahadryalcn/bykit">GitHub <span aria-hidden="true">↗</span></a>
+      </nav>
+    </header>
+
+    <main id="main" tabindex="-1">
+      <section class="hero content-width" aria-labelledby="hero-title">
+        <div class="hero-intro">
+          <h1 id="hero-title">Less output.<br><span>More context.</span></h1>
+          <p>A local command-line toolkit for coding agents. Search code, run tests and inspect pages with output that fits the task.</p>
+          <div class="actions">
+            <a class="button button-primary" href="https://github.com/bahadryalcn/bykit/releases/latest">Download Bykit <span aria-hidden="true">↓</span></a>
+            <a class="button" href="#install">Install with Cargo</a>
+          </div>
+        </div>
+
+        <figure class="stage" id="examples" aria-label="Bykit command examples">
+          <img class="stage-art" src="assets/bykit-hero.webp" alt="" fetchpriority="high">
+          <div class="terminal" data-demo>
+            <div class="terminal-bar" aria-hidden="true"><span class="terminal-indicator"></span> Terminal</div>
+            <div class="tabs" role="tablist" aria-label="Command examples" hidden>
+              <button id="tab-search" type="button" role="tab" aria-controls="example-search" aria-selected="true">Search</button>
+              <button id="tab-test" type="button" role="tab" aria-controls="example-test" aria-selected="false">Test</button>
+              <button id="tab-browser" type="button" role="tab" aria-controls="example-browser" aria-selected="false">Browser</button>
+            </div>
+            <div class="terminal-example" id="example-search" data-example>
+              <div class="terminal-command"><span aria-hidden="true">$</span> <code>bykit find 'fn main' src --files</code></div>
+              <pre aria-label="Command output"><code>src/main.rs
+src/page/mod.rs
+src/shot.rs</code></pre>
+              <p>Find matching files without printing every match.</p>
+            </div>
+            <div class="terminal-example" id="example-test" data-example>
+              <div class="terminal-command"><span aria-hidden="true">$</span> <code>bykit run -- cargo test --locked --test paging</code></div>
+              <p>Read the test summary first. Open the saved log for full output.</p>
+            </div>
+            <div class="terminal-example" id="example-browser" data-example>
+              <div class="terminal-command"><span aria-hidden="true">$</span> <code>bykit page --session demo http://localhost:3000 --a11y</code></div>
+              <div class="terminal-command"><span aria-hidden="true">$</span> <code>bykit page --session demo --click-ref '@e1'</code></div>
+              <p>Take an accessibility snapshot of your dev server. Click a reference from that snapshot.</p>
+            </div>
+          </div>
+        </figure>
+      </section>
+
+      <section class="benchmarks" id="benchmarks" aria-labelledby="benchmarks-title">
+        <div class="content-width">
+          <div class="benchmark-intro">
+            <div>
+              <h2 id="benchmarks-title">Output by task.</h2>
+              <p>Five comparisons with the same inputs and a token count for each command and its output.</p>
+              <a class="text-link" href="https://github.com/bahadryalcn/bykit/blob/main/docs/benchmarks.md">Benchmark method <span aria-hidden="true">↗</span></a>
+            </div>
+            <figure class="comparison-art"><img src="assets/benchmark-comparison.webp" alt="" loading="lazy" decoding="async"></figure>
+          </div>
+          <div class="benchmark-table" tabindex="0" role="region" aria-label="Benchmark result table">
+            <table>
+              <caption class="sr-only">Bykit 0.3.5 comparison by total tokens</caption>
+              <thead>
+                <tr><th scope="col">Task</th><th scope="col">Baseline</th><th scope="col">Bykit</th><th scope="col">Fewer tokens</th></tr>
+              </thead>
+              <tbody>
+                <tr><th scope="row">Summarize 3 test failures <small>Raw log</small></th><td>108,044</td><td>760</td><td>99.3%</td></tr>
+                <tr><th scope="row">List 205 declarations <small>RTK OSS</small></th><td>72,301</td><td>4,446</td><td>94%</td></tr>
+                <tr><th scope="row">Read package scripts <small>RTK OSS</small></th><td>703</td><td>65</td><td>91%</td></tr>
+                <tr><th scope="row">Find all 1,600 matches <small>ripgrep</small></th><td>41,738</td><td>31,557</td><td>24%</td></tr>
+                <tr><th scope="row">Capture 4 screenshots <small>agent-browser</small></th><td>311</td><td>187</td><td>40%</td></tr>
+              </tbody>
+            </table>
+          </div>
+          <p class="comparison-note">Bykit 0.3.5 on Windows x64, measured with <code>o200k_base</code>.</p>
+        </div>
+      </section>
+
+      <section class="install content-width" id="install" aria-labelledby="install-title">
+        <div class="install-intro">
+          <h2 id="install-title">Get Bykit.</h2>
+          <p>Prebuilt for Windows x64, macOS and Linux x64. With Rust installed, build from source using Cargo.</p>
+          <a class="button button-primary" href="https://github.com/bahadryalcn/bykit/releases/latest">Download a release <span aria-hidden="true">↓</span></a>
+        </div>
+        <div class="install-commands">
+          <div class="install-step">
+            <h3>Install with Cargo</h3>
+            <div class="command-box">
+              <code id="cargo-command">cargo install --git https://github.com/bahadryalcn/bykit --locked</code>
+              <button class="button-copy" type="button" data-copy="cargo-command" aria-label="Copy Cargo install command" hidden>Copy</button>
+            </div>
+          </div>
+          <div class="install-step">
+            <h3>Set up a project</h3>
+            <div class="command-box">
+              <code id="skill-command">bykit init --skill</code>
+              <button class="button-copy" type="button" data-copy="skill-command" aria-label="Copy project setup command" hidden>Copy</button>
+            </div>
+            <p>Run from the repository root to add project guidance and the bundled agent skill.</p>
+          </div>
+          <p class="sr-only" role="status" id="copy-status"></p>
+        </div>
+      </section>
+    </main>
+
+    <footer class="footer content-width">
+      <a class="wordmark" href="#top" aria-label="Bykit home"><span class="mark" aria-hidden="true">&gt;_</span>bykit</a>
+      <div class="footer-links">
+        <a href="https://github.com/bahadryalcn/bykit">GitHub</a>
+        <a href="https://github.com/bahadryalcn/bykit/blob/main/SPEC.md">Reference</a>
+        <a href="https://github.com/bahadryalcn/bykit/blob/main/LICENSE">MIT license</a>
+        <a href="https://bycoda.codes/en/">bycoda <span aria-hidden="true">↗</span></a>
+      </div>
+    </footer>
+  </body>
+</html>
