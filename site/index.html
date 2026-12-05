@@ -3,11 +3,11 @@
   <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
-    <meta name="description" content="Bykit is a local Rust CLI for coding agents—bundled by default in Bycoda and standalone for Claude Code, Codex and Cursor. Search code, look up symbols, patch files, diagnose test logs and verify web UIs with fewer tokens.">
+    <meta name="description" content="Bykit is a local Rust CLI for coding agents, bundled by default in Bycoda and standalone for Claude Code, Codex and Cursor. Search code, look up symbols, patch files, diagnose test logs and verify web UIs with fewer tokens.">
     <meta name="robots" content="index, follow">
     <meta name="theme-color" content="#000000">
     <meta property="og:site_name" content="Bykit">
-    <meta property="og:title" content="Bykit | Local CLI for coding agents — bundled by default in Bycoda">
+    <meta property="og:title" content="Bykit | Local CLI for coding agents, bundled in Bycoda">
     <meta property="og:description" content="One local Rust CLI for code search, symbol reads, exact patches, test &amp; log diagnostics, SQLite/CSV/JSONL queries and headless browser checks. Bundled by default in Bycoda.">
     <meta property="og:type" content="website">
     <meta property="og:url" content="https://bykit.bycoda.codes/">
@@ -22,7 +22,7 @@
     <link rel="preload" href="assets/mona-sans.woff2" as="font" type="font/woff2" crossorigin>
     <link rel="stylesheet" href="styles.css">
     <script src="site.js" defer></script>
-    <title>Bykit | Local CLI for coding agents — bundled by default in Bycoda</title>
+    <title>Bykit | Local CLI for coding agents, bundled in Bycoda</title>
     <script type="application/ld+json">
       {
         "@context": "https://schema.org",
@@ -73,7 +73,7 @@
                 "name": "How does Bykit compare to RTK, tokf, agent-browser, Playwright CLI and ast-grep?",
                 "acceptedAnswer": {
                   "@type": "Answer",
-                  "text": "Most competing tools focus on a single category—RTK and tokf filter command output, agent-browser and Playwright CLI drive browsers, and ast-grep runs structural syntax queries. Bykit combines code search, symbol lookup, exact patches, test and saved-log diagnostics, config/SQLite/CSV/JSONL inspection and browser verification in one zero-dependency Rust binary. All 243 measured comparisons are published at bykit.bycoda.codes/benchmarks.html."
+                  "text": "Most competing tools focus on a single category: RTK and tokf filter command output, agent-browser and Playwright CLI drive browsers, and ast-grep runs structural syntax queries. Bykit combines code search, symbol lookup, exact patches, test and saved-log diagnostics, config/SQLite/CSV/JSONL inspection and browser verification in one zero-dependency Rust binary. All 243 measured comparisons are published at bykit.bycoda.codes/benchmarks.html."
                 }
               },
               {
@@ -116,14 +116,14 @@
     <main id="main" tabindex="-1">
       <section class="hero content-width" aria-labelledby="hero-title">
         <div class="hero-intro">
-          <a class="eyebrow" href="#bycoda"><span class="eyebrow-dot" aria-hidden="true"></span><strong>Bykit 0.4.0</strong> · Bundled by default in Bycoda</a>
+          <a class="eyebrow" href="#bycoda"><strong>Bykit 0.4.0</strong> Bundled by default in Bycoda</a>
           <h1 id="hero-title">From failing test<br><span>to verified fix.</span></h1>
-          <p>Give your coding agent the error, the relevant code and the browser evidence in one local CLI. Bykit keeps the full test log available when the summary needs more context.</p>
+          <p>Give your coding agent the error, the relevant code and the browser evidence in one local CLI, with full logs saved on disk.</p>
           <div class="actions">
             <a class="button button-primary" href="#install">Get Bykit</a>
             <a class="button" href="benchmarks.html">Compare tools <span aria-hidden="true">↗</span></a>
           </div>
-          <small>Open source (MIT) · Bundled by default in <a href="https://bycoda.codes/en/">Bycoda</a> · Windows, macOS and Linux</small>
+          <small>MIT open source for Windows, macOS and Linux. Bundled by default in <a href="https://bycoda.codes/en/">Bycoda</a>.</small>
         </div>
 
         <div class="terminal" data-demo aria-label="Bykit command examples">
@@ -197,7 +197,7 @@ Error: Test timed out…
           </div>
           <div class="kpi-card">
             <span class="kpi-value">0 deps</span>
-            <span class="kpi-label">Single Rust binary · ~18 ms start · bundled in Bycoda</span>
+            <span class="kpi-label">Single Rust binary with ~18 ms startup, bundled in Bycoda</span>
           </div>
         </div>
       </section>
@@ -289,7 +289,7 @@ Error: Test timed out…
         <div class="bycoda-banner">
           <div class="section-heading">
             <h2 id="bycoda-title">Bundled by default in Bycoda.<br>Standalone everywhere.</h2>
-            <p>Bykit was built directly from real coding-agent transcripts inside <a href="https://bycoda.codes/en/">Bycoda</a>, where it ships pre-installed and ready by default. Every agent running in Bycoda gets exact edits, log diagnostics and browser verification out of the box—with zero setup.</p>
+            <p>Bykit was built directly from real coding-agent transcripts inside <a href="https://bycoda.codes/en/">Bycoda</a>, where it ships pre-installed and ready by default. Every agent running in Bycoda gets exact edits, log diagnostics and browser verification out of the box with zero setup.</p>
             <div class="actions">
               <a class="button button-primary" href="https://bycoda.codes/en/">Explore Bycoda <span aria-hidden="true">↗</span></a>
               <a class="button" href="#install">Use standalone</a>
@@ -306,7 +306,7 @@ Error: Test timed out…
             </article>
             <article class="info-card">
               <h3>Local, fast, zero telemetry</h3>
-              <p>One compiled Rust binary (~18 ms startup). No background service, no cloud proxy and no browser download—browser commands attach to your installed Chrome, Edge or Chromium.</p>
+              <p>One compiled Rust binary (~18 ms startup). No background service, no cloud proxy and no browser download. Browser commands attach to your installed Chrome, Edge or Chromium.</p>
             </article>
           </div>
         </div>
@@ -328,7 +328,7 @@ Error: Test timed out…
           </div>
           <div class="faq-item">
             <dt>How does Bykit compare to RTK, tokf, agent-browser, Playwright CLI and ast-grep?</dt>
-            <dd>Each of those tools focuses on one domain—output filtering (RTK, tokf), browser control (agent-browser, Playwright CLI), or AST queries (ast-grep). Bykit covers the full loop from failing test to verified fix in one binary while keeping full logs on disk and preserving file encodings. See all 243 measured rows in the <a href="benchmarks.html">benchmark explorer</a>.</dd>
+            <dd>Each of those tools focuses on one domain: output filtering (RTK, tokf), browser control (agent-browser, Playwright CLI), or AST queries (ast-grep). Bykit covers the full loop from failing test to verified fix in one binary while keeping full logs on disk and preserving file encodings. See all 243 measured rows in the <a href="benchmarks.html">benchmark explorer</a>.</dd>
           </div>
           <div class="faq-item">
             <dt>Does Bykit require a background daemon, Node.js or telemetry?</dt>

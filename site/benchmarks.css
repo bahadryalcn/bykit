@@ -1,14 +1,8 @@
 .bench-page {
-  --bench-highlight: var(--amber, oklch(0.79 0.154 76));
-  --bench-surface: oklch(0.225 0 none);
-  --bench-panel: oklch(0.2 0 none);
-  --bench-strong-line: oklch(1 0 none / 0.24);
-  --bench-good: oklch(0.84 0.084 153);
-  --bench-bad: oklch(0.79 0.124 29);
   --bench-gap: clamp(1.1rem, 2.6vw, 2rem);
   --bench-section: clamp(3.75rem, 8vw, 7.2rem);
   --bench-radius: 0.9rem;
-  --bench-mono: var(--mono, ui-monospace, monospace);
+  --bench-mono: var(--mono);
   background-color: var(--background);
 }
 
@@ -221,7 +215,12 @@
   color: var(--bench-highlight);
 }
 .bench-page .surface-button:active:not(:disabled) { border-color: var(--bench-highlight); }
-.bench-page .surface-button:disabled { color: var(--muted); opacity: 0.55; cursor: default; }
+.bench-page .surface-button:disabled {
+  background: var(--surface-disabled);
+  color: var(--disabled-ink);
+  border-color: var(--line);
+  cursor: not-allowed;
+}
 .bench-page :is(button, a, select, summary, .bench-scroll):focus-visible {
   outline: 2px solid var(--bench-highlight);
   outline-offset: 3px;
@@ -231,6 +230,7 @@
   border: 1px solid var(--line);
   border-radius: var(--bench-radius);
   background: var(--bench-panel);
+  color: var(--text);
 }
 
 .bench-page .example-header,
@@ -350,7 +350,12 @@
 .bench-page :is(.explorer-filters, .comparison-controls) label:has(select[id$="workload"]),
 .bench-page .explorer-filters label:has(#workload-filter) { flex: 2 1 14rem; }
 .bench-page select { inline-size: 100%; min-inline-size: 0; text-overflow: ellipsis; }
-.bench-page select:disabled { opacity: 0.55; }
+.bench-page select:disabled {
+  background: var(--surface-disabled);
+  color: var(--disabled-ink);
+  border-color: var(--line);
+  cursor: not-allowed;
+}
 
 .bench-page .comparison-panel {
   padding: 0.75rem clamp(0.75rem, 2vw, 1.2rem);
@@ -358,6 +363,7 @@
   border: 1px solid var(--line);
   border-radius: var(--bench-radius);
   background: var(--bench-panel);
+  color: var(--text);
 }
 
 .bench-page .comparison-panel > summary { cursor: pointer; font-size: 0.9rem; font-weight: 600; }
@@ -408,15 +414,38 @@
 .bench-page .matrix-pagination { justify-content: flex-end; }
 .bench-page .table-title p,
 .bench-page .matrix-pagination span { color: var(--muted); font-size: 0.83rem; }
-.bench-page .matrix-table { min-inline-size: 55rem; font-variant-numeric: tabular-nums; }
-.bench-page .matrix-table :is(td, th) { padding-inline: 0.75rem; }
-.bench-page .matrix-table th[scope="row"] { min-inline-size: 12rem; }
-.bench-page .matrix-table .tool-name { min-inline-size: 8rem; }
-.bench-page .matrix-table :is(th:nth-child(4), th:nth-child(5), th:nth-child(6)) { white-space: nowrap; }
+.bench-page .matrix-table {
+  table-layout: fixed;
+  min-inline-size: 62rem;
+  font-variant-numeric: tabular-nums;
+}
+.bench-page .matrix-table :is(td, th) {
+  padding-inline: 0.75rem;
+  overflow-wrap: break-word;
+}
+.bench-page .matrix-table tbody tr:hover { background: var(--hover); }
+.bench-page .matrix-table thead th:nth-child(1) { inline-size: 22%; }
+.bench-page .matrix-table thead th:nth-child(2) { inline-size: 8.5%; }
+.bench-page .matrix-table thead th:nth-child(3) { inline-size: 19.5%; }
+.bench-page .matrix-table thead th:nth-child(4) { inline-size: 10%; }
+.bench-page .matrix-table thead th:nth-child(5) { inline-size: 9%; }
+.bench-page .matrix-table thead th:nth-child(6) { inline-size: 9%; }
+.bench-page .matrix-table thead th:nth-child(7) { inline-size: 9%; }
+.bench-page .matrix-table thead th:nth-child(8) { inline-size: 13%; }
+.bench-page .matrix-table :is(th, td):nth-child(2) { white-space: nowrap; }
+.bench-page .matrix-table :is(th, td):nth-child(4),
+.bench-page .matrix-table :is(th, td):nth-child(5),
+.bench-page .matrix-table :is(th, td):nth-child(6),
+.bench-page .matrix-table :is(th, td):nth-child(7) {
+  text-align: end;
+  white-space: nowrap;
+}
+.bench-page .matrix-table td:nth-child(7) small { white-space: normal; }
 .bench-page .matrix-table .bykit-tool { color: var(--bench-highlight); }
 .bench-page .matrix-table details { margin-block-start: 0.3rem; color: var(--muted); font-size: 0.76rem; }
-.bench-page .matrix-table summary { cursor: pointer; }
-.bench-page .matrix-table details p { min-inline-size: 10rem; }
+.bench-page .matrix-table summary { cursor: pointer; user-select: none; }
+.bench-page .matrix-table details p { margin-block-start: 0.35rem; line-height: 1.45; overflow-wrap: break-word; }
+.bench-page .cell-empty { color: var(--faint); }
 .bench-page .row-status { font-size: 0.76rem; font-weight: 610; }
 .bench-page .row-status[data-status="complete"] { color: var(--bench-good); }
 .bench-page .row-status[data-status="partial"] { color: var(--bench-highlight); }

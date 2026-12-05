@@ -1,3 +1,8 @@
+/* hallmark 2.0.0 | theme: bycoda-oled | genre: modern-minimal | critique: fixed matrix table column shift, lifted color tokens to :root, raised disabled contrast */
+/* waive 7b: pure #000000 OLED canvas matches the Bycoda brand system by user request */
+/* waive 38iii: two-tone hero headline is the deliberate Bycoda brand hierarchy */
+/* waive 47b: interactive terminal diff is the real measured product output, not decorative chrome */
+
 @font-face {
   font-family: "Mona Sans";
   src: url("assets/mona-sans.woff2") format("woff2");
@@ -5,6 +10,11 @@
   font-stretch: 75% 125%;
   font-display: swap;
 }
+
+/* hallmark 2.0.0 | theme: bycoda-oled | genre: modern-minimal | critique: fixed matrix table column shift, lifted color tokens to :root, raised disabled contrast */
+/* waive 7b: pure #000000 OLED canvas matches the Bycoda brand system by user request */
+/* waive 38iii: two-tone hero headline is the deliberate Bycoda brand hierarchy */
+/* waive 47b: interactive terminal diff is the real measured product output, not decorative chrome */
 
 @font-face {
   font-family: "Monaspace Neon";
@@ -18,16 +28,30 @@
   --background: #000000;
   --surface: oklch(14.5% 0 0);
   --surface-raised: oklch(19.5% 0 0);
+  --surface-disabled: oklch(12% 0 0);
+  --hero-glow: oklch(100% 0 0 / 0.055);
+  --header-bg: oklch(0% 0 0 / 0.88);
+  --card-inset: oklch(0% 0 0 / 0.55);
   --text: #ffffff;
   --muted: oklch(72% 0 0);
   --faint: oklch(60% 0 0);
+  --disabled-ink: oklch(62% 0 0);
   --line: oklch(100% 0 0 / 0.1);
   --strong-line: oklch(100% 0 0 / 0.22);
   --hover: oklch(100% 0 0 / 0.06);
   --amber: oklch(82% 0.13 80);
+  --amber-soft: oklch(82% 0.13 80 / 0.12);
   --green: oklch(80% 0.15 150);
+  --green-soft: oklch(80% 0.15 150 / 0.12);
   --blue: oklch(76% 0.11 250);
+  --blue-glow: oklch(76% 0.11 250 / 0.14);
   --accent: oklch(62% 0.22 25);
+  --bench-highlight: oklch(79% 0.154 76);
+  --bench-surface: oklch(22.5% 0 0);
+  --bench-panel: oklch(16.5% 0 0);
+  --bench-strong-line: oklch(100% 0 0 / 0.24);
+  --bench-good: oklch(84% 0.084 153);
+  --bench-bad: oklch(79% 0.124 29);
   --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
   --mono: "Monaspace Neon", ui-monospace, monospace;
   --gutter: clamp(1.15rem, 0.6rem + 2.6vw, 3rem);
@@ -41,19 +65,20 @@
 }
 
 *, *::before, *::after { box-sizing: border-box; }
+html, body { overflow-x: clip; }
 body {
   margin: 0;
   background:
-    radial-gradient(60rem 32rem at 50% -10rem, oklch(100% 0 0 / 0.055), transparent 70%),
+    radial-gradient(60rem 32rem at 50% -10rem, var(--hero-glow), transparent 70%),
     var(--background);
   color: var(--text);
   -webkit-font-smoothing: antialiased;
 }
 h1, h2, h3, p, figure, pre { margin: 0; }
-h1, h2, h3 { text-wrap: balance; }
+h1, h2, h3 { text-wrap: balance; overflow-wrap: break-word; min-inline-size: 0; }
 p { text-wrap: pretty; }
-a { color: inherit; text-underline-offset: 0.23em; }
-button { font: inherit; color: inherit; cursor: pointer; }
+a { color: inherit; text-underline-offset: 0.23em; touch-action: manipulation; }
+button { font: inherit; color: inherit; cursor: pointer; touch-action: manipulation; }
 code, pre { font-family: var(--mono); }
 img { display: block; max-inline-size: 100%; }
 [hidden] { display: none !important; }
@@ -86,7 +111,7 @@ img { display: block; max-inline-size: 100%; }
   position: sticky;
   inset-block-start: 0;
   z-index: 40;
-  background: oklch(0% 0 0 / 0.78);
+  background: var(--header-bg);
   backdrop-filter: blur(16px);
   -webkit-backdrop-filter: blur(16px);
   border-block-end: 1px solid var(--line);
@@ -160,6 +185,7 @@ img { display: block; max-inline-size: 100%; }
   font-weight: 620;
   text-align: center;
   text-decoration: none;
+  white-space: nowrap;
   transition: background-color 0.18s var(--ease-out), border-color 0.18s var(--ease-out), transform 0.15s var(--ease-out);
 }
 
@@ -170,7 +196,13 @@ img { display: block; max-inline-size: 100%; }
 }
 
 .button-small { min-block-size: 2.35rem; padding-inline: 0.9rem; font-size: 0.84rem; }
-.button:active { transform: scale(0.97); }
+.button:active:not(:disabled) { transform: scale(0.97); }
+.button:disabled {
+  background: var(--surface-disabled);
+  color: var(--disabled-ink);
+  border-color: var(--line);
+  cursor: not-allowed;
+}
 
 .eyebrow {
   display: inline-flex;
@@ -205,6 +237,7 @@ img { display: block; max-inline-size: 100%; }
   padding: 1.15rem 1.25rem;
   border-radius: var(--radius);
   background: var(--surface);
+  color: var(--text);
   box-shadow: 0 0 0 1px var(--line);
   display: grid;
   gap: 0.3rem;
@@ -386,14 +419,14 @@ img { display: block; max-inline-size: 100%; }
   align-items: center;
   padding: 0.18rem 0.55rem;
   border-radius: 999px;
-  background: oklch(80% 0.15 150 / 0.12);
+  background: var(--green-soft);
   color: var(--green);
   font-size: 0.8rem;
   font-weight: 620;
   white-space: nowrap;
 }
 .gain-pill-amber {
-  background: oklch(82% 0.13 80 / 0.12);
+  background: var(--amber-soft);
   color: var(--amber);
 }
 
@@ -418,7 +451,7 @@ img { display: block; max-inline-size: 100%; }
   padding: clamp(1.5rem, 1rem + 2vw, 2.4rem);
   border-radius: 1.35rem;
   background:
-    radial-gradient(36rem 18rem at 15% 0%, oklch(76% 0.11 250 / 0.14), transparent 70%),
+    radial-gradient(36rem 18rem at 15% 0%, var(--blue-glow), transparent 70%),
     var(--surface);
   box-shadow: 0 0 0 1px var(--line);
   display: grid;
@@ -430,7 +463,8 @@ img { display: block; max-inline-size: 100%; }
 .info-card {
   padding: 1.25rem;
   border-radius: var(--radius-sm);
-  background: oklch(0% 0 0 / 0.55);
+  background: var(--card-inset);
+  color: var(--text);
   box-shadow: inset 0 0 0 1px var(--line);
   display: grid;
   gap: 0.5rem;
@@ -485,7 +519,15 @@ img { display: block; max-inline-size: 100%; }
 @media (hover: hover) and (pointer: fine) {
   .header-links > a:not(.button):hover, .footer-links > a:hover, .terminal-footer a:hover, .text-link:hover { color: var(--text); text-decoration: underline; }
   .eyebrow:hover { color: var(--text); box-shadow: inset 0 0 0 1px var(--strong-line); }
-  .button:hover { background: var(--surface-raised); }
-  .button-primary:hover { background: color-mix(in oklch, var(--text), var(--background) 12%); color: var(--background); }
+  .button:hover:not(:disabled) { background: var(--surface-raised); }
+  .button-primary:hover:not(:disabled) { background: color-mix(in oklch, var(--text), var(--background) 12%); color: var(--background); }
   .tabs button:hover { color: var(--text); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    transition-duration: 0.01ms !important;
+    animation-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
 }
