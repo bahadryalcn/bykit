@@ -14,6 +14,7 @@ mod history;
 mod hook;
 mod mcp;
 mod map;
+mod http;
 mod mv;
 mod output;
 mod page;
@@ -307,6 +308,35 @@ enum Command {
         contains: Option<String>,
         /// Seconds before giving up
         #[arg(long, default_value_t = 30.0, allow_negative_numbers = true)]
+        timeout: f64,
+    },
+    /// Send one HTTP request to a local server and show status, key headers and body
+    #[command(after_help = "Examples:
+  bykit http http://127.0.0.1:5173/api/health
+  bykit http :5173/api/items                        # http://127.0.0.1:5173/api/items
+  bykit http POST :5173/api/items --json-body '{\"name\":\"a\"}'
+  bykit http DELETE :5173/api/items/1 -H \"Authorization: Bearer $TOKEN\"
+  bykit http :5173/ --all-headers --timeout 3
+
+Only http:// to 127.0.0.1, localhost or [::1] (any other host exits 2), so no secret leaves this machine. Authorization, Cookie, Set-Cookie and token-like headers, URL credentials, and secret-looking JSON keys are redacted in the output. METHOD defaults to GET, or POST with a body. Exit 0 for any complete answer, whatever its status; 1 if nothing usable came back.")]
+    Http {
+        /// [METHOD] URL; URL is http://127.0.0.1|localhost|[::1][:PORT]/PATH or :PORT/PATH
+        #[arg(value_name = "[METHOD] URL", required = true, num_args = 1..=2)]
+        target: Vec<String>,
+        /// JSON request body (checked; sets Content-Type: application/json)
+        #[arg(long = "json-body", value_name = "JSON", conflicts_with = "body")]
+        json_body: Option<String>,
+        /// Text request body (Content-Type: text/plain unless --header sets one)
+        #[arg(long, value_name = "TEXT")]
+        body: Option<String>,
+        /// Request header, repeatable
+        #[arg(long = "header", short = 'H', value_name = "KEY:VALUE")]
+        headers: Vec<String>,
+        /// Show every response header (secrets still redacted), not only the key ones
+        #[arg(long)]
+        all_headers: bool,
+        /// Seconds for the whole exchange
+        #[arg(long, default_value_t = 10.0, allow_negative_numbers = true)]
         timeout: f64,
     },
     /// Run configured checks (default: changed), several one after another
@@ -791,6 +821,7 @@ impl Command {
             Self::Port { .. } => "port",
             Self::Serve { .. } => "serve",
             Self::Wait { .. } => "wait",
+            Self::Http { .. } => "http",
             Self::Check { .. } => "check",
             Self::Run { .. } => "run",
             Self::Edit { .. } => "edit",
@@ -1051,6 +1082,22 @@ fn run(
             contains,
             timeout,
         } => wait::run(targets, log.as_deref(), contains.as_deref(), *timeout).map(Body::text),
+        Command::Http {
+            target,
+            json_body,
+            body,
+            headers,
+            all_headers,
+            timeout,
+        } => http::run(&http::Request {
+            target,
+            json_body: json_body.as_deref(),
+            body: body.as_deref(),
+            headers,
+            timeout: *timeout,
+            all_headers: *all_headers,
+            paged: cli.page.is_some_and(|page| page > 1),
+        }),
         Command::Check {
             names,
             timeout,

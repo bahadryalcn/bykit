@@ -1,6 +1,6 @@
 ---
 name: bykit
-description: Use when bykit is installed and a task needs code search, parts of large files, edits in several places, test or build runs, JSON or locale keys, long diffs, SQLite, web page checks, screenshots, or waiting for a server, or when a bykit command fails.
+description: Use when bykit is installed and a task needs code search, parts of large files, edits in several places, test or build runs, JSON or locale keys, long diffs, SQLite, web page checks, local HTTP API calls, screenshots, or waiting for a server, or when a bykit command fails.
 ---
 
 # bykit
@@ -28,6 +28,7 @@ A CLI with short, exact output for coding agents. Examples and all options: `byk
 | SQLite, CSV, JSONL (read-only) | `bykit sql app.db 'select …'`, `bykit sql events.jsonl 'select * from data limit 5'` |
 | Page or screenshot | `bykit page URL --console` (`--a11y`, `--a11y-changes`, `--axe FILE`), `bykit shot URL --out a.png` |
 | Capture UI evidence | `bykit page --session NAME --evidence evidence.png` |
+| Call a local API | `bykit http :5173/api/items`, `bykit http POST :5173/api/items --json-body '{"a":1}' -H 'X-Key: v'` (loopback only; secrets redacted) |
 | Wait for a server or log | `bykit wait 5173`, `bykit wait --log app.log --contains 'ready'` (not `sleep`) |
 | Move a file | `bykit mv OLD NEW --refs` |
 | Check a `.env` file (never prints values) | `bykit env`, `bykit env .env --compare .env.example` |

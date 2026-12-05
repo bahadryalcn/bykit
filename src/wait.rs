@@ -250,7 +250,7 @@ impl Target {
     }
 }
 
-fn split_host_port(authority: &str, default: u16) -> Option<(String, u16)> {
+pub(crate) fn split_host_port(authority: &str, default: u16) -> Option<(String, u16)> {
     let (host, port) = if let Some(rest) = authority.strip_prefix('[') {
         let end = rest.find(']')?;
         let after = &rest[end + 1..];
@@ -278,7 +278,7 @@ fn split_host_port(authority: &str, default: u16) -> Option<(String, u16)> {
 
 /// Percent-encodes every byte of a path and query outside the URL-safe set (unreserved,
 /// sub-delims, `:@/?`); an existing `%XX` escape is kept, a lone `%` becomes `%25`.
-fn encode(path: &str) -> String {
+pub(crate) fn encode(path: &str) -> String {
     let bytes = path.as_bytes();
     let mut out = String::with_capacity(path.len());
     for (i, &byte) in bytes.iter().enumerate() {
@@ -304,7 +304,10 @@ fn bracket(host: &str) -> String {
 
 /// Connect to every address at once (localhost may listen on 127.0.0.1 or [::1] only);
 /// the first connection wins, otherwise the first address's error is reported.
-fn connect_any(addrs: Vec<SocketAddr>, limit: Duration) -> std::result::Result<TcpStream, String> {
+pub(crate) fn connect_any(
+    addrs: Vec<SocketAddr>,
+    limit: Duration,
+) -> std::result::Result<TcpStream, String> {
     let attempt = move |addr: SocketAddr| {
         TcpStream::connect_timeout(&addr, limit).map_err(|e| connect_error(&e, addr))
     };

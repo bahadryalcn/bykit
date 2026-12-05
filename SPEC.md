@@ -2252,6 +2252,48 @@ dist/index.html after 0.0s`. On timeout (exit 1, stderr) it prints one line per 
 is not ready, with the last error: `not ready after 30s: port 5173 (connection refused)`.
 Not paged.
 
+### `bykit http [METHOD] URL [--json-body JSON | --body TEXT] [--header KEY:VALUE]… [--all-headers] [--timeout 10]`
+
+Sends one HTTP/1.1 request to a server on this machine and prints a short answer. Only
+`http://` to a loopback host (`127.0.0.1` and the rest of 127.0.0.0/8, `localhost`, `[::1]`)
+is allowed; any other host, `https://` or another scheme exits 2 before connecting, so a
+request and its secrets never leave the machine. `localhost` is not looked up: 127.0.0.1 and
+[::1] are tried at once. `:5173/api` is short for `http://127.0.0.1:5173/api`; a URL without a
+scheme gets `http://`. Path and query are encoded as for `wait`; `#fragment` is not sent.
+
+METHOD defaults to GET, or POST with a body. `--json-body` must be valid JSON (else exit 2)
+and sets `Content-Type: application/json`; `--body` sends text (`text/plain; charset=utf-8`).
+(The output flag `--json` is global, hence `--json-body`.) `--header`/`-H` is repeatable and
+replaces a default of the same name (Host, User-Agent, `Accept: */*`,
+`Accept-Encoding: identity`, Content-Type); Content-Length, Transfer-Encoding and Connection
+are set by bykit (`Connection: close`) and refused as `--header`. `user:password@` in the URL
+is sent as Basic authorization. `--timeout` (seconds, fractions allowed, > 0) covers connect,
+send and the whole answer.
+
+Output: `HTTP 200 OK · 12 ms · 148 bytes` (body bytes after chunked decoding), then the key
+response headers in their order (`content-type`, `location`, `content-encoding`,
+`set-cookie`, `www-authenticate`, `retry-after`, `allow`; every header with
+`--all-headers`), `note:` lines, a blank line and the body. A JSON body (`application/json`,
+`+json`, or text starting with `{`/`[` that parses) is pretty-printed; other UTF-8 text is
+printed as is; anything else is `[binary body: N bytes, TYPE]`. HEAD, 1xx, 204 and 304 have
+no body; interim 1xx answers are skipped. The body is framed by `Transfer-Encoding: chunked`,
+else `Content-Length`, else connection close. A body that ends early, is still arriving at
+the deadline, or exceeds 8 MiB is shown as far as it came, with a note. Output is paged like
+other commands (footer summary `HTTP CODE`); `--page N` sends the request again, so it is
+refused (exit 2) for methods other than GET, HEAD and OPTIONS.
+
+Redaction: `Authorization` and `Proxy-Authorization` keep only the scheme
+(`Bearer [redacted]`); `Cookie` and `Set-Cookie` keep cookie names and attributes; headers
+whose names contain token, secret, password, apikey, session, cookie, credential, signature
+or auth(orization) are `[redacted]`; URLs in `location`, `content-location`, `link` and
+`refresh` lose `user:pass@` and secret-looking query values; JSON values under such keys,
+`Bearer`/`Basic`/`Token` credentials and JWTs in text are replaced by `[redacted]`.
+
+Exit 0 for any complete status line and headers, whatever the status. Exit 1: connection
+refused (`cannot connect to 127.0.0.1:5173: connection refused`), no answer before the
+deadline (`timed out after 10s waiting for the response headers`), or not HTTP. Exit 2: bad
+input as above.
+
 ### `bykit mv SRC DST [--refs]`
 
 Moves one file or directory, creates missing parent folders and prints `moved SRC -> DST`.
