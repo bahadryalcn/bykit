@@ -2343,6 +2343,35 @@ of a line that does not parse is ever printed, also not in warnings, `--json` or
 - Exit 0 with any keys or warnings; a missing file or a directory exits 2 (`FILE: path
   does not exist`). Pages like every command; `--json` reports `total` = rows listed.
 
+### `bykit map [DIR] [--depth N]`
+
+A compact overview of a repository in one call (DIR defaults to `.`, N to 3). It walks like
+`find`: `.gitignore` and other ignore files apply (also outside Git), dot directories are
+included and `.git` is skipped. Unreadable paths are left out and noted in the last line.
+Output, all paths relative to DIR:
+- `map: DIR · N files, M dirs`
+- `types:` file counts by lowercase extension (`no ext` for none), top 8, then `K other`;
+  `languages:` the same counts grouped by known language, top 8.
+- `manifests:` one line each (up to 20, then `… +K more`) for `Cargo.toml` (name version,
+  bins from `[[bin]]`, `src/main.rs` and `src/bin/*.rs`, `lib`, workspace members),
+  `package.json` (name version, main, bin, script names, workspaces), `pyproject.toml`
+  (`[project]` or `[tool.poetry]` name, version and scripts, build backend), `go.mod`
+  (module, go version) and `Makefile` (explicit targets, no pattern rules or special targets).
+  Other known build files (`Dockerfile`, `requirements.txt`, `pom.xml`, compose files, …)
+  are listed by path only. A manifest that cannot be parsed or is over 1 MB shows
+  `(unreadable)`. Up to 12 names per field, then `+K`.
+- `entrypoints:` conventional entry files (`src/main.rs`, `src/lib.rs`, `src/bin/*.rs`,
+  `main.go`, `__main__.py`, `index.ts`, …), up to 15.
+- `tree (depth N):` each directory as `name/ N files` with its total below it. Down to N
+  levels a directory also lists its own files by name when there are at most 8 (15 at the
+  root), else their top 3 extensions (`; K here: .rs 20, …` when it also has
+  subdirectories). At level N it shows only `, M dirs` below it. More than 12
+  subdirectories keep the 12 largest; the rest fold into `… +K dirs, F files`.
+
+Manifests and entry points count only up to N directories below DIR. A missing DIR or one
+that is not a directory exits 2. Paged like other output (`--budget`, `--page`, `--all`,
+`--json`).
+
 ## Agent instruction block (written by `bykit init`, used by hosts)
 
 ```

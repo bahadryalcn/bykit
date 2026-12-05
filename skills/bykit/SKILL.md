@@ -9,6 +9,7 @@ A CLI with short, exact output for coding agents. Examples and all options: `byk
 
 | Task | Command |
 |---|---|
+| Overview of an unfamiliar repository | `bykit map` (`--depth 2`, or a subdirectory) |
 | Search code | `bykit find PATTERN src --glob '!*.test.*'` (`-C 3`, `--files`, `--count`) |
 | Find an exact declaration | `bykit symbol NAME src --body` |
 | Run several read queries together | `bykit batch --file plan.json --json` |

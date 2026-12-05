@@ -13,6 +13,7 @@ mod files;
 mod history;
 mod hook;
 mod mcp;
+mod map;
 mod mv;
 mod output;
 mod page;
@@ -110,6 +111,7 @@ Which command:
   servers and ports              bykit serve DIR, bykit wait 5173 (not sleep), bykit port 5173 --kill
   move a file                    bykit mv OLD NEW --refs
   check a .env file (no values)  bykit env .env --compare .env.example
+  overview of a repository       bykit map (--depth 2)
 
 Output is short and paged, so do not pipe it into head, tail or grep: that also hides the
 exit code. Narrow the query, or use --page N. Edits are exact: nothing is written unless all
@@ -534,6 +536,23 @@ duplicate key, spaces around `=`, unquoted spaces, unclosed quote. Values are ne
         #[arg(long, value_name = "OTHER")]
         compare: Option<PathBuf>,
     },
+    /// Compact overview of a repository: file types, manifests, entry points and a folded tree
+    #[command(
+        after_help = "Respects .gitignore and other ignore files and skips .git. Manifests (Cargo.toml,
+package.json, pyproject.toml, go.mod, Makefile, ...) and entry points count up to --depth
+directories down. Dense directories show counts instead of file names.
+
+  bykit map
+  bykit map packages/web --depth 2"
+    )]
+    Map {
+        /// Directory to describe
+        #[arg(default_value = ".")]
+        dir: PathBuf,
+        /// Directory levels to expand
+        #[arg(long, value_name = "N", default_value_t = 3)]
+        depth: usize,
+    },
     /// Summarize local invocation statistics
     Stats {
         /// Only the time since then, such as 7d
@@ -786,6 +805,7 @@ impl Command {
             Self::Read { .. } => "read",
             Self::Init { .. } => "init",
             Self::Hook { .. } => "hook",
+            Self::Map { .. } => "map",
             Self::Stats { .. } => "stats",
             Self::Env { .. } => "env",
             Self::Sql { .. } => "sql",
@@ -1300,6 +1320,7 @@ fn run(
                 ..Body::text(text)
             })
         }
+        Command::Map { dir, depth } => map::map(dir, *depth),
         Command::Stats { since } => stats::summary(since.as_deref(), cli.json).map(Body::text),
     }
 }
