@@ -49,19 +49,18 @@ bykit page --session app --click-ref '@e1'
 
 ## Benchmarks
 
-![Bykit token comparisons for search, source outlines, and test logs](site/assets/benchmark-comparison.webp)
+[Full comparison matrix](docs/benchmark-tables.md) · [Methodology](docs/benchmarks.md) · [Benchmark data (JSON)](site/assets/benchmark-data.json)
 
-Token counts include the command and terminal output, measured on Windows 11 x64 with `o200k_base`.
+Selected Windows 11 x64 results. Tokens count the command and terminal output with `o200k_base`. Time is the median wall-clock duration.
 
-| Task | Baseline tokens | Bykit 0.3.5 | Fewer tokens |
-| --- | ---: | ---: | ---: |
-| Summarize a failing test log | 108,044 (raw log) | 760 | 99.3% |
-| Find declarations in a source file | 72,301 (RTK) | 4,446 | 94% |
-| Read package scripts | 703 (RTK) | 65 | 91% |
-| Find all 1,600 matches | 41,738 (ripgrep) | 31,557 | 24% |
-| Capture four screenshots in two themes and sizes | 311 (agent-browser) | 187 | 40% |
+| Task | Compared with | Baseline tokens · time | Bykit 0.3.5 tokens · time |
+| --- | --- | ---: | ---: |
+| Find all 1,600 repository matches | ripgrep | 41,737 · 54.2 ms | 31,557 · 55.8 ms |
+| Query the latest eight sessions | SQLite CLI | 140 · 12.8 ms | 143 · 10.6 ms |
+| List eight changed files | `git diff --stat` | 144 · 28.9 ms | 144 · 47.2 ms |
+| Capture four screenshots | Playwright (Python) | 144 · 2,099 ms | 186 · 1,131 ms |
 
-[Benchmark method and results](docs/benchmarks.md)
+![Token counts and median time for repository search and a SQLite query](site/assets/benchmark-comparison.webp)
 
 ## Reference
 

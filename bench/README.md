@@ -1,5 +1,7 @@
 # bykit token benchmark
 
+For the Bykit 0.3.5 speed, token and coverage matrix, see the [benchmark tables](../docs/benchmark-tables.md) and [methodology](../docs/benchmarks.md).
+
 ```
 python bench/run.py                       # fixtures only, prints markdown tables
 python bench/run.py --bykit target/release/bykit.exe

@@ -23,7 +23,7 @@
       <a class="wordmark" href="#top" aria-label="Bykit home"><span class="mark" aria-hidden="true">&gt;_</span>bykit</a>
       <nav class="header-links" aria-label="Main navigation">
         <a href="#examples">Examples</a>
-        <a href="#benchmarks">Benchmarks</a>
+        <a href="benchmarks.html">Benchmarks</a>
         <a class="button button-small" href="https://github.com/bahadryalcn/bykit">GitHub <span aria-hidden="true">↗</span></a>
       </nav>
     </header>
@@ -73,27 +73,28 @@ src/shot.rs</code></pre>
           <div class="benchmark-intro">
             <div>
               <h2 id="benchmarks-title">Output by task.</h2>
-              <p>Five comparisons with the same inputs and a token count for each command and its output.</p>
-              <a class="text-link" href="https://github.com/bahadryalcn/bykit/blob/main/docs/benchmarks.md">Benchmark method <span aria-hidden="true">↗</span></a>
+              <p>Compare token counts and median runtimes on the same workloads.</p>
+              <div class="benchmark-actions">
+                <a class="button button-primary" href="benchmarks.html">Explore all benchmarks <span aria-hidden="true">→</span></a>
+                <a class="text-link" href="https://github.com/bahadryalcn/bykit/blob/main/docs/benchmarks.md">Method <span aria-hidden="true">↗</span></a>
+              </div>
             </div>
             <figure class="comparison-art"><img src="assets/benchmark-comparison.webp" alt="" loading="lazy" decoding="async"></figure>
           </div>
           <div class="benchmark-table" tabindex="0" role="region" aria-label="Benchmark result table">
             <table>
-              <caption class="sr-only">Bykit 0.3.5 comparison by total tokens</caption>
+              <caption class="sr-only">Bykit 0.3.5 comparisons by total tokens and median runtime</caption>
               <thead>
-                <tr><th scope="col">Task</th><th scope="col">Baseline</th><th scope="col">Bykit</th><th scope="col">Fewer tokens</th></tr>
+                <tr><th scope="col">Task</th><th scope="col">Baseline</th><th scope="col">Bykit</th></tr>
               </thead>
               <tbody>
-                <tr><th scope="row">Summarize 3 test failures <small>Raw log</small></th><td>108,044</td><td>760</td><td>99.3%</td></tr>
-                <tr><th scope="row">List 205 declarations <small>RTK OSS</small></th><td>72,301</td><td>4,446</td><td>94%</td></tr>
-                <tr><th scope="row">Read package scripts <small>RTK OSS</small></th><td>703</td><td>65</td><td>91%</td></tr>
-                <tr><th scope="row">Find all 1,600 matches <small>ripgrep</small></th><td>41,738</td><td>31,557</td><td>24%</td></tr>
-                <tr><th scope="row">Capture 4 screenshots <small>agent-browser</small></th><td>311</td><td>187</td><td>40%</td></tr>
+                <tr><th scope="row">Find all 1,600 matches <small>ripgrep baseline</small></th><td>41,737 tokens <small>54.2 ms</small></td><td>31,557 tokens <small>55.8 ms</small></td></tr>
+                <tr><th scope="row">Read the latest 8 SQLite rows <small>SQLite CLI baseline</small></th><td>140 tokens <small>12.8 ms</small></td><td>143 tokens <small>10.6 ms</small></td></tr>
+                <tr><th scope="row">Rename in 800 of 4,000 files <small>Python baseline</small></th><td>66 tokens <small>3,524 ms</small></td><td>1,468 tokens <small>1,673 ms</small></td></tr>
               </tbody>
             </table>
           </div>
-          <p class="comparison-note">Bykit 0.3.5 on Windows x64, measured with <code>o200k_base</code>.</p>
+          <p class="comparison-note">Bykit 0.3.5 on Windows 11 x64, measured <time datetime="2026-12-05">5 December 2026</time>. Counts include command and output tokens measured with <code>o200k_base</code>.</p>
         </div>
       </section>
 

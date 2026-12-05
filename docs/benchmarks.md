@@ -1,26 +1,58 @@
 # Bykit 0.3.5 benchmarks
 
-Measured on Windows 11 x64 on 5 December 2026 with the official [Bykit 0.3.5](https://github.com/bahadryalcn/bykit/releases/tag/v0.3.5) binary, [RTK OSS 1.3.0](https://github.com/rtk-ai/rtk/releases/tag/v1.3.0), [agent-browser 0.45.0](https://github.com/vercel-labs/agent-browser/releases/tag/v0.45.0), ripgrep 16.0.0, Git 2.56.1 and Python 3.12.10. Tokens are the command plus stdout and stderr, counted with `tiktoken` `o200k_base`.
+## Read the matrix
 
-| Task | Baseline | Baseline tokens | Bykit tokens | Baseline median | Bykit median |
-| --- | --- | ---: | ---: | ---: | ---: |
-| Summarize a log from 5,000 test cases with three failures | `python fake_test.py` | 108,044 | 760 | 50.8 ms | 116 ms |
-| List all 205 declarations in a TypeScript file | `rtk read src/engine.ts` | 72,301 | 4,446 | 31.1 ms | 24.8 ms |
-| Find all 1,600 matches in a repo | `rg -n useTranslation .` | 41,738 | 31,557 | 62.0 ms | 65.7 ms |
-| Read the `scripts` object from `package.json` | `rtk json package.json` | 703 | 65 | 27.0 ms | 10.5 ms |
-| Capture one element in two themes and two widths | `agent-browser batch` | 311 | 187 | 1,338 ms | 1,249 ms |
-| Name 60 changed files | `git diff --stat` | 972 | 1,068 | 72.4 ms | 101 ms |
+[Full results](benchmark-tables.md) · [Benchmark data (JSON)](../site/assets/benchmark-data.json)
 
-CLI commands ran 15 times after two warmups, with execution order rotated. The screenshot commands each ran five times after one warmup, using Microsoft Edge 158.0.4370.45. Every run produced four new files with valid PNG signatures.
+Each row includes the tool variant, fixture scale, tokens, median time, and p90 time where available. Coverage checks depend on the task, such as retained facts, byte-for-byte file edits, or valid screenshot files. Use complete results from the same workload and environment for direct comparisons. The matrix also retains partial, failed, and unavailable rows with their reported checks or reasons.
 
-All published CLI rows returned every fact the respective fixture checks. The RTK `read` and `json` commands produce full-file views. The test-log row includes all three failure names, messages and the failure count. `bykit run` also saves a full log to disk. Token counts and wall time vary with the workload.
+The Windows comparisons use the same installed Microsoft Edge executable for overlapping browser tests, including Playwright CLI 0.1.25. The supplementary Windows CLI cases use yq 4.54.3, fd 10.5.2 with sd 1.1.0, and ast-grep 0.51.3. The tokf 0.2.54 comparison runs with Linux Bykit on WSL2 Ubuntu 26.04 against baselines from the same environment.
+
+The runs use the official [Bykit 0.3.5](https://github.com/bahadryalcn/bykit/releases/tag/v0.3.5) archives. The directly comparable Windows agents are [RTK OSS 1.3.0](https://github.com/rtk-ai/rtk/releases/tag/v1.3.0), [agent-browser 0.45.0](https://github.com/vercel-labs/agent-browser/releases/tag/v0.45.0), and Playwright CLI 0.1.25. Tokens include the command and captured stdout and stderr, counted with `tiktoken` `o200k_base`.
+
+The standard CLI runs use 20 timed samples after three warmups. Agent CLI runs use 15 after two warmups. The largest rename and port release use eight samples each, servers and readiness polling use ten, real test runners use seven, and cold browser cases use five. The open-browser latency rows use 30 runs and report time only. Arms take turns within a workload. P90 uses that workload's timed samples. Fixture timings vary with the machine and input.
+
+## Command coverage
+
+The table maps Bykit’s commands to benchmarked workflows and related tools. Unmeasured workflows have no speed or token claim.
+
+The harness checks for `hyperfine` during environment discovery. Its separate timing workflow is unmeasured.
+
+| Bykit commands | Workflows in the suite | Related tools and unmeasured workflows |
+| --- | --- | --- |
+| `find`, `read` | All search matches, source outline, one declaration | ripgrep and grep for search, ast-grep for structural matches. RTK can compact search or display files. Paging and individual read modes beyond these cases are unmeasured. |
+| `edit`, `replace`, `mv` | Exact patches and cross-file renames, checked against expected file bytes | Patch tools, sed, fd and sd, Python, and Node scripts. File moves with `mv`, including `--refs`, are unmeasured. |
+| `diff` | List changed files | Git diff and RTK. A targeted diff for one file and other revision modes are unmeasured. |
+| `json`, `sql` | Read package scripts, compare and update locale keys, change YAML and TOML values, query SQLite and count table rows | jq, yq, SQLite CLI, parser scripts, and RTK’s JSON view. SQLite schema and CSV/JSONL export are unmeasured. |
+| `run`, `check` | Summarize test logs and selected test, compiler, and lint commands | Raw runner output, RTK and tokf filters. The wrapper for project-defined `check` tasks is unmeasured. |
+| `page`, `shot` | Click and inspect text or console output, inspect accessibility and network output, capture four screenshot variants | agent-browser and Playwright CLI provide snapshots, browser actions, and screenshots. Bykit’s `--click-ref` and local PNG crop or comparison are unmeasured. |
+| `port`, `serve`, `wait` | Inspect and stop a listener, serve files to the first HTTP response, poll for HTTP readiness | Platform process tools, static servers, and curl or Python polling. Other wait targets are unmeasured. |
+| `init`, `hook`, `stats` | Setup and usage-statistics workflows are unmeasured | Bykit has `init --skill`, an opt-in `hook install` for Claude Code, and local `stats`. RTK and tokf have filter integrations and savings tracking. Playwright CLI offers skill installation. |
+| `ask`, `help` | The configured decision command and help output are unmeasured | `ask` sends typed requests to your configured program. `help` lists available options. |
+
+[Bykit command reference](../SPEC.md) · [RTK](https://github.com/rtk-ai/rtk) · [tokf](https://tokf.net/docs/getting-started/) · [agent-browser](https://agent-browser.dev/commands) · [Playwright CLI](https://playwright.dev/docs/getting-started-cli)
 
 ## Reproduce
 
-With Python 3.12+, `tiktoken`, the named binaries and an installed Chromium browser, run from the repository root:
+Run from the repository root with Python 3.12+, `tiktoken`, the named tools, and an installed Chromium browser. Substitute paths to the executables and the Node entry point for the Playwright CLI.
 
 ```powershell
-python bench/compare_rivals.py --scale large --runs 15 --warmup 2 --bykit PATH_TO_BYKIT --rtk PATH_TO_RTK --agent-browser PATH_TO_AGENT_BROWSER --browser PATH_TO_BROWSER --out results.md --json results.json
+python bench/compare.py --scale both --runs 20 --warmup 3 --bykit BYKIT_EXE --browser EDGE_EXE --out standard.md --json standard.json
+python bench/compare_rivals.py --scale both --runs 15 --warmup 2 --browser-runs 5 --tests 300 --bykit BYKIT_EXE --rtk RTK_EXE --agent-browser AGENT_BROWSER_EXE --browser EDGE_EXE --out rivals.md --json rivals.json
+python bench/compare_extra.py --bykit BYKIT_EXE --playwright-cli PLAYWRIGHT_CLI_ENTRY --browser EDGE_EXE --out playwright.json
+python bench/compare_extra.py --bykit BYKIT_EXE --windows-tools EXTRACTED_WINDOWS_TOOLS --out windows-tools.json
 ```
 
-The benchmark generates its fixtures in temporary directories. See the [benchmark setup](../bench/README.md) and [historical results](../bench/results/README.md) for additional workloads and platforms.
+For the specialized Windows tests, give `--windows-tools` a directory containing the extracted yq, fd, sd, and ast-grep binaries. Run the tokf suite in WSL2 with the Linux binaries.
+
+```bash
+python3 bench/compare_extra.py --bykit LINUX_BYKIT --tokf LINUX_TOKF --rtk LINUX_RTK --suite 'tokf (WSL2)' --out tokf-wsl2.json
+```
+
+Use the reports to regenerate the GitHub table and the site data. The environment label and date should describe your run.
+
+```powershell
+python bench/publish_matrix.py --report standard standard.json standard.md --report rivals rivals.json rivals.md --supplement playwright.json --supplement windows-tools.json --supplement tokf-wsl2.json --measured-at 2026-12-05 --environment 'Windows 11 x64 and WSL2 Ubuntu 26.04' --out-json site/assets/benchmark-data.json --out-md docs/benchmark-tables.md
+```
+
+The benchmark generates fixtures in temporary directories. [Benchmark setup](../bench/README.md) · [Historical results](../bench/results/README.md)

@@ -294,6 +294,7 @@ h2 {
 
 .benchmark-intro p, .install-intro p { max-inline-size: 35ch; color: var(--muted); font-size: var(--body-size); margin-block: 0.7rem 1.1rem; }
 .text-link { display: inline-flex; align-items: center; gap: 0.4em; min-block-size: 2.75rem; font-size: 0.9rem; font-weight: 620; }
+.benchmark-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 0.35rem 0.9rem; }
 .comparison-art { overflow: clip; border: 1px solid var(--line); border-radius: var(--radius); background: oklch(0.96 0 none); }
 .comparison-art img { inline-size: 100%; aspect-ratio: 3 / 2; object-fit: contain; }
 
@@ -312,7 +313,7 @@ tbody tr, thead tr { border-block-end: 1px solid var(--line); }
 tbody tr:last-child { border-block-end: 0; }
 thead th { color: var(--muted); font-weight: 550; }
 tbody th { font-weight: 620; }
-tbody th small { display: block; color: var(--muted); font-size: 0.82em; font-weight: 500; }
+tbody small { display: block; color: var(--muted); font-size: 0.82em; font-weight: 500; }
 td { white-space: nowrap; font-variant-numeric: tabular-nums; }
 .comparison-note { margin-block-start: 0.8rem; color: var(--muted); font-size: 0.85rem; }
 
