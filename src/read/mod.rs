@@ -523,6 +523,31 @@ fn enclosing(
     best.map(|(range, _, _, _)| range)
 }
 
+/// Declarations of `name` in `text`, as (0-based line, qualified name), using the same
+/// detection as `symbol` and `--outline`. Empty for a source type the outline does not know.
+pub(crate) fn declared(text: &str, path: &Path, name: &str) -> Vec<(usize, String)> {
+    let extension = source_extension(path);
+    let extension = extension.as_str();
+    if !(matches!(extension, "rs" | "go" | "java")
+        || SCRIPTS.contains(&extension)
+        || PYTHON.contains(&extension))
+    {
+        return Vec::new();
+    }
+    let name = if extension == "rs" {
+        Cow::Owned(without_raw(name))
+    } else {
+        Cow::Borrowed(name)
+    };
+    let lines: Vec<_> = text.lines().collect();
+    let positions = places(&lines, extension);
+    let declarations = declarations(&lines, &positions, extension);
+    find_symbol(&declarations, &name, false)
+        .into_iter()
+        .map(|(_, decl)| (decl.line, qualified(decl)))
+        .collect()
+}
+
 #[derive(Default)]
 struct SymbolMatches {
     locations: Vec<String>,

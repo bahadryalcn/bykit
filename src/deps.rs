@@ -1,11 +1,19 @@
-use crate::{failed, files::display, input, paging::Body, Result};
+use crate::{
+    failed,
+    files::{display, in_parallel},
+    input,
+    paging::Body,
+    Result,
+};
+use aho_corasick::AhoCorasick;
 use ignore::WalkBuilder;
 use regex::Regex;
+use serde_json::Value;
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeSet, HashMap},
     fs,
     path::{Path, PathBuf},
-    sync::LazyLock,
+    sync::{Arc, LazyLock, Mutex},
 };
 
 const JS_EXTENSIONS: &[&str] = &["ts", "tsx", "mts", "cts", "js", "jsx", "mjs", "cjs"];
@@ -46,15 +54,29 @@ fn quoted(token: &str) -> Option<&str> {
         .flatten()
 }
 
+/// A quoted literal, or a template literal without substitutions: `import(`./a.js`)`.
+fn literal(token: &str) -> Option<&str> {
+    quoted(token).or_else(|| {
+        token
+            .strip_prefix('`')?
+            .strip_suffix('`')
+            .filter(|value| !value.contains("${"))
+    })
+}
+
 fn javascript<'a>(tokens: &[&'a str]) -> Vec<&'a str> {
     let mut imports = Vec::new();
     for (index, token) in tokens.iter().enumerate() {
         let rest = &tokens[index + 1..];
         let spec = match (*token, rest) {
             ("require", ["(", value, ")", ..]) if index == 0 || tokens[index - 1] != "." => {
-                quoted(value)
+                literal(value)
             }
             ("import", [value, ..]) if quoted(value).is_some() => quoted(value),
+            // A dynamic import(), optionally with an options argument.
+            ("import", ["(", value, ")" | ",", ..]) if index == 0 || tokens[index - 1] != "." => {
+                literal(value)
+            }
             ("import", ["(" | ".", ..]) => None,
             ("import", _) | ("export", ["{" | "*" | "type", ..]) => rest
                 .windows(2)
@@ -94,6 +116,121 @@ fn js_file(base: &Path) -> Option<PathBuf> {
             .map(|ext| base.join(format!("index.{ext}"))),
     );
     existing(candidates)
+}
+
+/// `compilerOptions.baseUrl` and `compilerOptions.paths` of a tsconfig.json or jsconfig.json.
+#[derive(Default)]
+struct JsConfig {
+    /// Where `baseUrl` points, if set.
+    base_url: Option<PathBuf>,
+    /// The directory that `paths` targets are relative to.
+    paths_base: PathBuf,
+    /// Patterns with their targets, longest prefix first, as TypeScript tries them.
+    paths: Vec<(String, Vec<String>)>,
+}
+
+fn read_jsconfig(file: &Path, depth: usize) -> Option<JsConfig> {
+    let source = fs::read_to_string(file).ok()?;
+    let value: Value = json5::from_str(source.trim_start_matches('\u{feff}')).ok()?;
+    let dir = file.parent()?;
+    // A relative "extends" supplies whatever this file leaves out.
+    let mut config = value
+        .get("extends")
+        .and_then(Value::as_str)
+        .filter(|parent| depth < 8 && (parent.starts_with("./") || parent.starts_with("../")))
+        .and_then(|parent| {
+            let path = dir.join(parent);
+            let path = if path.extension().is_some_and(|ext| ext == "json") {
+                path
+            } else {
+                path.with_extension("json")
+            };
+            read_jsconfig(&path, depth + 1)
+        })
+        .unwrap_or_default();
+    let options = value.get("compilerOptions");
+    if let Some(base) = options
+        .and_then(|options| options.get("baseUrl"))
+        .and_then(Value::as_str)
+    {
+        config.base_url = Some(dir.join(base));
+    }
+    if let Some(paths) = options
+        .and_then(|options| options.get("paths"))
+        .and_then(Value::as_object)
+    {
+        config.paths_base = config.base_url.clone().unwrap_or_else(|| dir.to_path_buf());
+        config.paths = paths
+            .iter()
+            .map(|(pattern, targets)| {
+                let targets = targets
+                    .as_array()
+                    .map(|targets| {
+                        targets
+                            .iter()
+                            .filter_map(Value::as_str)
+                            .map(str::to_owned)
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                (pattern.clone(), targets)
+            })
+            .collect();
+        config
+            .paths
+            .sort_by_key(|(pattern, _)| std::cmp::Reverse(pattern.find('*').unwrap_or(usize::MAX)));
+    } else if config.paths_base.as_os_str().is_empty() {
+        config.paths_base = config.base_url.clone().unwrap_or_else(|| dir.to_path_buf());
+    }
+    Some(config)
+}
+
+impl JsConfig {
+    /// The file a bare import resolves to, and whether the import was meant to be local:
+    /// a `paths` pattern matched it.
+    fn resolve(&self, spec: &str) -> (Option<PathBuf>, bool) {
+        for (pattern, targets) in &self.paths {
+            let star = match pattern.split_once('*') {
+                Some((prefix, suffix)) => spec
+                    .strip_prefix(prefix)
+                    .and_then(|rest| rest.strip_suffix(suffix)),
+                None => (spec == pattern).then_some(""),
+            };
+            let Some(star) = star else { continue };
+            let file = targets
+                .iter()
+                .find_map(|target| js_file(&self.paths_base.join(target.replacen('*', star, 1))));
+            return (file, true);
+        }
+        let file = self
+            .base_url
+            .as_ref()
+            .and_then(|base| js_file(&base.join(spec)));
+        (file, false)
+    }
+}
+
+/// The nearest tsconfig.json or jsconfig.json for each directory, read once per run.
+#[derive(Default)]
+struct JsConfigs(Mutex<HashMap<PathBuf, Option<Arc<JsConfig>>>>);
+
+impl JsConfigs {
+    fn nearest(&self, dir: &Path) -> Option<Arc<JsConfig>> {
+        if let Some(found) = self.0.lock().unwrap().get(dir) {
+            return found.clone();
+        }
+        let found = ["tsconfig.json", "jsconfig.json"]
+            .iter()
+            .map(|name| dir.join(name))
+            .find(|path| path.is_file())
+            .map(|path| read_jsconfig(&path, 0).map(Arc::new))
+            .unwrap_or_else(|| dir.parent().and_then(|parent| self.nearest(parent)));
+        self.0
+            .lock()
+            .unwrap()
+            .insert(dir.to_path_buf(), found.clone());
+        found
+    }
 }
 
 #[derive(Default)]
@@ -374,7 +511,13 @@ fn go(tokens: &[&str], parent: &Path, edges: &mut Edges) {
     }
 }
 
-fn dependencies(language: Language, source: &str, file: &Path, root: &Path) -> Edges {
+fn dependencies(
+    language: Language,
+    source: &str,
+    file: &Path,
+    root: &Path,
+    configs: &JsConfigs,
+) -> Edges {
     let mut edges = Edges::default();
     let parent = file.parent().unwrap_or(root);
     if language == Language::Python {
@@ -395,6 +538,9 @@ fn dependencies(language: Language, source: &str, file: &Path, root: &Path) -> E
                     || path.starts_with("../")
                 {
                     edges.add(js_file(&parent.join(path)), spec, true);
+                } else if let Some(config) = configs.nearest(parent) {
+                    let (file, local) = config.resolve(&path);
+                    edges.add(file, spec, local);
                 }
             }
         }
@@ -403,6 +549,60 @@ fn dependencies(language: Language, source: &str, file: &Path, root: &Path) -> E
         Language::Python => unreachable!(),
     }
     edges
+}
+
+/// Text that every import of `file` contains: its name, or for an index-like file its
+/// directory's name. Relative module paths (`super`, `from .`, `'.'`) are added where they can
+/// reach the file without naming it.
+fn needles(file: &Path, language: Language, configs: &JsConfigs) -> Vec<String> {
+    let stem = file
+        .file_stem()
+        .map(|stem| stem.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let dir = file
+        .parent()
+        .and_then(Path::file_name)
+        .map(|name| name.to_string_lossy().into_owned());
+    let mut needles = vec![stem.clone()];
+    match language {
+        Language::JavaScript => {
+            if stem == "index" {
+                needles.extend(dir);
+                needles.extend(["'.", "\".", "`."].map(str::to_owned));
+            }
+            // An exact alias such as "#config" need not spell the file it maps to.
+            if let Some(config) = file.parent().and_then(|dir| configs.nearest(dir)) {
+                needles.extend(
+                    config
+                        .paths
+                        .iter()
+                        .filter(|(pattern, _)| !pattern.contains('*'))
+                        .map(|(pattern, _)| pattern.clone()),
+                );
+            }
+        }
+        Language::Rust => {
+            if matches!(stem.as_str(), "mod" | "lib" | "main") {
+                needles.extend(dir);
+            }
+            needles.push("super".to_owned());
+        }
+        Language::Python => {
+            if stem == "__init__" {
+                needles.extend(dir);
+                needles.push("import".to_owned());
+            }
+        }
+        Language::Go => {
+            needles = dir.into_iter().collect();
+            if let Some((_, module)) = file.parent().and_then(go_module) {
+                needles.push(module);
+            }
+            needles.extend(["\"./", "\"../", "`./", "`../"].map(str::to_owned));
+        }
+    }
+    needles.retain(|needle| !needle.is_empty());
+    needles
 }
 
 fn read(path: &Path) -> Result<String> {
@@ -434,9 +634,10 @@ pub fn run(file: &Path, root: &Path) -> Result<Body> {
         .ok_or_else(|| input(format!("{}: unsupported source type", display(file))))?;
     let file = canonicalize(file)?;
     let root = canonicalize(root)?;
-    let mut outgoing = dependencies(language, &read(&file)?, &file, &root);
+    let configs = JsConfigs::default();
+    let mut outgoing = dependencies(language, &read(&file)?, &file, &root, &configs);
     outgoing.files.remove(&file);
-    let mut incoming = BTreeSet::new();
+    let mut candidates = Vec::new();
     for entry in WalkBuilder::new(&root)
         .require_git(false)
         .hidden(false)
@@ -449,13 +650,30 @@ pub fn run(file: &Path, root: &Path) -> Result<Body> {
             continue;
         }
         if let Some(language) = Language::of(path) {
-            if dependencies(language, &read(path)?, path, &root)
-                .files
-                .contains(&file)
-            {
-                incoming.insert(display(path));
-            }
+            candidates.push((entry.into_path(), language));
         }
+    }
+    let finder = AhoCorasick::builder()
+        .ascii_case_insensitive(true)
+        .build(needles(&file, language, &configs))
+        .map_err(|error| failed(error.to_string()))?;
+    let found = in_parallel(candidates, |(path, language)| -> Result<Option<String>> {
+        let bytes =
+            fs::read(&path).map_err(|error| failed(format!("{}: {error}", display(&path))))?;
+        // Parse only files that can name the target; an import always spells part of it.
+        if !finder.is_match(&bytes) {
+            return Ok(None);
+        }
+        let source = String::from_utf8(bytes)
+            .map_err(|error| failed(format!("{}: {error}", display(&path))))?;
+        Ok(dependencies(language, &source, &path, &root, &configs)
+            .files
+            .contains(&file)
+            .then(|| display(&path)))
+    });
+    let mut incoming = BTreeSet::new();
+    for path in found {
+        incoming.extend(path?);
     }
     let mut output = Vec::new();
     section(
@@ -492,6 +710,54 @@ mod tests {
             javascript(&tokens),
             ["./item.js", "./other", "./common", "./side-effect"]
         );
+    }
+
+    #[test]
+    fn javascript_reads_dynamic_imports() {
+        let source = "
+            const a = await import('./a');
+            const b = import(\"./b\", { with: { type: 'json' } });
+            const c = import(`./c.js`);
+            const d = import(`./${name}`);
+            const e = import.meta.url;
+            const f = require(`./f`);
+        ";
+        let tokens: Vec<_> = CODE.find_iter(source).map(|token| token.as_str()).collect();
+        assert_eq!(javascript(&tokens), ["./a", "./b", "./c.js", "./f"]);
+    }
+
+    #[test]
+    fn jsconfig_reads_jsonc_paths_and_prefers_the_longest_prefix() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        fs::create_dir_all(root.join("src/lib/deep")).unwrap();
+        fs::write(root.join("src/lib/foo.ts"), "").unwrap();
+        fs::write(root.join("src/lib/deep/foo.ts"), "").unwrap();
+        fs::write(
+            root.join("tsconfig.json"),
+            "{
+  // comment
+  \"compilerOptions\": {
+    \"baseUrl\": \".\",
+    \"paths\": {
+      \"@/*\": [\"src/*\"],
+      \"@/lib/*\": [\"src/lib/deep/*\"],
+    },
+  },
+}
+",
+        )
+        .unwrap();
+        let config = read_jsconfig(&root.join("tsconfig.json"), 0).unwrap();
+        let (file, local) = config.resolve("@/lib/foo");
+        assert!(local);
+        assert!(file.unwrap().ends_with("src/lib/deep/foo.ts"));
+        let (file, _) = config.resolve("@/lib/deep/foo");
+        assert!(file.is_none());
+        let (file, local) = config.resolve("src/lib/foo");
+        assert!(!local);
+        assert!(file.unwrap().ends_with("src/lib/foo.ts"));
+        assert_eq!(config.resolve("react"), (None, false));
     }
 
     #[test]

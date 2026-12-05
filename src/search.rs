@@ -161,6 +161,13 @@ pub fn walk_and_skip(paths: &[PathBuf]) -> Result<(Vec<PathBuf>, Skipped)> {
     Ok((files, skipped.into_inner().unwrap()))
 }
 
+/// `walk_and_skip` limited to paths that match `globs` (a leading `!` excludes).
+pub fn walk_globs_and_skip(paths: &[PathBuf], globs: &[String]) -> Result<(Vec<PathBuf>, Skipped)> {
+    let skipped = Mutex::new(Skipped::default());
+    let files = walk_or_skip(paths, globs, &[], Some(&skipped), Some(&skipped))?;
+    Ok((files, skipped.into_inner().unwrap()))
+}
+
 /// A walk worker batches accepted paths before inserting them into the shared set.
 struct WalkPaths<'a> {
     shared: &'a Mutex<BTreeSet<PathBuf>>,

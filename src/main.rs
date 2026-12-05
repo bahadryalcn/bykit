@@ -23,6 +23,7 @@ mod patch;
 mod port;
 mod process;
 mod read;
+mod refs;
 mod runners;
 mod search;
 mod serve;
@@ -105,6 +106,7 @@ Which command:
   imports and importers          bykit deps FILE (ROOT)
   read part of a file            bykit read FILE --outline, then --symbol NAME or --lines 40:90
   read several ranges at once    bykit read a.ts:40-90 b.ts:10-30  (several files also with --outline)
+  where a symbol is used         bykit refs NAME src  (declarations first, then uses by file)
   change files                   bykit edit <<'EOF' (patch, see edit --help), or bykit replace OLD NEW src --apply
   run tests or builds            bykit run -- npm test  (errors first, the full log in a file, the real exit code)
   diagnostics in a saved log     bykit log FILE (--match REGEX)
@@ -389,6 +391,19 @@ Only http:// to 127.0.0.1, localhost or [::1] (any other host exits 2), so no se
         /// Show the body if exactly one declaration is found
         #[arg(long)]
         body: bool,
+    },
+    /// Declarations of a symbol, then every line that references it, grouped by file
+    #[command(after_help = "Examples:
+  bykit refs parseCommand src
+  bykit refs Engine.run --glob '*.ts' --glob '!*.test.*'")]
+    Refs {
+        /// Symbol name, or Owner.name
+        name: String,
+        /// Files or directories to search (defaults to current directory)
+        paths: Vec<PathBuf>,
+        /// Only paths or file names that match; with ! in front, all others (repeatable)
+        #[arg(long)]
+        glob: Vec<String>,
     },
     /// List direct file imports and importers
     Deps {
@@ -857,6 +872,7 @@ impl Command {
             Self::Replace { .. } => "replace",
             Self::Find(..) => "find",
             Self::Symbol { .. } => "symbol",
+            Self::Refs { .. } => "refs",
             Self::Deps { .. } => "deps",
             Self::Log { .. } => "log",
             Self::History { .. } => "history",
@@ -1257,6 +1273,7 @@ fn run(
         Command::Symbol { name, paths, body } => {
             read::symbol(paths, name, *body, (!cli.all).then(scan_deadline))
         }
+        Command::Refs { name, paths, glob } => refs::run(name, paths, glob),
         Command::Deps { file, root } => deps::run(file, root),
         Command::History {
             path,
@@ -1599,7 +1616,9 @@ fn main() {
                     reason = Some("io");
                     2
                 }
-                Command::Find(_) | Command::Symbol { .. } if body.total == Some(0) => {
+                Command::Find(_) | Command::Symbol { .. } | Command::Refs { .. }
+                    if body.total == Some(0) =>
+                {
                     reason = Some(if body.partial.is_some() {
                         "partial"
                     } else {

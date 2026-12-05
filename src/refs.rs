@@ -1,0 +1,184 @@
+//! `bykit refs NAME [PATH...]`: declarations of a symbol, then every other line that uses it.
+
+use crate::{
+    files::{display, in_parallel, with_decoded_text},
+    input,
+    paging::Body,
+    read, search, Result,
+};
+use aho_corasick::AhoCorasick;
+use std::{borrow::Cow, collections::BTreeSet, fmt::Write, path::PathBuf};
+
+/// A character that can be part of an identifier in the supported languages.
+fn word(c: char) -> bool {
+    c.is_alphanumeric() || c == '_' || c == '$'
+}
+
+/// Whether `line` has `name` as a whole identifier.
+fn mentions(line: &str, name: &str) -> bool {
+    line.match_indices(name).any(|(at, _)| {
+        !line[..at].chars().next_back().is_some_and(word)
+            && !line[at + name.len()..].chars().next().is_some_and(word)
+    })
+}
+
+/// The identifier that references spell: `Owner.name` and `Owner::name` use `name`.
+fn needle(name: &str) -> &str {
+    let last = name
+        .rsplit(['.', ':'])
+        .find(|part| !part.is_empty())
+        .unwrap_or(name);
+    last.strip_prefix("r#")
+        .filter(|part| !part.is_empty())
+        .unwrap_or(last)
+}
+
+#[derive(Default)]
+struct FileRefs {
+    path: PathBuf,
+    /// (1-based line, qualified name, trimmed source)
+    declarations: Vec<(usize, String, String)>,
+    /// (1-based line, trimmed source)
+    references: Vec<(usize, String)>,
+    error: Option<crate::Error>,
+}
+
+fn scan(path: PathBuf, name: &str, needle: &str, finder: &AhoCorasick) -> Option<FileRefs> {
+    // Cheap byte prefilter: most files never mention the name.
+    let bytes = std::fs::read(&path).ok()?;
+    let utf16 = bytes.starts_with(&[0xff, 0xfe]) || bytes.starts_with(&[0xfe, 0xff]);
+    if !utf16 && !finder.is_match(&bytes) {
+        return None;
+    }
+    drop(bytes);
+    let mut refs = FileRefs {
+        path,
+        ..Default::default()
+    };
+    let found = with_decoded_text(&refs.path, |raw| {
+        let text = if raw.contains("\r\r\n") {
+            Cow::Owned(raw.replace("\r\n", "\n"))
+        } else {
+            Cow::Borrowed(raw)
+        };
+        if !text.contains(needle) {
+            return Ok((Vec::new(), Vec::new()));
+        }
+        let lines: Vec<_> = text.lines().collect();
+        let declared = read::declared(&text, &refs.path, name);
+        let lines_declared: BTreeSet<_> = declared.iter().map(|(line, _)| *line).collect();
+        let declarations = declared
+            .into_iter()
+            .map(|(line, qualified)| (line + 1, qualified, lines[line].trim().to_owned()))
+            .collect();
+        let references = lines
+            .iter()
+            .enumerate()
+            .filter(|(index, line)| !lines_declared.contains(index) && mentions(line, needle))
+            .map(|(index, line)| (index + 1, line.trim().to_owned()))
+            .collect();
+        Ok((declarations, references))
+    });
+    match found {
+        Ok((declarations, references)) => {
+            if declarations.is_empty() && references.is_empty() {
+                return None;
+            }
+            refs.declarations = declarations;
+            refs.references = references;
+        }
+        Err(error) => refs.error = Some(error),
+    }
+    Some(refs)
+}
+
+pub fn run(name: &str, paths: &[PathBuf], globs: &[String]) -> Result<Body> {
+    let needle = needle(name);
+    if name.trim().is_empty() || needle.trim().is_empty() {
+        return Err(input("refs needs a symbol name"));
+    }
+    let (files, mut skipped) = search::walk_globs_and_skip(paths, globs)?;
+    let finder = AhoCorasick::new([needle]).map_err(|e| input(e.to_string()))?;
+    let found: Vec<_> = in_parallel(files, |path| scan(path, name, needle, &finder))
+        .into_iter()
+        .flatten()
+        .collect();
+    let mut declarations = Vec::new();
+    let mut groups = Vec::new();
+    let mut references = 0;
+    let mut files_with_refs = 0;
+    for file in found {
+        if let Some(error) = file.error {
+            skipped.add_path(&file.path, error.message);
+            continue;
+        }
+        let shown = display(&file.path);
+        for (line, qualified, source) in &file.declarations {
+            let owner = if qualified == needle {
+                String::new()
+            } else {
+                format!("  ({qualified})")
+            };
+            declarations.push(format!("  {shown}:{line}  {source}{owner}"));
+        }
+        if !file.references.is_empty() {
+            references += file.references.len();
+            files_with_refs += 1;
+            let mut group = shown;
+            for (line, source) in &file.references {
+                let _ = write!(group, "\n  {line}: {source}");
+            }
+            groups.push(group);
+        }
+    }
+    let mut text = format!("declarations ({})", declarations.len());
+    for line in &declarations {
+        text.push('\n');
+        text.push_str(line);
+    }
+    let _ = write!(
+        text,
+        "\nreferences ({references} in {files_with_refs} {})",
+        if files_with_refs == 1 {
+            "file"
+        } else {
+            "files"
+        }
+    );
+    for group in groups {
+        text.push('\n');
+        text.push_str(&group);
+    }
+    Ok(Body {
+        text,
+        total: Some(declarations.len() + references),
+        summary: Some(format!(
+            "{} declarations, {references} references",
+            declarations.len()
+        )),
+        partial: skipped.note(),
+        ..Default::default()
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mentions_whole_identifiers_only() {
+        assert!(mentions("let x = parse(y);", "parse"));
+        assert!(mentions("parse", "parse"));
+        assert!(!mentions("parser(y); reparse()", "parse"));
+        assert!(!mentions("$parse", "parse"));
+        assert!(mentions("a.parse()", "parse"));
+    }
+
+    #[test]
+    fn needle_uses_the_member_name() {
+        assert_eq!(needle("Engine.run"), "run");
+        assert_eq!(needle("crate::util::run"), "run");
+        assert_eq!(needle("r#type"), "type");
+        assert_eq!(needle("plain"), "plain");
+    }
+}

@@ -397,6 +397,10 @@ path and inclusive 1-based source range. Multiple declarations are listed in
 path order. `--body` includes numbered source when there is one match and no
 skipped paths or scan limits. No matches exit 1. The command respects common\npaging options. `--all` removes the search deadline.
 
+### `bykit refs NAME [PATH...] [--glob GLOB]`
+
+Finds a symbol's declarations (same parser as `symbol`) and then every other line that uses it as a whole identifier, grouped by file with 1-based lines and trimmed source; declaration lines are not repeated as references, `Owner.name` searches for `name`, and paths, `--glob` and ignore rules work as in `find`. No matches exit 1; standard paging and `--json` apply.
+
 ### `bykit log PATH... [--match REGEX]`
 
 Reads saved logs and returns diagnostic excerpts with physical 1-based log
@@ -413,7 +417,11 @@ List direct file imports and importers for a TypeScript, JavaScript, Rust, Pytho
 or Go source file. Scan ROOT (default `.`) for importers, respecting ignore
 files. Output sorted, unique paths in `imports (N)` and `imported by (M)`
 sections. A separate `unresolved` section lists local references that could
-not be resolved. JavaScript resolves relative paths and index files. Rust
+not be resolved. JavaScript resolves relative paths, index files, dynamic
+`import()` and `require()`, and bare imports through the nearest
+`tsconfig.json`/`jsconfig.json` `baseUrl` and `paths` (JSONC, relative `extends`);
+an alias that matches but finds no file is unresolved. The importer scan only
+parses files whose bytes mention the target's name. Rust
 resolves module declarations and `crate::`, `self::` and `super::` paths.
 Python resolves relative imports and modules under ROOT. Go resolves packages
 in the importing file's Go module and lists their non-test Go files. Resolution

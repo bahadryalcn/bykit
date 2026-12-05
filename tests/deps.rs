@@ -131,3 +131,42 @@ fn missing_file_and_global_paging_options() {
     assert!(output.contains("imported by (25)"));
     assert!(output.ends_with("importer-24.ts"));
 }
+
+#[test]
+fn javascript_resolves_tsconfig_aliases_and_dynamic_imports() {
+    let project = Project::new();
+    project.write(
+        "web/tsconfig.json",
+        "{\n  // JSONC with comments and trailing commas\n  \"compilerOptions\": {\n    \"baseUrl\": \".\",\n    \"paths\": {\n      \"@/*\": [\"src/*\"],\n      \"~/lib/*\": [\"src/lib/*\"],\n      \"#config\": [\"src/settings.ts\"],\n    },\n  },\n}\n",
+    );
+    project.write(
+        "web/src/app.ts",
+        "import { foo } from '@/utils/foo';\nimport bar from '~/lib/bar';\nimport cfg from '#config';\nconst lazy = await import('./lazy');\nimport '@/missing/thing';\nimport 'react';\n",
+    );
+    project.write("web/src/utils/foo.ts", "export const foo = 1;");
+    project.write("web/src/lib/bar/index.ts", "export default 2;");
+    project.write("web/src/settings.ts", "export default {};");
+    project.write(
+        "web/src/lazy.tsx",
+        "export default () => import('@/utils/foo');",
+    );
+    project.write("web/src/other.js", "const m = require('@/utils/foo.js');");
+    project.write("web/src/unrelated.ts", "export const nothing = 0;");
+
+    assert_eq!(
+        project.deps(&["web/src/app.ts"]),
+        "imports (4)\n  web/src/lazy.tsx\n  web/src/lib/bar/index.ts\n  web/src/settings.ts\n  web/src/utils/foo.ts\nimported by (0)\nunresolved (1)\n  @/missing/thing\n",
+    );
+    assert_eq!(
+        project.deps(&["web/src/utils/foo.ts"]),
+        "imports (0)\nimported by (3)\n  web/src/app.ts\n  web/src/lazy.tsx\n  web/src/other.js\n",
+    );
+    assert_eq!(
+        project.deps(&["web/src/settings.ts", "web"]),
+        "imports (0)\nimported by (1)\n  web/src/app.ts\n",
+    );
+    assert_eq!(
+        project.deps(&["web/src/lib/bar/index.ts", "web"]),
+        "imports (0)\nimported by (1)\n  web/src/app.ts\n",
+    );
+}
