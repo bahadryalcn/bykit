@@ -12,9 +12,9 @@ mod env_check;
 mod files;
 mod history;
 mod hook;
-mod mcp;
-mod map;
 mod http;
+mod map;
+mod mcp;
 mod mv;
 mod output;
 mod page;
@@ -222,45 +222,7 @@ enum Command {
   bykit json de.json --expect Save=Sichern --set Save=Speichern   # only if Save is still Sichern
   bykit json src/locales --set-each '{\"de.json\": {\"Save\": \"Speichern\"}}' --expect-each '{\"de.json\": {\"Save\": \"Sichern\"}}'"
     )]
-    Json {
-        /// JSON, JSONC, YAML or TOML file
-        file: PathBuf,
-        /// Path such as a.b[0].c, or a root key as it is
-        query: Option<String>,
-        /// List the keys of the object, or the indices of the array
-        #[arg(long)]
-        keys: bool,
-        /// `path=value` (repeatable), or a JSON object of root keys to add or replace
-        #[arg(long, conflicts_with_all = ["delete", "missing_in", "query", "keys"])]
-        set: Vec<String>,
-        /// Remove the value at this path or root key (repeatable, in order); all or nothing
-        #[arg(long, value_name = "PATH", conflicts_with_all = ["missing_in", "query", "keys"])]
-        delete: Vec<String>,
-        /// List the keys of FILE that this file does not have
-        #[arg(long, conflicts_with_all = ["query", "keys"])]
-        missing_in: Option<PathBuf>,
-        /// List leaf keys no file under these paths holds as a quoted literal (repeatable);
-        /// exit 1 when something could not be read, as keys may be used there
-        #[arg(long, num_args = 1.., conflicts_with_all = ["set", "delete", "missing_in", "query", "keys", "has", "set_each"])]
-        unused_in: Vec<PathBuf>,
-        /// Report which files hold each key (repeatable); FILE may be a directory
-        #[arg(long, conflicts_with_all = ["set", "delete", "missing_in", "query", "keys", "set_each"])]
-        has: Vec<String>,
-        /// Set root keys in many files at once: FILE is a directory and the value is
-        /// `{"de.json": {"Key": "text"}, ...}` (`-` reads it from stdin); all or nothing
-        #[arg(long, conflicts_with_all = ["set", "delete", "missing_in", "query", "keys", "has"])]
-        set_each: Option<String>,
-        /// `path=value` (repeatable), or a JSON object of root keys, that FILE must hold
-        /// before --set or --delete changes it; alone, it only checks. A value that
-        /// differs: exit 1, nothing written
-        #[arg(long, value_name = "PATH=VALUE", conflicts_with_all = ["missing_in", "query", "keys", "has", "unused_in", "set_each"])]
-        expect: Vec<String>,
-        /// `{"de.json": {"Key": "old text"}, ...}` that the files must hold before
-        /// --set-each writes (`-` reads it from stdin). A value that differs: exit 1,
-        /// nothing written
-        #[arg(long, value_name = "JSON", requires = "set_each")]
-        expect_each: Option<String>,
-    },
+    Json(JsonArgs),
     /// Read a live page after optional actions: text, HTML, script result, console,
     /// accessibility tree or network requests
     #[command(
@@ -319,26 +281,7 @@ enum Command {
   bykit http :5173/ --all-headers --timeout 3
 
 Only http:// to 127.0.0.1, localhost or [::1] (any other host exits 2), so no secret leaves this machine. Authorization, Cookie, Set-Cookie and token-like headers, URL credentials, and secret-looking JSON keys are redacted in the output. METHOD defaults to GET, or POST with a body. Exit 0 for any complete answer, whatever its status; 1 if nothing usable came back.")]
-    Http {
-        /// [METHOD] URL; URL is http://127.0.0.1|localhost|[::1][:PORT]/PATH or :PORT/PATH
-        #[arg(value_name = "[METHOD] URL", required = true, num_args = 1..=2)]
-        target: Vec<String>,
-        /// JSON request body (checked; sets Content-Type: application/json)
-        #[arg(long = "json-body", value_name = "JSON", conflicts_with = "body")]
-        json_body: Option<String>,
-        /// Text request body (Content-Type: text/plain unless --header sets one)
-        #[arg(long, value_name = "TEXT")]
-        body: Option<String>,
-        /// Request header, repeatable
-        #[arg(long = "header", short = 'H', value_name = "KEY:VALUE")]
-        headers: Vec<String>,
-        /// Show every response header (secrets still redacted), not only the key ones
-        #[arg(long)]
-        all_headers: bool,
-        /// Seconds for the whole exchange
-        #[arg(long, default_value_t = 10.0, allow_negative_numbers = true)]
-        timeout: f64,
-    },
+    Http(HttpArgs),
     /// Run configured checks (default: changed), several one after another
     #[command(
         after_help = "Examples:\n  bykit check                          # the check `changed`\n  bykit check lint test                # in this order; stops at the first failure\n  bykit check lint test --keep-going   # runs all, one result and log each\n\nSeveral names: unknown or repeated names exit 2 before any check starts. The exit code is that of the first failed check. --timeout and --grace apply to each check."
@@ -502,33 +445,7 @@ Blame rows: L10-L24  hash  date  author  subject, one per run of lines from one 
     #[command(
         after_help = "Examples:\n  bykit read host/engine.ts --outline\n  bykit read host/engine.ts --symbol parseCommand\n  bykit read host/engine.ts --at 240\n  bykit read host/engine.ts --lines 200:270\n  bykit read host/engine.ts --page 3\n  bykit read dist/chunk.js --around 'tn=e=>' --chars 200   # minified or very long lines"
     )]
-    Read {
-        path: PathBuf,
-        /// Only lines A:B (1-based, inclusive)
-        #[arg(long, value_name = "A:B", conflicts_with_all = ["symbol", "at", "outline"])]
-        lines: Option<String>,
-        /// Print a tag for the exact bytes of the selected lines
-        #[arg(long, requires = "lines")]
-        tag: bool,
-        /// Only the declaration with this name
-        #[arg(long, value_name = "NAME", conflicts_with_all = ["at", "outline"])]
-        symbol: Option<String>,
-        /// Only the declaration enclosing 1-based line LINE
-        #[arg(long, value_name = "LINE", conflicts_with_all = ["lines", "symbol", "outline", "around"])]
-        at: Option<usize>,
-        /// List the declarations with their line numbers (also accepts a directory)
-        #[arg(long)]
-        outline: bool,
-        /// Only --outline declarations matching this regular expression
-        #[arg(long = "match", value_name = "PATTERN", requires = "outline")]
-        pattern: Option<String>,
-        /// Show the text around each occurrence (for minified or very long lines)
-        #[arg(long, conflicts_with_all = ["lines", "symbol", "at", "outline"])]
-        around: Option<String>,
-        /// Characters shown on each side of an --around match
-        #[arg(long, default_value_t = 300, requires = "around")]
-        chars: usize,
-    },
+    Read(ReadArgs),
     /// Add starter configuration and instructions, idempotently
     #[command(
         after_help = "Creates bykit.json in the root of the Git repository if it is missing. Adds short\ninstructions for agents to AGENTS.md and CLAUDE.md if they exist, and updates instructions\nthat an earlier version added if nobody changed them. With --skill, also installs or updates\nthe bundled bykit Agent Skill under .agents/skills/bykit/SKILL.md (and .claude/skills/bykit/SKILL.md\nwhen Claude Code files exist)."
@@ -591,6 +508,98 @@ directories down. Dense directories show counts instead of file names.
     },
 }
 // Derive the larger argument groups separately to limit Clap's debug stack frames.
+#[derive(Args)]
+struct JsonArgs {
+    /// JSON, JSONC, YAML or TOML file
+    file: PathBuf,
+    /// Path such as a.b[0].c, or a root key as it is
+    query: Option<String>,
+    /// List the keys of the object, or the indices of the array
+    #[arg(long)]
+    keys: bool,
+    /// `path=value` (repeatable), or a JSON object of root keys to add or replace
+    #[arg(long, conflicts_with_all = ["delete", "missing_in", "query", "keys"])]
+    set: Vec<String>,
+    /// Remove the value at this path or root key (repeatable, in order); all or nothing
+    #[arg(long, value_name = "PATH", conflicts_with_all = ["missing_in", "query", "keys"])]
+    delete: Vec<String>,
+    /// List the keys of FILE that this file does not have
+    #[arg(long, conflicts_with_all = ["query", "keys"])]
+    missing_in: Option<PathBuf>,
+    /// List leaf keys no file under these paths holds as a quoted literal (repeatable);
+    /// exit 1 when something could not be read, as keys may be used there
+    #[arg(long, num_args = 1.., conflicts_with_all = ["set", "delete", "missing_in", "query", "keys", "has", "set_each"])]
+    unused_in: Vec<PathBuf>,
+    /// Report which files hold each key (repeatable); FILE may be a directory
+    #[arg(long, conflicts_with_all = ["set", "delete", "missing_in", "query", "keys", "set_each"])]
+    has: Vec<String>,
+    /// Set root keys in many files at once: FILE is a directory and the value is
+    /// `{"de.json": {"Key": "text"}, ...}` (`-` reads it from stdin); all or nothing
+    #[arg(long, conflicts_with_all = ["set", "delete", "missing_in", "query", "keys", "has"])]
+    set_each: Option<String>,
+    /// `path=value` (repeatable), or a JSON object of root keys, that FILE must hold
+    /// before --set or --delete changes it; alone, it only checks. A value that
+    /// differs: exit 1, nothing written
+    #[arg(long, value_name = "PATH=VALUE", conflicts_with_all = ["missing_in", "query", "keys", "has", "unused_in", "set_each"])]
+    expect: Vec<String>,
+    /// `{"de.json": {"Key": "old text"}, ...}` that the files must hold before
+    /// --set-each writes (`-` reads it from stdin). A value that differs: exit 1,
+    /// nothing written
+    #[arg(long, value_name = "JSON", requires = "set_each")]
+    expect_each: Option<String>,
+}
+
+#[derive(Args)]
+struct HttpArgs {
+    /// [METHOD] URL; URL is http://127.0.0.1|localhost|[::1][:PORT]/PATH or :PORT/PATH
+    #[arg(value_name = "[METHOD] URL", required = true, num_args = 1..=2)]
+    target: Vec<String>,
+    /// JSON request body (checked; sets Content-Type: application/json)
+    #[arg(long = "json-body", value_name = "JSON", conflicts_with = "body")]
+    json_body: Option<String>,
+    /// Text request body (Content-Type: text/plain unless --header sets one)
+    #[arg(long, value_name = "TEXT")]
+    body: Option<String>,
+    /// Request header, repeatable
+    #[arg(long = "header", short = 'H', value_name = "KEY:VALUE")]
+    headers: Vec<String>,
+    /// Show every response header (secrets still redacted), not only the key ones
+    #[arg(long)]
+    all_headers: bool,
+    /// Seconds for the whole exchange
+    #[arg(long, default_value_t = 10.0, allow_negative_numbers = true)]
+    timeout: f64,
+}
+
+#[derive(Args)]
+struct ReadArgs {
+    path: PathBuf,
+    /// Only lines A:B (1-based, inclusive)
+    #[arg(long, value_name = "A:B", conflicts_with_all = ["symbol", "at", "outline"])]
+    lines: Option<String>,
+    /// Print a tag for the exact bytes of the selected lines
+    #[arg(long, requires = "lines")]
+    tag: bool,
+    /// Only the declaration with this name
+    #[arg(long, value_name = "NAME", conflicts_with_all = ["at", "outline"])]
+    symbol: Option<String>,
+    /// Only the declaration enclosing 1-based line LINE
+    #[arg(long, value_name = "LINE", conflicts_with_all = ["lines", "symbol", "outline", "around"])]
+    at: Option<usize>,
+    /// List the declarations with their line numbers (also accepts a directory)
+    #[arg(long)]
+    outline: bool,
+    /// Only --outline declarations matching this regular expression
+    #[arg(long = "match", value_name = "PATTERN", requires = "outline")]
+    pattern: Option<String>,
+    /// Show the text around each occurrence (for minified or very long lines)
+    #[arg(long, conflicts_with_all = ["lines", "symbol", "at", "outline"])]
+    around: Option<String>,
+    /// Characters shown on each side of an --around match
+    #[arg(long, default_value_t = 300, requires = "around")]
+    chars: usize,
+}
+
 #[derive(Args)]
 struct PageArgs {
     /// http(s) or file URL (optional with --session: stay on the current page)
@@ -815,13 +824,13 @@ impl Command {
         match self {
             Self::Batch { .. } => "batch",
             Self::Diff { .. } => "diff",
-            Self::Json { .. } => "json",
+            Self::Json(_) => "json",
             Self::Page(_) => "page",
             Self::SessionWatch { .. } => "session-watch",
             Self::Port { .. } => "port",
             Self::Serve { .. } => "serve",
             Self::Wait { .. } => "wait",
-            Self::Http { .. } => "http",
+            Self::Http(_) => "http",
             Self::Check { .. } => "check",
             Self::Run { .. } => "run",
             Self::Edit { .. } => "edit",
@@ -833,7 +842,7 @@ impl Command {
             Self::Deps { .. } => "deps",
             Self::Log { .. } => "log",
             Self::History { .. } => "history",
-            Self::Read { .. } => "read",
+            Self::Read(_) => "read",
             Self::Init { .. } => "init",
             Self::Hook { .. } => "hook",
             Self::Map { .. } => "map",
@@ -924,26 +933,19 @@ fn run(
             }
             body
         }),
-        Command::Json {
-            file,
-            query,
-            keys,
-            set,
-            delete,
-            missing_in,
-            has,
-            ..
-        } if !has.is_empty() => data::has(file, has).map(Body::text),
-        Command::Json {
+        Command::Json(JsonArgs { file, has, .. }) if !has.is_empty() => {
+            data::has(file, has).map(Body::text)
+        }
+        Command::Json(JsonArgs {
             file, unused_in, ..
-        } if !unused_in.is_empty() => data::unused(file, unused_in),
-        Command::Json {
+        }) if !unused_in.is_empty() => data::unused(file, unused_in),
+        Command::Json(JsonArgs {
             file,
             set_each: Some(plan),
             expect_each,
             ..
-        } => data::set_each(file, plan, expect_each.as_deref()).map(Body::text),
-        Command::Json {
+        }) => data::set_each(file, plan, expect_each.as_deref()).map(Body::text),
+        Command::Json(JsonArgs {
             file,
             query,
             keys,
@@ -952,7 +954,7 @@ fn run(
             expect,
             missing_in,
             ..
-        } => data::run(
+        }) => data::run(
             file,
             query.as_deref(),
             *keys,
@@ -1082,14 +1084,14 @@ fn run(
             contains,
             timeout,
         } => wait::run(targets, log.as_deref(), contains.as_deref(), *timeout).map(Body::text),
-        Command::Http {
+        Command::Http(HttpArgs {
             target,
             json_body,
             body,
             headers,
             all_headers,
             timeout,
-        } => http::run(&http::Request {
+        }) => http::run(&http::Request {
             target,
             json_body: json_body.as_deref(),
             body: body.as_deref(),
@@ -1245,13 +1247,13 @@ fn run(
         Command::Log { paths, r#match } => {
             process::log_evidence(paths, r#match.as_deref(), cli.all)
         }
-        Command::Read {
+        Command::Read(ReadArgs {
             path,
             around: Some(needle),
             chars,
             ..
-        } => read::around(path, needle, *chars).map(Body::text),
-        Command::Read {
+        }) => read::around(path, needle, *chars).map(Body::text),
+        Command::Read(ReadArgs {
             path,
             lines,
             tag,
@@ -1260,7 +1262,7 @@ fn run(
             outline,
             pattern,
             ..
-        } => read::read(
+        }) => read::read(
             path,
             lines.as_deref(),
             *tag,
@@ -1472,15 +1474,15 @@ fn main() {
                     text: "no matches".into(),
                     ..body
                 },
-                Command::Json {
+                Command::Json(JsonArgs {
                     missing_in: Some(_),
                     ..
-                } => Body::text("0 missing"),
-                Command::Json { keys: true, .. } => Body::text("0 keys"),
+                }) => Body::text("0 missing"),
+                Command::Json(JsonArgs { keys: true, .. }) => Body::text("0 keys"),
                 Command::Diff { .. } => Body::text("no changes"),
                 Command::Edit { .. } => Body::text("0 files"),
-                Command::Read { outline: true, .. } => Body::text("0 declarations"),
-                Command::Read { .. } => Body::text("0 lines"),
+                Command::Read(ReadArgs { outline: true, .. }) => Body::text("0 declarations"),
+                Command::Read(_) => Body::text("0 lines"),
                 _ => body,
             },
             Ok(body) => body,
@@ -1522,7 +1524,7 @@ fn main() {
                     });
                     1
                 }
-                Command::Json { .. } if body.partial.is_some() => {
+                Command::Json(_) if body.partial.is_some() => {
                     reason = Some("partial");
                     1
                 }
