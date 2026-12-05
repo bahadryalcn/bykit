@@ -265,6 +265,7 @@ impl Tool {
                     after: context,
                     strict: false,
                     deadline: Some(crate::scan_deadline()),
+                    max: None,
                 })
             }
             "bykit_read" => {

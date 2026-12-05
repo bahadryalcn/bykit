@@ -27,6 +27,9 @@ pub struct Body {
     /// Set when a scan stopped early; the page count is then a lower bound.
     pub partial: Option<String>,
     pub overview: Option<Overview>,
+    /// Print `summary` as the first line of every page instead of in the footer, so a reader
+    /// sees the totals without paging to the end.
+    pub summary_first: bool,
 }
 
 impl Body {
@@ -132,10 +135,17 @@ fn encode(value: &str, page: Value, pages: usize, body: &Body, saved: usize, jso
     object.to_string()
 }
 
+/// The summary line that heads every page, if the body asks for one.
+fn lead(body: &Body) -> Option<&str> {
+    body.summary.as_deref().filter(|_| body.summary_first)
+}
+
 fn footer(page: usize, pages: usize, body: &Body) -> String {
     let lower = if body.partial.is_some() { "≥" } else { "" };
     let mut parts = vec![format!("page {page}/{lower}{pages}")];
-    parts.extend(body.summary.clone());
+    if !body.summary_first {
+        parts.extend(body.summary.clone());
+    }
     parts.extend(body.partial.clone());
     if page < pages {
         parts.push(format!("next: --page {}", page + 1));
@@ -171,7 +181,7 @@ fn layout(body: &Body, opts: &Opts, lines: &[&str]) -> (Vec<Vec<String>>, bool) 
             .count()
     } else {
         0
-    };
+    } + lead(body).map_or(0, |line| cost_str(line, json) + sep);
     if body.partial.is_none() && body.overview.is_none() && frame + total_cost < opts.budget {
         return (vec![lines.iter().map(|l| (*l).to_owned()).collect()], true);
     }
@@ -227,12 +237,21 @@ pub fn render(body: &Body, opts: &Opts) -> std::result::Result<Rendered, String>
         saved,
     };
     if opts.all {
-        let text = lines.join("\n");
+        let mut text = lines.join("\n");
+        if let (Some(line), true) = (lead(body), opts.json) {
+            text = if text.is_empty() {
+                line.to_owned()
+            } else {
+                format!("{line}\n{text}")
+            };
+        }
         let value = if opts.json {
             encode(&text, json!("all"), 1, body, 0, true)
         } else {
             let size = approx_chars(total_raw);
             match &body.summary {
+                // The heading summary stays a line of its own, under the size.
+                Some(summary) if body.summary_first => format!("{size}\n{summary}\n{text}"),
                 Some(summary) => format!("{summary}, {size}\n{text}"),
                 None => format!("{size}\n{text}"),
             }
@@ -256,6 +275,13 @@ pub fn render(body: &Body, opts: &Opts) -> std::result::Result<Rendered, String>
     }
     let saved = total_raw.saturating_sub(raw(&pages[page - 1]));
     let mut value = pages[page - 1].join("\n");
+    if let Some(line) = lead(body) {
+        value = if value.is_empty() {
+            line.to_owned()
+        } else {
+            format!("{line}\n{value}")
+        };
+    }
     if !single {
         value.push('\n');
         value.push_str(&footer(page, pages.len(), body));

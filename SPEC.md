@@ -138,7 +138,10 @@ Apply many exact replacements across many files in one call. Input as JSON on st
   must match exactly once; a missing `to` is an error (naming the line of `from`). An
   anchor that misses says why when it can: a line break where the file has a literal
   `\n` (JSON escaping through a shell), only indentation differs, or which anchor line
-  first differs. The agent names a long block by
+  first differs. When the first line is missing or a later anchor line differs, the hint
+  ends with `closest lines in the file:` and 3 to 5 numbered lines of the window most like
+  the anchor (same lines apart from spacing, else shared words; nothing below 30%), so
+  the patch can be fixed without reading the file again. The agent names a long block by
   its two ends instead of copying it into `old`.
 - Line form: `{ "path", "lines": "A:B", "new": "…" }` replaces lines A through B
   (1-based, inclusive, also `A-B`, numbered as `bykit read --lines` shows them); a `new`
@@ -296,6 +299,8 @@ refuses`. Otherwise, for example with a broken rule in a vendored folder without
 it writes. A file that is itself one of the paths is never ignored, so on its own it can be
 changed.
 Keeps line endings like `edit`, also in a file with both kinds.
+The header is the first line of every page (also of `--page 2` and later), so the totals
+never need `| tail`; the footer then only names the page and the next one.
 Pattern and replacement can start with `-`, such as `- item`, `-1` or `->`. Text that looks
 like an option (`-x`, `--name`, `--name=value`) exits 2 with `unexpected option`, unless `--`
 comes before the pattern.
@@ -309,6 +314,9 @@ files only, `--count` counts only. Pages like every command; see Bounded search 
 the visible part (minified code) is shown as `(col N) …window…`, starting a third of the
 width before the match; other clipped lines end with `…`. When any line was clipped, a
 final line says so and names `--chars N`. `replace` previews use the same window at 200.
+`--max N` (N >= 1, not with `--count`) keeps the first N matches in path order (with
+`--files`, the first N files) and adds the line `(--max N: first N of TOTAL matches)`; the
+context after the last kept match stays, the context before the first dropped one goes.
 
 - `-C N`/`--context N` (0 to 20, default 0; not with `--files` or `--count`, else exit 2)
   also shows the N lines before and after each match as `  41- text` (a match is
@@ -433,7 +441,17 @@ neither in the working tree nor in history (with `--blame` or `--lines`: not on 
 HEAD, or a range past the end of the file). An untracked file has `0 commits`. `--json`,
 `--budget`, `--page` and `--all` work as for other paged commands.
 
-### `bykit read <path> [--lines A:B | --symbol NAME | --at LINE | --outline]`
+### `bykit read <path[:A-B]>... [--lines A:B | --symbol NAME | --at LINE | --outline]`
+- `FILE:A-B` or `FILE:A:B` is the same as `FILE --lines A:B`. Only the last one or two `:`
+  parts are read as numbers, so `C:/src/a.rs:10-20` (or with backslashes) keeps its drive letter, and a path
+  that exists as written is never split. With `--lines`, `--symbol`, `--at`, `--around` or
+  (for one file) `--outline`, it exits 2.
+- Several files: `bykit read a.ts:40-90 b.ts:10-30` prints one `==> PATH:A-B <==` section
+  per file, separated by a blank line. A file without its own range uses `--lines`, else
+  `--outline` (`==> PATH <==`); with neither it exits 2. `--symbol`, `--at` and `--around`
+  take one file. `--tag` needs a range for every file.
+- With a line range (`--lines` or inline) and no `--budget`, the page size is at least
+  16,000 characters, so the chosen range is not cut at the default 4,000.
 - default: whole file if within budget, otherwise the outline plus first lines; the
   footer gives the total page count (`outline + first lines · 7 pages · full text: --page 1`).
 - `--at LINE`: the narrowest declaration block enclosing 1-based `LINE` (with its docs
@@ -2419,14 +2437,17 @@ that is not a directory exits 2. Paged like other output (`--budget`, `--page`, 
 ```
 Never write files with Python, Node or shell scripts or heredocs: they change line endings.
 Edit with your own edit tool or `bykit edit`/`bykit replace`.
-Use bykit for searches with many results (`find`), big files (`read`), JSON and locale keys
-(`json`, `--has` checks keys across files), SQLite (`sql`), long command output (`run -- <cmd>`),
-long diffs (`diff`), PNGs (`shot`), moving files (`mv`, `--refs` lists mentions of the old path)
-and waiting for a port, URL or file (`wait`, not `sleep`).
-Start tests and builds with `bykit run -- CMD`. For more context, use `bykit find` or
-`bykit read --lines` on the saved `log:` path. Use `run --all` only for complete output.
-Piping into `tail`, `head` or `grep` can hide a failing exit code.
-Use `ask` for typed decisions only when the user says it is set up.
+Use bykit for searches with many results (`find`, `--max N`), big files (`read`, also
+`read a.ts:40-90 b.ts:10-30`), JSON and locale keys (`json`, `--has` checks keys across files),
+SQLite (`sql`), long command output (`run -- <cmd>`), long diffs (`diff`), PNGs (`shot`), moving
+files (`mv`, `--refs` lists mentions of the old path) and waiting for a port, URL or file
+(`wait`, not `sleep`).
+Orient with `map` (repository overview), `symbol NAME` (declarations), `deps FILE` (imports and
+importers) and `history FILE` (commits and blame). Also: `http :PORT/path` (local API),
+`env` (.env keys, never values), `batch` (several read-only queries), `mcp` (MCP server).
+Start tests and builds with `bykit run -- CMD`; `bykit log` finds diagnostics in its saved `log:`.
+Use `run --all` only for complete output. Piping into `tail`, `head` or `grep` can hide a failing
+exit code. Use `ask` for typed decisions only when the user says it is set up.
 Read-only scripts only when no bykit command fits; name the gap in your report.
 Output is short and paged, so it needs no pipe. Narrow `find` with paths, `--glob '!*.test.*'`
 or `--files`, then use `--page N`; `--all` only when needed.

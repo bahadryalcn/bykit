@@ -10,11 +10,12 @@ A CLI with short, exact output for coding agents. Examples and all options: `byk
 | Task | Command |
 |---|---|
 | Overview of an unfamiliar repository | `bykit map` (`--depth 2`, or a subdirectory) |
-| Search code | `bykit find PATTERN src --glob '!*.test.*'` (`-C 3`, `--files`, `--count`) |
+| Search code | `bykit find PATTERN src --glob '!*.test.*'` (`-C 3`, `--files`, `--count`, `--max N` instead of a pipe into head) |
 | Find an exact declaration | `bykit symbol NAME src --body` |
 | Run several read queries together | `bykit batch --file plan.json --json` |
 | Trace direct imports and importers | `bykit deps FILE [ROOT]` (TS/JS, Rust, Python, Go) |
 | Read a large file | `bykit read FILE --outline` (`--match PAT`, also accepts a directory), then `--symbol NAME`, `--at LINE` or `--lines 40:90` |
+| Read several ranges at once | `bykit read a.ts:40-90 b.ts:10-30` (several files also with `--outline`) |
 | Replace text everywhere | `bykit replace OLD NEW src` (preview), then add `--apply` |
 | Replace text like `--name` | Options first, then `--`: `bykit replace --apply -- --old --new src` |
 | Edit several places | `bykit edit` with a patch (below) |
@@ -29,6 +30,7 @@ A CLI with short, exact output for coding agents. Examples and all options: `byk
 | Page or screenshot | `bykit page URL --console` (`--a11y`, `--a11y-changes`, `--axe FILE`), `bykit shot URL --out a.png` |
 | Capture UI evidence | `bykit page --session NAME --evidence evidence.png` |
 | Call a local API | `bykit http :5173/api/items`, `bykit http POST :5173/api/items --json-body '{"a":1}' -H 'X-Key: v'` (loopback only; secrets redacted) |
+| Serve read-only tools to an MCP client | `bykit mcp` (stdio) |
 | Wait for a server or log | `bykit wait 5173`, `bykit wait --log app.log --contains 'ready'` (not `sleep`) |
 | Move a file | `bykit mv OLD NEW --refs` |
 | Check a `.env` file (never prints values) | `bykit env`, `bykit env .env --compare .env.example` |

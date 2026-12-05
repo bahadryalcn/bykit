@@ -132,6 +132,7 @@ impl Request {
                     after: 0,
                     strict: false,
                     deadline: (!all).then(scan_deadline),
+                    max: None,
                 })
             }
         }

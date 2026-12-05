@@ -99,20 +99,27 @@ impl From<serde_json::Error> for Error {
 
 const GUIDE: &str = "\
 Which command:
-  search code                    bykit find 'a|b' src --glob '*.ts' --glob '!*.test.*'  (-C 3, --files, --count)
+  overview of a repository       bykit map (--depth 2)
+  search code                    bykit find 'a|b' src --glob '*.ts' --glob '!*.test.*'  (-C 3, --files, --count, --max N)
+  find a declaration             bykit symbol NAME src (--body)
+  imports and importers          bykit deps FILE (ROOT)
   read part of a file            bykit read FILE --outline, then --symbol NAME or --lines 40:90
+  read several ranges at once    bykit read a.ts:40-90 b.ts:10-30  (several files also with --outline)
   change files                   bykit edit <<'EOF' (patch, see edit --help), or bykit replace OLD NEW src --apply
   run tests or builds            bykit run -- npm test  (errors first, the full log in a file, the real exit code)
+  diagnostics in a saved log     bykit log FILE (--match REGEX)
   run the project's checks       bykit check lint test --keep-going
   review changes                 bykit diff, then bykit diff --file PATH
   who changed a file or lines    bykit history FILE (--lines 40:90, --blame)
   JSON, YAML, TOML, locale keys  bykit json FILE a.b  (--keys, --set, --delete, --has, --missing-in, --unused-in)
   SQLite, read-only              bykit sql app.db 'select ...'
   web pages and screenshots      bykit page URL --console, bykit shot URL --out a.png
+  call a local HTTP API          bykit http :5173/api/items  (POST ... --json-body '{}'; loopback only)
   servers and ports              bykit serve DIR, bykit wait 5173 (not sleep), bykit port 5173 --kill
   move a file                    bykit mv OLD NEW --refs
   check a .env file (no values)  bykit env .env --compare .env.example
-  overview of a repository       bykit map (--depth 2)
+  several read-only queries      bykit batch --file plan.json  (read, symbol, json, find)
+  MCP server over stdio          bykit mcp
 
 Output is short and paged, so do not pipe it into head, tail or grep: that also hides the
 exit code. Narrow the query, or use --page N. Edits are exact: nothing is written unless all
@@ -370,7 +377,7 @@ Only http:// to 127.0.0.1, localhost or [::1] (any other host exits 2), so no se
     },
     /// Search regular expressions, respecting ignore files
     #[command(
-        after_help = "Examples:\n  bykit find 'parseCommand|noteCard' host/engine.ts\n  bykit find useMemo src --glob '*.tsx' --glob '!*.test.*'\n  bykit find TODO --files          # matching files only\n  bykit find useMemo src --page 2  # next page; --all for everything\n  bykit find useMemo src -C 3      # with 3 lines before and after each match (-B 3: before, -A 3: after)\n  bykit find -e '- item' docs      # a pattern that starts with -\n\nResults are short and paged: use a path, --glob '!*.test.*' or --files instead of a pipe."
+        after_help = "Examples:\n  bykit find 'parseCommand|noteCard' host/engine.ts\n  bykit find useMemo src --glob '*.tsx' --glob '!*.test.*'\n  bykit find TODO --files          # matching files only\n  bykit find useMemo src --page 2  # next page; --all for everything\n  bykit find useMemo src -C 3      # with 3 lines before and after each match (-B 3: before, -A 3: after)\n  bykit find -e '- item' docs      # a pattern that starts with -\n  bykit find TODO src --max 20     # only the first 20 matches, no | head\n\nResults are short and paged: use a path, --glob '!*.test.*' or --files instead of a pipe."
     )]
     Find(FindArgs),
     /// Find exact source declarations across a project
@@ -443,7 +450,7 @@ Blame rows: L10-L24  hash  date  author  subject, one per run of lines from one 
     Shot(ShotArgs),
     /// Read source, a line range, an outline or a declaration
     #[command(
-        after_help = "Examples:\n  bykit read host/engine.ts --outline\n  bykit read host/engine.ts --symbol parseCommand\n  bykit read host/engine.ts --at 240\n  bykit read host/engine.ts --lines 200:270\n  bykit read host/engine.ts --page 3\n  bykit read dist/chunk.js --around 'tn=e=>' --chars 200   # minified or very long lines"
+        after_help = "Examples:\n  bykit read host/engine.ts --outline\n  bykit read host/engine.ts --symbol parseCommand\n  bykit read host/engine.ts --at 240\n  bykit read host/engine.ts --lines 200:270\n  bykit read host/engine.ts:200-270 host/cli.ts:10-40   # several ranges in one call\n  bykit read host/engine.ts host/cli.ts --outline\n  bykit read host/engine.ts --page 3\n  bykit read dist/chunk.js --around 'tn=e=>' --chars 200   # minified or very long lines\n\nA line range without --budget pages at 16,000 characters or more."
     )]
     Read(ReadArgs),
     /// Add starter configuration and instructions, idempotently
@@ -573,12 +580,15 @@ struct HttpArgs {
 
 #[derive(Args)]
 struct ReadArgs {
-    path: PathBuf,
+    /// File or directory; FILE:A-B (or FILE:A:B) reads only those lines. Several files: each
+    /// needs a range, --lines or --outline
+    #[arg(required = true, value_name = "FILE[:A-B]")]
+    paths: Vec<PathBuf>,
     /// Only lines A:B (1-based, inclusive)
     #[arg(long, value_name = "A:B", conflicts_with_all = ["symbol", "at", "outline"])]
     lines: Option<String>,
-    /// Print a tag for the exact bytes of the selected lines
-    #[arg(long, requires = "lines")]
+    /// Print a tag for the exact bytes of the selected lines (needs a line range)
+    #[arg(long)]
     tag: bool,
     /// Only the declaration with this name
     #[arg(long, value_name = "NAME", conflicts_with_all = ["at", "outline"])]
@@ -731,6 +741,14 @@ struct FindArgs {
     /// Only the number of matching lines in each file
     #[arg(long)]
     count: bool,
+    /// Show at most N matches (with --files: N files), instead of piping into head
+    #[arg(
+        long,
+        value_name = "N",
+        value_parser = clap::builder::RangedU64ValueParser::<usize>::new().range(1..),
+        conflicts_with = "count"
+    )]
+    max: Option<usize>,
     /// Characters shown per matching line; long lines show a window around the match
     #[arg(long, default_value_t = search::LINE_CHARS)]
     chars: usize,
@@ -1207,6 +1225,7 @@ fn run(
             context,
             after_context,
             before_context,
+            max,
             ..
         }) => {
             let (pattern, mut paths) = match pattern_flag {
@@ -1232,6 +1251,7 @@ fn run(
                 after: usize::from(after_context.unwrap_or(*context)),
                 strict: false,
                 deadline: (!cli.all).then(scan_deadline),
+                max: *max,
             })
         }
         Command::Symbol { name, paths, body } => {
@@ -1247,31 +1267,7 @@ fn run(
         Command::Log { paths, r#match } => {
             process::log_evidence(paths, r#match.as_deref(), cli.all)
         }
-        Command::Read(ReadArgs {
-            path,
-            around: Some(needle),
-            chars,
-            ..
-        }) => read::around(path, needle, *chars).map(Body::text),
-        Command::Read(ReadArgs {
-            path,
-            lines,
-            tag,
-            symbol,
-            at,
-            outline,
-            pattern,
-            ..
-        }) => read::read(
-            path,
-            lines.as_deref(),
-            *tag,
-            symbol.as_deref(),
-            *at,
-            *outline,
-            pattern.as_deref(),
-            opts,
-        ),
+        Command::Read(args) => read_command(args, opts),
         Command::Init { skill } => config::init(*skill).map(Body::text),
         Command::Hook { action } => hook::configure(action).map(Body::text),
         Command::Sql {
@@ -1374,6 +1370,87 @@ fn run(
     }
 }
 
+/// `bykit read`: one file as before, or several `FILE[:A-B]` specs in one call.
+fn read_command(args: &ReadArgs, opts: &Opts) -> Result<Body> {
+    let ReadArgs {
+        paths,
+        lines,
+        tag,
+        symbol,
+        at,
+        outline,
+        pattern,
+        around,
+        chars,
+    } = args;
+    let specs: Vec<_> = paths.iter().map(|p| read::split_spec(p)).collect();
+    let inline = specs.iter().any(|(_, range)| range.is_some());
+    if inline {
+        let other = [
+            (lines.is_some() && specs.len() == 1, "--lines"),
+            (symbol.is_some(), "--symbol"),
+            (at.is_some(), "--at"),
+            (around.is_some(), "--around"),
+            (*outline && specs.len() == 1, "--outline"),
+        ];
+        if let Some((_, flag)) = other.into_iter().find(|(set, _)| *set) {
+            return Err(input(format!(
+                "a FILE:A-B line range cannot be combined with {flag}"
+            )));
+        }
+    }
+    if *tag && lines.is_none() && specs.iter().any(|(_, range)| range.is_none()) {
+        return Err(input(
+            "--tag needs a line range: --lines A:B or FILE:A-B for every file",
+        ));
+    }
+    if let [(path, range)] = specs.as_slice() {
+        if let Some(needle) = around {
+            return read::around(path, needle, *chars).map(Body::text);
+        }
+        return read::read(
+            path,
+            range.as_deref().or(lines.as_deref()),
+            *tag,
+            symbol.as_deref(),
+            *at,
+            *outline,
+            pattern.as_deref(),
+            opts,
+        );
+    }
+    let single_only = [
+        (symbol.is_some(), "--symbol"),
+        (at.is_some(), "--at"),
+        (around.is_some(), "--around"),
+    ];
+    if let Some((_, flag)) = single_only.into_iter().find(|(set, _)| *set) {
+        return Err(input(format!("{flag} reads one file; give only one FILE")));
+    }
+    read::read_many(
+        &specs,
+        lines.as_deref(),
+        *tag,
+        *outline,
+        pattern.as_deref(),
+        opts,
+    )
+}
+
+/// Whether `bykit read` was given an explicit line range (`--lines` or `FILE:A-B`).
+fn explicit_range(command: &Command) -> bool {
+    match command {
+        Command::Read(args) => {
+            args.lines.is_some()
+                || args
+                    .paths
+                    .iter()
+                    .any(|path| read::split_spec(path).1.is_some())
+        }
+        _ => false,
+    }
+}
+
 fn main() {
     let start = Instant::now();
     let cli = match Cli::try_parse() {
@@ -1451,6 +1528,12 @@ fn main() {
         .as_ref()
         .map(|c| (cli.budget.unwrap_or(c.budget), c.stats_enabled))
         .unwrap_or((cli.budget.unwrap_or(4000), true));
+    // A line range the agent chose is not cut at the general page size; --budget still wins.
+    let budget = if cli.budget.is_none() && explicit_range(&cli.command) {
+        budget.max(read::RANGE_BUDGET)
+    } else {
+        budget
+    };
     let opts = Opts {
         // `ask` prints its whole answer: another page would run the command again.
         budget: if matches!(cli.command, Command::Ask { .. }) {

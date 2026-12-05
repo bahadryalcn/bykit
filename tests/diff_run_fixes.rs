@@ -665,19 +665,24 @@ and waiting for a port, URL or file (`wait`, not `sleep`).
 Use `ask` for typed decisions only when the user says it is set up.
 Read-only scripts only when no bykit command fits; name the gap in your report.
 Output is paged: narrow by path first, then `--page N`; `--all` only when needed."#;
-    let run_guidance =
-        "Start tests and builds with `bykit run -- CMD`. For more context, use `bykit find` or
-`bykit read --lines` on the saved `log:` path. Use `run --all` only for complete output.
-Piping into `tail`, `head` or `grep` can hide a failing exit code.\n";
-    let end = "Output is short and paged, so it needs no pipe. Narrow `find` with paths, `--glob '!*.test.*'`
+    // The block that the current version writes.
+    let refreshed = r#"Never write files with Python, Node or shell scripts or heredocs: they change line endings.
+Edit with your own edit tool or `bykit edit`/`bykit replace`.
+Use bykit for searches with many results (`find`, `--max N`), big files (`read`, also
+`read a.ts:40-90 b.ts:10-30`), JSON and locale keys (`json`, `--has` checks keys across files),
+SQLite (`sql`), long command output (`run -- <cmd>`), long diffs (`diff`), PNGs (`shot`), moving
+files (`mv`, `--refs` lists mentions of the old path) and waiting for a port, URL or file
+(`wait`, not `sleep`).
+Orient with `map` (repository overview), `symbol NAME` (declarations), `deps FILE` (imports and
+importers) and `history FILE` (commits and blame). Also: `http :PORT/path` (local API),
+`env` (.env keys, never values), `batch` (several read-only queries), `mcp` (MCP server).
+Start tests and builds with `bykit run -- CMD`; `bykit log` finds diagnostics in its saved `log:`.
+Use `run --all` only for complete output. Piping into `tail`, `head` or `grep` can hide a failing
+exit code. Use `ask` for typed decisions only when the user says it is set up.
+Read-only scripts only when no bykit command fits; name the gap in your report.
+Output is short and paged, so it needs no pipe. Narrow `find` with paths, `--glob '!*.test.*'`
 or `--files`, then use `--page N`; `--all` only when needed.
-`bykit --help` shows which command fits; read `bykit edit --help` before your first patch.";
-    let refreshed = released
-        .replace("Use `ask`", &format!("{run_guidance}Use `ask`"))
-        .replace(
-            "Output is paged: narrow by path first, then `--page N`; `--all` only when needed.",
-            end,
-        );
+`bykit --help` shows which command fits; read `bykit edit --help` before your first patch."#;
     let (agents, claude) = (root.path().join("AGENTS.md"), root.path().join("CLAUDE.md"));
     let around = |block: &str| format!("Owner\n\n{block}\n\nTail\n").replace('\n', "\r\n");
     fs::write(&agents, around(released)).unwrap();
@@ -690,7 +695,7 @@ or `--files`, then use `--page N`; `--all` only when needed.
             .output()
             .unwrap();
         assert!(output.status.success(), "{output:?}");
-        assert_eq!(fs::read_to_string(&agents).unwrap(), around(&refreshed));
+        assert_eq!(fs::read_to_string(&agents).unwrap(), around(refreshed));
         assert_eq!(fs::read_to_string(&claude).unwrap(), custom);
     }
     let spec = include_str!("../SPEC.md").replace("\r\n", "\n");

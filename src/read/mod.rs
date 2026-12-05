@@ -710,12 +710,14 @@ fn outline_dir(dir: &Path, filter: Option<&Regex>) -> Result<Body> {
     })
 }
 
+mod many;
 mod outline;
 #[cfg(test)]
 #[path = "tests.rs"]
 mod outline_tests;
 mod scan;
 
+pub use many::{read_many, split_spec, RANGE_BUDGET};
 use outline::declarations;
 #[cfg(test)]
 use scan::element;

@@ -228,6 +228,23 @@ fn load_from(user: Option<PathBuf>, project: Option<PathBuf>) -> Result<Config> 
 const BLOCK_START: &str =
     "Never write files with Python, Node or shell scripts or heredocs: they change line endings.";
 const BLOCK: &str = "Edit with your own edit tool or `bykit edit`/`bykit replace`.
+Use bykit for searches with many results (`find`, `--max N`), big files (`read`, also
+`read a.ts:40-90 b.ts:10-30`), JSON and locale keys (`json`, `--has` checks keys across files),
+SQLite (`sql`), long command output (`run -- <cmd>`), long diffs (`diff`), PNGs (`shot`), moving
+files (`mv`, `--refs` lists mentions of the old path) and waiting for a port, URL or file
+(`wait`, not `sleep`).
+Orient with `map` (repository overview), `symbol NAME` (declarations), `deps FILE` (imports and
+importers) and `history FILE` (commits and blame). Also: `http :PORT/path` (local API),
+`env` (.env keys, never values), `batch` (several read-only queries), `mcp` (MCP server).
+Start tests and builds with `bykit run -- CMD`; `bykit log` finds diagnostics in its saved `log:`.
+Use `run --all` only for complete output. Piping into `tail`, `head` or `grep` can hide a failing
+exit code. Use `ask` for typed decisions only when the user says it is set up.
+Read-only scripts only when no bykit command fits; name the gap in your report.
+Output is short and paged, so it needs no pipe. Narrow `find` with paths, `--glob '!*.test.*'`
+or `--files`, then use `--page N`; `--all` only when needed.
+`bykit --help` shows which command fits; read `bykit edit --help` before your first patch.";
+/// The rest of the block that 0.3.3 and 0.4.0 wrote after `BLOCK_START`.
+const SEVENTH_BLOCK: &str = "Edit with your own edit tool or `bykit edit`/`bykit replace`.
 Use bykit for searches with many results (`find`), big files (`read`), JSON and locale keys
 (`json`, `--has` checks keys across files), SQLite (`sql`), long command output (`run -- <cmd>`),
 long diffs (`diff`), PNGs (`shot`), moving files (`mv`, `--refs` lists mentions of the old path)
@@ -335,6 +352,7 @@ pub fn init(install_skill: bool) -> Result<String> {
     let block = format!("{BLOCK_START}\n{BLOCK}");
     // Generated blocks of earlier versions; `init` refreshes them once.
     let previous_blocks = [
+        format!("{BLOCK_START}\n{SEVENTH_BLOCK}"),
         format!("{BLOCK_START}\n{SIXTH_BLOCK}"),
         format!("{BLOCK_START}\n{FIFTH_BLOCK}"),
         format!("{BLOCK_START}\n{FOURTH_BLOCK}"),

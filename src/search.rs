@@ -892,6 +892,46 @@ pub struct Query<'a> {
     pub strict: bool,
     /// `None` under `--all`.
     pub deadline: Option<Duration>,
+    /// Show at most this many matches (with `files`: files), in path order.
+    pub max: Option<usize>,
+}
+
+/// The line number and mark of a shown line `  12: text` (`:` match, `-` context), if it is one.
+fn shown_line(line: &str) -> Option<(u64, char)> {
+    let rest = line.strip_prefix("  ")?;
+    let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
+    let number = rest[..digits].parse().ok()?;
+    let mark = rest[digits..].chars().next()?;
+    matches!(mark, ':' | '-').then_some((number, mark))
+}
+
+/// Keeps the first `keep` matches of a file's shown lines, with the context after the last
+/// one; the context before the first dropped match goes with it.
+fn keep_matches(lines: &mut Vec<String>, keep: usize, after: usize) {
+    let mut seen = 0;
+    let mut last = 0;
+    let mut cut = lines.len();
+    for (index, line) in lines.iter().enumerate() {
+        let Some((number, mark)) = shown_line(line) else {
+            continue;
+        };
+        if mark == ':' {
+            if seen == keep {
+                cut = index;
+                break;
+            }
+            seen += 1;
+            last = number;
+        }
+    }
+    lines.truncate(cut);
+    while lines.last().is_some_and(|line| match shown_line(line) {
+        Some((number, '-')) => number > last + after as u64,
+        Some(_) => false,
+        None => true,
+    }) {
+        lines.pop();
+    }
 }
 
 /// The shown lines of one file, with the lines around each match.
@@ -1049,6 +1089,7 @@ pub fn find(
         after: 0,
         strict: true,
         deadline,
+        max: None,
     })
 }
 
@@ -1263,6 +1304,7 @@ pub(crate) fn declaration_candidates(
         after: 0,
         strict: false,
         deadline,
+        max: None,
     };
     let SearchResults {
         hits,
@@ -1307,12 +1349,37 @@ pub fn search(query: &Query) -> Result<Body> {
             .replace(std::path::MAIN_SEPARATOR, "/")
     };
     let SearchResults {
-        hits,
+        mut hits,
         missing,
         skipped,
         timed_out,
         clipped,
     } = scan(query, |_| true, name_of)?;
+    let found = if files {
+        hits.len()
+    } else {
+        hits.iter().map(|hit| hit.matches).sum()
+    };
+    // `--max N`: the first N matches (files with --files) in path order.
+    let limit = query.max.filter(|&max| !count && found > max);
+    if let Some(max) = limit {
+        if files {
+            hits.truncate(max);
+        } else {
+            let mut left = max;
+            hits.retain_mut(|hit| {
+                if left == 0 {
+                    return false;
+                }
+                if hit.matches > left {
+                    keep_matches(&mut hit.lines, left, query.after);
+                    hit.matches = left;
+                }
+                left -= hit.matches;
+                true
+            });
+        }
+    }
     let matched_files = hits.len();
     let total = if files {
         matched_files
@@ -1342,6 +1409,10 @@ pub fn search(query: &Query) -> Result<Body> {
     } else {
         format!("{total} matches in {matched_files} files")
     };
+    if let Some(max) = limit {
+        let what = if files { "files" } else { "matches" };
+        text.push(format!("(--max {max}: first {max} of {found} {what})"));
+    }
     if clipped {
         text.push(format!(
             "(long lines clipped to {chars} chars around the match; --chars N widens it)"
@@ -1376,6 +1447,7 @@ pub fn search(query: &Query) -> Result<Body> {
         total: Some(total),
         partial: (!partial.is_empty()).then(|| partial.join(" · ")),
         overview: None,
+        summary_first: false,
     })
 }
 
@@ -1541,12 +1613,15 @@ pub fn replace(
         "{matches} matches in {files} files{}",
         if apply { " (applied)" } else { " (dry run)" }
     );
+    // The totals head every page, so no reader needs `| tail` to see them.
     Ok(Body {
-        text: std::iter::once(header)
-            .chain(note)
+        text: note
+            .into_iter()
             .chain(previews)
             .collect::<Vec<_>>()
             .join("\n"),
+        summary: Some(header),
+        summary_first: true,
         total: Some(matches),
         ..Default::default()
     })

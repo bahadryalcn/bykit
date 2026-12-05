@@ -1569,7 +1569,12 @@ fn miss_hint(text: &str, anchor: &str, offset: usize) -> String {
         })
         .max_by_key(|&(at, same)| (same, std::cmp::Reverse(at)));
     let Some((at, same)) = best else {
-        return first_line_hint(text, first, &line_at);
+        let hint = first_line_hint(text, first, &line_at);
+        // Only a line that is missing outright needs the file's text to compare with.
+        if hint.contains("is not in the file") {
+            return hint + &closest_window(text, lines, offset);
+        }
+        return hint;
     };
     let line = line_at(at);
     if same < lines.len() {
@@ -1579,9 +1584,10 @@ fn miss_hint(text: &str, anchor: &str, offset: usize) -> String {
             .map(|l| format!("the file has {:?}", clip(l)))
             .unwrap_or_else(|| "the file ends there".into());
         format!(
-            "; first line found at line {line}, but anchor line {} differs: {:?}; {file_line}",
+            "; first line found at line {line}, but anchor line {} differs: {:?}; {file_line}{}",
             skip + same + 1,
-            clip(lines[same])
+            clip(lines[same]),
+            closest_window(text, lines, offset)
         )
     } else if skip > 0 {
         format!(
@@ -1620,6 +1626,75 @@ fn miss_hint(text: &str, anchor: &str, offset: usize) -> String {
             ),
         }
     }
+}
+
+/// The words of a line, for a similarity that ignores spacing and punctuation.
+fn words(line: &str) -> std::collections::HashSet<&str> {
+    line.split(|c: char| !(c.is_alphanumeric() || c == '_'))
+        .filter(|word| !word.is_empty())
+        .collect()
+}
+
+/// How alike two lines are, 0 to 1: 1 when they differ only in spacing, else the share of
+/// words they have in common.
+fn line_likeness(
+    a: &str,
+    a_words: &std::collections::HashSet<&str>,
+    b: &str,
+    b_words: &std::collections::HashSet<&str>,
+) -> f32 {
+    if a.split_whitespace().eq(b.split_whitespace()) {
+        return 1.0;
+    }
+    let union = a_words.union(b_words).count();
+    if union == 0 {
+        return 0.0;
+    }
+    a_words.intersection(b_words).count() as f32 / union as f32
+}
+
+/// The lines of the file that look most like the anchor, with their line numbers, so a
+/// failed edit can be fixed without reading the file again. Empty when nothing is close.
+fn closest_window(text: &str, anchor: &[&str], offset: usize) -> String {
+    // Enough lines to place the window; longer anchors cost more and add little.
+    const COMPARED: usize = 20;
+    const MIN_SHOWN: usize = 3;
+    const MAX_SHOWN: usize = 5;
+    const THRESHOLD: f32 = 0.3;
+    let anchor: Vec<&str> = anchor
+        .iter()
+        .copied()
+        .filter(|line| !line.trim().is_empty())
+        .take(COMPARED)
+        .collect();
+    let file: Vec<&str> = text.lines().collect();
+    if anchor.is_empty() || file.is_empty() {
+        return String::new();
+    }
+    let anchor_words: Vec<_> = anchor.iter().map(|line| words(line)).collect();
+    let file_words: Vec<_> = file.iter().map(|line| words(line)).collect();
+    let mut best: Option<(f32, usize)> = None;
+    for start in 0..file.len() {
+        let mut score = 0.0;
+        for (j, line) in anchor.iter().enumerate() {
+            if let Some(file_line) = file.get(start + j) {
+                score += line_likeness(file_line, &file_words[start + j], line, &anchor_words[j]);
+            }
+        }
+        let score = score / anchor.len() as f32;
+        if best.is_none_or(|(top, _)| score > top) {
+            best = Some((score, start));
+        }
+    }
+    let Some((_, start)) = best.filter(|(score, _)| *score >= THRESHOLD) else {
+        return String::new();
+    };
+    let shown = anchor.len().clamp(MIN_SHOWN, MAX_SHOWN);
+    let end = (start + shown).min(file.len());
+    let rows: Vec<String> = (start..end)
+        .map(|index| format!("\n    {}: {}", offset + index + 1, clip(file[index])))
+        .collect();
+    format!("\n  closest lines in the file:{}", rows.concat())
 }
 
 /// Explains a first anchor line that occurs nowhere: whitespace-only differences, or the

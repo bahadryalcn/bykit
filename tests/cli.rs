@@ -1513,11 +1513,90 @@ or `--files`, then use `--page N`; `--all` only when needed.
     s.cmd().arg("init").assert().success();
     let refreshed = fs::read_to_string(s.path().join("AGENTS.md")).unwrap();
     assert!(refreshed.starts_with("Owner rules\n\n"));
-    assert!(refreshed.contains("on the saved `log:` path"));
+    assert!(refreshed.contains("finds diagnostics in its saved `log:`"));
     assert!(!refreshed.contains(previous));
     s.cmd().arg("init").assert().success();
     assert_eq!(
         refreshed,
+        fs::read_to_string(s.path().join("AGENTS.md")).unwrap()
+    );
+}
+
+#[test]
+fn init_refreshes_040_block_to_the_full_command_set_once() {
+    let s = Sandbox::new();
+    fs::create_dir(s.path().join(".git")).unwrap();
+    let previous = r#"Never write files with Python, Node or shell scripts or heredocs: they change line endings.
+Edit with your own edit tool or `bykit edit`/`bykit replace`.
+Use bykit for searches with many results (`find`), big files (`read`), JSON and locale keys
+(`json`, `--has` checks keys across files), SQLite (`sql`), long command output (`run -- <cmd>`),
+long diffs (`diff`), PNGs (`shot`), moving files (`mv`, `--refs` lists mentions of the old path)
+and waiting for a port, URL or file (`wait`, not `sleep`).
+Start tests and builds with `bykit run -- CMD`. For more context, use `bykit find` or
+`bykit read --lines` on the saved `log:` path. Use `run --all` only for complete output.
+Piping into `tail`, `head` or `grep` can hide a failing exit code.
+Use `ask` for typed decisions only when the user says it is set up.
+Read-only scripts only when no bykit command fits; name the gap in your report.
+Output is short and paged, so it needs no pipe. Narrow `find` with paths, `--glob '!*.test.*'`
+or `--files`, then use `--page N`; `--all` only when needed.
+`bykit --help` shows which command fits; read `bykit edit --help` before your first patch."#;
+    for name in ["AGENTS.md", "CLAUDE.md"] {
+        s.write(
+            name,
+            format!(
+                "Owner rules
+
+{previous}
+
+More rules
+"
+            ),
+        );
+    }
+    s.cmd().arg("init").assert().success();
+    for name in ["AGENTS.md", "CLAUDE.md"] {
+        let refreshed = fs::read_to_string(s.path().join(name)).unwrap();
+        assert!(
+            refreshed.starts_with(
+                "Owner rules
+
+"
+            ),
+            "{refreshed}"
+        );
+        assert!(
+            refreshed.ends_with(
+                "
+
+More rules
+"
+            ),
+            "{refreshed}"
+        );
+        assert!(!refreshed.contains(previous), "{refreshed}");
+        assert_eq!(
+            refreshed.matches("Never write files with Python").count(),
+            1,
+            "{refreshed}"
+        );
+        for command in [
+            "`map`",
+            "`symbol NAME`",
+            "`deps FILE`",
+            "`history FILE`",
+            "`bykit log`",
+            "`http ",
+            "`env`",
+            "`batch`",
+            "`mcp`",
+        ] {
+            assert!(refreshed.contains(command), "{command}: {refreshed}");
+        }
+    }
+    let first = fs::read_to_string(s.path().join("AGENTS.md")).unwrap();
+    s.cmd().arg("init").assert().success();
+    assert_eq!(
+        first,
         fs::read_to_string(s.path().join("AGENTS.md")).unwrap()
     );
 }
