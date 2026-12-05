@@ -2,7 +2,7 @@ use crate::{
     failed,
     files::formatter_program,
     input,
-    runners::strip_ansi,
+    runners::{strip_ansi, strip_ansi_into},
     stats::{RunOutput, SummaryKind},
     Error, Result,
 };
@@ -1228,21 +1228,50 @@ fn gh_row<'a>(line: &'a str, current: Option<(&str, &str)>) -> Option<(&'a str, 
     })
 }
 
-fn open_log(path: &Path) -> std::io::Result<Box<dyn BufRead>> {
-    let mut file = BufReader::new(fs::File::open(path)?);
+const LOG_READ_BUF: usize = 64 * 1024;
+
+enum LogReader {
+    File(BufReader<fs::File>),
+    Utf16(BufReader<Utf16Log<BufReader<fs::File>>>),
+}
+
+impl Read for LogReader {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        match self {
+            Self::File(reader) => reader.read(buf),
+            Self::Utf16(reader) => reader.read(buf),
+        }
+    }
+}
+
+impl BufRead for LogReader {
+    fn fill_buf(&mut self) -> std::io::Result<&[u8]> {
+        match self {
+            Self::File(reader) => reader.fill_buf(),
+            Self::Utf16(reader) => reader.fill_buf(),
+        }
+    }
+
+    fn consume(&mut self, amt: usize) {
+        match self {
+            Self::File(reader) => reader.consume(amt),
+            Self::Utf16(reader) => reader.consume(amt),
+        }
+    }
+}
+
+fn open_log(path: &Path) -> std::io::Result<LogReader> {
+    let mut file = BufReader::with_capacity(LOG_READ_BUF, fs::File::open(path)?);
     let order: fn([u8; 2]) -> u16 = match file.fill_buf()? {
         [0xff, 0xfe, ..] => u16::from_le_bytes,
         [0xfe, 0xff, ..] => u16::from_be_bytes,
-        _ => return Ok(Box::new(file)),
+        _ => return Ok(LogReader::File(file)),
     };
     file.consume(2);
-    Ok(Box::new(BufReader::new(Utf16Log {
-        bytes: file.bytes(),
-        order,
-        pending_unit: None,
-        utf8: [0; 4],
-        pending_bytes: 0..0,
-    })))
+    Ok(LogReader::Utf16(BufReader::with_capacity(
+        LOG_READ_BUF,
+        Utf16Log::new(file, order),
+    )))
 }
 
 fn read_log(path: &Path) -> std::io::Result<String> {
@@ -1256,56 +1285,141 @@ fn log_text(bytes: Vec<u8>) -> String {
         .unwrap_or_else(|error| String::from_utf8_lossy(error.as_bytes()).into_owned())
 }
 
-struct Utf16Log {
-    bytes: std::io::Bytes<BufReader<fs::File>>,
+fn decode_lossy_into<'a>(bytes: &'a [u8], buf: &'a mut String) -> &'a str {
+    match std::str::from_utf8(bytes) {
+        Ok(text) => text,
+        Err(_) => {
+            buf.clear();
+            buf.reserve(bytes.len());
+            for chunk in bytes.utf8_chunks() {
+                buf.push_str(chunk.valid());
+                if !chunk.invalid().is_empty() {
+                    buf.push(char::REPLACEMENT_CHARACTER);
+                }
+            }
+            buf.as_str()
+        }
+    }
+}
+
+struct Utf16Log<R> {
+    reader: R,
     order: fn([u8; 2]) -> u16,
+    pending_byte: Option<u8>,
     pending_unit: Option<u16>,
     utf8: [u8; 4],
     pending_bytes: std::ops::Range<usize>,
 }
 
-impl Utf16Log {
+impl<R: BufRead> Utf16Log<R> {
+    fn new(reader: R, order: fn([u8; 2]) -> u16) -> Self {
+        Self {
+            reader,
+            order,
+            pending_byte: None,
+            pending_unit: None,
+            utf8: [0; 4],
+            pending_bytes: 0..0,
+        }
+    }
+
     fn unit(&mut self) -> std::io::Result<Option<u16>> {
         if let Some(unit) = self.pending_unit.take() {
             return Ok(Some(unit));
         }
-        let Some(first) = self.bytes.next().transpose()? else {
-            return Ok(None);
-        };
-        Ok(Some(match self.bytes.next().transpose()? {
-            Some(second) => (self.order)([first, second]),
-            None => 0xfffd,
-        }))
+        loop {
+            let buf = match self.reader.fill_buf() {
+                Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+                result => result?,
+            };
+            if buf.is_empty() {
+                return Ok(self.pending_byte.take().map(|_| 0xfffd));
+            }
+            if let Some(first) = self.pending_byte.take() {
+                let second = buf[0];
+                self.reader.consume(1);
+                return Ok(Some((self.order)([first, second])));
+            }
+            if buf.len() >= 2 {
+                let unit = (self.order)([buf[0], buf[1]]);
+                self.reader.consume(2);
+                return Ok(Some(unit));
+            }
+            let first = buf[0];
+            self.reader.consume(1);
+            self.pending_byte = Some(first);
+        }
     }
 }
 
-impl Read for Utf16Log {
+impl<R: BufRead> Read for Utf16Log<R> {
     fn read(&mut self, output: &mut [u8]) -> std::io::Result<usize> {
-        for (written, byte) in output.iter_mut().enumerate() {
-            if self.pending_bytes.is_empty() {
-                let Some(unit) = self.unit()? else {
-                    return Ok(written);
+        let mut written = 0;
+        while written < output.len() {
+            if !self.pending_bytes.is_empty() {
+                let take = self.pending_bytes.len().min(output.len() - written);
+                let start = self.pending_bytes.start;
+                output[written..written + take].copy_from_slice(&self.utf8[start..start + take]);
+                self.pending_bytes.start += take;
+                written += take;
+                continue;
+            }
+            if self.pending_unit.is_none()
+                && self.pending_byte.is_none()
+                && output.len() - written >= 4
+            {
+                let buf = match self.reader.fill_buf() {
+                    Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+                    result => result?,
                 };
-                let scalar = if (0xd800..=0xdbff).contains(&unit) {
-                    match self.unit()? {
-                        Some(low @ 0xdc00..=0xdfff) => {
-                            0x10000 + (u32::from(unit - 0xd800) << 10) + u32::from(low - 0xdc00)
-                        }
-                        other => {
-                            self.pending_unit = other;
-                            0xfffd
+                if buf.len() >= 2 {
+                    let mut pos = 0;
+                    while pos + 1 < buf.len() && output.len() - written >= 4 {
+                        let unit = (self.order)([buf[pos], buf[pos + 1]]);
+                        if unit < 0x80 {
+                            output[written] = unit as u8;
+                            written += 1;
+                            pos += 2;
+                        } else if !(0xd800..=0xdfff).contains(&unit) {
+                            let ch = char::from_u32(u32::from(unit))
+                                .unwrap_or(char::REPLACEMENT_CHARACTER);
+                            written += ch.encode_utf8(&mut output[written..]).len();
+                            pos += 2;
+                        } else {
+                            break;
                         }
                     }
-                } else {
-                    u32::from(unit)
-                };
-                let ch = char::from_u32(scalar).unwrap_or(char::REPLACEMENT_CHARACTER);
-                self.pending_bytes = 0..ch.encode_utf8(&mut self.utf8).len();
+                    if pos > 0 {
+                        self.reader.consume(pos);
+                        continue;
+                    }
+                }
             }
-            *byte = self.utf8[self.pending_bytes.next().unwrap()];
+            let Some(unit) = self.unit()? else {
+                return Ok(written);
+            };
+            let scalar = if (0xd800..=0xdbff).contains(&unit) {
+                match self.unit()? {
+                    Some(low @ 0xdc00..=0xdfff) => {
+                        0x10000 + (u32::from(unit - 0xd800) << 10) + u32::from(low - 0xdc00)
+                    }
+                    other => {
+                        self.pending_unit = other;
+                        0xfffd
+                    }
+                }
+            } else {
+                u32::from(unit)
+            };
+            let ch = char::from_u32(scalar).unwrap_or(char::REPLACEMENT_CHARACTER);
+            self.pending_bytes = 0..ch.encode_utf8(&mut self.utf8).len();
         }
-        Ok(output.len())
+        Ok(written)
     }
+}
+
+fn count_newlines(bytes: &[u8]) -> usize {
+    bytes.iter().filter(|&&byte| byte == b'\n').count()
 }
 
 fn scan_log(path: &Path, check_gh: bool) -> std::io::Result<(usize, bool)> {
@@ -1341,7 +1455,7 @@ fn count_log_lines(log: &mut impl BufRead) -> std::io::Result<usize> {
         let Some(&last) = bytes.last() else {
             return Ok(total + usize::from(!at_line_end));
         };
-        total += bytes.iter().filter(|&&byte| byte == b'\n').count();
+        total += count_newlines(bytes);
         at_line_end = last == b'\n';
         let consumed = bytes.len();
         log.consume(consumed);
@@ -1512,13 +1626,96 @@ fn log_evidence_file(
 ) -> std::io::Result<()> {
     let mut input = open_log(path)?;
     let name = crate::files::display(path);
-    let mut number = 0;
-    while let Some(LogLine { start, mut rest }) = next_line(&mut input)? {
+    log_evidence_reader(&mut input, &name, pattern, hits, limit)
+}
+
+fn log_evidence_reader(
+    input: &mut impl BufRead,
+    name: &str,
+    pattern: Option<&regex::Regex>,
+    hits: &mut Vec<String>,
+    limit: usize,
+) -> std::io::Result<()> {
+    let mut number = 0usize;
+    let ascii_prefilter = ascii_hit_prefilter();
+    let mut utf8_buf = String::new();
+    let mut stripped_buf = String::new();
+    let mut lower_buf = Vec::with_capacity(LINE_PART);
+    loop {
+        let consumed = {
+            let available = match input.fill_buf() {
+                Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+                result => result?,
+            };
+            if available.is_empty() {
+                break;
+            }
+            // Any complete line within LINE_PART bytes has no continuation piece (`rest = None`).
+            let window = &available[..available.len().min(LINE_PART)];
+            if let Some(last_nl) = window.iter().rposition(|&b| b == b'\n') {
+                let chunk = &window[..=last_nl];
+                let decoded = decode_lossy_into(chunk, &mut utf8_buf);
+                let text = strip_ansi_into(decoded, &mut stripped_buf);
+                let bytes = text.as_bytes();
+                let prefilter = if bytes.is_ascii() {
+                    ascii_prefilter
+                } else {
+                    utf8_hit_prefilter()
+                };
+                lower_buf.resize(bytes.len(), 0);
+                for (dst, &src) in lower_buf.iter_mut().zip(bytes) {
+                    *dst = src.to_ascii_lowercase();
+                }
+                let mut cursor = 0usize;
+                while cursor < bytes.len() {
+                    let Some(found) = prefilter.find(&lower_buf[cursor..]) else {
+                        number += count_newlines(&bytes[cursor..]);
+                        break;
+                    };
+                    let match_at = cursor + found.start();
+                    let line_start = bytes[cursor..match_at]
+                        .iter()
+                        .rposition(|&b| b == b'\n')
+                        .map_or(cursor, |rel| cursor + rel + 1);
+                    number += count_newlines(&bytes[cursor..line_start]) + 1;
+                    let line_end = bytes[match_at..]
+                        .iter()
+                        .position(|&b| b == b'\n')
+                        .map_or(bytes.len(), |rel| match_at + rel);
+                    let line = &text[line_start..line_end];
+                    let mut scan = LineScan::new("", false);
+                    for hit in scan.push(line, true) {
+                        if hit.tier.is_some()
+                            && pattern.is_none_or(|pattern| pattern.is_match(&hit.text))
+                        {
+                            hits.push(format!("{name}:{number}: {}", hit.text));
+                            if hits.len() > limit {
+                                return Ok(());
+                            }
+                        }
+                    }
+                    cursor = (line_end + 1).min(bytes.len());
+                }
+                Some(chunk.len())
+            } else {
+                None
+            }
+        };
+        if let Some(consumed) = consumed {
+            input.consume(consumed);
+            continue;
+        }
+        // Fallback for lines >= LINE_PART, lines crossing a buffer refill without '\n',
+        // or a final line without a trailing '\n'.
+        let Some(LogLine { start, mut rest }) = next_line(input)? else {
+            break;
+        };
         number += 1;
         let mut scan = LineScan::new("", false);
         let mut piece = start;
         loop {
-            for hit in scan.push(&strip_ansi(&piece), rest.is_none()) {
+            let stripped = strip_ansi_into(&piece, &mut stripped_buf);
+            for hit in scan.push(stripped, rest.is_none()) {
                 if hit.tier.is_some() && pattern.is_none_or(|pattern| pattern.is_match(&hit.text)) {
                     hits.push(format!("{name}:{number}: {}", hit.text));
                     if hits.len() > limit {
@@ -1527,7 +1724,7 @@ fn log_evidence_file(
                 }
             }
             let Some(held) = &mut rest else { break };
-            let (next, more) = next_piece(&mut input, held)?;
+            let (next, more) = next_piece(input, held)?;
             piece = next;
             if !more {
                 rest = None;
@@ -1767,7 +1964,7 @@ impl<'a> LineScan<'a> {
                 }
             } else if !last {
                 let start = text.trim_start();
-                state.skip = passing().is_match(text)
+                state.skip = is_passing(text)
                     || (self.gh
                         && (start.starts_with("##[group]") || start.starts_with("##[endgroup]")));
                 if state.skip {
@@ -1916,15 +2113,134 @@ pub(crate) fn hit_tier(line: &str) -> Option<usize> {
     find_hit(line).map(|(tier, _)| tier)
 }
 
+const ASCII_HIT_NEEDLES: [&str; 15] = [
+    "error",
+    "fail",
+    "fatal",
+    "exception",
+    "panicked",
+    "traceback",
+    "baseline",
+    "deadline",
+    "timed out",
+    "not ok",
+    "regression",
+    "increase",
+    "exit",
+    "\"success\":",
+    "\"ok\":",
+];
+
+const UTF8_HIT_NEEDLES: [&str; 19] = [
+    "error",
+    "fail",
+    "fatal",
+    "exception",
+    "panicked",
+    "traceback",
+    "baseline",
+    "deadline",
+    "timed out",
+    "not ok",
+    "regression",
+    "increase",
+    "exit",
+    "\"success\":",
+    "\"ok\":",
+    "✖",
+    "✗",
+    "\u{017f}",
+    "\u{212a}",
+];
+
+/// Every ASCII branch of `strong_hits` and `weak_hit` requires at least one of these
+/// 4+ byte lowercase substrings after ASCII-lowercasing the haystack. Using
+/// `MatchKind::LeftmostFirst` enables `aho-corasick`'s 4-byte SIMD Teddy prefilter.
+fn ascii_hit_prefilter() -> &'static aho_corasick::AhoCorasick {
+    static PREFILTER: std::sync::OnceLock<aho_corasick::AhoCorasick> = std::sync::OnceLock::new();
+    PREFILTER.get_or_init(|| {
+        aho_corasick::AhoCorasick::builder()
+            .match_kind(aho_corasick::MatchKind::LeftmostFirst)
+            .build(ASCII_HIT_NEEDLES)
+            .expect("ascii hit prefilter")
+    })
+}
+
+/// Full prefilter for chunks containing non-ASCII bytes, including the cross symbols
+/// and the two non-ASCII code points whose Unicode simple case-folding maps to `s` or `k`.
+fn utf8_hit_prefilter() -> &'static aho_corasick::AhoCorasick {
+    static PREFILTER: std::sync::OnceLock<aho_corasick::AhoCorasick> = std::sync::OnceLock::new();
+    PREFILTER.get_or_init(|| {
+        aho_corasick::AhoCorasick::builder()
+            .match_kind(aho_corasick::MatchKind::LeftmostFirst)
+            .build(UTF8_HIT_NEEDLES)
+            .expect("utf8 hit prefilter")
+    })
+}
+
+fn may_have_hit(line: &str) -> bool {
+    let bytes = line.as_bytes();
+    let prefilter = if bytes.is_ascii() {
+        ascii_hit_prefilter()
+    } else {
+        utf8_hit_prefilter()
+    };
+    if bytes.len() <= 512 {
+        let mut buf = [0u8; 512];
+        for (dst, &src) in buf.iter_mut().zip(bytes) {
+            *dst = src.to_ascii_lowercase();
+        }
+        return prefilter.is_match(&buf[..bytes.len()]);
+    }
+    let mut lowered = vec![0u8; bytes.len()];
+    for (dst, &src) in lowered.iter_mut().zip(bytes) {
+        *dst = src.to_ascii_lowercase();
+    }
+    prefilter.is_match(&lowered)
+}
+
 /// The tier of the first strong hit, or else of the first weak one, and the byte it ends at.
 fn find_hit(line: &str) -> Option<(usize, usize)> {
-    if passing().is_match(line) {
+    if !may_have_hit(line) {
+        return None;
+    }
+    if is_passing(line) {
         return None;
     }
     if let Some(first) = strong_hits(line, 0).next() {
         return Some((0, first.end()));
     }
     weak_hit(line, 0).map(|end| (1, end))
+}
+
+/// Fast exact equivalent of `passing().is_match(line)` without scanning the full line
+/// or compiling the regex in the common ASCII case.
+fn is_passing(line: &str) -> bool {
+    let trimmed = line.trim_start();
+    if let Some(rest) = trimmed.strip_prefix("ok") {
+        if rest.chars().next().is_some_and(char::is_whitespace) {
+            return true;
+        }
+    } else if trimmed.starts_with(['✔', '✓', '√']) {
+        return true;
+    } else if let Some(rest) = trimmed.strip_prefix("PASS") {
+        match rest.as_bytes().first() {
+            None => return true,
+            Some(&b) if b.is_ascii() => {
+                if !(b.is_ascii_alphanumeric() || b == b'_') {
+                    return true;
+                }
+            }
+            Some(_) => {
+                if passing().is_match(line) {
+                    return true;
+                }
+            }
+        }
+    }
+    line.trim_end()
+        .strip_suffix("ok")
+        .is_some_and(|before| before.trim_end().ends_with("..."))
 }
 
 /// A passing test line never counts, whatever its name says ("handles error path").
@@ -2250,5 +2566,269 @@ mod tests {
             line_hits(line, "##[error]some", true),
             vec![(Some(0), line.to_owned())]
         );
+    }
+
+    #[test]
+    fn strip_ansi_matches_reference_regex() {
+        let reference = regex::Regex::new(concat!(
+            r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x00-\x1f]*(?:\x07|\x1b\\)",
+            r"|[ -/]+[0-~]|[0-OQ-WYZ\\`-~])?",
+        ))
+        .unwrap();
+        let mut cases: Vec<String> = vec![
+            "".into(),
+            "plain text".into(),
+            "\x1b".into(),
+            "\x1b[31mFAIL\x1b[0m\rprogress".into(),
+            "\x1b[1;38;5;208mwarn\x1b[0m".into(),
+            "\x1b[0? !/mended".into(),
+            "\x1b[31unfinished".into(),
+            "\x1b]0;title ☃\x07after".into(),
+            "\x1b]8;;https://example.com\x1b\\link\x1b]8;;\x1b\\".into(),
+            "\x1b]0;broken\x1b[31mred\x1b[0m".into(),
+            "\x1b]0;ctrl\x01\x07after".into(),
+            "\x1b]0;del\x7f\x07after".into(),
+            "\x1b(Btext\x1b #8more\x1b   ".into(),
+            "er\x1b[31mror".into(),
+        ];
+        // Every single byte after ESC, including P, X, [, ], ^, _ which must stay literal.
+        for byte in 0u8..=0x7f {
+            cases.push(format!("a\x1b{}b", char::from(byte)));
+        }
+        let mut scratch = String::new();
+        for case in &cases {
+            let expected = reference.replace_all(case, "");
+            assert_eq!(strip_ansi(case).as_ref(), expected.as_ref(), "{case:?}");
+            assert_eq!(
+                super::strip_ansi_into(case, &mut scratch),
+                expected.as_ref(),
+                "{case:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn is_passing_matches_reference_regex() {
+        let reference = super::passing();
+        let cases = [
+            "",
+            "ok",
+            "ok ",
+            "  ok\tcase-1",
+            "ok\u{00a0}nbsp",
+            "okcase",
+            "  ✔ passed",
+            "✓ test",
+            "√ test",
+            "PASS",
+            "  PASS tests/a.ts",
+            "PASS: done",
+            "PASSED",
+            "PASS_FAIL",
+            "PASS\u{00fc}",
+            "PASS\u{2014}",
+            "test a ... ok",
+            "test a ...ok   ",
+            "test a ...\t\u{00a0}ok\t",
+            "test a .. ok",
+            "PASSED ... ok",
+            "FAIL tests/a.ts",
+            "AssertionError: bad",
+        ];
+        for case in cases {
+            assert_eq!(
+                super::is_passing(case),
+                reference.is_match(case),
+                "{case:?}"
+            );
+        }
+        // Verify char::is_whitespace matches regex `\s` across all Unicode scalars.
+        let ws = regex::Regex::new(r"^\s$").unwrap();
+        let mut buf = [0u8; 4];
+        for ch in '\0'..=char::MAX {
+            let s = ch.encode_utf8(&mut buf);
+            assert_eq!(
+                ch.is_whitespace(),
+                ws.is_match(s),
+                "U+{:04X}",
+                u32::from(ch)
+            );
+        }
+    }
+
+    #[test]
+    fn hit_prefilter_covers_all_diagnostic_branches_and_unicode_case_folding() {
+        let ascii_ci = regex::Regex::new("(?i)^[a-z]$").unwrap();
+        let mut buf = [0u8; 4];
+        for ch in '\u{80}'..=char::MAX {
+            let s = ch.encode_utf8(&mut buf);
+            if ascii_ci.is_match(s) {
+                assert!(
+                    super::may_have_hit(s),
+                    "non-ASCII folding scalar U+{:04X} not covered by prefilter",
+                    u32::from(ch)
+                );
+            }
+        }
+        let samples = [
+            "above baseline by 4%",
+            r#"{"exitCode": 1}"#,
+            r#"{"success": false}"#,
+            r#"{"ok": false}"#,
+            r#"{"status": "failed"}"#,
+            "src/a.ts: error TS2322: nope",
+            "error[E0308]: mismatched types",
+            "thread 'main' panicked at src/main.rs:1",
+            "fatal: not a git repository",
+            "✖ test failed",
+            "✗ test failed",
+            "process exited with code 2",
+            "command failed",
+            "deadline exceeded",
+            "timed out waiting",
+            "metric (baseline 12)",
+            "error: test failed",
+            "  not ok 1 - bad",
+            "ℹ fail 1",
+            "failures:",
+            "3 regressions found",
+            "2 increases detected",
+            "FAIL tests/a.ts",
+            "ERROR: bad",
+            "Traceback (most recent call last):",
+            "  AssertionError: mismatch",
+            "NullPointerException: boom",
+            "saw an error in worker",
+            "not o\u{212a} 1",
+            "above ba\u{017f}eline",
+        ];
+        for sample in samples {
+            assert!(super::may_have_hit(sample), "prefilter missed: {sample:?}");
+            assert!(
+                super::find_hit(sample).is_some(),
+                "expected hit: {sample:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn log_evidence_reader_matches_line_by_line_reference() {
+        fn reference(
+            input: &[u8],
+            name: &str,
+            pattern: Option<&regex::Regex>,
+            limit: usize,
+        ) -> Vec<String> {
+            let mut reader = std::io::BufReader::with_capacity(7, input);
+            let mut hits = Vec::new();
+            let mut number = 0;
+            while let Some(super::LogLine { start, mut rest }) = next_line(&mut reader).unwrap() {
+                number += 1;
+                let mut scan = LineScan::new("", false);
+                let mut piece = start;
+                loop {
+                    for hit in scan.push(&strip_ansi(&piece), rest.is_none()) {
+                        if hit.tier.is_some() && pattern.is_none_or(|p| p.is_match(&hit.text)) {
+                            hits.push(format!("{name}:{number}: {}", hit.text));
+                            if hits.len() > limit {
+                                return hits;
+                            }
+                        }
+                    }
+                    let Some(held) = &mut rest else { break };
+                    let (next, more) = next_piece(&mut reader, held).unwrap();
+                    piece = next;
+                    if !more {
+                        rest = None;
+                    }
+                }
+            }
+            hits
+        }
+
+        let mut corpus = Vec::new();
+        corpus.extend_from_slice(b"ok case-1\n");
+        corpus.extend_from_slice(b"\n\n\x1b[31mFAIL tests/a.ts\x1b[0m\rprogress 1\r\n");
+        corpus.extend_from_slice(b"er\x1b[31mror TS100: split escape\n");
+        corpus.extend_from_slice(b"bad utf8 \xff\xfe FAIL after invalid\n");
+        corpus.extend_from_slice(b"FAIL dup\rFAIL dup\rAssertionError: second\n");
+        corpus.extend_from_slice(format!("FAIL one {} FAIL two\n", "x ".repeat(220)).as_bytes());
+        // Lines right at LINE_PART boundaries.
+        for len in [LINE_PART - 1, LINE_PART, LINE_PART + 1, LINE_PART * 2 + 5] {
+            let mut line = vec![b'a'; len.saturating_sub(12)];
+            line.extend_from_slice(b" FAIL edge!");
+            line.resize(len, b'z');
+            line.push(b'\n');
+            corpus.extend_from_slice(&line);
+        }
+        // Final line without trailing newline.
+        corpus.extend_from_slice(b"AssertionError: no-newline-eof");
+
+        let filter = regex::Regex::new("AssertionError|split|edge").unwrap();
+        for (input, pattern, limit) in [
+            (&b""[..], None, 2000),
+            (&corpus[..], None, 2000),
+            (&corpus[..], Some(&filter), 2000),
+            (&corpus[..], None, 3),
+        ] {
+            let expected = reference(input, "test.log", pattern, limit);
+            for cap in [7usize, 64, LINE_PART, super::LOG_READ_BUF] {
+                let mut reader = std::io::BufReader::with_capacity(cap, input);
+                let mut actual = Vec::new();
+                super::log_evidence_reader(&mut reader, "test.log", pattern, &mut actual, limit)
+                    .unwrap();
+                assert_eq!(actual, expected, "cap={cap} limit={limit}");
+            }
+        }
+    }
+
+    #[test]
+    fn utf16_log_decodes_surrogates_and_odd_bytes_across_small_reads() {
+        use std::io::Read;
+        let units: Vec<u16> = vec![
+            b'a' as u16,
+            0x2603, // ☃ BMP
+            0xd83d, // 🚧 high surrogate
+            0xdea7, // 🚧 low surrogate
+            0xd800, // unpaired high followed by ASCII
+            b'!' as u16,
+            0xdc00, // unpaired low
+            0xd800, // unpaired high at end before odd byte
+        ];
+        let expected = "a☃🚧\u{fffd}!\u{fffd}\u{fffd}\u{fffd}";
+        for (little, order) in [
+            (true, u16::from_le_bytes as fn([u8; 2]) -> u16),
+            (false, u16::from_be_bytes as fn([u8; 2]) -> u16),
+        ] {
+            let mut raw = Vec::new();
+            for &unit in &units {
+                raw.extend_from_slice(&if little {
+                    unit.to_le_bytes()
+                } else {
+                    unit.to_be_bytes()
+                });
+            }
+            raw.push(0x41); // trailing lone byte -> U+FFFD
+            for (src_cap, out_len) in [(1, 1), (3, 2), (7, 5), (64, 64)] {
+                let mut decoder = super::Utf16Log::new(
+                    std::io::BufReader::with_capacity(src_cap, &raw[..]),
+                    order,
+                );
+                let mut decoded = Vec::new();
+                let mut chunk = vec![0u8; out_len];
+                loop {
+                    let n = decoder.read(&mut chunk).unwrap();
+                    if n == 0 {
+                        break;
+                    }
+                    decoded.extend_from_slice(&chunk[..n]);
+                }
+                assert_eq!(
+                    String::from_utf8(decoded).unwrap(),
+                    expected,
+                    "little={little} src_cap={src_cap} out_len={out_len}"
+                );
+            }
+        }
     }
 }

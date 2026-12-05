@@ -129,22 +129,98 @@ fn test_tools(
         .or_else(|| gotest(plain, code, limit).map(|text| (text, SummaryKind::GoTest)))
 }
 
+/// Byte length of the terminal escape starting at `bytes[0] == 0x1b`:
+/// colours and cursor moves (`ESC [ … letter`), titles and link targets
+/// (`ESC ] … BEL` or `ESC ] … ESC \`), short sequences (`ESC ( B`, `ESC M`),
+/// or just the bare `ESC` for any other or unfinished sequence.
+fn ansi_escape_len(bytes: &[u8]) -> usize {
+    debug_assert_eq!(bytes.first(), Some(&0x1b));
+    let rest = &bytes[1..];
+    let Some(&first) = rest.first() else {
+        return 1;
+    };
+    match first {
+        b'[' => {
+            let mut i = 1;
+            while i < rest.len() && matches!(rest[i], 0x30..=0x3f) {
+                i += 1;
+            }
+            while i < rest.len() && matches!(rest[i], 0x20..=0x2f) {
+                i += 1;
+            }
+            if i < rest.len() && matches!(rest[i], 0x40..=0x7e) {
+                1 + i + 1
+            } else {
+                1
+            }
+        }
+        b']' => {
+            let mut i = 1;
+            while i < rest.len() && rest[i] >= 0x20 {
+                i += 1;
+            }
+            if i < rest.len() {
+                if rest[i] == 0x07 {
+                    return 1 + i + 1;
+                }
+                if rest[i] == 0x1b && rest.get(i + 1) == Some(&b'\\') {
+                    return 1 + i + 2;
+                }
+            }
+            1
+        }
+        0x20..=0x2f => {
+            let mut i = 1;
+            while i < rest.len() && matches!(rest[i], 0x20..=0x2f) {
+                i += 1;
+            }
+            if i < rest.len() && matches!(rest[i], 0x30..=0x7e) {
+                1 + i + 1
+            } else {
+                1
+            }
+        }
+        0x30..=0x4f | 0x51..=0x57 | b'Y' | b'Z' | b'\\' | 0x60..=0x7e => 2,
+        _ => 1,
+    }
+}
+
+/// Like `strip_ansi`, reusing `out` when `text` contains terminal escapes.
+pub(crate) fn strip_ansi_into<'a>(text: &'a str, out: &'a mut String) -> &'a str {
+    let Some(first) = text.find('\x1b') else {
+        return text;
+    };
+    let bytes = text.as_bytes();
+    out.clear();
+    out.reserve(text.len());
+    out.push_str(&text[..first]);
+    let mut i = first + ansi_escape_len(&bytes[first..]);
+    while i < bytes.len() {
+        match text[i..].find('\x1b') {
+            Some(rel) => {
+                let esc = i + rel;
+                out.push_str(&text[i..esc]);
+                i = esc + ansi_escape_len(&bytes[esc..]);
+            }
+            None => {
+                out.push_str(&text[i..]);
+                break;
+            }
+        }
+    }
+    out.as_str()
+}
+
 /// `text` without terminal escapes: colours and cursor moves (`ESC [ … letter`), titles and
 /// link targets (`ESC ] … BEL` or `ESC ] … ESC \`) and short ones such as `ESC ( B`. Of any
 /// other or unfinished sequence only the `ESC` goes, so its text stays.
 pub(crate) fn strip_ansi(text: &str) -> Cow<'_, str> {
-    if !text.as_bytes().contains(&0x1b) {
+    if text.find('\x1b').is_none() {
         return Cow::Borrowed(text);
     }
-    static ANSI: OnceLock<Regex> = OnceLock::new();
-    ANSI.get_or_init(|| {
-        Regex::new(concat!(
-            r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x00-\x1f]*(?:\x07|\x1b\\)",
-            r"|[ -/]+[0-~]|[0-OQ-WYZ\\`-~])?",
-        ))
-        .expect("ansi")
-    })
-    .replace_all(text, "")
+    let mut out = String::new();
+    strip_ansi_into(text, &mut out);
+    Cow::Owned(out)
 }
 
 /// Whether the generic output would pick `line` as a possible failure, also without its
