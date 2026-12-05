@@ -32,7 +32,7 @@
             "name": "Bykit",
             "applicationCategory": "DeveloperApplication",
             "operatingSystem": "Windows, macOS, Linux",
-            "softwareVersion": "0.4.0",
+            "softwareVersion": "0.4.1",
             "license": "https://opensource.org/licenses/MIT",
             "url": "https://bykit.bycoda.codes/",
             "downloadUrl": "https://github.com/bahadryalcn/bykit/releases/latest",
@@ -116,7 +116,7 @@
     <main id="main" tabindex="-1">
       <section class="hero content-width" aria-labelledby="hero-title">
         <div class="hero-intro">
-          <a class="eyebrow" href="#bycoda"><strong>Bykit 0.4.0</strong> Bundled by default in Bycoda</a>
+          <a class="eyebrow" href="#bycoda"><strong>Bykit 0.4.1</strong> Bundled by default in Bycoda</a>
           <h1 id="hero-title">From failing test<br><span>to verified fix.</span></h1>
           <p>Give your coding agent the error, the relevant code and the browser evidence in one local CLI, with full logs saved on disk.</p>
           <div class="actions">
@@ -129,7 +129,7 @@
         <div class="terminal" data-demo aria-label="Bykit command examples">
           <div class="terminal-bar">
             <span class="terminal-name"><span aria-hidden="true">&gt;_</span> See what the agent gets</span>
-            <span class="terminal-path">Bykit 0.4.0</span>
+            <span class="terminal-path">Bykit 0.4.1</span>
           </div>
           <div class="tabs" role="tablist" aria-label="Command examples" hidden>
             <button id="tab-test" type="button" role="tab" aria-controls="example-test" aria-selected="true">Diagnose a test</button>
@@ -211,9 +211,9 @@ Error: Test timed out…
           <article class="workflow">
             <div class="workflow-head">
               <h3>Find where to work</h3>
-              <p>Map an unfamiliar repo in one call, trace direct imports, search with ignore rules, or read a project symbol or line range.</p>
+              <p>Map an unfamiliar repo in one call, trace imports (including tsconfig aliases), search with ignore rules, or read symbols, references and multi-file line ranges across 15+ languages.</p>
             </div>
-            <code>map · deps · find · read · symbol</code>
+            <code>map · deps · find · read · symbol · refs</code>
           </article>
           <article class="workflow">
             <div class="workflow-head">
@@ -225,7 +225,7 @@ Error: Test timed out…
           <article class="workflow">
             <div class="workflow-head">
               <h3>See what failed</h3>
-              <p>Summarize tests and builds, keep the full log, scan saved logs with <code>log</code>, and run named project checks.</p>
+              <p>Summarize tests and builds, filter with <code>--grep</code>/<code>--tail</code>, run tracked background jobs with <code>--detach</code>, scan saved logs, and run changed-file project checks.</p>
             </div>
             <code>run · check · log</code>
           </article>
@@ -245,10 +245,10 @@ Error: Test timed out…
           </article>
           <article class="workflow">
             <div class="workflow-head">
-              <h3>Batch reads &amp; MCP integration</h3>
-              <p>Run multiple read-only queries in one process with <code>batch</code>, or expose Bykit’s core tools over stdio MCP with zero extra dependencies.</p>
+              <h3>Batch, MCP &amp; agent governance</h3>
+              <p>Run multi-query reads in one process, serve stdio MCP, install hooks for 6 coding agents, and inspect policy or host capabilities with <code>doctor</code>.</p>
             </div>
-            <code>batch · mcp</code>
+            <code>batch · mcp · hook · doctor · capabilities</code>
           </article>
         </div>
       </section>
