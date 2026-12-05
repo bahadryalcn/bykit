@@ -15,6 +15,91 @@ const statusLabels = {
 };
 const scaleLabels = { small: "Small", large: "Large", single: "Fixed size" };
 const pageSize = 25;
+const examples = [
+  {
+    id: "logs",
+    label: "Diagnose failures",
+    workload: "Generic test output, not a known runner (5,000 lines, 3 different failures)",
+    suite: "Agent tools",
+    scale: "large",
+    variants: ["bykit run --", "raw output", "rtk test", "rtk err"],
+    title: "Find three failures in 5,000 lines",
+    resultLabel: "Expected facts retained",
+    takeaway: "The raw command returned every fact with the shortest median. Bykit retained the same facts in a smaller response. The two RTK filters shown retained fewer expected facts on this fixture.",
+  },
+  {
+    id: "symbol",
+    label: "Read one method",
+    workload: "Read one complete TypeScript method by name",
+    suite: "Specialized CLI tools (Windows)",
+    scale: "small",
+    variants: ["bykit read --symbol", "ast-grep scan"],
+    title: "Read a complete TypeScript method",
+    resultLabel: "Expected method returned",
+    takeaway: "Both commands returned the full method. This test requests one named declaration. ast-grep also supports structural patterns and rewrites.",
+  },
+  {
+    id: "edit",
+    label: "Apply eight edits",
+    workload: "Edit files: the 8 benchmark edit tasks, run back to back (byte-identical result)",
+    suite: "Usual tools",
+    scale: "single",
+    title: "Check eight edits byte for byte",
+    resultLabel: "Expected edits matched",
+    takeaway: "Both tested Bykit modes matched the expected bytes for all eight edits. The comparison scripts and the edit simulator matched seven. The simulator has no measured runtime.",
+  },
+  {
+    id: "json",
+    label: "Read package scripts",
+    workload: "Read scripts from package.json",
+    suite: "Usual tools",
+    scale: "large",
+    variants: ["bykit json", "jq", "cat"],
+    title: "Extract just the package scripts",
+    resultLabel: "Expected scripts returned",
+    takeaway: "Bykit and jq had the same token count. Opening the whole file also contained the right answer and sent the rest of the file with it.",
+  },
+  {
+    id: "browser",
+    label: "Capture four PNGs",
+    workload: "Screenshot one element: 2 themes × 2 widths (4 PNGs)",
+    suite: "Agent tools",
+    scale: "single",
+    title: "Capture two themes at two widths",
+    resultLabel: "Expected PNGs written",
+    takeaway: "All three invocations used the same local browser and produced four valid PNGs. Bykit and agent-browser batch each ran as one CLI call.",
+  },
+  {
+    id: "playwright",
+    label: "Trace requests",
+    workload: "Trace successful and failed requests",
+    suite: "Playwright CLI (Windows)",
+    scale: "single",
+    title: "Find successful and failed browser requests",
+    resultLabel: "Expected network evidence",
+    takeaway: "Both commands recovered the expected request evidence. This timing includes the browser workflow in the fixture.",
+  },
+  {
+    id: "diff",
+    label: "Review changed files",
+    workload: "What changed? (60 modified files)",
+    suite: "tokf (WSL2)",
+    scale: "large",
+    title: "Identify 60 changed files",
+    resultLabel: "Expected files named",
+    takeaway: "All four named the changed files. Git diff --stat used the fewest tokens and finished first here. RTK ran a full diff, which also includes line-level changes.",
+  },
+  {
+    id: "port",
+    label: "Find a listener",
+    workload: "Who is listening on port 58591?",
+    suite: "Usual tools",
+    scale: "single",
+    title: "Find the process listening on Windows",
+    resultLabel: "Expected process found",
+    takeaway: "Bykit, PowerShell and Windows netstat each found the process. The PowerShell measurement includes its command startup. lsof was unavailable for this Windows run.",
+  },
+];
 
 const explorer = document.querySelector("#benchmark-explorer");
 const loadMessage = document.querySelector("#load-message");
@@ -22,6 +107,7 @@ const filters = {
   tool: document.querySelector("#tool-filter"),
   workload: document.querySelector("#workload-filter"),
   scale: document.querySelector("#scale-filter"),
+  status: document.querySelector("#status-filter"),
   sort: document.querySelector("#sort-results"),
 };
 const chartWorkload = document.querySelector("#chart-workload");
@@ -96,14 +182,99 @@ function sortByMetric(rows, key) {
 }
 
 function showRunMetadata(data) {
-  const metadata = document.querySelector("#run-metadata");
   const measured = new Date(data.measuredAt ?? "");
-  const date = Number.isNaN(measured.getTime()) ? "" : new Intl.DateTimeFormat("en-GB", {
+  const date = Number.isNaN(measured.getTime()) ? "—" : new Intl.DateTimeFormat("en-GB", {
     dateStyle: "long", timeZone: "UTC",
   }).format(measured);
-  const pieces = [data.environment, date].filter(Boolean);
-  metadata.textContent = pieces.join(" · ");
-  metadata.hidden = pieces.length === 0;
+  document.querySelector("#run-rows").textContent = integer.format(data.rows.length);
+  document.querySelector("#run-tools").textContent = integer.format(data.tools.length);
+  document.querySelector("#run-date").textContent = date;
+  document.querySelector("#run-metadata").hidden = false;
+}
+
+function makeMeter(value, metric, maximum) {
+  const meter = document.createElement("progress");
+  meter.max = maximum;
+  meter.value = value;
+  meter.setAttribute("aria-hidden", "true");
+  return meter;
+}
+
+function renderExamples(data, applyFilters, toolLabel) {
+  const runChoices = document.querySelector("#example-choices");
+  const toolGrid = document.querySelector("#example-tools");
+  const title = document.querySelector("#example-title");
+  const context = document.querySelector("#example-context");
+  const takeaway = document.querySelector("#example-takeaway");
+  const matrixLink = document.querySelector("#example-matrix");
+  const casesById = new Map(examples.map((example) => [example.id, example]));
+  let activeExample;
+
+  function renderMetric(row, metric, label, maximum) {
+    const item = element("div", null, "example-metric");
+    item.append(element("dt", label), element("dd", metricValue(row[metric], metric)));
+    if (validNumber(row[metric])) item.lastElementChild.append(makeMeter(row[metric], metric, maximum));
+    return item;
+  }
+
+  function renderExample(example) {
+    activeExample = example;
+    for (const button of runChoices.children) {
+      button.setAttribute("aria-pressed", String(button.dataset.example === example.id));
+    }
+    const candidates = data.rows.filter((row) => row.suite === example.suite && row.workload === example.workload && row.scale === example.scale);
+    const rows = example.variants
+      ? example.variants.flatMap((variant) => candidates.filter((row) => row.variant === variant))
+      : candidates;
+    title.textContent = example.title;
+    const environment = example.suite === "tokf (WSL2)" ? "WSL2 Ubuntu" : "Windows 11";
+    context.textContent = `${environment} · ${example.resultLabel}`;
+    if (rows.length === 0) {
+      toolGrid.replaceChildren();
+      takeaway.textContent = "This example is unavailable in the current data. Open the matrix for the rest of the results.";
+      return;
+    }
+    takeaway.textContent = example.takeaway;
+    const maxTokens = Math.max(1, ...rows.filter((row) => validNumber(row.tokens)).map((row) => row.tokens));
+    const maxMedian = Math.max(1, ...rows.filter((row) => validNumber(row.medianMs)).map((row) => row.medianMs));
+    toolGrid.replaceChildren(...rows.map((row) => {
+      const card = element("article", null, "example-tool");
+      card.dataset.tool = row.tool;
+      const name = withDetail("h4", toolLabel(row.tool), row.variant);
+      const measures = element("dl", null, "example-measures");
+      measures.append(renderMetric(row, "medianMs", "Median time", maxMedian), renderMetric(row, "tokens", "Total tokens", maxTokens));
+      const proof = element("p", null, "example-proof");
+      const status = element("span", statusLabels[row.status] ?? statusLabels.unavailable, "row-status");
+      status.dataset.status = row.status;
+      proof.append(status);
+      if (row.coverageLabel) proof.append(element("span", row.coverageLabel));
+      card.append(name, measures, proof);
+      return card;
+    }));
+  }
+
+  for (const example of examples) {
+    const button = element("button", example.label, "surface-button");
+    button.type = "button";
+    button.dataset.example = example.id;
+    button.setAttribute("aria-controls", "measured-case");
+    button.addEventListener("click", () => renderExample(example));
+    runChoices.append(button);
+  }
+  for (const link of document.querySelectorAll("a[data-example]")) {
+    const example = casesById.get(link.dataset.example);
+    if (example) link.addEventListener("click", () => renderExample(example));
+  }
+  matrixLink.addEventListener("click", () => {
+    filters.tool.value = "";
+    filters.status.value = "";
+    filters.scale.value = activeExample.scale;
+    filters.workload.value = workloadKey(activeExample);
+    filters.sort.value = "workload";
+    applyFilters();
+  });
+  renderExample(examples[0]);
+  document.querySelector("#benchmark-examples").hidden = false;
 }
 
 function createDataExplorer(data) {
@@ -131,11 +302,7 @@ function createDataExplorer(data) {
   function makeBar(row, metric, maximum) {
     const bar = element("div", null, "comparison-row");
     bar.dataset.tool = row.tool;
-    const gauge = document.createElement("progress");
-    gauge.max = maximum;
-    gauge.value = row[metric];
-    gauge.setAttribute("aria-hidden", "true");
-    bar.append(withDetail("span", toolLabel(row.tool), row.variant, "comparison-label"), gauge,
+    bar.append(withDetail("span", toolLabel(row.tool), row.variant, "comparison-label"), makeMeter(row[metric], metric, maximum),
       element("span", metricValue(row[metric], metric), "comparison-value"));
     return bar;
   }
@@ -231,7 +398,8 @@ function createDataExplorer(data) {
     matching = sortByMetric(data.rows.filter((row) =>
       (!filters.tool.value || row.tool === filters.tool.value) &&
       (!filters.workload.value || workloadKey(row) === filters.workload.value) &&
-      (!filters.scale.value || row.scale === filters.scale.value)), filters.sort.value);
+      (!filters.scale.value || row.scale === filters.scale.value) &&
+      (!filters.status.value || row.status === filters.status.value)), filters.sort.value);
     currentPage = 1;
     showChartGroups();
     renderTable();
@@ -258,6 +426,7 @@ function createDataExplorer(data) {
   });
 
   applyFilters();
+  renderExamples(data, applyFilters, toolLabel);
 }
 
 async function loadData() {
@@ -273,7 +442,7 @@ async function loadData() {
     explorer.hidden = false;
     loadMessage.hidden = true;
   } catch {
-    loadMessage.textContent = "The interactive results could not load. The links above open the full tables and raw data.";
+    loadMessage.textContent = "The interactive results could not load. The full tables and raw data are linked below.";
   }
 }
 

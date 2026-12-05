@@ -3,125 +3,224 @@
   <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
-    <meta name="description" content="Compare Bykit and other developer tools by runtime, token count, and result coverage on the same workloads.">
-    <meta name="theme-color" content="#000000">
+    <meta name="description" content="Compare Bykit with RTK, tokf, ripgrep, Git, ast-grep, Playwright CLI and other tools by workflow, speed, tokens and result coverage.">
+    <meta name="theme-color" content="#151515">
     <link rel="canonical" href="https://bykit.bycoda.codes/benchmarks.html">
     <link rel="icon" href="assets/favicon.png" type="image/png">
     <link rel="preload" href="assets/mona-sans.woff2" as="font" type="font/woff2" crossorigin>
     <link rel="stylesheet" href="styles.css">
     <link rel="stylesheet" href="benchmarks.css">
     <script src="benchmarks.js" defer></script>
-    <title>Benchmark explorer | Bykit</title>
+    <title>Tools and benchmarks | Bykit</title>
   </head>
-  <body id="top">
+  <body class="bench-page" id="top">
     <a class="skip-link" href="#main">Skip to content</a>
     <header class="header content-width">
       <a class="wordmark" href="index.html" aria-label="Bykit home"><span class="mark" aria-hidden="true">&gt;_</span>bykit</a>
       <nav class="header-links" aria-label="Main navigation">
-        <a href="index.html#examples">Examples</a>
-        <a href="benchmarks.html" aria-current="page">Benchmarks</a>
-        <a class="button button-small" href="https://github.com/bahadryalcn/bykit">GitHub <span aria-hidden="true">↗</span></a>
+        <a href="index.html#workflows">What it does</a>
+        <a href="benchmarks.html" aria-current="page">Compare tools</a>
+        <a class="button button-small" href="index.html#install">Install</a>
       </nav>
     </header>
 
     <main id="main" tabindex="-1">
-      <section class="explorer-intro content-width" aria-labelledby="explorer-title">
+      <section class="bench-intro content-width" aria-labelledby="bench-title">
         <div>
-          <h1 id="explorer-title">Benchmark<br><span>explorer.</span></h1>
-          <p>Compare runtime, tokens and result coverage by tool, workload and scale.</p>
+          <p class="bench-eyebrow">Capabilities and benchmarks</p>
+          <h1 id="bench-title">Which tool fits the job?</h1>
+          <p>Bykit lets coding agents read one symbol, edit several files, and get the failure behind a long build log. See what it covers and how it performs alongside the tools you already use.</p>
+          <div class="bench-links">
+            <a class="button button-primary" href="#workflows">Compare capabilities</a>
+            <a class="button" href="#measured">See measured results <span aria-hidden="true">↓</span></a>
+          </div>
         </div>
-        <div class="explorer-source">
-          <p id="run-metadata" hidden></p>
-          <div class="benchmark-actions">
-            <a class="button button-primary" href="https://github.com/bahadryalcn/bykit/blob/main/docs/benchmark-tables.md">Full tables on GitHub <span aria-hidden="true">↗</span></a>
-            <a class="button" href="assets/benchmark-data.json" download>Download JSON <span aria-hidden="true">↓</span></a>
-          </div>
-          <div class="benchmark-actions">
-            <a class="text-link" href="https://github.com/bahadryalcn/bykit/blob/main/docs/benchmarks.md">Method <span aria-hidden="true">↗</span></a>
-            <a class="text-link" href="https://github.com/bahadryalcn/bykit/blob/main/docs/benchmarks.md#command-coverage">Full command coverage <span aria-hidden="true">↗</span></a>
-          </div>
+        <aside class="bench-run" aria-label="Benchmark dataset">
+          <dl id="run-metadata" hidden>
+            <div><dt>Result rows</dt><dd id="run-rows"></dd></div>
+            <div><dt>Tool groups</dt><dd id="run-tools"></dd></div>
+            <div><dt>Measured</dt><dd id="run-date"></dd></div>
+          </dl>
+          <p id="run-platform">Windows 11 x64, plus separate tokf runs in WSL2.</p>
+          <a href="https://github.com/bahadryalcn/bykit/blob/main/docs/benchmarks.md">Read the benchmark method <span aria-hidden="true">↗</span></a>
+        </aside>
+      </section>
+
+      <section class="bench-section content-width" id="workflows" aria-labelledby="workflow-title">
+        <header class="bench-heading">
+          <h2 id="workflow-title">What you can do</h2>
+          <p>Find a tool for the outcome you need. Open a test case to see which commands were actually run.</p>
+        </header>
+        <p class="bench-scroll-hint" id="capabilities-hint">Scroll the table to see other tools and test cases.</p>
+        <div class="bench-scroll" tabindex="0" role="region" aria-labelledby="workflow-title" aria-describedby="capabilities-hint">
+          <table class="bench-table capability-table">
+            <caption class="sr-only">Bykit workflows and comparable tools</caption>
+            <thead>
+              <tr><th scope="col">Your task</th><th scope="col">With Bykit</th><th scope="col">Other tools for the job</th><th scope="col">Test case</th></tr>
+            </thead>
+            <tbody>
+              <tr>
+                <th scope="row">Find and read code</th>
+                <td>Search across the repo, skim an outline, or read one declared method. <small><code>find</code> <code>read</code></small></td>
+                <td><a href="https://github.com/BurntSushi/ripgrep#ripgrep-rg">ripgrep</a> for text search. <a href="https://ast-grep.github.io/">ast-grep</a> for structural matching and rewrites.</td>
+                <td><a href="#measured" data-example="symbol">TypeScript method</a></td>
+              </tr>
+              <tr>
+                <th scope="row">Apply focused edits</th>
+                <td>Patch multiple files with exact matches or replace a literal across the repo. <small><code>edit</code> <code>replace</code> <code>mv --refs</code></small></td>
+                <td><a href="https://git-scm.com/docs/git-apply">Git apply</a> for patches. <a href="https://github.com/sharkdp/fd">fd</a> with <a href="https://github.com/chmln/sd">sd</a>, or Python scripts, for scoped changes.</td>
+                <td><a href="#measured" data-example="edit">Eight edits</a></td>
+              </tr>
+              <tr>
+                <th scope="row">Review changes</th>
+                <td>Summarize what changed and open the diff for a selected file. <small><code>diff</code> <code>diff --file</code></small></td>
+                <td><a href="https://git-scm.com/docs/git-diff">Git</a> for native summaries and patches. <a href="https://github.com/rtk-ai/rtk">RTK</a> and <a href="https://tokf.net/docs/writing-filters/">tokf</a> to filter command output.</td>
+                <td><a href="#measured" data-example="diff">60 changed files</a></td>
+              </tr>
+              <tr>
+                <th scope="row">Read or update data</th>
+                <td>Query and edit JSON, YAML and TOML, compare locale keys, or query SQLite read-only. <small><code>json</code> <code>sql</code></small></td>
+                <td><a href="https://jqlang.org/manual/">jq</a> for JSON pipelines, <a href="https://mikefarah.gitbook.io/yq/">yq</a> for YAML transformations, and the <a href="https://www.sqlite.org/cli.html">SQLite CLI</a> for database work.</td>
+                <td><a href="#measured" data-example="json">Package scripts</a></td>
+              </tr>
+              <tr>
+                <th scope="row">Diagnose a failing run</th>
+                <td>Pull out failure details, preserve the exit code, and reopen the full saved log. <small><code>run</code> <code>check</code></small></td>
+                <td>The original runner for the raw log. <a href="https://github.com/rtk-ai/rtk">RTK</a> and <a href="https://tokf.net/docs/">tokf</a> for filtered output.</td>
+                <td><a href="#measured" data-example="logs">5,000-line test log</a></td>
+              </tr>
+              <tr>
+                <th scope="row">Check a browser change</th>
+                <td>Capture an element across themes and widths, inspect console and network, or act on a short accessibility reference. <small><code>page</code> <code>shot</code></small></td>
+                <td><a href="https://agent-browser.dev/commands">agent-browser</a> and <a href="https://playwright.dev/agent-cli/installation">Playwright CLI</a> for browser automation, sessions and captures.</td>
+                <td><a href="#measured" data-example="browser">Four captures</a></td>
+              </tr>
+              <tr>
+                <th scope="row">Get a dev server ready</th>
+                <td>Find the process on a port, serve a local directory, or wait for HTTP readiness. <small><code>port</code> <code>serve</code> <code>wait</code></small></td>
+                <td><a href="https://learn.microsoft.com/en-us/powershell/module/nettcpip/get-nettcpconnection">PowerShell</a> and netstat for listeners. Python or Node for serving. <a href="https://curl.se/docs/manpage.html">curl</a> for HTTP.</td>
+                <td><a href="#measured" data-example="port">Windows listener</a></td>
+              </tr>
+              <tr>
+                <th scope="row">Set up an agent</th>
+                <td>Install the project skill, opt into a Claude Code hook, or see local usage counts. <small><code>init --skill</code> <code>hook</code> <code>stats</code></small></td>
+                <td><a href="https://github.com/rtk-ai/rtk">RTK</a> and <a href="https://tokf.net/docs/">tokf</a> offer filters and usage reporting. <a href="https://playwright.dev/agent-cli/installation">Playwright CLI</a> offers a skill.</td>
+                <td><a href="https://github.com/bahadryalcn/bykit/blob/main/docs/benchmarks.md#command-coverage">Unmeasured</a></td>
+              </tr>
+            </tbody>
+          </table>
         </div>
       </section>
 
-      <section class="explorer benchmarks" aria-labelledby="matrix-title">
-        <div class="content-width">
-          <h2 id="matrix-title">Results by workload.</h2>
-          <noscript>
-            <p class="load-note">The filters and chart use JavaScript. The <a href="https://github.com/bahadryalcn/bykit/blob/main/docs/benchmark-tables.md">full tables on GitHub</a> are available without it.</p>
-          </noscript>
-          <p class="load-note" id="load-message" role="status" hidden></p>
+      <section class="bench-section content-width" id="measured" aria-labelledby="measured-title">
+        <header class="bench-heading">
+          <h2 id="measured-title">Same task, measured three ways</h2>
+          <p>Compare elapsed time, tokens and the results each command kept. Select a task to see its trade-offs.</p>
+        </header>
+        <noscript><p class="load-note">The interactive results use JavaScript. <a href="https://github.com/bahadryalcn/bykit/blob/main/docs/benchmark-tables.md">Open the full benchmark tables on GitHub.</a></p></noscript>
+        <p class="load-note" id="load-message" role="status" hidden></p>
+        <div id="benchmark-examples" hidden>
+          <div class="bench-pills" id="example-choices" role="group" aria-label="Measured tasks"></div>
+          <section class="example-panel" id="measured-case" aria-labelledby="example-title">
+            <div class="example-header">
+              <div>
+                <h3 id="example-title" aria-live="polite"></h3>
+                <p id="example-context"></p>
+              </div>
+              <a class="example-matrix-link" id="example-matrix" href="#matrix">All results for this task <span aria-hidden="true">↓</span></a>
+            </div>
+            <div class="example-tools" id="example-tools"></div>
+            <p class="example-takeaway" id="example-takeaway"></p>
+          </section>
+        </div>
+      </section>
 
-          <div id="benchmark-explorer" hidden>
-            <div class="explorer-filters">
-              <label for="tool-filter">Tool <select id="tool-filter"><option value="">All tools</option></select></label>
-              <label for="workload-filter">Workload <select id="workload-filter"><option value="">All workloads</option></select></label>
-              <label for="scale-filter">Scale <select id="scale-filter"><option value="">All scales</option></select></label>
-              <label for="sort-results">Sort by
-                <select id="sort-results">
-                  <option value="workload">Workload order</option>
-                  <option value="tokens">Fewest tokens</option>
-                  <option value="medianMs">Shortest median time</option>
-                  <option value="p90Ms">Shortest p90 time</option>
-                  <option value="coverage">Highest coverage</option>
+      <section class="bench-section content-width" id="matrix" aria-labelledby="matrix-title">
+        <header class="bench-heading">
+          <div>
+            <h2 id="matrix-title">All benchmark results</h2>
+            <p>Filter by tool, workload, scale or result status.</p>
+          </div>
+          <div class="bench-links">
+            <a href="https://github.com/bahadryalcn/bykit/blob/main/docs/benchmark-tables.md">Full tables on GitHub <span aria-hidden="true">↗</span></a>
+            <a href="assets/benchmark-data.json" download>Download JSON <span aria-hidden="true">↓</span></a>
+          </div>
+        </header>
+        <div id="benchmark-explorer" hidden>
+          <div class="explorer-filters">
+            <label for="tool-filter">Tool <select id="tool-filter"><option value="">All tools</option></select></label>
+            <label for="workload-filter">Workload <select id="workload-filter"><option value="">All workloads</option></select></label>
+            <label for="scale-filter">Scale <select id="scale-filter"><option value="">All scales</option></select></label>
+            <label for="status-filter">Result
+              <select id="status-filter">
+                <option value="">All statuses</option>
+                <option value="complete">Complete</option>
+                <option value="partial">Partial</option>
+                <option value="failed">Failed</option>
+                <option value="unavailable">Unavailable</option>
+                <option value="reported">Reported only</option>
+              </select>
+            </label>
+            <label for="sort-results">Sort by
+              <select id="sort-results">
+                <option value="workload">Workload order</option>
+                <option value="tokens">Fewest tokens</option>
+                <option value="medianMs">Shortest median time</option>
+                <option value="p90Ms">Shortest p90 time</option>
+                <option value="coverage">Highest coverage</option>
+              </select>
+            </label>
+            <button class="surface-button" type="button" id="reset-results">Reset</button>
+          </div>
+
+          <details class="comparison-panel">
+            <summary>Chart a workload</summary>
+            <div class="comparison-controls">
+              <label for="chart-workload">Workload and scale <select id="chart-workload"></select></label>
+              <label for="chart-metric">Metric
+                <select id="chart-metric">
+                  <option value="tokens">Total tokens</option>
+                  <option value="medianMs">Median time</option>
+                  <option value="p90Ms">P90 time</option>
                 </select>
               </label>
-              <button class="surface-button" type="button" id="reset-results">Reset</button>
             </div>
+            <p class="comparison-empty" id="comparison-empty" hidden></p>
+            <p class="comparison-scenario" id="comparison-scenario" hidden></p>
+            <div class="comparison-list" id="comparison-bars" hidden></div>
+            <p class="comparison-unit" id="comparison-unit" hidden></p>
+          </details>
 
-            <section class="comparison-panel" aria-labelledby="comparison-title">
-              <div class="comparison-header">
-                <div>
-                  <h3 id="comparison-title">Compare one workload</h3>
-                  <p>Compare complete results at the same scale. Reported-only measurements are charted separately.</p>
-                </div>
-                <div class="comparison-controls">
-                  <label for="chart-workload">Workload and scale <select id="chart-workload"></select></label>
-                  <label for="chart-metric">Metric
-                    <select id="chart-metric">
-                      <option value="tokens">Total tokens</option>
-                      <option value="medianMs">Median time</option>
-                      <option value="p90Ms">P90 time</option>
-                    </select>
-                  </label>
-                </div>
-              </div>
-              <p class="comparison-empty" id="comparison-empty" hidden></p>
-              <p class="comparison-scenario" id="comparison-scenario" hidden></p>
-              <div class="comparison-list" id="comparison-bars" hidden></div>
-              <p class="comparison-unit" id="comparison-unit" hidden></p>
-            </section>
-
-            <div class="table-title">
-              <h3 id="all-results-title">Result matrix</h3>
-              <p id="results-count" role="status"></p>
-            </div>
-            <p class="table-instructions" id="table-instructions">Scroll horizontally for every metric.</p>
-            <div class="matrix-scroll" id="matrix-scroll" tabindex="0" role="region" aria-labelledby="all-results-title" aria-describedby="matrix-note">
-              <table class="matrix-table">
-                <caption class="sr-only">Runtime, token counts, coverage and status for each tool and workload</caption>
-                <thead>
-                  <tr>
-                    <th scope="col" data-sort="workload">Workload</th>
-                    <th scope="col">Scale</th>
-                    <th scope="col">Tool</th>
-                    <th scope="col" data-sort="tokens">Total tokens</th>
-                    <th scope="col" data-sort="medianMs">Median</th>
-                    <th scope="col" data-sort="p90Ms">P90</th>
-                    <th scope="col" data-sort="coverage">Coverage</th>
-                    <th scope="col">Status</th>
-                  </tr>
-                </thead>
-                <tbody id="result-rows"></tbody>
-              </table>
-            </div>
-            <p class="comparison-empty" id="matrix-empty" hidden>No results match these filters. Change a filter or select Reset.</p>
-            <p class="comparison-note" id="matrix-note">Tokens include the command and captured output. Median and p90 are the 50th and 90th percentiles of elapsed time. A dash means the value is unavailable. Coverage measures how much of the expected result was returned.</p>
-            <nav class="matrix-pagination" aria-label="Result pages" id="result-pagination" hidden>
-              <button class="surface-button" id="previous-page" type="button">Previous</button>
-              <span id="page-number"></span>
-              <button class="surface-button" id="next-page" type="button">Next</button>
-            </nav>
+          <div class="table-title">
+            <h3 id="all-results-title">Result matrix</h3>
+            <p id="results-count" role="status"></p>
           </div>
+          <p class="bench-scroll-hint" id="table-instructions">Scroll the table to see every metric.</p>
+          <div class="bench-scroll matrix-scroll" id="matrix-scroll" tabindex="0" role="region" aria-labelledby="all-results-title" aria-describedby="table-instructions matrix-note">
+            <table class="bench-table matrix-table">
+              <caption class="sr-only">Runtime, token count, coverage and status by tool and workload</caption>
+              <thead>
+                <tr>
+                  <th scope="col" data-sort="workload">Workload</th>
+                  <th scope="col">Scale</th>
+                  <th scope="col">Tool</th>
+                  <th scope="col" data-sort="tokens">Total tokens</th>
+                  <th scope="col" data-sort="medianMs">Median</th>
+                  <th scope="col" data-sort="p90Ms">P90</th>
+                  <th scope="col" data-sort="coverage">Coverage</th>
+                  <th scope="col">Status</th>
+                </tr>
+              </thead>
+              <tbody id="result-rows"></tbody>
+            </table>
+          </div>
+          <p class="comparison-empty" id="matrix-empty" hidden>No results match these filters. Change a filter or select Reset.</p>
+          <nav class="matrix-pagination" aria-label="Result pages" id="result-pagination" hidden>
+            <button class="surface-button" id="previous-page" type="button">Previous</button>
+            <span id="page-number"></span>
+            <button class="surface-button" id="next-page" type="button">Next</button>
+          </nav>
+          <p class="comparison-note" id="matrix-note">Total tokens include the command and captured output, estimated with <code>o200k_base</code>. Median and p90 describe tool elapsed time. Coverage checks the expected result for each task, such as retained failures, byte-identical edits or valid PNGs. Reported rows have no coverage check. A dash means the measurement is unavailable.</p>
         </div>
       </section>
     </main>

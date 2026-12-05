@@ -1,14 +1,70 @@
 # Bykit
 
-**Keep terminal output useful for coding agents.**
+**Code, test, and browser tools for coding agents.**
 
-Find the code you need, edit files, run tests, and inspect local pages with one CLI. Bykit runs on macOS, Linux, and Windows.
+When a test fails, Bykit gives your agent the diagnostics and a path to the full log. It can find the relevant function, apply an exact patch across files, and check the running app from the same CLI. Use it directly or install the skill in a project to give your agent the commands.
 
-[Download](https://github.com/bahadryalcn/bykit/releases/latest) · [Command reference](SPEC.md)
+[Download for Windows, macOS, or Linux](https://github.com/bahadryalcn/bykit/releases/latest) · [Compare tools](#compare-tools) · [Command reference](SPEC.md)
+
+![Illustration of three failures highlighted in a long test log and grouped in Bykit’s summary](site/assets/bykit-workflows.webp)
+
+## What you can do
+
+| Job | What Bykit gives you | Example |
+| --- | --- | --- |
+| Find and read code | Paged search with file and line numbers, source outlines, and reads by symbol or line range. | `bykit read src/router.ts --symbol registerRoutes` |
+| Change several files | Exact, prevalidated patches that preserve encoding and line endings. Preview a bulk replacement before applying it. | `bykit edit --file change.patch` |
+| Review changes | Changed-file summary, then a patch scoped to the file you are reviewing. | `bykit diff --file src/router.ts` |
+| Diagnose tests and builds | Failure-focused output, the command exit status, and the saved full log. Run named project checks with `bykit check`. | `bykit run -- npm test` |
+| Inspect config and data | Edit one JSON, YAML or TOML key, find missing locale keys, or query SQLite in read-only mode. | `bykit json app.yaml --set server.port=5173` |
+| Verify a local app | Wait for readiness, inspect accessibility and console errors, and capture several viewport and theme variants in one command. | `bykit shot http://127.0.0.1:5173 --size 1280x900,390x844 --theme light,dark --out app.png` |
+
+Try a test command you already use. If the summary needs more context, use the printed `log:` path with `bykit find` or `bykit read --lines`. A running app can be inspected in a named browser session. Replace `@e1` with the button reference from your snapshot.
+
+```sh
+bykit run -- npm test
+bykit wait 5173
+bykit page --session app http://127.0.0.1:5173 --a11y
+bykit page --session app --click-ref '@e1' --console
+```
+
+## Compare tools
+
+| When the job is… | Bykit | Other tools to use |
+| --- | --- | --- |
+| Extract useful failures from a noisy command | `run` summarizes output and saves the full log. `check` runs project-defined checks. | [RTK](https://github.com/rtk-ai/rtk) filters common development commands. [tokf](https://tokf.net/docs/writing-filters/) supports project-specific output filters. |
+| Search large output later | `find` and `read` inspect saved logs by match or line range. | [Context Mode](https://github.com/mksglu/context-mode) indexes tool output for searchable retrieval in an agent session. |
+| Find and edit source code | `find`, symbol and line reads, exact patches, and previewable text replacements. | [ripgrep](https://github.com/BurntSushi/ripgrep) for text search, [ast-grep](https://ast-grep.github.io/) for syntax patterns and rewrites, [Serena](https://github.com/oraios/serena) for semantic lookup and editing. |
+| Inspect config or local data | Targeted key reads and edits across four config formats, locale key comparisons, and read-only SQLite. | [jq](https://jqlang.org/) and [yq](https://mikefarah.gitbook.io/yq/) for transformations, [SQLite CLI](https://sqlite.org/cli.html) for interactive database work. |
+| Inspect a browser or capture UI evidence | `page` reads text, accessibility, console and network output. `shot` captures sizes and themes and compares PNGs. | [agent-browser](https://agent-browser.dev/) for browser automation with agent-friendly refs, [Playwright CLI](https://playwright.dev/agent-cli/installation) for browser sessions and debugging workflows. |
+| See what changed in Git | `diff` gives a compact overview and a file-scoped patch. | [Git](https://git-scm.com/docs/git-diff) for the full diff and revision options. |
+
+### Measured examples
+
+Each row compares the same workload on Windows 11 x64. Tokens include the command and captured output. Time is median wall-clock time. All rows below passed the fixture's result checks on both sides.
+
+| Workload | Comparison tool | Bykit tokens | Other tokens | Bykit time | Other time |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Identify three failures in 5,000 log lines | Raw output | 761 | 108,044 | 104.11 ms | 43.49 ms |
+| Diagnose three failing Vitest files | RTK `vitest` | 161 | 1,250 | 1,081.82 ms | 1,056.08 ms |
+| Update one nested TOML value | Python with tomlkit | 21 | 69 | 20.93 ms | 104.42 ms |
+| Capture four screenshots across two sizes and themes | agent-browser batch | 184 | 299 | 1,137.04 ms | 1,337.95 ms |
+| List eight changed files | `git diff --stat` | 144 | 144 | 47.16 ms | 28.87 ms |
+
+The test wrapper trades some local time for smaller output. Plain Git is quicker for a small change summary. See p90 timing, result coverage and all 243 rows, including skipped and partial results. [Full comparison matrix](docs/benchmark-tables.md) · [Method and coverage](docs/benchmarks.md) · [Benchmark data (JSON)](site/assets/benchmark-data.json)
+
+[Usual tools](docs/benchmark-tables.md#usual-tools--single-fixtures) · [RTK and agent-browser](docs/benchmark-tables.md#agent-tools--single-fixtures) · [yq and ast-grep](docs/benchmark-tables.md#specialized-cli-tools-windows--single-fixtures) · [Playwright CLI](docs/benchmark-tables.md#playwright-cli-windows--single-fixtures) · [tokf on WSL2](docs/benchmark-tables.md#tokf-wsl2--large-fixtures)
 
 ## Install
 
-Download the archive for your platform, verify it against `SHA256SUMS`, then place `bykit` (`bykit.exe` on Windows) on your `PATH`. The browser commands use installed Chrome, Edge, or Chromium.
+Download your platform archive, verify it against `SHA256SUMS`, and put `bykit` (`bykit.exe` on Windows) on your `PATH`. Browser commands use installed Chrome, Edge, or Chromium. [Release downloads](https://github.com/bahadryalcn/bykit/releases/latest)
+
+```sh
+bykit --version
+bykit init --skill
+```
+
+Run `init --skill` in your project to add the agent skill and starter checks configuration. Usage statistics are stored locally. [Skill guide](skills/bykit/SKILL.md) · [Optional Claude Code hook](SPEC.md#bykit-hook-install-and-bykit-hook-uninstall) · [Local statistics](SPEC.md#bykit-stats---since-7d---json)
 
 <details>
 <summary>Install with Cargo</summary>
@@ -19,51 +75,4 @@ cargo install --git https://github.com/bahadryalcn/bykit --locked
 
 </details>
 
-From your project directory, install the agent skill and starter configuration.
-
-```sh
-bykit --version
-bykit init --skill
-```
-
-[Skill guide](skills/bykit/SKILL.md) · [Optional Claude Code hook](SPEC.md#bykit-hook-install-and-bykit-hook-uninstall)
-
-## Everyday commands
-
-| Task | Command |
-| --- | --- |
-| Outline a large file | `bykit read src/main.rs --outline` |
-| Find a string | `bykit find -F TODO src` |
-| Apply an exact patch | `bykit edit --file change.patch` |
-| Check a change | `bykit diff --file src/main.rs` |
-| Inspect structured data | `bykit json package.json scripts.test` |
-| Inspect a local SQLite database | `bykit sql app.db --schema` |
-| Run tests and keep the full log | `bykit run -- npm test` |
-
-For a local page, open a session and inspect its accessibility tree. Click an element using a reference from that snapshot.
-
-```sh
-bykit page --session app http://127.0.0.1:5173/ --a11y
-bykit page --session app --click-ref '@e1'
-```
-
-## Benchmarks
-
-[Full comparison matrix](docs/benchmark-tables.md) · [Methodology](docs/benchmarks.md) · [Benchmark data (JSON)](site/assets/benchmark-data.json)
-
-Selected Windows 11 x64 results. Tokens count the command and terminal output with `o200k_base`. Time is the median wall-clock duration.
-
-| Task | Compared with | Baseline tokens · time | Bykit 0.3.5 tokens · time |
-| --- | --- | ---: | ---: |
-| Find all 1,600 repository matches | ripgrep | 41,737 · 54.2 ms | 31,557 · 55.8 ms |
-| Query the latest eight sessions | SQLite CLI | 140 · 12.8 ms | 143 · 10.6 ms |
-| List eight changed files | `git diff --stat` | 144 · 28.9 ms | 144 · 47.2 ms |
-| Capture four screenshots | Playwright (Python) | 144 · 2,099 ms | 186 · 1,131 ms |
-
-![Token counts and median time for repository search and a SQLite query](site/assets/benchmark-comparison.webp)
-
-## Reference
-
-Run `bykit COMMAND --help` for options. Usage statistics stay on your machine. See [the stats documentation](SPEC.md#bykit-stats---since-7d---json) for fields and settings.
-
-[License (MIT)](LICENSE) · [Report an issue](https://github.com/bahadryalcn/bykit/issues)
+[Command reference](SPEC.md) · [License (MIT)](LICENSE) · [Report an issue](https://github.com/bahadryalcn/bykit/issues)

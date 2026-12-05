@@ -3,105 +3,152 @@
   <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
-    <meta name="description" content="Bykit is an open-source command-line toolkit that gives coding agents focused output from searches, tests, diffs and browser checks.">
-    <meta name="theme-color" content="#000000">
-    <meta property="og:title" content="Bykit | Less output. More context.">
-    <meta property="og:description" content="A command-line toolkit for coding agents.">
+    <meta name="description" content="A local toolkit for coding agents. Find the right code, diagnose failed tests, edit with previews and verify your UI from one CLI.">
+    <meta name="theme-color" content="#151515">
+    <meta property="og:title" content="Bykit | From code search to verification">
+    <meta property="og:description" content="Search code, diagnose failed tests and check the browser from one local CLI.">
     <meta property="og:type" content="website">
     <meta property="og:url" content="https://bykit.bycoda.codes/">
-    <meta property="og:image" content="https://bykit.bycoda.codes/assets/bykit-hero.webp">
+    <meta property="og:image" content="https://bykit.bycoda.codes/assets/bykit-workflows.webp">
     <link rel="canonical" href="https://bykit.bycoda.codes/">
     <link rel="icon" href="assets/favicon.png" type="image/png">
     <link rel="preload" href="assets/mona-sans.woff2" as="font" type="font/woff2" crossorigin>
     <link rel="stylesheet" href="styles.css">
     <script src="site.js" defer></script>
-    <title>Bykit | Less output. More context.</title>
+    <title>Bykit | From code search to verification</title>
   </head>
-  <body id="top">
+  <body id="top" class="home">
     <a class="skip-link" href="#main">Skip to content</a>
     <header class="header content-width">
       <a class="wordmark" href="#top" aria-label="Bykit home"><span class="mark" aria-hidden="true">&gt;_</span>bykit</a>
       <nav class="header-links" aria-label="Main navigation">
-        <a href="#examples">Examples</a>
-        <a href="benchmarks.html">Benchmarks</a>
-        <a class="button button-small" href="https://github.com/bahadryalcn/bykit">GitHub <span aria-hidden="true">↗</span></a>
+        <a href="#workflows">What it does</a>
+        <a href="benchmarks.html">Compare tools</a>
+        <a class="button button-small" href="#install">Install</a>
       </nav>
     </header>
 
     <main id="main" tabindex="-1">
       <section class="hero content-width" aria-labelledby="hero-title">
         <div class="hero-intro">
-          <h1 id="hero-title">Less output.<br><span>More context.</span></h1>
-          <p>A local command-line toolkit for coding agents. Search code, run tests and inspect pages with output that fits the task.</p>
+          <h1 id="hero-title">Find the code.<br><span>Fix it. Verify it.</span></h1>
+          <p>Bykit gives coding agents one local CLI to jump to a symbol, edit across files, diagnose failed tests and check the running app.</p>
           <div class="actions">
-            <a class="button button-primary" href="https://github.com/bahadryalcn/bykit/releases/latest">Download Bykit <span aria-hidden="true">↓</span></a>
-            <a class="button" href="#install">Install with Cargo</a>
+            <a class="button button-primary" href="#install">Get Bykit</a>
+            <a class="button" href="benchmarks.html">Compare tools <span aria-hidden="true">↗</span></a>
           </div>
+          <small>Open source · Windows, macOS and Linux</small>
         </div>
 
-        <figure class="stage" id="examples" aria-label="Bykit command examples">
-          <img class="stage-art" src="assets/bykit-hero.webp" alt="" fetchpriority="high">
-          <div class="terminal" data-demo>
-            <div class="terminal-bar" aria-hidden="true"><span class="terminal-indicator"></span> Terminal</div>
-            <div class="tabs" role="tablist" aria-label="Command examples" hidden>
-              <button id="tab-search" type="button" role="tab" aria-controls="example-search" aria-selected="true">Search</button>
-              <button id="tab-test" type="button" role="tab" aria-controls="example-test" aria-selected="false">Test</button>
-              <button id="tab-browser" type="button" role="tab" aria-controls="example-browser" aria-selected="false">Browser</button>
-            </div>
-            <div class="terminal-example" id="example-search" data-example>
-              <div class="terminal-command"><span aria-hidden="true">$</span> <code>bykit find 'fn main' src --files</code></div>
-              <pre aria-label="Command output"><code>src/main.rs
-src/page/mod.rs
-src/shot.rs</code></pre>
-              <p>Find matching files without printing every match.</p>
-            </div>
-            <div class="terminal-example" id="example-test" data-example>
-              <div class="terminal-command"><span aria-hidden="true">$</span> <code>bykit run -- cargo test --locked --test paging</code></div>
-              <p>Read the test summary first. Open the saved log for full output.</p>
-            </div>
-            <div class="terminal-example" id="example-browser" data-example>
-              <div class="terminal-command"><span aria-hidden="true">$</span> <code>bykit page --session demo http://localhost:3000 --a11y</code></div>
-              <div class="terminal-command"><span aria-hidden="true">$</span> <code>bykit page --session demo --click-ref '@e1'</code></div>
-              <p>Take an accessibility snapshot of your dev server. Click a reference from that snapshot.</p>
-            </div>
+        <div class="terminal" data-demo aria-label="Bykit command examples">
+          <div class="terminal-bar">
+            <span class="terminal-name"><span aria-hidden="true">&gt;_</span> Example terminal</span>
+            <span class="terminal-path">bykit / v0.3.5</span>
           </div>
-        </figure>
+          <div class="tabs" role="tablist" aria-label="Command examples" hidden>
+            <button id="tab-test" type="button" role="tab" aria-controls="example-test" aria-selected="true">Diagnose a test</button>
+            <button id="tab-read" type="button" role="tab" aria-controls="example-read" aria-selected="false">Read code</button>
+            <button id="tab-browser" type="button" role="tab" aria-controls="example-browser" aria-selected="false">Check the UI</button>
+          </div>
+          <div class="terminal-example" id="example-test" data-example>
+            <div class="terminal-command"><span aria-hidden="true">$</span> <code>bykit run -- python fake_test.py</code></div>
+            <pre aria-label="Test output excerpt"><code><span class="failure">FAIL</span> case_1250.test.ts · assertion error
+<span class="failure">FAIL</span> case_2500.test.ts · undefined id
+<span class="failure">FAIL</span> case_3750.test.ts · test timed out
+<span class="terminal-dim">3 failed · 4,997 passed · exit 1</span></code></pre>
+            <p>Three failures from a 5,000-line benchmark log. Bykit keeps the full log on disk.</p>
+          </div>
+          <div class="terminal-example" id="example-read" data-example>
+            <div class="terminal-command"><span aria-hidden="true">$</span> <code>bykit read src/main.rs --outline</code></div>
+            <pre aria-label="Outline excerpt"><code><span class="terminal-dim">1:</span> mod ask;
+<span class="terminal-dim">2:</span> mod capture;
+<span class="terminal-dim">3:</span> mod checks;
+<span class="terminal-dim">4:</span> mod config;</code></pre>
+            <p>Get declarations with line numbers, then open a matching symbol or range.</p>
+          </div>
+          <div class="terminal-example" id="example-browser" data-example>
+            <div class="terminal-command"><span aria-hidden="true">$</span> <code>bykit page --session qa http://localhost:3000 --a11y</code></div>
+            <div class="terminal-command"><span aria-hidden="true">$</span> <code>bykit page --session qa --click-ref '@e1' --console</code></div>
+            <p>Inspect an accessibility tree, then use the reference from that snapshot to click and read console output in the same session.</p>
+          </div>
+          <div class="terminal-footer"><span>Examples with shortened output</span><a href="#workflows">More commands <span aria-hidden="true">↓</span></a></div>
+        </div>
       </section>
 
-      <section class="benchmarks" id="benchmarks" aria-labelledby="benchmarks-title">
-        <div class="content-width">
-          <div class="benchmark-intro">
-            <div>
-              <h2 id="benchmarks-title">Output by task.</h2>
-              <p>Compare token counts and median runtimes on the same workloads.</p>
-              <div class="benchmark-actions">
-                <a class="button button-primary" href="benchmarks.html">Explore all benchmarks <span aria-hidden="true">→</span></a>
-                <a class="text-link" href="https://github.com/bahadryalcn/bykit/blob/main/docs/benchmarks.md">Method <span aria-hidden="true">↗</span></a>
-              </div>
+      <section class="workflows content-width" id="workflows" aria-labelledby="workflows-title">
+        <div class="section-heading">
+          <h2 id="workflows-title">From search to review.</h2>
+          <p>Use a command on its own, or let your agent combine them in one task.</p>
+        </div>
+        <div class="workflow-list">
+          <article class="workflow">
+            <h3>Find where to work</h3>
+            <p>Search with ignore rules. Open a file outline, exact line range or named symbol.</p>
+            <code>find · read</code>
+          </article>
+          <article class="workflow">
+            <h3>Change code precisely</h3>
+            <p>Apply exact patches across files, preview bulk replacements and scope diff review to one file.</p>
+            <code>edit · replace · diff</code>
+          </article>
+          <article class="workflow">
+            <h3>See what failed</h3>
+            <p>Summarize tests and builds, keep the full log, and run named project checks.</p>
+            <code>run · check</code>
+          </article>
+          <article class="workflow">
+            <h3>Inspect structured data</h3>
+            <p>Read and edit JSON, YAML or TOML keys. Inspect SQLite with read-only queries.</p>
+            <code>json · sql</code>
+          </article>
+          <article class="workflow">
+            <h3>Verify the running app</h3>
+            <p>Wait for the dev server, inspect page state and capture multiple viewports and themes in one run.</p>
+            <code>wait · page · shot</code>
+          </article>
+        </div>
+      </section>
+
+      <section class="evidence content-width" id="benchmarks" aria-labelledby="evidence-title">
+        <div class="section-heading">
+          <h2 id="evidence-title">Same task.<br>Speed, tokens and results.</h2>
+          <p>Check what each tool returned and how long it took. Start with a few common jobs, then compare every measured case.</p>
+        </div>
+        <figure class="log-comparison">
+          <img src="assets/bykit-workflows.webp" alt="" width="1536" height="1024" loading="lazy" decoding="async">
+          <figcaption>
+            <p class="case-label">5,000-line test log · 3 failures</p>
+            <div class="log-pair">
+              <div><span>Direct output</span><strong>108,044</strong><span>tokens · 43.5 ms</span></div>
+              <div><span>Bykit summary</span><strong>761</strong><span>tokens · 104.1 ms</span></div>
             </div>
-            <figure class="comparison-art"><img src="assets/benchmark-comparison.webp" alt="" loading="lazy" decoding="async"></figure>
-          </div>
-          <div class="benchmark-table" tabindex="0" role="region" aria-label="Benchmark result table">
-            <table>
-              <caption class="sr-only">Bykit 0.3.5 comparisons by total tokens and median runtime</caption>
-              <thead>
-                <tr><th scope="col">Task</th><th scope="col">Baseline</th><th scope="col">Bykit</th></tr>
-              </thead>
-              <tbody>
-                <tr><th scope="row">Find all 1,600 matches <small>ripgrep baseline</small></th><td>41,737 tokens <small>54.2 ms</small></td><td>31,557 tokens <small>55.8 ms</small></td></tr>
-                <tr><th scope="row">Read the latest 8 SQLite rows <small>SQLite CLI baseline</small></th><td>140 tokens <small>12.8 ms</small></td><td>143 tokens <small>10.6 ms</small></td></tr>
-                <tr><th scope="row">Rename in 800 of 4,000 files <small>Python baseline</small></th><td>66 tokens <small>3,524 ms</small></td><td>1,468 tokens <small>1,673 ms</small></td></tr>
-              </tbody>
-            </table>
-          </div>
-          <p class="comparison-note">Bykit 0.3.5 on Windows 11 x64, measured <time datetime="2026-12-05">5 December 2026</time>. Counts include command and output tokens measured with <code>o200k_base</code>.</p>
+            <p>Both surfaced all three errors and the test totals. Bykit also saved the complete log.</p>
+          </figcaption>
+        </figure>
+        <div class="table-scroll" tabindex="0" role="region" aria-label="Benchmark examples">
+          <table role="table">
+            <caption class="sr-only">Complete results from three benchmark workloads</caption>
+            <thead>
+              <tr role="row"><th scope="col">Task</th><th scope="col">Compared tool</th><th scope="col">Bykit</th><th scope="col">Result</th></tr>
+            </thead>
+            <tbody>
+              <tr role="row"><th scope="row" role="rowheader">Find declarations in a 5,498-line file</th><td role="cell">RTK <small>72,301 tokens · 34.7 ms</small></td><td role="cell"><span class="mobile-label" aria-hidden="true">Bykit</span>4,446 tokens <small>21.4 ms</small></td><td role="cell">205 declarations</td></tr>
+              <tr role="row"><th scope="row" role="rowheader">Capture 2 themes × 2 widths</th><td role="cell">agent-browser batch <small>299 tokens · 1.34 s</small></td><td role="cell"><span class="mobile-label" aria-hidden="true">Bykit</span>184 tokens <small>1.14 s</small></td><td role="cell">4 PNGs</td></tr>
+              <tr role="row"><th scope="row" role="rowheader">Rename text across 4,000 files</th><td role="cell">Python script <small>66 tokens · 3.52 s</small></td><td role="cell"><span class="mobile-label" aria-hidden="true">Bykit</span>1,468 tokens <small>1.67 s</small></td><td role="cell">Identical files</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <p class="comparison-note">Bykit 0.3.5 on Windows 11. Time is median command runtime. Tokens include commands and returned text.</p>
+        <div class="actions">
+          <a class="button button-primary" href="benchmarks.html">Compare all tools <span aria-hidden="true">↗</span></a>
+          <a class="text-link" href="https://github.com/bahadryalcn/bykit/blob/main/docs/benchmarks.md">Benchmark method</a>
         </div>
       </section>
 
       <section class="install content-width" id="install" aria-labelledby="install-title">
-        <div class="install-intro">
-          <h2 id="install-title">Get Bykit.</h2>
-          <p>Prebuilt for Windows x64, macOS and Linux x64. With Rust installed, build from source using Cargo.</p>
+        <div class="section-heading">
+          <h2 id="install-title">Use it in your repo.</h2>
+          <p>Download a prebuilt binary or install with Cargo. Add the bundled skill at the root of your project so your coding agent can discover the commands.</p>
           <a class="button button-primary" href="https://github.com/bahadryalcn/bykit/releases/latest">Download a release <span aria-hidden="true">↓</span></a>
         </div>
         <div class="install-commands">
@@ -109,16 +156,15 @@ src/shot.rs</code></pre>
             <h3>Install with Cargo</h3>
             <div class="command-box">
               <code id="cargo-command">cargo install --git https://github.com/bahadryalcn/bykit --locked</code>
-              <button class="button-copy" type="button" data-copy="cargo-command" aria-label="Copy Cargo install command" hidden>Copy</button>
+              <button class="button button-small button-copy" type="button" data-copy="cargo-command" aria-label="Copy Cargo install command" hidden>Copy</button>
             </div>
           </div>
           <div class="install-step">
             <h3>Set up a project</h3>
             <div class="command-box">
               <code id="skill-command">bykit init --skill</code>
-              <button class="button-copy" type="button" data-copy="skill-command" aria-label="Copy project setup command" hidden>Copy</button>
+              <button class="button button-small button-copy" type="button" data-copy="skill-command" aria-label="Copy project setup command" hidden>Copy</button>
             </div>
-            <p>Run from the repository root to add project guidance and the bundled agent skill.</p>
           </div>
           <p class="sr-only" role="status" id="copy-status"></p>
         </div>
@@ -129,9 +175,9 @@ src/shot.rs</code></pre>
       <a class="wordmark" href="#top" aria-label="Bykit home"><span class="mark" aria-hidden="true">&gt;_</span>bykit</a>
       <div class="footer-links">
         <a href="https://github.com/bahadryalcn/bykit">GitHub</a>
-        <a href="https://github.com/bahadryalcn/bykit/blob/main/SPEC.md">Reference</a>
+        <a href="https://github.com/bahadryalcn/bykit/blob/main/SPEC.md">Command reference</a>
         <a href="https://github.com/bahadryalcn/bykit/blob/main/LICENSE">MIT license</a>
-        <a href="https://bycoda.codes/en/">bycoda <span aria-hidden="true">↗</span></a>
+        <a href="https://bycoda.codes/en/">Bycoda <span aria-hidden="true">↗</span></a>
       </div>
     </footer>
   </body>

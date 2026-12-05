@@ -6,7 +6,7 @@
 
 Each row includes the tool variant, fixture scale, tokens, median time, and p90 time where available. Coverage checks depend on the task, such as retained facts, byte-for-byte file edits, or valid screenshot files. Use complete results from the same workload and environment for direct comparisons. The matrix also retains partial, failed, and unavailable rows with their reported checks or reasons.
 
-The Windows comparisons use the same installed Microsoft Edge executable for overlapping browser tests, including Playwright CLI 0.1.25. The supplementary Windows CLI cases use yq 4.54.3, fd 10.5.2 with sd 1.1.0, and ast-grep 0.51.3. The tokf 0.2.54 comparison runs with Linux Bykit on WSL2 Ubuntu 26.04 against baselines from the same environment.
+The Windows comparisons use the same installed Microsoft Edge executable for overlapping browser tests, including Playwright CLI 0.1.25. The supplementary Windows CLI cases use yq 4.54.3, fd 10.5.2 with the sd v1.1.0 release binary, and ast-grep 0.51.3. That sd binary reports `sd 1.0.0` through `--version`, which is the value recorded in the benchmark data. The tokf 0.2.54 comparison runs with Linux Bykit on WSL2 Ubuntu 26.04 against baselines from the same environment.
 
 The runs use the official [Bykit 0.3.5](https://github.com/bahadryalcn/bykit/releases/tag/v0.3.5) archives. The directly comparable Windows agents are [RTK OSS 1.3.0](https://github.com/rtk-ai/rtk/releases/tag/v1.3.0), [agent-browser 0.45.0](https://github.com/vercel-labs/agent-browser/releases/tag/v0.45.0), and Playwright CLI 0.1.25. Tokens include the command and captured stdout and stderr, counted with `tiktoken` `o200k_base`.
 
