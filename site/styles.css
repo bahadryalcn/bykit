@@ -156,7 +156,7 @@ img { display: block; max-inline-size: 100%; }
 .hero-intro { display: grid; justify-items: start; gap: 1.25rem; }
 
 .hero h1 {
-  font-size: clamp(2.6rem, 1.47rem + 4.15vw, 5.2rem);
+  font-size: clamp(2.5rem, 1.4rem + 3.6vw, 4.55rem);
   font-weight: 675;
   line-height: 1;
   letter-spacing: -0.068em;
@@ -214,7 +214,7 @@ img { display: block; max-inline-size: 100%; }
 
 .tabs button:active { opacity: 0.76; }
 .tabs button[aria-selected="true"] { border-block-end-color: var(--amber); color: var(--text); }
-.terminal-example { display: grid; align-content: start; gap: 0.85rem; min-block-size: 14.3rem; padding: clamp(0.75rem, 2vw, 1.2rem); }
+.terminal-example { display: grid; align-content: start; gap: 0.85rem; min-block-size: 18.5rem; padding: clamp(0.75rem, 2vw, 1.2rem); }
 .terminal-example:focus-visible { outline-offset: -3px; }
 .terminal-command { display: flex; align-items: baseline; gap: 0.55rem; }
 .terminal-command span { color: var(--amber); font-family: var(--mono); }
@@ -224,6 +224,33 @@ img { display: block; max-inline-size: 100%; }
 .terminal-example p { color: var(--muted); font-size: 0.84rem; }
 .terminal-dim { color: var(--muted); }
 .failure { color: var(--amber); }
+
+.terminal-streams { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.terminal-stream {
+  display: grid;
+  grid-template-rows: auto minmax(2lh, auto) auto 1fr;
+  align-items: start;
+  gap: 0.52rem;
+  padding-inline-end: clamp(0.55rem, 1.1vw, 1.1rem);
+}
+.terminal-stream-bykit {
+  border-inline-start: 1px solid var(--line);
+  padding-inline: clamp(0.55rem, 1.1vw, 1.1rem) 0;
+}
+.terminal-stream h2 { font-size: 0.9rem; font-weight: 660; }
+.terminal-stream pre { line-height: 1.58; }
+.terminal-stream .stream-metric {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0.05rem 0.3rem;
+  padding-block-end: 0.52rem;
+  border-block-end: 1px solid var(--line);
+  font-variant-numeric: tabular-nums;
+}
+.stream-metric strong { color: var(--text); font-size: clamp(1rem, 0.92rem + 0.45vw, 1.4rem); }
+.terminal-stream-bykit .stream-metric strong { color: var(--amber); }
+.stream-metric span { flex-basis: 100%; }
 
 .workflows, .evidence, .install {
   border-block-start: 1px solid var(--line);
@@ -260,27 +287,6 @@ img { display: block; max-inline-size: 100%; }
 .workflow p { color: var(--muted); }
 .workflow > code { justify-self: end; color: var(--muted); font-size: 0.8rem; overflow-wrap: anywhere; }
 
-.log-comparison {
-  display: grid;
-  grid-template-columns: minmax(0, 1.12fr) minmax(0, 1fr);
-  align-items: center;
-  border: 1px solid var(--line);
-  border-radius: var(--radius);
-  overflow: clip;
-  background: var(--surface);
-}
-
-.log-comparison img { inline-size: 100%; block-size: auto; }
-.log-comparison figcaption { display: grid; gap: 1.1rem; padding: clamp(1rem, 3vw, 2.6rem); }
-.log-comparison figcaption > p:last-child { color: var(--muted); font-size: 0.88rem; }
-.case-label { font-size: 0.87rem; font-weight: 650; }
-.log-pair { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0.6rem; }
-.log-pair > div { display: grid; gap: 0.2rem; }
-.log-pair > div + div { border-inline-start: 1px solid var(--line); padding-inline-start: clamp(0.7rem, 2vw, 1.4rem); }
-.log-pair span { color: var(--muted); font-size: 0.84rem; }
-.log-pair strong { font-size: clamp(1.42rem, 0.72rem + 2.9vw, 3.5rem); font-weight: 650; letter-spacing: -0.055em; line-height: 1.08; font-variant-numeric: tabular-nums; }
-.log-pair > div:last-child strong { color: var(--amber); }
-
 .table-scroll {
   margin-block-start: 1.5rem;
   overflow-x: auto;
@@ -307,10 +313,13 @@ img { display: block; max-inline-size: 100%; }
 .button-copy { flex: none; min-inline-size: 4.45rem; }
 
 @media (width <= 47rem) {
-  .hero, .install, .log-comparison { grid-template-columns: minmax(0, 1fr); }
+  .install { grid-template-columns: minmax(0, 1fr); }
   .workflow { grid-template-columns: minmax(0, 1fr); }
   .workflow > code { justify-self: start; }
-  .log-comparison img { max-block-size: 18rem; object-fit: contain; }
+}
+
+@media (width <= 53rem) {
+  .hero { grid-template-columns: minmax(0, 1fr); }
 }
 
 @media (width <= 40rem) {

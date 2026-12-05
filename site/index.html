@@ -31,8 +31,8 @@
     <main id="main" tabindex="-1">
       <section class="hero content-width" aria-labelledby="hero-title">
         <div class="hero-intro">
-          <h1 id="hero-title">Find the code.<br><span>Fix it. Verify it.</span></h1>
-          <p>Bykit gives coding agents one local CLI to jump to a symbol, edit across files, diagnose failed tests and check the running app.</p>
+          <h1 id="hero-title">From failing test<br><span>to verified fix.</span></h1>
+          <p>Give your coding agent the error, the relevant code and the browser evidence in one local CLI. Bykit keeps the full test log available when the summary needs more context.</p>
           <div class="actions">
             <a class="button button-primary" href="#install">Get Bykit</a>
             <a class="button" href="benchmarks.html">Compare tools <span aria-hidden="true">↗</span></a>
@@ -42,8 +42,8 @@
 
         <div class="terminal" data-demo aria-label="Bykit command examples">
           <div class="terminal-bar">
-            <span class="terminal-name"><span aria-hidden="true">&gt;_</span> Example terminal</span>
-            <span class="terminal-path">bykit / v0.3.5</span>
+            <span class="terminal-name"><span aria-hidden="true">&gt;_</span> See what the agent gets</span>
+            <span class="terminal-path">Bykit 0.3.5</span>
           </div>
           <div class="tabs" role="tablist" aria-label="Command examples" hidden>
             <button id="tab-test" type="button" role="tab" aria-controls="example-test" aria-selected="true">Diagnose a test</button>
@@ -51,27 +51,47 @@
             <button id="tab-browser" type="button" role="tab" aria-controls="example-browser" aria-selected="false">Check the UI</button>
           </div>
           <div class="terminal-example" id="example-test" data-example>
-            <div class="terminal-command"><span aria-hidden="true">$</span> <code>bykit run -- python fake_test.py</code></div>
-            <pre aria-label="Test output excerpt"><code><span class="failure">FAIL</span> case_1250.test.ts · assertion error
-<span class="failure">FAIL</span> case_2500.test.ts · undefined id
-<span class="failure">FAIL</span> case_3750.test.ts · test timed out
-<span class="terminal-dim">3 failed · 4,997 passed · exit 1</span></code></pre>
-            <p>Three failures from a 5,000-line benchmark log. Bykit keeps the full log on disk.</p>
+            <div class="terminal-streams" role="group" aria-label="Same test fixture through two commands">
+              <section class="terminal-stream">
+                <h2>Direct output</h2>
+                <div class="terminal-command"><span aria-hidden="true">$</span> <code>python fake_test.py</code></div>
+                <p class="stream-metric"><strong>108,044</strong> tokens <span>42.3 ms</span></p>
+                <pre aria-label="Shortened raw log"><code><span class="terminal-dim">ok   case_1248
+ok   case_1249</span>
+<span class="failure">FAIL</span> case_1250
+AssertionError: expected…
+<span class="terminal-dim">ok   case_1251
+ok   case_1252
+…</span></code></pre>
+              </section>
+              <section class="terminal-stream terminal-stream-bykit">
+                <h2>Bykit summary</h2>
+                <div class="terminal-command"><span aria-hidden="true">$</span> <code>bykit run -- python fake_test.py</code></div>
+                <p class="stream-metric"><strong>761</strong> tokens <span>102.6 ms</span></p>
+                <pre aria-label="Shortened Bykit summary"><code><span class="failure">FAIL</span> case_1250
+AssertionError: expected…
+<span class="failure">FAIL</span> case_2500
+TypeError: … 'id'
+<span class="failure">FAIL</span> case_3750
+Error: Test timed out…
+<span class="terminal-dim">log: [saved path] · exit: 1</span></code></pre>
+              </section>
+            </div>
+            <p>Shortened excerpts from a 5,000-line fixture. Both results include all three failures and the test totals.</p>
           </div>
           <div class="terminal-example" id="example-read" data-example>
-            <div class="terminal-command"><span aria-hidden="true">$</span> <code>bykit read src/main.rs --outline</code></div>
-            <pre aria-label="Outline excerpt"><code><span class="terminal-dim">1:</span> mod ask;
-<span class="terminal-dim">2:</span> mod capture;
-<span class="terminal-dim">3:</span> mod checks;
-<span class="terminal-dim">4:</span> mod config;</code></pre>
-            <p>Get declarations with line numbers, then open a matching symbol or range.</p>
+            <div class="terminal-command"><span aria-hidden="true">$</span> <code>bykit read src/features/alpha/AlphaPanel.tsx --outline</code></div>
+            <pre aria-label="Outline output"><code><span class="terminal-dim">4:</span> export function AlphaPanel() {</code></pre>
+            <div class="terminal-command"><span aria-hidden="true">$</span> <code>bykit read src/features/alpha/AlphaPanel.tsx --symbol AlphaPanel</code></div>
+            <p>Read just the declaration and its body. Open the complete file or a line range when you need its surroundings.</p>
           </div>
           <div class="terminal-example" id="example-browser" data-example>
-            <div class="terminal-command"><span aria-hidden="true">$</span> <code>bykit page --session qa http://localhost:3000 --a11y</code></div>
-            <div class="terminal-command"><span aria-hidden="true">$</span> <code>bykit page --session qa --click-ref '@e1' --console</code></div>
-            <p>Inspect an accessibility tree, then use the reference from that snapshot to click and read console output in the same session.</p>
+            <div class="terminal-command"><span aria-hidden="true">$</span> <code>bykit wait 3000</code></div>
+            <div class="terminal-command"><span aria-hidden="true">$</span> <code>bykit page --session qa http://localhost:3000 --a11y --console</code></div>
+            <div class="terminal-command"><span aria-hidden="true">$</span> <code>bykit shot http://localhost:3000 --out ui.png --size 1280x900,390x844 --theme light,dark</code></div>
+            <p>Wait for the app, inspect accessibility and console output, and save four screenshots for review.</p>
           </div>
-          <div class="terminal-footer"><span>Examples with shortened output</span><a href="#workflows">More commands <span aria-hidden="true">↓</span></a></div>
+          <div class="terminal-footer"><span>Windows benchmark · median tool time</span><a href="benchmarks.html#measured">See the measurements <span aria-hidden="true">↗</span></a></div>
         </div>
       </section>
 
@@ -114,17 +134,6 @@
           <h2 id="evidence-title">Same task.<br>Speed, tokens and results.</h2>
           <p>Check what each tool returned and how long it took. Start with a few common jobs, then compare every measured case.</p>
         </div>
-        <figure class="log-comparison">
-          <img src="assets/bykit-workflows.webp" alt="" width="1536" height="1024" loading="lazy" decoding="async">
-          <figcaption>
-            <p class="case-label">5,000-line test log · 3 failures</p>
-            <div class="log-pair">
-              <div><span>Direct output</span><strong>108,044</strong><span>tokens · 43.5 ms</span></div>
-              <div><span>Bykit summary</span><strong>761</strong><span>tokens · 104.1 ms</span></div>
-            </div>
-            <p>Both surfaced all three errors and the test totals. Bykit also saved the complete log.</p>
-          </figcaption>
-        </figure>
         <div class="table-scroll" tabindex="0" role="region" aria-label="Benchmark examples">
           <table role="table">
             <caption class="sr-only">Complete results from three benchmark workloads</caption>

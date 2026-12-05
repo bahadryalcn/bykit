@@ -26,13 +26,6 @@
   min-inline-size: 0;
 }
 
-.bench-page .bench-eyebrow {
-  color: var(--bench-highlight);
-  font: 0.8rem var(--bench-mono);
-  letter-spacing: 0.02em;
-  margin-block-end: 1rem;
-}
-
 .bench-page .bench-intro h1 {
   max-inline-size: 12ch;
   font-size: clamp(3rem, 8vw, 6.2rem);
@@ -138,7 +131,7 @@
 }
 
 @media (min-width: 64rem) {
-  .bench-page .bench-scroll-hint { position: absolute; clip-path: inset(50%); }
+  .bench-page .bench-scroll-hint:not(.capability-hint) { position: absolute; clip-path: inset(50%); }
 }
 
 .bench-page .bench-table {
@@ -171,21 +164,35 @@
   font-weight: 420;
 }
 
-.bench-page .capability-table tbody th { inline-size: 17%; }
-.bench-page .capability-table td:nth-child(2) {
-  inline-size: 38%;
+.bench-page .capability-table {
+  min-inline-size: 58rem;
+  table-layout: fixed;
+  font-size: 0.8rem;
+  line-height: 1.48;
+}
+.bench-page .capability-table :is(td, th) { overflow-wrap: anywhere; padding-inline: clamp(0.55rem, 1vw, 0.8rem); }
+.bench-page .capability-table thead th:first-child { inline-size: 12%; }
+.bench-page .capability-table thead th:nth-child(2) { inline-size: 17%; }
+.bench-page .capability-table :is(td, th):nth-child(2) {
   background: color-mix(in oklch, var(--bench-highlight) 4%, var(--bench-panel));
 }
-.bench-page .capability-table td:last-child { inline-size: 18%; }
-.bench-page .capability-table td:last-child a[data-example] { color: var(--bench-highlight); }
-.bench-page .capability-table code {
-  display: inline-block;
-  margin-block-start: 0.18rem;
-  padding: 0.13rem 0.3rem;
-  border: 1px solid var(--line);
-  border-radius: 0.25rem;
-  color: var(--text);
-  font: 0.72rem var(--bench-mono);
+.bench-page .capability-table a[data-example],
+.bench-page .capability-table thead th:nth-child(2) { color: var(--bench-highlight); }
+.bench-page .feature-picker { display: none; }
+
+@media (width <= 62rem) {
+  .bench-page .feature-picker {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.45rem 0.65rem;
+    margin-block-end: 0.75rem;
+    font-size: 0.87rem;
+  }
+  .bench-page .capability-table.has-feature-selection { min-inline-size: 0; }
+  .bench-page .capability-table.has-feature-selection thead th:first-child { inline-size: 24%; }
+  .bench-page .capability-table.has-feature-selection thead th:nth-child(2) { inline-size: 39%; }
+  .bench-page .capability-table.has-feature-selection tr > :nth-child(n+3):not(.selected-feature-tool) { display: none; }
 }
 
 .bench-page .bench-pills {

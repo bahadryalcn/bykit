@@ -27,9 +27,8 @@
     <main id="main" tabindex="-1">
       <section class="bench-intro content-width" aria-labelledby="bench-title">
         <div>
-          <p class="bench-eyebrow">Capabilities and benchmarks</p>
           <h1 id="bench-title">Which tool fits the job?</h1>
-          <p>Bykit lets coding agents read one symbol, edit several files, and get the failure behind a long build log. See what it covers and how it performs alongside the tools you already use.</p>
+          <p>Compare how tools find code, edit files, diagnose failures and verify a running app. Open a workload to see the time, tokens and evidence each command returned.</p>
           <div class="bench-links">
             <a class="button button-primary" href="#workflows">Compare capabilities</a>
             <a class="button" href="#measured">See measured results <span aria-hidden="true">↓</span></a>
@@ -48,64 +47,116 @@
 
       <section class="bench-section content-width" id="workflows" aria-labelledby="workflow-title">
         <header class="bench-heading">
-          <h2 id="workflow-title">What you can do</h2>
-          <p>Find a tool for the outcome you need. Open a test case to see which commands were actually run.</p>
+          <h2 id="workflow-title">Compare by capability</h2>
+          <p>Open a linked workflow for its measured example. The tool names link to their documentation.</p>
         </header>
-        <p class="bench-scroll-hint" id="capabilities-hint">Scroll the table to see other tools and test cases.</p>
+        <div class="feature-picker" hidden>
+          <label for="feature-tool">Compare Bykit with</label>
+          <select id="feature-tool">
+            <option>RTK</option>
+            <option>tokf</option>
+            <option>ast-grep</option>
+            <option>agent-browser</option>
+            <option>Playwright CLI</option>
+            <option>Standard CLI</option>
+          </select>
+        </div>
+        <p class="bench-scroll-hint capability-hint" id="capabilities-hint">A dash marks a workflow outside the tool's scope in this comparison.</p>
         <div class="bench-scroll" tabindex="0" role="region" aria-labelledby="workflow-title" aria-describedby="capabilities-hint">
-          <table class="bench-table capability-table">
-            <caption class="sr-only">Bykit workflows and comparable tools</caption>
+          <table class="bench-table capability-table" id="feature-matrix">
+            <caption class="sr-only">Capabilities by tool and workflow</caption>
             <thead>
-              <tr><th scope="col">Your task</th><th scope="col">With Bykit</th><th scope="col">Other tools for the job</th><th scope="col">Test case</th></tr>
+              <tr>
+                <th scope="col">Workflow</th>
+                <th scope="col"><a href="https://github.com/bahadryalcn/bykit/blob/main/SPEC.md">Bykit</a></th>
+                <th scope="col"><a href="https://github.com/rtk-ai/rtk">RTK</a></th>
+                <th scope="col"><a href="https://tokf.net/docs/writing-filters/">tokf</a></th>
+                <th scope="col"><a href="https://ast-grep.github.io/">ast-grep</a></th>
+                <th scope="col"><a href="https://agent-browser.dev/commands">agent-browser</a></th>
+                <th scope="col"><a href="https://playwright.dev/agent-cli/installation">Playwright CLI</a></th>
+                <th scope="col">Standard CLI</th>
+              </tr>
             </thead>
             <tbody>
               <tr>
-                <th scope="row">Find and read code</th>
-                <td>Search across the repo, skim an outline, or read one declared method. <small><code>find</code> <code>read</code></small></td>
-                <td><a href="https://github.com/BurntSushi/ripgrep#ripgrep-rg">ripgrep</a> for text search. <a href="https://ast-grep.github.io/">ast-grep</a> for structural matching and rewrites.</td>
-                <td><a href="#measured" data-example="symbol">TypeScript method</a></td>
+                <th scope="row"><a href="#measured" data-example="symbol">Find code</a></th>
+                <td>Search, outline and read by symbol</td>
+                <td>Compact search and file output</td>
+                <td>Command output filters</td>
+                <td>Search by syntax pattern</td>
+                <td>—</td>
+                <td>—</td>
+                <td><a href="https://github.com/BurntSushi/ripgrep">ripgrep</a> for text matches</td>
               </tr>
               <tr>
-                <th scope="row">Apply focused edits</th>
-                <td>Patch multiple files with exact matches or replace a literal across the repo. <small><code>edit</code> <code>replace</code> <code>mv --refs</code></small></td>
-                <td><a href="https://git-scm.com/docs/git-apply">Git apply</a> for patches. <a href="https://github.com/sharkdp/fd">fd</a> with <a href="https://github.com/chmln/sd">sd</a>, or Python scripts, for scoped changes.</td>
-                <td><a href="#measured" data-example="edit">Eight edits</a></td>
+                <th scope="row"><a href="#measured" data-example="edit">Edit files</a></th>
+                <td>Exact patches and bulk replace preview</td>
+                <td>—</td>
+                <td>—</td>
+                <td>Structural rewrites</td>
+                <td>—</td>
+                <td>—</td>
+                <td><a href="https://git-scm.com/docs/git-apply">Git apply</a>, <a href="https://github.com/chmln/sd">sd</a> and scripts</td>
               </tr>
               <tr>
-                <th scope="row">Review changes</th>
-                <td>Summarize what changed and open the diff for a selected file. <small><code>diff</code> <code>diff --file</code></small></td>
-                <td><a href="https://git-scm.com/docs/git-diff">Git</a> for native summaries and patches. <a href="https://github.com/rtk-ai/rtk">RTK</a> and <a href="https://tokf.net/docs/writing-filters/">tokf</a> to filter command output.</td>
-                <td><a href="#measured" data-example="diff">60 changed files</a></td>
+                <th scope="row"><a href="#measured" data-example="diff">Review a diff</a></th>
+                <td>File summary and targeted patch</td>
+                <td>Compact Git diff output</td>
+                <td>Git command filters</td>
+                <td>—</td>
+                <td>—</td>
+                <td>—</td>
+                <td><a href="https://git-scm.com/docs/git-diff">git diff</a> and <code>--stat</code></td>
               </tr>
               <tr>
-                <th scope="row">Read or update data</th>
-                <td>Query and edit JSON, YAML and TOML, compare locale keys, or query SQLite read-only. <small><code>json</code> <code>sql</code></small></td>
-                <td><a href="https://jqlang.org/manual/">jq</a> for JSON pipelines, <a href="https://mikefarah.gitbook.io/yq/">yq</a> for YAML transformations, and the <a href="https://www.sqlite.org/cli.html">SQLite CLI</a> for database work.</td>
-                <td><a href="#measured" data-example="json">Package scripts</a></td>
+                <th scope="row"><a href="#measured" data-example="json">Inspect data</a></th>
+                <td>Config keys, locale checks and read-only SQLite</td>
+                <td>Compact JSON view</td>
+                <td>Filter JSON output</td>
+                <td>—</td>
+                <td>—</td>
+                <td>—</td>
+                <td><a href="https://jqlang.org/manual/">jq</a>, <a href="https://mikefarah.gitbook.io/yq/">yq</a>, <a href="https://www.sqlite.org/cli.html">SQLite</a></td>
               </tr>
               <tr>
-                <th scope="row">Diagnose a failing run</th>
-                <td>Pull out failure details, preserve the exit code, and reopen the full saved log. <small><code>run</code> <code>check</code></small></td>
-                <td>The original runner for the raw log. <a href="https://github.com/rtk-ai/rtk">RTK</a> and <a href="https://tokf.net/docs/">tokf</a> for filtered output.</td>
-                <td><a href="#measured" data-example="logs">5,000-line test log</a></td>
+                <th scope="row"><a href="#measured" data-example="logs">Diagnose tests</a></th>
+                <td>Failure summary, full log and exit code</td>
+                <td>Filters for known runners</td>
+                <td>Project-specific filter rules</td>
+                <td>—</td>
+                <td>—</td>
+                <td>Browser test debugging</td>
+                <td>Runner's original output</td>
               </tr>
               <tr>
-                <th scope="row">Check a browser change</th>
-                <td>Capture an element across themes and widths, inspect console and network, or act on a short accessibility reference. <small><code>page</code> <code>shot</code></small></td>
-                <td><a href="https://agent-browser.dev/commands">agent-browser</a> and <a href="https://playwright.dev/agent-cli/installation">Playwright CLI</a> for browser automation, sessions and captures.</td>
-                <td><a href="#measured" data-example="browser">Four captures</a></td>
+                <th scope="row"><a href="#measured" data-example="browser">Verify the UI</a></th>
+                <td>Sessions, console, network and multi-size PNGs</td>
+                <td>—</td>
+                <td>—</td>
+                <td>—</td>
+                <td>Element refs, actions and batches</td>
+                <td>Snapshots, tracing and codegen</td>
+                <td>Playwright scripts</td>
               </tr>
               <tr>
-                <th scope="row">Get a dev server ready</th>
-                <td>Find the process on a port, serve a local directory, or wait for HTTP readiness. <small><code>port</code> <code>serve</code> <code>wait</code></small></td>
-                <td><a href="https://learn.microsoft.com/en-us/powershell/module/nettcpip/get-nettcpconnection">PowerShell</a> and netstat for listeners. Python or Node for serving. <a href="https://curl.se/docs/manpage.html">curl</a> for HTTP.</td>
-                <td><a href="#measured" data-example="port">Windows listener</a></td>
+                <th scope="row"><a href="#measured" data-example="port">Get a server ready</a></th>
+                <td>Check a port, serve a directory or wait for HTTP</td>
+                <td>—</td>
+                <td>—</td>
+                <td>—</td>
+                <td>Page and element waits</td>
+                <td>Browser navigation waits</td>
+                <td><a href="https://learn.microsoft.com/en-us/powershell/module/nettcpip/get-nettcpconnection">PowerShell</a>, netstat, <a href="https://curl.se/docs/manpage.html">curl</a></td>
               </tr>
               <tr>
                 <th scope="row">Set up an agent</th>
-                <td>Install the project skill, opt into a Claude Code hook, or see local usage counts. <small><code>init --skill</code> <code>hook</code> <code>stats</code></small></td>
-                <td><a href="https://github.com/rtk-ai/rtk">RTK</a> and <a href="https://tokf.net/docs/">tokf</a> offer filters and usage reporting. <a href="https://playwright.dev/agent-cli/installation">Playwright CLI</a> offers a skill.</td>
-                <td><a href="https://github.com/bahadryalcn/bykit/blob/main/docs/benchmarks.md#command-coverage">Unmeasured</a></td>
+                <td>Project skill, opt-in Claude hook and local stats</td>
+                <td>Shell integrations and savings tracking</td>
+                <td>Rewrite configuration and usage tracking</td>
+                <td>—</td>
+                <td>Browser skill</td>
+                <td>Installable browser skills</td>
+                <td>—</td>
               </tr>
             </tbody>
           </table>
@@ -114,7 +165,7 @@
 
       <section class="bench-section content-width" id="measured" aria-labelledby="measured-title">
         <header class="bench-heading">
-          <h2 id="measured-title">Same task, measured three ways</h2>
+          <h2 id="measured-title">Compare the same task</h2>
           <p>Compare elapsed time, tokens and the results each command kept. Select a task to see its trade-offs.</p>
         </header>
         <noscript><p class="load-note">The interactive results use JavaScript. <a href="https://github.com/bahadryalcn/bykit/blob/main/docs/benchmark-tables.md">Open the full benchmark tables on GitHub.</a></p></noscript>

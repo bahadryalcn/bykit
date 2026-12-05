@@ -1,5 +1,22 @@
 const integer = new Intl.NumberFormat("en");
 const decimal = new Intl.NumberFormat("en", { maximumFractionDigits: 2 });
+
+const featureTool = document.querySelector("#feature-tool");
+const featureMatrix = document.querySelector("#feature-matrix");
+
+function selectFeatureTool() {
+  for (const row of featureMatrix.rows) {
+    for (const [index, cell] of Array.from(row.cells).entries()) {
+      cell.classList.toggle("selected-feature-tool", index === featureTool.selectedIndex + 2);
+    }
+  }
+}
+
+selectFeatureTool();
+featureMatrix.classList.add("has-feature-selection");
+featureTool.closest(".feature-picker").hidden = false;
+featureTool.addEventListener("change", selectFeatureTool);
+
 const metricLabels = {
   tokens: { unit: "tokens", format: (value) => integer.format(value) },
   medianMs: { unit: "milliseconds", format: (value) => `${decimal.format(value)} ms` },
