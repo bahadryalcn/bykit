@@ -20,12 +20,12 @@ The harness checks for `hyperfine` during environment discovery. Its separate ti
 
 | Bykit commands | Workflows in the suite | Related tools and unmeasured workflows |
 | --- | --- | --- |
-| `find`, `read` | All search matches, source outline, one declaration | ripgrep and grep for search, ast-grep for structural matches. RTK can compact search or display files. Paging and individual read modes beyond these cases are unmeasured. |
+| `find`, `read`, `symbol` | All search matches, source outline, single-file declaration, project-wide `symbol NAME PATH --body`, and 150k-line range reads | ripgrep and grep for search, ast-grep for structural matches. RTK can compact search or display files. Paging and other read modes beyond these cases are unmeasured. |
 | `edit`, `replace`, `mv` | Exact patches and cross-file renames, checked against expected file bytes | Patch tools, sed, fd and sd, Python, and Node scripts. File moves with `mv`, including `--refs`, are unmeasured. |
 | `diff` | List changed files | Git diff and RTK. A targeted diff for one file and other revision modes are unmeasured. |
 | `json`, `sql` | Read package scripts, compare and update locale keys, change YAML and TOML values, query SQLite and count table rows | jq, yq, SQLite CLI, parser scripts, and RTK’s JSON view. SQLite schema and CSV/JSONL export are unmeasured. |
-| `run`, `check` | Summarize test logs and selected test, compiler, and lint commands | Raw runner output, RTK and tokf filters. The wrapper for project-defined `check` tasks is unmeasured. |
-| `page`, `shot` | Click and inspect text or console output, inspect accessibility and network output, capture four screenshot variants | agent-browser and Playwright CLI provide snapshots, browser actions, and screenshots. Bykit’s `--click-ref` and local PNG crop or comparison are unmeasured. |
+| `run`, `check`, `log` | Summarize test logs, scan saved logs up to 200k ANSI lines with `bykit log`, and selected test, compiler, and lint commands | Raw runner output, RTK and tokf filters. The wrapper for project-defined `check` tasks is unmeasured. |
+| `page`, `shot` | Click and inspect text or console output, inspect accessibility and network output, single-call `page --evidence`, and capture four screenshot variants | agent-browser and Playwright CLI provide snapshots, browser actions, and screenshots. Bykit’s `--click-ref` and local PNG crop or comparison are unmeasured. |
 | `port`, `serve`, `wait` | Inspect and stop a listener, serve files to the first HTTP response, poll for HTTP readiness | Platform process tools, static servers, and curl or Python polling. Other wait targets are unmeasured. |
 | `init`, `hook`, `stats` | Setup and usage-statistics workflows are unmeasured | Bykit has `init --skill`, an opt-in `hook install` for Claude Code, and local `stats`. RTK and tokf have filter integrations and savings tracking. Playwright CLI offers skill installation. |
 | `ask`, `help` | The configured decision command and help output are unmeasured | `ask` sends typed requests to your configured program. `help` lists available options. |

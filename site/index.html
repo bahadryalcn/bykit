@@ -103,8 +103,8 @@ Error: Test timed out…
         <div class="workflow-list">
           <article class="workflow">
             <h3>Find where to work</h3>
-            <p>Search with ignore rules. Open a file outline, exact line range or named symbol.</p>
-            <code>find · read</code>
+            <p>Search with ignore rules, locate a project symbol in one call, or read an outline or exact line range.</p>
+            <code>find · read · symbol</code>
           </article>
           <article class="workflow">
             <h3>Change code precisely</h3>
@@ -113,18 +113,18 @@ Error: Test timed out…
           </article>
           <article class="workflow">
             <h3>See what failed</h3>
-            <p>Summarize tests and builds, keep the full log, and run named project checks.</p>
-            <code>run · check</code>
+            <p>Summarize tests and builds, keep the full log, scan saved logs with <code>log</code>, and run named project checks.</p>
+            <code>run · check · log</code>
           </article>
           <article class="workflow">
             <h3>Inspect structured data</h3>
-            <p>Read and edit JSON, YAML or TOML keys. Inspect SQLite with read-only queries.</p>
+            <p>Read and edit JSON, YAML or TOML keys. Inspect SQLite, CSV or JSONL with read-only queries.</p>
             <code>json · sql</code>
           </article>
           <article class="workflow">
             <h3>Verify the running app</h3>
-            <p>Wait for the dev server, inspect page state and capture multiple viewports and themes in one run.</p>
-            <code>wait · page · shot</code>
+            <p>Wait for the dev server, collect accessibility, console, network and PNG evidence in one call, or capture theme variants.</p>
+            <code>wait · page --evidence · shot</code>
           </article>
         </div>
       </section>
@@ -142,6 +142,8 @@ Error: Test timed out…
             </thead>
             <tbody>
               <tr role="row"><th scope="row" role="rowheader">Find declarations in a 5,498-line file</th><td role="cell">RTK <small>72,301 tokens · 34.7 ms</small></td><td role="cell"><span class="mobile-label" aria-hidden="true">Bykit</span>4,446 tokens <small>21.4 ms</small></td><td role="cell">205 declarations</td></tr>
+              <tr role="row"><th scope="row" role="rowheader">Locate and read one project symbol</th><td role="cell">Bykit 0.3.5 (2 calls) <small>396 tokens · 86.8 ms</small></td><td role="cell"><span class="mobile-label" aria-hidden="true">Bykit</span>57 tokens <small>56.6 ms</small></td><td role="cell">1 call (−86% tokens)</td></tr>
+              <tr role="row"><th scope="row" role="rowheader">Scan 200,000-line ANSI log with <code>--match</code></th><td role="cell">Bykit log baseline <small>122 tokens · 174.0 ms</small></td><td role="cell"><span class="mobile-label" aria-hidden="true">Bykit</span>122 tokens <small>47.0 ms</small></td><td role="cell">3.7× faster</td></tr>
               <tr role="row"><th scope="row" role="rowheader">Capture 2 themes × 2 widths</th><td role="cell">agent-browser batch <small>299 tokens · 1.34 s</small></td><td role="cell"><span class="mobile-label" aria-hidden="true">Bykit</span>184 tokens <small>1.14 s</small></td><td role="cell">4 PNGs</td></tr>
               <tr role="row"><th scope="row" role="rowheader">Rename text across 4,000 files</th><td role="cell">Python script <small>66 tokens · 3.52 s</small></td><td role="cell"><span class="mobile-label" aria-hidden="true">Bykit</span>1,468 tokens <small>1.67 s</small></td><td role="cell">Identical files</td></tr>
             </tbody>

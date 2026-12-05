@@ -116,6 +116,26 @@ const examples = [
     resultLabel: "Expected process found",
     takeaway: "Bykit, PowerShell and Windows netstat each found the process. The PowerShell measurement includes its command startup. lsof was unavailable for this Windows run.",
   },
+  {
+    id: "project-symbol",
+    label: "Project symbol",
+    workload: "Locate and read one project symbol",
+    suite: "Bykit workflows & performance (Windows)",
+    scale: "large",
+    title: "Find and read a symbol in one call",
+    resultLabel: "Expected symbol matched",
+    takeaway: "Replacing a two-call find + read --symbol flow with bykit symbol NAME src --body cut total tokens by 85.6% (396 to 57) and reduced median runtime from 86.77 ms to 56.60 ms.",
+  },
+  {
+    id: "log-scan",
+    label: "200k ANSI log",
+    workload: "Saved log scan · 200,000 ANSI lines with --match",
+    suite: "Bykit workflows & performance (Windows)",
+    scale: "large",
+    title: "Scan a 200,000-line colored log with --match",
+    resultLabel: "Expected diagnostics matched",
+    takeaway: "Byte-level ANSI stripping and SIMD Aho-Corasick prefiltering sped up 200,000-line colored log scans by 3.70× (173.98 ms to 46.97 ms) with byte-identical diagnostic output.",
+  },
 ];
 
 const explorer = document.querySelector("#benchmark-explorer");

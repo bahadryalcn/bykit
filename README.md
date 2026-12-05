@@ -45,15 +45,18 @@ Each row compares the same workload on Windows 11 x64. Tokens include the comman
 | --- | --- | ---: | ---: | ---: | ---: |
 | Identify three failures in 5,000 log lines | Raw output | 761 | 108,044 | 102.60 ms | 42.26 ms |
 | Diagnose three failing Vitest files | RTK `vitest` | 161 | 1,250 | 1,081.82 ms | 1,056.08 ms |
+| Locate and read one project symbol (`bykit symbol --body`) | Bykit 0.3.5 (`find` + `read`, 2 calls) | 57 | 396 | 56.60 ms | 86.77 ms |
+| Scan 200,000-line ANSI log (`bykit log --match`) | Bykit `log` baseline | 122 | 122 | 46.97 ms | 173.98 ms |
+| Collect warm browser evidence (`page --evidence`) | Bykit 0.3.5 (`page` + `shot`, 2 calls) | 196 | 250 | 147.82 ms | 192.65 ms |
 | Update one nested TOML value | Python with tomlkit | 21 | 69 | 20.93 ms | 104.42 ms |
 | Capture four screenshots across two sizes and themes | agent-browser batch | 184 | 299 | 1,137.04 ms | 1,337.95 ms |
 | List eight changed files | `git diff --stat` | 144 | 144 | 47.16 ms | 28.87 ms |
 
-The test wrapper trades some local time for smaller output. Plain Git is quicker for a small change summary. See p90 timing, result coverage and all 243 rows, including skipped and partial results. [Full comparison matrix](docs/benchmark-tables.md) · [Method and coverage](docs/benchmarks.md) · [Benchmark data (JSON)](site/assets/benchmark-data.json)
+The test wrapper trades some local time for smaller output. Plain Git is quicker for a small change summary. See p90 timing, result coverage and all 277 rows, including skipped and partial results. [Full comparison matrix](docs/benchmark-tables.md) · [Method and coverage](docs/benchmarks.md) · [Benchmark data (JSON)](site/assets/benchmark-data.json)
 
 <img src="site/assets/bykit-workflows.webp" width="620" alt="Three failures spread across a long terminal log and grouped together in Bykit’s summary.">
 
-[Usual tools](docs/benchmark-tables.md#usual-tools--single-fixtures) · [RTK and agent-browser](docs/benchmark-tables.md#agent-tools--single-fixtures) · [yq and ast-grep](docs/benchmark-tables.md#specialized-cli-tools-windows--single-fixtures) · [Playwright CLI](docs/benchmark-tables.md#playwright-cli-windows--single-fixtures) · [tokf on WSL2](docs/benchmark-tables.md#tokf-wsl2--large-fixtures)
+[Usual tools](docs/benchmark-tables.md#usual-tools--single-fixtures) · [RTK and agent-browser](docs/benchmark-tables.md#agent-tools--single-fixtures) · [yq and ast-grep](docs/benchmark-tables.md#specialized-cli-tools-windows--single-fixtures) · [Playwright CLI](docs/benchmark-tables.md#playwright-cli-windows--single-fixtures) · [tokf on WSL2](docs/benchmark-tables.md#tokf-wsl2--large-fixtures) · [Bykit workflows & performance](docs/benchmark-tables.md#bykit-workflows--performance-windows--large-fixtures)
 
 ## Install
 

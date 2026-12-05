@@ -1,6 +1,6 @@
 # Bykit benchmark tables
 
-Windows 11 x64 and separate WSL2 Ubuntu 26.04 runs · 2026-12-05 · 243 rows
+Windows 11 x64 and separate WSL2 Ubuntu 26.04 runs · 2026-12-05 · 277 rows
 
 [Method and command coverage](benchmarks.md) · [Website data (JSON)](../site/assets/benchmark-data.json)
 
@@ -303,3 +303,47 @@ Times are milliseconds. Token counts include the command and its output. Blank m
 | Real pytest suite (300 tests, 3 failing) | raw pytest | 8 | 391 | 399 | 341.63 | 352.21 | 100% |
 | Real pytest suite (300 tests, 3 failing) | tokf run pytest | 10 | 209 | 219 | 340.27 | 341.35 | 100% |
 | Real pytest suite (300 tests, 3 failing) | rtk pytest | 9 | 192 | 201 | 309.21 | 321.82 | 100% |
+
+## Bykit workflows & performance (Windows) · Large fixtures
+
+| Workload | Tool / variant | Command tokens | Output tokens | Total tokens | Median ms | P90 ms | Result |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | --- |
+| Locate and read one project symbol | bykit 0.3.5 (find + read --symbol, 2 calls) | — | — | 396 | 86.77 | 120.99 | 100% matched |
+| Locate and read one project symbol | bykit symbol NAME src --body (1 call) | — | — | 57 | 56.6 | 71.01 | 100% matched |
+| Extract diagnostics from saved log | bykit 0.3.5 (find on saved log) | — | — | 132 | 32.1 | 46.02 | 100% matched |
+| Extract diagnostics from saved log | bykit log PATH --match REGEX | — | — | 87 | 32.83 | 46.76 | 100% matched |
+| Read line range in 150,000-line file | bykit 0.3.5 | — | — | 997 | 58.47 | 69.73 | 100% identical |
+| Read line range in 150,000-line file | bykit (optimized) | — | — | 997 | 42.38 | 54.59 | 100% identical |
+| List matching files across 4,096 files | bykit 0.3.5 | — | — | 7,509 | 79.24 | 117.52 | 100% identical |
+| List matching files across 4,096 files | bykit (optimized) | — | — | 7,509 | 74.36 | 80.19 | 100% identical |
+| Count matches across 4,096 files | bykit 0.3.5 | — | — | 10,010 | 79.15 | 81.84 | 100% identical |
+| Count matches across 4,096 files | bykit (optimized) | — | — | 10,010 | 74.43 | 124.55 | 100% identical |
+| Count 560,000 dense matches | bykit 0.3.5 | — | — | 201 | 66.34 | 86.75 | 100% identical |
+| Count 560,000 dense matches | bykit (optimized) | — | — | 201 | 57.47 | 89.04 | 100% identical |
+| Return all matches across 4,096 files | bykit 0.3.5 | — | — | 31,640 | 87.14 | 132.11 | 100% identical |
+| Return all matches across 4,096 files | bykit (optimized) | — | — | 31,640 | 81.03 | 110.14 | 100% identical |
+| Summarize 5,000-line failing test log | bykit 0.3.5 | — | — | 714 | 121.13 | 150.21 | 100% identical |
+| Summarize 5,000-line failing test log | bykit (optimized) | — | — | 714 | 115.0 | 131.07 | 100% identical |
+| Summarize 100,000-line failing test log | bykit 0.3.5 | — | — | 714 | 277.65 | 314.11 | 100% identical |
+| Summarize 100,000-line failing test log | bykit (optimized) | — | — | 714 | 256.39 | 279.66 | 100% identical |
+| Summarize 100,000-line passing test log | bykit 0.3.5 | — | — | 187 | 291.19 | 322.91 | 100% identical |
+| Summarize 100,000-line passing test log | bykit (optimized) | — | — | 187 | 274.02 | 315.31 | 100% identical |
+| Saved log scan · 5,000 lines | bykit log (baseline) | — | — | 122 | 35.84 | 48.85 | 100% identical |
+| Saved log scan · 5,000 lines | bykit log (SIMD + byte ANSI) | — | — | 122 | 29.85 | 42.11 | 100% identical |
+| Saved log scan · 50,000 ANSI lines | bykit log (baseline) | — | — | 131 | 64.23 | 68.68 | 100% identical |
+| Saved log scan · 50,000 ANSI lines | bykit log (SIMD + byte ANSI) | — | — | 131 | 35.46 | 40.65 | 100% identical |
+| Saved log scan · 200,000 plain lines | bykit log (baseline) | — | — | 410 | 122.41 | 128.29 | 100% identical |
+| Saved log scan · 200,000 plain lines | bykit log (SIMD + byte ANSI) | — | — | 410 | 38.82 | 51.63 | 100% identical |
+| Saved log scan · 200,000 ANSI lines | bykit log (baseline) | — | — | 460 | 155.7 | 174.05 | 100% identical |
+| Saved log scan · 200,000 ANSI lines | bykit log (SIMD + byte ANSI) | — | — | 460 | 43.85 | 57.37 | 100% identical |
+| Saved log scan · 200,000 ANSI lines with --match | bykit log (baseline) | — | — | 245 | 173.98 | 181.59 | 100% identical |
+| Saved log scan · 200,000 ANSI lines with --match | bykit log (SIMD + byte ANSI) | — | — | 245 | 46.97 | 61.37 | 100% identical |
+| Saved log scan · 50,000 UTF-16 ANSI lines | bykit log (baseline) | — | — | 145 | 86.57 | 93.94 | 100% identical |
+| Saved log scan · 50,000 UTF-16 ANSI lines | bykit log (SIMD + byte ANSI) | — | — | 145 | 43.11 | 60.18 | 100% identical |
+
+## Bykit workflows & performance (Windows) · Single fixtures
+
+| Workload | Tool / variant | Command tokens | Output tokens | Total tokens | Median ms | P90 ms | Result |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | --- |
+| Collect warm browser evidence (a11y + console + network + PNG) | bykit 0.3.5 (page + shot, 2 calls) | — | — | 250 | 192.65 | 206.57 | 100% matched |
+| Collect warm browser evidence (a11y + console + network + PNG) | bykit page --session S --evidence proof.png (1 call) | — | — | 196 | 147.82 | 173.98 | 100% matched |
