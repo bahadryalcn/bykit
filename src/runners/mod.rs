@@ -28,20 +28,30 @@ pub fn summarize(text: &str, code: i32, limit: usize) -> Option<(String, Summary
     // Escapes never span lines, so `raw` and `plain` have the same line numbers.
     let stripped = strip_ansi(text);
     let raw: Vec<&str> = text.lines().map(|l| l.trim_end_matches('\r')).collect();
-    let plain: Vec<&str> = stripped.lines().map(|l| l.trim_end_matches('\r')).collect();
-    let (scripts, body) = unwrap_scripts(&plain, code)?;
+    let without_escapes;
+    let plain = match &stripped {
+        Cow::Borrowed(_) => raw.as_slice(),
+        Cow::Owned(text) => {
+            without_escapes = text
+                .lines()
+                .map(|l| l.trim_end_matches('\r'))
+                .collect::<Vec<_>>();
+            without_escapes.as_slice()
+        }
+    };
+    let (scripts, body) = unwrap_scripts(plain, code)?;
     if scripts.is_empty() {
         // Script lines inside an unwrapped log mean that more than one command ran.
-        return (!has_wrapper_lines(&plain))
-            .then(|| test_tools(&raw, &plain, code, limit, false))
+        return (!has_wrapper_lines(plain))
+            .then(|| test_tools(&raw, plain, code, limit, false))
             .flatten()
             .or_else(|| {
-                npm_install(&plain, code, limit)
+                npm_install(plain, code, limit)
                     .map(|text| (text, SummaryKind::NpmInstall))
                     .or_else(|| {
-                        docker(&plain, code, limit).map(|text| (text, SummaryKind::DockerBuild))
+                        docker(plain, code, limit).map(|text| (text, SummaryKind::DockerBuild))
                     })
-                    .filter(|(summary, _)| saves(summary, &raw, &plain))
+                    .filter(|(summary, _)| saves(summary, &raw, plain))
             });
     }
     let mut head = String::new();
@@ -58,7 +68,7 @@ pub fn summarize(text: &str, code: i32, limit: usize) -> Option<(String, Summary
     }
     test_tools(&raw[body.clone()], &plain[body], code, limit - used, true)
         .map(|(summary, kind)| (head + &summary, kind))
-        .filter(|(summary, _)| saves(summary, &raw, &plain))
+        .filter(|(summary, _)| saves(summary, &raw, plain))
 }
 
 /// False when `summary` is known to be no shorter than the generic output. That output is
@@ -123,6 +133,9 @@ fn test_tools(
 /// link targets (`ESC ] … BEL` or `ESC ] … ESC \`) and short ones such as `ESC ( B`. Of any
 /// other or unfinished sequence only the `ESC` goes, so its text stays.
 pub(crate) fn strip_ansi(text: &str) -> Cow<'_, str> {
+    if !text.as_bytes().contains(&0x1b) {
+        return Cow::Borrowed(text);
+    }
     static ANSI: OnceLock<Regex> = OnceLock::new();
     ANSI.get_or_init(|| {
         Regex::new(concat!(

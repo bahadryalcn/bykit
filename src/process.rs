@@ -159,7 +159,8 @@ fn capture_streams(
                 stopped_tree: false,
             });
         }
-        if start.elapsed() >= Duration::from_secs(timeout) {
+        let remaining = Duration::from_secs(timeout).saturating_sub(start.elapsed());
+        if remaining.is_zero() {
             #[cfg(windows)]
             let stopped_tree = if let Some(job) = job.filter(|job| job.terminate()) {
                 job.wait_empty()
@@ -182,7 +183,30 @@ fn capture_streams(
                 stopped_tree: stopped_tree && reaped,
             });
         }
+        #[cfg(windows)]
+        wait_for_child(&child, remaining);
+        #[cfg(not(windows))]
         std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+#[cfg(windows)]
+fn wait_for_child(child: &std::process::Child, remaining: Duration) {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Foundation::WAIT_FAILED;
+    use windows_sys::Win32::System::Threading::WaitForSingleObject;
+
+    // A child signals its process handle on exit. Keep all waits finite:
+    // DWORD::MAX means INFINITE, including for very large user timeouts.
+    let milliseconds = remaining
+        .as_nanos()
+        .div_ceil(1_000_000)
+        .min(u128::from(u32::MAX - 1)) as u32;
+    // SAFETY: Child owns a valid process handle for the duration of the wait.
+    if unsafe { WaitForSingleObject(child.as_raw_handle(), milliseconds) } == WAIT_FAILED {
+        // A wait failure alone must not abandon a running child. Let
+        // try_wait observe its status or report its own error on the next poll.
+        std::thread::sleep(remaining.min(Duration::from_millis(5)));
     }
 }
 
@@ -1224,7 +1248,12 @@ fn open_log(path: &Path) -> std::io::Result<Box<dyn BufRead>> {
 fn read_log(path: &Path) -> std::io::Result<String> {
     let mut bytes = Vec::new();
     open_log(path)?.read_to_end(&mut bytes)?;
-    Ok(String::from_utf8_lossy(&bytes).into_owned())
+    Ok(log_text(bytes))
+}
+
+fn log_text(bytes: Vec<u8>) -> String {
+    String::from_utf8(bytes)
+        .unwrap_or_else(|error| String::from_utf8_lossy(error.as_bytes()).into_owned())
 }
 
 struct Utf16Log {
@@ -1281,18 +1310,42 @@ impl Read for Utf16Log {
 
 fn scan_log(path: &Path, check_gh: bool) -> std::io::Result<(usize, bool)> {
     let mut log = open_log(path)?;
+    if !check_gh {
+        return Ok((count_log_lines(&mut log)?, false));
+    }
+
     let mut total = 0;
-    let mut gh_logs = false;
     while let Some(line) = next_line(&mut log)? {
-        if check_gh && !gh_logs {
-            gh_logs = gh_log_line(&strip_ansi(&line.start)).is_some();
-        }
+        let gh = gh_log_line(&strip_ansi(&line.start)).is_some();
         if line.rest.is_some() {
             skip_line(&mut log)?;
         }
         total += 1;
+        if gh {
+            return Ok((total + count_log_lines(&mut log)?, true));
+        }
     }
-    Ok((total, gh_logs))
+    Ok((total, false))
+}
+
+/// Count lines from the current line boundary, including a final partial
+/// line. Only the diagnostic pass needs to decode line contents.
+fn count_log_lines(log: &mut impl BufRead) -> std::io::Result<usize> {
+    let mut total = 0;
+    let mut at_line_end = true;
+    loop {
+        let bytes = match log.fill_buf() {
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+            result => result?,
+        };
+        let Some(&last) = bytes.last() else {
+            return Ok(total + usize::from(!at_line_end));
+        };
+        total += bytes.iter().filter(|&&byte| byte == b'\n').count();
+        at_line_end = last == b'\n';
+        let consumed = bytes.len();
+        log.consume(consumed);
+    }
 }
 
 struct LogSection {
@@ -1381,7 +1434,7 @@ fn take_piece(held: &mut Vec<u8>, read: usize) -> (String, bool) {
     let end = if more { complete(held) } else { held.len() };
     let rest = held.split_off(end);
     let piece = std::mem::replace(held, rest);
-    (String::from_utf8_lossy(&piece).into_owned(), more)
+    (log_text(piece), more)
 }
 
 /// Where a character or escape sequence starts that `bytes` has only the first part of, or else
@@ -1863,9 +1916,33 @@ fn weak_hit(line: &str, from: usize) -> Option<usize> {
 #[cfg(test)]
 mod tests {
     use super::{
-        complete, gh_hit, gh_log_line, next_line, next_piece, skip_line, strip_ansi, LineScan,
-        ESCAPE_MAX, LINE_PART, MAX_WINDOWS, OVERLAP,
+        complete, count_log_lines, gh_hit, gh_log_line, next_line, next_piece, skip_line,
+        strip_ansi, LineScan, ESCAPE_MAX, LINE_PART, MAX_WINDOWS, OVERLAP,
     };
+
+    #[test]
+    fn line_count_matches_the_diagnostic_reader() {
+        let long = vec![b'x'; LINE_PART * 2 + 1];
+        for input in [
+            &b""[..],
+            b"a",
+            b"\n",
+            b"start\r\n\npartial",
+            b"start\n\xff\n",
+            &long,
+        ] {
+            let mut reader = std::io::BufReader::with_capacity(7, input);
+            let mut expected = 0;
+            while let Some(line) = next_line(&mut reader).unwrap() {
+                if line.rest.is_some() {
+                    skip_line(&mut reader).unwrap();
+                }
+                expected += 1;
+            }
+            let mut reader = std::io::BufReader::with_capacity(7, input);
+            assert_eq!(count_log_lines(&mut reader).unwrap(), expected);
+        }
+    }
 
     fn line_hits(line: &str, shown: &str, gh: bool) -> Vec<(Option<usize>, String)> {
         let hits = LineScan::new(shown, gh).push(line, true);
