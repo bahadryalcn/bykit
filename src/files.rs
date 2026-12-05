@@ -243,49 +243,85 @@ pub struct Document {
     /// ones below it are created when the file is written.
     existing: Option<PathBuf>,
 }
+
+struct DecodedText<'a> {
+    raw: Cow<'a, str>,
+    bom: bool,
+    utf16: Option<bool>,
+}
+
+fn read_bytes(path: &Path) -> Result<Vec<u8>> {
+    fs::read(path).map_err(|e| failed(format!("{}: {e}", display(path))))
+}
+
+fn decode_text<'a>(path: &Path, bytes: &'a [u8]) -> Result<DecodedText<'a>> {
+    let bom = bytes.starts_with(&[0xef, 0xbb, 0xbf]);
+    let utf16 = if bytes.starts_with(&[0xff, 0xfe]) {
+        Some(true)
+    } else if bytes.starts_with(&[0xfe, 0xff]) {
+        Some(false)
+    } else {
+        None
+    };
+    let raw = if let Some(little) = utf16 {
+        if !(bytes.len() - 2).is_multiple_of(2) {
+            return Err(input(format!(
+                "{}: incomplete UTF-16 code unit",
+                display(path)
+            )));
+        }
+        let units = bytes[2..].as_chunks::<2>().0.iter().map(|b| {
+            if little {
+                u16::from_le_bytes([b[0], b[1]])
+            } else {
+                u16::from_be_bytes([b[0], b[1]])
+            }
+        });
+        Cow::Owned(
+            char::decode_utf16(units)
+                .collect::<std::result::Result<String, _>>()
+                .map_err(|_| input(format!("{}: invalid UTF-16", display(path))))?,
+        )
+    } else {
+        let utf8 = if bom { &bytes[3..] } else { bytes };
+        Cow::Borrowed(std::str::from_utf8(utf8).map_err(|_| {
+            input(format!(
+                "{}: expected UTF-8 or BOM-marked UTF-16",
+                display(path)
+            ))
+        })?)
+    };
+    Ok(DecodedText { raw, bom, utf16 })
+}
+
+/// Reads validated text with its original line endings, borrowing UTF-8 bytes.
+pub(crate) fn with_decoded_text<T>(
+    path: &Path,
+    visit: impl FnOnce(&str) -> Result<T>,
+) -> Result<T> {
+    let bytes = read_bytes(path)?;
+    visit(&decode_text(path, &bytes)?.raw)
+}
+
+/// Reads the same normalized text as an editable document without retaining its
+/// original bytes, line endings, and pre-edit snapshot.
+pub(crate) fn load_text(path: &Path) -> Result<String> {
+    let bytes = read_bytes(path)?;
+    let DecodedText { raw, .. } = decode_text(path, &bytes)?;
+    Ok(if raw.contains("\r\n") {
+        raw.replace("\r\n", "\n")
+    } else {
+        raw.into_owned()
+    })
+}
+
 impl Document {
     pub fn load(path: &Path) -> Result<Self> {
-        let bytes = fs::read(path).map_err(|e| failed(format!("{}: {e}", display(path))))?;
-        Self::from_bytes(path, bytes)
+        Self::from_bytes(path, read_bytes(path)?)
     }
     /// Decodes bytes already read from `path`; `path` only names the file in errors.
     pub fn from_bytes(path: &Path, bytes: Vec<u8>) -> Result<Self> {
-        let bom = bytes.starts_with(&[0xef, 0xbb, 0xbf]);
-        let utf16 = if bytes.starts_with(&[0xff, 0xfe]) {
-            Some(true)
-        } else if bytes.starts_with(&[0xfe, 0xff]) {
-            Some(false)
-        } else {
-            None
-        };
-        let text = if let Some(little) = utf16 {
-            if !(bytes.len() - 2).is_multiple_of(2) {
-                return Err(input(format!(
-                    "{}: incomplete UTF-16 code unit",
-                    display(path)
-                )));
-            }
-            let units = bytes[2..].as_chunks::<2>().0.iter().map(|b| {
-                if little {
-                    u16::from_le_bytes([b[0], b[1]])
-                } else {
-                    u16::from_be_bytes([b[0], b[1]])
-                }
-            });
-            char::decode_utf16(units)
-                .collect::<std::result::Result<String, _>>()
-                .map_err(|_| input(format!("{}: invalid UTF-16", display(path))))?
-        } else {
-            std::str::from_utf8(if bom { &bytes[3..] } else { &bytes })
-                .map_err(|_| {
-                    input(format!(
-                        "{}: expected UTF-8 or BOM-marked UTF-16",
-                        display(path)
-                    ))
-                })?
-                .to_owned()
-        };
-        let raw = text;
+        let DecodedText { raw, bom, utf16 } = decode_text(path, &bytes)?;
         let crlf = raw.contains("\r\n");
         let text = raw.replace("\r\n", "\n");
         Ok(Self {

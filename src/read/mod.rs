@@ -1,11 +1,11 @@
 use crate::{
-    files::Document,
+    files::{load_text, with_decoded_text, Document},
     input,
     paging::{self, Body, Opts, Overview},
     Result,
 };
 use regex::Regex;
-use std::path::Path;
+use std::{fmt::Write, path::Path};
 
 struct Decl {
     /// The line that the outline shows. It has the name.
@@ -216,15 +216,56 @@ fn find_symbol<'a>(declarations: &'a [Decl], symbol: &str) -> Vec<(usize, &'a De
     }
 }
 
-fn numbered(lines: &[&str], start: usize, end: usize) -> String {
-    lines
-        .iter()
-        .enumerate()
-        .take(end)
-        .skip(start)
-        .map(|(i, text)| format!("{}: {text}", i + 1))
-        .collect::<Vec<_>>()
-        .join("\n")
+fn numbered<'a>(lines: impl Iterator<Item = &'a str>, start: usize) -> String {
+    let mut output = String::new();
+    for (offset, line) in lines.enumerate() {
+        if offset != 0 {
+            output.push('\n');
+        }
+        write!(output, "{}: {line}", start + offset + 1).expect("writing to a String cannot fail");
+    }
+    output
+}
+
+fn line_range(range: &str) -> Result<(usize, usize)> {
+    let (start, end) = range
+        .split_once([':', '-', ','])
+        .ok_or_else(|| input("--lines expects A:B, e.g. --lines 120:180 (inclusive, 1-based)"))?;
+    let start = start.parse().map_err(|_| input("invalid range start"))?;
+    let end = end.parse().map_err(|_| input("invalid range end"))?;
+    if start == 0 || end < start {
+        return Err(input("line range must satisfy 1 <= A <= B"));
+    }
+    Ok((start, end))
+}
+
+fn read_range(path: &Path, range: &str, tag: bool) -> Result<String> {
+    if tag {
+        let doc = Document::load(path)?;
+        let (start, end) = line_range(range)?;
+        let value = crate::files::line_tag(&doc, start, end).ok_or_else(|| {
+            input(format!(
+                "lines {start}:{end} outside the file's {} lines",
+                doc.text.lines().count()
+            ))
+        })?;
+        let output = numbered(doc.text.lines().take(end).skip(start - 1), start - 1);
+        return Ok(format!("tag: {value}\n{output}"));
+    }
+    with_decoded_text(path, |text| {
+        let (start, end) = line_range(range)?;
+        let lines = text.split_inclusive('\n').take(end).skip(start - 1);
+        let lines = lines.map(|raw| {
+            let Some(line) = raw.strip_suffix('\n') else {
+                return raw;
+            };
+            // Normalizing CRLF removes the first CR. str::lines removes a
+            // remaining CR just before the same LF, as for a raw CRCRLF.
+            let line = line.strip_suffix('\r').unwrap_or(line);
+            line.strip_suffix('\r').unwrap_or(line)
+        });
+        Ok(numbered(lines, start - 1))
+    })
 }
 
 const AROUND_MATCHES: usize = 5;
@@ -235,8 +276,7 @@ pub fn around(path: &Path, needle: &str, chars: usize) -> Result<String> {
     if needle.is_empty() {
         return Err(input("--around needs text to find"));
     }
-    let doc = Document::load(path)?;
-    let text = &doc.text;
+    let text = load_text(path)?;
     let starts: Vec<usize> = text.match_indices(needle).map(|(at, _)| at).collect();
     if starts.is_empty() {
         return Err(input(format!("{needle:?} not found")));
@@ -299,29 +339,10 @@ pub fn read(
         }
         return outline_dir(path, filter.as_ref());
     }
-    let doc = Document::load(path)?;
-    let lines: Vec<_> = doc.text.lines().collect();
     if let Some(range) = range {
-        let (start, end) = range.split_once([':', '-', ',']).ok_or_else(|| {
-            input("--lines expects A:B, e.g. --lines 120:180 (inclusive, 1-based)")
-        })?;
-        let start: usize = start.parse().map_err(|_| input("invalid range start"))?;
-        let end: usize = end.parse().map_err(|_| input("invalid range end"))?;
-        if start == 0 || end < start {
-            return Err(input("line range must satisfy 1 <= A <= B"));
-        }
-        let mut output = numbered(&lines, start - 1, end);
-        if tag {
-            let value = crate::files::line_tag(&doc, start, end).ok_or_else(|| {
-                input(format!(
-                    "lines {start}:{end} outside the file's {} lines",
-                    lines.len()
-                ))
-            })?;
-            output = format!("tag: {value}\n{output}");
-        }
-        return Ok(Body::text(output));
+        return read_range(path, range, tag).map(Body::text);
     }
+    let text = load_text(path)?;
     let extension = path
         .extension()
         .map(|e| e.to_string_lossy().to_ascii_lowercase())
@@ -330,16 +351,17 @@ pub fn read(
     if symbol.is_none() && at.is_none() && !outline {
         // Only the views below need the declarations.
         if opts.all {
-            return Ok(Body::text(doc.text));
+            return Ok(Body::text(text));
         }
         // An explicit --page reads the whole file, numbered, page by page.
         if opts.page.is_some() {
-            return Ok(Body::text(numbered(&lines, 0, lines.len())));
+            return Ok(Body::text(numbered(text.lines(), 0)));
         }
-        if doc.text.chars().count() <= opts.budget {
-            return Ok(Body::text(doc.text));
+        if text.len() <= opts.budget || text.chars().nth(opts.budget).is_none() {
+            return Ok(Body::text(text));
         }
     }
+    let lines: Vec<_> = text.lines().collect();
     let places = places(&lines, extension);
     let declarations = declarations(&lines, &places, extension);
     if let Some(symbol) = symbol {
@@ -390,7 +412,10 @@ pub fn read(
             return Err(input(message));
         }
         let (first, end) = block(&lines, &places, &declarations, hits[0].0, extension);
-        return Ok(Body::text(numbered(&lines, first, end)));
+        return Ok(Body::text(numbered(
+            lines.iter().copied().take(end).skip(first),
+            first,
+        )));
     }
     if let Some(line) = at {
         if lines.is_empty() {
@@ -413,7 +438,10 @@ pub fn read(
                     crate::files::display(path)
                 ))
             })?;
-        return Ok(Body::text(numbered(&lines, first, end)));
+        return Ok(Body::text(numbered(
+            lines.iter().copied().take(end).skip(first),
+            first,
+        )));
     }
     let listing = declarations
         .iter()
@@ -425,13 +453,13 @@ pub fn read(
     if outline {
         return Ok(Body::text(match note {
             Some(note) if !listing.is_empty() => format!("{note}\n{listing}"),
-            Some(note) if filter.is_none() && !doc.text.trim().is_empty() => {
+            Some(note) if filter.is_none() && !text.trim().is_empty() => {
                 format!("0 declarations\n{note}")
             }
             _ => listing,
         }));
     }
-    let whole = numbered(&lines, 0, lines.len());
+    let whole = numbered(lines.iter().copied(), 0);
     let outline_limit = opts.budget / 3;
     let outline_text: String = listing.chars().take(outline_limit).collect();
     let outline_hint = if listing.chars().count() > outline_limit {

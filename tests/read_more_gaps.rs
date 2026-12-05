@@ -45,6 +45,77 @@ impl Sandbox {
 }
 
 #[test]
+fn read_only_text_and_ranges_keep_encoding_and_line_endings() {
+    let s = Sandbox::new();
+    let text = "alpha\r\nbeta\r\r\n\r\nthird\r\r\r\nomega\r";
+    let utf16 = |little| {
+        let bom = if little { [0xff, 0xfe] } else { [0xfe, 0xff] };
+        bom.into_iter()
+            .chain(text.encode_utf16().flat_map(|unit| {
+                if little {
+                    unit.to_le_bytes()
+                } else {
+                    unit.to_be_bytes()
+                }
+            }))
+            .collect::<Vec<_>>()
+    };
+    for bytes in [
+        text.as_bytes().to_vec(),
+        format!("\u{feff}{text}").into_bytes(),
+        utf16(true),
+        utf16(false),
+    ] {
+        fs::write(s.root.path().join("mixed.txt"), bytes).unwrap();
+        assert_eq!(
+            s.read(&["mixed.txt", "--all"]),
+            (
+                0,
+                "~27 chars\nalpha\nbeta\r\n\nthird\r\r\nomega\r\n".to_owned()
+            )
+        );
+        let (code, lines) = s.read(&["mixed.txt", "--lines", "2:9"]);
+        assert_eq!(
+            (code, lines.as_str()),
+            (0, "2: beta\n3: \n4: third\r\n5: omega\r\n")
+        );
+        let (code, tagged) = s.read(&["mixed.txt", "--lines", "2:5", "--tag"]);
+        assert_eq!(code, 0, "{tagged}");
+        assert!(
+            tagged.starts_with("tag: ") && tagged.ends_with(&lines),
+            "{tagged}"
+        );
+        let (code, json) = s.read(&["mixed.txt", "--lines", "4:5", "--json"]);
+        assert_eq!(code, 0, "{json}");
+        let json: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(json["output"], "4: third\r\n5: omega\r");
+    }
+    s.write("empty.txt", "");
+    assert_eq!(
+        s.read(&["empty.txt", "--lines", "1:1"]),
+        (0, "0 lines\n".to_owned())
+    );
+}
+
+#[test]
+fn line_range_checks_invalid_encoding_after_the_requested_lines() {
+    let s = Sandbox::new();
+    for (bytes, expected) in [
+        (&b"ok\n\xff"[..], "expected UTF-8 or BOM-marked UTF-16"),
+        (&[0xff, 0xfe, b'a', 0, b'\n', 0, 0, 0xd8], "invalid UTF-16"),
+        (
+            &[0xfe, 0xff, 0, b'a', 0, b'\n', 0],
+            "incomplete UTF-16 code unit",
+        ),
+    ] {
+        fs::write(s.root.path().join("bad.txt"), bytes).unwrap();
+        let (code, output) = s.read(&["bad.txt", "--lines", "1:1"]);
+        assert_eq!(code, 2, "{output}");
+        assert!(output.contains(expected), "{output}");
+    }
+}
+
+#[test]
 fn java_owners_do_not_depend_on_indentation() {
     let s = Sandbox::new();
     let text = "class Outer {
