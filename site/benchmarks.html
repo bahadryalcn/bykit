@@ -232,6 +232,24 @@
           </div>
         </header>
         <div id="benchmark-explorer" hidden>
+          <div class="overview-kpis" id="overview-kpis"></div>
+          <div class="overview-charts" id="overview-charts">
+            <section class="overview-chart-card" aria-labelledby="chart-tokens-title">
+              <div class="overview-chart-head">
+                <h3 id="chart-tokens-title">Median token savings vs. each tool</h3>
+                <p>Complete head-to-head workloads. Click a tool to filter the table.</p>
+              </div>
+              <div class="overview-bars" id="overview-token-bars"></div>
+            </section>
+            <section class="overview-chart-card" aria-labelledby="chart-speed-title">
+              <div class="overview-chart-head">
+                <h3 id="chart-speed-title">Median speed vs. each tool</h3>
+                <p>Wall-clock speedup (&gt;1× means Bykit is faster). Click a tool to filter.</p>
+              </div>
+              <div class="overview-bars" id="overview-speed-bars"></div>
+            </section>
+          </div>
+
           <div class="explorer-filters">
             <label for="tool-filter">Tool <select id="tool-filter"><option value="">All tools</option></select></label>
             <label for="workload-filter">Workload <select id="workload-filter"><option value="">All workloads</option></select></label>
@@ -249,6 +267,8 @@
             <label for="sort-results">Sort by
               <select id="sort-results">
                 <option value="workload">Workload order</option>
+                <option value="tokenSaving">Biggest token savings</option>
+                <option value="speedup">Biggest speedup</option>
                 <option value="tokens">Fewest tokens</option>
                 <option value="medianMs">Shortest median time</option>
                 <option value="p90Ms">Shortest p90 time</option>
@@ -258,8 +278,8 @@
             <button class="surface-button" type="button" id="reset-results">Reset</button>
           </div>
 
-          <details class="comparison-panel" open>
-            <summary>Chart a workload</summary>
+          <details class="comparison-panel">
+            <summary>Chart a single workload</summary>
             <div class="comparison-controls">
               <label for="chart-workload">Workload and scale <select id="chart-workload"></select></label>
               <label for="chart-metric">Metric
@@ -277,12 +297,30 @@
           </details>
 
           <div class="table-title">
-            <h3 id="all-results-title">Result matrix</h3>
+            <div class="table-title-left">
+              <h3 id="all-results-title">Result matrix</h3>
+              <div class="view-toggle" role="group" aria-label="Matrix view mode">
+                <button class="surface-button" type="button" id="view-compare" aria-pressed="true">Side-by-side</button>
+                <button class="surface-button" type="button" id="view-raw" aria-pressed="false">All raw rows</button>
+              </div>
+            </div>
             <p id="results-count" role="status"></p>
           </div>
           <p class="bench-scroll-hint" id="table-instructions">Scroll the table to see every metric.</p>
           <div class="bench-scroll matrix-scroll" id="matrix-scroll" tabindex="0" role="region" aria-labelledby="all-results-title" aria-describedby="table-instructions matrix-note">
-            <table class="bench-table matrix-table">
+            <table class="bench-table compare-table" id="compare-table">
+              <caption class="sr-only">Side-by-side comparison of Bykit and rival tools on each workload</caption>
+              <thead>
+                <tr>
+                  <th scope="col">Workload</th>
+                  <th scope="col">Bykit</th>
+                  <th scope="col">Compared tool</th>
+                  <th scope="col">Result (Bykit vs. tool)</th>
+                </tr>
+              </thead>
+              <tbody id="compare-rows"></tbody>
+            </table>
+            <table class="bench-table matrix-table" id="raw-table" hidden>
               <caption class="sr-only">Runtime, token count, coverage and status by tool and workload</caption>
               <thead>
                 <tr>
