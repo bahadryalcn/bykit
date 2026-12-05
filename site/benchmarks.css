@@ -424,6 +424,33 @@
   overflow-wrap: break-word;
 }
 .bench-page .matrix-table tbody tr:hover { background: var(--hover); }
+.bench-page .matrix-table tbody tr.group-start > :is(th, td) {
+  border-block-start: 2px solid var(--strong-line);
+}
+.bench-page .matrix-table tbody tr.is-bykit {
+  background: color-mix(in oklch, var(--bench-highlight) 6%, var(--bench-panel));
+}
+.bench-page .matrix-table tbody tr.is-bykit:hover {
+  background: color-mix(in oklch, var(--bench-highlight) 10%, var(--bench-panel));
+}
+.bench-page .matrix-table tbody tr.is-bykit > th:first-child {
+  box-shadow: inset 3px 0 0 var(--bench-highlight);
+}
+.bench-page .matrix-table .same-group-workload {
+  color: var(--faint);
+  font-weight: 450;
+  font-size: 0.78rem;
+}
+.bench-page .matrix-table .delta-badge {
+  display: block;
+  margin-block-start: 0.22rem;
+  font-size: 0.72rem;
+  font-weight: 560;
+  white-space: nowrap;
+}
+.bench-page .matrix-table .delta-worse { color: var(--bench-bad); }
+.bench-page .matrix-table .delta-better { color: var(--bench-good); }
+.bench-page .matrix-table .delta-neutral { color: var(--muted); }
 .bench-page .matrix-table thead th:nth-child(1) { inline-size: 22%; }
 .bench-page .matrix-table thead th:nth-child(2) { inline-size: 8.5%; }
 .bench-page .matrix-table thead th:nth-child(3) { inline-size: 19.5%; }

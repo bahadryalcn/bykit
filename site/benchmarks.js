@@ -185,9 +185,33 @@ function groupBy(rows, key) {
   return groups;
 }
 
+const suitePriority = new Map([
+  ["Agent tools", 0],
+  ["Playwright CLI (Windows)", 1],
+  ["Specialized CLI tools (Windows)", 2],
+  ["tokf (WSL2)", 3],
+  ["Usual tools", 4],
+]);
+
 function sortByMetric(rows, key) {
   const ordered = [...rows];
-  if (key === "workload") return ordered;
+  if (key === "workload") {
+    const byGroup = groupBy(ordered, sameRunKey);
+    const groupRank = (groupRows) => {
+      const hasComparableTokens = groupRows.some((r) => r.tool === "bykit" && r.status === "complete" && validNumber(r.tokens))
+        && groupRows.some((r) => r.tool !== "bykit" && validNumber(r.tokens));
+      const allReported = groupRows.every((r) => r.status === "reported");
+      const tier = allReported ? 2 : hasComparableTokens ? 0 : 1;
+      const suite = suitePriority.get(groupRows[0].suite) ?? 9;
+      return tier * 100 + suite;
+    };
+    const sortedGroups = [...byGroup.values()].sort((a, b) => groupRank(a) - groupRank(b));
+    const statusRank = (r) => (r.status === "complete" ? 0 : r.status === "partial" ? 1 : 2);
+    return sortedGroups.flatMap((groupRows) => [
+      ...groupRows.filter((r) => r.tool === "bykit").sort((a, b) => statusRank(a) - statusRank(b)),
+      ...groupRows.filter((r) => r.tool !== "bykit").sort((a, b) => statusRank(a) - statusRank(b)),
+    ]);
+  }
   const direction = key === "coverage" ? -1 : 1;
   return ordered.sort((left, right) => {
     const leftValue = left[key];
@@ -359,15 +383,61 @@ function createDataExplorer(data) {
     renderChart();
   }
 
-  function renderRow(row) {
+  const bykitBaselines = new Map();
+  for (const [key, groupRows] of groupBy(data.rows, sameRunKey)) {
+    const completeBykit = groupRows.filter((r) => r.tool === "bykit" && r.status === "complete");
+    const chosen = completeBykit.sort((a, b) => (a.tokens ?? Infinity) - (b.tokens ?? Infinity))[0]
+      ?? groupRows.find((r) => r.tool === "bykit");
+    if (chosen) bykitBaselines.set(key, chosen);
+  }
+
+  function makeDelta(row, metric) {
+    if (row.tool === "bykit") return null;
+    const base = bykitBaselines.get(sameRunKey(row));
+    if (!base || !validNumber(base[metric]) || !validNumber(row[metric]) || base[metric] <= 0 || row[metric] <= 0) return null;
+    const ratio = row[metric] / base[metric];
+    if (Math.abs(ratio - 1) < 0.04) {
+      return element("span", "same as Bykit", "delta-badge delta-neutral");
+    }
+    if (ratio > 1) {
+      const label = metric === "tokens"
+        ? `${decimal.format(ratio)}× more`
+        : `${decimal.format(ratio)}× slower`;
+      return element("span", label, "delta-badge delta-worse");
+    }
+    const inv = base[metric] / row[metric];
+    const label = metric === "tokens"
+      ? `${decimal.format(inv)}× fewer`
+      : `${decimal.format(inv)}× faster`;
+    return element("span", label, "delta-badge delta-better");
+  }
+
+  function renderRow(row, index, pageRows) {
     const line = document.createElement("tr");
-    const nameCell = withDetail("th", row.workload, row.suite, "workload-name");
+    const groupKey = sameRunKey(row);
+    const prevKey = index > 0 ? sameRunKey(pageRows[index - 1]) : null;
+    const isGrouped = filters.sort.value === "workload";
+    const isGroupStart = isGrouped && index > 0 && groupKey !== prevKey;
+    const isSameGroup = isGrouped && index > 0 && groupKey === prevKey;
+    if (isGroupStart) line.classList.add("group-start");
+    if (row.tool === "bykit") line.classList.add("is-bykit");
+
+    const nameCell = isSameGroup
+      ? element("th", "Same workload", "workload-name same-group-workload")
+      : withDetail("th", row.workload, row.suite, "workload-name");
     nameCell.scope = "row";
     const source = tools.get(row.tool);
     const toolNameClass = row.tool === "bykit" ? "tool-name bykit-tool" : "tool-name";
     const tool = withDetail("td", toolLabel(row.tool), [source?.version, row.variant].filter(Boolean).join(" · "), toolNameClass);
     const outputDetail = validNumber(row.outputTokens) ? `${integer.format(row.outputTokens)} output` : "";
     const tokenCell = withDetail("td", metricValue(row.tokens, "tokens"), outputDetail);
+    const tokenDelta = makeDelta(row, "tokens");
+    if (tokenDelta) tokenCell.append(tokenDelta);
+
+    const medianCell = element("td", metricValue(row.medianMs, "medianMs"));
+    const medianDelta = makeDelta(row, "medianMs");
+    if (medianDelta) medianCell.append(medianDelta);
+
     const coverage = withDetail("td", metricValue(row.coverage, "coverage"), row.coverageLabel);
     const status = element("span", statusLabels[row.status] ?? statusLabels.unavailable, "row-status");
     status.dataset.status = row.status;
@@ -384,7 +454,7 @@ function createDataExplorer(data) {
     }
 
     line.append(nameCell, element("td", scaleLabels[row.scale] ?? row.scale), tool, tokenCell,
-      element("td", metricValue(row.medianMs, "medianMs")), element("td", metricValue(row.p90Ms, "p90Ms")), coverage, statusCell);
+      medianCell, element("td", metricValue(row.p90Ms, "p90Ms")), coverage, statusCell);
     return line;
   }
 
@@ -393,7 +463,8 @@ function createDataExplorer(data) {
     const pages = Math.max(1, Math.ceil(count / pageSize));
     const start = (currentPage - 1) * pageSize;
     const end = Math.min(count, currentPage * pageSize);
-    tableBody.replaceChildren(...matching.slice(start, end).map(renderRow));
+    const pageRows = matching.slice(start, end);
+    tableBody.replaceChildren(...pageRows.map((row, idx) => renderRow(row, idx, pageRows)));
     tableWrapper.hidden = count === 0;
     matrixEmpty.hidden = count > 0;
     const resultLabel = `${integer.format(count)} ${count === 1 ? "result" : "results"}`;
