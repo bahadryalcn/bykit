@@ -12,6 +12,7 @@ A CLI with short, exact output for coding agents. Examples and all options: `byk
 | Search code | `bykit find PATTERN src --glob '!*.test.*'` (`-C 3`, `--files`, `--count`) |
 | Find an exact declaration | `bykit symbol NAME src --body` |
 | Run several read queries together | `bykit batch --file plan.json --json` |
+| Trace direct imports and importers | `bykit deps FILE [ROOT]` (TS/JS, Rust, Python, Go) |
 | Read a large file | `bykit read FILE --outline` (`--match PAT`, also accepts a directory), then `--symbol NAME`, `--at LINE` or `--lines 40:90` |
 | Replace text everywhere | `bykit replace OLD NEW src` (preview), then add `--apply` |
 | Replace text like `--name` | Options first, then `--`: `bykit replace --apply -- --old --new src` |

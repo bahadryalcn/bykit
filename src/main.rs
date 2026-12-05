@@ -6,6 +6,7 @@ mod config;
 mod data;
 mod data_toml;
 mod data_yaml;
+mod deps;
 mod diff;
 mod files;
 mod hook;
@@ -403,6 +404,14 @@ enum Command {
         #[arg(long)]
         body: bool,
     },
+    /// List direct file imports and importers
+    Deps {
+        /// Source file to inspect
+        file: PathBuf,
+        /// Directory to scan for importers
+        #[arg(default_value = ".")]
+        root: PathBuf,
+    },
     /// Locate diagnostics in saved log files
     Log {
         /// Explicit log files or directories containing .log files
@@ -729,6 +738,7 @@ impl Command {
             Self::Replace { .. } => "replace",
             Self::Find(..) => "find",
             Self::Symbol { .. } => "symbol",
+            Self::Deps { .. } => "deps",
             Self::Log { .. } => "log",
             Self::Read { .. } => "read",
             Self::Init { .. } => "init",
@@ -1114,6 +1124,7 @@ fn run(
         Command::Symbol { name, paths, body } => {
             read::symbol(paths, name, *body, (!cli.all).then(scan_deadline))
         }
+        Command::Deps { file, root } => deps::run(file, root),
         Command::Log { paths, r#match } => {
             process::log_evidence(paths, r#match.as_deref(), cli.all)
         }

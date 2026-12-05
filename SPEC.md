@@ -399,6 +399,22 @@ diagnostic rules as `run`. `--match` filters the diagnostic excerpts, so use
 hits reports explicitly that it stopped. The original log and the command
 that created it are unaffected by inspection.
 
+### `bykit deps FILE [ROOT]`
+
+List direct file imports and importers for a TypeScript, JavaScript, Rust, Python
+or Go source file. Scan ROOT (default `.`) for importers, respecting ignore
+files. Output sorted, unique paths in `imports (N)` and `imported by (M)`
+sections. A separate `unresolved` section lists local references that could
+not be resolved. JavaScript resolves relative paths and index files. Rust
+resolves module declarations and `crate::`, `self::` and `super::` paths.
+Python resolves relative imports and modules under ROOT. Go resolves packages
+in the importing file's Go module and lists their non-test Go files. Resolution
+is static and does not run a build or load third-party packages.
+
+Paths use forward slashes and are relative to the working directory when
+possible. Missing FILE exits 2. Global `--json`, `--budget`, `--page` and
+`--all` use the standard output format and paging.
+
 ### `bykit read <path> [--lines A:B | --symbol NAME | --at LINE | --outline]`
 - default: whole file if within budget, otherwise the outline plus first lines; the
   footer gives the total page count (`outline + first lines · 7 pages · full text: --page 1`).
