@@ -32,7 +32,7 @@
             "name": "Bykit",
             "applicationCategory": "DeveloperApplication",
             "operatingSystem": "Windows, macOS, Linux",
-            "softwareVersion": "0.3.5",
+            "softwareVersion": "0.4.0",
             "license": "https://opensource.org/licenses/MIT",
             "url": "https://bykit.bycoda.codes/",
             "downloadUrl": "https://github.com/bahadryalcn/bykit/releases/latest",
@@ -126,7 +126,7 @@
         <div class="terminal" data-demo aria-label="Bykit command examples">
           <div class="terminal-bar">
             <span class="terminal-name"><span aria-hidden="true">&gt;_</span> See what the agent gets</span>
-            <span class="terminal-path">Bykit 0.3.5</span>
+            <span class="terminal-path">Bykit 0.4.0</span>
           </div>
           <div class="tabs" role="tablist" aria-label="Command examples" hidden>
             <button id="tab-test" type="button" role="tab" aria-controls="example-test" aria-selected="true">Diagnose a test</button>
@@ -186,13 +186,13 @@ Error: Test timed out…
         <div class="workflow-list">
           <article class="workflow">
             <h3>Find where to work</h3>
-            <p>Search with ignore rules, locate a project symbol in one call, or read an outline or exact line range.</p>
-            <code>find · read · symbol</code>
+            <p>Map an unfamiliar repo in one call, trace direct imports, search with ignore rules, or read a project symbol or line range.</p>
+            <code>map · deps · find · read · symbol</code>
           </article>
           <article class="workflow">
             <h3>Change code precisely</h3>
-            <p>Apply exact patches across files, preview bulk replacements and scope diff review to one file.</p>
-            <code>edit · replace · diff</code>
+            <p>Apply exact patches across files, preview bulk replacements, review file-scoped diffs and check compact Git history or blame.</p>
+            <code>edit · replace · diff · history</code>
           </article>
           <article class="workflow">
             <h3>See what failed</h3>
@@ -200,14 +200,19 @@ Error: Test timed out…
             <code>run · check · log</code>
           </article>
           <article class="workflow">
-            <h3>Inspect structured data</h3>
-            <p>Read and edit JSON, YAML or TOML keys. Inspect SQLite, CSV or JSONL with read-only queries.</p>
-            <code>json · sql</code>
+            <h3>Inspect data &amp; secrets safely</h3>
+            <p>Read and edit JSON, YAML or TOML keys, query SQLite/CSV/JSONL read-only, and audit <code>.env</code> files without printing values.</p>
+            <code>json · sql · env</code>
           </article>
           <article class="workflow">
-            <h3>Verify the running app</h3>
-            <p>Wait for the dev server, collect accessibility, console, network and PNG evidence in one call, or capture theme variants.</p>
-            <code>wait · page --evidence · shot</code>
+            <h3>Verify the running app &amp; API</h3>
+            <p>Wait for the dev server, probe local loopback HTTP APIs with automatic redaction, and capture browser evidence or theme PNGs in one call.</p>
+            <code>wait · http · page --evidence · shot</code>
+          </article>
+          <article class="workflow">
+            <h3>Batch reads &amp; MCP integration</h3>
+            <p>Run multiple read-only queries in one process with <code>batch</code>, or expose Bykit’s core tools over stdio MCP with zero extra dependencies.</p>
+            <code>batch · mcp</code>
           </article>
         </div>
       </section>

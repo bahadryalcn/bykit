@@ -10,12 +10,13 @@ Start with the failed test and a path to its full log. Read one function, patch 
 
 | Job | What Bykit gives you | Example |
 | --- | --- | --- |
-| Find and read code | Paged search with file and line numbers, source outlines, and reads by symbol or line range. | `bykit symbol registerRoutes src --body` |
+| Map and find code | Compact repo maps (`map`), direct import graphs (`deps`), paged search, outlines, and project-wide symbol or line reads. | `bykit symbol registerRoutes src --body` |
 | Change several files | Exact, prevalidated patches that preserve encoding and line endings. Preview a bulk replacement before applying it. | `bykit edit --file change.patch` |
-| Review changes | Changed-file summary, then a patch scoped to the file you are reviewing. | `bykit diff --file src/router.ts` |
-| Diagnose tests and builds | Failure-focused output, the command exit status, and the saved full log. Run named project checks with `bykit check`. | `bykit run -- npm test` |
-| Inspect config and data | Edit one JSON, YAML or TOML key, find missing locale keys, or query SQLite in read-only mode. | `bykit json app.yaml --set server.port=5173` |
-| Verify a local app | Wait for readiness, inspect accessibility and console errors, and capture several viewport and theme variants in one command. | `bykit shot http://127.0.0.1:5173 --size 1280x900,390x844 --theme light,dark --out app.png` |
+| Review changes & history | Changed-file summaries, file-scoped diffs, compact Git history (`--follow`, `--lines`) and grouped blame. | `bykit history src/router.ts --blame` |
+| Diagnose tests and logs | Failure-focused output, saved full logs, fast SIMD log scanning (`bykit log`), and named project checks. | `bykit run -- npm test` |
+| Inspect config, data & `.env` | Edit JSON, YAML or TOML keys, query SQLite/CSV/JSONL read-only, and audit `.env` files without printing secret values. | `bykit env .env --compare .env.example` |
+| Verify a local app & API | Wait for readiness, probe local loopback HTTP APIs (`bykit http`), capture browser evidence (`page --evidence`) and theme PNGs. | `bykit http POST :5173/api/items --json-body '{"name":"a"}'` |
+| Batch reads & MCP | Run multiple read-only queries in one process (`batch`) or serve core tools over stdio MCP (`bykit mcp`). | `bykit mcp` |
 
 Try a test command you already use. If the summary needs more context, use the printed `log:` path with `bykit find` or `bykit read --lines`. Use `bykit log LOG` to list diagnostic line numbers in a saved log. A running app can be inspected in a named browser session. Replace `@e1` with the button reference from your snapshot.
 

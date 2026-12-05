@@ -8,20 +8,26 @@ Bykit replaces the throwaway Python, Node.js, and shell scripts that coding agen
 
 Bykit is **bundled by default in [Bycoda](https://bycoda.codes/en/)** and also runs standalone with Claude Code, OpenAI Codex, Cursor, OpenCode, and any terminal-capable coding agent.
 
-## Core Commands
+## Core Commands (Bykit 0.4.0)
 
+- `bykit map [DIR] [--depth N]`: Single-call compact repository overview (languages, manifests, entrypoints, folded directory tree).
+- `bykit deps FILE [ROOT]`: 1st-degree incoming and outgoing import graph for TypeScript/JavaScript, Rust, Python, and Go.
 - `bykit find PATTERN PATHS`: Ignore-aware regex search with paging, counts, and context lines.
 - `bykit read FILE [--outline | --symbol NAME | --at LINE | --lines A:B]`: Source outlines (files or directories with `--match`), single declarations, line-enclosing declarations, and fast line ranges.
 - `bykit symbol NAME PATH [--body]`: Project-wide declaration lookup and body extraction in one call.
 - `bykit edit` / `bykit replace`: Exact, prevalidated multi-file patches and previewable bulk replacements that preserve UTF-8/UTF-16 BOM and LF/CRLF line endings with atomic rollback.
-- `bykit diff [--file PATH] [--base REV]`: Compact changed-file overview and file-scoped unified diffs.
+- `bykit diff [--file PATH] [--base REV]` / `bykit history PATH [--lines A:B] [--blame]`: Compact changed-file overviews, file-scoped diffs, Git commit history, and grouped blame.
 - `bykit run -- CMD` / `bykit check NAME`: Failure-focused summaries for pytest, cargo test, Vitest, jest, tsc, ESLint, go test, npm, Docker, GitHub Actions logs, and unknown runners while saving the full log on disk.
 - `bykit log PATH [--match REGEX]`: Fast diagnostic extraction from saved logs (byte-level ANSI stripping and SIMD prefiltering) with physical line numbers.
 - `bykit json FILE [QUERY] [--set | --delete | --expect | --set-each | --missing-in | --unused-in]`: Structured reads, comment-preserving YAML/TOML edits, optimistic `--expect` checks, and locale auditing.
 - `bykit sql FILE [QUERY]`: Read-only SQL over SQLite databases, `.csv`, `.jsonl`, and `.ndjson` files.
+- `bykit env [FILE] [--compare OTHER]`: Secret-safe `.env` audit showing key status, missing/extra keys, and format warnings without ever printing values.
+- `bykit http [METHOD] URL [--json-body JSON] [--header KEY:VALUE]`: Loopback-only (`127.0.0.1`/`localhost`/`[::1]`) HTTP API probe with automatic secret, header, and JWT redaction.
 - `bykit page URL [--a11y | --a11y-changes | --console | --network | --evidence PNG | --axe FILE]`: Live browser inspection, persistent sessions with `@e1` element refs, password/token redaction, and single-call verification evidence.
 - `bykit shot URL --out FILE [--size ...] [--theme ...]`: Multi-viewport and light/dark screenshots, PNG diffing, and cropping.
 - `bykit port PORT [--kill]` / `bykit serve DIR` / `bykit wait TARGET`: Local dev-server lifecycle helpers.
+- `bykit batch [--file PLAN.json]`: Single-process multi-query read runner (`read`, `symbol`, `json`, `find`) for JSON arrays or JSONL.
+- `bykit mcp`: Zero-dependency stdio MCP server exposing Bykit's core read/search/data/git tools with typed JSON schemas.
 - `bykit init --skill` / `bykit hook install` / `bykit stats`: Project skill setup, optional Claude Code shell hook, and local usage statistics.
 
 ## Verified Benchmark Highlights (Windows 11 x64, tiktoken o200k_base)
