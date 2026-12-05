@@ -402,6 +402,19 @@
 .bench-page progress::-moz-progress-bar { background: currentColor; border-radius: 999px; }
 .bench-page [data-tool="bykit"] progress { color: var(--bench-highlight); }
 
+.bench-page .platform-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.45rem;
+  margin-block-end: 1rem;
+}
+.bench-page .platform-tabs .surface-button {
+  min-block-size: 2.35rem;
+  padding: 0.36rem 0.9rem;
+  border-radius: 999px;
+  font-size: 0.82rem;
+}
+
 .bench-page .overview-kpis {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
@@ -506,7 +519,20 @@
 
 @media (width <= 58rem) {
   .bench-page .overview-charts { grid-template-columns: minmax(0, 1fr); }
-  .bench-page .overview-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .bench-page .platform-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.45rem;
+  margin-block-end: 1rem;
+}
+.bench-page .platform-tabs .surface-button {
+  min-block-size: 2.35rem;
+  padding: 0.36rem 0.9rem;
+  border-radius: 999px;
+  font-size: 0.82rem;
+}
+
+.bench-page .overview-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 
 .bench-page .table-title-left {

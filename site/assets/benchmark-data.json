@@ -1,6 +1,6 @@
 {
   "title": "Bykit benchmark matrix",
-  "environment": "Windows 11 x64 and separate WSL2 Ubuntu 26.04 runs",
+  "environment": "Windows 11 x64, macOS 27.0.1 (Apple M5 Pro), and Linux (Ubuntu 26.04)",
   "measuredAt": "2026-12-05",
   "tools": [
     {
@@ -139,7 +139,8 @@
       "coverage": null,
       "coverageLabel": null,
       "status": "reported",
-      "note": "Process startup only"
+      "note": "Process startup only",
+      "platform": "windows"
     },
     {
       "suite": "Usual tools",
@@ -155,7 +156,8 @@
       "coverage": null,
       "coverageLabel": null,
       "status": "reported",
-      "note": "Process startup only"
+      "note": "Process startup only",
+      "platform": "windows"
     },
     {
       "suite": "Usual tools",
@@ -171,7 +173,8 @@
       "coverage": null,
       "coverageLabel": null,
       "status": "reported",
-      "note": "Process startup only"
+      "note": "Process startup only",
+      "platform": "windows"
     },
     {
       "suite": "Usual tools",
@@ -187,7 +190,8 @@
       "coverage": null,
       "coverageLabel": null,
       "status": "reported",
-      "note": "Process startup only"
+      "note": "Process startup only",
+      "platform": "windows"
     },
     {
       "suite": "Usual tools",
@@ -203,7 +207,8 @@
       "coverage": null,
       "coverageLabel": null,
       "status": "reported",
-      "note": "Process startup only"
+      "note": "Process startup only",
+      "platform": "windows"
     },
     {
       "suite": "Usual tools",
@@ -219,7 +224,8 @@
       "coverage": null,
       "coverageLabel": null,
       "status": "reported",
-      "note": "Process startup only"
+      "note": "Process startup only",
+      "platform": "windows"
     },
     {
       "suite": "Usual tools",
@@ -235,7 +241,8 @@
       "coverage": null,
       "coverageLabel": null,
       "status": "reported",
-      "note": "Process startup only"
+      "note": "Process startup only",
+      "platform": "windows"
     },
     {
       "suite": "Usual tools",
@@ -251,7 +258,8 @@
       "coverage": 100.0,
       "coverageLabel": "8/8",
       "status": "complete",
-      "note": null
+      "note": null,
+      "platform": "windows"
     },
     {
       "suite": "Usual tools",
@@ -267,7 +275,8 @@
       "coverage": 100.0,
       "coverageLabel": "8/8",
       "status": "complete",
-      "note": null
+      "note": null,
+      "platform": "windows"
     },
     {
       "suite": "Usual tools",
@@ -283,7 +292,8 @@
       "coverage": 87.5,
       "coverageLabel": "7/8 (1 EOL damage)",
       "status": "partial",
-      "note": null
+      "note": null,
+      "platform": "windows"
     },
     {
       "suite": "Usual tools",
@@ -299,7 +309,8 @@
       "coverage": 87.5,
       "coverageLabel": "7/8",
       "status": "partial",
-      "note": "throws on the CRLF task: its LF old text is not found, so nothing is written"
+      "note": "throws on the CRLF task: its LF old text is not found, so nothing is written",
+      "platform": "windows"
     },
     {
       "suite": "Usual tools",
@@ -315,7 +326,8 @@
       "coverage": 87.5,
       "coverageLabel": "7/8",
       "status": "partial",
-      "note": "runs inside the agent: no process, so no wall time; tokens simulated; the exact-match simulator misses the CRLF task, the real tool may normalise it"
+      "note": "runs inside the agent: no process, so no wall time; tokens simulated; the exact-match simulator misses the CRLF task, the real tool may normalise it",
+      "platform": "windows"
     },
     {
       "suite": "Usual tools",
@@ -331,7 +343,8 @@
       "coverage": 100.0,
       "coverageLabel": "100% (no damage)",
       "status": "complete",
-      "note": null
+      "note": null,
+      "platform": "windows"
     },
     {
       "suite": "Usual tools",
@@ -347,7 +360,8 @@
       "coverage": null,
       "coverageLabel": "values ok; damage: 7/7 comments lost, 14/26 other lines changed, line endings changed",
       "status": "partial",
-      "note": null
+      "note": null,
+      "platform": "windows"
     },
     {
       "suite": "Usual tools",
@@ -363,7 +377,8 @@
       "coverage": 100.0,
       "coverageLabel": "100% (no damage)",
       "status": "complete",
-      "note": null
+      "note": null,
+      "platform": "windows"
     },
     {
       "suite": "Usual tools",
@@ -379,7 +394,8 @@
       "coverage": 100.0,
       "coverageLabel": "100% (no damage)",
       "status": "complete",
-      "note": null
+      "note": null,
+      "platform": "windows"
     },
     {
       "suite": "Usual tools",
@@ -395,7 +411,8 @@
       "coverage": null,
       "coverageLabel": "values ok; damage: 7/7 comments lost, 13/22 other lines changed",
       "status": "partial",
-      "note": null
+      "note": null,
+      "platform": "windows"
     },
     {
       "suite": "Usual tools",
@@ -411,7 +428,8 @@
       "coverage": 100.0,
       "coverageLabel": "100% (no damage)",
       "status": "complete",
-      "note": null
+      "note": null,
+      "platform": "windows"
     },
     {
       "suite": "Usual tools",
@@ -427,7 +445,8 @@
       "coverage": 100.0,
       "coverageLabel": "100% (no damage)",
       "status": "complete",
-      "note": null
+      "note": null,
+      "platform": "windows"
     },
     {
       "suite": "Usual tools",
@@ -443,7 +462,8 @@
       "coverage": 76.0,
       "coverageLabel": "76%",
       "status": "partial",
-      "note": null
+      "note": null,
+      "platform": "windows"
     },
     {
       "suite": "Usual tools",
@@ -459,7 +479,8 @@
       "coverage": 100.0,
       "coverageLabel": "100%",
       "status": "complete",
-      "note": null
+      "note": null,
+      "platform": "windows"
     },
     {
       "suite": "Usual tools",
@@ -475,7 +496,8 @@
       "coverage": 100.0,
       "coverageLabel": "100%",
       "status": "complete",
-      "note": null
+      "note": null,
+      "platform": "windows"
     },
     {
       "suite": "Usual tools",
@@ -491,7 +513,8 @@
       "coverage": 100.0,
       "coverageLabel": "100%",
       "status": "complete",
-      "note": null
+      "note": null,
+      "platform": "windows"
     },
     {
       "suite": "Usual tools",
@@ -507,7 +530,8 @@
       "coverage": 100.0,
       "coverageLabel": "100%",
       "status": "complete",
-      "note": "grep does not read .gitignore, so it also prints the node_modules hits"
+      "note": "grep does not read .gitignore, so it also prints the node_modules hits",
+      "platform": "windows"
     },
     {
       "suite": "Usual tools",
@@ -523,7 +547,8 @@
       "coverage": 100.0,
       "coverageLabel": "100%",
       "status": "complete",
-      "note": "searches what bykit, rg and git grep search"
+      "note": "searches what bykit, rg and git grep search",
+      "platform": "windows"
     },
     {
       "suite": "Usual tools",
@@ -539,7 +564,8 @@
       "coverage": 100.0,
       "coverageLabel": "100%",
       "status": "complete",
-      "note": "first page only when the outline overflows the budget"
+      "note": "first page only when the outline overflows the budget",
+      "platform": "windows"
     },
     {
       "suite": "Usual tools",
@@ -555,7 +581,8 @@
       "coverage": 100.0,
       "coverageLabel": "100%",
       "status": "complete",
-      "note": null
+      "note": null,
+      "platform": "windows"
     },
     {
       "suite": "Usual tools",
@@ -571,7 +598,8 @@
       "coverage": 100.0,
       "coverageLabel": "100%",
       "status": "complete",
-      "note": null
+      "note": null,
+      "platform": "windows"
     },
     {
       "suite": "Usual tools",
@@ -587,7 +615,8 @@
       "coverage": 100.0,
       "coverageLabel": "100%",
       "status": "complete",
-      "note": null
+      "note": null,
+      "platform": "windows"
     },
     {
       "suite": "Usual tools",
@@ -603,7 +632,8 @@
       "coverage": 100.0,
       "coverageLabel": "100%",
       "status": "complete",
-      "note": null
+      "note": null,
+      "platform": "windows"
     },
     {
       "suite": "Usual tools",
@@ -619,7 +649,8 @@
       "coverage": 100.0,
       "coverageLabel": "100%",
       "status": "complete",
-      "note": null
+      "note": null,
+      "platform": "windows"
     },
     {
       "suite": "Usual tools",
@@ -635,7 +666,8 @@
       "coverage": 100.0,
       "coverageLabel": "100%",
       "status": "complete",
-      "note": "the agent guesses a 40-line window after seeing the grep line"
+      "note": "the agent guesses a 40-line window after seeing the grep line",
+      "platform": "windows"
     },
     {
       "suite": "Usual tools",
@@ -651,7 +683,8 @@
       "coverage": 100.0,
       "coverageLabel": "100%",
       "status": "complete",
-      "note": null
+      "note": null,
+      "platform": "windows"
     },
     {
       "suite": "Usual tools",
@@ -667,7 +700,8 @@
       "coverage": 100.0,
       "coverageLabel": "100%",
       "status": "complete",
-      "note": null
+      "note": null,
+      "platform": "windows"
     },
     {
       "suite": "Usual tools",
@@ -683,7 +717,8 @@
       "coverage": 100.0,
       "coverageLabel": "100%",
       "status": "complete",
-      "note": null
+      "note": null,
+      "platform": "windows"
     },
     {
       "suite": "Usual tools",
@@ -699,7 +734,8 @@
       "coverage": 100.0,
       "coverageLabel": "100%",
       "status": "complete",
-      "note": null
+      "note": null,
+      "platform": "windows"
     },
     {
       "suite": "Usual tools",
@@ -715,7 +751,8 @@
       "coverage": 100.0,
       "coverageLabel": "100%",
       "status": "complete",
-      "note": null
+      "note": null,
+      "platform": "windows"
     },
     {
       "suite": "Usual tools",
@@ -731,7 +768,8 @@
       "coverage": 100.0,
       "coverageLabel": "100%",
       "status": "complete",
-      "note": null
+      "note": null,
+      "platform": "windows"
     },
     {
       "suite": "Usual tools",
@@ -747,7 +785,8 @@
       "coverage": 100.0,
       "coverageLabel": "100%",
       "status": "complete",
-      "note": null
+      "note": null,
+      "platform": "windows"
     },
     {
       "suite": "Usual tools",
@@ -763,7 +802,8 @@
       "coverage": 100.0,
       "coverageLabel": "100%",
       "status": "complete",
-      "note": null
+      "note": null,
+      "platform": "windows"
     },
     {
       "suite": "Usual tools",
@@ -779,7 +819,8 @@
       "coverage": 100.0,
       "coverageLabel": "100%",
       "status": "complete",
-      "note": null
+      "note": null,
+      "platform": "windows"
     },
     {
       "suite": "Usual tools",
@@ -795,7 +836,8 @@
       "coverage": 100.0,
       "coverageLabel": "8/8 files",
       "status": "complete",
-      "note": null
+      "note": null,
+      "platform": "windows"
     },
     {
       "suite": "Usual tools",
@@ -811,7 +853,8 @@
       "coverage": 100.0,
       "coverageLabel": "8/8 files",
       "status": "complete",
-      "note": null
+      "note": null,
+      "platform": "windows"
     },
     {
       "suite": "Usual tools",
@@ -827,7 +870,8 @@
       "coverage": 100.0,
       "coverageLabel": "8/8 files",
       "status": "complete",
-      "note": null
+      "note": null,
+      "platform": "windows"
     },
     {
       "suite": "Usual tools",
@@ -843,7 +887,8 @@
       "coverage": 100.0,
       "coverageLabel": "100%",
       "status": "complete",
-      "note": null
+      "note": null,
+      "platform": "windows"
     },
     {
       "suite": "Usual tools",
@@ -859,7 +904,8 @@
       "coverage": 100.0,
       "coverageLabel": "100%",
       "status": "complete",
-      "note": null
+      "note": null,
+      "platform": "windows"
     },
     {
       "suite": "Usual tools",
@@ -875,7 +921,8 @@
       "coverage": 100.0,
       "coverageLabel": "100%",
       "status": "complete",
-      "note": null
+      "note": null,
+      "platform": "windows"
     },
     {
       "suite": "Usual tools",
@@ -891,7 +938,8 @@
       "coverage": 100.0,
       "coverageLabel": "100%",
       "status": "complete",
-      "note": null
+      "note": null,
+      "platform": "windows"
     },
     {
       "suite": "Usual tools",
@@ -907,7 +955,8 @@
       "coverage": 100.0,
       "coverageLabel": "100%",
       "status": "complete",
-      "note": null
+      "note": null,
+      "platform": "windows"
     },
     {
       "suite": "Usual tools",
@@ -923,7 +972,8 @@
       "coverage": 100.0,
       "coverageLabel": "100%",
       "status": "complete",
-      "note": null
+      "note": null,
+      "platform": "windows"
     },
     {
       "suite": "Usual tools",
@@ -939,7 +989,8 @@
       "coverage": 100,
       "coverageLabel": "all files identical",
       "status": "complete",
-      "note": null
+      "note": null,
+      "platform": "windows"
     },
     {
       "suite": "Usual tools",
@@ -955,7 +1006,8 @@
       "coverage": 100,
       "coverageLabel": "all files identical",
       "status": "complete",
-      "note": null
+      "note": null,
+      "platform": "windows"
     },
     {
       "suite": "Usual tools",
@@ -971,7 +1023,8 @@
       "coverage": 100,
       "coverageLabel": "all files identical",
       "status": "complete",
-      "note": "a bash pipeline: includes bash startup (see the floor table); sed prints nothing, so the agent sees no count"
+      "note": "a bash pipeline: includes bash startup (see the floor table); sed prints nothing, so the agent sees no count",
+      "platform": "windows"
     },
     {
       "suite": "Usual tools",
@@ -987,7 +1040,8 @@
       "coverage": null,
       "coverageLabel": "MISMATCH (no-op)",
       "status": "failed",
-      "note": "on Windows rg prints `src\\…` paths and xargs strips the backslashes, so sed gets paths that do not exist"
+      "note": "on Windows rg prints `src\\…` paths and xargs strips the backslashes, so sed gets paths that do not exist",
+      "platform": "windows"
     },
     {
       "suite": "Usual tools",
@@ -1003,7 +1057,8 @@
       "coverage": 100,
       "coverageLabel": "all files identical",
       "status": "complete",
-      "note": "the working form of the arm above in Git Bash"
+      "note": "the working form of the arm above in Git Bash",
+      "platform": "windows"
     },
     {
       "suite": "Usual tools",
@@ -1019,7 +1074,8 @@
       "coverage": 100.0,
       "coverageLabel": "100% files named",
       "status": "complete",
-      "note": null
+      "note": null,
+      "platform": "windows"
     },
     {
       "suite": "Usual tools",
@@ -1035,7 +1091,8 @@
       "coverage": 100.0,
       "coverageLabel": "100% files named",
       "status": "complete",
-      "note": "--stat shortens long paths with '…/', so a path may be partly hidden"
+      "note": "--stat shortens long paths with '…/', so a path may be partly hidden",
+      "platform": "windows"
     },
     {
       "suite": "Usual tools",
@@ -1051,7 +1108,8 @@
       "coverage": 100.0,
       "coverageLabel": "100% files named",
       "status": "complete",
-      "note": null
+      "note": null,
+      "platform": "windows"
     },
     {
       "suite": "Usual tools",
@@ -1067,7 +1125,8 @@
       "coverage": 100.0,
       "coverageLabel": "100%",
       "status": "complete",
-      "note": null
+      "note": null,
+      "platform": "windows"
     },
     {
       "suite": "Usual tools",
@@ -1083,7 +1142,8 @@
       "coverage": 100.0,
       "coverageLabel": "100%",
       "status": "complete",
-      "note": null
+      "note": null,
+      "platform": "windows"
     },
     {
       "suite": "Usual tools",
@@ -1099,7 +1159,8 @@
       "coverage": 14.0,
       "coverageLabel": "14%",
       "status": "partial",
-      "note": "bash pipeline (includes bash startup)"
+      "note": "bash pipeline (includes bash startup)",
+      "platform": "windows"
     },
     {
       "suite": "Usual tools",
@@ -1115,7 +1176,8 @@
       "coverage": 86.0,
       "coverageLabel": "86%",
       "status": "partial",
-      "note": "the agent must already know what to grep for, and loses the summary line"
+      "note": "the agent must already know what to grep for, and loses the summary line",
+      "platform": "windows"
     },
     {
       "suite": "Usual tools",
@@ -1131,7 +1193,8 @@
       "coverage": 100.0,
       "coverageLabel": "100%",
       "status": "complete",
-      "note": null
+      "note": null,
+      "platform": "windows"
     },
     {
       "suite": "Usual tools",
@@ -1147,7 +1210,8 @@
       "coverage": 100.0,
       "coverageLabel": "100%",
       "status": "complete",
-      "note": null
+      "note": null,
+      "platform": "windows"
     },
     {
       "suite": "Usual tools",
@@ -1163,7 +1227,8 @@
       "coverage": 14.0,
       "coverageLabel": "14%",
       "status": "partial",
-      "note": "bash pipeline (includes bash startup)"
+      "note": "bash pipeline (includes bash startup)",
+      "platform": "windows"
     },
     {
       "suite": "Usual tools",
@@ -1179,7 +1244,8 @@
       "coverage": 86.0,
       "coverageLabel": "86%",
       "status": "partial",
-      "note": "the agent must already know what to grep for, and loses the summary line"
+      "note": "the agent must already know what to grep for, and loses the summary line",
+      "platform": "windows"
     },
     {
       "suite": "Usual tools",
@@ -1195,7 +1261,8 @@
       "coverage": 4.0,
       "coverageLabel": "4%",
       "status": "partial",
-      "note": null
+      "note": null,
+      "platform": "windows"
     },
     {
       "suite": "Usual tools",
@@ -1211,7 +1278,8 @@
       "coverage": 100.0,
       "coverageLabel": "100%",
       "status": "complete",
-      "note": null
+      "note": null,
+      "platform": "windows"
     },
     {
       "suite": "Usual tools",
@@ -1227,7 +1295,8 @@
       "coverage": 100.0,
       "coverageLabel": "100%",
       "status": "complete",
-      "note": null
+      "note": null,
+      "platform": "windows"
     },
     {
       "suite": "Usual tools",
@@ -1243,7 +1312,8 @@
       "coverage": 100.0,
       "coverageLabel": "100%",
       "status": "complete",
-      "note": null
+      "note": null,
+      "platform": "windows"
     },
     {
       "suite": "Usual tools",
@@ -1259,7 +1329,8 @@
       "coverage": 100.0,
       "coverageLabel": "100%",
       "status": "complete",
-      "note": "grep does not read .gitignore, so it also prints the node_modules hits"
+      "note": "grep does not read .gitignore, so it also prints the node_modules hits",
+      "platform": "windows"
     },
     {
       "suite": "Usual tools",
@@ -1275,7 +1346,8 @@
       "coverage": 100.0,
       "coverageLabel": "100%",
       "status": "complete",
-      "note": "searches what bykit, rg and git grep search"
+      "note": "searches what bykit, rg and git grep search",
+      "platform": "windows"
     },
     {
       "suite": "Usual tools",
@@ -1291,7 +1363,8 @@
       "coverage": 18.0,
       "coverageLabel": "18%",
       "status": "partial",
-      "note": "first page only when the outline overflows the budget"
+      "note": "first page only when the outline overflows the budget",
+      "platform": "windows"
     },
     {
       "suite": "Usual tools",
@@ -1307,7 +1380,8 @@
       "coverage": 100.0,
       "coverageLabel": "100%",
       "status": "complete",
-      "note": null
+      "note": null,
+      "platform": "windows"
     },
     {
       "suite": "Usual tools",
@@ -1323,7 +1397,8 @@
       "coverage": 100.0,
       "coverageLabel": "100%",
       "status": "complete",
-      "note": null
+      "note": null,
+      "platform": "windows"
     },
     {
       "suite": "Usual tools",
@@ -1339,7 +1414,8 @@
       "coverage": 100.0,
       "coverageLabel": "100%",
       "status": "complete",
-      "note": null
+      "note": null,
+      "platform": "windows"
     },
     {
       "suite": "Usual tools",
@@ -1355,7 +1431,8 @@
       "coverage": 100.0,
       "coverageLabel": "100%",
       "status": "complete",
-      "note": null
+      "note": null,
+      "platform": "windows"
     },
     {
       "suite": "Usual tools",
@@ -1371,7 +1448,8 @@
       "coverage": 100.0,
       "coverageLabel": "100%",
       "status": "complete",
-      "note": null
+      "note": null,
+      "platform": "windows"
     },
     {
       "suite": "Usual tools",
@@ -1387,7 +1465,8 @@
       "coverage": 100.0,
       "coverageLabel": "100%",
       "status": "complete",
-      "note": "the agent guesses a 40-line window after seeing the grep line"
+      "note": "the agent guesses a 40-line window after seeing the grep line",
+      "platform": "windows"
     },
     {
       "suite": "Usual tools",
@@ -1403,7 +1482,8 @@
       "coverage": 100.0,
       "coverageLabel": "100%",
       "status": "complete",
-      "note": null
+      "note": null,
+      "platform": "windows"
     },
     {
       "suite": "Usual tools",
@@ -1419,7 +1499,8 @@
       "coverage": 100.0,
       "coverageLabel": "100%",
       "status": "complete",
-      "note": null
+      "note": null,
+      "platform": "windows"
     },
     {
       "suite": "Usual tools",
@@ -1435,7 +1516,8 @@
       "coverage": 100.0,
       "coverageLabel": "100%",
       "status": "complete",
-      "note": null
+      "note": null,
+      "platform": "windows"
     },
     {
       "suite": "Usual tools",
@@ -1451,7 +1533,8 @@
       "coverage": 100.0,
       "coverageLabel": "100%",
       "status": "complete",
-      "note": null
+      "note": null,
+      "platform": "windows"
     },
     {
       "suite": "Usual tools",
@@ -1467,7 +1550,8 @@
       "coverage": 100.0,
       "coverageLabel": "100%",
       "status": "complete",
-      "note": null
+      "note": null,
+      "platform": "windows"
     },
     {
       "suite": "Usual tools",
@@ -1483,7 +1567,8 @@
       "coverage": 100.0,
       "coverageLabel": "100%",
       "status": "complete",
-      "note": null
+      "note": null,
+      "platform": "windows"
     },
     {
       "suite": "Usual tools",
@@ -1499,7 +1584,8 @@
       "coverage": 100.0,
       "coverageLabel": "100%",
       "status": "complete",
-      "note": null
+      "note": null,
+      "platform": "windows"
     },
     {
       "suite": "Usual tools",
@@ -1515,7 +1601,8 @@
       "coverage": 100.0,
       "coverageLabel": "100%",
       "status": "complete",
-      "note": null
+      "note": null,
+      "platform": "windows"
     },
     {
       "suite": "Usual tools",
@@ -1531,7 +1618,8 @@
       "coverage": 100.0,
       "coverageLabel": "100%",
       "status": "complete",
-      "note": null
+      "note": null,
+      "platform": "windows"
     },
     {
       "suite": "Usual tools",
@@ -1547,7 +1635,8 @@
       "coverage": 100.0,
       "coverageLabel": "8/8 files",
       "status": "complete",
-      "note": null
+      "note": null,
+      "platform": "windows"
     },
     {
       "suite": "Usual tools",
@@ -1563,7 +1652,8 @@
       "coverage": 100.0,
       "coverageLabel": "8/8 files",
       "status": "complete",
-      "note": null
+      "note": null,
+      "platform": "windows"
     },
     {
       "suite": "Usual tools",
@@ -1579,7 +1669,8 @@
       "coverage": 100.0,
       "coverageLabel": "8/8 files",
       "status": "complete",
-      "note": null
+      "note": null,
+      "platform": "windows"
     },
     {
       "suite": "Usual tools",
@@ -1595,7 +1686,8 @@
       "coverage": 100.0,
       "coverageLabel": "100%",
       "status": "complete",
-      "note": null
+      "note": null,
+      "platform": "windows"
     },
     {
       "suite": "Usual tools",
@@ -1611,7 +1703,8 @@
       "coverage": 100.0,
       "coverageLabel": "100%",
       "status": "complete",
-      "note": null
+      "note": null,
+      "platform": "windows"
     },
     {
       "suite": "Usual tools",
@@ -1627,7 +1720,8 @@
       "coverage": 100.0,
       "coverageLabel": "100%",
       "status": "complete",
-      "note": null
+      "note": null,
+      "platform": "windows"
     },
     {
       "suite": "Usual tools",
@@ -1643,7 +1737,8 @@
       "coverage": 100.0,
       "coverageLabel": "100%",
       "status": "complete",
-      "note": null
+      "note": null,
+      "platform": "windows"
     },
     {
       "suite": "Usual tools",
@@ -1659,7 +1754,8 @@
       "coverage": 100.0,
       "coverageLabel": "100%",
       "status": "complete",
-      "note": null
+      "note": null,
+      "platform": "windows"
     },
     {
       "suite": "Usual tools",
@@ -1675,7 +1771,8 @@
       "coverage": 100.0,
       "coverageLabel": "100%",
       "status": "complete",
-      "note": null
+      "note": null,
+      "platform": "windows"
     },
     {
       "suite": "Usual tools",
@@ -1691,7 +1788,8 @@
       "coverage": 100,
       "coverageLabel": "all files identical",
       "status": "complete",
-      "note": null
+      "note": null,
+      "platform": "windows"
     },
     {
       "suite": "Usual tools",
@@ -1707,7 +1805,8 @@
       "coverage": 100,
       "coverageLabel": "all files identical",
       "status": "complete",
-      "note": null
+      "note": null,
+      "platform": "windows"
     },
     {
       "suite": "Usual tools",
@@ -1723,7 +1822,8 @@
       "coverage": 100,
       "coverageLabel": "all files identical",
       "status": "complete",
-      "note": "a bash pipeline: includes bash startup (see the floor table); sed prints nothing, so the agent sees no count"
+      "note": "a bash pipeline: includes bash startup (see the floor table); sed prints nothing, so the agent sees no count",
+      "platform": "windows"
     },
     {
       "suite": "Usual tools",
@@ -1739,7 +1839,8 @@
       "coverage": null,
       "coverageLabel": "MISMATCH (no-op)",
       "status": "failed",
-      "note": "on Windows rg prints `src\\…` paths and xargs strips the backslashes, so sed gets paths that do not exist"
+      "note": "on Windows rg prints `src\\…` paths and xargs strips the backslashes, so sed gets paths that do not exist",
+      "platform": "windows"
     },
     {
       "suite": "Usual tools",
@@ -1755,7 +1856,8 @@
       "coverage": 100,
       "coverageLabel": "all files identical",
       "status": "complete",
-      "note": "the working form of the arm above in Git Bash"
+      "note": "the working form of the arm above in Git Bash",
+      "platform": "windows"
     },
     {
       "suite": "Usual tools",
@@ -1771,7 +1873,8 @@
       "coverage": 100.0,
       "coverageLabel": "100% files named",
       "status": "complete",
-      "note": null
+      "note": null,
+      "platform": "windows"
     },
     {
       "suite": "Usual tools",
@@ -1787,7 +1890,8 @@
       "coverage": 100.0,
       "coverageLabel": "100% files named",
       "status": "complete",
-      "note": "--stat shortens long paths with '…/', so a path may be partly hidden"
+      "note": "--stat shortens long paths with '…/', so a path may be partly hidden",
+      "platform": "windows"
     },
     {
       "suite": "Usual tools",
@@ -1803,7 +1907,8 @@
       "coverage": 100.0,
       "coverageLabel": "100% files named",
       "status": "complete",
-      "note": null
+      "note": null,
+      "platform": "windows"
     },
     {
       "suite": "Usual tools",
@@ -1819,7 +1924,8 @@
       "coverage": 100.0,
       "coverageLabel": "100%",
       "status": "complete",
-      "note": null
+      "note": null,
+      "platform": "windows"
     },
     {
       "suite": "Usual tools",
@@ -1835,7 +1941,8 @@
       "coverage": 100.0,
       "coverageLabel": "100%",
       "status": "complete",
-      "note": null
+      "note": null,
+      "platform": "windows"
     },
     {
       "suite": "Usual tools",
@@ -1851,7 +1958,8 @@
       "coverage": 14.0,
       "coverageLabel": "14%",
       "status": "partial",
-      "note": "bash pipeline (includes bash startup)"
+      "note": "bash pipeline (includes bash startup)",
+      "platform": "windows"
     },
     {
       "suite": "Usual tools",
@@ -1867,7 +1975,8 @@
       "coverage": 86.0,
       "coverageLabel": "86%",
       "status": "partial",
-      "note": "the agent must already know what to grep for, and loses the summary line"
+      "note": "the agent must already know what to grep for, and loses the summary line",
+      "platform": "windows"
     },
     {
       "suite": "Usual tools",
@@ -1883,7 +1992,8 @@
       "coverage": 100.0,
       "coverageLabel": "100%",
       "status": "complete",
-      "note": null
+      "note": null,
+      "platform": "windows"
     },
     {
       "suite": "Usual tools",
@@ -1899,7 +2009,8 @@
       "coverage": 100.0,
       "coverageLabel": "100%",
       "status": "complete",
-      "note": null
+      "note": null,
+      "platform": "windows"
     },
     {
       "suite": "Usual tools",
@@ -1915,7 +2026,8 @@
       "coverage": 14.0,
       "coverageLabel": "14%",
       "status": "partial",
-      "note": "bash pipeline (includes bash startup)"
+      "note": "bash pipeline (includes bash startup)",
+      "platform": "windows"
     },
     {
       "suite": "Usual tools",
@@ -1931,7 +2043,8 @@
       "coverage": 86.0,
       "coverageLabel": "86%",
       "status": "partial",
-      "note": "the agent must already know what to grep for, and loses the summary line"
+      "note": "the agent must already know what to grep for, and loses the summary line",
+      "platform": "windows"
     },
     {
       "suite": "Usual tools",
@@ -1947,7 +2060,8 @@
       "coverage": 100,
       "coverageLabel": "PID found",
       "status": "complete",
-      "note": null
+      "note": null,
+      "platform": "windows"
     },
     {
       "suite": "Usual tools",
@@ -1963,7 +2077,8 @@
       "coverage": 100,
       "coverageLabel": "PID found",
       "status": "complete",
-      "note": null
+      "note": null,
+      "platform": "windows"
     },
     {
       "suite": "Usual tools",
@@ -1979,7 +2094,8 @@
       "coverage": 100,
       "coverageLabel": "PID found",
       "status": "complete",
-      "note": "gives a PID only; a second call (tasklist) is needed for the process name"
+      "note": "gives a PID only; a second call (tasklist) is needed for the process name",
+      "platform": "windows"
     },
     {
       "suite": "Usual tools",
@@ -1995,7 +2111,8 @@
       "coverage": null,
       "coverageLabel": "skipped: Linux/macOS only",
       "status": "unavailable",
-      "note": null
+      "note": null,
+      "platform": "windows"
     },
     {
       "suite": "Usual tools",
@@ -2011,7 +2128,8 @@
       "coverage": 100.0,
       "coverageLabel": "freed 9/9",
       "status": "complete",
-      "note": null
+      "note": null,
+      "platform": "windows"
     },
     {
       "suite": "Usual tools",
@@ -2027,7 +2145,8 @@
       "coverage": 100.0,
       "coverageLabel": "freed 9/9",
       "status": "complete",
-      "note": null
+      "note": null,
+      "platform": "windows"
     },
     {
       "suite": "Usual tools",
@@ -2043,7 +2162,8 @@
       "coverage": null,
       "coverageLabel": "skipped: Linux/macOS only",
       "status": "unavailable",
-      "note": null
+      "note": null,
+      "platform": "windows"
     },
     {
       "suite": "Usual tools",
@@ -2059,7 +2179,8 @@
       "coverage": 100,
       "coverageLabel": "200 OK",
       "status": "complete",
-      "note": null
+      "note": null,
+      "platform": "windows"
     },
     {
       "suite": "Usual tools",
@@ -2075,7 +2196,8 @@
       "coverage": 100,
       "coverageLabel": "200 OK",
       "status": "complete",
-      "note": null
+      "note": null,
+      "platform": "windows"
     },
     {
       "suite": "Usual tools",
@@ -2091,7 +2213,8 @@
       "coverage": 100,
       "coverageLabel": "200 OK",
       "status": "complete",
-      "note": null
+      "note": null,
+      "platform": "windows"
     },
     {
       "suite": "Usual tools",
@@ -2107,7 +2230,8 @@
       "coverage": 100,
       "coverageLabel": "200 OK",
       "status": "complete",
-      "note": null
+      "note": null,
+      "platform": "windows"
     },
     {
       "suite": "Usual tools",
@@ -2123,7 +2247,8 @@
       "coverage": 100,
       "coverageLabel": "200 OK",
       "status": "complete",
-      "note": "no time limit: it never ends if the server does not start"
+      "note": "no time limit: it never ends if the server does not start",
+      "platform": "windows"
     },
     {
       "suite": "Usual tools",
@@ -2139,7 +2264,8 @@
       "coverage": 100,
       "coverageLabel": "200 OK",
       "status": "complete",
-      "note": "no time limit: it never ends if the server does not start"
+      "note": "no time limit: it never ends if the server does not start",
+      "platform": "windows"
     },
     {
       "suite": "Usual tools",
@@ -2155,7 +2281,8 @@
       "coverage": 100,
       "coverageLabel": "200 OK",
       "status": "complete",
-      "note": "no time limit either"
+      "note": "no time limit either",
+      "platform": "windows"
     },
     {
       "suite": "Usual tools",
@@ -2171,7 +2298,8 @@
       "coverage": 100,
       "coverageLabel": "200 OK",
       "status": "complete",
-      "note": "no time limit either"
+      "note": "no time limit either",
+      "platform": "windows"
     },
     {
       "suite": "Usual tools",
@@ -2187,7 +2315,8 @@
       "coverage": 100.0,
       "coverageLabel": "4/4 PNGs",
       "status": "complete",
-      "note": null
+      "note": null,
+      "platform": "windows"
     },
     {
       "suite": "Usual tools",
@@ -2203,7 +2332,8 @@
       "coverage": 100.0,
       "coverageLabel": "4/4 PNGs",
       "status": "complete",
-      "note": "same browser binary as bykit, nothing downloaded; written tokens count a bare launch()"
+      "note": "same browser binary as bykit, nothing downloaded; written tokens count a bare launch()",
+      "platform": "windows"
     },
     {
       "suite": "Usual tools",
@@ -2219,7 +2349,8 @@
       "coverage": 100.0,
       "coverageLabel": "100%",
       "status": "complete",
-      "note": null
+      "note": null,
+      "platform": "windows"
     },
     {
       "suite": "Usual tools",
@@ -2235,7 +2366,8 @@
       "coverage": 100.0,
       "coverageLabel": "100%",
       "status": "complete",
-      "note": "same browser binary as bykit, nothing downloaded; written tokens count a bare launch()"
+      "note": "same browser binary as bykit, nothing downloaded; written tokens count a bare launch()",
+      "platform": "windows"
     },
     {
       "suite": "Agent tools",
@@ -2251,7 +2383,8 @@
       "coverage": 76.0,
       "coverageLabel": "76%",
       "status": "partial",
-      "note": null
+      "note": null,
+      "platform": "windows"
     },
     {
       "suite": "Agent tools",
@@ -2267,7 +2400,8 @@
       "coverage": 100.0,
       "coverageLabel": "100%",
       "status": "complete",
-      "note": null
+      "note": null,
+      "platform": "windows"
     },
     {
       "suite": "Agent tools",
@@ -2283,7 +2417,8 @@
       "coverage": 100.0,
       "coverageLabel": "100%",
       "status": "complete",
-      "note": null
+      "note": null,
+      "platform": "windows"
     },
     {
       "suite": "Agent tools",
@@ -2299,7 +2434,8 @@
       "coverage": 0.0,
       "coverageLabel": "0%",
       "status": "failed",
-      "note": "runs grep, which does not read .gitignore: RTK's output limit goes to the node_modules hits"
+      "note": "runs grep, which does not read .gitignore: RTK's output limit goes to the node_modules hits",
+      "platform": "windows"
     },
     {
       "suite": "Agent tools",
@@ -2315,7 +2451,8 @@
       "coverage": 100.0,
       "coverageLabel": "100%",
       "status": "complete",
-      "note": "searches what bykit and rg search"
+      "note": "searches what bykit and rg search",
+      "platform": "windows"
     },
     {
       "suite": "Agent tools",
@@ -2331,7 +2468,8 @@
       "coverage": 100.0,
       "coverageLabel": "100%",
       "status": "complete",
-      "note": null
+      "note": null,
+      "platform": "windows"
     },
     {
       "suite": "Agent tools",
@@ -2347,7 +2485,8 @@
       "coverage": 100.0,
       "coverageLabel": "100%",
       "status": "complete",
-      "note": null
+      "note": null,
+      "platform": "windows"
     },
     {
       "suite": "Agent tools",
@@ -2363,7 +2502,8 @@
       "coverage": 100.0,
       "coverageLabel": "100%",
       "status": "complete",
-      "note": null
+      "note": null,
+      "platform": "windows"
     },
     {
       "suite": "Agent tools",
@@ -2379,7 +2519,8 @@
       "coverage": 22.0,
       "coverageLabel": "22%",
       "status": "partial",
-      "note": "structural preview capped at 100 lines"
+      "note": "structural preview capped at 100 lines",
+      "platform": "windows"
     },
     {
       "suite": "Agent tools",
@@ -2395,7 +2536,8 @@
       "coverage": 0.0,
       "coverageLabel": "0%",
       "status": "failed",
-      "note": null
+      "note": null,
+      "platform": "windows"
     },
     {
       "suite": "Agent tools",
@@ -2411,7 +2553,8 @@
       "coverage": 100.0,
       "coverageLabel": "100%",
       "status": "complete",
-      "note": null
+      "note": null,
+      "platform": "windows"
     },
     {
       "suite": "Agent tools",
@@ -2427,7 +2570,8 @@
       "coverage": 100.0,
       "coverageLabel": "100%",
       "status": "complete",
-      "note": null
+      "note": null,
+      "platform": "windows"
     },
     {
       "suite": "Agent tools",
@@ -2443,7 +2587,8 @@
       "coverage": 100.0,
       "coverageLabel": "100%",
       "status": "complete",
-      "note": "RTK has no key query: it prints the whole file compacted"
+      "note": "RTK has no key query: it prints the whole file compacted",
+      "platform": "windows"
     },
     {
       "suite": "Agent tools",
@@ -2459,7 +2604,8 @@
       "coverage": 0.0,
       "coverageLabel": "0%",
       "status": "failed",
-      "note": null
+      "note": null,
+      "platform": "windows"
     },
     {
       "suite": "Agent tools",
@@ -2475,7 +2621,8 @@
       "coverage": 100.0,
       "coverageLabel": "100% files named",
       "status": "complete",
-      "note": null
+      "note": null,
+      "platform": "windows"
     },
     {
       "suite": "Agent tools",
@@ -2491,7 +2638,8 @@
       "coverage": 100.0,
       "coverageLabel": "100% files named",
       "status": "complete",
-      "note": null
+      "note": null,
+      "platform": "windows"
     },
     {
       "suite": "Agent tools",
@@ -2507,7 +2655,8 @@
       "coverage": 100.0,
       "coverageLabel": "100% files named",
       "status": "complete",
-      "note": "names the files but gives no line counts"
+      "note": "names the files but gives no line counts",
+      "platform": "windows"
     },
     {
       "suite": "Agent tools",
@@ -2523,7 +2672,8 @@
       "coverage": 100.0,
       "coverageLabel": "100% files named",
       "status": "complete",
-      "note": null
+      "note": null,
+      "platform": "windows"
     },
     {
       "suite": "Agent tools",
@@ -2539,7 +2689,8 @@
       "coverage": 100.0,
       "coverageLabel": "100%",
       "status": "complete",
-      "note": null
+      "note": null,
+      "platform": "windows"
     },
     {
       "suite": "Agent tools",
@@ -2555,7 +2706,8 @@
       "coverage": 14.0,
       "coverageLabel": "14%",
       "status": "partial",
-      "note": null
+      "note": null,
+      "platform": "windows"
     },
     {
       "suite": "Agent tools",
@@ -2571,7 +2723,8 @@
       "coverage": 57.0,
       "coverageLabel": "57%",
       "status": "partial",
-      "note": null
+      "note": null,
+      "platform": "windows"
     },
     {
       "suite": "Agent tools",
@@ -2587,7 +2740,8 @@
       "coverage": 57.0,
       "coverageLabel": "57%",
       "status": "partial",
-      "note": null
+      "note": null,
+      "platform": "windows"
     },
     {
       "suite": "Agent tools",
@@ -2603,7 +2757,8 @@
       "coverage": 100.0,
       "coverageLabel": "100%",
       "status": "complete",
-      "note": null
+      "note": null,
+      "platform": "windows"
     },
     {
       "suite": "Agent tools",
@@ -2619,7 +2774,8 @@
       "coverage": 4.0,
       "coverageLabel": "4%",
       "status": "partial",
-      "note": null
+      "note": null,
+      "platform": "windows"
     },
     {
       "suite": "Agent tools",
@@ -2635,7 +2791,8 @@
       "coverage": 100.0,
       "coverageLabel": "100%",
       "status": "complete",
-      "note": null
+      "note": null,
+      "platform": "windows"
     },
     {
       "suite": "Agent tools",
@@ -2651,7 +2808,8 @@
       "coverage": 12.0,
       "coverageLabel": "12%",
       "status": "partial",
-      "note": null
+      "note": null,
+      "platform": "windows"
     },
     {
       "suite": "Agent tools",
@@ -2667,7 +2825,8 @@
       "coverage": 0.0,
       "coverageLabel": "0%",
       "status": "failed",
-      "note": "runs grep, which does not read .gitignore: RTK's output limit goes to the node_modules hits"
+      "note": "runs grep, which does not read .gitignore: RTK's output limit goes to the node_modules hits",
+      "platform": "windows"
     },
     {
       "suite": "Agent tools",
@@ -2683,7 +2842,8 @@
       "coverage": 12.0,
       "coverageLabel": "12%",
       "status": "partial",
-      "note": "searches what bykit and rg search"
+      "note": "searches what bykit and rg search",
+      "platform": "windows"
     },
     {
       "suite": "Agent tools",
@@ -2699,7 +2859,8 @@
       "coverage": 100.0,
       "coverageLabel": "100%",
       "status": "complete",
-      "note": null
+      "note": null,
+      "platform": "windows"
     },
     {
       "suite": "Agent tools",
@@ -2715,7 +2876,8 @@
       "coverage": 18.0,
       "coverageLabel": "18%",
       "status": "partial",
-      "note": null
+      "note": null,
+      "platform": "windows"
     },
     {
       "suite": "Agent tools",
@@ -2731,7 +2893,8 @@
       "coverage": 100.0,
       "coverageLabel": "100%",
       "status": "complete",
-      "note": null
+      "note": null,
+      "platform": "windows"
     },
     {
       "suite": "Agent tools",
@@ -2747,7 +2910,8 @@
       "coverage": 0.0,
       "coverageLabel": "0%",
       "status": "failed",
-      "note": "structural preview capped at 100 lines"
+      "note": "structural preview capped at 100 lines",
+      "platform": "windows"
     },
     {
       "suite": "Agent tools",
@@ -2763,7 +2927,8 @@
       "coverage": 0.0,
       "coverageLabel": "0%",
       "status": "failed",
-      "note": null
+      "note": null,
+      "platform": "windows"
     },
     {
       "suite": "Agent tools",
@@ -2779,7 +2944,8 @@
       "coverage": 100.0,
       "coverageLabel": "100%",
       "status": "complete",
-      "note": null
+      "note": null,
+      "platform": "windows"
     },
     {
       "suite": "Agent tools",
@@ -2795,7 +2961,8 @@
       "coverage": 100.0,
       "coverageLabel": "100%",
       "status": "complete",
-      "note": null
+      "note": null,
+      "platform": "windows"
     },
     {
       "suite": "Agent tools",
@@ -2811,7 +2978,8 @@
       "coverage": 100.0,
       "coverageLabel": "100%",
       "status": "complete",
-      "note": "RTK has no key query: it prints the whole file compacted"
+      "note": "RTK has no key query: it prints the whole file compacted",
+      "platform": "windows"
     },
     {
       "suite": "Agent tools",
@@ -2827,7 +2995,8 @@
       "coverage": 0.0,
       "coverageLabel": "0%",
       "status": "failed",
-      "note": null
+      "note": null,
+      "platform": "windows"
     },
     {
       "suite": "Agent tools",
@@ -2843,7 +3012,8 @@
       "coverage": 100.0,
       "coverageLabel": "100% files named",
       "status": "complete",
-      "note": null
+      "note": null,
+      "platform": "windows"
     },
     {
       "suite": "Agent tools",
@@ -2859,7 +3029,8 @@
       "coverage": 100.0,
       "coverageLabel": "100% files named",
       "status": "complete",
-      "note": null
+      "note": null,
+      "platform": "windows"
     },
     {
       "suite": "Agent tools",
@@ -2875,7 +3046,8 @@
       "coverage": 100.0,
       "coverageLabel": "100% files named",
       "status": "complete",
-      "note": "names the files but gives no line counts"
+      "note": "names the files but gives no line counts",
+      "platform": "windows"
     },
     {
       "suite": "Agent tools",
@@ -2891,7 +3063,8 @@
       "coverage": 100.0,
       "coverageLabel": "100% files named",
       "status": "complete",
-      "note": null
+      "note": null,
+      "platform": "windows"
     },
     {
       "suite": "Agent tools",
@@ -2907,7 +3080,8 @@
       "coverage": 100.0,
       "coverageLabel": "100%",
       "status": "complete",
-      "note": null
+      "note": null,
+      "platform": "windows"
     },
     {
       "suite": "Agent tools",
@@ -2923,7 +3097,8 @@
       "coverage": 14.0,
       "coverageLabel": "14%",
       "status": "partial",
-      "note": null
+      "note": null,
+      "platform": "windows"
     },
     {
       "suite": "Agent tools",
@@ -2939,7 +3114,8 @@
       "coverage": 57.0,
       "coverageLabel": "57%",
       "status": "partial",
-      "note": null
+      "note": null,
+      "platform": "windows"
     },
     {
       "suite": "Agent tools",
@@ -2955,7 +3131,8 @@
       "coverage": 57.0,
       "coverageLabel": "57%",
       "status": "partial",
-      "note": null
+      "note": null,
+      "platform": "windows"
     },
     {
       "suite": "Agent tools",
@@ -2971,7 +3148,8 @@
       "coverage": 100.0,
       "coverageLabel": "100%",
       "status": "complete",
-      "note": null
+      "note": null,
+      "platform": "windows"
     },
     {
       "suite": "Agent tools",
@@ -2987,7 +3165,8 @@
       "coverage": 100.0,
       "coverageLabel": "100%",
       "status": "complete",
-      "note": null
+      "note": null,
+      "platform": "windows"
     },
     {
       "suite": "Agent tools",
@@ -3003,7 +3182,8 @@
       "coverage": 100.0,
       "coverageLabel": "100%",
       "status": "complete",
-      "note": null
+      "note": null,
+      "platform": "windows"
     },
     {
       "suite": "Agent tools",
@@ -3019,7 +3199,8 @@
       "coverage": 100.0,
       "coverageLabel": "100%",
       "status": "complete",
-      "note": null
+      "note": null,
+      "platform": "windows"
     },
     {
       "suite": "Agent tools",
@@ -3035,7 +3216,8 @@
       "coverage": 100.0,
       "coverageLabel": "100%",
       "status": "complete",
-      "note": null
+      "note": null,
+      "platform": "windows"
     },
     {
       "suite": "Agent tools",
@@ -3051,7 +3233,8 @@
       "coverage": 100.0,
       "coverageLabel": "100%",
       "status": "complete",
-      "note": null
+      "note": null,
+      "platform": "windows"
     },
     {
       "suite": "Agent tools",
@@ -3067,7 +3250,8 @@
       "coverage": 100.0,
       "coverageLabel": "100%",
       "status": "complete",
-      "note": null
+      "note": null,
+      "platform": "windows"
     },
     {
       "suite": "Agent tools",
@@ -3083,7 +3267,8 @@
       "coverage": 100.0,
       "coverageLabel": "100%",
       "status": "complete",
-      "note": null
+      "note": null,
+      "platform": "windows"
     },
     {
       "suite": "Agent tools",
@@ -3099,7 +3284,8 @@
       "coverage": 100.0,
       "coverageLabel": "100%",
       "status": "complete",
-      "note": null
+      "note": null,
+      "platform": "windows"
     },
     {
       "suite": "Agent tools",
@@ -3115,7 +3301,8 @@
       "coverage": 100.0,
       "coverageLabel": "100%",
       "status": "complete",
-      "note": null
+      "note": null,
+      "platform": "windows"
     },
     {
       "suite": "Agent tools",
@@ -3131,7 +3318,8 @@
       "coverage": 100.0,
       "coverageLabel": "100%",
       "status": "complete",
-      "note": null
+      "note": null,
+      "platform": "windows"
     },
     {
       "suite": "Agent tools",
@@ -3147,7 +3335,8 @@
       "coverage": 100.0,
       "coverageLabel": "100%",
       "status": "complete",
-      "note": null
+      "note": null,
+      "platform": "windows"
     },
     {
       "suite": "Agent tools",
@@ -3163,7 +3352,8 @@
       "coverage": 100.0,
       "coverageLabel": "100%",
       "status": "complete",
-      "note": null
+      "note": null,
+      "platform": "windows"
     },
     {
       "suite": "Agent tools",
@@ -3179,7 +3369,8 @@
       "coverage": 100.0,
       "coverageLabel": "100%",
       "status": "complete",
-      "note": null
+      "note": null,
+      "platform": "windows"
     },
     {
       "suite": "Agent tools",
@@ -3195,7 +3386,8 @@
       "coverage": 100.0,
       "coverageLabel": "100%",
       "status": "complete",
-      "note": "if RTK cannot parse this Vitest version's report it prints only a passthrough notice"
+      "note": "if RTK cannot parse this Vitest version's report it prints only a passthrough notice",
+      "platform": "windows"
     },
     {
       "suite": "Agent tools",
@@ -3211,7 +3403,8 @@
       "coverage": 100.0,
       "coverageLabel": "100%",
       "status": "complete",
-      "note": null
+      "note": null,
+      "platform": "windows"
     },
     {
       "suite": "Agent tools",
@@ -3227,7 +3420,8 @@
       "coverage": 100.0,
       "coverageLabel": "100%",
       "status": "complete",
-      "note": null
+      "note": null,
+      "platform": "windows"
     },
     {
       "suite": "Agent tools",
@@ -3243,7 +3437,8 @@
       "coverage": 100.0,
       "coverageLabel": "100%",
       "status": "complete",
-      "note": null
+      "note": null,
+      "platform": "windows"
     },
     {
       "suite": "Agent tools",
@@ -3259,7 +3454,8 @@
       "coverage": 57.0,
       "coverageLabel": "57%",
       "status": "partial",
-      "note": null
+      "note": null,
+      "platform": "windows"
     },
     {
       "suite": "Agent tools",
@@ -3275,7 +3471,8 @@
       "coverage": 100.0,
       "coverageLabel": "100%",
       "status": "complete",
-      "note": null
+      "note": null,
+      "platform": "windows"
     },
     {
       "suite": "Agent tools",
@@ -3291,7 +3488,8 @@
       "coverage": 100.0,
       "coverageLabel": "100%",
       "status": "complete",
-      "note": null
+      "note": null,
+      "platform": "windows"
     },
     {
       "suite": "Agent tools",
@@ -3307,7 +3505,8 @@
       "coverage": 100.0,
       "coverageLabel": "4/4 PNGs",
       "status": "complete",
-      "note": null
+      "note": null,
+      "platform": "windows"
     },
     {
       "suite": "Agent tools",
@@ -3323,7 +3522,8 @@
       "coverage": 100.0,
       "coverageLabel": "4/4 PNGs",
       "status": "complete",
-      "note": "open, set media/viewport, 4 screenshots, close; the first call starts the daemon and browser"
+      "note": "open, set media/viewport, 4 screenshots, close; the first call starts the daemon and browser",
+      "platform": "windows"
     },
     {
       "suite": "Agent tools",
@@ -3339,7 +3539,8 @@
       "coverage": 100.0,
       "coverageLabel": "4/4 PNGs",
       "status": "complete",
-      "note": null
+      "note": null,
+      "platform": "windows"
     },
     {
       "suite": "Agent tools",
@@ -3355,7 +3556,8 @@
       "coverage": 100.0,
       "coverageLabel": "100%",
       "status": "complete",
-      "note": null
+      "note": null,
+      "platform": "windows"
     },
     {
       "suite": "Agent tools",
@@ -3371,7 +3573,8 @@
       "coverage": 100.0,
       "coverageLabel": "100%",
       "status": "complete",
-      "note": "the first call starts the session browser, the second closes it"
+      "note": "the first call starts the session browser, the second closes it",
+      "platform": "windows"
     },
     {
       "suite": "Agent tools",
@@ -3387,7 +3590,8 @@
       "coverage": 100.0,
       "coverageLabel": "100%",
       "status": "complete",
-      "note": null
+      "note": null,
+      "platform": "windows"
     },
     {
       "suite": "Agent tools",
@@ -3403,7 +3607,8 @@
       "coverage": 100.0,
       "coverageLabel": "100%",
       "status": "complete",
-      "note": null
+      "note": null,
+      "platform": "windows"
     },
     {
       "suite": "Agent tools",
@@ -3419,7 +3624,8 @@
       "coverage": 50.0,
       "coverageLabel": "50%",
       "status": "partial",
-      "note": "plain HTTP fetch, no JavaScript: no click, no console, and it shows hidden text"
+      "note": "plain HTTP fetch, no JavaScript: no click, no console, and it shows hidden text",
+      "platform": "windows"
     },
     {
       "suite": "Agent tools",
@@ -3435,7 +3641,8 @@
       "coverage": 100.0,
       "coverageLabel": "100%",
       "status": "complete",
-      "note": null
+      "note": null,
+      "platform": "windows"
     },
     {
       "suite": "Agent tools",
@@ -3451,7 +3658,8 @@
       "coverage": 100.0,
       "coverageLabel": "100%",
       "status": "complete",
-      "note": null
+      "note": null,
+      "platform": "windows"
     },
     {
       "suite": "Agent tools",
@@ -3467,7 +3675,8 @@
       "coverage": 100.0,
       "coverageLabel": "100%",
       "status": "complete",
-      "note": null
+      "note": null,
+      "platform": "windows"
     },
     {
       "suite": "Agent tools",
@@ -3483,7 +3692,8 @@
       "coverage": 100.0,
       "coverageLabel": "100%",
       "status": "complete",
-      "note": null
+      "note": null,
+      "platform": "windows"
     },
     {
       "suite": "Agent tools",
@@ -3499,7 +3709,8 @@
       "coverage": 100.0,
       "coverageLabel": "100%",
       "status": "complete",
-      "note": null
+      "note": null,
+      "platform": "windows"
     },
     {
       "suite": "Agent tools",
@@ -3515,7 +3726,8 @@
       "coverage": 100.0,
       "coverageLabel": "100%",
       "status": "complete",
-      "note": null
+      "note": null,
+      "platform": "windows"
     },
     {
       "suite": "Agent tools",
@@ -3531,7 +3743,8 @@
       "coverage": 100.0,
       "coverageLabel": "100%",
       "status": "complete",
-      "note": null
+      "note": null,
+      "platform": "windows"
     },
     {
       "suite": "Agent tools",
@@ -3547,7 +3760,8 @@
       "coverage": 100.0,
       "coverageLabel": "100%",
       "status": "complete",
-      "note": null
+      "note": null,
+      "platform": "windows"
     },
     {
       "suite": "Agent tools",
@@ -3563,7 +3777,8 @@
       "coverage": 100.0,
       "coverageLabel": "100%",
       "status": "complete",
-      "note": null
+      "note": null,
+      "platform": "windows"
     },
     {
       "suite": "Agent tools",
@@ -3579,7 +3794,8 @@
       "coverage": null,
       "coverageLabel": null,
       "status": "reported",
-      "note": "The page was already open"
+      "note": "The page was already open",
+      "platform": "windows"
     },
     {
       "suite": "Agent tools",
@@ -3595,7 +3811,8 @@
       "coverage": null,
       "coverageLabel": null,
       "status": "reported",
-      "note": "The page was already open"
+      "note": "The page was already open",
+      "platform": "windows"
     },
     {
       "suite": "Agent tools",
@@ -3611,7 +3828,8 @@
       "coverage": null,
       "coverageLabel": null,
       "status": "reported",
-      "note": "The page was already open"
+      "note": "The page was already open",
+      "platform": "windows"
     },
     {
       "suite": "Agent tools",
@@ -3627,7 +3845,8 @@
       "coverage": null,
       "coverageLabel": null,
       "status": "reported",
-      "note": "The page was already open"
+      "note": "The page was already open",
+      "platform": "windows"
     },
     {
       "suite": "Agent tools",
@@ -3643,7 +3862,8 @@
       "coverage": null,
       "coverageLabel": null,
       "status": "reported",
-      "note": "The page was already open"
+      "note": "The page was already open",
+      "platform": "windows"
     },
     {
       "suite": "Agent tools",
@@ -3659,7 +3879,8 @@
       "coverage": null,
       "coverageLabel": null,
       "status": "reported",
-      "note": "The page was already open"
+      "note": "The page was already open",
+      "platform": "windows"
     },
     {
       "suite": "Specialized CLI tools (Windows)",
@@ -3676,7 +3897,8 @@
       "coverageLabel": "1/1 files",
       "status": "complete",
       "note": null,
-      "samples": 5
+      "samples": 5,
+      "platform": "windows"
     },
     {
       "suite": "Specialized CLI tools (Windows)",
@@ -3693,7 +3915,8 @@
       "coverageLabel": "0/1 files",
       "status": "failed",
       "note": null,
-      "samples": 5
+      "samples": 5,
+      "platform": "windows"
     },
     {
       "suite": "Specialized CLI tools (Windows)",
@@ -3710,7 +3933,8 @@
       "coverageLabel": "100%",
       "status": "complete",
       "note": null,
-      "samples": 5
+      "samples": 5,
+      "platform": "windows"
     },
     {
       "suite": "Specialized CLI tools (Windows)",
@@ -3727,7 +3951,8 @@
       "coverageLabel": "100%",
       "status": "complete",
       "note": null,
-      "samples": 5
+      "samples": 5,
+      "platform": "windows"
     },
     {
       "suite": "Specialized CLI tools (Windows)",
@@ -3744,7 +3969,8 @@
       "coverageLabel": "200/200 files",
       "status": "complete",
       "note": null,
-      "samples": 5
+      "samples": 5,
+      "platform": "windows"
     },
     {
       "suite": "Specialized CLI tools (Windows)",
@@ -3761,7 +3987,8 @@
       "coverageLabel": "200/200 files",
       "status": "complete",
       "note": null,
-      "samples": 5
+      "samples": 5,
+      "platform": "windows"
     },
     {
       "suite": "Playwright CLI (Windows)",
@@ -3778,7 +4005,8 @@
       "coverageLabel": "4/4 files",
       "status": "complete",
       "note": null,
-      "samples": 5
+      "samples": 5,
+      "platform": "windows"
     },
     {
       "suite": "Playwright CLI (Windows)",
@@ -3795,7 +4023,8 @@
       "coverageLabel": "4/4 files",
       "status": "complete",
       "note": null,
-      "samples": 5
+      "samples": 5,
+      "platform": "windows"
     },
     {
       "suite": "Playwright CLI (Windows)",
@@ -3812,7 +4041,8 @@
       "coverageLabel": "100%",
       "status": "complete",
       "note": null,
-      "samples": 5
+      "samples": 5,
+      "platform": "windows"
     },
     {
       "suite": "Playwright CLI (Windows)",
@@ -3829,7 +4059,8 @@
       "coverageLabel": "100%",
       "status": "complete",
       "note": null,
-      "samples": 5
+      "samples": 5,
+      "platform": "windows"
     },
     {
       "suite": "Playwright CLI (Windows)",
@@ -3846,7 +4077,8 @@
       "coverageLabel": "100%",
       "status": "complete",
       "note": null,
-      "samples": 5
+      "samples": 5,
+      "platform": "windows"
     },
     {
       "suite": "Playwright CLI (Windows)",
@@ -3863,7 +4095,8 @@
       "coverageLabel": "100%",
       "status": "complete",
       "note": null,
-      "samples": 5
+      "samples": 5,
+      "platform": "windows"
     },
     {
       "suite": "Playwright CLI (Windows)",
@@ -3880,7 +4113,8 @@
       "coverageLabel": "100%",
       "status": "complete",
       "note": null,
-      "samples": 5
+      "samples": 5,
+      "platform": "windows"
     },
     {
       "suite": "Playwright CLI (Windows)",
@@ -3897,7 +4131,8 @@
       "coverageLabel": "100%",
       "status": "complete",
       "note": null,
-      "samples": 5
+      "samples": 5,
+      "platform": "windows"
     },
     {
       "suite": "tokf (WSL2)",
@@ -3914,7 +4149,8 @@
       "coverageLabel": "100%",
       "status": "complete",
       "note": null,
-      "samples": 5
+      "samples": 5,
+      "platform": "linux"
     },
     {
       "suite": "tokf (WSL2)",
@@ -3931,7 +4167,8 @@
       "coverageLabel": "100%",
       "status": "complete",
       "note": null,
-      "samples": 5
+      "samples": 5,
+      "platform": "linux"
     },
     {
       "suite": "tokf (WSL2)",
@@ -3948,7 +4185,8 @@
       "coverageLabel": "100%",
       "status": "complete",
       "note": null,
-      "samples": 5
+      "samples": 5,
+      "platform": "linux"
     },
     {
       "suite": "tokf (WSL2)",
@@ -3965,7 +4203,8 @@
       "coverageLabel": "100%",
       "status": "complete",
       "note": null,
-      "samples": 5
+      "samples": 5,
+      "platform": "linux"
     },
     {
       "suite": "tokf (WSL2)",
@@ -3982,7 +4221,8 @@
       "coverageLabel": "100%",
       "status": "complete",
       "note": null,
-      "samples": 5
+      "samples": 5,
+      "platform": "linux"
     },
     {
       "suite": "tokf (WSL2)",
@@ -3999,7 +4239,8 @@
       "coverageLabel": "100%",
       "status": "complete",
       "note": null,
-      "samples": 5
+      "samples": 5,
+      "platform": "linux"
     },
     {
       "suite": "tokf (WSL2)",
@@ -4016,7 +4257,8 @@
       "coverageLabel": "100%",
       "status": "complete",
       "note": null,
-      "samples": 5
+      "samples": 5,
+      "platform": "linux"
     },
     {
       "suite": "tokf (WSL2)",
@@ -4033,7 +4275,2235 @@
       "coverageLabel": "100%",
       "status": "complete",
       "note": null,
-      "samples": 5
+      "samples": 5,
+      "platform": "linux"
+    },
+    {
+      "suite": "macOS (Apple M5 Pro)",
+      "workload": "Edit files: the 8 benchmark edit tasks, run back to back (byte-identical result)",
+      "scale": "single",
+      "tool": "bykit",
+      "variant": "bykit edit (raw patch)",
+      "tokens": 672,
+      "writtenTokens": 575,
+      "outputTokens": 97,
+      "medianMs": 81.58,
+      "p90Ms": 83.99,
+      "coverage": 100.0,
+      "coverageLabel": "8/8",
+      "status": "complete",
+      "note": "macOS 27.0.1 arm64 (Apple M5 Pro), tiktoken o200k_base.",
+      "platform": "macos"
+    },
+    {
+      "suite": "macOS (Apple M5 Pro)",
+      "workload": "Edit files: the 8 benchmark edit tasks, run back to back (byte-identical result)",
+      "scale": "single",
+      "tool": "bykit",
+      "variant": "bykit edit (JSON plan)",
+      "tokens": 945,
+      "writtenTokens": 848,
+      "outputTokens": 97,
+      "medianMs": 80.7,
+      "p90Ms": 83.83,
+      "coverage": 100.0,
+      "coverageLabel": "8/8",
+      "status": "complete",
+      "note": "macOS 27.0.1 arm64 (Apple M5 Pro), tiktoken o200k_base.",
+      "platform": "macos"
+    },
+    {
+      "suite": "macOS (Apple M5 Pro)",
+      "workload": "Edit files: the 8 benchmark edit tasks, run back to back (byte-identical result)",
+      "scale": "single",
+      "tool": "python",
+      "variant": "python heredoc",
+      "tokens": 1008,
+      "writtenTokens": 1007,
+      "outputTokens": 1,
+      "medianMs": 191.84,
+      "p90Ms": 195.72,
+      "coverage": 87.5,
+      "coverageLabel": "7/8 (1 EOL damage)",
+      "status": "partial",
+      "note": "macOS 27.0.1 arm64 (Apple M5 Pro), tiktoken o200k_base.",
+      "platform": "macos"
+    },
+    {
+      "suite": "macOS (Apple M5 Pro)",
+      "workload": "Edit files: the 8 benchmark edit tasks, run back to back (byte-identical result)",
+      "scale": "single",
+      "tool": "node",
+      "variant": "node script",
+      "tokens": 1568,
+      "writtenTokens": 1330,
+      "outputTokens": 238,
+      "medianMs": 355.97,
+      "p90Ms": 359.05,
+      "coverage": 87.5,
+      "coverageLabel": "7/8",
+      "status": "partial",
+      "note": "macOS 27.0.1 arm64 (Apple M5 Pro), tiktoken o200k_base.",
+      "platform": "macos"
+    },
+    {
+      "suite": "macOS (Apple M5 Pro)",
+      "workload": "Edit files: the 8 benchmark edit tasks, run back to back (byte-identical result)",
+      "scale": "single",
+      "tool": "edit-sim",
+      "variant": "native Edit tool (sim)",
+      "tokens": 971,
+      "writtenTokens": 839,
+      "outputTokens": 132,
+      "medianMs": null,
+      "p90Ms": null,
+      "coverage": 87.5,
+      "coverageLabel": "7/8",
+      "status": "partial",
+      "note": "macOS 27.0.1 arm64 (Apple M5 Pro), tiktoken o200k_base.",
+      "platform": "macos"
+    },
+    {
+      "suite": "macOS (Apple M5 Pro)",
+      "workload": "Change one nested value in a YAML file (server.port; another port follows)",
+      "scale": "single",
+      "tool": "bykit",
+      "variant": "bykit json --set",
+      "tokens": 19,
+      "writtenTokens": 12,
+      "outputTokens": 7,
+      "medianMs": 10.41,
+      "p90Ms": 10.75,
+      "coverage": 100.0,
+      "coverageLabel": "100% (no damage)",
+      "status": "complete",
+      "note": "macOS 27.0.1 arm64 (Apple M5 Pro), tiktoken o200k_base.",
+      "platform": "macos"
+    },
+    {
+      "suite": "macOS (Apple M5 Pro)",
+      "workload": "Change one nested value in a YAML file (server.port; another port follows)",
+      "scale": "single",
+      "tool": "python",
+      "variant": "python regex script",
+      "tokens": 89,
+      "writtenTokens": 89,
+      "outputTokens": 0,
+      "medianMs": 24.25,
+      "p90Ms": 25.62,
+      "coverage": 100.0,
+      "coverageLabel": "100% (no damage)",
+      "status": "complete",
+      "note": "macOS 27.0.1 arm64 (Apple M5 Pro), tiktoken o200k_base.",
+      "platform": "macos"
+    },
+    {
+      "suite": "macOS (Apple M5 Pro)",
+      "workload": "Change one nested value in a TOML file (server.port; another port follows)",
+      "scale": "single",
+      "tool": "bykit",
+      "variant": "bykit json --set",
+      "tokens": 21,
+      "writtenTokens": 13,
+      "outputTokens": 8,
+      "medianMs": 9.97,
+      "p90Ms": 10.54,
+      "coverage": 100.0,
+      "coverageLabel": "100% (no damage)",
+      "status": "complete",
+      "note": "macOS 27.0.1 arm64 (Apple M5 Pro), tiktoken o200k_base.",
+      "platform": "macos"
+    },
+    {
+      "suite": "macOS (Apple M5 Pro)",
+      "workload": "Change one nested value in a TOML file (server.port; another port follows)",
+      "scale": "single",
+      "tool": "python",
+      "variant": "python regex script",
+      "tokens": 91,
+      "writtenTokens": 91,
+      "outputTokens": 0,
+      "medianMs": 23.03,
+      "p90Ms": 25.05,
+      "coverage": 100.0,
+      "coverageLabel": "100% (no damage)",
+      "status": "complete",
+      "note": "macOS 27.0.1 arm64 (Apple M5 Pro), tiktoken o200k_base.",
+      "platform": "macos"
+    },
+    {
+      "suite": "macOS (Apple M5 Pro)",
+      "workload": "Search a repo: every useTranslation (80 hits in 40 files)",
+      "scale": "small",
+      "tool": "bykit",
+      "variant": "bykit find (page 1)",
+      "tokens": 1242,
+      "writtenTokens": 6,
+      "outputTokens": 1236,
+      "medianMs": 9.96,
+      "p90Ms": 10.77,
+      "coverage": 76.0,
+      "coverageLabel": "76%",
+      "status": "partial",
+      "note": "macOS 27.0.1 arm64 (Apple M5 Pro), tiktoken o200k_base.",
+      "platform": "macos"
+    },
+    {
+      "suite": "macOS (Apple M5 Pro)",
+      "workload": "Search a repo: every useTranslation (80 hits in 40 files)",
+      "scale": "small",
+      "tool": "bykit",
+      "variant": "bykit find --all",
+      "tokens": 1570,
+      "writtenTokens": 8,
+      "outputTokens": 1562,
+      "medianMs": 9.68,
+      "p90Ms": 10.52,
+      "coverage": 100.0,
+      "coverageLabel": "100%",
+      "status": "complete",
+      "note": "macOS 27.0.1 arm64 (Apple M5 Pro), tiktoken o200k_base.",
+      "platform": "macos"
+    },
+    {
+      "suite": "macOS (Apple M5 Pro)",
+      "workload": "Search a repo: every useTranslation (80 hits in 40 files)",
+      "scale": "small",
+      "tool": "rg",
+      "variant": "rg -n",
+      "tokens": 1863,
+      "writtenTokens": 5,
+      "outputTokens": 1858,
+      "medianMs": 11.29,
+      "p90Ms": 12.31,
+      "coverage": 100.0,
+      "coverageLabel": "100%",
+      "status": "complete",
+      "note": "macOS 27.0.1 arm64 (Apple M5 Pro), tiktoken o200k_base.",
+      "platform": "macos"
+    },
+    {
+      "suite": "macOS (Apple M5 Pro)",
+      "workload": "Search a repo: every useTranslation (80 hits in 40 files)",
+      "scale": "small",
+      "tool": "git",
+      "variant": "git grep -n",
+      "tokens": 1784,
+      "writtenTokens": 6,
+      "outputTokens": 1778,
+      "medianMs": 10.7,
+      "p90Ms": 11.17,
+      "coverage": 100.0,
+      "coverageLabel": "100%",
+      "status": "complete",
+      "note": "macOS 27.0.1 arm64 (Apple M5 Pro), tiktoken o200k_base.",
+      "platform": "macos"
+    },
+    {
+      "suite": "macOS (Apple M5 Pro)",
+      "workload": "Search a repo: every useTranslation (80 hits in 40 files)",
+      "scale": "small",
+      "tool": "shell",
+      "variant": "grep -rn (excl. .git)",
+      "tokens": 11869,
+      "writtenTokens": 11,
+      "outputTokens": 11858,
+      "medianMs": 11.0,
+      "p90Ms": 11.35,
+      "coverage": 100.0,
+      "coverageLabel": "100%",
+      "status": "complete",
+      "note": "macOS 27.0.1 arm64 (Apple M5 Pro), tiktoken o200k_base.",
+      "platform": "macos"
+    },
+    {
+      "suite": "macOS (Apple M5 Pro)",
+      "workload": "Search a repo: every useTranslation (80 hits in 40 files)",
+      "scale": "small",
+      "tool": "shell",
+      "variant": "grep -rn (excl. .git, node_modules)",
+      "tokens": 1874,
+      "writtenTokens": 16,
+      "outputTokens": 1858,
+      "medianMs": 10.34,
+      "p90Ms": 11.05,
+      "coverage": 100.0,
+      "coverageLabel": "100%",
+      "status": "complete",
+      "note": "macOS 27.0.1 arm64 (Apple M5 Pro), tiktoken o200k_base.",
+      "platform": "macos"
+    },
+    {
+      "suite": "macOS (Apple M5 Pro)",
+      "workload": "Understand a 976-line file (declarations: 37)",
+      "scale": "small",
+      "tool": "bykit",
+      "variant": "bykit read --outline",
+      "tokens": 778,
+      "writtenTokens": 9,
+      "outputTokens": 769,
+      "medianMs": 9.91,
+      "p90Ms": 10.72,
+      "coverage": 100.0,
+      "coverageLabel": "100%",
+      "status": "complete",
+      "note": "macOS 27.0.1 arm64 (Apple M5 Pro), tiktoken o200k_base.",
+      "platform": "macos"
+    },
+    {
+      "suite": "macOS (Apple M5 Pro)",
+      "workload": "Understand a 976-line file (declarations: 37)",
+      "scale": "small",
+      "tool": "bykit",
+      "variant": "bykit read --outline --all",
+      "tokens": 786,
+      "writtenTokens": 11,
+      "outputTokens": 775,
+      "medianMs": 10.29,
+      "p90Ms": 10.46,
+      "coverage": 100.0,
+      "coverageLabel": "100%",
+      "status": "complete",
+      "note": "macOS 27.0.1 arm64 (Apple M5 Pro), tiktoken o200k_base.",
+      "platform": "macos"
+    },
+    {
+      "suite": "macOS (Apple M5 Pro)",
+      "workload": "Understand a 976-line file (declarations: 37)",
+      "scale": "small",
+      "tool": "shell",
+      "variant": "cat",
+      "tokens": 12159,
+      "writtenTokens": 5,
+      "outputTokens": 12154,
+      "medianMs": 3.61,
+      "p90Ms": 3.81,
+      "coverage": 100.0,
+      "coverageLabel": "100%",
+      "status": "complete",
+      "note": "macOS 27.0.1 arm64 (Apple M5 Pro), tiktoken o200k_base.",
+      "platform": "macos"
+    },
+    {
+      "suite": "macOS (Apple M5 Pro)",
+      "workload": "Understand a 976-line file (declarations: 37)",
+      "scale": "small",
+      "tool": "shell",
+      "variant": "grep -nE declarations",
+      "tokens": 695,
+      "writtenTokens": 23,
+      "outputTokens": 672,
+      "medianMs": 4.37,
+      "p90Ms": 4.7,
+      "coverage": 100.0,
+      "coverageLabel": "100%",
+      "status": "complete",
+      "note": "macOS 27.0.1 arm64 (Apple M5 Pro), tiktoken o200k_base.",
+      "platform": "macos"
+    },
+    {
+      "suite": "macOS (Apple M5 Pro)",
+      "workload": "Understand a 976-line file (declarations: 37)",
+      "scale": "small",
+      "tool": "rg",
+      "variant": "rg -n declarations",
+      "tokens": 694,
+      "writtenTokens": 22,
+      "outputTokens": 672,
+      "medianMs": 5.8,
+      "p90Ms": 6.37,
+      "coverage": 100.0,
+      "coverageLabel": "100%",
+      "status": "complete",
+      "note": "macOS 27.0.1 arm64 (Apple M5 Pro), tiktoken o200k_base.",
+      "platform": "macos"
+    },
+    {
+      "suite": "macOS (Apple M5 Pro)",
+      "workload": "Read one method (Engine.method15, 31 lines) of that file",
+      "scale": "small",
+      "tool": "bykit",
+      "variant": "bykit read --symbol",
+      "tokens": 470,
+      "writtenTokens": 12,
+      "outputTokens": 458,
+      "medianMs": 10.52,
+      "p90Ms": 10.88,
+      "coverage": 100.0,
+      "coverageLabel": "100%",
+      "status": "complete",
+      "note": "macOS 27.0.1 arm64 (Apple M5 Pro), tiktoken o200k_base.",
+      "platform": "macos"
+    },
+    {
+      "suite": "macOS (Apple M5 Pro)",
+      "workload": "Read one method (Engine.method15, 31 lines) of that file",
+      "scale": "small",
+      "tool": "shell",
+      "variant": "grep -n + sed -n (2 calls)",
+      "tokens": 570,
+      "writtenTokens": 24,
+      "outputTokens": 546,
+      "medianMs": 7.71,
+      "p90Ms": 8.06,
+      "coverage": 100.0,
+      "coverageLabel": "100%",
+      "status": "complete",
+      "note": "macOS 27.0.1 arm64 (Apple M5 Pro), tiktoken o200k_base.",
+      "platform": "macos"
+    },
+    {
+      "suite": "macOS (Apple M5 Pro)",
+      "workload": "Read one method (Engine.method15, 31 lines) of that file",
+      "scale": "small",
+      "tool": "python",
+      "variant": "python script",
+      "tokens": 587,
+      "writtenTokens": 60,
+      "outputTokens": 527,
+      "medianMs": 22.88,
+      "p90Ms": 24.83,
+      "coverage": 100.0,
+      "coverageLabel": "100%",
+      "status": "complete",
+      "note": "macOS 27.0.1 arm64 (Apple M5 Pro), tiktoken o200k_base.",
+      "platform": "macos"
+    },
+    {
+      "suite": "macOS (Apple M5 Pro)",
+      "workload": "Read scripts from package.json",
+      "scale": "small",
+      "tool": "bykit",
+      "variant": "bykit json",
+      "tokens": 65,
+      "writtenTokens": 6,
+      "outputTokens": 59,
+      "medianMs": 6.17,
+      "p90Ms": 6.48,
+      "coverage": 100.0,
+      "coverageLabel": "100%",
+      "status": "complete",
+      "note": "macOS 27.0.1 arm64 (Apple M5 Pro), tiktoken o200k_base.",
+      "platform": "macos"
+    },
+    {
+      "suite": "macOS (Apple M5 Pro)",
+      "workload": "Read scripts from package.json",
+      "scale": "small",
+      "tool": "shell",
+      "variant": "cat",
+      "tokens": 1336,
+      "writtenTokens": 3,
+      "outputTokens": 1333,
+      "medianMs": 3.74,
+      "p90Ms": 4.18,
+      "coverage": 100.0,
+      "coverageLabel": "100%",
+      "status": "complete",
+      "note": "macOS 27.0.1 arm64 (Apple M5 Pro), tiktoken o200k_base.",
+      "platform": "macos"
+    },
+    {
+      "suite": "macOS (Apple M5 Pro)",
+      "workload": "Read scripts from package.json",
+      "scale": "small",
+      "tool": "jq",
+      "variant": "jq",
+      "tokens": 64,
+      "writtenTokens": 5,
+      "outputTokens": 59,
+      "medianMs": 5.63,
+      "p90Ms": 5.86,
+      "coverage": 100.0,
+      "coverageLabel": "100%",
+      "status": "complete",
+      "note": "macOS 27.0.1 arm64 (Apple M5 Pro), tiktoken o200k_base.",
+      "platform": "macos"
+    },
+    {
+      "suite": "macOS (Apple M5 Pro)",
+      "workload": "Read scripts from package.json",
+      "scale": "small",
+      "tool": "python",
+      "variant": "python -c",
+      "tokens": 84,
+      "writtenTokens": 25,
+      "outputTokens": 59,
+      "medianMs": 25.04,
+      "p90Ms": 25.54,
+      "coverage": 100.0,
+      "coverageLabel": "100%",
+      "status": "complete",
+      "note": "macOS 27.0.1 arm64 (Apple M5 Pro), tiktoken o200k_base.",
+      "platform": "macos"
+    },
+    {
+      "suite": "macOS (Apple M5 Pro)",
+      "workload": "Read scripts from package.json",
+      "scale": "small",
+      "tool": "node",
+      "variant": "node -e",
+      "tokens": 78,
+      "writtenTokens": 19,
+      "outputTokens": 59,
+      "medianMs": 45.43,
+      "p90Ms": 46.38,
+      "coverage": 100.0,
+      "coverageLabel": "100%",
+      "status": "complete",
+      "note": "macOS 27.0.1 arm64 (Apple M5 Pro), tiktoken o200k_base.",
+      "platform": "macos"
+    },
+    {
+      "suite": "macOS (Apple M5 Pro)",
+      "workload": "Keys missing in de.json (200 keys, 3 missing)",
+      "scale": "small",
+      "tool": "bykit",
+      "variant": "bykit json --missing-in",
+      "tokens": 26,
+      "writtenTokens": 12,
+      "outputTokens": 14,
+      "medianMs": 6.21,
+      "p90Ms": 6.62,
+      "coverage": 100.0,
+      "coverageLabel": "100%",
+      "status": "complete",
+      "note": "macOS 27.0.1 arm64 (Apple M5 Pro), tiktoken o200k_base.",
+      "platform": "macos"
+    },
+    {
+      "suite": "macOS (Apple M5 Pro)",
+      "workload": "Keys missing in de.json (200 keys, 3 missing)",
+      "scale": "small",
+      "tool": "python",
+      "variant": "python script",
+      "tokens": 74,
+      "writtenTokens": 60,
+      "outputTokens": 14,
+      "medianMs": 25.13,
+      "p90Ms": 26.8,
+      "coverage": 100.0,
+      "coverageLabel": "100%",
+      "status": "complete",
+      "note": "macOS 27.0.1 arm64 (Apple M5 Pro), tiktoken o200k_base.",
+      "platform": "macos"
+    },
+    {
+      "suite": "macOS (Apple M5 Pro)",
+      "workload": "Keys missing in de.json (200 keys, 3 missing)",
+      "scale": "small",
+      "tool": "node",
+      "variant": "node -e",
+      "tokens": 54,
+      "writtenTokens": 40,
+      "outputTokens": 14,
+      "medianMs": 44.38,
+      "p90Ms": 44.63,
+      "coverage": 100.0,
+      "coverageLabel": "100%",
+      "status": "complete",
+      "note": "macOS 27.0.1 arm64 (Apple M5 Pro), tiktoken o200k_base.",
+      "platform": "macos"
+    },
+    {
+      "suite": "macOS (Apple M5 Pro)",
+      "workload": "Add one key to 8 locale files (200 keys each)",
+      "scale": "small",
+      "tool": "bykit",
+      "variant": "bykit json --set-each",
+      "tokens": 129,
+      "writtenTokens": 121,
+      "outputTokens": 8,
+      "medianMs": 26.0,
+      "p90Ms": 32.49,
+      "coverage": 100.0,
+      "coverageLabel": "8/8 files",
+      "status": "complete",
+      "note": "macOS 27.0.1 arm64 (Apple M5 Pro), tiktoken o200k_base.",
+      "platform": "macos"
+    },
+    {
+      "suite": "macOS (Apple M5 Pro)",
+      "workload": "Add one key to 8 locale files (200 keys each)",
+      "scale": "small",
+      "tool": "python",
+      "variant": "python script",
+      "tokens": 158,
+      "writtenTokens": 158,
+      "outputTokens": 0,
+      "medianMs": 26.58,
+      "p90Ms": 28.05,
+      "coverage": 100.0,
+      "coverageLabel": "8/8 files",
+      "status": "complete",
+      "note": "macOS 27.0.1 arm64 (Apple M5 Pro), tiktoken o200k_base.",
+      "platform": "macos"
+    },
+    {
+      "suite": "macOS (Apple M5 Pro)",
+      "workload": "Add one key to 8 locale files (200 keys each)",
+      "scale": "small",
+      "tool": "node",
+      "variant": "node -e",
+      "tokens": 149,
+      "writtenTokens": 149,
+      "outputTokens": 0,
+      "medianMs": 43.52,
+      "p90Ms": 45.01,
+      "coverage": 100.0,
+      "coverageLabel": "8/8 files",
+      "status": "complete",
+      "note": "macOS 27.0.1 arm64 (Apple M5 Pro), tiktoken o200k_base.",
+      "platform": "macos"
+    },
+    {
+      "suite": "macOS (Apple M5 Pro)",
+      "workload": "SQLite: latest 8 sessions (400 rows)",
+      "scale": "small",
+      "tool": "bykit",
+      "variant": "bykit sql",
+      "tokens": 127,
+      "writtenTokens": 23,
+      "outputTokens": 104,
+      "medianMs": 5.75,
+      "p90Ms": 5.99,
+      "coverage": 100.0,
+      "coverageLabel": "100%",
+      "status": "complete",
+      "note": "macOS 27.0.1 arm64 (Apple M5 Pro), tiktoken o200k_base.",
+      "platform": "macos"
+    },
+    {
+      "suite": "macOS (Apple M5 Pro)",
+      "workload": "SQLite: latest 8 sessions (400 rows)",
+      "scale": "small",
+      "tool": "sqlite",
+      "variant": "sqlite3 -readonly",
+      "tokens": 123,
+      "writtenTokens": 24,
+      "outputTokens": 99,
+      "medianMs": 6.42,
+      "p90Ms": 7.18,
+      "coverage": 100.0,
+      "coverageLabel": "100%",
+      "status": "complete",
+      "note": "macOS 27.0.1 arm64 (Apple M5 Pro), tiktoken o200k_base.",
+      "platform": "macos"
+    },
+    {
+      "suite": "macOS (Apple M5 Pro)",
+      "workload": "SQLite: latest 8 sessions (400 rows)",
+      "scale": "small",
+      "tool": "python",
+      "variant": "python script",
+      "tokens": 179,
+      "writtenTokens": 55,
+      "outputTokens": 124,
+      "medianMs": 25.13,
+      "p90Ms": 26.87,
+      "coverage": 100.0,
+      "coverageLabel": "100%",
+      "status": "complete",
+      "note": "macOS 27.0.1 arm64 (Apple M5 Pro), tiktoken o200k_base.",
+      "platform": "macos"
+    },
+    {
+      "suite": "macOS (Apple M5 Pro)",
+      "workload": "SQLite: tables with row counts",
+      "scale": "small",
+      "tool": "bykit",
+      "variant": "bykit sql (no query)",
+      "tokens": 22,
+      "writtenTokens": 5,
+      "outputTokens": 17,
+      "medianMs": 6.44,
+      "p90Ms": 6.66,
+      "coverage": 100.0,
+      "coverageLabel": "100%",
+      "status": "complete",
+      "note": "macOS 27.0.1 arm64 (Apple M5 Pro), tiktoken o200k_base.",
+      "platform": "macos"
+    },
+    {
+      "suite": "macOS (Apple M5 Pro)",
+      "workload": "SQLite: tables with row counts",
+      "scale": "small",
+      "tool": "sqlite",
+      "variant": "sqlite3 .tables + count (2 calls)",
+      "tokens": 44,
+      "writtenTokens": 32,
+      "outputTokens": 12,
+      "medianMs": 13.38,
+      "p90Ms": 13.64,
+      "coverage": 100.0,
+      "coverageLabel": "100%",
+      "status": "complete",
+      "note": "macOS 27.0.1 arm64 (Apple M5 Pro), tiktoken o200k_base.",
+      "platform": "macos"
+    },
+    {
+      "suite": "macOS (Apple M5 Pro)",
+      "workload": "SQLite: tables with row counts",
+      "scale": "small",
+      "tool": "python",
+      "variant": "python script",
+      "tokens": 79,
+      "writtenTokens": 71,
+      "outputTokens": 8,
+      "medianMs": 25.78,
+      "p90Ms": 26.58,
+      "coverage": 100.0,
+      "coverageLabel": "100%",
+      "status": "complete",
+      "note": "macOS 27.0.1 arm64 (Apple M5 Pro), tiktoken o200k_base.",
+      "platform": "macos"
+    },
+    {
+      "suite": "macOS (Apple M5 Pro)",
+      "workload": "Rename useTranslation → useT across 200 files (40 change)",
+      "scale": "small",
+      "tool": "bykit",
+      "variant": "bykit replace --apply",
+      "tokens": 528,
+      "writtenTokens": 10,
+      "outputTokens": 518,
+      "medianMs": 119.02,
+      "p90Ms": 134.53,
+      "coverage": 100,
+      "coverageLabel": "all files identical",
+      "status": "complete",
+      "note": "macOS 27.0.1 arm64 (Apple M5 Pro), tiktoken o200k_base.",
+      "platform": "macos"
+    },
+    {
+      "suite": "macOS (Apple M5 Pro)",
+      "workload": "Rename useTranslation → useT across 200 files (40 change)",
+      "scale": "small",
+      "tool": "python",
+      "variant": "python script",
+      "tokens": 66,
+      "writtenTokens": 66,
+      "outputTokens": 0,
+      "medianMs": 36.81,
+      "p90Ms": 39.78,
+      "coverage": 100,
+      "coverageLabel": "all files identical",
+      "status": "complete",
+      "note": "macOS 27.0.1 arm64 (Apple M5 Pro), tiktoken o200k_base.",
+      "platform": "macos"
+    },
+    {
+      "suite": "macOS (Apple M5 Pro)",
+      "workload": "Rename useTranslation → useT across 200 files (40 change)",
+      "scale": "small",
+      "tool": "shell",
+      "variant": "grep -rl | xargs sed -i",
+      "tokens": 21,
+      "writtenTokens": 21,
+      "outputTokens": 0,
+      "medianMs": 25.05,
+      "p90Ms": 28.65,
+      "coverage": 100,
+      "coverageLabel": "all files identical",
+      "status": "complete",
+      "note": "macOS 27.0.1 arm64 (Apple M5 Pro), tiktoken o200k_base.",
+      "platform": "macos"
+    },
+    {
+      "suite": "macOS (Apple M5 Pro)",
+      "workload": "Rename useTranslation → useT across 200 files (40 change)",
+      "scale": "small",
+      "tool": "rg-sed",
+      "variant": "rg -l | xargs sed -i",
+      "tokens": 21,
+      "writtenTokens": 21,
+      "outputTokens": 0,
+      "medianMs": 27.36,
+      "p90Ms": 28.88,
+      "coverage": 100,
+      "coverageLabel": "all files identical",
+      "status": "complete",
+      "note": "macOS 27.0.1 arm64 (Apple M5 Pro), tiktoken o200k_base.",
+      "platform": "macos"
+    },
+    {
+      "suite": "macOS (Apple M5 Pro)",
+      "workload": "What changed? (8 modified files)",
+      "scale": "small",
+      "tool": "bykit",
+      "variant": "bykit diff",
+      "tokens": 144,
+      "writtenTokens": 3,
+      "outputTokens": 141,
+      "medianMs": 19.03,
+      "p90Ms": 20.03,
+      "coverage": 100.0,
+      "coverageLabel": "100% files named",
+      "status": "complete",
+      "note": "macOS 27.0.1 arm64 (Apple M5 Pro), tiktoken o200k_base.",
+      "platform": "macos"
+    },
+    {
+      "suite": "macOS (Apple M5 Pro)",
+      "workload": "What changed? (8 modified files)",
+      "scale": "small",
+      "tool": "git",
+      "variant": "git diff --stat",
+      "tokens": 144,
+      "writtenTokens": 4,
+      "outputTokens": 140,
+      "medianMs": 10.33,
+      "p90Ms": 11.79,
+      "coverage": 100.0,
+      "coverageLabel": "100% files named",
+      "status": "complete",
+      "note": "macOS 27.0.1 arm64 (Apple M5 Pro), tiktoken o200k_base.",
+      "platform": "macos"
+    },
+    {
+      "suite": "macOS (Apple M5 Pro)",
+      "workload": "What changed? (8 modified files)",
+      "scale": "small",
+      "tool": "git",
+      "variant": "git diff",
+      "tokens": 2761,
+      "writtenTokens": 2,
+      "outputTokens": 2759,
+      "medianMs": 11.03,
+      "p90Ms": 11.7,
+      "coverage": 100.0,
+      "coverageLabel": "100% files named",
+      "status": "complete",
+      "note": "macOS 27.0.1 arm64 (Apple M5 Pro), tiktoken o200k_base.",
+      "platform": "macos"
+    },
+    {
+      "suite": "macOS (Apple M5 Pro)",
+      "workload": "Run a failing test suite (300 output lines, 3 different failures)",
+      "scale": "small",
+      "tool": "bykit",
+      "variant": "bykit run --",
+      "tokens": 711,
+      "writtenTokens": 8,
+      "outputTokens": 703,
+      "medianMs": 38.11,
+      "p90Ms": 39.18,
+      "coverage": 100.0,
+      "coverageLabel": "100%",
+      "status": "complete",
+      "note": "macOS 27.0.1 arm64 (Apple M5 Pro), tiktoken o200k_base.",
+      "platform": "macos"
+    },
+    {
+      "suite": "macOS (Apple M5 Pro)",
+      "workload": "Run a failing test suite (300 output lines, 3 different failures)",
+      "scale": "small",
+      "tool": "raw",
+      "variant": "raw output",
+      "tokens": 6039,
+      "writtenTokens": 4,
+      "outputTokens": 6035,
+      "medianMs": 24.39,
+      "p90Ms": 26.62,
+      "coverage": 100.0,
+      "coverageLabel": "100%",
+      "status": "complete",
+      "note": "macOS 27.0.1 arm64 (Apple M5 Pro), tiktoken o200k_base.",
+      "platform": "macos"
+    },
+    {
+      "suite": "macOS (Apple M5 Pro)",
+      "workload": "Run a failing test suite (300 output lines, 3 different failures)",
+      "scale": "small",
+      "tool": "shell",
+      "variant": "| tail -40",
+      "tokens": 804,
+      "writtenTokens": 12,
+      "outputTokens": 792,
+      "medianMs": 29.6,
+      "p90Ms": 30.61,
+      "coverage": 14.0,
+      "coverageLabel": "14%",
+      "status": "partial",
+      "note": "macOS 27.0.1 arm64 (Apple M5 Pro), tiktoken o200k_base.",
+      "platform": "macos"
+    },
+    {
+      "suite": "macOS (Apple M5 Pro)",
+      "workload": "Run a failing test suite (300 output lines, 3 different failures)",
+      "scale": "small",
+      "tool": "shell",
+      "variant": "| grep -E 'FAIL|Error'",
+      "tokens": 100,
+      "writtenTokens": 17,
+      "outputTokens": 83,
+      "medianMs": 27.81,
+      "p90Ms": 28.17,
+      "coverage": 86.0,
+      "coverageLabel": "86%",
+      "status": "partial",
+      "note": "macOS 27.0.1 arm64 (Apple M5 Pro), tiktoken o200k_base.",
+      "platform": "macos"
+    },
+    {
+      "suite": "macOS (Apple M5 Pro)",
+      "workload": "Run a failing test suite (300 output lines, 3 failures with the same message)",
+      "scale": "small",
+      "tool": "bykit",
+      "variant": "bykit run --",
+      "tokens": 476,
+      "writtenTokens": 8,
+      "outputTokens": 468,
+      "medianMs": 37.75,
+      "p90Ms": 39.01,
+      "coverage": 100.0,
+      "coverageLabel": "100%",
+      "status": "complete",
+      "note": "macOS 27.0.1 arm64 (Apple M5 Pro), tiktoken o200k_base.",
+      "platform": "macos"
+    },
+    {
+      "suite": "macOS (Apple M5 Pro)",
+      "workload": "Run a failing test suite (300 output lines, 3 failures with the same message)",
+      "scale": "small",
+      "tool": "raw",
+      "variant": "raw output",
+      "tokens": 6037,
+      "writtenTokens": 4,
+      "outputTokens": 6033,
+      "medianMs": 23.78,
+      "p90Ms": 26.62,
+      "coverage": 100.0,
+      "coverageLabel": "100%",
+      "status": "complete",
+      "note": "macOS 27.0.1 arm64 (Apple M5 Pro), tiktoken o200k_base.",
+      "platform": "macos"
+    },
+    {
+      "suite": "macOS (Apple M5 Pro)",
+      "workload": "Run a failing test suite (300 output lines, 3 failures with the same message)",
+      "scale": "small",
+      "tool": "shell",
+      "variant": "| tail -40",
+      "tokens": 804,
+      "writtenTokens": 12,
+      "outputTokens": 792,
+      "medianMs": 27.09,
+      "p90Ms": 29.82,
+      "coverage": 14.0,
+      "coverageLabel": "14%",
+      "status": "partial",
+      "note": "macOS 27.0.1 arm64 (Apple M5 Pro), tiktoken o200k_base.",
+      "platform": "macos"
+    },
+    {
+      "suite": "macOS (Apple M5 Pro)",
+      "workload": "Run a failing test suite (300 output lines, 3 failures with the same message)",
+      "scale": "small",
+      "tool": "shell",
+      "variant": "| grep -E 'FAIL|Error'",
+      "tokens": 97,
+      "writtenTokens": 17,
+      "outputTokens": 80,
+      "medianMs": 27.95,
+      "p90Ms": 30.08,
+      "coverage": 86.0,
+      "coverageLabel": "86%",
+      "status": "partial",
+      "note": "macOS 27.0.1 arm64 (Apple M5 Pro), tiktoken o200k_base.",
+      "platform": "macos"
+    },
+    {
+      "suite": "macOS (Apple M5 Pro)",
+      "workload": "Who is listening on a local port?",
+      "scale": "single",
+      "tool": "bykit",
+      "variant": "bykit port",
+      "tokens": 83,
+      "writtenTokens": 6,
+      "outputTokens": 77,
+      "medianMs": 123.24,
+      "p90Ms": 124.97,
+      "coverage": 100,
+      "coverageLabel": "PID found",
+      "status": "complete",
+      "note": "macOS 27.0.1 arm64 (Apple M5 Pro), tiktoken o200k_base.",
+      "platform": "macos"
+    },
+    {
+      "suite": "macOS (Apple M5 Pro)",
+      "workload": "Who is listening on a local port?",
+      "scale": "single",
+      "tool": "lsof",
+      "variant": "lsof -i",
+      "tokens": 85,
+      "writtenTokens": 17,
+      "outputTokens": 68,
+      "medianMs": 110.62,
+      "p90Ms": 117.56,
+      "coverage": 100,
+      "coverageLabel": "PID found",
+      "status": "complete",
+      "note": "macOS 27.0.1 arm64 (Apple M5 Pro), tiktoken o200k_base.",
+      "platform": "macos"
+    },
+    {
+      "suite": "macOS (Apple M5 Pro)",
+      "workload": "Free a port: kill the listener until the port accepts no connection",
+      "scale": "single",
+      "tool": "bykit",
+      "variant": "bykit port --kill",
+      "tokens": 102,
+      "writtenTokens": 8,
+      "outputTokens": 94,
+      "medianMs": 260.11,
+      "p90Ms": 269.45,
+      "coverage": 100.0,
+      "coverageLabel": "freed 9/9",
+      "status": "complete",
+      "note": "macOS 27.0.1 arm64 (Apple M5 Pro), tiktoken o200k_base.",
+      "platform": "macos"
+    },
+    {
+      "suite": "macOS (Apple M5 Pro)",
+      "workload": "Free a port: kill the listener until the port accepts no connection",
+      "scale": "single",
+      "tool": "lsof",
+      "variant": "lsof -t | xargs kill",
+      "tokens": 18,
+      "writtenTokens": 18,
+      "outputTokens": 0,
+      "medianMs": 116.08,
+      "p90Ms": 117.25,
+      "coverage": 100.0,
+      "coverageLabel": "freed 9/9",
+      "status": "complete",
+      "note": "macOS 27.0.1 arm64 (Apple M5 Pro), tiktoken o200k_base.",
+      "platform": "macos"
+    },
+    {
+      "suite": "macOS (Apple M5 Pro)",
+      "workload": "Serve a fixture directory: start → first HTTP 200",
+      "scale": "single",
+      "tool": "bykit",
+      "variant": "bykit serve",
+      "tokens": 66,
+      "writtenTokens": 9,
+      "outputTokens": 57,
+      "medianMs": 6.7,
+      "p90Ms": 7.07,
+      "coverage": 100,
+      "coverageLabel": "200 OK",
+      "status": "complete",
+      "note": "macOS 27.0.1 arm64 (Apple M5 Pro), tiktoken o200k_base.",
+      "platform": "macos"
+    },
+    {
+      "suite": "macOS (Apple M5 Pro)",
+      "workload": "Serve a fixture directory: start → first HTTP 200",
+      "scale": "single",
+      "tool": "python",
+      "variant": "python -m http.server",
+      "tokens": 46,
+      "writtenTokens": 11,
+      "outputTokens": 35,
+      "medianMs": 80.44,
+      "p90Ms": 83.86,
+      "coverage": 100,
+      "coverageLabel": "200 OK",
+      "status": "complete",
+      "note": "macOS 27.0.1 arm64 (Apple M5 Pro), tiktoken o200k_base.",
+      "platform": "macos"
+    },
+    {
+      "suite": "macOS (Apple M5 Pro)",
+      "workload": "Serve a fixture directory: start → first HTTP 200",
+      "scale": "single",
+      "tool": "node",
+      "variant": "node inline server",
+      "tokens": 240,
+      "writtenTokens": 227,
+      "outputTokens": 13,
+      "medianMs": 55.43,
+      "p90Ms": 76.09,
+      "coverage": 100,
+      "coverageLabel": "200 OK",
+      "status": "complete",
+      "note": "macOS 27.0.1 arm64 (Apple M5 Pro), tiktoken o200k_base.",
+      "platform": "macos"
+    },
+    {
+      "suite": "macOS (Apple M5 Pro)",
+      "workload": "Wait until a server answers",
+      "scale": "single",
+      "tool": "bykit",
+      "variant": "bykit wait URL",
+      "tokens": 40,
+      "writtenTokens": 16,
+      "outputTokens": 24,
+      "medianMs": 837.2,
+      "p90Ms": 841.78,
+      "coverage": 100,
+      "coverageLabel": "200 OK",
+      "status": "complete",
+      "note": "macOS 27.0.1 arm64 (Apple M5 Pro), tiktoken o200k_base.",
+      "platform": "macos"
+    },
+    {
+      "suite": "macOS (Apple M5 Pro)",
+      "workload": "Wait until a server answers",
+      "scale": "single",
+      "tool": "curl",
+      "variant": "curl loop (0.5 s)",
+      "tokens": 31,
+      "writtenTokens": 31,
+      "outputTokens": 0,
+      "medianMs": 1059.04,
+      "p90Ms": 1065.04,
+      "coverage": 100,
+      "coverageLabel": "200 OK",
+      "status": "complete",
+      "note": "macOS 27.0.1 arm64 (Apple M5 Pro), tiktoken o200k_base.",
+      "platform": "macos"
+    },
+    {
+      "suite": "macOS (Apple M5 Pro)",
+      "workload": "Wait until a server answers",
+      "scale": "single",
+      "tool": "curl",
+      "variant": "curl loop (0.1 s)",
+      "tokens": 31,
+      "writtenTokens": 31,
+      "outputTokens": 0,
+      "medianMs": 855.43,
+      "p90Ms": 859.51,
+      "coverage": 100,
+      "coverageLabel": "200 OK",
+      "status": "complete",
+      "note": "macOS 27.0.1 arm64 (Apple M5 Pro), tiktoken o200k_base.",
+      "platform": "macos"
+    },
+    {
+      "suite": "macOS (Apple M5 Pro)",
+      "workload": "Wait until a server answers",
+      "scale": "single",
+      "tool": "python",
+      "variant": "python polling script (0.2 s)",
+      "tokens": 56,
+      "writtenTokens": 56,
+      "outputTokens": 0,
+      "medianMs": 886.71,
+      "p90Ms": 895.99,
+      "coverage": 100,
+      "coverageLabel": "200 OK",
+      "status": "complete",
+      "note": "macOS 27.0.1 arm64 (Apple M5 Pro), tiktoken o200k_base.",
+      "platform": "macos"
+    },
+    {
+      "suite": "macOS (Apple M5 Pro)",
+      "workload": "Wait until a server answers",
+      "scale": "single",
+      "tool": "python",
+      "variant": "python polling script (0.1 s)",
+      "tokens": 56,
+      "writtenTokens": 56,
+      "outputTokens": 0,
+      "medianMs": 794.3,
+      "p90Ms": 797.96,
+      "coverage": 100,
+      "coverageLabel": "200 OK",
+      "status": "complete",
+      "note": "macOS 27.0.1 arm64 (Apple M5 Pro), tiktoken o200k_base.",
+      "platform": "macos"
+    },
+    {
+      "suite": "macOS (Apple M5 Pro)",
+      "workload": "Screenshot one element: 2 themes × 2 widths (4 PNGs)",
+      "scale": "single",
+      "tool": "bykit",
+      "variant": "bykit shot URL",
+      "tokens": 203,
+      "writtenTokens": 42,
+      "outputTokens": 161,
+      "medianMs": 713.15,
+      "p90Ms": 730.93,
+      "coverage": 100.0,
+      "coverageLabel": "4/4 PNGs",
+      "status": "complete",
+      "note": "macOS 27.0.1 arm64 (Apple M5 Pro), tiktoken o200k_base.",
+      "platform": "macos"
+    },
+    {
+      "suite": "macOS (Apple M5 Pro)",
+      "workload": "Probe a page: click, read text, collect console errors",
+      "scale": "single",
+      "tool": "bykit",
+      "variant": "bykit page --click --text --console",
+      "tokens": 90,
+      "writtenTokens": 25,
+      "outputTokens": 65,
+      "medianMs": 482.84,
+      "p90Ms": 519.8,
+      "coverage": 100.0,
+      "coverageLabel": "100%",
+      "status": "complete",
+      "note": "macOS 27.0.1 arm64 (Apple M5 Pro), tiktoken o200k_base.",
+      "platform": "macos"
+    },
+    {
+      "suite": "Linux (Ubuntu 26.04)",
+      "workload": "Edit files: the 8 benchmark edit tasks, run back to back (byte-identical result)",
+      "scale": "single",
+      "tool": "bykit",
+      "variant": "bykit edit (raw patch)",
+      "tokens": 517,
+      "writtenTokens": 456,
+      "outputTokens": 61,
+      "medianMs": 16.03,
+      "p90Ms": 21.39,
+      "coverage": 100.0,
+      "coverageLabel": "8/8",
+      "status": "complete",
+      "note": "Ubuntu 26.04.1 LTS x86_64 (WSL2).",
+      "platform": "linux"
+    },
+    {
+      "suite": "Linux (Ubuntu 26.04)",
+      "workload": "Edit files: the 8 benchmark edit tasks, run back to back (byte-identical result)",
+      "scale": "single",
+      "tool": "bykit",
+      "variant": "bykit edit (JSON plan)",
+      "tokens": 700,
+      "writtenTokens": 639,
+      "outputTokens": 61,
+      "medianMs": 15.49,
+      "p90Ms": 19.39,
+      "coverage": 100.0,
+      "coverageLabel": "8/8",
+      "status": "complete",
+      "note": "Ubuntu 26.04.1 LTS x86_64 (WSL2).",
+      "platform": "linux"
+    },
+    {
+      "suite": "Linux (Ubuntu 26.04)",
+      "workload": "Edit files: the 8 benchmark edit tasks, run back to back (byte-identical result)",
+      "scale": "single",
+      "tool": "python",
+      "variant": "python heredoc",
+      "tokens": 773,
+      "writtenTokens": 771,
+      "outputTokens": 2,
+      "medianMs": 76.75,
+      "p90Ms": 82.91,
+      "coverage": 87.5,
+      "coverageLabel": "7/8 (1 EOL damage)",
+      "status": "partial",
+      "note": "Ubuntu 26.04.1 LTS x86_64 (WSL2).",
+      "platform": "linux"
+    },
+    {
+      "suite": "Linux (Ubuntu 26.04)",
+      "workload": "Edit files: the 8 benchmark edit tasks, run back to back (byte-identical result)",
+      "scale": "single",
+      "tool": "node",
+      "variant": "node script",
+      "tokens": 1254,
+      "writtenTokens": 1064,
+      "outputTokens": 190,
+      "medianMs": 640.02,
+      "p90Ms": 704.1,
+      "coverage": 87.5,
+      "coverageLabel": "7/8",
+      "status": "partial",
+      "note": "Ubuntu 26.04.1 LTS x86_64 (WSL2).",
+      "platform": "linux"
+    },
+    {
+      "suite": "Linux (Ubuntu 26.04)",
+      "workload": "Edit files: the 8 benchmark edit tasks, run back to back (byte-identical result)",
+      "scale": "single",
+      "tool": "edit-sim",
+      "variant": "native Edit tool (sim)",
+      "tokens": 828,
+      "writtenTokens": 668,
+      "outputTokens": 160,
+      "medianMs": null,
+      "p90Ms": null,
+      "coverage": 87.5,
+      "coverageLabel": "7/8",
+      "status": "partial",
+      "note": "Ubuntu 26.04.1 LTS x86_64 (WSL2).",
+      "platform": "linux"
+    },
+    {
+      "suite": "Linux (Ubuntu 26.04)",
+      "workload": "Change one nested value in a YAML file (server.port; another port follows)",
+      "scale": "single",
+      "tool": "bykit",
+      "variant": "bykit json --set",
+      "tokens": 20,
+      "writtenTokens": 12,
+      "outputTokens": 8,
+      "medianMs": 2.45,
+      "p90Ms": 2.94,
+      "coverage": 100.0,
+      "coverageLabel": "100% (no damage)",
+      "status": "complete",
+      "note": "Ubuntu 26.04.1 LTS x86_64 (WSL2).",
+      "platform": "linux"
+    },
+    {
+      "suite": "Linux (Ubuntu 26.04)",
+      "workload": "Change one nested value in a YAML file (server.port; another port follows)",
+      "scale": "single",
+      "tool": "python",
+      "variant": "python PyYAML script",
+      "tokens": 47,
+      "writtenTokens": 47,
+      "outputTokens": 0,
+      "medianMs": 24.17,
+      "p90Ms": 27.63,
+      "coverage": null,
+      "coverageLabel": "values ok; damage: 7/7 comments lost, 14/26 other lines changed",
+      "status": "partial",
+      "note": "Ubuntu 26.04.1 LTS x86_64 (WSL2).",
+      "platform": "linux"
+    },
+    {
+      "suite": "Linux (Ubuntu 26.04)",
+      "workload": "Change one nested value in a YAML file (server.port; another port follows)",
+      "scale": "single",
+      "tool": "python",
+      "variant": "python regex script",
+      "tokens": 56,
+      "writtenTokens": 56,
+      "outputTokens": 0,
+      "medianMs": 15.12,
+      "p90Ms": 18.22,
+      "coverage": 100.0,
+      "coverageLabel": "100% (no damage)",
+      "status": "complete",
+      "note": "Ubuntu 26.04.1 LTS x86_64 (WSL2).",
+      "platform": "linux"
+    },
+    {
+      "suite": "Linux (Ubuntu 26.04)",
+      "workload": "Change one nested value in a TOML file (server.port; another port follows)",
+      "scale": "single",
+      "tool": "bykit",
+      "variant": "bykit json --set",
+      "tokens": 20,
+      "writtenTokens": 12,
+      "outputTokens": 8,
+      "medianMs": 2.67,
+      "p90Ms": 3.28,
+      "coverage": 100.0,
+      "coverageLabel": "100% (no damage)",
+      "status": "complete",
+      "note": "Ubuntu 26.04.1 LTS x86_64 (WSL2).",
+      "platform": "linux"
+    },
+    {
+      "suite": "Linux (Ubuntu 26.04)",
+      "workload": "Change one nested value in a TOML file (server.port; another port follows)",
+      "scale": "single",
+      "tool": "python",
+      "variant": "python regex script",
+      "tokens": 56,
+      "writtenTokens": 56,
+      "outputTokens": 0,
+      "medianMs": 16.97,
+      "p90Ms": 22.83,
+      "coverage": 100.0,
+      "coverageLabel": "100% (no damage)",
+      "status": "complete",
+      "note": "Ubuntu 26.04.1 LTS x86_64 (WSL2).",
+      "platform": "linux"
+    },
+    {
+      "suite": "Linux (Ubuntu 26.04)",
+      "workload": "Search a repo: every useTranslation (80 hits in 40 files)",
+      "scale": "small",
+      "tool": "bykit",
+      "variant": "bykit find (page 1)",
+      "tokens": 999,
+      "writtenTokens": 7,
+      "outputTokens": 992,
+      "medianMs": 5.51,
+      "p90Ms": 5.67,
+      "coverage": 76.0,
+      "coverageLabel": "76%",
+      "status": "partial",
+      "note": "Ubuntu 26.04.1 LTS x86_64 (WSL2).",
+      "platform": "linux"
+    },
+    {
+      "suite": "Linux (Ubuntu 26.04)",
+      "workload": "Search a repo: every useTranslation (80 hits in 40 files)",
+      "scale": "small",
+      "tool": "bykit",
+      "variant": "bykit find --all",
+      "tokens": 1260,
+      "writtenTokens": 9,
+      "outputTokens": 1251,
+      "medianMs": 5.12,
+      "p90Ms": 5.97,
+      "coverage": 100.0,
+      "coverageLabel": "100%",
+      "status": "complete",
+      "note": "Ubuntu 26.04.1 LTS x86_64 (WSL2).",
+      "platform": "linux"
+    },
+    {
+      "suite": "Linux (Ubuntu 26.04)",
+      "workload": "Search a repo: every useTranslation (80 hits in 40 files)",
+      "scale": "small",
+      "tool": "git",
+      "variant": "git grep -n",
+      "tokens": 1510,
+      "writtenTokens": 7,
+      "outputTokens": 1503,
+      "medianMs": 15.44,
+      "p90Ms": 16.79,
+      "coverage": 100.0,
+      "coverageLabel": "100%",
+      "status": "complete",
+      "note": "Ubuntu 26.04.1 LTS x86_64 (WSL2).",
+      "platform": "linux"
+    },
+    {
+      "suite": "Linux (Ubuntu 26.04)",
+      "workload": "Search a repo: every useTranslation (80 hits in 40 files)",
+      "scale": "small",
+      "tool": "shell",
+      "variant": "grep -rn (excl. .git)",
+      "tokens": 10782,
+      "writtenTokens": 11,
+      "outputTokens": 10771,
+      "medianMs": 3.69,
+      "p90Ms": 3.77,
+      "coverage": 100.0,
+      "coverageLabel": "100%",
+      "status": "complete",
+      "note": "Ubuntu 26.04.1 LTS x86_64 (WSL2).",
+      "platform": "linux"
+    },
+    {
+      "suite": "Linux (Ubuntu 26.04)",
+      "workload": "Search a repo: every useTranslation (80 hits in 40 files)",
+      "scale": "small",
+      "tool": "shell",
+      "variant": "grep -rn (excl. .git, node_modules)",
+      "tokens": 1561,
+      "writtenTokens": 18,
+      "outputTokens": 1543,
+      "medianMs": 3.39,
+      "p90Ms": 3.84,
+      "coverage": 100.0,
+      "coverageLabel": "100%",
+      "status": "complete",
+      "note": "Ubuntu 26.04.1 LTS x86_64 (WSL2).",
+      "platform": "linux"
+    },
+    {
+      "suite": "Linux (Ubuntu 26.04)",
+      "workload": "Understand a 976-line file (declarations: 37)",
+      "scale": "small",
+      "tool": "bykit",
+      "variant": "bykit read --outline",
+      "tokens": 700,
+      "writtenTokens": 9,
+      "outputTokens": 691,
+      "medianMs": 7.23,
+      "p90Ms": 7.64,
+      "coverage": 100.0,
+      "coverageLabel": "100%",
+      "status": "complete",
+      "note": "Ubuntu 26.04.1 LTS x86_64 (WSL2).",
+      "platform": "linux"
+    },
+    {
+      "suite": "Linux (Ubuntu 26.04)",
+      "workload": "Understand a 976-line file (declarations: 37)",
+      "scale": "small",
+      "tool": "bykit",
+      "variant": "bykit read --outline --all",
+      "tokens": 704,
+      "writtenTokens": 10,
+      "outputTokens": 694,
+      "medianMs": 6.66,
+      "p90Ms": 7.0,
+      "coverage": 100.0,
+      "coverageLabel": "100%",
+      "status": "complete",
+      "note": "Ubuntu 26.04.1 LTS x86_64 (WSL2).",
+      "platform": "linux"
+    },
+    {
+      "suite": "Linux (Ubuntu 26.04)",
+      "workload": "Understand a 976-line file (declarations: 37)",
+      "scale": "small",
+      "tool": "shell",
+      "variant": "cat",
+      "tokens": 10780,
+      "writtenTokens": 5,
+      "outputTokens": 10775,
+      "medianMs": 2.39,
+      "p90Ms": 2.72,
+      "coverage": 100.0,
+      "coverageLabel": "100%",
+      "status": "complete",
+      "note": "Ubuntu 26.04.1 LTS x86_64 (WSL2).",
+      "platform": "linux"
+    },
+    {
+      "suite": "Linux (Ubuntu 26.04)",
+      "workload": "Understand a 976-line file (declarations: 37)",
+      "scale": "small",
+      "tool": "shell",
+      "variant": "grep -nE declarations",
+      "tokens": 656,
+      "writtenTokens": 19,
+      "outputTokens": 637,
+      "medianMs": 2.49,
+      "p90Ms": 2.61,
+      "coverage": 100.0,
+      "coverageLabel": "100%",
+      "status": "complete",
+      "note": "Ubuntu 26.04.1 LTS x86_64 (WSL2).",
+      "platform": "linux"
+    },
+    {
+      "suite": "Linux (Ubuntu 26.04)",
+      "workload": "Read one method (Engine.method15, 31 lines) of that file",
+      "scale": "small",
+      "tool": "bykit",
+      "variant": "bykit read --symbol",
+      "tokens": 404,
+      "writtenTokens": 13,
+      "outputTokens": 391,
+      "medianMs": 6.99,
+      "p90Ms": 7.62,
+      "coverage": 100.0,
+      "coverageLabel": "100%",
+      "status": "complete",
+      "note": "Ubuntu 26.04.1 LTS x86_64 (WSL2).",
+      "platform": "linux"
+    },
+    {
+      "suite": "Linux (Ubuntu 26.04)",
+      "workload": "Read one method (Engine.method15, 31 lines) of that file",
+      "scale": "small",
+      "tool": "shell",
+      "variant": "grep -n + sed -n (2 calls)",
+      "tokens": 503,
+      "writtenTokens": 17,
+      "outputTokens": 486,
+      "medianMs": 3.65,
+      "p90Ms": 4.04,
+      "coverage": 100.0,
+      "coverageLabel": "100%",
+      "status": "complete",
+      "note": "Ubuntu 26.04.1 LTS x86_64 (WSL2).",
+      "platform": "linux"
+    },
+    {
+      "suite": "Linux (Ubuntu 26.04)",
+      "workload": "Read one method (Engine.method15, 31 lines) of that file",
+      "scale": "small",
+      "tool": "python",
+      "variant": "python script",
+      "tokens": 512,
+      "writtenTokens": 43,
+      "outputTokens": 469,
+      "medianMs": 13.7,
+      "p90Ms": 16.99,
+      "coverage": 100.0,
+      "coverageLabel": "100%",
+      "status": "complete",
+      "note": "Ubuntu 26.04.1 LTS x86_64 (WSL2).",
+      "platform": "linux"
+    },
+    {
+      "suite": "Linux (Ubuntu 26.04)",
+      "workload": "Read scripts from package.json",
+      "scale": "small",
+      "tool": "bykit",
+      "variant": "bykit json",
+      "tokens": 48,
+      "writtenTokens": 8,
+      "outputTokens": 40,
+      "medianMs": 2.43,
+      "p90Ms": 2.71,
+      "coverage": 100.0,
+      "coverageLabel": "100%",
+      "status": "complete",
+      "note": "Ubuntu 26.04.1 LTS x86_64 (WSL2).",
+      "platform": "linux"
+    },
+    {
+      "suite": "Linux (Ubuntu 26.04)",
+      "workload": "Read scripts from package.json",
+      "scale": "small",
+      "tool": "shell",
+      "variant": "cat",
+      "tokens": 747,
+      "writtenTokens": 4,
+      "outputTokens": 743,
+      "medianMs": 2.72,
+      "p90Ms": 3.62,
+      "coverage": 100.0,
+      "coverageLabel": "100%",
+      "status": "complete",
+      "note": "Ubuntu 26.04.1 LTS x86_64 (WSL2).",
+      "platform": "linux"
+    },
+    {
+      "suite": "Linux (Ubuntu 26.04)",
+      "workload": "Read scripts from package.json",
+      "scale": "small",
+      "tool": "python",
+      "variant": "python -c",
+      "tokens": 64,
+      "writtenTokens": 24,
+      "outputTokens": 40,
+      "medianMs": 17.34,
+      "p90Ms": 20.15,
+      "coverage": 100.0,
+      "coverageLabel": "100%",
+      "status": "complete",
+      "note": "Ubuntu 26.04.1 LTS x86_64 (WSL2).",
+      "platform": "linux"
+    },
+    {
+      "suite": "Linux (Ubuntu 26.04)",
+      "workload": "Read scripts from package.json",
+      "scale": "small",
+      "tool": "node",
+      "variant": "node -e",
+      "tokens": 60,
+      "writtenTokens": 20,
+      "outputTokens": 40,
+      "medianMs": 83.25,
+      "p90Ms": 99.73,
+      "coverage": 100.0,
+      "coverageLabel": "100%",
+      "status": "complete",
+      "note": "Ubuntu 26.04.1 LTS x86_64 (WSL2).",
+      "platform": "linux"
+    },
+    {
+      "suite": "Linux (Ubuntu 26.04)",
+      "workload": "Keys missing in de.json (200 keys, 3 missing)",
+      "scale": "small",
+      "tool": "bykit",
+      "variant": "bykit json --missing-in",
+      "tokens": 26,
+      "writtenTokens": 14,
+      "outputTokens": 12,
+      "medianMs": 2.55,
+      "p90Ms": 2.63,
+      "coverage": 100.0,
+      "coverageLabel": "100%",
+      "status": "complete",
+      "note": "Ubuntu 26.04.1 LTS x86_64 (WSL2).",
+      "platform": "linux"
+    },
+    {
+      "suite": "Linux (Ubuntu 26.04)",
+      "workload": "Keys missing in de.json (200 keys, 3 missing)",
+      "scale": "small",
+      "tool": "python",
+      "variant": "python script",
+      "tokens": 60,
+      "writtenTokens": 48,
+      "outputTokens": 12,
+      "medianMs": 15.48,
+      "p90Ms": 17.89,
+      "coverage": 100.0,
+      "coverageLabel": "100%",
+      "status": "complete",
+      "note": "Ubuntu 26.04.1 LTS x86_64 (WSL2).",
+      "platform": "linux"
+    },
+    {
+      "suite": "Linux (Ubuntu 26.04)",
+      "workload": "Keys missing in de.json (200 keys, 3 missing)",
+      "scale": "small",
+      "tool": "node",
+      "variant": "node -e",
+      "tokens": 48,
+      "writtenTokens": 36,
+      "outputTokens": 12,
+      "medianMs": 87.04,
+      "p90Ms": 93.38,
+      "coverage": 100.0,
+      "coverageLabel": "100%",
+      "status": "complete",
+      "note": "Ubuntu 26.04.1 LTS x86_64 (WSL2).",
+      "platform": "linux"
+    },
+    {
+      "suite": "Linux (Ubuntu 26.04)",
+      "workload": "Add one key to 8 locale files (200 keys each)",
+      "scale": "small",
+      "tool": "bykit",
+      "variant": "bykit json --set-each",
+      "tokens": 100,
+      "writtenTokens": 94,
+      "outputTokens": 6,
+      "medianMs": 4.13,
+      "p90Ms": 4.3,
+      "coverage": 100.0,
+      "coverageLabel": "8/8 files",
+      "status": "complete",
+      "note": "Ubuntu 26.04.1 LTS x86_64 (WSL2).",
+      "platform": "linux"
+    },
+    {
+      "suite": "Linux (Ubuntu 26.04)",
+      "workload": "Add one key to 8 locale files (200 keys each)",
+      "scale": "small",
+      "tool": "python",
+      "variant": "python script",
+      "tokens": 116,
+      "writtenTokens": 116,
+      "outputTokens": 0,
+      "medianMs": 17.37,
+      "p90Ms": 18.44,
+      "coverage": 100.0,
+      "coverageLabel": "8/8 files",
+      "status": "complete",
+      "note": "Ubuntu 26.04.1 LTS x86_64 (WSL2).",
+      "platform": "linux"
+    },
+    {
+      "suite": "Linux (Ubuntu 26.04)",
+      "workload": "Add one key to 8 locale files (200 keys each)",
+      "scale": "small",
+      "tool": "node",
+      "variant": "node -e",
+      "tokens": 109,
+      "writtenTokens": 109,
+      "outputTokens": 0,
+      "medianMs": 75.06,
+      "p90Ms": 79.5,
+      "coverage": 100.0,
+      "coverageLabel": "8/8 files",
+      "status": "complete",
+      "note": "Ubuntu 26.04.1 LTS x86_64 (WSL2).",
+      "platform": "linux"
+    },
+    {
+      "suite": "Linux (Ubuntu 26.04)",
+      "workload": "Rename useTranslation → useT across 200 files (40 change)",
+      "scale": "small",
+      "tool": "bykit",
+      "variant": "bykit replace --apply",
+      "tokens": 372,
+      "writtenTokens": 12,
+      "outputTokens": 360,
+      "medianMs": 37.74,
+      "p90Ms": 48.74,
+      "coverage": 100,
+      "coverageLabel": "all files identical",
+      "status": "complete",
+      "note": "Ubuntu 26.04.1 LTS x86_64 (WSL2).",
+      "platform": "linux"
+    },
+    {
+      "suite": "Linux (Ubuntu 26.04)",
+      "workload": "Rename useTranslation → useT across 200 files (40 change)",
+      "scale": "small",
+      "tool": "python",
+      "variant": "python script",
+      "tokens": 58,
+      "writtenTokens": 58,
+      "outputTokens": 0,
+      "medianMs": 19.62,
+      "p90Ms": 21.62,
+      "coverage": 100,
+      "coverageLabel": "all files identical",
+      "status": "complete",
+      "note": "Ubuntu 26.04.1 LTS x86_64 (WSL2).",
+      "platform": "linux"
+    },
+    {
+      "suite": "Linux (Ubuntu 26.04)",
+      "workload": "Rename useTranslation → useT across 200 files (40 change)",
+      "scale": "small",
+      "tool": "shell",
+      "variant": "grep -rl | xargs sed -i",
+      "tokens": 17,
+      "writtenTokens": 17,
+      "outputTokens": 0,
+      "medianMs": 6.74,
+      "p90Ms": 7.67,
+      "coverage": 100,
+      "coverageLabel": "all files identical",
+      "status": "complete",
+      "note": "Ubuntu 26.04.1 LTS x86_64 (WSL2).",
+      "platform": "linux"
+    },
+    {
+      "suite": "Linux (Ubuntu 26.04)",
+      "workload": "What changed? (8 modified files)",
+      "scale": "small",
+      "tool": "bykit",
+      "variant": "bykit diff",
+      "tokens": 93,
+      "writtenTokens": 3,
+      "outputTokens": 90,
+      "medianMs": 7.3,
+      "p90Ms": 7.44,
+      "coverage": 100.0,
+      "coverageLabel": "100% files named",
+      "status": "complete",
+      "note": "Ubuntu 26.04.1 LTS x86_64 (WSL2).",
+      "platform": "linux"
+    },
+    {
+      "suite": "Linux (Ubuntu 26.04)",
+      "workload": "What changed? (8 modified files)",
+      "scale": "small",
+      "tool": "git",
+      "variant": "git diff --stat",
+      "tokens": 106,
+      "writtenTokens": 4,
+      "outputTokens": 102,
+      "medianMs": 2.19,
+      "p90Ms": 2.45,
+      "coverage": 100.0,
+      "coverageLabel": "100% files named",
+      "status": "complete",
+      "note": "Ubuntu 26.04.1 LTS x86_64 (WSL2).",
+      "platform": "linux"
+    },
+    {
+      "suite": "Linux (Ubuntu 26.04)",
+      "workload": "What changed? (8 modified files)",
+      "scale": "small",
+      "tool": "git",
+      "variant": "git diff",
+      "tokens": 1937,
+      "writtenTokens": 2,
+      "outputTokens": 1935,
+      "medianMs": 2.41,
+      "p90Ms": 2.66,
+      "coverage": 100.0,
+      "coverageLabel": "100% files named",
+      "status": "complete",
+      "note": "Ubuntu 26.04.1 LTS x86_64 (WSL2).",
+      "platform": "linux"
+    },
+    {
+      "suite": "Linux (Ubuntu 26.04)",
+      "workload": "Run a failing test suite (300 output lines, 3 different failures)",
+      "scale": "small",
+      "tool": "bykit",
+      "variant": "bykit run --",
+      "tokens": 526,
+      "writtenTokens": 8,
+      "outputTokens": 518,
+      "medianMs": 21.2,
+      "p90Ms": 26.47,
+      "coverage": 100.0,
+      "coverageLabel": "100%",
+      "status": "complete",
+      "note": "Ubuntu 26.04.1 LTS x86_64 (WSL2).",
+      "platform": "linux"
+    },
+    {
+      "suite": "Linux (Ubuntu 26.04)",
+      "workload": "Run a failing test suite (300 output lines, 3 different failures)",
+      "scale": "small",
+      "tool": "raw",
+      "variant": "raw output",
+      "tokens": 4563,
+      "writtenTokens": 5,
+      "outputTokens": 4558,
+      "medianMs": 9.38,
+      "p90Ms": 11.21,
+      "coverage": 100.0,
+      "coverageLabel": "100%",
+      "status": "complete",
+      "note": "Ubuntu 26.04.1 LTS x86_64 (WSL2).",
+      "platform": "linux"
+    },
+    {
+      "suite": "Linux (Ubuntu 26.04)",
+      "workload": "Run a failing test suite (300 output lines, 3 different failures)",
+      "scale": "small",
+      "tool": "shell",
+      "variant": "| tail -40",
+      "tokens": 613,
+      "writtenTokens": 9,
+      "outputTokens": 604,
+      "medianMs": 12.63,
+      "p90Ms": 14.32,
+      "coverage": 14.0,
+      "coverageLabel": "14%",
+      "status": "partial",
+      "note": "Ubuntu 26.04.1 LTS x86_64 (WSL2).",
+      "platform": "linux"
+    },
+    {
+      "suite": "Linux (Ubuntu 26.04)",
+      "workload": "Run a failing test suite (300 output lines, 3 different failures)",
+      "scale": "small",
+      "tool": "shell",
+      "variant": "| grep -E 'FAIL|Error'",
+      "tokens": 87,
+      "writtenTokens": 12,
+      "outputTokens": 75,
+      "medianMs": 12.12,
+      "p90Ms": 15.61,
+      "coverage": 86.0,
+      "coverageLabel": "86%",
+      "status": "partial",
+      "note": "Ubuntu 26.04.1 LTS x86_64 (WSL2).",
+      "platform": "linux"
+    },
+    {
+      "suite": "Linux (Ubuntu 26.04)",
+      "workload": "Run a failing test suite (300 output lines, 3 failures with the same message)",
+      "scale": "small",
+      "tool": "bykit",
+      "variant": "bykit run --",
+      "tokens": 344,
+      "writtenTokens": 8,
+      "outputTokens": 336,
+      "medianMs": 20.36,
+      "p90Ms": 21.99,
+      "coverage": 100.0,
+      "coverageLabel": "100%",
+      "status": "complete",
+      "note": "Ubuntu 26.04.1 LTS x86_64 (WSL2).",
+      "platform": "linux"
+    },
+    {
+      "suite": "Linux (Ubuntu 26.04)",
+      "workload": "Run a failing test suite (300 output lines, 3 failures with the same message)",
+      "scale": "small",
+      "tool": "raw",
+      "variant": "raw output",
+      "tokens": 4560,
+      "writtenTokens": 5,
+      "outputTokens": 4555,
+      "medianMs": 9.79,
+      "p90Ms": 10.78,
+      "coverage": 100.0,
+      "coverageLabel": "100%",
+      "status": "complete",
+      "note": "Ubuntu 26.04.1 LTS x86_64 (WSL2).",
+      "platform": "linux"
+    },
+    {
+      "suite": "Linux (Ubuntu 26.04)",
+      "workload": "Run a failing test suite (300 output lines, 3 failures with the same message)",
+      "scale": "small",
+      "tool": "shell",
+      "variant": "| tail -40",
+      "tokens": 613,
+      "writtenTokens": 9,
+      "outputTokens": 604,
+      "medianMs": 12.37,
+      "p90Ms": 13.73,
+      "coverage": 14.0,
+      "coverageLabel": "14%",
+      "status": "partial",
+      "note": "Ubuntu 26.04.1 LTS x86_64 (WSL2).",
+      "platform": "linux"
+    },
+    {
+      "suite": "Linux (Ubuntu 26.04)",
+      "workload": "Run a failing test suite (300 output lines, 3 failures with the same message)",
+      "scale": "small",
+      "tool": "shell",
+      "variant": "| grep -E 'FAIL|Error'",
+      "tokens": 84,
+      "writtenTokens": 12,
+      "outputTokens": 72,
+      "medianMs": 11.91,
+      "p90Ms": 12.68,
+      "coverage": 86.0,
+      "coverageLabel": "86%",
+      "status": "partial",
+      "note": "Ubuntu 26.04.1 LTS x86_64 (WSL2).",
+      "platform": "linux"
+    },
+    {
+      "suite": "Linux (Ubuntu 26.04)",
+      "workload": "SQLite: latest 8 sessions (400 rows)",
+      "scale": "small",
+      "tool": "bykit",
+      "variant": "bykit sql",
+      "tokens": 107,
+      "writtenTokens": 23,
+      "outputTokens": 84,
+      "medianMs": 2.1,
+      "p90Ms": 2.19,
+      "coverage": 100.0,
+      "coverageLabel": "100%",
+      "status": "complete",
+      "note": "Ubuntu 26.04.1 LTS x86_64 (WSL2).",
+      "platform": "linux"
+    },
+    {
+      "suite": "Linux (Ubuntu 26.04)",
+      "workload": "SQLite: latest 8 sessions (400 rows)",
+      "scale": "small",
+      "tool": "python",
+      "variant": "python script",
+      "tokens": 133,
+      "writtenTokens": 48,
+      "outputTokens": 85,
+      "medianMs": 13.92,
+      "p90Ms": 15.08,
+      "coverage": 100.0,
+      "coverageLabel": "100%",
+      "status": "complete",
+      "note": "Ubuntu 26.04.1 LTS x86_64 (WSL2).",
+      "platform": "linux"
+    },
+    {
+      "suite": "Linux (Ubuntu 26.04)",
+      "workload": "SQLite: tables with row counts",
+      "scale": "small",
+      "tool": "bykit",
+      "variant": "bykit sql (no query)",
+      "tokens": 19,
+      "writtenTokens": 4,
+      "outputTokens": 15,
+      "medianMs": 2.14,
+      "p90Ms": 2.85,
+      "coverage": 100.0,
+      "coverageLabel": "100%",
+      "status": "complete",
+      "note": "Ubuntu 26.04.1 LTS x86_64 (WSL2).",
+      "platform": "linux"
+    },
+    {
+      "suite": "Linux (Ubuntu 26.04)",
+      "workload": "SQLite: tables with row counts",
+      "scale": "small",
+      "tool": "python",
+      "variant": "python script",
+      "tokens": 67,
+      "writtenTokens": 60,
+      "outputTokens": 7,
+      "medianMs": 13.12,
+      "p90Ms": 13.73,
+      "coverage": 100.0,
+      "coverageLabel": "100%",
+      "status": "complete",
+      "note": "Ubuntu 26.04.1 LTS x86_64 (WSL2).",
+      "platform": "linux"
+    },
+    {
+      "suite": "Linux (Ubuntu 26.04)",
+      "workload": "Who is listening on a local port?",
+      "scale": "single",
+      "tool": "bykit",
+      "variant": "bykit port",
+      "tokens": 53,
+      "writtenTokens": 4,
+      "outputTokens": 49,
+      "medianMs": 8.63,
+      "p90Ms": 9.49,
+      "coverage": 100,
+      "coverageLabel": "PID found",
+      "status": "complete",
+      "note": "Ubuntu 26.04.1 LTS x86_64 (WSL2).",
+      "platform": "linux"
+    },
+    {
+      "suite": "Linux (Ubuntu 26.04)",
+      "workload": "Who is listening on a local port?",
+      "scale": "single",
+      "tool": "lsof",
+      "variant": "lsof -i",
+      "tokens": 41,
+      "writtenTokens": 9,
+      "outputTokens": 32,
+      "medianMs": 7.74,
+      "p90Ms": 8.65,
+      "coverage": 100,
+      "coverageLabel": "PID found",
+      "status": "complete",
+      "note": "Ubuntu 26.04.1 LTS x86_64 (WSL2).",
+      "platform": "linux"
+    },
+    {
+      "suite": "Linux (Ubuntu 26.04)",
+      "workload": "Free a port: kill the listener until the port accepts no connection",
+      "scale": "single",
+      "tool": "bykit",
+      "variant": "bykit port --kill",
+      "tokens": 68,
+      "writtenTokens": 6,
+      "outputTokens": 62,
+      "medianMs": 123.61,
+      "p90Ms": 124.89,
+      "coverage": 100.0,
+      "coverageLabel": "freed 9/9",
+      "status": "complete",
+      "note": "Ubuntu 26.04.1 LTS x86_64 (WSL2).",
+      "platform": "linux"
+    },
+    {
+      "suite": "Linux (Ubuntu 26.04)",
+      "workload": "Free a port: kill the listener until the port accepts no connection",
+      "scale": "single",
+      "tool": "lsof",
+      "variant": "lsof -t | xargs kill",
+      "tokens": 11,
+      "writtenTokens": 11,
+      "outputTokens": 0,
+      "medianMs": 28.26,
+      "p90Ms": 37.03,
+      "coverage": 100.0,
+      "coverageLabel": "freed 9/9",
+      "status": "complete",
+      "note": "Ubuntu 26.04.1 LTS x86_64 (WSL2).",
+      "platform": "linux"
+    },
+    {
+      "suite": "Linux (Ubuntu 26.04)",
+      "workload": "Serve a fixture directory: start → first HTTP 200",
+      "scale": "single",
+      "tool": "bykit",
+      "variant": "bykit serve",
+      "tokens": 27,
+      "writtenTokens": 7,
+      "outputTokens": 20,
+      "medianMs": 22.92,
+      "p90Ms": 24.16,
+      "coverage": 100,
+      "coverageLabel": "200 OK",
+      "status": "complete",
+      "note": "Ubuntu 26.04.1 LTS x86_64 (WSL2).",
+      "platform": "linux"
+    },
+    {
+      "suite": "Linux (Ubuntu 26.04)",
+      "workload": "Serve a fixture directory: start → first HTTP 200",
+      "scale": "single",
+      "tool": "python",
+      "variant": "python -m http.server",
+      "tokens": 24,
+      "writtenTokens": 9,
+      "outputTokens": 15,
+      "medianMs": 64.69,
+      "p90Ms": 71.19,
+      "coverage": 100,
+      "coverageLabel": "200 OK",
+      "status": "complete",
+      "note": "Ubuntu 26.04.1 LTS x86_64 (WSL2).",
+      "platform": "linux"
+    },
+    {
+      "suite": "Linux (Ubuntu 26.04)",
+      "workload": "Serve a fixture directory: start → first HTTP 200",
+      "scale": "single",
+      "tool": "node",
+      "variant": "node inline server",
+      "tokens": 202,
+      "writtenTokens": 196,
+      "outputTokens": 6,
+      "medianMs": 101.17,
+      "p90Ms": 113.71,
+      "coverage": 100,
+      "coverageLabel": "200 OK",
+      "status": "complete",
+      "note": "Ubuntu 26.04.1 LTS x86_64 (WSL2).",
+      "platform": "linux"
+    },
+    {
+      "suite": "Linux (Ubuntu 26.04)",
+      "workload": "Wait until a server answers",
+      "scale": "single",
+      "tool": "bykit",
+      "variant": "bykit wait URL",
+      "tokens": 21,
+      "writtenTokens": 9,
+      "outputTokens": 12,
+      "medianMs": 811.72,
+      "p90Ms": 812.82,
+      "coverage": 100,
+      "coverageLabel": "200 OK",
+      "status": "complete",
+      "note": "Ubuntu 26.04.1 LTS x86_64 (WSL2).",
+      "platform": "linux"
+    },
+    {
+      "suite": "Linux (Ubuntu 26.04)",
+      "workload": "Wait until a server answers",
+      "scale": "single",
+      "tool": "curl",
+      "variant": "curl loop (0.5 s)",
+      "tokens": 18,
+      "writtenTokens": 18,
+      "outputTokens": 0,
+      "medianMs": 1030.68,
+      "p90Ms": 1031.42,
+      "coverage": 100,
+      "coverageLabel": "200 OK",
+      "status": "complete",
+      "note": "Ubuntu 26.04.1 LTS x86_64 (WSL2).",
+      "platform": "linux"
+    },
+    {
+      "suite": "Linux (Ubuntu 26.04)",
+      "workload": "Wait until a server answers",
+      "scale": "single",
+      "tool": "curl",
+      "variant": "curl loop (0.1 s)",
+      "tokens": 18,
+      "writtenTokens": 18,
+      "outputTokens": 0,
+      "medianMs": 779.43,
+      "p90Ms": 782.06,
+      "coverage": 100,
+      "coverageLabel": "200 OK",
+      "status": "complete",
+      "note": "Ubuntu 26.04.1 LTS x86_64 (WSL2).",
+      "platform": "linux"
+    },
+    {
+      "suite": "Linux (Ubuntu 26.04)",
+      "workload": "Wait until a server answers",
+      "scale": "single",
+      "tool": "python",
+      "variant": "python polling script (0.2 s)",
+      "tokens": 47,
+      "writtenTokens": 47,
+      "outputTokens": 0,
+      "medianMs": 862.16,
+      "p90Ms": 865.0,
+      "coverage": 100,
+      "coverageLabel": "200 OK",
+      "status": "complete",
+      "note": "Ubuntu 26.04.1 LTS x86_64 (WSL2).",
+      "platform": "linux"
+    },
+    {
+      "suite": "Linux (Ubuntu 26.04)",
+      "workload": "Wait until a server answers",
+      "scale": "single",
+      "tool": "python",
+      "variant": "python polling script (0.1 s)",
+      "tokens": 47,
+      "writtenTokens": 47,
+      "outputTokens": 0,
+      "medianMs": 764.75,
+      "p90Ms": 769.03,
+      "coverage": 100,
+      "coverageLabel": "200 OK",
+      "status": "complete",
+      "note": "Ubuntu 26.04.1 LTS x86_64 (WSL2).",
+      "platform": "linux"
     }
   ]
 }

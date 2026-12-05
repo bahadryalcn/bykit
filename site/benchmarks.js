@@ -195,10 +195,12 @@ function groupBy(rows, key) {
 
 const suitePriority = new Map([
   ["Agent tools", 0],
-  ["Playwright CLI (Windows)", 1],
-  ["Specialized CLI tools (Windows)", 2],
-  ["tokf (WSL2)", 3],
-  ["Usual tools", 4],
+  ["macOS (Apple M5 Pro)", 1],
+  ["Linux (Ubuntu 26.04)", 2],
+  ["Playwright CLI (Windows)", 3],
+  ["Specialized CLI tools (Windows)", 4],
+  ["tokf (WSL2)", 5],
+  ["Usual tools", 6],
 ]);
 
 function sortByMetric(rows, key) {
@@ -335,6 +337,14 @@ function createDataExplorer(data) {
   let groups = new Map();
   let currentPage = 1;
   let viewMode = "compare";
+  let activePlatform = "";
+  const platformButtons = [...document.querySelectorAll("[data-platform]")];
+
+  function rowPlatform(row) {
+    if (row.platform) return row.platform;
+    return row.suite.includes("WSL2") || row.suite.includes("Linux") ? "linux"
+      : row.suite.includes("macOS") ? "macos" : "windows";
+  }
 
   function median(values) {
     if (!values.length) return null;
@@ -365,19 +375,18 @@ function createDataExplorer(data) {
     return out;
   }
 
-  const allCompletePairs = buildAllPairs(data.rows).filter(
-    (p) => p.base.status === "complete" && p.rival.status === "complete",
-  );
-
-  function renderOverview() {
-    const tokPairs = allCompletePairs.filter((p) => p.tokSavePct !== null);
-    const spdPairs = allCompletePairs.filter((p) => p.speedup !== null);
+  function renderOverview(scopeRows) {
+    const completePairs = buildAllPairs(scopeRows).filter(
+      (p) => p.base.status === "complete" && p.rival.status === "complete",
+    );
+    const tokPairs = completePairs.filter((p) => p.tokSavePct !== null);
+    const spdPairs = completePairs.filter((p) => p.speedup !== null);
     const medTokSave = median(tokPairs.map((p) => p.tokSavePct));
     const tokWins = tokPairs.filter((p) => p.tokSavePct >= -3).length;
     const spdWins = spdPairs.filter((p) => p.speedup >= 1.0).length;
 
     const kpiItems = [
-      { value: integer.format(allCompletePairs.length), label: "Head-to-head complete comparisons (100% verified)", cls: "" },
+      { value: integer.format(completePairs.length), label: "Head-to-head complete comparisons (100% verified)", cls: "" },
       { value: medTokSave !== null ? `−${decimal.format(Math.max(0, medTokSave))}%` : "—", label: "Median token reduction across all rival tools", cls: "accent-good" },
       { value: `${Math.round((tokWins / Math.max(1, tokPairs.length)) * 100)}%`, label: "Workloads where Bykit uses fewer or equal tokens", cls: "accent-good" },
       { value: `${Math.round((spdWins / Math.max(1, spdPairs.length)) * 100)}%`, label: "Workloads where Bykit finishes faster than the rival", cls: "accent-warn" },
@@ -388,7 +397,7 @@ function createDataExplorer(data) {
       return card;
     }));
 
-    const byRival = groupBy(allCompletePairs, (p) => p.rival.tool);
+    const byRival = groupBy(completePairs, (p) => p.rival.tool);
     const rivalStats = [...byRival.entries()].map(([toolId, list]) => {
       const tVals = list.map((p) => p.tokSavePct).filter((v) => v !== null);
       const sVals = list.map((p) => p.speedup).filter((v) => v !== null);
@@ -757,14 +766,17 @@ function createDataExplorer(data) {
   }
 
   function applyFilters() {
-    const rawFiltered = data.rows.filter((row) =>
+    const platformRows = activePlatform
+      ? data.rows.filter((row) => rowPlatform(row) === activePlatform)
+      : data.rows;
+    const rawFiltered = platformRows.filter((row) =>
       (!filters.tool.value || row.tool === filters.tool.value) &&
       (!filters.workload.value || workloadKey(row) === filters.workload.value) &&
       (!filters.scale.value || row.scale === filters.scale.value) &&
       (!filters.status.value || row.status === filters.status.value));
     matching = sortByMetric(rawFiltered, filters.sort.value);
 
-    const workloadAndScaleRows = data.rows.filter((row) =>
+    const workloadAndScaleRows = platformRows.filter((row) =>
       (!filters.workload.value || workloadKey(row) === filters.workload.value) &&
       (!filters.scale.value || row.scale === filters.scale.value));
     pairs = sortPairs(
@@ -775,9 +787,20 @@ function createDataExplorer(data) {
     );
 
     currentPage = 1;
+    for (const btn of platformButtons) {
+      btn.setAttribute("aria-pressed", String(btn.dataset.platform === activePlatform));
+    }
+    renderOverview(platformRows);
     syncOverviewSelection();
     showChartGroups();
     renderTable();
+  }
+
+  for (const btn of platformButtons) {
+    btn.addEventListener("click", () => {
+      activePlatform = btn.dataset.platform;
+      applyFilters();
+    });
   }
 
   viewCompareBtn.addEventListener("click", () => {
@@ -791,12 +814,11 @@ function createDataExplorer(data) {
     renderTable();
   });
 
-  renderOverview();
-
   for (const select of Object.values(filters)) select.addEventListener("change", applyFilters);
   chartMetric.addEventListener("change", renderChart);
   chartWorkload.addEventListener("change", renderChart);
   document.querySelector("#reset-results").addEventListener("click", () => {
+    activePlatform = "";
     for (const select of Object.values(filters)) select.selectedIndex = 0;
     chartMetric.selectedIndex = 0;
     chartWorkload.selectedIndex = -1;

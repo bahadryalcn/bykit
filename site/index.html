@@ -73,7 +73,7 @@
                 "name": "How does Bykit compare to RTK, tokf, agent-browser, Playwright CLI and ast-grep?",
                 "acceptedAnswer": {
                   "@type": "Answer",
-                  "text": "Most competing tools focus on a single category: RTK and tokf filter command output, agent-browser and Playwright CLI drive browsers, and ast-grep runs structural syntax queries. Bykit combines code search, symbol lookup, exact patches, test and saved-log diagnostics, config/SQLite/CSV/JSONL inspection and browser verification in one zero-dependency Rust binary. All 243 measured comparisons are published at bykit.bycoda.codes/benchmarks.html."
+                  "text": "Most competing tools focus on a single category: RTK and tokf filter command output, agent-browser and Playwright CLI drive browsers, and ast-grep runs structural syntax queries. Bykit combines code search, symbol lookup, exact patches, test and saved-log diagnostics, config/SQLite/CSV/JSONL inspection and browser verification in one zero-dependency Rust binary. All 374 measured comparisons across Windows, macOS and Linux are published at bykit.bycoda.codes/benchmarks.html."
                 }
               },
               {
@@ -89,7 +89,7 @@
                 "name": "How are Bykit's speed and token benchmarks measured?",
                 "acceptedAnswer": {
                   "@type": "Answer",
-                  "text": "Benchmarks run on Windows 11 x64 and WSL2 Ubuntu 26.04 with repeated interleaved samples, counting both command and output tokens with tiktoken o200k_base. Only complete, verified answers are compared as wins, and partial or skipped rows remain visible in the published JSON dataset."
+                  "text": "Benchmarks run on Windows 11 x64, macOS Apple Silicon (M5 Pro) and Linux (Ubuntu 26.04) with repeated interleaved samples, counting both command and output tokens with tiktoken o200k_base. Only complete, verified answers are compared as wins, and partial or skipped rows remain visible in the published JSON dataset."
                 }
               }
             ]
@@ -278,9 +278,9 @@ Error: Test timed out…
             </tbody>
           </table>
         </div>
-        <p class="comparison-note">Measured on Windows 11 x64 (<code>tiktoken</code> <code>o200k_base</code>). All 243 rows, including p90 times, WSL2 <code>tokf</code> runs, and partial or skipped results, are in the full explorer.</p>
+        <p class="comparison-note">Measured on Windows 11 x64, macOS (Apple M5 Pro) and Linux (Ubuntu 26.04). All 374 rows, including p90 times, platform filters and partial or skipped results, are in the full explorer.</p>
         <div class="actions">
-          <a class="button button-primary" href="benchmarks.html">Explore all 243 benchmark rows <span aria-hidden="true">↗</span></a>
+          <a class="button button-primary" href="benchmarks.html">Explore all 374 benchmark rows <span aria-hidden="true">↗</span></a>
           <a class="text-link" href="https://github.com/bahadryalcn/bykit/blob/main/docs/benchmarks.md">Benchmark method</a>
         </div>
       </section>
@@ -328,7 +328,7 @@ Error: Test timed out…
           </div>
           <div class="faq-item">
             <dt>How does Bykit compare to RTK, tokf, agent-browser, Playwright CLI and ast-grep?</dt>
-            <dd>Each of those tools focuses on one domain: output filtering (RTK, tokf), browser control (agent-browser, Playwright CLI), or AST queries (ast-grep). Bykit covers the full loop from failing test to verified fix in one binary while keeping full logs on disk and preserving file encodings. See all 243 measured rows in the <a href="benchmarks.html">benchmark explorer</a>.</dd>
+            <dd>Each of those tools focuses on one domain: output filtering (RTK, tokf), browser control (agent-browser, Playwright CLI), or AST queries (ast-grep). Bykit covers the full loop from failing test to verified fix in one binary while keeping full logs on disk and preserving file encodings. See all 374 measured rows across Windows, macOS and Linux in the <a href="benchmarks.html">benchmark explorer</a>.</dd>
           </div>
           <div class="faq-item">
             <dt>Does Bykit require a background daemon, Node.js or telemetry?</dt>
@@ -336,7 +336,7 @@ Error: Test timed out…
           </div>
           <div class="faq-item">
             <dt>How are the speed and token benchmarks measured?</dt>
-            <dd>Workloads run on Windows 11 x64 and WSL2 Ubuntu 26.04 with repeated interleaved samples. Tokens count both commands and output using <code>tiktoken</code> <code>o200k_base</code>. Partial, failed and skipped results stay visible in <a href="assets/benchmark-data.json">benchmark-data.json</a>.</dd>
+            <dd>Workloads run on Windows 11 x64, macOS Apple Silicon (M5 Pro) and Linux (Ubuntu 26.04) with repeated interleaved samples. Tokens count both commands and output using <code>tiktoken</code> <code>o200k_base</code>. Partial, failed and skipped results stay visible in <a href="assets/benchmark-data.json">benchmark-data.json</a>.</dd>
           </div>
         </dl>
       </section>
