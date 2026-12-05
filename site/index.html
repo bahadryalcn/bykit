@@ -5,7 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <meta name="description" content="Bykit is a local Rust CLI for coding agents—bundled by default in Bycoda and standalone for Claude Code, Codex and Cursor. Search code, look up symbols, patch files, diagnose test logs and verify web UIs with fewer tokens.">
     <meta name="robots" content="index, follow">
-    <meta name="theme-color" content="#151515">
+    <meta name="theme-color" content="#000000">
     <meta property="og:site_name" content="Bykit">
     <meta property="og:title" content="Bykit | Local CLI for coding agents — bundled by default in Bycoda">
     <meta property="og:description" content="One local Rust CLI for code search, symbol reads, exact patches, test &amp; log diagnostics, SQLite/CSV/JSONL queries and headless browser checks. Bundled by default in Bycoda.">
@@ -100,20 +100,23 @@
   </head>
   <body id="top" class="home">
     <a class="skip-link" href="#main">Skip to content</a>
-    <header class="header content-width">
-      <a class="wordmark" href="#top" aria-label="Bykit home"><span class="mark" aria-hidden="true">&gt;_</span>bykit</a>
-      <nav class="header-links" aria-label="Main navigation">
-        <a href="#workflows">What it does</a>
-        <a href="#bycoda">Bycoda</a>
-        <a href="benchmarks.html">Compare tools</a>
-        <a href="#faq">FAQ</a>
-        <a class="button button-small" href="#install">Install</a>
-      </nav>
-    </header>
+    <div class="header-wrap">
+      <header class="header content-width">
+        <a class="wordmark" href="#top" aria-label="Bykit home"><span class="mark" aria-hidden="true">&gt;_</span>bykit</a>
+        <nav class="header-links" aria-label="Main navigation">
+          <a href="#workflows">What it does</a>
+          <a href="#bycoda">Bycoda</a>
+          <a href="benchmarks.html">Compare tools</a>
+          <a href="#faq">FAQ</a>
+          <a class="button button-small" href="#install">Install</a>
+        </nav>
+      </header>
+    </div>
 
     <main id="main" tabindex="-1">
       <section class="hero content-width" aria-labelledby="hero-title">
         <div class="hero-intro">
+          <a class="eyebrow" href="#bycoda"><span class="eyebrow-dot" aria-hidden="true"></span><strong>Bykit 0.4.0</strong> · Bundled by default in Bycoda</a>
           <h1 id="hero-title">From failing test<br><span>to verified fix.</span></h1>
           <p>Give your coding agent the error, the relevant code and the browser evidence in one local CLI. Bykit keeps the full test log available when the summary needs more context.</p>
           <div class="actions">
@@ -178,6 +181,27 @@ Error: Test timed out…
         </div>
       </section>
 
+      <section class="content-width" aria-label="Key benchmark highlights">
+        <div class="kpi-strip">
+          <div class="kpi-card">
+            <span class="kpi-value accent-green">−99.3%</span>
+            <span class="kpi-label">Tokens on a 5,000-line failing test log (761 vs. 108,044)</span>
+          </div>
+          <div class="kpi-card">
+            <span class="kpi-value accent-green">3.70×</span>
+            <span class="kpi-label">Faster 200,000-line ANSI log scan with SIMD prefiltering</span>
+          </div>
+          <div class="kpi-card">
+            <span class="kpi-value accent-amber">−85.6%</span>
+            <span class="kpi-label">Tokens to locate &amp; read a project symbol in one call</span>
+          </div>
+          <div class="kpi-card">
+            <span class="kpi-value">0 deps</span>
+            <span class="kpi-label">Single Rust binary · ~18 ms start · bundled in Bycoda</span>
+          </div>
+        </div>
+      </section>
+
       <section class="workflows content-width" id="workflows" aria-labelledby="workflows-title">
         <div class="section-heading">
           <h2 id="workflows-title">From search to review.</h2>
@@ -185,33 +209,45 @@ Error: Test timed out…
         </div>
         <div class="workflow-list">
           <article class="workflow">
-            <h3>Find where to work</h3>
-            <p>Map an unfamiliar repo in one call, trace direct imports, search with ignore rules, or read a project symbol or line range.</p>
+            <div class="workflow-head">
+              <h3>Find where to work</h3>
+              <p>Map an unfamiliar repo in one call, trace direct imports, search with ignore rules, or read a project symbol or line range.</p>
+            </div>
             <code>map · deps · find · read · symbol</code>
           </article>
           <article class="workflow">
-            <h3>Change code precisely</h3>
-            <p>Apply exact patches across files, preview bulk replacements, review file-scoped diffs and check compact Git history or blame.</p>
+            <div class="workflow-head">
+              <h3>Change code precisely</h3>
+              <p>Apply exact patches across files, preview bulk replacements, review file-scoped diffs and check compact Git history or blame.</p>
+            </div>
             <code>edit · replace · diff · history</code>
           </article>
           <article class="workflow">
-            <h3>See what failed</h3>
-            <p>Summarize tests and builds, keep the full log, scan saved logs with <code>log</code>, and run named project checks.</p>
+            <div class="workflow-head">
+              <h3>See what failed</h3>
+              <p>Summarize tests and builds, keep the full log, scan saved logs with <code>log</code>, and run named project checks.</p>
+            </div>
             <code>run · check · log</code>
           </article>
           <article class="workflow">
-            <h3>Inspect data &amp; secrets safely</h3>
-            <p>Read and edit JSON, YAML or TOML keys, query SQLite/CSV/JSONL read-only, and audit <code>.env</code> files without printing values.</p>
+            <div class="workflow-head">
+              <h3>Inspect data &amp; secrets safely</h3>
+              <p>Read and edit JSON, YAML or TOML keys, query SQLite/CSV/JSONL read-only, and audit <code>.env</code> files without printing values.</p>
+            </div>
             <code>json · sql · env</code>
           </article>
           <article class="workflow">
-            <h3>Verify the running app &amp; API</h3>
-            <p>Wait for the dev server, probe local loopback HTTP APIs with automatic redaction, and capture browser evidence or theme PNGs in one call.</p>
+            <div class="workflow-head">
+              <h3>Verify the running app &amp; API</h3>
+              <p>Wait for the dev server, probe local loopback HTTP APIs with automatic redaction, and capture browser evidence or theme PNGs in one call.</p>
+            </div>
             <code>wait · http · page --evidence · shot</code>
           </article>
           <article class="workflow">
-            <h3>Batch reads &amp; MCP integration</h3>
-            <p>Run multiple read-only queries in one process with <code>batch</code>, or expose Bykit’s core tools over stdio MCP with zero extra dependencies.</p>
+            <div class="workflow-head">
+              <h3>Batch reads &amp; MCP integration</h3>
+              <p>Run multiple read-only queries in one process with <code>batch</code>, or expose Bykit’s core tools over stdio MCP with zero extra dependencies.</p>
+            </div>
             <code>batch · mcp</code>
           </article>
         </div>
@@ -230,16 +266,16 @@ Error: Test timed out…
               <tr role="row"><th scope="col">Task</th><th scope="col">Compared tool</th><th scope="col">Bykit</th><th scope="col">Result</th></tr>
             </thead>
             <tbody>
-              <tr role="row"><th scope="row" role="rowheader">Find 3 failures in 5,000 log lines</th><td role="cell">Raw output <small>108,044 tokens · 42.3 ms</small></td><td role="cell"><span class="mobile-label" aria-hidden="true">Bykit</span>761 tokens <small>102.6 ms</small></td><td role="cell">−99.3% tokens (100% facts)</td></tr>
-              <tr role="row"><th scope="row" role="rowheader">Diagnose 3 failing Vitest files</th><td role="cell">RTK <code>vitest</code> <small>1,250 tokens · 1.06 s</small></td><td role="cell"><span class="mobile-label" aria-hidden="true">Bykit</span>161 tokens <small>1.08 s</small></td><td role="cell">−87% tokens</td></tr>
-              <tr role="row"><th scope="row" role="rowheader">List 205 declarations in 5,498 lines</th><td role="cell">RTK <code>read</code> <small>72,301 tokens · 34.7 ms</small></td><td role="cell"><span class="mobile-label" aria-hidden="true">Bykit</span>4,446 tokens <small>21.4 ms</small></td><td role="cell">−94% tokens · 1.6× faster</td></tr>
-              <tr role="row"><th scope="row" role="rowheader">Read one complete TypeScript method</th><td role="cell">ast-grep <code>scan</code> <small>1,567 tokens · 33.1 ms</small></td><td role="cell"><span class="mobile-label" aria-hidden="true">Bykit</span>470 tokens <small>19.9 ms</small></td><td role="cell">−70% tokens · 1.7× faster</td></tr>
-              <tr role="row"><th scope="row" role="rowheader">Capture 2 themes × 2 widths (4 PNGs)</th><td role="cell">agent-browser batch <small>299 tokens · 1.34 s</small></td><td role="cell"><span class="mobile-label" aria-hidden="true">Bykit</span>184 tokens <small>1.14 s</small></td><td role="cell">−38% tokens · 4 PNGs</td></tr>
-              <tr role="row"><th scope="row" role="rowheader">Trace successful &amp; failed requests</th><td role="cell">Playwright CLI (4 calls) <small>376 tokens · 2.73 s</small></td><td role="cell"><span class="mobile-label" aria-hidden="true">Bykit</span>168 tokens <small>980.2 ms</small></td><td role="cell">−55% tokens · 2.8× faster</td></tr>
-              <tr role="row"><th scope="row" role="rowheader">Update one nested TOML value</th><td role="cell">Python <code>tomlkit</code> <small>69 tokens · 104.4 ms</small></td><td role="cell"><span class="mobile-label" aria-hidden="true">Bykit</span>21 tokens <small>20.9 ms</small></td><td role="cell">−70% tokens · 5.0× faster</td></tr>
-              <tr role="row"><th scope="row" role="rowheader">SQLite tables with row counts</th><td role="cell"><code>sqlite3</code> (2 calls) <small>46 tokens · 46.5 ms</small></td><td role="cell"><span class="mobile-label" aria-hidden="true">Bykit</span>23 tokens <small>24.5 ms</small></td><td role="cell">−50% tokens · 1.9× faster</td></tr>
-              <tr role="row"><th scope="row" role="rowheader">Find process listening on a port</th><td role="cell">PowerShell <small>91 tokens · 1.30 s</small></td><td role="cell"><span class="mobile-label" aria-hidden="true">Bykit</span>17 tokens <small>34.3 ms</small></td><td role="cell">−81% tokens · 38× faster</td></tr>
-              <tr role="row"><th scope="row" role="rowheader">Rename text across 4,000 files</th><td role="cell">Python script <small>66 tokens · 3.52 s</small></td><td role="cell"><span class="mobile-label" aria-hidden="true">Bykit</span>1,468 tokens <small>1.67 s</small></td><td role="cell">2.1× faster · lists every file</td></tr>
+              <tr role="row"><th scope="row" role="rowheader">Find 3 failures in 5,000 log lines</th><td role="cell">Raw output <small>108,044 tokens · 42.3 ms</small></td><td role="cell"><span class="mobile-label" aria-hidden="true">Bykit</span>761 tokens <small>102.6 ms</small></td><td role="cell"><span class="gain-pill">−99.3% tokens</span></td></tr>
+              <tr role="row"><th scope="row" role="rowheader">Diagnose 3 failing Vitest files</th><td role="cell">RTK <code>vitest</code> <small>1,250 tokens · 1.06 s</small></td><td role="cell"><span class="mobile-label" aria-hidden="true">Bykit</span>161 tokens <small>1.08 s</small></td><td role="cell"><span class="gain-pill">−87% tokens</span></td></tr>
+              <tr role="row"><th scope="row" role="rowheader">List 205 declarations in 5,498 lines</th><td role="cell">RTK <code>read</code> <small>72,301 tokens · 34.7 ms</small></td><td role="cell"><span class="mobile-label" aria-hidden="true">Bykit</span>4,446 tokens <small>21.4 ms</small></td><td role="cell"><span class="gain-pill">−94% tokens · 1.6× faster</span></td></tr>
+              <tr role="row"><th scope="row" role="rowheader">Read one complete TypeScript method</th><td role="cell">ast-grep <code>scan</code> <small>1,567 tokens · 33.1 ms</small></td><td role="cell"><span class="mobile-label" aria-hidden="true">Bykit</span>470 tokens <small>19.9 ms</small></td><td role="cell"><span class="gain-pill">−70% tokens · 1.7× faster</span></td></tr>
+              <tr role="row"><th scope="row" role="rowheader">Capture 2 themes × 2 widths (4 PNGs)</th><td role="cell">agent-browser batch <small>299 tokens · 1.34 s</small></td><td role="cell"><span class="mobile-label" aria-hidden="true">Bykit</span>184 tokens <small>1.14 s</small></td><td role="cell"><span class="gain-pill">−38% tokens · 4 PNGs</span></td></tr>
+              <tr role="row"><th scope="row" role="rowheader">Trace successful &amp; failed requests</th><td role="cell">Playwright CLI (4 calls) <small>376 tokens · 2.73 s</small></td><td role="cell"><span class="mobile-label" aria-hidden="true">Bykit</span>168 tokens <small>980.2 ms</small></td><td role="cell"><span class="gain-pill">−55% tokens · 2.8× faster</span></td></tr>
+              <tr role="row"><th scope="row" role="rowheader">Update one nested TOML value</th><td role="cell">Python <code>tomlkit</code> <small>69 tokens · 104.4 ms</small></td><td role="cell"><span class="mobile-label" aria-hidden="true">Bykit</span>21 tokens <small>20.9 ms</small></td><td role="cell"><span class="gain-pill">−70% tokens · 5.0× faster</span></td></tr>
+              <tr role="row"><th scope="row" role="rowheader">SQLite tables with row counts</th><td role="cell"><code>sqlite3</code> (2 calls) <small>46 tokens · 46.5 ms</small></td><td role="cell"><span class="mobile-label" aria-hidden="true">Bykit</span>23 tokens <small>24.5 ms</small></td><td role="cell"><span class="gain-pill">−50% tokens · 1.9× faster</span></td></tr>
+              <tr role="row"><th scope="row" role="rowheader">Find process listening on a port</th><td role="cell">PowerShell <small>91 tokens · 1.30 s</small></td><td role="cell"><span class="mobile-label" aria-hidden="true">Bykit</span>17 tokens <small>34.3 ms</small></td><td role="cell"><span class="gain-pill">−81% tokens · 38× faster</span></td></tr>
+              <tr role="row"><th scope="row" role="rowheader">Rename text across 4,000 files</th><td role="cell">Python script <small>66 tokens · 3.52 s</small></td><td role="cell"><span class="mobile-label" aria-hidden="true">Bykit</span>1,468 tokens <small>1.67 s</small></td><td role="cell"><span class="gain-pill gain-pill-amber">2.1× faster · lists every file</span></td></tr>
             </tbody>
           </table>
         </div>
@@ -251,10 +287,10 @@ Error: Test timed out…
               <tr role="row"><th scope="col">Workflow</th><th scope="col">Previous Bykit flow</th><th scope="col">New Bykit</th><th scope="col">Gain</th></tr>
             </thead>
             <tbody>
-              <tr role="row"><th scope="row" role="rowheader">Locate &amp; read one project symbol</th><td role="cell"><code>find</code> + <code>read --symbol</code> (2 calls) <small>396 tokens · 86.8 ms</small></td><td role="cell"><span class="mobile-label" aria-hidden="true">New Bykit</span>57 tokens <small>56.6 ms · <code>symbol --body</code></small></td><td role="cell">−85.6% tokens · 1.53× faster</td></tr>
-              <tr role="row"><th scope="row" role="rowheader">Scan 200,000-line ANSI log with <code>--match</code></th><td role="cell"><code>log</code> baseline <small>122 tokens · 174.0 ms</small></td><td role="cell"><span class="mobile-label" aria-hidden="true">New Bykit</span>122 tokens <small>47.0 ms · SIMD + byte ANSI</small></td><td role="cell">3.70× faster · identical output</td></tr>
-              <tr role="row"><th scope="row" role="rowheader">Warm browser evidence (a11y + console + net + PNG)</th><td role="cell"><code>page</code> + <code>shot</code> (2 calls) <small>250 tokens · 192.7 ms</small></td><td role="cell"><span class="mobile-label" aria-hidden="true">New Bykit</span>196 tokens <small>147.8 ms · <code>page --evidence</code></small></td><td role="cell">−21.6% tokens · 1.30× faster</td></tr>
-              <tr role="row"><th scope="row" role="rowheader">Read line range in 150,000-line file</th><td role="cell">Bykit 0.3.5 <small>997 tokens · 58.5 ms</small></td><td role="cell"><span class="mobile-label" aria-hidden="true">New Bykit</span>997 tokens <small>42.4 ms · direct range read</small></td><td role="cell">1.38× faster · identical output</td></tr>
+              <tr role="row"><th scope="row" role="rowheader">Locate &amp; read one project symbol</th><td role="cell"><code>find</code> + <code>read --symbol</code> (2 calls) <small>396 tokens · 86.8 ms</small></td><td role="cell"><span class="mobile-label" aria-hidden="true">New Bykit</span>57 tokens <small>56.6 ms · <code>symbol --body</code></small></td><td role="cell"><span class="gain-pill">−85.6% tokens · 1.53× faster</span></td></tr>
+              <tr role="row"><th scope="row" role="rowheader">Scan 200,000-line ANSI log with <code>--match</code></th><td role="cell"><code>log</code> baseline <small>122 tokens · 174.0 ms</small></td><td role="cell"><span class="mobile-label" aria-hidden="true">New Bykit</span>122 tokens <small>47.0 ms · SIMD + byte ANSI</small></td><td role="cell"><span class="gain-pill">3.70× faster · identical</span></td></tr>
+              <tr role="row"><th scope="row" role="rowheader">Warm browser evidence (a11y + console + net + PNG)</th><td role="cell"><code>page</code> + <code>shot</code> (2 calls) <small>250 tokens · 192.7 ms</small></td><td role="cell"><span class="mobile-label" aria-hidden="true">New Bykit</span>196 tokens <small>147.8 ms · <code>page --evidence</code></small></td><td role="cell"><span class="gain-pill">−21.6% tokens · 1.30× faster</span></td></tr>
+              <tr role="row"><th scope="row" role="rowheader">Read line range in 150,000-line file</th><td role="cell">Bykit 0.3.5 <small>997 tokens · 58.5 ms</small></td><td role="cell"><span class="mobile-label" aria-hidden="true">New Bykit</span>997 tokens <small>42.4 ms · direct range read</small></td><td role="cell"><span class="gain-pill">1.38× faster · identical</span></td></tr>
             </tbody>
           </table>
         </div>
@@ -266,23 +302,29 @@ Error: Test timed out…
       </section>
 
       <section class="bycoda-section content-width" id="bycoda" aria-labelledby="bycoda-title">
-        <div class="section-heading">
-          <h2 id="bycoda-title">Bundled by default in Bycoda.<br>Standalone everywhere.</h2>
-          <p>Bykit was built directly from real coding-agent transcripts inside <a href="https://bycoda.codes/en/">Bycoda</a>, where it ships pre-installed and ready by default. Every agent running in Bycoda gets exact edits, log diagnostics and browser verification out of the box—with zero setup.</p>
-        </div>
-        <div class="pill-grid">
-          <article class="info-card">
-            <h3>Default in Bycoda</h3>
-            <p>Shipped inside the Bycoda host app with pinned SHA-256 checksums and automatic version updates. No separate install, no Python or Node runtime required.</p>
-          </article>
-          <article class="info-card">
-            <h3>Works with any coding agent</h3>
-            <p>Use the exact same binary in Claude Code, OpenAI Codex, Cursor, OpenCode or your own shell. Run <code>bykit init --skill</code> to install the bundled Agent Skill.</p>
-          </article>
-          <article class="info-card">
-            <h3>Local, fast, zero telemetry</h3>
-            <p>One compiled Rust binary (~18 ms startup). No background service, no cloud proxy and no browser download—browser commands attach to your installed Chrome, Edge or Chromium.</p>
-          </article>
+        <div class="bycoda-banner">
+          <div class="section-heading">
+            <h2 id="bycoda-title">Bundled by default in Bycoda.<br>Standalone everywhere.</h2>
+            <p>Bykit was built directly from real coding-agent transcripts inside <a href="https://bycoda.codes/en/">Bycoda</a>, where it ships pre-installed and ready by default. Every agent running in Bycoda gets exact edits, log diagnostics and browser verification out of the box—with zero setup.</p>
+            <div class="actions">
+              <a class="button button-primary" href="https://bycoda.codes/en/">Explore Bycoda <span aria-hidden="true">↗</span></a>
+              <a class="button" href="#install">Use standalone</a>
+            </div>
+          </div>
+          <div class="pill-grid">
+            <article class="info-card">
+              <h3>Default in Bycoda</h3>
+              <p>Shipped inside the Bycoda host app with pinned SHA-256 checksums and automatic version updates. No separate install, no Python or Node runtime required.</p>
+            </article>
+            <article class="info-card">
+              <h3>Works with any coding agent</h3>
+              <p>Use the exact same binary in Claude Code, OpenAI Codex, Cursor, OpenCode or your own shell. Run <code>bykit init --skill</code> to install the bundled Agent Skill.</p>
+            </article>
+            <article class="info-card">
+              <h3>Local, fast, zero telemetry</h3>
+              <p>One compiled Rust binary (~18 ms startup). No background service, no cloud proxy and no browser download—browser commands attach to your installed Chrome, Edge or Chromium.</p>
+            </article>
+          </div>
         </div>
       </section>
 
