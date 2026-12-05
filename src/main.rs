@@ -9,6 +9,7 @@ mod data_yaml;
 mod diff;
 mod files;
 mod hook;
+mod mcp;
 mod mv;
 mod output;
 mod page;
@@ -190,6 +191,8 @@ enum Command {
         #[arg(long, value_name = "PLAN.json")]
         file: Option<PathBuf>,
     },
+    /// Serve read-only Bykit tools over MCP stdio
+    Mcp,
     /// Summarize Git changes or show one unified diff
     Diff {
         /// Only these paths
@@ -733,6 +736,7 @@ impl Command {
             Self::Stats { .. } => "stats",
             Self::Sql { .. } => "sql",
             Self::Shot(..) => "shot",
+            Self::Mcp => "mcp",
         }
     }
 }
@@ -797,6 +801,7 @@ fn run(
     }
     match &cli.command {
         Command::Batch { .. } => unreachable!("batch writes its own result format"),
+        Command::Mcp => unreachable!("MCP is handled before CLI rendering"),
         Command::Diff {
             paths,
             file,
@@ -1281,6 +1286,16 @@ fn main() {
     };
     if let Command::Batch { file } = &cli.command {
         std::process::exit(batch::run(file.as_deref(), cli.json, cli.all));
+    }
+    if matches!(cli.command, Command::Mcp) {
+        let budget = cli
+            .budget
+            .unwrap_or_else(|| config::load().map_or(4000, |config| config.budget));
+        if let Err(error) = mcp::serve(budget) {
+            eprintln!("bykit mcp: {error}");
+            std::process::exit(1);
+        }
+        return;
     }
     // The detached watcher prints nothing, reads no config and logs no stats.
     if let Command::SessionWatch { name, pid, started } = &cli.command {

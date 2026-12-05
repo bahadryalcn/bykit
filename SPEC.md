@@ -91,6 +91,21 @@ bykit.json is ignored (user config only)`. When the project lookup finds the use
 itself, it counts as the user file and there is no warning. A missing or malformed value is
 reported only by `ask` (exit 2, stats reason `config`); other commands are unaffected.
 
+## MCP stdio
+
+Configure an MCP client to launch `bykit` with arguments `["mcp"]` and the
+project as its working directory. Each stdin or stdout line carries one
+UTF-8 JSON-RPC 2.0 message. The server supports `initialize`,
+`notifications/initialized`, `ping`, `tools/list`, and `tools/call`.
+
+`tools/list` publishes input schemas for `bykit_find`, `bykit_read`,
+`bykit_symbol`, `bykit_json`, `bykit_sql`, `bykit_diff`, and `bykit_log`.
+These tools provide read-only operations. Tool results carry one text
+content item and an `isError` flag. The text uses the configured budget
+(4,000 characters by default, overridable with `--budget`) and ends in `…`
+when clipped to a positive budget. Relative paths resolve from the server's
+working directory.
+
 ## Wave 1 commands
 
 ### `bykit edit`

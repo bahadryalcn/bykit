@@ -48,6 +48,13 @@ Supported commands are `read`, `symbol`, `json` and `find`. Invalid plans exit
 2 before execution. Individual failures appear in order and yield exit 1.
 Use `run --all` or `check --all` only when the task needs the complete output.
 
+## MCP
+
+MCP clients can launch `bykit mcp` from the project directory. Call
+`tools/list` for the argument schemas of the read-only find, read, symbol,
+JSON, SQL, diff, and log tools. Use focused paths or queries to keep results
+within the character budget.
+
 ## Patches
 
 ```bash
