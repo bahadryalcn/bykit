@@ -1,4 +1,4 @@
-# Bykit 0.3.5 benchmarks
+# Bykit benchmarks
 
 ## Read the matrix
 
@@ -8,7 +8,7 @@ Each row includes the tool variant, fixture scale, tokens, median time, and p90 
 
 The Windows comparisons use the same installed Microsoft Edge executable for overlapping browser tests, including Playwright CLI 0.1.25. The supplementary Windows CLI cases use yq 4.54.3, fd 10.5.2 with the sd v1.1.0 release binary, and ast-grep 0.51.3. That sd binary reports `sd 1.0.0` through `--version`, which is the value recorded in the benchmark data. The tokf 0.2.54 comparison runs with Linux Bykit on WSL2 Ubuntu 26.04 against baselines from the same environment.
 
-The runs use the official [Bykit 0.3.5](https://github.com/bahadryalcn/bykit/releases/tag/v0.3.5) archives. The directly comparable Windows agents are [RTK OSS 1.3.0](https://github.com/rtk-ai/rtk/releases/tag/v1.3.0), [agent-browser 0.45.0](https://github.com/vercel-labs/agent-browser/releases/tag/v0.45.0), and Playwright CLI 0.1.25. Tokens include the command and captured stdout and stderr, counted with `tiktoken` `o200k_base`.
+The runs compare Bykit against directly comparable Windows agents—[RTK OSS 1.3.0](https://github.com/rtk-ai/rtk/releases/tag/v1.3.0), [agent-browser 0.45.0](https://github.com/vercel-labs/agent-browser/releases/tag/v0.45.0), and Playwright CLI 0.1.25—as well as standard CLIs and scripting baselines. Tokens include the command and captured stdout and stderr, counted with `tiktoken` `o200k_base`.
 
 The standard CLI runs use 20 timed samples after three warmups. Agent CLI runs use 15 after two warmups. The largest rename and port release use eight samples each, servers and readiness polling use ten, real test runners use seven, and cold browser cases use five. The open-browser latency rows use 30 runs and report time only. Arms take turns within a workload. P90 uses that workload's timed samples. Fixture timings vary with the machine and input.
 
@@ -20,13 +20,14 @@ The harness checks for `hyperfine` during environment discovery. Its separate ti
 
 | Bykit commands | Workflows in the suite | Related tools and unmeasured workflows |
 | --- | --- | --- |
-| `find`, `read`, `symbol` | All search matches, source outline, single-file declaration, project-wide `symbol NAME PATH --body`, and 150k-line range reads | ripgrep and grep for search, ast-grep for structural matches. RTK can compact search or display files. Paging and other read modes beyond these cases are unmeasured. |
+| `map`, `deps`, `find`, `read`, `symbol` | All search matches, source outline, single-file declaration, and line reads | ripgrep and grep for search, ast-grep for structural matches. RTK can compact search or display files. `map`, `deps`, `symbol`, paging, and other read modes are unmeasured in this matrix. |
 | `edit`, `replace`, `mv` | Exact patches and cross-file renames, checked against expected file bytes | Patch tools, sed, fd and sd, Python, and Node scripts. File moves with `mv`, including `--refs`, are unmeasured. |
-| `diff` | List changed files | Git diff and RTK. A targeted diff for one file and other revision modes are unmeasured. |
-| `json`, `sql` | Read package scripts, compare and update locale keys, change YAML and TOML values, query SQLite and count table rows | jq, yq, SQLite CLI, parser scripts, and RTK’s JSON view. SQLite schema and CSV/JSONL export are unmeasured. |
-| `run`, `check`, `log` | Summarize test logs, scan saved logs up to 200k ANSI lines with `bykit log`, and selected test, compiler, and lint commands | Raw runner output, RTK and tokf filters. The wrapper for project-defined `check` tasks is unmeasured. |
-| `page`, `shot` | Click and inspect text or console output, inspect accessibility and network output, single-call `page --evidence`, and capture four screenshot variants | agent-browser and Playwright CLI provide snapshots, browser actions, and screenshots. Bykit’s `--click-ref` and local PNG crop or comparison are unmeasured. |
-| `port`, `serve`, `wait` | Inspect and stop a listener, serve files to the first HTTP response, poll for HTTP readiness | Platform process tools, static servers, and curl or Python polling. Other wait targets are unmeasured. |
+| `diff`, `history` | List changed files | Git diff, `git log`, and RTK. Targeted file diffs and `history` (`--lines`, `--blame`) are unmeasured. |
+| `json`, `sql`, `env` | Read package scripts, compare and update locale keys, change YAML and TOML values, query SQLite and count table rows | jq, yq, SQLite CLI, parser scripts, and RTK’s JSON view. SQLite schema, CSV/JSONL export, and secret-safe `.env` audits (`env`) are unmeasured. |
+| `run`, `check`, `log` | Summarize test logs and selected test, compiler, and lint commands | Raw runner output, RTK and tokf filters. Named `check` tasks and saved-log `log` scans are unmeasured in this matrix. |
+| `page`, `shot` | Click and inspect text or console output, inspect accessibility and network output, and capture four screenshot variants | agent-browser and Playwright CLI provide snapshots, browser actions, and screenshots. `--evidence`, `--click-ref`, and local PNG crop or comparison are unmeasured. |
+| `port`, `serve`, `wait`, `http` | Inspect and stop a listener, serve files to the first HTTP response, poll for HTTP readiness | Platform process tools, static servers, and curl or Python polling. Loopback `http` probes and other wait targets are unmeasured. |
+| `batch`, `mcp` | Multi-query batch reads and stdio MCP server are unmeasured | `batch` runs multiple read-only queries in one process; `mcp` exposes core tools over stdio MCP. |
 | `init`, `hook`, `stats` | Setup and usage-statistics workflows are unmeasured | Bykit has `init --skill`, an opt-in `hook install` for Claude Code, and local `stats`. RTK and tokf have filter integrations and savings tracking. Playwright CLI offers skill installation. |
 | `ask`, `help` | The configured decision command and help output are unmeasured | `ask` sends typed requests to your configured program. `help` lists available options. |
 
