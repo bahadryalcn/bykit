@@ -493,7 +493,7 @@ fn make_private(path: &Path, forbidden: u32) -> bool {
                 .is_ok())
 }
 
-fn log_directory() -> Result<PathBuf> {
+pub(crate) fn log_directory() -> Result<PathBuf> {
     let directory = state_directory("logs")?;
     let mut builder = fs::DirBuilder::new();
     builder.recursive(true);
@@ -1400,12 +1400,12 @@ fn gh_row<'a>(line: &'a str, current: Option<(&str, &str)>) -> Option<(&'a str, 
 
 const LOG_READ_BUF: usize = 64 * 1024;
 
-enum LogReader {
-    File(BufReader<fs::File>),
-    Utf16(BufReader<Utf16Log<BufReader<fs::File>>>),
+enum LogReader<R: Read> {
+    File(BufReader<R>),
+    Utf16(BufReader<Utf16Log<BufReader<R>>>),
 }
 
-impl Read for LogReader {
+impl<R: Read> Read for LogReader<R> {
     fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
         match self {
             Self::File(reader) => reader.read(buf),
@@ -1414,7 +1414,7 @@ impl Read for LogReader {
     }
 }
 
-impl BufRead for LogReader {
+impl<R: Read> BufRead for LogReader<R> {
     fn fill_buf(&mut self) -> std::io::Result<&[u8]> {
         match self {
             Self::File(reader) => reader.fill_buf(),
@@ -1430,8 +1430,18 @@ impl BufRead for LogReader {
     }
 }
 
-fn open_log(path: &Path) -> std::io::Result<LogReader> {
-    let mut file = BufReader::with_capacity(LOG_READ_BUF, fs::File::open(path)?);
+fn open_log(path: &Path) -> std::io::Result<LogReader<fs::File>> {
+    decode_log(fs::File::open(path)?)
+}
+
+pub(crate) fn snapshot_log(path: &Path) -> std::io::Result<impl BufRead> {
+    let file = fs::File::open(path)?;
+    let len = file.metadata()?.len();
+    decode_log(file.take(len))
+}
+
+fn decode_log<R: Read>(source: R) -> std::io::Result<LogReader<R>> {
+    let mut file = BufReader::with_capacity(LOG_READ_BUF, source);
     let order: fn([u8; 2]) -> u16 = match file.fill_buf()? {
         [0xff, 0xfe, ..] => u16::from_le_bytes,
         [0xfe, 0xff, ..] => u16::from_be_bytes,

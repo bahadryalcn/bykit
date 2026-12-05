@@ -51,6 +51,11 @@ For builds and tests, start with `bykit run -- CMD` or `bykit check NAME`.
 The summary includes a `log:` path. If you need more context, use
 `bykit find PATTERN LOG -C 3` or `bykit read LOG --lines A:B` on that saved file.
 
+For a server or other background command, use `bykit run --detach --name dev -- CMD`.
+Omit `--name` for an automatic name. Check status with `bykit run --ps`, read saved
+output with `bykit run --logs dev --tail 20`, and stop it with `bykit run --stop dev`
+or the listed PID. Log reads support `--grep REGEX`, `--budget`, `--page`, and `--all`.
+
 `batch` takes a JSON array or JSONL from stdin or `--file`. Example plan:
 `[{"cmd":"read","path":"src/main.rs","outline":true},{"cmd":"find","pattern":"TODO","paths":["src"],"fixed":true}]`.
 Supported commands are `read`, `symbol`, `json` and `find`. Invalid plans exit

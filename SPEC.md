@@ -1044,6 +1044,8 @@ below its header, and a TOML root without values above the first header's commen
 
 ### `bykit check [name…] [--keep-going] [--changed] [--timeout SECONDS] [--grace SECONDS]`
 ### `bykit run [--timeout SECONDS] [--grace SECONDS] [--grep REGEX] [--tail N] -- command [args…]`
+### `bykit run --detach [--name NAME] -- command [args…]`
+### `bykit run --ps`, `bykit run --logs NAME [--tail N] [--grep REGEX]`, `bykit run --stop NAME_OR_PID`
 
 `check` runs the named `checks` command array from merged `bykit.json`, default
 `changed`. Arbitrary check names are accepted; unknown names or empty commands exit
@@ -1051,6 +1053,23 @@ below its header, and a TOML root without values above the first header's commen
 b`; the first 20, then `and N more`), or says that no checks are configured. Runs from invocation directory, with inherited environment and closed stdin.
 `run` executes its argument vector directly (no implicit shell); shell syntax requires
 an explicit shell command. Windows PATH resolution supports `.exe/.com/.cmd/.bat`.
+
+`run --detach` starts a background job without a foreground timeout. It closes stdin,
+redirects stdout and stderr to one file in bykit's log directory, and returns
+`started: NAME · pid PID · log: PATH` after recording the job. Names are case-insensitive,
+use 1–32 ASCII letters, digits, underscores or hyphens, and are generated if omitted.
+Starting an existing live name exits 2.
+
+`run --ps` lists running and exited jobs with their PID, time since launch and log path.
+`run --logs NAME` reads the saved output. `--grep` keeps matching lines with original line
+numbers, and `--tail` limits the result after filtering. Use `--budget` and `--page` to
+page that result, or `--all` to see it in full. Exited jobs remain readable until their
+name is reused. Their old log files are retained.
+
+`run --stop NAME_OR_PID` looks up the name first, then the PID. It checks the saved
+process creation identity before stopping the job and reports `stopped: NAME (pid PID)`.
+Both `--detach` and `--stop` are blocked by `BYKIT_READ_ONLY`. Records live in bykit's
+per-user state directory under `jobs`. Set `BYKIT_JOBS_DIR` to use a different directory.
 
 `run --grep REGEX` prints only the output lines that match REGEX (Rust `regex` syntax, matched
 against each line without terminal escapes), each as `N: line` with N its line number in the

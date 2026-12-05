@@ -14,6 +14,7 @@ mod governance;
 mod history;
 mod hook;
 mod http;
+mod jobs;
 mod map;
 mod mcp;
 mod mv;
@@ -313,23 +314,7 @@ Only http:// to 127.0.0.1, localhost or [::1] (any other host exits 2), so no se
     #[command(
         after_help = "Examples:\n  bykit run -- npm test\n  bykit run --timeout 900 -- cargo test\n  bykit run -- bash -c 'npm run lint && npm test'   # shell syntax needs a shell\n\nShows the errors, the exit code of the command and a log: path. Use bykit log on that saved log to locate diagnostics, or bykit read --lines for context. Use --all when you need the whole output. A pipe such as | tail or | grep can hide the exit code; use --grep REGEX or --tail N instead: they keep the exit code and the full log.\n  bykit run --grep 'error|warning' -- cargo build   # matching lines, numbered as in the log\n  bykit run --tail 20 -- npm test                   # the last 20 lines\n  bykit run --grep FAIL --tail 5 -- npm test        # the last 5 matching lines"
     )]
-    Run {
-        /// Seconds before the command is stopped
-        #[arg(long, default_value_t = 300)]
-        timeout: u64,
-        /// Unix only. Seconds to wait between SIGTERM and SIGKILL (1–60).
-        #[arg(long, value_name = "SECONDS")]
-        grace: Option<u64>,
-        /// Show only output lines matching REGEX, with their line numbers in the log
-        #[arg(long, value_name = "REGEX")]
-        grep: Option<String>,
-        /// Show only the last N output lines (after --grep, if both are given)
-        #[arg(long, value_name = "N")]
-        tail: Option<usize>,
-        /// The command and its arguments, after `--`
-        #[arg(last = true, required = true)]
-        command: Vec<String>,
-    },
+    Run(Box<jobs::RunArgs>),
     /// Apply exact edits from stdin or --file: a raw patch, or a JSON plan
     #[command(after_help = EDIT_HELP)]
     Edit {
@@ -901,7 +886,7 @@ impl Command {
             Self::Wait { .. } => "wait",
             Self::Http(_) => "http",
             Self::Check { .. } => "check",
-            Self::Run { .. } => "run",
+            Self::Run(_) => "run",
             Self::Edit { .. } => "edit",
             Self::Mv { .. } => "mv",
             Self::Ask { .. } => "ask",
@@ -1000,7 +985,12 @@ fn run(
     if cli.page.is_some() {
         // Refused before `ask` and `mv` do anything.
         match cli.command {
-            Command::Run { .. } | Command::Check { .. } => {
+            Command::Run(ref args) if !args.paged() => {
+                return Err(input(
+                    "run/check output is not paged; use --all for the full output",
+                ))
+            }
+            Command::Check { .. } => {
                 return Err(input(
                     "run/check output is not paged; use --all for the full output",
                 ))
@@ -1273,25 +1263,7 @@ fn run(
             )
             .map(Body::text)
         }
-        Command::Run {
-            command,
-            timeout,
-            grace,
-            grep,
-            tail,
-        } => {
-            let filter = run_filter(grep.as_deref(), *tail, cli.all)?;
-            process::run(
-                command,
-                *timeout,
-                *grace,
-                command_budget,
-                cli.all,
-                filter.as_ref(),
-                run_output,
-            )
-            .map(Body::text)
-        }
+        Command::Run(args) => args.run(command_budget, cli.all, run_output),
         Command::Edit { file } => {
             let plan = if let Some(path) = file {
                 std::fs::read_to_string(path).map_err(|e| {
@@ -1612,6 +1584,10 @@ fn explicit_range(command: &Command) -> bool {
 }
 
 fn main() -> std::process::ExitCode {
+    #[cfg(unix)]
+    if let Some(code) = jobs::worker_entry() {
+        return code;
+    }
     let start = Instant::now();
     let mut invocation = governance::Invocation::new(start);
     let code = match parse_cli(start, &mut invocation) {
@@ -1785,7 +1761,8 @@ fn execute(cli: &Cli, start: Instant, invocation: &mut governance::Invocation) -
         }
         Ok(body)
     });
-    let command_output = matches!(cli.command, Command::Run { .. } | Command::Check { .. });
+    let command_output = matches!(cli.command, Command::Check { .. })
+        || matches!(&cli.command, Command::Run(args) if !args.paged());
     let (body, code, failed) = match result {
         Ok(body) => {
             // A partial `--unused-in` fails, so no script deletes keys that are in use.
@@ -1904,8 +1881,8 @@ fn failure_reason(command: &str, error: &Error) -> Option<&'static str> {
 // Which page an agent asked for; null for commands whose output never pages.
 fn page_log(cli: &Cli) -> Option<serde_json::Value> {
     match cli.command {
-        Command::Run { .. }
-        | Command::Check { .. }
+        Command::Run(ref args) if !args.paged() => None,
+        Command::Check { .. }
         | Command::Serve { .. }
         | Command::Wait { .. }
         | Command::Ask { .. }

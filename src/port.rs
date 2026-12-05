@@ -1015,6 +1015,27 @@ fn started_in(text: &str) -> Option<u64> {
     )
 }
 
+/// Read the start identity while the caller still owns the child, even if it exited.
+pub(crate) fn child_started(child: &std::process::Child) -> Option<u64> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::io::AsRawHandle;
+        creation_time(child.as_raw_handle())
+    }
+    #[cfg(target_os = "linux")]
+    {
+        linux_start(&process_status(child.id())?, true)
+    }
+    #[cfg(target_os = "macos")]
+    {
+        mac_start(child.id(), true).ok().flatten()
+    }
+    #[cfg(all(unix, not(any(target_os = "linux", target_os = "macos"))))]
+    {
+        process_started(child.id())
+    }
+}
+
 /// Stop the process `pid` that was created at `started`, and its children. Never touches
 /// another process that got the pid since. True once none of them runs, also when the
 /// process was gone before (its children cannot be told apart then); false when something

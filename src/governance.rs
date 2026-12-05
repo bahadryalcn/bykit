@@ -509,6 +509,7 @@ pub fn mutating(command: &Command) -> bool {
         | Command::Init { .. }
         | Command::Replace { apply: true, .. }
         | Command::Port { kill: true, .. } => true,
+        Command::Run(args) => args.mutating(),
         Command::Json(args) => {
             !args.set.is_empty() || !args.delete.is_empty() || args.set_each.is_some()
         }
