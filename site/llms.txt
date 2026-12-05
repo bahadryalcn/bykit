@@ -1,0 +1,46 @@
+# Bykit
+
+> A local, single-binary Rust CLI for coding agents: code search, symbol lookup, exact file edits, test and saved-log diagnostics, JSON/YAML/TOML and SQLite/CSV/JSONL inspection, and headless browser verification. MIT licensed, zero runtime dependencies, bundled by default in Bycoda.
+
+## Overview
+
+Bykit replaces the throwaway Python, Node.js, and shell scripts that coding agents repeatedly write during software engineering tasks. It runs locally on Windows, macOS, and Linux with no background daemon, no telemetry, and no browser download (browser commands use already-installed Chrome, Edge, or Chromium over CDP).
+
+Bykit is **bundled by default in [Bycoda](https://bycoda.codes/en/)** and also runs standalone with Claude Code, OpenAI Codex, Cursor, OpenCode, and any terminal-capable coding agent.
+
+## Core Commands
+
+- `bykit find PATTERN PATHS`: Ignore-aware regex search with paging, counts, and context lines.
+- `bykit read FILE [--outline | --symbol NAME | --at LINE | --lines A:B]`: Source outlines (files or directories with `--match`), single declarations, line-enclosing declarations, and fast line ranges.
+- `bykit symbol NAME PATH [--body]`: Project-wide declaration lookup and body extraction in one call.
+- `bykit edit` / `bykit replace`: Exact, prevalidated multi-file patches and previewable bulk replacements that preserve UTF-8/UTF-16 BOM and LF/CRLF line endings with atomic rollback.
+- `bykit diff [--file PATH] [--base REV]`: Compact changed-file overview and file-scoped unified diffs.
+- `bykit run -- CMD` / `bykit check NAME`: Failure-focused summaries for pytest, cargo test, Vitest, jest, tsc, ESLint, go test, npm, Docker, GitHub Actions logs, and unknown runners while saving the full log on disk.
+- `bykit log PATH [--match REGEX]`: Fast diagnostic extraction from saved logs (byte-level ANSI stripping and SIMD prefiltering) with physical line numbers.
+- `bykit json FILE [QUERY] [--set | --delete | --expect | --set-each | --missing-in | --unused-in]`: Structured reads, comment-preserving YAML/TOML edits, optimistic `--expect` checks, and locale auditing.
+- `bykit sql FILE [QUERY]`: Read-only SQL over SQLite databases, `.csv`, `.jsonl`, and `.ndjson` files.
+- `bykit page URL [--a11y | --a11y-changes | --console | --network | --evidence PNG | --axe FILE]`: Live browser inspection, persistent sessions with `@e1` element refs, password/token redaction, and single-call verification evidence.
+- `bykit shot URL --out FILE [--size ...] [--theme ...]`: Multi-viewport and light/dark screenshots, PNG diffing, and cropping.
+- `bykit port PORT [--kill]` / `bykit serve DIR` / `bykit wait TARGET`: Local dev-server lifecycle helpers.
+- `bykit init --skill` / `bykit hook install` / `bykit stats`: Project skill setup, optional Claude Code shell hook, and local usage statistics.
+
+## Verified Benchmark Highlights (Windows 11 x64, tiktoken o200k_base)
+
+- **5,000-line generic test log (3 failures):** Bykit 761 tokens vs. raw output 108,044 tokens (−99.3% tokens, 100% facts retained).
+- **3 failing Vitest files:** Bykit 161 tokens vs. RTK `vitest` 1,250 tokens (−87% tokens).
+- **205 declarations in a 5,498-line file:** Bykit 4,446 tokens (21.4 ms) vs. RTK `read` 72,301 tokens (34.7 ms).
+- **Read one TypeScript method:** Bykit 470 tokens (19.9 ms) vs. `ast-grep scan` 1,567 tokens (33.1 ms).
+- **Capture 4 PNGs (2 themes × 2 widths):** Bykit 184 tokens (1.14 s) vs. `agent-browser batch` 299 tokens (1.34 s).
+- **Trace browser network requests:** Bykit 168 tokens (980.2 ms) vs. Playwright CLI (4 calls) 376 tokens (2.73 s).
+- **Project symbol lookup (`bykit symbol --body`):** 57 tokens / 56.6 ms (1 call) vs. 396 tokens / 86.8 ms (2 calls in Bykit 0.3.5) — −85.6% tokens, 1.53× faster.
+- **200,000-line ANSI log scan (`bykit log --match`):** 47.0 ms vs. 174.0 ms baseline — 3.70× faster with byte-identical output.
+
+## Links
+
+- Website: https://bykit.bycoda.codes/
+- Interactive Benchmarks (277 rows): https://bykit.bycoda.codes/benchmarks.html
+- Machine-readable Benchmark Dataset (JSON): https://bykit.bycoda.codes/assets/benchmark-data.json
+- GitHub Repository: https://github.com/bahadryalcn/bykit
+- Command Specification (`SPEC.md`): https://github.com/bahadryalcn/bykit/blob/main/SPEC.md
+- Releases: https://github.com/bahadryalcn/bykit/releases/latest
+- Bycoda (ships Bykit by default): https://bycoda.codes/en/

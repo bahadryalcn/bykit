@@ -252,7 +252,7 @@ img { display: block; max-inline-size: 100%; }
 .terminal-stream-bykit .stream-metric strong { color: var(--amber); }
 .stream-metric span { flex-basis: 100%; }
 
-.workflows, .evidence, .install {
+.workflows, .evidence, .bycoda-section, .faq, .install {
   border-block-start: 1px solid var(--line);
   padding-block: var(--section-space);
 }
@@ -304,6 +304,17 @@ img { display: block; max-inline-size: 100%; }
 .comparison-subhead { margin-block: 1.8rem 0.25rem; font-size: 1.05rem; font-weight: 640; letter-spacing: -0.02em; }
 .comparison-note { margin-block: 0.75rem 1.3rem; color: var(--muted); font-size: 0.84rem; }
 
+.pill-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 1rem; }
+.info-card { padding: 1.2rem; border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface); display: grid; gap: 0.5rem; align-content: start; }
+.info-card h3 { font-size: 1rem; font-weight: 640; letter-spacing: -0.02em; }
+.info-card p { color: var(--muted); font-size: 0.9rem; }
+
+.faq-list { border-block-start: 1px solid var(--strong-line); }
+.faq-item { display: grid; grid-template-columns: minmax(0, 0.9fr) minmax(0, 1.5fr); gap: 0.5rem clamp(1rem, 3vw, 2.5rem); padding-block: 1.15rem; border-block-end: 1px solid var(--line); align-items: baseline; }
+.faq-item dt { font-size: 0.98rem; font-weight: 640; letter-spacing: -0.015em; }
+.faq-item dd { color: var(--muted); font-size: 0.92rem; }
+.faq-item dd a, .bycoda-section .section-heading a, .hero-intro small a { color: var(--text); text-decoration: underline; text-underline-offset: 0.16em; }
+
 .install { display: grid; grid-template-columns: minmax(0, 0.9fr) minmax(0, 1.1fr); gap: 1.4rem clamp(1.4rem, 6vw, 4rem); align-items: start; }
 .install .section-heading { margin: 0; }
 .install-commands, .install-step { display: grid; gap: 0.65rem; min-inline-size: 0; }
@@ -314,7 +325,7 @@ img { display: block; max-inline-size: 100%; }
 .button-copy { flex: none; min-inline-size: 4.45rem; }
 
 @media (width <= 47rem) {
-  .install { grid-template-columns: minmax(0, 1fr); }
+  .install, .pill-grid, .faq-item { grid-template-columns: minmax(0, 1fr); }
   .workflow { grid-template-columns: minmax(0, 1fr); }
   .workflow > code { justify-self: start; }
 }

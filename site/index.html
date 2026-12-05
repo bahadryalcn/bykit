@@ -3,19 +3,100 @@
   <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
-    <meta name="description" content="A local toolkit for coding agents. Find the right code, diagnose failed tests, edit with previews and verify your UI from one CLI.">
+    <meta name="description" content="Bykit is a local Rust CLI for coding agents—bundled by default in Bycoda and standalone for Claude Code, Codex and Cursor. Search code, look up symbols, patch files, diagnose test logs and verify web UIs with fewer tokens.">
+    <meta name="robots" content="index, follow">
     <meta name="theme-color" content="#151515">
-    <meta property="og:title" content="Bykit | From code search to verification">
-    <meta property="og:description" content="Search code, diagnose failed tests and check the browser from one local CLI.">
+    <meta property="og:site_name" content="Bykit">
+    <meta property="og:title" content="Bykit | Local CLI for coding agents — bundled by default in Bycoda">
+    <meta property="og:description" content="One local Rust CLI for code search, symbol reads, exact patches, test &amp; log diagnostics, SQLite/CSV/JSONL queries and headless browser checks. Bundled by default in Bycoda.">
     <meta property="og:type" content="website">
     <meta property="og:url" content="https://bykit.bycoda.codes/">
     <meta property="og:image" content="https://bykit.bycoda.codes/assets/bykit-workflows.webp">
+    <meta name="twitter:card" content="summary_large_image">
+    <meta name="twitter:title" content="Bykit | Local CLI for coding agents">
+    <meta name="twitter:description" content="Code search, symbol lookup, exact patches, saved log diagnostics and browser evidence in one Rust binary. Bundled by default in Bycoda.">
+    <meta name="twitter:image" content="https://bykit.bycoda.codes/assets/bykit-workflows.webp">
     <link rel="canonical" href="https://bykit.bycoda.codes/">
+    <link rel="alternate" type="text/plain" title="LLMs summary" href="https://bykit.bycoda.codes/llms.txt">
     <link rel="icon" href="assets/favicon.png" type="image/png">
     <link rel="preload" href="assets/mona-sans.woff2" as="font" type="font/woff2" crossorigin>
     <link rel="stylesheet" href="styles.css">
     <script src="site.js" defer></script>
-    <title>Bykit | From code search to verification</title>
+    <title>Bykit | Local CLI for coding agents — bundled by default in Bycoda</title>
+    <script type="application/ld+json">
+      {
+        "@context": "https://schema.org",
+        "@graph": [
+          {
+            "@type": "SoftwareApplication",
+            "name": "Bykit",
+            "applicationCategory": "DeveloperApplication",
+            "operatingSystem": "Windows, macOS, Linux",
+            "softwareVersion": "0.3.5",
+            "license": "https://opensource.org/licenses/MIT",
+            "url": "https://bykit.bycoda.codes/",
+            "downloadUrl": "https://github.com/bahadryalcn/bykit/releases/latest",
+            "codeRepository": "https://github.com/bahadryalcn/bykit",
+            "description": "A local, single-binary Rust CLI for coding agents: code search, project symbol lookup, exact file patches, test and saved-log diagnostics, JSON/YAML/TOML and SQLite/CSV/JSONL inspection, and headless browser verification. Bundled by default in Bycoda.",
+            "offers": {
+              "@type": "Offer",
+              "price": "0",
+              "priceCurrency": "USD"
+            },
+            "isPartOf": {
+              "@type": "SoftwareApplication",
+              "name": "Bycoda",
+              "url": "https://bycoda.codes/en/"
+            }
+          },
+          {
+            "@type": "FAQPage",
+            "mainEntity": [
+              {
+                "@type": "Question",
+                "name": "What is Bykit?",
+                "acceptedAnswer": {
+                  "@type": "Answer",
+                  "text": "Bykit is an open-source, single-binary Rust CLI built for coding agents. It replaces ad-hoc Python, Node.js and shell scripts with token-efficient commands for code search, symbol lookup, exact multi-file edits, test and saved-log diagnostics, structured data queries and browser verification."
+                }
+              },
+              {
+                "@type": "Question",
+                "name": "How is Bykit used in Bycoda?",
+                "acceptedAnswer": {
+                  "@type": "Answer",
+                  "text": "Bykit ships bundled by default inside Bycoda (bycoda.codes) so coding agents running in Bycoda have immediate, verified access to it without extra installation. You can also install the same MIT-licensed binary standalone for Claude Code, OpenAI Codex, Cursor, OpenCode or any terminal agent."
+                }
+              },
+              {
+                "@type": "Question",
+                "name": "How does Bykit compare to RTK, tokf, agent-browser, Playwright CLI and ast-grep?",
+                "acceptedAnswer": {
+                  "@type": "Answer",
+                  "text": "Most competing tools focus on a single category—RTK and tokf filter command output, agent-browser and Playwright CLI drive browsers, and ast-grep runs structural syntax queries. Bykit combines code search, symbol lookup, exact patches, test and saved-log diagnostics, config/SQLite/CSV/JSONL inspection and browser verification in one zero-dependency Rust binary. All 277 measured comparisons are published at bykit.bycoda.codes/benchmarks.html."
+                }
+              },
+              {
+                "@type": "Question",
+                "name": "Does Bykit require a background daemon, Node.js or telemetry?",
+                "acceptedAnswer": {
+                  "@type": "Answer",
+                  "text": "No. Bykit is a standalone Rust binary with no background service, no telemetry and no browser download. Browser commands talk over CDP to Chrome, Edge or Chromium already installed on the machine, and usage statistics stay strictly local."
+                }
+              },
+              {
+                "@type": "Question",
+                "name": "How are Bykit's speed and token benchmarks measured?",
+                "acceptedAnswer": {
+                  "@type": "Answer",
+                  "text": "Benchmarks run on Windows 11 x64 and WSL2 Ubuntu 26.04 with repeated interleaved samples, counting both command and output tokens with tiktoken o200k_base. Only complete, verified answers are compared as wins, and partial or skipped rows remain visible in the published JSON dataset."
+                }
+              }
+            ]
+          }
+        ]
+      }
+    </script>
   </head>
   <body id="top" class="home">
     <a class="skip-link" href="#main">Skip to content</a>
@@ -23,7 +104,9 @@
       <a class="wordmark" href="#top" aria-label="Bykit home"><span class="mark" aria-hidden="true">&gt;_</span>bykit</a>
       <nav class="header-links" aria-label="Main navigation">
         <a href="#workflows">What it does</a>
+        <a href="#bycoda">Bycoda</a>
         <a href="benchmarks.html">Compare tools</a>
+        <a href="#faq">FAQ</a>
         <a class="button button-small" href="#install">Install</a>
       </nav>
     </header>
@@ -37,7 +120,7 @@
             <a class="button button-primary" href="#install">Get Bykit</a>
             <a class="button" href="benchmarks.html">Compare tools <span aria-hidden="true">↗</span></a>
           </div>
-          <small>Open source · Windows, macOS and Linux</small>
+          <small>Open source (MIT) · Bundled by default in <a href="https://bycoda.codes/en/">Bycoda</a> · Windows, macOS and Linux</small>
         </div>
 
         <div class="terminal" data-demo aria-label="Bykit command examples">
@@ -177,6 +260,56 @@ Error: Test timed out…
         </div>
       </section>
 
+      <section class="bycoda-section content-width" id="bycoda" aria-labelledby="bycoda-title">
+        <div class="section-heading">
+          <h2 id="bycoda-title">Bundled by default in Bycoda.<br>Standalone everywhere.</h2>
+          <p>Bykit was built directly from real coding-agent transcripts inside <a href="https://bycoda.codes/en/">Bycoda</a>, where it ships pre-installed and ready by default. Every agent running in Bycoda gets exact edits, log diagnostics and browser verification out of the box—with zero setup.</p>
+        </div>
+        <div class="pill-grid">
+          <article class="info-card">
+            <h3>Default in Bycoda</h3>
+            <p>Shipped inside the Bycoda host app with pinned SHA-256 checksums and automatic version updates. No separate install, no Python or Node runtime required.</p>
+          </article>
+          <article class="info-card">
+            <h3>Works with any coding agent</h3>
+            <p>Use the exact same binary in Claude Code, OpenAI Codex, Cursor, OpenCode or your own shell. Run <code>bykit init --skill</code> to install the bundled Agent Skill.</p>
+          </article>
+          <article class="info-card">
+            <h3>Local, fast, zero telemetry</h3>
+            <p>One compiled Rust binary (~18 ms startup). No background service, no cloud proxy and no browser download—browser commands attach to your installed Chrome, Edge or Chromium.</p>
+          </article>
+        </div>
+      </section>
+
+      <section class="faq content-width" id="faq" aria-labelledby="faq-title">
+        <div class="section-heading">
+          <h2 id="faq-title">Questions and direct answers.</h2>
+          <p>Clear facts about how Bykit works, how it relates to Bycoda and how it compares to specialized tools.</p>
+        </div>
+        <dl class="faq-list">
+          <div class="faq-item">
+            <dt>What is Bykit?</dt>
+            <dd>Bykit is an open-source (MIT), single-binary Rust CLI for coding agents. It replaces throwaway Python, Node.js and shell scripts with compact, prevalidated commands for code search, project symbol lookup, exact file patches, test and saved-log diagnostics, JSON/YAML/TOML and SQLite/CSV/JSONL queries, and headless browser checks.</dd>
+          </div>
+          <div class="faq-item">
+            <dt>How is Bykit used in Bycoda?</dt>
+            <dd>Bykit is bundled by default inside <a href="https://bycoda.codes/en/">Bycoda</a>, so coding agents inside Bycoda can run <code>bykit</code> immediately without configuring dependencies. Outside Bycoda, you can download the same release binary or install with Cargo.</dd>
+          </div>
+          <div class="faq-item">
+            <dt>How does Bykit compare to RTK, tokf, agent-browser, Playwright CLI and ast-grep?</dt>
+            <dd>Each of those tools focuses on one domain—output filtering (RTK, tokf), browser control (agent-browser, Playwright CLI), or AST queries (ast-grep). Bykit covers the full loop from failing test to verified fix in one binary while keeping full logs on disk and preserving file encodings. See all 277 measured rows in the <a href="benchmarks.html">benchmark explorer</a>.</dd>
+          </div>
+          <div class="faq-item">
+            <dt>Does Bykit require a background daemon, Node.js or telemetry?</dt>
+            <dd>No. Bykit has no daemon, no network calls and no telemetry. Local usage stats are stored only on your machine and can be disabled with <code>BYKIT_STATS=off</code>.</dd>
+          </div>
+          <div class="faq-item">
+            <dt>How are the speed and token benchmarks measured?</dt>
+            <dd>Workloads run on Windows 11 x64 and WSL2 Ubuntu 26.04 with repeated interleaved samples. Tokens count both commands and output using <code>tiktoken</code> <code>o200k_base</code>. Partial, failed and skipped results stay visible in <a href="assets/benchmark-data.json">benchmark-data.json</a>.</dd>
+          </div>
+        </dl>
+      </section>
+
       <section class="install content-width" id="install" aria-labelledby="install-title">
         <div class="section-heading">
           <h2 id="install-title">Use it in your repo.</h2>
@@ -208,6 +341,7 @@ Error: Test timed out…
       <div class="footer-links">
         <a href="https://github.com/bahadryalcn/bykit">GitHub</a>
         <a href="https://github.com/bahadryalcn/bykit/blob/main/SPEC.md">Command reference</a>
+        <a href="llms.txt">llms.txt</a>
         <a href="https://github.com/bahadryalcn/bykit/blob/main/LICENSE">MIT license</a>
         <a href="https://bycoda.codes/en/">Bycoda <span aria-hidden="true">↗</span></a>
       </div>
