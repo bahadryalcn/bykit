@@ -20,7 +20,7 @@ fn outline(text: &str, extension: &str) -> String {
 fn symbol(text: &str, extension: &str, name: &str) -> (usize, usize) {
     let lines: Vec<_> = text.lines().collect();
     let (places, declarations) = scan(&lines, extension);
-    let hits = find_symbol(&declarations, name);
+    let hits = find_symbol(&declarations, name, true);
     assert_eq!(hits.len(), 1, "{name}");
     let (first, end) = block(&lines, &places, &declarations, hits[0].0, extension);
     (first + 1, end)

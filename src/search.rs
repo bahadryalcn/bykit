@@ -306,8 +306,8 @@ fn walk_or_skip(
     Ok(found.into_inner().unwrap().into_iter().collect())
 }
 
-struct Hit {
-    path: String,
+struct Hit<T> {
+    path: T,
     matches: usize,
     lines: Vec<String>,
 }
@@ -1068,12 +1068,23 @@ pub fn stopped(deadline: Option<Duration>) -> String {
     )
 }
 
-pub fn search(query: &Query) -> Result<Body> {
+struct SearchResults<T> {
+    hits: Vec<Hit<T>>,
+    missing: Vec<PathBuf>,
+    skipped: Skipped,
+    timed_out: bool,
+    clipped: bool,
+}
+
+fn scan<T: Send>(
+    query: &Query,
+    include: impl Fn(&Path) -> bool,
+    hit_path: impl Fn(&Path) -> T + Sync,
+) -> Result<SearchResults<T>> {
     let &Query {
         ignore_case,
         files,
         count,
-        chars,
         before,
         after,
         strict,
@@ -1130,26 +1141,16 @@ pub fn search(query: &Query) -> Result<Body> {
     if strict || roots.is_empty() {
         roots.append(&mut missing);
     }
-    let paths = walk_or_skip(
+    let mut paths = walk_or_skip(
         &roots,
         query.globs,
         query.types,
         (!strict).then_some(&skipped),
         Some(&skipped),
     )?;
+    paths.retain(|path| include(path));
     let clipped = AtomicBool::new(false);
     let started = Instant::now();
-    // Same text as files::display, with the working directory resolved once instead of per file.
-    let cwd = std::env::current_dir()
-        .and_then(std::fs::canonicalize)
-        .unwrap_or_default();
-    let name_of = |path: &Path| {
-        path.strip_prefix(&cwd)
-            .unwrap_or(path)
-            .display()
-            .to_string()
-            .replace(std::path::MAIN_SEPARATOR, "/")
-    };
     // Workers claim chunks of 8 files in path order, so results are a deterministic prefix.
     // The deadline is checked only when a new batch of 64 files would start; a started batch
     // always finishes and the first batch is always searched.
@@ -1170,7 +1171,7 @@ pub fn search(query: &Query) -> Result<Body> {
             .after_context(after)
             .binary_detection(BinaryDetection::quit(0))
             .build();
-        let mut done: Vec<(usize, Result<Vec<Hit>>)> = Vec::new();
+        let mut done: Vec<(usize, Result<Vec<Hit<T>>>)> = Vec::new();
         loop {
             if failure.load(Ordering::Relaxed) {
                 break done;
@@ -1183,7 +1184,7 @@ pub fn search(query: &Query) -> Result<Body> {
             let chunk = chunks[index];
             let result = chunk
                 .iter()
-                .map(|path| -> Result<Option<Hit>> {
+                .map(|path| -> Result<Option<Hit<T>>> {
                     let mut lines = Lines {
                         query,
                         exact: &exact,
@@ -1198,13 +1199,13 @@ pub fn search(query: &Query) -> Result<Body> {
                     };
                     if let Err(e) = searcher.search_path(&matcher, path, &mut lines) {
                         if strict {
-                            return Err(failed(format!("{}: {e}", name_of(path))));
+                            return Err(failed(format!("{}: {e}", display(path))));
                         }
                         skipped.lock().unwrap().add_path(path, e);
                         return Ok(None);
                     }
                     Ok((lines.matches > 0).then(|| Hit {
-                        path: name_of(path),
+                        path: hit_path(path),
                         matches: lines.matches,
                         lines: lines.shown,
                     }))
@@ -1217,7 +1218,7 @@ pub fn search(query: &Query) -> Result<Body> {
             done.push((index, result));
         }
     };
-    let mut results: Vec<(usize, Result<Vec<Hit>>)> = if threads <= 1 {
+    let mut results: Vec<(usize, Result<Vec<Hit<T>>>)> = if threads <= 1 {
         work()
     } else {
         std::thread::scope(|scope| {
@@ -1229,10 +1230,89 @@ pub fn search(query: &Query) -> Result<Body> {
         })
     };
     results.sort_by_key(|r| r.0);
-    let mut hits: Vec<Hit> = Vec::new();
+    let mut hits: Vec<Hit<T>> = Vec::new();
     for (_, result) in results {
         hits.extend(result?);
     }
+    Ok(SearchResults {
+        hits,
+        missing,
+        skipped: skipped.into_inner().unwrap(),
+        timed_out: claims.stopped(),
+        clipped: clipped.into_inner(),
+    })
+}
+
+pub(crate) fn declaration_candidates(
+    name: &str,
+    paths: &[PathBuf],
+    deadline: Option<Duration>,
+    include: impl Fn(&Path) -> bool,
+) -> Result<(Vec<PathBuf>, Skipped, Vec<String>)> {
+    let query = Query {
+        pattern: name,
+        paths,
+        globs: &[],
+        types: &[],
+        ignore_case: false,
+        literal: true,
+        files: true,
+        count: false,
+        chars: 0,
+        before: 0,
+        after: 0,
+        strict: false,
+        deadline,
+    };
+    let SearchResults {
+        hits,
+        missing,
+        skipped,
+        timed_out,
+        ..
+    } = scan(&query, include, Path::to_path_buf)?;
+    let mut partial = Vec::new();
+    if timed_out {
+        partial.push(stopped(deadline));
+    }
+    if !missing.is_empty() {
+        let names: Vec<_> = missing.iter().map(|path| display(path)).collect();
+        partial.push(format!("{NOT_SEARCHED}{}", clip(&names.join(", "))));
+    }
+    Ok((
+        hits.into_iter().map(|hit| hit.path).collect(),
+        skipped,
+        partial,
+    ))
+}
+
+pub fn search(query: &Query) -> Result<Body> {
+    let &Query {
+        files,
+        count,
+        chars,
+        strict,
+        deadline,
+        ..
+    } = query;
+    // Same text as files::display, with the working directory resolved once instead of per file.
+    let cwd = std::env::current_dir()
+        .and_then(std::fs::canonicalize)
+        .unwrap_or_default();
+    let name_of = |path: &Path| {
+        path.strip_prefix(&cwd)
+            .unwrap_or(path)
+            .display()
+            .to_string()
+            .replace(std::path::MAIN_SEPARATOR, "/")
+    };
+    let SearchResults {
+        hits,
+        missing,
+        skipped,
+        timed_out,
+        clipped,
+    } = scan(query, |_| true, name_of)?;
     let matched_files = hits.len();
     let total = if files {
         matched_files
@@ -1262,16 +1342,16 @@ pub fn search(query: &Query) -> Result<Body> {
     } else {
         format!("{total} matches in {matched_files} files")
     };
-    if clipped.into_inner() {
+    if clipped {
         text.push(format!(
             "(long lines clipped to {chars} chars around the match; --chars N widens it)"
         ));
     }
     let mut partial = Vec::new();
-    if claims.stopped() {
+    if timed_out {
         partial.push(stopped(deadline));
     }
-    if let Some(note) = skipped.into_inner().unwrap().note() {
+    if let Some(note) = skipped.note() {
         if deadline.is_none() {
             // `--all` has no footer.
             text.insert(0, format!("({note})"));

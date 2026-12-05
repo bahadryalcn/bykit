@@ -674,6 +674,7 @@ fn errors_count_the_actions_before_them() {
             a11y_changes: None,
             axe: None,
             network: false,
+            evidence: None,
             on_dialog: OnDialog::Dismiss,
         };
         let error = read(&mut tab, &options, None, "", None).unwrap_err();

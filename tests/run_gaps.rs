@@ -387,3 +387,59 @@ fn log_survives_forced_parent_exit_in_private_home_state() {
     );
     assert!(fs::read(path.unwrap()).unwrap().ends_with(b"early output"));
 }
+
+#[test]
+fn saved_log_evidence_has_physical_lines_and_searches_explicit_history() {
+    let home = tempdir().unwrap();
+    let dir = home.path().join("history");
+    fs::create_dir(&dir).unwrap();
+    let first = b"progress 1\rprogress 2\n\x1b[31mFAIL tests/first.ts\x1b[0m\nAssertionError: first assertion\nok\n";
+    fs::write(dir.join("first.log"), first).unwrap();
+    fs::write(
+        dir.join("second.log"),
+        b"ok\nFAIL tests/second.ts\rprogress\n",
+    )
+    .unwrap();
+    fs::write(dir.join("ignored.txt"), b"FAIL ignored\n").unwrap();
+    let output = bykit(home.path())
+        .args(["log", "history", "--all"])
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&output.stdout);
+    assert!(output.status.success(), "{output:?}");
+    assert!(
+        text.contains("history/first.log:2: FAIL tests/first.ts"),
+        "{text}"
+    );
+    assert!(
+        text.contains("history/second.log:2: FAIL tests/second.ts"),
+        "{text}"
+    );
+    assert!(
+        !text.contains('\x1b') && !text.contains("ignored"),
+        "{text}"
+    );
+    let output = bykit(home.path())
+        .args(["log", "history", "--match", "second", "--all"])
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&output.stdout);
+    assert!(output.status.success(), "{output:?}");
+    assert!(
+        text.contains("history/second.log:2: FAIL tests/second.ts"),
+        "{text}"
+    );
+    assert!(!text.contains("first"), "{text}");
+    assert_eq!(fs::read(dir.join("first.log")).unwrap(), first);
+
+    fs::write(home.path().join("long.log"), "FAIL test\n".repeat(2_001)).unwrap();
+    let output = bykit(home.path())
+        .args(["log", "long.log", "--all"])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let text = String::from_utf8_lossy(&output.stdout);
+    assert!(text.contains("stopped after 2000 results"));
+    assert!(text.contains("long.log:2000: FAIL"));
+    assert!(!text.contains("long.log:2001: FAIL"));
+}

@@ -233,6 +233,54 @@ fn screenshot(tab: &mut Tab, clip: Option<[f64; 4]>) -> Result<Vec<u8>> {
     Ok(png)
 }
 
+pub(crate) fn validate_evidence_path(path: &Path, size: (u32, u32)) -> Result<()> {
+    if !path
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("png"))
+    {
+        return Err(input("--evidence needs a .png output path"));
+    }
+    if u64::from(size.0) * u64::from(size.1) > crate::shot::MAX_PIXELS {
+        return Err(input("--evidence viewport is too large"));
+    }
+    let parent = output_parent(path);
+    if !parent.is_dir() {
+        return Err(input(format!(
+            "--evidence: directory {} does not exist",
+            parent.display()
+        )));
+    }
+    match std::fs::symlink_metadata(path) {
+        Ok(_) => Err(input(format!(
+            "--evidence: {} already exists",
+            path.display()
+        ))),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(failed(format!("--evidence {}: {error}", path.display()))),
+    }
+}
+
+fn output_parent(path: &Path) -> &Path {
+    path.parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."))
+}
+
+pub(crate) fn save_evidence_png(tab: &mut Tab, path: &Path) -> Result<()> {
+    use std::io::Write;
+    let png = screenshot(tab, None)?;
+    let (width, height) = png_size(&png);
+    if !png.starts_with(b"\x89PNG\r\n\x1a\n") || width == 0 || height == 0 {
+        return Err(failed("browser returned an invalid evidence PNG"));
+    }
+    let mut temporary = tempfile::NamedTempFile::new_in(output_parent(path))?;
+    temporary.write_all(&png)?;
+    temporary
+        .persist_noclobber(path)
+        .map_err(|err| failed(format!("--evidence {}: {}", path.display(), err.error)))?;
+    Ok(())
+}
+
 pub(crate) fn png_size(bytes: &[u8]) -> (u32, u32) {
     let at = |i: usize| u32::from_be_bytes(bytes[i..i + 4].try_into().unwrap_or([0; 4]));
     if bytes.len() >= 24 {

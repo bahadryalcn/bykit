@@ -36,6 +36,7 @@ pub struct Options<'a> {
     /// Local `axe-core` script file to run on the page.
     pub axe: Option<&'a std::path::Path>,
     pub network: bool,
+    pub evidence: Option<&'a std::path::Path>,
     pub on_dialog: OnDialog,
 }
 
@@ -141,6 +142,7 @@ pub fn actions_from_args(args: impl Iterator<Item = String>) -> Result<Vec<Actio
                 "--wait-for",
                 "--timeout",
                 "--dialog",
+                "--evidence",
             ]
             .contains(&flag)
                 || (flag == "--text" && args.peek().is_some_and(|s| !s.starts_with('-'))))
@@ -617,10 +619,13 @@ fn read_sections(
         None if text_only => Some(None),
         other => other,
     };
-    if let Some(console) = tab.console() {
-        sections.extend(console.lines());
+    let console_at = sections.len();
+    if options.evidence.is_none() {
+        if let Some(console) = tab.console() {
+            sections.extend(console.lines());
+        }
     }
-    // Filled in last, so that requests started by `--eval` are listed too.
+    // Insert requests after the console, once script/capture events have been received.
     let network_at = sections.len();
     if let Some(expression) = options.eval {
         let result = tab.eval_raw(expression.to_owned())?;
@@ -655,8 +660,22 @@ fn read_sections(
         sections.push(format!("--- text {} ---", selector.unwrap_or("body")));
         sections.push(body);
     }
+    if let Some(path) = options.evidence {
+        crate::capture::save_evidence_png(tab, path)?;
+    }
     if let Some(log) = tab.network() {
-        sections.splice(network_at..network_at, log.lines());
+        let lines = if options.evidence.is_some() {
+            log.failure_lines()
+        } else {
+            log.lines()
+        };
+        sections.splice(network_at..network_at, lines);
+    }
+    if let Some(path) = options.evidence {
+        if let Some(console) = tab.console() {
+            sections.splice(console_at..console_at, console.lines());
+        }
+        sections.insert(1, format!("screenshot: {}", crate::files::display(path)));
     }
     Ok(sections)
 }

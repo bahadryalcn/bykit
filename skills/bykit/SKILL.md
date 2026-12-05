@@ -10,17 +10,20 @@ A CLI with short, exact output for coding agents. Examples and all options: `byk
 | Task | Command |
 |---|---|
 | Search code | `bykit find PATTERN src --glob '!*.test.*'` (`-C 3`, `--files`, `--count`) |
+| Find an exact declaration | `bykit symbol NAME src --body` |
 | Read a large file | `bykit read FILE --outline` (`--match PAT`, also accepts a directory), then `--symbol NAME`, `--at LINE` or `--lines 40:90` |
 | Replace text everywhere | `bykit replace OLD NEW src` (preview), then add `--apply` |
 | Replace text like `--name` | Options first, then `--`: `bykit replace --apply -- --old --new src` |
 | Edit several places | `bykit edit` with a patch (below) |
 | Run tests or builds | `bykit run -- npm test` |
+| Find saved diagnostics | `bykit log FILE` or `bykit log DIRECTORY --match PATTERN` |
 | Run project checks | `bykit check lint test --keep-going` (names from `bykit.json`) |
 | Review changes | `bykit diff`, then `bykit diff --file PATH` |
 | JSON, YAML, TOML | `bykit json FILE a.b`, `--set a.b=1`, `--delete 'Copy link' --delete 'It ends.'`, `--has KEY` |
 | Change a value only if it is unchanged | `bykit json de.json --expect Save=Sichern --set Save=Speichern`; many files: `--set-each PLAN --expect-each OLD` |
 | SQLite, CSV, JSONL (read-only) | `bykit sql app.db 'select …'`, `bykit sql events.jsonl 'select * from data limit 5'` |
 | Page or screenshot | `bykit page URL --console` (`--a11y`, `--a11y-changes`, `--axe FILE`), `bykit shot URL --out a.png` |
+| Capture UI evidence | `bykit page --session NAME --evidence evidence.png` |
 | Wait for a server or log | `bykit wait 5173`, `bykit wait --log app.log --contains 'ready'` (not `sleep`) |
 | Move a file | `bykit mv OLD NEW --refs` |
 | Reuse a page element | `bykit page URL --session NAME --a11y`, then `bykit page --session NAME --click-ref '@e1'` using a reference from the latest snapshot |

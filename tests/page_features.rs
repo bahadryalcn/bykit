@@ -1137,6 +1137,23 @@ fn serve(mut stream: TcpStream, seen: &Mutex<String>) {
         ),
         "/missing.css" => ("404 REASON-SECRET", "X-Key: HEADER-SECRET\r\n", "gone"),
         "/refused" => ("403 REASON-SECRET", "", ""),
+        "/evidence" => (
+            "200 OK",
+            "Content-Type: text/html\r\n",
+            r#"<title>Evidence fixture</title><button onclick="capture()">Inspect</button>
+<script>
+let clicks = 0;
+async function capture() {
+  clicks++;
+  console.error('fixture action');
+  await Promise.all([fetch('/missing.css?key=PRIVATE-QUERY'), fetch('/known')]);
+  const heading = document.createElement('h2');
+  heading.id = 'ready';
+  heading.textContent = 'Evidence ready';
+  document.body.append(heading);
+}
+</script>"#,
+        ),
         "/empty" => (
             "200 OK",
             "Content-Type: text/html\r\n",
@@ -1565,5 +1582,69 @@ fn a_crashed_tab_is_reported_and_a_url_recovers_it() {
         assert!(text.contains("the page crashed"), "{text}");
     });
     assert!(started.elapsed() < Duration::from_secs(40));
+    guard.finish();
+}
+
+#[test]
+fn session_evidence_uses_the_current_tab_and_keeps_existing_files() {
+    let guard = Guard::new("evidence");
+    if !browser_available(&guard) {
+        return;
+    }
+    let server = Server::start();
+    let url = format!("http://{}/evidence", server.host);
+    guard.ok(&[&url]);
+    let text = guard.ok(&[
+        "--click-role",
+        "button=Inspect",
+        "--wait-for",
+        "#ready",
+        "--evidence",
+        "evidence.png",
+        "--size",
+        "640x400",
+    ]);
+    assert!(
+        text.contains("screenshot: evidence.png") && text.contains("Evidence ready"),
+        "{text}"
+    );
+    assert!(
+        text.contains("fixture action") && text.contains("GET 404 "),
+        "{text}"
+    );
+    assert!(
+        text.contains("/missing.css?key=…")
+            && !text.contains("PRIVATE-QUERY")
+            && !text.contains("GET 200 "),
+        "{text}"
+    );
+    let png = fs::read(guard.dir.path().join("evidence.png")).unwrap();
+    assert!(png.starts_with(b"\x89PNG\r\n\x1a\n"));
+    assert_eq!(&png[16..24], &[0, 0, 2, 128, 0, 0, 1, 144]);
+    let (code, message) = guard.session(&[
+        "--click-role",
+        "button=Inspect",
+        "--evidence",
+        "evidence.png",
+    ]);
+    assert_ne!(code, 0, "{message}");
+    assert!(message.contains("already exists"), "{message}");
+    assert_eq!(
+        fs::read(guard.dir.path().join("evidence.png")).unwrap(),
+        png
+    );
+    assert!(guard
+        .ok(&["--eval", "clicks"])
+        .lines()
+        .any(|line| line == "1"));
+    let requests = server.requests.lock().unwrap();
+    assert_eq!(
+        requests
+            .lines()
+            .filter(|line| line.starts_with("GET /evidence "))
+            .count(),
+        1
+    );
+    drop(requests);
     guard.finish();
 }

@@ -344,6 +344,26 @@ final line says so and names `--chars N`. `replace` previews use the same window
   don't stop it: the move is already done and the search only reads. It gives the note of
   `find`.
 
+### `bykit symbol NAME [PATH...] [--body]`
+
+Searches files and directories with the same ignore rules as `find`. With no
+path, searches the current directory. Uses the declaration parser of
+`read --symbol` for Rust, TypeScript, JavaScript, Python, Go, Java and supported
+script formats. `Owner.name` and `Owner::name` select a member. Results give the
+path and inclusive 1-based source range. Multiple declarations are listed in
+path order. `--body` includes numbered source when there is one match and no
+skipped paths or scan limits. No matches exit 1. The command respects common\npaging options. `--all` removes the search deadline.
+
+### `bykit log PATH... [--match REGEX]`
+
+Reads saved logs and returns diagnostic excerpts with physical 1-based log
+lines. Specify files or directories. Directories include regular `.log` files at
+that level. ANSI escapes and carriage-return progress redraws use the same
+diagnostic rules as `run`. `--match` filters the diagnostic excerpts, so use
+`bykit find` to search every line. Results are paged and a scan with over 2,000
+hits reports explicitly that it stopped. The original log and the command
+that created it are unaffected by inspection.
+
 ### `bykit read <path> [--lines A:B | --symbol NAME | --at LINE | --outline]`
 - default: whole file if within budget, otherwise the outline plus first lines; the
   footer gives the total page count (`outline + first lines · 7 pages · full text: --page 1`).
@@ -1472,6 +1492,15 @@ completely`, including cleanup calls. A one-shot browser is still stopped.
 ## Wave 4 commands
 
 ### `bykit page URL [--text [CSS]] [--html CSS] [--eval JS] [--console] [--a11y[=CSS]] [--network] [--click CSS]… [--click-role ROLE=NAME]… [--real-click CSS]… [--hover CSS]… [--select CSS=VALUE]… [--drag FROM TO]… [--dialog accept|dismiss] [--size WxH] [--theme light|dark] [--wait MS] [--wait-for CSS] [--timeout 30]`
+
+`--evidence FILE.png` captures a viewport PNG after actions and waits. The
+same call returns the accessibility tree, console messages and failed
+requests. It can use an existing `--session` tab without navigating again.
+`--a11y=CSS` can scope the tree. The network summary counts all observed
+requests and lists failed ones. The PNG must be a new file in an existing
+directory. The text follows ordinary output paging and includes the saved
+PNG path.
+
 Same browser, discovery, transport and cleanup as `shot URL`; one `--size` and at most one
 `--theme`. With `--console`, `Runtime.enable` and `Log.enable` run before navigation; with
 `--network`, `Network.enable` does too.

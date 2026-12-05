@@ -312,7 +312,7 @@ enum Command {
     },
     /// Run a command, saving full output to a log
     #[command(
-        after_help = "Examples:\n  bykit run -- npm test\n  bykit run --timeout 900 -- cargo test\n  bykit run -- bash -c 'npm run lint && npm test'   # shell syntax needs a shell\n\nShows the errors, the exit code of the command and a log: path. For more context, use bykit find or bykit read --lines on that saved log. Use --all when you need the whole output. A pipe such as | tail or | grep can hide the exit code."
+        after_help = "Examples:\n  bykit run -- npm test\n  bykit run --timeout 900 -- cargo test\n  bykit run -- bash -c 'npm run lint && npm test'   # shell syntax needs a shell\n\nShows the errors, the exit code of the command and a log: path. Use bykit log on that saved log to locate diagnostics, or bykit read --lines for context. Use --all when you need the whole output. A pipe such as | tail or | grep can hide the exit code."
     )]
     Run {
         /// Seconds before the command is stopped
@@ -383,6 +383,25 @@ enum Command {
         after_help = "Examples:\n  bykit find 'parseCommand|noteCard' host/engine.ts\n  bykit find useMemo src --glob '*.tsx' --glob '!*.test.*'\n  bykit find TODO --files          # matching files only\n  bykit find useMemo src --page 2  # next page; --all for everything\n  bykit find useMemo src -C 3      # with 3 lines before and after each match (-B 3: before, -A 3: after)\n  bykit find -e '- item' docs      # a pattern that starts with -\n\nResults are short and paged: use a path, --glob '!*.test.*' or --files instead of a pipe."
     )]
     Find(FindArgs),
+    /// Find exact source declarations across a project
+    Symbol {
+        /// Declaration name, or Owner.name
+        name: String,
+        /// Files or directories to search (defaults to current directory)
+        paths: Vec<PathBuf>,
+        /// Show the body if exactly one declaration is found
+        #[arg(long)]
+        body: bool,
+    },
+    /// Locate diagnostics in saved log files
+    Log {
+        /// Explicit log files or directories containing .log files
+        #[arg(required = true)]
+        paths: Vec<PathBuf>,
+        /// Keep diagnostic lines matching this regular expression
+        #[arg(long, value_name = "REGEX")]
+        r#match: Option<String>,
+    },
     /// Query an SQLite database read-only (no query: tables with row counts)
     #[command(after_help = "Examples:
   bykit sql host.db                       # tables and views with row counts
@@ -536,6 +555,9 @@ struct PageArgs {
     /// Report the page's network requests
     #[arg(long)]
     network: bool,
+    /// Collect accessibility, console, failed requests and a screenshot in one call
+    #[arg(long, value_name = "PNG", conflicts_with_all = ["close", "tabs", "close_tab"])]
+    evidence: Option<PathBuf>,
     /// Viewport WIDTHxHEIGHT
     #[arg(long, default_value = "1280x900")]
     size: String,
@@ -695,6 +717,8 @@ impl Command {
             Self::Ask { .. } => "ask",
             Self::Replace { .. } => "replace",
             Self::Find(..) => "find",
+            Self::Symbol { .. } => "symbol",
+            Self::Log { .. } => "log",
             Self::Read { .. } => "read",
             Self::Init { .. } => "init",
             Self::Hook { .. } => "hook",
@@ -849,6 +873,7 @@ fn run(
             a11y_changes,
             axe,
             network,
+            evidence,
         }) => {
             if let Some(name) = session {
                 session::check_name(name)?;
@@ -885,6 +910,9 @@ fn run(
                     "--a11y-changes requires at least one action such as --click or --fill",
                 ));
             }
+            if let Some(path) = evidence {
+                capture::validate_evidence_path(path, *size)?;
+            }
             let options = page::Options {
                 url: url.as_deref(),
                 size: *size,
@@ -892,7 +920,7 @@ fn run(
                 text: text.as_deref().map(|s| Some(s).filter(|s| !s.is_empty())),
                 html: html.as_deref(),
                 eval: eval.as_deref(),
-                console: *console,
+                console: *console || evidence.is_some(),
                 actions: &actions,
                 wait_ms: *wait,
                 wait_for: wait_for.as_deref(),
@@ -900,12 +928,16 @@ fn run(
                 tab: tab.as_deref(),
                 tabs: *tabs,
                 close_tab: close_tab.as_deref(),
-                a11y: a11y.as_deref().map(|s| Some(s).filter(|s| !s.is_empty())),
+                a11y: a11y
+                    .as_deref()
+                    .map(|s| Some(s).filter(|s| !s.is_empty()))
+                    .or_else(|| evidence.as_ref().map(|_| None)),
                 a11y_changes: a11y_changes
                     .as_deref()
                     .map(|s| Some(s).filter(|s| !s.is_empty())),
                 axe: axe.as_deref(),
-                network: *network,
+                network: *network || evidence.is_some(),
+                evidence: evidence.as_deref(),
                 on_dialog: match dialog.as_deref() {
                     Some("accept") => capture::OnDialog::Accept,
                     _ => capture::OnDialog::Dismiss,
@@ -1064,6 +1096,12 @@ fn run(
                 strict: false,
                 deadline: (!cli.all).then(scan_deadline),
             })
+        }
+        Command::Symbol { name, paths, body } => {
+            read::symbol(paths, name, *body, (!cli.all).then(scan_deadline))
+        }
+        Command::Log { paths, r#match } => {
+            process::log_evidence(paths, r#match.as_deref(), cli.all)
         }
         Command::Read {
             path,
@@ -1314,7 +1352,7 @@ fn main() {
                     reason = Some("io");
                     2
                 }
-                Command::Find(_) if body.total == Some(0) => {
+                Command::Find(_) | Command::Symbol { .. } if body.total == Some(0) => {
                     reason = Some(if body.partial.is_some() {
                         "partial"
                     } else {

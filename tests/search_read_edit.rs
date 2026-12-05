@@ -699,3 +699,82 @@ text
         "## Usage\n```\n# open to the end\n## here\n"
     );
 }
+
+#[test]
+fn project_symbol_finds_declarations_and_refuses_ambiguous_bodies() {
+    let s = Sandbox::new();
+    s.write(
+        "src/first.ts",
+        "// Details\nexport function buildThing() {\n  return 1;\n}\n",
+    );
+    s.write("src/caller.ts", "buildThing();\n");
+    s.write("src/.ignore", "ignored/\n");
+    s.write(
+        "src/ignored/test.ts",
+        "function buildThing() { return 3; }\n",
+    );
+    let (code, text) = s.run(&["symbol", "buildThing", "src", "--body"]);
+    assert_eq!(code, 0, "{text}");
+    assert!(text.contains("src/first.ts:2-4 buildThing"), "{text}");
+    assert!(text.contains("3:   return 1;"), "{text}");
+    assert!(
+        !text.contains("ignored") && !text.contains("caller"),
+        "{text}"
+    );
+
+    s.write(
+        "src/second.rs",
+        "pub fn buildThing() {\n    do_work();\n}\n",
+    );
+    let (code, text) = s.run(&["symbol", "buildThing", "src", "--body"]);
+    assert_eq!(code, 0, "{text}");
+    assert!(text.contains("src/first.ts:2-4 buildThing"), "{text}");
+    assert!(text.contains("src/second.rs:1-3 buildThing"), "{text}");
+    assert!(
+        !text.contains("return 1") && !text.contains("do_work"),
+        "{text}"
+    );
+
+    let (code, text) = s.run(&["symbol", "missingThing", "src"]);
+    assert_eq!(code, 1, "{text}");
+
+    s.write(
+        "members.ts",
+        "function task() { return 1; }\nclass Worker {\n    task() { return 2; }\n}\n",
+    );
+    let (code, text) = s.run(&["symbol", "task", "members.ts", "--body"]);
+    assert_eq!(code, 0, "{text}");
+    assert!(text.contains("members.ts:1-1 task"), "{text}");
+    assert!(text.contains("members.ts:3-3 Worker.task"), "{text}");
+    assert!(!text.contains("return "), "{text}");
+
+    let (code, text) = s.run(&[
+        "symbol",
+        "Worker.task",
+        "members.ts",
+        "missing",
+        "--body",
+        "--all",
+    ]);
+    assert_eq!(code, 0, "{text}");
+    assert!(text.contains("members.ts:3-3 Worker.task"), "{text}");
+    assert!(text.contains("not searched: missing"), "{text}");
+    assert!(!text.contains("return "), "{text}");
+}
+
+#[test]
+fn project_symbol_accepts_utf16_and_rust_raw_identifiers() {
+    let s = Sandbox::new();
+    s.write("src/used.rs", "fn used() { item::r#match(); }\n");
+    let mut encoded = vec![0xff, 0xfe];
+    for unit in "struct Item;\nimpl Item {\n    fn r#match() {\n        do_work();\n    }\n}\n"
+        .encode_utf16()
+    {
+        encoded.extend_from_slice(&unit.to_le_bytes());
+    }
+    s.write("src/encoded.rs", encoded);
+    let (code, text) = s.run(&["symbol", "Item::r#match", "src", "--body"]);
+    assert_eq!(code, 0, "{text}");
+    assert!(text.contains("src/encoded.rs:3-5 Item.match"), "{text}");
+    assert!(text.contains("do_work();"), "{text}");
+}

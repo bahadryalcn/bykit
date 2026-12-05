@@ -1437,6 +1437,106 @@ fn take_piece(held: &mut Vec<u8>, read: usize) -> (String, bool) {
     (log_text(piece), more)
 }
 
+pub(crate) fn log_evidence(
+    paths: &[PathBuf],
+    pattern: Option<&str>,
+    all: bool,
+) -> Result<crate::paging::Body> {
+    const MAX_HITS: usize = 2_000;
+    let pattern = pattern
+        .map(regex::Regex::new)
+        .transpose()
+        .map_err(|e| input(format!("regex parse error: {e}")))?;
+    let mut files = std::collections::BTreeSet::new();
+    for path in paths {
+        let metadata = std::fs::metadata(path)
+            .map_err(|e| failed(format!("{}: {e}", crate::files::display(path))))?;
+        if metadata.is_file() {
+            files.insert(path.clone());
+        } else if metadata.is_dir() {
+            for entry in std::fs::read_dir(path)? {
+                let entry = entry?;
+                let path = entry.path();
+                if entry.file_type()?.is_file()
+                    && path
+                        .extension()
+                        .is_some_and(|ext| ext.eq_ignore_ascii_case("log"))
+                {
+                    files.insert(path);
+                }
+            }
+        } else {
+            return Err(input(format!(
+                "{}: expected a log file or directory",
+                crate::files::display(path)
+            )));
+        }
+    }
+    if files.is_empty() {
+        return Err(input("no log files in the selected paths"));
+    }
+    let mut hits = Vec::new();
+    for path in &files {
+        log_evidence_file(path, pattern.as_ref(), &mut hits, MAX_HITS)
+            .map_err(|e| failed(format!("{}: {e}", crate::files::display(path))))?;
+        if hits.len() > MAX_HITS {
+            break;
+        }
+    }
+    let clipped = hits.len() > MAX_HITS;
+    hits.truncate(MAX_HITS);
+    let total = hits.len();
+    let partial =
+        clipped.then(|| format!("stopped after {MAX_HITS} results; narrow the paths or --match"));
+    if let Some(note) = partial.as_ref().filter(|_| all) {
+        hits.insert(0, format!("({note})"));
+    }
+    Ok(crate::paging::Body {
+        text: if hits.is_empty() {
+            "no diagnostic lines".into()
+        } else {
+            hits.join("\n")
+        },
+        total: Some(total),
+        summary: Some(format!("{total} diagnostic lines")),
+        partial,
+        ..Default::default()
+    })
+}
+
+fn log_evidence_file(
+    path: &Path,
+    pattern: Option<&regex::Regex>,
+    hits: &mut Vec<String>,
+    limit: usize,
+) -> std::io::Result<()> {
+    let mut input = open_log(path)?;
+    let name = crate::files::display(path);
+    let mut number = 0;
+    while let Some(LogLine { start, mut rest }) = next_line(&mut input)? {
+        number += 1;
+        let mut scan = LineScan::new("", false);
+        let mut piece = start;
+        loop {
+            for hit in scan.push(&strip_ansi(&piece), rest.is_none()) {
+                if hit.tier.is_some() && pattern.is_none_or(|pattern| pattern.is_match(&hit.text)) {
+                    hits.push(format!("{name}:{number}: {}", hit.text));
+                    if hits.len() > limit {
+                        return Ok(());
+                    }
+                }
+            }
+            let Some(held) = &mut rest else { break };
+            let (next, more) = next_piece(&mut input, held)?;
+            piece = next;
+            if !more {
+                rest = None;
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Where a character or escape sequence starts that `bytes` has only the first part of, or else
 /// the length. A first part of more than `ESCAPE_MAX` bytes counts as text.
 fn complete(bytes: &[u8]) -> usize {

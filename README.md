@@ -10,20 +10,20 @@ Start with the failed test and a path to its full log. Read one function, patch 
 
 | Job | What Bykit gives you | Example |
 | --- | --- | --- |
-| Find and read code | Paged search with file and line numbers, source outlines, and reads by symbol or line range. | `bykit read src/router.ts --symbol registerRoutes` |
+| Find and read code | Paged search with file and line numbers, source outlines, and reads by symbol or line range. | `bykit symbol registerRoutes src --body` |
 | Change several files | Exact, prevalidated patches that preserve encoding and line endings. Preview a bulk replacement before applying it. | `bykit edit --file change.patch` |
 | Review changes | Changed-file summary, then a patch scoped to the file you are reviewing. | `bykit diff --file src/router.ts` |
 | Diagnose tests and builds | Failure-focused output, the command exit status, and the saved full log. Run named project checks with `bykit check`. | `bykit run -- npm test` |
 | Inspect config and data | Edit one JSON, YAML or TOML key, find missing locale keys, or query SQLite in read-only mode. | `bykit json app.yaml --set server.port=5173` |
 | Verify a local app | Wait for readiness, inspect accessibility and console errors, and capture several viewport and theme variants in one command. | `bykit shot http://127.0.0.1:5173 --size 1280x900,390x844 --theme light,dark --out app.png` |
 
-Try a test command you already use. If the summary needs more context, use the printed `log:` path with `bykit find` or `bykit read --lines`. A running app can be inspected in a named browser session. Replace `@e1` with the button reference from your snapshot.
+Try a test command you already use. If the summary needs more context, use the printed `log:` path with `bykit find` or `bykit read --lines`. Use `bykit log LOG` to list diagnostic line numbers in a saved log. A running app can be inspected in a named browser session. Replace `@e1` with the button reference from your snapshot.
 
 ```sh
 bykit run -- npm test
 bykit wait 5173
 bykit page --session app http://127.0.0.1:5173 --a11y
-bykit page --session app --click-ref '@e1' --console
+bykit page --session app --click-ref '@e1' --evidence review.png
 ```
 
 ## Compare tools

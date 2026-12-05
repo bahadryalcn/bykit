@@ -5,7 +5,7 @@ use crate::{
     Result,
 };
 use regex::Regex;
-use std::{fmt::Write, path::Path};
+use std::{borrow::Cow, fmt::Write, path::Path};
 
 struct Decl {
     /// The line that the outline shows. It has the name.
@@ -175,7 +175,11 @@ fn selectors(hits: &[(usize, &Decl)], count: usize) -> Vec<String> {
 /// Declarations that `symbol` names: `name` prefers top-level hits and falls back to
 /// members; `Owner.name` (or `Owner::name`, or a nested `Outer.Owner.name`) selects members
 /// of that owner; an owner path that matches no owner exactly may match its last parts.
-fn find_symbol<'a>(declarations: &'a [Decl], symbol: &str) -> Vec<(usize, &'a Decl)> {
+fn find_symbol<'a>(
+    declarations: &'a [Decl],
+    symbol: &str,
+    prefer_top_level: bool,
+) -> Vec<(usize, &'a Decl)> {
     let symbol = symbol.replace("::", ".");
     if let Some((owner, name)) = symbol.rsplit_once('.') {
         let member_of = |exact: bool| -> Vec<(usize, &'a Decl)> {
@@ -204,6 +208,9 @@ fn find_symbol<'a>(declarations: &'a [Decl], symbol: &str) -> Vec<(usize, &'a De
         .enumerate()
         .filter(|(_, d)| d.name == symbol)
         .collect();
+    if !prefer_top_level {
+        return named;
+    }
     let top: Vec<_> = named
         .iter()
         .copied()
@@ -370,14 +377,14 @@ pub fn read(
             _ => symbol.to_owned(),
         };
         // A literal name first (a heading such as `Issue #2`), then `name#N`.
-        let direct = find_symbol(&declarations, &plain);
+        let direct = find_symbol(&declarations, &plain, true);
         let (base, occurrence) = if direct.is_empty() {
             split_occurrence(&plain)
         } else {
             (plain.as_str(), None)
         };
         let mut hits = if occurrence.is_some() {
-            find_symbol(&declarations, base)
+            find_symbol(&declarations, base, true)
         } else {
             direct
         };
@@ -514,6 +521,149 @@ fn enclosing(
         }
     }
     best.map(|(range, _, _, _)| range)
+}
+
+#[derive(Default)]
+struct SymbolMatches {
+    locations: Vec<String>,
+    unique_body: Option<String>,
+    unreadable: Vec<(std::path::PathBuf, crate::Error)>,
+}
+
+fn source_extension(path: &std::path::Path) -> String {
+    path.extension()
+        .and_then(|ext| ext.to_str())
+        .unwrap_or_default()
+        .to_ascii_lowercase()
+}
+
+fn scan_symbols(paths: &[std::path::PathBuf], name: &str, body: bool) -> SymbolMatches {
+    let mut matches = SymbolMatches::default();
+    for path in paths {
+        let extension = source_extension(path);
+        let extension = extension.as_str();
+        let name = if extension == "rs" {
+            Cow::Owned(without_raw(name))
+        } else {
+            Cow::Borrowed(name)
+        };
+        let found = with_decoded_text(path, |raw| {
+            let text = if raw.contains("\r\r\n") {
+                Cow::Owned(raw.replace("\r\n", "\n"))
+            } else {
+                Cow::Borrowed(raw)
+            };
+            let lines: Vec<_> = text.lines().collect();
+            let positions = places(&lines, extension);
+            let declarations = declarations(&lines, &positions, extension);
+            let hits = find_symbol(&declarations, &name, false);
+            let keep_body = body && matches.locations.is_empty() && hits.len() == 1;
+            Ok(hits
+                .into_iter()
+                .map(|(index, declaration)| {
+                    let (start, end) = block(&lines, &positions, &declarations, index, extension);
+                    let location = format!(
+                        "{}:{}-{} {}",
+                        crate::files::display(path),
+                        start + 1,
+                        end,
+                        qualified(declaration)
+                    );
+                    let text =
+                        keep_body.then(|| numbered(lines[start..end].iter().copied(), start));
+                    (location, text)
+                })
+                .collect::<Vec<_>>())
+        });
+        match found {
+            Ok(found) => {
+                for (location, text) in found {
+                    matches.unique_body = text;
+                    matches.locations.push(location);
+                }
+            }
+            Err(error) => matches.unreadable.push((path.clone(), error)),
+        }
+    }
+    matches
+}
+
+pub fn symbol(
+    paths: &[std::path::PathBuf],
+    name: &str,
+    body: bool,
+    deadline: Option<std::time::Duration>,
+) -> Result<Body> {
+    if name.trim().is_empty() {
+        return Err(input("symbol needs a declaration name"));
+    }
+    let needle = name
+        .rsplit(['.', ':'])
+        .find(|part| !part.is_empty())
+        .unwrap_or(name);
+    let needle = needle
+        .strip_prefix("r#")
+        .filter(|part| !part.is_empty())
+        .unwrap_or(needle);
+    let (paths, mut skipped, mut partial) =
+        crate::search::declaration_candidates(needle, paths, deadline, |path| {
+            let extension = source_extension(path);
+            let extension = extension.as_str();
+            matches!(extension, "rs" | "go" | "java")
+                || SCRIPTS.contains(&extension)
+                || PYTHON.contains(&extension)
+        })?;
+    let workers = std::thread::available_parallelism()
+        .map_or(1, usize::from)
+        .min(8)
+        .min(paths.len().div_ceil(64).max(1));
+    let matches = if workers == 1 {
+        vec![scan_symbols(&paths, name, body)]
+    } else {
+        // Contiguous chunks retain the walk's deterministic path order.
+        std::thread::scope(|scope| {
+            paths
+                .chunks(paths.len().div_ceil(workers))
+                .map(|paths| scope.spawn(move || scan_symbols(paths, name, body)))
+                .collect::<Vec<_>>()
+                .into_iter()
+                .map(|worker| worker.join().expect("symbol worker"))
+                .collect()
+        })
+    };
+    let mut locations = Vec::new();
+    let mut unique_body = None;
+    for matches in matches {
+        if !matches.locations.is_empty() && locations.is_empty() {
+            unique_body = matches.unique_body;
+        }
+        locations.extend(matches.locations);
+        for (path, error) in matches.unreadable {
+            skipped.add_path(&path, error.message);
+        }
+    }
+    let total = locations.len();
+    partial.extend(skipped.note());
+    let partial = (!partial.is_empty()).then(|| partial.join(" · "));
+    let mut text = if locations.is_empty() {
+        format!("no declarations for {name:?}")
+    } else {
+        locations.join("\n")
+    };
+    if let Some(body) = unique_body.filter(|_| total == 1 && partial.is_none()) {
+        text.push('\n');
+        text.push_str(&body);
+    }
+    if let Some(note) = partial.as_ref().filter(|_| deadline.is_none()) {
+        text.insert_str(0, &format!("({note})\n"));
+    }
+    Ok(Body {
+        text,
+        total: Some(total),
+        summary: Some(format!("{total} declarations")),
+        partial,
+        ..Default::default()
+    })
 }
 
 /// Outlines of every readable text file under `dir`, optionally filtered by `filter`.

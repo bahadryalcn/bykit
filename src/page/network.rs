@@ -809,6 +809,14 @@ impl Log {
 
     /// The section: failures first, then the rest, each in start order.
     pub fn lines(&self) -> Vec<String> {
+        self.render(false)
+    }
+
+    pub(super) fn failure_lines(&self) -> Vec<String> {
+        self.render(true)
+    }
+
+    fn render(&self, failures_only: bool) -> Vec<String> {
         let mut rows: Vec<(&u64, &Row)> = self.rows.iter().collect();
         rows.sort_by(|(a_seq, a), (b_seq, b)| {
             b.failed()
@@ -821,8 +829,16 @@ impl Log {
             "--- network: {} requests, {failed} failed ---",
             self.total
         )];
+        if failures_only {
+            rows.truncate(failed);
+        }
         lines.extend(rows.iter().take(MAX_ROWS).map(|(_, row)| row.line()));
-        let more = self.total - rows.len().min(MAX_ROWS) as u64;
+        let total = if failures_only {
+            failed as u64 + self.untracked
+        } else {
+            self.total
+        };
+        let more = total - rows.len().min(MAX_ROWS) as u64;
         if more > 0 {
             let mut line = format!("(+{more} more");
             if self.untracked > 0 {
