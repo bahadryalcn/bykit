@@ -73,7 +73,7 @@
                 "name": "How does Bykit compare to RTK, tokf, agent-browser, Playwright CLI and ast-grep?",
                 "acceptedAnswer": {
                   "@type": "Answer",
-                  "text": "Most competing tools focus on a single category—RTK and tokf filter command output, agent-browser and Playwright CLI drive browsers, and ast-grep runs structural syntax queries. Bykit combines code search, symbol lookup, exact patches, test and saved-log diagnostics, config/SQLite/CSV/JSONL inspection and browser verification in one zero-dependency Rust binary. All 277 measured comparisons are published at bykit.bycoda.codes/benchmarks.html."
+                  "text": "Most competing tools focus on a single category—RTK and tokf filter command output, agent-browser and Playwright CLI drive browsers, and ast-grep runs structural syntax queries. Bykit combines code search, symbol lookup, exact patches, test and saved-log diagnostics, config/SQLite/CSV/JSONL inspection and browser verification in one zero-dependency Rust binary. All 243 measured comparisons are published at bykit.bycoda.codes/benchmarks.html."
                 }
               },
               {
@@ -188,12 +188,12 @@ Error: Test timed out…
             <span class="kpi-label">Tokens on a 5,000-line failing test log (761 vs. 108,044)</span>
           </div>
           <div class="kpi-card">
-            <span class="kpi-value accent-green">3.70×</span>
-            <span class="kpi-label">Faster 200,000-line ANSI log scan with SIMD prefiltering</span>
+            <span class="kpi-value accent-green">−94%</span>
+            <span class="kpi-label">Tokens to outline 205 declarations vs. RTK (1.6× faster)</span>
           </div>
           <div class="kpi-card">
-            <span class="kpi-value accent-amber">−85.6%</span>
-            <span class="kpi-label">Tokens to locate &amp; read a project symbol in one call</span>
+            <span class="kpi-value accent-amber">2.8×</span>
+            <span class="kpi-label">Faster browser network trace vs. Playwright CLI (−55% tokens)</span>
           </div>
           <div class="kpi-card">
             <span class="kpi-value">0 deps</span>
@@ -258,7 +258,6 @@ Error: Test timed out…
           <h2 id="evidence-title">Same task.<br>Speed, tokens and results.</h2>
           <p>Every row compares complete, verified answers on Windows 11 x64. Tokens count both the command and its returned output; time is median wall-clock runtime.</p>
         </div>
-        <h3 class="comparison-subhead">Bykit vs. other tools</h3>
         <div class="table-scroll" tabindex="0" role="region" aria-label="Bykit compared with other tools">
           <table role="table">
             <caption class="sr-only">Complete results comparing Bykit with rival agent tools and standard CLIs</caption>
@@ -279,24 +278,9 @@ Error: Test timed out…
             </tbody>
           </table>
         </div>
-        <h3 class="comparison-subhead">New single-call workflows &amp; engine optimizations</h3>
-        <div class="table-scroll" tabindex="0" role="region" aria-label="Latest Bykit workflow and speed improvements">
-          <table role="table">
-            <caption class="sr-only">Before and after measurements for new Bykit workflows and log scanning</caption>
-            <thead>
-              <tr role="row"><th scope="col">Workflow</th><th scope="col">Previous Bykit flow</th><th scope="col">New Bykit</th><th scope="col">Gain</th></tr>
-            </thead>
-            <tbody>
-              <tr role="row"><th scope="row" role="rowheader">Locate &amp; read one project symbol</th><td role="cell"><code>find</code> + <code>read --symbol</code> (2 calls) <small>396 tokens · 86.8 ms</small></td><td role="cell"><span class="mobile-label" aria-hidden="true">New Bykit</span>57 tokens <small>56.6 ms · <code>symbol --body</code></small></td><td role="cell"><span class="gain-pill">−85.6% tokens · 1.53× faster</span></td></tr>
-              <tr role="row"><th scope="row" role="rowheader">Scan 200,000-line ANSI log with <code>--match</code></th><td role="cell"><code>log</code> baseline <small>122 tokens · 174.0 ms</small></td><td role="cell"><span class="mobile-label" aria-hidden="true">New Bykit</span>122 tokens <small>47.0 ms · SIMD + byte ANSI</small></td><td role="cell"><span class="gain-pill">3.70× faster · identical</span></td></tr>
-              <tr role="row"><th scope="row" role="rowheader">Warm browser evidence (a11y + console + net + PNG)</th><td role="cell"><code>page</code> + <code>shot</code> (2 calls) <small>250 tokens · 192.7 ms</small></td><td role="cell"><span class="mobile-label" aria-hidden="true">New Bykit</span>196 tokens <small>147.8 ms · <code>page --evidence</code></small></td><td role="cell"><span class="gain-pill">−21.6% tokens · 1.30× faster</span></td></tr>
-              <tr role="row"><th scope="row" role="rowheader">Read line range in 150,000-line file</th><td role="cell">Bykit 0.3.5 <small>997 tokens · 58.5 ms</small></td><td role="cell"><span class="mobile-label" aria-hidden="true">New Bykit</span>997 tokens <small>42.4 ms · direct range read</small></td><td role="cell"><span class="gain-pill">1.38× faster · identical</span></td></tr>
-            </tbody>
-          </table>
-        </div>
-        <p class="comparison-note">Measured on Windows 11 x64 (<code>tiktoken</code> <code>o200k_base</code>). All 277 rows, including p90 times, WSL2 <code>tokf</code> runs, and partial or skipped results, are in the full explorer.</p>
+        <p class="comparison-note">Measured on Windows 11 x64 (<code>tiktoken</code> <code>o200k_base</code>). All 243 rows, including p90 times, WSL2 <code>tokf</code> runs, and partial or skipped results, are in the full explorer.</p>
         <div class="actions">
-          <a class="button button-primary" href="benchmarks.html">Explore all 277 benchmark rows <span aria-hidden="true">↗</span></a>
+          <a class="button button-primary" href="benchmarks.html">Explore all 243 benchmark rows <span aria-hidden="true">↗</span></a>
           <a class="text-link" href="https://github.com/bahadryalcn/bykit/blob/main/docs/benchmarks.md">Benchmark method</a>
         </div>
       </section>
@@ -344,7 +328,7 @@ Error: Test timed out…
           </div>
           <div class="faq-item">
             <dt>How does Bykit compare to RTK, tokf, agent-browser, Playwright CLI and ast-grep?</dt>
-            <dd>Each of those tools focuses on one domain—output filtering (RTK, tokf), browser control (agent-browser, Playwright CLI), or AST queries (ast-grep). Bykit covers the full loop from failing test to verified fix in one binary while keeping full logs on disk and preserving file encodings. See all 277 measured rows in the <a href="benchmarks.html">benchmark explorer</a>.</dd>
+            <dd>Each of those tools focuses on one domain—output filtering (RTK, tokf), browser control (agent-browser, Playwright CLI), or AST queries (ast-grep). Bykit covers the full loop from failing test to verified fix in one binary while keeping full logs on disk and preserving file encodings. See all 243 measured rows in the <a href="benchmarks.html">benchmark explorer</a>.</dd>
           </div>
           <div class="faq-item">
             <dt>Does Bykit require a background daemon, Node.js or telemetry?</dt>
