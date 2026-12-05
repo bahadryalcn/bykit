@@ -379,8 +379,23 @@ edits, `bykit json` for JSON (`--has` checks keys across locale files), `bykit s
 const BLOCK_PAGING: &str = "Output is paged: narrow by path first, then
 `--page N`; `--all` only when the task needs every result.";
 const SKILL: &str = include_str!("../skills/bykit/SKILL.md");
+const BLOCK_STARTS: [&str; 4] = [
+    BLOCK_START,
+    SECOND_BLOCK_START,
+    PREVIOUS_BLOCK_START,
+    LEGACY_BLOCK_START,
+];
 
-pub fn init(install_skill: bool) -> Result<String> {
+pub fn bykit_block_status(path: &Path) -> (bool, bool) {
+    Document::load(path).map_or((false, false), |doc| {
+        (
+            BLOCK_STARTS.iter().any(|start| doc.text.contains(start)),
+            doc.text.contains(&format!("{BLOCK_START}\n{BLOCK}")),
+        )
+    })
+}
+
+pub fn init(install_skill: bool, invocation: &mut crate::governance::Invocation) -> Result<String> {
     let root = project_root("init")?;
     let mut docs = BTreeMap::new();
     let config_path = root.join("bykit.json");
@@ -451,13 +466,7 @@ pub fn init(install_skill: bool) -> Result<String> {
                 doc.text = doc.text.replace(previous.as_str(), &block);
             } else {
                 // Customized older guidance belongs to the repository owner.
-                let starts = [
-                    BLOCK_START,
-                    SECOND_BLOCK_START,
-                    PREVIOUS_BLOCK_START,
-                    LEGACY_BLOCK_START,
-                ];
-                if starts.iter().any(|line| doc.text.contains(line)) {
+                if BLOCK_STARTS.iter().any(|line| doc.text.contains(line)) {
                     continue;
                 }
                 doc.text = format!("{}\n\n{block}\n", doc.text.trim_end());
@@ -465,6 +474,7 @@ pub fn init(install_skill: bool) -> Result<String> {
             docs.insert(path, doc);
         }
     }
+    let mut create_dirs = Vec::new();
     if install_skill {
         // Windows checkouts can embed CRLF while Document::load normalizes to LF.
         let skill = SKILL.replace("\r\n", "\n");
@@ -482,7 +492,6 @@ pub fn init(install_skill: bool) -> Result<String> {
                     .join("SKILL.md"),
             );
         }
-        let mut create_dirs = Vec::new();
         for path in skill_targets {
             let (_, parent) =
                 crate::mv::resolve_folder(path.parent().expect("skill has a parent"))?;
@@ -512,9 +521,10 @@ pub fn init(install_skill: bool) -> Result<String> {
                 docs.insert(path, Document::new(skill.clone()));
             }
         }
-        for parent in create_dirs {
-            fs::create_dir_all(parent)?;
-        }
+    }
+    invocation.check_paths(docs.keys().map(PathBuf::as_path))?;
+    for parent in create_dirs {
+        fs::create_dir_all(parent)?;
     }
     commit(&docs)?;
     if docs.is_empty() {

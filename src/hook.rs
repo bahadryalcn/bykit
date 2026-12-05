@@ -26,7 +26,10 @@ const SETTINGS: &str = ".claude/settings.local.json";
 const HANDLER: &str = "bykit hook claude";
 const MAX_INPUT: u64 = 256 * 1024;
 
-pub fn configure(action: &Action) -> Result<String> {
+pub fn configure(
+    action: &Action,
+    invocation: &mut crate::governance::Invocation,
+) -> Result<String> {
     let install = match action {
         Action::Install => true,
         Action::Uninstall => false,
@@ -34,6 +37,7 @@ pub fn configure(action: &Action) -> Result<String> {
     };
     let root = project_root("hook")?.canonicalize()?;
     let path = root.join(SETTINGS);
+    invocation.check_paths([path.as_path()])?;
     let parent = path.parent().expect("settings path has a parent");
     if !install && !path.exists() {
         return Ok("No Bykit Bash hook installed".into());

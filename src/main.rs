@@ -10,6 +10,7 @@ mod deps;
 mod diff;
 mod env_check;
 mod files;
+mod governance;
 mod history;
 mod hook;
 mod http;
@@ -210,6 +211,10 @@ enum Command {
     },
     /// Serve read-only Bykit tools over MCP stdio
     Mcp,
+    /// Check the installation and active governance policy
+    Doctor,
+    /// Print the machine-readable capability manifest
+    Capabilities,
     /// Summarize Git changes or show one unified diff
     Diff(DiffArgs),
     /// Query or edit structured data
@@ -225,7 +230,7 @@ enum Command {
     #[command(
         after_help = "Examples:\n  bykit page http://127.0.0.1:5173/                     # title and visible text\n  bykit page http://127.0.0.1:5173/ --console           # console messages, exceptions, failed loads\n  bykit page URL --click '#settings' --wait-for '.panel' --text .panel\n  bykit page URL --eval 'document.querySelectorAll(\"li\").length'\n  bykit page URL --html 'main > header' --theme dark --size 800x900\n  bykit page --session dev URL                          # keep the browser and tab for later calls\n  bykit page --session dev --click '#next' --text main  # same tab, no reload\n  bykit page --session dev --tab admin URL              # a second, named tab\n  bykit page --session dev --tabs                       # list the tabs (no URL)\n  bykit page --session dev --close-tab admin\n  bykit page --session dev --close\n  bykit page URL --drag '#card' '#done' --text '#done'\n  bykit page URL --hover '#menu' --real-click '#save'    # real mouse input\n  bykit page URL --select '#lang=de' --dialog accept    # accept confirm() and other dialogs\n  bykit page URL --a11y                                 # accessibility tree of the page\n  bykit page URL --click-role 'button=Save'             # role and name as --a11y prints them\n  bykit page URL --a11y='#menu' --network               # `=` is required: --a11y CSS reads CSS as the URL\n\nOrder: load, actions in command-line order (each waits for its element), --wait-for, --wait, then output. Uses the same browser as `shot` (override: BYKIT_BROWSER). A session closes after 15 idle minutes."
     )]
-    Page(PageArgs),
+    Page(Box<PageArgs>), // Keep Page's many flags out of the shared clap value.
     /// Show the process listening on a TCP port; --kill stops it and its children
     #[command(
         after_help = "Examples:\n  bykit port 5173\n  bykit port 5173 --kill     # kill the listener's process tree, then confirm the port is free"
@@ -916,6 +921,8 @@ impl Command {
             Self::Sql { .. } => "sql",
             Self::Shot(..) => "shot",
             Self::Mcp => "mcp",
+            Self::Doctor => "doctor",
+            Self::Capabilities => "capabilities",
         }
     }
 }
@@ -976,6 +983,7 @@ fn run(
     config: &config::Config,
     opts: &Opts,
     run_output: &mut Option<stats::RunOutput>,
+    invocation: &mut governance::Invocation,
 ) -> Result<Body> {
     let budget = opts.budget;
     // `main` puts a config warning above the output of a command, within the same budget.
@@ -1007,6 +1015,7 @@ fn run(
     match &cli.command {
         Command::Batch { .. } => unreachable!("batch writes its own result format"),
         Command::Mcp => unreachable!("MCP is handled before CLI rendering"),
+        Command::Doctor | Command::Capabilities => unreachable!("standalone report"),
         Command::Diff(DiffArgs {
             paths,
             file,
@@ -1049,7 +1058,7 @@ fn run(
             set_each: Some(plan),
             expect_each,
             ..
-        }) => data::set_each(file, plan, expect_each.as_deref()).map(Body::text),
+        }) => data::set_each(file, plan, expect_each.as_deref(), invocation).map(Body::text),
         Command::Json(JsonArgs {
             file,
             query,
@@ -1059,48 +1068,46 @@ fn run(
             expect,
             missing_in,
             ..
-        }) => data::run(
-            file,
-            query.as_deref(),
-            *keys,
-            set,
-            delete,
-            expect,
-            missing_in.as_deref(),
-        )
-        .map(Body::text),
-        Command::Page(PageArgs {
-            url,
-            session,
-            close,
-            text,
-            html,
-            eval,
-            console,
-            click: _,
-            click_role: _,
-            click_ref: _,
-            real_click: _,
-            hover: _,
-            select: _,
-            dialog,
-            fill: _,
-            press: _,
-            drag: _,
-            size,
-            theme,
-            wait,
-            wait_for,
-            timeout,
-            tab,
-            tabs,
-            close_tab,
-            a11y,
-            a11y_changes,
-            axe,
-            network,
-            evidence,
         }) => {
+            if !set.is_empty() || !delete.is_empty() {
+                invocation.check_paths([file.as_path()])?;
+            }
+            data::run(
+                file,
+                query.as_deref(),
+                *keys,
+                set,
+                delete,
+                expect,
+                missing_in.as_deref(),
+            )
+            .map(Body::text)
+        }
+        Command::Page(args) => {
+            let PageArgs {
+                url,
+                session,
+                close,
+                text,
+                html,
+                eval,
+                console,
+                dialog,
+                size,
+                theme,
+                wait,
+                wait_for,
+                timeout,
+                tab,
+                tabs,
+                close_tab,
+                a11y,
+                a11y_changes,
+                axe,
+                network,
+                evidence,
+                ..
+            } = args.as_ref();
             if let Some(name) = session {
                 session::check_name(name)?;
             }
@@ -1137,6 +1144,7 @@ fn run(
                 ));
             }
             if let Some(path) = evidence {
+                invocation.check_paths([path.as_path()])?;
                 capture::validate_evidence_path(path, *size)?;
             }
             let options = page::Options {
@@ -1299,9 +1307,10 @@ fn run(
                 std::io::stdin().read_to_string(&mut plan)?;
                 plan
             };
-            files::edit(&plan, config).map(Body::text)
+            files::edit(&plan, config, invocation).map(Body::text)
         }
         Command::Mv { src, dst, refs } => {
+            invocation.check_move(src, dst, opts.page.unwrap_or(1) == 1)?;
             mv::run(src, dst, *refs, opts, (!cli.all).then(scan_deadline))
         }
         Command::Ask { file, timeout } => {
@@ -1333,7 +1342,15 @@ fn run(
                     ))
                 });
             }
-            search::replace(pattern, replacement, paths, *regex, *apply, *max)
+            search::replace(
+                pattern,
+                replacement,
+                paths,
+                *regex,
+                *apply,
+                *max,
+                invocation,
+            )
         }
         Command::Find(FindArgs {
             pattern,
@@ -1401,8 +1418,8 @@ fn run(
             process::log_evidence(paths, r#match.as_deref(), cli.all)
         }
         Command::Read(args) => read_command(args, opts),
-        Command::Init { skill } => config::init(*skill).map(Body::text),
-        Command::Hook { action } => hook::configure(action).map(Body::text),
+        Command::Init { skill } => config::init(*skill, invocation).map(Body::text),
+        Command::Hook { action } => hook::configure(action, invocation).map(Body::text),
         Command::Sql {
             database,
             query,
@@ -1461,6 +1478,8 @@ fn run(
                 reduced_motion: *reduced_motion,
                 timeout: Duration::from_secs(*timeout),
             };
+            let names = capture::output_names(out, &options.sizes, &options.themes);
+            invocation.check_paths(names.iter().map(|(path, _, _)| path.as_path()))?;
             match session {
                 Some(name) => session::with_tab(name, options.url, options.timeout, |tab, new| {
                     let result = capture::capture(tab, &options, true)?;
@@ -1481,17 +1500,22 @@ fn run(
             out,
             tolerance,
             ..
-        }) => shot::run(
-            image
-                .as_deref()
-                .ok_or_else(|| input("shot needs an image"))?,
-            compare.as_deref(),
-            ignore,
-            crop.as_deref(),
-            out.as_deref(),
-            *tolerance,
-        )
-        .map(Body::text),
+        }) => {
+            if let (true, Some(path)) = (compare.is_some() || crop.is_some(), out) {
+                invocation.check_paths([path.as_path()])?;
+            }
+            shot::run(
+                image
+                    .as_deref()
+                    .ok_or_else(|| input("shot needs an image"))?,
+                compare.as_deref(),
+                ignore,
+                crop.as_deref(),
+                out.as_deref(),
+                *tolerance,
+            )
+            .map(Body::text)
+        }
         Command::Env { file, compare } => {
             env_check::run(file, compare.as_deref()).map(|(text, total)| Body {
                 total: Some(total),
@@ -1587,13 +1611,33 @@ fn explicit_range(command: &Command) -> bool {
     }
 }
 
-fn main() {
+fn main() -> std::process::ExitCode {
     let start = Instant::now();
-    let cli = match Cli::try_parse() {
-        Ok(cli) => cli,
+    let mut invocation = governance::Invocation::new(start);
+    let code = match parse_cli(start, &mut invocation) {
+        Ok(cli) => {
+            invocation.identify(cli.command.name(), governance::mutating(&cli.command));
+            execute(&cli, start, &mut invocation)
+        }
+        Err(code) => code,
+    };
+    invocation.finish(code)
+}
+
+#[inline(never)]
+fn parse_cli(
+    start: Instant,
+    invocation: &mut governance::Invocation,
+) -> std::result::Result<Cli, i32> {
+    match Cli::try_parse() {
+        Ok(cli) => Ok(cli),
         Err(error) => {
             let code = if error.use_stderr() { 2 } else { 0 };
-            let args: Vec<String> = std::env::args().collect();
+            let args: Vec<String> = std::env::args_os()
+                .map(|arg| arg.to_string_lossy().into_owned())
+                .collect();
+            let command = parse_error_command(&args, error.kind());
+            invocation.identify(&command, false);
             let json = args.iter().any(|arg| arg == "--json");
             let config = config::load().unwrap_or(config::Config {
                 budget: 4000,
@@ -1619,7 +1663,7 @@ fn main() {
             output::print(&rendered.text, code);
             if error.use_stderr() {
                 stats::log(
-                    &parse_error_command(&args, error.kind()),
+                    &command,
                     code,
                     rendered.chars,
                     rendered.saved,
@@ -1631,11 +1675,33 @@ fn main() {
                     None,
                 );
             }
-            std::process::exit(code);
+            Err(code)
         }
-    };
+    }
+}
+
+#[inline(never)]
+fn execute(cli: &Cli, start: Instant, invocation: &mut governance::Invocation) -> i32 {
+    invocation.observe_command(&cli.command);
+    if let Err(error) = invocation.check_read_only() {
+        let rendered =
+            paging::render_plain(&format!("error: {}", error.message), usize::MAX, cli.json);
+        output::print(&rendered.text, error.code);
+        return error.code;
+    }
+    match cli.command {
+        Command::Doctor => {
+            invocation.doctor(cli.json);
+            return 0;
+        }
+        Command::Capabilities => {
+            governance::capabilities();
+            return 0;
+        }
+        _ => {}
+    }
     if let Command::Batch { file } = &cli.command {
-        std::process::exit(batch::run(file.as_deref(), cli.json, cli.all));
+        return batch::run(file.as_deref(), cli.json, cli.all);
     }
     if matches!(cli.command, Command::Mcp) {
         let budget = cli
@@ -1643,21 +1709,21 @@ fn main() {
             .unwrap_or_else(|| config::load().map_or(4000, |config| config.budget));
         if let Err(error) = mcp::serve(budget) {
             eprintln!("bykit mcp: {error}");
-            std::process::exit(1);
+            return 1;
         }
-        return;
+        return 0;
     }
     // The detached watcher prints nothing, reads no config and logs no stats.
     if let Command::SessionWatch { name, pid, started } = &cli.command {
         session::watch(name, *pid, *started);
-        std::process::exit(0);
+        return 0;
     }
     if let Command::Hook {
         action: hook::Action::Claude,
     } = cli.command
     {
         hook::claude();
-        return;
+        return 0;
     }
     let loaded = config::load();
     let (budget, enabled) = loaded
@@ -1687,7 +1753,7 @@ fn main() {
     let mut failure_warning = String::new();
     let mut run_output = None;
     let result = loaded.and_then(|c| {
-        let mut body = match run(&cli, &c, &opts, &mut run_output) {
+        let mut body = match run(cli, &c, &opts, &mut run_output, invocation) {
             Ok(body) if body.text.is_empty() => match &cli.command {
                 Command::Find(_) => Body {
                     text: "no matches".into(),
@@ -1797,12 +1863,12 @@ fn main() {
                     0,
                     start.elapsed(),
                     enabled,
-                    page_log(&cli),
+                    page_log(cli),
                     Some("page_range"),
                     None,
                     None,
                 );
-                std::process::exit(2);
+                return 2;
             }
         }
     };
@@ -1818,12 +1884,12 @@ fn main() {
         rendered.saved,
         start.elapsed(),
         enabled,
-        page_log(&cli),
+        page_log(cli),
         reason,
         timeout_phase,
         run_output,
     );
-    std::process::exit(code);
+    code
 }
 
 // The category the failing code set, whatever the command; else one from the message text.
@@ -1945,11 +2011,11 @@ mod tests {
             // Without `=` the selector is read as the URL, which `page` then refuses.
             (&["page", "--a11y", "main"], "", "main"),
         ] {
-            let Ok(Command::Page(PageArgs { a11y, url, .. })) = parse(args) else {
+            let Ok(Command::Page(args_parsed)) = parse(args) else {
                 panic!("{args:?}");
             };
-            assert_eq!(a11y.as_deref(), Some(value), "{args:?}");
-            assert_eq!(url.as_deref(), Some(page), "{args:?}");
+            assert_eq!(args_parsed.a11y.as_deref(), Some(value), "{args:?}");
+            assert_eq!(args_parsed.url.as_deref(), Some(page), "{args:?}");
         }
         assert_eq!(
             parse(&["page", "http://x/", "--a11y", "main"]).err(),
@@ -1959,7 +2025,7 @@ mod tests {
 
     #[test]
     fn drag_takes_two_values_each_time() {
-        let Ok(Command::Page(PageArgs { drag, url, .. })) = parse(&[
+        let Ok(Command::Page(args)) = parse(&[
             "page",
             "--drag",
             "#a",
@@ -1971,8 +2037,8 @@ mod tests {
         ]) else {
             panic!("--drag before the URL");
         };
-        assert_eq!(drag, ["#a", "#b", "#c", "#d"]);
-        assert_eq!(url.as_deref(), Some("http://x/"));
+        assert_eq!(args.drag, ["#a", "#b", "#c", "#d"]);
+        assert_eq!(args.url.as_deref(), Some("http://x/"));
         for args in [
             &["page", "http://x/", "--drag", "#a"][..],
             &["page", "http://x/", "--drag=#a", "#b"],

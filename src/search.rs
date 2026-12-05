@@ -1465,6 +1465,7 @@ pub fn replace(
     regex: bool,
     apply: bool,
     max: usize,
+    invocation: &mut crate::governance::Invocation,
 ) -> Result<Body> {
     if pattern.is_empty() {
         return Err(input("pattern must not be empty"));
@@ -1482,6 +1483,14 @@ pub fn replace(
     let mut previews = Vec::new();
     let mut matches = 0;
     let mut files = 0;
+    if apply {
+        invocation.check_paths(
+            paths
+                .iter()
+                .filter(|path| path.exists())
+                .map(PathBuf::as_path),
+        )?;
+    }
     let (paths, skipped) = canonical_files(paths)?;
     // Whether a broken ignore rule may apply to a file with a match.
     let mut unsure = false;
@@ -1596,6 +1605,7 @@ pub fn replace(
         }
     }
     if apply {
+        invocation.check_paths(documents.keys().map(PathBuf::as_path))?;
         if matches > max {
             return Err(input(format!(
                 "{matches} matches exceeds --max {max}; nothing written"

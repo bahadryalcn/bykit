@@ -1008,7 +1008,11 @@ fn patch_edits(text: &str) -> Result<Vec<Labeled>> {
 
 const PLAN_SHAPE: &str = r#"expected {"edits":[{"path":"src/a.ts","old":"exact text","new":"replacement"}]} (see bykit edit --help)"#;
 
-pub fn edit(plan: &str, config: &Config) -> Result<String> {
+pub fn edit(
+    plan: &str,
+    config: &Config,
+    invocation: &mut crate::governance::Invocation,
+) -> Result<String> {
     if plan.trim().is_empty() {
         return Err(input(format!("empty edit plan; {PLAN_SHAPE}")));
     }
@@ -1022,6 +1026,7 @@ pub fn edit(plan: &str, config: &Config) -> Result<String> {
     } else {
         edits = patch_edits(plan.strip_prefix('\u{feff}').unwrap_or(plan))?;
     }
+    invocation.check_paths(edits.iter().map(|edit| edit.edit.path.as_path()))?;
     let total = edits.len();
     let mut documents = BTreeMap::new();
     // Check every edit before reporting, so one retry can fix all of them. A failed edit
@@ -1041,6 +1046,7 @@ pub fn edit(plan: &str, config: &Config) -> Result<String> {
     if !errors.is_empty() {
         return Err(report(total, errors));
     }
+    invocation.check_paths(documents.keys().map(PathBuf::as_path))?;
     finish(documents, config)
 }
 

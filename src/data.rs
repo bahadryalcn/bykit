@@ -1240,7 +1240,12 @@ fn file_id(path: &Path) -> Option<(u64, u64)> {
 /// literal root keys, as in a JSON-object `--set`. Every file is validated and rendered
 /// before any is written, and the writes roll back together. A file that is named twice
 /// is refused, because only the changes of one entry would be kept.
-pub fn set_each(dir: &Path, plan: &str, expect: Option<&str>) -> Result<String> {
+pub fn set_each(
+    dir: &Path,
+    plan: &str,
+    expect: Option<&str>,
+    invocation: &mut crate::governance::Invocation,
+) -> Result<String> {
     if plan == "-" && expect == Some("-") {
         return Err(input("--set-each and --expect-each cannot both read stdin"));
     }
@@ -1268,6 +1273,11 @@ pub fn set_each(dir: &Path, plan: &str, expect: Option<&str>) -> Result<String> 
         expected.push((name, wanted.collect()));
     }
     let mut named: Vec<(&str, Identity)> = Vec::new();
+    let paths = files
+        .iter()
+        .map(|(name, _)| dir.join(name))
+        .collect::<Vec<_>>();
+    invocation.check_paths(paths.iter().map(PathBuf::as_path))?;
     for (name, _) in &files {
         let relative = inside(dir, name)?;
         let identity = Identity::of(&dir.join(relative));
@@ -1322,6 +1332,7 @@ pub fn set_each(dir: &Path, plan: &str, expect: Option<&str>) -> Result<String> 
             None => "0 files".to_owned(),
         });
     }
+    invocation.check_paths(documents.keys().map(PathBuf::as_path))?;
     commit(&documents)?;
     let [added, replaced, _] = totals;
     let mut changes = [(added, "added"), (replaced, "replaced")]
