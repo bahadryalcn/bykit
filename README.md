@@ -4,7 +4,7 @@
 
 Start with the failed test and a path to its full log. Read one function, patch the affected files, then check the running app with browser output and screenshots. Use the CLI directly or install the bundled skill in your project.
 
-[Download for Windows, macOS, or Linux](https://github.com/bahadryalcn/bykit/releases/latest) · [Compare tools](#compare-tools) · [Command reference](SPEC.md)
+[Website](https://bykit.bycoda.codes/) · [Download for Windows, macOS, or Linux](https://github.com/bahadryalcn/bykit/releases/latest) · [Compare tools](https://bykit.bycoda.codes/benchmarks.html) · [Command reference](SPEC.md)
 
 ## What you can do
 
