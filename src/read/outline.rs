@@ -1,12 +1,17 @@
 use super::*;
+use std::sync::LazyLock;
 
 /// The top-level declarations of a Go file, and the lines of its groups (`const (`).
 fn go_declarations(lines: &[&str], places: &[Place]) -> Vec<Decl> {
-    let method = Regex::new(r"^func\s*\(\s*(?:\w+\s+)?\*?\s*(\w+)[^)]*\)\s*(\w+)")
-        .expect("constant Go method regex");
-    let group = Regex::new(r"^(type|var|const)\s*\(").expect("constant Go group regex");
-    let single =
-        Regex::new(r"^(?:func|type|var|const)\s+(\w+)").expect("constant Go declaration regex");
+    static METHOD: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"^func\s*\(\s*(?:\w+\s+)?\*?\s*(\w+)[^)]*\)\s*(\w+)")
+            .expect("constant Go method regex")
+    });
+    static GROUP: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"^(type|var|const)\s*\(").expect("constant Go group regex"));
+    static SINGLE: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"^(?:func|type|var|const)\s+(\w+)").expect("constant Go declaration regex")
+    });
     let mut found = Vec::new();
     // The open group, and the indentation of its lines, learned from the first one.
     let mut open: Option<(String, Option<usize>)> = None;
@@ -30,12 +35,12 @@ fn go_declarations(lines: &[&str], places: &[Place]) -> Vec<Decl> {
             continue;
         }
         open = None;
-        if let Some(c) = method.captures(line) {
+        if let Some(c) = METHOD.captures(line) {
             found.push(Decl::new(index, &c[2], Some(&c[1]), 0));
-        } else if let Some(c) = group.captures(line) {
+        } else if let Some(c) = GROUP.captures(line) {
             open = Some((c[1].to_owned(), None));
             found.push(Decl::new(index, &c[1], None, 0));
-        } else if let Some(c) = single.captures(line) {
+        } else if let Some(c) = SINGLE.captures(line) {
             found.push(Decl::new(index, &c[1], None, 0));
         }
     }
@@ -148,7 +153,9 @@ fn java_types(lines: &[&str]) -> Option<Vec<Decl>> {
 
 /// The same by indentation, for files whose brackets or quotes do not fit together.
 fn java_types_by_indentation(lines: &[&str], places: &[Place]) -> Vec<Decl> {
-    let class = Regex::new(r"^(?:@[\w.]+(?:\([^)]*\))?\s+)*(?:(?:public|protected|private|abstract|final|static|sealed|non-sealed|strictfp)\s+)*(?:class|interface|enum|record|@interface)\s+([\w$]+)").expect("constant Java type regex");
+    static CLASS: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"^(?:@[\w.]+(?:\([^)]*\))?\s+)*(?:(?:public|protected|private|abstract|final|static|sealed|non-sealed|strictfp)\s+)*(?:class|interface|enum|record|@interface)\s+([\w$]+)").expect("constant Java type regex")
+    });
     let mut found = Vec::new();
     let mut open: Vec<Open> = Vec::new();
     for (index, line) in lines.iter().enumerate() {
@@ -169,7 +176,7 @@ fn java_types_by_indentation(lines: &[&str], places: &[Place]) -> Vec<Decl> {
         if width != expected {
             continue;
         }
-        if let Some(c) = class.captures(text) {
+        if let Some(c) = CLASS.captures(text) {
             let owner = open.last().map(|outer| outer.path.clone());
             let path = match &owner {
                 Some(owner) => format!("{owner}.{}", &c[1]),
@@ -249,30 +256,50 @@ pub(super) fn declarations(lines: &[&str], places: &[Place], extension: &str) ->
             .map(|(index, line)| Decl::new(index, line.trim_start_matches('#').trim(), None, 0))
             .collect();
     }
-    let top = Regex::new(r#"^(?:(?:pub(?:\([^)]*\))?\s+)?(?:const\s+)?(?:async\s+)?(?:unsafe\s+)?(?:extern\s+(?:"[^"]*"\s+)?)?fn\s+(?:r#)?(\w+)|macro_rules!\s*(?:r#)?(\w+)|(?:export\s+(?:default\s+)?)?(?:declare\s+)?(?:abstract\s+)?(?:async\s+)?(?:function\s*\*\s*|(?:function|class|interface|type|const\s+enum|enum|const|let|var|namespace)\s+)(?:r#)?([\w$]+)|(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?(?:unsafe\s+)?(?:struct|enum|trait|type|mod|const|static\s+mut|static|impl)\s+(?:r#)?([\w]+)|(?:async\s+)?(?:def|class)\s+([\w]+))"#).expect("constant declaration regex");
-    let implementation = Regex::new(
+    // Project lookup reuses these patterns across matching files.
+    static TOP: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r#"^(?:(?:pub(?:\([^)]*\))?\s+)?(?:const\s+)?(?:async\s+)?(?:unsafe\s+)?(?:extern\s+(?:"[^"]*"\s+)?)?fn\s+(?:r#)?(\w+)|macro_rules!\s*(?:r#)?(\w+)|(?:export\s+(?:default\s+)?)?(?:declare\s+)?(?:abstract\s+)?(?:async\s+)?(?:function\s*\*\s*|(?:function|class|interface|type|const\s+enum|enum|const|let|var|namespace)\s+)(?:r#)?([\w$]+)|(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?(?:unsafe\s+)?(?:struct|enum|trait|type|mod|const|static\s+mut|static|impl)\s+(?:r#)?([\w]+)|(?:async\s+)?(?:def|class)\s+([\w]+))"#).expect("constant declaration regex")
+    });
+    static IMPLEMENTATION: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(
         r"^(?:unsafe\s+)?impl(?:<[^>{]*>)?\s+(?:!?[\w:#]+(?:<[^{]*?>)?\s+for\s+)?&?(?:r#)?([\w]+)",
     )
-    .expect("constant impl regex");
-    let container = Regex::new(r"^(?:(?:export\s+)?(?:default\s+)?(?:declare\s+)?(?:abstract\s+)?(?:class|interface|namespace)\b|(?:pub(?:\([^)]*\))?\s+)?(?:unsafe\s+)?(?:impl|trait|mod)\b)").expect("constant container regex");
-    // Both only for Rust. Foreign items are in the module around their block.
-    let rust = |pattern: &str| {
-        (extension == "rs").then(|| Regex::new(pattern).expect("constant Rust regex"))
-    };
-    let union = rust(r"^(?:pub(?:\([^)]*\))?\s+)?union\s+(?:r#)?(\w+)");
-    let foreign = rust(r#"^(?:unsafe\s+)?(extern)\s*(?:"[^"]*"\s*)?\{"#);
-    let rust_impl = rust(
-        r"^(?:unsafe\s+)?impl(?:<[^>{]*>)?\s+(?:!?[\w:#]+(?:<[^{]*?>)?\s+for\s+)?&?(?:::\s*)?(?:(?:r#)?\w+\s*::\s*)*(?:r#)?(\w+)",
-    );
-    let implementation = rust_impl.as_ref().unwrap_or(&implementation);
-    let macro_call = rust(r"^(?:::\s*)?(?:(?:r#)?\w+\s*::\s*)*(?:r#)?\w+\s*!");
+    .expect("constant impl regex")
+    });
+    static CONTAINER: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"^(?:(?:export\s+)?(?:default\s+)?(?:declare\s+)?(?:abstract\s+)?(?:class|interface|namespace)\b|(?:pub(?:\([^)]*\))?\s+)?(?:unsafe\s+)?(?:impl|trait|mod)\b)").expect("constant container regex")
+    });
+    // Foreign items are in the module around their block.
+    static UNION: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"^(?:pub(?:\([^)]*\))?\s+)?union\s+(?:r#)?(\w+)")
+            .expect("constant Rust union regex")
+    });
+    static FOREIGN: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r#"^(?:unsafe\s+)?(extern)\s*(?:"[^"]*"\s*)?\{"#)
+            .expect("constant Rust foreign block regex")
+    });
+    static RUST_IMPL: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"^(?:unsafe\s+)?impl(?:<[^>{]*>)?\s+(?:!?[\w:#]+(?:<[^{]*?>)?\s+for\s+)?&?(?:::\s*)?(?:(?:r#)?\w+\s*::\s*)*(?:r#)?(\w+)")
+            .expect("constant Rust impl regex")
+    });
+    static MACRO_CALL: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"^(?:::\s*)?(?:(?:r#)?\w+\s*::\s*)*(?:r#)?\w+\s*!")
+            .expect("constant Rust macro call regex")
+    });
     // A default export without a name. `export default name` only refers to a declaration.
-    let unnamed = script.then(|| {
-        Regex::new(r"^export\s+(default)(?:\s+(?:abstract\s+class|class|function|async|new|await)\b\s*[^\s/]|\s+[\w$.]+\s*[^\w$.;/\s]|\s*[^\w$;/\s])").expect("constant default export regex")
+    static UNNAMED: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"^export\s+(default)(?:\s+(?:abstract\s+class|class|function|async|new|await)\b\s*[^\s/]|\s+[\w$.]+\s*[^\w$.;/\s]|\s*[^\w$;/\s])")
+            .expect("constant default export regex")
     });
     // A container declared inside another one, matched without the indentation.
-    let nested = Regex::new(r"^(?:(?:export\s+)?(?:default\s+)?(?:declare\s+)?(?:abstract\s+)?(?:class|interface|namespace)\s+([\w$]+)|(?:pub(?:\([^)]*\))?\s+)?(?:unsafe\s+)?(?:mod|trait)\s+(?:r#)?(\w+)|class\s+(\w+))").expect("constant nested container regex");
-    let member = Regex::new(r#"^(?:(?:pub(?:\([^)]*\))?\s+)?(?:default\s+)?(?:const\s+)?(?:async\s+)?(?:(?:un)?safe\s+)?(?:extern\s+"[^"]*"\s+)?fn\s+(?:r#)?(\w+)|(?:pub(?:\([^)]*\))?\s+)?(?:export\s+)?(?:declare\s+)?(?:async\s+)?(?:function\s*\*\s*|(?:const\s+enum|const|type|struct|enum|union|function|let|var)\s+)(?:r#)?([\w$]+)|(?:async\s+)?def\s+(\w+)|(?:(?:public|private|protected|static|readonly|async|override|abstract|declare|accessor)\s+)*(?:(?:get|set)\s+)?\*?\s*(#?[\w$]+)(?:\s*[=:]|[(<?;]|!:)|(?:pub(?:\([^)]*\))?\s+)?(?:(?:un)?safe\s+)?static\s+(?:mut\s+)?(?:r#)?(\w+)\s*:)"#).expect("constant member regex");
+    static NESTED: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"^(?:(?:export\s+)?(?:default\s+)?(?:declare\s+)?(?:abstract\s+)?(?:class|interface|namespace)\s+([\w$]+)|(?:pub(?:\([^)]*\))?\s+)?(?:unsafe\s+)?(?:mod|trait)\s+(?:r#)?(\w+)|class\s+(\w+))").expect("constant nested container regex")
+    });
+    static MEMBER: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r#"^(?:(?:pub(?:\([^)]*\))?\s+)?(?:default\s+)?(?:const\s+)?(?:async\s+)?(?:(?:un)?safe\s+)?(?:extern\s+"[^"]*"\s+)?fn\s+(?:r#)?(\w+)|(?:pub(?:\([^)]*\))?\s+)?(?:export\s+)?(?:declare\s+)?(?:async\s+)?(?:function\s*\*\s*|(?:const\s+enum|const|type|struct|enum|union|function|let|var)\s+)(?:r#)?([\w$]+)|(?:async\s+)?def\s+(\w+)|(?:(?:public|private|protected|static|readonly|async|override|abstract|declare|accessor)\s+)*(?:(?:get|set)\s+)?\*?\s*(#?[\w$]+)(?:\s*[=:]|[(<?;]|!:)|(?:pub(?:\([^)]*\))?\s+)?(?:(?:un)?safe\s+)?static\s+(?:mut\s+)?(?:r#)?(\w+)\s*:)"#).expect("constant member regex")
+    });
+    let rust = extension == "rs";
+    let implementation = if rust { &*RUST_IMPL } else { &*IMPLEMENTATION };
     let first_name = |c: regex::Captures| {
         c.iter()
             .skip(1)
@@ -303,24 +330,28 @@ pub(super) fn declarations(lines: &[&str], places: &[Place], extension: &str) ->
             || code
                 .strip_prefix('#')
                 .is_some_and(|rest| !rest.starts_with(|c: char| c.is_alphanumeric() || c == '_'));
-        let block = foreign.as_ref().is_some_and(|r| r.is_match(code));
+        let block = rust && FOREIGN.is_match(code);
         if !line.is_empty() && !line.starts_with(char::is_whitespace) {
             let named = implementation
                 .captures(code)
-                .or_else(|| top.captures(code))
-                .or_else(|| union.as_ref()?.captures(code))
-                .or_else(|| foreign.as_ref()?.captures(code))
+                .or_else(|| TOP.captures(code))
+                .or_else(|| rust.then(|| UNION.captures(code)).flatten())
+                .or_else(|| rust.then(|| FOREIGN.captures(code)).flatten())
                 .and_then(first_name)
                 // `export default class extends A` has no name.
                 .filter(|name| {
                     !(code.starts_with("export")
                         && ["extends", "implements"].contains(&name.as_str()))
                 })
-                .or_else(|| unnamed.as_ref()?.captures(code).and_then(first_name));
+                .or_else(|| {
+                    script
+                        .then(|| UNNAMED.captures(code).and_then(first_name))
+                        .flatten()
+                });
             if let Some(name) = named {
                 open.clear();
                 found.push(Decl::new(index, &name, None, 0));
-                if block || container.is_match(code) {
+                if block || CONTAINER.is_match(code) {
                     if extension == "rs" && places[index] != Place::Unsure && !block {
                         header_end = rust_header_end(lines, index, code) + 1;
                     }
@@ -367,7 +398,7 @@ pub(super) fn declarations(lines: &[&str], places: &[Place], extension: &str) ->
         }
         let inner = implementation
             .captures(code)
-            .or_else(|| nested.captures(code))
+            .or_else(|| NESTED.captures(code))
             .and_then(first_name);
         if let Some(name) = inner {
             if extension == "rs" && places[index] != Place::Unsure {
@@ -384,12 +415,11 @@ pub(super) fn declarations(lines: &[&str], places: &[Place], extension: &str) ->
         }
         // Keywords are filtered only for the bare `name(`/`name:` form (group 4): an explicit
         // `fn new` or `def new` is a real member.
-        let name = member.captures(code).and_then(|c| {
+        let name = MEMBER.captures(code).and_then(|c| {
             let bare = c.get(4).is_some();
             first_name(c).filter(|n| {
                 !bare
-                    || (!NOT_MEMBERS.contains(&n.as_str())
-                        && !macro_call.as_ref().is_some_and(|r| r.is_match(code)))
+                    || (!NOT_MEMBERS.contains(&n.as_str()) && (!rust || !MACRO_CALL.is_match(code)))
             })
         });
         if let Some(name) = name {
