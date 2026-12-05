@@ -132,26 +132,47 @@ Error: Test timed out…
       <section class="evidence content-width" id="benchmarks" aria-labelledby="evidence-title">
         <div class="section-heading">
           <h2 id="evidence-title">Same task.<br>Speed, tokens and results.</h2>
-          <p>Check what each tool returned and how long it took. Start with a few common jobs, then compare every measured case.</p>
+          <p>Every row compares complete, verified answers on Windows 11 x64. Tokens count both the command and its returned output; time is median wall-clock runtime.</p>
         </div>
-        <div class="table-scroll" tabindex="0" role="region" aria-label="Benchmark examples">
+        <h3 class="comparison-subhead">Bykit vs. other tools</h3>
+        <div class="table-scroll" tabindex="0" role="region" aria-label="Bykit compared with other tools">
           <table role="table">
-            <caption class="sr-only">Complete results from three benchmark workloads</caption>
+            <caption class="sr-only">Complete results comparing Bykit with rival agent tools and standard CLIs</caption>
             <thead>
               <tr role="row"><th scope="col">Task</th><th scope="col">Compared tool</th><th scope="col">Bykit</th><th scope="col">Result</th></tr>
             </thead>
             <tbody>
-              <tr role="row"><th scope="row" role="rowheader">Find declarations in a 5,498-line file</th><td role="cell">RTK <small>72,301 tokens · 34.7 ms</small></td><td role="cell"><span class="mobile-label" aria-hidden="true">Bykit</span>4,446 tokens <small>21.4 ms</small></td><td role="cell">205 declarations</td></tr>
-              <tr role="row"><th scope="row" role="rowheader">Locate and read one project symbol</th><td role="cell">Bykit 0.3.5 (2 calls) <small>396 tokens · 86.8 ms</small></td><td role="cell"><span class="mobile-label" aria-hidden="true">Bykit</span>57 tokens <small>56.6 ms</small></td><td role="cell">1 call (−86% tokens)</td></tr>
-              <tr role="row"><th scope="row" role="rowheader">Scan 200,000-line ANSI log with <code>--match</code></th><td role="cell">Bykit log baseline <small>122 tokens · 174.0 ms</small></td><td role="cell"><span class="mobile-label" aria-hidden="true">Bykit</span>122 tokens <small>47.0 ms</small></td><td role="cell">3.7× faster</td></tr>
-              <tr role="row"><th scope="row" role="rowheader">Capture 2 themes × 2 widths</th><td role="cell">agent-browser batch <small>299 tokens · 1.34 s</small></td><td role="cell"><span class="mobile-label" aria-hidden="true">Bykit</span>184 tokens <small>1.14 s</small></td><td role="cell">4 PNGs</td></tr>
-              <tr role="row"><th scope="row" role="rowheader">Rename text across 4,000 files</th><td role="cell">Python script <small>66 tokens · 3.52 s</small></td><td role="cell"><span class="mobile-label" aria-hidden="true">Bykit</span>1,468 tokens <small>1.67 s</small></td><td role="cell">Identical files</td></tr>
+              <tr role="row"><th scope="row" role="rowheader">Find 3 failures in 5,000 log lines</th><td role="cell">Raw output <small>108,044 tokens · 42.3 ms</small></td><td role="cell"><span class="mobile-label" aria-hidden="true">Bykit</span>761 tokens <small>102.6 ms</small></td><td role="cell">−99.3% tokens (100% facts)</td></tr>
+              <tr role="row"><th scope="row" role="rowheader">Diagnose 3 failing Vitest files</th><td role="cell">RTK <code>vitest</code> <small>1,250 tokens · 1.06 s</small></td><td role="cell"><span class="mobile-label" aria-hidden="true">Bykit</span>161 tokens <small>1.08 s</small></td><td role="cell">−87% tokens</td></tr>
+              <tr role="row"><th scope="row" role="rowheader">List 205 declarations in 5,498 lines</th><td role="cell">RTK <code>read</code> <small>72,301 tokens · 34.7 ms</small></td><td role="cell"><span class="mobile-label" aria-hidden="true">Bykit</span>4,446 tokens <small>21.4 ms</small></td><td role="cell">−94% tokens · 1.6× faster</td></tr>
+              <tr role="row"><th scope="row" role="rowheader">Read one complete TypeScript method</th><td role="cell">ast-grep <code>scan</code> <small>1,567 tokens · 33.1 ms</small></td><td role="cell"><span class="mobile-label" aria-hidden="true">Bykit</span>470 tokens <small>19.9 ms</small></td><td role="cell">−70% tokens · 1.7× faster</td></tr>
+              <tr role="row"><th scope="row" role="rowheader">Capture 2 themes × 2 widths (4 PNGs)</th><td role="cell">agent-browser batch <small>299 tokens · 1.34 s</small></td><td role="cell"><span class="mobile-label" aria-hidden="true">Bykit</span>184 tokens <small>1.14 s</small></td><td role="cell">−38% tokens · 4 PNGs</td></tr>
+              <tr role="row"><th scope="row" role="rowheader">Trace successful &amp; failed requests</th><td role="cell">Playwright CLI (4 calls) <small>376 tokens · 2.73 s</small></td><td role="cell"><span class="mobile-label" aria-hidden="true">Bykit</span>168 tokens <small>980.2 ms</small></td><td role="cell">−55% tokens · 2.8× faster</td></tr>
+              <tr role="row"><th scope="row" role="rowheader">Update one nested TOML value</th><td role="cell">Python <code>tomlkit</code> <small>69 tokens · 104.4 ms</small></td><td role="cell"><span class="mobile-label" aria-hidden="true">Bykit</span>21 tokens <small>20.9 ms</small></td><td role="cell">−70% tokens · 5.0× faster</td></tr>
+              <tr role="row"><th scope="row" role="rowheader">SQLite tables with row counts</th><td role="cell"><code>sqlite3</code> (2 calls) <small>46 tokens · 46.5 ms</small></td><td role="cell"><span class="mobile-label" aria-hidden="true">Bykit</span>23 tokens <small>24.5 ms</small></td><td role="cell">−50% tokens · 1.9× faster</td></tr>
+              <tr role="row"><th scope="row" role="rowheader">Find process listening on a port</th><td role="cell">PowerShell <small>91 tokens · 1.30 s</small></td><td role="cell"><span class="mobile-label" aria-hidden="true">Bykit</span>17 tokens <small>34.3 ms</small></td><td role="cell">−81% tokens · 38× faster</td></tr>
+              <tr role="row"><th scope="row" role="rowheader">Rename text across 4,000 files</th><td role="cell">Python script <small>66 tokens · 3.52 s</small></td><td role="cell"><span class="mobile-label" aria-hidden="true">Bykit</span>1,468 tokens <small>1.67 s</small></td><td role="cell">2.1× faster · lists every file</td></tr>
             </tbody>
           </table>
         </div>
-        <p class="comparison-note">Bykit 0.3.5 on Windows 11. Time is median command runtime. Tokens include commands and returned text.</p>
+        <h3 class="comparison-subhead">New single-call workflows &amp; engine optimizations</h3>
+        <div class="table-scroll" tabindex="0" role="region" aria-label="Latest Bykit workflow and speed improvements">
+          <table role="table">
+            <caption class="sr-only">Before and after measurements for new Bykit workflows and log scanning</caption>
+            <thead>
+              <tr role="row"><th scope="col">Workflow</th><th scope="col">Previous Bykit flow</th><th scope="col">New Bykit</th><th scope="col">Gain</th></tr>
+            </thead>
+            <tbody>
+              <tr role="row"><th scope="row" role="rowheader">Locate &amp; read one project symbol</th><td role="cell"><code>find</code> + <code>read --symbol</code> (2 calls) <small>396 tokens · 86.8 ms</small></td><td role="cell"><span class="mobile-label" aria-hidden="true">New Bykit</span>57 tokens <small>56.6 ms · <code>symbol --body</code></small></td><td role="cell">−85.6% tokens · 1.53× faster</td></tr>
+              <tr role="row"><th scope="row" role="rowheader">Scan 200,000-line ANSI log with <code>--match</code></th><td role="cell"><code>log</code> baseline <small>122 tokens · 174.0 ms</small></td><td role="cell"><span class="mobile-label" aria-hidden="true">New Bykit</span>122 tokens <small>47.0 ms · SIMD + byte ANSI</small></td><td role="cell">3.70× faster · identical output</td></tr>
+              <tr role="row"><th scope="row" role="rowheader">Warm browser evidence (a11y + console + net + PNG)</th><td role="cell"><code>page</code> + <code>shot</code> (2 calls) <small>250 tokens · 192.7 ms</small></td><td role="cell"><span class="mobile-label" aria-hidden="true">New Bykit</span>196 tokens <small>147.8 ms · <code>page --evidence</code></small></td><td role="cell">−21.6% tokens · 1.30× faster</td></tr>
+              <tr role="row"><th scope="row" role="rowheader">Read line range in 150,000-line file</th><td role="cell">Bykit 0.3.5 <small>997 tokens · 58.5 ms</small></td><td role="cell"><span class="mobile-label" aria-hidden="true">New Bykit</span>997 tokens <small>42.4 ms · direct range read</small></td><td role="cell">1.38× faster · identical output</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <p class="comparison-note">Measured on Windows 11 x64 (<code>tiktoken</code> <code>o200k_base</code>). All 277 rows, including p90 times, WSL2 <code>tokf</code> runs, and partial or skipped results, are in the full explorer.</p>
         <div class="actions">
-          <a class="button button-primary" href="benchmarks.html">Compare all tools <span aria-hidden="true">↗</span></a>
+          <a class="button button-primary" href="benchmarks.html">Explore all 277 benchmark rows <span aria-hidden="true">↗</span></a>
           <a class="text-link" href="https://github.com/bahadryalcn/bykit/blob/main/docs/benchmarks.md">Benchmark method</a>
         </div>
       </section>
