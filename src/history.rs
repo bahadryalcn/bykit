@@ -1,5 +1,4 @@
-//! `bykit history PATH [--lines A:B] [--limit N] [--blame]`: compact Git history of a file or
-//! line range, or a blame summary that collapses consecutive lines of one commit.
+//! Compact Git history of a repository, file or line range, and grouped blame.
 use crate::{failed, input, paging::Body, process, Error, Result};
 use std::{fmt::Write as _, path::Path};
 
@@ -27,12 +26,24 @@ struct Range {
     subject: String,
 }
 
-pub fn run(path: &Path, lines: Option<&str>, limit: usize, blame: bool) -> Result<Body> {
+pub fn run(
+    path: Option<&Path>,
+    lines: Option<&str>,
+    limit: usize,
+    blame: bool,
+    search: Option<&str>,
+) -> Result<Body> {
     let range = lines.map(parse_range).transpose()?;
     if limit == 0 {
         return Err(input("--limit must be at least 1"));
     }
+    if search == Some("") {
+        return Err(input("--search needs text to find"));
+    }
     in_repository()?;
+    let Some(path) = path else {
+        return history(None, None, limit, search);
+    };
     let shown = path.to_string_lossy().replace('\\', "/");
     if path.is_dir() {
         return Err(input(format!("{shown} is a directory; give a file")));
@@ -43,7 +54,7 @@ pub fn run(path: &Path, lines: Option<&str>, limit: usize, blame: bool) -> Resul
     if blame {
         return blame_summary(&shown, range);
     }
-    history(&shown, range, limit)
+    history(Some(&shown), range, limit, search)
 }
 
 /// `A:B`, 1-based and inclusive.
@@ -99,12 +110,17 @@ fn usage_error(error: Error) -> Error {
 
 const FORMAT: &str = "--format=%x1e%h%x1f%ad%x1f%an%x1f%s";
 
-fn history(path: &str, range: Option<(usize, usize)>, limit: usize) -> Result<Body> {
-    let count = (limit + 1).to_string();
-    let output = match range {
-        Some((start, end)) => {
+fn history(
+    path: Option<&str>,
+    range: Option<(usize, usize)>,
+    limit: usize,
+    search: Option<&str>,
+) -> Result<Body> {
+    let count = limit.saturating_add(1).to_string();
+    let mut commits = match (path, range) {
+        (Some(path), Some((start, end))) => {
             let spec = format!("{start},{end}:{path}");
-            git(&[
+            let output = git(&[
                 "log",
                 "--no-color",
                 "--no-ext-diff",
@@ -116,31 +132,60 @@ fn history(path: &str, range: Option<(usize, usize)>, limit: usize) -> Result<Bo
                 "-L",
                 &spec,
             ])
-            .map_err(usage_error)?
+            .map_err(usage_error)?;
+            parse_line_log(&output)
         }
-        None => git(&[
-            "log",
-            "--no-color",
-            "--no-textconv",
-            "--date=short",
-            "--follow",
-            "--numstat",
-            FORMAT,
-            "-n",
-            &count,
-            "--",
-            path,
-        ])?,
+        _ => {
+            let mut args = vec![
+                "log",
+                "--no-color",
+                "--no-ext-diff",
+                "--no-textconv",
+                "--date=short",
+                "--numstat",
+                FORMAT,
+                "-n",
+                &count,
+            ];
+            if path.is_some() {
+                args.push("--follow");
+            }
+            if let Some(search) = search {
+                args.extend(["-S", search]);
+            }
+            args.push("--");
+            args.extend(path);
+            match git(&args) {
+                Ok(output) => parse_numstat_log(&output),
+                Err(_)
+                    if path.is_none()
+                        && git(&[
+                            "status",
+                            "--porcelain=v2",
+                            "--branch",
+                            "--untracked-files=no",
+                        ])
+                        .is_ok_and(|status| {
+                            status.lines().next() == Some("# branch.oid (initial)")
+                        }) =>
+                {
+                    Vec::new()
+                }
+                Err(error) => return Err(error),
+            }
+        }
     };
-    let mut commits = if range.is_some() {
-        parse_line_log(&output)
-    } else {
-        parse_numstat_log(&output)
-    };
-    if commits.is_empty() && range.is_none() && !Path::new(path).exists() {
-        return Err(input(format!(
-            "no such path in the working tree or history: {path}"
-        )));
+    if let Some(path) = path.filter(|path| commits.is_empty() && !Path::new(path).exists()) {
+        // A deleted file can have history even when no commit matches the pickaxe.
+        let exists = search.is_some()
+            && !git(&["log", "--follow", "--format=%h", "-n", "1", "--", path])?
+                .trim()
+                .is_empty();
+        if !exists {
+            return Err(input(format!(
+                "no such path in the working tree or history: {path}"
+            )));
+        }
     }
     let more = commits.len() > limit;
     commits.truncate(limit);
@@ -156,9 +201,10 @@ fn history(path: &str, range: Option<(usize, usize)>, limit: usize) -> Result<Bo
         )
         .expect("writing to a String cannot fail");
     }
-    let what = match range {
-        Some((start, end)) => format!("{path} lines {start}:{end}"),
-        None => path.to_owned(),
+    let what = match (path, range) {
+        (Some(path), Some((start, end))) => format!("{path} lines {start}:{end}"),
+        (Some(path), _) => path.to_owned(),
+        _ => "repository".into(),
     };
     if commits.is_empty() {
         return Ok(Body::text(format!("0 commits for {what}")));
@@ -170,7 +216,7 @@ fn history(path: &str, range: Option<(usize, usize)>, limit: usize) -> Result<Bo
             text,
             "
 … older commits: --limit {}",
-            limit * 2
+            limit.saturating_mul(2)
         )
         .expect("writing to a String cannot fail");
     }

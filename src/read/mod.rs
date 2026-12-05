@@ -2,7 +2,7 @@ use crate::{
     files::{load_text, with_decoded_text, Document},
     input,
     paging::{self, Body, Opts, Overview},
-    Result,
+    process, Result,
 };
 use regex::Regex;
 use std::{borrow::Cow, fmt::Write, path::Path};
@@ -246,11 +246,18 @@ fn line_range(range: &str) -> Result<(usize, usize)> {
     Ok((start, end))
 }
 
-fn read_range(path: &Path, range: &str, tag: bool) -> Result<String> {
+fn read_range(path: &Path, range: &str, tag: bool, snapshot: Option<&Document>) -> Result<String> {
     if tag {
-        let doc = Document::load(path)?;
+        let loaded;
+        let doc = match snapshot {
+            Some(doc) => doc,
+            None => {
+                loaded = Document::load(path)?;
+                &loaded
+            }
+        };
         let (start, end) = line_range(range)?;
-        let value = crate::files::line_tag(&doc, start, end).ok_or_else(|| {
+        let value = crate::files::line_tag(doc, start, end).ok_or_else(|| {
             input(format!(
                 "lines {start}:{end} outside the file's {} lines",
                 doc.text.lines().count()
@@ -259,7 +266,7 @@ fn read_range(path: &Path, range: &str, tag: bool) -> Result<String> {
         let output = numbered(doc.text.lines().take(end).skip(start - 1), start - 1);
         return Ok(format!("tag: {value}\n{output}"));
     }
-    with_decoded_text(path, |text| {
+    let select = |text: &str, normalized: bool| {
         let (start, end) = line_range(range)?;
         let lines = text.split_inclusive('\n').take(end).skip(start - 1);
         let lines = lines.map(|raw| {
@@ -269,21 +276,32 @@ fn read_range(path: &Path, range: &str, tag: bool) -> Result<String> {
             // Normalizing CRLF removes the first CR. str::lines removes a
             // remaining CR just before the same LF, as for a raw CRCRLF.
             let line = line.strip_suffix('\r').unwrap_or(line);
-            line.strip_suffix('\r').unwrap_or(line)
+            if normalized {
+                line
+            } else {
+                line.strip_suffix('\r').unwrap_or(line)
+            }
         });
         Ok(numbered(lines, start - 1))
-    })
+    };
+    match snapshot {
+        Some(doc) => select(&doc.text, true),
+        None => with_decoded_text(path, |text| select(text, false)),
+    }
 }
 
 const AROUND_MATCHES: usize = 5;
 
 /// The text around each occurrence of `needle`: for minified files, where one line holds
 /// the whole program and line ranges are useless.
-pub fn around(path: &Path, needle: &str, chars: usize) -> Result<String> {
+pub fn around(path: &Path, needle: &str, chars: usize, rev: Option<&str>) -> Result<String> {
     if needle.is_empty() {
         return Err(input("--around needs text to find"));
     }
-    let text = load_text(path)?;
+    let text = match rev {
+        Some(rev) => at_revision(path, rev)?.text,
+        None => load_text(path)?,
+    };
     let starts: Vec<usize> = text.match_indices(needle).map(|(at, _)| at).collect();
     if starts.is_empty() {
         return Err(input(format!("{needle:?} not found")));
@@ -322,6 +340,65 @@ pub fn around(path: &Path, needle: &str, chars: usize) -> Result<String> {
     Ok(parts.join("\n\n"))
 }
 
+fn at_revision(path: &Path, rev: &str) -> Result<Document> {
+    if rev.is_empty() || rev.starts_with('-') {
+        return Err(input("--rev expects a Git revision"));
+    }
+    let missing = || input(format!("{}: no file at revision {rev}", path.display()));
+    // Resolve colon-bearing selectors such as :/message before adding the path separator.
+    let resolved;
+    let tree = if rev.contains(':') {
+        resolved = process::git_exit(
+            &[
+                "rev-parse".into(),
+                "--verify".into(),
+                "--end-of-options".into(),
+                rev.into(),
+            ],
+            &[128],
+        )?;
+        if resolved.code != 0 {
+            return Err(missing());
+        }
+        resolved.text.trim()
+    } else {
+        rev
+    };
+    let file = if path.is_absolute() {
+        let root = process::git(&["rev-parse".into(), "--show-toplevel".into()])
+            .map_err(|_| input("--rev requires a Git working tree"))?;
+        let root = Path::new(root.text.trim_end_matches(['\r', '\n']));
+        let relative = path
+            .strip_prefix(root)
+            .map_err(|_| input(format!("{} is outside {}", path.display(), root.display())))?;
+        let mut parts = Vec::new();
+        for part in relative.components() {
+            match part {
+                std::path::Component::Normal(name) => parts.push(name.to_string_lossy()),
+                std::path::Component::ParentDir if parts.pop().is_none() => {
+                    return Err(input("file is outside the Git working tree"));
+                }
+                _ => {}
+            }
+        }
+        parts.join("/")
+    } else {
+        format!("./{}", path.to_string_lossy())
+    };
+    let file = if cfg!(windows) {
+        file.replace('\\', "/")
+    } else {
+        file
+    };
+    let spec = format!("{tree}:{file}");
+    let kind = process::git_exit(&["cat-file".into(), "-t".into(), spec.clone()], &[128])?;
+    if kind.text.trim() != "blob" {
+        return Err(missing());
+    }
+    let blob = process::git(&["show".into(), spec, "--".into()])?;
+    Document::from_bytes(path, blob.into_bytes())
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn read(
     path: &Path,
@@ -331,13 +408,14 @@ pub fn read(
     at: Option<usize>,
     outline: bool,
     pattern: Option<&str>,
+    rev: Option<&str>,
     opts: &Opts,
 ) -> Result<Body> {
     let filter = pattern
         .map(Regex::new)
         .transpose()
         .map_err(|e| input(format!("regex parse error: {e}")))?;
-    if path.is_dir() {
+    if rev.is_none() && path.is_dir() {
         if !outline {
             return Err(input(format!(
                 "{}: is a directory; use --outline to list its declarations",
@@ -346,10 +424,14 @@ pub fn read(
         }
         return outline_dir(path, filter.as_ref());
     }
+    let snapshot = rev.map(|rev| at_revision(path, rev)).transpose()?;
     if let Some(range) = range {
-        return read_range(path, range, tag).map(Body::text);
+        return read_range(path, range, tag, snapshot.as_ref()).map(Body::text);
     }
-    let text = load_text(path)?;
+    let text = match snapshot {
+        Some(doc) => doc.text,
+        None => load_text(path)?,
+    };
     let extension = path
         .extension()
         .map(|e| e.to_string_lossy().to_ascii_lowercase())

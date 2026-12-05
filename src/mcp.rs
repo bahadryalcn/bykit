@@ -287,6 +287,7 @@ impl Tool {
                     None,
                     outline,
                     None,
+                    None,
                     &Opts {
                         budget,
                         all: true,

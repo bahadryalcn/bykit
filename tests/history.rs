@@ -1,4 +1,4 @@
-//! `bykit history`: compact Git history and blame summaries in temporary repositories that
+//! Git history, blame, revision reads, and diffs in temporary repositories that
 //! ignore the user's and the system's git config and all `GIT_*` variables.
 use std::{
     fs,
@@ -24,7 +24,7 @@ impl Repo {
 
     fn new() -> Self {
         let repo = Self::folder();
-        repo.git(&["init", "-q"]);
+        repo.git(&["init", "-q", "-b", "main"]);
         for (key, value) in [
             ("user.name", "Test"),
             ("user.email", "test@example.invalid"),
@@ -269,4 +269,291 @@ fn untracked_file_has_no_commits() {
     let repo = sample();
     repo.write("new.txt", "x\n");
     assert_eq!(repo.ok(&["history", "new.txt"]), ["0 commits for new.txt"]);
+}
+
+#[test]
+fn read_at_revision_uses_the_requested_blob_for_every_view() {
+    let repo = Repo::new();
+    let old = "fn historical() {\r\n    println!(\"old\");\r\n}\r\n";
+    repo.write("src/old file.rs", old);
+    let tagged = repo.ok(&["read", "src/old file.rs", "--lines", "2:2", "--tag"]);
+    repo.commit("Add old file", "Ada", "2026-11-01");
+    repo.git(&["mv", "src/old file.rs", "src/live.rs"]);
+    repo.write("src/live.rs", "fn live() {}\n");
+    repo.commit("Replace old file", "Bo", "2026-11-02");
+
+    let line = repo.ok(&[
+        "read",
+        "src/old file.rs",
+        "--rev",
+        "HEAD~1",
+        "--lines",
+        "2:2",
+    ]);
+    assert_eq!(&line[..], &tagged[1..]);
+    assert_eq!(
+        repo.ok(&["read", "src/old file.rs", "--rev", ":/Add old file"]),
+        old.lines().collect::<Vec<_>>()
+    );
+    assert!(repo
+        .ok(&[
+            "read",
+            "src/old file.rs",
+            "--rev",
+            "HEAD~1",
+            "--around",
+            "println"
+        ])
+        .join("\n")
+        .contains("match 1/1 at line 2"));
+    assert_eq!(
+        repo.ok_in(
+            "src",
+            &[
+                "read",
+                "./old file.rs",
+                "--rev",
+                "HEAD~1",
+                "--lines",
+                "2:2",
+                "--tag"
+            ]
+        ),
+        tagged
+    );
+    assert_eq!(
+        repo.ok_in(
+            "src",
+            &[
+                "read",
+                "../src/old file.rs",
+                "--rev",
+                "HEAD~1",
+                "--symbol",
+                "historical"
+            ]
+        )
+        .len(),
+        3
+    );
+    let absolute = repo.path().join("src/old file.rs");
+    for path in [absolute.to_str().unwrap(), "src/old file.rs"] {
+        let lines = repo.ok(&["read", path, "--rev", "HEAD~1", "--outline"]);
+        assert!(lines.join("\n").contains("historical"), "{lines:?}");
+    }
+    #[cfg(windows)]
+    assert_eq!(
+        repo.ok(&[
+            "read",
+            "src\\old file.rs",
+            "--rev",
+            "HEAD~1",
+            "--lines",
+            "2:2"
+        ]),
+        line
+    );
+    for (file, rev) in [
+        ("src/live.rs", "missing-ref"),
+        ("missing.txt", "HEAD"),
+        ("src", "HEAD"),
+    ] {
+        let message = repo.usage(&["read", file, "--rev", rev]);
+        assert!(
+            message.contains("no file") && message.contains(rev),
+            "{message}"
+        );
+    }
+}
+
+#[test]
+fn read_at_revision_preserves_non_utf8_blob_bytes() {
+    let repo = Repo::new();
+    let bytes = [0xff, 0xfe, b'x', 0, b'\r', 0, b'\n', 0, b'y', 0];
+    fs::write(repo.path().join("utf16.txt"), bytes).unwrap();
+    repo.commit("Add UTF-16 file", "Ada", "2026-11-01");
+    let args = ["read", "utf16.txt", "--lines", "1:2", "--tag"];
+    let tagged = repo.ok(&args);
+    assert_eq!(
+        repo.ok(&[args.as_slice(), &["--rev", "HEAD"]].concat()),
+        tagged
+    );
+}
+
+#[test]
+fn diff_double_and_triple_dot_compare_the_right_trees() {
+    let repo = Repo::new();
+    repo.write("src/shared.txt", "base\n");
+    repo.commit("Base", "Ada", "2026-11-01");
+    repo.git(&["branch", "topic"]);
+    repo.write("main only.txt", "main\n");
+    repo.commit("Main", "Ada", "2026-11-02");
+    repo.git(&["switch", "topic"]);
+    repo.write("src/shared.txt", "base\ntopic\n");
+    repo.commit("Topic", "Bo", "2026-11-03");
+    repo.write("src/shared.txt", "uncommitted\n");
+    repo.write("untracked.txt", "untracked\n");
+
+    assert_eq!(
+        repo.ok(&["diff", "main..HEAD"]),
+        ["main only.txt  D  +0 -1", "src/shared.txt  M  +1 -0"],
+    );
+    assert_eq!(
+        repo.ok(&["diff", "main...HEAD"]),
+        ["src/shared.txt  M  +1 -0"]
+    );
+    assert_eq!(
+        repo.ok(&["diff", "main..HEAD", "src"]),
+        ["src/shared.txt  M  +1 -0"]
+    );
+    let patch = repo.ok_in("src", &["diff", "main..HEAD", "--file", "shared.txt"]);
+    assert_eq!(patch[0], "diff --git a/src/shared.txt b/src/shared.txt");
+    assert!(patch.iter().any(|line| line == "+topic"), "{patch:?}");
+    assert!(
+        patch.iter().all(|line| !line.contains("uncommitted")),
+        "{patch:?}"
+    );
+    assert_eq!(repo.ok(&["diff", "HEAD..HEAD"]), ["no changes"]);
+    for option in ["--base", "--staged", "--conflicts"] {
+        let mut args = vec!["diff", "main..HEAD", option];
+        if option == "--base" {
+            args.push("main");
+        }
+        assert!(repo
+            .usage(&args)
+            .contains("a diff range cannot be combined"));
+    }
+}
+
+#[test]
+fn committed_diff_and_pathless_history_share_paging() {
+    let repo = Repo::new();
+    repo.write("base.txt", "base\n");
+    repo.commit("Base", "Ada", "2026-11-01");
+    for index in 1..=8 {
+        repo.write(
+            &format!("long file for pagination number {index}.txt"),
+            "text\n",
+        );
+        repo.commit(
+            &format!("Commit with a long description {index}"),
+            "Ada",
+            "2026-11-02",
+        );
+    }
+    for (args, total) in [(&["diff", "HEAD~8..HEAD"][..], 8), (&["history"][..], 9)] {
+        let output = repo.bykit(
+            "",
+            &[&["--json", "--budget", "220", "--page", "2"][..], args].concat(),
+        );
+        assert!(output.status.success(), "{output:?}");
+        let result: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(result["page"], 2, "{result}");
+        assert_eq!(result["total"], total, "{result}");
+    }
+}
+
+#[test]
+fn diff_conflicts_reports_each_hunk_and_markerless_files() {
+    let repo = Repo::new();
+    repo.git(&["config", "merge.conflictstyle", "diff3"]);
+    repo.write(".gitattributes", "src/*.txt conflict-marker-size=10\n");
+    let content = |word: &str| {
+        (1..=30)
+            .map(|line| {
+                if matches!(line, 2 | 22) {
+                    format!("{word}\n")
+                } else {
+                    format!("line {line}\n")
+                }
+            })
+            .collect::<String>()
+    };
+    repo.write("src/with space.txt", &content("base"));
+    repo.write("markerless.txt", "base\n");
+    repo.commit("Base", "Ada", "2026-11-01");
+    assert_eq!(repo.ok(&["diff", "--conflicts"]), ["no conflicts"]);
+
+    repo.git(&["switch", "-c", "topic"]);
+    repo.write("src/with space.txt", &content("topic"));
+    repo.git(&["rm", "markerless.txt"]);
+    repo.commit("Topic", "Ada", "2026-11-02");
+    repo.git(&["switch", "main"]);
+    repo.write("src/with space.txt", &content("main"));
+    repo.write("markerless.txt", "main\n");
+    repo.commit("Main", "Bo", "2026-11-03");
+    let mut merge = Command::new("git");
+    repo.isolate(&mut merge);
+    let output = merge.args(["merge", "topic"]).output().unwrap();
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+
+    let hunks = "src/with space.txt  U  L2-L8, L28-L34";
+    let markerless = "markerless.txt  U  no conflict markers";
+    assert_eq!(
+        repo.ok_in("src", &["diff", "--conflicts"]),
+        [markerless, hunks]
+    );
+    assert_eq!(
+        repo.ok_in("src", &["diff", "--conflicts", "--file", "with space.txt"]),
+        [hunks]
+    );
+    repo.git(&["add", "src/with space.txt"]);
+    assert_eq!(repo.ok(&["diff", "--conflicts"]), [markerless]);
+}
+
+#[test]
+fn repo_wide_history_sums_all_files_even_from_a_subdirectory() {
+    let repo = sample();
+    repo.write("notes.txt", "one\ntwo\n");
+    repo.write("src/app.txt", "one\nTWO\nthree\nfour\n");
+    repo.commit("Update app and notes", "Ada", "2026-12-01");
+    let rows = repo.ok_in("src", &["history"]);
+    assert_eq!(rows.len(), 4, "{rows:?}");
+    assert_eq!(
+        rows[0],
+        format!(
+            "{} · 2026-12-01 · Ada · Update app and notes · +2/-1",
+            repo.short("HEAD")
+        )
+    );
+    repo.usage(&["history", "--blame"]);
+    repo.usage(&["history", "--lines", "1:2"]);
+    assert_eq!(Repo::new().ok(&["history"]), ["0 commits for repository"]);
+}
+
+#[test]
+fn history_pickaxe_tracks_literal_count_changes_and_path_filters() {
+    let repo = Repo::new();
+    repo.write("src/app.txt", "keep\n--literal.*\n");
+    repo.commit("Add literal", "Ada", "2026-11-01");
+    repo.write("src/app.txt", "change surrounding text\n--literal.*\n");
+    repo.write("notes.txt", "--literal.*\n");
+    repo.commit("Add literal to notes", "Ada", "2026-11-02");
+    repo.write("src/app.txt", "change surrounding text\n");
+    repo.commit("Remove literal from app", "Ada", "2026-11-03");
+    repo.git(&["rm", "src/app.txt"]);
+    repo.commit("Delete app", "Ada", "2026-11-04");
+    let rows = repo.ok(&["history", "-S", "--literal.*"]);
+    assert_eq!(rows.len(), 3, "{rows:?}");
+    assert!(
+        rows[0].contains("Remove literal from app · +0/-1"),
+        "{rows:?}"
+    );
+    assert!(rows[1].contains("Add literal to notes"), "{rows:?}");
+    assert!(rows[2].contains("Add literal"), "{rows:?}");
+    assert_eq!(
+        repo.ok(&["history", "src/app.txt", "--search", "--literal.*"]),
+        [rows[0].as_str(), rows[2].as_str()]
+    );
+    assert_eq!(
+        repo.ok(&["history", "src/app.txt", "-S", "absent"]),
+        ["0 commits for src/app.txt"]
+    );
+    assert!(repo
+        .usage(&["history", "missing.txt", "-S", "absent"])
+        .contains("no such path"));
+    let renamed = sample();
+    let rows = renamed.ok(&["history", "src/app.txt", "-S", "one"]);
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert!(rows[0].contains("Add app"), "{rows:?}");
 }

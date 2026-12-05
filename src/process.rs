@@ -38,6 +38,13 @@ pub struct Captured {
     pub text: String,
     /// The exit code: 0, or one that the caller allowed (see `git_exit`).
     pub code: i32,
+    invalid_utf8: Option<Vec<u8>>,
+}
+
+impl Captured {
+    pub fn into_bytes(self) -> Vec<u8> {
+        self.invalid_utf8.unwrap_or_else(|| self.text.into_bytes())
+    }
 }
 
 /// The child's exit status or bykit's deadline result.
@@ -368,7 +375,6 @@ fn output_with(
     log.seek(SeekFrom::Start(0))?;
     let mut bytes = Vec::new();
     log.read_to_end(&mut bytes)?;
-    let text = String::from_utf8_lossy(&bytes).into_owned();
     if code != 0 && !accept.contains(&code) {
         errors.seek(SeekFrom::Start(0))?;
         let mut bytes = Vec::new();
@@ -379,7 +385,18 @@ fn output_with(
             String::from_utf8_lossy(&bytes)
         )));
     }
-    Ok(Captured { text, code })
+    let (text, invalid_utf8) = match String::from_utf8(bytes) {
+        Ok(text) => (text, None),
+        Err(error) => {
+            let bytes = error.into_bytes();
+            (String::from_utf8_lossy(&bytes).into_owned(), Some(bytes))
+        }
+    };
+    Ok(Captured {
+        text,
+        code,
+        invalid_utf8,
+    })
 }
 
 /// The directory `name` for files that bykit keeps. It may not exist yet.

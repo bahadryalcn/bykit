@@ -20,6 +20,13 @@ Start with the failed test and a path to its full log. Read one function, patch 
 
 Try a test command you already use. If the summary needs more context, use the printed `log:` path with `bykit find` or `bykit read --lines`. Use `bykit log LOG` to list diagnostic line numbers in a saved log. A running app can be inspected in a named browser session. Replace `@e1` with the button reference from your snapshot.
 
+### Review Git changes and history
+
+- `bykit read src/main.rs --rev HEAD~1 --lines 1:40` reads lines from the committed file. Use `--outline` or `--symbol NAME` to navigate that revision.
+- `bykit diff main..HEAD` summarizes changes between two commits. `bykit diff main...HEAD --file src/main.rs` shows the patch from the merge base to `HEAD`.
+- `bykit diff --conflicts` lists unmerged files and the inclusive line ranges of their conflict markers. It also lists unmerged files without markers.
+- `bykit history` shows recent repository commits with total lines added and removed. `bykit history -S 'registerRoutes'` finds commits that changed the number of occurrences of that text. Supply a file path to narrow the search.
+
 ```sh
 bykit run -- npm test
 bykit wait 5173

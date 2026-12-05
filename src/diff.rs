@@ -1,4 +1,9 @@
-use crate::{files::display, input, process, Error, Result};
+use crate::{
+    files::{display, load_text},
+    input,
+    paging::Body,
+    process, Error, Result,
+};
 use std::{
     collections::{BTreeMap, BTreeSet},
     io::Read,
@@ -806,29 +811,27 @@ fn base_list(paths: &[PathBuf], rev: &str, staged: bool) -> Result<String> {
     let (status, changes) = std::thread::scope(|s| {
         let status = s.spawn(|| git(status_command(), paths));
         let changes = merge_base(rev).and_then(|base| {
-            let mut args: Vec<String> = [
-                "diff",
-                "--no-ext-diff",
-                "--no-textconv",
-                "--raw",
-                "--numstat",
-                "--no-relative",
-                "-z",
-                "--find-renames",
-            ]
-            .iter()
-            .map(|arg| String::from(*arg))
-            .collect();
-            if staged {
-                args.push("--cached".into());
-            }
-            args.push(base.id.clone());
+            let args = summary_args(staged, &base.id);
             Ok((git(args, paths)?, base))
         });
         (status.join().expect("git thread panicked"), changes)
     });
     let (changes, base) = changes?;
     let status = status?;
+    let (untracked, conflicts) = untracked_and_conflicts(&status);
+    let mut rows = summary_rows(&changes, &conflicts);
+    rows.insert(0, format!("base: {}", base.describe()));
+    rows.push(format!("untracked: {untracked}"));
+    Ok(rows.join("\n"))
+}
+
+fn summary_args(staged: bool, rev: &str) -> Vec<String> {
+    let mut args = patch_args(staged, None);
+    args.extend(["--raw", "--numstat", "-z", rev]);
+    args.into_iter().map(String::from).collect()
+}
+
+fn summary_rows(changes: &str, conflicts: &BTreeSet<&str>) -> Vec<String> {
     // `--raw` records come first: `:modes ids STATUS`, a NUL, the path (an old and a new one
     // for a rename), a NUL. Then the `--numstat` records: `add TAB remove TAB path`, or with
     // an empty path, the old and the new one in the next two fields.
@@ -861,7 +864,6 @@ fn base_list(paths: &[PathBuf], rev: &str, staged: bool) -> Result<String> {
     }
     // The diff against a commit does not show conflicts, and it leaves out a file that is
     // the same as in that commit.
-    let (untracked, conflicts) = untracked_and_conflicts(&status);
     let missing: Vec<(char, Option<&str>, &str)> = conflicts
         .iter()
         .filter(|path| !listed.iter().any(|(_, _, listed)| listed == *path))
@@ -882,9 +884,147 @@ fn base_list(paths: &[PathBuf], rev: &str, staged: bool) -> Result<String> {
     rows.sort();
     // Against the index, git may name a conflicted path once for each of its stages.
     rows.dedup();
-    rows.insert(0, format!("base: {}", base.describe()));
-    rows.push(format!("untracked: {untracked}"));
-    Ok(rows.join("\n"))
+    rows
+}
+
+/// Keep the existing positional path filters. Only the first argument can name a range.
+pub fn split_range(paths: &[PathBuf]) -> (Option<&str>, &[PathBuf]) {
+    if let Some((first, rest)) = paths.split_first() {
+        if let Some(range) = first.to_str().filter(|arg| {
+            arg.contains("..")
+                && !["./", "../", ".\\", "..\\"]
+                    .iter()
+                    .any(|prefix| arg.starts_with(prefix))
+                && !first.is_absolute()
+                && !first.exists()
+        }) {
+            return (Some(range), rest);
+        }
+    }
+    (None, paths)
+}
+
+pub fn range(range: &str, paths: &[PathBuf], file: Option<&Path>) -> Result<Body> {
+    if range.starts_with('-') {
+        return Err(input("a diff range cannot start with '-'"));
+    }
+    if let Some(file) = file {
+        let args = patch_args(false, Some(range));
+        let here = format!(":(literal){}", file.to_string_lossy());
+        let mut text = git_one(&args, &here)?;
+        if text.is_empty() {
+            if let Some(top) = from_root(file) {
+                text = git_one(&args, &format!(":(top,literal){top}"))?;
+            }
+        }
+        return Ok(Body::text(if text.is_empty() {
+            NO_CHANGES.into()
+        } else {
+            text
+        }));
+    }
+    let changes = git(summary_args(false, range), paths)?;
+    let rows = summary_rows(&changes, &BTreeSet::new());
+    Ok(list_body(rows, "changed files", NO_CHANGES))
+}
+
+pub fn conflicts(paths: &[PathBuf], file: Option<&Path>) -> Result<Body> {
+    let args = [
+        "diff",
+        "--no-relative",
+        "--name-only",
+        "--diff-filter=U",
+        "-z",
+    ];
+    let names = if let Some(file) = file {
+        git_one(&args, &format!(":(literal){}", file.to_string_lossy()))?
+    } else {
+        git(args.into_iter().map(String::from).collect(), paths)?
+    };
+    if names.is_empty() {
+        return Ok(list_body(Vec::new(), "conflicted files", "no conflicts"));
+    }
+    let root = git_plain(&["rev-parse", "--show-toplevel"])?;
+    let root = Path::new(root.trim_end_matches(['\r', '\n']));
+    let rows = names
+        .split_terminator('\0')
+        .map(|name| {
+            let path = root.join(name);
+            let ranges = std::fs::symlink_metadata(&path)
+                .ok()
+                .filter(|meta| meta.is_file())
+                .and_then(|_| load_text(&path).ok())
+                .map_or_else(Vec::new, |text| marker_ranges(&text));
+            let locations = if ranges.is_empty() {
+                "no conflict markers".into()
+            } else {
+                ranges
+                    .iter()
+                    .map(|(start, end)| format!("L{start}-L{end}"))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            };
+            let name = if name.chars().any(char::is_control) {
+                format!("{name:?}")
+            } else {
+                name.into()
+            };
+            format!("{name}  U  {locations}")
+        })
+        .collect();
+    Ok(list_body(rows, "conflicted files", "no conflicts"))
+}
+
+fn list_body(rows: Vec<String>, label: &str, empty: &str) -> Body {
+    let count = rows.len();
+    let text = if rows.is_empty() {
+        empty.into()
+    } else {
+        rows.join("\n")
+    };
+    Body {
+        text,
+        summary: Some(format!("{count} {label}")),
+        total: Some(count),
+        ..Default::default()
+    }
+}
+
+fn marker_ranges(text: &str) -> Vec<(usize, usize)> {
+    let mut open = Vec::new();
+    let mut ranges = Vec::new();
+    for (index, line) in text.lines().enumerate() {
+        let line_no = index + 1;
+        let Some(marker @ (b'<' | b'=' | b'>')) = line.bytes().next() else {
+            continue;
+        };
+        let size = line.bytes().take_while(|&byte| byte == marker).count();
+        if size < 7 {
+            continue;
+        }
+        let rest = &line[size..];
+        match marker {
+            b'<' if rest.is_empty() || rest.starts_with(' ') => open.push((line_no, size, false)),
+            b'=' if rest.is_empty() => {
+                if let Some((_, _, separated)) =
+                    open.last_mut().filter(|(_, width, _)| *width == size)
+                {
+                    *separated = true;
+                }
+            }
+            b'>' if (rest.is_empty() || rest.starts_with(' '))
+                && open.last().is_some_and(|(_, width, _)| *width == size) =>
+            {
+                let (start, _, separated) = open.pop().expect("matching opening marker");
+                if separated {
+                    ranges.push((start, line_no));
+                }
+            }
+            _ => {}
+        }
+    }
+    ranges.sort_unstable();
+    ranges
 }
 
 /// `base` is the REV of `--base`: what changed since its merge base with HEAD, up to the

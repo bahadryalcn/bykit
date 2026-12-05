@@ -211,19 +211,7 @@ enum Command {
     /// Serve read-only Bykit tools over MCP stdio
     Mcp,
     /// Summarize Git changes or show one unified diff
-    Diff {
-        /// Only these paths
-        paths: Vec<PathBuf>,
-        /// Show the whole diff of this file
-        #[arg(long)]
-        file: Option<PathBuf>,
-        /// Compare the index with HEAD
-        #[arg(long)]
-        staged: bool,
-        /// Changes since the merge base of REV and HEAD, up to the working tree (with --staged: up to the index)
-        #[arg(long, value_name = "REV")]
-        base: Option<String>,
-    },
+    Diff(DiffArgs),
     /// Query or edit structured data
     #[command(
         after_help = "Examples:\n  bykit json package.json scripts\n  bykit json en.json --missing-in de.json\n  bykit json src/locales --has \"Save\" --has \"Copy link\"   # which locale files hold each key\n  bykit json en.json --delete 'Copy link' --delete 'A whole sentence.'   # a root key as it is\n  bykit json de.json --set '{\"Copy\": \"Kopieren\", \"Save\": \"Speichern\"}'
@@ -413,8 +401,10 @@ Only http:// to 127.0.0.1, localhost or [::1] (any other host exits 2), so no se
         #[arg(default_value = ".")]
         root: PathBuf,
     },
-    /// Compact Git history of a file or line range, or a grouped blame summary
+    /// Compact Git history of a repository, file or line range, or grouped blame
     #[command(after_help = "Examples:
+  bykit history                               # latest repository commits
+  bykit history -S registerRoutes             # commits that added or removed this text
   bykit history src/main.rs                   # latest commits, renames followed
   bykit history src/main.rs --lines 40:90     # commits that touched these lines
   bykit history src/main.rs --blame --lines 40:90
@@ -422,19 +412,7 @@ Only http:// to 127.0.0.1, localhost or [::1] (any other host exits 2), so no se
 
 History rows: hash · date · author · subject · +added/-removed (in the range with --lines).
 Blame rows: L10-L24  hash  date  author  subject, one per run of lines from one commit.")]
-    History {
-        /// File to summarize
-        path: PathBuf,
-        /// Only lines A:B (1-based, inclusive)
-        #[arg(long, value_name = "A:B")]
-        lines: Option<String>,
-        /// Most commits to list (history only)
-        #[arg(long, value_name = "N", default_value_t = history::DEFAULT_LIMIT)]
-        limit: usize,
-        /// Group the current lines by the commit that last changed them
-        #[arg(long)]
-        blame: bool,
-    },
+    History(HistoryArgs),
     /// Locate diagnostics in saved log files
     Log {
         /// Explicit log files or directories containing .log files
@@ -531,6 +509,43 @@ directories down. Dense directories show counts instead of file names.
 }
 // Derive the larger argument groups separately to limit Clap's debug stack frames.
 #[derive(Args)]
+struct DiffArgs {
+    /// Optional commit range (A..B or A...B), followed by any paths to filter
+    #[arg(value_name = "RANGE|PATH")]
+    paths: Vec<PathBuf>,
+    /// Show the whole diff of this file, or list only its conflicts
+    #[arg(long)]
+    file: Option<PathBuf>,
+    /// Compare the index with HEAD
+    #[arg(long, conflicts_with = "conflicts")]
+    staged: bool,
+    /// Changes since the merge base of REV and HEAD, up to the working tree (with --staged: up to the index)
+    #[arg(long, value_name = "REV", conflicts_with = "conflicts")]
+    base: Option<String>,
+    /// List unmerged files and conflict marker line ranges
+    #[arg(long)]
+    conflicts: bool,
+}
+
+#[derive(Args)]
+struct HistoryArgs {
+    /// Limit history to a file
+    path: Option<PathBuf>,
+    /// Only lines A:B (1-based, inclusive)
+    #[arg(long, value_name = "A:B", requires = "path")]
+    lines: Option<String>,
+    /// Most commits to list (history only)
+    #[arg(long, value_name = "N", default_value_t = history::DEFAULT_LIMIT)]
+    limit: usize,
+    /// Group the current lines by the commit that last changed them
+    #[arg(long, requires = "path")]
+    blame: bool,
+    /// Find commits that changed the number of occurrences of literal text
+    #[arg(short = 'S', long, value_name = "TEXT", conflicts_with_all = ["lines", "blame"], allow_hyphen_values = true)]
+    search: Option<String>,
+}
+
+#[derive(Args)]
 struct JsonArgs {
     /// JSON, JSONC, YAML or TOML file
     file: PathBuf,
@@ -599,6 +614,9 @@ struct ReadArgs {
     /// needs a range, --lines or --outline
     #[arg(required = true, value_name = "FILE[:A-B]")]
     paths: Vec<PathBuf>,
+    /// Read the file at a Git revision
+    #[arg(long, value_name = "REV")]
+    rev: Option<String>,
     /// Only lines A:B (1-based, inclusive)
     #[arg(long, value_name = "A:B", conflicts_with_all = ["symbol", "at", "outline"])]
     lines: Option<String>,
@@ -856,7 +874,7 @@ impl Command {
     fn name(&self) -> &'static str {
         match self {
             Self::Batch { .. } => "batch",
-            Self::Diff { .. } => "diff",
+            Self::Diff(_) => "diff",
             Self::Json(_) => "json",
             Self::Page(_) => "page",
             Self::SessionWatch { .. } => "session-watch",
@@ -875,7 +893,7 @@ impl Command {
             Self::Refs { .. } => "refs",
             Self::Deps { .. } => "deps",
             Self::Log { .. } => "log",
-            Self::History { .. } => "history",
+            Self::History(_) => "history",
             Self::Read(_) => "read",
             Self::Init { .. } => "init",
             Self::Hook { .. } => "hook",
@@ -950,12 +968,26 @@ fn run(
     match &cli.command {
         Command::Batch { .. } => unreachable!("batch writes its own result format"),
         Command::Mcp => unreachable!("MCP is handled before CLI rendering"),
-        Command::Diff {
+        Command::Diff(DiffArgs {
             paths,
             file,
             staged,
             base,
-        } => diff::run(paths, file.as_deref(), *staged, base.as_deref()).map(|text| {
+            conflicts,
+        }) => {
+            let (range, paths) = diff::split_range(paths);
+            if let Some(range) = range {
+                if *staged || base.is_some() || *conflicts {
+                    return Err(input(
+                        "a diff range cannot be combined with --staged, --base or --conflicts",
+                    ));
+                }
+                return diff::range(range, paths, file.as_deref());
+            }
+            if *conflicts {
+                return diff::conflicts(paths, file.as_deref());
+            }
+            let text = diff::run(paths, file.as_deref(), *staged, base.as_deref())?;
             // The last row is `untracked: N`; with `--base` the first names the merge base.
             let changed = text
                 .lines()
@@ -965,8 +997,8 @@ fn run(
             if file.is_none() {
                 body.summary = Some(format!("{changed} changed files"));
             }
-            body
-        }),
+            Ok(body)
+        }
         Command::Json(JsonArgs { file, has, .. }) if !has.is_empty() => {
             data::has(file, has).map(Body::text)
         }
@@ -1275,12 +1307,19 @@ fn run(
         }
         Command::Refs { name, paths, glob } => refs::run(name, paths, glob),
         Command::Deps { file, root } => deps::run(file, root),
-        Command::History {
+        Command::History(HistoryArgs {
             path,
             lines,
             limit,
             blame,
-        } => history::run(path, lines.as_deref(), *limit, *blame),
+            search,
+        }) => history::run(
+            path.as_deref(),
+            lines.as_deref(),
+            *limit,
+            *blame,
+            search.as_deref(),
+        ),
         Command::Log { paths, r#match } => {
             process::log_evidence(paths, r#match.as_deref(), cli.all)
         }
@@ -1391,6 +1430,7 @@ fn run(
 fn read_command(args: &ReadArgs, opts: &Opts) -> Result<Body> {
     let ReadArgs {
         paths,
+        rev,
         lines,
         tag,
         symbol,
@@ -1423,7 +1463,7 @@ fn read_command(args: &ReadArgs, opts: &Opts) -> Result<Body> {
     }
     if let [(path, range)] = specs.as_slice() {
         if let Some(needle) = around {
-            return read::around(path, needle, *chars).map(Body::text);
+            return read::around(path, needle, *chars, rev.as_deref()).map(Body::text);
         }
         return read::read(
             path,
@@ -1433,10 +1473,12 @@ fn read_command(args: &ReadArgs, opts: &Opts) -> Result<Body> {
             *at,
             *outline,
             pattern.as_deref(),
+            rev.as_deref(),
             opts,
         );
     }
     let single_only = [
+        (rev.is_some(), "--rev"),
         (symbol.is_some(), "--symbol"),
         (at.is_some(), "--at"),
         (around.is_some(), "--around"),
@@ -1579,7 +1621,7 @@ fn main() {
                     ..
                 }) => Body::text("0 missing"),
                 Command::Json(JsonArgs { keys: true, .. }) => Body::text("0 keys"),
-                Command::Diff { .. } => Body::text("no changes"),
+                Command::Diff(_) => Body::text("no changes"),
                 Command::Edit { .. } => Body::text("0 files"),
                 Command::Read(ReadArgs { outline: true, .. }) => Body::text("0 declarations"),
                 Command::Read(_) => Body::text("0 lines"),
