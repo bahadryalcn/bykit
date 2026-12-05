@@ -161,6 +161,33 @@ pub fn walk_and_skip(paths: &[PathBuf]) -> Result<(Vec<PathBuf>, Skipped)> {
     Ok((files, skipped.into_inner().unwrap()))
 }
 
+/// A walk worker batches accepted paths before inserting them into the shared set.
+struct WalkPaths<'a> {
+    shared: &'a Mutex<BTreeSet<PathBuf>>,
+    local: Vec<PathBuf>,
+}
+
+impl WalkPaths<'_> {
+    fn push(&mut self, path: PathBuf) {
+        self.local.push(path);
+        if self.local.len() == 256 {
+            self.flush();
+        }
+    }
+
+    fn flush(&mut self) {
+        if !self.local.is_empty() {
+            self.shared.lock().unwrap().extend(self.local.drain(..));
+        }
+    }
+}
+
+impl Drop for WalkPaths<'_> {
+    fn drop(&mut self) {
+        self.flush();
+    }
+}
+
 /// Like `walk`, but with `skipped` it goes on after a path it cannot read or a broken ignore
 /// rule above a root, and adds it there. A broken rule at or below a root never stops it and
 /// is added to `below`. The other rules still apply.
@@ -185,8 +212,8 @@ fn walk_or_skip(
     let mut includes = GlobSetBuilder::new();
     let mut roots = Vec::new();
     for path in paths {
-        if path.exists() {
-            roots.push(path.clone());
+        if let Ok(metadata) = path.metadata() {
+            roots.push((path.clone(), metadata.is_dir()));
         } else if !is_missing(path) {
             includes.add(
                 Glob::new(&path.to_string_lossy().replace('\\', "/"))
@@ -200,7 +227,7 @@ fn walk_or_skip(
     }
     let includes = includes.build().map_err(|e| input(e.to_string()))?;
     if roots.is_empty() || !includes.is_empty() {
-        roots.push(PathBuf::from("."));
+        roots.push((PathBuf::from("."), true));
     }
     let mut type_builder = TypesBuilder::new();
     type_builder.add_defaults();
@@ -210,7 +237,7 @@ fn walk_or_skip(
     let selected = type_builder.build().map_err(|e| input(e.to_string()))?;
     let found = Mutex::new(BTreeSet::new());
     let error = Mutex::new(None);
-    for root in roots {
+    for (root, directory) in roots {
         let mut builder = WalkBuilder::new(root);
         // Dot directories such as .agents, .github and .claude hold real project files;
         // only the Git directory itself is skipped. .gitignore still applies.
@@ -219,51 +246,59 @@ fn walk_or_skip(
             .require_git(false)
             .hidden(false)
             .filter_entry(|entry| entry.file_name() != ".git");
-        builder.threads(8).build_parallel().run(|| {
-            Box::new(|entry| {
-                let entry = match entry {
-                    Ok(entry) => entry,
-                    Err(e) => {
-                        if skipped.is_some_and(|skipped| skipped.lock().unwrap().add(&e)) {
-                            return WalkState::Continue;
-                        }
-                        *error.lock().unwrap() = Some(failed(e.to_string()));
-                        return WalkState::Quit;
-                    }
+        builder
+            .threads(if directory { 8 } else { 1 })
+            .build_parallel()
+            .run(|| {
+                let mut found = WalkPaths {
+                    shared: &found,
+                    local: Vec::new(),
                 };
-                if let (Some(below), Some(e)) = (below, entry.error()) {
-                    below.lock().unwrap().add_rules(entry.path(), e);
-                }
-                if !entry.file_type().is_some_and(|t| t.is_file()) {
-                    return WalkState::Continue;
-                }
-                let path = entry.path();
-                let relative = path.strip_prefix(".").unwrap_or(path);
-                if excluded.is_match(relative)
-                    || relative
-                        .file_name()
-                        .is_some_and(|n| excluded.is_match(Path::new(n)))
-                {
-                    return WalkState::Continue;
-                }
-                if !filters.is_empty()
-                    && !filters.is_match(relative)
-                    && !relative
-                        .file_name()
-                        .is_some_and(|n| filters.is_match(Path::new(n)))
-                {
-                    return WalkState::Continue;
-                }
-                if !includes.is_empty()
-                    && !includes.is_match(relative)
-                    && !paths.iter().any(|p| p.exists() && path.starts_with(p))
-                {
-                    return WalkState::Continue;
-                }
-                found.lock().unwrap().insert(relative.to_path_buf());
-                WalkState::Continue
-            })
-        });
+                let (error, excluded, filters, includes) = (&error, &excluded, &filters, &includes);
+                Box::new(move |entry| {
+                    let entry = match entry {
+                        Ok(entry) => entry,
+                        Err(e) => {
+                            if skipped.is_some_and(|skipped| skipped.lock().unwrap().add(&e)) {
+                                return WalkState::Continue;
+                            }
+                            *error.lock().unwrap() = Some(failed(e.to_string()));
+                            return WalkState::Quit;
+                        }
+                    };
+                    if let (Some(below), Some(e)) = (below, entry.error()) {
+                        below.lock().unwrap().add_rules(entry.path(), e);
+                    }
+                    if !entry.file_type().is_some_and(|t| t.is_file()) {
+                        return WalkState::Continue;
+                    }
+                    let path = entry.path();
+                    let relative = path.strip_prefix(".").unwrap_or(path);
+                    if excluded.is_match(relative)
+                        || relative
+                            .file_name()
+                            .is_some_and(|n| excluded.is_match(Path::new(n)))
+                    {
+                        return WalkState::Continue;
+                    }
+                    if !filters.is_empty()
+                        && !filters.is_match(relative)
+                        && !relative
+                            .file_name()
+                            .is_some_and(|n| filters.is_match(Path::new(n)))
+                    {
+                        return WalkState::Continue;
+                    }
+                    if !includes.is_empty()
+                        && !includes.is_match(relative)
+                        && !paths.iter().any(|p| p.exists() && path.starts_with(p))
+                    {
+                        return WalkState::Continue;
+                    }
+                    found.push(relative.to_path_buf());
+                    WalkState::Continue
+                })
+            });
     }
     if let Some(error) = error.into_inner().unwrap() {
         return Err(error);
@@ -278,7 +313,7 @@ struct Hit {
 }
 
 // Directory buckets one level below the longest common directory of all matching files.
-fn most(files: &[(String, usize)]) -> Option<String> {
+fn most(files: &[(&str, usize)]) -> Option<String> {
     let dirs: Vec<Vec<&str>> = files
         .iter()
         .map(|(path, _)| {
@@ -951,28 +986,33 @@ impl Sink for Lines<'_> {
             self.nearby(number, line);
             return Ok(true);
         }
+        self.matches += 1;
+        if self.query.count || self.query.files {
+            // Only strict callers require valid text when it won't be displayed.
+            if self.query.strict {
+                std::str::from_utf8(line).map_err(std::io::Error::other)?;
+            }
+            return Ok(!self.query.files);
+        }
         let text = match std::str::from_utf8(line) {
             Ok(text) => Cow::Borrowed(text),
             Err(e) if self.query.strict => return Err(std::io::Error::other(e)),
             Err(_) => String::from_utf8_lossy(line),
         };
-        self.matches += 1;
-        if !self.query.count && !self.query.files {
-            for (near, line) in std::mem::take(&mut self.before) {
-                if near + self.query.before as u64 >= number {
-                    self.show(near, '-', &String::from_utf8_lossy(&line), (0, 0));
-                }
+        for (near, line) in std::mem::take(&mut self.before) {
+            if near + self.query.before as u64 >= number {
+                self.show(near, '-', &String::from_utf8_lossy(&line), (0, 0));
             }
-            // Only a long line has a window to place.
-            let at = if line.len() > self.query.chars {
-                self.locate(line)
-            } else {
-                (0, 0)
-            };
-            self.show(number, ':', &text, at);
-            self.last_match = number;
         }
-        Ok(!self.query.files)
+        // Only a long line has a window to place.
+        let at = if line.len() > self.query.chars {
+            self.locate(line)
+        } else {
+            (0, 0)
+        };
+        self.show(number, ':', &text, at);
+        self.last_match = number;
+        Ok(true)
     }
 
     fn context(&mut self, _: &Searcher, line: &SinkContext<'_>) -> std::io::Result<bool> {
@@ -1121,8 +1161,11 @@ pub fn search(query: &Query) -> Result<Body> {
         .clamp(1, 16)
         .min(chunks.len().max(1));
     let work = || {
+        // Each worker gets its own regex search cache.
+        let matcher = matcher.clone();
+        let exact = exact.clone();
         let mut searcher = SearcherBuilder::new()
-            .line_number(true)
+            .line_number(!files && !count)
             .before_context(before)
             .after_context(after)
             .binary_detection(BinaryDetection::quit(0))
@@ -1190,11 +1233,21 @@ pub fn search(query: &Query) -> Result<Body> {
     for (_, result) in results {
         hits.extend(result?);
     }
-    let matched: Vec<(String, usize)> = hits
-        .iter()
-        .map(|h| (h.path.clone(), if files { 1 } else { h.matches }))
-        .collect();
-    let total: usize = matched.iter().map(|m| m.1).sum();
+    let matched_files = hits.len();
+    let total = if files {
+        matched_files
+    } else {
+        hits.iter().map(|hit| hit.matches).sum()
+    };
+    let extra = if deadline.is_some() {
+        let matched: Vec<_> = hits
+            .iter()
+            .map(|hit| (hit.path.as_str(), if files { 1 } else { hit.matches }))
+            .collect();
+        most(&matched)
+    } else {
+        None
+    };
     let mut text = Vec::new();
     for hit in hits {
         if count {
@@ -1205,9 +1258,9 @@ pub fn search(query: &Query) -> Result<Body> {
         }
     }
     let summary = if files {
-        format!("{} files", matched.len())
+        format!("{matched_files} files")
     } else {
-        format!("{total} matches in {} files", matched.len())
+        format!("{total} matches in {matched_files} files")
     };
     if clipped.into_inner() {
         text.push(format!(
@@ -1232,14 +1285,14 @@ pub fn search(query: &Query) -> Result<Body> {
         text.insert(0, format!("{note}{place}"));
         partial.push(note);
     }
-    if matched.is_empty() && !partial.is_empty() && !strict {
+    if matched_files == 0 && !partial.is_empty() && !strict {
         // With text of its own, the result keeps what `partial` says.
         text.push("no matches".into());
     }
     Ok(Body {
         text: text.join("\n"),
         summary: Some(summary),
-        extra: most(&matched),
+        extra,
         total: Some(total),
         partial: (!partial.is_empty()).then(|| partial.join(" · ")),
         overview: None,
