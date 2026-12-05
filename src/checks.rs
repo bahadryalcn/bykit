@@ -183,6 +183,148 @@ pub fn run(
     }
 }
 
+/// What `check --changed` runs and leaves out.
+#[derive(Debug, Default, PartialEq)]
+pub struct Selection {
+    /// Checks to run, in order.
+    pub run: Vec<String>,
+    /// Checks left out, each with the reason.
+    pub skipped: Vec<(String, &'static str)>,
+    /// Number of changed files found.
+    pub changed: usize,
+}
+
+impl Selection {
+    /// The lines printed above the results of the checks that run.
+    pub fn header(&self) -> String {
+        let mut text = format!(
+            "changed: {} file{}\n",
+            self.changed,
+            if self.changed == 1 { "" } else { "s" }
+        );
+        for (name, why) in &self.skipped {
+            text.push_str(&format!("{name}: skipped ({why})\n"));
+        }
+        if self.run.is_empty() {
+            text.push_str("checks: none to run\n");
+        }
+        text
+    }
+}
+
+const UNCHANGED: &str = "no changed file matches its paths";
+const NO_PATHS: &str = "no paths set";
+
+/// `check --changed`: the given checks, or all configured ones, that `paths` ties to a changed
+/// file. When none of them sets `paths`, all of them run.
+pub fn select_changed(config: &Config, names: &[String]) -> Result<Selection> {
+    if config.checks.is_empty() {
+        return Err(input(
+            "check --changed: no checks are configured (`checks` in bykit.json)",
+        ));
+    }
+    let candidates: Vec<String> = if names.is_empty() {
+        config.checks.keys().cloned().collect()
+    } else {
+        for name in names {
+            config.check(name)?;
+        }
+        names.to_vec()
+    };
+    let entry = |name: &str| &config.checks[name];
+    let root = match &config.project_dir {
+        Some(dir) => dir.clone(),
+        None => std::env::current_dir()?,
+    };
+    let changed = changed_files(&root)?;
+    let mut selection = Selection {
+        changed: changed.len(),
+        ..Selection::default()
+    };
+    if candidates.iter().all(|name| entry(name).paths.is_empty()) {
+        selection.run = candidates;
+        return Ok(selection);
+    }
+    for name in candidates {
+        let paths = &entry(&name).paths;
+        if paths.is_empty() {
+            selection.skipped.push((name, NO_PATHS));
+            continue;
+        }
+        let set = glob_set(&name, paths)?;
+        if changed.iter().any(|file| set.is_match(file)) {
+            selection.run.push(name);
+        } else {
+            selection.skipped.push((name, UNCHANGED));
+        }
+    }
+    Ok(selection)
+}
+
+/// The patterns of one check. `src` and `src/` also match everything below `src`; a pattern
+/// without `/` matches in any directory, like in .gitignore.
+fn glob_set(name: &str, paths: &[String]) -> Result<globset::GlobSet> {
+    let mut builder = globset::GlobSetBuilder::new();
+    for path in paths {
+        let path = path.trim().trim_start_matches("./").trim_end_matches('/');
+        let mut patterns = vec![path.to_owned()];
+        if !path.ends_with("**") {
+            patterns.push(format!("{path}/**"));
+        }
+        if !path.contains('/') {
+            let anywhere: Vec<String> = patterns.iter().map(|p| format!("**/{p}")).collect();
+            patterns.extend(anywhere);
+        }
+        for pattern in patterns {
+            let glob = globset::GlobBuilder::new(&pattern)
+                .literal_separator(true)
+                .build()
+                .map_err(|e| input(format!("checks.{name}.paths: {e}")))?;
+            builder.add(glob);
+        }
+    }
+    builder
+        .build()
+        .map_err(|e| input(format!("checks.{name}.paths: {e}")))
+}
+
+/// Files that differ from HEAD, staged or not, and untracked files that are not ignored, as
+/// paths relative to `root` with `/`. Files outside `root` are left out.
+fn changed_files(root: &std::path::Path) -> Result<Vec<String>> {
+    let dir = root.to_string_lossy().into_owned();
+    let run = |args: &[&str]| -> Result<String> {
+        let mut all = vec!["-C".to_owned(), dir.clone()];
+        all.extend(args.iter().map(|arg| (*arg).to_owned()));
+        process::git(&all)
+            .map(|captured| captured.text)
+            .map_err(|e| Error {
+                message: format!("check --changed needs git: {}", e.message.trim_end()),
+                ..e
+            })
+    };
+    let mut files = std::collections::BTreeSet::new();
+    for args in [
+        &[
+            "diff",
+            "--cached",
+            "--name-only",
+            "--no-renames",
+            "--relative",
+            "-z",
+        ][..],
+        &["diff", "--name-only", "--no-renames", "--relative", "-z"][..],
+        &["ls-files", "--others", "--exclude-standard", "-z"][..],
+    ] {
+        for file in run(args)?.split('\0') {
+            let file = file.trim_matches(['\r', '\n']);
+            if !file.is_empty() {
+                files.insert(file.replace('\\', "/"));
+            }
+        }
+    }
+    Ok(files.into_iter().collect())
+}
+
 /// Whether `main` prints the whole text within the limit. With `--json`, the wrapper counts,
 /// too.
 fn fits(text: &str, limit: usize, json: bool) -> bool {

@@ -691,21 +691,30 @@ fn remove_old_log(path: &Path, age: Duration) {
     }
 }
 
+/// What `run --grep` and `run --tail` keep of the output: the lines matching `grep`, then the
+/// last `tail` of those. The whole output is still saved in the log.
+pub struct Filter {
+    pub grep: Option<regex::Regex>,
+    pub tail: Option<usize>,
+}
+
 pub fn run(
     args: &[String],
     timeout: u64,
     grace: Option<u64>,
     budget: usize,
     all: bool,
+    filter: Option<&Filter>,
     run_output: &mut Option<RunOutput>,
 ) -> Result<String> {
-    run_with_format(
+    execute(
         args,
         timeout,
         grace,
         budget,
         all,
         crate::output::json_flag(),
+        filter,
         run_output,
     )
 }
@@ -717,6 +726,20 @@ pub(crate) fn run_with_format(
     budget: usize,
     all: bool,
     json: bool,
+    run_output: &mut Option<RunOutput>,
+) -> Result<String> {
+    execute(args, timeout, grace, budget, all, json, None, run_output)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn execute(
+    args: &[String],
+    timeout: u64,
+    grace: Option<u64>,
+    budget: usize,
+    all: bool,
+    json: bool,
+    filter: Option<&Filter>,
     run_output: &mut Option<RunOutput>,
 ) -> Result<String> {
     if let Some(seconds) = grace {
@@ -758,6 +781,10 @@ pub(crate) fn run_with_format(
         }
     };
     let code = exit.code;
+    if let Some(filter) = filter {
+        let text = filtered(filter, &path, &exit, timeout, budget, json)?;
+        return finish(text, &path, exit, timeout, run_output, SummaryKind::Plain);
+    }
     if all {
         let mut whole = read_log(&path)?;
         if !whole.is_empty() && !whole.ends_with('\n') {
@@ -1104,6 +1131,132 @@ pub(crate) fn run_with_format(
     };
     selected.push_str(&tail_text);
     finish(selected, &path, exit, timeout, run_output, kind)
+}
+
+/// Longest line `run --grep` / `--tail` shows; the rest is in the log.
+const FILTER_LINE_CHARS: usize = 1000;
+
+/// The lines of the log that `filter` keeps, as much of them as the budget holds, then one
+/// summary line. With `--grep`, each line starts with its line number in the log.
+fn filtered(
+    filter: &Filter,
+    path: &Path,
+    exit: &Exit,
+    timeout: u64,
+    budget: usize,
+    json: bool,
+) -> Result<String> {
+    let mut log = BufReader::with_capacity(LOG_READ_BUF, fs::File::open(path)?);
+    let tail = filter.tail.unwrap_or(usize::MAX);
+    let mut kept: std::collections::VecDeque<(usize, String)> = std::collections::VecDeque::new();
+    let (mut total, mut matched) = (0usize, 0usize);
+    let mut raw = Vec::new();
+    let mut plain = String::new();
+    // Only grep without --tail can stop keeping lines early; it keeps the first ones.
+    let mut kept_chars = 0usize;
+    let keep_limit = if filter.tail.is_none() {
+        budget.saturating_mul(2).max(1)
+    } else {
+        usize::MAX
+    };
+    loop {
+        raw.clear();
+        if log.read_until(b'\n', &mut raw)? == 0 {
+            break;
+        }
+        total += 1;
+        while raw.last().is_some_and(|b| *b == b'\n' || *b == b'\r') {
+            raw.pop();
+        }
+        let line = String::from_utf8_lossy(&raw);
+        plain.clear();
+        let text = strip_ansi_into(&line, &mut plain);
+        if filter.grep.as_ref().is_some_and(|re| !re.is_match(text)) {
+            continue;
+        }
+        matched += 1;
+        if kept_chars > keep_limit {
+            continue;
+        }
+        let mut shown: String = text.chars().take(FILTER_LINE_CHARS).collect();
+        if shown.len() < text.len() {
+            shown.push('…');
+        }
+        kept_chars += shown.len();
+        kept.push_back((total, shown));
+        if kept.len() > tail {
+            kept.pop_front();
+        }
+    }
+    let numbered = filter.grep.is_some();
+    let render = |(number, text): &(usize, String)| {
+        if numbered {
+            format!("{number}: {text}")
+        } else {
+            text.clone()
+        }
+    };
+    let lines: Vec<String> = kept.iter().map(render).collect();
+    let summary = match &filter.grep {
+        Some(re) if matched == 0 => format!("grep: no line of {total} matches /{re}/\n"),
+        Some(re) => {
+            let shown = matched.min(tail);
+            if shown < matched {
+                format!("grep: last {shown} of {matched} lines matching /{re}/ ({total} lines)\n")
+            } else {
+                format!("grep: {matched} of {total} lines match /{re}/\n")
+            }
+        }
+        None => format!("tail: last {} of {total} lines\n", lines.len()),
+    };
+    let footer = command_footer(path, exit, timeout);
+    const MORE: &str = "… 000000000000 more lines (see log)\n";
+    let end = format!("{MORE}{summary}{footer}");
+    let room = crate::output::command_room(&end, budget, json);
+    let size = |line: &str| {
+        if json {
+            crate::output::json_chars(line) + 2
+        } else {
+            line.chars().count() + 1
+        }
+    };
+    // The first lines with --grep alone; the last lines whenever --tail is given.
+    let from_end = filter.tail.is_some();
+    let mut used = 0;
+    let mut fit = 0;
+    let order: Box<dyn Iterator<Item = &String>> = if from_end {
+        Box::new(lines.iter().rev())
+    } else {
+        Box::new(lines.iter())
+    };
+    for line in order {
+        let cost = size(line);
+        if used + cost > room {
+            break;
+        }
+        used += cost;
+        fit += 1;
+    }
+    // Lines past the keep limit were counted, not kept.
+    let hidden = if from_end { lines.len() } else { matched } - fit;
+    let mut text = String::new();
+    let shown: &[String] = if from_end {
+        &lines[lines.len() - fit..]
+    } else {
+        &lines[..fit]
+    };
+    if from_end && hidden > 0 {
+        text.push_str(&format!("… {hidden} more lines (see log)\n"));
+    }
+    for line in shown {
+        text.push_str(line);
+        text.push('\n');
+    }
+    if !from_end && hidden > 0 {
+        text.push_str(&format!("… {hidden} more lines (see log)\n"));
+    }
+    text.push_str(&summary);
+    Ok(text)
 }
 
 fn finish(

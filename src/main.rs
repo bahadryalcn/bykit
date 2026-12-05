@@ -254,10 +254,10 @@ enum Command {
     },
     /// Wait until ports, URLs or files are ready (polls every 100 ms)
     #[command(
-        after_help = "Examples:\n  bykit wait 5173                                  # TCP port on 127.0.0.1 or [::1], tried at once\n  bykit wait http://127.0.0.1:5173/ --timeout 60   # an HTTP GET answers below 500\n  bykit wait :8080 dist/index.html                 # every target must be ready\n\nTargets: PORT or :PORT (TCP connect), http://URL (GET; any status below 500 is ready), https://URL (TCP connect to host:port only, no TLS or status check), anything else is a path that must exist. Prints one `ready:` line per target (exit 0); on timeout lists each target still not ready with its last error (exit 1)."
+        after_help = "Examples:\n  bykit wait 5173                                  # TCP port on 127.0.0.1 or [::1], tried at once\n  bykit wait http://127.0.0.1:5173/ --timeout 60   # an HTTP GET answers below 500\n  bykit wait :8080 dist/index.html                 # every target must be ready\n  bykit wait server.log --match \"Listening on\"     # a line of the file matches the regex\n  bykit wait pid:12345 --timeout 600               # the process has ended\n\nTargets: PORT or :PORT (TCP connect), http://URL (GET; any status below 500 is ready), https://URL (TCP connect to host:port only, no TLS or status check), pid:N (process N has ended or was not running), anything else is a path that must exist (with --match: and hold a line matching REGEX). Prints one `ready:` line per target (exit 0); on timeout lists each target still not ready with its last error (exit 1)."
     )]
     Wait {
-        /// PORT, :PORT, http(s)://URL or a file path
+        /// PORT, :PORT, http(s)://URL, pid:N or a file path
         targets: Vec<String>,
         /// Wait until this log file exists and contains --contains TEXT
         #[arg(long, value_name = "FILE", requires = "contains")]
@@ -265,6 +265,9 @@ enum Command {
         /// Exact text that --log FILE must contain
         #[arg(long, value_name = "TEXT", requires = "log")]
         contains: Option<String>,
+        /// File targets are ready once they hold a line matching REGEX (shown when ready)
+        #[arg(long = "match", value_name = "REGEX")]
+        pattern: Option<String>,
         /// Seconds before giving up
         #[arg(long, default_value_t = 30.0, allow_negative_numbers = true)]
         timeout: f64,
@@ -281,7 +284,7 @@ Only http:// to 127.0.0.1, localhost or [::1] (any other host exits 2), so no se
     Http(HttpArgs),
     /// Run configured checks (default: changed), several one after another
     #[command(
-        after_help = "Examples:\n  bykit check                          # the check `changed`\n  bykit check lint test                # in this order; stops at the first failure\n  bykit check lint test --keep-going   # runs all, one result and log each\n\nSeveral names: unknown or repeated names exit 2 before any check starts. The exit code is that of the first failed check. --timeout and --grace apply to each check."
+        after_help = "Examples:\n  bykit check                          # the check `changed`\n  bykit check lint test                # in this order; stops at the first failure\n  bykit check lint test --keep-going   # runs all, one result and log each\n\nSeveral names: unknown or repeated names exit 2 before any check starts. The exit code is that of the first failed check. --timeout and --grace apply to each check.\n\n--changed: a check may be {\"command\": [...], \"paths\": [\"src/**\", \"tests/**\"]}; paths are globs relative to bykit.json. Changed files are staged, unstaged and untracked (not ignored) files from git. Without names, all configured checks are considered; checks whose paths match no changed file are reported as skipped."
     )]
     Check {
         /// Names from `checks` in bykit.json
@@ -296,10 +299,14 @@ Only http:// to 127.0.0.1, localhost or [::1] (any other host exits 2), so no se
         /// With several names: do not stop at the first failed check
         #[arg(long)]
         keep_going: bool,
+        /// Run only the checks whose `paths` match a file changed in git (all named or
+        /// configured checks when none sets `paths`)
+        #[arg(long)]
+        changed: bool,
     },
     /// Run a command, saving full output to a log
     #[command(
-        after_help = "Examples:\n  bykit run -- npm test\n  bykit run --timeout 900 -- cargo test\n  bykit run -- bash -c 'npm run lint && npm test'   # shell syntax needs a shell\n\nShows the errors, the exit code of the command and a log: path. Use bykit log on that saved log to locate diagnostics, or bykit read --lines for context. Use --all when you need the whole output. A pipe such as | tail or | grep can hide the exit code."
+        after_help = "Examples:\n  bykit run -- npm test\n  bykit run --timeout 900 -- cargo test\n  bykit run -- bash -c 'npm run lint && npm test'   # shell syntax needs a shell\n\nShows the errors, the exit code of the command and a log: path. Use bykit log on that saved log to locate diagnostics, or bykit read --lines for context. Use --all when you need the whole output. A pipe such as | tail or | grep can hide the exit code; use --grep REGEX or --tail N instead: they keep the exit code and the full log.\n  bykit run --grep 'error|warning' -- cargo build   # matching lines, numbered as in the log\n  bykit run --tail 20 -- npm test                   # the last 20 lines\n  bykit run --grep FAIL --tail 5 -- npm test        # the last 5 matching lines"
     )]
     Run {
         /// Seconds before the command is stopped
@@ -308,6 +315,12 @@ Only http:// to 127.0.0.1, localhost or [::1] (any other host exits 2), so no se
         /// Unix only. Seconds to wait between SIGTERM and SIGKILL (1–60).
         #[arg(long, value_name = "SECONDS")]
         grace: Option<u64>,
+        /// Show only output lines matching REGEX, with their line numbers in the log
+        #[arg(long, value_name = "REGEX")]
+        grep: Option<String>,
+        /// Show only the last N output lines (after --grep, if both are given)
+        #[arg(long, value_name = "N")]
+        tail: Option<usize>,
         /// The command and its arguments, after `--`
         #[arg(last = true, required = true)]
         command: Vec<String>,
@@ -921,6 +934,32 @@ fn looks_like_option(text: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
 }
 
+/// `run --grep REGEX --tail N`: checked before the command starts, so a bad pattern runs
+/// nothing.
+fn run_filter(
+    grep: Option<&str>,
+    tail: Option<usize>,
+    all: bool,
+) -> Result<Option<process::Filter>> {
+    if grep.is_none() && tail.is_none() {
+        return Ok(None);
+    }
+    if all {
+        return Err(input("--all cannot be combined with --grep or --tail"));
+    }
+    if tail == Some(0) {
+        return Err(input("--tail must be at least 1"));
+    }
+    let grep = match grep {
+        Some("") => return Err(input("--grep must not be empty")),
+        Some(pattern) => Some(
+            regex::Regex::new(pattern).map_err(|e| input(format!("invalid --grep regex: {e}")))?,
+        ),
+        None => None,
+    };
+    Ok(Some(process::Filter { grep, tail }))
+}
+
 const SCAN_DEADLINE: Duration = Duration::from_secs(2);
 
 // Tests shorten the find scan deadline through this variable; it is not a user setting.
@@ -1148,8 +1187,16 @@ fn run(
             targets,
             log,
             contains,
+            pattern,
             timeout,
-        } => wait::run(targets, log.as_deref(), contains.as_deref(), *timeout).map(Body::text),
+        } => wait::run(
+            targets,
+            log.as_deref(),
+            contains.as_deref(),
+            pattern.as_deref(),
+            *timeout,
+        )
+        .map(Body::text),
         Command::Http(HttpArgs {
             target,
             json_body,
@@ -1171,7 +1218,30 @@ fn run(
             timeout,
             grace,
             keep_going,
+            changed,
         } => {
+            if *changed {
+                let selection = checks::select_changed(config, names)?;
+                let header = selection.header();
+                if selection.run.is_empty() {
+                    return Ok(Body::text(header.trim_end().to_owned()));
+                }
+                let options = checks::Options {
+                    keep_going: *keep_going,
+                    timeout: *timeout,
+                    grace: *grace,
+                    budget: budget.saturating_sub(header.chars().count()),
+                    all: cli.all,
+                    json: cli.json,
+                };
+                return match checks::run(config, &selection.run, &options, run_output) {
+                    Ok(text) => Ok(Body::text(format!("{header}{text}"))),
+                    Err(error) => Err(Error {
+                        message: format!("{header}{}", error.message),
+                        ..error
+                    }),
+                };
+            }
             if names.len() > 1 {
                 let options = checks::Options {
                     keep_going: *keep_going,
@@ -1190,6 +1260,7 @@ fn run(
                 *grace,
                 command_budget,
                 cli.all,
+                None,
                 run_output,
             )
             .map(Body::text)
@@ -1198,15 +1269,21 @@ fn run(
             command,
             timeout,
             grace,
-        } => process::run(
-            command,
-            *timeout,
-            *grace,
-            command_budget,
-            cli.all,
-            run_output,
-        )
-        .map(Body::text),
+            grep,
+            tail,
+        } => {
+            let filter = run_filter(grep.as_deref(), *tail, cli.all)?;
+            process::run(
+                command,
+                *timeout,
+                *grace,
+                command_budget,
+                cli.all,
+                filter.as_ref(),
+                run_output,
+            )
+            .map(Body::text)
+        }
         Command::Edit { file } => {
             let plan = if let Some(path) = file {
                 std::fs::read_to_string(path).map_err(|e| {

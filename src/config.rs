@@ -16,7 +16,10 @@ pub struct Config {
     pub stats_enabled: bool,
     pub format: Option<Format>,
     pub warning: String,
-    pub checks: BTreeMap<String, Vec<String>>,
+    pub checks: BTreeMap<String, CheckEntry>,
+    /// The directory of the project bykit.json, if there is one: `paths` of checks are relative
+    /// to it.
+    pub project_dir: Option<PathBuf>,
     /// `ask.command` from the user config, never from a project's: it runs a program.
     /// `None` when unset, `Some(Err(message))` when malformed, which only `ask` reports.
     pub ask: Option<std::result::Result<Vec<String>, String>>,
@@ -26,8 +29,8 @@ impl Config {
     /// line, because stats take the reason from the first.
     pub fn check(&self, name: &str) -> Result<&[String]> {
         const SHOWN: usize = 20;
-        if let Some(command) = self.checks.get(name) {
-            return Ok(command);
+        if let Some(entry) = self.checks.get(name) {
+            return Ok(&entry.command);
         }
         let names: Vec<&str> = self.checks.keys().map(String::as_str).collect();
         let known = if names.is_empty() {
@@ -59,6 +62,70 @@ impl Config {
         })
     }
 }
+/// One entry of `checks`: either a bare command array, or
+/// `{"command": [...], "paths": ["src/**"]}`, where `paths` are glob patterns relative to the
+/// bykit.json that `check --changed` matches against the changed files.
+#[derive(Debug, Default, Clone, PartialEq)]
+pub struct CheckEntry {
+    pub command: Vec<String>,
+    pub paths: Vec<String>,
+}
+
+fn strings(value: &Value) -> Option<Vec<String>> {
+    serde_json::from_value::<Vec<String>>(value.clone()).ok()
+}
+
+/// The `checks` object. Unknown keys of an entry are warnings; a wrong type is an error.
+fn parse_checks(
+    value: Option<&Value>,
+    warnings: &mut Vec<String>,
+) -> Result<BTreeMap<String, CheckEntry>> {
+    let mut checks = BTreeMap::new();
+    let Some(value) = value else {
+        return Ok(checks);
+    };
+    let Some(map) = value.as_object() else {
+        return Err(input("checks must be an object of name: command"));
+    };
+    for (name, entry) in map {
+        let parsed = if let Some(map) = entry.as_object() {
+            for key in map.keys() {
+                if key != "command" && key != "paths" {
+                    warnings.push(format!("checks.{name}.{key}"));
+                }
+            }
+            let command = map.get("command").and_then(strings).ok_or_else(|| {
+                input(format!(
+                    "checks.{name}.command must be an array of strings, such as [\"npm\", \"test\"]"
+                ))
+            })?;
+            let paths = match map.get("paths") {
+                None => Vec::new(),
+                Some(paths) => strings(paths)
+                    .filter(|paths| !paths.iter().any(|p| p.trim().is_empty()))
+                    .ok_or_else(|| {
+                        input(format!(
+                            "checks.{name}.paths must be an array of glob patterns, such as [\"src/**\"]"
+                        ))
+                    })?,
+            };
+            CheckEntry { command, paths }
+        } else {
+            let command = strings(entry).ok_or_else(|| {
+                input(format!(
+                    "checks.{name} must be an array of strings or {{\"command\": [...], \"paths\": [...]}}"
+                ))
+            })?;
+            CheckEntry {
+                command,
+                paths: Vec::new(),
+            }
+        };
+        checks.insert(name.clone(), parsed);
+    }
+    Ok(checks)
+}
+
 const ASK_EXAMPLE: &str = r#"{"ask": {"command": ["node", "C:/tools/ask.mjs"]}}"#;
 
 #[derive(Deserialize)]
@@ -157,6 +224,11 @@ fn load_from(user: Option<PathBuf>, project: Option<PathBuf>) -> Result<Config> 
     let mut value = json!({"budget": 4000, "stats": {"enabled": true}});
     let mut warnings = Vec::new();
     let (mut ask, mut ask_ignored) = (None, false);
+    let project_dir = project
+        .as_deref()
+        .filter(|path| path.is_file())
+        .and_then(Path::parent)
+        .map(Path::to_path_buf);
     let paths = user.into_iter().map(|path| (path, true));
     for (path, is_user) in paths.chain(project.map(|path| (path, false))) {
         if !path.exists() {
@@ -183,6 +255,7 @@ fn load_from(user: Option<PathBuf>, project: Option<PathBuf>) -> Result<Config> 
         unknown(&next, "", &mut warnings);
         merge(&mut value, next);
     }
+    let checks = parse_checks(value.get("checks"), &mut warnings)?;
     let budget = value["budget"]
         .as_u64()
         .and_then(|n| usize::try_from(n).ok())
@@ -215,11 +288,8 @@ fn load_from(user: Option<PathBuf>, project: Option<PathBuf>) -> Result<Config> 
         budget,
         stats_enabled,
         format,
-        checks: value
-            .get("checks")
-            .map(|v| serde_json::from_value(v.clone()))
-            .transpose()?
-            .unwrap_or_default(),
+        checks,
+        project_dir,
         warning: warning.join("\n"),
         ask,
     })

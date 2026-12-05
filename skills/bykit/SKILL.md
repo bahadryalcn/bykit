@@ -20,9 +20,9 @@ A CLI with short, exact output for coding agents. Examples and all options: `byk
 | Replace text everywhere | `bykit replace OLD NEW src` (preview), then add `--apply` |
 | Replace text like `--name` | Options first, then `--`: `bykit replace --apply -- --old --new src` |
 | Edit several places | `bykit edit` with a patch (below) |
-| Run tests or builds | `bykit run -- npm test` |
+| Run tests or builds | `bykit run -- npm test`; only some lines: `bykit run --grep 'error' --tail 20 -- npm test` (keeps the exit code) |
 | Find saved diagnostics | `bykit log FILE` or `bykit log DIRECTORY --match PATTERN` |
-| Run project checks | `bykit check lint test --keep-going` (names from `bykit.json`) |
+| Run project checks | `bykit check lint test --keep-going` (names from `bykit.json`); only those touched by changed files: `bykit check --changed` |
 | Review changes | `bykit diff`, then `bykit diff --file PATH` |
 | Who changed a file or lines | `bykit history FILE` (`--lines 40:90`, `--blame`, `--limit 30`) |
 | JSON, YAML, TOML | `bykit json FILE a.b`, `--set a.b=1`, `--delete 'Copy link' --delete 'It ends.'`, `--has KEY` |
@@ -32,7 +32,7 @@ A CLI with short, exact output for coding agents. Examples and all options: `byk
 | Capture UI evidence | `bykit page --session NAME --evidence evidence.png` |
 | Call a local API | `bykit http :5173/api/items`, `bykit http POST :5173/api/items --json-body '{"a":1}' -H 'X-Key: v'` (loopback only; secrets redacted) |
 | Serve read-only tools to an MCP client | `bykit mcp` (stdio) |
-| Wait for a server or log | `bykit wait 5173`, `bykit wait --log app.log --contains 'ready'` (not `sleep`) |
+| Wait for a server, log or process | `bykit wait 5173`, `bykit wait app.log --match 'Listening on'`, `bykit wait pid:1234` (not `sleep`) |
 | Move a file | `bykit mv OLD NEW --refs` |
 | Check a `.env` file (never prints values) | `bykit env`, `bykit env .env --compare .env.example` |
 | Reuse a page element | `bykit page URL --session NAME --a11y`, then `bykit page --session NAME --click-ref '@e1'` using a reference from the latest snapshot |

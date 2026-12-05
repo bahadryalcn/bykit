@@ -1018,8 +1018,8 @@ below its header, and a TOML root without values above the first header's commen
   parent disappear; deleting from inline tables with dotted keys; unclear comments (right
   below a deleted section, or beside a deleted element that shares its line).
 
-### `bykit check [name…] [--keep-going] [--timeout SECONDS] [--grace SECONDS]`
-### `bykit run [--timeout SECONDS] [--grace SECONDS] -- command [args…]`
+### `bykit check [name…] [--keep-going] [--changed] [--timeout SECONDS] [--grace SECONDS]`
+### `bykit run [--timeout SECONDS] [--grace SECONDS] [--grep REGEX] [--tail N] -- command [args…]`
 
 `check` runs the named `checks` command array from merged `bykit.json`, default
 `changed`. Arbitrary check names are accepted; unknown names or empty commands exit
@@ -1027,6 +1027,32 @@ below its header, and a TOML root without values above the first header's commen
 b`; the first 20, then `and N more`), or says that no checks are configured. Runs from invocation directory, with inherited environment and closed stdin.
 `run` executes its argument vector directly (no implicit shell); shell syntax requires
 an explicit shell command. Windows PATH resolution supports `.exe/.com/.cmd/.bat`.
+
+`run --grep REGEX` prints only the output lines that match REGEX (Rust `regex` syntax, matched
+against each line without terminal escapes), each as `N: line` with N its line number in the
+log, then `grep: M of T lines match /REGEX/` (or `grep: no line of T matches /REGEX/`).
+`run --tail N` prints the last N lines, then `tail: last N of T lines`. Both together keep the
+last N matching lines (`grep: last N of M lines matching /REGEX/ (T lines)`). The full output
+is still saved, the `log:` and `exit:` lines follow as usual, and the exit code is the
+command's. Lines longer than 1000 characters end in `…`. What does not fit the budget is left
+out with `… K more lines (see log)`: the last lines with `--tail`, else the first ones. An
+invalid or empty REGEX, `--tail 0`, or either option with `--all` exits 2 before the command
+starts.
+
+A `checks` entry is either a command array or `{"command": [...], "paths": ["src/**",
+"tests/**"]}`. `paths` are glob patterns relative to the directory of the project bykit.json
+(`/` separates directories; `src` and `src/` also match everything below `src`; a pattern
+without `/` matches in any directory). Another key of such an entry is a config warning; a
+missing or wrong `command` or `paths` exits 2. `check --changed` takes the named checks, or
+all configured checks without names, and the changed files from git in that directory
+(`git diff --cached`, `git diff`, both `--name-only --no-renames --relative`, and untracked
+files that are not ignored). When at least one of those checks sets `paths`, only the checks
+whose patterns match a changed file run; the others are reported as skipped. When none sets
+`paths`, all of them run. Output starts with `changed: N files` and one `NAME: skipped (no
+changed file matches its paths)` or `NAME: skipped (no paths set)` line per skipped check,
+then the report of the checks that ran, as for several names (also for one). Nothing to run
+prints `checks: none to run` and exits 0. Outside a git work tree it exits 1 (`check
+--changed needs git: …`).
 
 Several names (`bykit check lint test`) run one after another, in the given order, each with
 its own log. All names are looked up first, so nothing has started when a name is refused
@@ -2253,7 +2279,7 @@ exit 2 before serving; if it disappears later, 404. The `serving` line ends with
 
 ## Wave 5 commands
 
-### `bykit wait TARGET... [--timeout SECONDS]`
+### `bykit wait TARGET... [--match REGEX] [--timeout SECONDS]`
 
 Waits until every target is ready, polling every 100 ms. The deadline defaults to 30
 seconds; fractions are allowed. A timeout of 0 or less, or no target, exits 2. Targets:
@@ -2264,7 +2290,15 @@ seconds; fractions are allowed. A timeout of 0 or less, or no target, exits 2. T
   `%25`, and `#fragment` is not sent. An `http(s)://` target containing a control character
   (CR, LF, tab, …) exits 2 (`invalid URL`).
 - `https://…`: a TCP connect to host:port (default 443) succeeds; no TLS, no status check.
-- Anything else: the path exists.
+- `pid:N`: process N has ended. A process not running when waiting starts is ready at once
+  (`ready: pid N (not running)`); a pid reused by another process (other creation time)
+  counts as ended (`(exited)`). `pid:0`, a non-number, or bykit's own pid exits 2.
+- Anything else: the path exists. With `--match REGEX`, every such path must also hold a line
+  matching REGEX; the ready line shows it: `ready: server.log (line 3: Listening on :5173)
+  after 0.4s`. The file is read on from where the previous check stopped (from its start
+  again if it got shorter); a last line without a line break is matched too. Not ready
+  reasons: `missing`, `empty`, `no matching line yet`. `--match` without a path target, or an
+  invalid or empty REGEX, exits 2.
 
 A name lookup, a connection attempt, and each read or write get at most 1 s, or the time left
 until the deadline if that is less (but at least 50 ms). A lookup that takes longer keeps

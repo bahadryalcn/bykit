@@ -91,6 +91,96 @@ enum Target {
         path: PathBuf,
         contains: String,
     },
+    /// A file with a line that matches `regex`. The file is read on from where the last check
+    /// stopped; a file that got shorter is read again from its start.
+    Match {
+        path: PathBuf,
+        regex: regex::Regex,
+        seen: std::cell::RefCell<Scan>,
+    },
+    /// Ready once the process ends. `started` names the process seen when waiting began, so a
+    /// reused pid does not count as the same process; `None` means it was not running then.
+    Pid {
+        pid: u32,
+        started: Option<u64>,
+    },
+}
+
+/// How far `Target::Match` has read its file.
+#[derive(Default)]
+struct Scan {
+    offset: u64,
+    lines: usize,
+    /// The last line read so far, which has no line break yet.
+    partial: Vec<u8>,
+}
+
+/// Longest matched line shown in the ready message.
+const MATCH_SHOWN: usize = 200;
+
+fn scan_for(
+    path: &std::path::Path,
+    regex: &regex::Regex,
+    seen: &mut Scan,
+) -> std::result::Result<Option<String>, String> {
+    use std::io::{BufRead, Seek, SeekFrom};
+    let file = match std::fs::File::open(path) {
+        Ok(file) => file,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            *seen = Scan::default();
+            return Err("missing".into());
+        }
+        Err(e) => return Err(short(&e)),
+    };
+    let len = file.metadata().map_err(|e| short(&e))?.len();
+    if len < seen.offset {
+        *seen = Scan::default();
+    }
+    let mut reader = io::BufReader::new(file);
+    reader
+        .seek(SeekFrom::Start(seen.offset))
+        .map_err(|e| short(&e))?;
+    let found = |line: &[u8], number: usize| {
+        let text = String::from_utf8_lossy(line);
+        let text = text.trim_end_matches(['\r', '\n']);
+        regex.is_match(text).then(|| {
+            let mut shown: String = text.trim().chars().take(MATCH_SHOWN).collect();
+            if shown.len() < text.trim().len() {
+                shown.push('…');
+            }
+            format!("line {number}: {shown}")
+        })
+    };
+    let mut chunk = Vec::new();
+    loop {
+        chunk.clear();
+        let read = reader
+            .read_until(b'\n', &mut chunk)
+            .map_err(|e| short(&e))?;
+        if read == 0 {
+            break;
+        }
+        seen.offset += read as u64;
+        seen.partial.extend_from_slice(&chunk);
+        if seen.partial.ends_with(b"\n") {
+            seen.lines += 1;
+            let line = std::mem::take(&mut seen.partial);
+            if let Some(hit) = found(&line, seen.lines) {
+                return Ok(Some(hit));
+            }
+        }
+    }
+    // A last line without its line break may already say what is awaited.
+    if !seen.partial.is_empty() {
+        if let Some(hit) = found(&seen.partial, seen.lines + 1) {
+            return Ok(Some(hit));
+        }
+    }
+    Err(if seen.offset == 0 {
+        "empty".into()
+    } else {
+        "no matching line yet".into()
+    })
 }
 
 impl Target {
@@ -141,6 +231,21 @@ impl Target {
                 }
             });
         }
+        if let Some(number) = lower.strip_prefix("pid:") {
+            let pid = number
+                .trim()
+                .parse::<u32>()
+                .ok()
+                .filter(|pid| *pid > 0)
+                .ok_or_else(|| input(format!("invalid pid: {text} (pid:N with N above 0)")))?;
+            if pid == std::process::id() {
+                return Err(input(format!("{text} is this bykit process")));
+            }
+            return Ok(Self::Pid {
+                pid,
+                started: crate::port::process_started(pid),
+            });
+        }
         if text.contains("://") {
             return Err(input(format!(
                 "unsupported URL scheme: {text} (http://, https://, a port or a path)"
@@ -153,7 +258,10 @@ impl Target {
         match self {
             Self::Port(port) => format!("port {port}"),
             Self::Http { url, .. } | Self::Https { url, .. } => url.clone(),
-            Self::Path(path) | Self::Log { path, .. } => path.to_string_lossy().replace('\\', "/"),
+            Self::Path(path) | Self::Log { path, .. } | Self::Match { path, .. } => {
+                path.to_string_lossy().replace('\\', "/")
+            }
+            Self::Pid { pid, .. } => format!("pid {pid}"),
         }
     }
 
@@ -245,6 +353,14 @@ impl Target {
                 }
                 Err(e) if e.kind() == io::ErrorKind::NotFound => Err("missing".into()),
                 Err(e) => Err(short(&e)),
+            },
+            Self::Match { path, regex, seen } => scan_for(path, regex, &mut seen.borrow_mut()),
+            Self::Pid { pid, started } => match started {
+                None => Ok(Some("not running".into())),
+                Some(first) if crate::port::process_started(*pid) == Some(*first) => {
+                    Err("still running".into())
+                }
+                Some(_) => Ok(Some("exited".into())),
             },
         }
     }
@@ -380,6 +496,7 @@ pub fn run(
     targets: &[String],
     log: Option<&std::path::Path>,
     contains: Option<&str>,
+    pattern: Option<&str>,
     timeout: f64,
 ) -> Result<String> {
     if !timeout.is_finite() || timeout <= 0.0 || timeout > 1e9 {
@@ -389,6 +506,29 @@ pub fn run(
         .iter()
         .map(|t| Target::parse(t))
         .collect::<Result<Vec<_>>>()?;
+    if let Some(pattern) = pattern {
+        if pattern.is_empty() {
+            return Err(input("--match must not be empty"));
+        }
+        let regex =
+            regex::Regex::new(pattern).map_err(|e| input(format!("invalid --match regex: {e}")))?;
+        let mut files = 0;
+        for target in &mut parsed {
+            if let Target::Path(path) = target {
+                files += 1;
+                *target = Target::Match {
+                    path: std::mem::take(path),
+                    regex: regex.clone(),
+                    seen: Default::default(),
+                };
+            }
+        }
+        if files == 0 {
+            return Err(input(
+                "--match needs a file target, such as: bykit wait server.log --match \"Listening on\"",
+            ));
+        }
+    }
     if let (Some(path), Some(text)) = (log, contains) {
         if text.is_empty() {
             return Err(input("--contains must not be empty"));
@@ -416,7 +556,7 @@ fn run_with(targets: &[String], timeout: f64, resolve: Resolve) -> Result<String
 fn run_targets(parsed: Vec<Target>, timeout: f64, resolve: Resolve) -> Result<String> {
     if parsed.is_empty() {
         return Err(input(
-            "wait needs at least one target: PORT, :PORT, http(s)://URL, a file path, or --log FILE --contains TEXT",
+            "wait needs at least one target: PORT, :PORT, http(s)://URL, pid:N, a file path, or --log FILE --contains TEXT",
         ));
     }
     let mut lookups: Vec<Lookup> = parsed
