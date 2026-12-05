@@ -426,8 +426,8 @@ function createDataExplorer(data) {
         valText = `−${decimal.format(stat.tokSave)}%`;
       } else {
         valText = `+${decimal.format(Math.abs(stat.tokSave))}%`;
-        valCls = "is-bad";
-        fill.classList.add("is-bad");
+        valCls = "is-warn";
+        fill.classList.add("is-warn");
       }
       track.append(fill);
       btn.append(lbl, track, element("span", valText, `overview-bar-value ${valCls}`));
@@ -561,7 +561,7 @@ function createDataExplorer(data) {
       const label = metric === "tokens"
         ? `${decimal.format(ratio)}× more`
         : `${decimal.format(ratio)}× slower`;
-      return element("span", label, "delta-badge delta-worse");
+      return element("span", label, "delta-badge delta-neutral");
     }
     const inv = base[metric] / row[metric];
     const label = metric === "tokens"
@@ -661,15 +661,18 @@ function createDataExplorer(data) {
         } else if (tokSavePct > 0) {
           pills.append(element("span", `−${decimal.format(tokSavePct)}% tokens`, "compare-pill is-good"));
         } else {
-          const mult = base.tokens / rival.tokens;
-          pills.append(element("span", mult >= 2 ? `${decimal.format(mult)}× tokens` : `+${decimal.format(Math.abs(tokSavePct))}% tokens`, "compare-pill is-bad"));
+          const extra = base.tokens - rival.tokens;
+          const label = base.tokens / rival.tokens >= 2
+            ? `+${integer.format(extra)} tok output`
+            : `+${decimal.format(Math.abs(tokSavePct))}% tokens`;
+          pills.append(element("span", label, "compare-pill is-neutral"));
         }
       }
       if (speedup !== null) {
         if (speedup >= 1.05) {
           pills.append(element("span", `${decimal.format(speedup)}× faster`, "compare-pill is-good"));
         } else if (speedup <= 0.95) {
-          pills.append(element("span", `${decimal.format(1 / speedup)}× slower`, "compare-pill is-warn"));
+          pills.append(element("span", `${decimal.format(1 / speedup)}× slower`, "compare-pill is-neutral"));
         } else {
           pills.append(element("span", "Same speed", "compare-pill is-neutral"));
         }
