@@ -28,6 +28,7 @@ A CLI with short, exact output for coding agents. Examples and all options: `byk
 | Capture UI evidence | `bykit page --session NAME --evidence evidence.png` |
 | Wait for a server or log | `bykit wait 5173`, `bykit wait --log app.log --contains 'ready'` (not `sleep`) |
 | Move a file | `bykit mv OLD NEW --refs` |
+| Check a `.env` file (never prints values) | `bykit env`, `bykit env .env --compare .env.example` |
 | Reuse a page element | `bykit page URL --session NAME --a11y`, then `bykit page --session NAME --click-ref '@e1'` using a reference from the latest snapshot |
 
 `bykit init --skill` installs this skill in a repository. Claude Code users can

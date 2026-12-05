@@ -8,6 +8,7 @@ mod data_toml;
 mod data_yaml;
 mod deps;
 mod diff;
+mod env_check;
 mod files;
 mod hook;
 mod mcp;
@@ -106,6 +107,7 @@ Which command:
   web pages and screenshots      bykit page URL --console, bykit shot URL --out a.png
   servers and ports              bykit serve DIR, bykit wait 5173 (not sleep), bykit port 5173 --kill
   move a file                    bykit mv OLD NEW --refs
+  check a .env file (no values)  bykit env .env --compare .env.example
 
 Output is short and paged, so do not pipe it into head, tail or grep: that also hides the
 exit code. Narrow the query, or use --page N. Edits are exact: nothing is written unless all
@@ -492,6 +494,22 @@ enum Command {
         pid: u32,
         started: u64,
     },
+    /// Check a .env file: key names and status, never values
+    #[command(after_help = "Examples:
+  bykit env
+  bykit env .env.local --compare .env.example
+
+Rows read `KEY  SET (N chars)`, `KEY  EMPTY`, and with --compare also `KEY  MISSING` (only in
+OTHER) and `KEY  EXTRA` (only in FILE). Warnings name a line: missing `=`, invalid key,
+duplicate key, spaces around `=`, unquoted spaces, unclosed quote. Values are never printed.")]
+    Env {
+        /// The env file
+        #[arg(default_value = ".env")]
+        file: PathBuf,
+        /// Compare keys with OTHER, such as .env.example
+        #[arg(long, value_name = "OTHER")]
+        compare: Option<PathBuf>,
+    },
     /// Summarize local invocation statistics
     Stats {
         /// Only the time since then, such as 7d
@@ -744,6 +762,7 @@ impl Command {
             Self::Init { .. } => "init",
             Self::Hook { .. } => "hook",
             Self::Stats { .. } => "stats",
+            Self::Env { .. } => "env",
             Self::Sql { .. } => "sql",
             Self::Shot(..) => "shot",
             Self::Mcp => "mcp",
@@ -1244,6 +1263,12 @@ fn run(
             *tolerance,
         )
         .map(Body::text),
+        Command::Env { file, compare } => {
+            env_check::run(file, compare.as_deref()).map(|(text, total)| Body {
+                total: Some(total),
+                ..Body::text(text)
+            })
+        }
         Command::Stats { since } => stats::summary(since.as_deref(), cli.json).map(Body::text),
     }
 }

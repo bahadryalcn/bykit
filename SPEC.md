@@ -2304,6 +2304,27 @@ or oversized answer). Only failures show program output: up to 300 characters fr
 of stderr, or from the start of stdout when a non-zero exit left stderr empty, with control
 characters removed. `--page` is rejected; nothing from the request or answer is logged.
 
+### `bykit env [FILE] [--compare OTHER]`
+
+Checks a dotenv file (default `.env`) without showing any value: output holds key names,
+statuses, lengths, file names and line numbers only. No text after a key's `=` and no text
+of a line that does not parse is ever printed, also not in warnings, `--json` or errors.
+- Parsing: blank lines and `#` comments are skipped; `export ` is allowed; a value may be
+  `"…"` (with `\` escapes, may span lines), `'…'` or `` `…` ``; an unquoted value ends at
+  ` #` and is trimmed. A repeated key keeps its first position; its last value counts.
+- Output: `FILE: N keys, S set, E empty, W warnings`, then the warnings as `FILE:LINE:
+  message`, then one row per key in file order: `KEY  SET (N chars)` or `KEY  EMPTY`.
+- Warnings: ``missing `=` ``, ``no key before `=` ``, `invalid key name` (the key is not shown),
+  `KEY: duplicate key, first on line N; the last value counts`, ``KEY: spaces around `=` ``,
+  `KEY: unquoted value contains spaces`, `KEY: unclosed " quote` (the value is then the
+  rest of its line), `KEY: text after the closing quote`, and `FILE: not valid UTF-8`.
+- `--compare OTHER` (such as `.env.example`): `FILE vs OTHER: M matched, E empty, X
+  missing, Y extra, W warnings`, the warnings of both files, then `KEY  MISSING` (in OTHER
+  only, OTHER's order), `KEY  EMPTY` (in both, empty in FILE), `KEY  EXTRA` (in FILE only)
+  and `KEY  SET (N chars)` (matched).
+- Exit 0 with any keys or warnings; a missing file or a directory exits 2 (`FILE: path
+  does not exist`). Pages like every command; `--json` reports `total` = rows listed.
+
 ## Agent instruction block (written by `bykit init`, used by hosts)
 
 ```
