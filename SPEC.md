@@ -344,6 +344,26 @@ final line says so and names `--chars N`. `replace` previews use the same window
   don't stop it: the move is already done and the search only reads. It gives the note of
   `find`.
 
+### `bykit batch [--file PLAN.json] [--json]`
+
+Run read-only requests in one process. Read a JSON array or one JSON object per
+line from stdin or `--file`. Blank JSONL lines are ignored. Paths are relative
+to the working directory.
+
+- `{"cmd":"read","path":"src/main.rs","lines":"1:30"}` accepts one of `lines`,
+  `symbol`, `at` or `outline`.
+- `{"cmd":"symbol","name":"main","paths":["src"],"body":true}`
+- `{"cmd":"json","path":"package.json","query":"name"}` also accepts `keys`.
+- `{"cmd":"find","pattern":"TODO","paths":["src"],"fixed":true}` also accepts
+  `files` or `count`.
+
+The whole plan is validated before execution. Invalid plans, unsupported commands
+and unknown fields exit 2. Results go to stdout in order, with one-based
+`=== [i] cmd target ===` headers. `--json` emits an array of objects with
+`index`, `cmd`, `target`, `text`, optional `summary` and optional `error`.
+Output is unpaged. Item errors and incomplete scans exit 1 after all items run.
+All successful items exit 0.
+
 ### `bykit symbol NAME [PATH...] [--body]`
 
 Searches files and directories with the same ignore rules as `find`. With no

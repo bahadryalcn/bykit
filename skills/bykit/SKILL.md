@@ -11,6 +11,7 @@ A CLI with short, exact output for coding agents. Examples and all options: `byk
 |---|---|
 | Search code | `bykit find PATTERN src --glob '!*.test.*'` (`-C 3`, `--files`, `--count`) |
 | Find an exact declaration | `bykit symbol NAME src --body` |
+| Run several read queries together | `bykit batch --file plan.json --json` |
 | Read a large file | `bykit read FILE --outline` (`--match PAT`, also accepts a directory), then `--symbol NAME`, `--at LINE` or `--lines 40:90` |
 | Replace text everywhere | `bykit replace OLD NEW src` (preview), then add `--apply` |
 | Replace text like `--name` | Options first, then `--`: `bykit replace --apply -- --old --new src` |
@@ -40,6 +41,11 @@ pipe hides the exit code. Narrow the query, or use `--page N`.
 For builds and tests, start with `bykit run -- CMD` or `bykit check NAME`.
 The summary includes a `log:` path. If you need more context, use
 `bykit find PATTERN LOG -C 3` or `bykit read LOG --lines A:B` on that saved file.
+
+`batch` takes a JSON array or JSONL from stdin or `--file`. Example plan:
+`[{"cmd":"read","path":"src/main.rs","outline":true},{"cmd":"find","pattern":"TODO","paths":["src"],"fixed":true}]`.
+Supported commands are `read`, `symbol`, `json` and `find`. Invalid plans exit
+2 before execution. Individual failures appear in order and yield exit 1.
 Use `run --all` or `check --all` only when the task needs the complete output.
 
 ## Patches

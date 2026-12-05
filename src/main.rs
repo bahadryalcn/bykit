@@ -1,4 +1,5 @@
 mod ask;
+mod batch;
 mod capture;
 mod checks;
 mod config;
@@ -183,6 +184,12 @@ struct Cli {
 #[derive(Subcommand)]
 #[allow(clippy::large_enum_variant)] // there is only one, parsed once per call
 enum Command {
+    /// Run a JSON or JSONL plan of read-only queries in order
+    Batch {
+        /// Read the plan from this file instead of stdin
+        #[arg(long, value_name = "PLAN.json")]
+        file: Option<PathBuf>,
+    },
     /// Summarize Git changes or show one unified diff
     Diff {
         /// Only these paths
@@ -703,6 +710,7 @@ struct ShotArgs {
 impl Command {
     fn name(&self) -> &'static str {
         match self {
+            Self::Batch { .. } => "batch",
             Self::Diff { .. } => "diff",
             Self::Json { .. } => "json",
             Self::Page(_) => "page",
@@ -788,6 +796,7 @@ fn run(
         }
     }
     match &cli.command {
+        Command::Batch { .. } => unreachable!("batch writes its own result format"),
         Command::Diff {
             paths,
             file,
@@ -1270,6 +1279,9 @@ fn main() {
             std::process::exit(code);
         }
     };
+    if let Command::Batch { file } = &cli.command {
+        std::process::exit(batch::run(file.as_deref(), cli.json, cli.all));
+    }
     // The detached watcher prints nothing, reads no config and logs no stats.
     if let Command::SessionWatch { name, pid, started } = &cli.command {
         session::watch(name, *pid, *started);
