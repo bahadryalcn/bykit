@@ -59,10 +59,10 @@ pub fn read_many(
         let shown = crate::files::display(path);
         if let Some(range) = inline.as_deref().or(lines) {
             let (start, end) = line_range(range)?;
-            let text = read_range(path, range, tag)?;
+            let text = read_range(path, range, tag, None)?;
             parts.push(format!("==> {shown}:{start}-{end} <==\n{text}"));
         } else if outline {
-            let body = read(path, None, false, None, None, true, pattern, opts)?;
+            let body = read(path, None, false, None, None, true, pattern, None, opts)?;
             let text = if body.text.is_empty() {
                 "0 declarations".to_owned()
             } else {

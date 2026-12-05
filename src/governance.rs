@@ -144,7 +144,7 @@ impl Invocation {
             return;
         }
         let paths: Vec<&Path> = match command {
-            Command::Read(args) => vec![&args.path],
+            Command::Read(args) => args.paths.iter().map(PathBuf::as_path).collect(),
             Command::Json(args) => std::iter::once(args.file.as_path())
                 .chain(args.missing_in.as_deref())
                 .chain(args.unused_in.iter().map(PathBuf::as_path))
@@ -152,11 +152,12 @@ impl Invocation {
             Command::Env { file, compare } => std::iter::once(file.as_path())
                 .chain(compare.as_deref())
                 .collect(),
-            Command::History { path, .. } => vec![path],
-            Command::Diff { paths, file, .. } => paths
+            Command::History(args) => args.path.iter().map(PathBuf::as_path).collect(),
+            Command::Diff(args) => args
+                .paths
                 .iter()
                 .map(PathBuf::as_path)
-                .chain(file.as_deref())
+                .chain(args.file.as_deref())
                 .collect(),
             Command::Find(args) => args
                 .paths
@@ -166,6 +167,7 @@ impl Invocation {
                 .collect(),
             Command::Replace { paths, .. }
             | Command::Symbol { paths, .. }
+            | Command::Refs { paths, .. }
             | Command::Log { paths, .. } => paths.iter().map(PathBuf::as_path).collect(),
             Command::Mv { src, dst, .. } => vec![src, dst],
             Command::Deps { file, root } => vec![file, root],
