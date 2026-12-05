@@ -1,99 +1,473 @@
-//! Optional project-local Claude Code Bash hook.
+//! Optional project-local agent hooks that rewrite simple shell commands into Bykit commands.
+//!
+//! Supported hosts: Claude Code, Codex, Gemini CLI, OpenCode, Grok and Antigravity. Every
+//! host gets its own handler (`bykit hook <agent>`) so each one can speak that host's protocol.
 use crate::{
     config::project_root,
     files::{commit, Document},
     input, Result,
 };
-use serde_json::{json, Value};
+use serde_json::{json, Map, Value};
 use std::{
     collections::BTreeMap,
     fs,
     io::Read,
-    path::{Component, Path},
+    path::{Component, Path, PathBuf},
 };
 
 #[derive(clap::Subcommand)]
 pub enum Action {
-    /// Add the Bash hook to this repository's .claude/settings.local.json
-    Install,
-    /// Remove this repository's Bykit Bash hook
-    Uninstall,
+    /// Add the Bash hook for the selected agents (default: Claude Code)
+    Install(Targets),
+    /// Remove Bykit's hook entry for the selected agents (default: Claude Code)
+    Uninstall(Targets),
+    /// Show where Bykit's hook is installed (default: all agents)
+    Status(Targets),
     #[command(hide = true)]
     Claude,
+    #[command(hide = true)]
+    Codex,
+    #[command(hide = true)]
+    Gemini,
+    #[command(hide = true)]
+    Opencode,
+    #[command(hide = true)]
+    Grok,
+    #[command(hide = true)]
+    Antigravity,
 }
 
-const SETTINGS: &str = ".claude/settings.local.json";
-const HANDLER: &str = "bykit hook claude";
+impl Action {
+    /// The agent whose hook protocol this action answers, if it is a protocol handler.
+    pub fn handler(&self) -> Option<Agent> {
+        Some(match self {
+            Self::Claude => Agent::Claude,
+            Self::Codex => Agent::Codex,
+            Self::Gemini => Agent::Gemini,
+            Self::Opencode => Agent::Opencode,
+            Self::Grok => Agent::Grok,
+            Self::Antigravity => Agent::Antigravity,
+            Self::Install(_) | Self::Uninstall(_) | Self::Status(_) => return None,
+        })
+    }
+
+    pub fn mutating(&self) -> bool {
+        !matches!(self, Self::Status(_))
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug, clap::ValueEnum)]
+pub enum Agent {
+    Claude,
+    Codex,
+    Gemini,
+    Opencode,
+    Grok,
+    Antigravity,
+    /// Every supported agent
+    All,
+}
+
+pub const AGENTS: [Agent; 6] = [
+    Agent::Claude,
+    Agent::Codex,
+    Agent::Gemini,
+    Agent::Opencode,
+    Agent::Grok,
+    Agent::Antigravity,
+];
+
+#[derive(clap::Args, Default)]
+pub struct Targets {
+    /// Target agent; repeat it or use `all`
+    #[arg(long = "agent", value_enum, value_name = "AGENT")]
+    agents: Vec<Agent>,
+    /// Claude Code (.claude/settings.local.json)
+    #[arg(long)]
+    claude: bool,
+    /// Codex (.codex/hooks.json)
+    #[arg(long)]
+    codex: bool,
+    /// Gemini CLI (.gemini/settings.json)
+    #[arg(long)]
+    gemini: bool,
+    /// OpenCode (.opencode/plugins/bykit.js)
+    #[arg(long)]
+    opencode: bool,
+    /// Grok (.grok/settings.json)
+    #[arg(long)]
+    grok: bool,
+    /// Antigravity (.antigravity/hooks.json)
+    #[arg(long)]
+    antigravity: bool,
+    /// Every supported agent
+    #[arg(long)]
+    all: bool,
+}
+
+impl Targets {
+    fn resolve(&self, default: &[Agent]) -> Vec<Agent> {
+        let flags = [
+            (self.claude, Agent::Claude),
+            (self.codex, Agent::Codex),
+            (self.gemini, Agent::Gemini),
+            (self.opencode, Agent::Opencode),
+            (self.grok, Agent::Grok),
+            (self.antigravity, Agent::Antigravity),
+            (self.all, Agent::All),
+        ];
+        let mut chosen: Vec<Agent> = self
+            .agents
+            .iter()
+            .copied()
+            .chain(flags.into_iter().filter(|(on, _)| *on).map(|(_, a)| a))
+            .collect();
+        if chosen.contains(&Agent::All) {
+            return AGENTS.to_vec();
+        }
+        if chosen.is_empty() {
+            return default.to_vec();
+        }
+        chosen.sort();
+        chosen.dedup();
+        chosen
+    }
+}
+
+enum Kind {
+    /// A hook list in a JSON settings file: `hooks.<event>[]` of `{matcher, hooks:[command]}`.
+    Json {
+        event: &'static str,
+        matcher: &'static str,
+    },
+    /// A plugin file that Bykit owns as a whole.
+    Plugin,
+}
+
+struct Spec {
+    name: &'static str,
+    label: &'static str,
+    path: &'static str,
+    kind: Kind,
+}
+
+fn spec(agent: Agent) -> Spec {
+    let pre_bash = Kind::Json {
+        event: "PreToolUse",
+        matcher: "Bash",
+    };
+    match agent {
+        Agent::Claude => Spec {
+            name: "claude",
+            label: "Claude Code",
+            path: ".claude/settings.local.json",
+            kind: pre_bash,
+        },
+        Agent::Codex => Spec {
+            name: "codex",
+            label: "Codex",
+            path: ".codex/hooks.json",
+            kind: pre_bash,
+        },
+        Agent::Gemini => Spec {
+            name: "gemini",
+            label: "Gemini CLI",
+            path: ".gemini/settings.json",
+            kind: Kind::Json {
+                event: "BeforeTool",
+                matcher: "run_shell_command",
+            },
+        },
+        Agent::Opencode => Spec {
+            name: "opencode",
+            label: "OpenCode",
+            path: ".opencode/plugins/bykit.js",
+            kind: Kind::Plugin,
+        },
+        Agent::Grok => Spec {
+            name: "grok",
+            label: "Grok",
+            path: ".grok/settings.json",
+            kind: pre_bash,
+        },
+        Agent::Antigravity => Spec {
+            name: "antigravity",
+            label: "Antigravity",
+            path: ".antigravity/hooks.json",
+            kind: pre_bash,
+        },
+        Agent::All => unreachable!("`all` is expanded before use"),
+    }
+}
+
 const MAX_INPUT: u64 = 256 * 1024;
+const PLUGIN_MARKER: &str = "// bykit hook plugin";
+const PLUGIN: &str = r#"// bykit hook plugin: rewrites simple bash commands into compact bykit commands.
+// Managed by `bykit hook install --opencode`; `bykit hook uninstall --opencode` removes it.
+import { spawnSync } from "node:child_process";
+import path from "node:path";
+
+export const BykitHook = async ({ directory }) => ({
+  "tool.execute.before": async (input, output) => {
+    const args = output?.args;
+    if (input?.tool !== "bash" || typeof args?.command !== "string") return;
+    const cwd = path.resolve(directory, typeof args.workdir === "string" ? args.workdir : ".");
+    const result = spawnSync("bykit", ["hook", "opencode"], {
+      input: JSON.stringify({ tool: "bash", cwd, command: args.command }),
+      encoding: "utf8",
+      timeout: 5000,
+    });
+    if (result.status !== 0 || !result.stdout) return;
+    try {
+      const reply = JSON.parse(result.stdout);
+      if (typeof reply.command === "string") args.command = reply.command;
+    } catch {}
+  },
+});
+"#;
+
+fn group(spec: &Spec) -> Option<Value> {
+    match spec.kind {
+        Kind::Json { matcher, .. } => Some(json!({
+            "matcher": matcher,
+            "hooks": [{"type": "command", "command": format!("bykit hook {}", spec.name)}],
+        })),
+        Kind::Plugin => None,
+    }
+}
 
 pub fn configure(
     action: &Action,
     invocation: &mut crate::governance::Invocation,
 ) -> Result<String> {
-    let install = match action {
-        Action::Install => true,
-        Action::Uninstall => false,
-        Action::Claude => unreachable!("the hook protocol is handled before config"),
+    let (mode, targets) = match action {
+        Action::Install(targets) => (Mode::Install, targets.resolve(&[Agent::Claude])),
+        Action::Uninstall(targets) => (Mode::Uninstall, targets.resolve(&[Agent::Claude])),
+        Action::Status(targets) => (Mode::Status, targets.resolve(&AGENTS)),
+        _ => unreachable!("the hook protocol is handled before config"),
     };
     let root = project_root("hook")?.canonicalize()?;
-    let path = root.join(SETTINGS);
-    invocation.check_paths([path.as_path()])?;
-    let parent = path.parent().expect("settings path has a parent");
+    let specs: Vec<Spec> = targets.into_iter().map(spec).collect();
+    let paths: Vec<PathBuf> = specs.iter().map(|spec| root.join(spec.path)).collect();
+    if mode == Mode::Status {
+        for path in &paths {
+            invocation.observe(path);
+        }
+        return Ok(specs
+            .iter()
+            .map(|spec| {
+                let state = match installed(&root, spec) {
+                    Ok(true) => "installed",
+                    Ok(false) => "not installed",
+                    Err(_) => "unreadable",
+                };
+                format!("{}: {state} ({})", spec.name, spec.path)
+            })
+            .collect::<Vec<_>>()
+            .join("\n"));
+    }
+    invocation.check_paths(paths.iter().map(PathBuf::as_path))?;
+    let install = mode == Mode::Install;
+    // Plan every change first so one bad file leaves all agents untouched.
+    let mut writes = BTreeMap::new();
+    let mut removals = Vec::new();
+    let mut lines = Vec::new();
+    for (spec, path) in specs.iter().zip(&paths) {
+        let line = match plan(&root, spec, path, install)? {
+            Change::Same => {
+                if install {
+                    format!("Bykit Bash hook already installed for {}", spec.label)
+                } else {
+                    format!("No Bykit Bash hook installed for {}", spec.label)
+                }
+            }
+            Change::Write(doc) => {
+                writes.insert(path.clone(), doc);
+                format!(
+                    "{} Bykit Bash hook in {}",
+                    if install { "Installed" } else { "Removed" },
+                    spec.path
+                )
+            }
+            Change::Remove => {
+                removals.push(path.clone());
+                format!("Removed Bykit Bash hook in {}", spec.path)
+            }
+        };
+        lines.push(line);
+    }
+    if !writes.is_empty() {
+        for path in writes.keys() {
+            fs::create_dir_all(path.parent().expect("settings path has a parent"))?;
+        }
+        commit(&writes)?;
+    }
+    for path in removals {
+        fs::remove_file(path)?;
+    }
+    // A single Claude Code target keeps the messages of earlier versions.
+    if specs.len() == 1 && specs[0].name == "claude" {
+        lines[0] = lines[0].replace(" for Claude Code", "");
+    }
+    Ok(lines.join("\n"))
+}
+
+#[derive(PartialEq, Eq, Clone, Copy)]
+enum Mode {
+    Install,
+    Uninstall,
+    Status,
+}
+
+enum Change {
+    Same,
+    Write(Document),
+    Remove,
+}
+
+/// Rejects settings that are links or that resolve outside the repository.
+fn guard(root: &Path, path: &Path) -> Result<()> {
+    let outside = || input("hook settings must be a regular file inside the repository");
+    if fs::symlink_metadata(path).is_ok_and(|meta| !meta.is_file()) {
+        return Err(outside());
+    }
+    let existing = path
+        .ancestors()
+        .skip(1)
+        .find(|dir| dir.exists())
+        .ok_or_else(outside)?;
+    if !existing.canonicalize()?.starts_with(root) {
+        return Err(outside());
+    }
+    Ok(())
+}
+
+fn plan(root: &Path, spec: &Spec, path: &Path, install: bool) -> Result<Change> {
     if !install && !path.exists() {
-        return Ok("No Bykit Bash hook installed".into());
+        return Ok(Change::Same);
     }
-    fs::create_dir_all(parent)?;
-    if !parent.canonicalize()?.starts_with(&root)
-        || fs::symlink_metadata(&path).is_ok_and(|meta| meta.file_type().is_symlink())
-    {
-        return Err(input(
-            "hook settings must be a regular file inside the repository",
-        ));
-    }
+    guard(root, path)?;
+    let Kind::Json { event, .. } = spec.kind else {
+        return plan_plugin(path, install);
+    };
+    let group = group(spec).expect("JSON hooks have a group");
     let mut doc = if path.exists() {
-        Document::load(&path)?
+        Document::load(path)?
     } else {
         Document::new("{}".into())
     };
-    let mut settings: Value = serde_json::from_str(&doc.text)?;
-    let group = json!({"matcher":"Bash","hooks":[{"type":"command","command":HANDLER}]});
-    if !install && settings.pointer("/hooks/PreToolUse").is_none() {
-        return Ok("No Bykit Bash hook installed".into());
-    }
-    let list = settings
+    let mut settings: Value = if doc.text.trim().is_empty() {
+        json!({})
+    } else {
+        serde_json::from_str(&doc.text).map_err(|error| input(format!("{}: {error}", spec.path)))?
+    };
+    let object = settings
         .as_object_mut()
-        .ok_or_else(|| input("Claude settings must be an object"))?
+        .ok_or_else(|| input(format!("{} must be a JSON object", spec.path)))?;
+    if !install && object.get("hooks").and_then(|h| h.get(event)).is_none() {
+        return Ok(Change::Same);
+    }
+    let hooks = object
         .entry("hooks")
         .or_insert_with(|| json!({}))
         .as_object_mut()
-        .ok_or_else(|| input("Claude settings hooks must be an object"))?
-        .entry("PreToolUse")
+        .ok_or_else(|| input(format!("{}: hooks must be an object", spec.path)))?;
+    let list = hooks
+        .entry(event)
         .or_insert_with(|| json!([]))
         .as_array_mut()
-        .ok_or_else(|| input("Claude settings hooks.PreToolUse must be an array"))?;
-    let installed = list.contains(&group);
-    if install == installed {
-        return Ok(if install {
-            "Bykit Bash hook already installed"
-        } else {
-            "No Bykit Bash hook installed"
-        }
-        .into());
+        .ok_or_else(|| input(format!("{}: hooks.{event} must be an array", spec.path)))?;
+    if install == list.contains(&group) {
+        return Ok(Change::Same);
     }
     if install {
         list.push(group);
     } else {
         list.retain(|hook| hook != &group);
+        prune(object, event);
     }
     doc.text = format!("{}\n", serde_json::to_string_pretty(&settings)?);
-    commit(&BTreeMap::from([(path, doc)]))?;
-    Ok(format!(
-        "{} Bykit Bash hook in {SETTINGS}",
-        if install { "Installed" } else { "Removed" }
-    ))
+    Ok(Change::Write(doc))
 }
 
-pub fn claude() {
+/// Drops the containers Bykit's entry leaves empty.
+fn prune(object: &mut Map<String, Value>, event: &str) {
+    let Some(hooks) = object.get_mut("hooks").and_then(Value::as_object_mut) else {
+        return;
+    };
+    if hooks
+        .get(event)
+        .and_then(Value::as_array)
+        .is_some_and(Vec::is_empty)
+    {
+        hooks.remove(event);
+    }
+    if hooks.is_empty() {
+        object.remove("hooks");
+    }
+}
+
+fn plan_plugin(path: &Path, install: bool) -> Result<Change> {
+    let current = if path.exists() {
+        Some(fs::read_to_string(path)?)
+    } else {
+        None
+    };
+    let ours = current
+        .as_deref()
+        .is_some_and(|text| text.starts_with(PLUGIN_MARKER));
+    if install {
+        if current.as_deref().map(|t| t.replace("\r\n", "\n")) == Some(PLUGIN.into()) {
+            return Ok(Change::Same);
+        }
+        if current.is_some() && !ours {
+            return Err(input(format!(
+                "{} exists and was not written by bykit",
+                path.display()
+            )));
+        }
+        let mut doc = match current {
+            Some(_) => Document::load(path)?,
+            None => Document::new(String::new()),
+        };
+        doc.text = PLUGIN.into();
+        return Ok(Change::Write(doc));
+    }
+    Ok(if ours { Change::Remove } else { Change::Same })
+}
+
+fn installed(root: &Path, spec: &Spec) -> Result<bool> {
+    let path = root.join(spec.path);
+    if !path.is_file() {
+        return Ok(false);
+    }
+    let text = fs::read_to_string(&path)?;
+    Ok(match spec.kind {
+        Kind::Json { event, .. } => {
+            let settings: Value = serde_json::from_str(&text).map_err(|e| input(e.to_string()))?;
+            let group = group(spec).expect("JSON hooks have a group");
+            settings
+                .pointer(&format!("/hooks/{event}"))
+                .and_then(Value::as_array)
+                .is_some_and(|list| list.contains(&group))
+        }
+        Kind::Plugin => text.starts_with(PLUGIN_MARKER),
+    })
+}
+
+/// `(agent, settings path, installed)` for every supported agent; used by `bykit doctor`.
+pub fn status(root: &Path) -> Vec<(&'static str, &'static str, Option<bool>)> {
+    AGENTS
+        .into_iter()
+        .map(|agent| {
+            let spec = spec(agent);
+            (spec.name, spec.path, installed(root, &spec).ok())
+        })
+        .collect()
+}
+
+/// Answers one hook event from `agent` on stdin. Prints JSON only when it rewrites a command.
+pub fn handle(agent: Agent) {
     let mut bytes = Vec::new();
     let rewritten = std::io::stdin()
         .lock()
@@ -102,29 +476,60 @@ pub fn claude() {
         .ok()
         .filter(|read| (*read as u64) <= MAX_INPUT)
         .and_then(|_| serde_json::from_slice(&bytes).ok())
-        .and_then(reply);
+        .and_then(|event| reply(agent, event));
     if let Some(response) = rewritten {
         println!("{response}");
     }
 }
 
-fn reply(event: Value) -> Option<Value> {
-    if event["hook_event_name"] != "PreToolUse"
-        || event["tool_name"] != "Bash"
-        || event["permission_mode"] == "plan"
-        || event["tool_input"]["dangerouslyDisableSandbox"] == true
-    {
-        return None;
+fn reply(agent: Agent, event: Value) -> Option<Value> {
+    match agent {
+        Agent::Opencode => {
+            if event["tool"] != "bash" {
+                return None;
+            }
+            let cwd = absolute(&event["cwd"])?;
+            Some(json!({"command": rewrite(event["command"].as_str()?, cwd)?}))
+        }
+        Agent::Gemini => {
+            if event["hook_event_name"] != "BeforeTool" || event["tool_name"] != "run_shell_command"
+            {
+                return None;
+            }
+            let cwd = absolute(&event["cwd"])?;
+            let mut input = event["tool_input"].as_object()?.clone();
+            let command = rewrite(input.get("command")?.as_str()?, cwd)?;
+            input.insert("command".into(), command.into());
+            Some(json!({"hookSpecificOutput":{"hookEventName":"BeforeTool","tool_input":input}}))
+        }
+        _ => {
+            // Claude Code and the hosts that adopted its PreToolUse protocol.
+            let shell = match agent {
+                Agent::Claude => event["tool_name"] == "Bash",
+                _ => ["Bash", "bash", "shell"]
+                    .iter()
+                    .any(|name| event["tool_name"] == *name),
+            };
+            if event["hook_event_name"] != "PreToolUse"
+                || !shell
+                || event["permission_mode"] == "plan"
+                || event["tool_input"]["dangerouslyDisableSandbox"] == true
+            {
+                return None;
+            }
+            let cwd = absolute(&event["cwd"])?;
+            let mut input = event["tool_input"].as_object()?.clone();
+            let command = rewrite(input.get("command")?.as_str()?, cwd)?;
+            input.insert("command".into(), command.into());
+            // Leave approval to the host. The full input object preserves fields like timeout.
+            Some(json!({"hookSpecificOutput":{"hookEventName":"PreToolUse","updatedInput":input}}))
+        }
     }
-    let cwd = Path::new(event["cwd"].as_str()?);
-    if !cwd.is_absolute() {
-        return None;
-    }
-    let mut input = event["tool_input"].as_object()?.clone();
-    let command = rewrite(input.get("command")?.as_str()?, cwd)?;
-    input.insert("command".into(), command.into());
-    // Leave approval to the host. The full input object preserves fields like timeout.
-    Some(json!({"hookSpecificOutput":{"hookEventName":"PreToolUse","updatedInput":input}}))
+}
+
+fn absolute(value: &Value) -> Option<&Path> {
+    let path = Path::new(value.as_str()?);
+    path.is_absolute().then_some(path)
 }
 
 fn rewrite(command: &str, cwd: &Path) -> Option<String> {

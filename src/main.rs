@@ -473,7 +473,7 @@ Blame rows: L10-L24  hash  date  author  subject, one per run of lines from one 
         #[arg(long)]
         skill: bool,
     },
-    /// Opt in to compact Bash output in Claude Code for this project
+    /// Opt in to compact Bash output in Claude Code, Codex, Gemini CLI, OpenCode, Grok or Antigravity
     Hook {
         #[command(subcommand)]
         action: hook::Action,
@@ -1718,12 +1718,11 @@ fn execute(cli: &Cli, start: Instant, invocation: &mut governance::Invocation) -
         session::watch(name, *pid, *started);
         return 0;
     }
-    if let Command::Hook {
-        action: hook::Action::Claude,
-    } = cli.command
-    {
-        hook::claude();
-        return 0;
+    if let Command::Hook { action } = &cli.command {
+        if let Some(agent) = action.handler() {
+            hook::handle(agent);
+            return 0;
+        }
     }
     let loaded = config::load();
     let (budget, enabled) = loaded

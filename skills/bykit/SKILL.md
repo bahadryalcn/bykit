@@ -39,7 +39,8 @@ A CLI with short, exact output for coding agents. Examples and all options: `byk
 
 `bykit init --skill` installs this skill in a repository. Claude Code users can
 opt into simple Bash rewrites with `bykit hook install` and undo them with
-`bykit hook uninstall`.
+`bykit hook uninstall`. Add `--codex`, `--gemini`, `--opencode`, `--grok`, `--antigravity`
+or `--all` for other agents; `bykit hook status` shows where the hook is installed.
 
 PATTERN is a regular expression: `'a|b'` finds either, and `-F` searches for the exact text.
 

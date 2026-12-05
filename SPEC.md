@@ -578,15 +578,39 @@ When `.claude/` or `CLAUDE.md` exists, install it under `.claude/skills/bykit/SK
 
 ### `bykit hook install` and `bykit hook uninstall`
 
-Opt in to a Claude Code Bash PreToolUse hook in this Git repository's
-`.claude/settings.local.json`. Run `bykit hook uninstall` to remove its entry.
-Both commands preserve other hooks and settings. Bykit must be on the agent's PATH.
+Opt in to a Bash hook in this Git repository. Without an agent flag the target is Claude Code
+(`.claude/settings.local.json`, PreToolUse), as in earlier versions. Choose agents with
+`--agent AGENT` (repeatable: `claude`, `codex`, `gemini`, `opencode`, `grok`, `antigravity`,
+`all`) or the flags `--claude`, `--codex`, `--gemini`, `--opencode`, `--grok`,
+`--antigravity` and `--all`:
+
+| Agent | Project file | Registration |
+|---|---|---|
+| Claude Code | `.claude/settings.local.json` | `hooks.PreToolUse` matcher `Bash`, `bykit hook claude` |
+| Codex | `.codex/hooks.json` | `hooks.PreToolUse` matcher `Bash`, `bykit hook codex` |
+| Gemini CLI | `.gemini/settings.json` | `hooks.BeforeTool` matcher `run_shell_command`, `bykit hook gemini` |
+| OpenCode | `.opencode/plugins/bykit.js` | plugin on `tool.execute.before` that calls `bykit hook opencode` |
+| Grok | `.grok/settings.json` | `hooks.PreToolUse` matcher `Bash`, `bykit hook grok` |
+| Antigravity | `.antigravity/hooks.json` | `hooks.PreToolUse` matcher `Bash`, `bykit hook antigravity` |
+
+Install adds Bykit's entry once; a second install changes nothing. Uninstall removes only that
+entry, drops the `hooks` containers it leaves empty, and preserves every other key and hook.
+The OpenCode plugin file belongs to Bykit as a whole: install refuses to replace a file that
+Bykit did not write, and uninstall deletes only its own file. All selected files are checked
+before any is written, so an invalid file or a protected path leaves every agent unchanged.
+Both commands honor `BYKIT_READ_ONLY`, protected paths and the events log.
+`bykit hook status [--agent ...]` (read-only) lists every agent, or the selected ones, as
+`installed`, `not installed` or `unreadable`; `bykit doctor` shows the same under `hooks`.
+Bykit must be on the agent's PATH.
+
 The hook rewrites bare `npm test`, `cat FILE`, and `grep [-F] WORD FILE` into
 compact Bykit commands. File arguments must be plain project-relative paths to regular
 files. Regex searches, shell operators, and flags outside these forms stay as written.
-Claude Code applies its permission rules to the rewritten command. Plan-mode and
+The host applies its permission rules to the rewritten command. Plan-mode and
 outside-sandbox calls keep their original input. The hook protocol prints JSON only
-when it rewrites a command.
+when it rewrites a command: `hookSpecificOutput.updatedInput` for PreToolUse hosts,
+`hookSpecificOutput.tool_input` for Gemini CLI BeforeTool, and `{"command": ...}` for the
+OpenCode plugin.
 
 ### `bykit stats [--since 7d] [--json]`
 Reads the stats log (`%LOCALAPPDATA%/bykit/stats.jsonl` / `~/.local/state/bykit/`):

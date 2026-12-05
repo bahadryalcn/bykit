@@ -322,6 +322,7 @@ impl Invocation {
             ".agents/skills/bykit/SKILL.md",
         ];
         let installed = |path| self.root.join(path).is_file();
+        let hooks = crate::hook::status(&self.root);
         let config_status = if self.configs.is_empty() {
             "missing"
         } else if self.configs.iter().all(|file| file.status == "loaded") {
@@ -353,13 +354,20 @@ impl Invocation {
                     "AGENTS.md": { "present": agents.0, "current": agents.1 },
                     "CLAUDE.md": { "present": claude.0, "current": claude.1 },
                 },
+                "hooks": hooks
+                    .iter()
+                    .map(|(agent, path, state)| {
+                        ((*agent).to_owned(), serde_json::json!({ "path": path, "installed": state }))
+                    })
+                    .collect::<serde_json::Map<_, _>>(),
             })
             .to_string()
         } else {
             let installed_skills: Vec<_> =
                 skills.into_iter().filter(|path| installed(*path)).collect();
             format!(
-                "bykit {version} ({})\nread_only={} session={} events={} allow_protected={} protected_paths={}\ngit: {}\nbrowser: {}\n.bykit.toml: {config_status}\nskills: {}\nAGENTS.md: {}\nCLAUDE.md: {}",
+                "bykit {version} ({})\nread_only={} session={} events={} allow_protected={} protected_paths={}\ngit: {}\nbrowser: {}\n.bykit.toml: {config_status}\nskills: {}\nAGENTS.md: {}\nCLAUDE.md: {}
+hooks: {}",
                 show(binary.as_deref()),
                 self.read_only,
                 self.session.as_deref().unwrap_or("unset"),
@@ -374,9 +382,26 @@ impl Invocation {
                 if installed_skills.is_empty() { "missing".into() } else { installed_skills.join(", ") },
                 block_label(agents),
                 block_label(claude),
+                hook_label(&hooks),
             )
         };
         output::print(&report, 0);
+    }
+}
+
+fn hook_label(hooks: &[(&str, &str, Option<bool>)]) -> String {
+    let installed: Vec<_> = hooks
+        .iter()
+        .filter_map(|(agent, _, state)| match state {
+            Some(true) => Some((*agent).to_owned()),
+            None => Some(format!("{agent} (unreadable)")),
+            Some(false) => None,
+        })
+        .collect();
+    if installed.is_empty() {
+        "none".into()
+    } else {
+        installed.join(", ")
     }
 }
 
@@ -482,12 +507,12 @@ pub fn mutating(command: &Command) -> bool {
         Command::Edit { .. }
         | Command::Mv { .. }
         | Command::Init { .. }
-        | Command::Hook { .. }
         | Command::Replace { apply: true, .. }
         | Command::Port { kill: true, .. } => true,
         Command::Json(args) => {
             !args.set.is_empty() || !args.delete.is_empty() || args.set_each.is_some()
         }
+        Command::Hook { action } => action.mutating(),
         Command::Page(args) => args.evidence.is_some(),
         Command::Shot(args) => {
             args.out.is_some()
