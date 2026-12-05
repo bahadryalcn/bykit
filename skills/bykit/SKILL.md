@@ -21,6 +21,7 @@ A CLI with short, exact output for coding agents. Examples and all options: `byk
 | Find saved diagnostics | `bykit log FILE` or `bykit log DIRECTORY --match PATTERN` |
 | Run project checks | `bykit check lint test --keep-going` (names from `bykit.json`) |
 | Review changes | `bykit diff`, then `bykit diff --file PATH` |
+| Who changed a file or lines | `bykit history FILE` (`--lines 40:90`, `--blame`, `--limit 30`) |
 | JSON, YAML, TOML | `bykit json FILE a.b`, `--set a.b=1`, `--delete 'Copy link' --delete 'It ends.'`, `--has KEY` |
 | Change a value only if it is unchanged | `bykit json de.json --expect Save=Sichern --set Save=Speichern`; many files: `--set-each PLAN --expect-each OLD` |
 | SQLite, CSV, JSONL (read-only) | `bykit sql app.db 'select …'`, `bykit sql events.jsonl 'select * from data limit 5'` |

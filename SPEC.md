@@ -415,6 +415,24 @@ Paths use forward slashes and are relative to the working directory when
 possible. Missing FILE exits 2. Global `--json`, `--budget`, `--page` and
 `--all` use the standard output format and paging.
 
+### `bykit history PATH [--lines A:B] [--limit N] [--blame]`
+
+Compact Git history of one file (Git CLI, 30-second deadline per call). Default: up to
+`--limit` (15) commits, newest first, one row each: `hash · YYYY-MM-DD · author · subject ·
++added/-removed`, following renames (`--follow`). With `--lines A:B` it lists the commits that
+touched those lines (`git log -L A,B:PATH`) and counts only the changed lines inside the range.
+When more commits exist, a last row says `… older commits: --limit 2N`.
+
+`--blame` summarizes `git blame` of the working-tree file (or lines A:B): consecutive lines
+last changed by one commit collapse into one row, `L10-L24  hash  YYYY-MM-DD  author  subject`
+(a single line prints `L7`). Lines not yet committed print `0000000  -  uncommitted`.
+`--limit` does not apply to blame; long results page as usual.
+
+Exit 2: an invalid `--lines` or `--limit 0`, outside a Git working tree, a directory, a path
+neither in the working tree nor in history (with `--blame` or `--lines`: not on disk, not in
+HEAD, or a range past the end of the file). An untracked file has `0 commits`. `--json`,
+`--budget`, `--page` and `--all` work as for other paged commands.
+
 ### `bykit read <path> [--lines A:B | --symbol NAME | --at LINE | --outline]`
 - default: whole file if within budget, otherwise the outline plus first lines; the
   footer gives the total page count (`outline + first lines · 7 pages · full text: --page 1`).

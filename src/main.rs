@@ -10,6 +10,7 @@ mod deps;
 mod diff;
 mod env_check;
 mod files;
+mod history;
 mod hook;
 mod mcp;
 mod mv;
@@ -102,6 +103,7 @@ Which command:
   run tests or builds            bykit run -- npm test  (errors first, the full log in a file, the real exit code)
   run the project's checks       bykit check lint test --keep-going
   review changes                 bykit diff, then bykit diff --file PATH
+  who changed a file or lines    bykit history FILE (--lines 40:90, --blame)
   JSON, YAML, TOML, locale keys  bykit json FILE a.b  (--keys, --set, --delete, --has, --missing-in, --unused-in)
   SQLite, read-only              bykit sql app.db 'select ...'
   web pages and screenshots      bykit page URL --console, bykit shot URL --out a.png
@@ -413,6 +415,28 @@ enum Command {
         /// Directory to scan for importers
         #[arg(default_value = ".")]
         root: PathBuf,
+    },
+    /// Compact Git history of a file or line range, or a grouped blame summary
+    #[command(after_help = "Examples:
+  bykit history src/main.rs                   # latest commits, renames followed
+  bykit history src/main.rs --lines 40:90     # commits that touched these lines
+  bykit history src/main.rs --blame --lines 40:90
+  bykit history src/main.rs --limit 50
+
+History rows: hash · date · author · subject · +added/-removed (in the range with --lines).
+Blame rows: L10-L24  hash  date  author  subject, one per run of lines from one commit.")]
+    History {
+        /// File to summarize
+        path: PathBuf,
+        /// Only lines A:B (1-based, inclusive)
+        #[arg(long, value_name = "A:B")]
+        lines: Option<String>,
+        /// Most commits to list (history only)
+        #[arg(long, value_name = "N", default_value_t = history::DEFAULT_LIMIT)]
+        limit: usize,
+        /// Group the current lines by the commit that last changed them
+        #[arg(long)]
+        blame: bool,
     },
     /// Locate diagnostics in saved log files
     Log {
@@ -758,6 +782,7 @@ impl Command {
             Self::Symbol { .. } => "symbol",
             Self::Deps { .. } => "deps",
             Self::Log { .. } => "log",
+            Self::History { .. } => "history",
             Self::Read { .. } => "read",
             Self::Init { .. } => "init",
             Self::Hook { .. } => "hook",
@@ -1144,6 +1169,12 @@ fn run(
             read::symbol(paths, name, *body, (!cli.all).then(scan_deadline))
         }
         Command::Deps { file, root } => deps::run(file, root),
+        Command::History {
+            path,
+            lines,
+            limit,
+            blame,
+        } => history::run(path, lines.as_deref(), *limit, *blame),
         Command::Log { paths, r#match } => {
             process::log_evidence(paths, r#match.as_deref(), cli.all)
         }
