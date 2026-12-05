@@ -10,7 +10,8 @@ use std::{borrow::Cow, fmt::Write, path::Path};
 struct Decl {
     /// The line that the outline shows. It has the name.
     line: usize,
-    /// The first line. Only a Java header can start above its name.
+    /// The first line. A Java header, or the attributes and doc comments of a declaration
+    /// that `langs` finds, can start above its name.
     start: usize,
     name: String,
     /// The path of containers (class, interface, namespace, impl, trait, module) a member
@@ -21,6 +22,10 @@ struct Decl {
     depth: usize,
     /// Lines of TypeScript overload signatures merged into this implementation.
     overloads: Vec<usize>,
+    /// The line after the declaration, where the parser knows it (`langs`).
+    end: Option<usize>,
+    /// Other names that select it, such as each selector of a CSS selector list.
+    aliases: Vec<String>,
 }
 
 impl Decl {
@@ -32,6 +37,8 @@ impl Decl {
             owner: owner.map(str::to_owned),
             depth,
             overloads: Vec::new(),
+            end: None,
+            aliases: Vec::new(),
         }
     }
 }
@@ -112,6 +119,7 @@ fn outline_note(extension: &str) -> Option<&'static str> {
         "go" => Some("(top level only)"),
         "java" => Some("(types only)"),
         "rs" => None,
+        _ if langs::handles(extension) => None,
         _ if PYTHON.contains(&extension) || MARKDOWN.contains(&extension) => None,
         _ if SCRIPTS.contains(&extension) && !MARKUP.contains(&extension) => None,
         _ => Some("(may be incomplete: no rules for this file type)"),
@@ -206,7 +214,7 @@ fn find_symbol<'a>(
     let named: Vec<_> = declarations
         .iter()
         .enumerate()
-        .filter(|(_, d)| d.name == symbol)
+        .filter(|(_, d)| d.name == symbol || d.aliases.contains(&symbol))
         .collect();
     if !prefer_top_level {
         return named;
@@ -216,10 +224,20 @@ fn find_symbol<'a>(
         .copied()
         .filter(|(_, d)| d.owner.is_none())
         .collect();
-    if top.is_empty() {
+    if !top.is_empty() {
+        return top;
+    }
+    // A type rather than its own members of the same name, such as a C# constructor.
+    let paths: Vec<_> = named.iter().map(|(_, d)| qualified(d)).collect();
+    let outer: Vec<_> = named
+        .iter()
+        .copied()
+        .filter(|(_, d)| !d.owner.as_ref().is_some_and(|o| paths.contains(o)))
+        .collect();
+    if outer.is_empty() {
         named
     } else {
-        top
+        outer
     }
 }
 
@@ -610,10 +628,7 @@ fn enclosing(
 pub(crate) fn declared(text: &str, path: &Path, name: &str) -> Vec<(usize, String)> {
     let extension = source_extension(path);
     let extension = extension.as_str();
-    if !(matches!(extension, "rs" | "go" | "java")
-        || SCRIPTS.contains(&extension)
-        || PYTHON.contains(&extension))
-    {
+    if !outlined(extension) {
         return Vec::new();
     }
     let name = if extension == "rs" {
@@ -635,6 +650,14 @@ struct SymbolMatches {
     locations: Vec<String>,
     unique_body: Option<String>,
     unreadable: Vec<(std::path::PathBuf, crate::Error)>,
+}
+
+/// Whether the outline has rules for source files with this extension.
+fn outlined(extension: &str) -> bool {
+    matches!(extension, "rs" | "go" | "java")
+        || SCRIPTS.contains(&extension)
+        || PYTHON.contains(&extension)
+        || langs::handles(extension)
 }
 
 fn source_extension(path: &std::path::Path) -> String {
@@ -714,11 +737,7 @@ pub fn symbol(
         .unwrap_or(needle);
     let (paths, mut skipped, mut partial) =
         crate::search::declaration_candidates(needle, paths, deadline, |path| {
-            let extension = source_extension(path);
-            let extension = extension.as_str();
-            matches!(extension, "rs" | "go" | "java")
-                || SCRIPTS.contains(&extension)
-                || PYTHON.contains(&extension)
+            outlined(&source_extension(path))
         })?;
     let workers = std::thread::available_parallelism()
         .map_or(1, usize::from)
@@ -817,6 +836,7 @@ fn outline_dir(dir: &Path, filter: Option<&Regex>) -> Result<Body> {
     })
 }
 
+mod langs;
 mod many;
 mod outline;
 #[cfg(test)]

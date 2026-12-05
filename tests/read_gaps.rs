@@ -518,7 +518,7 @@ fn unclear_lines_above_are_left_out() {
         ("a.py", "@a b"),
         ("a.py", "# plain"),
         ("A.java", "@interface B {}"),
-        ("a.kt", "/** Unknown language. */"),
+        ("a.scala", "/** Unknown language. */"),
     ] {
         let line = if file == "a.py" {
             "class f: pass"
@@ -581,7 +581,7 @@ fn text_is_not_in_the_outline() {
 #[test]
 fn an_unclear_scan_hides_nothing() {
     let s = Sandbox::new();
-    let kotlin = format!("{NOTE}\n2: class Old\n4: class Real\n");
+    let unknown = format!("{NOTE}\n2: class Old\n4: class Real\n");
     for (file, text, expected) in [
         // One backtick too many.
         (
@@ -612,7 +612,13 @@ fn an_unclear_scan_hides_nothing() {
             "x = \"\"\"\ndef one(): pass\n",
             "2: def one(): pass\n",
         ),
-        ("a.kt", "/*\nclass Old\n*/\nclass Real\n", kotlin.as_str()),
+        (
+            "a.scala",
+            "/*\nclass Old\n*/\nclass Real\n",
+            unknown.as_str(),
+        ),
+        // Kotlin has rules of its own, which skip the comment.
+        ("a.kt", "/*\nclass Old\n*/\nclass Real\n", "4: class Real\n"),
     ] {
         s.outline(file, text, expected);
     }

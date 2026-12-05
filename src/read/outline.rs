@@ -223,6 +223,9 @@ fn rust_header_end(lines: &[&str], start: usize, first: &str) -> usize {
 }
 
 pub(super) fn declarations(lines: &[&str], places: &[Place], extension: &str) -> Vec<Decl> {
+    if langs::handles(extension) {
+        return langs::declarations(lines, extension);
+    }
     match extension {
         "go" => return go_declarations(lines, places),
         "java" => {

@@ -1077,6 +1077,9 @@ pub(super) fn block(
 ) -> (usize, usize) {
     let decl = &declarations[index];
     let start = decl.start;
+    if let Some(end) = decl.end {
+        return (start, end.max(decl.line + 1));
+    }
     let after = index + 1;
     let mut end;
     let mut first = start;

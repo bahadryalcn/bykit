@@ -391,15 +391,15 @@ All successful items exit 0.
 
 Searches files and directories with the same ignore rules as `find`. With no
 path, searches the current directory. Uses the declaration parser of
-`read --symbol` for Rust, TypeScript, JavaScript, Python, Go, Java and supported
-script formats. `Owner.name` and `Owner::name` select a member. Results give the
+`read --symbol` for Rust, TypeScript, JavaScript, Python, Go, Java, C#, Kotlin,
+Swift, SQL, CSS/SCSS and supported script formats. `Owner.name` and `Owner::name` select a member. Results give the
 path and inclusive 1-based source range. Multiple declarations are listed in
 path order. `--body` includes numbered source when there is one match and no
 skipped paths or scan limits. No matches exit 1. The command respects common\npaging options. `--all` removes the search deadline.
 
 ### `bykit refs NAME [PATH...] [--glob GLOB]`
 
-Finds a symbol's declarations (same parser as `symbol`) and then every other line that uses it as a whole identifier, grouped by file with 1-based lines and trimmed source; declaration lines are not repeated as references, `Owner.name` searches for `name`, and paths, `--glob` and ignore rules work as in `find`. No matches exit 1; standard paging and `--json` apply.
+Finds a symbol's declarations (same parser as `symbol`) and then every other line that uses it as a whole identifier, grouped by file with 1-based lines and trimmed source; declaration lines are not repeated as references, `Owner.name` searches for `name`, and paths, `--glob` and ignore rules work as in `find`. In `.css`, `.scss`, `.sass` and `.less` files, and in every file when NAME looks like a style name (it starts with `.`, `#`, `%`, `@`, `$` or `--`), `-` is part of an identifier, so `.btn` does not match `btn-primary`. No matches exit 1; standard paging and `--json` apply.
 
 ### `bykit log PATH... [--match REGEX]`
 
@@ -511,8 +511,42 @@ HEAD, or a range past the end of the file). An untracked file has `0 commits`. `
   `impl<T> Trait for Type` is named `Type`. In TS files, overload signatures (a line with
   `(`, ending in `;`, without `{`) directly followed by a declaration of the same name and
   owner fold into it, shown as `  (+N overloads)`.
+  C# (`.cs`), Kotlin (`.kt`, `.kts`), Swift (`.swift`), SQL (`.sql`) and CSS/SCSS (`.css`,
+  `.scss`) have no note: a lexer skips their comments (nested in Kotlin and Swift), strings
+  (C# verbatim, interpolated and raw strings, Kotlin and Swift multi-line and raw strings,
+  with the code of `{…}`, `${…}` and `\(…)` interpolations; SQL quoted names and `$tag$`
+  bodies), and a parser of their brackets knows where each declaration ends, so `--symbol`,
+  `--at` and `symbol --body` give exactly its lines, with the `///` or `/** */` doc
+  comments, attributes and annotations above it. C#: `namespace` (also file-scoped
+  `namespace A.B;`, which owns the rest of the file), `class`, `struct`, `record`
+  (`record struct`), `interface`, `enum`, `delegate`, methods (generic, `async`, `=>`
+  bodies, explicit interface members `IFoo.Bar`), constructors (`Type.Type`), finalizers
+  (`~Type`), properties, indexers (`this`) and operators (`operator`); fields and top-level
+  statements are not listed. Kotlin: `class` (with `data`, `sealed`, `enum`, `value`, …),
+  `interface`, `fun interface`, `object`, `companion object` (named `Companion` when it has
+  no name), `fun` (`suspend`, generic; an extension function `Foo.bar` has owner `Foo` at
+  the top level), `val`/`var`, `typealias` and secondary `constructor`s. Swift: `class`,
+  `struct`, `enum`, `protocol`, `actor`, `extension` (named after its type), `func`
+  (operators by their symbol), `init`, `deinit`, `subscript`, `var`/`let`, `typealias` and
+  `associatedtype`; `#if` lines are skipped, so both branches are read. Members are those
+  of the container bodies, not those in function bodies. SQL: each `CREATE [OR REPLACE |
+  OR ALTER] [TEMP | TEMPORARY | UNIQUE | MATERIALIZED | …] TABLE | VIEW | FUNCTION |
+  PROCEDURE | TRIGGER | INDEX | TYPE | SEQUENCE | SCHEMA | DOMAIN`, case-insensitive,
+  named without its schema (`public.users` is `users` with owner `public`), with the whole
+  statement up to its `;` outside parentheses and `BEGIN … END`/`CASE … END`. `DELIMITER`
+  lines change the delimiter, and in a file with `GO` or `/` batch separator lines a
+  function, procedure or trigger without a `BEGIN … END` or `$$` body ends at the separator.
+  CSS/SCSS: rules and at-rules with a block at the top level, and those inside `@media`,
+  `@supports`, `@layer`, `@container`, `@scope` and `@document`, indented under them, with
+  their whole `{…}` block; SCSS top-level `$variables` too. Their name is the selector or
+  the at-rule with its prelude, whitespace collapsed (`.btn, .btn-alt:hover`,
+  `@media (max-width: 600px)`); each selector of a list, the at-rule keyword (`@media`)
+  and, for `@keyframes`, `@mixin`, `@function`, `@layer`, `@property` and similar, the
+  bare name (`spin`) and `@keyframes spin` also select it. Rules nested in other rules and
+  SCSS control flow (`@if`, `@each`, `@include`, …) are not listed.
 - `--symbol NAME`: the declaration block of that symbol. A name matches a top-level
-  declaration first and a member only when no top-level one has it; `Owner.name` (or
+  declaration first and a member only when no top-level one has it, and a type rather than
+  its own member of the same name (a C# constructor); `Owner.name` (or
   `Owner::name`) selects a member, where Owner is the container path joined with `.`
   (`Outer.Inner.run`, `store::Disk::open`); when no owner path matches exactly, one that
   ends with it does. `NAME#N` selects the Nth (1-based) of several matches. A name that
@@ -548,8 +582,8 @@ HEAD, or a range past the end of the file). An untracked file has `0 commits`. `
   together, JSX that counts as code is outside brackets, or a `<` outside them stays open
   (not in Go, and not for a `<` or `<<` between spaces in a JS/TS value). So it can show too
   much. It can still end too early because of quotes in JSX that counts as code, other
-  unrecognised regular expressions, and strings over several lines in other languages (such
-  as Kotlin or C#).
+  unrecognised regular expressions, and strings over several lines in languages without
+  rules of their own.
 - Markdown: `#` lines in fenced code blocks (`` ``` `` or `~~~`, closed or up to the end
   of the file) are not headings, in the outline and for the end of a section.
 - `--lines A:B`: that range with line numbers. Add `--tag` to put `tag: HEX`

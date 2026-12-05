@@ -15,7 +15,7 @@ A CLI with short, exact output for coding agents. Examples and all options: `byk
 | Find a symbol's declarations and every use | `bykit refs NAME src` (`--glob '!*.test.*'`) |
 | Run several read queries together | `bykit batch --file plan.json --json` |
 | Trace direct imports and importers | `bykit deps FILE [ROOT]` (TS/JS with tsconfig aliases and `import()`, Rust, Python, Go) |
-| Read a large file | `bykit read FILE --outline` (`--match PAT`, also accepts a directory), then `--symbol NAME`, `--at LINE` or `--lines 40:90` |
+| Read a large file | `bykit read FILE --outline` (`--match PAT`, also accepts a directory), then `--symbol NAME`, `--at LINE` or `--lines 40:90` (rules for TS/JS, Rust, Python, Go, Java, C#, Kotlin, Swift, SQL, CSS/SCSS, Markdown) |
 | Read several ranges at once | `bykit read a.ts:40-90 b.ts:10-30` (several files also with `--outline`) |
 | Replace text everywhere | `bykit replace OLD NEW src` (preview), then add `--apply` |
 | Replace text like `--name` | Options first, then `--`: `bykit replace --apply -- --old --new src` |

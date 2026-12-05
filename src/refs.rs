@@ -14,12 +14,27 @@ fn word(c: char) -> bool {
     c.is_alphanumeric() || c == '_' || c == '$'
 }
 
-/// Whether `line` has `name` as a whole identifier.
-fn mentions(line: &str, name: &str) -> bool {
+/// Whether `line` has `name` as a whole identifier. In style sheets, `-` is part of names
+/// such as `btn-primary`.
+fn mentions(line: &str, name: &str, dashes: bool) -> bool {
+    let part = |c: char| word(c) || (dashes && c == '-');
     line.match_indices(name).any(|(at, _)| {
-        !line[..at].chars().next_back().is_some_and(word)
-            && !line[at + name.len()..].chars().next().is_some_and(word)
+        !line[..at].chars().next_back().is_some_and(part)
+            && !line[at + name.len()..].chars().next().is_some_and(part)
     })
+}
+
+/// Whether a reference to `name` can hold `-`: a selector, at-rule or style variable, as in
+/// `.btn` or `$brand`, can be used in markup and scripts too.
+fn dashed_query(name: &str) -> bool {
+    name.starts_with(['.', '#', '%', '@', '$']) || name.starts_with("--")
+}
+
+/// Whether names in the file at `path` can hold `-`.
+fn dashed_names(path: &std::path::Path) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| ["css", "scss", "sass", "less"].contains(&e.to_ascii_lowercase().as_str()))
 }
 
 /// The identifier that references spell: `Owner.name` and `Owner::name` use `name`.
@@ -43,7 +58,13 @@ struct FileRefs {
     error: Option<crate::Error>,
 }
 
-fn scan(path: PathBuf, name: &str, needle: &str, finder: &AhoCorasick) -> Option<FileRefs> {
+fn scan(
+    path: PathBuf,
+    name: &str,
+    needle: &str,
+    finder: &AhoCorasick,
+    dashed: bool,
+) -> Option<FileRefs> {
     // Cheap byte prefilter: most files never mention the name.
     let bytes = std::fs::read(&path).ok()?;
     let utf16 = bytes.starts_with(&[0xff, 0xfe]) || bytes.starts_with(&[0xfe, 0xff]);
@@ -55,6 +76,7 @@ fn scan(path: PathBuf, name: &str, needle: &str, finder: &AhoCorasick) -> Option
         path,
         ..Default::default()
     };
+    let dashes = dashed || dashed_names(&refs.path);
     let found = with_decoded_text(&refs.path, |raw| {
         let text = if raw.contains("\r\r\n") {
             Cow::Owned(raw.replace("\r\n", "\n"))
@@ -74,7 +96,9 @@ fn scan(path: PathBuf, name: &str, needle: &str, finder: &AhoCorasick) -> Option
         let references = lines
             .iter()
             .enumerate()
-            .filter(|(index, line)| !lines_declared.contains(index) && mentions(line, needle))
+            .filter(|(index, line)| {
+                !lines_declared.contains(index) && mentions(line, needle, dashes)
+            })
             .map(|(index, line)| (index + 1, line.trim().to_owned()))
             .collect();
         Ok((declarations, references))
@@ -99,10 +123,12 @@ pub fn run(name: &str, paths: &[PathBuf], globs: &[String]) -> Result<Body> {
     }
     let (files, mut skipped) = search::walk_globs_and_skip(paths, globs)?;
     let finder = AhoCorasick::new([needle]).map_err(|e| input(e.to_string()))?;
-    let found: Vec<_> = in_parallel(files, |path| scan(path, name, needle, &finder))
-        .into_iter()
-        .flatten()
-        .collect();
+    let found: Vec<_> = in_parallel(files, |path| {
+        scan(path, name, needle, &finder, dashed_query(name))
+    })
+    .into_iter()
+    .flatten()
+    .collect();
     let mut declarations = Vec::new();
     let mut groups = Vec::new();
     let mut references = 0;
@@ -167,11 +193,14 @@ mod tests {
 
     #[test]
     fn mentions_whole_identifiers_only() {
-        assert!(mentions("let x = parse(y);", "parse"));
-        assert!(mentions("parse", "parse"));
-        assert!(!mentions("parser(y); reparse()", "parse"));
-        assert!(!mentions("$parse", "parse"));
-        assert!(mentions("a.parse()", "parse"));
+        assert!(mentions("let x = parse(y);", "parse", false));
+        assert!(mentions("parse", "parse", false));
+        assert!(!mentions("parser(y); reparse()", "parse", false));
+        assert!(!mentions("$parse", "parse", false));
+        assert!(mentions("a.parse()", "parse", false));
+        assert!(mentions("a-btn", "btn", false));
+        assert!(!mentions(".a-btn, .btn-x", "btn", true));
+        assert!(mentions("<a class=\"btn\">", "btn", true));
     }
 
     #[test]
