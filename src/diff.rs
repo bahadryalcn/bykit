@@ -1008,7 +1008,7 @@ fn summary(changes: &str, others: &str, base: Option<&Base>) -> Body {
     lines.push(format!("untracked: {untracked}"));
     Body {
         text: lines.join("\n"),
-        summary: Some(format!("{} changed files", changes.len())),
+        summary: Some(crate::search::plural(changes.len(), "changed file")),
         ..Default::default()
     }
 }

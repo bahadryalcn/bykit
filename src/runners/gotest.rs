@@ -231,7 +231,7 @@ pub(super) fn gotest(lines: &[&str], code: i32, limit: usize) -> Option<String> 
         counts.join(", "),
         packages(tested)
     );
-    Some(assemble(failures, &[total], limit, "failures"))
+    Some(assemble(failures, &[total], limit, "failure"))
 }
 
 /// Whether a test that did not fail printed a line the generic output would show as a failure

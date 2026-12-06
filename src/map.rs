@@ -65,7 +65,7 @@ pub fn map(dir: &Path, depth: usize) -> Result<Body> {
     }
     Ok(Body {
         text,
-        summary: Some(format!("{} files", files.len())),
+        summary: Some(count(files.len(), "file")),
         ..Default::default()
     })
 }
@@ -219,8 +219,9 @@ impl Dir {
         }
         if folded.0 > 0 {
             out.push_str(&format!(
-                "{indent}  … +{} dirs, {} files\n",
-                folded.0, folded.1
+                "{indent}  … +{}, {}\n",
+                count(folded.0, "dir"),
+                count(folded.1, "file")
             ));
         }
     }

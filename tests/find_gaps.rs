@@ -107,10 +107,10 @@ fn replace_refuses_to_write_only_where_a_broken_rule_may_apply() {
     assert_eq!((code, out), (0, format!("0 matches\n({note})\n")));
     // The rule can't apply to a file outside its folder.
     let (code, out) = s.run(&["replace", "needle", "pin"]);
-    let start = format!("1 matches in 1 files (dry run)\n({note})\nsrc/a.txt (1 matches)\n");
+    let start = format!("1 match in 1 file (dry run)\n({note})\nsrc/a.txt (1 match)\n");
     assert!(code == 0 && out.starts_with(&start), "{code}: {out}");
     let (code, out) = s.run(&["replace", "needle", "pin", "--apply"]);
-    let start = format!("1 matches in 1 files (applied)\n({note})\nsrc/a.txt: 1");
+    let start = format!("1 match in 1 file (applied)\n({note})\nsrc/a.txt: 1");
     assert!(code == 0 && out.starts_with(&start), "{code}: {out}");
     assert_eq!(s.read("src/a.txt"), "pin\n");
     assert_eq!(s.read("vendor/b.log"), "needle\n");

@@ -462,8 +462,8 @@ fn assemble_all(
     }
     if shown < failures.len() {
         out.push_str(&format!(
-            "… {} more {noun} in the log\n",
-            failures.len() - shown
+            "… {} in the log\n",
+            crate::search::plural(failures.len() - shown, &format!("more {noun}"))
         ));
     }
     for total in totals {

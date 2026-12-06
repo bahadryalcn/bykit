@@ -127,8 +127,8 @@ fn overlapping_roots_and_a_file_root_name_each_file_once() {
         output.starts_with("4 matches in 3 files (dry run)\na/b/two.txt (2 matches)\n"),
         "{output}"
     );
-    assert!(output.contains("\na/one.txt (1 matches)\n"), "{output}");
-    assert!(output.contains("\ntop.txt (1 matches)\n"), "{output}");
+    assert!(output.contains("\na/one.txt (1 match)\n"), "{output}");
+    assert!(output.contains("\ntop.txt (1 match)\n"), "{output}");
 }
 
 #[test]
@@ -148,7 +148,7 @@ fn binary_and_non_utf8_files_are_skipped_and_encodings_survive() {
         output.starts_with("3 matches in 2 files (dry run)\nbom_crlf.txt (2 matches)\n"),
         "{output}"
     );
-    assert!(output.contains("\nwide.txt (1 matches)\n"), "{output}");
+    assert!(output.contains("\nwide.txt (1 match)\n"), "{output}");
     t.cmd()
         .args(["replace", "--regex", "x$", "y", ".", "--apply"])
         .assert()

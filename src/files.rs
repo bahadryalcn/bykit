@@ -2224,7 +2224,8 @@ fn replace_lines(
     let total = text.lines().count();
     if first == 0 || first > last || last > total {
         return Err(format!(
-            "lines {first}:{last} outside the file's {total} lines"
+            "lines {first}:{last} outside the file's {}",
+            crate::search::plural(total, "line")
         ));
     }
     let offsets: Vec<usize> = std::iter::once(0)

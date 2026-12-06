@@ -491,7 +491,10 @@ fn stop_held_tree(
                 .collect::<Vec<_>>()
                 .join("; ");
             if alive.len() > 3 {
-                reason.push_str(&format!("; {} other pids unconfirmed", alive.len() - 3));
+                reason.push_str(&format!(
+                    "; {} unconfirmed",
+                    crate::search::plural(alive.len() - 3, "other pid")
+                ));
             }
             Err(reason)
         }

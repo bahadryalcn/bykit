@@ -117,7 +117,7 @@ pub(super) fn cargo(lines: &[&str], code: i32, limit: usize) -> Option<String> {
     if let Some(line) = lines.iter().find(|l| l.starts_with("error: test failed")) {
         totals_lines.push((*line).to_owned());
     }
-    Some(assemble(failures, &totals_lines, limit, "failed tests"))
+    Some(assemble(failures, &totals_lines, limit, "failed test"))
 }
 
 /// Whether the summary of a failing run would leave out a line the generic output shows. Only

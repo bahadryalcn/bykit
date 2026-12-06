@@ -826,8 +826,8 @@ impl Log {
         });
         let failed = rows.iter().filter(|(_, row)| row.failed()).count();
         let mut lines = vec![format!(
-            "--- network: {} requests, {failed} failed ---",
-            self.total
+            "--- network: {}, {failed} failed ---",
+            crate::search::plural(self.total as usize, "request")
         )];
         if failures_only {
             rows.truncate(failed);

@@ -80,8 +80,9 @@ pub fn run(dir: &Path, port: u16, seconds: Option<u64>, spa: bool) -> Result<Str
         LIMITS,
     )?;
     Ok(format!(
-        "stopped after {}s: {served} requests",
+        "stopped after {}s: {}",
         seconds.unwrap_or_default(),
+        crate::search::plural(served, "request"),
     ))
 }
 

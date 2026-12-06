@@ -1056,7 +1056,7 @@ fn a_large_accessibility_tree_is_cut_with_a_count() {
     );
     let text = guard.ok(&["--a11y=#first"]);
     let [heading, button]: [&str; 2] = body(&text).try_into().unwrap();
-    assert_eq!(heading, "--- a11y #first: 1 nodes ---");
+    assert_eq!(heading, "--- a11y #first: 1 node ---");
     let reference = button
         .strip_prefix(r#"button "only" [@e"#)
         .and_then(|suffix| suffix.strip_suffix(']'))
@@ -1381,11 +1381,11 @@ fn network_covers_only_the_current_call() {
     );
     // The section comes before the script result, and no page text is added.
     let lines = body(&text);
-    assert_eq!(lines[0], "--- network: 1 requests, 0 failed ---");
+    assert_eq!(lines[0], "--- network: 1 request, 0 failed ---");
     assert_eq!(lines[2..], ["--- eval ---", "fine"]);
     // Loading a page ends the hanging request of the old one; it is not listed.
     let text = guard.ok(&[&format!("http://{host}/empty"), "--network"]);
-    assert_eq!(body(&text)[0], "--- network: 1 requests, 0 failed ---");
+    assert_eq!(body(&text)[0], "--- network: 1 request, 0 failed ---");
     assert!(
         network_rows(&text)[0].contains("/empty · Document · "),
         "{text}"

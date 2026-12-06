@@ -153,7 +153,7 @@ pub(super) fn pytest(lines: &[&str], code: i32, limit: usize) -> Option<String> 
         .map(|l| l.trim_matches('!').trim().to_owned())
         .collect();
     totals_lines.push(total_text);
-    Some(assemble(failures, &totals_lines, limit, "failures"))
+    Some(assemble(failures, &totals_lines, limit, "failure"))
 }
 
 /// `!!! stopping after 1 failures !!!`, pytest's line for `-x` and `--maxfail`.

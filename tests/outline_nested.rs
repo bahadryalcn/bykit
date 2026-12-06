@@ -279,7 +279,7 @@ fn unused_locale_keys_are_listed() {
         lines
             .next()
             .unwrap()
-            .starts_with("3 of 6 keys unused in 1 files"),
+            .starts_with("3 of 6 keys unused in 1 file"),
         "{text}"
     );
     assert_eq!(

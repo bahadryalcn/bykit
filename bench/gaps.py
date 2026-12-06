@@ -73,7 +73,7 @@ def answer(result):
     text = (result.stdout + result.stderr).decode("utf-8", "replace")
     if result.returncode == 1 and text.splitlines()[-1:] == ["no matches"]:  # --all adds a size line
         return 0, 0
-    found = re.match(r"(\d+) matches in (\d+) files", text)
+    found = re.match(r"(\d+) match(?:es)? in (\d+) files?", text)  # after 0.4.4: `1 match in 1 file`
     return (int(found[1]), int(found[2])) if found and result.returncode == 0 else None
 
 

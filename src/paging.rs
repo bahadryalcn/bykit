@@ -306,7 +306,7 @@ pub fn approx_chars(chars: usize) -> String {
         }
         grouped.push(c);
     }
-    format!("~{grouped} chars")
+    format!("~{grouped} char{}", if chars == 1 { "" } else { "s" })
 }
 
 pub fn render(body: &Body, opts: &Opts) -> std::result::Result<Rendered, String> {

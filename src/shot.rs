@@ -520,7 +520,12 @@ fn compare(
     let total = before.width * before.height;
     let mut lines = vec![if changed > 0 {
         format!(
-            "{changed} pixels differ ({}), tolerance {tolerance}",
+            "{} ({}), tolerance {tolerance}",
+            if changed == 1 {
+                "1 pixel differs".into()
+            } else {
+                format!("{changed} pixels differ")
+            },
             percent(changed, total)
         )
     } else {
@@ -536,7 +541,8 @@ fn compare(
     }];
     if !ignore.is_empty() {
         lines.push(format!(
-            "ignored: {ignored} pixels ({})",
+            "ignored: {} ({})",
+            crate::search::plural(ignored, "pixel"),
             percent(ignored, total)
         ));
     }

@@ -44,6 +44,10 @@ script/heredoc.
   and, where known, `total`; `page` is `"all"` under `--all`; `partial` when a scan stopped early
   or `find` or `json --unused-in` skipped paths it could not read or broken ignore rules, or
   the search of `mv --refs` skipped broken ignore rules).
+- A count of 1 takes the singular: `1 match in 1 file`, `1 changed file`, `1 declaration,
+  1 reference`, `… 1 more line (see log)`, `--- network: 1 request, 0 failed ---`, `~1 char`.
+  The line formats in this document show the plural. In `X of N lines` and `X of N keys` the
+  noun follows N. `--json` fields and their names do not change with the count.
 - Exit codes: 0 ok, 1 command failed (e.g. check failed), 2 usage/input error
   (e.g. an edit anchor did not match). Never print a stack trace.
 - Never changes line endings or encoding of a file it did not otherwise touch; keeps the
@@ -326,9 +330,10 @@ whole file content
 
 ### `bykit replace <pattern> <replacement> [paths/globs…]`
 Repository-wide literal (default) or `--regex` replacement, respecting `.gitignore`.
-Default is a dry run: print `N matches in M files` and the first matches per file within
-budget. `--apply` writes and prints the header `N matches in M files (applied)`. Up to 3
-files, or with `--all`, one line per file follows in path order, `path: COUNT`, without the
+Default is a dry run: print `N matches in M files (dry run)` (`1 match in 1 file (dry run)`)
+and the first matches per file within budget, each file headed `path (N matches)`
+(`path (1 match)`). `--apply` writes and prints the header `N matches in M files (applied)`.
+Up to 3 files, or with `--all`, one line per file follows in path order, `path: COUNT`, without the
 replaced text; with more files the header is all (`bykit diff` lists them). The output is
 short so that no second page is needed: `--page 2` would run the replace again. `--max N`
 refuses to apply above N matches (default 2000). Writing is all or nothing, as for `edit`.
@@ -709,7 +714,8 @@ file). Typed at a terminal it reads nothing, prints an error that names
 
 ### `bykit stats [--since 7d] [--json]`
 Reads the stats log (`%LOCALAPPDATA%/bykit/stats.jsonl` / `~/.local/state/bykit/`):
-per command count, total output chars, truncated chars saved, failures.
+per command count, total output chars, truncated chars saved, failures
+(`find: 3 calls, 2140 output chars, 0 truncated chars saved, 1 failure`).
 Each log line: `{ts, cmd, cwdHash, exit, outChars, truncatedChars, ms, page, reason?, timeoutPhase?, v?,
 rawBytes?, summaryKind?}` — `page` is the requested page number, `"all"`, or null for
 commands that never page (`run`, `check`,
@@ -1212,7 +1218,8 @@ per-user state directory under `jobs`. Set `BYKIT_JOBS_DIR` to use a different d
 
 `run --grep REGEX` prints only the output lines that match REGEX (Rust `regex` syntax, matched
 against each line without terminal escapes), each as `N: line` with N its line number in the
-log, then `grep: M of T lines match /REGEX/` (or `grep: no line of T matches /REGEX/`).
+log, then `grep: M of T lines match /REGEX/` (a log of one line: `grep: 1 of 1 line matches
+/REGEX/`; or `grep: no line of T matches /REGEX/`).
 `run --tail N` prints the last N lines, then `tail: last N of T lines`. Both together keep the
 last N matching lines (`grep: last N of M lines matching /REGEX/ (T lines)`). The full output
 is still saved, the `log:` and `exit:` lines follow as usual, and the exit code is the
@@ -1728,7 +1735,8 @@ when none resolve. The write refusal reads `read-only: the statement could chang
 database (bykit sql never writes)`.
 - Waiting for a database lock uses the same five-second deadline as the statement.
   If SQLite still reports a lock, the error suggests retrying after the other transaction finishes.
-- no query: `N tables and views`, then `name  R rows` (`1 row`) per table/view; a table
+- no query: `N tables and views` (a single one by its kind: `1 table` or `1 view`), then
+  `name  R rows` (`1 row`) per table/view; a table
   too slow to count shows `rows not counted (too slow)` instead of failing the listing.
 - `--schema [table]`: CREATE statements, one per line in name and type order. A
   named table includes its explicit indexes and triggers. A named view still
@@ -1751,8 +1759,8 @@ database (bykit sql never writes)`.
 PNG only (screenshots). Plain: `W×H px`, the four main colors with shares (antialiasing
 merged), transparent share, and, for images of at least 200×200 px, a note when 98 % or
 more is one color (blank capture; a small solid crop is expected). `--compare`:
-`identical`, `sizes differ`, or `N pixels differ (P%)`, the changed region's box and the
-main colors of the changed pixels before → after; `--out` writes a diff image (changes
+`identical`, `sizes differ`, or `N pixels differ (P%)` (`1 pixel differs (P%)`), the changed
+region's box and the main colors of the changed pixels before → after; `--out` writes a diff image (changes
 red, ignored pixels dimmed and bluish, the rest dimmed). It is not written when no pixel differs.
 
 Separate changes also get their own boxes. After `changed region: …`, which is still the box
@@ -1866,8 +1874,8 @@ order (`--click`: polled until the first match exists, then `scrollIntoView`, fo
   `Log.entryAdded` (`level: text`), each with ` (file:line)` when known, newlines
   flattened, clipped to 400 characters; the browser's own `favicon.ico` request is skipped.
   N counts all of them, but only the first 2,500 and the last 2,500 lines are kept, with
-  `(N messages left out here, E of them errors)` between them. Errors are lines of the types
-  `error`, `exception` and `assert`. With `--network`, only the start of a message of more
+  `(N messages left out here, E of them errors)` (`1 of them an error`) between them. Errors
+  are lines of the types `error`, `exception` and `assert`. With `--network`, only the start of a message of more
   than 4 KiB is used, or `(N characters, too long to redact)` (see `--network`). Each message
   becomes a line when it arrives, and browser events that bykit does not need are not kept.
   Limit: with `--console`, one browser message can have up to 128 MiB. A longer console

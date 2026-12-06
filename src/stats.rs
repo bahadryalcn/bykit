@@ -1,4 +1,4 @@
-use crate::{input, Result};
+use crate::{input, search::plural, Result};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeMap,
@@ -533,8 +533,11 @@ pub fn summary(since: Option<&str>, json: bool) -> Result<String> {
         .into_iter()
         .map(|(cmd, t)| {
             let mut line = format!(
-                "{cmd}: {} calls, {} output chars, {} truncated chars saved, {} failures",
-                t.count, t.out_chars, t.truncated_chars, t.failures
+                "{cmd}: {}, {}, {} saved, {}",
+                plural(t.count, "call"),
+                plural(t.out_chars, "output char"),
+                plural(t.truncated_chars, "truncated char"),
+                plural(t.failures, "failure")
             );
             if !t.reasons.is_empty() {
                 let mut reasons: Vec<_> = t.reasons.iter().collect();
@@ -576,10 +579,10 @@ pub fn summary(since: Option<&str>, json: bool) -> Result<String> {
                     .map(|(kind, count)| format!("{kind} {count}"))
                     .collect();
                 line.push_str(&format!(
-                    "; measured: {} calls, {} log bytes at wait end, {} printed Unicode chars including footer/newline/JSON ({})",
-                    run.count,
+                    "; measured: {}, {} log bytes at wait end, {} including footer/newline/JSON ({})",
+                    plural(run.count, "call"),
                     run.raw_bytes,
-                    run.out_chars,
+                    plural(run.out_chars, "printed Unicode char"),
                     kinds.join(" · ")
                 ));
             }

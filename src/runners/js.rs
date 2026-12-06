@@ -107,7 +107,7 @@ pub(super) fn tsc(lines: &[&str], code: i32, limit: usize) -> Option<(String, bo
     } else {
         Vec::new()
     };
-    let (text, all) = assemble_all(failures, &totals, limit, "errors");
+    let (text, all) = assemble_all(failures, &totals, limit, "error");
     Some((text, all && unchanged))
 }
 
@@ -231,7 +231,7 @@ pub(super) fn eslint(lines: &[&str], code: i32, limit: usize) -> Option<(String,
             });
         }
     }
-    let (text, all) = assemble_all(failures, &totals_lines, limit, "problems");
+    let (text, all) = assemble_all(failures, &totals_lines, limit, "problem");
     Some((text, all && unchanged))
 }
 

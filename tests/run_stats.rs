@@ -202,7 +202,7 @@ fn check_and_reports_keep_measured_and_legacy_totals_apart() {
     let report = s.cmd().arg("stats").assert().success();
     let text = std::str::from_utf8(&report.get_output().stdout).unwrap();
     assert!(text.contains(&format!(
-        "; measured: 1 calls, {} log bytes at wait end, {shown} printed Unicode chars including footer/newline/JSON (generic 1)",
+        "; measured: 1 call, {} log bytes at wait end, {shown} printed Unicode chars including footer/newline/JSON (generic 1)",
         row["rawBytes"]
     )));
     assert!(!text

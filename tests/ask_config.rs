@@ -175,7 +175,7 @@ fn mv_and_ask_are_logged_without_arguments() {
     assert!(out.lines().any(|l| l.starts_with("mv: 2 calls")), "{out}");
     assert!(
         out.lines()
-            .any(|l| l.starts_with("ask: 1 calls") && l.ends_with("1 failures (config 1)")),
+            .any(|l| l.starts_with("ask: 1 call") && l.ends_with("1 failure (config 1)")),
         "{out}"
     );
 }

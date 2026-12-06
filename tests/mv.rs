@@ -626,7 +626,7 @@ fn refs_lists_lines_that_mention_the_old_path() {
     let json: Value = serde_json::from_slice(&output.stdout).unwrap();
     let out = json["output"].as_str().unwrap();
     assert!(
-        out.contains("2 matches in 1 files for pkg-b/one.ts or "),
+        out.contains("2 matches in 1 file for pkg-b/one.ts or "),
         "{out}"
     );
     assert_eq!(json["total"], 2);

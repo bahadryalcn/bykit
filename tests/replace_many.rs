@@ -95,7 +95,7 @@ fn an_applied_run_lists_a_few_files_or_only_the_totals() {
         dry.starts_with("25 matches in 25 files (dry run)\n"),
         "{dry}"
     );
-    assert!(dry.contains(&format!("{} (1 matches)", names[24])), "{dry}");
+    assert!(dry.contains(&format!("{} (1 match)", names[24])), "{dry}");
 }
 
 /// Runs bykit under `ulimit LIMIT`, e.g. `-n 64`: 64 open files, far fewer than two per file.

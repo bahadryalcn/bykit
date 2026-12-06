@@ -477,7 +477,7 @@ fn replace_preview_apply_max_and_literal_dollars() {
         .clone();
     assert!(String::from_utf8(output)
         .unwrap()
-        .contains("2 matches in 1 files (dry run)"));
+        .contains("2 matches in 1 file (dry run)"));
     assert_eq!(fs::read(s.path().join("a")).unwrap(), original);
     s.cmd()
         .args(["replace", "x", "z", "a", "--apply", "--max", "1"])
@@ -1460,7 +1460,7 @@ fn help_version_and_parse_errors_are_not_logged_as_commands() {
     let lines: Vec<&str> = text.lines().filter(|l| l.contains("cli")).collect();
     assert_eq!(lines.len(), 1, "{text}");
     assert!(
-        lines[0].starts_with("cli: 1 calls,") && lines[0].ends_with("1 failures (usage 1)"),
+        lines[0].starts_with("cli: 1 call,") && lines[0].ends_with("1 failure (usage 1)"),
         "{text}"
     );
 }

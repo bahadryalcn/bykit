@@ -658,8 +658,9 @@ fn read_response<R: Read>(conn: &mut Conn<R>, method: &str) -> Result<Response> 
             let want = length.min(MAX_BODY);
             if !read_to(conn, want, notes)? && notes.is_empty() {
                 notes.push(format!(
-                    "body cut off: got {} of {length} bytes",
-                    conn.buf.len()
+                    "body cut off: got {} of {}",
+                    conn.buf.len(),
+                    crate::search::plural(length, "byte")
                 ));
             }
             conn.buf.truncate(want);

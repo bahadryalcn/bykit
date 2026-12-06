@@ -375,8 +375,10 @@ fn tree(hits: &[(String, usize)]) -> Dir {
     root
 }
 
+/// `1 file`, `2 files`; `1 match`, `2 matches`.
 pub(crate) fn plural(count: usize, what: &str) -> String {
-    format!("{count} {what}{}", if count == 1 { "" } else { "s" })
+    let more = if what.ends_with("ch") { "es" } else { "s" };
+    format!("{count} {what}{}", if count == 1 { "" } else { more })
 }
 
 impl<'a> Entry<'a> {
@@ -1556,9 +1558,13 @@ pub fn search(query: &Query) -> Result<Body> {
         }
     }
     let summary = if files {
-        format!("{matched_files} files")
+        plural(matched_files, "file")
     } else {
-        format!("{total} matches in {matched_files} files")
+        format!(
+            "{} in {}",
+            plural(total, "match"),
+            plural(matched_files, "file")
+        )
     };
     if let Some(max) = limit {
         let what = if files { "files" } else { "matches" };
@@ -1566,7 +1572,8 @@ pub fn search(query: &Query) -> Result<Body> {
     }
     if clipped {
         text.push(format!(
-            "(long lines clipped to {chars} chars around the match; --chars N widens it)"
+            "(long lines clipped to {} around the match; --chars N widens it)",
+            plural(chars, "char")
         ));
     }
     let mut partial = Vec::new();
@@ -1753,7 +1760,7 @@ pub fn replace(
             // files unless --all: another page would run the replace again.
             previews.push(format!("{name}: {count}"));
         } else {
-            previews.push(format!("{name} ({count} matches)"));
+            previews.push(format!("{name} ({})", plural(count, "match")));
         }
         previews.extend(scanned.lines);
         if let Some(doc) = scanned.doc {
@@ -1765,7 +1772,8 @@ pub fn replace(
         invocation.check_resolved_paths(documents.keys().map(PathBuf::as_path))?;
         if matches > max {
             return Err(input(format!(
-                "{matches} matches exceeds --max {max}; nothing written"
+                "{} exceeds --max {max}; nothing written",
+                plural(matches, "match")
             )));
         }
         if let (true, Some(note)) = (unsure, skipped.note()) {
@@ -1784,7 +1792,9 @@ pub fn replace(
         return Ok(Body::text(lines.join("\n")));
     }
     let header = format!(
-        "{matches} matches in {files} files{}",
+        "{} in {}{}",
+        plural(matches, "match"),
+        plural(files, "file"),
         if apply { " (applied)" } else { " (dry run)" }
     );
     if apply && !all && files > APPLIED_SHOWN {

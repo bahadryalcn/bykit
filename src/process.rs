@@ -1368,13 +1368,28 @@ fn filtered(
             if shown < matched {
                 format!("grep: last {shown} of {matched} lines matching /{re}/ ({total} lines)\n")
             } else {
-                format!("grep: {matched} of {total} lines match /{re}/\n")
+                // A log of one line: `1 of 1 line matches`.
+                let verb = if total == 1 { "matches" } else { "match" };
+                format!(
+                    "grep: {matched} of {} {verb} /{re}/\n",
+                    crate::search::plural(total, "line")
+                )
             }
         }
-        None => format!("tail: last {} of {total} lines\n", lines.len()),
+        None => format!(
+            "tail: last {} of {}\n",
+            lines.len(),
+            crate::search::plural(total, "line")
+        ),
     };
     let footer = command_footer(Some(path), exit, timeout);
     const MORE: &str = "… 000000000000 more lines (see log)\n";
+    let more_lines = |hidden: usize| {
+        format!(
+            "… {} (see log)\n",
+            crate::search::plural(hidden, "more line")
+        )
+    };
     let end = format!("{MORE}{summary}{footer}");
     let room = crate::output::command_room(&end, budget, json);
     let size = |line: &str| {
@@ -1410,14 +1425,14 @@ fn filtered(
         &lines[..fit]
     };
     if from_end && hidden > 0 {
-        text.push_str(&format!("… {hidden} more lines (see log)\n"));
+        text.push_str(&more_lines(hidden));
     }
     for line in shown {
         text.push_str(line);
         text.push('\n');
     }
     if !from_end && hidden > 0 {
-        text.push_str(&format!("… {hidden} more lines (see log)\n"));
+        text.push_str(&more_lines(hidden));
     }
     text.push_str(&summary);
     Ok(text)
@@ -1980,7 +1995,7 @@ pub(crate) fn log_evidence(
             hits.join("\n")
         },
         total: Some(total),
-        summary: Some(format!("{total} diagnostic lines")),
+        summary: Some(crate::search::plural(total, "diagnostic line")),
         partial,
         ..Default::default()
     })

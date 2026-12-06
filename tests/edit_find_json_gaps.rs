@@ -489,7 +489,7 @@ fn locale() -> Sandbox {
 }
 
 const UNUSED: &[&str] = &["json", "locales/en.json", "--unused-in", "src"];
-const COUNT: &str = "1 of 2 keys unused in 1 files (only quoted literals count; \
+const COUNT: &str = "1 of 2 keys unused in 1 file (only quoted literals count; \
                      keys built at runtime show as unused)\ngone";
 
 /// An incomplete result names the reason, fails and leaves stdout empty.

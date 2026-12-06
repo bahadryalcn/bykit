@@ -3,6 +3,7 @@ use crate::{
     files::{commit, Document},
     input,
     paging::Body,
+    search::plural,
     Error, Result,
 };
 use serde::{
@@ -698,9 +699,9 @@ pub fn has(target: &Path, wanted: &[String]) -> Result<String> {
     lines.insert(
         0,
         format!(
-            "{} keys × {} files: {complete} complete, {} missing somewhere",
-            wanted.len(),
-            files.len(),
+            "{} × {}: {complete} complete, {} missing somewhere",
+            plural(wanted.len(), "key"),
+            plural(files.len(), "file"),
             wanted.len() - complete
         ),
     );
@@ -1139,9 +1140,10 @@ pub fn unused(file: &Path, paths: &[PathBuf]) -> Result<Body> {
         .map(|(key, _)| key.as_str())
         .collect();
     let mut text = format!(
-        "{} of {} keys unused in {scanned} files (only quoted literals count; keys built at runtime show as unused)",
+        "{} of {} unused in {} (only quoted literals count; keys built at runtime show as unused)",
         unused.len(),
-        leaves.len()
+        plural(leaves.len(), "key"),
+        plural(scanned, "file")
     );
     let partial = skipped.note();
     if let Some(note) = &partial {

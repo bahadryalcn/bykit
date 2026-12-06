@@ -182,12 +182,12 @@ pub(super) fn section_with_refs(
         snapshot.check_document(tab)?;
     }
     let label = selector.map_or(String::new(), |selector| format!(" {selector}"));
-    let mut section = vec![format!("--- a11y{label}: {total} nodes ---")];
+    let mut section = vec![format!("--- a11y{label}: {} ---", plural(total, "node"))];
     section.extend(lines);
     if total > MAX_NODES {
         section.push(format!(
-            "(+{} more nodes: narrow with --a11y=CSS)",
-            total - MAX_NODES
+            "(+{}: narrow with --a11y=CSS)",
+            plural(total - MAX_NODES, "more node")
         ));
     } else if !complete {
         section.push(format!(

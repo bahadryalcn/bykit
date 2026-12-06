@@ -587,7 +587,11 @@ pub fn run(path: &Path, query: Option<&str>, schema: bool) -> Result<String> {
             "SELECT name, type FROM sqlite_schema WHERE type IN ('table', 'view') AND name NOT LIKE 'sqlite_%' ORDER BY name",
             CELL_CHARS,
         )?;
-        let mut lines = vec![format!("{} tables and views", names.len())];
+        // A single one is named for what it is: `1 table` or `1 view`.
+        let mut lines = vec![match names.as_slice() {
+            [only] => format!("1 {}", only[1]),
+            _ => format!("{} tables and views", names.len()),
+        }];
         for row in names {
             let kind = if row[1] == "view" { " (view)" } else { "" };
             // A table too large (or a view too slow) to count is listed, not fatal.

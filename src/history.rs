@@ -1,5 +1,5 @@
 //! Compact Git history of a repository, file or line range, and grouped blame.
-use crate::{failed, input, paging::Body, process, Error, Result};
+use crate::{failed, input, paging::Body, process, search::plural, Error, Result};
 use std::{fmt::Write as _, path::Path};
 
 pub const DEFAULT_LIMIT: usize = 15;
@@ -210,7 +210,7 @@ fn history(
         return Ok(Body::text(format!("0 commits for {what}")));
     }
     let n = commits.len();
-    let summary = format!("{n} commits for {what}");
+    let summary = format!("{} for {what}", plural(n, "commit"));
     if more {
         write!(
             text,
@@ -326,9 +326,10 @@ fn blame_summary(path: &str, range: Option<(usize, usize)>) -> Result<Body> {
     Ok(Body {
         text,
         summary: Some(format!(
-            "{} ranges from {} commits over {lines} lines",
-            ranges.len(),
-            commits.len()
+            "{} from {} over {}",
+            plural(ranges.len(), "range"),
+            plural(commits.len(), "commit"),
+            plural(lines, "line")
         )),
         total: Some(ranges.len()),
         ..Default::default()

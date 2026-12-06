@@ -408,7 +408,10 @@ pub(super) fn npm_install(lines: &[&str], code: i32, limit: usize) -> Option<Str
         .map(|w| clip(&format!("npm warn{w}"), LINE_CLIP))
         .collect();
     if !hidden.is_empty() {
-        rows.push(format!("… {} more npm warnings in the log", hidden.len()));
+        rows.push(format!(
+            "… {} in the log",
+            crate::search::plural(hidden.len(), "more npm warning")
+        ));
     }
     let Some(log) = errors.pop() else {
         if code != 0 || totals.len() != 1 || audits.len() > 1 {
@@ -442,5 +445,5 @@ pub(super) fn npm_install(lines: &[&str], code: i32, limit: usize) -> Option<Str
         .enumerate()
         .map(|(n, e)| format!("{}{e}", if n == 0 { "npm error" } else { " " }))
         .collect();
-    Some(assemble(errors, &rows, limit, "npm error lines"))
+    Some(assemble(errors, &rows, limit, "npm error line"))
 }

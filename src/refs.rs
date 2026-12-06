@@ -179,8 +179,9 @@ pub fn run(name: &str, paths: &[PathBuf], globs: &[String]) -> Result<Body> {
         text,
         total: Some(declarations.len() + references),
         summary: Some(format!(
-            "{} declarations, {references} references",
-            declarations.len()
+            "{}, {}",
+            crate::search::plural(declarations.len(), "declaration"),
+            crate::search::plural(references, "reference")
         )),
         partial: skipped.note(),
         ..Default::default()

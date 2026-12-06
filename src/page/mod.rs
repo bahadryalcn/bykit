@@ -2,7 +2,9 @@
 //! tree, console output and network requests.
 use crate::{
     capture::{invalid_selector, one_shot, OnDialog, Tab, Theme},
-    failed, input, Error, Result,
+    failed, input,
+    search::plural,
+    Error, Result,
 };
 use serde_json::{json, Value};
 use std::{
@@ -846,8 +848,14 @@ impl Console {
         lines.extend(self.first.iter().cloned());
         if self.dropped > 0 {
             lines.push(format!(
-                "({} messages left out here, {} of them errors)",
-                self.dropped, self.dropped_errors
+                "({} left out here, {} of them {})",
+                plural(self.dropped, "message"),
+                self.dropped_errors,
+                if self.dropped_errors == 1 {
+                    "an error"
+                } else {
+                    "errors"
+                }
             ));
         }
         lines.extend(self.last.iter().cloned());

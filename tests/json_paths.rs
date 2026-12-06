@@ -613,7 +613,7 @@ fn a_dollar_key_keeps_its_meaning_in_every_mode() {
     assert!(s.fails(&["$[0]"]).contains("is an object, not an array"));
     assert_eq!(
         s.ok(&["--has", "$.x", "--has", "$.y"]),
-        "2 keys × 1 files: 1 complete, 1 missing somewhere\n\"$.x\": all 1\n\"$.y\": missing in data.json\n"
+        "2 keys × 1 file: 1 complete, 1 missing somewhere\n\"$.x\": all 1\n\"$.y\": missing in data.json\n"
     );
     s.ok(&["--set", "$.x=10", "--set", "$.y=30"]);
     s.ok(&["--delete", "$.l"]);

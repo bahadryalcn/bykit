@@ -124,7 +124,7 @@ fn ignored_pixels_do_not_count() {
     assert_eq!(
         text.trim_end(),
         "identical outside the ignored area (100×50 px, tolerance 8)\n\
-         ignored: 1 pixels (<0.1%)"
+         ignored: 1 pixel (<0.1%)"
     );
 }
 

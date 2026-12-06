@@ -289,8 +289,8 @@ fn read_range(path: &Path, range: &str, tag: bool, snapshot: Option<&Document>) 
         let (start, end) = line_range(range)?;
         let value = crate::files::line_tag(doc, start, end).ok_or_else(|| {
             input(format!(
-                "lines {start}:{end} outside the file's {} lines",
-                doc.text.lines().count()
+                "lines {start}:{end} outside the file's {}",
+                plural(doc.text.lines().count(), "line")
             ))
         })?;
         let output = numbered(doc.text.lines().take(end).skip(start - 1), start - 1);
@@ -363,8 +363,8 @@ pub fn around(path: &Path, needle: &str, chars: usize, rev: Option<&str>) -> Res
     }
     if starts.len() > AROUND_MATCHES {
         parts.push(format!(
-            "… {} more matches; use a longer --around text",
-            starts.len() - AROUND_MATCHES
+            "… {}; use a longer --around text",
+            plural(starts.len() - AROUND_MATCHES, "more match")
         ));
     }
     Ok(parts.join("\n\n"))
@@ -515,9 +515,9 @@ pub fn read(
         if let Some(n) = occurrence {
             if n == 0 || n > hits.len() {
                 return Err(input(format!(
-                    "{}: {base:?} has {} declarations, so #{n} does not exist",
+                    "{}: {base:?} has {}, so #{n} does not exist",
                     crate::files::display(path),
-                    hits.len()
+                    plural(hits.len(), "declaration")
                 )));
             }
             hits = vec![hits[n - 1]];
@@ -823,7 +823,7 @@ pub fn symbol(
     Ok(Body {
         text,
         total: Some(total),
-        summary: Some(format!("{total} declarations")),
+        summary: Some(plural(total, "declaration")),
         partial,
         ..Default::default()
     })
