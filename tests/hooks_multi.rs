@@ -414,3 +414,107 @@ fn handlers_speak_each_agent_protocol() {
         assert_eq!(handle(&project, agent, event), "", "{agent}");
     }
 }
+
+const HANDLERS: [&str; 6] = [
+    "claude",
+    "codex",
+    "gemini",
+    "opencode",
+    "grok",
+    "antigravity",
+];
+
+/// A handler started as a host starts it, but with this stdin.
+fn handler(project: &Project, agent: &str, stdin: std::process::Stdio) -> std::process::Output {
+    std::process::Command::new(env!("CARGO_BIN_EXE_bykit"))
+        .args(["hook", agent])
+        .current_dir(project.path())
+        .env("BYKIT_STATS", "off")
+        .stdin(stdin)
+        .output()
+        .unwrap()
+}
+
+#[test]
+fn handlers_stay_silent_without_an_event() {
+    let project = Project::new();
+    for agent in HANDLERS {
+        // An empty pipe and text that is not an event.
+        for text in ["", "not json", "{}"] {
+            let output = project
+                .bykit()
+                .args(["hook", agent])
+                .write_stdin(text)
+                .output()
+                .unwrap();
+            assert_eq!(output.status.code(), Some(0), "{agent} {text:?}");
+            assert_eq!(all_output(&output), "", "{agent} {text:?}");
+        }
+        // No stdin at all, and a file: neither is a terminal.
+        project.write("event.json", "{}");
+        let file = fs::File::open(project.path().join("event.json")).unwrap();
+        for stdin in [std::process::Stdio::null(), file.into()] {
+            let output = handler(&project, agent, stdin);
+            assert_eq!(output.status.code(), Some(0), "{agent}");
+            assert_eq!(all_output(&output), "", "{agent}");
+        }
+    }
+}
+
+/// The input side of a terminal, or `None` where the tests run without one.
+#[cfg(windows)]
+fn terminal() -> Option<(std::process::Stdio, Option<fs::File>)> {
+    let console = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open("CONIN$")
+        .ok()?;
+    Some((console.into(), None))
+}
+
+/// The terminal side of a new pseudo-terminal, and the side that keeps it open.
+#[cfg(unix)]
+fn terminal() -> Option<(std::process::Stdio, Option<fs::File>)> {
+    use std::os::fd::{FromRawFd, OwnedFd};
+    let (mut main, mut side) = (-1, -1);
+    // SAFETY: both numbers are valid places for the two descriptors; no name, settings or
+    // size is asked for.
+    let made = unsafe {
+        libc::openpty(
+            &mut main,
+            &mut side,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+        )
+    };
+    if made != 0 {
+        return None;
+    }
+    // SAFETY: openpty just opened both and nothing else owns them.
+    let (main, side) = unsafe { (OwnedFd::from_raw_fd(main), OwnedFd::from_raw_fd(side)) };
+    Some((side.into(), Some(main.into())))
+}
+
+#[test]
+fn a_handler_typed_at_a_terminal_names_the_install_command() {
+    let project = Project::new();
+    for agent in HANDLERS {
+        let Some((stdin, _open)) = terminal() else {
+            eprintln!("no terminal here: skipped");
+            return;
+        };
+        // Nothing is typed: without the check this call would wait for input forever.
+        let output = handler(&project, agent, stdin);
+        assert_eq!(output.status.code(), Some(2), "{agent}");
+        assert_eq!(String::from_utf8_lossy(&output.stdout), "", "{agent}");
+        assert_eq!(
+            String::from_utf8_lossy(&output.stderr),
+            format!(
+                "error: bykit hook {agent} reads a hook event from the agent on stdin; \
+                 to install the hook, run: bykit hook install --agent {agent}\n"
+            ),
+            "{agent}"
+        );
+    }
+}

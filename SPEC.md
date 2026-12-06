@@ -700,6 +700,9 @@ outside-sandbox calls keep their original input. The hook protocol prints JSON o
 when it rewrites a command: `hookSpecificOutput.updatedInput` for PreToolUse hosts,
 `hookSpecificOutput.tool_input` for Gemini CLI BeforeTool, and `{"command": ...}` for the
 OpenCode plugin.
+`bykit hook <agent>` is that handler: the host starts it with the event on stdin (a pipe or a
+file). Typed at a terminal it reads nothing, prints an error that names
+`bykit hook install --agent <agent>` and exits 2.
 
 ### `bykit stats [--since 7d] [--json]`
 Reads the stats log (`%LOCALAPPDATA%/bykit/stats.jsonl` / `~/.local/state/bykit/`):

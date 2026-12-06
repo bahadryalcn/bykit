@@ -11,7 +11,7 @@ use serde_json::{json, Map, Value};
 use std::{
     collections::BTreeMap,
     fs,
-    io::Read,
+    io::{IsTerminal, Read},
     path::{Component, Path, PathBuf},
 };
 
@@ -467,9 +467,15 @@ pub fn status(root: &Path) -> Vec<(&'static str, &'static str, Option<bool>)> {
 }
 
 /// Answers one hook event from `agent` on stdin. Prints JSON only when it rewrites a command.
-pub fn handle(agent: Agent) {
+pub fn handle(agent: Agent) -> Result<()> {
+    let stdin = std::io::stdin();
+    // A host sends the event through a pipe. At a terminal a person typed the handler's
+    // name, and no event will come.
+    if stdin.is_terminal() {
+        return Err(typed(agent));
+    }
     let mut bytes = Vec::new();
-    let rewritten = std::io::stdin()
+    let rewritten = stdin
         .lock()
         .take(MAX_INPUT + 1)
         .read_to_end(&mut bytes)
@@ -480,6 +486,16 @@ pub fn handle(agent: Agent) {
     if let Some(response) = rewritten {
         println!("{response}");
     }
+    Ok(())
+}
+
+/// What `bykit hook <agent>` says to a person at a terminal.
+fn typed(agent: Agent) -> crate::Error {
+    let name = spec(agent).name;
+    input(format!(
+        "bykit hook {name} reads a hook event from the agent on stdin; \
+         to install the hook, run: bykit hook install --agent {name}"
+    ))
 }
 
 fn reply(agent: Agent, event: Value) -> Option<Value> {
@@ -566,5 +582,26 @@ fn rewrite(command: &str, cwd: &Path) -> Option<String> {
             Some(format!("bykit find -F -e {pattern} -- {path}"))
         }
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_typed_handler_names_the_install_command() {
+        for agent in AGENTS {
+            let name = spec(agent).name;
+            let error = typed(agent);
+            assert_eq!(error.code, 2, "{name}");
+            assert!(
+                error
+                    .message
+                    .ends_with(&format!("run: bykit hook install --agent {name}")),
+                "{}",
+                error.message
+            );
+        }
     }
 }

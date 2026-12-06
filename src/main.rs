@@ -1693,8 +1693,15 @@ fn execute(cli: &Cli, start: Instant, invocation: &mut governance::Invocation) -
     }
     if let Command::Hook { action } = &cli.command {
         if let Some(agent) = action.handler() {
-            hook::handle(agent);
-            return 0;
+            return match hook::handle(agent) {
+                Ok(()) => 0,
+                Err(error) => {
+                    let text = format!("error: {}", error.message);
+                    let rendered = paging::render_plain(&text, usize::MAX, cli.json);
+                    output::print(&rendered.text, error.code);
+                    error.code
+                }
+            };
         }
     }
     let loaded = config::load();
