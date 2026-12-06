@@ -214,8 +214,34 @@ pub fn load() -> Result<Config> {
     let project = cwd
         .ancestors()
         .map(|p| p.join("bykit.json"))
-        .find(|p| p.is_file());
+        .find(|p| !absent(p) && p.is_file());
     load_from(user_path(), project)
+}
+/// Whether nothing at all is at `path`; `false` means "look". Every call looks for bykit.json
+/// in each folder up to the drive root. On Windows the open behind `Path::is_file` costs about
+/// ten times more there than one attribute query, which also gives a certain "not found".
+#[cfg(windows)]
+fn absent(path: &Path) -> bool {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::{
+        Foundation::{GetLastError, ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND},
+        Storage::FileSystem::{GetFileAttributesW, INVALID_FILE_ATTRIBUTES},
+    };
+    let wide: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
+    // std opens a relative or long (248 units with the NUL) path in its full `\\?\` form and
+    // every other path as it is: only the latter names the same file here.
+    if !path.is_absolute() || wide.len() >= 248 {
+        return false;
+    }
+    // SAFETY: the path ends in NUL and outlives the call.
+    unsafe {
+        GetFileAttributesW(wide.as_ptr()) == INVALID_FILE_ATTRIBUTES
+            && matches!(GetLastError(), ERROR_FILE_NOT_FOUND | ERROR_PATH_NOT_FOUND)
+    }
+}
+#[cfg(not(windows))]
+fn absent(_: &Path) -> bool {
+    false
 }
 fn load_from(user: Option<PathBuf>, project: Option<PathBuf>) -> Result<Config> {
     // A relative user path (from an empty or relative APPDATA, XDG_CONFIG_HOME or HOME)
@@ -231,7 +257,7 @@ fn load_from(user: Option<PathBuf>, project: Option<PathBuf>) -> Result<Config> 
         .map(Path::to_path_buf);
     let paths = user.into_iter().map(|path| (path, true));
     for (path, is_user) in paths.chain(project.map(|path| (path, false))) {
-        if !path.exists() {
+        if absent(&path) || !path.exists() {
             continue;
         }
         let bytes = fs::read(&path)?;
@@ -688,5 +714,19 @@ mod tests {
         let config = load_from(Some(user), Some(project)).unwrap();
         assert_eq!(config.warning, "");
         assert!(config.ask.is_none());
+    }
+
+    #[test]
+    fn absent_is_only_sure_of_missing_names() {
+        let files = Files::new();
+        let file = files.write("repo/bykit.json", "{}");
+        let dir = file.parent().unwrap();
+        assert!(!absent(&file));
+        assert!(!absent(dir));
+        assert!(!absent(Path::new("relative/missing.json")));
+        assert_eq!(absent(&dir.join("missing.json")), cfg!(windows));
+        assert_eq!(absent(&dir.join("missing/bykit.json")), cfg!(windows));
+        let long = dir.join("x".repeat(250)).join("bykit.json");
+        assert!(!absent(&long));
     }
 }

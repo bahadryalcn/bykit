@@ -3,7 +3,7 @@ use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeMap,
     fs::{self, OpenOptions},
-    io::Write,
+    io::{ErrorKind, Write},
     path::PathBuf,
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
@@ -355,7 +355,6 @@ pub fn log(
         let Some(path) = path() else {
             return Ok(());
         };
-        fs::create_dir_all(path.parent().expect("stats parent"))?;
         let cwd = std::env::current_dir()?.to_string_lossy().into_owned();
         // Stable FNV-1a; only a one-way directory identifier is logged.
         let hash = cwd.bytes().fold(0xcbf29ce484222325u64, |h, b| {
@@ -378,11 +377,17 @@ pub fn log(
         };
         let mut line = serde_json::to_vec(&entry)?;
         line.push(b'\n');
-        OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(path)?
-            .write_all(&line)
+        let open = || OpenOptions::new().create(true).append(true).open(&path);
+        // The folder is only missing the first time; creating it on every call would cost
+        // file system calls on every invocation.
+        let mut file = match open() {
+            Err(error) if error.kind() == ErrorKind::NotFound => {
+                fs::create_dir_all(path.parent().expect("stats parent"))?;
+                open()?
+            }
+            file => file?,
+        };
+        file.write_all(&line)
     };
     let _ = attempt();
 }

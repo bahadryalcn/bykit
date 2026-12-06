@@ -1,2 +1,5 @@
 [target.'cfg(target_env = "msvc")']
-rustflags = ["-C", "target-feature=+crt-static"]
+# A DLL loaded at start costs every call. iphlpapi.dll (only `port`) and userenv.dll (the home
+# folder, when USERPROFILE is unset) now load on first use. Delay-loading ws2_32.dll as well
+# crashed builds without LTO, tests among them, on the first socket call.
+rustflags = ["-C", "target-feature=+crt-static", "-C", "link-arg=delayimp.lib", "-C", "link-arg=/DELAYLOAD:iphlpapi.dll", "-C", "link-arg=/DELAYLOAD:userenv.dll"]

@@ -202,6 +202,9 @@ struct Cli {
     command: Command,
 }
 #[derive(Subcommand)]
+// Builds only the arguments of the chosen subcommand: building all of them was about half
+// a millisecond of every call. Names and descriptions stay eager, for the top-level help.
+#[command(defer = true)]
 #[allow(clippy::large_enum_variant)] // there is only one, parsed once per call
 enum Command {
     /// Run a JSON or JSONL plan of read-only queries in order
@@ -1615,10 +1618,13 @@ fn parse_cli(
             let command = parse_error_command(&args, error.kind());
             invocation.identify(&command, false);
             let json = args.iter().any(|arg| arg == "--json");
-            let config = config::load().unwrap_or(config::Config {
-                budget: 4000,
-                stats_enabled: true,
-                ..Default::default()
+            // Help and version use neither the page size nor the stats setting of the config.
+            let config = error.use_stderr().then(|| {
+                config::load().unwrap_or(config::Config {
+                    budget: 4000,
+                    stats_enabled: true,
+                    ..Default::default()
+                })
             });
             let budget = args
                 .iter()
@@ -1630,14 +1636,10 @@ fn parse_cli(
                         .find_map(|arg| arg.strip_prefix("--budget=").and_then(|s| s.parse().ok()))
                 })
                 // Examples come last in the help, so it is only cut on request.
-                .unwrap_or(if error.use_stderr() {
-                    config.budget
-                } else {
-                    usize::MAX
-                });
+                .unwrap_or(config.as_ref().map_or(usize::MAX, |config| config.budget));
             let rendered = paging::render_plain(&error.to_string(), budget, json);
             output::print(&rendered.text, code);
-            if error.use_stderr() {
+            if let Some(config) = config {
                 stats::log(
                     &command,
                     code,
@@ -1959,6 +1961,12 @@ mod tests {
         Cli::try_parse_from([&["bykit"], args].concat())
             .map(|cli| cli.command)
             .map_err(|error| error.kind())
+    }
+
+    #[test]
+    fn every_deferred_subcommand_builds() {
+        // Parsing builds only the chosen subcommand, so Clap's checks would miss the others.
+        Cli::command().debug_assert();
     }
 
     #[test]

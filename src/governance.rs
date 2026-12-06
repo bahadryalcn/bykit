@@ -2,6 +2,7 @@ use crate::{capture, config, input, output, Cli, Command, Error, Result};
 use clap::CommandFactory;
 use serde::{Deserialize, Serialize};
 use std::{
+    cell::OnceCell,
     collections::{BTreeSet, HashSet},
     env, fs,
     io::{self, Write},
@@ -28,52 +29,29 @@ struct ConfigStatus {
     status: &'static str,
 }
 
-pub struct Invocation {
-    start: Instant,
-    cwd: PathBuf,
+/// What the `.bykit.toml` files from the working directory up to the repository root say.
+struct Policy {
     root: PathBuf,
     configs: Vec<ConfigStatus>,
     read_only: bool,
-    allow_protected: bool,
     protected_paths: Vec<PathBuf>,
-    session: Option<String>,
-    events: Option<PathBuf>,
-    command: String,
-    mutating: bool,
-    paths: BTreeSet<PathBuf>,
 }
 
-impl Invocation {
-    pub fn new(start: Instant) -> Self {
-        let cwd = env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-        let mut invocation = Self {
-            start,
-            root: cwd.clone(),
-            cwd,
+impl Policy {
+    fn load(cwd: &Path) -> Self {
+        let mut policy = Self {
+            root: cwd.to_owned(),
             configs: Vec::new(),
-            read_only: env::var("BYKIT_READ_ONLY").is_ok_and(|value| {
-                matches!(
-                    value.trim().to_ascii_lowercase().as_str(),
-                    "1" | "true" | "yes" | "on"
-                )
-            }),
-            allow_protected: env::var("BYKIT_ALLOW_PROTECTED").as_deref() == Ok("1"),
+            read_only: false,
             protected_paths: Vec::new(),
-            session: env::var_os("BYKIT_SESSION").map(|value| value.to_string_lossy().into_owned()),
-            events: env::var_os("BYKIT_EVENTS")
-                .filter(|value| !value.is_empty())
-                .map(PathBuf::from),
-            command: "cli".into(),
-            mutating: false,
-            paths: BTreeSet::new(),
         };
-        for dir in invocation.cwd.ancestors() {
+        for dir in cwd.ancestors() {
             let path = dir.join(".bykit.toml");
             let status = match fs::read_to_string(&path) {
                 Ok(text) => match toml::from_str::<ProjectConfig>(&text) {
                     Ok(config) => {
-                        invocation.read_only |= config.policy.read_only;
-                        invocation.protected_paths.extend(
+                        policy.read_only |= config.policy.read_only;
+                        policy.protected_paths.extend(
                             config
                                 .policy
                                 .protected_paths
@@ -86,23 +64,77 @@ impl Invocation {
                 },
                 Err(error) if error.kind() == io::ErrorKind::NotFound => {
                     if dir.join(".git").exists() {
-                        invocation.root = dir.to_owned();
+                        policy.root = dir.to_owned();
                         break;
                     }
                     continue;
                 }
                 Err(_) => "unreadable",
             };
-            if invocation.configs.is_empty() {
-                invocation.root = dir.to_owned();
+            if policy.configs.is_empty() {
+                policy.root = dir.to_owned();
             }
-            invocation.configs.push(ConfigStatus { path, status });
+            policy.configs.push(ConfigStatus { path, status });
             if dir.join(".git").exists() {
-                invocation.root = dir.to_owned();
+                policy.root = dir.to_owned();
                 break;
             }
         }
+        policy
+    }
+}
+
+pub struct Invocation {
+    start: Instant,
+    cwd: PathBuf,
+    /// Read when first needed: a read-only call without an event log never needs it, and the
+    /// walk up to the repository root costs file system calls on every invocation.
+    policy: OnceCell<Policy>,
+    /// `BYKIT_READ_ONLY`; a `.bykit.toml` can also set it.
+    read_only: bool,
+    allow_protected: bool,
+    session: Option<String>,
+    events: Option<PathBuf>,
+    command: String,
+    mutating: bool,
+    paths: BTreeSet<PathBuf>,
+}
+
+impl Invocation {
+    pub fn new(start: Instant) -> Self {
+        let invocation = Self {
+            start,
+            cwd: env::current_dir().unwrap_or_else(|_| PathBuf::from(".")),
+            policy: OnceCell::new(),
+            read_only: env::var("BYKIT_READ_ONLY").is_ok_and(|value| {
+                matches!(
+                    value.trim().to_ascii_lowercase().as_str(),
+                    "1" | "true" | "yes" | "on"
+                )
+            }),
+            allow_protected: env::var("BYKIT_ALLOW_PROTECTED").as_deref() == Ok("1"),
+            session: env::var_os("BYKIT_SESSION").map(|value| value.to_string_lossy().into_owned()),
+            events: env::var_os("BYKIT_EVENTS")
+                .filter(|value| !value.is_empty())
+                .map(PathBuf::from),
+            command: "cli".into(),
+            mutating: false,
+            paths: BTreeSet::new(),
+        };
+        // The event log is checked against the policy as it was when the call started, before
+        // the command (`run` for one) could change a `.bykit.toml`.
+        if invocation.events.is_some() {
+            invocation.policy();
+        }
         invocation
+    }
+
+    fn policy(&self) -> &Policy {
+        self.policy.get_or_init(|| Policy::load(&self.cwd))
+    }
+
+    fn read_only(&self) -> bool {
+        self.read_only || self.policy().read_only
     }
 
     pub fn identify(&mut self, name: &str, mutating: bool) {
@@ -111,7 +143,7 @@ impl Invocation {
     }
 
     pub fn check_read_only(&self) -> Result<()> {
-        if self.mutating && self.read_only {
+        if self.mutating && self.read_only() {
             return Err(denied("read-only mode is active"));
         }
         if self.mutating {
@@ -121,7 +153,12 @@ impl Invocation {
     }
 
     fn check_config(&self) -> Result<()> {
-        if let Some(config) = self.configs.iter().find(|config| config.status != "loaded") {
+        if let Some(config) = self
+            .policy()
+            .configs
+            .iter()
+            .find(|config| config.status != "loaded")
+        {
             return Err(denied(format!(
                 "governance config {}: {}",
                 config.path.display(),
@@ -208,7 +245,8 @@ impl Invocation {
     }
 
     fn is_protected(&self, path: &Path) -> bool {
-        if self.allow_protected && self.protected_paths.is_empty() {
+        let protected_paths = &self.policy().protected_paths;
+        if self.allow_protected && protected_paths.is_empty() {
             return false;
         }
         let absolute = self.cwd.join(path);
@@ -219,7 +257,7 @@ impl Invocation {
         if !self.allow_protected && paths.iter().any(|path| default_protected(path)) {
             return true;
         }
-        self.protected_paths.iter().any(|protected| {
+        protected_paths.iter().any(|protected| {
             path_forms(protected).iter().any(|protected| {
                 let protected = path_key(protected);
                 paths
@@ -234,7 +272,7 @@ impl Invocation {
             return Ok(());
         }
         self.check_paths([source, destination])?;
-        if self.allow_protected && self.protected_paths.is_empty() {
+        if self.allow_protected && self.policy().protected_paths.is_empty() {
             return Ok(());
         }
         if !fs::symlink_metadata(source).is_ok_and(|metadata| metadata.is_dir()) {
@@ -312,20 +350,21 @@ impl Invocation {
     }
 
     pub fn doctor(&self, json: bool) {
+        let policy = self.policy();
         let git = crate::process::output(&["git".into(), "--version".into()], 3).is_ok();
         let browser = capture::find_browser();
         let binary = env::current_exe().ok();
-        let agents = config::bykit_block_status(&self.root.join("AGENTS.md"));
-        let claude = config::bykit_block_status(&self.root.join("CLAUDE.md"));
+        let agents = config::bykit_block_status(&policy.root.join("AGENTS.md"));
+        let claude = config::bykit_block_status(&policy.root.join("CLAUDE.md"));
         let skills = [
             ".claude/skills/bykit/SKILL.md",
             ".agents/skills/bykit/SKILL.md",
         ];
-        let installed = |path| self.root.join(path).is_file();
-        let hooks = crate::hook::status(&self.root);
-        let config_status = if self.configs.is_empty() {
+        let installed = |path| policy.root.join(path).is_file();
+        let hooks = crate::hook::status(&policy.root);
+        let config_status = if policy.configs.is_empty() {
             "missing"
-        } else if self.configs.iter().all(|file| file.status == "loaded") {
+        } else if policy.configs.iter().all(|file| file.status == "loaded") {
             "loaded"
         } else {
             "error"
@@ -336,11 +375,11 @@ impl Invocation {
                 "version": version,
                 "binary": binary,
                 "policy": {
-                    "read_only": self.read_only,
+                    "read_only": self.read_only(),
                     "session": self.session,
                     "events": self.events,
                     "allow_protected": self.allow_protected,
-                    "protected_paths": self.protected_paths,
+                    "protected_paths": policy.protected_paths,
                 },
                 "git": { "available": git },
                 "browser": {
@@ -348,7 +387,7 @@ impl Invocation {
                     "path": browser.as_ref().ok(),
                     "error": browser.as_ref().err().map(|error| &error.message),
                 },
-                "config": { "status": config_status, "files": self.configs },
+                "config": { "status": config_status, "files": policy.configs },
                 "skills": { (skills[0]): installed(skills[0]), (skills[1]): installed(skills[1]) },
                 "instructions": {
                     "AGENTS.md": { "present": agents.0, "current": agents.1 },
@@ -369,11 +408,11 @@ impl Invocation {
                 "bykit {version} ({})\nread_only={} session={} events={} allow_protected={} protected_paths={}\ngit: {}\nbrowser: {}\n.bykit.toml: {config_status}\nskills: {}\nAGENTS.md: {}\nCLAUDE.md: {}
 hooks: {}",
                 show(binary.as_deref()),
-                self.read_only,
+                self.read_only(),
                 self.session.as_deref().unwrap_or("unset"),
                 show(self.events.as_deref()),
                 self.allow_protected,
-                self.protected_paths.len(),
+                policy.protected_paths.len(),
                 if git { "available" } else { "unavailable" },
                 match browser {
                     Ok(path) => path.display().to_string(),
