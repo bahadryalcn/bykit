@@ -289,15 +289,9 @@ fn find_takes_the_context_options_of_rg() {
     let s = Sandbox::new();
     s.write("a.txt", "1\n2\nhit\n4\n5\n6\nhit\n8\n");
     let cases = [
-        (&["-A1"][..], "  3: hit\n  4- 4\n  --\n  7: hit\n  8- 8"),
-        (
-            &["-B", "1", "-n"],
-            "  2- 2\n  3: hit\n  --\n  6- 6\n  7: hit",
-        ),
-        (
-            &["-C1", "-A", "0"],
-            "  2- 2\n  3: hit\n  --\n  6- 6\n  7: hit",
-        ),
+        (&["-A1"][..], "3: hit\n4- 4\n--\n7: hit\n8- 8"),
+        (&["-B", "1", "-n"], "2- 2\n3: hit\n--\n6- 6\n7: hit"),
+        (&["-C1", "-A", "0"], "2- 2\n3: hit\n--\n6- 6\n7: hit"),
     ];
     for (options, expected) in cases {
         let args = [&["find", "hit", "a.txt"][..], options].concat();

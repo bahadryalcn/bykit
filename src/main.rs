@@ -1573,11 +1573,13 @@ fn read_command(args: &ReadArgs, opts: &Opts) -> Result<Body> {
     )
 }
 
-/// Whether `bykit read` was given an explicit line range (`--lines` or `FILE:A-B`).
-fn explicit_range(command: &Command) -> bool {
+/// Whether `bykit read` was given an explicit line range (`--lines` or `FILE:A-B`) or
+/// `--outline`: a view the agent chose.
+fn chosen_view(command: &Command) -> bool {
     match command {
         Command::Read(args) => {
             args.lines.is_some()
+                || args.outline
                 || args
                     .paths
                     .iter()
@@ -1708,11 +1710,21 @@ fn execute(cli: &Cli, start: Instant, invocation: &mut governance::Invocation) -
         .as_ref()
         .map(|c| (cli.budget.unwrap_or(c.budget), c.stats_enabled))
         .unwrap_or((cli.budget.unwrap_or(4000), true));
-    // A line range the agent chose is not cut at the general page size; --budget still wins.
-    let budget = if cli.budget.is_none() && explicit_range(&cli.command) {
+    // A line range or outline the agent chose is not cut at the general page size; --budget
+    // still wins.
+    let budget = if cli.budget.is_none() && chosen_view(&cli.command) {
         budget.max(read::RANGE_BUDGET)
     } else {
         budget
+    };
+    // Half a page more prints a search or outline whole: the call for the rest would cost more.
+    let slack = match &cli.command {
+        Command::Find(_) | Command::Read(ReadArgs { outline: true, .. })
+            if cli.budget.is_none() =>
+        {
+            budget / 2
+        }
+        _ => 0,
     };
     let opts = Opts {
         // `ask` prints its whole answer: another page would run the command again.
@@ -1725,6 +1737,7 @@ fn execute(cli: &Cli, start: Instant, invocation: &mut governance::Invocation) -
         page: cli.page,
         // Plain `ask` output stays pure JSON: no `~N chars` line above the answer.
         all: cli.all && (cli.json || !matches!(cli.command, Command::Ask { .. })),
+        slack,
     };
     let mut reason = None;
     let mut timeout_phase = None;

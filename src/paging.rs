@@ -1,5 +1,6 @@
 use crate::output::Rendered;
 use serde_json::{json, Value};
+use std::collections::BTreeSet;
 
 /// Paging options shared by every command.
 pub struct Opts {
@@ -7,6 +8,9 @@ pub struct Opts {
     pub json: bool,
     pub page: Option<usize>,
     pub all: bool,
+    /// Extra room for a result to print whole on one page: cutting it close to its end
+    /// would save less than the call for the next page costs. 0: none.
+    pub slack: usize,
 }
 
 /// First page of a long file: its footer is fixed, `pages` is the whole-file page count.
@@ -21,8 +25,6 @@ pub struct Body {
     pub text: String,
     /// Footer summary, e.g. `412 matches in 63 files`.
     pub summary: Option<String>,
-    /// Second footer line, shown only when there is more than one page.
-    pub extra: Option<String>,
     pub total: Option<usize>,
     /// Set when a scan stopped early; the page count is then a lower bound.
     pub partial: Option<String>,
@@ -30,6 +32,12 @@ pub struct Body {
     /// Print `summary` as the first line of every page instead of in the footer, so a reader
     /// sees the totals without paging to the end.
     pub summary_first: bool,
+    /// Lines above the first page of a result that has more than one: an overview of all of
+    /// it, at most the given number of characters.
+    pub index: Option<Box<dyn Fn(usize) -> String>>,
+    /// Lines that start a group, such as each file's path in `find`: a page that starts
+    /// inside a group repeats its first line, so every line on it has its file.
+    pub heads: BTreeSet<String>,
 }
 
 impl Body {
@@ -74,19 +82,52 @@ fn clip(line: &str, cap: usize, json: bool) -> String {
     out
 }
 
-// Pages break only between lines; a line longer than a page is clipped, never split.
-fn paginate(lines: &[&str], cap: usize, json: bool) -> Vec<Vec<String>> {
+// Pages break only between lines; a line longer than a page is clipped, never split. The
+// first page holds `first` characters, the others `cap`.
+fn paginate(
+    lines: &[&str],
+    heads: &BTreeSet<String>,
+    first: usize,
+    cap: usize,
+    json: bool,
+) -> Vec<Vec<String>> {
     let sep = if json { 2 } else { 1 };
     let mut pages: Vec<Vec<String>> = Vec::new();
     let mut current: Vec<String> = Vec::new();
     let mut used = 0;
-    for line in lines {
-        let line = clip(line, cap, json);
-        let line_cost = cost_str(&line, json);
-        if !current.is_empty() && used + sep + line_cost > cap {
+    let mut head = None;
+    for (at, line) in lines.iter().enumerate() {
+        let whole = clip(line, cap, json);
+        let is_head = !heads.is_empty() && heads.contains(*line);
+        // A group's first line goes to the next page with the line after it.
+        let next = match lines.get(at + 1) {
+            Some(next) if is_head && !heads.contains(*next) => sep + cost_str(next, json).min(cap),
+            _ => 0,
+        };
+        let room = if pages.is_empty() { first } else { cap };
+        if !current.is_empty() && used + sep + cost_str(&whole, json) + next > room {
             pages.push(std::mem::take(&mut current));
             used = 0;
+            // The page starts inside a group: its first line comes again, if both fit.
+            if let Some(head) = head.filter(|_| !is_head) {
+                let head = clip(head, cap, json);
+                let head_cost = cost_str(&head, json);
+                if head_cost + sep + cost_str(&whole, json) <= cap {
+                    used = head_cost;
+                    current.push(head);
+                }
+            }
         }
+        if is_head {
+            head = Some(*line);
+        }
+        let room = if pages.is_empty() { first } else { cap };
+        let line = if room < cap {
+            clip(line, room, json)
+        } else {
+            whole
+        };
+        let line_cost = cost_str(&line, json);
         used += line_cost + if current.is_empty() { 0 } else { sep };
         current.push(line);
     }
@@ -150,14 +191,7 @@ fn footer(page: usize, pages: usize, body: &Body) -> String {
     if page < pages {
         parts.push(format!("next: --page {}", page + 1));
     }
-    let mut text = parts.join(" · ");
-    if pages > 1 {
-        if let Some(extra) = &body.extra {
-            text.push('\n');
-            text.push_str(extra);
-        }
-    }
-    text
+    parts.join(" · ")
 }
 
 fn lines_of(body: &Body) -> Vec<&str> {
@@ -169,9 +203,31 @@ fn lines_of(body: &Body) -> Vec<&str> {
     }
 }
 
-// Pages for a body, or one page when it fits whole (no footer needed).
-fn layout(body: &Body, opts: &Opts, lines: &[&str]) -> (Vec<Vec<String>>, bool) {
-    let json = opts.json;
+/// How a body is shown.
+struct Layout {
+    pages: Vec<Vec<String>>,
+    /// The body fits whole: one page without a footer.
+    single: bool,
+    /// The lines of the body's index above the first page.
+    index: Vec<String>,
+}
+
+// Pages for a body, or one page when it fits whole, also within the slack.
+fn layout(body: &Body, opts: &Opts, lines: &[&str]) -> Layout {
+    let wide = opts.budget.saturating_add(opts.slack);
+    if opts.slack > 0
+        && body.overview.is_none()
+        && lines.iter().map(|l| cost_str(l, opts.json)).sum::<usize>() < wide
+    {
+        let whole = layout_at(body, wide, opts.json, lines);
+        if whole.pages.len() == 1 {
+            return whole;
+        }
+    }
+    layout_at(body, opts.budget, opts.json, lines)
+}
+
+fn layout_at(body: &Body, budget: usize, json: bool, lines: &[&str]) -> Layout {
     let sep = if json { 2 } else { 1 };
     let total_cost: usize = lines.iter().map(|l| cost_str(l, json)).sum::<usize>()
         + lines.len().saturating_sub(1) * sep;
@@ -182,8 +238,12 @@ fn layout(body: &Body, opts: &Opts, lines: &[&str]) -> (Vec<Vec<String>>, bool) 
     } else {
         0
     } + lead(body).map_or(0, |line| cost_str(line, json) + sep);
-    if body.partial.is_none() && body.overview.is_none() && frame + total_cost < opts.budget {
-        return (vec![lines.iter().map(|l| (*l).to_owned()).collect()], true);
+    if body.partial.is_none() && body.overview.is_none() && frame + total_cost < budget {
+        return Layout {
+            pages: vec![lines.iter().map(|l| (*l).to_owned()).collect()],
+            single: true,
+            index: Vec::new(),
+        };
     }
     let footer_cost = |pages: usize| match &body.overview {
         Some(overview) => cost_str(&overview.footer, json) + sep,
@@ -192,14 +252,36 @@ fn layout(body: &Body, opts: &Opts, lines: &[&str]) -> (Vec<Vec<String>>, bool) 
     // The footer grows with the page count's digits, which depends on the page size.
     let mut reserve = footer_cost(1);
     loop {
-        let cap = opts.budget.saturating_sub(1 + frame + reserve).max(1);
+        let cap = budget.saturating_sub(1 + frame + reserve).max(1);
         if body.overview.is_some() {
-            return (vec![first_lines(lines, cap, json)], false);
+            return Layout {
+                pages: vec![first_lines(lines, cap, json)],
+                single: false,
+                index: Vec::new(),
+            };
         }
-        let pages = paginate(lines, cap, json);
+        let mut pages = paginate(lines, &body.heads, cap, cap, json);
+        let mut index = Vec::new();
+        // The index takes at most half of the first page; the rest starts the result.
+        if let (Some(make), true) = (&body.index, pages.len() > 1) {
+            let text = make(cap / 2);
+            index = first_lines(&text.split('\n').collect::<Vec<_>>(), cap / 2, json);
+            let used = index.iter().map(|l| cost_str(l, json) + sep).sum::<usize>();
+            pages = paginate(
+                lines,
+                &body.heads,
+                cap.saturating_sub(used).max(1),
+                cap,
+                json,
+            );
+        }
         let need = footer_cost(pages.len());
-        if need <= reserve || body.overview.is_some() {
-            return (pages, false);
+        if need <= reserve {
+            return Layout {
+                pages,
+                single: false,
+                index,
+            };
         }
         reserve = need;
     }
@@ -207,7 +289,7 @@ fn layout(body: &Body, opts: &Opts, lines: &[&str]) -> (Vec<Vec<String>>, bool) 
 
 pub fn page_count(text: &str, opts: &Opts) -> usize {
     let body = Body::text(text);
-    layout(&body, opts, &lines_of(&body)).0.len()
+    layout(&body, opts, &lines_of(&body)).pages.len()
 }
 
 pub fn approx_chars(chars: usize) -> String {
@@ -258,7 +340,11 @@ pub fn render(body: &Body, opts: &Opts) -> std::result::Result<Rendered, String>
         };
         return Ok(finish(value, 0));
     }
-    let (pages, single) = layout(body, opts, &lines);
+    let Layout {
+        pages,
+        single,
+        index,
+    } = layout(body, opts, &lines);
     if let Some(overview) = &body.overview {
         let saved = total_raw.saturating_sub(raw(&pages[0]));
         let value = format!("{}\n{}", pages[0].join("\n"), overview.footer);
@@ -274,7 +360,11 @@ pub fn render(body: &Body, opts: &Opts) -> std::result::Result<Rendered, String>
         });
     }
     let saved = total_raw.saturating_sub(raw(&pages[page - 1]));
-    let mut value = pages[page - 1].join("\n");
+    let shown: Vec<&str> = match page {
+        1 => index.iter().chain(&pages[0]).map(String::as_str).collect(),
+        _ => pages[page - 1].iter().map(String::as_str).collect(),
+    };
+    let mut value = shown.join("\n");
     if let Some(line) = lead(body) {
         value = if value.is_empty() {
             line.to_owned()
@@ -299,6 +389,7 @@ pub fn render_plain(text: &str, budget: usize, json: bool) -> Rendered {
             json,
             page: Some(1),
             all: false,
+            slack: 0,
         },
     )
     .expect("page 1 always exists")

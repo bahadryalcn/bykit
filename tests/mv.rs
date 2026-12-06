@@ -591,10 +591,10 @@ fn refs_lists_lines_that_mention_the_old_path() {
         format!(
             "moved src/util/old.ts -> src/new.ts\n\
              4 matches in 4 files for src/util/old.ts or a quoted path ending in /old {NOTE}\n\
-             docs/a.md\n  1: See `src/util/old.ts`.\n\
-             src/app.ts\n  2: import {{ x }} from './util/old';\n\
-             tests/t.ts\n  1: import '../src/util/old.js';\n\
-             win.txt\n  1: src\\util\\old.ts"
+             docs/a.md\n1: See `src/util/old.ts`.\n\
+             src/app.ts\n2: import {{ x }} from './util/old';\n\
+             tests/t.ts\n1: import '../src/util/old.js';\n\
+             win.txt\n1: src\\util\\old.ts"
         )
     );
     // Nothing found, and a directory.
@@ -611,7 +611,7 @@ fn refs_lists_lines_that_mention_the_old_path() {
         out.contains("4 files for src/util or a quoted path with /util "),
         "{out}"
     );
-    assert!(out.contains("src/app.ts\n  2: "), "{out}");
+    assert!(out.contains("src/app.ts\n2: "), "{out}");
     // From a folder next to the moved file: the path below the folder both share.
     s.write("pkg-b/one.ts", "");
     s.write("pkg-a/use.ts", "import '../pkg-b/one';\n// pkg-b/one.ts\n");

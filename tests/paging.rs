@@ -162,19 +162,26 @@ fn find_fixture(s: &Sandbox) {
 }
 
 #[test]
-fn find_footer_has_summary_and_most_grouping() {
+fn find_page_one_starts_with_an_index_of_every_file() {
     let s = Sandbox::new();
     find_fixture(&s);
     let text = s.output(&["find", "needle", ".", "--budget", "300"]);
-    let lines: Vec<_> = text.lines().collect();
-    let footer = lines[lines.len() - 2];
-    assert!(footer.starts_with("page 1/"), "{text}");
-    assert!(footer.contains(" · 13 matches in 13 files · next: --page 2"));
-    assert_eq!(
-        lines[lines.len() - 1],
-        "most: pkg/alpha 6 · pkg/beta 3 · pkg/delta 1 · pkg/eps 1 · other 2"
+    assert!(
+        text.starts_with(
+            "13 matches in 13 files, ~344 chars with --all; where:\n\
+             pkg/: 13 in 13 files, 6 subdirectories\n\n\
+             pkg/alpha/f0.txt\n1: needle\n"
+        ),
+        "{text}"
     );
+    let footer = text.lines().last().unwrap();
+    assert_eq!(footer, "page 1/2 · 13 matches in 13 files · next: --page 2");
     assert!(text.chars().count() <= 300);
+    // The index is on page 1 only, and the pages hold every match once.
+    let pages = pages_of(&s, &["find", "needle", "."], "300");
+    assert!(!pages[1].contains("where:"), "{}", pages[1]);
+    let matches = pages.iter().map(|page| page.matches("1: needle").count());
+    assert_eq!(matches.sum::<usize>(), 13);
 }
 
 #[test]
@@ -275,19 +282,165 @@ fn find_accepts_rg_style_path_and_pattern_flags() {
 }
 
 #[test]
-fn find_most_opens_a_group_holding_more_than_half() {
+fn find_index_counts_directories_files_and_the_files_beside_them() {
     let s = Sandbox::new();
     for (dir, count) in [("src/app/chat", 8), ("src/app/usage", 4), ("src/lib", 2)] {
         for index in 0..count {
             s.write(&format!("{dir}/f{index}.txt"), "needle\n");
         }
     }
-    let text = s.output(&["find", "needle", ".", "--budget", "300"]);
+    s.write("src/main.txt", "needle\nneedle\n");
+    s.write("src/util.txt", "needle\n");
+    let index = |args: &[&str]| {
+        let text = s.output(args);
+        text.split("\n\n").next().unwrap().to_owned()
+    };
+    // The page has room for the totals only, for one entry, for three, for every file.
     assert_eq!(
-        text.lines().last().unwrap(),
-        "most: src/app/chat 8 · src/app/usage 4 · src/lib 2",
+        index(&["find", "needle", ".", "--budget", "200"]),
+        "17 matches in 16 files, ~469 chars with --all"
+    );
+    assert_eq!(
+        index(&["find", "needle", ".", "--budget", "300"]),
+        "17 matches in 16 files, ~469 chars with --all; where:\n\
+         src/: 17 in 16 files, 2 subdirectories"
+    );
+    assert_eq!(
+        index(&["find", "needle", ".", "--budget", "350"]),
+        "17 matches in 16 files, ~469 chars with --all; where:\n\
+         src/app/: 12 in 12 files, 2 subdirectories\n\
+         src/lib/: 2 in 2 files\n\
+         src/*: 3 in 2 files"
+    );
+    assert_eq!(
+        index(&["find", "needle", ".", "--budget", "400"]),
+        "17 matches in 16 files, ~469 chars with --all; where:\n\
+         src/app/chat/: 8 in 8 files\n\
+         src/app/usage/: 4 in 4 files\n\
+         src/lib/: 2 in 2 files\n\
+         src/main.txt: 2\n\
+         src/util.txt: 1"
+    );
+    // With --files and --count, files are not entries: the result lists them.
+    assert_eq!(
+        index(&["find", "needle", ".", "--files", "--budget", "200"]),
+        "16 files, ~299 chars with --all; where:\n\
+         src/: 16 files, 2 subdirectories"
+    );
+}
+
+#[test]
+fn a_page_inside_a_file_starts_with_its_path() {
+    let s = Sandbox::new();
+    let text: String = (1..=40).map(|i| format!("needle {i}\n")).collect();
+    s.write("a.txt", &text);
+    s.write("b.txt", "needle\n");
+    let pages = pages_of(&s, &["find", "needle", "."], "200");
+    assert!(pages.len() > 3);
+    for page in &pages[1..pages.len() - 1] {
+        assert!(page.starts_with("a.txt\n"), "{page}");
+        assert!(page.chars().count() <= 200, "{page}");
+    }
+    // A path never ends a page: it moves to the next one with its first match.
+    for page in &pages {
+        let body: Vec<_> = page.lines().collect();
+        let last = body[body.len() - 2];
+        assert!(last.contains(": needle"), "{page}");
+    }
+    let shown: usize = pages
+        .iter()
+        .map(|page| page.matches(": needle").count())
+        .sum();
+    assert_eq!(shown, 41);
+}
+
+#[test]
+fn find_and_outline_print_a_result_whole_within_half_a_page_more() {
+    let s = Sandbox::new();
+    // About 5,000 characters: over the 4,000 page, within 6,000.
+    for index in 0..100 {
+        s.write(
+            &format!("src/f{index:03}.txt"),
+            "the needle is here\nand again a needle\n",
+        );
+    }
+    let text = s.output(&["find", "needle", "."]);
+    assert!(!text.contains("page 1/"), "{text}");
+    assert_eq!(text.matches(": ").count(), 200);
+    assert!(text.chars().count() > 4000);
+    // --budget is a hard page size.
+    let text = s.output(&["find", "needle", ".", "--budget", "4000"]);
+    assert!(text.contains("page 1/2"), "{text}");
+    // Twice the page does not fit: it pages at 4,000 with the index first.
+    for index in 100..200 {
+        s.write(
+            &format!("src/f{index:03}.txt"),
+            "the needle is here\nand again a needle\n",
+        );
+    }
+    let text = s.output(&["find", "needle", "."]);
+    assert!(text.starts_with("400 matches in 200 files"), "{text}");
+    assert!(text.contains("page 1/"), "{text}");
+    assert!(text.chars().count() <= 4000);
+
+    // An outline pages at 16,000 characters, and fits whole up to 24,000.
+    let methods: String = (0..450)
+        .map(|m| format!("  method{m:03}(input: string): number {{\n    return {m};\n  }}\n"))
+        .collect();
+    s.write("big.ts", format!("export class Big {{\n{methods}}}\n"));
+    let text = s.output(&["read", "big.ts", "--outline"]);
+    assert!(!text.contains("page 1/"), "{}", text.len());
+    assert!(text.chars().count() > 16_000);
+    assert!(
+        text.ends_with(" 1349: method449(input: string): number\n"),
         "{text}"
     );
+    let text = s.output(&["read", "big.ts", "--outline", "--budget", "4000"]);
+    let footer = text.lines().last().unwrap();
+    assert!(
+        footer.starts_with("page 1/") && footer.contains(" · 451 declarations · next: --page 2"),
+        "{footer}"
+    );
+    // Page 2 starts among the members of the class, so the class line comes again.
+    let text = s.output(&[
+        "read",
+        "big.ts",
+        "--outline",
+        "--budget",
+        "4000",
+        "--page",
+        "2",
+    ]);
+    assert!(text.starts_with("1: export class Big\n "), "{text}");
+    let all = s.output(&["read", "big.ts", "--outline", "--all"]);
+    assert!(all.starts_with("451 declarations, ~"), "{all}");
+}
+
+#[test]
+fn a_directory_outline_has_an_index_on_page_one() {
+    let s = Sandbox::new();
+    for index in 0..30 {
+        let functions: String = (0..10)
+            .map(|f| format!("export function f{f}() {{}}\n"))
+            .collect();
+        s.write(&format!("src/m{index:02}.ts"), functions);
+    }
+    s.write("lib/a.ts", "export const a = 1;\n");
+    let text = s.output(&["read", ".", "--outline", "--budget", "600"]);
+    assert!(
+        text.starts_with(
+            "301 declarations in 31 files, ~8,500 chars with --all; where:\n\
+             lib/a.ts: 1\nsrc/: 300 in 30 files\n\n\
+             lib/a.ts\n1: export const a = 1\nsrc/m00.ts\n1: export function f0() {}\n"
+        ),
+        "{text}"
+    );
+    assert!(text.chars().count() <= 600);
+    assert!(text
+        .lines()
+        .last()
+        .unwrap()
+        .contains("301 declarations in 31 files"));
 }
 
 #[test]
@@ -296,12 +449,12 @@ fn find_last_page_has_no_next_and_single_page_has_no_footer() {
     find_fixture(&s);
     let pages = pages_of(&s, &["find", "needle", "."], "300");
     let last = pages.last().unwrap();
-    let footer = last.lines().rev().nth(1).unwrap();
+    let footer = last.lines().next_back().unwrap();
     assert!(!footer.contains("next:"), "{footer}");
     assert!(footer.starts_with(&format!("page {0}/{0}", pages.len())));
     let whole = s.output(&["find", "needle", ".", "--budget", "5000"]);
     assert!(!whole.contains("page 1/"));
-    assert!(!whole.contains("most:"));
+    assert!(!whole.contains("where:"));
 }
 
 fn deadline_run(s: &Sandbox, args: &[&str]) -> String {

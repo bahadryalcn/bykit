@@ -96,25 +96,25 @@ fn nested_containers_are_listed_with_their_members() {
     fs::write(dir.path().join("a.py"), PY).unwrap();
     let (code, ts) = run(dir.path(), &["read", "a.ts", "--outline"]);
     assert_eq!(code, 0, "{ts}");
-    assert!(ts.contains("1: export namespace Outer {"), "{ts}");
-    assert!(ts.contains("\n  2: export class Inner {"), "{ts}");
-    assert!(ts.contains("\n    3: run(): void {"), "{ts}");
-    assert!(ts.contains("\n    6: stop() {}"), "{ts}");
-    assert!(ts.contains("\n  8: export const flag = 1;"), "{ts}");
+    assert!(ts.contains("1: export namespace Outer\n"), "{ts}");
+    assert!(ts.contains("\n 2: export class Inner\n"), "{ts}");
+    assert!(ts.contains("\n  3: run(): void\n"), "{ts}");
+    assert!(ts.contains("\n  6: stop() {}"), "{ts}");
+    assert!(ts.contains("\n 8: export const flag = 1\n"), "{ts}");
 
     let (_, rs) = run(dir.path(), &["read", "a.rs", "--outline"]);
     assert!(
-        rs.contains("\n  5: pub fn new() -> Self {"),
+        rs.contains("\n 5: pub fn new() -> Self"),
         "fn new is a member: {rs}"
     );
-    assert!(rs.contains("\n  12: impl Disk {"), "{rs}");
-    assert!(rs.contains("\n    13: pub fn open() -> Self {"), "{rs}");
-    assert!(rs.contains("\n    18: fn drop(&mut self) {}"), "{rs}");
+    assert!(rs.contains("\n 12: impl Disk\n"), "{rs}");
+    assert!(rs.contains("\n  13: pub fn open() -> Self\n"), "{rs}");
+    assert!(rs.contains("\n  18: fn drop(&mut self) {}"), "{rs}");
 
     let (_, py) = run(dir.path(), &["read", "a.py", "--outline"]);
-    assert!(py.contains("\n  2: class Inner:"), "{py}");
-    assert!(py.contains("\n    3: def go(self):"), "{py}");
-    assert!(py.contains("\n  6: def after(self):"), "{py}");
+    assert!(py.contains("\n 2: class Inner:"), "{py}");
+    assert!(py.contains("\n  3: def go(self):"), "{py}");
+    assert!(py.contains("\n 6: def after(self):"), "{py}");
 }
 
 #[test]
@@ -155,7 +155,7 @@ fn overloads_fold_into_their_implementation() {
     fs::write(dir.path().join("a.ts"), TS).unwrap();
     let (_, outline) = run(dir.path(), &["read", "a.ts", "--outline"]);
     assert!(
-        outline.contains("\n  14: get(id: string | number): string {  (+2 overloads)"),
+        outline.contains("\n 14: get(id: string | number): string  (+2 overloads)"),
         "{outline}"
     );
     assert!(!outline.contains("12: get(id: string)"), "{outline}");
@@ -242,7 +242,10 @@ fn tuple_structs_are_not_typescript_overloads() {
     let dir = tempdir().unwrap();
     fs::write(dir.path().join("a.rs"), RS).unwrap();
     let (_, outline) = run(dir.path(), &["read", "a.rs", "--outline"]);
-    assert!(outline.contains("2: pub struct Pair(u8, u8);"), "{outline}");
+    assert!(
+        outline.contains("\n2: pub struct Pair(u8, u8)\n"),
+        "{outline}"
+    );
     assert!(!outline.contains("overload"), "{outline}");
 }
 

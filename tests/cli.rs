@@ -391,7 +391,7 @@ fn find_shows_the_match_inside_a_long_line() {
     let text = String::from_utf8(output.stdout).unwrap();
     let line = text.lines().nth(1).unwrap();
     // A third of the 200-char window comes before the match.
-    assert!(line.starts_with("  1: (col 435) …"), "{line}");
+    assert!(line.starts_with("1: (col 435) …"), "{line}");
     assert!(line.contains("target()"), "{line}");
     assert!(text.contains("--chars N widens it"), "{text}");
     let output = s
@@ -534,7 +534,7 @@ fn find_ignore_glob_type_case_files_count_and_literal() {
         .stdout
         .clone();
     let text = String::from_utf8(output).unwrap();
-    assert!(text.contains("a.rs\n  1: Needle\n  2: needle"));
+    assert!(text.contains("a.rs\n1: Needle\n2: needle"));
     assert!(!text.contains("ignored.txt"));
     assert!(!text.contains("b.txt"));
     let output = s
@@ -916,22 +916,22 @@ export function standalone() {}
     let text = String::from_utf8(out).unwrap();
     assert!(
         text.starts_with(
-            "1: export class HostEngine {
-  2: private closePromise?: Promise<void>;
+            "1: export class HostEngine
+ 2: private closePromise?: Promise<void>
 "
         ),
         "{text}"
     );
     for expected in [
-        "  3: static readonly limit = 3;",
-        "  4: #secret = 1;",
-        "  6: constructor(private readonly a: string) {",
-        "  10: get size(): number {",
-        "  14: private async turnHint(session: Session): Promise<string> {",
-        "  21: static create(): HostEngine {",
-        "26: export interface Other {",
-        "  27: turnHint(x: number): void;",
-        "  28: name?: string;",
+        " 3: static readonly limit = 3",
+        " 4: #secret = 1",
+        " 6: constructor(private readonly a: string)",
+        " 10: get size(): number",
+        " 14: private async turnHint(session: Session): Promise<string>",
+        " 21: static create(): HostEngine",
+        "26: export interface Other",
+        " 27: turnHint(x: number): void",
+        " 28: name?: string",
         "31: export function standalone() {}",
     ] {
         assert!(
@@ -1014,10 +1014,10 @@ fn free() {}
     let text = String::from_utf8(out).unwrap();
     assert!(
         text.contains(
-            "3: impl<T> Trait for Foo<T> {
-  4: fn run(&self) {
-  7: pub(crate) async fn go() {}
-  8: const LIMIT: u8 = 1;
+            "3: impl<T> Trait for Foo<T>
+ 4: fn run(&self)
+ 7: pub(crate) async fn go() {}
+ 8: const LIMIT: u8 = 1
 "
         ),
         "{text}"
@@ -1059,8 +1059,8 @@ def free():
     assert!(
         text.contains(
             "1: class Box:
-  3: def open(self):
-  6: async def close(self):
+ 3: def open(self):
+ 6: async def close(self):
 9: def free():"
         ),
         "{text}"
@@ -1770,7 +1770,7 @@ fn find_clips_lines_and_excludes_globs() {
         text.lines()
             .nth(1)
             .unwrap()
-            .strip_prefix("  1: ")
+            .strip_prefix("1: ")
             .unwrap()
             .chars()
             .count(),

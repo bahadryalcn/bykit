@@ -12,7 +12,7 @@ fn outline(text: &str, extension: &str) -> String {
     let (_, declarations) = scan(&lines, extension);
     declarations
         .iter()
-        .map(|decl| outline_line(&lines, decl) + "\n")
+        .map(|decl| outline_line(&lines, decl, extension) + "\n")
         .collect()
 }
 
@@ -60,13 +60,13 @@ class Last {} class Same {}
     check(
         text,
         "java",
-        "1: class Outer {
-  2: class Near {
+        "1: class Outer
+ 2: class Near
+ 4: enum Kind { A { class Hidden {} }, B; static class Held {} }
   4: enum Kind { A { class Hidden {} }, B; static class Held {} }
-    4: enum Kind { A { class Hidden {} }, B; static class Held {} }
-  13: Late<T extends Near> {
-    14: record Point(int x) {}
-  18: @interface Mark { int value() default 1; }
+ 13: Late<T extends Near>
+  14: record Point(int x) {}
+ 18: @interface Mark { int value() default 1; }
 20: class Last {} class Same {}
 20: class Last {} class Same {}
 ",
@@ -84,7 +84,7 @@ class Last {} class Same {}
     check(
         "class A {\n    class B {\n    }\nclass C {}\n",
         "java",
-        "1: class A {\n  2: class B {\n4: class C {}\n",
+        "1: class A\n 2: class B\n4: class C {}\n",
         &[],
     );
 }
@@ -120,18 +120,18 @@ extern crate core;
     check(
         text,
         "rs",
-        r#"1: union Raw {
+        r#"1: union Raw
 4: pub union r#union { b: u8 }
-5: unsafe extern "C" {
-  6: pub safe fn foreign(
-  9: static mut COUNT: u8;
-11: mod r#async {
-  12: extern "C" {
-    13: fn r#type();
-  16: #[test] #[ignore = "]"] pub fn last() {}
-18: #[derive(Debug)] struct r#struct;
-19: impl r#trait for r#struct {
-  20: fn r#fn() {}
+5: unsafe extern "C"
+ 6: pub safe fn foreign(
+ 9: static mut COUNT: u8
+11: mod r#async
+ 12: extern "C"
+  13: fn r#type()
+ 16: #[test] #[ignore = "]"] pub fn last() {}
+18: #[derive(Debug)] struct r#struct
+19: impl r#trait for r#struct
+ 20: fn r#fn() {}
 "#,
         &[
             ("Raw", 1, 3),
@@ -180,14 +180,14 @@ const twice = `
     check(
         text,
         "ts",
-        "1: export default class extends Base {
-  2: @Input() name: string;
-  3: @Log({ a: [')'] }) @Other async run() {}
-  5: after = 1;
-7: @Injectable() export class Service {
-  8: go() {}
-10: namespace Api {
-  11: export async function load() {}
+        "1: export default class extends Base
+ 2: @Input() name: string
+ 3: @Log({ a: [')'] }) @Other async run() {}
+ 5: after = 1
+7: @Injectable() export class Service
+ 8: go() {}
+10: namespace Api
+ 11: export async function load() {}
 16: const twice = `
 ",
         &[
@@ -212,7 +212,8 @@ const twice = `
         "export default new Store();",
         "export default [1];",
     ] {
-        assert_eq!(outline(line, "js"), format!("1: {line}\n"));
+        let shown = line.strip_suffix(';').unwrap_or(line);
+        assert_eq!(outline(line, "js"), format!("1: {shown}\n"));
         assert_eq!(symbol(line, "js", "default"), (1, 1), "{line}");
     }
     for line in [
@@ -258,10 +259,10 @@ def end():
         text,
         "py",
         "1: class Box(
-  5: first = [
-  8: second = 1 + \\
-  10: def run(self):
-  16: def last(self):
+ 5: first = [
+ 8: second = 1 + \\
+ 10: def run(self):
+ 16: def last(self):
 20: def end():
 ",
         &[
@@ -374,7 +375,7 @@ fn jsx_elements_are_skipped_and_anything_else_is_unsure() {
                 "const q = `\nfunction no() {}\n`;\nconst a = <b/>;\nconst r = `\nfunction shown() {}\n`;\ngo(];\n",
                 "jsx"
             ),
-            "1: const q = `\n4: const a = <b/>;\n5: const r = `\n6: function shown() {}\n"
+            "1: const q = `\n4: const a = <b/>\n5: const r = `\n6: function shown() {}\n"
         );
     // After `}`, this can be a regular expression, also in files that can hold JSX.
     let text = "function f() {\n  if (a) {\n  }\n  /['}]/.test(a)\n}\nrest()\nfunction g() {}\n";
@@ -388,7 +389,7 @@ fn many_overloads_are_merged() {
     assert_eq!(
         outline(&text, "ts"),
         "20001: function f() {}  (+20000 overloads)
-20002: function g(): void;
+20002: function g(): void
 20003: function h() {}
 "
     );

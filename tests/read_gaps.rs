@@ -130,17 +130,17 @@ fn go_declarations_are_listed_and_selected() {
         "(top level only)
 8: const Max = 10
 10: const (
-  12: A = iota
-  13: B, C = 1, 2
+ 12: A = iota
+ 13: B, C = 1, 2
 16: type (
-  17: Point struct {
-  20: Name string
-23: type List[T any] struct {
-27: func (l *List[T]) Push(item T) {
+ 17: Point struct
+ 20: Name string
+23: type List[T any] struct
+27: func (l *List[T]) Push(item T)
 31: func (Point) Zero() {}
-33: func Map[K comparable](in <-chan K) <-chan K {
+33: func Map[K comparable](in <-chan K) <-chan K
 37: var text = `
-41: func main() {
+41: func main()
 ",
     );
     for (symbol, first, last) in [
@@ -198,10 +198,10 @@ fn java_types_are_listed_and_selected() {
         "A.java",
         JAVA,
         "(types only)
-12: public final class Runner<T extends Comparable<T>> implements Job {
+12: public final class Runner<T extends Comparable<T>> implements Job
 22: @interface Marker {}
 24: sealed interface Shape permits Circle {}
-26: record Circle(int r) implements Shape {
+26: record Circle(int r) implements Shape
 29: @Deprecated @Other(1) enum Kind { A, B }
 ",
     );
@@ -217,7 +217,7 @@ fn java_types_are_listed_and_selected() {
     s.outline(
         "B.java",
         nested,
-        "(types only)\n1: class Outer {\n  2: static class Inner {\n6: class Last {}\n",
+        "(types only)\n1: class Outer\n 2: static class Inner\n6: class Last {}\n",
     );
     s.symbol("B.java", nested, "Outer.Inner", 2, 3);
     s.symbol("B.java", nested, "Outer", 1, 4);
@@ -335,9 +335,10 @@ fn declarations_have_their_real_names() {
         ("a.py", "o", "async def o(): pass"),
     ] {
         let text = format!("{line}\n");
-        let expected = format!("1: {line}\n");
-        s.outline(file, &text, &expected);
-        s.check(file, &text, &["--symbol", name], &expected);
+        // The outline leaves out a `;` at the end; the source keeps it.
+        let shown = line.strip_suffix(';').unwrap_or(line);
+        s.outline(file, &text, &format!("1: {shown}\n"));
+        s.check(file, &text, &["--symbol", name], &format!("1: {line}\n"));
     }
     let text =
         "namespace N {\n  export const enum Kind { A }\n  export function* walk() {}\n  export const one = 1;\n}\n";
@@ -486,15 +487,15 @@ fn symbols_include_what_belongs_to_them_above() {
     s.outline(
         "a.rs",
         RUST,
-        "9: pub struct One;
-13: impl One {
-  16: pub fn run() {}
-  18: fn stop() {}
-  19: #[test] fn hidden() {}
-  20: fn after() {}
-  24: fn last() {}
-27: mod tests {
-  29: fn t() {}
+        "9: pub struct One
+13: impl One
+ 16: pub fn run() {}
+ 18: fn stop() {}
+ 19: #[test] fn hidden() {}
+ 20: fn after() {}
+ 24: fn last() {}
+27: mod tests
+ 29: fn t() {}
 ",
     );
 }
@@ -545,13 +546,13 @@ fn text_is_not_in_the_outline() {
         (
             "a.ts",
             "class A {\n  q = `\nselect\n`;\n  run() {}\n}\n",
-            "1: class A {\n  2: q = `\n  5: run() {}\n",
+            "1: class A\n 2: q = `\n 5: run() {}\n",
         ),
         // Quotes in regular expressions, next to divisions.
         (
             "a.js",
             "const a = /[`'\"/]/, b = x / y;\nif (!/`/.test(a)) go((1 + 2) / 3);\nfunction real() {}\nconst t = `\nfunction fake() {}\n`;\n",
-            "1: const a = /[`'\"/]/, b = x / y;\n3: function real() {}\n4: const t = `\n",
+            "1: const a = /[`'\"/]/, b = x / y\n3: function real() {}\n4: const t = `\n",
         ),
         (
             "a.rs",
@@ -562,7 +563,7 @@ fn text_is_not_in_the_outline() {
         (
             "a.tsx",
             "const q = `\nfunction fake() {}\n`;\nfunction View() {\n  return <p>it's `</p>;\n}\nconst r = `\nfunction shown() {}\n`;\nexport function last() {}\n",
-            "1: const q = `\n4: function View() {\n7: const r = `\n10: export function last() {}\n",
+            "1: const q = `\n4: function View()\n7: const r = `\n10: export function last() {}\n",
         ),
     ] {
         s.outline(file, text, expected);
@@ -570,9 +571,9 @@ fn text_is_not_in_the_outline() {
     let python = "8: def one():
 11: def two(
 22: class Box:
-  30: def size(self):
-  34: def resize(
-  39: last = 1
+ 30: def size(self):
+ 34: def resize(
+ 39: last = 1
 ";
     s.outline("a.py", PY, python);
     s.outline("a.pyi", PY, python);
@@ -587,19 +588,19 @@ fn an_unclear_scan_hides_nothing() {
         (
             "a.ts",
             "const a = `;\nfunction one() {}\nconst b = `x`;\nfunction two() {}\n",
-            "1: const a = `;\n2: function one() {}\n3: const b = `x`;\n4: function two() {}\n",
+            "1: const a = `\n2: function one() {}\n3: const b = `x`\n4: function two() {}\n",
         ),
         // A regular expression where a division could be, with another backtick below.
         (
             "a.ts",
             "if (a) /`/.test(b);\nfunction one() {}\nconst t = `x`, u = '`';\nfunction two() {}\n",
-            "2: function one() {}\n3: const t = `x`, u = '`';\n4: function two() {}\n",
+            "2: function one() {}\n3: const t = `x`, u = '`'\n4: function two() {}\n",
         ),
         // A quote or a bracket that does not fit.
         (
             "a.ts",
             "const t = `\nfunction shown() {}\n`;\nconst a = 'x;\n",
-            "1: const t = `\n2: function shown() {}\n4: const a = 'x;\n",
+            "1: const t = `\n2: function shown() {}\n4: const a = 'x\n",
         ),
         (
             "a.ts",

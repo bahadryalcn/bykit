@@ -42,7 +42,7 @@ mod outer
     )
     .unwrap();
     let outline = read(dir.path(), &["read", "sample.rs", "--outline"]);
-    for name in ["  8: fn run(&self) {}", "    17: fn done(&self);"] {
+    for name in [" 8: fn run(&self) {}", "  17: fn done(&self)"] {
         assert!(outline.contains(name), "{outline}");
     }
     for name in ["foo", "hidden", "Copy", "Sized"] {
@@ -66,6 +66,6 @@ fn python_dedent_still_ends_a_class() {
     )
     .unwrap();
     let outline = read(dir.path(), &["read", "sample.py", "--outline"]);
-    assert!(outline.contains("  2: def member(self):"), "{outline}");
+    assert!(outline.contains(" 2: def member(self):"), "{outline}");
     assert!(!outline.contains("other"), "{outline}");
 }

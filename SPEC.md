@@ -27,9 +27,15 @@ script/heredoc.
   the budget including its footer; a single line longer than a page is clipped with
   `…`, never split. `--page N` (1-based, default 1) selects a page; out of range exits 2
   with `page N out of range (M pages)`. With more than one page the footer is one line,
-  `page 1/7 · <summary> · next: --page 2` (`next` omitted on the last page); `find`
-  adds a second line (below). Order is deterministic so page 2 continues page 1, but
-  pages can shift if files change between calls. `--all` disables the budget and paging:
+  `page 1/7 · <summary> · next: --page 2` (`next` omitted on the last page); page 1 of
+  `find` and of a directory outline starts with an index (below). A page that starts inside
+  a group of lines, a file of `find` or of a directory outline or the members of a top-level
+  declaration in an outline, repeats the group's first line above it. Order is
+  deterministic so page 2 continues page 1, but pages can shift if files change between
+  calls. Without `--budget`, `find` and `read --outline` print a result whole when it fits
+  in half a page more than the page size (6,000 characters for `find`, 24,000 for an
+  outline): cutting it so close to its end would save less than the call for the rest
+  costs. `--all` disables the budget and paging:
   the first line is a header (`412 matches in 63 files, ~38,000 chars` for find,
   `~38,000 chars` for the others; omitted under `--json`) followed by the full output.
   `--all` conflicts with `--page` (exit 2). `run`, `check`, `ask` and plain `mv` do not page
@@ -319,7 +325,7 @@ comes before the pattern.
 ### `bykit find <pattern> [paths…]`
 Ripgrep-style search (respect `.gitignore`, `--glob`, `--type`, `-i`, `--regex`
 default literal off/on as in rg: pattern is a regex). Output grouped by file:
-`path` then `  line: text` (each text clipped to 200 chars). `--files` lists matching
+`path` then `line: text` (each text clipped to 200 chars), as `rg --heading` prints it. `--files` lists matching
 files only, `--count` counts only. Pages like every command; see Bounded search execution.
 `--chars N` (default 200) sets the width. A longer line whose first match lies beyond
 the visible part (minified code) is shown as `(col N) …window…`, starting a third of the
@@ -330,9 +336,9 @@ final line says so and names `--chars N`. `replace` previews use the same window
 context after the last kept match stays, the context before the first dropped one goes.
 
 - `-C N`/`--context N` (0 to 20, default 0; not with `--files` or `--count`, else exit 2)
-  also shows the N lines before and after each match as `  41- text` (a match is
-  `  42: text`). Groups that overlap or touch are merged; a `  --` line separates the
-  others within a file. Totals, the summary and `most:` count only matches. Context lines
+  also shows the N lines before and after each match as `41- text` (a match is
+  `42: text`). Groups that overlap or touch are merged; a `--` line separates the
+  others within a file. Totals, the summary and the index count only matches. Context lines
   are clipped from their start, and a clipped one also brings the final line about `--chars`.
   `-B N`/`--before-context N` and `-A N`/`--after-context N` set only the lines before or
   after, also together with `-C`. `-n` is accepted and changes nothing.
@@ -469,16 +475,21 @@ HEAD, or a range past the end of the file). An untracked file has `0 commits`. `
   per file, separated by a blank line. A file without its own range uses `--lines`, else
   `--outline` (`==> PATH <==`); with neither it exits 2. `--symbol`, `--at` and `--around`
   take one file. `--tag` needs a range for every file.
-- With a line range (`--lines` or inline) and no `--budget`, the page size is at least
-  16,000 characters, so the chosen range is not cut at the default 4,000.
+- With a line range (`--lines` or inline) or `--outline` and no `--budget`, the page size is
+  at least 16,000 characters, so the chosen range or outline is not cut at the default
+  4,000. An outline then fits whole up to 24,000 (see paging); a 5,500-line file with 260
+  declarations has an outline of about 15,000 characters.
 - default: whole file if within budget, otherwise the outline plus first lines; the
   footer gives the total page count (`outline + first lines · 7 pages · full text: --page 1`).
 - `--at LINE`: the narrowest declaration block enclosing 1-based `LINE` (with its docs
   and attributes, numbered like `--symbol`). Out-of-bounds lines or lines outside any
   declaration exit 2.
 - `--outline [--match PATTERN]`: declarations with line numbers (functions, classes, types, exports),
-  also accepts a directory (walks non-ignored text files); `--match PATTERN` keeps only matching
-  outline lines (regex).
+  also accepts a directory (walks non-ignored text files: each file's path, then its
+  outline); `--match PATTERN` keeps only matching outline lines (regex). The footer of a
+  paged outline counts them (`412 declarations`; a directory: `412 declarations in 30
+  files`), and so does the header of `--all`. A line ending in `{` or `;` is shown without
+  it (not in Markdown): `12: export class Engine extends EventEmitter`.
   regex-based, for TS/JS, Rust, Python (`.py`, `.pyi`) and Markdown (headings). For Go, it
   lists the top level and the lines in groups such as `const (`; a method belongs to its
   receiver type (`Server.Start`), and a line in a group to its keyword (`const.Max`). For
@@ -508,7 +519,7 @@ HEAD, or a range past the end of the file). An untracked file has `0 commits`. `
   indented under it. They belong to the module around the block, so it is not part of the
   owner path. Items on the same line as the block are not listed. Members of a
   class, interface, TS `namespace`, Rust `impl`/`trait`/`mod` or Python class are listed
-  indented under their container, two spaces per level at any depth, as `LINE: signature`
+  indented under their container, one space per level at any depth, as `LINE: signature`
   trimmed and clipped to 110 characters: TS/JS methods, properties, getters/setters,
   constructors and `#private` names with any of `public/private/protected/static/readonly/
   async/override/abstract/declare/accessor`, and `export`ed `function/async function/const/
@@ -737,12 +748,28 @@ says `page 1/≥7 · <summary> · scan stopped after 2s, narrow the query` (JSON
 a user setting.
 
 Footer summary is `412 matches in 63 files` (`--files`: `63 files`). When there is more
-than one page a second footer line groups matches by directory at the first level below
-the longest common directory prefix of all matching files, top 4 by count descending
-(ties by name), the rest as `other`:
-`most: src/features/chat 180 · src/shared/ui 95 · host 60 · other 77`. Files directly
-in the common directory are grouped under that directory. Stats' saved-character count
-covers output not shown on the requested page.
+than one page, page 1 starts with an index of the whole result, at most half the page, and
+a blank line:
+
+```
+412 matches in 63 files, ~38,000 chars with --all; where:
+host/: 60 in 12 files
+src/features/chat/: 180 in 21 files, 4 subdirectories
+src/shared/ui/Button.tsx: 60
+src/shared/ui/Menu.tsx: 35
+src/*: 77 in 28 files
+```
+
+It starts from one entry for all matching files (the longest common directory) and opens
+the entry with the most matches (ties: the first) into its directories, collapsed while a
+directory holds only one, and its files, as long as the lines fit; an entry that does not
+fit stays closed. A directory's files sit beside its subdirectories as one entry
+`dir/*`, which can open in turn. Every matching file is counted exactly once, so the entries
+cover the whole result, and the parts with the most matches get the most detail. A file is
+`path: matches`; a directory `dir/: matches in N files`, with `, N subdirectories` when it
+has more than one. With `--files` and `--count` the entries are directories only and say
+`N files` (`--count`: matches and files). The rest of page 1 and the next pages hold the
+result. Stats' saved-character count covers output not shown on the requested page.
 
 ## Wave 2 commands
 

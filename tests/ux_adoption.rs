@@ -128,7 +128,7 @@ fn several_files_with_outline() {
     assert_eq!(code, 0, "{text}");
     assert_eq!(
         text,
-        "==> a.rs <==\n1: fn alpha() {}\n\n==> b.rs <==\n1: struct Beta;\n"
+        "==> a.rs <==\n1: fn alpha() {}\n\n==> b.rs <==\n1: struct Beta\n"
     );
 }
 
@@ -193,21 +193,21 @@ fn find_max_keeps_the_first_matches() {
     assert_eq!(code, 0, "{text}");
     assert_eq!(
         text,
-        "a.txt\n  1: hit 1\n  2: hit 2\n(--max 2: first 2 of 4 matches)\n"
+        "a.txt\n1: hit 1\n2: hit 2\n(--max 2: first 2 of 4 matches)\n"
     );
     // The context after a kept match stays; before a dropped match, it goes.
     let (code, text) = s.run(&["find", "hit", "a.txt", "--max", "2", "-C", "1"], None);
     assert_eq!(code, 0, "{text}");
     assert_eq!(
         text,
-        "a.txt\n  1: hit 1\n  2: hit 2\n  3- miss\n(--max 2: first 2 of 3 matches)\n"
+        "a.txt\n1: hit 1\n2: hit 2\n3- miss\n(--max 2: first 2 of 3 matches)\n"
     );
     let (code, text) = s.run(&["find", "hit", ".", "--files", "--max", "1"], None);
     assert_eq!(code, 0, "{text}");
     assert_eq!(text, "a.txt\n(--max 1: first 1 of 2 files)\n");
     // Fewer matches than N: no note.
     let (_, text) = s.run(&["find", "hit", "b.txt", "--max", "9"], None);
-    assert_eq!(text, "b.txt\n  1: hit 4\n");
+    assert_eq!(text, "b.txt\n1: hit 4\n");
     for bad in [&["--max", "0"][..], &["--max", "2", "--count"]] {
         let args = [&["find", "hit", "."][..], bad].concat();
         let (code, text) = s.run(&args, None);

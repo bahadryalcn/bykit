@@ -211,13 +211,13 @@ fn line_ends_match_before_crlf() {
     let s = Sandbox::new();
     s.write("a.txt", "a foo\r\nfoo b\r\n\r\nfoo;\r\n");
     for (pattern, expected) in [
-        ("foo$", "a.txt\n  1: a foo\n"),
-        ("^$", "a.txt\n  3: \n"),
-        ("[^;]$", "a.txt\n  1: a foo\n  2: foo b\n"),
-        (r"foo\z", "a.txt\n  1: a foo\n"),
-        (r"b\r$", "a.txt\n  2: foo b\n"),
-        (r"b\r?$", "a.txt\n  2: foo b\n"),
-        ("^foo", "a.txt\n  2: foo b\n  4: foo;\n"),
+        ("foo$", "a.txt\n1: a foo\n"),
+        ("^$", "a.txt\n3: \n"),
+        ("[^;]$", "a.txt\n1: a foo\n2: foo b\n"),
+        (r"foo\z", "a.txt\n1: a foo\n"),
+        (r"b\r$", "a.txt\n2: foo b\n"),
+        (r"b\r?$", "a.txt\n2: foo b\n"),
+        ("^foo", "a.txt\n2: foo b\n4: foo;\n"),
     ] {
         assert_eq!(
             s.run(&["find", pattern, "a.txt"]),
@@ -242,10 +242,10 @@ fn line_ends_in_lf_files_are_unchanged() {
     // A `\r` inside a line is an ordinary character.
     s.write("a.txt", "foo\nfoo\rbar\n\nlast");
     for (pattern, expected) in [
-        ("foo$", "a.txt\n  1: foo\n"),
-        ("foo.bar$", "a.txt\n  2: foo\rbar\n"),
-        ("^$", "a.txt\n  3: \n"),
-        ("last$", "a.txt\n  4: last\n"),
+        ("foo$", "a.txt\n1: foo\n"),
+        ("foo.bar$", "a.txt\n2: foo\rbar\n"),
+        ("^$", "a.txt\n3: \n"),
+        ("last$", "a.txt\n4: last\n"),
     ] {
         assert_eq!(
             s.run(&["find", pattern, "a.txt"]),
@@ -256,7 +256,7 @@ fn line_ends_in_lf_files_are_unchanged() {
     s.write("b.txt", "cost $5\n");
     assert_eq!(
         s.run(&["find", "$5", "b.txt", "-F"]),
-        (0, "b.txt\n  1: cost $5\n".to_owned())
+        (0, "b.txt\n1: cost $5\n".to_owned())
     );
 }
 
@@ -266,7 +266,10 @@ fn the_window_of_a_long_crlf_line_is_on_the_match() {
     s.write("a.txt", format!("foo {}foo\r\n", "x".repeat(500)));
     let (code, out) = s.run(&["find", "foo$", "a.txt", "--chars", "30"]);
     assert_eq!(code, 0, "{out}");
-    assert!(out.contains("  1: (col 495) …xxxxxxxxxxfoo\n"), "{out}");
+    assert!(
+        out.contains("a.txt\n1: (col 495) …xxxxxxxxxxfoo\n"),
+        "{out}"
+    );
     assert!(!out.contains('\r'), "{out:?}");
 }
 
@@ -306,7 +309,7 @@ fn a_pattern_that_needs_a_line_break_is_an_error() {
     ] {
         let (code, out) = s.run(&["find", pattern, "a.txt"]);
         assert_eq!(code, 0, "{pattern:?}: {out}");
-        assert!(out.contains("  1: foo bar\n"), "{pattern:?}: {out}");
+        assert!(out.contains("a.txt\n1: foo bar\n"), "{pattern:?}: {out}");
     }
     // An escaped backslash before an `n` is no line break; neither is `\n` with -F.
     s.write("b.txt", "a\\nb\n");
@@ -326,8 +329,7 @@ fn invalid_utf8_is_shown_lossily() {
         s.run(&["find", "needle", "-C", "1"]),
         (
             0,
-            "a.txt\n  1: caf\u{fffd} needle\n  2- \u{fffd}\n  3: needle\nb.txt\n  1: needle\n"
-                .to_owned()
+            "a.txt\n1: caf\u{fffd} needle\n2- \u{fffd}\n3: needle\nb.txt\n1: needle\n".to_owned()
         )
     );
     // The window counts the characters that are shown.
@@ -335,7 +337,10 @@ fn invalid_utf8_is_shown_lossily() {
     s.write("a.txt", long);
     let (code, out) = s.run(&["find", "needle", "a.txt", "--chars", "30"]);
     assert_eq!(code, 0, "{out}");
-    assert!(out.contains("  1: (col 491) …xxxxxxxxxxneedle\n"), "{out}");
+    assert!(
+        out.contains("a.txt\n1: (col 491) …xxxxxxxxxxneedle\n"),
+        "{out}"
+    );
 }
 
 #[cfg(unix)]
@@ -451,18 +456,18 @@ fn context_lines_are_merged_and_separated() {
     s.write("a.txt", &text);
     s.write("b.txt", "hit\n");
     let expected = "a.txt
-  1- line 1
-  2: hit 2
-  3- line 3
-  4- line 4
-  5: hit 5
-  6- line 6
-  --
-  10- line 10
-  11: hit 11
-  12- line 12
+1- line 1
+2: hit 2
+3- line 3
+4- line 4
+5: hit 5
+6- line 6
+--
+10- line 10
+11: hit 11
+12- line 12
 b.txt
-  1: hit
+1: hit
 ";
     assert_eq!(s.run(&["find", "hit", "-C", "1"]), (0, expected.to_owned()));
     // A pattern with a line end finds its lines in another way; the result is the same.
@@ -477,7 +482,7 @@ b.txt
             s.run(args),
             (
                 0,
-                "a.txt\n  2: hit 2\n  5: hit 5\n  11: hit 11\nb.txt\n  1: hit\n".to_owned()
+                "a.txt\n2: hit 2\n5: hit 5\n11: hit 11\nb.txt\n1: hit\n".to_owned()
             )
         );
     }
@@ -487,7 +492,7 @@ b.txt
     assert_eq!((code, &value["total"]), (0, &json!(4)), "{out}");
     let (_, out) = s.run(&["find", "hit", "-C", "20", "--all"]);
     assert!(out.starts_with("4 matches in 2 files, "), "{out}");
-    let args = ["find", "hit", "-C", "2", "--budget", "150", "--page", "2"];
+    let args = ["find", "hit", "-C", "2", "--budget", "100", "--page", "2"];
     let (code, out) = s.run(&args);
     assert_eq!(code, 0, "{out}");
     assert!(out.contains("4 matches in 2 files"), "{out}");
@@ -499,7 +504,7 @@ fn context_is_checked_and_clipped() {
     s.write("a.txt", format!("{}\nhit\n", "y".repeat(60)));
     let (code, out) = s.run(&["find", "hit", "-C", "1", "--chars", "20"]);
     assert_eq!(code, 0, "{out}");
-    let clipped = format!("  1- {}…\n  2: hit\n(long lines clipped", "y".repeat(20));
+    let clipped = format!("1- {}…\n2: hit\n(long lines clipped", "y".repeat(20));
     assert!(out.contains(&clipped), "{out}");
     let (_, out) = s.run(&["find", "hit", "--chars", "20"]);
     assert!(!out.contains("clipped"), "{out}");

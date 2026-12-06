@@ -2,7 +2,9 @@ use crate::{
     files::{load_text, with_decoded_text, Document},
     input,
     paging::{self, Body, Opts, Overview},
-    process, Result,
+    process,
+    search::plural,
+    Result,
 };
 use regex::Regex;
 use std::{borrow::Cow, fmt::Write, path::Path};
@@ -96,8 +98,18 @@ fn merge_overloads(lines: &[&str], found: Vec<Decl>) -> Vec<Decl> {
     merged
 }
 
-fn outline_line(lines: &[&str], decl: &Decl) -> String {
-    let text = lines[decl.line];
+/// A declaration's line in an outline: `12: text`, one space more for each container around
+/// it. A `{` that opens the body or a `;` that ends the line is left out, as it says nothing
+/// an outline needs (in code; a Markdown heading is shown as written).
+fn outline_line(lines: &[&str], decl: &Decl, extension: &str) -> String {
+    let text = lines[decl.line].trim_end();
+    let text = if MARKDOWN.contains(&extension) {
+        text
+    } else {
+        text.strip_suffix('{')
+            .or_else(|| text.strip_suffix(';'))
+            .map_or(text, str::trim_end)
+    };
     let overloads = match decl.overloads.len() {
         0 => String::new(),
         n => format!("  (+{n} overload{})", if n == 1 { "" } else { "s" }),
@@ -108,7 +120,7 @@ fn outline_line(lines: &[&str], decl: &Decl) -> String {
     let shown: String = text.trim().chars().take(110).collect();
     format!(
         "{}{}: {shown}{overloads}",
-        "  ".repeat(decl.depth),
+        " ".repeat(decl.depth),
         decl.line + 1
     )
 }
@@ -552,19 +564,32 @@ pub fn read(
     }
     let listing = declarations
         .iter()
-        .map(|d| outline_line(&lines, d))
+        .map(|d| outline_line(&lines, d, extension))
         .filter(|line| filter.as_ref().is_none_or(|re| re.is_match(line)))
-        .collect::<Vec<_>>()
-        .join("\n");
+        .collect::<Vec<_>>();
+    let count = listing.len();
+    // A page that starts among the members of a top-level declaration repeats it.
+    let heads = listing
+        .iter()
+        .filter(|line| !line.starts_with(' '))
+        .cloned()
+        .collect();
+    let listing = listing.join("\n");
     let note = outline_note(extension);
     if outline {
-        return Ok(Body::text(match note {
+        let text = match note {
             Some(note) if !listing.is_empty() => format!("{note}\n{listing}"),
             Some(note) if filter.is_none() && !text.trim().is_empty() => {
                 format!("0 declarations\n{note}")
             }
             _ => listing,
-        }));
+        };
+        return Ok(Body {
+            text,
+            summary: Some(plural(count, "declaration")),
+            heads,
+            ..Default::default()
+        });
     }
     let whole = numbered(lines.iter().copied(), 0);
     let outline_limit = opts.budget / 3;
@@ -796,6 +821,8 @@ pub fn symbol(
 fn outline_dir(dir: &Path, filter: Option<&Regex>) -> Result<Body> {
     let (sources, mut skipped) = crate::search::walk_and_skip(&[dir.to_path_buf()])?;
     let mut out = Vec::new();
+    let mut counted = Vec::new();
+    let mut heads = std::collections::BTreeSet::new();
     for source in sources {
         let bytes = match std::fs::read(&source) {
             Ok(bytes) => bytes,
@@ -819,19 +846,34 @@ fn outline_dir(dir: &Path, filter: Option<&Regex>) -> Result<Body> {
         let found = declarations(&lines, &places, &extension);
         let matched: Vec<String> = found
             .iter()
-            .map(|d| outline_line(&lines, d))
+            .map(|d| outline_line(&lines, d, &extension))
             .filter(|line| filter.is_none_or(|re| re.is_match(line)))
             .collect();
         if !matched.is_empty() {
-            out.push(crate::files::display(&source));
-            for line in matched {
-                out.push(format!("  {line}"));
-            }
+            let name = crate::files::display(&source);
+            heads.insert(name.clone());
+            counted.push((name.clone(), matched.len()));
+            out.push(name);
+            out.extend(matched);
         }
     }
+    let text = out.join("\n");
+    let count = counted.iter().map(|(_, count)| count).sum();
+    let summary = format!(
+        "{} in {}",
+        plural(count, "declaration"),
+        plural(counted.len(), "file")
+    );
+    let head = format!(
+        "{summary}, {} with --all",
+        paging::approx_chars(text.chars().count())
+    );
     Ok(Body {
-        text: out.join("\n"),
+        text,
+        summary: Some(summary),
         partial: skipped.note(),
+        index: Some(crate::search::index_of(&counted, head, false, true)),
+        heads,
         ..Default::default()
     })
 }

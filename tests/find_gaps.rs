@@ -190,12 +190,12 @@ fn word_boundaries_count_when_a_pattern_needs_a_line_break() {
     ] {
         let (code, out) = s.run(&["find", pattern]);
         assert_eq!(code, 0, "{pattern:?}: {out}");
-        assert!(out.contains("  1: foo bar\n"), "{pattern:?}: {out}");
+        assert!(out.contains("a.txt\n1: foo bar\n"), "{pattern:?}: {out}");
     }
     // `-i` is part of the check: without it, this class matches nothing.
     let (code, out) = s.run(&["find", "-i", r"a(?:[K&&k]|\n)\b"]);
     assert_eq!(code, 0, "{out}");
-    assert!(out.contains("  2: ak b\n"), "{out}");
+    assert!(out.contains("a.txt\n2: ak b\n"), "{out}");
     // These can never match, with or without a line break.
     for pattern in [r"foo\bbar\n", r"\b{start}\n"] {
         let none = (1, "no matches\n".into());

@@ -45,7 +45,8 @@ or `--all` for other agents; `bykit hook status` shows where the hook is install
 PATTERN is a regular expression: `'a|b'` finds either, and `-F` searches for the exact text.
 
 Run these commands without `| head`, `| tail` or `| grep`. The output is already short, and a
-pipe hides the exit code. Narrow the query, or use `--page N`.
+pipe hides the exit code. When `find` has more pages, page 1 starts with where the matches
+are: narrow to one of those paths, or use `--page N` or `--all`.
 
 For builds and tests, start with `bykit run -- CMD` or `bykit check NAME`.
 The summary includes a `log:` path. If you need more context, use

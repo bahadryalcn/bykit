@@ -97,17 +97,17 @@ fn csharp_outline_symbol_at_body_and_refs() {
     assert_eq!(
         outline.trim_end(),
         "4: namespace Shop.Orders
-  8: public sealed class OrderStore<T> : IStore where T : class
-    12: public string Name { get; set; } = \"orders {\";
-    14: public OrderStore(int count)
-    19: public async Task<T> LoadAsync<TKey>(TKey key) where TKey : notnull
-    26: public int Count => _count;
-    28: public override string ToString() => $\"Store {Name}\";
-  31: public interface IStore
-    33: int Count { get; }
-  36: public record Order(int Id, decimal Total);
-  38: public enum Status { Open, Closed }
-  40: public struct Money"
+ 8: public sealed class OrderStore<T> : IStore where T : class
+  12: public string Name { get; set; } = \"orders {\"
+  14: public OrderStore(int count)
+  19: public async Task<T> LoadAsync<TKey>(TKey key) where TKey : notnull
+  26: public int Count => _count
+  28: public override string ToString() => $\"Store {Name}\"
+ 31: public interface IStore
+  33: int Count { get; }
+ 36: public record Order(int Id, decimal Total)
+ 38: public enum Status { Open, Closed }
+ 40: public struct Money"
     );
     // The class with its doc comment and attribute, up to its brace.
     let class = ok(
@@ -212,17 +212,17 @@ fn kotlin_outline_symbol_at_body_and_refs() {
     assert_eq!(
         outline.trim_end(),
         "7: data class User(
-  11: companion object {
-    12: const val MAX = 10
-    13: fun create(): User = User(1, \"a\")
-  16: override fun toString() = \"User(${'$'}id ${name.let { \"{$it}\" }})\"
-19: sealed class Shape {
-  20: object Empty : Shape()
-  21: data class Circle(val r: Double) : Shape()
+ 11: companion object
+  12: const val MAX = 10
+  13: fun create(): User = User(1, \"a\")
+ 16: override fun toString() = \"User(${'$'}id ${name.let { \"{$it}\" }})\"
+19: sealed class Shape
+ 20: object Empty : Shape()
+ 21: data class Circle(val r: Double) : Shape()
 24: enum class Color { RED, GREEN; fun next() = RED }
-  24: enum class Color { RED, GREEN; fun next() = RED }
-26: interface Repo<T> {
-  27: suspend fun load(id: Int): T
+ 24: enum class Color { RED, GREEN; fun next() = RED }
+26: interface Repo<T>
+ 27: suspend fun load(id: Int): T
 30: fun <T> List<T>.second(): T = this[1]
 32: suspend fun fetch(
 38: typealias Names = List<String>
@@ -316,19 +316,19 @@ fn swift_outline_symbol_at_body_and_refs() {
     let outline = ok(dir.path(), &["read", "Shapes.swift", "--outline"]);
     assert_eq!(
         outline.trim_end(),
-        "5: public protocol Shape {
-  6: var area: Double { get }
-  7: func scaled(by factor: Double) -> Self
-10: struct Circle: Shape {
-  11: let radius: Double
-  12: var area: Double { .pi * radius * radius }
-  14: init(radius: Double) {
-  18: func scaled(by factor: Double) -> Circle {
-26: extension Circle: CustomStringConvertible {
-  27: public var description: String {
-35: actor Cache<Key: Hashable> {
-  36: private(set) var items: [Key: Int] = [:]
-  38: func load<T: Decodable>(_ key: Key) async throws -> T {
+        "5: public protocol Shape
+ 6: var area: Double { get }
+ 7: func scaled(by factor: Double) -> Self
+10: struct Circle: Shape
+ 11: let radius: Double
+ 12: var area: Double { .pi * radius * radius }
+ 14: init(radius: Double)
+ 18: func scaled(by factor: Double) -> Circle
+26: extension Circle: CustomStringConvertible
+ 27: public var description: String
+35: actor Cache<Key: Hashable>
+ 36: private(set) var items: [Key: Int] = [:]
+ 38: func load<T: Decodable>(_ key: Key) async throws -> T
 43: enum Direction { case north, south }
 45: typealias Callback = (Int) -> Void"
     );
@@ -416,11 +416,11 @@ fn sql_outline_symbol_at_body_and_refs() {
         outline.trim_end(),
         "2: CREATE TABLE IF NOT EXISTS public.users (
 7: create or replace view active_users as
-10: CREATE MATERIALIZED VIEW user_stats AS SELECT count(*) FROM users;
+10: CREATE MATERIALIZED VIEW user_stats AS SELECT count(*) FROM users
 12: CREATE OR REPLACE FUNCTION add_points(a int, b int) RETURNS int AS $$
 18: CREATE TRIGGER users_audit AFTER INSERT ON users
-24: CREATE UNIQUE INDEX idx_users_note ON users (note);
-25: CREATE TYPE mood AS ENUM ('sad', 'ok');
+24: CREATE UNIQUE INDEX idx_users_note ON users (note)
+25: CREATE TYPE mood AS ENUM ('sad', 'ok')
 29: CREATE PROCEDURE reset_users()"
     );
     let table = ok(dir.path(), &["read", "schema.sql", "--symbol", "users"]);
@@ -530,15 +530,15 @@ fn css_outline_symbol_at_body_and_refs() {
     let outline = ok(dir.path(), &["read", "site.css", "--outline"]);
     assert_eq!(
         outline.trim_end(),
-        "3: :root {
-7: .btn, .btn-primary:hover {
-12: @media (max-width: 600px) {
-  13: .btn { display: none; }
-  14: @supports (display: grid) {
-    15: .grid { display: grid; }
-19: @layer base {
-  20: a[href^=\"http://\"] { color: red; }
-23: @keyframes spin {"
+        "3: :root
+7: .btn, .btn-primary:hover
+12: @media (max-width: 600px)
+ 13: .btn { display: none; }
+ 14: @supports (display: grid)
+  15: .grid { display: grid; }
+19: @layer base
+ 20: a[href^=\"http://\"] { color: red; }
+23: @keyframes spin"
     );
     let rule = ok(
         dir.path(),
@@ -581,10 +581,10 @@ fn scss_outline_symbol_at_body_and_refs() {
     let outline = ok(dir.path(), &["read", "theme.scss", "--outline"]);
     assert_eq!(
         outline.trim_end(),
-        "3: $primary: #333;
-5: @mixin button($size: 1rem) {
-10: @function double($x) {
-15: .card {"
+        "3: $primary: #333
+5: @mixin button($size: 1rem)
+10: @function double($x)
+15: .card"
     );
     let mixin = ok(dir.path(), &["read", "theme.scss", "--symbol", "button"]);
     assert_eq!(numbers(&mixin), range(5, 8));

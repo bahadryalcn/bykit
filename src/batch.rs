@@ -90,6 +90,7 @@ impl Request {
                     json: false,
                     page: None,
                     all: true,
+                    slack: 0,
                 };
                 read::read(
                     path,

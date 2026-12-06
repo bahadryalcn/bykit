@@ -319,78 +319,213 @@ struct Hit<T> {
     lines: Vec<String>,
 }
 
-// Directory buckets one level below the longest common directory of all matching files.
-fn most(files: &[(&str, usize)]) -> Option<String> {
-    let dirs: Vec<Vec<&str>> = files
-        .iter()
-        .map(|(path, _)| {
-            path.rsplit_once('/')
-                .map(|(dir, _)| dir.split('/').collect())
-                .unwrap_or_default()
-        })
-        .collect();
-    let first = dirs.first()?;
-    let common = dirs.iter().fold(first.len(), |len, dir| {
-        first
-            .iter()
-            .zip(dir)
-            .take(len)
-            .take_while(|(a, b)| a == b)
-            .count()
-    });
-    let key = |dir: &[&str], depth: usize| {
-        let key = dir[..dir.len().min(depth)].join("/");
-        if key.is_empty() {
-            ".".to_owned()
-        } else {
-            key
+/// A matching file or a directory of them, for the index of a long result.
+enum Node {
+    File(usize),
+    Dir(Dir),
+}
+
+#[derive(Default)]
+struct Dir {
+    matches: usize,
+    files: usize,
+    /// By name, so the index lists them in path order.
+    children: BTreeMap<String, Node>,
+}
+
+/// One line of the index: a file, a directory, or the files directly in a directory
+/// (`dir/*`).
+enum Entry<'a> {
+    File(String, usize),
+    Dir(String, &'a Dir),
+    Here(String, &'a Dir),
+}
+
+/// The tree of matching files, from `(path, matches)` pairs.
+fn tree(hits: &[(String, usize)]) -> Dir {
+    let mut root = Dir::default();
+    for (path, matches) in hits {
+        let mut dir = &mut root;
+        let mut parts = path.split('/').peekable();
+        while let Some(part) = parts.next() {
+            dir.matches += matches;
+            dir.files += 1;
+            if parts.peek().is_none() {
+                dir.children.insert(part.to_owned(), Node::File(*matches));
+                break;
+            }
+            let child = dir
+                .children
+                .entry(part.to_owned())
+                .or_insert_with(|| Node::Dir(Dir::default()));
+            let Node::Dir(child) = child else {
+                // A file and a directory of the same name cannot both exist.
+                break;
+            };
+            dir = child;
         }
-    };
-    let total: usize = files.iter().map(|f| f.1).sum();
-    // name -> (depth, count); a group holding more than half the matches is opened one
-    // level deeper (at most three times) so the line points somewhere useful.
-    let mut groups: BTreeMap<String, (usize, usize)> = BTreeMap::new();
-    for (dir, (_, count)) in dirs.iter().zip(files) {
-        groups
-            .entry(key(dir, common + 1))
-            .or_insert((common + 1, 0))
-            .1 += count;
     }
-    for _ in 0..3 {
-        let Some((name, (depth, count))) = groups
-            .iter()
-            .max_by(|a, b| a.1 .1.cmp(&b.1 .1).then_with(|| b.0.cmp(a.0)))
-            .map(|(n, v)| (n.clone(), *v))
-        else {
-            break;
-        };
-        if count * 2 <= total {
-            break;
+    root
+}
+
+pub(crate) fn plural(count: usize, what: &str) -> String {
+    format!("{count} {what}{}", if count == 1 { "" } else { "s" })
+}
+
+impl<'a> Entry<'a> {
+    /// Matches, or files with `--files`: the expansion opens the biggest entry first.
+    fn size(&self, files: bool) -> usize {
+        match self {
+            Entry::File(_, matches) => *matches,
+            Entry::Dir(_, dir) if files => dir.files,
+            Entry::Dir(_, dir) => dir.matches,
+            Entry::Here(_, dir) => Self::here(dir, files).0,
         }
-        let mut sub: BTreeMap<String, (usize, usize)> = BTreeMap::new();
-        for (dir, (_, c)) in dirs.iter().zip(files) {
-            if key(dir, depth) == name && dir.len() >= depth {
-                sub.entry(key(dir, depth + 1)).or_insert((depth + 1, 0)).1 += c;
+    }
+
+    /// Matches (or files) and files directly in `dir`.
+    fn here(dir: &Dir, files: bool) -> (usize, usize) {
+        let (matches, count) = dir
+            .children
+            .values()
+            .filter_map(|node| match node {
+                Node::File(matches) => Some((*matches, 1)),
+                Node::Dir(_) => None,
+            })
+            .fold((0, 0), |(m, c), (matches, one)| (m + matches, c + one));
+        (if files { count } else { matches }, count)
+    }
+
+    fn line(&self, files: bool) -> String {
+        let (path, size, count) = match self {
+            Entry::File(path, matches) => return format!("{path}: {matches}"),
+            Entry::Dir(path, dir) => (shown(path).to_owned(), dir.matches, dir.files),
+            Entry::Here(path, dir) => {
+                let (size, count) = Self::here(dir, files);
+                (format!("{}*", shown(path)), size, count)
+            }
+        };
+        let mut line = if files {
+            format!("{path}: {}", plural(count, "file"))
+        } else {
+            format!("{path}: {size} in {}", plural(count, "file"))
+        };
+        // Left closed, a directory says how far its matches spread.
+        if let Entry::Dir(_, dir) = self {
+            let dirs = dir
+                .children
+                .values()
+                .filter(|n| matches!(n, Node::Dir(_)))
+                .count();
+            if dirs > 1 {
+                line.push_str(&format!(", {dirs} subdirectories"));
             }
         }
-        if sub.len() < 2 {
-            break;
+        line
+    }
+
+    /// The entries that replace this one, or `None` when it cannot be opened further. Files
+    /// are entries of their own only when the result lists matches (not `--files`/`--count`).
+    fn open(&self, lines: bool) -> Option<Vec<Entry<'a>>> {
+        let (path, dir, only_files) = match self {
+            Entry::File(..) => return None,
+            Entry::Dir(path, dir) => (path, *dir, false),
+            Entry::Here(path, dir) => (path, *dir, true),
+        };
+        let has_dirs = dir.children.values().any(|n| matches!(n, Node::Dir(_)));
+        let mut opened = Vec::new();
+        let mut here = false;
+        for (name, node) in &dir.children {
+            match node {
+                Node::Dir(child) if !only_files => {
+                    opened.push(collapse(format!("{path}{name}/"), child, lines));
+                }
+                Node::File(matches) if lines && (only_files || !has_dirs) => {
+                    opened.push(Entry::File(format!("{path}{name}"), *matches));
+                }
+                Node::File(_) => here = true,
+                Node::Dir(_) => {}
+            }
         }
-        groups.remove(&name);
-        groups.extend(sub);
+        if here && !only_files {
+            opened.push(Entry::Here(path.clone(), dir));
+        }
+        (opened.len() > 1).then_some(opened)
     }
-    let mut groups: Vec<_> = groups.into_iter().map(|(n, (_, c))| (n, c)).collect();
-    groups.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
-    let rest: usize = groups.iter().skip(4).map(|g| g.1).sum();
-    let mut parts: Vec<String> = groups
-        .iter()
-        .take(4)
-        .map(|(name, count)| format!("{name} {count}"))
-        .collect();
-    if rest > 0 {
-        parts.push(format!("other {rest}"));
+}
+
+/// A directory with a single child stands for it: `src/` with only `features/` in it is
+/// shown as `src/features/`.
+fn collapse(mut path: String, mut dir: &Dir, lines: bool) -> Entry<'_> {
+    while dir.children.len() == 1 {
+        let (name, node) = dir.children.iter().next().expect("one child");
+        match node {
+            Node::Dir(child) => {
+                path = format!("{path}{name}/");
+                dir = child;
+            }
+            Node::File(matches) if lines => return Entry::File(format!("{path}{name}"), *matches),
+            Node::File(_) => break,
+        }
     }
-    Some(format!("most: {}", parts.join(" · ")))
+    Entry::Dir(path, dir)
+}
+
+/// A directory's path as shown: `./` for the current directory.
+fn shown(path: &str) -> &str {
+    if path.is_empty() {
+        "./"
+    } else {
+        path
+    }
+}
+
+/// `Body::index` of paths and their numbers of matches (or declarations), under the line
+/// `head` with the totals. With `files` the entries count files. Files are entries of their
+/// own only with `lines`, when the result shows lines of them.
+pub(crate) fn index_of(
+    counted: &[(String, usize)],
+    head: String,
+    files: bool,
+    lines: bool,
+) -> Box<dyn Fn(usize) -> String> {
+    let root = tree(counted);
+    Box::new(move |room| index(&root, &head, files, lines, room))
+}
+
+/// The index in at most `room` characters: `head`, where the matches are, and a blank line.
+/// It starts with one entry for all files and opens the biggest entry into its directories
+/// and files for as long as the lines fit, so every matching file is counted once and the
+/// parts with the most matches get the most detail.
+fn index(root: &Dir, head: &str, files: bool, lines: bool, room: usize) -> String {
+    let cost = |entry: &Entry| entry.line(files).chars().count() + 1;
+    // The head with `; where:`, a line break, the entries, and the blank line after them.
+    let room = room.saturating_sub(head.chars().count() + 9);
+    // Each entry, and whether it may still open.
+    let first = collapse(String::new(), root, lines);
+    let mut used = cost(&first);
+    if used > room {
+        return format!("{head}\n");
+    }
+    let mut entries = vec![(first, true)];
+    while let Some(at) = (0..entries.len())
+        .filter(|&at| entries[at].1)
+        .max_by_key(|&at| (entries[at].0.size(files), std::cmp::Reverse(at)))
+    {
+        if let Some(opened) = entries[at].0.open(lines) {
+            let grown = used - cost(&entries[at].0) + opened.iter().map(cost).sum::<usize>();
+            if grown <= room {
+                used = grown;
+                entries.splice(at..=at, opened.into_iter().map(|entry| (entry, true)));
+                continue;
+            }
+        }
+        entries[at].1 = false;
+    }
+    let mut text = vec![format!("{head}; where:")];
+    text.extend(entries.iter().map(|(entry, _)| entry.line(files)));
+    text.push(String::new());
+    text.join("\n")
 }
 
 pub const LINE_CHARS: usize = 200;
@@ -903,12 +1038,11 @@ pub struct Query<'a> {
     pub max: Option<usize>,
 }
 
-/// The line number and mark of a shown line `  12: text` (`:` match, `-` context), if it is one.
+/// The line number and mark of a shown line `12: text` (`:` match, `-` context), if it is one.
 fn shown_line(line: &str) -> Option<(u64, char)> {
-    let rest = line.strip_prefix("  ")?;
-    let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
-    let number = rest[..digits].parse().ok()?;
-    let mark = rest[digits..].chars().next()?;
+    let digits = line.bytes().take_while(u8::is_ascii_digit).count();
+    let number = line[..digits].parse().ok()?;
+    let mark = line[digits..].chars().next()?;
     matches!(mark, ':' | '-').then_some((number, mark))
 }
 
@@ -987,21 +1121,21 @@ impl Lines<'_> {
     fn show(&mut self, number: u64, mark: char, text: &str, at: (usize, usize)) {
         let context = self.query.before + self.query.after > 0;
         if context && self.last_shown > 0 && number > self.last_shown + 1 {
-            self.shown.push("  --".into());
+            self.shown.push("--".into());
         }
         self.last_shown = number;
         let chars = self.query.chars;
         let text = text.trim_end_matches(['\r', '\n']);
         // A line of at most `chars` bytes fits whole: nothing to count or clip.
         if text.len() <= chars {
-            self.shown.push(format!("  {number}{mark} {text}"));
+            self.shown.push(format!("{number}{mark} {text}"));
             return;
         }
         if text.chars().count() > chars {
             self.clipped.store(true, Ordering::Relaxed);
         }
         self.shown.push(format!(
-            "  {number}{mark} {}",
+            "{number}{mark} {}",
             clip_around(text, at.0, at.1, chars)
         ));
     }
@@ -1068,7 +1202,7 @@ impl Sink for Lines<'_> {
     }
 }
 
-/// The strict search, for `mv --refs`.
+/// The strict search, for `mv --refs`. It has no index: `mv` puts its own lines first.
 #[allow(clippy::too_many_arguments)]
 pub fn find(
     pattern: &str,
@@ -1082,7 +1216,7 @@ pub fn find(
     chars: usize,
     deadline: Option<Duration>,
 ) -> Result<Body> {
-    search(&Query {
+    let body = search(&Query {
         pattern,
         paths,
         globs,
@@ -1097,6 +1231,10 @@ pub fn find(
         strict: true,
         deadline,
         max: None,
+    })?;
+    Ok(Body {
+        index: None,
+        ..body
     })
 }
 
@@ -1393,20 +1531,19 @@ pub fn search(query: &Query) -> Result<Body> {
     } else {
         hits.iter().map(|hit| hit.matches).sum()
     };
-    let extra = if deadline.is_some() {
-        let matched: Vec<_> = hits
-            .iter()
-            .map(|hit| (hit.path.as_str(), if files { 1 } else { hit.matches }))
-            .collect();
-        most(&matched)
-    } else {
-        None
-    };
+    let counted: Vec<_> = hits
+        .iter()
+        .map(|hit| (hit.path.clone(), hit.matches))
+        .collect();
     let mut text = Vec::new();
+    let mut heads = BTreeSet::new();
     for hit in hits {
         if count {
             text.push(format!("{}: {}", hit.path, hit.matches));
         } else {
+            if !files {
+                heads.insert(hit.path.clone());
+            }
             text.push(hit.path);
             text.extend(hit.lines);
         }
@@ -1447,14 +1584,19 @@ pub fn search(query: &Query) -> Result<Body> {
         // With text of its own, the result keeps what `partial` says.
         text.push("no matches".into());
     }
+    let text = text.join("\n");
+    let head = format!(
+        "{summary}, {} with --all",
+        crate::paging::approx_chars(text.chars().count())
+    );
     Ok(Body {
-        text: text.join("\n"),
+        text,
         summary: Some(summary),
-        extra,
         total: Some(total),
         partial: (!partial.is_empty()).then(|| partial.join(" · ")),
-        overview: None,
-        summary_first: false,
+        index: (matched_files > 0).then(|| index_of(&counted, head, files, !files && !count)),
+        heads,
+        ..Default::default()
     })
 }
 

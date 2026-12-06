@@ -469,7 +469,7 @@ fn a_pattern_that_needs_a_line_break_is_found_in_every_notation() {
     ] {
         let (code, out) = s.run(&["find", pattern]);
         assert_eq!(code, 0, "{pattern:?}: {out}");
-        assert!(out.contains("  1: foo bar\n"), "{pattern:?}: {out}");
+        assert!(out.contains("a.txt\n1: foo bar\n"), "{pattern:?}: {out}");
     }
     // This can never match, with or without a line break.
     for pattern in ["a^b", r"(?m)r$\s{0}^b", r"(?m)r$\s{0,0}^b"] {

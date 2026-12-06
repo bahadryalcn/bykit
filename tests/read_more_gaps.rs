@@ -131,9 +131,9 @@ class Last {}
     // The result is the same with CRLF and a BOM.
     s.write("A.java", &format!("\u{feff}{}", text.replace('\n', "\r\n")));
     let outline = "(types only)
-1: class Outer {
-  2: class Inner {
-  6: Late {
+1: class Outer
+ 2: class Inner
+ 6: Late
 9: class Last {}
 ";
     assert_eq!(s.read(&["A.java", "--outline"]), (0, outline.to_owned()));

@@ -293,6 +293,7 @@ impl Tool {
                         all: true,
                         json: false,
                         page: None,
+                        slack: 0,
                     },
                 )
             }
