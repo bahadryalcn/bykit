@@ -35,14 +35,14 @@ Bykit replaces the throwaway Python, Node.js and shell scripts that coding agent
 Time is the median wall clock; CPU is user + kernel time of every process the call started; RAM is the peak of the largest of those processes.
 
 - **5,000-line generic test log (3 failures):** Bykit 161 tokens vs. raw output 108,044 tokens (−99.9% tokens, 100% facts retained).
-- **3 failing Vitest files:** Bykit 162 tokens vs. raw `vitest` 724 tokens (−78% tokens).
-- **205 declarations in a 5,498-line file:** Bykit 4,073 tokens (17.4 ms) vs. RTK `read` 72,301 tokens (28.0 ms).
-- **Read one TypeScript method:** Bykit 470 tokens (16.1 ms, 13 ms CPU) vs. `ast-grep scan` 1,567 tokens (27.0 ms, 23 ms CPU).
-- **Capture 4 PNGs (2 themes × 2 widths):** Bykit 185 tokens (985 ms, 135 MB) vs. `agent-browser batch` 303 tokens (1.18 s, 155 MB).
-- **Trace browser network requests:** Bykit 168 tokens (790 ms, 3.2 s CPU) vs. Playwright CLI (4 calls) 376 tokens (2.29 s, 4.5 s CPU).
-- **Update one nested TOML value:** Bykit 21 tokens (13.5 ms, 1.0 MB) vs. Python `tomlkit` 69 tokens (74.2 ms, 9.3 MB).
-- **Find process listening on a port (Windows):** Bykit 17 tokens (22.1 ms, 2.1 MB) vs. PowerShell 90 tokens (780 ms, 102 MB).
-- **Against Python scripts (median of 20 Windows tasks):** 4.5× less CPU time and 6.2× less peak memory.
+- **3 failing Vitest files:** Bykit 161 tokens vs. raw `vitest` 724 tokens (−78% tokens).
+- **205 declarations in a 5,498-line file:** Bykit 4,073 tokens (19.2 ms) vs. RTK `read` 72,301 tokens (30.1 ms).
+- **Read one TypeScript method:** Bykit 470 tokens (17.5 ms, 15 ms CPU) vs. `ast-grep scan` 1,567 tokens (29.5 ms, 23 ms CPU).
+- **Capture 4 PNGs (2 themes × 2 widths):** Bykit 185 tokens (1.10 s, 135 MB) vs. `agent-browser batch` 303 tokens (1.30 s, 155 MB).
+- **Trace browser network requests:** Bykit 168 tokens (814 ms, 3.3 s CPU) vs. Playwright CLI (4 calls) 376 tokens (2.32 s, 4.6 s CPU).
+- **Update one nested TOML value:** Bykit 21 tokens (15.9 ms, 1.0 MB) vs. Python `tomlkit` 69 tokens (87.5 ms, 9.3 MB).
+- **Find process listening on a port (Windows):** Bykit 17 tokens (28.6 ms, 2.3 MB) vs. PowerShell 90 tokens (4.25 s, 103 MB).
+- **Against Python scripts (median of 20 Windows tasks):** 4.6× less CPU time and 6.2× less peak memory.
 
 ## Links
 

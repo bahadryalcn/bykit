@@ -53,14 +53,14 @@ Each row compares the same workload on Windows 11 x64. Tokens include the comman
 
 | Workload | Comparison tool | Bykit tokens | Other tokens | Bykit time | Other time |
 | --- | --- | ---: | ---: | ---: | ---: |
-| Identify three failures in 5,000 log lines | Raw output | 161 | 108,044 | 63.13 ms | 33.84 ms |
-| Diagnose three failing Vitest files | Raw `vitest` | 162 | 724 | 679.62 ms | 669.80 ms |
-| List 205 declarations in 5,498 lines | RTK `read` | 4,073 | 72,301 | 17.40 ms | 28.03 ms |
-| Read one complete TypeScript method | `ast-grep scan` | 470 | 1,567 | 16.07 ms | 27.02 ms |
-| Trace successful and failed requests | Playwright CLI (4 calls) | 168 | 376 | 790.01 ms | 2,285.66 ms |
-| Update one nested TOML value | Python with tomlkit | 21 | 69 | 13.53 ms | 74.21 ms |
-| Capture four screenshots across two sizes and themes | agent-browser batch | 185 | 303 | 984.81 ms | 1,182.34 ms |
-| List eight changed files | `git diff --stat` | 92 | 144 | 52.67 ms | 37.01 ms |
+| Identify three failures in 5,000 log lines | Raw output | 161 | 108,044 | 55.69 ms | 36.30 ms |
+| Diagnose three failing Vitest files | Raw `vitest` | 161 | 724 | 749.69 ms | 726.40 ms |
+| List 205 declarations in 5,498 lines | RTK `read` | 4,073 | 72,301 | 19.19 ms | 30.10 ms |
+| Read one complete TypeScript method | `ast-grep scan` | 470 | 1,567 | 17.46 ms | 29.48 ms |
+| Trace successful and failed requests | Playwright CLI (4 calls) | 168 | 376 | 814.29 ms | 2,316.49 ms |
+| Update one nested TOML value | Python with tomlkit | 21 | 69 | 15.91 ms | 87.54 ms |
+| Capture four screenshots across two sizes and themes | agent-browser batch | 185 | 303 | 1,098.99 ms | 1,300.33 ms |
+| List eight changed files | `git diff --stat` | 92 | 144 | 63.24 ms | 44.72 ms |
 
 <!--/bench-->
 

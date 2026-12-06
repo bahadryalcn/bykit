@@ -1,5 +1,33 @@
 # Benchmark results
 
+## bykit 0.4.3
+
+Measured on 6 December 2026: Windows and macOS with release builds of commit `79a1540`, Linux in Docker
+with commit `372f59e` (only a test differs). Of 693 rows, 639 report CPU time. Rival versions as for
+0.4.1 below. Compare rows within one platform only. Regenerate the site figures with
+`python bench/headlines.py` after `publish_matrix.py`.
+
+| Report | Windows 11, bare metal | macOS 27.0.1, Apple M5 Pro | Linux x86_64 in Docker (WSL2) |
+|---|---|---|---|
+| Usual tools and scripts (`compare.py`) | [report](compare-0.4.3-windows.md), [data](compare-0.4.3-windows.json) | [report](compare-0.4.3-macos.md), [data](compare-0.4.3-macos.json) | [report](compare-0.4.3-linux-docker.md), [data](compare-0.4.3-linux-docker.json) |
+| RTK, agent-browser and test runners (`compare_rivals.py`) | [report](compare-rivals-0.4.3-windows.md), [data](compare-rivals-0.4.3-windows.json) | [report](compare-rivals-0.4.3-macos.md), [data](compare-rivals-0.4.3-macos.json) | [report](compare-rivals-0.4.3-linux-docker.md), [data](compare-rivals-0.4.3-linux-docker.json) |
+| bykit 0.4.2 against 0.4.3 (`ab.py`) | [report](ab-0.4.3-windows.md), [data](ab-0.4.3-windows.json) | [report](ab-0.4.3-macos.md), [data](ab-0.4.3-macos.json) | [report](ab-0.4.3-linux-docker.md), [data](ab-0.4.3-linux-docker.json) |
+| Linux peak memory only (GNU `time`) | — | — | [usual](compare-0.4.3-linux-docker-peak.md), [rivals](compare-rivals-0.4.3-linux-docker-peak.md) |
+
+`extra-0.4.3/` holds the `compare_extra.py` runs and tool versions.
+
+- **`replace --apply`, 800 of 4,000 files:** Linux 237 → 64 ms (457 → 168 ms CPU), macOS 286 → 235 ms
+  (1,040 → 535 ms CPU). Output 178 → 21 tokens on every platform. Windows ran on a busier machine than
+  the 0.4.2 run (Python's script 2.66 → 3.56 s); an interleaved run of both binaries took 1,616 ms
+  (0.4.2) and 1,607 ms (0.4.3).
+- **`run` on Windows** no longer gives the command a hidden console of its own: the 5,000-line log
+  takes 55.7 ms against 36.3 ms raw (0.4.2: 63.1 against 33.8 ms).
+- **`run -- tsc`:** 92 → 81 tokens, now below raw `tsc` (82–85).
+- **PowerShell `Get-NetTCPConnection`** took 4.1–4.4 s in every run on this Windows machine
+  (0.4.2 run: 780 ms); the row is published as measured.
+- **0.4.2 against 0.4.3 (`ab.py`):** every difference has a 95% interval that includes 0; none of those
+  commands changed.
+
 ## bykit 0.4.2
 
 Measured on 6 December 2026 with release builds of commit `f55b230` (the 0.4.2 sources). Of 693 rows, 639 report CPU

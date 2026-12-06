@@ -63,8 +63,6 @@ CLAIMS = [
     ("vitest", "README: the test wrapper trades some local time for smaller output",
      lambda b, o: b["medianMs"] > o["medianMs"] and b["tokens"] < o["tokens"]),
     ("diff", "README: plain Git is quicker for a small change summary", lambda b, o: o["medianMs"] < b["medianMs"]),
-    ("rename", "index.html: Bykit says how many files changed (more tokens than the Python script)",
-     lambda b, o: b["tokens"] > o["tokens"]),
 ]
 
 README_EXAMPLES = [  # (workload, comparison tool, comparison)
@@ -88,7 +86,7 @@ SITE_EXAMPLES = [  # (task, compared tool, comparison, pills that are not figure
     ("Update one nested TOML value", "Python <code>tomlkit</code>", "toml", []),
     ("SQLite tables with row counts", "<code>sqlite3</code> (2 calls)", "sqlite", []),
     ("Find process listening on a port", "PowerShell", "port", []),
-    ("Rename text across 4,000 files", "Python script", "rename", ["Says how many files changed"]),
+    ("Rename text across 4,000 files", "Python script", "rename", []),
 ]
 
 LLMS_HIGHLIGHTS = """\
