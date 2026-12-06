@@ -22,6 +22,7 @@
     <link rel="preload" href="assets/mona-sans.woff2" as="font" type="font/woff2" crossorigin>
     <link rel="stylesheet" href="styles.css">
     <link rel="stylesheet" href="benchmarks.css">
+    <script src="bench-charts.js" defer></script>
     <script src="benchmarks.js" defer></script>
     <title>Tools and benchmarks | Bykit</title>
     <script type="application/ld+json">
@@ -62,9 +63,9 @@
       <section class="bench-intro content-width" aria-labelledby="bench-title">
         <div>
           <h1 id="bench-title">Which tool fits the job?</h1>
-          <p>Compare how tools find code, edit files, diagnose failures and verify a running app. Open a workload to see the time, tokens and evidence each command returned.</p>
+          <p>Bykit next to the tools agents already use to find code, edit files, read test failures and check a running app. Each workload shows the time, tokens, CPU time, memory and evidence every command produced.</p>
           <div class="bench-links">
-            <a class="button button-primary" href="#workflows">Compare capabilities</a>
+            <a class="button button-primary" href="#workflows">What each tool covers</a>
             <a class="button" href="#measured">See measured results <span aria-hidden="true">↓</span></a>
           </div>
         </div>
@@ -81,8 +82,8 @@
 
       <section class="bench-section content-width" id="workflows" aria-labelledby="workflow-title">
         <header class="bench-heading">
-          <h2 id="workflow-title">Compare by capability</h2>
-          <p>Open a linked workflow for its measured example. The tool names link to their documentation.</p>
+          <h2 id="workflow-title">What each tool covers</h2>
+          <p>Linked workflows open a measured example. Tool names link to their documentation.</p>
         </header>
         <div class="feature-picker" hidden>
           <label for="feature-tool">Compare Bykit with</label>
@@ -199,8 +200,8 @@
 
       <section class="bench-section content-width" id="measured" aria-labelledby="measured-title">
         <header class="bench-heading">
-          <h2 id="measured-title">Compare the same task</h2>
-          <p>Compare elapsed time, tokens, CPU time, peak memory and the results each command kept. Select a task to see its trade-offs.</p>
+          <h2 id="measured-title">One task, several tools</h2>
+          <p>Pick a task to see what each command cost and what it kept.</p>
         </header>
         <noscript><p class="load-note">The interactive results use JavaScript. <a href="https://github.com/bahadryalcn/bykit/blob/main/docs/benchmark-tables.md">Open the full benchmark tables on GitHub.</a></p></noscript>
         <p class="load-note" id="load-message" role="status" hidden></p>
@@ -224,7 +225,7 @@
         <header class="bench-heading">
           <div>
             <h2 id="matrix-title">All benchmark results</h2>
-            <p>Filter by tool, workload, scale or result status.</p>
+            <p>Charts and tables for every measured row. Filter by platform, tool, workload, scale or status.</p>
           </div>
           <div class="bench-links">
             <a href="https://github.com/bahadryalcn/bykit/blob/main/docs/benchmark-tables.md">Full tables on GitHub <span aria-hidden="true">↗</span></a>
@@ -238,35 +239,51 @@
             <button class="surface-button" type="button" data-platform="macos" aria-pressed="false">macOS (Apple Silicon)</button>
             <button class="surface-button" type="button" data-platform="linux" aria-pressed="false">Linux (Docker on WSL2)</button>
           </div>
-          <div class="overview-kpis" id="overview-kpis"></div>
-          <div class="overview-charts" id="overview-charts">
-            <section class="overview-chart-card" aria-labelledby="chart-tokens-title">
-              <div class="overview-chart-head">
-                <h3 id="chart-tokens-title">Median token savings vs. each tool</h3>
-                <p>Every compared tool, complete head-to-head workloads only. Click a tool to filter the table.</p>
+          <div class="overview-grid" id="overview-charts">
+            <section class="viz-card" aria-labelledby="rings-title">
+              <header class="viz-head">
+                <div>
+                  <h3 id="rings-title">How often Bykit used less</h3>
+                  <p>Share of complete comparisons where Bykit matched or beat the other tool. Hover a ring to read it.</p>
+                </div>
+                <p class="viz-figure"><strong id="rings-value"></strong><span>median token saving</span></p>
+              </header>
+              <div class="ring-layout">
+                <div class="ring-plot" id="ring-plot"></div>
+                <ul class="ring-legend" id="ring-legend"></ul>
               </div>
-              <div class="overview-bars" id="overview-token-bars"></div>
             </section>
-            <section class="overview-chart-card" aria-labelledby="chart-speed-title">
-              <div class="overview-chart-head">
-                <h3 id="chart-speed-title">Median speed vs. each tool</h3>
-                <p>Wall-clock speedup (&gt;1× means Bykit is faster). Click a tool to filter.</p>
-              </div>
-              <div class="overview-bars" id="overview-speed-bars"></div>
+            <section class="viz-card" aria-labelledby="radar-title">
+              <header class="viz-head">
+                <div>
+                  <h3 id="radar-title">The same shares by platform</h3>
+                  <p>Bykit gains the most on Windows, where scripts and PowerShell start slowly. The dashed ring marks 50%.</p>
+                </div>
+              </header>
+              <div class="radar-plot" id="radar-plot"></div>
+              <ul class="viz-legend" id="radar-legend"></ul>
             </section>
-            <section class="overview-chart-card" aria-labelledby="chart-cpu-title">
-              <div class="overview-chart-head">
-                <h3 id="chart-cpu-title">Median CPU time vs. each tool</h3>
-                <p>User + kernel time of every process a call started (&gt;1× means Bykit used less CPU).</p>
-              </div>
-              <div class="overview-bars" id="overview-cpu-bars"></div>
+            <section class="viz-card viz-wide" aria-labelledby="heat-title">
+              <header class="viz-head">
+                <div>
+                  <h3 id="heat-title">Median result against each tool</h3>
+                  <p>Green cells favour Bykit and red cells favour the other tool; a stronger tint means a bigger gap. Select a tool to filter the results below.</p>
+                </div>
+                <ul class="heat-key" aria-hidden="true">
+                  <li data-tone="bad" data-level="4"></li><li data-tone="bad" data-level="2"></li><li data-tone="same"></li><li data-tone="good" data-level="2"></li><li data-tone="good" data-level="4"></li>
+                </ul>
+              </header>
+              <div class="heat-scroll" id="heatmap"></div>
             </section>
-            <section class="overview-chart-card" aria-labelledby="chart-memory-title">
-              <div class="overview-chart-head">
-                <h3 id="chart-memory-title">Median peak memory vs. each tool</h3>
-                <p>Peak memory of the largest process a call started (&gt;1× means Bykit used less RAM).</p>
-              </div>
-              <div class="overview-bars" id="overview-memory-bars"></div>
+            <section class="viz-card viz-wide" aria-labelledby="scatter-title">
+              <header class="viz-head">
+                <div>
+                  <h3 id="scatter-title">Every comparison, time against tokens</h3>
+                  <p>One dot per complete comparison, on log scales. Dots right of 1× ran faster with Bykit; dots above it used fewer tokens.</p>
+                </div>
+                <ul class="viz-legend" id="scatter-legend"></ul>
+              </header>
+              <div class="scatter-plot" id="scatter-plot"></div>
             </section>
           </div>
 
@@ -371,7 +388,7 @@
             <span id="page-number"></span>
             <button class="surface-button" id="next-page" type="button">Next</button>
           </nav>
-          <p class="comparison-note" id="matrix-note">Total tokens include the command and captured output, estimated with <code>o200k_base</code>. Median and p90 describe tool elapsed time. CPU time is the mean user + kernel time of every process the call started, measured with a Windows job object or <code>wait4</code> rusage on macOS and Linux. Peak memory is the median peak of the largest of those processes: private commit on Windows, resident set on macOS and Linux, so compare it within one platform. Background daemons count only until the call returns. Coverage checks the expected result for each task, such as retained failures, byte-identical edits or valid PNGs. Reported rows have no coverage check. A dash means the measurement is unavailable.</p>
+          <p class="comparison-note" id="matrix-note">Total tokens count the command and its captured output with <code>o200k_base</code>. Median and p90 are wall-clock times. CPU time is the mean user + kernel time of every process the call started, read from a Windows job object or from <code>wait4</code> on macOS and Linux. Peak memory is the median peak of the largest of those processes: private commit on Windows and resident set on macOS and Linux, so compare it within one platform. The Windows job also counts background browser daemons; on macOS and Linux those tools show a dash for CPU and memory. Coverage checks the expected result, such as retained failures, byte-identical edits or valid PNGs. Reported rows have no check, and a dash means no measurement.</p>
         </div>
       </section>
     </main>

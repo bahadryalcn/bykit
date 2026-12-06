@@ -4,9 +4,9 @@
 
 ## Overview
 
-Bykit replaces the throwaway Python, Node.js, and shell scripts that coding agents repeatedly write during software engineering tasks. It runs locally on Windows, macOS, and Linux with no background daemon, no telemetry, and no browser download (browser commands use already-installed Chrome, Edge, or Chromium over CDP).
+Bykit replaces the throwaway Python, Node.js and shell scripts that coding agents keep writing. It runs locally on Windows, macOS, and Linux with no background daemon, no telemetry, and no browser download (browser commands use already-installed Chrome, Edge, or Chromium over CDP).
 
-Bykit is **bundled by default in [Bycoda](https://bycoda.codes/en/)** and also runs standalone with Claude Code, OpenAI Codex, Cursor, OpenCode, and any terminal-capable coding agent.
+[Bycoda](https://bycoda.codes/en/) installs Bykit for its agents. The same binary runs on its own with Claude Code, OpenAI Codex, Cursor, OpenCode and any terminal coding agent.
 
 ## Core Commands (Bykit 0.4.1)
 
@@ -47,8 +47,8 @@ Time is the median wall clock; CPU is user + kernel time of every process the ca
 ## Links
 
 - Website: https://bykit.bycoda.codes/
-- Interactive Benchmarks (693 rows across Windows, macOS, Linux): https://bykit.bycoda.codes/benchmarks.html
-- Machine-readable Benchmark Dataset (JSON): https://bykit.bycoda.codes/assets/benchmark-data.json
+- Benchmark explorer (693 rows, Windows, macOS and Linux): https://bykit.bycoda.codes/benchmarks.html
+- Benchmark dataset (JSON): https://bykit.bycoda.codes/assets/benchmark-data.json
 - GitHub Repository: https://github.com/bahadryalcn/bykit
 - Command Specification (`SPEC.md`): https://github.com/bahadryalcn/bykit/blob/main/SPEC.md
 - Releases: https://github.com/bahadryalcn/bykit/releases/latest

@@ -73,7 +73,7 @@ const examples = [
     scale: "single",
     title: "Check eight edits byte for byte",
     resultLabel: "Expected edits matched",
-    takeaway: "Both Bykit modes matched the expected bytes for all eight edits, with well under half the CPU time and a fraction of the memory of the Python and Node scripts. The scripts and the edit simulator matched seven. The simulator runs inside the agent, so it has no runtime, CPU or memory.",
+    takeaway: "Both Bykit modes matched the expected bytes for all eight edits in about 100 ms of CPU time and 1.3 MB of memory. The Python heredoc used 258 ms and 5.9 MB, the Node script 373 ms and 19 MB, and both matched seven edits, as did the edit simulator. The simulator runs inside the agent, so it has no runtime, CPU or memory figures.",
   },
   {
     id: "json",
@@ -84,7 +84,7 @@ const examples = [
     variants: ["bykit json", "jq", "cat"],
     title: "Extract just the package scripts",
     resultLabel: "Expected scripts returned",
-    takeaway: "Bykit and jq returned the same 65 tokens at about the same speed, CPU time and memory. Opening the whole file also contained the answer and sent the rest of the file with it.",
+    takeaway: "Bykit and jq returned the same 65 tokens at about the same speed, CPU time and memory. cat also contained the answer, along with the rest of the file.",
   },
   {
     id: "browser",
@@ -151,11 +151,8 @@ const rawTable = document.querySelector("#raw-table");
 const tableBody = document.querySelector("#result-rows");
 const viewCompareBtn = document.querySelector("#view-compare");
 const viewRawBtn = document.querySelector("#view-raw");
-const overviewKpis = document.querySelector("#overview-kpis");
-const overviewTokenBars = document.querySelector("#overview-token-bars");
-const overviewSpeedBars = document.querySelector("#overview-speed-bars");
-const overviewCpuBars = document.querySelector("#overview-cpu-bars");
-const overviewMemoryBars = document.querySelector("#overview-memory-bars");
+const platformColors = { windows: "var(--viz-windows)", macos: "var(--viz-macos)", linux: "var(--viz-linux)" };
+const platformShort = { windows: "Windows", macos: "macOS", linux: "Linux" };
 const matrixEmpty = document.querySelector("#matrix-empty");
 const resultsCount = document.querySelector("#results-count");
 const pagination = document.querySelector("#result-pagination");
@@ -377,134 +374,112 @@ function createDataExplorer(data) {
         const ratio = (metric) => validNumber(base[metric]) && validNumber(rival[metric]) && base[metric] > 0 && rival[metric] > 0
           ? rival[metric] / base[metric]
           : null;
-        out.push({ base, rival, tokSavePct, speedup: ratio("medianMs"), cpuRatio: ratio("cpuMs"), memRatio: ratio("peakMb") });
+        out.push({ base, rival, tokSavePct, tokRatio: ratio("tokens"), speedup: ratio("medianMs"), cpuRatio: ratio("cpuMs"), memRatio: ratio("peakMb") });
       }
     }
     return out;
+  }
+
+  // Bykit "wins" a metric when it used less or equal; tokens allow 3% for tokenizer noise.
+  const winMetrics = [
+    { key: "tokRatio", label: "Fewer or equal tokens", short: "Tokens", wins: (r) => r >= 1 / 1.03 },
+    { key: "speedup", label: "Faster", short: "Time", wins: (r) => r >= 1 },
+    { key: "cpuRatio", label: "Less or equal CPU time", short: "CPU", wins: (r) => r >= 1 },
+    { key: "memRatio", label: "Less or equal peak memory", short: "RAM", wins: (r) => r >= 1 },
+  ];
+
+  function shares(pairList) {
+    const values = {};
+    const counts = {};
+    for (const metric of winMetrics) {
+      const measured = pairList.filter((p) => p[metric.key] !== null);
+      counts[metric.key] = measured.length;
+      values[metric.key] = measured.length ? measured.filter((p) => metric.wins(p[metric.key])).length / measured.length : null;
+    }
+    return { values, counts };
+  }
+
+  const heatColumns = [
+    { key: "tokRatio", label: "Tokens", format: (r) => (Math.abs(r - 1) < 0.02 ? "same" : r > 1 ? `−${oneDecimal.format((1 - 1 / r) * 100)}%` : `+${integer.format(Math.round((1 / r - 1) * 100))}%`) },
+    { key: "speedup", label: "Time", format: (r) => ratioText(r, "faster", "slower") },
+    { key: "cpuRatio", label: "CPU time", format: (r) => ratioText(r, "less", "more") },
+    { key: "memRatio", label: "Peak memory", format: (r) => ratioText(r, "less", "more") },
+  ];
+
+  function ratioText(r, better, worse) {
+    if (Math.abs(Math.log2(r)) < Math.log2(1.04)) return "same";
+    return r > 1 ? `${decimal.format(r)}× ${better}` : `${decimal.format(1 / r)}× ${worse}`;
+  }
+
+  function selectTool(toolId) {
+    filters.tool.value = filters.tool.value === toolId ? "" : toolId;
+    applyFilters();
   }
 
   function renderOverview(scopeRows) {
     const completePairs = buildAllPairs(scopeRows).filter(
       (p) => p.base.status === "complete" && p.rival.status === "complete",
     );
-    const tokPairs = completePairs.filter((p) => p.tokSavePct !== null);
-    const spdPairs = completePairs.filter((p) => p.speedup !== null);
-    const medTokSave = median(tokPairs.map((p) => p.tokSavePct));
-    const tokWins = tokPairs.filter((p) => p.tokSavePct >= -3).length;
-    const spdWins = spdPairs.filter((p) => p.speedup >= 1.0).length;
-    const cpuPairs = completePairs.filter((p) => p.cpuRatio !== null);
-    const memPairs = completePairs.filter((p) => p.memRatio !== null);
-    const share = (list, test) => (list.length ? `${Math.round((list.filter(test).length / list.length) * 100)}%` : "—");
+    const medTokSave = median(completePairs.map((p) => p.tokSavePct).filter((v) => v !== null));
+    document.querySelector("#rings-value").textContent = medTokSave !== null ? `−${oneDecimal.format(Math.max(0, medTokSave))}%` : "—";
 
-    const kpiItems = [
-      { value: integer.format(completePairs.length), label: "Head-to-head complete comparisons (100% verified)", cls: "" },
-      { value: medTokSave !== null ? `−${oneDecimal.format(Math.max(0, medTokSave))}%` : "—", label: "Median token reduction across all rival tools", cls: "accent-good" },
-      { value: `${Math.round((tokWins / Math.max(1, tokPairs.length)) * 100)}%`, label: "Workloads where Bykit uses fewer or equal tokens", cls: "accent-good" },
-      { value: `${Math.round((spdWins / Math.max(1, spdPairs.length)) * 100)}%`, label: "Workloads where Bykit finishes faster than the rival", cls: "accent-warn" },
-      { value: share(cpuPairs, (p) => p.cpuRatio >= 1), label: "Workloads where Bykit uses less or equal CPU time", cls: "accent-good" },
-      { value: share(memPairs, (p) => p.memRatio >= 1), label: "Workloads where Bykit peaks at less or equal memory", cls: "accent-good" },
-    ];
-    overviewKpis.replaceChildren(...kpiItems.map((item) => {
-      const card = element("div", null, "overview-kpi");
-      card.append(element("strong", item.value, item.cls), element("span", item.label));
-      return card;
-    }));
+    const overall = shares(completePairs);
+    BenchCharts.rings(
+      document.querySelector("#ring-plot"),
+      document.querySelector("#ring-legend"),
+      winMetrics.map((metric) => ({
+        label: metric.label,
+        short: metric.short,
+        share: overall.values[metric.key],
+        detail: `of ${integer.format(overall.counts[metric.key])}`,
+      })),
+      { value: integer.format(completePairs.length), caption: "comparisons" },
+    );
 
-    const byRival = groupBy(completePairs, (p) => p.rival.tool);
-    const rivalStats = [...byRival.entries()].map(([toolId, list]) => {
-      const tVals = list.map((p) => p.tokSavePct).filter((v) => v !== null);
-      const values = (key) => list.map((p) => p[key]).filter((v) => v !== null);
-      return {
-        toolId,
-        label: toolLabel(toolId),
-        count: list.length,
-        tokSave: median(tVals),
-        speedup: median(values("speedup")),
-        cpuRatio: median(values("cpuRatio")),
-        memRatio: median(values("memRatio")),
-      };
+    const byPlatform = groupBy(completePairs, (p) => rowPlatform(p.base));
+    const platformSeries = Object.keys(platformLabels).filter((id) => byPlatform.has(id)).map((id) => {
+      const list = byPlatform.get(id);
+      const { values, counts } = shares(list);
+      return { id, label: platformShort[id], color: platformColors[id], values, counts, total: list.length };
     });
+    BenchCharts.radar(
+      document.querySelector("#radar-plot"),
+      document.querySelector("#radar-legend"),
+      winMetrics.map((metric) => ({ key: metric.key, label: metric.short })),
+      platformSeries,
+    );
 
-    const tokenList = rivalStats
-      .filter((s) => s.tokSave !== null)
-      .sort((a, b) => b.tokSave - a.tokSave);
-    overviewTokenBars.replaceChildren(...tokenList.map((stat) => {
-      const btn = element("button", null, "overview-bar-btn");
-      btn.type = "button";
-      btn.dataset.overviewTool = stat.toolId;
-      btn.setAttribute("aria-pressed", String(filters.tool.value === stat.toolId));
-      const lbl = element("span", null, "overview-bar-label");
-      lbl.append(element("strong", stat.label), element("small", `${stat.count}×`));
-      const track = element("span", null, "overview-bar-track");
-      const fill = element("span", null, "overview-bar-fill");
-      const pct = Math.max(4, Math.min(100, Math.abs(stat.tokSave)));
-      fill.style.width = `${pct}%`;
-      let valText;
-      let valCls = "is-good";
-      if (Math.abs(stat.tokSave) < 2) {
-        valText = "Same";
-        valCls = "is-warn";
-        fill.classList.add("is-warn");
-      } else if (stat.tokSave > 0) {
-        valText = `−${oneDecimal.format(stat.tokSave)}%`;
-      } else {
-        valText = `+${integer.format(Math.round(Math.abs(stat.tokSave)))}%`;
-        valCls = "is-warn";
-        fill.classList.add("is-warn");
-      }
-      track.append(fill);
-      btn.append(lbl, track, element("span", valText, `overview-bar-value ${valCls}`));
-      btn.addEventListener("click", () => {
-        filters.tool.value = filters.tool.value === stat.toolId ? "" : stat.toolId;
-        applyFilters();
-      });
-      return btn;
-    }));
+    const heatRows = [...groupBy(completePairs, (p) => p.rival.tool)].map(([toolId, list]) => {
+      const ratios = {};
+      for (const column of heatColumns) ratios[column.key] = median(list.map((p) => p[column.key]).filter((v) => v !== null));
+      return { toolId, label: toolLabel(toolId), count: list.length, ratios };
+    }).sort((a, b) => (b.ratios.tokRatio ?? 0) - (a.ratios.tokRatio ?? 0));
+    BenchCharts.heatmap(document.querySelector("#heatmap"), heatColumns, heatRows, filters.tool.value, selectTool);
 
-    renderRatioBars(overviewSpeedBars, rivalStats, "speedup", "faster", "slower", "Same speed");
-    renderRatioBars(overviewCpuBars, rivalStats, "cpuRatio", "less CPU", "more CPU", "Same CPU");
-    renderRatioBars(overviewMemoryBars, rivalStats, "memRatio", "less memory", "more memory", "Same memory");
-  }
-
-  function renderRatioBars(container, rivalStats, key, better, worse, same) {
-    const list = rivalStats
-      .filter((s) => s[key] !== null)
-      .sort((a, b) => b[key] - a[key]);
-    const maxLog = Math.max(1, ...list.map((s) => Math.log2(Math.max(1.05, s[key]))));
-    container.replaceChildren(...list.map((stat) => {
-      const value = stat[key];
-      const btn = element("button", null, "overview-bar-btn");
-      btn.type = "button";
-      btn.dataset.overviewTool = stat.toolId;
-      btn.setAttribute("aria-pressed", String(filters.tool.value === stat.toolId));
-      const lbl = element("span", null, "overview-bar-label");
-      lbl.append(element("strong", stat.label), element("small", `${stat.count}×`));
-      const track = element("span", null, "overview-bar-track");
-      const fill = element("span", null, "overview-bar-fill");
-      let valText;
-      let valCls = "is-good";
-      if (value >= 1.04) {
-        valText = `${decimal.format(value)}× ${better}`;
-        fill.style.width = `${Math.max(8, (Math.log2(value) / maxLog) * 100)}%`;
-      } else if (value <= 0.96) {
-        valText = `${decimal.format(1 / value)}× ${worse}`;
-        valCls = "is-warn";
-        fill.classList.add("is-warn");
-        fill.style.width = `${Math.max(8, Math.min(45, (1 / value) * 16))}%`;
-      } else {
-        valText = same;
-        valCls = "is-warn";
-        fill.classList.add("is-warn");
-        fill.style.width = "10%";
-      }
-      track.append(fill);
-      btn.append(lbl, track, element("span", valText, `overview-bar-value ${valCls}`));
-      btn.addEventListener("click", () => {
-        filters.tool.value = filters.tool.value === stat.toolId ? "" : stat.toolId;
-        applyFilters();
-      });
-      return btn;
-    }));
+    const dots = completePairs.filter((p) => p.tokRatio !== null && p.speedup !== null);
+    const quadrant = (corner, label, test) => ({ corner, label, count: dots.filter(test).length });
+    BenchCharts.scatter(
+      document.querySelector("#scatter-plot"),
+      document.querySelector("#scatter-legend"),
+      dots.map((p) => ({
+        x: p.speedup,
+        y: p.tokRatio,
+        series: rowPlatform(p.base),
+        title: p.base.workload,
+        lines: [
+          ["Against", `${toolLabel(p.rival.tool)} · ${platformShort[rowPlatform(p.base)]}`],
+          ["Tokens", `${integer.format(p.base.tokens)} vs. ${integer.format(p.rival.tokens)}`],
+          ["Time", `${metricValue(p.base.medianMs, "medianMs")} vs. ${metricValue(p.rival.medianMs, "medianMs")}`],
+        ],
+      })),
+      platformSeries.filter((s) => dots.some((p) => rowPlatform(p.base) === s.id)),
+      [
+        quadrant("top-right", "Faster, fewer tokens", (p) => p.speedup >= 1 && p.tokRatio >= 1),
+        quadrant("top-left", "Slower, fewer tokens", (p) => p.speedup < 1 && p.tokRatio >= 1),
+        quadrant("bottom-right", "Faster, more tokens", (p) => p.speedup >= 1 && p.tokRatio < 1),
+        quadrant("bottom-left", "Slower, more tokens", (p) => p.speedup < 1 && p.tokRatio < 1),
+      ],
+    );
   }
 
   function syncOverviewSelection() {

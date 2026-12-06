@@ -57,7 +57,7 @@
                 "name": "What is Bykit?",
                 "acceptedAnswer": {
                   "@type": "Answer",
-                  "text": "Bykit is an open-source, single-binary Rust CLI built for coding agents. It replaces ad-hoc Python, Node.js and shell scripts with token-efficient commands for code search, symbol lookup, exact multi-file edits, test and saved-log diagnostics, structured data queries and browser verification."
+                  "text": "Bykit is an MIT-licensed Rust CLI for coding agents, shipped as one binary. It replaces the throwaway Python, Node.js and shell scripts agents write with commands for code search, symbol lookup, exact multi-file edits, test and saved-log diagnostics, structured data queries and browser checks, each returning a short answer."
                 }
               },
               {
@@ -65,7 +65,7 @@
                 "name": "How is Bykit used in Bycoda?",
                 "acceptedAnswer": {
                   "@type": "Answer",
-                  "text": "Bykit ships bundled by default inside Bycoda (bycoda.codes) so coding agents running in Bycoda have immediate, verified access to it without extra installation. You can also install the same MIT-licensed binary standalone for Claude Code, OpenAI Codex, Cursor, OpenCode or any terminal agent."
+                  "text": "Bycoda (bycoda.codes) installs Bykit for every agent it runs, so there is nothing to set up. The same binary also works on its own with Claude Code, OpenAI Codex, Cursor, OpenCode or any terminal agent."
                 }
               },
               {
@@ -73,7 +73,7 @@
                 "name": "How does Bykit compare to RTK, tokf, agent-browser, Playwright CLI and ast-grep?",
                 "acceptedAnswer": {
                   "@type": "Answer",
-                  "text": "Most competing tools focus on a single category: RTK and tokf filter command output, agent-browser and Playwright CLI drive browsers, and ast-grep runs structural syntax queries. Bykit combines code search, symbol lookup, exact patches, test and saved-log diagnostics, config/SQLite/CSV/JSONL inspection and browser verification in one zero-dependency Rust binary. All 693 measured comparisons across Windows, macOS and Linux are published at bykit.bycoda.codes/benchmarks.html."
+                  "text": "RTK and tokf filter command output, agent-browser and Playwright CLI drive browsers, and ast-grep runs structural queries. Bykit covers search, symbol lookup, exact patches, test and log diagnostics, config and SQLite/CSV/JSONL inspection and browser checks in one Rust binary. The 693 measured rows from Windows, macOS and Linux are at bykit.bycoda.codes/benchmarks.html."
                 }
               },
               {
@@ -81,7 +81,7 @@
                 "name": "Does Bykit require a background daemon, Node.js or telemetry?",
                 "acceptedAnswer": {
                   "@type": "Answer",
-                  "text": "No. Bykit is a standalone Rust binary with no background service, no telemetry and no browser download. Browser commands talk over CDP to Chrome, Edge or Chromium already installed on the machine, and usage statistics stay strictly local."
+                  "text": "No. Bykit runs no background service, sends no telemetry and downloads no browser. Browser commands use the Chrome, Edge or Chromium already installed, and usage statistics stay on your machine."
                 }
               },
               {
@@ -89,7 +89,7 @@
                 "name": "How are Bykit's speed and token benchmarks measured?",
                 "acceptedAnswer": {
                   "@type": "Answer",
-                  "text": "Benchmarks run on Windows 11 x64, macOS Apple Silicon (M5 Pro) and Linux (Debian in Docker on WSL2) with repeated interleaved samples, counting both command and output tokens with tiktoken o200k_base. Only complete, verified answers are compared as wins, and partial or skipped rows remain visible in the published JSON dataset."
+                  "text": "Each workload runs many interleaved samples on Windows 11 x64, macOS (Apple M5 Pro) and Linux (Debian in Docker on WSL2). Tokens cover the command and its output, counted with tiktoken o200k_base, and CPU time and peak memory are recorded per call. Only complete, checked answers count as wins; partial and skipped rows stay in the published JSON."
                 }
               }
             ]
@@ -123,7 +123,7 @@
             <a class="button button-primary" href="#install">Get Bykit</a>
             <a class="button" href="benchmarks.html">Compare tools <span aria-hidden="true">↗</span></a>
           </div>
-          <small>MIT open source for Windows, macOS and Linux. Bundled by default in <a href="https://bycoda.codes/en/">Bycoda</a>.</small>
+          <small>MIT licensed. Runs on Windows, macOS and Linux.</small>
         </div>
 
         <div class="terminal" data-demo aria-label="Bykit command examples">
@@ -196,8 +196,8 @@ Error: Test timed out…
             <span class="kpi-label">Faster browser network trace vs. Playwright CLI (−55% tokens, −29% CPU)</span>
           </div>
           <div class="kpi-card">
-            <span class="kpi-value">0 deps</span>
-            <span class="kpi-label">Single Rust binary with ~14 ms startup, bundled in Bycoda</span>
+            <span class="kpi-value">1 binary</span>
+            <span class="kpi-label">No runtime to install; a call starts in about 14 ms</span>
           </div>
         </div>
       </section>
@@ -255,8 +255,8 @@ Error: Test timed out…
 
       <section class="evidence content-width" id="benchmarks" aria-labelledby="evidence-title">
         <div class="section-heading">
-          <h2 id="evidence-title">Same task.<br>Speed, tokens, CPU, memory and results.</h2>
-          <p>Every row compares complete, verified answers on Windows 11 x64. Tokens count both the command and its returned output; time is median wall-clock runtime; CPU is user + kernel time of every process the call started; memory is the peak of the largest of those processes.</p>
+          <h2 id="evidence-title">Measured on the same task.</h2>
+          <p>Each row compares two complete, checked answers on Windows 11 x64. Tokens count the command and its output, time is the median wall clock, CPU is user + kernel time of every process the call started, and memory is the peak of the largest one.</p>
         </div>
         <div class="table-scroll" tabindex="0" role="region" aria-label="Bykit compared with other tools">
           <table role="table">
@@ -278,9 +278,9 @@ Error: Test timed out…
             </tbody>
           </table>
         </div>
-        <p class="comparison-note">Measured on Windows 11 x64, macOS (Apple M5 Pro) and Linux (Debian in Docker on WSL2). All 693 rows, including p90 times, platform filters and partial or skipped results, are in the full explorer.</p>
+        <p class="comparison-note">The explorer adds macOS (Apple M5 Pro) and Linux (Debian in Docker on WSL2), p90 times, and the partial and skipped rows: 693 in all.</p>
         <div class="actions">
-          <a class="button button-primary" href="benchmarks.html">Explore all 693 benchmark rows <span aria-hidden="true">↗</span></a>
+          <a class="button button-primary" href="benchmarks.html">Open the benchmark explorer <span aria-hidden="true">↗</span></a>
           <a class="text-link" href="https://github.com/bahadryalcn/bykit/blob/main/docs/benchmarks.md">Benchmark method</a>
         </div>
       </section>
@@ -288,8 +288,8 @@ Error: Test timed out…
       <section class="bycoda-section content-width" id="bycoda" aria-labelledby="bycoda-title">
         <div class="bycoda-banner">
           <div class="section-heading">
-            <h2 id="bycoda-title">Bundled by default in Bycoda.<br>Standalone everywhere.</h2>
-            <p>Bykit was built directly from real coding-agent transcripts inside <a href="https://bycoda.codes/en/">Bycoda</a>, where it ships pre-installed and ready by default. Every agent running in Bycoda gets exact edits, log diagnostics and browser verification out of the box with zero setup.</p>
+            <h2 id="bycoda-title">Built in Bycoda.<br>Works anywhere.</h2>
+            <p>Bykit grew out of real coding-agent transcripts in <a href="https://bycoda.codes/en/">Bycoda</a>, and Bycoda installs it for every agent it runs. Outside Bycoda you use the same binary.</p>
             <div class="actions">
               <a class="button button-primary" href="https://bycoda.codes/en/">Explore Bycoda <span aria-hidden="true">↗</span></a>
               <a class="button" href="#install">Use standalone</a>
@@ -297,16 +297,16 @@ Error: Test timed out…
           </div>
           <div class="pill-grid">
             <article class="info-card">
-              <h3>Default in Bycoda</h3>
-              <p>Shipped inside the Bycoda host app with pinned SHA-256 checksums and automatic version updates. No separate install, no Python or Node runtime required.</p>
+              <h3>Inside Bycoda</h3>
+              <p>The Bycoda app ships Bykit with a pinned SHA-256 checksum and updates it with new releases. Python and Node are not needed.</p>
             </article>
             <article class="info-card">
-              <h3>Works with any coding agent</h3>
-              <p>Use the exact same binary in Claude Code, OpenAI Codex, Cursor, OpenCode or your own shell. Run <code>bykit init --skill</code> to install the bundled Agent Skill.</p>
+              <h3>With other agents</h3>
+              <p>Use it from Claude Code, OpenAI Codex, Cursor, OpenCode or your own shell. <code>bykit init --skill</code> adds the Agent Skill to a project.</p>
             </article>
             <article class="info-card">
-              <h3>Local, fast, zero telemetry</h3>
-              <p>One compiled Rust binary (~18 ms startup). No background service, no cloud proxy and no browser download. Browser commands attach to your installed Chrome, Edge or Chromium.</p>
+              <h3>Local only</h3>
+              <p>No background service, cloud proxy, telemetry or browser download. Browser commands attach to the Chrome, Edge or Chromium you already have.</p>
             </article>
           </div>
         </div>
@@ -314,29 +314,29 @@ Error: Test timed out…
 
       <section class="faq content-width" id="faq" aria-labelledby="faq-title">
         <div class="section-heading">
-          <h2 id="faq-title">Questions and direct answers.</h2>
-          <p>Clear facts about how Bykit works, how it relates to Bycoda and how it compares to specialized tools.</p>
+          <h2 id="faq-title">Questions.</h2>
+          <p>How Bykit works, how it relates to Bycoda and how it differs from single-purpose tools.</p>
         </div>
         <dl class="faq-list">
           <div class="faq-item">
             <dt>What is Bykit?</dt>
-            <dd>Bykit is an open-source (MIT), single-binary Rust CLI for coding agents. It replaces throwaway Python, Node.js and shell scripts with compact, prevalidated commands for code search, project symbol lookup, exact file patches, test and saved-log diagnostics, JSON/YAML/TOML and SQLite/CSV/JSONL queries, and headless browser checks.</dd>
+            <dd>Bykit is an MIT-licensed Rust CLI for coding agents, shipped as one binary. It replaces the throwaway Python, Node.js and shell scripts agents write with commands for code search, project symbol lookup, exact file patches, test and saved-log diagnostics, JSON/YAML/TOML and SQLite/CSV/JSONL queries, and headless browser checks. Edits check the text they replace before they write.</dd>
           </div>
           <div class="faq-item">
             <dt>How is Bykit used in Bycoda?</dt>
-            <dd>Bykit is bundled by default inside <a href="https://bycoda.codes/en/">Bycoda</a>, so coding agents inside Bycoda can run <code>bykit</code> immediately without configuring dependencies. Outside Bycoda, you can download the same release binary or install with Cargo.</dd>
+            <dd><a href="https://bycoda.codes/en/">Bycoda</a> installs Bykit for its agents, so they can run <code>bykit</code> with no setup. Elsewhere, download the release binary or install it with Cargo.</dd>
           </div>
           <div class="faq-item">
             <dt>How does Bykit compare to RTK, tokf, agent-browser, Playwright CLI and ast-grep?</dt>
-            <dd>Each of those tools focuses on one domain: output filtering (RTK, tokf), browser control (agent-browser, Playwright CLI), or AST queries (ast-grep). Bykit covers the full loop from failing test to verified fix in one binary while keeping full logs on disk and preserving file encodings. See all 693 measured rows across Windows, macOS and Linux in the <a href="benchmarks.html">benchmark explorer</a>.</dd>
+            <dd>RTK and tokf filter command output, agent-browser and Playwright CLI drive a browser, and ast-grep runs structural queries. Bykit covers the path from a failing test to a checked fix in one binary, keeps full logs on disk and preserves file encodings. The <a href="benchmarks.html">benchmark explorer</a> has every measured row.</dd>
           </div>
           <div class="faq-item">
             <dt>Does Bykit require a background daemon, Node.js or telemetry?</dt>
-            <dd>No. Bykit has no daemon, no network calls and no telemetry. Local usage stats are stored only on your machine and can be disabled with <code>BYKIT_STATS=off</code>.</dd>
+            <dd>No. Bykit runs no background service and sends no telemetry. Usage stats stay on your machine; <code>BYKIT_STATS=off</code> turns them off.</dd>
           </div>
           <div class="faq-item">
             <dt>How are the speed and token benchmarks measured?</dt>
-            <dd>Workloads run on Windows 11 x64, macOS Apple Silicon (M5 Pro) and Linux (Debian in Docker on WSL2) with repeated interleaved samples. Tokens count both commands and output using <code>tiktoken</code> <code>o200k_base</code>. Partial, failed and skipped results stay visible in <a href="assets/benchmark-data.json">benchmark-data.json</a>.</dd>
+            <dd>Each workload runs many interleaved samples on Windows 11 x64, macOS (Apple M5 Pro) and Linux (Debian in Docker on WSL2). Tokens cover the command and its output, counted with <code>tiktoken</code> <code>o200k_base</code>; CPU time and peak memory are recorded per call. Partial, failed and skipped results stay in <a href="assets/benchmark-data.json">benchmark-data.json</a>.</dd>
           </div>
         </dl>
       </section>
