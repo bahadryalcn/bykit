@@ -3,7 +3,7 @@ use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeMap,
     fs::{self, OpenOptions},
-    io::{ErrorKind, Write},
+    io::{BufRead, BufReader, ErrorKind, Write},
     path::PathBuf,
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
@@ -465,15 +465,24 @@ pub fn summary(since: Option<&str>, json: bool) -> Result<String> {
         u64::MAX
     };
     let cutoff = now().saturating_sub(seconds);
-    let content = match path().map(fs::read_to_string) {
-        Some(Ok(content)) => content,
-        Some(Err(e)) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
-        _ => String::new(),
+    let file = match path().map(fs::File::open) {
+        Some(Ok(file)) => Some(file),
+        Some(Err(error)) if error.kind() != ErrorKind::NotFound => return Err(error.into()),
+        _ => None,
     };
     let mut totals: BTreeMap<String, Totals> = BTreeMap::new();
-    for line in content.lines() {
-        // An interrupted append or an older record must not break the report.
-        if let Ok(entry) = serde_json::from_str::<Entry>(line) {
+    if let Some(file) = file {
+        let mut reader = BufReader::new(file);
+        let mut line = Vec::new();
+        loop {
+            line.clear();
+            if reader.read_until(b'\n', &mut line)? == 0 {
+                break;
+            }
+            // A partial append or malformed UTF-8 affects only its own record.
+            let Ok(entry) = serde_json::from_slice::<Entry>(&line) else {
+                continue;
+            };
             // `cli` lines with a reason are argument errors outside any subcommand; older
             // `cli` lines without one stay hidden.
             if entry.ts < cutoff || (entry.cmd == "cli" && entry.reason.is_none()) {

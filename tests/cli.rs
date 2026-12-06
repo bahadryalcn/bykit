@@ -1683,7 +1683,14 @@ fn stats_write_failure_never_fails_command() {
 fn stats_skips_corrupt_and_old_records() {
     let s = Sandbox::new();
     fs::create_dir_all(s.home.path().join("bykit")).unwrap();
-    fs::write(s.home.path().join("bykit/stats.jsonl"), "broken\n{\"ts\":1,\"cmd\":\"read\",\"cwdHash\":\"abc\",\"exit\":0,\"outChars\":5,\"truncatedChars\":0,\"ms\":1}\n").unwrap();
+    let row =
+        br#"{"ts":1,"cmd":"read","cwdHash":"abc","exit":0,"outChars":5,"truncatedChars":0,"ms":1}"#;
+    let log = [row.as_slice(), b"\n\xff\n", row].concat();
+    fs::write(s.home.path().join("bykit/stats.jsonl"), log).unwrap();
+    let out = s.cmd().args(["stats", "--json"]).assert().success();
+    let envelope: Value = serde_json::from_slice(&out.get_output().stdout).unwrap();
+    let stats: Value = serde_json::from_str(envelope["output"].as_str().unwrap()).unwrap();
+    assert_eq!(stats["read"]["count"], 2);
     let out = s
         .cmd()
         .args(["stats", "--since", "7d"])

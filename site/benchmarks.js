@@ -721,7 +721,7 @@ function createDataExplorer(data) {
 
     const samples = Array.isArray(row.samples) ? row.samples.length : row.samples;
     const detailText = [row.note, validNumber(samples) ? `${integer.format(samples)} runs.` : "",
-      validNumber(row.writtenTokens) ? `${integer.format(row.writtenTokens)} tokens written to files.` : ""].filter(Boolean);
+      validNumber(row.writtenTokens) ? `${integer.format(row.writtenTokens)} command tokens.` : ""].filter(Boolean);
     if (detailText.length) {
       const detail = document.createElement("details");
       detail.append(element("summary", "Details"), element("p", detailText.join(" ")));

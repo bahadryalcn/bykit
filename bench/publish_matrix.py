@@ -7,7 +7,10 @@ from pathlib import Path
 import re
 
 import benchenv as E
-import compare as C
+
+# Older non-Windows reports omit processes that detached from the measured process tree.
+DAEMON_ARMS = re.compile(r"^(?:agent-browser|playwright-cli)(?![\w-])|--session(?![\w-])")
+PLATFORM_LABELS = {"windows": "Windows", "macos": "macOS", "linux": "Linux"}
 
 
 TOOLS = {
@@ -181,17 +184,18 @@ def markdown(dataset):
     rows = dataset["rows"]
     groups = defaultdict(list)
     for row in rows:
-        groups[row["suite"], row["scale"]].append(row)
+        groups[row.get("platform"), row["suite"], row["scale"]].append(row)
     yield "# Bykit benchmark tables"
     yield ""
     yield f"{dataset['environment']} · {dataset['measuredAt']} · {len(rows)} rows"
     yield ""
     yield "[Method and command coverage](benchmarks.md) · [Website data (JSON)](../site/assets/benchmark-data.json)"
     yield ""
-    yield "Times are milliseconds. CPU ms is the user + kernel time of the whole process tree a call started; Peak MB is the largest peak memory of one of its processes (private commit on Windows, resident set on Linux and macOS). Token counts include the command and its output. Blank measurements mean the harness did not report that value. Compare arms within the same workload, scale and suite."
-    for (suite, scale), group in groups.items():
+    yield "Times are milliseconds. CPU ms is the user + kernel time of the whole process tree a call started; Peak MB is the largest peak memory of one of its processes (private commit on Windows, resident set on Linux and macOS). Token counts include the command and its output. Blank measurements mean the harness did not report that value. Compare arms within the same platform, workload, scale and suite."
+    for (platform, suite, scale), group in groups.items():
         yield ""
-        yield f"## {suite} · {scale.title()} fixtures"
+        prefix = f"{PLATFORM_LABELS[platform]} · " if platform else ""
+        yield f"## {prefix}{suite} · {scale.title()} fixtures"
         yield ""
         yield "| Workload | Tool / variant | Command tokens | Output tokens | Total tokens | Median ms | P90 ms | CPU ms | Peak MB | Result |"
         yield "| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |"
@@ -204,13 +208,10 @@ def markdown(dataset):
             yield "| " + " | ".join(map(cell, values)) + " |"
 
 
-PLATFORMS = ("windows", "macos", "linux")
-
-
 def split_platform(text):
     """'macos:Usual tools' -> ('macos', 'Usual tools'); no prefix -> (None, text)."""
     head, sep, rest = text.partition(":")
-    return (head, rest) if sep and head in PLATFORMS else (None, text)
+    return (head, rest) if sep and head in PLATFORM_LABELS else (None, text)
 
 
 def tidy(row, platform, sampled):
@@ -220,7 +221,7 @@ def tidy(row, platform, sampled):
     processes wait4() misses (benchenv.py); older reports have no valid daemon numbers there."""
     if platform:
         row["platform"] = platform
-    if platform != "windows" and not sampled and C.DAEMON_ARMS.search(row["variant"]) and row.get("cpuMs") is not None:
+    if platform != "windows" and not sampled and DAEMON_ARMS.search(row["variant"]) and row.get("cpuMs") is not None:
         row["cpuMs"] = row["peakMb"] = None
         row["note"] = "; ".join(filter(None, [row.get("note"), "CPU and memory not measured: the browser runs in a "
                                               "background daemon that rusage does not see off Windows"]))

@@ -101,12 +101,6 @@ def bash_env(env):
 
 
 # ------------------------------------------------------------------ timing core
-# Arms whose browser runs in a background daemon. Results measured off Windows before benchenv
-# sampled the processes wait4() does not see have no valid CPU time or memory for them
-# (publish_matrix.py drops those).
-DAEMON_ARMS = re.compile(r"^(?:agent-browser|playwright-cli)(?![\w-])|--session(?![\w-])")
-
-
 class Arm:
     """steps: list of dict(cmd=[...] or a callable returning it, stdin=str|None, cwd=Path, env=dict,
     setup=callable|None, after=callable|None). Time = sum of the steps' wall times; setup and
