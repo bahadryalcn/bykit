@@ -73,7 +73,7 @@
                 "name": "How does Bykit compare to RTK, tokf, agent-browser, Playwright CLI and ast-grep?",
                 "acceptedAnswer": {
                   "@type": "Answer",
-                  "text": "RTK and tokf filter command output, agent-browser and Playwright CLI drive browsers, and ast-grep runs structural queries. Bykit covers search, symbol lookup, exact patches, test and log diagnostics, config and SQLite/CSV/JSONL inspection and browser checks in one Rust binary. The 693 measured rows from Windows, macOS and Linux are at bykit.bycoda.codes/benchmarks.html."
+                  "text": "RTK and tokf filter command output, agent-browser and Playwright CLI drive browsers, and ast-grep runs structural queries. Bykit covers search, symbol lookup, exact patches, test and log diagnostics, config and SQLite/CSV/JSONL inspection and browser checks in one Rust binary. The 693 benchmark rows from Windows, macOS and Linux are at bykit.bycoda.codes/benchmarks.html."
                 }
               },
               {
@@ -89,7 +89,7 @@
                 "name": "How are Bykit's speed and token benchmarks measured?",
                 "acceptedAnswer": {
                   "@type": "Answer",
-                  "text": "Each workload runs many interleaved samples on Windows 11 x64, macOS (Apple M5 Pro) and Linux (Debian in Docker on WSL2). Tokens cover the command and its output, counted with tiktoken o200k_base, and CPU time and peak memory are recorded per call. Only complete, checked answers count as wins; partial and skipped rows stay in the published JSON."
+                  "text": "Each workload runs many interleaved samples on Windows 11 x64, macOS (Apple M5 Pro) and Linux (Debian in Docker on WSL2). Tokens cover the command and its output, counted with tiktoken o200k_base, and CPU time and peak memory are reported where available. Only complete, checked answers count as wins; partial and skipped rows stay in the published JSON."
                 }
               }
             ]
@@ -336,7 +336,7 @@ Error: Test timed out…
           </div>
           <div class="faq-item">
             <dt>How are the speed and token benchmarks measured?</dt>
-            <dd>Each workload runs many interleaved samples on Windows 11 x64, macOS (Apple M5 Pro) and Linux (Debian in Docker on WSL2). Tokens cover the command and its output, counted with <code>tiktoken</code> <code>o200k_base</code>; CPU time and peak memory are recorded per call. Partial, failed and skipped results stay in <a href="assets/benchmark-data.json">benchmark-data.json</a>.</dd>
+            <dd>Each workload runs many interleaved samples on Windows 11 x64, macOS (Apple M5 Pro) and Linux (Debian in Docker on WSL2). Tokens cover the command and its output, counted with <code>tiktoken</code> <code>o200k_base</code>; CPU time and peak memory are reported where available. Partial, failed and skipped results stay in <a href="assets/benchmark-data.json">benchmark-data.json</a>.</dd>
           </div>
         </dl>
       </section>

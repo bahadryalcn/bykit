@@ -4,7 +4,7 @@
 
 ## Overview
 
-Bykit replaces the throwaway Python, Node.js and shell scripts that coding agents keep writing. It runs locally on Windows, macOS, and Linux with no background daemon, no telemetry, and no browser download (browser commands use already-installed Chrome, Edge, or Chromium over CDP).
+Bykit replaces the throwaway Python, Node.js and shell scripts that coding agents keep writing. It runs locally on Windows, macOS, and Linux without telemetry. Ordinary commands run on demand. Named browser sessions and detached jobs can keep processes running between calls. Browser commands use an installed Chrome, Edge or Chromium over CDP.
 
 [Bycoda](https://bycoda.codes/en/) installs Bykit for its agents. The same binary runs on its own with Claude Code, OpenAI Codex, Cursor, OpenCode and any terminal coding agent.
 

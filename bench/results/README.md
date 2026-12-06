@@ -2,8 +2,8 @@
 
 ## bykit 0.4.2
 
-Measured on 6 December 2026 with release builds of commit `f55b230` (the 0.4.2 sources), with CPU
-time and peak memory for every row. The website and [`docs/benchmark-tables.md`](../../docs/benchmark-tables.md)
+Measured on 6 December 2026 with release builds of commit `f55b230` (the 0.4.2 sources). Of 693 rows, 639 report CPU
+time and 636 report peak memory. The website and [`docs/benchmark-tables.md`](../../docs/benchmark-tables.md)
 are built from these files with `publish_matrix.py`. Rival versions as for 0.4.1 below. Compare rows
 within one platform only.
 
@@ -33,7 +33,7 @@ within one platform only.
 ## bykit 0.4.1
 
 Measured on 6 December 2026 with the published 0.4.1 release binaries (checked against `SHA256SUMS`),
-with CPU time and peak memory for every row. The website and [`docs/benchmark-tables.md`](../../docs/benchmark-tables.md)
+with CPU time and peak memory where available. The website and [`docs/benchmark-tables.md`](../../docs/benchmark-tables.md)
 are built from these files with `publish_matrix.py`. Rival versions: RTK 1.3.0, agent-browser 0.45.0,
 Playwright CLI 0.1.25, ripgrep 16.0.0, tokf 0.2.54 (Linux), yq 4.54.3, fd 10.5.2, sd 1.1.0 and
 ast-grep 0.51.3 (Windows). Compare rows within one platform only.
