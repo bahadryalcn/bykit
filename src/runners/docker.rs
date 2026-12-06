@@ -33,6 +33,12 @@ pub(super) fn docker(lines: &[&str], code: i32, limit: usize) -> Option<String> 
     static STATUS: OnceLock<Regex> = OnceLock::new();
     static DONE: OnceLock<Regex> = OnceLock::new();
     static OUTPUT: OnceLock<Regex> = OnceLock::new();
+    let first = lines.iter().position(|l| !l.trim().is_empty())?;
+    // Compiling the patterns costs more than reading a short log: another first line stops
+    // first.
+    if !lines[first].starts_with("#0 building with \"") {
+        return None;
+    }
     let start = START.get_or_init(|| {
         Regex::new(r#"^#0 building with "[^"]+" instance using [\w-]+ driver$"#)
             .expect("docker start")
@@ -64,7 +70,6 @@ pub(super) fn docker(lines: &[&str], code: i32, limit: usize) -> Option<String> 
     });
     let done = DONE.get_or_init(|| Regex::new(r"^DONE \d+\.\d+s$").expect("docker done"));
     let output = OUTPUT.get_or_init(|| Regex::new(r"^\d+\.\d+(?: .*)?$").expect("docker output"));
-    let first = lines.iter().position(|l| !l.trim().is_empty())?;
     if !start.is_match(lines[first])
         || lines
             .iter()

@@ -591,7 +591,8 @@ fn run_folds_similar_failures_without_hiding_their_names() {
                 "{text}"
             );
         }
-        assert!(text.contains("handles input 75  (×3 similar)"), "{text}");
+        // All three print, so no count is added.
+        assert!(!text.contains("similar"), "{text}");
     }
     let text = run("folded-different");
     for message in [

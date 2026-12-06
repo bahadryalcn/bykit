@@ -709,6 +709,21 @@ ok  \texample.com/demo/util\t(cached)
 ?   \texample.com/demo/cmd\t[no test files]
 ";
 
+const GO_VET: &str = "\
+# example.com/demo/api
+# [example.com/demo/api]
+api/api_test.go:9:2: fmt.Sprintf format %d has arg name of wrong type string
+FAIL\texample.com/demo/api [build failed]
+FAIL
+";
+
+/// Six more passing packages.
+fn go_more() -> String {
+    (1..=6)
+        .map(|i| format!("ok  \texample.com/demo/p{i}\t0.001s\n"))
+        .collect()
+}
+
 const GO_BUILD: &str = "\
 # example.com/demo/api
 api/api.go:9:2: undefined: fetchUser
@@ -970,11 +985,11 @@ fn js_log(mode: &str) -> Option<(String, i32)> {
             0,
         ),
         "go-build" => (GO_BUILD.to_owned(), 1),
-        "go-vet" => (
-            "# example.com/demo/api\n# [example.com/demo/api]\napi/api_test.go:9:2: fmt.Sprintf format %d has arg name of wrong type string\nFAIL\texample.com/demo/api [build failed]\nFAIL\n"
-                .to_owned(),
-            1,
-        ),
+        "go-vet" => (GO_VET.to_owned(), 1),
+        // Logs longer than the last lines that the generic output shows.
+        "go-pass-many" => (format!("{GO_PASSING}{}", go_more()), 0),
+        "go-build-many" => (GO_BUILD.replace("\nFAIL\n", &format!("\n{}FAIL\n", go_more())), 1),
+        "go-vet-many" => (GO_VET.replace("\nFAIL\n", &format!("\n{}FAIL\n", go_more())), 1),
         "go-panic" => (GO_PANIC.to_owned(), 1),
         "go-timeout" => (GO_TIMEOUT.to_owned(), 1),
         "go-unexplained" => (
@@ -1457,7 +1472,7 @@ fn eslint_paths_inside_the_working_directory_print_relative() {
     assert_eq!(code, 1, "{text}");
     assert!(
         text.starts_with(
-            "src/f1.js\n  1:1 error Unexpected var, use let or const instead (no-var)\n  2:5 error 'x' is not defined (no-undef)\nsrc/f2.js:4:9 error Expected '===' and instead saw '==' (eqeqeq)\n✖ 3 problems (3 errors, 0 warnings)\nlog: "
+            "src/f1.js\n  1:1 error Unexpected var, use let or const instead (no-var)\n  2:5 error 'x' is not defined (no-undef)\nsrc/f2.js:4:9 error Expected '===' and instead saw '==' (eqeqeq)\n✖ 3 problems (3 errors, 0 warnings)\nexit: 1\n"
         ),
         "{text}"
     );
@@ -1587,24 +1602,37 @@ fn go_verbose_run_drops_run_pass_and_skip_lines() {
     }
 }
 
+/// `text` is the summary with its `log:` line, or the whole log of `mode` without one: a log
+/// of at most eight lines prints whole unless the summary is shorter with that line, which
+/// depends on the length of the log's path.
+#[track_caller]
+fn summary_or_whole(text: &str, mode: &str, summary: &str) {
+    let (log, code) = js_log(mode).unwrap();
+    let end = format!("exit: {code}\n");
+    assert!(
+        text == format!("{log}{end}")
+            || (text.starts_with(&format!("{summary}log: ")) && text.ends_with(&end)),
+        "{text}"
+    );
+}
+
 #[test]
 fn passing_go_test_prints_only_the_totals() {
     let (text, code) = shown("go-pass");
     assert_eq!(code, 0, "{text}");
-    assert!(
-        text.starts_with("go test: ok in 2 packages\nlog: "),
-        "{text}"
-    );
+    summary_or_whole(&text, "go-pass", "go test: ok in 2 packages\n");
     let (text, _) = shown("go-pass-verbose");
+    summary_or_whole(&text, "go-pass-verbose", "go test: ok in 1 package\n");
+    let (text, _) = shown("go-pass-many");
     assert!(
-        text.starts_with("go test: ok in 1 package\nlog: "),
+        text.starts_with("go test: ok in 8 packages\nlog: "),
         "{text}"
     );
 }
 
 #[test]
 fn go_build_failure_shows_the_compile_errors() {
-    let (text, code) = shown("go-build");
+    let (text, code) = shown("go-build-many");
     assert_eq!(code, 1, "{text}");
     assert!(
         text.starts_with(concat!(
@@ -1613,18 +1641,27 @@ fn go_build_failure_shows_the_compile_errors() {
             "api/api.go:14:5: declared and not used: resp\n",
             "FAIL example.com/demo/api [build failed]\n",
             "FAIL example.com/demo/web [build failed]\n",
-            "go test: 2 build failed in 2 of 3 packages\n",
+            "go test: 2 build failed in 2 of 9 packages\n",
         )),
         "{text}"
     );
-    // go vet failures add a `# [pkg]` header line.
-    let (text, _) = shown("go-vet");
+    // A short log prints whole: its summary would be no shorter.
+    for mode in ["go-build", "go-vet"] {
+        let (text, code) = shown(mode);
+        let (log, _) = js_log(mode).unwrap();
+        assert_eq!(text, format!("{log}exit: {code}\n"));
+    }
+}
+
+#[test]
+fn go_vet_failures_add_a_package_header() {
+    let (text, _) = shown("go-vet-many");
     assert!(
         text.starts_with(concat!(
             "# example.com/demo/api\n# [example.com/demo/api]\n",
             "api/api_test.go:9:2: fmt.Sprintf format %d has arg name of wrong type string\n",
             "FAIL example.com/demo/api [build failed]\n",
-            "go test: 1 build failed in 1 of 1 package\n",
+            "go test: 1 build failed in 1 of 7 packages\n",
         )),
         "{text}"
     );

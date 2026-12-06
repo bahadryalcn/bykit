@@ -1,8 +1,8 @@
 use super::{mask, mask_output, mask_tokens, path_token, secret_name};
 
-/// The text of the summary, without its kind.
+/// The text of the summary, without its kind, for a log line of 60 chars.
 fn summarize(text: &str, code: i32, limit: usize) -> Option<String> {
-    super::summarize(text, code, limit).map(|(summary, _)| summary)
+    super::summarize(text, code, limit, 60).map(|summary| summary.text)
 }
 
 const CLEAN: &str = "\
@@ -110,12 +110,46 @@ fn empty_tsc_and_eslint_logs_have_nothing_to_summarize() {
 
 #[test]
 fn tsc_summary_needs_a_failing_exit_and_only_diagnostics() {
-    let log = "a.ts(1,2): error TS2322: bad\n";
-    assert!(summarize(log, 2, 4000).is_some());
-    assert_eq!(summarize(log, 0, 4000), None);
+    let log = "a.ts(1,2): error TS2322: bad\n".repeat(4);
+    assert!(summarize(&log, 2, 4000).is_some());
+    assert_eq!(summarize(&log, 0, 4000), None);
     assert_eq!(summarize(&format!("{log}note\n"), 2, 4000), None);
     // A continuation line with nothing above it is not a tsc log.
     assert_eq!(summarize("  detail\n", 2, 4000), None);
+}
+
+#[test]
+fn a_summary_longer_than_a_short_log_is_not_used() {
+    let summary = |log: &str| super::summarize(log, 2, 4000, 60);
+    // One error: the generic output, the line as tsc printed it, is shorter.
+    assert!(summary("a.ts(1,2): error TS2322: bad\n").is_none());
+    // Four in one file: the summary is shorter and says all that the log does.
+    let found = summary(&"a.ts(1,2): error TS2322: bad\n".repeat(4)).unwrap();
+    assert!(found.whole, "{}", found.text);
+    // A row that is cut is not whole.
+    let long = format!("a.ts(1,2): error TS2322: {}\n", "x".repeat(300));
+    assert!(!summary(&long.repeat(4)).unwrap().whole);
+    // Past the last lines, the generic output may leave out a warning: the summary stays even
+    // when it is longer than those lines.
+    let rows: String = (1..=9)
+        .map(|i| format!("  {i}:1  warning  Unexpected console statement  no-console\n"))
+        .collect();
+    let log = format!("/w/a.js\n{rows}\n✖ 9 problems (0 errors, 9 warnings)\n");
+    let found = super::summarize(&log, 0, 4000, 60).unwrap();
+    assert!(found.text.contains("  1:1 warning "), "{}", found.text);
+}
+
+#[test]
+fn only_script_lines_are_wrapper_lines() {
+    let wrapper = |lines: &[&str]| super::has_wrapper_lines(lines);
+    // pytest prints the failing source line after `> `.
+    assert!(!wrapper(&[
+        ">       assert inc(3) == 5",
+        "E       assert 4 == 5"
+    ]));
+    assert!(wrapper(&["> demo@1.0.0 test", "> jest"]));
+    assert!(wrapper(&["> a", "> jest"]));
+    assert!(wrapper(&["npm error code 1"]));
 }
 
 #[test]
@@ -324,8 +358,16 @@ fn known_token_formats_are_masked_everywhere() {
         summary.contains('x') && !summary.contains("a1B2"),
         "{summary}"
     );
-    let summary = summarize(&log.replace(&start, "bad"), 2, 4000).unwrap();
-    assert!(summary.contains("TS2322 bad ghp_***\n"), "{summary}");
+    // Enough other errors that the summary is shorter than the log.
+    let others = "b.ts(1,1): error TS2322: x\n".repeat(8);
+    let log = format!("{others}{}", log.replace(&start, "bad"));
+    let found = super::summarize(&log, 2, 4000, 60).unwrap();
+    assert!(
+        found.text.contains("TS2322 bad ghp_***\n"),
+        "{}",
+        found.text
+    );
+    assert!(!found.whole);
 }
 
 #[test]

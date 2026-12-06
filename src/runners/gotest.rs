@@ -25,6 +25,27 @@ pub(super) fn gotest(lines: &[&str], code: i32, limit: usize) -> Option<String> 
     static RESULT: OnceLock<Regex> = OnceLock::new();
     static EVENT: OnceLock<Regex> = OnceLock::new();
     static NOISE: OnceLock<Regex> = OnceLock::new();
+    // Compiling the patterns costs more than reading a short log: a first line that none of the
+    // rules below can take stops first. Indented output needs a test above it.
+    const STARTS: [&str; 11] = [
+        "# ",
+        "panic: ",
+        "ok",
+        "FAIL",
+        "?",
+        "=== ",
+        "PASS",
+        "exit status ",
+        "go: downloading ",
+        "coverage: ",
+        "\t",
+    ];
+    let first = lines.iter().find(|l| !l.trim().is_empty())?;
+    if !STARTS.iter().any(|start| first.starts_with(start))
+        && !first.trim_start().starts_with("--- ")
+    {
+        return None;
+    }
     let pkg_re = PKG.get_or_init(|| {
         Regex::new(concat!(
             r"^(?:(ok)\s+(\S+)\s+(?:\d+(?:\.\d+)?s|\(cached\))(?:\s.*)?",

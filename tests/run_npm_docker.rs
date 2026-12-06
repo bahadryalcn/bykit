@@ -68,10 +68,19 @@ fn replay(log: &str, code: i32, extra: &[&str]) -> String {
     )
 }
 
-/// What `bykit run` prints before its `log:` line.
+/// What `bykit run` prints before its `log:` line, or before its `exit:` line when the output
+/// shows the whole log and leaves out its path.
 fn shown(log: &str, code: i32) -> String {
     let text = replay(log, code, &[]);
-    let at = text.rfind("log: ").unwrap();
+    let exit = text.rfind("exit: ").unwrap();
+    let line = text[..exit.saturating_sub(1)]
+        .rfind('\n')
+        .map_or(0, |at| at + 1);
+    let at = if text[line..].starts_with("log: ") {
+        line
+    } else {
+        exit
+    };
     assert!(
         text[at..].trim_end().ends_with(&format!("exit: {code}")),
         "{text}"
@@ -84,8 +93,32 @@ fn summary(log: &str, code: i32, expected: &str) {
     assert_eq!(shown(log, code), expected);
 }
 
+/// The summary, or the whole short log without a `log:` line when that is shorter: which one
+/// depends on the length of the log's path, so on the platform.
+#[track_caller]
+fn summary_or_whole(log: &str, code: i32, expected: &str) {
+    let text = shown(log, code);
+    assert!(
+        text == expected || text.trim_end() == log.trim_end(),
+        "{text}"
+    );
+}
+
+/// Whether the generic output takes `line` for a passing test (`is_passing` in `process`).
+fn passing(line: &str) -> bool {
+    let line = line.trim();
+    ["ok ", "ok\t", "✔", "✓", "√", "PASS ", "PASS:"]
+        .iter()
+        .any(|start| line.starts_with(start))
+        || line == "PASS"
+        || line
+            .strip_suffix("ok")
+            .is_some_and(|before| before.trim_end().ends_with("..."))
+}
+
 /// The generic output always ends with the last eight lines of the log as they are; no summary
-/// does that.
+/// does that. Below diagnostics, it leaves out passing tests and blank lines at the top or after
+/// another, but never the last line.
 #[track_caller]
 fn generic(log: &str, code: i32) {
     let mut lines: Vec<&str> = log.split('\n').collect();
@@ -99,8 +132,23 @@ fn generic(log: &str, code: i32) {
     while tail.last().is_some_and(|l| l.trim().is_empty()) {
         tail.pop();
     }
-    let tail: String = tail.iter().map(|l| format!("{l}\n")).collect();
     let text = shown(log, code);
+    if text.contains("… last lines:\n") {
+        let last = tail.len().saturating_sub(1);
+        let mut blank = true;
+        tail = (tail.into_iter().enumerate())
+            .filter(|(at, line)| {
+                let empty = line.trim().is_empty();
+                let keep = *at == last || !(passing(line) || (empty && blank));
+                if keep {
+                    blank = empty;
+                }
+                keep
+            })
+            .map(|(_, line)| line)
+            .collect();
+    }
+    let tail: String = tail.iter().map(|l| format!("{l}\n")).collect();
     assert!(
         !tail.is_empty() && text.ends_with(&tail),
         "not the generic output:\n{text}\nfor:\n{log}"
@@ -188,7 +236,7 @@ fn recorded_pnpm_and_yarn_scripts_are_unwrapped() {
         0,
         &format!("$ jest jest/pass.test.js\n{JEST_PASS}"),
     );
-    summary(&fixture("pnpm12-tsc-fail"), 2, tsc);
+    summary_or_whole(&fixture("pnpm12-tsc-fail"), 2, tsc);
     summary(&fixture("yarn1-tsc-fail"), 2, tsc);
 }
 
@@ -559,7 +607,7 @@ const NPM_TOTALS: &str =
 
 #[test]
 fn npm_install_shows_totals_vulnerabilities_and_warnings() {
-    summary(
+    summary_or_whole(
         &fixture("npm11-install"),
         0,
         "added 1 package, and audited 2 packages in 2s\nfound 0 vulnerabilities\n",
@@ -646,7 +694,7 @@ fn npm_warnings_past_the_limit_are_counted_unless_they_matter() {
 
 #[test]
 fn npm_install_failures_show_every_error_line_and_the_npm_log() {
-    summary(
+    summary_or_whole(
         &fixture("npm11-install-404"),
         1,
         "npm error code E404\n  404 Not Found - GET https://registry.npmjs.org/bykit-p4-no-such-package-xyz - Not found\n  404\n  404  The requested resource 'bykit-p4-no-such-package-xyz@1.0.0' could not be found or you do not have permission to access it.\n  404\n  404 Note that you can also install from a\n  404 tarball, folder, http url, or git url.\nA complete log of this run can be found in: C:\\work\\cache\\_logs\\2026-11-29T23_08_22_112Z-debug-0.log\n",
@@ -1232,8 +1280,21 @@ fn crlf_and_colour_do_not_change_the_result() {
     for (name, code) in cases {
         let log = fixture(name).replace("\r\n", "\n");
         let expected = shown(&log, code);
+        // A short log may print whole, as it is, when that is shorter than its summary. Its
+        // escapes and carriage returns count too, so one form may print whole and the other as
+        // the summary, which has neither.
+        let printed_whole = expected.trim_end() == log.trim_end();
+        let same = |input: &str, how: &str| {
+            let text = shown(input, code);
+            assert!(
+                text == expected
+                    || text.trim_end() == input.trim_end()
+                    || (printed_whole && !text.contains(['\u{1b}', '\r'])),
+                "{name} with {how}: {text}"
+            );
+        };
         let crlf = log.replace('\n', "\r\n");
-        assert_eq!(shown(&crlf, code), expected, "{name} with CRLF");
+        same(&crlf, "CRLF");
         let coloured: String = log
             .lines()
             .map(|l| {
@@ -1244,7 +1305,7 @@ fn crlf_and_colour_do_not_change_the_result() {
                 }
             })
             .collect();
-        assert_eq!(shown(&coloured, code), expected, "{name} with colour");
+        same(&coloured, "colour");
     }
     // Hostile logs stay generic with them too.
     let hidden = format!("{}lint: 3 errors\n", fixture("npm11-vitest-pass"));
@@ -1287,13 +1348,12 @@ fn recorded_pytest_runs_keep_their_summary() {
         )),
         "{text}"
     );
-    for name in ["pytest9-pass-verbose", "pytest9-pass-quiet"] {
-        let text = shown(&fixture(name), 0);
-        assert!(
-            text.starts_with("2 passed in ") && text.lines().count() == 1,
-            "{name}: {text}"
-        );
-    }
+    let text = shown(&fixture("pytest9-pass-verbose"), 0);
+    assert!(
+        text.starts_with("2 passed in ") && text.lines().count() == 1,
+        "{text}"
+    );
+    summary_or_whole(&fixture("pytest9-pass-quiet"), 0, "2 passed in 0.09s\n");
     // The totals count the warning.
     summary(
         &fixture("pytest9-warning"),
@@ -1705,7 +1765,10 @@ fn output_of_passing_go_tests_is_never_hidden_when_it_reads_like_a_failure() {
             generic(&passing(line, after), 0);
         }
         for line in ["checking 2*3", "0 errors", "connected"] {
-            assert!(shown(&passing(line, after), 0).starts_with("go test: ok in "));
+            // A short log may print whole instead, when that is shorter.
+            let log = passing(line, after);
+            let text = shown(&log, 0);
+            assert!(text.starts_with("go test: ok in ") || text == log, "{text}");
         }
     }
     // The last lines of the log show a warning too, further up it is in neither output.
@@ -1715,8 +1778,8 @@ fn output_of_passing_go_tests_is_never_hidden_when_it_reads_like_a_failure() {
     let named = passing("checking 2*3", "")
         .replace("db_test.go", "error.go")
         .replace("TestA", "TestA/error");
-    summary(&named, 0, "go test: ok in 1 package\n");
-    summary(
+    summary_or_whole(&named, 0, "go test: ok in 1 package\n");
+    summary_or_whole(
         "=== RUN   TestI\n    it_test.go:9: skipping: DATABASE_URL not set\n--- SKIP: TestI (0.00s)\nPASS\nok  \texample.com/demo/a\t0.012s\n",
         0,
         "go test: ok in 1 package\n",

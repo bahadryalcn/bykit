@@ -3,6 +3,11 @@ use super::*;
 pub(super) fn cargo(lines: &[&str], code: i32, limit: usize) -> Option<String> {
     static RESULT: OnceLock<Regex> = OnceLock::new();
     static BLOCK: OnceLock<Regex> = OnceLock::new();
+    // Compiling the patterns costs more than reading a short log: a log without a result line
+    // stops first.
+    if !lines.iter().any(|l| l.starts_with("test result: ")) {
+        return None;
+    }
     let result = RESULT.get_or_init(|| {
         Regex::new(r"^test result: (?:ok|FAILED)\. (\d+) passed; (\d+) failed; (\d+) ignored")
             .expect("cargo result")

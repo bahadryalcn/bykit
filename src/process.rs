@@ -192,8 +192,13 @@ fn capture_streams(
         }
         #[cfg(windows)]
         wait_for_child(&child, remaining);
+        // Most commands end within a second: polling more often then finds their end sooner.
         #[cfg(not(windows))]
-        std::thread::sleep(Duration::from_millis(5));
+        std::thread::sleep(if start.elapsed() < Duration::from_secs(1) {
+            Duration::from_millis(1)
+        } else {
+            Duration::from_millis(5)
+        });
     }
 }
 
@@ -716,9 +721,12 @@ pub fn run(
         crate::output::json_flag(),
         filter,
         run_output,
+        false,
     )
 }
 
+/// For `check` with several names, whose report lists the log of each check: its output always
+/// has the `log:` line.
 pub(crate) fn run_with_format(
     args: &[String],
     timeout: u64,
@@ -728,9 +736,12 @@ pub(crate) fn run_with_format(
     json: bool,
     run_output: &mut Option<RunOutput>,
 ) -> Result<String> {
-    execute(args, timeout, grace, budget, all, json, None, run_output)
+    execute(
+        args, timeout, grace, budget, all, json, None, run_output, true,
+    )
 }
 
+/// `keep_log`: print the `log:` line also when the output shows all that the log holds.
 #[allow(clippy::too_many_arguments)]
 fn execute(
     args: &[String],
@@ -741,6 +752,7 @@ fn execute(
     json: bool,
     filter: Option<&Filter>,
     run_output: &mut Option<RunOutput>,
+    keep_log: bool,
 ) -> Result<String> {
     if let Some(seconds) = grace {
         if cfg!(windows) {
@@ -754,6 +766,16 @@ fn execute(
     prune_logs(&directory);
     // Persist before spawn. Forced bykit termination leaves a discoverable log.
     let (log, path) = create_run_log(&directory)?;
+    // Every read of the log goes through this handle. Opened again after the command wrote to
+    // it, the file is first checked by the Windows virus scanner, which takes 5-10 ms.
+    let reader = match fs::File::open(&path) {
+        Ok(reader) => reader,
+        Err(error) => {
+            drop(log);
+            let _ = fs::remove_file(&path);
+            return Err(error.into());
+        }
+    };
     let mut started = false;
     let exit = capture(args, timeout, grace, &log, &mut started);
     // The shared redirect counts bytes on disk as the child writes. Snapshot its
@@ -769,7 +791,7 @@ fn execute(
     let exit = match exit {
         Ok(exit) => exit,
         Err(error) if !started => {
-            drop(log);
+            drop((log, reader));
             let _ = fs::remove_file(&path);
             return Err(error);
         }
@@ -781,46 +803,63 @@ fn execute(
         }
     };
     let code = exit.code;
+    // A `whole` output shows all that the log holds, so the `log:` line is left out. Not after
+    // a deadline: processes may still write to the log. Not with `--json` or past the budget
+    // either: the output is clipped around the `log:` line, without it it is paged.
+    let mut done = |text: String, kind, whole: bool| {
+        let fits = || {
+            let end = command_footer(None, &exit, timeout).chars().count();
+            !json && text.chars().count() + end < budget
+        };
+        let path = (keep_log || exit.timed_out || !whole || !fits()).then_some(path.as_path());
+        finish(text, path, exit, timeout, run_output, kind)
+    };
     if let Some(filter) = filter {
-        let text = filtered(filter, &path, &exit, timeout, budget, json)?;
-        return finish(text, &path, exit, timeout, run_output, SummaryKind::Plain);
+        let text = filtered(filter, &reader, &path, &exit, timeout, budget, json)?;
+        return done(text, SummaryKind::Plain, false);
     }
     if all {
-        let mut whole = read_log(&path)?;
+        let mut whole = read_log(&reader)?;
         if !whole.is_empty() && !whole.ends_with('\n') {
             whole.push('\n');
         }
-        return finish(whole, &path, exit, timeout, run_output, SummaryKind::Full);
+        return done(whole, SummaryKind::Full, false);
     }
-    let footer = command_footer(&path, &exit, timeout);
+    let footer = command_footer(Some(&path), &exit, timeout);
     let scanned = if is_gh_log_command(args) {
-        Some(scan_log(&path, true)?)
+        Some(scan_log(&reader, true)?)
     } else {
         None
     };
     let gh_logs = scanned.is_some_and(|(_, gh_logs)| gh_logs);
     // A complete pytest / cargo test log gets a per-failure summary; anything else (compile
     // errors, collection errors, count mismatches, other tools) takes the generic path below.
-    if !gh_logs && fs::metadata(&path)?.len() <= RUNNER_LOG_MAX {
-        let text = read_log(&path)?;
+    if !gh_logs && reader.metadata()?.len() <= RUNNER_LOG_MAX {
+        let text = read_log(&reader)?;
+        let log_line = footer
+            .lines()
+            .next()
+            .map_or(0, |line| line.chars().count() + 1);
         let limit = budget.saturating_sub(path.to_string_lossy().len() + 60);
-        let mut found = crate::runners::summarize(&text, code, limit);
-        if let Some((summary, _)) = found.as_ref().filter(|_| json) {
+        let mut found = crate::runners::summarize(&text, code, limit, log_line);
+        if let Some(summary) = found.as_ref().filter(|_| json) {
             // Escapes can make it too long. Each character less saves at least one.
             let room = crate::output::json_room(&footer, budget);
-            let excess = crate::output::json_chars(summary).saturating_sub(room);
+            let excess = crate::output::json_chars(&summary.text).saturating_sub(room);
             if excess > 0 {
-                let limit = limit.min(summary.chars().count()).saturating_sub(excess);
-                found = crate::runners::summarize(&text, code, limit);
+                let limit = limit
+                    .min(summary.text.chars().count())
+                    .saturating_sub(excess);
+                found = crate::runners::summarize(&text, code, limit, log_line);
             }
         }
-        if let Some((summary, kind)) = found {
-            return finish(summary, &path, exit, timeout, run_output, kind);
+        if let Some(summary) = found {
+            return done(summary.text, summary.kind, summary.whole);
         }
     }
     let total = match scanned {
         Some((total, _)) => total,
-        None => scan_log(&path, false)?.0,
+        None => scan_log(&reader, false)?.0,
     };
     // The last lines carry the summary ("3 failed, 120 passed"), so they are always kept, as
     // they are: colour codes and carriage returns stay.
@@ -848,8 +887,9 @@ fn execute(
     let mut open: Option<(usize, usize, usize)> = None; // (tier, block, lines still to follow)
     let mut section: Option<Rc<LogSection>> = None;
     let mut source_key: Option<(String, String)> = None;
-    let mut log = open_log(&path)?;
+    let mut log = decode_log(rewind(&reader)?)?;
     let mut number = 0;
+    let mut cut_tail = false;
     let mut long_line = false;
     let mut block_limit_hit = false;
     while let Some(LogLine { start, mut rest }) = next_line(&mut log)? {
@@ -897,6 +937,7 @@ fn execute(
                 stripped.as_ref()
             };
             shown = text.to_owned();
+            cut_tail |= rest.is_some() || start.chars().nth(TAIL_CHARS).is_some();
             tail.push(visible);
             previous.clear();
             open = None;
@@ -907,11 +948,18 @@ fn execute(
         loop {
             let mut entries = scan.push(&piece, rest.is_none());
             if rest.is_none() && part == 0 && entries.is_empty() && number < tail_start {
-                entries.push(Entry {
-                    tier: None,
-                    text: last_state(message),
-                    later: false,
-                });
+                let text = last_state(message);
+                if is_passing(&text) {
+                    // A passing test is no context: it ends what the failure above it printed.
+                    previous.clear();
+                    open = None;
+                } else {
+                    entries.push(Entry {
+                        tier: None,
+                        text,
+                        later: false,
+                    });
+                }
             }
             for entry in entries {
                 let at = (number, part);
@@ -990,6 +1038,23 @@ fn execute(
     while tail.last().is_some_and(|l| l.trim().is_empty()) {
         tail.pop();
     }
+    let has_blocks = blocks.iter().any(|tier| !tier.is_empty());
+    if has_blocks {
+        // Below the failures, passing tests say nothing more, nor does a blank line at the top
+        // or after another. The last line stays, so the end of the output can be seen.
+        let last = tail.len().saturating_sub(1);
+        let (mut at, mut blank) = (0, true);
+        tail.retain(|line| {
+            at += 1;
+            let plain = strip_ansi(line);
+            let empty = plain.trim().is_empty();
+            let keep = at - 1 == last || !(is_passing(&plain) || (empty && blank));
+            if keep {
+                blank = empty;
+            }
+            keep
+        });
+    }
     let tail_text: String = tail.iter().map(|l| format!("{l}\n")).collect();
     let notices = [
         block_limit_hit.then_some("… diagnostic block limit reached (see full log)\n"),
@@ -1016,9 +1081,11 @@ fn execute(
     let mut headings = std::collections::HashSet::new();
     let mut used = 0;
     let mut dropped = false;
-    let line_of = |block: &Block, index: At, line: &str| {
+    // When all the similar hits print as variants, a count would say nothing more.
+    let line_of = |block: &Block, index: At, line: &str, variants_shown: bool| {
         let hidden = block.similar - block.variants.len();
-        if index == block.hit && block.similar > 0 {
+        let counted = !(variants_shown && hidden == 0);
+        if index == block.hit && block.similar > 0 && counted {
             if block.variants.is_empty() || hidden == 0 {
                 format!("{line}  (×{} similar)", block.similar + 1)
             } else {
@@ -1051,7 +1118,7 @@ fn execute(
                 .iter()
                 .chain(&block.variants)
                 .filter(|(index, _)| !chosen.contains_key(index))
-                .map(|(index, line)| (*index, line_of(block, *index, line)))
+                .map(|(index, line)| (*index, line_of(block, *index, line, true)))
                 .collect();
             lines.sort_unstable_by_key(|(index, _)| *index);
             let cost = |lines: &[(At, String)]| -> usize {
@@ -1072,6 +1139,11 @@ fn execute(
                 });
                 if used + cost(&lines) > limit {
                     lines.retain(|(index, _)| *index == block.hit);
+                    let text = block.lines.iter().find(|(index, _)| *index == block.hit);
+                    if let (Some(hit), Some((index, text))) = (lines.first_mut(), text) {
+                        // Without its variants, the hit line counts them.
+                        hit.1 = line_of(block, *index, text, false);
+                    }
                 }
                 dropped = true;
                 if lines.is_empty() || used + cost(&lines) > limit {
@@ -1130,7 +1202,9 @@ fn execute(
         SummaryKind::Plain
     };
     selected.push_str(&tail_text);
-    finish(selected, &path, exit, timeout, run_output, kind)
+    // Every line, each whole: the log holds nothing more.
+    let whole = total <= TAIL_LINES && !has_blocks && !long_line && !cut_tail;
+    done(selected, kind, whole)
 }
 
 /// Longest line `run --grep` / `--tail` shows; the rest is in the log.
@@ -1140,13 +1214,14 @@ const FILTER_LINE_CHARS: usize = 1000;
 /// summary line. With `--grep`, each line starts with its line number in the log.
 fn filtered(
     filter: &Filter,
+    reader: &fs::File,
     path: &Path,
     exit: &Exit,
     timeout: u64,
     budget: usize,
     json: bool,
 ) -> Result<String> {
-    let mut log = BufReader::with_capacity(LOG_READ_BUF, fs::File::open(path)?);
+    let mut log = BufReader::with_capacity(LOG_READ_BUF, rewind(reader)?);
     let tail = filter.tail.unwrap_or(usize::MAX);
     let mut kept: std::collections::VecDeque<(usize, String)> = std::collections::VecDeque::new();
     let (mut total, mut matched) = (0usize, 0usize);
@@ -1209,7 +1284,7 @@ fn filtered(
         }
         None => format!("tail: last {} of {total} lines\n", lines.len()),
     };
-    let footer = command_footer(path, exit, timeout);
+    let footer = command_footer(Some(path), exit, timeout);
     const MORE: &str = "… 000000000000 more lines (see log)\n";
     let end = format!("{MORE}{summary}{footer}");
     let room = crate::output::command_room(&end, budget, json);
@@ -1259,9 +1334,10 @@ fn filtered(
     Ok(text)
 }
 
+/// `path`: the log, `None` when the output has no `log:` line.
 fn finish(
     selected: String,
-    path: &Path,
+    path: Option<&Path>,
     exit: Exit,
     timeout: u64,
     run_output: &mut Option<RunOutput>,
@@ -1291,11 +1367,14 @@ fn finish(
     }
 }
 
-fn command_footer(path: &Path, exit: &Exit, timeout: u64) -> String {
+fn command_footer(path: Option<&Path>, exit: &Exit, timeout: u64) -> String {
     let code = exit.code;
     format!(
-        "log: {}\nexit: {code}{}",
-        crate::files::display(path),
+        "{}exit: {code}{}",
+        path.map_or_else(String::new, |path| format!(
+            "log: {}\n",
+            crate::files::display(path)
+        )),
         if exit.timed_out {
             let outcome = if exit.stopped_tree {
                 "and was killed"
@@ -1434,6 +1513,14 @@ fn open_log(path: &Path) -> std::io::Result<LogReader<fs::File>> {
     decode_log(fs::File::open(path)?)
 }
 
+/// `reader` from the start of the file. Its own position is shared with the result, not with
+/// the command's redirect.
+fn rewind(reader: &fs::File) -> std::io::Result<fs::File> {
+    let mut file = reader.try_clone()?;
+    file.seek(SeekFrom::Start(0))?;
+    Ok(file)
+}
+
 pub(crate) fn snapshot_log(path: &Path) -> std::io::Result<impl BufRead> {
     let file = fs::File::open(path)?;
     let len = file.metadata()?.len();
@@ -1454,9 +1541,9 @@ fn decode_log<R: Read>(source: R) -> std::io::Result<LogReader<R>> {
     )))
 }
 
-fn read_log(path: &Path) -> std::io::Result<String> {
+fn read_log(reader: &fs::File) -> std::io::Result<String> {
     let mut bytes = Vec::new();
-    open_log(path)?.read_to_end(&mut bytes)?;
+    decode_log(rewind(reader)?)?.read_to_end(&mut bytes)?;
     Ok(log_text(bytes))
 }
 
@@ -1602,8 +1689,8 @@ fn count_newlines(bytes: &[u8]) -> usize {
     bytes.iter().filter(|&&byte| byte == b'\n').count()
 }
 
-fn scan_log(path: &Path, check_gh: bool) -> std::io::Result<(usize, bool)> {
-    let mut log = open_log(path)?;
+fn scan_log(reader: &fs::File, check_gh: bool) -> std::io::Result<(usize, bool)> {
+    let mut log = decode_log(rewind(reader)?)?;
     if !check_gh {
         return Ok((count_log_lines(&mut log)?, false));
     }
@@ -2697,7 +2784,7 @@ mod tests {
     fn a_timeout_says_when_processes_may_still_run() {
         let error = super::finish(
             String::new(),
-            std::path::Path::new("fixture.log"),
+            Some(std::path::Path::new("fixture.log")),
             super::Exit {
                 code: 124,
                 timed_out: true,

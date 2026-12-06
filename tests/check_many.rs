@@ -270,9 +270,8 @@ fn one_name_or_none_behaves_as_before() {
     ] {
         let (code, text) = s.run(args);
         assert_eq!(code, 0, "{text}");
-        assert!(text.contains("\nlog: "), "{text}");
-        assert!(text.trim_end().ends_with("exit: 0"), "{text}");
-        assert!(!text.contains("checks:"), "{text}");
+        // A short output shows the whole log, so it leaves out its path, as `run` does.
+        assert_eq!(text, "\nrunning 1 test\nall good\nexit: 0\n");
     }
     let (code, text) = s.run(&["check", "b", "--keep-going"]);
     assert_eq!(code, 3, "{text}");

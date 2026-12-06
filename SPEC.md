@@ -1305,7 +1305,8 @@ npm, pnpm or yarn v1 scripts, then for `npm install`/`npm ci` and `docker build`
 the first two are described after this paragraph). pytest: a final `N failed, M passed … in Xs`
 line (with or without the `=` banner) plus the `short test summary info` section. cargo: one
 or more `test result:` lines. The summary prints one line per failure, then the totals, then
-the usual `log:`/`exit:` footer (exit code, `--all` and budget handling are unchanged):
+the usual `log:`/`exit:` footer (exit code, `--all` and budget handling are unchanged; the
+`log:` line can be left out, see below):
 `FAILED id - reason` (pytest keeps `FAILED`/`ERROR`; a reason pytest clipped with `...` is
 restored from the `E` line of the ONE failure section whose title is exactly that test
 (`name`, `Class.name`, or `ERROR at setup of`/`teardown of` + that for errors); with no
@@ -1496,10 +1497,14 @@ seven.
   command exited with 1–123, clipped output, a summary over budget (also measured as JSON),
   no image digest, the legacy builder, compose, bake, any unknown line, a mismatch.
 
-Wrapped, npm and docker summaries are used only when shorter (in chars) than the generic
-output, if its size is known: when no line before the last eight can match its rules, it is
-exactly those lines. So the warnings of a successful `npm install` can be missing from the
-output when listing them would be longer; they stay in the log.
+A summary is used only when shorter (in chars) than the generic output, if its size is
+known: when no line before the last eight can match its rules, it is exactly those lines.
+When those lines are the whole log, that output has no `log:` line (see below), so the
+summary counts its own `log:` line unless it is whole too. A test or lint tool's summary
+outside a script gives way only to a generic output that is the whole log, so none of the
+tool's lines go missing. So a log of one or two tsc errors prints as tsc printed it, and the
+warnings of a successful `npm install` can be missing from the output when listing them
+would be longer; they stay in the log.
 
 Summaries can show lines that the generic path would not, so they mask credentials as `***`:
 - Known formats in script lines, npm lines, docker step, error and check lines, and the failure
@@ -1553,10 +1558,12 @@ exception name in the middle of a line is not a hit), `not ok`, `ℹ fail N`, `�
 mention `error`/`fail` as words (weak, two following lines) get at most a quarter of the
 budget when strong hits exist; zero counts ("0 failed", "no new findings") and phrases
 like "error handling" are not hits. A passing test line (`ok …`, `✔`, `✓`, `PASS`,
-`… ok`) is never a hit. Hits that differ only in digits print once with `(×N similar)`;
+`… ok`) is never a hit, nor context: it ends the following lines of the hit above it.
+Hits that differ only in digits print once with `(×N similar)`;
 the first five distinct folded hits of each group still print as bare lines (no context)
 so a handful of failing test names stay visible, and when more are folded the count reads
-`(×N similar, M more in log)`. Identical repeats are only counted. A folded hit is still
+`(×N similar, M more in log)`. When every folded hit prints as such a line, the count is
+left out. Identical repeats are only counted. A folded hit is still
 the preceding context of the next distinct hit, so a new error message keeps its `FAIL …`
 header.
 A strong hit whose context does not fit still shows its own line. Chosen lines print in
@@ -1595,7 +1602,9 @@ not mean that text was not checked.
 The last eight lines of output (each clipped to
 200 chars, trailing blank lines dropped) are always shown as they are, with escapes and
 carriage returns. A hit in them that their visible part lacks is added to the diagnostics
-above, without context, and folds like any other hit; hits they show are not counted. The
+above, without context, and folds like any other hit; hits they show are not counted. When
+there are diagnostics, passing test lines are left out of the last lines, and so are blank
+lines at their top or after another blank line; the very last line always stays. The
 last lines come after `… last lines:` when diagnostics precede them, so a runner's final summary survives a full budget; diagnostics
 use the budget left after them. The selection counts the gaps between lines and the
 deadline hint. With `--json` it also counts escapes and the JSON wrapper, so the first errors and headings
@@ -1603,7 +1612,12 @@ are not cut off later. A summary of a known tool that is too long with its escap
 again with a lower limit; if it then does not fit its own rules, the general selection is
 used. The budget also counts any config warning above the output. Output ends with
 `log: PATH` and `exit: N`
-(plus the deadline hint when a deadline is exceeded). Failure summaries use stderr
+(plus the deadline hint when a deadline is exceeded). The `log:` line is left out when the
+output shows all that the log holds: a log of at most eight lines, none over 200 chars, or
+a tsc or ESLint summary that lists every problem, none cut or masked, outside a script. It
+stays after a deadline (processes may still write to the log), with `--all`, `--grep`,
+`--tail` and `--json`, when the output does not fit the budget, and in the report of several
+checks. Failure summaries use stderr
 and success uses stdout. The budget counts the encoded output, including JSON escapes
 and the final newline. When clipping is needed, bykit keeps the footer and takes the
 last rows first, preserving the totals and last lines that fit. The deadline hint can

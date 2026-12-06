@@ -222,7 +222,8 @@ fn log_pruning_is_opt_in_and_skips_open_and_unrelated_files() {
             .env("BYKIT_RUN_LOG_MAX_AGE_DAYS", "1")
             .arg("run"),
         home.path(),
-        b"second",
+        // More than the last lines, so that the output has a `log:` line.
+        "second\n".repeat(9).as_bytes(),
     );
     assert!(output.status.success());
     assert!(!removable.exists());
@@ -442,4 +443,68 @@ fn saved_log_evidence_has_physical_lines_and_searches_explicit_history() {
     assert!(text.contains("stopped after 2000 results"));
     assert!(text.contains("long.log:2000: FAIL"));
     assert!(!text.contains("long.log:2001: FAIL"));
+}
+
+/// What `bykit run FLAGS` prints for a program that prints `log` (after the fixture's own two
+/// lines) and exits with 0.
+fn printed(home: &Path, flags: &[&str], log: &str) -> String {
+    let output = run(bykit(home).arg("run").args(flags), home, log.as_bytes());
+    String::from_utf8(output.stdout).unwrap()
+}
+
+#[test]
+fn a_whole_short_output_leaves_out_the_log_path() {
+    let home = tempdir().unwrap();
+    // The fixture prints a blank line and `running 1 test` first.
+    let text = printed(home.path(), &[], "all good\n");
+    assert_eq!(text, "\nrunning 1 test\nall good\nexit: 0\n");
+    // The log still has every line.
+    let log = fs::read_to_string(only_log(home.path())).unwrap();
+    assert!(log.ends_with("running 1 test\nall good\n"), "{log:?}");
+
+    // More lines than the output shows, a line over 200 chars, `--json`, a budget too small
+    // for the whole output or a deadline keep the path.
+    let lines: String = (0..7).map(|i| format!("step {i}\n")).collect();
+    let long = format!("{}\n", "x".repeat(201));
+    let wide = format!("{}\n", "y".repeat(150)).repeat(6);
+    let cases: [(&[&str], &str); 4] = [
+        (&[], &lines),
+        (&[], &long),
+        (&["--json"], "all good\n"),
+        (&["--budget", "300"], &wide),
+    ];
+    for (flags, log) in cases {
+        let text = printed(home.path(), flags, log);
+        assert!(text.contains("log: "), "{flags:?}: {text}");
+    }
+    let output = run(
+        bykit(home.path())
+            .env("BYKIT_RUN_GAPS_PAUSE", "1")
+            .args(["run", "--timeout", "1"]),
+        home.path(),
+        b"all good\n",
+    );
+    let text = String::from_utf8(output.stderr).unwrap();
+    assert!(text.contains("\nlog: "), "{text}");
+    assert!(text.contains("exit: 124 (deadline exceeded)"), "{text}");
+}
+
+#[test]
+fn passing_tests_are_neither_context_nor_last_lines_below_a_failure() {
+    let home = tempdir().unwrap();
+    let steps: String = (0..20).map(|i| format!("step {i} done\n")).collect();
+    let log = format!(
+        "FAIL tests/a.test.ts\n  expected 1 to be 2\n✓ tests/b.test.ts\n  b printed this\n{steps}✓ tests/c.test.ts\n\n✓ tests/d.test.ts\n\nTests  1 failed | 3 passed (4)\n"
+    );
+    let text = printed(home.path(), &[], &log);
+    assert!(
+        text.starts_with("\nrunning 1 test\nFAIL tests/a.test.ts\n  expected 1 to be 2\n… last lines:\nstep 17 done\nstep 18 done\nstep 19 done\n\nTests  1 failed | 3 passed (4)\nlog: "),
+        "{text}"
+    );
+    // The last line stays, even when it is a passing test.
+    let text = printed(home.path(), &[], &format!("{log}✓ tests/e.test.ts\n"));
+    assert!(
+        text.contains("… last lines:\nstep 18 done\nstep 19 done\n\nTests  1 failed | 3 passed (4)\n✓ tests/e.test.ts\nlog: "),
+        "{text}"
+    );
 }

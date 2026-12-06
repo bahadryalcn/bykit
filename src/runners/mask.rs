@@ -3,6 +3,28 @@ use super::*;
 /// `text` with tokens of well-known formats hidden.
 pub(super) fn mask_tokens(text: &str) -> std::borrow::Cow<'_, str> {
     static TOKENS: OnceLock<Regex> = OnceLock::new();
+    // Each token starts with one of these. The pattern takes about 10 ms to compile, longer than
+    // most logs take to summarize, so text without them stops first.
+    const STARTS: [&str; 15] = [
+        "ghp_",
+        "gho_",
+        "ghu_",
+        "ghs_",
+        "ghr_",
+        "github_pat_",
+        "glpat-",
+        "sk_",
+        "sk-",
+        "AKIA",
+        "ASIA",
+        "xox",
+        "npm_",
+        "eyJ",
+        "-----BEGIN ",
+    ];
+    if !STARTS.iter().any(|start| text.contains(start)) {
+        return std::borrow::Cow::Borrowed(text);
+    }
     let tokens = TOKENS.get_or_init(|| {
         Regex::new(concat!(
             r"(gh[pousr]_)[A-Za-z0-9]{16,}|(github_pat_|glpat-)[\w-]{10,}",

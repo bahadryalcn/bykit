@@ -48,10 +48,11 @@ fn banner_re() -> &'static Regex {
 /// counts, so a command of several lines (several `> ` lines) is not a header.
 fn script_header<'a>(lines: &[&'a str], at: usize) -> Option<(Script<'a>, usize)> {
     static YARN: OnceLock<Regex> = OnceLock::new();
-    let yarn =
-        YARN.get_or_init(|| Regex::new(r"^yarn run v1\.\d+\.\d+$").expect("yarn run header"));
     let get = |i: usize| lines.get(i).copied();
     let first = get(at)?;
+    // Compiled only for a line that can match: compiling costs more than reading a short log.
+    let yarn =
+        || YARN.get_or_init(|| Regex::new(r"^yarn run v1\.\d+\.\d+$").expect("yarn run header"));
     let dollar = |i: usize, kind| {
         let command = get(i)?.strip_prefix("$ ")?;
         (!command.trim().is_empty()).then_some((
@@ -64,7 +65,7 @@ fn script_header<'a>(lines: &[&'a str], at: usize) -> Option<(Script<'a>, usize)
             i + 1,
         ))
     };
-    if yarn.is_match(first) {
+    if first.starts_with("yarn run v1.") && yarn().is_match(first) {
         return dollar(at + 1, ScriptKind::Yarn);
     }
     if first.starts_with("$ ") {
@@ -109,6 +110,23 @@ fn calls_script(command: &str) -> Option<(&str, &str)> {
 /// Whether `lines` holds lines that only a package manager prints around a script.
 pub(super) fn has_wrapper_lines(lines: &[&str]) -> bool {
     static WRAPPER: OnceLock<Regex> = OnceLock::new();
+    // Every pattern below needs one of these. Compiling them costs more than reading a short log.
+    // A script line has no space after `> `, unlike pytest's source lines (`>       assert`).
+    let starts = [
+        "yarn run v",
+        "npm ",
+        "error Command failed with exit code ",
+        "info Visit https://yarnpkg.com/",
+    ];
+    let script = |l: &str| {
+        l.strip_prefix("> ")
+            .is_some_and(|rest| rest.starts_with(|c: char| !c.is_whitespace()))
+    };
+    if !lines.iter().any(|l| {
+        script(l) || starts.iter().any(|start| l.starts_with(start)) || l.contains("ELIFECYCLE")
+    }) {
+        return false;
+    }
     let wrapper = WRAPPER.get_or_init(|| {
         Regex::new(concat!(
             r"^(?:> \S+@\S+ [\w:./@-]+(?: .*)?$|yarn run v\d|npm (?:ERR!|error)(?: |$)",
@@ -285,6 +303,15 @@ pub(super) fn npm_install(lines: &[&str], code: i32, limit: usize) -> Option<Str
     static ADVICE: OnceLock<Regex> = OnceLock::new();
     static TROUBLE: OnceLock<Regex> = OnceLock::new();
     static QUERY: OnceLock<Regex> = OnceLock::new();
+    // Compiling the patterns costs more than reading a short log: a log with neither an npm line
+    // nor a totals line stops first.
+    let npm = ["npm ", "up to date", "added ", "removed ", "changed "];
+    if !lines
+        .iter()
+        .any(|l| npm.iter().any(|start| l.starts_with(start)))
+    {
+        return None;
+    }
     let total = TOTAL.get_or_init(|| {
         Regex::new(concat!(
             r"^(?:up to date|(?:added|removed|changed) \d+ packages?",

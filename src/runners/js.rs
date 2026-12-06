@@ -4,12 +4,17 @@ use super::*;
 /// message`, with indented continuation lines. Every non-blank line must be a diagnostic or a
 /// continuation, otherwise something else is in the log (a crash, `error TS5058:` with no file,
 /// another command) and the generic path decides. A `Found N errors` line, when present, must
-/// equal the diagnostics extracted.
-pub(super) fn tsc(lines: &[&str], code: i32, limit: usize) -> Option<String> {
+/// equal the diagnostics extracted. Also whether the summary is whole: nothing cut or masked.
+pub(super) fn tsc(lines: &[&str], code: i32, limit: usize) -> Option<(String, bool)> {
     static DIAG: OnceLock<Regex> = OnceLock::new();
     static FOUND: OnceLock<Regex> = OnceLock::new();
     static FOREIGN: OnceLock<Regex> = OnceLock::new();
     static STRAY_POS: OnceLock<Regex> = OnceLock::new();
+    // Compiling the patterns costs more than reading a short log: a log without a diagnostic
+    // stops first.
+    if code == 0 || !lines.iter().any(|l| l.contains("): error TS")) {
+        return None;
+    }
     let diag = DIAG.get_or_init(|| {
         Regex::new(r"^(.+?)\((\d+),(\d+)\): error (TS\d+): (.*)$").expect("tsc diagnostic")
     });
@@ -25,9 +30,6 @@ pub(super) fn tsc(lines: &[&str], code: i32, limit: usize) -> Option<String> {
     // `path:line:col`, the shape of stack frames and most other tools' locations.
     let stray_pos = STRAY_POS
         .get_or_init(|| Regex::new(r"\S:\d+(?::\d+)?\)?$|\S:\d+:\d+\b").expect("tsc position"));
-    if code == 0 {
-        return None;
-    }
     // (file, "line,col", code, message parts)
     let mut diags: Vec<(String, String, String, Vec<String>)> = Vec::new();
     let mut claimed: Option<usize> = None;
@@ -70,6 +72,7 @@ pub(super) fn tsc(lines: &[&str], code: i32, limit: usize) -> Option<String> {
     }
     let mut files: HashSet<&str> = HashSet::new();
     let mut failures: Vec<String> = Vec::new();
+    let mut unchanged = true;
     for (index, (file, at, tag, message)) in diags.iter().enumerate() {
         let full = format!("{at} {tag} {}", join_owned(message));
         // A long lone message is cut with a visible `…`; a continuation must never be cut away.
@@ -77,6 +80,7 @@ pub(super) fn tsc(lines: &[&str], code: i32, limit: usize) -> Option<String> {
             return None;
         }
         let row = clip(&full, LINE_CLIP);
+        unchanged &= row == full;
         let first = index == 0 || diags[index - 1].0 != *file;
         let alone = first && diags.get(index + 1).is_none_or(|next| next.0 != *file);
         if alone {
@@ -96,7 +100,8 @@ pub(super) fn tsc(lines: &[&str], code: i32, limit: usize) -> Option<String> {
         files.len(),
         if files.len() == 1 { "" } else { "s" }
     );
-    Some(assemble(failures, &[total], limit, "errors"))
+    let (text, all) = assemble_all(failures, &[total], limit, "errors");
+    Some((text, all && unchanged))
 }
 
 fn join_owned(parts: &[String]) -> String {
@@ -112,11 +117,17 @@ fn join_owned(parts: &[String]) -> String {
 /// ESLint's default `stylish` formatter: a file path line, indented `line:col  severity
 /// message  rule` rows, then `✖ N problems (E errors, W warnings)`. A summary needs every row to
 /// parse, rows to equal both the problem total and the error/warning split, and no other
-/// output anywhere (a header without rows is a stray line).
-pub(super) fn eslint(lines: &[&str], code: i32, limit: usize) -> Option<String> {
+/// output anywhere (a header without rows is a stray line). Also whether the summary is whole:
+/// nothing cut or masked.
+pub(super) fn eslint(lines: &[&str], code: i32, limit: usize) -> Option<(String, bool)> {
     static TOTAL: OnceLock<Regex> = OnceLock::new();
     static FIXABLE: OnceLock<Regex> = OnceLock::new();
     static ROW: OnceLock<Regex> = OnceLock::new();
+    // Compiling the patterns costs more than reading a short log: a log without a total stops
+    // first.
+    if !lines.iter().any(|l| l.starts_with("✖ ")) {
+        return None;
+    }
     let total = TOTAL.get_or_init(|| {
         Regex::new(r"^✖ (\d+) problems? \((\d+) errors?, (\d+) warnings?\)$").expect("eslint total")
     });
@@ -135,6 +146,7 @@ pub(super) fn eslint(lines: &[&str], code: i32, limit: usize) -> Option<String> 
     let mut rows_in_header = 0usize;
     let mut groups: Vec<(&str, Vec<String>)> = Vec::new(); // (file line, rows)
     let (mut errors, mut warnings) = (0usize, 0usize);
+    let mut unchanged = true;
     for line in lines {
         if line.trim().is_empty() {
             continue;
@@ -161,7 +173,9 @@ pub(super) fn eslint(lines: &[&str], code: i32, limit: usize) -> Option<String> 
                 }
                 _ => rest.trim().to_owned(),
             };
-            let body = clip(&format!("{}:{} {} {text}", &c[1], &c[2], &c[3]), LINE_CLIP);
+            let full = format!("{}:{} {} {text}", &c[1], &c[2], &c[3]);
+            let body = clip(&full, LINE_CLIP);
+            unchanged &= body == full;
             if rows_in_header == 0 {
                 groups.push((path, Vec::new()));
             }
@@ -210,7 +224,8 @@ pub(super) fn eslint(lines: &[&str], code: i32, limit: usize) -> Option<String> 
             });
         }
     }
-    Some(assemble(failures, &totals_lines, limit, "problems"))
+    let (text, all) = assemble_all(failures, &totals_lines, limit, "problems");
+    Some((text, all && unchanged))
 }
 
 /// `path` relative to `base` when it lies inside it (either separator; ASCII case is ignored on
@@ -253,6 +268,11 @@ pub(super) fn vitest(lines: &[&str], code: i32, limit: usize) -> Option<String> 
     static BANNER: OnceLock<Regex> = OnceLock::new();
     static FAILED: OnceLock<Regex> = OnceLock::new();
     static AT: OnceLock<Regex> = OnceLock::new();
+    // Compiling the patterns costs more than reading a short log: a log without totals stops
+    // first.
+    if !lines.iter().any(|l| l.contains("Test Files")) {
+        return None;
+    }
     let files_re =
         FILES.get_or_init(|| Regex::new(r"^\s+Test Files\s+(.+)$").expect("vitest files"));
     let tests_re = TESTS.get_or_init(|| Regex::new(r"^\s+Tests\s+(.+)$").expect("vitest tests"));
@@ -440,6 +460,18 @@ pub(super) fn jest(lines: &[&str], code: i32, limit: usize) -> Option<String> {
     static TAIL: OnceLock<Regex> = OnceLock::new();
     static AT: OnceLock<Regex> = OnceLock::new();
     static SNAPSHOT: OnceLock<Regex> = OnceLock::new();
+    let one = |prefix: &str| -> Option<usize> {
+        let mut found = lines
+            .iter()
+            .enumerate()
+            .filter(|(_, l)| l.starts_with(prefix));
+        let (index, _) = found.next()?;
+        found.next().is_none().then_some(index)
+    };
+    // Compiling the patterns costs more than reading a short log: a log without both totals
+    // lines stops first.
+    let suites_at = one("Test Suites:")?;
+    let tests_at = one("Tests:")?;
     let snapshot_re = SNAPSHOT.get_or_init(|| {
         Regex::new(r"^ › \d+ snapshots? (?:files? )?(?:written|failed|updated|removed|obsolete)\b")
             .expect("jest snapshot summary")
@@ -456,16 +488,6 @@ pub(super) fn jest(lines: &[&str], code: i32, limit: usize) -> Option<String> {
     let at_re = AT.get_or_init(|| {
         Regex::new(r"^\s+at (?:.*? \()?(.+?):(\d+):(\d+)\)?$").expect("jest frame")
     });
-    let one = |prefix: &str| -> Option<usize> {
-        let mut found = lines
-            .iter()
-            .enumerate()
-            .filter(|(_, l)| l.starts_with(prefix));
-        let (index, _) = found.next()?;
-        found.next().is_none().then_some(index)
-    };
-    let suites_at = one("Test Suites:")?;
-    let tests_at = one("Tests:")?;
     if tests_at < suites_at
         || !lines[suites_at + 1..tests_at]
             .iter()

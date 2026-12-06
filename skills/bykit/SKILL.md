@@ -49,7 +49,7 @@ pipe hides the exit code. When `find` has more pages, page 1 starts with where t
 are: narrow to one of those paths, or use `--page N` or `--all`.
 
 For builds and tests, start with `bykit run -- CMD` or `bykit check NAME`.
-The summary includes a `log:` path. If you need more context, use
+A summary that leaves something out ends with a `log:` path. If you need more context, use
 `bykit find PATTERN LOG -C 3` or `bykit read LOG --lines A:B` on that saved file.
 
 For a server or other background command, use `bykit run --detach --name dev -- CMD`.

@@ -467,8 +467,8 @@ fn worktrees_and_bare_repositories() {
 
 // --------------------------------------------------------------------------------------- run
 
-/// What `bykit run` prints before its `log:` line for a program that prints `log`. The log
-/// file must have the same bytes.
+/// What `bykit run` prints before its `log:` and `exit:` lines for a program that prints
+/// `log`. The log file must have the same bytes.
 fn shown(log: &str) -> String {
     let home = tempdir().unwrap();
     fs::write(home.path().join("log.txt"), log).unwrap();
@@ -489,11 +489,21 @@ fn shown(log: &str) -> String {
         .unwrap();
     assert_eq!(output.status.code(), Some(0), "{output:?}");
     let out = text(&output.stdout);
-    let at = out.rfind("log: ").unwrap();
-    let path = out[at..].lines().next().unwrap();
-    let path = path.strip_prefix("log: ").unwrap();
-    // The path may be relative to the current directory.
-    let kept = fs::read(home.path().join(path)).unwrap();
+    let (at, kept) = match out.rfind("log: ") {
+        Some(at) => {
+            let path = out[at..].lines().next().unwrap();
+            let path = path.strip_prefix("log: ").unwrap();
+            // The path may be relative to the current directory.
+            (at, fs::read(home.path().join(path)).unwrap())
+        }
+        // An output that shows the whole log leaves out its path.
+        None => {
+            let mut logs = fs::read_dir(home.path().join("bykit").join("logs")).unwrap();
+            let kept = fs::read(logs.next().unwrap().unwrap().path()).unwrap();
+            assert!(logs.next().is_none(), "{out}");
+            (out.rfind("exit: ").unwrap(), kept)
+        }
+    };
     assert!(kept == log.as_bytes(), "the log file differs:\n{out}");
     out[..at].to_owned()
 }
@@ -558,7 +568,7 @@ fn every_state_of_a_redrawn_line_is_checked() {
     assert!(out.starts_with("FAIL a\nstep 0 done\n"), "{out}");
     let out = early("1 failed\r2 failed\r2 failed");
     assert!(
-        out.starts_with("1 failed  (×2 similar)\n2 failed\n"),
+        out.starts_with("1 failed\n2 failed\n… last lines:\n"),
         "{out}"
     );
     // Without a failure, a line is context and shows its last state.
@@ -651,15 +661,13 @@ fn the_last_lines_stay_as_they_are() {
         shown(&format!("{x}\rerror: later\rdone\n")),
         format!("error: later\n… last lines:\n{}\n", &x[..200])
     );
-    // It folds with earlier hits, and a visible hit is not counted again.
+    // It folds with earlier hits, and a visible hit is not counted again. Both folded hits
+    // print, so no count is added.
     let steps: String = (0..20).map(|i| format!("step {i} done\n")).collect();
     let out = shown(&format!(
         "FAIL case 1\n{steps}FAIL case 2\n{x}\rFAIL case 3\n"
     ));
-    assert!(
-        out.starts_with("FAIL case 1  (×2 similar)\nstep 0 done\n"),
-        "{out}"
-    );
+    assert!(out.starts_with("FAIL case 1\nstep 0 done\n"), "{out}");
     assert!(out.contains("…\nFAIL case 3\n… last lines:\n"), "{out}");
     assert_eq!(out.matches("FAIL case 2").count(), 1, "{out}");
 }

@@ -4,6 +4,14 @@ pub(super) fn pytest(lines: &[&str], code: i32, limit: usize) -> Option<String> 
     static TOTALS: OnceLock<Regex> = OnceLock::new();
     static COUNT: OnceLock<Regex> = OnceLock::new();
     static BANNER: OnceLock<Regex> = OnceLock::new();
+    // Compiling the patterns costs more than reading a short log: a log without a line that
+    // starts like a totals line and holds its ` in ` stops first.
+    if !lines
+        .iter()
+        .any(|l| l.starts_with(|c: char| c == '=' || c.is_ascii_digit()) && l.contains(" in "))
+    {
+        return None;
+    }
     let totals = TOTALS.get_or_init(|| {
         Regex::new(r"^(?:=+\s+)?((?:\d+ [a-z]+(?:, )?)+ in [\d.]+s(?: \([\d:]+\))?)(?:\s+=+)?$")
             .expect("pytest totals")

@@ -21,10 +21,19 @@ const TAIL: usize = 8;
 /// Most message-chain continuation lines a single tsc diagnostic may carry.
 const MAX_CONTINUATIONS: usize = 8;
 
-/// Summary lines (no `log:`/`exit:` footer, each ending in `\n`) when `text` is a complete log
-/// of a known tool whose failures were all extracted; `None` means use the generic path.
-/// `limit` is the char budget for the summary; failures beyond it are counted, not listed.
-pub fn summarize(text: &str, code: i32, limit: usize) -> Option<(String, SummaryKind)> {
+/// A summary of a known tool's log.
+pub struct Summary {
+    /// Its lines, each ending in `\n`, without the `log:`/`exit:` footer.
+    pub text: String,
+    pub kind: SummaryKind,
+    /// The lines say all that the log says, only shorter, so its path adds nothing.
+    pub whole: bool,
+}
+
+/// The summary when `text` is a complete log of a known tool whose failures were all
+/// extracted; `None` means use the generic path. `limit` is the char budget for the summary;
+/// failures beyond it are counted, not listed. `log_line` is the size of the `log:` line.
+pub fn summarize(text: &str, code: i32, limit: usize, log_line: usize) -> Option<Summary> {
     // Escapes never span lines, so `raw` and `plain` have the same line numbers.
     let stripped = strip_ansi(text);
     let raw: Vec<&str> = text.lines().map(|l| l.trim_end_matches('\r')).collect();
@@ -40,19 +49,27 @@ pub fn summarize(text: &str, code: i32, limit: usize) -> Option<(String, Summary
         }
     };
     let (scripts, body) = unwrap_scripts(plain, code)?;
+    let summary = |text, kind| Summary {
+        text,
+        kind,
+        whole: false,
+    };
     if scripts.is_empty() {
         // Script lines inside an unwrapped log mean that more than one command ran.
-        return (!has_wrapper_lines(plain))
+        let tool = (!has_wrapper_lines(plain))
             .then(|| test_tools(&raw, plain, code, limit, false))
-            .flatten()
+            .flatten();
+        // A tool's summary gives way only to a generic output that shows the whole log, so
+        // that no line of the tool's goes missing.
+        if let Some(found) = tool {
+            return saves(&found, &raw, plain, log_line, true).then_some(found);
+        }
+        return npm_install(plain, code, limit)
+            .map(|text| summary(text, SummaryKind::NpmInstall))
             .or_else(|| {
-                npm_install(plain, code, limit)
-                    .map(|text| (text, SummaryKind::NpmInstall))
-                    .or_else(|| {
-                        docker(plain, code, limit).map(|text| (text, SummaryKind::DockerBuild))
-                    })
-                    .filter(|(summary, _)| saves(summary, &raw, plain))
-            });
+                docker(plain, code, limit).map(|text| summary(text, SummaryKind::DockerBuild))
+            })
+            .filter(|found| saves(found, &raw, plain, log_line, false));
     }
     let mut head = String::new();
     let mut package = "";
@@ -66,16 +83,26 @@ pub fn summarize(text: &str, code: i32, limit: usize) -> Option<(String, Summary
     if used * 3 > limit {
         return None;
     }
+    // Not whole: the package manager's own lines are left out.
     test_tools(&raw[body.clone()], &plain[body], code, limit - used, true)
-        .map(|(summary, kind)| (head + &summary, kind))
-        .filter(|(summary, _)| saves(summary, &raw, plain))
+        .map(|found| summary(head + &found.text, found.kind))
+        .filter(|found| saves(found, &raw, plain, log_line, false))
 }
 
-/// False when `summary` is known to be no shorter than the generic output. That output is
-/// exactly the last lines of the log (`TAIL_LINES` in `process`, each clipped to 200 chars) when
-/// its rules can match no line before them and none of them that is clipped; `HIT` is broader
-/// than those rules. Otherwise its size is unknown and the summary is used.
-fn saves(summary: &str, raw: &[&str], plain: &[&str]) -> bool {
+/// False when `summary` is known to be no shorter than the generic output, which then shows
+/// the tool's own lines instead. That output is exactly the last lines of the log
+/// (`TAIL_LINES` in `process`, each clipped to 200 chars) when its rules can match no line
+/// before them and none of them that is clipped; `HIT` is broader than those rules. Otherwise
+/// its size is unknown and the summary is used. When those lines are the whole log, the generic
+/// output has no `log:` line (`log_line` chars), so a summary that is not whole pays for it.
+/// With `only_whole`, the summary is used whenever those lines are not the whole log.
+fn saves(
+    summary: &Summary,
+    raw: &[&str],
+    plain: &[&str],
+    log_line: usize,
+    only_whole: bool,
+) -> bool {
     static HIT: OnceLock<Regex> = OnceLock::new();
     let hit = HIT.get_or_init(|| {
         Regex::new(concat!(
@@ -85,6 +112,10 @@ fn saves(summary: &str, raw: &[&str], plain: &[&str]) -> bool {
         .expect("generic hit")
     });
     let (before, tail) = raw.split_at(raw.len().saturating_sub(TAIL));
+    let generic_whole = before.is_empty() && tail.iter().all(|l| l.chars().nth(200).is_none());
+    if only_whole && !generic_whole {
+        return true;
+    }
     // `plain` lacks the last line of `raw` if that holds only escapes.
     let mut lines = raw.iter().zip(plain).enumerate();
     if lines.any(|(at, (raw, plain))| {
@@ -100,7 +131,12 @@ fn saves(summary: &str, raw: &[&str], plain: &[&str]) -> bool {
         .iter()
         .map(|l| l.chars().take(200).count() + 1)
         .sum();
-    summary.chars().count() < generic
+    let footer = if generic_whole && !summary.whole {
+        log_line
+    } else {
+        0
+    };
+    summary.text.chars().count() + footer < generic
 }
 
 /// The test and lint tools. `raw` keeps colour codes, `plain` does not (the JS tools may colour
@@ -113,20 +149,37 @@ fn test_tools(
     code: i32,
     limit: usize,
     wrapped: bool,
-) -> Option<(String, SummaryKind)> {
+) -> Option<Summary> {
+    let part = |text, kind| Summary {
+        text,
+        kind,
+        whole: false,
+    };
     pytest(raw, code, limit)
         .filter(|_| !wrapped || pytest_framed(raw))
-        .map(|text| (text, SummaryKind::Pytest))
+        .map(|text| part(text, SummaryKind::Pytest))
         .or_else(|| {
             cargo(raw, code, limit)
                 .filter(|_| !wrapped || cargo_framed(raw))
-                .map(|text| (text, SummaryKind::CargoTest))
+                .map(|text| part(text, SummaryKind::CargoTest))
         })
-        .or_else(|| tsc(plain, code, limit).map(|text| (text, SummaryKind::Tsc)))
-        .or_else(|| eslint(plain, code, limit).map(|text| (text, SummaryKind::Eslint)))
-        .or_else(|| vitest(plain, code, limit).map(|text| (text, SummaryKind::Vitest)))
-        .or_else(|| jest(plain, code, limit).map(|text| (text, SummaryKind::Jest)))
-        .or_else(|| gotest(plain, code, limit).map(|text| (text, SummaryKind::GoTest)))
+        .or_else(|| {
+            tsc(plain, code, limit).map(|(text, whole)| Summary {
+                text,
+                kind: SummaryKind::Tsc,
+                whole,
+            })
+        })
+        .or_else(|| {
+            eslint(plain, code, limit).map(|(text, whole)| Summary {
+                text,
+                kind: SummaryKind::Eslint,
+                whole,
+            })
+        })
+        .or_else(|| vitest(plain, code, limit).map(|text| part(text, SummaryKind::Vitest)))
+        .or_else(|| jest(plain, code, limit).map(|text| part(text, SummaryKind::Jest)))
+        .or_else(|| gotest(plain, code, limit).map(|text| part(text, SummaryKind::GoTest)))
 }
 
 /// Byte length of the terminal escape starting at `bytes[0] == 0x1b`:
@@ -270,6 +323,16 @@ fn clip(text: &str, max: usize) -> String {
 
 /// Failure lines that fit in `limit`, then a count of those left out.
 fn assemble(failures: Vec<String>, totals: &[String], limit: usize, noun: &str) -> String {
+    assemble_all(failures, totals, limit, noun).0
+}
+
+/// `assemble`, and whether every failure is listed.
+fn assemble_all(
+    failures: Vec<String>,
+    totals: &[String],
+    limit: usize,
+    noun: &str,
+) -> (String, bool) {
     let reserved: usize = totals.iter().map(|t| t.chars().count() + 1).sum::<usize>() + 60;
     let mut room = limit.saturating_sub(reserved);
     let mut out = String::new();
@@ -295,7 +358,7 @@ fn assemble(failures: Vec<String>, totals: &[String], limit: usize, noun: &str) 
         out.push_str(total);
         out.push('\n');
     }
-    out
+    (out, shown == failures.len())
 }
 
 mod cargo;
