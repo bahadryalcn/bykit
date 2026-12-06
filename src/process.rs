@@ -392,13 +392,25 @@ pub(crate) fn exited_unreaped(child: &std::process::Child) -> bool {
     }
 }
 
-/// macOS can refuse to signal a group that only holds an unreaped leader. Once the leader is
-/// reaped, such a group no longer exists. This only checks: signal 0 is never delivered.
+/// macOS can refuse to signal a group that only holds processes that have ended and that
+/// nobody has waited for yet. Once the leader is reaped, such a group no longer exists, but
+/// not at once when the leader had children: they stay in the group until launchd, their new
+/// parent, has waited for them, which takes it a moment (longer on a busy machine). So this
+/// looks for up to a second. It only checks: signal 0 is never delivered.
 #[cfg(unix)]
 fn unix_group_is_gone(pid: u32) -> bool {
-    // SAFETY: kill takes no pointers.
-    let result = unsafe { libc::kill(-(pid as i32), 0) };
-    result != 0 && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH)
+    let end = Instant::now() + Duration::from_secs(1);
+    loop {
+        // SAFETY: kill takes no pointers.
+        let result = unsafe { libc::kill(-(pid as i32), 0) };
+        if result != 0 && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH) {
+            return true;
+        }
+        if Instant::now() >= end {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
 }
 
 /// Whether this process has a console, visible or hidden. Git for Windows checks the same way
