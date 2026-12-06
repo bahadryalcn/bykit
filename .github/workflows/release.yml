@@ -1,8 +1,10 @@
 name: Release
 
+# A tag publishes a release. Started by hand, it only builds, to try the builds before a tag.
 on:
   push:
     tags: ['v*']
+  workflow_dispatch:
 
 permissions:
   contents: write
@@ -17,39 +19,83 @@ jobs:
             target: aarch64-apple-darwin
           - os: macos-15-intel
             target: x86_64-apple-darwin
+          # The Linux builds are linked against glibc 2.28, so they also run on systems older
+          # than the runner (a build linked on the runner asks for its glibc, 2.39).
           - os: ubuntu-latest
             target: x86_64-unknown-linux-gnu
+            glibc: '2.28'
+          - os: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-gnu
+            glibc: '2.28'
           - os: windows-latest
             target: x86_64-pc-windows-msvc
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
+      - name: Read the version
+        shell: bash
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+          # A tag on the wrong commit would publish one version under the name of another.
+          if [ "$GITHUB_REF_TYPE" = tag ] && [ "$GITHUB_REF_NAME" != "v$version" ]; then
+            echo "::error::the tag is $GITHUB_REF_NAME and Cargo.toml says $version"
+            exit 1
+          fi
       - run: rustup target add ${{ matrix.target }}
-      - run: cargo build --release --locked --target ${{ matrix.target }}
-      - name: Package binary
-        shell: pwsh
+      - name: Build
+        if: ${{ !matrix.glibc }}
+        run: cargo build --release --locked --target ${{ matrix.target }}
+      - name: Build for glibc ${{ matrix.glibc }}
+        if: ${{ matrix.glibc }}
         env:
-          TAG: ${{ github.ref_name }}
+          TARGET: ${{ matrix.target }}
+          GLIBC: ${{ matrix.glibc }}
+        run: |
+          python3 -m venv "$RUNNER_TEMP/zig"
+          "$RUNNER_TEMP/zig/bin/pip" install --quiet cargo-zigbuild==0.24.1 ziglang==0.17.1
+          # cargo-zigbuild finds zig through `python3 -m ziglang`.
+          export PATH="$RUNNER_TEMP/zig/bin:$PATH"
+          cargo zigbuild --release --locked --target "$TARGET.$GLIBC"
+          # AlmaLinux 8 has glibc 2.28: the build must start there, without a warning.
+          out=$(docker run --rm -v "$PWD/target/$TARGET/release:/build:ro" almalinux:8 /build/bykit --version 2>&1)
+          echo "$out"
+          [ "$out" = "bykit $VERSION" ]
+      - name: Check the version of the build
+        if: runner.os != 'Windows'
+        env:
           TARGET: ${{ matrix.target }}
         run: |
-          $name = "bykit-$env:TAG-$env:TARGET"
-          $binary = if ($IsWindows) { 'bykit.exe' } else { 'bykit' }
+          out=$("target/$TARGET/release/bykit" --version)
+          echo "$out"
+          [ "$out" = "bykit $VERSION" ]
+      - name: Package binary
+        if: runner.os != 'Windows'
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          TAG="v$VERSION"
+          mkdir package
+          cp "target/$TARGET/release/bykit" LICENSE README.md package/
+          tar -czf "bykit-$TAG-$TARGET.tar.gz" -C package bykit LICENSE README.md
+      - name: Package binary (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
           New-Item -ItemType Directory -Path package | Out-Null
-          Copy-Item "target/$env:TARGET/release/$binary", LICENSE, README.md -Destination package
-          if ($IsWindows) {
-            Compress-Archive -Path package/* -DestinationPath "$name.zip"
-          } else {
-            tar -czf "$name.tar.gz" -C package $binary LICENSE README.md
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          }
+          Copy-Item "target/$env:TARGET/release/bykit.exe", LICENSE, README.md -Destination package
+          Compress-Archive -Path package/* -DestinationPath "bykit-v$env:VERSION-$env:TARGET.zip"
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.target }}
-          path: bykit-${{ github.ref_name }}-${{ matrix.target }}.*
+          path: bykit-v${{ env.VERSION }}-${{ matrix.target }}.*
           if-no-files-found: error
 
   publish:
     needs: build
+    if: github.ref_type == 'tag'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4
@@ -65,3 +111,37 @@ jobs:
         run: |
           sha256sum bykit-* > SHA256SUMS
           gh release create "$TAG" --verify-tag --generate-notes bykit-* SHA256SUMS
+
+  # Writes the formula of this release to the Homebrew tap, so `brew upgrade bykit` finds it.
+  homebrew:
+    needs: publish
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - name: Update github.com/bahadryalcn/homebrew-bykit
+        env:
+          TAG: ${{ github.ref_name }}
+          DEPLOY_KEY: ${{ secrets.HOMEBREW_TAP_DEPLOY_KEY }}
+        run: |
+          if [ -z "$DEPLOY_KEY" ]; then
+            echo "::warning::HOMEBREW_TAP_DEPLOY_KEY is not set, so the Homebrew tap was not updated"
+            exit 0
+          fi
+          curl -fsSL -o SHA256SUMS "https://github.com/$GITHUB_REPOSITORY/releases/download/$TAG/SHA256SUMS"
+          key="$RUNNER_TEMP/tap-key"
+          (umask 077 && printf '%s\n' "$DEPLOY_KEY" > "$key")
+          export GIT_SSH_COMMAND="ssh -i $key -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new"
+          git clone --depth 1 git@github.com:bahadryalcn/homebrew-bykit.git tap
+          sh .github/scripts/homebrew-formula.sh "$TAG" SHA256SUMS > tap/Formula/bykit.rb
+          cd tap
+          git add Formula/bykit.rb
+          if git diff --cached --quiet; then
+            echo "the tap already has this formula"
+          else
+            git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" commit --quiet -m "bykit ${TAG#v}"
+            git push --quiet origin HEAD:main
+          fi
+          rm -f "$key"

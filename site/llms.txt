@@ -51,5 +51,8 @@ Time is the median wall clock; CPU is user + kernel time of every process the ca
 - Benchmark dataset (JSON): https://bykit.bycoda.codes/assets/benchmark-data.json
 - GitHub Repository: https://github.com/bahadryalcn/bykit
 - Command Specification (`SPEC.md`): https://github.com/bahadryalcn/bykit/blob/main/SPEC.md
+- Install on macOS and Linux: `curl -fsSL https://bykit.bycoda.codes/install.sh | sh`
+- Install on Windows (PowerShell): `irm https://bykit.bycoda.codes/install.ps1 | iex`
+- Install with Homebrew: `brew install bahadryalcn/bykit/bykit`
 - Releases: https://github.com/bahadryalcn/bykit/releases/latest
 - Bycoda (ships Bykit by default): https://bycoda.codes/en/

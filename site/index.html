@@ -326,7 +326,7 @@ Error: Test timed out…
           </div>
           <div class="faq-item">
             <dt>How is Bykit used in Bycoda?</dt>
-            <dd><a href="https://bycoda.codes/en/">Bycoda</a> installs Bykit for its agents, so they can run <code>bykit</code> with no setup. Elsewhere, download the release binary or install it with Cargo.</dd>
+            <dd><a href="https://bycoda.codes/en/">Bycoda</a> installs Bykit for its agents, so they can run <code>bykit</code> with no setup. Elsewhere, install it with the install script, Homebrew or Cargo, or download the release binary.</dd>
           </div>
           <div class="faq-item">
             <dt>How does Bykit compare to RTK, tokf, agent-browser, Playwright CLI and ast-grep?</dt>
@@ -346,10 +346,31 @@ Error: Test timed out…
       <section class="install content-width" id="install" aria-labelledby="install-title">
         <div class="section-heading">
           <h2 id="install-title">Use it in your repo.</h2>
-          <p>Download a prebuilt binary or install with Cargo. Add the bundled skill at the root of your project so your coding agent can discover the commands.</p>
+          <p>Install the prebuilt binary with one command, with Homebrew or with Cargo. The install scripts check the download against the release checksums. Add the bundled skill at the root of your project so your coding agent can discover the commands.</p>
           <a class="button button-primary" href="https://github.com/bahadryalcn/bykit/releases/latest">Download a release <span aria-hidden="true">↓</span></a>
         </div>
         <div class="install-commands">
+          <div class="install-step">
+            <h3>macOS and Linux</h3>
+            <div class="command-box">
+              <code id="sh-command">curl -fsSL https://bykit.bycoda.codes/install.sh | sh</code>
+              <button class="button button-small button-copy" type="button" data-copy="sh-command" aria-label="Copy macOS and Linux install command" hidden>Copy</button>
+            </div>
+          </div>
+          <div class="install-step">
+            <h3>Windows (PowerShell)</h3>
+            <div class="command-box">
+              <code id="ps-command">irm https://bykit.bycoda.codes/install.ps1 | iex</code>
+              <button class="button button-small button-copy" type="button" data-copy="ps-command" aria-label="Copy Windows install command" hidden>Copy</button>
+            </div>
+          </div>
+          <div class="install-step">
+            <h3>Homebrew</h3>
+            <div class="command-box">
+              <code id="brew-command">brew install bahadryalcn/bykit/bykit</code>
+              <button class="button button-small button-copy" type="button" data-copy="brew-command" aria-label="Copy Homebrew install command" hidden>Copy</button>
+            </div>
+          </div>
           <div class="install-step">
             <h3>Install with Cargo</h3>
             <div class="command-box">

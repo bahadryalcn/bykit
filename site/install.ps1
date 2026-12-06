@@ -1,0 +1,116 @@
+# Installs bykit from its GitHub release on Windows.
+#
+#   irm https://bykit.bycoda.codes/install.ps1 | iex
+#
+# $env:BYKIT_VERSION      a version such as 0.4.4 (default: the latest release)
+# $env:BYKIT_INSTALL_DIR  where to put bykit.exe (default: the folder of the bykit already on
+#                         PATH, otherwise %LOCALAPPDATA%\Programs\bykit)
+#
+# The archive is checked against the SHA256SUMS file of the same release before anything is
+# installed. The install folder is added to the user PATH only when it was chosen by default
+# and is not on PATH yet.
+#
+# Works in Windows PowerShell 5.1 and PowerShell 7.
+
+& {
+    $ErrorActionPreference = 'Stop'
+    $ProgressPreference = 'SilentlyContinue'
+    [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+
+    $repo = 'bahadryalcn/bykit'
+    $target = 'x86_64-pc-windows-msvc'
+
+    if ($env:PROCESSOR_ARCHITECTURE -eq 'x86' -and -not $env:PROCESSOR_ARCHITEW6432) {
+        throw 'bykit install: there is no 32-bit Windows build'
+    }
+
+    if ($env:BYKIT_VERSION) {
+        $tag = 'v' + $env:BYKIT_VERSION.TrimStart('v')
+    } else {
+        # The address the latest release redirects to ends in its tag. This needs no API token
+        # and has no rate limit.
+        $request = [Net.WebRequest]::Create("https://github.com/$repo/releases/latest")
+        $request.Method = 'HEAD'
+        $request.AllowAutoRedirect = $true
+        $response = $request.GetResponse()
+        try { $tag = $response.ResponseUri.Segments[-1] } finally { $response.Close() }
+        if ($tag -notmatch '^v\d') {
+            throw "bykit install: could not read the latest version from $($response.ResponseUri)"
+        }
+    }
+
+    $archive = "bykit-$tag-$target.zip"
+    $base = "https://github.com/$repo/releases/download/$tag"
+    $work = Join-Path ([IO.Path]::GetTempPath()) ("bykit-install-" + [Guid]::NewGuid().ToString('N'))
+    New-Item -ItemType Directory -Path $work | Out-Null
+    try {
+        Write-Host "Downloading bykit $tag for $target"
+        Invoke-WebRequest -UseBasicParsing -Uri "$base/$archive" -OutFile (Join-Path $work $archive)
+        Invoke-WebRequest -UseBasicParsing -Uri "$base/SHA256SUMS" -OutFile (Join-Path $work 'SHA256SUMS')
+
+        $wanted = $null
+        foreach ($line in Get-Content (Join-Path $work 'SHA256SUMS')) {
+            $parts = $line -split '\s+', 2
+            if ($parts.Count -eq 2 -and $parts[1].TrimStart('*') -eq $archive) { $wanted = $parts[0] }
+        }
+        if (-not $wanted) { throw "bykit install: SHA256SUMS of $tag does not list $archive" }
+        $got = (Get-FileHash -Algorithm SHA256 (Join-Path $work $archive)).Hash
+        if ($got -ne $wanted) {
+            throw "bykit install: checksum of $archive is $got, the release says $wanted; nothing was installed"
+        }
+
+        Expand-Archive -Path (Join-Path $work $archive) -DestinationPath (Join-Path $work 'unpacked')
+        $new = Join-Path $work 'unpacked\bykit.exe'
+        if (-not (Test-Path $new)) { throw "bykit install: $archive holds no bykit.exe" }
+
+        $chosen = $false
+        if ($env:BYKIT_INSTALL_DIR) {
+            $dir = $env:BYKIT_INSTALL_DIR
+            $chosen = $true
+        } else {
+            # Replace the bykit that is already used, so there are never two of them on PATH.
+            $current = Get-Command bykit.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+            if ($current) {
+                $dir = Split-Path -Parent $current.Source
+                $chosen = $true
+            } else {
+                $dir = Join-Path $env:LOCALAPPDATA 'Programs\bykit'
+            }
+        }
+        New-Item -ItemType Directory -Force -Path $dir | Out-Null
+        $destination = Join-Path $dir 'bykit.exe'
+        # Windows does not let a running program be overwritten, but it can be renamed. The old
+        # file is moved aside first and removed if nothing uses it.
+        $old = Join-Path $dir ("bykit.old-" + [Guid]::NewGuid().ToString('N') + ".exe")
+        if (Test-Path $destination) { Move-Item -Path $destination -Destination $old }
+        try {
+            Copy-Item -Path $new -Destination $destination
+        } catch {
+            if (Test-Path $old) { Move-Item -Path $old -Destination $destination -Force }
+            throw
+        }
+        if (Test-Path $old) { Remove-Item -Path $old -Force -ErrorAction SilentlyContinue }
+
+        $installed = & $destination --version
+        if ($LASTEXITCODE -ne 0) { throw "bykit install: $destination does not run" }
+        Write-Host "Installed $installed in $dir"
+
+        $onPath = ($env:Path -split ';' | Where-Object { $_.TrimEnd('\') -ieq $dir.TrimEnd('\') }).Count -gt 0
+        if (-not $onPath) {
+            if ($chosen) {
+                Write-Host "$dir is not on your PATH."
+            } else {
+                $user = [Environment]::GetEnvironmentVariable('Path', 'User')
+                $entries = @()
+                if ($user) { $entries = @($user -split ';' | Where-Object { $_ }) }
+                if (-not ($entries | Where-Object { $_.TrimEnd('\') -ieq $dir.TrimEnd('\') })) {
+                    [Environment]::SetEnvironmentVariable('Path', (($entries + $dir) -join ';'), 'User')
+                }
+                $env:Path = "$env:Path;$dir"
+                Write-Host "Added $dir to your user PATH. Open a new terminal to use bykit there."
+            }
+        }
+    } finally {
+        Remove-Item -Recurse -Force -Path $work -ErrorAction SilentlyContinue
+    }
+}

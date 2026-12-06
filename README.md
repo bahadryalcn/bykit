@@ -72,7 +72,25 @@ The test wrapper trades some local time for smaller output. Plain Git is quicker
 
 ## Install
 
-Download your platform archive, verify it against `SHA256SUMS`, and put `bykit` (`bykit.exe` on Windows) on your `PATH`. Browser commands use installed Chrome, Edge, or Chromium. [Release downloads](https://github.com/bahadryalcn/bykit/releases/latest)
+macOS and Linux:
+
+```sh
+curl -fsSL https://bykit.bycoda.codes/install.sh | sh
+```
+
+Windows (PowerShell):
+
+```powershell
+irm https://bykit.bycoda.codes/install.ps1 | iex
+```
+
+Homebrew (macOS and Linux):
+
+```sh
+brew install bahadryalcn/bykit/bykit
+```
+
+The scripts download the release archive for your system, check it against `SHA256SUMS`, and replace the `bykit` already on your `PATH`; without one they install to `~/.local/bin` (`%LOCALAPPDATA%\Programs\bykit` on Windows, which is added to the user `PATH`). Set `BYKIT_VERSION` for another version and `BYKIT_INSTALL_DIR` for another folder. Run the command again to update. Browser commands use installed Chrome, Edge, or Chromium.
 
 ```sh
 bykit --version
@@ -80,6 +98,15 @@ bykit init --skill
 ```
 
 Run `init --skill` in your project to add the agent skill and starter checks configuration. Usage statistics are stored locally. [Skill guide](skills/bykit/SKILL.md) · [Optional Claude Code hook](SPEC.md#bykit-hook-install-and-bykit-hook-uninstall) · [Local statistics](SPEC.md#bykit-stats---since-7d---json)
+
+<details>
+<summary>Install by hand</summary>
+
+Download the archive for your system from the [release downloads](https://github.com/bahadryalcn/bykit/releases/latest), verify it against `SHA256SUMS`, and put `bykit` (`bykit.exe` on Windows) on your `PATH`. Builds: macOS on Apple Silicon and Intel, Linux on x86-64 and ARM64 (glibc 2.28 or newer), Windows on x86-64.
+
+The macOS binary is not notarized. A browser marks its downloads as quarantined, and macOS then refuses to open the binary; remove the mark once with `xattr -d com.apple.quarantine bykit`. The install script and Homebrew download without that mark.
+
+</details>
 
 <details>
 <summary>Install with Cargo</summary>
