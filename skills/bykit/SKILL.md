@@ -23,7 +23,7 @@ A CLI with short, exact output for coding agents. Examples and all options: `byk
 | Run tests or builds | `bykit run -- npm test`; only some lines: `bykit run --grep 'error' --tail 20 -- npm test` (keeps the exit code) |
 | Find saved diagnostics | `bykit log FILE` or `bykit log DIRECTORY --match PATTERN` |
 | Run project checks | `bykit check lint test --keep-going` (names from `bykit.json`); only those touched by changed files: `bykit check --changed` |
-| Review changes | `bykit diff`, then `bykit diff --file PATH` |
+| Review changes | `bykit diff` (by folder: `src/app/ main.rs +2 -1, new.rs A +3 -0`; no letter means modified), then `bykit diff --file src/app/main.rs` |
 | Who changed a file or lines | `bykit history FILE` (`--lines 40:90`, `--blame`, `--limit 30`) |
 | JSON, YAML, TOML | `bykit json FILE a.b`, `--set a.b=1`, `--delete 'Copy link' --delete 'It ends.'`, `--has KEY` |
 | Change a value only if it is unchanged | `bykit json de.json --expect Save=Sichern --set Save=Speichern`; many files: `--set-each PLAN --expect-each OLD` |

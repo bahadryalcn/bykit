@@ -1028,17 +1028,7 @@ fn run(
             if *conflicts {
                 return diff::conflicts(paths, file.as_deref());
             }
-            let text = diff::run(paths, file.as_deref(), *staged, base.as_deref())?;
-            // The last row is `untracked: N`; with `--base` the first names the merge base.
-            let changed = text
-                .lines()
-                .count()
-                .saturating_sub(1 + usize::from(base.is_some()));
-            let mut body = Body::text(text);
-            if file.is_none() {
-                body.summary = Some(format!("{changed} changed files"));
-            }
-            Ok(body)
+            diff::run(paths, file.as_deref(), *staged, base.as_deref())
         }
         Command::Json(JsonArgs { file, has, .. }) if !has.is_empty() => {
             data::has(file, has).map(Body::text)

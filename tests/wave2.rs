@@ -88,10 +88,10 @@ fn diff_status_counts_rename_untracked_staged_and_paths() {
     s.write("untracked.txt", "new\n");
     let text = s.output(&["diff"]);
     assert!(
-        text.contains("old name.txt -> new name.txt  R   +0 -0"),
+        text.contains("old name.txt -> new name.txt R +0 -0"),
         "{text}"
     );
-    assert!(text.contains("edit.txt   M  +2 -1"), "{text}");
+    assert!(text.contains("edit.txt +2 -1"), "{text}");
     assert!(text.contains("untracked: 1"));
     let staged = s.output(&["diff", "--staged"]);
     assert!(!staged.contains("edit.txt"));
@@ -113,7 +113,7 @@ fn diff_status_counts_rename_untracked_staged_and_paths() {
 }
 
 #[test]
-fn diff_counts_sum_index_and_tree_for_a_file_changed_in_both() {
+fn diff_counts_compare_head_with_the_working_tree() {
     let s = Sandbox::new();
     s.git(&["init", "-q"]);
     s.git(&["config", "user.email", "test@example.invalid"]);
@@ -123,14 +123,20 @@ fn diff_counts_sum_index_and_tree_for_a_file_changed_in_both() {
     s.git(&["commit", "-qm", "initial"]);
     s.write("both.txt", "a\nb\nc\n");
     s.git(&["add", "both.txt"]);
-    // the working tree removes the staged line again: HEAD diff is empty, the sum is +1 -1
-    s.write("both.txt", "a\nb\n");
+    s.write("both.txt", "a\nb\nc\nd\n");
     let text = s.output(&["diff"]);
-    assert!(text.contains("both.txt  MM  +1 -1"), "{text}");
+    assert_eq!(text, "both.txt +2 -0\nuntracked: 0\n");
+    // The working tree removes the staged line again: only the index differs from HEAD.
+    s.write("both.txt", "a\nb\n");
+    assert_eq!(s.output(&["diff"]), "untracked: 0\n");
+    assert_eq!(
+        s.output(&["diff", "--staged"]),
+        "both.txt +1 -0\nuntracked: 0\n"
+    );
 }
 
 #[test]
-fn diff_does_not_pair_a_staged_copy_with_an_unstaged_deletion_as_a_rename() {
+fn diff_pairs_a_staged_copy_and_a_deletion_in_the_working_tree_as_a_rename() {
     let s = Sandbox::new();
     s.git(&["init", "-q"]);
     s.git(&["config", "user.email", "test@example.invalid"]);
@@ -154,8 +160,10 @@ three
     s.git(&["add", "copy.txt"]);
     std::fs::remove_file(s.path().join("orig.txt")).unwrap();
     let text = s.output(&["diff"]);
-    assert!(text.contains("copy.txt  A   +3 -0"), "{text}");
-    assert!(text.contains("orig.txt   D  +0 -3"), "{text}");
+    // Against HEAD, that is a rename; the index alone has a new file.
+    assert_eq!(text, "orig.txt -> copy.txt R +0 -0\nuntracked: 0\n");
+    let staged = s.output(&["diff", "--staged"]);
+    assert_eq!(staged, "copy.txt A +3 -0\nuntracked: 0\n");
 }
 
 #[test]
@@ -165,7 +173,7 @@ fn diff_unborn_and_outside_repository() {
     s.git(&["init", "-q"]);
     s.write("new", "hello\n");
     s.git(&["add", "new"]);
-    assert!(s.output(&["diff", "--staged"]).contains("new  A  +1 -0"));
+    assert!(s.output(&["diff", "--staged"]).contains("new A +1 -0"));
 }
 
 #[test]

@@ -1,6 +1,8 @@
-//! `bykit diff` output, whole and exact. The binary built before the 0.3.0 speed work prints
-//! exactly the expected text, so a faster `diff` must too (the Unix-only names were not checked
-//! with it). To check another binary, set `BYKIT_DIFF_BIN` to its path.
+//! `bykit diff` output, whole and exact. The binary built before the 0.3.0 speed work printed
+//! the same files, states and counts (the Unix-only names were not checked with it), in the
+//! list format of that time: one row per file and Git's two-column status. The list compares
+//! HEAD with the working tree since 0.4.2, one letter per file, grouped by folder. To check
+//! another binary, set `BYKIT_DIFF_BIN` to its path.
 //!
 //! Every git and bykit call ignores the user's and the system's git config and all `GIT_*`
 //! variables. Object IDs (`index` lines) are left out: they depend on git's hash and settings.
@@ -162,23 +164,15 @@ fn unstaged_staged_deleted_binary_and_untracked() {
     repo.check(
         &[],
         &[
-            "added.txt  A   +3 -0",
-            "gone.txt   D  +0 -8",
-            "index.bin  M   +0 -0",
-            "index.txt  M   +1 -0",
-            "removed.txt  D   +0 -8",
-            "tree.bin   M  +0 -0",
-            "tree.txt   M  +2 -0",
+            "added.txt A +3 -0, gone.txt D +0 -8, index.bin +0 -0, index.txt +1 -0, removed.txt D +0 -8, tree.bin +0 -0",
+            "tree.txt +2 -0",
             "untracked: 3",
         ],
     );
     repo.check(
         &["--staged"],
         &[
-            "added.txt  A  +3 -0",
-            "index.bin  M  +0 -0",
-            "index.txt  M  +1 -0",
-            "removed.txt  D  +0 -8",
+            "added.txt A +3 -0, index.bin +0 -0, index.txt +1 -0, removed.txt D +0 -8",
             "untracked: 3",
         ],
     );
@@ -231,23 +225,23 @@ fn both_columns_and_renames() {
     repo.git(&["mv", "old name.txt", "new name.txt"]);
     repo.git(&["mv", "before.txt", "after.txt"]);
     repo.append("after.txt", "edited after the rename\n");
+    // Against HEAD, back.txt has no change: only --staged shows it. A rename has a line of
+    // its own, after the other files of its folder.
     repo.check(
         &[],
         &[
-            "back.txt  MM  +1 -1",
-            "before.txt -> after.txt  RM  +1 -0",
-            "both.txt  MM  +2 -0",
-            "old name.txt -> new name.txt  R   +0 -0",
+            "both.txt +2 -0",
+            "before.txt -> after.txt R +1 -0",
+            "old name.txt -> new name.txt R +0 -0",
             "untracked: 0",
         ],
     );
     repo.check(
         &["--staged"],
         &[
-            "back.txt  M  +1 -0",
-            "before.txt -> after.txt  R  +0 -0",
-            "both.txt  M  +1 -0",
-            "old name.txt -> new name.txt  R  +0 -0",
+            "back.txt +1 -0, both.txt +1 -0",
+            "before.txt -> after.txt R +0 -0",
+            "old name.txt -> new name.txt R +0 -0",
             "untracked: 0",
         ],
     );
@@ -264,18 +258,14 @@ fn paths_and_file() {
     repo.git(&["add", "sub/inner.txt"]);
     repo.write("sub/new.txt", "new\n");
     repo.write("new.txt", "new\n");
-    repo.check(&["sub"], &["sub/inner.txt  M   +1 -0", "untracked: 1"]);
+    repo.check(&["sub"], &["sub/ inner.txt +1 -0", "untracked: 1"]);
     repo.check(
         &["top.txt", "sub/inner.txt"],
-        &[
-            "sub/inner.txt  M   +1 -0",
-            "top.txt   M  +1 -1",
-            "untracked: 0",
-        ],
+        &["top.txt +1 -1", "sub/ inner.txt +1 -0", "untracked: 0"],
     );
     repo.check(
         &["*.txt", "--staged"],
-        &["sub/inner.txt  M  +1 -0", "untracked: 2"],
+        &["sub/ inner.txt +1 -0", "untracked: 2"],
     );
     repo.check(&["absent"], &["untracked: 0"]);
     repo.check(
@@ -327,19 +317,33 @@ fn unusual_names() {
         repo.append(name, "more\n");
     }
     repo.write("yeni klasör/ö.txt", "new\n");
-    let mut expected: Vec<String> = names.iter().map(|n| format!("{n}   M  +1 -0")).collect();
-    expected.sort();
+    // A name with a control character stands on a line of its own, quoted.
+    let mut plain: Vec<&str> = names
+        .iter()
+        .copied()
+        .filter(|n| !n.contains('\t'))
+        .collect();
+    plain.sort();
+    // A line holds up to 120 characters.
+    let mut expected: Vec<String> = Vec::new();
+    for name in plain {
+        let entry = format!("{name} +1 -0");
+        match expected.last_mut() {
+            Some(line) if line.chars().count() + 2 + entry.chars().count() <= 120 => {
+                line.push_str(", ");
+                line.push_str(&entry);
+            }
+            _ => expected.push(entry),
+        }
+    }
+    if cfg!(unix) {
+        expected.push("\"tab\\there.txt\" +1 -0".into());
+    }
     expected.push("untracked: 1".into());
     let expected: Vec<&str> = expected.iter().map(String::as_str).collect();
     repo.check(&[], &expected);
-    repo.check(
-        &["çğış-日本.txt"],
-        &["çğış-日本.txt   M  +1 -0", "untracked: 0"],
-    );
-    repo.check(
-        &["--", "-dash.txt"],
-        &["-dash.txt   M  +1 -0", "untracked: 0"],
-    );
+    repo.check(&["çğış-日本.txt"], &["çğış-日本.txt +1 -0", "untracked: 0"]);
+    repo.check(&["--", "-dash.txt"], &["-dash.txt +1 -0", "untracked: 0"]);
 }
 
 #[test]
@@ -350,8 +354,9 @@ fn no_commits_yet() {
     repo.git(&["add", "staged.txt"]);
     repo.append("staged.txt", "3\n");
     repo.write("new.txt", "new\n");
-    repo.check(&[], &["staged.txt  AM  +3 -0", "untracked: 1"]);
-    repo.check(&["--staged"], &["staged.txt  A  +2 -0", "untracked: 1"]);
+    // Before the first commit, the list compares the empty tree with the working tree.
+    repo.check(&[], &["staged.txt A +3 -0", "untracked: 1"]);
+    repo.check(&["--staged"], &["staged.txt A +2 -0", "untracked: 1"]);
 }
 
 #[test]
@@ -396,7 +401,7 @@ fn filtered() -> Repo {
     repo
 }
 
-const FILTERED: [&str; 2] = ["a.up   M  +1 -0", "untracked: 0"];
+const FILTERED: [&str; 2] = ["a.up +1 -0", "untracked: 0"];
 
 #[test]
 fn clean_filter() {

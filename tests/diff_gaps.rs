@@ -441,7 +441,7 @@ fn a_row_of_the_list_is_a_path() {
     let list = repo.show("", &[]);
     assert_eq!(
         list,
-        strings(&["old name.txt -> new name.txt  R   +0 -0", "untracked: 0"])
+        strings(&["old name.txt -> new name.txt R +0 -0", "untracked: 0"])
     );
     let row = "old name.txt -> new name.txt";
     let rename = repo.show("", &["--file", row]);
@@ -465,10 +465,7 @@ fn a_row_of_the_list_is_a_path() {
     repo.git(&["add", "-A"]);
     repo.git(&["commit", "-qm", "rename"]);
     let list = repo.show("", &["--base", "trunk"]);
-    assert_eq!(
-        list[1], "old name.txt -> new name.txt  R  +1 -0",
-        "{list:?}"
-    );
+    assert_eq!(list[1], "old name.txt -> new name.txt R +1 -0", "{list:?}");
     for dir in ["", "sub"] {
         let all = repo.show(dir, &["--base", "trunk", "--file", row]);
         assert_eq!(
@@ -614,9 +611,7 @@ fn base_with_staged_lists_the_index_against_the_merge_base() {
     let repo = diverged();
     let mut expected = vec![repo.base_line("trunk")];
     expected.extend(strings(&[
-        "a.txt  M  +2 -0",
-        "b.txt  M  +1 -0",
-        "c.txt  A  +3 -0",
+        "a.txt +2 -0, b.txt +1 -0, c.txt A +3 -0",
         "untracked: 1",
     ]));
     assert_eq!(repo.show("", &["--base", "trunk", "--staged"]), expected);
@@ -625,20 +620,17 @@ fn base_with_staged_lists_the_index_against_the_merge_base() {
     fs::remove_file(repo.path().join("side.txt")).unwrap();
     let mut expected = vec![repo.base_line("trunk")];
     expected.extend(strings(&[
-        "a.txt  M  +2 -0",
-        "b.txt  M  +1 -0",
-        "c.txt  A  +3 -0",
-        "keep.txt  D  +0 -8",
+        "a.txt +2 -0, b.txt +1 -0, c.txt A +3 -0, keep.txt D +0 -8",
         "untracked: 1",
     ]));
     assert_eq!(repo.show("", &["--base", "trunk", "--staged"]), expected);
     // Against the working tree, both deletions are there.
     let tree = repo.show("", &["--base", "trunk"]);
-    assert!(has(&tree, "keep.txt  D  +0 -8"), "{tree:?}");
-    assert!(has(&tree, "side.txt  D  +0 -8"), "{tree:?}");
+    assert!(tree[1].contains("keep.txt D +0 -8"), "{tree:?}");
+    assert!(tree[1].contains("side.txt D +0 -8"), "{tree:?}");
     // Paths filter the rows and the untracked count.
     let mut expected = vec![repo.base_line("trunk")];
-    expected.extend(strings(&["c.txt  A  +3 -0", "untracked: 0"]));
+    expected.extend(strings(&["c.txt A +3 -0", "untracked: 0"]));
     assert_eq!(
         repo.show("", &["--base", "trunk", "--staged", "c.txt"]),
         expected
@@ -650,7 +642,10 @@ fn base_with_staged_lists_the_index_against_the_merge_base() {
         .unwrap();
     assert_eq!(output.status.code(), Some(0), "{output:?}");
     let value: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
-    assert!(value["output"].as_str().unwrap().contains("keep.txt  D"));
+    assert!(value["output"]
+        .as_str()
+        .unwrap()
+        .contains("keep.txt D +0 -8"));
 }
 
 #[test]
@@ -704,14 +699,8 @@ fn base_with_staged_marks_conflicts() {
     assert!(!merge.status.success(), "{merge:?}");
     let all = repo.show("", &["--base", "side", "--staged"]);
     assert_eq!(all[0], repo.base_line("side"));
-    assert!(
-        all.iter().any(|line| line.starts_with("a.txt  U  +")),
-        "{all:?}"
-    );
-    assert!(
-        all.iter().any(|line| line.starts_with("both.txt  U  +")),
-        "{all:?}"
-    );
+    assert!(all[1].starts_with("a.txt U +"), "{all:?}");
+    assert!(all[1].contains(", both.txt U +"), "{all:?}");
     assert_eq!(all.last().unwrap(), "untracked: 0");
 }
 
@@ -848,9 +837,7 @@ fn a_search_for_a_commit_message_is_a_revision() {
     let repo = diverged();
     let mut expected = vec![repo.base_line(":/trunk work")];
     expected.extend(strings(&[
-        "a.txt  M  +3 -0",
-        "b.txt  M  +1 -0",
-        "c.txt  A  +3 -0",
+        "a.txt +3 -0, b.txt +1 -0, c.txt A +3 -0",
         "untracked: 1",
     ]));
     assert_eq!(repo.show("", &["--base", ":/trunk work"]), expected);
@@ -919,7 +906,7 @@ fn a_type_change_is_marked_t() {
     repo.git(&["commit", "-qm", "link"]);
     let all = repo.show("", &["--base", "trunk", "--staged"]);
     assert_eq!(all.len(), 3, "{all:?}");
-    assert!(all[1].starts_with("link.txt  T  +"), "{all:?}");
+    assert!(all[1].starts_with("link.txt T +"), "{all:?}");
     assert_eq!(all[2], "untracked: 0");
     let all = repo.show("", &["--base", "trunk", "--staged", "--file", "link.txt"]);
     assert!(has(&all, "deleted file mode 100644"), "{all:?}");
@@ -938,7 +925,7 @@ fn a_file_replaced_by_a_symbolic_link() {
     repo.commit("link");
     let all = repo.show("", &["--base", "trunk"]);
     assert_eq!(all.len(), 3, "{all:?}");
-    assert!(all[1].starts_with("link.txt  T  +"), "{all:?}");
+    assert!(all[1].starts_with("link.txt T +"), "{all:?}");
     let all = repo.show("", &["--base", "trunk", "--file", "link.txt"]);
     assert!(has(&all, "new file mode 120000"), "{all:?}");
 }
@@ -961,7 +948,7 @@ fn a_submodule_entry() {
         args.extend(staged.then_some("--staged"));
         let all = repo.show("", &args);
         assert_eq!(all.len(), 3, "{all:?}");
-        assert!(all[1].starts_with("sub  A  +"), "{all:?}");
+        assert!(all[1].starts_with("sub A +"), "{all:?}");
         assert_eq!(all[2], "untracked: 0");
         args.extend(["--file", "sub"]);
         let all = repo.show("", &args);

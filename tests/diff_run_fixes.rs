@@ -140,6 +140,27 @@ fn only(out: &str, name: &str) {
 const CHANGED: &str = "one changed line\n";
 const NOTE: &str = "note: a.txt was read from the current directory; a.txt at the repository root has changes (run there to see them)\n";
 
+/// The paths of the files of a list, as a reader puts them together: a line starts with its
+/// folder (`DIR/ `) unless its files are at the root, and each file is `NAME[ STATUS] +A -R`.
+fn paths(list: &str) -> Vec<String> {
+    let mut paths = Vec::new();
+    for line in list.lines().filter(|line| !line.starts_with("untracked: ")) {
+        let (dir, files) = match line.split_once("/ ") {
+            Some((dir, files)) => (format!("{dir}/"), files),
+            None => (String::new(), line),
+        };
+        for file in files.split(", ") {
+            let mut words: Vec<&str> = file.split(' ').collect();
+            words.truncate(words.len() - 2);
+            if words.len() > 1 && words[words.len() - 1].len() == 1 {
+                words.pop();
+            }
+            paths.push(format!("{dir}{}", words.join(" ")));
+        }
+    }
+    paths
+}
+
 #[test]
 fn every_listed_path_works_from_every_folder() {
     let names = [
@@ -161,14 +182,11 @@ fn every_listed_path_works_from_every_folder() {
     }
     repo.git(&["rm", "-q", "removed-top.txt", "sub/removed.txt"]);
     let list = repo.diff("", &[]);
-    let listed: Vec<&str> = list
-        .lines()
-        .filter_map(|row| row.split_once("  ").map(|(path, _)| path))
-        .collect();
+    let listed = paths(&list);
     assert_eq!(listed.len(), 7, "{list}");
     for dir in ["", "app", "sub", "sub/deep"] {
         assert_eq!(repo.diff(dir, &[]), list, "{dir}");
-        for &path in &listed {
+        for path in &listed {
             let out = repo.diff(dir, &["--file", path]);
             only(&out, path);
             assert_eq!(
@@ -180,6 +198,50 @@ fn every_listed_path_works_from_every_folder() {
         let staged = repo.diff(dir, &["--staged", "--file", "sub/removed.txt"]);
         only(&staged, "sub/removed.txt");
     }
+}
+
+#[test]
+fn the_list_marks_conflicts_and_counts_every_untracked_file() {
+    let repo = Repo::new(&["a.txt", "sub/b.txt"]);
+    repo.git(&["checkout", "-q", "-b", "side"]);
+    repo.write("a.txt", "side\n");
+    repo.git(&["commit", "-qam", "side"]);
+    repo.git(&["checkout", "-q", "-"]);
+    repo.write("a.txt", "main\n");
+    repo.git(&["commit", "-qam", "main"]);
+    let mut merge = Command::new("git");
+    repo.isolate(&mut merge);
+    let output = merge
+        .current_dir(repo.path())
+        .args(["merge", "-q", "side"])
+        .output()
+        .unwrap();
+    assert!(!output.status.success(), "{output:?}");
+    repo.write("new.txt", "new\n");
+    repo.write("sub/deep/new.txt", "new\n");
+    // Below the root, the untracked files of the whole repository count, also when git reads
+    // every pathspec literally.
+    for dir in ["", "sub", "sub/deep"] {
+        assert_eq!(
+            repo.diff(dir, &[]),
+            "a.txt U +4 -0\nuntracked: 2\n",
+            "{dir}"
+        );
+        let mut command = bykit(&repo.path().join(dir), repo.home.path());
+        repo.isolate(&mut command);
+        let output = command
+            .env("GIT_LITERAL_PATHSPECS", "1")
+            .arg("diff")
+            .output()
+            .unwrap();
+        assert_eq!(text(&output.stdout), "a.txt U +4 -0\nuntracked: 2\n");
+        assert_eq!(
+            repo.diff(dir, &["--staged"]),
+            "a.txt U +0 -0\nuntracked: 2\n"
+        );
+    }
+    // A path limits both.
+    assert_eq!(repo.diff("", &["sub"]), "untracked: 1\n");
 }
 
 #[test]

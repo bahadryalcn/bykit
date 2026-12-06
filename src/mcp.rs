@@ -319,9 +319,7 @@ impl Tool {
                 flag("schema"),
             )
             .map(Body::text),
-            "bykit_diff" => {
-                diff::run(&paths(), path("file"), flag("staged"), string("base")).map(Body::text)
-            }
+            "bykit_diff" => diff::run(&paths(), path("file"), flag("staged"), string("base")),
             "bykit_log" => process::log_evidence(&paths(), string("match"), false),
             _ => unreachable!("tool must come from TOOLS"),
         }

@@ -205,27 +205,18 @@ fn diverged_branch_with_every_kind_of_change() {
     // Nothing of trunk's side.txt and trunk_only.txt, and new.txt is only counted.
     let mut expected = vec![repo.base_line("trunk")];
     expected.extend(strings(&[
-        "a.txt  M  +3 -0",
-        "b.txt  M  +1 -0",
-        "c.txt  A  +3 -0",
+        "a.txt +3 -0, b.txt +1 -0, c.txt A +3 -0",
         "untracked: 1",
     ]));
     repo.check(&["--base", "trunk"], &expected);
     // The base is the merge base, not trunk's tip.
     let trunk = repo.out(&["rev-parse", "trunk"]);
     assert!(!expected[0].contains(&trunk[..8]), "{}", expected[0]);
-    // Without --base the output is the old one: no base line, and HEAD is the base.
-    repo.check(
-        &[],
-        &strings(&["a.txt   M  +1 -0", "b.txt  M   +1 -0", "untracked: 1"]),
-    );
+    // Without --base, HEAD is the base and there is no base line.
+    repo.check(&[], &strings(&["a.txt +1 -0, b.txt +1 -0", "untracked: 1"]));
     // With HEAD as the base, only the staged, unstaged and untracked changes are left.
     let mut expected = vec![repo.base_line("HEAD")];
-    expected.extend(strings(&[
-        "a.txt  M  +1 -0",
-        "b.txt  M  +1 -0",
-        "untracked: 1",
-    ]));
+    expected.extend(strings(&["a.txt +1 -0, b.txt +1 -0", "untracked: 1"]));
     repo.check(&["--base", "HEAD"], &expected);
 }
 
@@ -233,11 +224,7 @@ fn diverged_branch_with_every_kind_of_change() {
 fn paths_limit_the_rows_and_the_untracked_count() {
     let repo = diverged();
     let mut expected = vec![repo.base_line("trunk")];
-    expected.extend(strings(&[
-        "a.txt  M  +3 -0",
-        "c.txt  A  +3 -0",
-        "untracked: 0",
-    ]));
+    expected.extend(strings(&["a.txt +3 -0, c.txt A +3 -0", "untracked: 0"]));
     repo.check(&["--base", "trunk", "a.txt", "c.txt"], &expected);
     repo.check(&["a.txt", "--base", "trunk", "c.txt"], &expected);
 }
@@ -248,9 +235,7 @@ fn an_annotated_tag_is_a_revision() {
     repo.git(&["tag", "-a", "-m", "release", "v1", "trunk"]);
     let mut expected = vec![repo.base_line("v1")];
     expected.extend(strings(&[
-        "a.txt  M  +3 -0",
-        "b.txt  M  +1 -0",
-        "c.txt  A  +3 -0",
+        "a.txt +3 -0, b.txt +1 -0, c.txt A +3 -0",
         "untracked: 1",
     ]));
     repo.check(&["--base", "v1"], &expected);
@@ -259,9 +244,7 @@ fn an_annotated_tag_is_a_revision() {
     for rev in [id.as_str(), "trunk~0", "trunk^{commit}"] {
         let mut expected = vec![repo.base_line(rev)];
         expected.extend(strings(&[
-            "a.txt  M  +3 -0",
-            "b.txt  M  +1 -0",
-            "c.txt  A  +3 -0",
+            "a.txt +3 -0, b.txt +1 -0, c.txt A +3 -0",
             "untracked: 1",
         ]));
         repo.check(&["--base", rev], &expected);
@@ -279,7 +262,7 @@ fn renames_are_listed_with_their_old_name() {
     repo.append("new.txt", "extra\n");
     repo.commit("rename and edit");
     let mut expected = vec![repo.base_line("trunk")];
-    expected.extend(strings(&["old.txt -> new.txt  R  +1 -0", "untracked: 0"]));
+    expected.extend(strings(&["old.txt -> new.txt R +1 -0", "untracked: 0"]));
     repo.check(&["--base", "trunk"], &expected);
 }
 
@@ -302,7 +285,7 @@ fn with_deletions() -> Repo {
 fn a_file_deleted_on_the_branch() {
     let repo = with_deletions();
     let mut expected = vec![repo.base_line("trunk")];
-    expected.extend(strings(&["gone.txt  D  +0 -8", "untracked: 0"]));
+    expected.extend(strings(&["gone.txt D +0 -8", "untracked: 0"]));
     repo.check(&["--base", "trunk"], &expected);
     let mut expected = strings(&[
         "diff --git a/gone.txt b/gone.txt",
@@ -454,10 +437,8 @@ fn file_from_a_subdirectory() {
     // The list names every file from the root, wherever it is run.
     let mut expected = vec![repo.base_line("trunk")];
     expected.extend(strings(&[
-        "sub/inner.txt  M  +1 -1",
-        "sub/x.txt  M  +1 -1",
-        "top.txt  M  +1 -1",
-        "x.txt  M  +1 -0",
+        "top.txt +1 -1, x.txt +1 -0",
+        "sub/ inner.txt +1 -1, x.txt +1 -1",
         "untracked: 0",
     ]));
     repo.check_in("sub", &["--base", "trunk"], &expected);
@@ -474,7 +455,7 @@ fn line_ends_that_git_converts_are_no_change() {
     repo.write("crlf.txt", "one\r\ntwo\r\nthree\r\n");
     repo.commit("one more line");
     let mut expected = vec![repo.base_line("trunk")];
-    expected.extend(strings(&["crlf.txt  M  +1 -0", "untracked: 0"]));
+    expected.extend(strings(&["crlf.txt +1 -0", "untracked: 0"]));
     repo.check(&["--base", "trunk"], &expected);
     repo.check(
         &["--base", "trunk", "--file", "crlf.txt"],
@@ -514,7 +495,7 @@ fn json_has_the_same_text_as_the_plain_output() {
     let value: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(
         value["output"].as_str().unwrap(),
-        "a.txt   M  +1 -0\nb.txt  M   +1 -0\nuntracked: 1"
+        "a.txt +1 -0, b.txt +1 -0\nuntracked: 1"
     );
     // A file diff in JSON is the text of the diff.
     let output = repo
@@ -719,15 +700,15 @@ fn conflicts_are_marked() {
         lines(&output, &[])
     };
     let all = rows(&repo);
-    assert_eq!(all.len(), 4, "{all:?}");
-    assert!(all[1].starts_with("a.txt  U  +"), "{all:?}");
-    assert!(all[2].starts_with("both.txt  U  +"), "{all:?}");
-    assert_eq!(all[3], "untracked: 0");
+    assert_eq!(all.len(), 3, "{all:?}");
+    assert!(all[1].starts_with("a.txt U +"), "{all:?}");
+    assert!(all[1].contains(", both.txt U +"), "{all:?}");
+    assert_eq!(all[2], "untracked: 0");
     // The same text as in the merge base is still a conflict.
     repo.write("a.txt", body("a"));
     let all = rows(&repo);
-    assert_eq!(all.len(), 4, "{all:?}");
-    assert_eq!(all[1], "a.txt  U  +0 -0");
+    assert_eq!(all.len(), 3, "{all:?}");
+    assert!(all[1].starts_with("a.txt U +0 -0, both.txt U +"), "{all:?}");
 }
 
 #[test]
@@ -776,9 +757,7 @@ fn base_and_staged_compare_the_merge_base_with_the_index() {
     // The unstaged line of a.txt is not in the index.
     let mut expected = vec![repo.base_line("trunk")];
     expected.extend(strings(&[
-        "a.txt  M  +2 -0",
-        "b.txt  M  +1 -0",
-        "c.txt  A  +3 -0",
+        "a.txt +2 -0, b.txt +1 -0, c.txt A +3 -0",
         "untracked: 1",
     ]));
     repo.check(&["--base", "trunk", "--staged"], &expected);
@@ -793,16 +772,10 @@ fn base_and_staged_compare_the_merge_base_with_the_index() {
 }
 
 #[test]
-fn without_base_the_output_is_the_old_one() {
+fn without_base_head_is_the_base() {
     let repo = diverged();
-    repo.check(
-        &[],
-        &strings(&["a.txt   M  +1 -0", "b.txt  M   +1 -0", "untracked: 1"]),
-    );
-    repo.check(
-        &["--staged"],
-        &strings(&["b.txt  M  +1 -0", "untracked: 1"]),
-    );
+    repo.check(&[], &strings(&["a.txt +1 -0, b.txt +1 -0", "untracked: 1"]));
+    repo.check(&["--staged"], &strings(&["b.txt +1 -0", "untracked: 1"]));
     // b.txt has only staged changes: the file diff shows them, as with --staged.
     let output = repo.command("", &["--file", "b.txt"]).output().unwrap();
     let all = lines(&output, &[]);
@@ -819,6 +792,6 @@ fn without_base_the_output_is_the_old_one() {
     repo.check_in(
         "sub",
         &[],
-        &strings(&["a.txt   M  +1 -0", "b.txt  M   +1 -0", "untracked: 1"]),
+        &strings(&["a.txt +1 -0, b.txt +1 -0", "untracked: 1"]),
     );
 }

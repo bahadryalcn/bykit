@@ -396,15 +396,12 @@ fn diff_double_and_triple_dot_compare_the_right_trees() {
 
     assert_eq!(
         repo.ok(&["diff", "main..HEAD"]),
-        ["main only.txt  D  +0 -1", "src/shared.txt  M  +1 -0"],
+        ["main only.txt D +0 -1", "src/ shared.txt +1 -0"],
     );
-    assert_eq!(
-        repo.ok(&["diff", "main...HEAD"]),
-        ["src/shared.txt  M  +1 -0"]
-    );
+    assert_eq!(repo.ok(&["diff", "main...HEAD"]), ["src/ shared.txt +1 -0"]);
     assert_eq!(
         repo.ok(&["diff", "main..HEAD", "src"]),
-        ["src/shared.txt  M  +1 -0"]
+        ["src/ shared.txt +1 -0"]
     );
     let patch = repo.ok_in("src", &["diff", "main..HEAD", "--file", "shared.txt"]);
     assert_eq!(patch[0], "diff --git a/src/shared.txt b/src/shared.txt");

@@ -614,15 +614,6 @@ fn file_diff(file: &Path, staged: bool, base: Option<&Base>) -> Result<String> {
     )))
 }
 
-fn status_command() -> Vec<String> {
-    vec![
-        "status".into(),
-        "--porcelain=v1".into(),
-        "-z".into(),
-        "--untracked-files=all".into(),
-    ]
-}
-
 /// `rev` as text for a message: a revision name has no line breaks or other control characters
 /// in it, but this one comes from the command line.
 fn shown(rev: &str) -> String {
@@ -783,55 +774,82 @@ fn merge_base(rev: &str) -> Result<Base> {
     })
 }
 
-/// The number of untracked files and the paths with conflicts in
-/// `git status --porcelain=v1 -z` output.
-fn untracked_and_conflicts(status: &str) -> (usize, BTreeSet<&str>) {
-    let mut records = status.split('\0');
+/// What a list adds to the diff, in one `git ls-files`: `? PATH` for each untracked file, as
+/// `git status --untracked-files=all` counts them, and `M MODE ID STAGE TAB PATH` for each stage
+/// of a conflict, named from the root. It walks the folders as the status does, but it does not
+/// check the tracked files again, which the diff already does.
+fn others(paths: &[PathBuf]) -> Result<String> {
+    let args = [
+        "ls-files",
+        "-t",
+        "-z",
+        "--others",
+        "--unmerged",
+        "--exclude-standard",
+        "--full-name",
+    ];
+    if paths.is_empty() {
+        // Without a path, ls-files stays below the current directory; the diff does not.
+        git_specs(&args, &[":/"])
+    } else {
+        git(args.into_iter().map(String::from).collect(), paths)
+    }
+}
+
+/// The number of untracked files and the paths with conflicts in `others` output.
+fn untracked_and_conflicts(others: &str) -> (usize, BTreeSet<&str>) {
     let mut untracked = 0;
     let mut conflicts: BTreeSet<&str> = BTreeSet::new();
-    while let Some(record) = records.next().filter(|s| !s.is_empty()) {
-        let state = record.get(..2).unwrap_or("");
-        if state == "??" {
+    for record in others.split('\0') {
+        if record.starts_with("? ") {
             untracked += 1;
-        } else if state.contains('U') || matches!(state, "AA" | "DD") {
-            conflicts.extend(record.get(3..));
-        } else if state.contains(['R', 'C']) {
-            records.next();
+        } else if let Some((_, path)) = record.strip_prefix("M ").and_then(|r| r.split_once('\t')) {
+            conflicts.insert(path);
         }
     }
     (untracked, conflicts)
 }
 
 /// The list for `--base`: what changed from the merge base of `rev` and HEAD to the working
-/// tree (to the index with `staged`), one row per file with Git's one-letter status, as
-/// `--staged` prints it. A line first names the merge base. Git runs for the status and the
-/// changes at the same time.
-fn base_list(paths: &[PathBuf], rev: &str, staged: bool) -> Result<String> {
+/// tree (to the index with `staged`), as the list without `--base` prints it, after a line that
+/// names the merge base. Git runs for the untracked files and the changes at the same time.
+fn base_list(paths: &[PathBuf], rev: &str, staged: bool) -> Result<Body> {
     check_rev(rev)?;
-    let (status, changes) = std::thread::scope(|s| {
-        let status = s.spawn(|| git(status_command(), paths));
+    let (others, changes) = std::thread::scope(|s| {
+        let others = s.spawn(|| others(paths));
         let changes = merge_base(rev).and_then(|base| {
-            let args = summary_args(staged, &base.id);
+            let args = summary_args(staged, Some(&base.id));
             Ok((git(args, paths)?, base))
         });
-        (status.join().expect("git thread panicked"), changes)
+        (others.join().expect("git thread panicked"), changes)
     });
     let (changes, base) = changes?;
-    let status = status?;
-    let (untracked, conflicts) = untracked_and_conflicts(&status);
-    let mut rows = summary_rows(&changes, &conflicts);
-    rows.insert(0, format!("base: {}", base.describe()));
-    rows.push(format!("untracked: {untracked}"));
-    Ok(rows.join("\n"))
+    Ok(summary(&changes, &others?, Some(&base)))
 }
 
-fn summary_args(staged: bool, rev: &str) -> Vec<String> {
+/// `rev` is what the diff compares with; without it, the index is compared with HEAD.
+fn summary_args(staged: bool, rev: Option<&str>) -> Vec<String> {
     let mut args = patch_args(staged, None);
-    args.extend(["--raw", "--numstat", "-z", rev]);
+    args.extend(["--raw", "--numstat", "-z"]);
+    args.extend(rev);
     args.into_iter().map(String::from).collect()
 }
 
-fn summary_rows(changes: &str, conflicts: &BTreeSet<&str>) -> Vec<String> {
+/// A changed file of a list.
+#[derive(PartialEq)]
+struct Change<'a> {
+    /// Git's one-letter status.
+    state: char,
+    /// The old name of a rename.
+    old: Option<&'a str>,
+    path: &'a str,
+    add: usize,
+    remove: usize,
+}
+
+/// The changed files in `git diff --raw --numstat -z` output, by folder and name. A path in
+/// `conflicts` gets the status `U`.
+fn changes<'a>(changes: &'a str, conflicts: &BTreeSet<&'a str>) -> Vec<Change<'a>> {
     // `--raw` records come first: `:modes ids STATUS`, a NUL, the path (an old and a new one
     // for a rename), a NUL. Then the `--numstat` records: `add TAB remove TAB path`, or with
     // an empty path, the old and the new one in the next two fields.
@@ -862,29 +880,137 @@ fn summary_rows(changes: &str, conflicts: &BTreeSet<&str>) -> Vec<String> {
             entry.1 += remove;
         }
     }
-    // The diff against a commit does not show conflicts, and it leaves out a file that is
-    // the same as in that commit.
+    // A diff against a commit does not show conflicts, and it leaves out a file that is the
+    // same as in that commit.
     let missing: Vec<(char, Option<&str>, &str)> = conflicts
         .iter()
         .filter(|path| !listed.iter().any(|(_, _, listed)| listed == *path))
         .map(|path| ('U', None, *path))
         .collect();
     listed.extend(missing);
-    let mut rows: Vec<String> = listed
+    let mut changes: Vec<Change> = listed
         .into_iter()
         .map(|(state, old, path)| {
-            let state = if conflicts.contains(path) { 'U' } else { state };
             let (add, remove) = counts.get(path).copied().unwrap_or_default();
-            let name = old
-                .map(|old| format!("{old} -> {path}"))
-                .unwrap_or_else(|| path.into());
-            format!("{name}  {state}  +{add} -{remove}")
+            Change {
+                state: if conflicts.contains(path) { 'U' } else { state },
+                old,
+                path,
+                add,
+                remove,
+            }
         })
         .collect();
-    rows.sort();
+    // By folder first, so that each folder is one group.
+    changes.sort_by_key(|c| (folder(c.path), c.path, c.old, c.state));
     // Against the index, git may name a conflicted path once for each of its stages.
-    rows.dedup();
-    rows
+    changes.dedup();
+    changes
+}
+
+/// The folder of a path from the root, empty for a file at the root.
+fn folder(path: &str) -> &str {
+    path.rsplit_once('/').map_or("", |(folder, _)| folder)
+}
+
+/// Whether `path` can stand in a list as it is: a control character, a `, ` or a ` -> ` in it,
+/// a `/ ` that would seem to end its folder, or a last word that looks like a status letter
+/// (`Plan B`), would make the list ambiguous.
+fn plain(path: &str) -> bool {
+    let letter = path
+        .rsplit_once(' ')
+        .is_some_and(|(_, last)| last.len() == 1 && last.bytes().all(|b| b.is_ascii_uppercase()));
+    !letter
+        && !path.chars().any(char::is_control)
+        && ![", ", " -> ", "/ "].iter().any(|s| path.contains(s))
+}
+
+/// `path`, quoted if it is not `plain`.
+fn shown_path(path: &str) -> String {
+    if plain(path) {
+        path.to_owned()
+    } else {
+        format!("{path:?}")
+    }
+}
+
+/// A line of a list holds no more characters than this, unless one file needs more, so that
+/// pages, which end between lines, seldom split a folder.
+const LINE: usize = 120;
+
+/// The lines of a list. Files are grouped by folder, which starts the line once for all of
+/// them: `src/app/ main.rs +2 -1, new.rs A +3 -0`. Files at the root have no folder, and a
+/// rename or a path that is not `plain` has a line of its own with whole paths. `M`, the
+/// most common status, is left out.
+fn list_lines(changes: &[Change]) -> Vec<String> {
+    let counts = |change: &Change| {
+        let state = match change.state {
+            'M' => String::new(),
+            state => format!(" {state}"),
+        };
+        format!("{state} +{} -{}", change.add, change.remove)
+    };
+    let mut lines = Vec::new();
+    let mut rest = changes;
+    while let Some(first) = rest.first() {
+        let dir = folder(first.path);
+        let size = rest.iter().take_while(|c| folder(c.path) == dir).count();
+        let (group, after) = rest.split_at(size);
+        rest = after;
+        let head = if dir.is_empty() {
+            String::new()
+        } else {
+            format!("{dir}/ ")
+        };
+        let skip = if dir.is_empty() { 0 } else { dir.len() + 1 };
+        let mut line = head.clone();
+        let mut alone = Vec::new();
+        for change in group {
+            if change.old.is_some() || !plain(change.path) {
+                let old = change.old.map(|old| format!("{} -> ", shown_path(old)));
+                let path = shown_path(change.path);
+                alone.push(format!(
+                    "{}{path}{}",
+                    old.unwrap_or_default(),
+                    counts(change)
+                ));
+                continue;
+            }
+            let name = &change.path[skip..];
+            let entry = format!("{name}{}", counts(change));
+            if line.len() > head.len() {
+                if line.chars().count() + 2 + entry.chars().count() > LINE {
+                    lines.push(std::mem::replace(&mut line, head.clone()));
+                } else {
+                    line.push_str(", ");
+                }
+            }
+            line.push_str(&entry);
+        }
+        if line.len() > head.len() {
+            lines.push(line);
+        }
+        lines.extend(alone);
+    }
+    lines
+}
+
+/// The list of `changes` (`git diff --raw --numstat -z`) with what `others` adds: the files,
+/// after a line for the merge base of `--base`, and a last line with the untracked count.
+fn summary(changes: &str, others: &str, base: Option<&Base>) -> Body {
+    let (untracked, conflicts) = untracked_and_conflicts(others);
+    let changes = self::changes(changes, &conflicts);
+    let mut lines: Vec<String> = base
+        .map(|base| format!("base: {}", base.describe()))
+        .into_iter()
+        .collect();
+    lines.extend(list_lines(&changes));
+    lines.push(format!("untracked: {untracked}"));
+    Body {
+        text: lines.join("\n"),
+        summary: Some(format!("{} changed files", changes.len())),
+        ..Default::default()
+    }
 }
 
 /// Keep the existing positional path filters. Only the first argument can name a range.
@@ -923,9 +1049,10 @@ pub fn range(range: &str, paths: &[PathBuf], file: Option<&Path>) -> Result<Body
             text
         }));
     }
-    let changes = git(summary_args(false, range), paths)?;
-    let rows = summary_rows(&changes, &BTreeSet::new());
-    Ok(list_body(rows, "changed files", NO_CHANGES))
+    let text = git(summary_args(false, Some(range)), paths)?;
+    let changes = changes(&text, &BTreeSet::new());
+    let lines = list_lines(&changes);
+    Ok(list_body(lines, changes.len(), "changed files", NO_CHANGES))
 }
 
 pub fn conflicts(paths: &[PathBuf], file: Option<&Path>) -> Result<Body> {
@@ -942,11 +1069,11 @@ pub fn conflicts(paths: &[PathBuf], file: Option<&Path>) -> Result<Body> {
         git(args.into_iter().map(String::from).collect(), paths)?
     };
     if names.is_empty() {
-        return Ok(list_body(Vec::new(), "conflicted files", "no conflicts"));
+        return Ok(list_body(Vec::new(), 0, "conflicted files", "no conflicts"));
     }
     let root = git_plain(&["rev-parse", "--show-toplevel"])?;
     let root = Path::new(root.trim_end_matches(['\r', '\n']));
-    let rows = names
+    let rows: Vec<String> = names
         .split_terminator('\0')
         .map(|name| {
             let path = root.join(name);
@@ -972,11 +1099,12 @@ pub fn conflicts(paths: &[PathBuf], file: Option<&Path>) -> Result<Body> {
             format!("{name}  U  {locations}")
         })
         .collect();
-    Ok(list_body(rows, "conflicted files", "no conflicts"))
+    let count = rows.len();
+    Ok(list_body(rows, count, "conflicted files", "no conflicts"))
 }
 
-fn list_body(rows: Vec<String>, label: &str, empty: &str) -> Body {
-    let count = rows.len();
+/// `count` files in `rows`, which can hold several on a line.
+fn list_body(rows: Vec<String>, count: usize, label: &str, empty: &str) -> Body {
     let text = if rows.is_empty() {
         empty.into()
     } else {
@@ -1027,131 +1155,165 @@ fn marker_ranges(text: &str) -> Vec<(usize, usize)> {
     ranges
 }
 
+/// The empty tree, which the list compares with before the first commit, if that is why HEAD
+/// cannot be read. Its ID depends on the object format of the repository.
+fn unborn_tree() -> Option<String> {
+    let head = git_plain(&["rev-parse", "--verify", "--quiet", "HEAD"]);
+    if head.is_ok() || git_plain(&["rev-parse", "--git-dir"]).is_err() {
+        return None;
+    }
+    // The standard input is empty.
+    let id = git_plain(&["hash-object", "-t", "tree", "--stdin"]).ok()?;
+    Some(id.trim().to_owned())
+}
+
+/// The list without `--base`: what changed from HEAD to the working tree, or with `staged` to
+/// the index, in two Git processes at the same time, one diff for the changes and their counts
+/// and one `ls-files` for the untracked files and the conflicts.
+fn list(paths: &[PathBuf], staged: bool) -> Result<Body> {
+    let rev = (!staged).then_some("HEAD");
+    let (others, changes) = std::thread::scope(|s| {
+        let others = s.spawn(|| others(paths));
+        let changes = git(summary_args(staged, rev), paths);
+        (others.join().expect("git thread panicked"), changes)
+    });
+    // Outside a repository, `git diff` would speak of `--no-index`; ls-files says what is wrong.
+    let others = others?;
+    let changes = match changes {
+        Ok(changes) => changes,
+        Err(error) => match unborn_tree().filter(|_| !staged) {
+            Some(empty) => git(summary_args(false, Some(&empty)), paths)?,
+            None => return Err(error),
+        },
+    };
+    Ok(summary(&changes, &others, None))
+}
+
 /// `base` is the REV of `--base`: what changed since its merge base with HEAD, up to the
-/// working tree, or up to the index with `staged`.
+/// working tree, or up to the index with `staged`. A list has the summary `N changed files`.
 pub fn run(
     paths: &[PathBuf],
     file: Option<&Path>,
     staged: bool,
     base: Option<&str>,
-) -> Result<String> {
+) -> Result<Body> {
     if let Some(rev) = base {
         let Some(file) = file else {
             return base_list(paths, rev, staged);
         };
         let base = merge_base(rev)?;
-        return file_diff(file, staged, Some(&base));
+        return file_diff(file, staged, Some(&base)).map(Body::text);
     }
-    if let Some(file) = file {
-        return file_diff(file, staged, None);
+    match file {
+        Some(file) => file_diff(file, staged, None).map(Body::text),
+        None => list(paths, staged),
     }
-    let status_args: Vec<String> = status_command();
-    let numstat_args = |base: Option<&str>, renames: bool| {
-        let mut args: Vec<String> = vec![
-            "diff".into(),
-            "--no-ext-diff".into(),
-            "--no-textconv".into(),
-            "--numstat".into(),
-            "--no-relative".into(),
-            "-z".into(),
-            if renames {
-                "--find-renames".into()
-            } else {
-                "--no-renames".into()
-            },
-        ];
-        args.extend(base.map(String::from));
-        args
-    };
-    // Status and one numstat run concurrently. Unstaged mode asks for the whole change
-    // against HEAD without rename detection; that equals "index + working tree" counts unless
-    // a file changed in both columns or the status has a rename/copy (a staged addition could
-    // pair with an unstaged deletion), which is detected and re-counted the exact way.
-    let (status, numbers) = std::thread::scope(|s| {
-        let status = s.spawn(|| git(status_args, paths));
-        let base = if staged { "--cached" } else { "HEAD" };
-        let numbers = s.spawn(|| git(numstat_args(Some(base), staged), paths));
-        (
-            status.join().expect("git thread panicked"),
-            numbers.join().expect("git thread panicked"),
-        )
-    });
-    let status = status?;
-    let mut counts: BTreeMap<String, (usize, usize)> = BTreeMap::new();
-    let mut add_counts = |numbers: &str| {
-        let mut records = numbers.split('\0');
-        while let Some(record) = records.next().filter(|s| !s.is_empty()) {
-            let mut parts = record.splitn(3, '\t');
-            let add = parts.next().unwrap_or("0").parse::<usize>().unwrap_or(0);
-            let remove = parts.next().unwrap_or("0").parse::<usize>().unwrap_or(0);
-            let mut path = parts.next().unwrap_or("");
-            if path.is_empty() {
-                records.next();
-                path = records.next().unwrap_or("");
-            }
-            let entry = counts.entry(path.into()).or_default();
-            entry.0 += add;
-            entry.1 += remove;
-        }
-    };
-    if staged {
-        add_counts(&numbers?);
-    } else {
-        let mixed = status.split('\0').any(|record| {
-            let state = record.as_bytes().get(..2).unwrap_or(b"  ");
-            state != b"??"
-                && ((state[0] != b' ' && state[1] != b' ')
-                    || state.iter().any(|c| matches!(c, b'R' | b'C')))
-        });
-        match numbers {
-            Ok(numbers) if !mixed => add_counts(&numbers),
-            // A file changed in both columns, or no HEAD yet: count index and tree separately.
-            _ => {
-                let (unstaged, cached) = std::thread::scope(|s| {
-                    let unstaged = s.spawn(|| git(numstat_args(None, true), paths));
-                    let cached = s.spawn(|| git(numstat_args(Some("--cached"), true), paths));
-                    (
-                        unstaged.join().expect("git thread panicked"),
-                        cached.join().expect("git thread panicked"),
-                    )
-                });
-                add_counts(&unstaged?);
-                add_counts(&cached?);
-            }
-        }
-    }
-    let mut rows = Vec::new();
-    let mut untracked = 0;
-    let mut records = status.split('\0');
-    while let Some(record) = records.next().filter(|s| !s.is_empty()) {
-        let Some(path) = record.get(3..) else {
-            continue;
-        };
-        let state = &record[..2];
-        let renamed = state.contains(['R', 'C']);
-        let old = if renamed { records.next() } else { None };
-        if state == "??" {
-            untracked += 1;
-            continue;
-        }
-        if staged && state.starts_with(' ') {
-            continue;
-        }
-        let (add, remove) = counts.get(path).copied().unwrap_or_default();
-        let name = old
-            .map(|old| format!("{old} -> {path}"))
-            .unwrap_or_else(|| path.into());
-        let state = if staged { &state[..1] } else { state };
-        rows.push(format!("{name}  {state}  +{add} -{remove}"));
-    }
-    rows.sort();
-    rows.push(format!("untracked: {untracked}"));
-    Ok(rows.join("\n"))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `git diff --raw --numstat -z` output for `(status, path, add, remove)`.
+    fn raw(files: &[(&str, &str, usize, usize)]) -> String {
+        let mut text = String::new();
+        for (state, path, _, _) in files {
+            text.push_str(&format!(":100644 100644 1111111 0000000 {state}\0{path}\0"));
+        }
+        for (_, path, add, remove) in files {
+            text.push_str(&format!("{add}\t{remove}\t{path}\0"));
+        }
+        text
+    }
+
+    fn listed(files: &[(&str, &str, usize, usize)]) -> Vec<String> {
+        list_lines(&changes(&raw(files), &BTreeSet::new()))
+    }
+
+    #[test]
+    fn a_list_names_each_folder_once() {
+        let files = [
+            ("M", "src/app/main.rs", 2, 1),
+            ("M", "README.md", 1, 1),
+            ("A", "src/app/new.rs", 3, 0),
+            ("M", "src/lib.rs", 4, 0),
+            ("D", "src/app/old/gone.rs", 0, 9),
+            ("M", "Cargo.toml", 1, 0),
+        ];
+        // The root comes first, a folder's files sort by name, and `M` is left out.
+        assert_eq!(
+            listed(&files),
+            [
+                "Cargo.toml +1 -0, README.md +1 -1",
+                "src/ lib.rs +4 -0",
+                "src/app/ main.rs +2 -1, new.rs A +3 -0",
+                "src/app/old/ gone.rs D +0 -9",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_long_folder_takes_several_lines() {
+        let names: Vec<String> = (10..40).map(|n| format!("src/app/file{n}.rs")).collect();
+        let files: Vec<_> = names.iter().map(|n| ("M", n.as_str(), 1, 0)).collect();
+        let lines = listed(&files);
+        assert!(lines.len() > 1, "{lines:?}");
+        for line in &lines {
+            assert!(line.starts_with("src/app/ file"), "{line}");
+            assert!(line.chars().count() <= LINE, "{line}");
+        }
+        let joined = lines
+            .iter()
+            .map(|line| &line["src/app/ ".len()..])
+            .collect::<Vec<_>>()
+            .join(", ");
+        let all: Vec<String> = (10..40).map(|n| format!("file{n}.rs +1 -0")).collect();
+        assert_eq!(joined, all.join(", "));
+        // A file longer than a line still has one.
+        let long = format!("{}.rs", "x".repeat(LINE));
+        assert_eq!(listed(&[("M", &long, 1, 0)]), [format!("{long} +1 -0")]);
+    }
+
+    #[test]
+    fn renames_and_unusual_names_have_lines_of_their_own() {
+        let mut text = String::from(":100644 100644 1111111 2222222 R090\0a/old.rs\0b/new.rs\0");
+        text.push_str(&raw(&[
+            ("M", "b/plain.rs", 1, 0),
+            ("M", "b/one, two.rs", 1, 0),
+            ("M", "b/Plan B", 1, 0),
+            ("M", "b/tab\there", 1, 0),
+        ]));
+        text.push_str("2\t1\t\0a/old.rs\0b/new.rs\0");
+        assert_eq!(
+            list_lines(&changes(&text, &BTreeSet::new())),
+            [
+                "b/ plain.rs +1 -0",
+                "\"b/Plan B\" +1 -0",
+                "a/old.rs -> b/new.rs R +2 -1",
+                "\"b/one, two.rs\" +1 -0",
+                "\"b/tab\\there\" +1 -0",
+            ]
+        );
+    }
+
+    #[test]
+    fn conflicts_come_from_ls_files() {
+        let others = "? new.txt\0? sub/new.txt\0M 100644 1111111 1\tboth.txt\0\
+                      M 100644 2222222 2\tboth.txt\0M 100644 3333333 3\tsub/gone.txt\0";
+        let (untracked, conflicts) = untracked_and_conflicts(others);
+        assert_eq!(untracked, 2);
+        assert_eq!(
+            conflicts.into_iter().collect::<Vec<_>>(),
+            ["both.txt", "sub/gone.txt"]
+        );
+        // A conflict is `U`, also one that the diff does not show, and is listed once.
+        let text = raw(&[("U", "both.txt", 0, 0), ("M", "both.txt", 3, 1)]);
+        let conflicts = BTreeSet::from(["both.txt", "sub/gone.txt"]);
+        assert_eq!(
+            list_lines(&changes(&text, &conflicts)),
+            ["both.txt U +3 -1", "sub/ gone.txt U +0 -0"]
+        );
+    }
 
     #[test]
     fn a_new_file_is_told_without_its_name() {

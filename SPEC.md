@@ -776,13 +776,39 @@ result. Stats' saved-character count covers output not shown on the requested pa
 ### `bykit diff [paths…] [--staged] [--base REV] [--file PATH]`
 
 Uses Git CLI (30-second deadline for each invocation; no external diff/textconv).
-Default prints sorted tracked-change rows `path  XY  +A -R`, where `XY` is Git's
-two-column porcelain status. Counts sum index and working-tree line changes; binary
-changes have zero textual line counts. Renames print `old -> new`. Final line:
-`untracked: N` (individual files, including with `--staged`). Optional path arguments
-filter status, counts and untracked count using Git pathspec semantics, after `--`.
-`--staged` includes only index changes, one-column index status and index counts.
-Works before the first commit. Conflicted files retain Git's status code.
+Default lists what changed from HEAD to the working tree, staged and unstaged together
+(`git diff HEAD`, renames found), grouped by folder: a line starts with the folder from the
+repository root and a final `/`, then names its files, separated by `, `:
+`src/app/ main.rs +2 -1, new.rs A +3 -0`. Files at the root are on lines without a folder.
+A file is `NAME +A -R` with Git's one-letter status before the counts (`A`, `D`, `T`, and `U`
+for every conflicted file, also one that is the same as in HEAD); `M`, the most common, is
+left out. The root comes first, then the folders by name; files are sorted by name. A line
+holds up to 120 characters unless one file needs more, so pages, which end between lines,
+seldom split a folder; the next line of a folder starts with the folder again. A rename has a
+line of its own with whole paths, `old -> new R +A -R`, after the other files of its folder,
+and so does a path that holds a control character, `, `, ` -> ` or `/ `, or whose last word
+is one capital letter (`Plan B`): it is quoted (`"b/one, two.rs" +1 -0`). Counts are line
+changes from HEAD; binary changes have zero textual line counts. Final line: `untracked: N`
+(individual files, as `git status --untracked-files=all` counts them, including with
+`--staged`). Optional path arguments filter the files and the untracked count using Git
+pathspec semantics, after `--`. The footer of a paged list says `N changed files` (files, not
+lines). `--staged` lists the index against HEAD the same way, with index counts. A change
+that only the index has (staged, then undone in the working tree) shows only with `--staged`.
+Before the first commit the list compares the empty tree with the working tree (every tracked
+file is `A`), and `--staged` the empty tree with the index.
+- Up to 0.4.1 the list had a row per file, `path  XY  +A -R`, with Git's two-column porcelain
+  status and counts that summed index and working-tree changes. It needed `git status`, which
+  checks every tracked file again after the diff has; the list now takes about half the CPU
+  time on macOS and less on Windows, and fewer tokens than `git diff --stat` for the same files.
+- Git processes: 2 at the same time for the list: the diff (`--raw --numstat -z HEAD`, or
+  `--cached`) and `git ls-files -t -z --others --unmerged --exclude-standard --full-name` for
+  the untracked files and the conflicts (with the pathspec `:/` when no path is given, so that
+  a folder below the root counts the whole repository). Before the first commit, up to 4 more
+  run after the diff fails: HEAD, the Git folder, the empty tree's ID (it depends on the
+  object format), and the diff against it. Outside a repository the error is that of ls-files.
+
+A range, `bykit diff A..B` or `A...B`, lists the files of `git diff A..B` (`A...B`: from the
+merge base) the same way, without the untracked line, or `no changes`.
 
 `--base REV` lists what changed since the merge base of REV and HEAD, up to and including
 the working tree: commits on this branch, staged and unstaged changes, and untracked files
@@ -793,12 +819,10 @@ made do not appear. bykit does not run `git fetch`; in a partial clone, Git may 
 missing objects.
 The first line names the merge base, `base: ID8 (merge base of REV and HEAD)` (the first 8
 characters of its ID); with several merge bases it says so,
-`base: ID8 (merge base of REV and HEAD; the first of N merge bases)`. The rows then have the
-format of `--staged`, one status letter
-(`A`, `M`, `D`, `R`, `T`, or `U` for every conflicted file, also one that is the same as in
-the merge base), counts from the merge base to the working tree (with `--staged`, to the
-index), and
-`old -> new` for a rename. Path arguments filter the rows and the untracked count. The
+`base: ID8 (merge base of REV and HEAD; the first of N merge bases)`. The files then follow
+in the format of the list above (`U` for every conflicted file, also one that is the same as
+in the merge base), with counts from the merge base to the working tree (with `--staged`, to
+the index). Path arguments filter the files and the untracked count. The
 `N changed files` summary and JSON (`output`, `page`, `pages`, `truncatedChars`) work as
 without `--base`; the base line is not a changed file. With `--file`, there is no base line:
 the output is the diff, or the answer, of the `--file` rules, which can put a note about a
@@ -836,7 +860,7 @@ rename first.
   ` (shallow clone: the common history may be missing)` only if Git says that the repository
   is shallow (`git rev-parse --is-shallow-repository` prints `true`). Outside a Git repository
   the error is the usual one (exit 1).
-- Git processes: 4 for the list. The status runs at the same time as the other three, which
+- Git processes: 4 for the list. The ls-files runs at the same time as the other three, which
   run one after the other: REV, the merge base (`merge-base --all`) and the changes. `--file`
   needs the first two of these and its diffs. Without `--base` nothing is added. An error that
   needs to find out its cause (an unknown REV, a HEAD without commits, a short ID, a path in
@@ -865,7 +889,9 @@ positional path filters are ignored.
   working below it. When in doubt, bykit runs the second diff, which only costs a process.
 - PATH is a plain name, so `[`, `*` and `:` mean themselves. Only if no file has that name and
   it starts with `:` or contains `*`, `?` or `[` is it a Git pathspec from the current directory.
-- A whole row of the list, `old -> new`, is accepted as PATH, but only if no file or folder has
+- A file of the list is its folder and its name together (`src/app/ main.rs` is
+  `src/app/main.rs`).
+- The paths of a rename line of the list, `old -> new`, are accepted as PATH, but only if no file or folder has
   that name (a file with that exact name comes first). Both names are read from the repository
   root, as the list prints them, whatever the current directory is, and the output is the
   diff of the two together, which shows the rename if Git finds one (the row does not have
