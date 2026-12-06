@@ -2,7 +2,7 @@ FROM nginxinc/nginx-unprivileged:stable-alpine@sha256:f5116ed4606f3eb015dd4a8e28
 
 COPY site/nginx.conf /etc/nginx/conf.d/default.conf
 COPY site/index.html site/styles.css site/site.js /srv/bykit/
-COPY site/benchmarks.html site/benchmarks.css site/benchmarks.js /srv/bykit/
+COPY site/benchmarks.html site/benchmarks.css site/benchmarks.js site/bench-charts.js /srv/bykit/
 COPY site/robots.txt site/sitemap.xml site/llms.txt /srv/bykit/
 COPY site/assets/ /srv/bykit/assets/
 
