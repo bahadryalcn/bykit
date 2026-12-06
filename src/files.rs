@@ -571,12 +571,31 @@ fn write_out(file: &fs::File) -> std::io::Result<()> {
 #[cfg(target_os = "linux")]
 const SYNC_EACH_UP_TO: usize = 16;
 
+/// A `syncfs` also writes what other programs have not written yet, and waits for it: with
+/// 1.3 GB of that, a replace in 40 files took 170 ms instead of 20. So it is used only while
+/// the system holds at most this much unwritten data for each file of the call, which is about
+/// where writing it costs what flushing each file does (0.2 ms a file).
+#[cfg(target_os = "linux")]
+const UNWRITTEN_KB_PER_FILE: u64 = 100;
+
+/// The data in memory that the system has yet to write to a disk, in kB: `Dirty` and
+/// `Writeback` of `/proc/meminfo`.
+#[cfg(target_os = "linux")]
+fn unwritten_kb(meminfo: &str) -> Option<u64> {
+    let field = |name: &str| {
+        let line = meminfo.lines().find_map(|line| line.strip_prefix(name))?;
+        line.trim().strip_suffix("kB")?.trim().parse::<u64>().ok()
+    };
+    Some(field("Dirty:")? + field("Writeback:")?)
+}
+
 /// How `write` makes the files it stages durable, all before the first rename.
 struct Batch {
     /// What `stage` does for each file.
     each: Flush,
-    /// Linux, more than `SYNC_EACH_UP_TO` files: a directory on each file system, opened
-    /// before the files are written, so that `syncfs` also reports an error in writing them.
+    /// Linux, more than `SYNC_EACH_UP_TO` files and little unwritten data of other programs: a
+    /// directory on each file system, opened before the files are written, so that `syncfs`
+    /// also reports an error in writing them.
     #[cfg(target_os = "linux")]
     filesystems: Vec<(PathBuf, fs::File)>,
 }
@@ -589,7 +608,15 @@ impl Batch {
 
     #[cfg(target_os = "linux")]
     fn new(documents: &BTreeMap<PathBuf, Document>) -> Self {
-        let filesystems = if documents.len() > SYNC_EACH_UP_TO {
+        // Read before this call writes anything, so the number is what others left unwritten.
+        // Where it cannot be read, each file is flushed.
+        let quiet = || {
+            let unwritten = fs::read_to_string("/proc/meminfo")
+                .ok()
+                .and_then(|meminfo| unwritten_kb(&meminfo));
+            unwritten.is_some_and(|kb| kb <= documents.len() as u64 * UNWRITTEN_KB_PER_FILE)
+        };
+        let filesystems = if documents.len() > SYNC_EACH_UP_TO && quiet() {
             open_filesystems(documents).unwrap_or_default()
         } else {
             Vec::new()
@@ -2544,6 +2571,32 @@ mod tests {
             .collect();
         assert_eq!(kept.len(), 1);
         assert_eq!(fs::read(&kept[0]).unwrap(), b"old\n");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn unwritten_data_is_dirty_plus_writeback() {
+        let meminfo = "MemTotal:       32000000 kB
+Dirty:              1424 kB
+Writeback:            16 kB
+WritebackTmp:          7 kB
+";
+        assert_eq!(super::unwritten_kb(meminfo), Some(1440));
+        assert_eq!(
+            super::unwritten_kb(
+                "Dirty: 5 kB
+"
+            ),
+            None
+        );
+        assert_eq!(
+            super::unwritten_kb(
+                "Dirty: many kB
+Writeback: 0 kB
+"
+            ),
+            None
+        );
     }
 
     #[test]

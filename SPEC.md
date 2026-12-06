@@ -190,8 +190,10 @@ Apply many exact replacements across many files in one call. Input as JSON on st
   On macOS each file is handed to the drive and the drive's cache is then flushed once
   (`F_FULLFSYNC`, as Git's `batch` fsync method does) instead of once per file. On Linux a
   call that writes more than 16 files flushes each file system once (`syncfs`, which
-  reports a write error since Linux 5.8) instead of each file; it also waits for what other
-  programs have not yet written there.
+  reports a write error since Linux 5.8) instead of each file. A `syncfs` also waits for
+  what other programs have not yet written, so each file is flushed instead while the
+  system holds more than 100 kB of unwritten data for each file of the call (`Dirty` and
+  `Writeback` in `/proc/meminfo`), or that cannot be read.
 - The files are replaced one at a time in path order; after the first failure no other file
   is replaced, and the ones already replaced are restored. On Linux and macOS the old file
   trades names with the new text in one step (`renameat2` `RENAME_EXCHANGE`,

@@ -518,3 +518,25 @@ fn tokens_count_the_pieces_of_the_tokenizer() {
         assert_eq!(super::tokens(text), count, "{text:?}");
     }
 }
+
+#[test]
+fn tokens_ends_on_any_text_and_never_counts_more_than_its_chars() {
+    // Every mix of the classes the scan tells apart, also the ones no log has.
+    let alphabet = [
+        'a', 'Z', '7', ' ', '\t', '\n', '\r', '/', '=', '(', '.', 'é', 'Ж', '中', '\u{a0}', '✓',
+        '\u{1b}', '٣',
+    ];
+    let mut seed = 0x2545_F491_4F6C_DD1D_u64;
+    for round in 0..20_000 {
+        let mut text = String::new();
+        for _ in 0..round % 40 {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            text.push(alphabet[(seed % alphabet.len() as u64) as usize]);
+        }
+        let count = super::tokens(&text);
+        assert!(count <= text.chars().count(), "{text:?}: {count}");
+        assert_eq!(count == 0, text.is_empty(), "{text:?}");
+    }
+}
