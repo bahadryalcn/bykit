@@ -102,14 +102,16 @@ impl Guard {
         serde_json::from_str(&text).unwrap()
     }
 
-    /// Set the idle clock back an hour, run the call, and check that it was restarted.
+    /// Set the idle clock back ten minutes, run the call, and check that it was restarted.
+    /// Less than the 15-minute idle limit: past it, the watcher may close the browser before
+    /// the call starts.
     fn assert_restarts_idle_clock(&self, args: &[&str]) {
         let lock = self.session_dir().join("lock");
         fs::File::options()
             .write(true)
             .open(&lock)
             .unwrap()
-            .set_modified(SystemTime::now() - Duration::from_secs(3600))
+            .set_modified(SystemTime::now() - Duration::from_secs(600))
             .unwrap();
         let (_, text) = self.session(args);
         let modified = fs::metadata(&lock).unwrap().modified().unwrap();
