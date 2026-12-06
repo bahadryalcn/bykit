@@ -609,7 +609,11 @@ def main():
     ap.add_argument("--tests", type=int, default=300, help="tests in the generated pytest and cargo suites")
     ap.add_argument("--out", help="write the markdown report here")
     ap.add_argument("--json", help="write raw rows here")
+    ap.add_argument("--only", help="comma-separated tasks to run: search, outline, json, diff, run, runners, browser; "
+                                   "default: all")
     a = ap.parse_args()
+    only = set(a.only.split(",")) if a.only else None
+    want = lambda task: only is None or task in only
     sys.stdout.reconfigure(encoding="utf-8")
     E.check_python()
     E.exit_on_signals()
@@ -645,16 +649,23 @@ def main():
         info = C.gen_workspace(ws, sc)
         rep.p(f"\n## Scale: {s}\n\n{sc['files']:,} source files, a {sc['methods']}-method class file, {sc['lines']:,}-line test output.")
         r = rows.setdefault(s, {})
-        r["search"] = t_search(ws, info, bk, a.rtk, env, rep, a.runs, a.warmup)
-        r["outline"] = t_outline(ws, info, bk, a.rtk, env, rep, a.runs, a.warmup, sc)
-        r["json"] = t_json(ws, info, bk, a.rtk, env, rep, a.runs, a.warmup)
-        r["diff"] = t_diff(ws, info, bk, a.rtk, env, rep, a.runs, a.warmup, sc)
-        r["run"] = t_run_generic(ws, info, bk, a.rtk, env, rep, a.runs, a.warmup, sc)
+        if want("search"):
+            r["search"] = t_search(ws, info, bk, a.rtk, env, rep, a.runs, a.warmup)
+        if want("outline"):
+            r["outline"] = t_outline(ws, info, bk, a.rtk, env, rep, a.runs, a.warmup, sc)
+        if want("json"):
+            r["json"] = t_json(ws, info, bk, a.rtk, env, rep, a.runs, a.warmup)
+        if want("diff"):
+            r["diff"] = t_diff(ws, info, bk, a.rtk, env, rep, a.runs, a.warmup, sc)
+        if want("run"):
+            r["run"] = t_run_generic(ws, info, bk, a.rtk, env, rep, a.runs, a.warmup, sc)
         if s == scales[-1]:
-            rep.p("\n## Real test runners\n")
-            r["runners"] = t_runners(ws, bk, a.rtk, env, rep, max(5, a.runs // 2), 1, a.tests)
-            rep.p("\n## Browser: bykit vs agent-browser\n")
-            r["browser"] = t_browser(ws, bk, a.ab, a.browser, env, rep, a.browser_runs)
+            if want("runners"):
+                rep.p("\n## Real test runners\n")
+                r["runners"] = t_runners(ws, bk, a.rtk, env, rep, max(5, a.runs // 2), 1, a.tests)
+            if want("browser"):
+                rep.p("\n## Browser: bykit vs agent-browser\n")
+                r["browser"] = t_browser(ws, bk, a.ab, a.browser, env, rep, a.browser_runs)
         E.remove_tree(ws)
     unsupported(rep)
     if a.out:

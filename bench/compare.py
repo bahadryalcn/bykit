@@ -1293,7 +1293,12 @@ def main():
     ap.add_argument("--label", default="", help="text shown above every table")
     ap.add_argument("--out", help="write the markdown report here")
     ap.add_argument("--json", help="write raw rows here")
+    ap.add_argument("--only", help="comma-separated tasks to run, e.g. find,replace (floor, edit, config, find, outline, "
+                                   "symbol, json, missing, set_each, sql, replace, diff, run, run_similar, port, serve, "
+                                   "wait, browser); default: all")
     a = ap.parse_args()
+    only = set(a.only.split(",")) if a.only else None
+    want = lambda task: only is None or task in only
     sys.stdout.reconfigure(encoding="utf-8")
     E.check_python()
     E.exit_on_signals()
@@ -1319,11 +1324,19 @@ def main():
     rep.p("- written tok = what the agent types (command or script); output tok = stdout+stderr it reads back")
     rep.p("- `vs base` / `× base time` compare with the first bykit arm whose answer is complete (marked base); > 1× means slower than it")
     results = {"environment": info_env}
-    floor(bk, env, rep, a.runs, a.warmup)
+    if want("floor"):
+        floor(bk, env, rep, a.runs, a.warmup)
     scales = ["small", "large"] if a.scale == "both" else [a.scale]
-    rep.p("\n## Edit\n")
-    results["edit"] = task_edit(bk, env, rep, a.runs, a.warmup)
-    results["config"] = task_config(bk, env, rep, a.runs, a.warmup)
+    if want("edit") or want("config"):
+        rep.p("\n## Edit\n")
+    if want("edit"):
+        results["edit"] = task_edit(bk, env, rep, a.runs, a.warmup)
+    if want("config"):
+        results["config"] = task_config(bk, env, rep, a.runs, a.warmup)
+    scale_tasks = {"find", "outline", "symbol", "json", "missing", "set_each", "sql", "replace", "diff", "run",
+                   "run_similar", "port", "serve", "wait", "browser"}
+    if only is not None and not only & scale_tasks:
+        scales = []
     for s in scales:
         sc = SCALES[s]
         ws = Path(E.temp_dir(f"bykit-cmp-{s}-"))
@@ -1333,25 +1346,41 @@ def main():
         rep.p(f"{sc['files']:,} source files, a {sc['methods']}-method class file, {len(LOCALES)} locales × {sc['keys']:,} keys, "
               f"{sc['rows']:,} + {3 * sc['rows']:,} SQLite rows (generated in {time.perf_counter() - t0:.1f}s).")
         r = results.setdefault(s, {})
-        r["find"] = task_find(ws, info, bk, env, rep, a.runs, a.warmup)
-        r["outline"] = task_outline(ws, info, bk, env, rep, a.runs, a.warmup, sc)
-        r["symbol"] = task_symbol(ws, info, bk, env, rep, a.runs, a.warmup, sc)
-        r["json"] = task_json(ws, info, bk, env, rep, a.runs, a.warmup)
-        r["missing"] = task_missing(ws, info, bk, env, rep, a.runs, a.warmup)
-        r["set_each"] = task_set_each(ws, info, bk, env, rep, a.runs, a.warmup)
-        r["sql"] = task_sql(ws, info, bk, env, rep, a.runs, a.warmup, sc)
+        if want("find"):
+            r["find"] = task_find(ws, info, bk, env, rep, a.runs, a.warmup)
+        if want("outline"):
+            r["outline"] = task_outline(ws, info, bk, env, rep, a.runs, a.warmup, sc)
+        if want("symbol"):
+            r["symbol"] = task_symbol(ws, info, bk, env, rep, a.runs, a.warmup, sc)
+        if want("json"):
+            r["json"] = task_json(ws, info, bk, env, rep, a.runs, a.warmup)
+        if want("missing"):
+            r["missing"] = task_missing(ws, info, bk, env, rep, a.runs, a.warmup)
+        if want("set_each"):
+            r["set_each"] = task_set_each(ws, info, bk, env, rep, a.runs, a.warmup)
+        if want("sql"):
+            r["sql"] = task_sql(ws, info, bk, env, rep, a.runs, a.warmup, sc)
         big = s == "large"
-        r["replace"] = task_replace(ws, info, bk, env, rep, min(a.runs, 8) if big else a.runs, 1 if big else a.warmup,
-                                    settle=5.0 if big and WIN else 0.0)
-        r["diff"] = task_diff(ws, info, bk, env, rep, a.runs, a.warmup, sc)
-        r["run"] = task_run(ws, info, bk, env, rep, a.runs, a.warmup, sc)
-        r["run_similar"] = task_run(ws, info, bk, env, rep, a.runs, a.warmup, sc, similar=True)
-        if s == scales[-1]:
+        if want("replace"):
+            r["replace"] = task_replace(ws, info, bk, env, rep, min(a.runs, 8) if big else a.runs, 1 if big else a.warmup,
+                                        settle=5.0 if big and WIN else 0.0)
+        if want("diff"):
+            r["diff"] = task_diff(ws, info, bk, env, rep, a.runs, a.warmup, sc)
+        if want("run"):
+            r["run"] = task_run(ws, info, bk, env, rep, a.runs, a.warmup, sc)
+        if want("run_similar"):
+            r["run_similar"] = task_run(ws, info, bk, env, rep, a.runs, a.warmup, sc, similar=True)
+        if s == scales[-1] and any(want(t) for t in ("port", "serve", "wait", "browser")):
             rep.p("\n## Processes and browser (scale-independent)\n")
-            results["port"] = task_port(ws, bk, env, rep, a.runs, a.warmup)
-            results["serve"] = task_serve(ws, bk, env, rep, a.runs)
-            results["wait"] = task_wait(bk, env, rep, a.runs)
-            if a.skip_browser:
+            if want("port"):
+                results["port"] = task_port(ws, bk, env, rep, a.runs, a.warmup)
+            if want("serve"):
+                results["serve"] = task_serve(ws, bk, env, rep, a.runs)
+            if want("wait"):
+                results["wait"] = task_wait(bk, env, rep, a.runs)
+            if not want("browser"):
+                pass
+            elif a.skip_browser:
                 rep.p("\nBrowser rows (shot, page): skipped, --skip-browser was given.")
             else:
                 results["browser"] = task_browser(ws, bk, env, rep, a.runs, browser)
