@@ -398,9 +398,19 @@ fn at_revision(path: &Path, rev: &str) -> Result<Document> {
         let root = process::git(&["rev-parse".into(), "--show-toplevel".into()])
             .map_err(|_| input("--rev requires a Git working tree"))?;
         let root = Path::new(root.text.trim_end_matches(['\r', '\n']));
-        let relative = path
-            .strip_prefix(root)
-            .map_err(|_| input(format!("{} is outside {}", path.display(), root.display())))?;
+        let outside = || input(format!("{} is outside {}", path.display(), root.display()));
+        // Git prints the resolved root, so a path through a link (macOS `/var` is
+        // `/private/var`) only matches once it is resolved too; the file may be gone.
+        let resolved;
+        let relative = match path.strip_prefix(root) {
+            Ok(relative) => relative,
+            Err(_) => {
+                let (_, full) = crate::mv::resolve_folder(path).map_err(|_| outside())?;
+                let root = std::fs::canonicalize(root).map_err(|_| outside())?;
+                resolved = full;
+                resolved.strip_prefix(&root).map_err(|_| outside())?
+            }
+        };
         let mut parts = Vec::new();
         for part in relative.components() {
             match part {

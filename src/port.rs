@@ -1042,10 +1042,14 @@ fn mac_start(pid: u32, include_exited: bool) -> std::result::Result<Option<u64>,
         )
     };
     if read != size {
-        return if may_exist(pid) {
-            Err(format!("pid {pid} could not be checked"))
-        } else {
-            Ok(None)
+        if !may_exist(pid) {
+            return Ok(None);
+        }
+        // proc_pidinfo fails for a process that has ended but was not waited for yet.
+        return match mac_zombie_start(raw_pid) {
+            Some(start) if include_exited => Ok(Some(start)),
+            Some(_) => Ok(None),
+            None => Err(format!("pid {pid} could not be checked")),
         };
     }
     // SAFETY: proc_pidinfo returned the complete structure.
@@ -1055,6 +1059,41 @@ fn mac_start(pid: u32, include_exited: bool) -> std::result::Result<Option<u64>,
     }
     let micros = info.pbi_start_tvsec * 1_000_000 + info.pbi_start_tvusec;
     Ok(Some(micros))
+}
+
+/// The start time of a process that has ended but was not waited for, from the
+/// `KERN_PROC_PID` sysctl; `None` if it is not such a process or the query failed.
+#[cfg(target_os = "macos")]
+fn mac_zombie_start(pid: i32) -> Option<u64> {
+    // `libc` has no `struct kinfo_proc`; its size and the offsets of `kp_proc.p_starttime`
+    // (0, a `timeval`) and `kp_proc.p_stat` (36) are the same on arm64 and x86_64.
+    const SIZE: usize = 648;
+    const STAT: usize = 36;
+    let mut buffer = [0u64; SIZE / 8];
+    let mut length = SIZE;
+    let mut mib = [libc::CTL_KERN, libc::KERN_PROC, libc::KERN_PROC_PID, pid];
+    // SAFETY: the buffer is writable for `length` bytes and `length` is updated by the call.
+    let status = unsafe {
+        libc::sysctl(
+            mib.as_mut_ptr(),
+            4,
+            buffer.as_mut_ptr().cast(),
+            &mut length,
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    if status != 0 || length != SIZE {
+        return None;
+    }
+    // SAFETY: the buffer holds `SIZE` initialised bytes.
+    let bytes = unsafe { std::slice::from_raw_parts(buffer.as_ptr().cast::<u8>(), SIZE) };
+    if u32::from(bytes[STAT]) != libc::SZOMB {
+        return None;
+    }
+    let seconds = i64::from_ne_bytes(bytes[0..8].try_into().ok()?);
+    let micros = i32::from_ne_bytes(bytes[8..12].try_into().ok()?);
+    u64::try_from(seconds * 1_000_000 + i64::from(micros)).ok()
 }
 
 #[cfg(target_os = "macos")]
