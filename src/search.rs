@@ -1755,7 +1755,8 @@ pub fn replace(
         }
     }
     if apply {
-        invocation.check_paths(documents.keys().map(PathBuf::as_path))?;
+        // `canonical_files` resolved them.
+        invocation.check_resolved_paths(documents.keys().map(PathBuf::as_path))?;
         if matches > max {
             return Err(input(format!(
                 "{matches} matches exceeds --max {max}; nothing written"

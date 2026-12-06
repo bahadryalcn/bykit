@@ -498,14 +498,15 @@ fn temporary(folder: &Path, _private: bool) -> std::io::Result<NamedTempFile> {
 /// How far `stage` flushes a temporary file before it returns.
 #[derive(Clone, Copy)]
 enum Flush {
-    /// Only read back by this process, if at all.
+    /// Only read back by this process, if at all, or made durable by `Batch::finish`.
     None,
     /// On the disk, past the drive's own cache.
     Full,
-    /// Handed to the drive; `flush_drives` then empties the drive's cache once for a whole
+    /// Handed to the drive; `Batch::finish` then empties the drive's cache once for a whole
     /// batch. On macOS a full flush empties all of that cache and costs milliseconds, so one
-    /// per file made a large replace take seconds. Elsewhere this is `Full`.
-    Batch,
+    /// per file made a large replace take seconds.
+    #[cfg_attr(not(target_vendor = "apple"), allow(dead_code))]
+    Drive,
 }
 
 /// Writes `bytes` to a temporary file beside `path` with `path`'s permissions, if it exists.
@@ -531,7 +532,7 @@ fn stage_beside(
     match flush {
         Flush::None => {}
         Flush::Full => temp.as_file().sync_all()?,
-        Flush::Batch => write_out(temp.as_file())?,
+        Flush::Drive => write_out(temp.as_file())?,
     }
     Ok(temp)
 }
@@ -563,33 +564,153 @@ fn write_out(file: &fs::File) -> std::io::Result<()> {
     file.sync_all()
 }
 
-/// Makes what `Flush::Batch` staged durable: a full flush empties the drive's cache, and with
-/// it the data of every file handed to that drive before, so one per drive does. Git's
-/// `batch` fsync method relies on the same.
-#[cfg(target_vendor = "apple")]
-fn flush_drives<'a>(staged: impl Iterator<Item = (&'a Path, &'a Path)>) -> Result<()> {
+/// Up to this many files, Linux flushes each one. That is at most one round across the
+/// `WRITERS` threads, about what one `syncfs` costs, and a `syncfs` also waits for the
+/// unwritten data of other programs on that file system. For 800 files, flushing each took
+/// 180 ms of a 265 ms replace; one `syncfs` took 12 ms.
+#[cfg(target_os = "linux")]
+const SYNC_EACH_UP_TO: usize = 16;
+
+/// How `write` makes the files it stages durable, all before the first rename.
+struct Batch {
+    /// What `stage` does for each file.
+    each: Flush,
+    /// Linux, more than `SYNC_EACH_UP_TO` files: a directory on each file system, opened
+    /// before the files are written, so that `syncfs` also reports an error in writing them.
+    #[cfg(target_os = "linux")]
+    filesystems: Vec<(PathBuf, fs::File)>,
+}
+
+impl Batch {
+    #[cfg(target_vendor = "apple")]
+    fn new(_documents: &BTreeMap<PathBuf, Document>) -> Self {
+        Self { each: Flush::Drive }
+    }
+
+    #[cfg(target_os = "linux")]
+    fn new(documents: &BTreeMap<PathBuf, Document>) -> Self {
+        let filesystems = if documents.len() > SYNC_EACH_UP_TO {
+            open_filesystems(documents).unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+        let each = if filesystems.is_empty() {
+            Flush::Full
+        } else {
+            Flush::None
+        };
+        Self { each, filesystems }
+    }
+
+    #[cfg(not(any(target_vendor = "apple", target_os = "linux")))]
+    fn new(_documents: &BTreeMap<PathBuf, Document>) -> Self {
+        Self { each: Flush::Full }
+    }
+
+    /// Makes what `Flush::Drive` staged durable: a full flush empties the drive's cache, and
+    /// with it the data of every file handed to that drive before, so one per drive does.
+    /// Git's `batch` fsync method relies on the same.
+    #[cfg(target_vendor = "apple")]
+    fn finish<'a>(&self, staged: impl Iterator<Item = (&'a Path, &'a Path)>) -> Result<()> {
+        use std::{collections::BTreeSet, os::unix::fs::MetadataExt};
+        let mut folders = BTreeSet::new();
+        let mut drives = BTreeSet::new();
+        for (path, temp) in staged {
+            let folder = parent_folder(temp);
+            if !folders.insert(folder) {
+                continue;
+            }
+            let flushed = fs::metadata(folder).and_then(|found| {
+                if drives.insert(found.dev()) {
+                    fs::File::open(temp)?.sync_all()?;
+                }
+                Ok(())
+            });
+            flushed.map_err(|e| failed(format!("{}: cannot write: {e}", display(path))))?;
+        }
+        Ok(())
+    }
+
+    /// `syncfs` writes every file of the file system with its metadata, and empties the
+    /// drive's cache. Since Linux 5.8 it also reports an error in writing back a file since
+    /// the directory was opened.
+    #[cfg(target_os = "linux")]
+    fn finish<'a>(&self, _staged: impl Iterator<Item = (&'a Path, &'a Path)>) -> Result<()> {
+        use std::os::fd::AsRawFd;
+        for (folder, open) in &self.filesystems {
+            if unsafe { libc::syncfs(open.as_raw_fd()) } != 0 {
+                let e = std::io::Error::last_os_error();
+                return Err(failed(format!("{}: cannot write: {e}", display(folder))));
+            }
+        }
+        Ok(())
+    }
+
+    #[cfg(not(any(target_vendor = "apple", target_os = "linux")))]
+    fn finish<'a>(&self, _staged: impl Iterator<Item = (&'a Path, &'a Path)>) -> Result<()> {
+        Ok(())
+    }
+}
+
+/// One open directory per file system of the documents' directories.
+#[cfg(target_os = "linux")]
+fn open_filesystems(
+    documents: &BTreeMap<PathBuf, Document>,
+) -> std::io::Result<Vec<(PathBuf, fs::File)>> {
     use std::{collections::BTreeSet, os::unix::fs::MetadataExt};
     let mut folders = BTreeSet::new();
-    let mut drives = BTreeSet::new();
-    for (path, temp) in staged {
-        let folder = parent_folder(temp);
+    let mut found: Vec<(u64, PathBuf, fs::File)> = Vec::new();
+    for path in documents.keys() {
+        let folder = parent_folder(path);
         if !folders.insert(folder) {
             continue;
         }
-        let flushed = fs::metadata(folder).and_then(|found| {
-            if drives.insert(found.dev()) {
-                fs::File::open(temp)?.sync_all()?;
-            }
-            Ok(())
-        });
-        flushed.map_err(|e| failed(format!("{}: cannot write: {e}", display(path))))?;
+        let device = fs::metadata(folder)?.dev();
+        if found.iter().all(|(known, ..)| *known != device) {
+            found.push((device, folder.to_path_buf(), fs::File::open(folder)?));
+        }
     }
-    Ok(())
+    Ok(found
+        .into_iter()
+        .map(|(_, folder, open)| (folder, open))
+        .collect())
 }
 
-#[cfg(not(target_vendor = "apple"))]
-fn flush_drives<'a>(_staged: impl Iterator<Item = (&'a Path, &'a Path)>) -> Result<()> {
-    Ok(())
+/// Gives the staged file the name `path`, and the file at `path` the staged file's name, in
+/// one step. The old file is then the copy that a rollback restores, and nothing is copied.
+#[cfg(any(target_os = "linux", target_vendor = "apple"))]
+fn exchange(staged: &Path, path: &Path) -> std::io::Result<()> {
+    use std::{ffi::CString, os::unix::ffi::OsStrExt};
+    let name = |path: &Path| {
+        CString::new(path.as_os_str().as_bytes())
+            .map_err(|e| std::io::Error::new(ErrorKind::InvalidInput, e))
+    };
+    let (from, to) = (name(staged)?, name(path)?);
+    // The system call, not glibc's wrapper, which needs glibc 2.28.
+    #[cfg(target_os = "linux")]
+    let done = unsafe {
+        const RENAME_EXCHANGE: libc::c_uint = 2;
+        libc::syscall(
+            libc::SYS_renameat2,
+            libc::AT_FDCWD,
+            from.as_ptr(),
+            libc::AT_FDCWD,
+            to.as_ptr(),
+            RENAME_EXCHANGE,
+        ) == 0
+    };
+    #[cfg(target_vendor = "apple")]
+    let done = unsafe { libc::renamex_np(from.as_ptr(), to.as_ptr(), libc::RENAME_SWAP) == 0 };
+    if done {
+        Ok(())
+    } else {
+        Err(std::io::Error::last_os_error())
+    }
+}
+
+#[cfg(not(any(target_os = "linux", target_vendor = "apple")))]
+fn exchange(_staged: &Path, _path: &Path) -> std::io::Result<()> {
+    Err(ErrorKind::Unsupported.into())
 }
 
 /// Writes all documents or none. A document without an original is a new file: it never
@@ -789,7 +910,8 @@ fn remove_folders(mut folders: Folders) {
 
 /// How to undo one written file.
 enum Undo {
-    /// A closed temporary file with the old text.
+    /// A closed temporary file with the old text: the old file itself under a temporary
+    /// name, or a copy of it.
     Restore(TempPath),
     /// A new file and its identity. While the file is open, the system cannot give that
     /// identity to another one.
@@ -889,11 +1011,14 @@ fn persist_new(
     Ok(Undo::Remove(file, id))
 }
 
+/// Whether `exchange` can work here. Elsewhere the old text is copied before the rename.
+const EXCHANGES: bool = cfg!(any(target_os = "linux", target_vendor = "apple"));
+
 /// A document staged for `write`.
 enum Staged {
-    /// The new text of an existing file and its old text. Neither is open, so the open files
-    /// do not grow with the number of files.
-    Replace(TempPath, TempPath),
+    /// The new text of an existing file, and a copy of its old text where `exchange` does not
+    /// work. Neither is open, so the open files do not grow with the number of files.
+    Replace(TempPath, Option<TempPath>),
     /// A new file stays open: its identity guards the rollback.
     New(NamedTempFile),
 }
@@ -901,6 +1026,7 @@ enum Staged {
 impl Staged {
     fn new<'a>(
         (path, doc): (&'a PathBuf, &'a Document),
+        flush: Flush,
     ) -> Result<(&'a PathBuf, &'a Document, Self)> {
         if fs::read(path).ok() != doc.original {
             return Err(input(format!(
@@ -913,14 +1039,18 @@ impl Staged {
             Some(original) => {
                 // A backup is only read back if a rename in this run fails, so it is synced
                 // then, not up front.
-                let backup = stage(path, original, Flush::None, true)?;
+                let backup = if EXCHANGES {
+                    None
+                } else {
+                    Some(stage(path, original, Flush::None, true)?.into_temp_path())
+                };
                 // The text of an existing file can be private, also if that file is gone by now.
-                let temp = stage(path, &bytes, Flush::Batch, true)?;
-                Self::Replace(temp.into_temp_path(), backup.into_temp_path())
+                let temp = stage(path, &bytes, flush, true)?;
+                Self::Replace(temp.into_temp_path(), backup)
             }
             None => {
                 let private = fs::symlink_metadata(path).is_ok();
-                Self::New(stage(path, &bytes, Flush::Batch, private)?)
+                Self::New(stage(path, &bytes, flush, private)?)
             }
         };
         Ok((path, doc, staged))
@@ -932,20 +1062,54 @@ impl Staged {
             Self::New(temp) => temp.path(),
         }
     }
+
+    /// Gives the staged file its name, and says how to undo that.
+    fn place(self, path: &Path, doc: &Document, folders: &Folders) -> std::io::Result<Undo> {
+        let (temp, backup) = match self {
+            Self::New(temp) => return persist_new(temp, path, doc, folders),
+            Self::Replace(temp, backup) => (temp, backup),
+        };
+        // Staging can take a while, so look again right before the rename.
+        if fs::read(path).ok() != doc.original {
+            return Err(std::io::Error::other("changed during validation"));
+        }
+        if backup.is_none() && exchange(&temp, path).is_ok() {
+            // A directory put at the path since the check now has the staged name.
+            if fs::symlink_metadata(&temp).is_ok_and(|found| found.is_dir()) {
+                let _ = exchange(&temp, path);
+                return Err(std::io::Error::other("changed during validation"));
+            }
+            return Ok(Undo::Restore(temp));
+        }
+        let backup = match backup {
+            Some(backup) => backup,
+            // The file system has no exchange. The copy is made before its own file is
+            // replaced, so a rollback still never needs room on the disk.
+            None => {
+                let original = doc.original.as_deref().unwrap_or_default();
+                stage_beside(path, original, Flush::None, true)?.into_temp_path()
+            }
+        };
+        temp.persist(path).map_err(|e| e.error)?;
+        Ok(Undo::Restore(backup))
+    }
 }
 
 fn write(documents: &BTreeMap<PathBuf, Document>, folders: &Folders) -> Result<()> {
-    // Stage every output and rollback copy before touching any destination. Files are
-    // staged in parallel; the first failure in path order is returned and dropping the
-    // staged temporaries removes them all. Each output is on the disk before its rename so
-    // a crash never leaves a short file under the real name.
-    let staged = in_parallel_up_to(WRITERS, documents.iter().collect(), Staged::new)
-        .into_iter()
-        .collect::<Result<Vec<_>>>()?;
+    // Stage every output, and where needed a rollback copy, before touching any destination.
+    // Files are staged in parallel; the first failure in path order is returned and dropping
+    // the staged temporaries removes them all. Each output is on the disk before its rename
+    // so a crash never leaves a short file under the real name.
+    let batch = Batch::new(documents);
+    let staged = in_parallel_up_to(WRITERS, documents.iter().collect(), |document| {
+        Staged::new(document, batch.each)
+    })
+    .into_iter()
+    .collect::<Result<Vec<_>>>()?;
     let temps = staged
         .iter()
         .map(|(path, _, temp)| (path.as_path(), temp.temp()));
-    flush_drives(temps)?;
+    batch.finish(temps)?;
     // Renames run one at a time in path order and stop at the first failure, so a rollback
     // only ever touches files this run has already replaced; a file later in the order is
     // never overwritten and then restored over someone else's change.
@@ -953,18 +1117,7 @@ fn write(documents: &BTreeMap<PathBuf, Document>, folders: &Folders) -> Result<(
     let mut pending = staged.into_iter();
     let mut failure = None;
     for (path, doc, staged) in pending.by_ref() {
-        let result = match staged {
-            // Staging can take a while, so look again right before the rename.
-            Staged::Replace(..) if fs::read(path).ok() != doc.original => {
-                Err(std::io::Error::other("changed during validation"))
-            }
-            Staged::Replace(temp, backup) => match temp.persist(path) {
-                Ok(()) => Ok(Undo::Restore(backup)),
-                Err(error) => Err(error.error),
-            },
-            Staged::New(temp) => persist_new(temp, path, doc, folders),
-        };
-        match result {
+        match staged.place(path, doc, folders) {
             Ok(undo) => written.push((path, doc, undo)),
             Err(error) => {
                 failure = Some((path, error));
@@ -975,6 +1128,7 @@ fn write(documents: &BTreeMap<PathBuf, Document>, folders: &Folders) -> Result<(
     // removing a few hundred staged files is slow on Windows, so spread it out
     in_parallel_up_to(WRITERS, pending.collect(), drop);
     let Some((path, error)) = failure else {
+        // This removes the old texts.
         in_parallel_up_to(WRITERS, written, drop);
         return Ok(());
     };
@@ -997,9 +1151,19 @@ fn write(documents: &BTreeMap<PathBuf, Document>, folders: &Folders) -> Result<(
 /// On Windows, 16 took half the time of 4.
 const WRITERS: usize = if cfg!(target_vendor = "apple") { 4 } else { 16 };
 
+/// Threads of `in_parallel`, which mostly reads files. On macOS, 16 took 2.5 times the CPU
+/// time of 4 to read 4,000 files, for 8 ms less; on Linux, 8 took as long as 16 with less CPU.
+const READERS: usize = if cfg!(target_vendor = "apple") {
+    4
+} else if cfg!(windows) {
+    16
+} else {
+    8
+};
+
 /// Runs `work` on every item across a few threads and returns the results in input order.
 pub fn in_parallel<I: Send, T: Send>(items: Vec<I>, work: impl Fn(I) -> T + Sync) -> Vec<T> {
-    in_parallel_up_to(16, items, work)
+    in_parallel_up_to(READERS, items, work)
 }
 
 /// `in_parallel` on at most `limit` threads.
@@ -2380,6 +2544,43 @@ mod tests {
             .collect();
         assert_eq!(kept.len(), 1);
         assert_eq!(fs::read(&kept[0]).unwrap(), b"old\n");
+    }
+
+    #[test]
+    fn a_failed_commit_restores_the_changed_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = fs::canonicalize(dir.path()).unwrap();
+        let mut documents = BTreeMap::new();
+        for name in ["a", "b"] {
+            let path = root.join(name);
+            fs::write(&path, format!("old {name}\r\n")).unwrap();
+            let mut doc = Document::load(&path).unwrap();
+            doc.set("new\n".into());
+            documents.insert(path, doc);
+        }
+        let identity = |name: &str| crate::mv::identity(&root.join(name)).ok();
+        let before = [identity("a"), identity("b")];
+        // A directory has the name of the last file, so only its rename fails.
+        fs::create_dir(root.join("z")).unwrap();
+        documents.insert(root.join("z"), Document::new("new\n".into()));
+        let error = commit(&documents).unwrap_err();
+        assert!(
+            error.message.ends_with("rollback errors: []"),
+            "{}",
+            error.message
+        );
+        assert_eq!(fs::read(root.join("a")).unwrap(), b"old a\r\n");
+        assert_eq!(fs::read(root.join("b")).unwrap(), b"old b\r\n");
+        if EXCHANGES {
+            // The old files themselves are back, not copies of them.
+            assert_eq!([identity("a"), identity("b")], before);
+        }
+        assert_eq!(fs::read_dir(&root).unwrap().count(), 3);
+        // Without the conflict, both are written and nothing else is left.
+        fs::remove_dir(root.join("z")).unwrap();
+        commit(&documents).unwrap();
+        assert_eq!(fs::read(root.join("a")).unwrap(), b"new\r\n");
+        assert_eq!(fs::read_dir(&root).unwrap().count(), 3);
     }
 
     #[test]

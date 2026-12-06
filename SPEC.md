@@ -188,7 +188,16 @@ Apply many exact replacements across many files in one call. Input as JSON on st
 - Each new text is written to a temporary file beside its file and flushed to the disk
   before any file is replaced, so a crash never leaves a short file under the real name.
   On macOS each file is handed to the drive and the drive's cache is then flushed once
-  (`F_FULLFSYNC`, as Git's `batch` fsync method does) instead of once per file. Only a
+  (`F_FULLFSYNC`, as Git's `batch` fsync method does) instead of once per file. On Linux a
+  call that writes more than 16 files flushes each file system once (`syncfs`, which
+  reports a write error since Linux 5.8) instead of each file; it also waits for what other
+  programs have not yet written there.
+- The files are replaced one at a time in path order; after the first failure no other file
+  is replaced, and the ones already replaced are restored. On Linux and macOS the old file
+  trades names with the new text in one step (`renameat2` `RENAME_EXCHANGE`,
+  `renamex_np` `RENAME_SWAP`), so the old file itself is what a rollback restores, and it is
+  removed at the end. Elsewhere, or where the file system cannot do that, a copy of the old
+  text is written first. Either way the rollback needs no more room on the disk. Only a
   new file and a directory the call creates stay open until it is done, not a changed
   file, so one call can change more files than the open-file limit allows. On Unix the
   soft limit is raised for the call when its new files need it, as far as the hard limit

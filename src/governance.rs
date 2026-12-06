@@ -240,11 +240,29 @@ impl Invocation {
     }
 
     pub fn check_paths<'a>(&mut self, paths: impl IntoIterator<Item = &'a Path>) -> Result<()> {
+        self.check(paths, false)
+    }
+
+    /// `check_paths` for absolute paths that lead through no link, such as canonical ones.
+    /// Each is its only form, so none is resolved again: for 800 files that took 60 ms on
+    /// Windows.
+    pub fn check_resolved_paths<'a>(
+        &mut self,
+        paths: impl IntoIterator<Item = &'a Path>,
+    ) -> Result<()> {
+        self.check(paths, true)
+    }
+
+    fn check<'a>(
+        &mut self,
+        paths: impl IntoIterator<Item = &'a Path>,
+        resolved: bool,
+    ) -> Result<()> {
         self.check_config()?;
         let mut blocked = None;
         for path in paths {
             self.observe(path);
-            if blocked.is_none() && self.is_protected(path) {
+            if blocked.is_none() && self.is_protected_as(path, resolved) {
                 blocked = Some(path);
             }
         }
@@ -255,6 +273,10 @@ impl Invocation {
     }
 
     fn is_protected(&self, path: &Path) -> bool {
+        self.is_protected_as(path, false)
+    }
+
+    fn is_protected_as(&self, path: &Path, resolved: bool) -> bool {
         let protected_paths = &self.policy().protected_paths;
         if self.allow_protected && protected_paths.is_empty() {
             return false;
@@ -263,7 +285,11 @@ impl Invocation {
         if !self.allow_protected && default_protected(&absolute) {
             return true;
         }
-        let paths = path_forms(&absolute);
+        let paths = if resolved {
+            HashSet::from([absolute])
+        } else {
+            path_forms(&absolute)
+        };
         if !self.allow_protected && paths.iter().any(|path| default_protected(path)) {
             return true;
         }
