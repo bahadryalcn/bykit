@@ -51,7 +51,7 @@ PATTERN = "useTranslation"
 DIFF_RS = [
     ["--no-pager", "-c", "core.quotepath=false", "diff", "--no-color", "--no-ext-diff", "--no-textconv",
      "--no-relative", "--find-renames", "--raw", "--numstat", "-z", "HEAD", "--"],
-    ["--no-pager", "-c", "core.quotepath=false", "ls-files", "-t", "-z", "--others", "--unmerged",
+    ["--no-pager", "-c", "core.quotepath=false", "--no-literal-pathspecs", "ls-files", "-t", "-z", "--others", "--unmerged",
      "--exclude-standard", "--full-name", "--", ":/"],
 ]
 

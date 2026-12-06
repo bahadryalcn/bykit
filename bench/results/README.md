@@ -1,5 +1,35 @@
 # Benchmark results
 
+## bykit 0.4.2
+
+Measured on 6 December 2026 with release builds of commit `f55b230` (the 0.4.2 sources), with CPU
+time and peak memory for every row. The website and [`docs/benchmark-tables.md`](../../docs/benchmark-tables.md)
+are built from these files with `publish_matrix.py`. Rival versions as for 0.4.1 below. Compare rows
+within one platform only.
+
+| Report | Windows 11, bare metal | macOS 27.0.1, Apple M5 Pro | Linux x86_64 in Docker (WSL2) |
+|---|---|---|---|
+| Usual tools and scripts (`compare.py`) | [report](compare-0.4.2-windows.md), [data](compare-0.4.2-windows.json) | [report](compare-0.4.2-macos.md), [data](compare-0.4.2-macos.json) | [report](compare-0.4.2-linux-docker.md), [data](compare-0.4.2-linux-docker.json) |
+| RTK, agent-browser and test runners (`compare_rivals.py`) | [report](compare-rivals-0.4.2-windows.md), [data](compare-rivals-0.4.2-windows.json) | [report](compare-rivals-0.4.2-macos.md), [data](compare-rivals-0.4.2-macos.json) | [report](compare-rivals-0.4.2-linux-docker.md), [data](compare-rivals-0.4.2-linux-docker.json) |
+| bykit 0.4.1 against 0.4.2 (`ab.py`) | [report](ab-0.4.2-windows.md), [data](ab-0.4.2-windows.json) | [report](ab-0.4.2-macos.md), [data](ab-0.4.2-macos.json) | [report](ab-0.4.2-linux-docker.md), [data](ab-0.4.2-linux-docker.json) |
+| Linux peak memory only (GNU `time`) | — | — | [usual](compare-0.4.2-linux-docker-peak.md), [rivals](compare-rivals-0.4.2-linux-docker-peak.md) |
+
+`extra-0.4.2/` holds the `compare_extra.py` runs and tool versions, as `extra-0.4.1/` does.
+
+- **Daemons on macOS and Linux** are measured now: `benchenv.py` samples every process a call started,
+  also the ones that left its process tree (browser daemons, Chrome helpers that outlive the browser).
+  So the macOS and Linux CPU time of one-call `shot` and `page` rows is about twice the 0.4.1 numbers:
+  0.4.1 missed those helpers. Windows measures with a job object, as before.
+- **Linux memory** comes from the `-peak` reports, as for 0.4.1.
+- **0.4.1 against 0.4.2:** `ab.py` reports a mismatch for `diff` and `find --all`, because their
+  output format changed on purpose (diff lists by folder; find prints `N: text` lines and a size
+  header). `diff` got faster on macOS (-13.1 ms, -33%) and Linux (-1.9 ms, -15%), not measurably on
+  Windows. Warm `page --session` calls got faster on macOS (-7.2 and -8.4 ms), because finding the
+  session's port no longer starts `lsof`. `find --all` got slightly slower on macOS (+0.3 ms, +0.7%)
+  and Linux (+0.4 ms, +3.3%). Every other difference has a 95% interval that includes 0.
+- **Commit field:** the macOS reports say `unknown`, because the sources were copied there without
+  `.git`; they are the same `f55b230` sources.
+
 ## bykit 0.4.1
 
 Measured on 6 December 2026 with the published 0.4.1 release binaries (checked against `SHA256SUMS`),

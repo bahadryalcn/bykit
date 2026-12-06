@@ -51,16 +51,16 @@ Each row compares the same workload on Windows 11 x64. Tokens include the comman
 
 | Workload | Comparison tool | Bykit tokens | Other tokens | Bykit time | Other time |
 | --- | --- | ---: | ---: | ---: | ---: |
-| Identify three failures in 5,000 log lines | Raw output | 761 | 108,044 | 102.60 ms | 42.26 ms |
-| Diagnose three failing Vitest files | RTK `vitest` | 161 | 1,250 | 1,081.82 ms | 1,056.08 ms |
-| List 205 declarations in 5,498 lines | RTK `read` | 4,446 | 72,301 | 21.40 ms | 34.70 ms |
-| Read one complete TypeScript method | `ast-grep scan` | 470 | 1,567 | 19.90 ms | 33.10 ms |
-| Trace successful and failed requests | Playwright CLI (4 calls) | 168 | 376 | 980.20 ms | 2,732.98 ms |
-| Update one nested TOML value | Python with tomlkit | 21 | 69 | 20.93 ms | 104.42 ms |
-| Capture four screenshots across two sizes and themes | agent-browser batch | 184 | 299 | 1,137.04 ms | 1,337.95 ms |
-| List eight changed files | `git diff --stat` | 144 | 144 | 47.16 ms | 28.87 ms |
+| Identify three failures in 5,000 log lines | Raw output | 161 | 108,044 | 63.13 ms | 33.84 ms |
+| Diagnose three failing Vitest files | Raw `vitest` | 162 | 724 | 679.62 ms | 669.80 ms |
+| List 205 declarations in 5,498 lines | RTK `read` | 4,073 | 72,301 | 17.40 ms | 28.03 ms |
+| Read one complete TypeScript method | `ast-grep scan` | 470 | 1,567 | 16.07 ms | 27.02 ms |
+| Trace successful and failed requests | Playwright CLI (4 calls) | 168 | 376 | 790.01 ms | 2,285.66 ms |
+| Update one nested TOML value | Python with tomlkit | 21 | 69 | 13.53 ms | 74.21 ms |
+| Capture four screenshots across two sizes and themes | agent-browser batch | 185 | 303 | 984.81 ms | 1,182.34 ms |
+| List eight changed files | `git diff --stat` | 92 | 144 | 52.67 ms | 37.01 ms |
 
-The test wrapper trades some local time for smaller output. Plain Git is quicker for a small change summary. See p90 timing, result coverage and all 243 rows, including skipped and partial results. [Full comparison matrix](docs/benchmark-tables.md) · [Method and coverage](docs/benchmarks.md) · [Benchmark data (JSON)](site/assets/benchmark-data.json)
+The test wrapper trades some local time for smaller output. Plain Git is quicker for a small change summary. See p90 timing, CPU time, peak memory, result coverage and all 693 rows on Windows, macOS and Linux, including skipped and partial results. [Full comparison matrix](docs/benchmark-tables.md) · [Method and coverage](docs/benchmarks.md) · [Benchmark data (JSON)](site/assets/benchmark-data.json)
 
 <img src="site/assets/bykit-workflows.webp" width="620" alt="Three failures spread across a long terminal log and grouped together in Bykit’s summary.">
 
