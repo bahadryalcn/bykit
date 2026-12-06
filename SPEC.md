@@ -671,7 +671,9 @@ Opt in to a Bash hook in this Git repository. Without an agent flag the target i
 (`.claude/settings.local.json`, PreToolUse), as in earlier versions. Choose agents with
 `--agent AGENT` (repeatable: `claude`, `codex`, `gemini`, `opencode`, `grok`, `antigravity`,
 `all`) or the flags `--claude`, `--codex`, `--gemini`, `--opencode`, `--grok`,
-`--antigravity` and `--all`:
+`--antigravity` and `--all`. In `hook install`, `hook uninstall` and `hook status`, `--all`
+means every agent and nothing else: it is not the global `--all`, so no `~N chars` line is
+printed and `--json` reports `"page": 1`:
 
 | Agent | Project file | Registration |
 |---|---|---|

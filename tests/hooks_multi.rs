@@ -518,3 +518,28 @@ fn a_handler_typed_at_a_terminal_names_the_install_command() {
         );
     }
 }
+
+#[test]
+fn all_agents_prints_no_size_line() {
+    let project = Project::new();
+    for (action, said) in [
+        ("install", "Installed Bykit Bash hook in "),
+        ("status", ": installed ("),
+        ("uninstall", "Removed Bykit Bash hook in "),
+    ] {
+        // `--all` here is "every agent", not the global "print everything" with its size line.
+        for flag in [&["--all"][..], &["--agent", "all"]] {
+            let out = project.hook(&[&[action], flag].concat());
+            let lines: Vec<&str> = out.lines().collect();
+            assert_eq!(lines.len(), 6, "{action} {flag:?}: {out}");
+            if flag == ["--all"] {
+                assert!(lines.iter().all(|line| line.contains(said)), "{out}");
+            }
+            assert!(!out.contains("chars"), "{action} {flag:?}: {out}");
+        }
+        let json = project.hook(&[action, "--all", "--json"]);
+        let json: Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(json["page"], 1, "{action}: {json}");
+        assert_eq!(json["output"].as_str().unwrap().lines().count(), 6);
+    }
+}

@@ -203,6 +203,24 @@ struct Cli {
     #[command(subcommand)]
     command: Command,
 }
+
+impl Cli {
+    /// The parsed command line. `hook install --all` means every agent, but Clap keeps one
+    /// value for each argument name, so that flag arrives here as the global `--all` too.
+    /// For `hook` it is only the agent choice: no size line, and nothing logged as `all`.
+    fn read<I, T>(args: I) -> std::result::Result<Self, clap::Error>
+    where
+        I: IntoIterator<Item = T>,
+        T: Into<std::ffi::OsString> + Clone,
+    {
+        let mut cli = Self::try_parse_from(args)?;
+        if matches!(cli.command, Command::Hook { .. }) {
+            cli.all = false;
+        }
+        Ok(cli)
+    }
+}
+
 #[derive(Subcommand)]
 // Builds only the arguments of the chosen subcommand: building all of them was about half
 // a millisecond of every call. Names and descriptions stay eager, for the top-level help.
@@ -1603,7 +1621,7 @@ fn parse_cli(
     start: Instant,
     invocation: &mut governance::Invocation,
 ) -> std::result::Result<Cli, i32> {
-    match Cli::try_parse() {
+    match Cli::read(std::env::args_os()) {
         Ok(cli) => Ok(cli),
         Err(error) => {
             let code = if error.use_stderr() { 2 } else { 0 };
@@ -1974,6 +1992,26 @@ mod tests {
         Cli::try_parse_from([&["bykit"], args].concat())
             .map(|cli| cli.command)
             .map_err(|error| error.kind())
+    }
+
+    #[test]
+    fn hook_all_is_not_the_global_all() {
+        let read = |args: &[&str]| Cli::read([&["bykit"], args].concat()).unwrap();
+        for action in ["install", "uninstall", "status"] {
+            for args in [
+                &["hook", action, "--all"][..],
+                &["hook", action, "--all", "--json"],
+                &["hook", action, "--agent", "all"],
+            ] {
+                let cli = read(args);
+                assert!(!cli.all, "{args:?}");
+                assert!(matches!(cli.command, Command::Hook { .. }), "{args:?}");
+            }
+        }
+        // Every other command keeps the global flag, before or after its name.
+        assert!(read(&["find", "x", "--all"]).all);
+        assert!(read(&["--all", "find", "x"]).all);
+        assert!(!read(&["find", "x"]).all);
     }
 
     #[test]
