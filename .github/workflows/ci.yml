@@ -59,10 +59,11 @@ jobs:
         os: [ubuntu-latest, macos-latest, windows-latest]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 10
-    env:
-      BYKIT_INSTALL_DIR: ${{ runner.temp }}/bykit-bin
     steps:
       - uses: actions/checkout@v4
+      - name: Choose a folder to install to
+        shell: bash
+        run: echo "BYKIT_INSTALL_DIR=$RUNNER_TEMP/bykit-bin" >> "$GITHUB_ENV"
       - name: Check the shell scripts
         if: matrix.os == 'ubuntu-latest'
         run: shellcheck site/install.sh .github/scripts/homebrew-formula.sh
