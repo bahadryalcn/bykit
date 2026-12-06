@@ -1,7 +1,7 @@
 use crate::{
     failed,
     files::{clip, commit, display, in_parallel, Document},
-    input,
+    input, names,
     paging::Body,
     Result,
 };
@@ -205,13 +205,17 @@ fn walk_or_skip(
     skipped: Option<&Mutex<Skipped>>,
     below: Option<&Mutex<Skipped>>,
 ) -> Result<Vec<PathBuf>> {
+    // Globs and the names they are matched against are composed (NFC), so a typed glob also
+    // finds a name that is stored decomposed.
+    let glob =
+        |pattern: &str| Glob::new(&names::composed(pattern)).map_err(|e| input(e.to_string()));
     let mut filters = GlobSetBuilder::new();
     let mut excluded = GlobSetBuilder::new();
-    for glob in globs {
-        if let Some(pattern) = glob.strip_prefix('!') {
-            excluded.add(Glob::new(pattern).map_err(|e| input(e.to_string()))?);
+    for pattern in globs {
+        if let Some(pattern) = pattern.strip_prefix('!') {
+            excluded.add(glob(pattern)?);
         } else {
-            filters.add(Glob::new(glob).map_err(|e| input(e.to_string()))?);
+            filters.add(glob(pattern)?);
         }
     }
     let filters = filters.build().map_err(|e| input(e.to_string()))?;
@@ -222,10 +226,7 @@ fn walk_or_skip(
         if let Ok(metadata) = path.metadata() {
             roots.push((path.clone(), metadata.is_dir()));
         } else if !is_missing(path) {
-            includes.add(
-                Glob::new(&path.to_string_lossy().replace('\\', "/"))
-                    .map_err(|e| input(e.to_string()))?,
-            );
+            includes.add(glob(&path.to_string_lossy().replace('\\', "/"))?);
         } else {
             let place = crate::files::looked_in(path);
             let name = display(path);
@@ -233,6 +234,7 @@ fn walk_or_skip(
         }
     }
     let includes = includes.build().map_err(|e| input(e.to_string()))?;
+    let globbed = !(filters.is_empty() && excluded.is_empty() && includes.is_empty());
     if roots.is_empty() || !includes.is_empty() {
         roots.push((PathBuf::from("."), true));
     }
@@ -281,23 +283,28 @@ fn walk_or_skip(
                     }
                     let path = entry.path();
                     let relative = path.strip_prefix(".").unwrap_or(path);
-                    if excluded.is_match(relative)
-                        || relative
+                    let name = if globbed {
+                        names::composed_path(relative)
+                    } else {
+                        relative.into()
+                    };
+                    if excluded.is_match(&name)
+                        || name
                             .file_name()
                             .is_some_and(|n| excluded.is_match(Path::new(n)))
                     {
                         return WalkState::Continue;
                     }
                     if !filters.is_empty()
-                        && !filters.is_match(relative)
-                        && !relative
+                        && !filters.is_match(&name)
+                        && !name
                             .file_name()
                             .is_some_and(|n| filters.is_match(Path::new(n)))
                     {
                         return WalkState::Continue;
                     }
                     if !includes.is_empty()
-                        && !includes.is_match(relative)
+                        && !includes.is_match(&name)
                         && !paths.iter().any(|p| p.exists() && path.starts_with(p))
                     {
                         return WalkState::Continue;

@@ -1,4 +1,4 @@
-use crate::{capture, config, input, output, Cli, Command, Error, Result};
+use crate::{capture, config, input, names, output, Cli, Command, Error, Result};
 use clap::CommandFactory;
 use serde::{Deserialize, Serialize};
 use std::{
@@ -519,6 +519,12 @@ fn default_protected(path: &Path) -> bool {
         })
 }
 
+/// Whether the usual file systems of this platform take names that differ only in letter case
+/// for one file. A macOS volume can keep them apart; names are then protected in every case.
+const FOLDS_NAMES: bool = cfg!(any(windows, target_os = "macos"));
+
+/// `name` as the platform compares it, so that every spelling of a protected name is found
+/// before the file exists.
 fn component_name(name: &str) -> std::borrow::Cow<'_, str> {
     if cfg!(windows) {
         name.split(':')
@@ -527,6 +533,8 @@ fn component_name(name: &str) -> std::borrow::Cow<'_, str> {
             .trim_end_matches([' ', '.'])
             .to_lowercase()
             .into()
+    } else if cfg!(target_os = "macos") {
+        names::mac_key(name)
     } else {
         name.into()
     }
@@ -570,12 +578,13 @@ fn presented_path(path: &Path) -> PathBuf {
 
 fn path_key(path: &Path) -> PathBuf {
     let path = presented_path(path);
-    if cfg!(windows) {
+    if FOLDS_NAMES {
         return path
             .components()
             .map(|part| match part {
                 Component::Normal(name) => component_name(&name.to_string_lossy()).into_owned(),
-                _ => part.as_os_str().to_string_lossy().to_lowercase(),
+                _ if cfg!(windows) => part.as_os_str().to_string_lossy().to_lowercase(),
+                _ => part.as_os_str().to_string_lossy().into_owned(),
             })
             .collect();
     }

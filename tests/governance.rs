@@ -511,3 +511,220 @@ fn capabilities_are_machine_readable_with_or_without_json_flag() {
     }
     assert!(!commands.contains(&json!("__session-watch")));
 }
+
+/// Names that macOS takes for a protected one, before any file of that name exists: the
+/// system cannot resolve them, so bykit has to compare them the way the volume does.
+#[cfg(target_os = "macos")]
+#[test]
+fn protected_names_in_another_letter_case_are_denied_on_macos() {
+    let project = Project::new();
+    project.write("public.txt", "original\n");
+    project.write("nested/keep.txt", "original\n");
+    for name in [
+        ".ENV",
+        ".Env.local",
+        "sub/.ENV.production",
+        ".GIT/hooks/pre-commit",
+        // HFS+ skips a zero-width non-joiner in a name.
+        ".e\u{200c}nv",
+    ] {
+        denied(
+            project.bykit().arg("edit").write_stdin(format!(
+                "*** Begin Patch\n*** Add File: {name}\n+SECRET=1\n*** End Patch\n"
+            )),
+            "protected path",
+        );
+        denied(
+            project.bykit().args(["mv", "public.txt", name]),
+            "protected path",
+        );
+        denied(
+            project.bykit().args(["mv", "nested", name]),
+            "protected path",
+        );
+        assert!(!project.path().join(name).exists(), "{name}");
+    }
+    assert_eq!(project.read("public.txt"), "original\n");
+    assert_eq!(project.read("nested/keep.txt"), "original\n");
+    assert!(!project.path().join(".env").exists());
+    assert!(!project.path().join(".git/hooks").exists());
+}
+
+/// A protected file that is stored in upper case resolves to that name, not to `.env`.
+#[cfg(target_os = "macos")]
+#[test]
+fn protected_files_stored_in_another_letter_case_are_denied_on_macos() {
+    let project = Project::new();
+    project.write("app/.ENV", "original\n");
+    project.write("locale/.Env.json", r#"{"value":1}"#);
+    project.write("locale/en.json", r#"{"value":1}"#);
+    denied(
+        project
+            .bykit()
+            .args(["replace", "original", "changed", "app/.ENV", "--apply"]),
+        "protected path",
+    );
+    denied(
+        project
+            .bykit()
+            .args(["replace", "original", "changed", "app/.env", "--apply"]),
+        "protected path",
+    );
+    denied(
+        project
+            .bykit()
+            .arg("edit")
+            .write_stdin("*** app/.ENV\n-original\n+changed\n"),
+        "protected path",
+    );
+    denied(
+        project
+            .bykit()
+            .args(["json", "locale/.Env.json", "--set", "value=2"]),
+        "protected path",
+    );
+    denied(
+        project
+            .bykit()
+            .args(["json", "locale/.Env.json", "--delete", "value"]),
+        "protected path",
+    );
+    denied(
+        project.bykit().args([
+            "json",
+            "locale",
+            "--set-each",
+            r#"{"en.json":{"value":2},".Env.json":{"value":2}}"#,
+        ]),
+        "protected path",
+    );
+    denied(
+        project.bykit().args(["mv", "app/.ENV", "app/settings"]),
+        "protected path",
+    );
+    // The directory holds a protected file.
+    denied(
+        project.bykit().args(["mv", "app", "moved"]),
+        "protected path",
+    );
+    assert_eq!(project.read("app/.ENV"), "original\n");
+    assert_eq!(project.read("locale/.Env.json"), r#"{"value":1}"#);
+    assert_eq!(project.read("locale/en.json"), r#"{"value":1}"#);
+    project
+        .bykit()
+        .env("BYKIT_ALLOW_PROTECTED", "1")
+        .args(["replace", "original", "changed", "app/.ENV", "--apply"])
+        .assert()
+        .success();
+    assert_eq!(project.read("app/.ENV"), "changed\n");
+}
+
+/// `protected_paths` in another letter case or Unicode form than the path that is written,
+/// for names that do not exist yet.
+#[cfg(target_os = "macos")]
+#[test]
+fn protected_paths_ignore_letter_case_and_unicode_form_on_macos() {
+    // "görüş" composed (NFC) and decomposed (NFD).
+    let (nfc, nfd) = ("g\u{f6}r\u{fc}\u{15f}", "go\u{308}ru\u{308}s\u{327}");
+    let project = Project::new();
+    project.write(
+        ".bykit.toml",
+        &format!(
+            "[policy]\nprotected_paths = ['Secrets', 'BYKIT.JSON', '.CLAUDE', 'data/{nfc}']\n"
+        ),
+    );
+    project.write("public.txt", "original\n");
+    project.write("pile/keys/a.txt", "original\n");
+    let upper = nfc.to_uppercase();
+    for path in [
+        "secrets/new.txt".to_owned(),
+        "SECRETS/deep/new.txt".into(),
+        // A long s folds to `s`.
+        "\u{17f}ecrets/new.txt".into(),
+        format!("data/{nfd}/new.txt"),
+        format!("DATA/{upper}/new.txt"),
+    ] {
+        denied(
+            project.bykit().arg("edit").write_stdin(format!(
+                "*** Begin Patch\n*** Add File: {path}\n+new\n*** End Patch\n"
+            )),
+            "protected path",
+        );
+        denied(
+            project.bykit().args(["mv", "public.txt", &path]),
+            "protected path",
+        );
+        assert!(!project.path().join(&path).exists(), "{path}");
+    }
+    // A directory moved onto a protected name, and one whose content would land below it.
+    denied(
+        project.bykit().args(["mv", "pile", "secrets"]),
+        "protected path",
+    );
+    denied(
+        project.bykit().args(["mv", "pile", &format!("data/{nfd}")]),
+        "protected path",
+    );
+    denied(project.bykit().args(["init"]), "protected path");
+    denied(project.bykit().args(["init", "--skill"]), "protected path");
+    denied(project.bykit().args(["hook", "install"]), "protected path");
+    assert_eq!(project.read("public.txt"), "original\n");
+    assert_eq!(project.read("pile/keys/a.txt"), "original\n");
+    for gone in [
+        "secrets",
+        "Secrets",
+        "data",
+        "bykit.json",
+        ".claude",
+        ".agents",
+    ] {
+        assert!(!project.path().join(gone).exists(), "{gone}");
+    }
+    // Other names stay writable.
+    project
+        .bykit()
+        .arg("edit")
+        .write_stdin("*** Begin Patch\n*** Add File: secret/new.txt\n+new\n*** End Patch\n")
+        .assert()
+        .success();
+    assert_eq!(project.read("secret/new.txt"), "new\n");
+}
+
+/// Linux keeps `.ENV` and `.env` apart, so only the exact names are protected there.
+#[cfg(all(unix, not(target_os = "macos")))]
+#[test]
+fn names_in_another_letter_case_stay_writable_where_case_counts() {
+    let project = Project::new();
+    project.write(".bykit.toml", "[policy]\nprotected_paths = ['Secrets']\n");
+    project.write("public.txt", "original\n");
+    for name in [".ENV", ".Env.local", "secrets/new.txt"] {
+        project
+            .bykit()
+            .arg("edit")
+            .write_stdin(format!(
+                "*** Begin Patch\n*** Add File: {name}\n+VALUE=1\n*** End Patch\n"
+            ))
+            .assert()
+            .success();
+        assert_eq!(project.read(name), "VALUE=1\n");
+        project
+            .bykit()
+            .args(["replace", "VALUE", "KEY", name, "--apply"])
+            .assert()
+            .success();
+        assert_eq!(project.read(name), "KEY=1\n");
+    }
+    project
+        .bykit()
+        .args(["mv", "public.txt", ".GIT-notes"])
+        .assert()
+        .success();
+    for name in [".env", ".env.local", "Secrets/new.txt"] {
+        denied(
+            project.bykit().arg("edit").write_stdin(format!(
+                "*** Begin Patch\n*** Add File: {name}\n+VALUE=1\n*** End Patch\n"
+            )),
+            "protected path",
+        );
+    }
+}

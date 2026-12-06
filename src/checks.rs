@@ -3,7 +3,7 @@
 
 use crate::{
     config::Config,
-    input, process,
+    input, names, process,
     stats::{self, RunOutput},
     Error, Result,
 };
@@ -252,7 +252,10 @@ pub fn select_changed(config: &Config, names: &[String]) -> Result<Selection> {
             continue;
         }
         let set = glob_set(&name, paths)?;
-        if changed.iter().any(|file| set.is_match(file)) {
+        if changed
+            .iter()
+            .any(|file| set.is_match(&*names::composed(file)))
+        {
             selection.run.push(name);
         } else {
             selection.skipped.push((name, UNCHANGED));
@@ -262,10 +265,12 @@ pub fn select_changed(config: &Config, names: &[String]) -> Result<Selection> {
 }
 
 /// The patterns of one check. `src` and `src/` also match everything below `src`; a pattern
-/// without `/` matches in any directory, like in .gitignore.
+/// without `/` matches in any directory, like in .gitignore. They are composed (NFC), and so
+/// must be the names they are matched against.
 fn glob_set(name: &str, paths: &[String]) -> Result<globset::GlobSet> {
     let mut builder = globset::GlobSetBuilder::new();
     for path in paths {
+        let path = names::composed(path);
         let path = path.trim().trim_start_matches("./").trim_end_matches('/');
         let mut patterns = vec![path.to_owned()];
         if !path.ends_with("**") {

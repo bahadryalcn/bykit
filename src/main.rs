@@ -18,6 +18,7 @@ mod jobs;
 mod map;
 mod mcp;
 mod mv;
+mod names;
 mod output;
 mod page;
 mod paging;

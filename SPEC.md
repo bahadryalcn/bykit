@@ -54,6 +54,22 @@ script/heredoc.
   a new file (0666 without the umask bits, or what a default ACL of the directory gives), also while they
   are temporary files. Temporary copies of an existing file are private (0600) until they
   have its mode, and bykit's own new state files stay private.
+- Protected paths: no command changes, creates, moves or deletes `.env`, `.env.*` or anything
+  in a `.git` directory, nor a path listed under `[policy] protected_paths` in a `.bykit.toml`
+  between the working directory and the repository root (relative to that file; a listed
+  directory covers everything below it). The call exits 2 with `protected path: PATH` before
+  any file changes, also for a path that leads there through a link. `BYKIT_ALLOW_PROTECTED=1`
+  lifts the built-in names, not the listed paths. Names are compared the way the usual file
+  systems of the platform compare them, so a name is also protected before a file of that
+  name exists:
+  - Windows: without letter case, trailing dots and spaces, and a `:stream` suffix.
+  - macOS: without letter case (`.ENV`, `.Env.local` and `.GIT/hooks` are protected; case is
+    folded as APFS does it, so `ſ` is `s` and `ß` is `ss`), without Unicode form (a name
+    composed, NFC, or decomposed, NFD, is the same name), and without the zero-width and
+    text direction characters that HFS+ leaves out of a name (U+200C to U+200F, U+202A to
+    U+202E, U+206A to U+206F, U+FEFF). This also holds on a case-sensitive volume, where
+    `.ENV` is another file than `.env` and is protected all the same.
+  - Linux: exactly as written; `.ENV` is not protected.
 - Every parsed subcommand appends one line to the stats log (see `stats`). Argument parse
   errors are logged too (exit 2), with reason `usage_unknown_flag`, `usage_missing_arg`,
   `usage_conflict`, `usage_bad_value` or `usage`, under the first token that is neither an
@@ -369,6 +385,13 @@ context after the last kept match stays, the context before the first dropped on
   boundaries are not taken into account. A pattern that needs a break only because of them
   then gives `no matches`, and one that can match nothing can exit 2.
 - Invalid UTF-8 in a shown line appears as `�`.
+- `--glob` patterns, glob paths and the file names they are matched against are compared in
+  composed Unicode form (NFC), on every platform. So a typed `görüş/**` also matches a
+  directory whose name is stored decomposed (NFD: `ö` as `o` and U+0308), as macOS keeps
+  names from older disks and many archives, and a decomposed glob matches a composed name.
+  Paths are printed as they are stored. This holds wherever a glob selects files: `replace`,
+  `refs`, `symbol` and the `paths` of a check. File contents and the rules of ignore files
+  are not converted: a pattern finds text only in the form it is typed in.
 - A file that cannot be read or a directory that cannot be listed is skipped, and the
   result is `partial`: every page has a footer with `skipped 2 unreadable paths, e.g.
   a.txt: Permission denied (os error 13)` (the first one in path order), also with
@@ -1193,7 +1216,8 @@ starts.
 A `checks` entry is either a command array or `{"command": [...], "paths": ["src/**",
 "tests/**"]}`. `paths` are glob patterns relative to the directory of the project bykit.json
 (`/` separates directories; `src` and `src/` also match everything below `src`; a pattern
-without `/` matches in any directory). Another key of such an entry is a config warning; a
+without `/` matches in any directory; patterns and file names are compared in composed
+Unicode form, as for `find --glob`). Another key of such an entry is a config warning; a
 missing or wrong `command` or `paths` exits 2. `check --changed` takes the named checks, or
 all configured checks without names, and the changed files from git in that directory
 (`git diff --cached`, `git diff`, both `--name-only --no-renames --relative`, and untracked

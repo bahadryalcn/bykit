@@ -376,6 +376,29 @@ fn changed_without_any_paths_runs_every_candidate() {
     assert!(s.ran("full"), "{text}");
 }
 
+/// `paths` typed in one Unicode form match a changed file that is stored in the other:
+/// composed (NFC, `ö` as one character) or decomposed (NFD, `o` and U+0308).
+#[test]
+fn changed_matches_paths_in_the_other_unicode_form() {
+    // "görüş" composed and decomposed, and "ölçü" decomposed and composed.
+    let (typed, stored) = ("g\u{f6}r\u{fc}\u{15f}", "go\u{308}ru\u{308}s\u{327}");
+    let (typed_nfd, stored_nfc) = ("o\u{308}lc\u{327}u\u{308}", "\u{f6}l\u{e7}\u{fc}");
+    let s = repo_with_checks(&[
+        mark_check("lint", Some(&[&format!("{typed}/**")])),
+        mark_check("docs", Some(&[typed_nfd])),
+        mark_check("test", Some(&["gorus/**", "olcu"])),
+    ]);
+    s.write(&format!("{stored}/a.txt"), "new\n");
+    let (code, text) = s.run(&["check", "--changed", "--keep-going"]);
+    assert_eq!(code, 0, "{text}");
+    assert!(text.starts_with("changed: 1 file\n"), "{text}");
+    assert!(s.ran("lint") && !s.ran("docs") && !s.ran("test"), "{text}");
+    s.write(&format!("{stored_nfc}/deep/b.txt"), "new\n");
+    let (code, text) = s.run(&["check", "--changed", "--keep-going"]);
+    assert_eq!(code, 0, "{text}");
+    assert!(s.ran("docs") && !s.ran("test"), "{text}");
+}
+
 #[test]
 fn changed_outside_git_and_bad_config_are_errors() {
     let s = Sandbox::new();
