@@ -866,7 +866,7 @@ fn a_select_gets_no_focus_and_says_when_its_change_can_still_come() {
   on('lost', 'focus', e => { e.target.outerHTML = '<select id=lost><option value=a>A</select>' });
   on('slow', 'change', () => {
     log.push('changed');
-    for (const end = Date.now() + 9000; Date.now() < end;);
+    for (const end = Date.now() + 20000; Date.now() < end;);
   });
 </script>"#,
     );
@@ -874,9 +874,11 @@ fn a_select_gets_no_focus_and_says_when_its_change_can_still_come() {
     let text = guard.ok(&[&url, "--select", "#lost=b", "--eval", state]);
     assert_eq!(last(&text), "input:lost:b change:lost:b b body");
 
-    let (code, text) = guard.session(&["--select", "#slow=b", "--timeout", "6"]);
+    // The time must also cover the way to the step: on a busy machine 6 s once ran out before
+    // the script was sent, and the call then ended with another message.
+    let (code, text) = guard.session(&["--select", "#slow=b", "--timeout", "15"]);
     assert_eq!(code, 1, "{text}");
-    let message = "--select #slow: timed out after 6s after its script was sent, \
+    let message = "--select #slow: timed out after 15s after its script was sent, \
                    which can still take effect";
     assert!(text.contains(message), "{text}");
     // It did take effect, once. Whether the rest of the script still runs is up to the browser.
