@@ -640,13 +640,38 @@ impl OpenFiles {
         {
             return Self(None);
         }
+        // macOS refuses a soft limit above the per-process maximum, even under an unlimited
+        // hard limit.
+        #[cfg(target_os = "macos")]
+        let ceiling =
+            max_files_per_process().map_or(limit.rlim_max, |most| most.min(limit.rlim_max));
+        #[cfg(not(target_os = "macos"))]
+        let ceiling = limit.rlim_max;
         let raised = libc::rlimit {
-            rlim_cur: wanted.min(limit.rlim_max),
+            rlim_cur: wanted.min(ceiling),
             ..limit
         };
         let done = unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &raised) } == 0;
         Self(done.then_some(limit))
     }
+}
+
+/// `kern.maxfilesperproc`, or `None` if the system does not say.
+#[cfg(target_os = "macos")]
+fn max_files_per_process() -> Option<libc::rlim_t> {
+    let mut most: libc::c_int = 0;
+    let mut size = std::mem::size_of::<libc::c_int>();
+    // SAFETY: the name is NUL-terminated and the output is an int of the size passed.
+    let status = unsafe {
+        libc::sysctlbyname(
+            c"kern.maxfilesperproc".as_ptr(),
+            (&mut most as *mut libc::c_int).cast(),
+            &mut size,
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    (status == 0 && most > 0).then_some(most as libc::rlim_t)
 }
 
 #[cfg(unix)]

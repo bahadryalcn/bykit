@@ -405,9 +405,11 @@ fn at_revision(path: &Path, rev: &str) -> Result<Document> {
         let relative = match path.strip_prefix(root) {
             Ok(relative) => relative,
             Err(_) => {
-                let (_, full) = crate::mv::resolve_folder(path).map_err(|_| outside())?;
+                // The folder is resolved, not the name: Git tracks a link, not its target.
+                let (folder, name) = path.parent().zip(path.file_name()).ok_or_else(outside)?;
+                let (_, folder) = crate::mv::resolve_folder(folder).map_err(|_| outside())?;
                 let root = std::fs::canonicalize(root).map_err(|_| outside())?;
-                resolved = full;
+                resolved = folder.join(name);
                 resolved.strip_prefix(&root).map_err(|_| outside())?
             }
         };
