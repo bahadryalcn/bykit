@@ -278,6 +278,11 @@ impl Invocation {
         if !fs::symlink_metadata(source).is_ok_and(|metadata| metadata.is_dir()) {
             return Ok(());
         }
+        // `mv` refuses a file system root before it touches anything; walking one first would
+        // only fail on the first folder it may not read.
+        if fs::canonicalize(source).is_ok_and(|full| full.file_name().is_none()) {
+            return Ok(());
+        }
         let mut directories = vec![source.to_owned()];
         while let Some(directory) = directories.pop() {
             for entry in fs::read_dir(directory)? {
