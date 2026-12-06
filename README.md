@@ -49,6 +49,8 @@ bykit page --session app --click-ref '@e1' --evidence review.png
 
 Each row compares the same workload on Windows 11 x64. Tokens include the command and captured output. Time is median wall-clock time. All rows below passed the fixture's result checks on both sides.
 
+<!--bench:readme-examples-->
+
 | Workload | Comparison tool | Bykit tokens | Other tokens | Bykit time | Other time |
 | --- | --- | ---: | ---: | ---: | ---: |
 | Identify three failures in 5,000 log lines | Raw output | 161 | 108,044 | 63.13 ms | 33.84 ms |
@@ -60,7 +62,9 @@ Each row compares the same workload on Windows 11 x64. Tokens include the comman
 | Capture four screenshots across two sizes and themes | agent-browser batch | 185 | 303 | 984.81 ms | 1,182.34 ms |
 | List eight changed files | `git diff --stat` | 92 | 144 | 52.67 ms | 37.01 ms |
 
-The test wrapper trades some local time for smaller output. Plain Git is quicker for a small change summary. See p90 timing, CPU time, peak memory, result coverage and all 693 rows on Windows, macOS and Linux, including skipped and partial results. [Full comparison matrix](docs/benchmark-tables.md) · [Method and coverage](docs/benchmarks.md) · [Benchmark data (JSON)](site/assets/benchmark-data.json)
+<!--/bench-->
+
+The test wrapper trades some local time for smaller output. Plain Git is quicker for a small change summary. See p90 timing, CPU time, peak memory, result coverage and all <!--bench:rows-->693<!--/bench--> rows on Windows, macOS and Linux, including skipped and partial results. [Full comparison matrix](docs/benchmark-tables.md) · [Method and coverage](docs/benchmarks.md) · [Benchmark data (JSON)](site/assets/benchmark-data.json)
 
 <img src="site/assets/bykit-workflows.webp" width="620" alt="Three failures spread across a long terminal log and grouped together in Bykit’s summary.">
 

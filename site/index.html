@@ -141,7 +141,7 @@
               <section class="terminal-stream">
                 <h2>Direct output</h2>
                 <div class="terminal-command"><span aria-hidden="true">$</span> <code>python fake_test.py</code></div>
-                <p class="stream-metric"><strong>108,044</strong> tokens <span>33.8 ms</span></p>
+                <p class="stream-metric"><strong><!--bench:log.other.tokens-->108,044<!--/bench--></strong> tokens <span><!--bench:log.other.time-->33.8 ms<!--/bench--></span></p>
                 <pre aria-label="Shortened raw log"><code><span class="terminal-dim">ok   case_1248
 ok   case_1249</span>
 <span class="failure">FAIL</span> case_1250
@@ -153,7 +153,7 @@ ok   case_1252
               <section class="terminal-stream terminal-stream-bykit">
                 <h2>Bykit summary</h2>
                 <div class="terminal-command"><span aria-hidden="true">$</span> <code>bykit run -- python fake_test.py</code></div>
-                <p class="stream-metric"><strong>161</strong> tokens <span>63.1 ms</span></p>
+                <p class="stream-metric"><strong><!--bench:log.bykit.tokens-->161<!--/bench--></strong> tokens <span><!--bench:log.bykit.time-->63.1 ms<!--/bench--></span></p>
                 <pre aria-label="Shortened Bykit summary"><code><span class="failure">FAIL</span> case_1250
 AssertionError: expected…
 <span class="failure">FAIL</span> case_2500
@@ -184,20 +184,20 @@ Error: Test timed out…
       <section class="content-width" aria-label="Key benchmark highlights">
         <div class="kpi-strip">
           <div class="kpi-card">
-            <span class="kpi-value accent-green">99.9%</span>
-            <span class="kpi-label">Fewer tokens on a 5,000-line failing test log: 161 instead of 108,044</span>
+            <span class="kpi-value accent-green"><!--bench:log.fewer-tokens-->99.9%<!--/bench--></span>
+            <span class="kpi-label">Fewer tokens on a 5,000-line failing test log on Windows: <!--bench:log.bykit.tokens-->161<!--/bench--> instead of <!--bench:log.other.tokens-->108,044<!--/bench--></span>
           </div>
           <div class="kpi-card">
-            <span class="kpi-value accent-green">78%</span>
-            <span class="kpi-label">Less CPU time than Python scripts on the median of 20 Windows tasks, with 84% less memory</span>
+            <span class="kpi-value accent-green"><!--bench:scripts.less-cpu-->78%<!--/bench--></span>
+            <span class="kpi-label">Less CPU time than Python scripts on the median of <!--bench:scripts.pairs-->20<!--/bench--> Windows tasks, with <!--bench:scripts.less-memory-->84%<!--/bench--> less memory</span>
           </div>
           <div class="kpi-card">
-            <span class="kpi-value accent-amber">65%</span>
-            <span class="kpi-label">Less time than Playwright CLI to trace browser requests, with 55% fewer tokens</span>
+            <span class="kpi-value accent-amber"><!--bench:trace.less-time-->65%<!--/bench--></span>
+            <span class="kpi-label">Less time than Playwright CLI to trace browser requests on Windows, with <!--bench:trace.fewer-tokens-->55%<!--/bench--> fewer tokens</span>
           </div>
           <div class="kpi-card">
             <span class="kpi-value">1 binary</span>
-            <span class="kpi-label">No runtime to install; a call starts in about 11 ms</span>
+            <span class="kpi-label">No runtime to install; a call starts in about <!--bench:startup-->11<!--/bench--> ms on Windows</span>
           </div>
         </div>
       </section>
@@ -265,6 +265,7 @@ Error: Test timed out…
               <tr role="row"><th scope="col">Task</th><th scope="col">Compared tool</th><th scope="col">Bykit</th><th scope="col">Result</th></tr>
             </thead>
             <tbody>
+              <!--bench:site-examples-->
               <tr role="row"><th scope="row" role="rowheader">Find 3 failures in 5,000 log lines</th><td role="cell">Raw output <small>108,044 tokens, 33.8 ms, 21 ms CPU, 5.8 MB</small></td><td role="cell"><span class="mobile-label" aria-hidden="true">Bykit</span>161 tokens <small>63.1 ms, 53 ms CPU, 5.9 MB</small></td><td role="cell"><span class="gain-pill">99.9% fewer tokens</span></td></tr>
               <tr role="row"><th scope="row" role="rowheader">Diagnose 3 failing Vitest files</th><td role="cell">Raw <code>vitest</code> <small>724 tokens, 670 ms, 5.4 s CPU, 139 MB</small></td><td role="cell"><span class="mobile-label" aria-hidden="true">Bykit</span>162 tokens <small>680 ms, 5.3 s CPU, 139 MB</small></td><td role="cell"><span class="gain-pill">78% fewer tokens</span></td></tr>
               <tr role="row"><th scope="row" role="rowheader">List 205 declarations in 5,498 lines</th><td role="cell">RTK <code>read</code> <small>72,301 tokens, 28.0 ms, 18 ms CPU, 2.5 MB</small></td><td role="cell"><span class="mobile-label" aria-hidden="true">Bykit</span>4,073 tokens <small>17.4 ms, 15 ms CPU, 5.0 MB</small></td><td role="cell"><span class="gain-pill">94% fewer tokens</span> <span class="gain-pill">38% less time</span></td></tr>
@@ -275,10 +276,11 @@ Error: Test timed out…
               <tr role="row"><th scope="row" role="rowheader">SQLite tables with row counts</th><td role="cell"><code>sqlite3</code> (2 calls) <small>46 tokens, 43.1 ms, 38 ms CPU, 3.7 MB</small></td><td role="cell"><span class="mobile-label" aria-hidden="true">Bykit</span>23 tokens <small>24.2 ms, 24 ms CPU, 3.2 MB</small></td><td role="cell"><span class="gain-pill">50% fewer tokens</span> <span class="gain-pill">44% less time</span></td></tr>
               <tr role="row"><th scope="row" role="rowheader">Find process listening on a port</th><td role="cell">PowerShell <small>90 tokens, 780 ms, 612 ms CPU, 102 MB</small></td><td role="cell"><span class="mobile-label" aria-hidden="true">Bykit</span>17 tokens <small>22.1 ms, 18 ms CPU, 2.1 MB</small></td><td role="cell"><span class="gain-pill">81% fewer tokens</span> <span class="gain-pill">97% less time</span></td></tr>
               <tr role="row"><th scope="row" role="rowheader">Rename text across 4,000 files</th><td role="cell">Python script <small>66 tokens, 2.66 s, 727 ms CPU, 7.8 MB</small></td><td role="cell"><span class="mobile-label" aria-hidden="true">Bykit</span>178 tokens <small>966 ms, 2.2 s CPU, 8.9 MB</small></td><td role="cell"><span class="gain-pill">64% less time</span> <span class="gain-pill">Says how many files changed</span></td></tr>
+              <!--/bench-->
             </tbody>
           </table>
         </div>
-        <p class="comparison-note">The explorer adds macOS (Apple M5 Pro) and Linux (Debian in Docker on WSL2), p90 times, and the partial and skipped rows: 693 in all.</p>
+        <p class="comparison-note">The explorer adds macOS (Apple M5 Pro) and Linux (Debian in Docker on WSL2), p90 times, and the partial and skipped rows: <!--bench:rows-->693<!--/bench--> in all.</p>
         <div class="actions">
           <a class="button button-primary" href="benchmarks.html">Open the benchmark explorer <span aria-hidden="true">↗</span></a>
           <a class="text-link" href="https://github.com/bahadryalcn/bykit/blob/main/docs/benchmarks.md">Benchmark method</a>
