@@ -1600,8 +1600,9 @@ pub fn search(query: &Query) -> Result<Body> {
     })
 }
 
-/// Files an applied run lists without --all.
-const APPLIED_SHOWN: usize = 10;
+/// An applied run lists its files without --all only up to this many: all of them, or none.
+/// The header has the totals, and `bykit diff` lists the files.
+const APPLIED_SHOWN: usize = 3;
 
 #[allow(clippy::too_many_arguments)]
 pub fn replace(
@@ -1741,11 +1742,9 @@ pub fn replace(
             .replace(std::path::MAIN_SEPARATOR, "/");
         let count = scanned.count;
         if apply {
-            // An applied run lists one line per file, not the replaced text, and only the first
+            // An applied run lists one line per file, not the replaced text, and only a few
             // files unless --all: another page would run the replace again.
-            if all || files <= APPLIED_SHOWN {
-                previews.push(format!("{name}: {count}"));
-            }
+            previews.push(format!("{name}: {count}"));
         } else {
             previews.push(format!("{name} ({count} matches)"));
         }
@@ -1782,10 +1781,7 @@ pub fn replace(
         if apply { " (applied)" } else { " (dry run)" }
     );
     if apply && !all && files > APPLIED_SHOWN {
-        let more = files - APPLIED_SHOWN;
-        previews.push(format!(
-            "… and {more} more files (bykit diff lists them; --apply --all prints every file)"
-        ));
+        previews.clear();
     }
     // The totals head every page, so no reader needs `| tail` to see them.
     Ok(Body {

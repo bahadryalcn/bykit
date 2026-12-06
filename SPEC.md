@@ -309,12 +309,11 @@ whole file content
 ### `bykit replace <pattern> <replacement> [paths/globs…]`
 Repository-wide literal (default) or `--regex` replacement, respecting `.gitignore`.
 Default is a dry run: print `N matches in M files` and the first matches per file within
-budget. `--apply` writes and prints the header `N matches in M files (applied)` plus one
-line per file, `path: COUNT`, without the replaced text: the first 10 files in path order,
-then `… and K more files (bykit diff lists them; --apply --all prints every file)`. With
-`--all`, every file. The list is short so that no second page is needed: `--page 2` would
-run the replace again. `--max N` refuses to apply above N matches (default 2000). Writing is all or
-nothing, as for `edit`.
+budget. `--apply` writes and prints the header `N matches in M files (applied)`. Up to 3
+files, or with `--all`, one line per file follows in path order, `path: COUNT`, without the
+replaced text; with more files the header is all (`bykit diff` lists them). The output is
+short so that no second page is needed: `--page 2` would run the replace again. `--max N`
+refuses to apply above N matches (default 2000). Writing is all or nothing, as for `edit`.
 A broken ignore rule at or below one of the paths is skipped, and the other rules still
 apply. The line after the header (or after `0 matches`), also in the `output` of `--json`,
 is then the note of `find` in parentheses. Git may ignore files that such a rule names, so

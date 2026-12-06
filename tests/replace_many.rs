@@ -63,17 +63,21 @@ impl Tree {
 }
 
 #[test]
-fn an_applied_run_lists_the_first_files_and_counts_the_rest() {
+fn an_applied_run_lists_a_few_files_or_only_the_totals() {
     let t = Tree::new();
     let names = t.files(25);
-    let mut expected = vec!["25 matches in 25 files (applied)".to_owned()];
-    expected.extend(names[..10].iter().map(|name| format!("{name}: 1")));
-    expected.push(
-        "… and 15 more files (bykit diff lists them; --apply --all prints every file)".into(),
-    );
+    // Up to 3 files, every one.
+    let few = &names[..3];
+    let mut args = vec!["replace", "old", "new"];
+    args.extend(few.iter().map(String::as_str));
+    args.push("--apply");
+    let mut expected = vec!["3 matches in 3 files (applied)".to_owned()];
+    expected.extend(few.iter().map(|name| format!("{name}: 1")));
+    assert_eq!(t.stdout(&args), expected.join("\n") + "\n");
+    // More files: only the totals.
     assert_eq!(
         t.stdout(&["replace", "old", "new", ".", "--apply"]),
-        expected.join("\n") + "\n"
+        "22 matches in 22 files (applied)\n"
     );
     for name in &names {
         assert_eq!(t.read(name), "use new\n");
