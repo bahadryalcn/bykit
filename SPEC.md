@@ -1500,7 +1500,8 @@ seven.
 A summary is used only when shorter (in chars) than the generic output, if its size is
 known: when no line before the last eight can match its rules, it is exactly those lines.
 When those lines are the whole log, that output has no `log:` line (see below), so the
-summary counts its own `log:` line unless it is whole too. A test or lint tool's summary
+summary counts its own `log:` line unless it is whole too, as 66 chars (a typical path),
+so the choice does not depend on where the log is. A test or lint tool's summary
 outside a script gives way only to a generic output that is the whole log, so none of the
 tool's lines go missing. So a log of one or two tsc errors prints as tsc printed it, and the
 warnings of a successful `npm install` can be missing from the output when listing them

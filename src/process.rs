@@ -545,6 +545,9 @@ fn pruning_directory(directory: &Path) -> Option<PathBuf> {
 }
 
 const RETAINED_LOG_PREFIX: &str = "run-kept-";
+/// `log: ` and a log path in the default state folder, with its line break (Windows:
+/// `C:/Users/name/AppData/Local/bykit/logs/run-kept-wv0WEl.log`).
+const TYPICAL_LOG_LINE: usize = 66;
 
 fn create_run_log(directory: &Path) -> Result<(fs::File, PathBuf)> {
     let mut builder = tempfile::Builder::new();
@@ -836,10 +839,9 @@ fn execute(
     // errors, collection errors, count mismatches, other tools) takes the generic path below.
     if !gh_logs && reader.metadata()?.len() <= RUNNER_LOG_MAX {
         let text = read_log(&reader)?;
-        let log_line = footer
-            .lines()
-            .next()
-            .map_or(0, |line| line.chars().count() + 1);
+        // What the `log:` line usually costs, not what it costs here: the same output must get
+        // the same summary on every machine, whatever the length of its log path.
+        let log_line = TYPICAL_LOG_LINE;
         let limit = budget.saturating_sub(path.to_string_lossy().len() + 60);
         let mut found = crate::runners::summarize(&text, code, limit, log_line);
         if let Some(summary) = found.as_ref().filter(|_| json) {
