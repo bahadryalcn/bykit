@@ -179,6 +179,14 @@ Apply many exact replacements across many files in one call. Input as JSON on st
   error names it. On a file system that has neither a rename that cannot replace a file
   nor hard links, a new file is written under its final name at once. It still never
   replaces another file, but a crash can leave it incomplete.
+- Each new text is written to a temporary file beside its file and flushed to the disk
+  before any file is replaced, so a crash never leaves a short file under the real name.
+  On macOS each file is handed to the drive and the drive's cache is then flushed once
+  (`F_FULLFSYNC`, as Git's `batch` fsync method does) instead of once per file. Only a
+  new file and a directory the call creates stay open until it is done, not a changed
+  file, so one call can change more files than the open-file limit allows. On Unix the
+  soft limit is raised for the call when its new files need it, as far as the hard limit
+  allows.
 - After writing, run the configured formatter on the touched files that match its
   extensions (if configured), then print one line per file: `path  +A -R lines`. The
   formatter gets an empty stdin. A process it leaves running does not hold up bykit or its
@@ -287,8 +295,11 @@ whole file content
 Repository-wide literal (default) or `--regex` replacement, respecting `.gitignore`.
 Default is a dry run: print `N matches in M files` and the first matches per file within
 budget. `--apply` writes and prints the header `N matches in M files (applied)` plus one
-line per file, `path: COUNT`, without the replaced text. `--max N` refuses to apply above
-N matches (default 2000).
+line per file, `path: COUNT`, without the replaced text: the first 10 files in path order,
+then `… and K more files (bykit diff lists them; --apply --all prints every file)`. With
+`--all`, every file. The list is short so that no second page is needed: `--page 2` would
+run the replace again. `--max N` refuses to apply above N matches (default 2000). Writing is all or
+nothing, as for `edit`.
 A broken ignore rule at or below one of the paths is skipped, and the other rules still
 apply. The line after the header (or after `0 matches`), also in the `output` of `--json`,
 is then the note of `find` in parentheses. Git may ignore files that such a rule names, so

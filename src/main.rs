@@ -1324,6 +1324,7 @@ fn run(
                 *regex,
                 *apply,
                 *max,
+                cli.all,
                 invocation,
             )
         }

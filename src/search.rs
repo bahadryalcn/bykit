@@ -1458,6 +1458,10 @@ pub fn search(query: &Query) -> Result<Body> {
     })
 }
 
+/// Files an applied run lists without --all.
+const APPLIED_SHOWN: usize = 10;
+
+#[allow(clippy::too_many_arguments)]
 pub fn replace(
     pattern: &str,
     replacement: &str,
@@ -1465,6 +1469,7 @@ pub fn replace(
     regex: bool,
     apply: bool,
     max: usize,
+    all: bool,
     invocation: &mut crate::governance::Invocation,
 ) -> Result<Body> {
     if pattern.is_empty() {
@@ -1594,8 +1599,11 @@ pub fn replace(
             .replace(std::path::MAIN_SEPARATOR, "/");
         let count = scanned.count;
         if apply {
-            // an applied run lists one line per file, not the replaced text
-            previews.push(format!("{name}: {count}"));
+            // An applied run lists one line per file, not the replaced text, and only the first
+            // files unless --all: another page would run the replace again.
+            if all || files <= APPLIED_SHOWN {
+                previews.push(format!("{name}: {count}"));
+            }
         } else {
             previews.push(format!("{name} ({count} matches)"));
         }
@@ -1630,6 +1638,12 @@ pub fn replace(
         "{matches} matches in {files} files{}",
         if apply { " (applied)" } else { " (dry run)" }
     );
+    if apply && !all && files > APPLIED_SHOWN {
+        let more = files - APPLIED_SHOWN;
+        previews.push(format!(
+            "… and {more} more files (bykit diff lists them; --apply --all prints every file)"
+        ));
+    }
     // The totals head every page, so no reader needs `| tail` to see them.
     Ok(Body {
         text: note

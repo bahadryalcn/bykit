@@ -10,7 +10,7 @@ use std::{
     process::{Command, Stdio},
     sync::Mutex,
 };
-use tempfile::NamedTempFile;
+use tempfile::{NamedTempFile, TempPath};
 
 pub fn formatter_program(program: &str) -> PathBuf {
     let path = PathBuf::from(program);
@@ -468,14 +468,14 @@ impl Document {
 /// Writes `bytes` to a synced temporary file beside `path`, ready to rename over it. It gets
 /// the permissions of `path`. If that does not exist, the file is private on Unix.
 pub fn atomic(path: &Path, bytes: &[u8]) -> Result<NamedTempFile> {
-    stage(path, bytes, true, true)
+    stage(path, bytes, Flush::Full, true)
 }
 
 /// Like `atomic`, but if `path` does not exist, the file gets the usual permissions of a
 /// new file. Not for text that must stay private.
 pub fn atomic_shared(path: &Path, bytes: &[u8]) -> Result<NamedTempFile> {
     let private = fs::symlink_metadata(path).is_ok();
-    stage(path, bytes, true, private)
+    stage(path, bytes, Flush::Full, private)
 }
 
 /// An empty temporary file in `folder`. The system applies the umask to the mode, and no
@@ -495,39 +495,108 @@ fn temporary(folder: &Path, _private: bool) -> std::io::Result<NamedTempFile> {
     NamedTempFile::new_in(folder)
 }
 
-/// Writes `bytes` to a temporary file beside `path` with `path`'s permissions, if it exists;
-/// `durable` flushes it to disk before returning. Until the text is written and the
-/// permissions are set, a `private` file can only be opened by this user.
-fn stage(path: &Path, bytes: &[u8], durable: bool, private: bool) -> Result<NamedTempFile> {
-    stage_beside(path, bytes, durable, private)
+/// How far `stage` flushes a temporary file before it returns.
+#[derive(Clone, Copy)]
+enum Flush {
+    /// Only read back by this process, if at all.
+    None,
+    /// On the disk, past the drive's own cache.
+    Full,
+    /// Handed to the drive; `flush_drives` then empties the drive's cache once for a whole
+    /// batch. On macOS a full flush empties all of that cache and costs milliseconds, so one
+    /// per file made a large replace take seconds. Elsewhere this is `Full`.
+    Batch,
+}
+
+/// Writes `bytes` to a temporary file beside `path` with `path`'s permissions, if it exists.
+/// Until the text is written and the permissions are set, a `private` file can only be
+/// opened by this user.
+fn stage(path: &Path, bytes: &[u8], flush: Flush, private: bool) -> Result<NamedTempFile> {
+    stage_beside(path, bytes, flush, private)
         .map_err(|e| failed(format!("{}: cannot write: {e}", display(path))))
 }
 
 fn stage_beside(
     path: &Path,
     bytes: &[u8],
-    durable: bool,
+    flush: Flush,
     private: bool,
 ) -> std::io::Result<NamedTempFile> {
-    let parent = path
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or(Path::new("."));
-    let mut temp = temporary(parent, private)?;
+    let mut temp = temporary(parent_folder(path), private)?;
     temp.write_all(bytes)?;
     // Windows refuses the attributes of a directory, which cannot be replaced anyway.
     if let Some(metadata) = fs::metadata(path).ok().filter(|found| found.is_file()) {
         temp.as_file().set_permissions(metadata.permissions())?;
     }
-    if durable {
-        temp.as_file().sync_all()?;
+    match flush {
+        Flush::None => {}
+        Flush::Full => temp.as_file().sync_all()?,
+        Flush::Batch => write_out(temp.as_file())?,
     }
     Ok(temp)
+}
+
+fn parent_folder(path: &Path) -> &Path {
+    path.parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."))
+}
+
+/// Hands the file's data to the drive. Rust's `sync_all` is `F_FULLFSYNC` on macOS, which
+/// also empties the drive's cache; plain `fsync` does not.
+#[cfg(target_vendor = "apple")]
+fn write_out(file: &fs::File) -> std::io::Result<()> {
+    use std::os::fd::AsRawFd;
+    loop {
+        if unsafe { libc::fsync(file.as_raw_fd()) } == 0 {
+            return Ok(());
+        }
+        let error = std::io::Error::last_os_error();
+        if error.kind() != ErrorKind::Interrupted {
+            return Err(error);
+        }
+    }
+}
+
+#[cfg(not(target_vendor = "apple"))]
+fn write_out(file: &fs::File) -> std::io::Result<()> {
+    file.sync_all()
+}
+
+/// Makes what `Flush::Batch` staged durable: a full flush empties the drive's cache, and with
+/// it the data of every file handed to that drive before, so one per drive does. Git's
+/// `batch` fsync method relies on the same.
+#[cfg(target_vendor = "apple")]
+fn flush_drives<'a>(staged: impl Iterator<Item = (&'a Path, &'a Path)>) -> Result<()> {
+    use std::{collections::BTreeSet, os::unix::fs::MetadataExt};
+    let mut folders = BTreeSet::new();
+    let mut drives = BTreeSet::new();
+    for (path, temp) in staged {
+        let folder = parent_folder(temp);
+        if !folders.insert(folder) {
+            continue;
+        }
+        let flushed = fs::metadata(folder).and_then(|found| {
+            if drives.insert(found.dev()) {
+                fs::File::open(temp)?.sync_all()?;
+            }
+            Ok(())
+        });
+        flushed.map_err(|e| failed(format!("{}: cannot write: {e}", display(path))))?;
+    }
+    Ok(())
+}
+
+#[cfg(not(target_vendor = "apple"))]
+fn flush_drives<'a>(_staged: impl Iterator<Item = (&'a Path, &'a Path)>) -> Result<()> {
+    Ok(())
 }
 
 /// Writes all documents or none. A document without an original is a new file: it never
 /// replaces one that exists by then.
 pub fn commit(documents: &BTreeMap<PathBuf, Document>) -> Result<()> {
+    #[cfg(unix)]
+    let _limit = OpenFiles::allow(kept_open(documents));
     let mut folders = Folders::new();
     let result = create_folders(documents, &mut folders).and_then(|()| write(documents, &folders));
     if result.is_err() {
@@ -535,6 +604,58 @@ pub fn commit(documents: &BTreeMap<PathBuf, Document>) -> Result<()> {
         remove_folders(folders);
     }
     result
+}
+
+/// The files `commit` keeps open until it is done: each new file, and each directory it
+/// creates. Changed files are not kept open.
+#[cfg(unix)]
+fn kept_open(documents: &BTreeMap<PathBuf, Document>) -> usize {
+    let mut folders = std::collections::BTreeSet::new();
+    for (path, doc) in documents {
+        if let (Some(existing), Some(parent)) = (&doc.existing, path.parent()) {
+            folders.extend(parent.ancestors().take_while(|folder| *folder != existing));
+        }
+    }
+    let files = documents.values().filter(|doc| doc.original.is_none());
+    files.count() + folders.len()
+}
+
+/// Raises the soft limit of open files while `commit` keeps more open than it allows, and
+/// puts it back after. The usual soft limit on macOS is 256. Best effort: if the system
+/// refuses, opening a file reports the limit.
+#[cfg(unix)]
+struct OpenFiles(Option<libc::rlimit>);
+
+#[cfg(unix)]
+impl OpenFiles {
+    fn allow(kept: usize) -> Self {
+        // Room for the files that are open anyway, and the two per thread that `write` stages.
+        let wanted = (kept as libc::rlim_t).saturating_add(64);
+        let mut limit = libc::rlimit {
+            rlim_cur: 0,
+            rlim_max: 0,
+        };
+        if unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit) } != 0
+            || limit.rlim_cur >= wanted
+        {
+            return Self(None);
+        }
+        let raised = libc::rlimit {
+            rlim_cur: wanted.min(limit.rlim_max),
+            ..limit
+        };
+        let done = unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &raised) } == 0;
+        Self(done.then_some(limit))
+    }
+}
+
+#[cfg(unix)]
+impl Drop for OpenFiles {
+    fn drop(&mut self) {
+        if let Some(limit) = self.0 {
+            unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &limit) };
+        }
+    }
 }
 
 /// A directory that did not exist when the plan was checked, as this call created or found
@@ -643,7 +764,8 @@ fn remove_folders(mut folders: Folders) {
 
 /// How to undo one written file.
 enum Undo {
-    Restore(NamedTempFile),
+    /// A closed temporary file with the old text.
+    Restore(TempPath),
     /// A new file and its identity. While the file is open, the system cannot give that
     /// identity to another one.
     Remove(fs::File, Option<(u64, u64)>),
@@ -657,10 +779,16 @@ impl Undo {
                     // A newer change by someone else stays, and so does the old text.
                     return Err(keep(backup, "changed since, not restored"));
                 }
-                // a failed sync still leaves the right bytes for this process to rename
-                let _ = backup.as_file().sync_all();
-                let restored = backup.persist(path).map(drop);
-                restored.map_err(|e| keep(e.file, &e.error.to_string()))
+                // A failed sync still leaves the right bytes for this process to rename. Windows
+                // only flushes a handle that may write.
+                let file = fs::OpenOptions::new()
+                    .read(true)
+                    .write(cfg!(windows))
+                    .open(&backup);
+                let _ = file.and_then(|file| file.sync_all());
+                backup
+                    .persist(path)
+                    .map_err(|e| keep(e.path, &e.error.to_string()))
             }
             Self::Remove(file, id) => {
                 let ours = is_file(path, id) && fs::read(path).is_ok_and(|now| now == doc.bytes());
@@ -677,8 +805,8 @@ impl Undo {
 }
 
 /// Leaves the file with the old text on the disk, and says where it is.
-fn keep(mut backup: NamedTempFile, reason: &str) -> std::io::Error {
-    let path = backup.path().to_path_buf();
+fn keep(mut backup: TempPath, reason: &str) -> std::io::Error {
+    let path = backup.to_path_buf();
     // Also if `keep`, which makes it a normal file, fails.
     backup.disable_cleanup(true);
     let _ = backup.keep();
@@ -736,13 +864,19 @@ fn persist_new(
     Ok(Undo::Remove(file, id))
 }
 
-fn write(documents: &BTreeMap<PathBuf, Document>, folders: &Folders) -> Result<()> {
-    // Stage every output and rollback copy before touching any destination. Files are
-    // staged in parallel; the first failure in path order is returned and dropping the
-    // staged temporaries removes them all. Each output is synced before its rename so a
-    // crash never leaves a short file under the real name. A backup is only read back if
-    // a rename in this run fails, so it is synced then, not up front.
-    let staged = in_parallel(documents.iter().collect(), |(path, doc)| -> Result<_> {
+/// A document staged for `write`.
+enum Staged {
+    /// The new text of an existing file and its old text. Neither is open, so the open files
+    /// do not grow with the number of files.
+    Replace(TempPath, TempPath),
+    /// A new file stays open: its identity guards the rollback.
+    New(NamedTempFile),
+}
+
+impl Staged {
+    fn new<'a>(
+        (path, doc): (&'a PathBuf, &'a Document),
+    ) -> Result<(&'a PathBuf, &'a Document, Self)> {
         if fs::read(path).ok() != doc.original {
             return Err(input(format!(
                 "{}: changed during validation",
@@ -750,38 +884,60 @@ fn write(documents: &BTreeMap<PathBuf, Document>, folders: &Folders) -> Result<(
             )));
         }
         let bytes = doc.bytes();
-        let backup = doc
-            .original
-            .as_ref()
-            .map(|b| stage(path, b, false, true))
-            .transpose()?;
-        // The text of an existing file can be private, also if that file is gone by now.
-        let temp = match &backup {
-            Some(_) => atomic(path, &bytes)?,
-            None => atomic_shared(path, &bytes)?,
+        let staged = match &doc.original {
+            Some(original) => {
+                // A backup is only read back if a rename in this run fails, so it is synced
+                // then, not up front.
+                let backup = stage(path, original, Flush::None, true)?;
+                // The text of an existing file can be private, also if that file is gone by now.
+                let temp = stage(path, &bytes, Flush::Batch, true)?;
+                Self::Replace(temp.into_temp_path(), backup.into_temp_path())
+            }
+            None => {
+                let private = fs::symlink_metadata(path).is_ok();
+                Self::New(stage(path, &bytes, Flush::Batch, private)?)
+            }
         };
-        Ok((path, doc, temp, backup))
-    })
-    .into_iter()
-    .collect::<Result<Vec<_>>>()?;
+        Ok((path, doc, staged))
+    }
+
+    fn temp(&self) -> &Path {
+        match self {
+            Self::Replace(temp, _) => temp,
+            Self::New(temp) => temp.path(),
+        }
+    }
+}
+
+fn write(documents: &BTreeMap<PathBuf, Document>, folders: &Folders) -> Result<()> {
+    // Stage every output and rollback copy before touching any destination. Files are
+    // staged in parallel; the first failure in path order is returned and dropping the
+    // staged temporaries removes them all. Each output is on the disk before its rename so
+    // a crash never leaves a short file under the real name.
+    let staged = in_parallel_up_to(WRITERS, documents.iter().collect(), Staged::new)
+        .into_iter()
+        .collect::<Result<Vec<_>>>()?;
+    let temps = staged
+        .iter()
+        .map(|(path, _, temp)| (path.as_path(), temp.temp()));
+    flush_drives(temps)?;
     // Renames run one at a time in path order and stop at the first failure, so a rollback
     // only ever touches files this run has already replaced; a file later in the order is
     // never overwritten and then restored over someone else's change.
     let mut written: Vec<(&PathBuf, &Document, Undo)> = Vec::with_capacity(staged.len());
     let mut pending = staged.into_iter();
     let mut failure = None;
-    for (path, doc, temp, backup) in pending.by_ref() {
-        let result = match backup {
+    for (path, doc, staged) in pending.by_ref() {
+        let result = match staged {
             // Staging can take a while, so look again right before the rename.
-            Some(_) if fs::read(path).ok() != doc.original => {
+            Staged::Replace(..) if fs::read(path).ok() != doc.original => {
                 Err(std::io::Error::other("changed during validation"))
             }
-            // the returned handle drops at once: an open file cannot be renamed over in rollback
-            Some(backup) => match temp.persist(path) {
-                Ok(_) => Ok(Undo::Restore(backup)),
+            Staged::Replace(temp, backup) => match temp.persist(path) {
+                Ok(()) => Ok(Undo::Restore(backup)),
                 Err(error) => Err(error.error),
             },
-            None => persist_new(temp, path, doc, folders),
+            Staged::New(temp) => persist_new(temp, path, doc, folders),
         };
         match result {
             Ok(undo) => written.push((path, doc, undo)),
@@ -792,9 +948,9 @@ fn write(documents: &BTreeMap<PathBuf, Document>, folders: &Folders) -> Result<(
         }
     }
     // removing a few hundred staged files is slow on Windows, so spread it out
-    in_parallel(pending.collect(), drop);
+    in_parallel_up_to(WRITERS, pending.collect(), drop);
     let Some((path, error)) = failure else {
-        in_parallel(written, drop);
+        in_parallel_up_to(WRITERS, written, drop);
         return Ok(());
     };
     let mut rollback_errors = Vec::new();
@@ -811,11 +967,25 @@ fn write(documents: &BTreeMap<PathBuf, Document>, folders: &Folders) -> Result<(
     )))
 }
 
+/// Threads that create and remove the temporary files of `write`. On macOS, more of them
+/// only contend in the kernel: for 800 files, 16 took 60% more CPU than 4 in the same time.
+/// On Windows, 16 took half the time of 4.
+const WRITERS: usize = if cfg!(target_vendor = "apple") { 4 } else { 16 };
+
 /// Runs `work` on every item across a few threads and returns the results in input order.
 pub fn in_parallel<I: Send, T: Send>(items: Vec<I>, work: impl Fn(I) -> T + Sync) -> Vec<T> {
+    in_parallel_up_to(16, items, work)
+}
+
+/// `in_parallel` on at most `limit` threads.
+fn in_parallel_up_to<I: Send, T: Send>(
+    limit: usize,
+    items: Vec<I>,
+    work: impl Fn(I) -> T + Sync,
+) -> Vec<T> {
     let threads = std::thread::available_parallelism()
         .map_or(4, |n| n.get())
-        .clamp(1, 16)
+        .clamp(1, limit)
         .min(items.len());
     if threads <= 1 {
         return items.into_iter().map(work).collect();
@@ -2139,7 +2309,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("a");
         let doc = Document::new("new\n".into());
-        let backup = || Undo::Restore(atomic(&path, b"old\n").unwrap());
+        let backup = || Undo::Restore(atomic(&path, b"old\n").unwrap().into_temp_path());
         fs::write(&path, "new\n").unwrap();
         backup().run(&path, &doc).unwrap();
         assert_eq!(fs::read(&path).unwrap(), b"old\n");
@@ -2167,7 +2337,7 @@ mod tests {
         let path = dir.path().join("a");
         let doc = Document::new("new\n".into());
         fs::write(&path, "new\n").unwrap();
-        let backup = Undo::Restore(atomic(&path, b"old\n").unwrap());
+        let backup = Undo::Restore(atomic(&path, b"old\n").unwrap().into_temp_path());
         // Others can read the file, but not replace it.
         let reader = fs::OpenOptions::new()
             .read(true)
