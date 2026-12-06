@@ -342,15 +342,18 @@ fn read_at_revision_uses_the_requested_blob_for_every_view() {
         assert!(lines.join("\n").contains("historical"), "{lines:?}");
     }
     // A file that still exists, by an absolute path that only matches Git's root once its
-    // folders are resolved (macOS temp folders are under the `/var` link, too).
+    // folders are resolved: the root through a link (macOS temp folders are under the `/var`
+    // link, too) or, on Windows, by its short name.
+    #[cfg(unix)]
+    let outside = tempdir().unwrap();
     #[cfg(unix)]
     let linked = {
-        let link = repo.path().join("src/linked");
-        std::os::unix::fs::symlink(repo.path().join("src"), &link).unwrap();
-        Some(link.join("live.rs"))
+        let link = outside.path().join("repo");
+        std::os::unix::fs::symlink(repo.path(), &link).unwrap();
+        Some(link.join("src/live.rs"))
     };
     #[cfg(not(unix))]
-    let linked = None;
+    let linked: Option<std::path::PathBuf> = None;
     for path in std::iter::once(repo.path().join("src/live.rs")).chain(linked) {
         let lines = repo.ok(&["read", path.to_str().unwrap(), "--rev", "HEAD"]);
         assert_eq!(lines, ["fn live() {}"], "{path:?}");

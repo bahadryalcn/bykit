@@ -98,6 +98,8 @@ pub struct Invocation {
     command: String,
     mutating: bool,
     paths: BTreeSet<PathBuf>,
+    /// `cwd` with links and Windows short names resolved, for paths a command resolved.
+    resolved_cwd: OnceCell<Option<PathBuf>>,
 }
 
 impl Invocation {
@@ -120,6 +122,7 @@ impl Invocation {
             command: "cli".into(),
             mutating: false,
             paths: BTreeSet::new(),
+            resolved_cwd: OnceCell::new(),
         };
         // The event log is checked against the policy as it was when the call started, before
         // the command (`run` for one) could change a `.bykit.toml`.
@@ -171,8 +174,15 @@ impl Invocation {
     pub fn observe(&mut self, path: &Path) {
         if self.events.is_some() {
             let path = presented_path(path);
-            self.paths
-                .insert(path.strip_prefix(&self.cwd).unwrap_or(&path).to_owned());
+            let relative = path.strip_prefix(&self.cwd).ok().or_else(|| {
+                let resolved = self.resolved_cwd.get_or_init(|| {
+                    fs::canonicalize(&self.cwd)
+                        .ok()
+                        .map(|cwd| presented_path(&cwd))
+                });
+                path.strip_prefix(resolved.as_ref()?).ok()
+            });
+            self.paths.insert(relative.unwrap_or(&path).to_owned());
         }
     }
 
