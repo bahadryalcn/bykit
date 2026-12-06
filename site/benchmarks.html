@@ -244,46 +244,41 @@
               <header class="viz-head">
                 <div>
                   <h3 id="rings-title">How often Bykit used less</h3>
-                  <p>Share of complete comparisons where Bykit matched or beat the other tool. Hover a ring to read it.</p>
+                  <p>Counted over every task where both tools gave a complete answer.</p>
                 </div>
-                <p class="viz-figure"><strong id="rings-value"></strong><span>median token saving</span></p>
+                <p class="viz-figure"><strong id="rings-value"></strong><span>fewer tokens on the median task</span></p>
               </header>
               <div class="ring-layout">
                 <div class="ring-plot" id="ring-plot"></div>
                 <ul class="ring-legend" id="ring-legend"></ul>
               </div>
             </section>
-            <section class="viz-card" aria-labelledby="radar-title">
+            <section class="viz-card" aria-labelledby="systems-title">
               <header class="viz-head">
                 <div>
-                  <h3 id="radar-title">The same shares by platform</h3>
-                  <p>Bykit gains the most on Windows, where scripts and PowerShell start slowly. The dashed ring marks 50%.</p>
+                  <h3 id="systems-title">By operating system</h3>
+                  <p>The same shares on each system. Past the 50% line, Bykit came out ahead more often than not.</p>
                 </div>
               </header>
-              <div class="radar-plot" id="radar-plot"></div>
-              <ul class="viz-legend" id="radar-legend"></ul>
+              <div class="share-scroll" id="share-table"></div>
             </section>
-            <section class="viz-card viz-wide" aria-labelledby="heat-title">
+            <section class="viz-card viz-wide" aria-labelledby="tools-title">
               <header class="viz-head">
                 <div>
-                  <h3 id="heat-title">Median result against each tool</h3>
-                  <p>Green cells favour Bykit and red cells favour the other tool; a stronger tint means a bigger gap. Select a tool to filter the results below.</p>
+                  <h3 id="tools-title">Tool by tool</h3>
+                  <p>The median task against each tool. Green cells are where Bykit used less, grey cells where the other tool did. Select a tool to filter the table below.</p>
                 </div>
-                <ul class="heat-key" aria-hidden="true">
-                  <li data-tone="bad" data-level="4"></li><li data-tone="bad" data-level="2"></li><li data-tone="same"></li><li data-tone="good" data-level="2"></li><li data-tone="good" data-level="4"></li>
-                </ul>
               </header>
-              <div class="heat-scroll" id="heatmap"></div>
+              <div class="tool-scroll" id="tool-table"></div>
             </section>
-            <section class="viz-card viz-wide" aria-labelledby="scatter-title">
+            <section class="viz-card viz-wide" aria-labelledby="outcome-title">
               <header class="viz-head">
                 <div>
-                  <h3 id="scatter-title">Every comparison, time against tokens</h3>
-                  <p>One dot per complete comparison, on log scales. Dots right of 1× ran faster with Bykit; dots above it used fewer tokens.</p>
+                  <h3 id="outcome-title">Speed and tokens together</h3>
+                  <p>Each task falls in one box, by whether Bykit finished first and whether it used fewer tokens.</p>
                 </div>
-                <ul class="viz-legend" id="scatter-legend"></ul>
               </header>
-              <div class="scatter-plot" id="scatter-plot"></div>
+              <div class="outcome-grid" id="outcome-grid"></div>
             </section>
           </div>
 
@@ -303,14 +298,14 @@
             </label>
             <label for="sort-results">Sort by
               <select id="sort-results">
-                <option value="workload">Workload order</option>
-                <option value="tokenSaving">Biggest token savings</option>
-                <option value="speedup">Biggest speedup</option>
-                <option value="tokens">Fewest tokens</option>
+                <option value="workload">Task order</option>
+                <option value="tokenSaving">Most tokens saved</option>
+                <option value="speedup">Most time saved</option>
+                <option value="tokens">Fewest Bykit tokens</option>
                 <option value="medianMs">Shortest median time</option>
                 <option value="p90Ms">Shortest p90 time</option>
-                <option value="cpuSaving">Biggest CPU saving</option>
-                <option value="memorySaving">Biggest memory saving</option>
+                <option value="cpuSaving">Most CPU time saved</option>
+                <option value="memorySaving">Most memory saved</option>
                 <option value="cpuMs">Least CPU time</option>
                 <option value="peakMb">Lowest peak memory</option>
                 <option value="coverage">Highest coverage</option>
@@ -341,24 +336,27 @@
 
           <div class="table-title">
             <div class="table-title-left">
-              <h3 id="all-results-title">Result matrix</h3>
+              <h3 id="all-results-title">Results</h3>
               <div class="view-toggle" role="group" aria-label="Matrix view mode">
-                <button class="surface-button" type="button" id="view-compare" aria-pressed="true">Side-by-side</button>
-                <button class="surface-button" type="button" id="view-raw" aria-pressed="false">All raw rows</button>
+                <button class="surface-button" type="button" id="view-compare" aria-pressed="true">Bykit against each tool</button>
+                <button class="surface-button" type="button" id="view-raw" aria-pressed="false">Every measured row</button>
               </div>
             </div>
             <p id="results-count" role="status"></p>
           </div>
+          <p class="compare-hint" id="compare-hint">Each cell says how Bykit did against the other tool. The line under it gives Bykit’s value first, then the other tool’s.</p>
           <p class="bench-scroll-hint" id="table-instructions">Scroll the table to see every metric.</p>
           <div class="bench-scroll matrix-scroll" id="matrix-scroll" tabindex="0" role="region" aria-labelledby="all-results-title" aria-describedby="table-instructions matrix-note">
             <table class="bench-table compare-table" id="compare-table">
-              <caption class="sr-only">Side-by-side comparison of Bykit and rival tools on each workload</caption>
+              <caption class="sr-only">Bykit against each other tool, task by task, for tokens, time, CPU time and peak memory</caption>
               <thead>
                 <tr>
-                  <th scope="col">Workload</th>
-                  <th scope="col">Bykit</th>
-                  <th scope="col">Compared tool</th>
-                  <th scope="col">Result (Bykit vs. tool)</th>
+                  <th scope="col">Task</th>
+                  <th scope="col">Compared with</th>
+                  <th scope="col">Tokens</th>
+                  <th scope="col">Time</th>
+                  <th scope="col">CPU time</th>
+                  <th scope="col">Peak memory</th>
                 </tr>
               </thead>
               <tbody id="compare-rows"></tbody>
