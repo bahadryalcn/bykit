@@ -101,8 +101,9 @@ def bash_env(env):
 
 
 # ------------------------------------------------------------------ timing core
-# Arms whose browser runs in a background daemon. Off Windows, rusage cannot see a daemon that left
-# the process tree, so their CPU time and memory are not recorded there (see benchenv's usage notes).
+# Arms whose browser runs in a background daemon. Results measured off Windows before benchenv
+# sampled the processes wait4() does not see have no valid CPU time or memory for them
+# (publish_matrix.py drops those).
 DAEMON_ARMS = re.compile(r"^(?:agent-browser|playwright-cli)(?![\w-])|--session(?![\w-])")
 
 
@@ -169,7 +170,7 @@ def measure(arms, env, runs, warmup, once=None, probed=()):
                 a.cold = t
             if i >= warmup:
                 a.times.append(t)
-                if cpu is not None and (E.WIN or not DAEMON_ARMS.search(a.name)):
+                if cpu is not None:
                     a.cpus.append(cpu)
                     a.peaks.append(peak)
             a.out, a.rc = out, rc

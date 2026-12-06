@@ -20,8 +20,12 @@ python bench/gen_fixtures.py              # regenerate bench/fixtures (synthetic
 - bykit runs use a temp `LOCALAPPDATA`/`XDG_STATE_HOME` and `BYKIT_STATS=off` (`make_env` in `run.py`,
   shared by `compare.py` and `compare_rivals.py`; `arms_patch.py` and `ab.py` set it too), so benchmark
   calls never reach the real stats log.
-- `benchenv.py` holds what the scripts share: temp folders removed at exit, process cleanup, the recorded
-  environment and the filter for personal data.
+- `benchenv.py` holds what the scripts share: temp folders removed at exit, process cleanup, CPU time and
+  peak memory of each call's processes, the recorded environment and the filter for personal data.
+  On Linux and macOS a sampler thread adds the processes `wait4` does not see, such as browser
+  daemons ([methodology](../docs/benchmarks.md#cpu-time-and-memory)); `python bench/benchenv.py
+  selftest` checks it with a double-forked daemon of known CPU time and memory, and exits 1 on a
+  failed check.
 - `usage.py` counts these subcommands in agent transcripts: diff, json, check, run, edit, replace, find,
   sql, shot, page, port, serve, wait, read, init, stats, mv, ask.
 - `--corpus DIR` expects `DIR/good.pkl` (list of dicts: `rev`, `rel`, `path`, `reps`, `body`) and blobs
@@ -266,6 +270,8 @@ docker rm bykit-bench-peak
 - bykit's tests: `docker run --rm --init --shm-size=1g bykit-bench-linux:0.3.0-dev bench/linux.sh test`
   (sets `BYKIT_REQUIRE_BROWSER=1`). Only the benchmark scripts set `BYKIT_STATS=off`, because
   some of these tests check the stats log.
+- The CPU and memory sampler: `docker run --rm --init bykit-bench-linux:0.3.0-dev python
+  bench/benchenv.py selftest` (about 10 s; exit code 1 on a failed check).
 - Every table carries this label, with the architecture from `uname -m`: "Linux x86_64 in Docker
   (WSL2 VM on a Windows 11 host), not bare metal. Compare arms within this table only, never with
   the Windows rows." `linux.sh` checks that the kernel is WSL2 and stops otherwise unless
