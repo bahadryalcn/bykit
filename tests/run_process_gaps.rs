@@ -118,3 +118,50 @@ fn timeout_ends_descendant_after_intermediate_parent_exits() {
         }
     }
 }
+
+#[cfg(windows)]
+#[test]
+fn console_fixture() {
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetConsoleProcessList(list: *mut u32, count: u32) -> u32;
+    }
+    if std::env::var_os("BYKIT_TEST_CONSOLE_ROLE").is_some() {
+        let mut list = [0u32; 16];
+        // SAFETY: the buffer holds `list.len()` process ids.
+        let count = unsafe { GetConsoleProcessList(list.as_mut_ptr(), list.len() as u32) };
+        println!("console processes: {count}");
+    }
+}
+
+/// A command shares bykit's console, as it would share a shell's: a console of its own costs
+/// a conhost.exe start. Without a console, bykit gives it a hidden one, so no window opens.
+#[cfg(windows)]
+#[test]
+fn run_shares_the_console_or_gives_a_hidden_one() {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    const DETACHED_PROCESS: u32 = 0x0000_0008;
+    let home = tempfile::tempdir().unwrap();
+    // A new hidden console holds bykit alone until the command joins it.
+    for (flags, expected) in [(CREATE_NO_WINDOW, 2), (DETACHED_PROCESS, 1)] {
+        let output = std::process::Command::new(assert_cmd::cargo::cargo_bin!("bykit"))
+            .current_dir(home.path())
+            .env("LOCALAPPDATA", home.path())
+            .env("APPDATA", home.path())
+            .env("BYKIT_STATS", "off")
+            .env("BYKIT_TEST_CONSOLE_ROLE", "child")
+            .args(["--all", "run", "--"])
+            .arg(std::env::current_exe().unwrap())
+            .args(["--exact", "console_fixture", "--nocapture"])
+            .creation_flags(flags)
+            .output()
+            .unwrap();
+        let text = String::from_utf8_lossy(&output.stdout);
+        assert_eq!(output.status.code(), Some(0), "{text}");
+        assert!(
+            text.contains(&format!("console processes: {expected}\n")),
+            "flags {flags:#x}: {text}"
+        );
+    }
+}

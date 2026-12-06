@@ -1296,7 +1296,10 @@ at once. On Windows, bykit turns off inheritance of its three standard handles b
 starts a program, and never turns it on again. Other handles that bykit's parent passed on
 are still inherited. PowerShell, or a `cmd` pipeline, can pass on its own output this way: the
 shell gets its prompt back at once, but a program that reads that shell's output through
-a pipe waits until the process left running exits.
+a pipe waits until the process left running exits. On Windows the command uses bykit's
+console, as it would use a shell's, so Ctrl-C in that console reaches the command as well as
+bykit. Only when bykit has no console does the command get a hidden one of its own (no
+window); starting one costs about 15 ms.
 
 Runner summaries. Before the generic selection below, the log (not argv, so `uv run pytest`,
 `python -m pytest` and `cargo test -p x` all qualify; logs over 64 MiB are skipped) is

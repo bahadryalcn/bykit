@@ -57,6 +57,8 @@ pub struct Exit {
 }
 
 // Redirect to disk: large output cannot fill a pipe or consume unbounded RAM while running.
+// On Windows the command shares bykit's console, as it would share a shell's: a hidden
+// console of its own makes Windows start conhost.exe, which cost every `run` about 15 ms.
 fn capture(
     args: &[String],
     timeout: u64,
@@ -64,7 +66,7 @@ fn capture(
     log: &fs::File,
     started: &mut bool,
 ) -> Result<Exit> {
-    capture_streams(args, timeout, log, log, &[], false, Some((started, grace)))
+    capture_streams(args, timeout, log, log, &[], true, Some((started, grace)))
 }
 
 /// Stops child processes from inheriting bykit's own stdin, stdout and stderr. Call it
