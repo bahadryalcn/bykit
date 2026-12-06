@@ -548,8 +548,7 @@ fn pruning_directory(directory: &Path) -> Option<PathBuf> {
 
 const RETAINED_LOG_PREFIX: &str = "run-kept-";
 /// `log: ` and a log path in the default state folder, with its line break.
-const TYPICAL_LOG_LINE: &str = "log: C:/Users/name/AppData/Local/bykit/logs/run-kept-wv0WEl.log
-";
+const TYPICAL_LOG_LINE: &str = "log: C:/Users/name/AppData/Local/bykit/logs/run-kept-wv0WEl.log\n";
 
 fn create_run_log(directory: &Path) -> Result<(fs::File, PathBuf)> {
     let mut builder = tempfile::Builder::new();
@@ -2604,8 +2603,13 @@ fn weak_hit(line: &str, from: usize) -> Option<usize> {
 mod tests {
     use super::{
         complete, count_log_lines, gh_hit, gh_log_line, next_line, next_piece, skip_line,
-        strip_ansi, LineScan, ESCAPE_MAX, LINE_PART, MAX_WINDOWS, OVERLAP,
+        strip_ansi, LineScan, ESCAPE_MAX, LINE_PART, MAX_WINDOWS, OVERLAP, TYPICAL_LOG_LINE,
     };
+
+    #[test]
+    fn the_typical_log_line_costs_what_the_spec_says() {
+        assert_eq!(crate::runners::tokens(TYPICAL_LOG_LINE), 18);
+    }
 
     #[test]
     fn line_count_matches_the_diagnostic_reader() {

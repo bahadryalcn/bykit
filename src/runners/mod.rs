@@ -145,9 +145,9 @@ fn saves(
 /// (`o200k_base`) cuts text into before it merges them, without the merges. Words with the
 /// space or sign before them, up to three digits, runs of signs, line breaks. Long and rare
 /// words are one piece here, so the count is a little low, but the same words cost the same in
-/// two forms of one output, so comparing them is about what their sizes in tokens say. Characters
-/// are a poor measure there: `a.ts:1:2` and `a.ts(1,2):` cost about the same, `error ` six chars
-/// but one token. The count depends only on the text, so it is the same on every machine.
+/// two forms of one output, so comparing two counts says which form costs fewer tokens.
+/// Characters are a poor measure there: ` error` is six chars and one token, `(2,7):` six chars
+/// and five tokens. The count depends only on the text, so it is the same on every machine.
 pub(crate) fn tokens(text: &str) -> usize {
     #[derive(Clone, Copy, PartialEq)]
     enum Class {
@@ -238,8 +238,7 @@ pub(crate) fn tokens(text: &str) -> usize {
                 count += 1;
             }
             let spaces = end - at;
-            let joins = is(end, &letter) || (is(end, &[Class::Sign]) && chars[end - 1].0 == ' ');
-            if end < chars.len() && joins {
+            if is(end, &letter) || (is(end, &[Class::Sign]) && chars[end - 1].0 == ' ') {
                 // The last space starts the next piece, which counts itself.
                 count -= usize::from(spaces == 1);
                 at = end - 1;
