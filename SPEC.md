@@ -661,7 +661,8 @@ In the current repository: write a starter `bykit.json` (detect package manager/
 scripts where obvious), append the agent instruction block (below) to `AGENTS.md`
 and/or `CLAUDE.md` if present and not already there. An unchanged block of an earlier version
 (up to 0.3.2) is replaced by the current one; a customized block stays. Prints what it
-changed. Idempotent.
+changed, one line per file: `created <path>` for a file that did not exist, `updated <path>`
+for one that did, and `Already initialized; no changes` when nothing changed. Idempotent.
 With `--skill`, install the bundled skill under `.agents/skills/bykit/SKILL.md`.
 When `.claude/` or `CLAUDE.md` exists, install it under `.claude/skills/bykit/SKILL.md` too.
 

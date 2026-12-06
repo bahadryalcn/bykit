@@ -788,6 +788,52 @@ fn init_skill_installs_and_updates_bundled_skill_idempotently() {
 }
 
 #[test]
+fn init_says_created_for_new_files_and_updated_for_existing_ones() {
+    let init = |s: &Sandbox| {
+        let out = s.cmd().args(["init", "--skill"]).assert().success();
+        String::from_utf8(out.get_output().stdout.clone()).unwrap()
+    };
+    // The verb of the line for `path`; a path can be printed in a longer form.
+    let verb = |text: &str, path: &str| {
+        let line = text
+            .lines()
+            .find(|line| line.ends_with(path))
+            .unwrap_or_else(|| panic!("no line for {path}: {text}"));
+        line.split(' ').next().unwrap().to_owned()
+    };
+    let agents = ".agents/skills/bykit/SKILL.md";
+    let claude = ".claude/skills/bykit/SKILL.md";
+
+    // An empty repository: every file is new.
+    let s = Sandbox::new();
+    fs::create_dir(s.path().join(".git")).unwrap();
+    let text = init(&s);
+    assert_eq!(text.lines().count(), 2, "{text}");
+    assert_eq!(verb(&text, "bykit.json"), "created", "{text}");
+    assert_eq!(verb(&text, agents), "created", "{text}");
+
+    // Files that exist are updated, the others next to them are created.
+    let s = Sandbox::new();
+    fs::create_dir(s.path().join(".git")).unwrap();
+    s.write("CLAUDE.md", "# Project\n");
+    fs::create_dir_all(s.path().join(agents).parent().unwrap()).unwrap();
+    s.write(agents, "an older skill\n");
+    let text = init(&s);
+    assert_eq!(text.lines().count(), 4, "{text}");
+    assert_eq!(verb(&text, "bykit.json"), "created", "{text}");
+    assert_eq!(verb(&text, "CLAUDE.md"), "updated", "{text}");
+    assert_eq!(verb(&text, agents), "updated", "{text}");
+    assert_eq!(verb(&text, claude), "created", "{text}");
+    assert_eq!(init(&s), "Already initialized; no changes\n");
+
+    // Only the changed file is named.
+    s.write(claude, "an older skill\n");
+    let text = init(&s);
+    assert_eq!(text.lines().count(), 1, "{text}");
+    assert_eq!(verb(&text, claude), "updated", "{text}");
+}
+
+#[test]
 fn read_whole_range_outline_and_symbol_languages() {
     let s = Sandbox::new();
     for (file, source, symbol) in [

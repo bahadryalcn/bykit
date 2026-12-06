@@ -552,16 +552,22 @@ pub fn init(install_skill: bool, invocation: &mut crate::governance::Invocation)
     for parent in create_dirs {
         fs::create_dir_all(parent)?;
     }
+    // Asked before the write: afterwards every file exists.
+    let verbs: Vec<&str> = docs
+        .keys()
+        .map(|path| if path.exists() { "updated" } else { "created" })
+        .collect();
     commit(&docs)?;
     if docs.is_empty() {
         Ok("Already initialized; no changes".into())
     } else {
         Ok(docs
             .keys()
-            .map(|p| {
+            .zip(verbs)
+            .map(|(p, verb)| {
                 // A resolved path outside the current directory has this prefix on Windows.
                 let shown = crate::files::display(p);
-                format!("updated {}", shown.strip_prefix("//?/").unwrap_or(&shown))
+                format!("{verb} {}", shown.strip_prefix("//?/").unwrap_or(&shown))
             })
             .collect::<Vec<_>>()
             .join("\n"))
