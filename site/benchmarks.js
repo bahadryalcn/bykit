@@ -581,7 +581,8 @@ function createDataExplorer(data) {
     document.querySelector("#rings-value").textContent = medTokSave !== null ? `${oneDecimal.format(Math.max(0, medTokSave))}%` : "No data";
 
     const overall = shares(completePairs);
-    BenchCharts.rings(
+    // The rings are optional: without bench-charts.js the legend still lists every share.
+    if (typeof BenchCharts !== "undefined") BenchCharts.rings(
       document.querySelector("#ring-plot"),
       document.querySelector("#ring-legend"),
       winMetrics.map((metric) => ({
