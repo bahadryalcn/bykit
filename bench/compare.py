@@ -101,6 +101,11 @@ def bash_env(env):
 
 
 # ------------------------------------------------------------------ timing core
+# Arms whose browser runs in a background daemon. Off Windows, rusage cannot see a daemon that left
+# the process tree, so their CPU time and memory are not recorded there (see benchenv's usage notes).
+DAEMON_ARMS = re.compile(r"^(?:agent-browser|playwright-cli)(?![\w-])|--session(?![\w-])")
+
+
 class Arm:
     """steps: list of dict(cmd=[...] or a callable returning it, stdin=str|None, cwd=Path, env=dict,
     setup=callable|None, after=callable|None). Time = sum of the steps' wall times; setup and
@@ -112,13 +117,15 @@ class Arm:
         self.name, self.written, self.steps, self.note, self.skip = name, written, steps, note, skip
         self.before, self.check, self.found = before, check, []
         self.times, self.cold, self.out, self.rc = [], None, "", 0
+        self.cpus, self.peaks = [], []  # per timed run: CPU seconds of the process trees, largest peak bytes
 
 
 def run_once(arm, env):
     total, outs, rc = 0.0, [], 0
     for s in arm.steps:
         if s.get("setup"):
-            s["setup"]()
+            with E.untracked():
+                s["setup"]()
         try:
             cmd = s["cmd"]() if callable(s["cmd"]) else s["cmd"]
             data = s["stdin"].encode("utf-8") if s.get("stdin") is not None else None
@@ -127,7 +134,8 @@ def run_once(arm, env):
             total += time.perf_counter() - t0
         finally:
             if s.get("after"):
-                s["after"]()
+                with E.untracked():
+                    s["after"]()
         outs.append((r.stdout + r.stderr).decode("utf-8", "replace"))
         rc = rc or r.returncode
     return total, "\n".join(o.rstrip("\n") for o in outs), rc
@@ -144,7 +152,9 @@ def measure(arms, env, runs, warmup, once=None, probed=()):
             if a.skip or (i < 0 and a in probed):
                 continue
             if a.before:
-                a.before()
+                with E.untracked():
+                    a.before()
+            E.usage_begin()
             try:
                 t, out, rc = once(a, env)
             except subprocess.TimeoutExpired as e:
@@ -153,13 +163,19 @@ def measure(arms, env, runs, warmup, once=None, probed=()):
             except OSError as e:
                 a.skip = f"could not start ({e.strerror or e})"
                 continue
+            finally:
+                cpu, peak = E.usage_end()
             if a.cold is None:
                 a.cold = t
             if i >= warmup:
                 a.times.append(t)
+                if cpu is not None and (E.WIN or not DAEMON_ARMS.search(a.name)):
+                    a.cpus.append(cpu)
+                    a.peaks.append(peak)
             a.out, a.rc = out, rc
             if a.check:
-                a.found.append(a.check())
+                with E.untracked():
+                    a.found.append(a.check())
     return arms
 
 
@@ -197,6 +213,10 @@ def png_checks(folder):
 
     return dict(before=before, check=lambda: sum(
         p.read_bytes().startswith(b"\x89PNG\r\n\x1a\n") for p in folder.glob("*.png")))
+
+
+def mb(x):
+    return "—" if x is None else f"{x:,.1f}"
 
 
 def ms(x):
@@ -345,8 +365,8 @@ class Report:
         """One row per arm. The token and time ratios compare against the first bykit arm with
         complete coverage (marked "base"), so a paged first answer is never the yardstick."""
         self.title(title, intro)
-        self.p("| arm | written tok | output tok | total tok | vs base | correct | median ms | min ms | p90 ms | × base time |")
-        self.p("|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|")
+        self.p("| arm | written tok | output tok | total tok | vs base | correct | median ms | min ms | p90 ms | × base time | CPU ms | peak MB |")
+        self.p("|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|")
         live = [a for a in arms if not a.skip]
         covs = {id(a): (cov_fn(a) if cov_fn else "") for a in live}
         bykits = [a for a in live if a.name.startswith("bykit")]
@@ -358,7 +378,7 @@ class Report:
         for a in arms:
             if a.skip:
                 why = a.skip if a.skip.startswith("failed") else "skipped: " + a.skip
-                self.p(f"| {a.name} | — | — | — | — | {why.replace('|', '/')} | — | — | — | — |")
+                self.p(f"| {a.name} | — | — | — | — | {why.replace('|', '/')} | — | — | — | — | — | — |")
                 rows.append(dict(arm=a.name, skipped=why))
                 continue
             o = out_tok(a)
@@ -369,9 +389,11 @@ class Report:
             vs = "base" if a is base else (f"{tot / bt - 1:+.0%}" if bt else "")
             xt = "—" if a is base or not med or not bmed else f"{med / bmed:.1f}×"
             nm = a.name + (" ¹" if a.note else "")
-            self.p(f"| {nm} | {a.written:,} | {o:,} | {tot:,} | {vs} | {cov} | {ms(med)} | {ms(min(a.times) if a.times else None)} | {ms(p90)} | {xt} |")
+            cpu = statistics.fmean(a.cpus) if a.cpus else None  # mean: Windows counts CPU in 15.6 ms ticks
+            peak = statistics.median(a.peaks) / 2**20 if a.peaks else None
+            self.p(f"| {nm} | {a.written:,} | {o:,} | {tot:,} | {vs} | {cov} | {ms(med)} | {ms(min(a.times) if a.times else None)} | {ms(p90)} | {xt} | {ms(cpu)} | {mb(peak)} |")
             rows.append(dict(arm=a.name, written=a.written, output=o, total=tot, correct=cov, median=med,
-                             min=min(a.times) if a.times else None, p90=p90, base=a is base))
+                             min=min(a.times) if a.times else None, p90=p90, base=a is base, cpu=cpu, peak_mb=peak))
         notes = [f"{a.name}: {a.note}" for a in live if a.note]
         if notes:
             self.p("\n¹ " + " · ".join(notes))
@@ -1051,7 +1073,7 @@ def task_serve(ws, bk, env, rep, runs):
     def serve_once(a, e):
         port, ok = free_port(), False
         t0 = time.perf_counter()
-        p = subprocess.Popen(a.make(port), env=e, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        p = E.popen(a.make(port), env=e, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
         try:
             while time.perf_counter() - t0 < 20:
                 try:
@@ -1068,6 +1090,7 @@ def task_serve(ws, bk, env, rep, runs):
         finally:
             p.kill()
             out = p.communicate(timeout=10)[0].decode("utf-8", "replace")
+            E.add_usage(*E.usage_of(p))
         a.found.append(ok)
         return dt, "\n".join(out.splitlines()[:3]), 0  # it was stopped, so its exit code says nothing
 

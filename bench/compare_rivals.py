@@ -386,7 +386,8 @@ def run_chain(a, base_env):
             rc = rc or r.returncode
     finally:  # untimed: an error must not leave the browser open, and `read` leaves its daemon running
         if rc or cmds[-1][-1] != "close" or len(outs) < len(cmds):  # a batch ends with "close" too
-            E.run_capture([ab, "close"], 60, env=env)
+            with E.untracked():
+                E.run_capture([ab, "close"], 60, env=env)
     return total, "\n".join(o for o in outs if o), rc
 
 

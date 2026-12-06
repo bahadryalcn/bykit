@@ -151,9 +151,12 @@ The files in `results/` from before 0.3.0 are unchanged, but their rows can't be
 |---|---|---|
 | Docker base images | `node:24.22.1-trixie-slim`, `rust:1.99.0-trixie` | by the digest of each multi-platform index, read from the Docker Hub registry |
 | GitHub actions | checkout v4.4.0, upload-artifact v4.6.2 | `bench.yml` only, by commit: the commit each `v4` tag pointed to |
-| RTK | 1.2.1 | GitHub release of [rtk-ai/rtk](https://github.com/rtk-ai/rtk/releases/tag/v1.2.1), checked against its published SHA-256. Other packages share the name, including the `rtk` crate. |
+| RTK | 1.3.0 | GitHub release of [rtk-ai/rtk](https://github.com/rtk-ai/rtk/releases/tag/v1.3.0), checked against its published SHA-256. Other packages share the name, including the `rtk` crate. |
 | agent-browser | 0.45.0 | npm `agent-browser`, installed with `--ignore-scripts`. Its install script only relinks the launcher, and downloads the native binary if its package is missing. The binary comes from `@agent-browser/cli-*` (`bin/agent-browser[.exe]`) and runs without that script. It never installs a browser here. |
-| ripgrep | 15.1.0 | GitHub release (Linux and macOS), checked against its published SHA-256 |
+| ripgrep | 16.0.0 | GitHub release (all three platforms), checked against its published SHA-256 |
+| tokf | 0.2.54 | GitHub release of [mpecan/tokf](https://github.com/mpecan/tokf/releases/tag/tokf-v0.2.54) (Linux image), checked against its published SHA-256 |
+| jq, yq, fd, sd, ast-grep | jq 1.8.2, yq 4.54.3, fd 10.5.2, sd 1.1.0, ast-grep 0.51.3 | GitHub releases (Windows `compare_extra.py --windows-tools`) |
+| Playwright CLI | 0.1.25 | npm `@playwright/cli`, with `--ignore-scripts` |
 | npm | typescript 5.9.2, eslint 9.36.0, vitest 5.1.0, jest 30.5.2 | with `--ignore-scripts` |
 | Python | tiktoken 0.12.0, pytest 9.0.0, playwright 1.65.2, PyYAML 6.0.2, tomlkit 0.15.3, tomli-w 1.2.0 | PyPI |
 
@@ -197,7 +200,7 @@ $env:PYTHONDONTWRITEBYTECODE = '1'; $env:CLAUDECODE = '1'
 python -m pip install --no-deps --target $tools\pydeps tomlkit==0.15.3 tomli-w==1.2.0
 Push-Location $tools; '{"private":true}' | Set-Content package.json
 npm install --ignore-scripts --save-exact agent-browser@0.45.0 vitest@5.1.0 jest@30.5.2; Pop-Location
-# rtk.exe: unpack rtk-x86_64-pc-windows-msvc.zip (SHA-256 08671cb746e779c50dc530eec0114a7cd6cbbd1ea4f66c98dd9f0572f5f96c43)
+# rtk.exe: unpack rtk-x86_64-pc-windows-msvc.zip from the RTK 1.3.0 release
 # jq.exe: rename jq-windows-amd64.exe from the jq 1.8.2 release (SHA-256 a6fc67fedaf9128a3309a1e2ebb8b986aeccf70122ee46d2cb4849e423f0c627)
 $env:PATH += ";$tools\jq"
 $env:PYTHONPATH = "$tools\pydeps"
@@ -236,6 +239,20 @@ docker cp $out\old.tar bykit-bench-run:/tmp/old.tar
 docker start -a bykit-bench-run
 docker cp bykit-bench-run:/home/bench/out $out\linux
 docker rm bykit-bench-run
+```
+
+**Peak memory on Linux.** Linux charges a child's `ru_maxrss` with the memory of the process that
+forked it, so in the run above every command shows at least the harness's own ~110 MB. Take Linux
+peak memory from a second, memory-only run in which GNU `time` starts every command
+(`BENCH_MAXRSS_WRAPPER`); its times are not used, because the wrapper adds an exec to every call.
+Merge it with `publish_matrix.py --peak-from "linux:Usual tools" JSON MD` (one per suite):
+
+```powershell
+docker create --init --shm-size=1g -e CLAUDECODE=1 -e BENCH_MAXRSS_WRAPPER=/usr/bin/time -e BENCH_OUT=/home/bench/peak `
+    --name bykit-bench-peak bykit-bench-linux:0.3.0-dev bash -c "bench/linux.sh compare --runs 5 --warmup 1 && bench/linux.sh rivals --runs 5 --warmup 1 --browser-runs 3"
+docker start -a bykit-bench-peak
+docker cp bykit-bench-peak:/home/bench/peak $out\linux-peak
+docker rm bykit-bench-peak
 ```
 
 - Keep `--builder default`. Without it, `docker buildx build` uses your selected builder, and

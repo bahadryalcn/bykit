@@ -164,6 +164,7 @@ def paired_difference(old, new, rounds=2000):
 def measure(sides, commands, runs, warmup, artifact=None, floors=()):
     """commands: {side name: (arguments, cwd)}; floors: (name, callable returning seconds)."""
     times = {s.name: [] for s in sides}
+    use = {s.name: ([], []) for s in sides}  # CPU seconds, peak bytes per timed run
     floor_times = {name: [] for name, _ in floors}
     outputs = Outputs()
     old, new = sides
@@ -177,6 +178,9 @@ def measure(sides, commands, runs, warmup, artifact=None, floors=()):
             dt = time.perf_counter() - t0
             if i >= warmup:
                 times[side.name].append(dt)
+                if r.cpu is not None:
+                    use[side.name][0].append(r.cpu)
+                    use[side.name][1].append(r.peak)
                 png = side.cwd / artifact if artifact else None
                 outputs.add(side, r, png.read_bytes() if png and png.exists() else None)
         for name, fn in floors[i % len(floors):] + floors[:i % len(floors)] if floors else ():
@@ -184,6 +188,9 @@ def measure(sides, commands, runs, warmup, artifact=None, floors=()):
             if i >= warmup:
                 floor_times[name].append(dt)
     result = {"output": outputs.verdict(), "match": not outputs.bad, "old": stats(times["old"]), "new": stats(times["new"])}
+    for name, (cpus, peaks) in use.items():
+        result[name].update(cpu=statistics.fmean(cpus) if cpus else None,
+                            peak_mb=statistics.median(peaks) / 2**20 if peaks else None)
     diff, low, high = paired_difference(times["old"], times["new"])
     result["difference"] = dict(median=diff, low=low, high=high)
     if floors:
@@ -344,11 +351,11 @@ def report(rep, results, notes):
     ms = C.ms
     signed = lambda x: ("+" if x >= 0 else "-") + f"{abs(x) * 1000:.1f}"
     row = lambda name, s, more="": (f"| {name} | {ms(s['median'])} | {ms(s['p90'])} | {ms(s['q1'])}-{ms(s['q3'])} | "
-                                    f"{ms(s['min'])}-{ms(s['max'])} |{more}")
+                                    f"{ms(s['min'])}-{ms(s['max'])} | {ms(s.get('cpu'))} | {C.mb(s.get('peak_mb'))} |{more}")
     for r in results.values():
         rep.title(r["title"], f"Output: {r['output']}.")
-        rep.p("| | median ms | p90 ms | middle half ms | min-max ms |")
-        rep.p("|---|---:|---:|---:|---:|")
+        rep.p("| | median ms | p90 ms | middle half ms | min-max ms | CPU ms | peak MB |")
+        rep.p("|---|---:|---:|---:|---:|---:|---:|")
         rep.p(row("old", r["old"]))
         rep.p(row("new", r["new"]))
         for name, s in r.get("floor", {}).items():

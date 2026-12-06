@@ -3,18 +3,18 @@
   <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
-    <meta name="description" content="Compare Bykit (bundled by default in Bycoda) with RTK, tokf, ripgrep, Git, ast-grep, agent-browser, Playwright CLI and standard CLIs across 374 measured rows on Windows, macOS and Linux.">
+    <meta name="description" content="Compare Bykit (bundled by default in Bycoda) with RTK, tokf, ripgrep, Git, ast-grep, agent-browser, Playwright CLI and standard CLIs across 693 measured rows on Windows, macOS and Linux.">
     <meta name="robots" content="index, follow">
     <meta name="theme-color" content="#000000">
     <meta property="og:site_name" content="Bykit">
     <meta property="og:title" content="Tools and benchmarks | Bykit">
-    <meta property="og:description" content="374 measured benchmark rows on Windows, macOS (Apple Silicon) and Linux comparing Bykit with RTK, tokf, ast-grep, agent-browser, Playwright CLI and standard CLIs.">
+    <meta property="og:description" content="693 measured benchmark rows on Windows, macOS (Apple Silicon) and Linux comparing Bykit with RTK, tokf, ast-grep, agent-browser, Playwright CLI and standard CLIs.">
     <meta property="og:type" content="website">
     <meta property="og:url" content="https://bykit.bycoda.codes/benchmarks.html">
     <meta property="og:image" content="https://bykit.bycoda.codes/assets/bykit-workflows.webp">
     <meta name="twitter:card" content="summary_large_image">
     <meta name="twitter:title" content="Tools and benchmarks | Bykit">
-    <meta name="twitter:description" content="Compare Bykit with RTK, tokf, ast-grep, agent-browser and Playwright CLI across 374 measured rows on Windows, macOS and Linux.">
+    <meta name="twitter:description" content="Compare Bykit with RTK, tokf, ast-grep, agent-browser and Playwright CLI across 693 measured rows on Windows, macOS and Linux.">
     <meta name="twitter:image" content="https://bykit.bycoda.codes/assets/bykit-workflows.webp">
     <link rel="canonical" href="https://bykit.bycoda.codes/benchmarks.html">
     <link rel="alternate" type="text/plain" title="LLMs summary" href="https://bykit.bycoda.codes/llms.txt">
@@ -29,10 +29,10 @@
         "@context": "https://schema.org",
         "@type": "Dataset",
         "name": "Bykit benchmark matrix",
-        "description": "374 measured benchmark rows comparing Bykit with RTK, tokf, ast-grep, agent-browser, Playwright CLI, ripgrep, jq, yq, SQLite CLI, Git and scripting baselines on Windows 11 x64, macOS Apple Silicon (M5 Pro) and Linux (Ubuntu 26.04).",
+        "description": "693 measured benchmark rows comparing Bykit with RTK, tokf, ast-grep, agent-browser, Playwright CLI, ripgrep, jq, yq, SQLite CLI, Git and scripting baselines on Windows 11 x64, macOS Apple Silicon (M5 Pro) and Linux (Debian in Docker on WSL2).",
         "url": "https://bykit.bycoda.codes/benchmarks.html",
         "license": "https://opensource.org/licenses/MIT",
-        "dateModified": "2026-12-05",
+        "dateModified": "2026-12-06",
         "distribution": [
           {
             "@type": "DataDownload",
@@ -74,7 +74,7 @@
             <div><dt>Tool groups</dt><dd id="run-tools"></dd></div>
             <div><dt>Measured</dt><dd id="run-date"></dd></div>
           </dl>
-          <p id="run-platform">Windows 11 x64, macOS (Apple M5 Pro) and Linux (Ubuntu 26.04).</p>
+          <p id="run-platform">Windows 11 x64, macOS (Apple M5 Pro) and Linux (Debian in Docker on WSL2).</p>
           <a href="https://github.com/bahadryalcn/bykit/blob/main/docs/benchmarks.md">Read the benchmark method <span aria-hidden="true">↗</span></a>
         </aside>
       </section>
@@ -200,7 +200,7 @@
       <section class="bench-section content-width" id="measured" aria-labelledby="measured-title">
         <header class="bench-heading">
           <h2 id="measured-title">Compare the same task</h2>
-          <p>Compare elapsed time, tokens and the results each command kept. Select a task to see its trade-offs.</p>
+          <p>Compare elapsed time, tokens, CPU time, peak memory and the results each command kept. Select a task to see its trade-offs.</p>
         </header>
         <noscript><p class="load-note">The interactive results use JavaScript. <a href="https://github.com/bahadryalcn/bykit/blob/main/docs/benchmark-tables.md">Open the full benchmark tables on GitHub.</a></p></noscript>
         <p class="load-note" id="load-message" role="status" hidden></p>
@@ -236,14 +236,14 @@
             <button class="surface-button" type="button" data-platform="" aria-pressed="true">All platforms</button>
             <button class="surface-button" type="button" data-platform="windows" aria-pressed="false">Windows 11</button>
             <button class="surface-button" type="button" data-platform="macos" aria-pressed="false">macOS (Apple Silicon)</button>
-            <button class="surface-button" type="button" data-platform="linux" aria-pressed="false">Linux (Ubuntu)</button>
+            <button class="surface-button" type="button" data-platform="linux" aria-pressed="false">Linux (Docker on WSL2)</button>
           </div>
           <div class="overview-kpis" id="overview-kpis"></div>
           <div class="overview-charts" id="overview-charts">
             <section class="overview-chart-card" aria-labelledby="chart-tokens-title">
               <div class="overview-chart-head">
                 <h3 id="chart-tokens-title">Median token savings vs. each tool</h3>
-                <p>Complete head-to-head workloads. Click a tool to filter the table.</p>
+                <p>Every compared tool, complete head-to-head workloads only. Click a tool to filter the table.</p>
               </div>
               <div class="overview-bars" id="overview-token-bars"></div>
             </section>
@@ -253,6 +253,20 @@
                 <p>Wall-clock speedup (&gt;1× means Bykit is faster). Click a tool to filter.</p>
               </div>
               <div class="overview-bars" id="overview-speed-bars"></div>
+            </section>
+            <section class="overview-chart-card" aria-labelledby="chart-cpu-title">
+              <div class="overview-chart-head">
+                <h3 id="chart-cpu-title">Median CPU time vs. each tool</h3>
+                <p>User + kernel time of every process a call started (&gt;1× means Bykit used less CPU).</p>
+              </div>
+              <div class="overview-bars" id="overview-cpu-bars"></div>
+            </section>
+            <section class="overview-chart-card" aria-labelledby="chart-memory-title">
+              <div class="overview-chart-head">
+                <h3 id="chart-memory-title">Median peak memory vs. each tool</h3>
+                <p>Peak memory of the largest process a call started (&gt;1× means Bykit used less RAM).</p>
+              </div>
+              <div class="overview-bars" id="overview-memory-bars"></div>
             </section>
           </div>
 
@@ -278,6 +292,10 @@
                 <option value="tokens">Fewest tokens</option>
                 <option value="medianMs">Shortest median time</option>
                 <option value="p90Ms">Shortest p90 time</option>
+                <option value="cpuSaving">Biggest CPU saving</option>
+                <option value="memorySaving">Biggest memory saving</option>
+                <option value="cpuMs">Least CPU time</option>
+                <option value="peakMb">Lowest peak memory</option>
                 <option value="coverage">Highest coverage</option>
               </select>
             </label>
@@ -293,6 +311,8 @@
                   <option value="tokens">Total tokens</option>
                   <option value="medianMs">Median time</option>
                   <option value="p90Ms">P90 time</option>
+                  <option value="cpuMs">CPU time</option>
+                  <option value="peakMb">Peak memory</option>
                 </select>
               </label>
             </div>
@@ -336,6 +356,8 @@
                   <th scope="col" data-sort="tokens">Total tokens</th>
                   <th scope="col" data-sort="medianMs">Median</th>
                   <th scope="col" data-sort="p90Ms">P90</th>
+                  <th scope="col" data-sort="cpuMs">CPU time</th>
+                  <th scope="col" data-sort="peakMb">Peak memory</th>
                   <th scope="col" data-sort="coverage">Coverage</th>
                   <th scope="col">Status</th>
                 </tr>
@@ -349,7 +371,7 @@
             <span id="page-number"></span>
             <button class="surface-button" id="next-page" type="button">Next</button>
           </nav>
-          <p class="comparison-note" id="matrix-note">Total tokens include the command and captured output, estimated with <code>o200k_base</code>. Median and p90 describe tool elapsed time. Coverage checks the expected result for each task, such as retained failures, byte-identical edits or valid PNGs. Reported rows have no coverage check. A dash means the measurement is unavailable.</p>
+          <p class="comparison-note" id="matrix-note">Total tokens include the command and captured output, estimated with <code>o200k_base</code>. Median and p90 describe tool elapsed time. CPU time is the mean user + kernel time of every process the call started, measured with a Windows job object or <code>wait4</code> rusage on macOS and Linux. Peak memory is the median peak of the largest of those processes: private commit on Windows, resident set on macOS and Linux, so compare it within one platform. Background daemons count only until the call returns. Coverage checks the expected result for each task, such as retained failures, byte-identical edits or valid PNGs. Reported rows have no coverage check. A dash means the measurement is unavailable.</p>
         </div>
       </section>
     </main>

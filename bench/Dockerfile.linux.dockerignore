@@ -6,6 +6,7 @@
 !.cargo
 !src
 !tests
+!skills
 !bench
 bench/results
 bench/live

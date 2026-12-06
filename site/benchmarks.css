@@ -417,7 +417,7 @@
 
 .bench-page .overview-kpis {
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 0.75rem;
   margin-block-end: 1rem;
 }
@@ -581,6 +581,13 @@
   font-size: 0.94rem;
   font-weight: 650;
   color: var(--text);
+}
+.bench-page .compare-metric-res {
+  display: block;
+  margin-block-start: 0.15rem;
+  color: var(--muted);
+  font-size: 0.76rem;
+  font-variant-numeric: tabular-nums;
 }
 .bench-page .compare-metric-time {
   color: var(--muted);

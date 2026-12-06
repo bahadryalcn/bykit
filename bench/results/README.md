@@ -1,5 +1,39 @@
 # Benchmark results
 
+## bykit 0.4.1
+
+Measured on 6 December 2026 with the published 0.4.1 release binaries (checked against `SHA256SUMS`),
+with CPU time and peak memory for every row. The website and [`docs/benchmark-tables.md`](../../docs/benchmark-tables.md)
+are built from these files with `publish_matrix.py`. Rival versions: RTK 1.3.0, agent-browser 0.45.0,
+Playwright CLI 0.1.25, ripgrep 16.0.0, tokf 0.2.54 (Linux), yq 4.54.3, fd 10.5.2, sd 1.1.0 and
+ast-grep 0.51.3 (Windows). Compare rows within one platform only.
+
+| Report | Windows 11, bare metal | macOS 27.0.1, Apple M5 Pro | Linux x86_64 in Docker (WSL2) |
+|---|---|---|---|
+| Usual tools and scripts (`compare.py`) | [report](compare-0.4.1-windows.md), [data](compare-0.4.1-windows.json) | [report](compare-0.4.1-macos.md), [data](compare-0.4.1-macos.json) | [report](compare-0.4.1-linux-docker.md), [data](compare-0.4.1-linux-docker.json) |
+| RTK, agent-browser and test runners (`compare_rivals.py`) | [report](compare-rivals-0.4.1-windows.md), [data](compare-rivals-0.4.1-windows.json) | [report](compare-rivals-0.4.1-macos.md), [data](compare-rivals-0.4.1-macos.json) | [report](compare-rivals-0.4.1-linux-docker.md), [data](compare-rivals-0.4.1-linux-docker.json) |
+| bykit 0.4.0 against 0.4.1 (`ab.py`) | [report](ab-0.4.1-windows.md), [data](ab-0.4.1-windows.json) | [report](ab-0.4.1-macos.md), [data](ab-0.4.1-macos.json) | [report](ab-0.4.1-linux-docker.md), [data](ab-0.4.1-linux-docker.json) |
+| Linux peak memory only (GNU `time`) | — | — | [usual](compare-0.4.1-linux-docker-peak.md), [rivals](compare-rivals-0.4.1-linux-docker-peak.md) |
+
+`extra-0.4.1/` holds the `compare_extra.py` runs (Windows yq, fd + sd and ast-grep; Playwright CLI on
+Windows and macOS; tokf on Linux) and the tool versions the harness does not record itself.
+
+- **Windows** ran `compare.py`, `compare_rivals.py` and `compare_extra.py` with one job object per
+  measured run, so a browser daemon started by an earlier call of the same run is measured too.
+  `ab.py` measures each call alone, which is the same for both versions.
+- **macOS and Linux** measure with `wait4` rusage. It cannot see a daemon that left the process tree,
+  so the website has no CPU time or memory for agent-browser, Playwright CLI and `bykit page --session`
+  rows there (the reports here still print what rusage saw).
+- **Linux memory** in the main Linux reports is the harness's own ~110 MB, not the command's: Linux
+  charges a forked child with its parent's memory. The website takes Linux peak memory from the
+  `-peak` reports, where GNU `time` started every command; their times are not used.
+- **0.4.0 against 0.4.1:** the same output in every scenario on all three platforms (byte for byte,
+  or after normalising the session name); no time difference whose 95% interval excludes 0, except
+  Windows `shot URL`: 0.4.1 was 20.7 ms (2.0%) faster, interval 3.2 to 33.2 ms. CPU time and peak
+  memory stayed within run-to-run noise.
+- **Machine load:** the Windows host was not idle. Other applications and a few containers kept
+  running throughout; they affect every arm, which run interleaved.
+
 ## bykit 0.3.0
 
 Measured on 30 November 2026 with a release build of commit `6ddb747` plus the uncommitted 0.3.0

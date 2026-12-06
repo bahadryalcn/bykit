@@ -40,7 +40,9 @@ def measure(suite, workload, arms, env, runs, score, scale="single", warmup=1, e
             correct = C.percent(min(facts[a]), 100) if score else f"{min(a.found)}/{expected_files} files"
             result.update(written=a.written, output=out, total=a.written + out,
                           correct=correct, median=statistics.median(a.times),
-                          p90=sorted(a.times)[max(0, round(0.9 * len(a.times)) - 1)])
+                          p90=sorted(a.times)[max(0, round(0.9 * len(a.times)) - 1)],
+                          cpu=statistics.fmean(a.cpus) if a.cpus else None,
+                          peak_mb=statistics.median(a.peaks) / 2**20 if a.peaks else None)
         row = record(suite, workload, scale, result)
         row["samples"] = len(a.times)
         print(f"{workload}: {a.name} · {row['tokens']} tokens · {row['medianMs']} ms · {row['coverageLabel']}", flush=True)

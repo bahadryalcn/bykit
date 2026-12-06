@@ -7,6 +7,7 @@ from pathlib import Path
 import re
 
 import benchenv as E
+import compare as C
 
 
 TOOLS = {
@@ -89,7 +90,8 @@ def record(suite, workload, scale, result, note=None):
         "suite": suite, "workload": workload, "scale": scale, "tool": tool_id(variant),
         "variant": variant, "tokens": result.get("total"), "writtenTokens": result.get("written"),
         "outputTokens": result.get("output"), "medianMs": milliseconds(result.get("median")),
-        "p90Ms": milliseconds(result.get("p90")), "coverage": coverage,
+        "p90Ms": milliseconds(result.get("p90")), "cpuMs": milliseconds(result.get("cpu")),
+        "peakMb": round(result["peak_mb"], 1) if result.get("peak_mb") is not None else None, "coverage": coverage,
         "coverageLabel": label, "status": status, "note": note,
     }
 
@@ -140,7 +142,10 @@ def from_report(suite, raw_path, report_path):
         if notes is None:
             for line in lines:
                 variant, median, _ = [cell.strip() for cell in line.strip("|").split("|")]
-                result = {"arm": variant, "median": float(median.replace(",", "")) / 1000}
+                try:
+                    result = {"arm": variant, "median": float(median.replace(",", "")) / 1000}
+                except ValueError:  # "skipped: Windows only" and the like
+                    result = {"arm": variant, "skipped": median.removeprefix("skipped: ")}
                 rows.append(record(suite, workload, "single", result, "Process startup only"))
             continue
         for line in lines:
@@ -183,43 +188,100 @@ def markdown(dataset):
     yield ""
     yield "[Method and command coverage](benchmarks.md) · [Website data (JSON)](../site/assets/benchmark-data.json)"
     yield ""
-    yield "Times are milliseconds. Token counts include the command and its output. Blank measurements mean the harness did not report that value. Compare arms within the same workload, scale and suite."
+    yield "Times are milliseconds. CPU ms is the user + kernel time of the whole process tree a call started; Peak MB is the largest peak memory of one of its processes (private commit on Windows, resident set on Linux and macOS). Token counts include the command and its output. Blank measurements mean the harness did not report that value. Compare arms within the same workload, scale and suite."
     for (suite, scale), group in groups.items():
         yield ""
         yield f"## {suite} · {scale.title()} fixtures"
         yield ""
-        yield "| Workload | Tool / variant | Command tokens | Output tokens | Total tokens | Median ms | P90 ms | Result |"
-        yield "| --- | --- | ---: | ---: | ---: | ---: | ---: | --- |"
+        yield "| Workload | Tool / variant | Command tokens | Output tokens | Total tokens | Median ms | P90 ms | CPU ms | Peak MB | Result |"
+        yield "| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |"
         for row in group:
             label = row["coverageLabel"] or row["status"].title()
             if row["status"] == "partial":
                 label = "Partial: " + label
             values = [row["workload"], row["variant"], row["writtenTokens"], row["outputTokens"],
-                      row["tokens"], row["medianMs"], row["p90Ms"], label]
+                      row["tokens"], row["medianMs"], row["p90Ms"], row.get("cpuMs"), row.get("peakMb"), label]
             yield "| " + " | ".join(map(cell, values)) + " |"
+
+
+PLATFORMS = ("windows", "macos", "linux")
+
+
+def split_platform(text):
+    """'macos:Usual tools' -> ('macos', 'Usual tools'); no prefix -> (None, text)."""
+    head, sep, rest = text.partition(":")
+    return (head, rest) if sep and head in PLATFORMS else (None, text)
+
+
+def tidy(row, platform):
+    """One row as the website shows it: the platform it ran on, the suite without a platform
+    suffix, and no random port number in a workload name (each run picks a free port)."""
+    if platform:
+        row["platform"] = platform
+    if platform != "windows" and C.DAEMON_ARMS.search(row["variant"]) and row.get("cpuMs") is not None:
+        row["cpuMs"] = row["peakMb"] = None
+        row["note"] = "; ".join(filter(None, [row.get("note"), "CPU and memory not measured: the browser runs in a "
+                                              "background daemon that rusage does not see off Windows"]))
+    row["suite"] = re.sub(r" \((?:Windows|WSL2|macOS|Linux)\)$", "", row["suite"])
+    row["workload"] = re.sub(r"\bport \d{4,5}\?", "a busy port?", row["workload"])
+    return row
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--report", nargs=3, action="append", required=True, metavar=("SUITE", "JSON", "MD"))
-    parser.add_argument("--supplement", action="append", type=Path, default=[])
+    parser.add_argument("--report", nargs=3, action="append", required=True, metavar=("SUITE", "JSON", "MD"),
+                        help="SUITE may start with windows:, macos: or linux: to tag its rows")
+    parser.add_argument("--supplement", action="append", default=[], help="[PLATFORM:]JSON from compare_extra.py")
+    parser.add_argument("--peak-from", nargs=3, action="append", default=[], metavar=("PLATFORM:SUITE", "JSON", "MD"),
+                        help="take peak memory for that platform's suite from this report (a BENCH_MAXRSS_WRAPPER run; "
+                             "MD '-' for a compare_extra.py JSON); rows it does not have get no peak memory")
     parser.add_argument("--measured-at", required=True)
     parser.add_argument("--environment", required=True)
     parser.add_argument("--out-json", type=Path, required=True)
     parser.add_argument("--out-md", type=Path, required=True)
     options = parser.parse_args()
-    rows, versions = [], {}
+    rows, versions = [], defaultdict(dict)  # platform (None = untagged) -> {version key: version}
+
+    def note_versions(platform, found):
+        for key, value in found.items():  # within a platform, the first report's version wins
+            if value:
+                versions[platform].setdefault(key, value)
+
     for suite, json_file, md_file in options.report:
+        platform, suite = split_platform(suite)
         measured, environment = from_report(suite, Path(json_file), Path(md_file))
-        rows.extend(measured)
-        versions.update({key: value for key, value in environment.items() if value})
-    for path in options.supplement:
-        supplemental = json.loads(path.read_text(encoding="utf-8-sig"))
-        versions.update(supplemental["versions"])
-        rows.extend(supplemental["rows"])
+        rows.extend(tidy(row, platform) for row in measured)
+        note_versions(platform, environment)
+    for item in options.supplement:
+        platform, path = split_platform(item)
+        supplemental = json.loads(Path(path).read_text(encoding="utf-8-sig"))
+        note_versions(platform, supplemental["versions"])
+        rows.extend(tidy(row, platform) for row in supplemental["rows"])
+    peaks, replaced = {}, set()
+    for suite, json_file, md_file in options.peak_from:
+        platform, suite = split_platform(suite)
+        if md_file == "-":  # a compare_extra.py supplement
+            measured = json.loads(Path(json_file).read_text(encoding="utf-8-sig"))["rows"]
+        else:
+            measured, _ = from_report(suite, Path(json_file), Path(md_file))
+        for row in measured:
+            row = tidy(row, platform)
+            peaks[platform, row["suite"], row["workload"], row["scale"], row["variant"]] = row["peakMb"]
+            replaced.add((platform, row["suite"]))
+    for row in rows:
+        if (row.get("platform"), row["suite"]) in replaced:
+            row["peakMb"] = peaks.get((row.get("platform"), row["suite"], row["workload"], row["scale"], row["variant"]))
     used = {row["tool"] for row in rows}
-    tools = [{"id": key, "label": label, "version": versions.get(version_key)}
-             for key, (label, version_key) in TOOLS.items() if key in used]
+    first = next(iter(versions.values()), {})  # the first platform listed: its versions are the default
+    tools = []
+    for key, (label, version_key) in TOOLS.items():
+        if key not in used:
+            continue
+        tool = {"id": key, "label": label, "version": first.get(version_key)}
+        per_platform = {p: found[version_key] for p, found in versions.items() if p and found.get(version_key)}
+        if per_platform:
+            tool["versions"] = per_platform
+        tools.append(tool)
     dataset = {"title": "Bykit benchmark matrix", "environment": options.environment,
                "measuredAt": options.measured_at, "tools": tools, "rows": rows}
     E.save_json(options.out_json, dataset)

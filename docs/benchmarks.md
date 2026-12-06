@@ -4,11 +4,22 @@
 
 [Full results](benchmark-tables.md) · [Benchmark data (JSON)](../site/assets/benchmark-data.json)
 
-Each row includes the tool variant, fixture scale, tokens, median time, and p90 time where available. Coverage checks depend on the task, such as retained facts, byte-for-byte file edits, or valid screenshot files. Use complete results from the same workload and environment for direct comparisons. The matrix also retains partial, failed, and unavailable rows with their reported checks or reasons.
+Each row includes the tool variant, fixture scale, tokens, median time, p90 time, CPU time and peak memory where available. Coverage checks depend on the task, such as retained facts, byte-for-byte file edits, or valid screenshot files. Use complete results from the same workload and environment for direct comparisons. The matrix also retains partial, failed, and unavailable rows with their reported checks or reasons.
 
-The Windows comparisons use the same installed Microsoft Edge executable for overlapping browser tests, including Playwright CLI 0.1.25. The supplementary Windows CLI cases use yq 4.54.3, fd 10.5.2 with the sd v1.1.0 release binary, and ast-grep 0.51.3. That sd binary reports `sd 1.0.0` through `--version`, which is the value recorded in the benchmark data. The tokf 0.2.54 comparison runs with Linux Bykit on WSL2 Ubuntu 26.04 against baselines from the same environment.
+## CPU time and memory
 
-The runs compare Bykit against directly comparable Windows agents—[RTK OSS 1.3.0](https://github.com/rtk-ai/rtk/releases/tag/v1.3.0), [agent-browser 0.45.0](https://github.com/vercel-labs/agent-browser/releases/tag/v0.45.0), and Playwright CLI 0.1.25—as well as standard CLIs and scripting baselines. Tokens include the command and captured stdout and stderr, counted with `tiktoken` `o200k_base`.
+Every process a timed run starts is measured together with its children, through the same launcher that takes the time. A run is all the calls of one arm, such as the six `agent-browser` calls of one probe:
+
+- **Windows:** every call of a run starts suspended inside one job object for that run (nested in any job the harness runs in), then resumes. A background daemon that a call starts, such as agent-browser's or Playwright CLI's browser session, stays in that job, so its work for the later calls counts too. CPU time is the job's total user + kernel time. Peak memory is the job's largest peak private commit of one process.
+- **macOS and Linux:** the harness reaps the call with `wait4`. CPU time is `ru_utime + ru_stime` of the call and the children it waited for. Peak memory is `ru_maxrss`, the largest peak resident set of one of those processes. Linux charges a child's `ru_maxrss` with the memory of the process that forked it (the harness, about 110 MB), so Linux peak memory comes from a second run in which GNU `time` starts every command; that run's times are not used.
+
+CPU time is the mean of the timed runs, because Windows counts CPU time in 15.6 ms clock ticks and a median would round short calls to 0 or one tick. Peak memory is the median. Private commit (Windows) and resident set (macOS, Linux) are different measures, so compare memory within one platform. On macOS and Linux, `wait4` cannot see a daemon that has left the process tree, so arms whose browser runs in a daemon (agent-browser, Playwright CLI and `bykit page --session`) have no CPU time or memory there. A daemon that keeps running after a run ends counts only until then. Setup, cleanup and correctness checks run outside the measurement.
+
+## Environments
+
+The Windows comparisons use the same installed Microsoft Edge executable for overlapping browser tests, including Playwright CLI 0.1.25. The supplementary Windows CLI cases use yq 4.54.3, fd 10.5.2 with the sd v1.1.0 release binary, and ast-grep 0.51.3. That sd binary reports `sd 1.0.0` through `--version`, which is the value recorded in the benchmark data. macOS runs on an Apple M5 Pro with Google Chrome. Linux runs in the `bench/Dockerfile.linux` image (Debian trixie, Chromium) inside the WSL2 VM of the Windows machine, never at the same time as the Windows runs; the tokf 0.2.54 comparison runs there too.
+
+The runs compare Bykit against directly comparable agent tools—[RTK 1.3.0](https://github.com/rtk-ai/rtk/releases/tag/v1.3.0), [agent-browser 0.45.0](https://github.com/vercel-labs/agent-browser/releases/tag/v0.45.0), and Playwright CLI 0.1.25—as well as standard CLIs and scripting baselines. Tokens include the command and captured stdout and stderr, counted with `tiktoken` `o200k_base`.
 
 The standard CLI runs use 20 timed samples after three warmups. Agent CLI runs use 15 after two warmups. The largest rename and port release use eight samples each, servers and readiness polling use ten, real test runners use seven, and cold browser cases use five. The open-browser latency rows use 30 runs and report time only. Arms take turns within a workload. P90 uses that workload's timed samples. Fixture timings vary with the machine and input.
 
@@ -41,19 +52,20 @@ Run from the repository root with Python 3.12+, `tiktoken`, the named tools, and
 python bench/compare.py --scale both --runs 20 --warmup 3 --bykit BYKIT_EXE --browser EDGE_EXE --out standard.md --json standard.json
 python bench/compare_rivals.py --scale both --runs 15 --warmup 2 --browser-runs 5 --tests 300 --bykit BYKIT_EXE --rtk RTK_EXE --agent-browser AGENT_BROWSER_EXE --browser EDGE_EXE --out rivals.md --json rivals.json
 python bench/compare_extra.py --bykit BYKIT_EXE --playwright-cli PLAYWRIGHT_CLI_ENTRY --browser EDGE_EXE --out playwright.json
-python bench/compare_extra.py --bykit BYKIT_EXE --windows-tools EXTRACTED_WINDOWS_TOOLS --out windows-tools.json
+python bench/compare_extra.py --bykit BYKIT_EXE --windows-tools EXTRACTED_WINDOWS_TOOLS --runs 20 --out windows-tools.json
+python bench/ab.py OLD_BYKIT_EXE BYKIT_EXE --browser EDGE_EXE --out ab.md --json ab.json
 ```
 
-For the specialized Windows tests, give `--windows-tools` a directory containing the extracted yq, fd, sd, and ast-grep binaries. Run the tokf suite in WSL2 with the Linux binaries.
+For the specialized Windows tests, give `--windows-tools` a directory containing the extracted yq, fd, sd, and ast-grep binaries. Run the same `compare.py`, `compare_rivals.py` and `ab.py` commands on macOS, and in the Linux image (`bench/linux.sh all`), where the tokf suite runs too:
 
 ```bash
-python3 bench/compare_extra.py --bykit LINUX_BYKIT --tokf LINUX_TOKF --rtk LINUX_RTK --suite 'tokf (WSL2)' --out tokf-wsl2.json
+python bench/compare_extra.py --bykit "$BYKIT" --tokf "$(command -v tokf)" --rtk "$(command -v rtk)" --suite tokf --runs 10 --out tokf.json
 ```
 
-Use the reports to regenerate the GitHub table and the site data. The environment label and date should describe your run.
+Use the reports to regenerate the GitHub table and the site data. Prefix a suite or supplement with `windows:`, `macos:` or `linux:` to tag its rows; list Windows first, since the first report's tool versions are kept. The environment label and date should describe your run.
 
 ```powershell
-python bench/publish_matrix.py --report standard standard.json standard.md --report rivals rivals.json rivals.md --supplement playwright.json --supplement windows-tools.json --supplement tokf-wsl2.json --measured-at 2026-12-05 --environment 'Windows 11 x64 and WSL2 Ubuntu 26.04' --out-json site/assets/benchmark-data.json --out-md docs/benchmark-tables.md
+python bench/publish_matrix.py --report "windows:Usual tools" standard.json standard.md --report "windows:Agent tools" rivals.json rivals.md --supplement windows:playwright.json --supplement windows:windows-tools.json --report "macos:Usual tools" mac-standard.json mac-standard.md --report "macos:Agent tools" mac-rivals.json mac-rivals.md --report "linux:Usual tools" linux-standard.json linux-standard.md --report "linux:Agent tools" linux-rivals.json linux-rivals.md --supplement linux:tokf.json --measured-at 2026-12-06 --environment 'Windows 11 x64, macOS (Apple M5 Pro) and Linux (Docker on WSL2)' --out-json site/assets/benchmark-data.json --out-md docs/benchmark-tables.md
 ```
 
 The benchmark generates fixtures in temporary directories. [Benchmark setup](../bench/README.md) · [Historical results](../bench/results/README.md)
