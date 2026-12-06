@@ -337,9 +337,7 @@ fn kill_stops_the_listener_and_its_child_but_not_a_bystander() {
     let pid = listener.id();
     assert_eq!(
         String::from_utf8_lossy(&output.stdout),
-        format!(
-            "port {port}: pid {pid} {name}\nkilled pid {pid} and its children\nport {port}: free\n"
-        ),
+        format!("port {port}: killed pid {pid} {name} and its children, now free\n"),
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );

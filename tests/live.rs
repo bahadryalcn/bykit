@@ -159,9 +159,12 @@ fn port_finds_and_kills_the_listener() {
     );
     let (code, text) = run(dir.path(), &["port", &port, "--kill"]);
     assert_eq!(code, 0, "{text}");
-    assert!(text.contains(&format!("killed pid {pid}")), "{text}");
     assert!(
-        text.trim_end().ends_with(&format!("port {port}: free")),
+        text.starts_with(&format!("port {port}: killed pid {pid} bykit")),
+        "{text}"
+    );
+    assert!(
+        text.trim_end().ends_with(" and its children, now free"),
         "{text}"
     );
     assert!(server.child.wait().is_ok());

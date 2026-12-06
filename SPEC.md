@@ -2319,14 +2319,19 @@ optional named tabs, kept running between calls so follow-up calls skip the laun
 
 ### `bykit port PORT [--kill]`
 Listening TCP sockets on PORT, any local address: one line per process, `port P: pid N
-NAME` plus ` · COMMAND` (clipped to 200 characters) when it is known and differs from the
-name; `port P: free` when none. Windows: IP Helper listener tables for IPv4 and IPv6,
+NAME` plus ` · COMMAND` (control characters such as line breaks shown as spaces, clipped to
+200 characters) when it is known and differs from the name; `port P: free` when none.
+Windows: IP Helper listener tables for IPv4 and IPv6,
 falling back to `netstat -ano` TCP rows whose foreign address ends in `:0` if a table query
 fails; image names from one ToolHelp process snapshot
 (the names `tasklist` prints), no command line. Linux: `/proc/net/tcp{,6}` rows in state `0A`, the socket inode found under
-`/proc/*/fd`, `comm` and `cmdline`; a socket whose process cannot be seen is an error. Other
-Unix: `lsof -nP -iTCP:P -sTCP:LISTEN -Fpc` (exit 1 means free) and `ps -o command=`. Each
-helper runs with a 15 s deadline. `--kill` refuses bykit's own pid and pids up to 4, then
+`/proc/*/fd`, `comm` and `cmdline`; a socket whose process cannot be seen is an error. macOS:
+libproc, without starting a program: the socket descriptors of every process this user may
+inspect (`proc_pidfdinfo`, as lsof reads them; other users' processes are not seen), the name
+from `proc_name` and the arguments from `KERN_PROCARGS2`; if libproc fails or a socket's info
+has an unexpected size, lsof as on other Unix. Other Unix: `lsof -nP -iTCP:P -sTCP:LISTEN -Fpc`
+(exit 1 means free) and `ps -o command=`. Each helper runs with a 15 s deadline. `--kill`
+refuses bykit's own pid and pids up to 4, then
 kills each listener's tree (Windows: descendants from ToolHelp snapshots are held by
 process handles and terminated children first. A process counts as a child only if it
 was created at or after its parent and before the snapshot. When a process cannot be
@@ -2340,10 +2345,12 @@ reused while taskkill runs. Bykit then tries to terminate the held root and wait
 to 2 s for its exit. Both must work, else exit 1 (`killed pid N, but its children may
 still be running: …` when only taskkill failed). If a child's exit cannot be confirmed,
 exit 1 with `killed pid N, but could not kill its children:
-pid A, B still running`. Unix: SIGKILL to the descendants from `ps -A -o pid=,ppid=`,
-children first, with the same error for those that refuse the signal, or `could not kill pid
-N` when the root does), prints `killed pid N and its children`, and polls
-for up to 5 s until the port is free (`port P: free`), else exit 1. Port 0 exits 2.
+pid A, B still running`. Unix: SIGKILL to the descendants, children first, from the parent
+pids in `/proc/*/stat` (Linux) or libproc (macOS), else from `ps -A -o pid=,ppid=`, with the
+same error for those that refuse the signal, or `could not kill pid N` when the root does),
+then looks again every 10 ms for up to 5 s until the port is free, else exit 1. On success it
+prints one line: `port P: killed pid N NAME and its children, now free` (several listeners:
+`pid N NAME, pid M NAME and their children`). Port 0 exits 2.
 
 ### `bykit serve DIR [--port 0] [--for SECONDS] [--spa]`
 Binds 127.0.0.1:PORT (0 picks a free port) and flushes `http://127.0.0.1:PORT/`
@@ -2422,8 +2429,10 @@ exit 2 before serving; if it disappears later, 404. The `serving` line ends with
 
 ### `bykit wait TARGET... [--match REGEX] [--timeout SECONDS]`
 
-Waits until every target is ready, polling every 100 ms. The deadline defaults to 30
-seconds; fractions are allowed. A timeout of 0 or less, or no target, exits 2. Targets:
+Waits until every target is ready. A round of checks starts every 25 ms during the first
+second, then the pause grows to 100 ms at 4 s (a round that takes longer is followed by the
+next at once). The deadline defaults to 30 seconds; fractions are allowed. A timeout of 0 or
+less, or no target, exits 2. Targets:
 - `5173` or `:5173`: a TCP connect to 127.0.0.1 or [::1] succeeds (both are tried at once).
 - `http://…`: an HTTP/1.1 GET (Host header, `Connection: close`) gets a status below 500.
   Path and query bytes outside the URL-safe set (unreserved, sub-delims, `:@/?`) are
@@ -2442,7 +2451,10 @@ seconds; fractions are allowed. A timeout of 0 or less, or no target, exits 2. T
   invalid or empty REGEX, exits 2.
 
 A name lookup, a connection attempt, and each read or write get at most 1 s, or the time left
-until the deadline if that is less (but at least 50 ms). A lookup that takes longer keeps
+until the deadline if that is less (but at least 50 ms). On Windows, which answers a refused
+loopback connect only after ~2 s of retries, a connect to loopback addresses gets 50 ms at
+first, growing to 250 ms at 2.5 s, and one cut short counts as `connection refused`. A
+lookup that takes longer keeps
 running, and later checks wait for it instead of starting another, so each target has at
 most one lookup thread; until it answers, the error is `still resolving HOST`. A lookup never
 keeps bykit from exiting. A status line that stops halfway, or is still arriving at the

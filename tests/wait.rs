@@ -173,6 +173,31 @@ fn file_appearing_mid_wait_is_ready() {
     assert!(took >= Duration::from_millis(300), "{took:?}");
 }
 
+/// A server that starts listening mid-wait is seen within a few short polls. Windows answers
+/// a refused loopback connect only after ~2 s, and each check used to wait 1 s for it.
+#[test]
+fn a_late_listener_is_found_promptly() {
+    let s = Sandbox::new();
+    let port = closed_port();
+    let server = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(500));
+        let listener = TcpListener::bind(("127.0.0.1", port)).unwrap();
+        let bound = Instant::now();
+        let (mut stream, _) = listener.accept().unwrap();
+        let mut buf = [0u8; 1024];
+        let _ = stream.read(&mut buf);
+        let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n");
+        bound
+    });
+    let url = format!("http://127.0.0.1:{port}/");
+    let (output, _) = s.run(&[&url, "--timeout", "10"]);
+    let done = Instant::now();
+    let out = text(&output);
+    assert_eq!(output.status.code(), Some(0), "{out}");
+    let lag = done - server.join().unwrap();
+    assert!(lag < Duration::from_millis(300), "{lag:?}: {out}");
+}
+
 #[test]
 fn several_targets_print_in_order() {
     let s = Sandbox::new();

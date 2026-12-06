@@ -20,17 +20,17 @@ pub fn run(port: u16, kill: bool) -> Result<String> {
     if found.is_empty() {
         return Ok(format!("port {port}: free"));
     }
-    let mut lines: Vec<String> = found
-        .iter()
-        .map(|l| {
-            let mut line = format!("port {port}: pid {} {}", l.pid, l.name);
-            if let Some(command) = l.command.as_deref().filter(|c| *c != l.name) {
-                line.push_str(&format!(" · {}", clip(command)));
-            }
-            line
-        })
-        .collect();
     if !kill {
+        let lines: Vec<String> = found
+            .iter()
+            .map(|l| {
+                let mut line = format!("port {port}: {}", who(l));
+                if let Some(command) = l.command.as_deref().filter(|c| *c != l.name) {
+                    line.push_str(&format!(" · {}", clip(command)));
+                }
+                line
+            })
+            .collect();
         return Ok(lines.join("\n"));
     }
     let own = std::process::id();
@@ -48,12 +48,32 @@ pub fn run(port: u16, kill: bool) -> Result<String> {
     }
     for listener in &found {
         kill_tree(listener.pid).map_err(|e| e.with_reason("port_stop_failed"))?;
-        lines.push(format!("killed pid {} and its children", listener.pid));
     }
     wait_for_free(port, Instant::now() + Duration::from_secs(5), listeners)?;
-    lines.push(format!("port {port}: free"));
-    Ok(lines.join("\n"))
+    Ok(killed_line(port, &found))
 }
+
+/// `pid N NAME`, or `pid N` when the name is unknown.
+fn who(listener: &Listener) -> String {
+    match listener.name.as_str() {
+        "" => format!("pid {}", listener.pid),
+        name => format!("pid {} {name}", listener.pid),
+    }
+}
+
+/// The one line `--kill` prints once the port is free.
+fn killed_line(port: u16, killed: &[Listener]) -> String {
+    let names: Vec<String> = killed.iter().map(who).collect();
+    let whose = if killed.len() == 1 { "its" } else { "their" };
+    format!(
+        "port {port}: killed {} and {whose} children, now free",
+        names.join(", ")
+    )
+}
+
+/// Pause between two looks while a killed listener's socket closes. Lookups are in-process
+/// (except the `netstat`/`lsof` fallbacks), so the port is seen free soon after it is.
+const FREE_POLL: Duration = Duration::from_millis(10);
 
 fn wait_for_free(
     port: u16,
@@ -81,17 +101,23 @@ fn wait_for_free(
                 .with_reason("port_lookup"),
             });
         }
-        std::thread::sleep(remaining.min(Duration::from_millis(100)));
+        std::thread::sleep(remaining.min(FREE_POLL));
     }
 }
 
+/// A command line on one output line: control characters (a `python -c` script's line
+/// breaks) become spaces, and it is clipped to 200 characters.
 fn clip(text: &str) -> String {
     const MAX: usize = 200;
-    if text.chars().count() <= MAX {
-        text.to_owned()
-    } else {
-        text.chars().take(MAX).chain(['…']).collect()
+    let mut out: String = text
+        .chars()
+        .take(MAX)
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect();
+    if text.chars().nth(MAX).is_some() {
+        out.push('…');
     }
+    out
 }
 
 fn helper(args: &[&str]) -> Result<String> {
@@ -342,8 +368,30 @@ fn listeners(port: u16) -> Result<Vec<Listener>> {
     Ok(found)
 }
 
-#[cfg(all(unix, not(target_os = "linux")))]
+/// macOS: the sockets of every process this user may inspect, through libproc (what lsof
+/// reads, without starting it). lsof is the fallback if libproc fails.
+#[cfg(target_os = "macos")]
 fn listeners(port: u16) -> Result<Vec<Listener>> {
+    let Some(pids) = mac::all_pids().and_then(|pids| mac::listening(&pids, port)) else {
+        return lsof_lookup(port);
+    };
+    Ok(pids
+        .into_iter()
+        .map(|pid| Listener {
+            pid,
+            name: mac::name(pid).unwrap_or_default(),
+            command: mac::command(pid),
+        })
+        .collect())
+}
+
+#[cfg(all(unix, not(any(target_os = "linux", target_os = "macos"))))]
+fn listeners(port: u16) -> Result<Vec<Listener>> {
+    lsof_lookup(port)
+}
+
+#[cfg(all(unix, not(target_os = "linux")))]
+fn lsof_lookup(port: u16) -> Result<Vec<Listener>> {
     // lsof exits 1 when nothing matches; that is "free", not an error.
     let text = match helper(&[
         "lsof",
@@ -773,7 +821,10 @@ fn find_children(
 
 #[cfg(unix)]
 fn kill_tree(pid: u32) -> Result<()> {
-    let table = helper(&["ps", "-A", "-o", "pid=,ppid="])?;
+    let table = match parent_table() {
+        Some(table) => table,
+        None => ps_parents(&helper(&["ps", "-A", "-o", "pid=,ppid="])?),
+    };
     let mut alive: Vec<u32> = descendants_first(&table, pid)
         .into_iter()
         .filter(|&victim| !signal(victim as i32))
@@ -860,10 +911,59 @@ pub fn lsof_listeners(text: &str) -> Vec<Listener> {
     found
 }
 
+/// `(pid, parent pid)` of every process, read in-process: `/proc/*/stat`. None if `/proc`
+/// cannot be listed; then `ps` is asked.
+#[cfg(target_os = "linux")]
+fn parent_table() -> Option<Vec<(u32, u32)>> {
+    let mut pairs = Vec::new();
+    for entry in std::fs::read_dir("/proc").ok()?.flatten() {
+        let Some(pid) = entry
+            .file_name()
+            .to_str()
+            .and_then(|n| n.parse::<u32>().ok())
+        else {
+            continue;
+        };
+        // A process that has ended since the listing has no stat any more.
+        let stat = std::fs::read_to_string(entry.path().join("stat"));
+        if let Some(ppid) = stat.ok().as_deref().and_then(stat_parent) {
+            pairs.push((pid, ppid));
+        }
+    }
+    (!pairs.is_empty()).then_some(pairs)
+}
+
+/// macOS: libproc's short BSD info, which, unlike the full one, is readable for other
+/// users' processes too (as `ps` shows them).
+#[cfg(target_os = "macos")]
+fn parent_table() -> Option<Vec<(u32, u32)>> {
+    let pairs: Vec<(u32, u32)> = mac::all_pids()?
+        .into_iter()
+        .filter_map(|pid| Some((pid, mac::parent(pid)?)))
+        .collect();
+    (!pairs.is_empty()).then_some(pairs)
+}
+
+#[cfg(all(unix, not(any(target_os = "linux", target_os = "macos"))))]
+fn parent_table() -> Option<Vec<(u32, u32)>> {
+    None
+}
+
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+/// The parent pid in a `/proc/PID/stat` line (`pid (comm) state ppid …`; comm may hold
+/// spaces and parentheses).
+fn stat_parent(stat: &str) -> Option<u32> {
+    stat[stat.rfind(')')? + 1..]
+        .split_whitespace()
+        .nth(1)?
+        .parse()
+        .ok()
+}
+
 #[cfg_attr(windows, allow(dead_code))]
-/// `root` and everything below it from a `ps -o pid=,ppid=` table, children before parents.
-pub fn descendants_first(table: &str, root: u32) -> Vec<u32> {
-    let pairs: Vec<(u32, u32)> = table
+/// `(pid, parent pid)` rows of a `ps -o pid=,ppid=` table.
+fn ps_parents(table: &str) -> Vec<(u32, u32)> {
+    table
         .lines()
         .filter_map(|line| {
             let mut parts = line.split_whitespace().map(|p| p.parse::<u32>());
@@ -872,12 +972,17 @@ pub fn descendants_first(table: &str, root: u32) -> Vec<u32> {
                 _ => None,
             }
         })
-        .collect();
+        .collect()
+}
+
+#[cfg_attr(windows, allow(dead_code))]
+/// `root` and everything below it from `(pid, parent pid)` pairs, children before parents.
+fn descendants_first(pairs: &[(u32, u32)], root: u32) -> Vec<u32> {
     let mut order = vec![root];
     let mut at = 0;
     while at < order.len() {
         let parent = order[at];
-        for &(pid, ppid) in &pairs {
+        for &(pid, ppid) in pairs {
             if ppid == parent && pid != root && !order.contains(&pid) {
                 order.push(pid);
             }
@@ -1317,8 +1422,21 @@ pub(crate) fn listens_on(pid: u32, port: u16) -> bool {
     })
 }
 
-#[cfg(all(unix, not(target_os = "linux")))]
+#[cfg(target_os = "macos")]
 pub(crate) fn listens_on(pid: u32, port: u16) -> bool {
+    match mac::listening(&[pid], port) {
+        Some(pids) => !pids.is_empty(),
+        None => lsof_listens_on(pid, port),
+    }
+}
+
+#[cfg(all(unix, not(any(target_os = "linux", target_os = "macos"))))]
+pub(crate) fn listens_on(pid: u32, port: u16) -> bool {
+    lsof_listens_on(pid, port)
+}
+
+#[cfg(all(unix, not(target_os = "linux")))]
+fn lsof_listens_on(pid: u32, port: u16) -> bool {
     // `-a` ANDs the filters: this pid's listening TCP sockets on this port.
     helper(&[
         "lsof",
@@ -1331,6 +1449,224 @@ pub(crate) fn listens_on(pid: u32, port: u16) -> bool {
         "-Fpc",
     ])
     .is_ok_and(|text| lsof_listeners(&text).iter().any(|l| l.pid == pid))
+}
+
+/// libproc and sysctl queries; each answers None when the system refuses or the process
+/// has gone.
+#[cfg(target_os = "macos")]
+mod mac {
+    use libc::{c_int, c_void};
+    use std::mem::size_of;
+    use std::ptr::null_mut;
+
+    /// `proc_listpids` type for every process (<sys/proc_info.h>).
+    const PROC_ALL_PIDS: u32 = 1;
+    /// `proc_pidfdinfo` flavor that fills a `struct socket_fdinfo`.
+    const PROC_PIDFDSOCKETINFO: c_int = 3;
+    // `struct socket_fdinfo` (<sys/proc_info.h>; the libc crate does not define it): its
+    // size and the byte offsets of the fields read here. The kernel returns the size it
+    // filled, so a different layout is noticed and lsof takes over.
+    const SOCKET_FDINFO_SIZE: usize = 792;
+    /// `psi.soi_family`
+    const SOI_FAMILY: usize = 184;
+    /// `psi.soi_kind`
+    const SOI_KIND: usize = 256;
+    /// `psi.soi_proto.pri_tcp.tcpsi_ini.insi_lport`, in network byte order
+    const TCP_LOCAL_PORT: usize = 268;
+    /// `psi.soi_proto.pri_tcp.tcpsi_state`
+    const TCP_STATE: usize = 344;
+    const SOCKINFO_TCP: i32 = 2;
+    const TSI_S_LISTEN: i32 = 1;
+
+    /// Every pid on the system.
+    pub(super) fn all_pids() -> Option<Vec<u32>> {
+        // SAFETY: a null buffer only asks for the size needed.
+        let size = unsafe { libc::proc_listpids(PROC_ALL_PIDS, 0, null_mut(), 0) };
+        if size <= 0 {
+            return None;
+        }
+        // Room for processes started between the two calls.
+        let mut pids: Vec<c_int> = vec![0; size as usize / size_of::<c_int>() + 64];
+        let capacity = (pids.len() * size_of::<c_int>()) as c_int;
+        // SAFETY: the buffer has `capacity` writable bytes.
+        let filled =
+            unsafe { libc::proc_listpids(PROC_ALL_PIDS, 0, pids.as_mut_ptr().cast(), capacity) };
+        if filled <= 0 {
+            return None;
+        }
+        pids.truncate(filled as usize / size_of::<c_int>());
+        Some(
+            pids.into_iter()
+                .filter(|&pid| pid > 0)
+                .map(|pid| pid as u32)
+                .collect(),
+        )
+    }
+
+    /// The pids among `pids` that have a TCP socket listening on `port`, in ascending
+    /// order. Processes whose descriptors cannot be listed (another user's, or ended) are
+    /// skipped, as lsof skips them. None if a socket's details are not laid out as expected.
+    pub(super) fn listening(pids: &[u32], port: u16) -> Option<Vec<u32>> {
+        let entry = size_of::<libc::proc_fdinfo>();
+        let mut fds: Vec<libc::proc_fdinfo> = Vec::new();
+        let mut info = [0u8; SOCKET_FDINFO_SIZE];
+        let mut found = Vec::new();
+        for &pid in pids {
+            let Ok(raw) = c_int::try_from(pid) else {
+                continue;
+            };
+            // SAFETY: a null buffer only asks for the size needed.
+            let size = unsafe { libc::proc_pidinfo(raw, libc::PROC_PIDLISTFDS, 0, null_mut(), 0) };
+            if size <= 0 {
+                continue;
+            }
+            fds.clear();
+            // Room for descriptors opened between the two calls.
+            let empty = libc::proc_fdinfo {
+                proc_fd: 0,
+                proc_fdtype: 0,
+            };
+            fds.resize(size as usize / entry + 16, empty);
+            // SAFETY: the buffer holds `fds.len()` entries.
+            let filled = unsafe {
+                libc::proc_pidinfo(
+                    raw,
+                    libc::PROC_PIDLISTFDS,
+                    0,
+                    fds.as_mut_ptr().cast(),
+                    (fds.len() * entry) as c_int,
+                )
+            };
+            if filled <= 0 {
+                continue;
+            }
+            let count = (filled as usize / entry).min(fds.len());
+            for fd in &fds[..count] {
+                if fd.proc_fdtype != libc::PROX_FDTYPE_SOCKET as u32 {
+                    continue;
+                }
+                // SAFETY: the buffer has SOCKET_FDINFO_SIZE writable bytes.
+                let read = unsafe {
+                    libc::proc_pidfdinfo(
+                        raw,
+                        fd.proc_fd,
+                        PROC_PIDFDSOCKETINFO,
+                        info.as_mut_ptr().cast::<c_void>(),
+                        SOCKET_FDINFO_SIZE as c_int,
+                    )
+                };
+                if read <= 0 {
+                    // closed since the listing
+                    continue;
+                }
+                if read as usize != SOCKET_FDINFO_SIZE {
+                    return None;
+                }
+                let int = |at: usize| {
+                    i32::from_ne_bytes([info[at], info[at + 1], info[at + 2], info[at + 3]])
+                };
+                let family = int(SOI_FAMILY);
+                if int(SOI_KIND) == SOCKINFO_TCP
+                    && (family == libc::AF_INET || family == libc::AF_INET6)
+                    && int(TCP_STATE) == TSI_S_LISTEN
+                    && u16::from_be(int(TCP_LOCAL_PORT) as u16) == port
+                {
+                    found.push(pid);
+                    break;
+                }
+            }
+        }
+        found.sort_unstable();
+        Some(found)
+    }
+
+    /// The process name (`pbi_name`, else the 16-byte `pbi_comm`, which lsof shows).
+    pub(super) fn name(pid: u32) -> Option<String> {
+        let mut buffer = [0u8; 2 * libc::MAXCOMLEN + 1];
+        let raw = c_int::try_from(pid).ok()?;
+        // SAFETY: proc_name writes at most `buffer.len()` bytes and returns their count.
+        let len = unsafe { libc::proc_name(raw, buffer.as_mut_ptr().cast(), buffer.len() as u32) };
+        let len = usize::try_from(len).ok().filter(|len| *len > 0)?;
+        Some(String::from_utf8_lossy(&buffer[..len.min(buffer.len())]).into_owned())
+    }
+
+    /// The parent pid, from the short BSD info that is readable for any process.
+    pub(super) fn parent(pid: u32) -> Option<u32> {
+        let raw = c_int::try_from(pid).ok()?;
+        let mut info = std::mem::MaybeUninit::<libc::proc_bsdshortinfo>::uninit();
+        let size = size_of::<libc::proc_bsdshortinfo>() as c_int;
+        // SAFETY: proc_pidinfo writes at most `size` bytes to the aligned output buffer.
+        let read = unsafe {
+            libc::proc_pidinfo(
+                raw,
+                libc::PROC_PIDT_SHORTBSDINFO,
+                0,
+                info.as_mut_ptr().cast(),
+                size,
+            )
+        };
+        // SAFETY: proc_pidinfo returned the complete structure.
+        (read == size).then(|| unsafe { info.assume_init() }.pbsi_ppid)
+    }
+
+    /// The command line, as `ps -o command=` shows it: the arguments joined by spaces.
+    pub(super) fn command(pid: u32) -> Option<String> {
+        let raw = c_int::try_from(pid).ok()?;
+        let mut limit: c_int = 0;
+        let mut len = size_of::<c_int>();
+        let mut name = [libc::CTL_KERN, libc::KERN_ARGMAX];
+        // SAFETY: sysctl writes at most `len` bytes to `limit`.
+        let read = unsafe {
+            libc::sysctl(
+                name.as_mut_ptr(),
+                2,
+                (&raw mut limit).cast(),
+                &mut len,
+                null_mut(),
+                0,
+            )
+        };
+        if read != 0 || limit <= 0 {
+            return None;
+        }
+        let mut buffer = vec![0u8; limit as usize];
+        let mut len = buffer.len();
+        let mut name = [libc::CTL_KERN, libc::KERN_PROCARGS2, raw];
+        // SAFETY: sysctl writes at most `len` bytes to the buffer and stores the count.
+        let read = unsafe {
+            libc::sysctl(
+                name.as_mut_ptr(),
+                3,
+                buffer.as_mut_ptr().cast(),
+                &mut len,
+                null_mut(),
+                0,
+            )
+        };
+        if read != 0 {
+            return None;
+        }
+        buffer.truncate(len);
+        super::procargs_command(&buffer)
+    }
+}
+
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+/// The arguments in a macOS `KERN_PROCARGS2` buffer joined by spaces: an `int` argc, the
+/// executable path, NUL padding, then argc NUL-terminated arguments (and the environment).
+fn procargs_command(buffer: &[u8]) -> Option<String> {
+    let argc = i32::from_ne_bytes(buffer.get(..4)?.try_into().ok()?);
+    let rest = &buffer[4..];
+    let path_end = rest.iter().position(|&b| b == 0)?;
+    let rest = &rest[path_end..];
+    let start = rest.iter().position(|&b| b != 0)?;
+    let args: Vec<String> = rest[start..]
+        .split(|&b| b == 0)
+        .take(usize::try_from(argc).ok()?)
+        .map(|arg| String::from_utf8_lossy(arg).into_owned())
+        .collect();
+    let command = args.join(" ");
+    (!command.trim().is_empty()).then_some(command)
 }
 
 #[cfg(test)]
@@ -1361,7 +1697,7 @@ mod tests {
         );
     }
 
-    #[cfg(any(windows, target_os = "linux"))]
+    #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
     #[test]
     fn listener_ownership_is_per_pid() {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -1405,9 +1741,88 @@ mod tests {
 
     #[test]
     fn descendants_come_before_their_parents() {
-        let table = "  1     0\n 10     1\n 11    10\n 12    11\n 13    10\n 20     1\n";
-        assert_eq!(descendants_first(table, 10), vec![12, 13, 11, 10]);
-        assert_eq!(descendants_first(table, 99), vec![99]);
+        let table =
+            ps_parents("  1     0\n 10     1\n 11    10\n 12    11\n 13    10\n 20     1\n");
+        assert_eq!(descendants_first(&table, 10), vec![12, 13, 11, 10]);
+        assert_eq!(descendants_first(&table, 99), vec![99]);
+    }
+
+    #[test]
+    fn proc_stat_parent_follows_the_last_parenthesis() {
+        assert_eq!(stat_parent("42 (node) S 7 42 42 0 -1"), Some(7));
+        assert_eq!(stat_parent("42 (a) b (c)) R 9 42 42 0 -1"), Some(9));
+        assert_eq!(stat_parent("42 (node"), None);
+    }
+
+    #[test]
+    fn macos_process_arguments_are_joined() {
+        let mut buffer = 3i32.to_ne_bytes().to_vec();
+        buffer.extend_from_slice(
+            b"/usr/bin/python3\0\0\0\0python3\0-c\0print(1)\nprint(2)\0PATH=/bin\0",
+        );
+        assert_eq!(
+            procargs_command(&buffer).as_deref(),
+            Some("python3 -c print(1)\nprint(2)")
+        );
+        assert_eq!(procargs_command(&0i32.to_ne_bytes()), None);
+        assert_eq!(procargs_command(b"\x01"), None);
+    }
+
+    #[test]
+    fn a_command_stays_on_one_clipped_line() {
+        assert_eq!(clip("python -c a\nb\tc"), "python -c a b c");
+        let long = "x".repeat(201);
+        assert_eq!(clip(&long), format!("{}…", &long[..200]));
+        assert_eq!(clip(&long[..200]), long[..200]);
+    }
+
+    #[test]
+    fn a_kill_is_one_line() {
+        let listener = |pid, name: &str| Listener {
+            pid,
+            name: name.into(),
+            command: Some("node server.js".into()),
+        };
+        assert_eq!(
+            killed_line(5173, &[listener(42, "node")]),
+            "port 5173: killed pid 42 node and its children, now free"
+        );
+        assert_eq!(
+            killed_line(5173, &[listener(42, "node"), listener(43, "")]),
+            "port 5173: killed pid 42 node, pid 43 and their children, now free"
+        );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn libproc_finds_this_process_listening_on_ipv4_and_ipv6() {
+        let ipv4 = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let ipv6 = std::net::TcpListener::bind("[::1]:0").unwrap();
+        let own = std::process::id();
+        for listener in [&ipv4, &ipv6] {
+            let port = listener.local_addr().unwrap().port();
+            // A connected socket on the same port is no listener.
+            let _client = std::net::TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+            let pids = mac::all_pids().unwrap();
+            assert!(pids.contains(&own));
+            assert_eq!(mac::listening(&pids, port), Some(vec![own]));
+            let found = listeners(port).unwrap();
+            assert_eq!(found.len(), 1);
+            assert_eq!(found[0].pid, own);
+            let exe = std::env::current_exe().unwrap();
+            let file = exe.file_name().unwrap().to_string_lossy();
+            assert!(file.starts_with(&found[0].name), "{}", found[0].name);
+            let command = found[0].command.as_deref().unwrap();
+            assert!(command.contains(file.as_ref()), "{command}");
+        }
+        let port = ipv4.local_addr().unwrap().port();
+        drop(ipv4);
+        assert!(listeners(port).unwrap().is_empty());
+        assert_eq!(mac::parent(own), Some(std::os::unix::process::parent_id()));
+        let table = parent_table().unwrap();
+        assert!(table.contains(&(own, std::os::unix::process::parent_id())));
+        // Other users' processes are listed too, as `ps` lists them.
+        assert!(table.iter().any(|&(pid, _)| pid == 1));
     }
 
     #[test]

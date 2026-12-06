@@ -7,7 +7,13 @@ use std::{
     time::{Duration, Instant},
 };
 
-const POLL: Duration = Duration::from_millis(100);
+/// Time from the start of one round of checks to the next: 25 ms in the first second, when
+/// a starting server is most likely to come up, then growing to 100 ms after 4 s, so a long
+/// wait costs little.
+fn poll(elapsed: Duration) -> Duration {
+    (elapsed / 40).clamp(Duration::from_millis(25), Duration::from_millis(100))
+}
+
 /// Longest single lookup, connect or read attempt, so one slow target cannot stall the
 /// others.
 const ATTEMPT: Duration = Duration::from_secs(1);
@@ -16,6 +22,19 @@ const ATTEMPT: Duration = Duration::from_secs(1);
 fn attempt(deadline: Instant) -> Duration {
     let left = deadline.saturating_duration_since(Instant::now());
     left.clamp(Duration::from_millis(50), ATTEMPT)
+}
+
+/// How long a connect to `addrs` may take now. Windows answers a refused loopback connect
+/// only after ~2 s of SYN retries, while a listening one connects at once, so there a
+/// loopback attempt is cut short (and counts as refused, see `connect_error`): 50 ms at
+/// first, growing to 250 ms, which no busy machine should need.
+fn connect_limit(addrs: &[SocketAddr], deadline: Instant, elapsed: Duration) -> Duration {
+    let limit = attempt(deadline);
+    if cfg!(windows) && addrs.iter().all(|addr| addr.ip().is_loopback()) {
+        limit.min((elapsed / 10).clamp(Duration::from_millis(50), Duration::from_millis(250)))
+    } else {
+        limit
+    }
 }
 
 type Resolve = fn(&str, u16) -> io::Result<Vec<SocketAddr>>;
@@ -66,10 +85,12 @@ impl Lookup {
         &mut self,
         host: &str,
         port: u16,
+        start: Instant,
         deadline: Instant,
     ) -> std::result::Result<TcpStream, String> {
         let addresses = self.addresses(host, port, attempt(deadline))?;
-        connect_any(addresses, attempt(deadline))
+        let limit = connect_limit(&addresses, deadline, start.elapsed());
+        connect_any(addresses, limit)
     }
 }
 
@@ -269,22 +290,25 @@ impl Target {
     fn check(
         &self,
         lookup: &mut Lookup,
+        start: Instant,
         deadline: Instant,
     ) -> std::result::Result<Option<String>, String> {
         match self {
-            Self::Port(port) => connect_any(
-                vec![
+            Self::Port(port) => {
+                let addrs = vec![
                     ([127, 0, 0, 1], *port).into(),
                     (std::net::Ipv6Addr::LOCALHOST, *port).into(),
-                ],
-                attempt(deadline),
-            )
-            .map(|_| None),
-            Self::Https { host, port, .. } => lookup.connect(host, *port, deadline).map(|_| None),
+                ];
+                let limit = connect_limit(&addrs, deadline, start.elapsed());
+                connect_any(addrs, limit).map(|_| None)
+            }
+            Self::Https { host, port, .. } => {
+                lookup.connect(host, *port, start, deadline).map(|_| None)
+            }
             Self::Http {
                 host, port, path, ..
             } => {
-                let mut stream = lookup.connect(host, *port, deadline)?;
+                let mut stream = lookup.connect(host, *port, start, deadline)?;
                 let _ = stream.set_write_timeout(Some(attempt(deadline)));
                 let host_header = if *port == 80 {
                     bracket(host)
@@ -572,12 +596,13 @@ fn run_targets(parsed: Vec<Target>, timeout: f64, resolve: Resolve) -> Result<St
     let mut state: Vec<std::result::Result<(Duration, Option<String>), String>> =
         vec![Err("not checked".into()); parsed.len()];
     loop {
+        let round = Instant::now();
         for ((target, lookup), slot) in parsed.iter().zip(&mut lookups).zip(&mut state) {
             if slot.is_ok() {
                 continue;
             }
             *slot = target
-                .check(lookup, deadline)
+                .check(lookup, start, deadline)
                 .map(|detail| (start.elapsed(), detail));
         }
         if state.iter().all(|s| s.is_ok()) {
@@ -596,7 +621,9 @@ fn run_targets(parsed: Vec<Target>, timeout: f64, resolve: Resolve) -> Result<St
                 .collect();
             return Err(failed(lines.join("\n")));
         }
-        std::thread::sleep(POLL.min(deadline - now));
+        // A round that took longer than the pause is followed by the next one at once.
+        let next = (round + poll(round - start)).min(deadline);
+        std::thread::sleep(next.saturating_duration_since(now));
     }
     Ok(parsed
         .iter()
@@ -623,6 +650,38 @@ mod tests {
         net::TcpListener,
         sync::atomic::{AtomicU16, AtomicUsize, Ordering::SeqCst},
     };
+
+    #[test]
+    fn polls_are_short_at_first_and_never_slower_than_100_ms() {
+        let ms = Duration::from_millis;
+        assert_eq!(poll(ms(0)), ms(25));
+        assert_eq!(poll(ms(1000)), ms(25));
+        assert_eq!(poll(ms(2000)), ms(50));
+        assert_eq!(poll(ms(4000)), ms(100));
+        assert_eq!(poll(Duration::from_secs(600)), ms(100));
+    }
+
+    #[test]
+    fn only_a_loopback_connect_on_windows_is_cut_short() {
+        let ms = Duration::from_millis;
+        let deadline = Instant::now() + Duration::from_secs(30);
+        let loopback: Vec<SocketAddr> = vec![
+            ([127, 0, 0, 1], 80).into(),
+            (std::net::Ipv6Addr::LOCALHOST, 80).into(),
+        ];
+        let remote: Vec<SocketAddr> = vec![([192, 0, 2, 1], 80).into()];
+        let short = |elapsed| connect_limit(&loopback, deadline, elapsed);
+        if cfg!(windows) {
+            assert_eq!(short(ms(0)), ms(50));
+            assert_eq!(short(ms(1000)), ms(100));
+            assert_eq!(short(Duration::from_secs(20)), ms(250));
+        } else {
+            assert_eq!(short(ms(0)), ATTEMPT);
+        }
+        assert_eq!(connect_limit(&remote, deadline, ms(0)), ATTEMPT);
+        // Never past the deadline's own limit.
+        assert_eq!(connect_limit(&remote, Instant::now(), ms(0)), ms(50));
+    }
 
     #[test]
     fn a_stuck_lookup_keeps_the_deadline_and_one_thread() {
