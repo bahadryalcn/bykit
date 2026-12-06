@@ -3,6 +3,7 @@
 *
 !Cargo.toml
 !Cargo.lock
+!SPEC.md
 !.cargo
 !src
 !tests

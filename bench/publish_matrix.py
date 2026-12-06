@@ -213,12 +213,14 @@ def split_platform(text):
     return (head, rest) if sep and head in PLATFORMS else (None, text)
 
 
-def tidy(row, platform):
+def tidy(row, platform, sampled):
     """One row as the website shows it: the platform it ran on, the suite without a platform
-    suffix, and no random port number in a workload name (each run picks a free port)."""
+    suffix, and no random port number in a workload name (each run picks a free port).
+    `sampled`: the report recorded a process accounting, so off Windows it also counted the
+    processes wait4() misses (benchenv.py); older reports have no valid daemon numbers there."""
     if platform:
         row["platform"] = platform
-    if platform != "windows" and C.DAEMON_ARMS.search(row["variant"]) and row.get("cpuMs") is not None:
+    if platform != "windows" and not sampled and C.DAEMON_ARMS.search(row["variant"]) and row.get("cpuMs") is not None:
         row["cpuMs"] = row["peakMb"] = None
         row["note"] = "; ".join(filter(None, [row.get("note"), "CPU and memory not measured: the browser runs in a "
                                               "background daemon that rusage does not see off Windows"]))
@@ -250,22 +252,26 @@ def main():
     for suite, json_file, md_file in options.report:
         platform, suite = split_platform(suite)
         measured, environment = from_report(suite, Path(json_file), Path(md_file))
-        rows.extend(tidy(row, platform) for row in measured)
+        sampled = "process accounting" in environment
+        rows.extend(tidy(row, platform, sampled) for row in measured)
         note_versions(platform, environment)
     for item in options.supplement:
         platform, path = split_platform(item)
         supplemental = json.loads(Path(path).read_text(encoding="utf-8-sig"))
         note_versions(platform, supplemental["versions"])
-        rows.extend(tidy(row, platform) for row in supplemental["rows"])
+        sampled = "process accounting" in supplemental
+        rows.extend(tidy(row, platform, sampled) for row in supplemental["rows"])
     peaks, replaced = {}, set()
     for suite, json_file, md_file in options.peak_from:
         platform, suite = split_platform(suite)
         if md_file == "-":  # a compare_extra.py supplement
-            measured = json.loads(Path(json_file).read_text(encoding="utf-8-sig"))["rows"]
+            supplemental = json.loads(Path(json_file).read_text(encoding="utf-8-sig"))
+            measured, sampled = supplemental["rows"], "process accounting" in supplemental
         else:
-            measured, _ = from_report(suite, Path(json_file), Path(md_file))
+            measured, environment = from_report(suite, Path(json_file), Path(md_file))
+            sampled = "process accounting" in environment
         for row in measured:
-            row = tidy(row, platform)
+            row = tidy(row, platform, sampled)
             peaks[platform, row["suite"], row["workload"], row["scale"], row["variant"]] = row["peakMb"]
             replaced.add((platform, row["suite"]))
     for row in rows:

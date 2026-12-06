@@ -80,6 +80,8 @@ RUN CARGO_TARGET_DIR=/tmp/bykit-build cargo build --release --locked \
  && cp /tmp/bykit-build/release/bykit /opt/bykit/bykit && rm -rf /tmp/bykit-build \
  && BYKIT_STATS=off /opt/bykit/bykit --version
 
+# Two tests compare their output with SPEC.md; after the build, so a doc change does not rebuild.
+COPY --chown=bench:bench SPEC.md ./
 COPY --chown=bench:bench bench bench
 # A Windows checkout may have CRLF line endings.
 RUN sed -i 's/\r$//' bench/linux.sh && chmod +x bench/linux.sh

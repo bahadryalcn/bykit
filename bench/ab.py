@@ -49,11 +49,11 @@ SCENARIOS = ("diff", "find", "page", "shot", "session", "session-click")
 PATTERN = "useTranslation"
 # What src/diff.rs runs (after `git`, with a trailing `--`) when nothing is staged.
 DIFF_RS = [
-    ["--no-pager", "-c", "core.quotepath=false", "status", "--porcelain=v1", "-z", "--untracked-files=all", "--"],
-    ["--no-pager", "-c", "core.quotepath=false", "diff", "--no-ext-diff", "--no-textconv", "--numstat",
-     "--no-relative", "-z", "--no-renames", "HEAD", "--"],
+    ["--no-pager", "-c", "core.quotepath=false", "diff", "--no-color", "--no-ext-diff", "--no-textconv",
+     "--no-relative", "--find-renames", "--raw", "--numstat", "-z", "HEAD", "--"],
+    ["--no-pager", "-c", "core.quotepath=false", "ls-files", "-t", "-z", "--others", "--unmerged",
+     "--exclude-standard", "--full-name", "--", ":/"],
 ]
-
 
 class Side:
     """One binary with its own state folder, working folder and session names."""

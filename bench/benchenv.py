@@ -734,6 +734,9 @@ def commit():
     return head + (" + uncommitted changes" if version(git + ["status", "--porcelain", "--untracked-files=no"]) else "")
 
 
+PROCESS_ACCOUNTING = "job object" if WIN else "wait4 and sampled descendants"
+
+
 def environment(bykit, rg, label="", **tools):
     """Recorded with every result. `tools`: extra versions (None = not found), by display name."""
     system = f"{platform.system()} {platform.release()}"
@@ -755,6 +758,8 @@ def environment(bykit, rg, label="", **tools):
            "bykit": version([bykit, "--version"]), "commit": commit(),
            "rg": version([rg, "--version"]), "git": version(["git", "--version"]),
            "python": platform.python_version(), "node": version(["node", "--version"])}
+    # publish_matrix.py keeps daemon rows' CPU time and memory off Windows only when this is set.
+    env["process accounting"] = PROCESS_ACCOUNTING
     env.update(tools)
     return env
 

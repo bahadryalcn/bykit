@@ -233,7 +233,7 @@ def main():
             versions[name] = E.version([executable, "--version"])
         versions["fd + sd"] = f"{versions['fd']} · {versions['sd']}"
         rows = small_tool_rows(ws, args.bykit, tools, env, args.runs)
-    E.save_json(args.out, {"versions": versions, "rows": list(rows)})
+    E.save_json(args.out, {"versions": versions, "process accounting": E.PROCESS_ACCOUNTING, "rows": list(rows)})
 
 
 if __name__ == "__main__":
