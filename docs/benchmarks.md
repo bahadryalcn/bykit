@@ -68,4 +68,10 @@ Use the reports to regenerate the GitHub table and the site data. Prefix a suite
 python bench/publish_matrix.py --report "windows:Usual tools" standard.json standard.md --report "windows:Agent tools" rivals.json rivals.md --supplement windows:playwright.json --supplement windows:windows-tools.json --report "macos:Usual tools" mac-standard.json mac-standard.md --report "macos:Agent tools" mac-rivals.json mac-rivals.md --report "linux:Usual tools" linux-standard.json linux-standard.md --report "linux:Agent tools" linux-rivals.json linux-rivals.md --supplement linux:tokf.json --measured-at 2026-12-06 --environment 'Windows 11 x64, macOS (Apple M5 Pro) and Linux (Docker on WSL2)' --out-json site/assets/benchmark-data.json --out-md docs/benchmark-tables.md
 ```
 
+Then rewrite the figures that README.md, the website and `llms.txt` quote from that data. CI runs it with `--check` and fails when a quoted figure differs from the data, or when the data no longer supports a claim the text makes.
+
+```powershell
+python bench/headlines.py
+```
+
 The benchmark generates fixtures in temporary directories. [Benchmark setup](../bench/README.md) · [Historical results](../bench/results/README.md)
