@@ -58,6 +58,7 @@ jobs:
           export PATH="$RUNNER_TEMP/zig/bin:$PATH"
           cargo zigbuild --release --locked --target "$TARGET.$GLIBC"
           # AlmaLinux 8 has glibc 2.28: the build must start there, without a warning.
+          docker pull --quiet almalinux:8
           out=$(docker run --rm -v "$PWD/target/$TARGET/release:/build:ro" almalinux:8 /build/bykit --version 2>&1)
           echo "$out"
           [ "$out" = "bykit $VERSION" ]
