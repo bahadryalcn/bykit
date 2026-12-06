@@ -1379,7 +1379,9 @@ seven.
   line, `file:line:col TSnnnn message`; continuation lines joined with ` | `,
   each row clipped at 240 chars (a lone long message gets a visible `…`; a diagnostic with
   continuations that would not fit falls back instead of being cut), then
-  `tsc: N errors in M files` (M = distinct files).
+  `tsc: N errors in M files` (M = distinct files). That line is left out when N is at most 8
+  and N = M (every row a file of its own): such rows are counted at a glance, and the line
+  would make the summary of a short log longer than the log.
   Fallbacks: a continuation that breaks the rules above, any other line (a diagnostic without a file such as `error TS5058:`, a trailer from
   another command, `--pretty` output, `Found` that disagrees), exit code 0, or no diagnostic.
   A clean `tsc` run prints nothing, so there is nothing to summarize.
@@ -1500,15 +1502,21 @@ seven.
   command exited with 1–123, clipped output, a summary over budget (also measured as JSON),
   no image digest, the legacy builder, compose, bake, any unknown line, a mismatch.
 
-A summary is used only when shorter (in chars) than the generic output, if its size is
+A summary is used only when shorter in tokens than the generic output, if its size is
 known: when no line before the last eight can match its rules, it is exactly those lines.
+Tokens are estimated from the text alone, the same way on every machine: the pieces that the
+`o200k_base` tokenizer cuts text into before it merges them (a word with the space or sign
+before it, up to three digits, a run of signs, line breaks; about 16 of one ASCII sign and each
+other sign apart). Characters would mislead: pytest's 80-char `=== test session starts ===`
+banner is 7 tokens, a tsc row of the same length about 27.
 When those lines are the whole log, that output has no `log:` line (see below), so the
-summary counts its own `log:` line unless it is whole too, as 66 chars (a typical path),
-so the choice does not depend on where the log is. A test or lint tool's summary
-outside a script gives way only to a generic output that is the whole log, so none of the
-tool's lines go missing. So a log of one or two tsc errors prints as tsc printed it, and the
-warnings of a successful `npm install` can be missing from the output when listing them
-would be longer; they stay in the log.
+summary counts its own `log:` line unless it is whole too, as the tokens of a typical one
+(`log: C:/Users/name/AppData/Local/bykit/logs/run-kept-wv0WEl.log`, 18), so the choice does
+not depend on where the log is. A test or lint tool's summary outside a script gives way
+only to a generic output that is the whole log, so none of the tool's lines go missing. So a
+short pytest log can print as pytest printed it, a short tsc log prints as rows without
+`error` and brackets, and the warnings of a successful `npm install` can be missing from the
+output when listing them would be longer; they stay in the log.
 
 Summaries can show lines that the generic path would not, so they mask credentials as `***`:
 - Known formats in script lines, npm lines, docker step, error and check lines, and the failure

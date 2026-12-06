@@ -100,7 +100,14 @@ pub(super) fn tsc(lines: &[&str], code: i32, limit: usize) -> Option<(String, bo
         files.len(),
         if files.len() == 1 { "" } else { "s" }
     );
-    let (text, all) = assemble_all(failures, &[total], limit, "errors");
+    // tsc prints no total when piped. A few rows of a file each are counted at a glance, and the
+    // line would make the summary of a short log longer than the log.
+    let totals = if diags.len() > TAIL || files.len() < diags.len() {
+        vec![total]
+    } else {
+        Vec::new()
+    };
+    let (text, all) = assemble_all(failures, &totals, limit, "errors");
     Some((text, all && unchanged))
 }
 

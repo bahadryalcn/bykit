@@ -32,7 +32,8 @@ pub struct Summary {
 
 /// The summary when `text` is a complete log of a known tool whose failures were all
 /// extracted; `None` means use the generic path. `limit` is the char budget for the summary;
-/// failures beyond it are counted, not listed. `log_line` is the size of the `log:` line.
+/// failures beyond it are counted, not listed. `log_line` is the size of the `log:` line in
+/// `tokens`.
 pub fn summarize(text: &str, code: i32, limit: usize, log_line: usize) -> Option<Summary> {
     // Escapes never span lines, so `raw` and `plain` have the same line numbers.
     let stripped = strip_ansi(text);
@@ -94,7 +95,8 @@ pub fn summarize(text: &str, code: i32, limit: usize, log_line: usize) -> Option
 /// (`TAIL_LINES` in `process`, each clipped to 200 chars) when its rules can match no line
 /// before them and none of them that is clipped; `HIT` is broader than those rules. Otherwise
 /// its size is unknown and the summary is used. When those lines are the whole log, the generic
-/// output has no `log:` line (`log_line` chars), so a summary that is not whole pays for it.
+/// output has no `log:` line (`log_line` tokens), so a summary that is not whole pays for it.
+/// Sizes are compared in `tokens`.
 /// With `only_whole`, the summary is used whenever those lines are not the whole log.
 fn saves(
     summary: &Summary,
@@ -127,16 +129,127 @@ fn saves(
         .iter()
         .rposition(|l| !l.trim().is_empty())
         .map_or(0, |last| last + 1);
-    let generic: usize = tail[..shown]
+    let generic: String = tail[..shown]
         .iter()
-        .map(|l| l.chars().take(200).count() + 1)
-        .sum();
+        .flat_map(|l| l.chars().take(200).chain(['\n']))
+        .collect();
     let footer = if generic_whole && !summary.whole {
         log_line
     } else {
         0
     };
-    summary.text.chars().count() + footer < generic
+    tokens(&summary.text) + footer < tokens(&generic)
+}
+
+/// About how many tokens a model reads in `text`: the pieces that GPT-4o's tokenizer
+/// (`o200k_base`) cuts text into before it merges them, without the merges. Words with the
+/// space or sign before them, up to three digits, runs of signs, line breaks. Long and rare
+/// words are one piece here, so the count is a little low, but the same words cost the same in
+/// two forms of one output, so comparing them is about what their sizes in tokens say. Characters
+/// are a poor measure there: `a.ts:1:2` and `a.ts(1,2):` cost about the same, `error ` six chars
+/// but one token. The count depends only on the text, so it is the same on every machine.
+pub(crate) fn tokens(text: &str) -> usize {
+    #[derive(Clone, Copy, PartialEq)]
+    enum Class {
+        Upper,
+        Lower,
+        Digit,
+        Break,
+        Space,
+        Sign,
+    }
+    let class = |c: char| {
+        if c == '\r' || c == '\n' {
+            Class::Break
+        } else if c.is_whitespace() {
+            Class::Space
+        } else if c.is_alphabetic() {
+            if c.is_uppercase() {
+                Class::Upper
+            } else {
+                Class::Lower
+            }
+        } else if c.is_numeric() {
+            Class::Digit
+        } else {
+            Class::Sign
+        }
+    };
+    let chars: Vec<(char, Class)> = text.chars().map(|c| (c, class(c))).collect();
+    let is = |at: usize, wanted: &[Class]| chars.get(at).is_some_and(|(_, c)| wanted.contains(c));
+    let letter = [Class::Upper, Class::Lower];
+    let (mut count, mut at) = (0, 0);
+    while at < chars.len() {
+        let (c, kind) = chars[at];
+        count += 1;
+        if letter.contains(&kind)
+            || (matches!(kind, Class::Space | Class::Sign) && is(at + 1, &letter))
+        {
+            // A word: capitals, then small letters, with one space or sign before it.
+            if !letter.contains(&kind) {
+                at += 1;
+            }
+            while is(at, &[Class::Upper]) {
+                at += 1;
+            }
+            while is(at, &[Class::Lower]) {
+                at += 1;
+            }
+        } else if kind == Class::Digit {
+            let start = at;
+            while is(at, &[Class::Digit]) {
+                at += 1;
+            }
+            count += (at - start - 1) / 3;
+        } else if kind == Class::Sign || (c == ' ' && is(at + 1, &[Class::Sign])) {
+            // Signs, with one space before them, and the line breaks or slashes after them. A
+            // long run of one ASCII sign (`=====`) is a piece for about 16 of them, any other
+            // sign often more than one.
+            let start = at + usize::from(c == ' ');
+            at += 1;
+            while is(at, &[Class::Sign]) {
+                at += 1;
+            }
+            let ascii = chars[start..at]
+                .iter()
+                .filter(|(c, _)| c.is_ascii())
+                .count();
+            count += (ascii.div_ceil(16) + (at - start - ascii)).max(1) - 1;
+            while chars
+                .get(at)
+                .is_some_and(|&(c, kind)| kind == Class::Break || c == '/')
+            {
+                at += 1;
+            }
+        } else {
+            // White space: up to its last line break, then the rest, whose last space goes with
+            // a word or sign after it.
+            let start = at;
+            while is(at, &[Class::Space, Class::Break]) {
+                at += 1;
+            }
+            let end = at;
+            at = start;
+            if let Some(last) = (start..end).rev().find(|&i| chars[i].1 == Class::Break) {
+                at = last + 1;
+                if at == end {
+                    continue;
+                }
+                count += 1;
+            }
+            let spaces = end - at;
+            let joins = is(end, &letter) || (is(end, &[Class::Sign]) && chars[end - 1].0 == ' ');
+            if end < chars.len() && joins {
+                // The last space starts the next piece, which counts itself.
+                count -= usize::from(spaces == 1);
+                at = end - 1;
+                continue;
+            }
+            count += usize::from(end < chars.len() && spaces > 1);
+            at = end;
+        }
+    }
+    count
 }
 
 /// The test and lint tools. `raw` keeps colour codes, `plain` does not (the JS tools may colour

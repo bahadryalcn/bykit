@@ -222,14 +222,14 @@ fn recorded_npm_scripts_show_the_script_then_the_tools_summary() {
     summary(
         &fixture("npm6-tsc-fail"),
         2,
-        "> demo@1.0.0 types: tsc --noEmit -p .\nbad.ts:1:7 TS2322 Type 'number' is not assignable to type 'string'.\ntsc: 1 error in 1 file\n",
+        "> demo@1.0.0 types: tsc --noEmit -p .\nbad.ts:1:7 TS2322 Type 'number' is not assignable to type 'string'.\n",
     );
 }
 
 #[test]
 fn recorded_pnpm_and_yarn_scripts_are_unwrapped() {
     let jest = format!("$ {JEST_COMMAND}\n{JEST_FAIL}");
-    let tsc = "$ tsc --noEmit -p .\nbad.ts:1:7 TS2322 Type 'number' is not assignable to type 'string'.\ntsc: 1 error in 1 file\n";
+    let tsc = "$ tsc --noEmit -p .\nbad.ts:1:7 TS2322 Type 'number' is not assignable to type 'string'.\n";
     summary(&fixture("pnpm12-jest-fail"), 1, &jest);
     summary(
         &fixture("pnpm12-jest-pass"),
@@ -613,23 +613,19 @@ fn npm_install_shows_totals_vulnerabilities_and_warnings() {
         "added 1 package, and audited 2 packages in 2s\nfound 0 vulnerabilities\n",
     );
     summary(NPM_AUDIT, 0, NPM_TOTALS);
+    let warnings = "npm warn deprecated a@1.0.0: old\nnpm warn deprecated a@1.0.0: old\nnpm warn EBADENGINE Unsupported engine\n";
+    // Its last lines, npm's advice, cost fewer tokens than the warnings with the totals.
+    generic(&format!("{warnings}{NPM_AUDIT}"), 0);
+    // npm's update notice is not a warning.
+    let notice = "npm notice\nnpm notice New minor version of npm available! 11.1.0 -> 11.2.0\nnpm notice Changelog: https://github.com/npm/cli/releases/tag/v11.2.0\nnpm notice To update run: npm install -g npm@11.2.0\nnpm notice\n";
+    summary(&format!("{NPM_AUDIT}{notice}"), 0, NPM_TOTALS);
     // Warnings are listed once, other warnings before deprecations.
     summary(
-        &format!(
-            "npm warn deprecated a@1.0.0: old\nnpm warn deprecated a@1.0.0: old\nnpm warn EBADENGINE Unsupported engine\n{NPM_AUDIT}"
-        ),
+        &format!("{warnings}{NPM_AUDIT}{notice}"),
         0,
         &format!(
             "npm warn EBADENGINE Unsupported engine\nnpm warn deprecated a@1.0.0: old\n{NPM_TOTALS}"
         ),
-    );
-    // npm's update notice is not a warning.
-    summary(
-        &format!(
-            "{NPM_AUDIT}npm notice\nnpm notice New minor version of npm available! 11.1.0 -> 11.2.0\nnpm notice Changelog: https://github.com/npm/cli/releases/tag/v11.2.0\nnpm notice To update run: npm install -g npm@11.2.0\nnpm notice\n"
-        ),
-        0,
-        NPM_TOTALS,
     );
     // npm 7-9 spell the levels differently.
     summary(
@@ -1330,7 +1326,13 @@ fn recorded_pytest_runs_keep_their_summary() {
         ("pytest9-tb-line", cut, ""),
         ("pytest9-quiet-tb-no", cut, ""),
     ] {
-        let text = shown(&fixture(name), 1);
+        let log = fixture(name);
+        let text = shown(&log, 1);
+        // Without its `log:` line, the whole short log costs fewer tokens than the summary.
+        if name == "pytest9-quiet-tb-no" {
+            assert_eq!(text, log, "{name}");
+            continue;
+        }
         let totals = format!("2 failed, 5 passed, 1 skipped, 1 xfailed, 1 error in {seconds}");
         assert!(
             text.starts_with(&format!("{bad}{dict}{error}{totals}")),

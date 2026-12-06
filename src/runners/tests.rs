@@ -1,8 +1,9 @@
 use super::{mask, mask_output, mask_tokens, path_token, secret_name};
 
-/// The text of the summary, without its kind, for a log line of 60 chars.
+/// The text of the summary, without its kind, for a log line of 18 tokens (`TYPICAL_LOG_LINE`
+/// in `process`).
 fn summarize(text: &str, code: i32, limit: usize) -> Option<String> {
-    super::summarize(text, code, limit, 60).map(|summary| summary.text)
+    super::summarize(text, code, limit, 18).map(|summary| summary.text)
 }
 
 const CLEAN: &str = "\
@@ -120,12 +121,41 @@ fn tsc_summary_needs_a_failing_exit_and_only_diagnostics() {
 
 #[test]
 fn a_summary_longer_than_a_short_log_is_not_used() {
-    let summary = |log: &str| super::summarize(log, 2, 4000, 60);
-    // One error: the generic output, the line as tsc printed it, is shorter.
-    assert!(summary("a.ts(1,2): error TS2322: bad\n").is_none());
+    let summary = |log: &str| super::summarize(log, 2, 4000, 18);
+    // A short pytest log costs fewer tokens than its summary with the `log:` line.
+    let pytest = include_str!("../../tests/fixtures/run/pytest9-quiet-tb-no.log");
+    assert!(super::summarize(pytest, 1, 4000, 18).is_none());
+    // One tsc error: the row without `error` and the brackets is shorter, and whole.
+    let found = summary("a.ts(1,2): error TS2322: bad\n").unwrap();
+    assert_eq!(found.text, "a.ts:1:2 TS2322 bad\n");
+    assert!(found.whole);
     // Four in one file: the summary is shorter and says all that the log does.
     let found = summary(&"a.ts(1,2): error TS2322: bad\n".repeat(4)).unwrap();
     assert!(found.whole, "{}", found.text);
+    assert!(
+        found.text.ends_with("\ntsc: 4 errors in 1 file\n"),
+        "{}",
+        found.text
+    );
+    // Up to eight files with one error each need no line that counts them.
+    let rows = |n: usize| -> String {
+        (0..n)
+            .map(|i| format!("a{i}.ts(1,2): error TS2322: bad\n"))
+            .collect()
+    };
+    let found = summary(&rows(8)).unwrap();
+    assert!(found.whole, "{}", found.text);
+    assert!(
+        found.text.ends_with("a7.ts:1:2 TS2322 bad\n"),
+        "{}",
+        found.text
+    );
+    let found = summary(&rows(9)).unwrap();
+    assert!(
+        found.text.ends_with("\ntsc: 9 errors in 9 files\n"),
+        "{}",
+        found.text
+    );
     // A row that is cut is not whole.
     let long = format!("a.ts(1,2): error TS2322: {}\n", "x".repeat(300));
     assert!(!summary(&long.repeat(4)).unwrap().whole);
@@ -453,4 +483,38 @@ fn many_different_lines_take_linear_time() {
     assert!(summarize(&go, 1, 4000).is_some_and(|s| s.contains(&format!("{FAILURES} failures"))));
     let took = start.elapsed();
     assert!(took.as_secs() < 40, "{took:?}");
+}
+
+#[test]
+fn tokens_count_the_pieces_of_the_tokenizer() {
+    // In the comments: what `o200k_base` makes of each.
+    for (text, count) in [
+        (
+            "src/a.ts(2,55): error TS2339: Property 'name' does not exist on type '{ id: number; }'.\n",
+            28, // 29
+        ),
+        (
+            "src/a.ts:2:55 TS2339 Property 'name' does not exist on type '{ id: number; }'.\n",
+            25, // 26
+        ),
+        ("tsc: 3 errors in 3 files\n", 10), // 11
+        (
+            "  12:5  error  'x' is assigned a value but never used  no-unused-vars\n",
+            23, // 23
+        ),
+        (
+            "FAILED tests/test_a.py::test_case_75 - AssertionError: off by one in case 75\n",
+            22, // 22
+        ),
+        ("a\r\n\r\n  b   \n", 5),                       // 5
+        ("x  1234567 HTMLParser getValue\t\tend  ", 12), // 13
+        (
+            "============================= test session starts =============================\n",
+            7, // 7
+        ),
+        (" \u{23af}\u{23af}\u{23af} Failed \u{2713} \u{2026} [100%]\n", 9), // 16
+        ("", 0),
+    ] {
+        assert_eq!(super::tokens(text), count, "{text:?}");
+    }
 }
