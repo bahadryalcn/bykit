@@ -1,4 +1,5 @@
 use super::*;
+use std::sync::{Arc, Mutex, MutexGuard};
 
 /// `BYKIT_BROWSER`, else the first installed Chromium-family browser.
 pub fn find_browser() -> Result<PathBuf> {
@@ -150,57 +151,6 @@ struct OneShot {
 }
 
 impl OneShot {
-    fn launch(&mut self, program: &Path, deadline: Instant, timeout: Duration) -> Result<Browser> {
-        let profile = self.profile.insert(tempfile::tempdir()?).path().to_owned();
-        let mut command = Command::new(program);
-        command
-            .args(browser_args(&profile))
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null());
-        #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt;
-            command.creation_flags(0x08000000);
-        }
-        #[cfg(unix)]
-        {
-            // Its own process group, so helpers are stopped with it.
-            use std::os::unix::process::CommandExt;
-            command.process_group(0);
-            // SAFETY: `no_core_dumps` only makes system calls, with no allocation or lock.
-            unsafe {
-                command.pre_exec(|| {
-                    crate::process::no_core_dumps();
-                    Ok(())
-                });
-            }
-        }
-        crate::process::keep_own_handles();
-        let child = command
-            .spawn()
-            .map_err(|e| failed(format!("cannot start {}: {e}", program.display())))?;
-        let child = self.child.insert(child);
-        let endpoint = loop {
-            if let Some(endpoint) = read_endpoint(&profile) {
-                break endpoint;
-            }
-            if exited(child) {
-                let status = self
-                    .stop_browser()
-                    .map_or_else(|| "unknown status".into(), |status| status.to_string());
-                return Err(failed(format!(
-                    "browser exited before it was ready ({status}); is another instance holding the profile?"
-                )));
-            }
-            if Instant::now() >= deadline {
-                return Err(timed_out(timeout, "starting the browser").in_phase("browser_start"));
-            }
-            std::thread::sleep(Duration::from_millis(25));
-        };
-        Browser::connect(&endpoint, deadline, timeout)
-    }
-
     /// Stop the browser and its children. `child` still has its pid here: on Windows it is
     /// a handle, and on Unix it is waited for only afterwards.
     fn stop_browser(&mut self) -> Option<ExitStatus> {
@@ -226,10 +176,119 @@ impl OneShot {
     }
 }
 
-impl Drop for OneShot {
+/// The `OneShot` of a call. On Unix the thread of `stop_on_signal` uses it too. It is locked
+/// only for a moment at a time, so that thread never waits long for it.
+#[derive(Default)]
+struct Started(Arc<Mutex<OneShot>>);
+
+impl Started {
+    fn state(&self) -> MutexGuard<'_, OneShot> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn launch(&self, program: &Path, deadline: Instant, timeout: Duration) -> Result<Browser> {
+        let profile = tempfile::tempdir()?;
+        let path = profile.path().to_owned();
+        self.state().profile = Some(profile);
+        let mut command = Command::new(program);
+        command
+            .args(browser_args(&path))
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            command.creation_flags(0x08000000);
+        }
+        #[cfg(unix)]
+        {
+            // Its own process group, so helpers are stopped with it.
+            use std::os::unix::process::CommandExt;
+            command.process_group(0);
+            // SAFETY: `no_core_dumps` only makes system calls, with no allocation or lock.
+            unsafe {
+                command.pre_exec(|| {
+                    crate::process::no_core_dumps();
+                    Ok(())
+                });
+            }
+        }
+        crate::process::keep_own_handles();
+        {
+            // Locked from the start of the browser until it is put here: the thread of
+            // `stop_on_signal` either stops it or has left a signal to see before the start.
+            let mut state = self.state();
+            interrupted()?;
+            let child = command
+                .spawn()
+                .map_err(|e| failed(format!("cannot start {}: {e}", program.display())))?;
+            state.child = Some(child);
+        }
+        let endpoint = loop {
+            if let Some(endpoint) = read_endpoint(&path) {
+                break endpoint;
+            }
+            interrupted()?;
+            let mut state = self.state();
+            if state.child.as_mut().is_some_and(exited) {
+                let status = state
+                    .stop_browser()
+                    .map_or_else(|| "unknown status".into(), |status| status.to_string());
+                return Err(failed(format!(
+                    "browser exited before it was ready ({status}); is another instance holding the profile?"
+                )));
+            }
+            drop(state);
+            if Instant::now() >= deadline {
+                return Err(timed_out(timeout, "starting the browser").in_phase("browser_start"));
+            }
+            std::thread::sleep(Duration::from_millis(25));
+        };
+        Browser::connect(&endpoint, deadline, timeout)
+    }
+
+    /// Stop the browser and delete the profile; false when processes may still be running.
+    fn clean_up(&self) -> bool {
+        self.state().clean_up()
+    }
+
+    /// Unix: starts a thread that stops the browser and deletes the profile as soon as a
+    /// signal has come that a `signals::Watch` took note of, whatever the call is doing
+    /// then. The call itself fails soon after: its browser is gone. The thread ends when
+    /// the returned value is dropped.
+    #[cfg(unix)]
+    fn stop_on_signal(&self) -> std::sync::mpsc::Sender<()> {
+        use std::sync::mpsc::{channel, RecvTimeoutError};
+        let (call, ended) = channel::<()>();
+        let state = Arc::clone(&self.0);
+        std::thread::spawn(move || {
+            // Nothing is ever sent: the wait ends when the call drops its side.
+            let pause = Duration::from_millis(20);
+            while ended.recv_timeout(pause) == Err(RecvTimeoutError::Timeout) {
+                if crate::signals::received().is_some() {
+                    state.lock().unwrap_or_else(|e| e.into_inner()).clean_up();
+                    return;
+                }
+            }
+        });
+        call
+    }
+}
+
+impl Drop for Started {
     fn drop(&mut self) {
         self.clean_up();
     }
+}
+
+/// Unix: the error of a call that a signal to bykit interrupted, if one came.
+fn interrupted() -> Result<()> {
+    #[cfg(unix)]
+    if let Some(signal) = crate::signals::received() {
+        return Err(crate::signals::error(signal));
+    }
+    Ok(())
 }
 
 /// Whether `child` has exited, without giving up its pid (`try_wait` does, on Unix).
@@ -240,13 +299,7 @@ fn exited(child: &mut Child) -> bool {
     }
     #[cfg(unix)]
     {
-        // SAFETY: `info` is a plain output buffer; WNOWAIT leaves the child waitable.
-        unsafe {
-            let mut info: libc::siginfo_t = std::mem::zeroed();
-            let flags = libc::WEXITED | libc::WNOHANG | libc::WNOWAIT;
-            libc::waitid(libc::P_PID, child.id() as libc::id_t, &mut info, flags) == 0
-                && info.si_signo == libc::SIGCHLD
-        }
+        crate::process::exited_unreaped(child)
     }
 }
 
@@ -259,14 +312,21 @@ pub(crate) fn from_now(time: Duration) -> Instant {
     Instant::now() + time.min(MAX_TIME)
 }
 
-/// Run `use_tab` on a page of a fresh headless browser, which is stopped afterwards.
+/// Run `use_tab` on a page of a fresh headless browser, which is stopped afterwards, also
+/// when a signal interrupts bykit (Unix).
 pub(crate) fn one_shot(
     timeout: Duration,
     on_dialog: OnDialog,
     use_tab: impl FnOnce(&mut Tab) -> Result<String>,
 ) -> Result<String> {
     let program = find_browser()?;
-    let mut started = OneShot::default();
+    // The browser leads its own process group, so a signal to bykit does not reach it. From
+    // here on such a signal does not end bykit at once. Dropped last, after the browser has
+    // been stopped.
+    let _watch = crate::signals::Watch::start();
+    let started = Started::default();
+    #[cfg(unix)]
+    let _thread = started.stop_on_signal();
     let result = started
         .launch(&program, from_now(timeout), timeout)
         .and_then(|mut browser| {
@@ -274,5 +334,15 @@ pub(crate) fn one_shot(
             Tab::open(browser, timeout).map_err(|e| e.in_phase("tab_setup"))
         })
         .and_then(|mut tab| use_tab(&mut tab));
-    report_leftovers(result, started.clean_up())
+    let stopped = started.clean_up();
+    // Whatever the call made of its lost browser, the signal is why it ends.
+    #[cfg(unix)]
+    let result = match interrupted() {
+        Err(error) => {
+            crate::signals::reported();
+            Err(error)
+        }
+        Ok(()) => result,
+    };
+    report_leftovers(result, stopped)
 }

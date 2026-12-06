@@ -243,6 +243,9 @@ fn exchange(program: &Path, args: &[String], request: Vec<u8>, timeout: Duration
         command.process_group(0);
     }
     crate::process::keep_own_handles();
+    // The program leads its own process group, so a signal to bykit does not reach it. From
+    // here on such a signal does not end bykit: the loop below kills the program first.
+    let _watch = crate::signals::Watch::start();
     let start = Instant::now();
     let mut child = command.spawn().map_err(|e| {
         let message = format!("cannot start the ask command {}: {e}", display(program));
@@ -265,6 +268,17 @@ fn exchange(program: &Path, args: &[String], request: Vec<u8>, timeout: Duration
         because("data", explained(message, "stderr", &detail))
     };
     let status = loop {
+        #[cfg(unix)]
+        if let Some(signal) = crate::signals::received() {
+            kill_tree(&mut child);
+            crate::signals::reported();
+            let name = crate::signals::name(signal);
+            let message = format!("the ask command was interrupted by {name} and was killed");
+            return Err(Error {
+                message,
+                ..crate::signals::error(signal)
+            });
+        }
         if lock(&stdout).too_long {
             kill_tree(&mut child);
             return Err(too_long());

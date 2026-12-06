@@ -717,7 +717,9 @@ Browser timeouts in `page` and `shot` can include a fixed `timeoutPhase`
 The summary counts phases separately under `timeout phases` (JSON: `timeoutPhases`).
 Older records still count toward `timeout` with no phase.
 A `run`/`check` command that ran and failed is `timeout` when bykit killed
-it at its deadline, otherwise `command_failed`; the command's output is never matched. Input
+it at its deadline, `interrupted` when a signal to bykit stopped it (Unix; also `ask`, and
+a one-shot `page` or `shot`), otherwise `command_failed`; the command's output is never
+matched. Input
 errors of `run`/`check` themselves (empty command, unknown check, bad `--timeout`) are
 classified like any other error. `edit`: `not_found`, `multiple_matches`, `schema`,
 `exists`, `changed`, `io` or `other`; of several failed edits, the first one counts. Other
@@ -1290,6 +1292,24 @@ Both platforms exit 124 for a deadline and print
 prints plain `exit: 124`. Normal exit codes pass through. On Unix a signal
 produces `exit: N (signal S)`, with N equal to 128 + S. Spawn failures exit 1.
 
+Unix: a SIGINT (Ctrl-C), SIGTERM or SIGHUP to bykit while the command runs does not end
+bykit at once. The command leads a process group of its own, so the signal does not reach
+it. bykit sends the same signal to that group, so the command sees what it would see
+without bykit, and waits for the command itself to exit: at most `--grace` seconds, 2
+without `--grace`. A second signal to bykit ends the wait. Then SIGKILL goes to what is
+left of the group, such as the background jobs of a shell, which ignore SIGINT. bykit
+prints its usual output from the log so far, always with the `log:` line, then
+`exit: N (interrupted by SIGINT)` (or `SIGTERM`, `SIGHUP`), and exits with N: 128 + the
+signal number, so 130, 143 or 129. `; processes may still be running` follows the signal
+name if the group could not be stopped. `check` with several names starts no further
+check, also with `--keep-going`: the others are `not run`. A signal during the `--grace`
+wait of a deadline ends that wait and is reported in the same way. A signal that was
+ignored when bykit started (`nohup`) stays ignored. A process that left the group (a
+session of its own) is not stopped. SIGKILL cannot be caught: bykit ends without output,
+and the command and its group keep running. Git and the other helpers that bykit waits
+for get the signal too and are killed if they do not exit in 2 s; bykit then prints
+nothing and ends by the signal. `run --detach` jobs are not touched.
+
 Full stdout/stderr share a persistent `run-*.log` in `%LOCALAPPDATA%/bykit/logs`
 on Windows (OS temp/bykit/logs if unset), or in `$XDG_STATE_HOME/bykit/logs` for
 an absolute XDG state path on Unix. Otherwise, Unix uses a private
@@ -1300,9 +1320,9 @@ the temp directory itself. Bykit removes group and other write access from the `
 `bykit-UID` directory, and all group and other access from `logs`. It uses neither
 through a link, nor if they belong to another user or cannot be written to. If no
 directory can be used, it fails before it starts the command. Bykit creates the log
-before it starts the command. If bykit itself is forcibly stopped, its final
-log footer may never print. Look in the log directory for the persisted file.
-The child can outlive bykit and keep writing to it. Streams may interleave, as with a
+before it starts the command. If bykit itself is forcibly stopped (Unix: SIGKILL), its
+final log footer may never print. Look in the log directory for the persisted file.
+The child can then outlive bykit and keep writing to it. Streams may interleave, as with a
 shared shell redirect. UTF-16 with a byte-order mark is decoded for display
 including `--all`. The log retains its original bytes. Git's internal captures
 use separate temporary stdout/stderr files so warnings never become status records.
@@ -1769,7 +1789,11 @@ first Chromium-family browser found (`BYKIT_BROWSER`; Windows: Edge, Chrome unde
 Program Files / LocalAppData; macOS: Chrome, Edge, Chromium app bundles; else
 `google-chrome`, `chromium`, `microsoft-edge`… on `PATH`) headless with a temp profile, one
 session for all files, force-killed with its process tree on exit, error or `--timeout`
-(exit 1, `timed out after Ns`), also when it fails to start. On Windows its children are
+(exit 1, `timed out after Ns`), also when it fails to start. Unix: a SIGINT, SIGTERM or
+SIGHUP to bykit during a one-shot `shot` or `page` also stops that browser and deletes its
+profile; the call prints `error: interrupted by SIGTERM` (or the other name) and exits with
+128 + the signal number. A session browser is not stopped: such a call just ends. After a
+SIGKILL of bykit the one-shot browser and its profile stay. On Windows its children are
 found as for `port --kill` below, but `taskkill` never runs for a browser of `shot`, `page` or
 a session. It does not check start times, so even while the browser's pid is held it could
 stop an unrelated process whose own parent once had that pid. If the process list cannot be
@@ -2628,6 +2652,9 @@ there. `--timeout` (default 120 s) applies separately to reading the request and
 program. On timeout, or when the answer exceeds 1 MB, the process tree is killed as in
 `run`; if the limit is found only after the program exits, nothing is killed. Processes left
 after an exit are not killed, and bykit waits at most 2 s for the output pipes to close.
+Unix: a SIGINT, SIGTERM or SIGHUP to bykit while the program runs kills the process tree in
+the same way; the call prints `error: the ask command was interrupted by SIGTERM and was
+killed` (or the other name) and exits with 128 + the signal number (`interrupted`).
 
 The answer must be exactly one UTF-8 JSON object (a BOM is ignored); only whitespace between
 tokens is removed. It is printed whole, whatever the budget, and it is all that plain output

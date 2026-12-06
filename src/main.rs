@@ -32,6 +32,7 @@ mod search;
 mod serve;
 mod session;
 mod shot;
+mod signals;
 mod sql;
 mod stats;
 mod wait;

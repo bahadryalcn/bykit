@@ -163,7 +163,9 @@ pub fn run(
                 kind_of_failure = true;
             }
         }
-        let stop = outcome.failed() && !options.keep_going;
+        // After a signal to bykit no further check starts, also with `--keep-going`.
+        let interrupted = crate::signals::received().is_some();
+        let stop = (outcome.failed() && !options.keep_going) || interrupted;
         done.push(outcome);
         if stop {
             break;

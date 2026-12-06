@@ -47,14 +47,21 @@ impl Captured {
     }
 }
 
-/// The child's exit status or bykit's deadline result.
+/// The child's exit status, bykit's deadline result, or the signal that interrupted bykit.
 #[derive(Clone, Copy)]
 pub struct Exit {
     pub code: i32,
     pub timed_out: bool,
     signal: Option<i32>,
+    /// Unix: the signal that bykit itself got while the command ran. `code` is 128 + it.
+    interrupted: Option<i32>,
     stopped_tree: bool,
 }
+
+/// Unix: the seconds a command gets to end after bykit passed a signal on to it, when
+/// `--grace` gives no other number.
+#[cfg(unix)]
+const INTERRUPT_GRACE: u64 = 2;
 
 // Redirect to disk: large output cannot fill a pipe or consume unbounded RAM while running.
 // On Windows the command shares bykit's console, as it would share a shell's: a hidden
@@ -144,6 +151,11 @@ fn capture_streams(
     let is_run = run.is_some();
     #[cfg(windows)]
     let job = run.as_ref().and_then(|_| RunJob::new());
+    // The command leads its own process group, so a Ctrl-C or a signal to bykit does not
+    // reach it. From here on such a signal does not end bykit: the loop below stops the group.
+    let _watch = crate::signals::Watch::start();
+    #[cfg(unix)]
+    let reports = run.is_some();
     let mut child = command
         .spawn()
         .map_err(|e| failed(format!("{program}: {e}")))?;
@@ -156,20 +168,26 @@ fn capture_streams(
     });
     let start = Instant::now();
     loop {
-        if let Some(status) = child.try_wait()? {
-            #[cfg(unix)]
-            let signal = std::os::unix::process::ExitStatusExt::signal(&status);
-            #[cfg(not(unix))]
-            let signal = None;
-            return Ok(Exit {
-                code: signal.map_or_else(|| status.code().unwrap_or(1), |n| 128 + n),
-                timed_out: false,
-                signal,
-                stopped_tree: false,
-            });
+        // Looked at before the command's own end: a signal also stops what the command
+        // left running.
+        let interrupted = crate::signals::received();
+        if interrupted.is_none() {
+            if let Some(status) = child.try_wait()? {
+                #[cfg(unix)]
+                let signal = std::os::unix::process::ExitStatusExt::signal(&status);
+                #[cfg(not(unix))]
+                let signal = None;
+                return Ok(Exit {
+                    code: signal.map_or_else(|| status.code().unwrap_or(1), |n| 128 + n),
+                    timed_out: false,
+                    signal,
+                    interrupted: None,
+                    stopped_tree: false,
+                });
+            }
         }
         let remaining = Duration::from_secs(timeout).saturating_sub(start.elapsed());
-        if remaining.is_zero() {
+        if interrupted.is_some() || remaining.is_zero() {
             #[cfg(windows)]
             let stopped_tree = if let Some(job) = job.filter(|job| job.terminate()) {
                 job.wait_empty()
@@ -177,19 +195,45 @@ fn capture_streams(
                 let stopped = crate::port::kill_own(child.id());
                 stopped && !is_run
             };
+            // The group gets the signal that bykit got, so the command sees what it would
+            // have seen without a group of its own: a Ctrl-C stays a Ctrl-C.
             #[cfg(unix)]
-            let stopped_tree = stop_unix_group(child.id(), grace);
+            let stopped_tree = match interrupted {
+                Some(signal) => {
+                    let seconds = grace.unwrap_or(INTERRUPT_GRACE);
+                    stop_unix_group(&mut child, Some((signal, seconds)), true)
+                }
+                None => stop_unix_group(&mut child, grace.map(|s| (libc::SIGTERM, s)), false),
+            };
             if !stopped_tree {
                 let _ = child.kill();
             }
             let reaped = wait_briefly(&mut child, Duration::from_secs(1)).is_some();
             #[cfg(unix)]
             let stopped_tree = stopped_tree || (reaped && unix_group_is_gone(child.id()));
+            let stopped_tree = stopped_tree && reaped;
+            // A signal can also come while the group has its time after a deadline.
+            if let Some(signal) = interrupted.or_else(crate::signals::received) {
+                // `run` and `check` print what there is and exit with 128 + signal. A helper
+                // has nothing to print: bykit ends by the signal when the watch is dropped.
+                #[cfg(unix)]
+                if reports {
+                    crate::signals::reported();
+                }
+                return Ok(Exit {
+                    code: 128 + signal,
+                    timed_out: false,
+                    signal: None,
+                    interrupted: Some(signal),
+                    stopped_tree,
+                });
+            }
             return Ok(Exit {
                 code: 124,
                 timed_out: true,
                 signal: None,
-                stopped_tree: stopped_tree && reaped,
+                interrupted: None,
+                stopped_tree,
             });
         }
         #[cfg(windows)]
@@ -300,17 +344,52 @@ fn wait_briefly(
     }
 }
 
+/// Stops the process group that `child` leads: SIGKILL, after `first` if given, which is a
+/// signal to send before it and the seconds that the group then gets.
+///
+/// At a deadline (`interrupted` is false) the group always gets all of that time, unless a
+/// signal to bykit comes. After a signal to bykit, bykit must end soon: the time is over
+/// when the command itself has exited, or when a second signal comes. What is left of the
+/// group then did not end by the signal, such as a background job of a shell, which ignores
+/// SIGINT.
 #[cfg(unix)]
-fn stop_unix_group(pid: u32, grace: Option<u64>) -> bool {
-    let group = -(pid as i32);
-    if let Some(seconds) = grace {
+fn stop_unix_group(
+    child: &mut std::process::Child,
+    first: Option<(i32, u64)>,
+    interrupted: bool,
+) -> bool {
+    let group = -(child.id() as i32);
+    if let Some((signal, seconds)) = first {
         // Keep the leader unreaped until escalation so its process group ID
         // cannot be reused while descendants are given time to exit.
-        if unsafe { libc::kill(group, libc::SIGTERM) } == 0 {
-            std::thread::sleep(Duration::from_secs(seconds));
+        if unsafe { libc::kill(group, signal) } == 0 {
+            let end = Instant::now() + Duration::from_secs(seconds);
+            while Instant::now() < end {
+                let over = if interrupted {
+                    crate::signals::repeated() || exited_unreaped(child)
+                } else {
+                    crate::signals::received().is_some()
+                };
+                if over {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
         }
     }
     unsafe { libc::kill(group, libc::SIGKILL) == 0 }
+}
+
+/// Whether `child` has exited, without giving up its pid (`try_wait` does).
+#[cfg(unix)]
+pub(crate) fn exited_unreaped(child: &std::process::Child) -> bool {
+    // SAFETY: `info` is a plain output buffer; WNOWAIT leaves the child waitable.
+    unsafe {
+        let mut info: libc::siginfo_t = std::mem::zeroed();
+        let flags = libc::WEXITED | libc::WNOHANG | libc::WNOWAIT;
+        libc::waitid(libc::P_PID, child.id() as libc::id_t, &mut info, flags) == 0
+            && info.si_signo == libc::SIGCHLD
+    }
 }
 
 /// macOS can refuse to signal a group that only holds an unreaped leader. Once the leader is
@@ -369,7 +448,7 @@ fn output_with(
 ) -> Result<Captured> {
     let mut log = tempfile::tempfile()?;
     let mut errors = tempfile::tempfile()?;
-    let code = capture_streams(
+    let exit = capture_streams(
         command,
         timeout,
         &log,
@@ -377,8 +456,13 @@ fn output_with(
         variables,
         share_console,
         None,
-    )?
-    .code;
+    )?;
+    // Only seen when helpers run on several threads: the last of them to return ends bykit.
+    #[cfg(unix)]
+    if let Some(signal) = exit.interrupted {
+        return Err(crate::signals::error(signal));
+    }
+    let code = exit.code;
     log.seek(SeekFrom::Start(0))?;
     let mut bytes = Vec::new();
     log.read_to_end(&mut bytes)?;
@@ -808,14 +892,16 @@ fn execute(
     };
     let code = exit.code;
     // A `whole` output shows all that the log holds, so the `log:` line is left out. Not after
-    // a deadline: processes may still write to the log. Not with `--json` or past the budget
-    // either: the output is clipped around the `log:` line, without it it is paged.
+    // a deadline or a signal to bykit: processes may still write to the log. Not with `--json`
+    // or past the budget either: the output is clipped around the `log:` line, without it it
+    // is paged.
     let mut done = |text: String, kind, whole: bool| {
         let fits = || {
             let end = command_footer(None, &exit, timeout).chars().count();
             !json && text.chars().count() + end < budget
         };
-        let path = (keep_log || exit.timed_out || !whole || !fits()).then_some(path.as_path());
+        let cut_short = exit.timed_out || exit.interrupted.is_some();
+        let path = (keep_log || cut_short || !whole || !fits()).then_some(path.as_path());
         finish(text, path, exit, timeout, run_output, kind)
     };
     if let Some(filter) = filter {
@@ -1350,7 +1436,10 @@ fn finish(
         data.summary_kind = kind;
     }
     let Exit {
-        code, timed_out, ..
+        code,
+        timed_out,
+        interrupted,
+        ..
     } = exit;
     let text = format!("{selected}{}", command_footer(path, &exit, timeout));
     if code == 0 {
@@ -1362,6 +1451,8 @@ fn finish(
             code,
             reason: Some(if timed_out {
                 "timeout"
+            } else if interrupted.is_some() {
+                "interrupted"
             } else {
                 "command_failed"
             }),
@@ -1385,6 +1476,13 @@ fn command_footer(path: Option<&Path>, exit: &Exit, timeout: u64) -> String {
                 "(processes may still be running)"
             };
             format!(" (deadline exceeded)\ntimed out after {timeout}s {outcome}; raise with --timeout N, or start long-running servers in the background and use bykit wait PORT")
+        } else if let Some(signal) = exit.interrupted {
+            let left = if exit.stopped_tree {
+                ""
+            } else {
+                "; processes may still be running"
+            };
+            format!(" (interrupted by {}{left})", crate::signals::name(signal))
         } else if let Some(signal) = exit.signal {
             format!(" (signal {signal})")
         } else {
@@ -2797,6 +2895,7 @@ mod tests {
                 code: 124,
                 timed_out: true,
                 signal: None,
+                interrupted: None,
                 stopped_tree: false,
             },
             1,
@@ -2807,6 +2906,38 @@ mod tests {
         .unwrap();
         assert!(error.message.contains("processes may still be running"));
         assert!(!error.message.contains("was killed"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_interruption_names_the_signal_and_keeps_the_log() {
+        let finish = |stopped_tree| {
+            super::finish(
+                "so far\n".into(),
+                Some(std::path::Path::new("fixture.log")),
+                super::Exit {
+                    code: 128 + libc::SIGHUP,
+                    timed_out: false,
+                    signal: None,
+                    interrupted: Some(libc::SIGHUP),
+                    stopped_tree,
+                },
+                1,
+                &mut None,
+                super::SummaryKind::Plain,
+            )
+            .err()
+            .unwrap()
+        };
+        let error = finish(true);
+        assert_eq!(
+            error.message,
+            "so far\nlog: fixture.log\nexit: 129 (interrupted by SIGHUP)"
+        );
+        assert_eq!((error.code, error.reason), (129, Some("interrupted")));
+        assert!(finish(false)
+            .message
+            .ends_with("exit: 129 (interrupted by SIGHUP; processes may still be running)"));
     }
 
     #[cfg(windows)]
