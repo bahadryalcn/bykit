@@ -2016,7 +2016,7 @@ Output is paged: narrow by path first, then `--page N`; `--all` only when needed
     for new in [
         "`wait`",
         "`mv`",
-        "Use `ask` for typed decisions only when the user says it is set up.",
+        "Use `ask` only when the user says it is set up.",
     ] {
         assert!(block.contains(new), "{new}: {block}");
     }

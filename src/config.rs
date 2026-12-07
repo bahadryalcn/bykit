@@ -323,7 +323,15 @@ fn load_from(user: Option<PathBuf>, project: Option<PathBuf>) -> Result<Config> 
 
 const BLOCK_START: &str =
     "Never write files with Python, Node or shell scripts or heredocs: they change line endings.";
-const BLOCK: &str = "Edit with your own edit tool or `bykit edit`/`bykit replace`.
+const BLOCK: &str = "Edit with your own edit tool or `bykit edit`/`bykit replace`. Read `bykit edit --help` before your first patch.
+Search with `find` (`--max N`, `--files`). Read with `read`, `--outline` or `read a.ts:40-90 b.ts:10-30`.
+Orient with `map`, `symbol NAME`, `refs NAME`, `deps FILE`, `history FILE` or `diff`.
+Start tests and builds with `bykit run -- CMD`. `bykit log` finds diagnostics in its saved `log:`.
+Use `json` (`--has` for locale keys), `sql`, `http :PORT/path`, `env`, `shot`, `mv` (`--refs`) or `wait`.
+Use `ask` only when the user says it is set up. See `bykit --help` for `batch`, `mcp` and other commands.
+Narrow output or use `--page N`; pipes into `tail`, `head` or `grep` can hide the exit code. Use `--all` for complete output.
+Read-only scripts only when no bykit command fits; name the gap.";
+const EIGHTH_BLOCK: &str = "Edit with your own edit tool or `bykit edit`/`bykit replace`.
 Use bykit for searches with many results (`find`, `--max N`), big files (`read`, also
 `read a.ts:40-90 b.ts:10-30`), JSON and locale keys (`json`, `--has` checks keys across files),
 SQLite (`sql`), long command output (`run -- <cmd>`), long diffs (`diff`), PNGs (`shot`), moving
@@ -463,6 +471,7 @@ pub fn init(install_skill: bool, invocation: &mut crate::governance::Invocation)
     let block = format!("{BLOCK_START}\n{BLOCK}");
     // Generated blocks of earlier versions; `init` refreshes them once.
     let previous_blocks = [
+        format!("{BLOCK_START}\n{EIGHTH_BLOCK}"),
         format!("{BLOCK_START}\n{SEVENTH_BLOCK}"),
         format!("{BLOCK_START}\n{SIXTH_BLOCK}"),
         format!("{BLOCK_START}\n{FIFTH_BLOCK}"),

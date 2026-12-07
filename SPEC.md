@@ -2732,20 +2732,12 @@ that is not a directory exits 2. Paged like other output (`--budget`, `--page`, 
 
 ```
 Never write files with Python, Node or shell scripts or heredocs: they change line endings.
-Edit with your own edit tool or `bykit edit`/`bykit replace`.
-Use bykit for searches with many results (`find`, `--max N`), big files (`read`, also
-`read a.ts:40-90 b.ts:10-30`), JSON and locale keys (`json`, `--has` checks keys across files),
-SQLite (`sql`), long command output (`run -- <cmd>`), long diffs (`diff`), PNGs (`shot`), moving
-files (`mv`, `--refs` lists mentions of the old path) and waiting for a port, URL or file
-(`wait`, not `sleep`).
-Orient with `map` (repository overview), `symbol NAME` (declarations), `deps FILE` (imports and
-importers) and `history FILE` (commits and blame). Also: `http :PORT/path` (local API),
-`env` (.env keys, never values), `batch` (several read-only queries), `mcp` (MCP server).
-Start tests and builds with `bykit run -- CMD`; `bykit log` finds diagnostics in its saved `log:`.
-Use `run --all` only for complete output. Piping into `tail`, `head` or `grep` can hide a failing
-exit code. Use `ask` for typed decisions only when the user says it is set up.
-Read-only scripts only when no bykit command fits; name the gap in your report.
-Output is short and paged, so it needs no pipe. Narrow `find` with paths, `--glob '!*.test.*'`
-or `--files`, then use `--page N`; `--all` only when needed.
-`bykit --help` shows which command fits; read `bykit edit --help` before your first patch.
+Edit with your own edit tool or `bykit edit`/`bykit replace`. Read `bykit edit --help` before your first patch.
+Search with `find` (`--max N`, `--files`). Read with `read`, `--outline` or `read a.ts:40-90 b.ts:10-30`.
+Orient with `map`, `symbol NAME`, `refs NAME`, `deps FILE`, `history FILE` or `diff`.
+Start tests and builds with `bykit run -- CMD`. `bykit log` finds diagnostics in its saved `log:`.
+Use `json` (`--has` for locale keys), `sql`, `http :PORT/path`, `env`, `shot`, `mv` (`--refs`) or `wait`.
+Use `ask` only when the user says it is set up. See `bykit --help` for `batch`, `mcp` and other commands.
+Narrow output or use `--page N`; pipes into `tail`, `head` or `grep` can hide the exit code. Use `--all` for complete output.
+Read-only scripts only when no bykit command fits; name the gap.
 ```
