@@ -439,7 +439,7 @@ fn kill_tree_with(
         ))
     })?;
     let mut tree = vec![(root, held)];
-    match terminate_tree(&mut tree, table) {
+    match terminate_tree(&mut tree, Vec::new(), table) {
         Tree::Killed => return Ok(()),
         Tree::Survivors(alive) => {
             let pids: Vec<u32> = alive.into_iter().map(|(pid, _)| pid).collect();
@@ -473,15 +473,16 @@ fn kill_held(
     held: Held,
     table: &mut dyn FnMut() -> Option<(u64, ProcessTable)>,
 ) -> std::result::Result<(), String> {
-    stop_held_tree(vec![(root, held)], table)
+    stop_held_tree(vec![(root, held)], Vec::new(), table)
 }
 
 #[cfg(windows)]
 fn stop_held_tree(
     mut tree: Vec<(u32, Held)>,
+    unverified: Vec<UnverifiedChild>,
     table: &mut dyn FnMut() -> Option<(u64, ProcessTable)>,
 ) -> std::result::Result<(), String> {
-    match terminate_tree(&mut tree, table) {
+    match terminate_tree(&mut tree, unverified, table) {
         Tree::Killed => Ok(()),
         Tree::Survivors(alive) => {
             let mut reason = alive
@@ -722,10 +723,10 @@ impl Drop for Held {
 #[cfg(windows)]
 fn terminate_tree(
     tree: &mut Vec<(u32, Held)>,
+    mut unverified: Vec<UnverifiedChild>,
     table: &mut dyn FnMut() -> Option<(u64, ProcessTable)>,
 ) -> Tree {
     let root = tree[0].0;
-    let mut unverified = Vec::new();
     let mut alive: Vec<(usize, String)> = Vec::new();
     let mut done = 0;
     for _ in 0..MAX_LOOKS {
@@ -743,16 +744,21 @@ fn terminate_tree(
             if alive.len() < pending {
                 continue;
             }
-            unverified.extend(
-                alive
-                    .into_iter()
-                    .map(|(index, issue)| (tree[index].0, issue)),
-            );
-            unverified.sort_unstable_by_key(|(pid, _)| *pid);
-            return if unverified.is_empty() {
+            resolve_unverified_children(&mut unverified, protected_creation_times);
+            let mut survivors: Vec<_> = unverified
+                .into_iter()
+                .map(|child| (child.pid, child.reason))
+                .chain(
+                    alive
+                        .into_iter()
+                        .map(|(index, issue)| (tree[index].0, issue)),
+                )
+                .collect();
+            survivors.sort_unstable_by_key(|(pid, _)| *pid);
+            return if survivors.is_empty() {
                 Tree::Killed
             } else {
-                Tree::Survivors(unverified)
+                Tree::Survivors(survivors)
             };
         }
         let stopped: Vec<_> = tree[done..]
@@ -780,16 +786,128 @@ fn terminate_tree(
     ))
 }
 
+#[cfg(windows)]
+struct UnverifiedChild {
+    pid: u32,
+    reason: String,
+    denied_parent_started: Option<u64>,
+}
+
+#[cfg(windows)]
+fn resolve_unverified_children(
+    children: &mut Vec<UnverifiedChild>,
+    lookup: impl FnOnce(&[u32]) -> Option<Vec<(u32, u64)>>,
+) {
+    // Bound the local WMI query even if many protected processes appear in the snapshot.
+    let denied: Vec<_> = children
+        .iter()
+        .filter(|child| child.denied_parent_started.is_some())
+        .map(|child| child.pid)
+        .take(32)
+        .collect();
+    if let Some(times) = (!denied.is_empty()).then(|| lookup(&denied)).flatten() {
+        children.retain(|child| !child.predates_parent(&times));
+    }
+}
+
+#[cfg(windows)]
+impl UnverifiedChild {
+    fn predates_parent(&self, times: &[(u32, u64)]) -> bool {
+        // WMI reports microseconds. Leave room for rounding when comparing native FILETIMEs.
+        self.denied_parent_started.is_some_and(|parent| {
+            times.iter().any(|&(pid, started)| {
+                pid == self.pid && started != 0 && started.saturating_add(10) < parent
+            })
+        })
+    }
+}
+
+/// ToolHelp gives only a numeric parent id. A protected process can retain that id long
+/// after its original parent exits. Use WMI only to rule out ancestry, never to terminate.
+#[cfg(windows)]
+fn protected_creation_times(pids: &[u32]) -> Option<Vec<(u32, u64)>> {
+    use std::ffi::OsString;
+    use std::io::{Read, Seek, SeekFrom};
+    use std::os::windows::{ffi::OsStringExt, process::CommandExt};
+    use std::path::PathBuf;
+    use std::process::{Command, Stdio};
+    use windows_sys::Win32::System::{
+        SystemInformation::GetSystemDirectoryW, Threading::CREATE_NO_WINDOW,
+    };
+    let mut system = [0u16; 260];
+    // SAFETY: `system` is a writable buffer for the system directory.
+    let len = unsafe { GetSystemDirectoryW(system.as_mut_ptr(), system.len() as u32) } as usize;
+    if len == 0 || len >= system.len() {
+        return None;
+    }
+    let system = PathBuf::from(OsString::from_wide(&system[..len]));
+    let powershell = system.join("WindowsPowerShell/v1.0");
+    let filter = pids
+        .iter()
+        .map(|pid| format!("ProcessId={pid}"))
+        .collect::<Vec<_>>()
+        .join(" OR ");
+    let script = r#"$ErrorActionPreference='Stop'
+$env:PSModulePath=[IO.Path]::Combine($PSHOME,'Modules')
+Import-Module ([IO.Path]::Combine($env:PSModulePath,'CimCmdlets','CimCmdlets.psd1'))
+foreach($p in (CimCmdlets\Get-CimInstance -ClassName Win32_Process -Filter 'PID_FILTER' -Property ProcessId,CreationDate -OperationTimeoutSec 2)){
+    if($p.CreationDate){[Console]::WriteLine('{0} {1}',$p.ProcessId,$p.CreationDate.ToFileTimeUtc())}
+}"#
+    .replace("PID_FILTER", &filter);
+    let mut output = tempfile::tempfile().ok()?;
+    let mut child = Command::new(powershell.join("powershell.exe"))
+        .current_dir(&system)
+        .env("PATH", &system)
+        .env("PSModulePath", powershell.join("Modules"))
+        .creation_flags(CREATE_NO_WINDOW)
+        .args([
+            "-NoLogo",
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            &script,
+        ])
+        .stdin(Stdio::null())
+        .stdout(output.try_clone().ok()?)
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+    let deadline = Instant::now() + Duration::from_secs(3);
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) if status.success() => break,
+            Ok(Some(_)) => return None,
+            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(20)),
+            _ => {
+                let _ = child.kill();
+                return None;
+            }
+        }
+    }
+    output.seek(SeekFrom::Start(0)).ok()?;
+    let mut text = String::new();
+    if output.take(4096).read_to_string(&mut text).ok()? == 4096 {
+        return None;
+    }
+    text.lines()
+        .map(|line| {
+            let (pid, time) = line.split_once(' ')?;
+            let pid = pid.parse().ok()?;
+            pids.contains(&pid).then_some((pid, time.parse().ok()?))
+        })
+        .collect()
+}
+
 /// Adds the descendants of the processes in `tree` to it, parents first, and those that
 /// could not be verified to `unverified`.
 #[cfg(windows)]
 fn find_children(
     tree: &mut Vec<(u32, Held)>,
-    unverified: &mut Vec<(u32, String)>,
+    unverified: &mut Vec<UnverifiedChild>,
     taken: u64,
     table: &ProcessTable,
 ) {
-    use windows_sys::Win32::Foundation::ERROR_INVALID_PARAMETER;
+    use windows_sys::Win32::Foundation::{ERROR_ACCESS_DENIED, ERROR_INVALID_PARAMETER};
     let mut at = 0;
     while at < tree.len() {
         let parent = tree[at].0;
@@ -797,7 +915,7 @@ fn find_children(
         for &(pid, ppid, _) in table {
             if ppid != parent
                 || tree.iter().any(|(p, _)| *p == pid)
-                || unverified.iter().any(|(p, _)| *p == pid)
+                || unverified.iter().any(|child| child.pid == pid)
             {
                 continue;
             }
@@ -805,17 +923,23 @@ fn find_children(
                 Ok(child) => child,
                 Err(ERROR_INVALID_PARAMETER) => continue,
                 Err(code) => {
-                    unverified.push((
+                    unverified.push(UnverifiedChild {
                         pid,
-                        format!("pid {pid} could not be opened: {}", win32_reason(code)),
-                    ));
+                        reason: format!("pid {pid} could not be opened: {}", win32_reason(code)),
+                        denied_parent_started: parent_started
+                            .filter(|_| code == ERROR_ACCESS_DENIED),
+                    });
                     continue;
                 }
             };
             if is_child(parent_started, child.created, taken) {
                 tree.push((pid, child));
             } else if parent_started.is_none() || child.created.is_none() {
-                unverified.push((pid, format!("pid {pid} ancestry could not be verified")));
+                unverified.push(UnverifiedChild {
+                    pid,
+                    reason: format!("pid {pid} ancestry could not be verified"),
+                    denied_parent_started: None,
+                });
             }
         }
         at += 1;
@@ -1236,7 +1360,7 @@ pub(crate) fn running_started(pid: u32, started: u64) -> std::result::Result<boo
             return Err(format!(
                 "pid {pid} could not be opened: {}",
                 win32_reason(code)
-            ))
+            ));
         }
     };
     if !same_process(pid, &held, started)? {
@@ -1292,17 +1416,7 @@ pub(crate) fn close_started(
         find_children(&mut tree, &mut unverified, taken, &table);
         graceful();
     }
-    stop_held_tree(tree, &mut process_table)?;
-    use windows_sys::Win32::Foundation::ERROR_INVALID_PARAMETER;
-    match unverified
-        .into_iter()
-        .find(|(child, _)| match Held::open_for_stop(*child) {
-            Ok(held) => !held.exited(Instant::now()),
-            Err(code) => code != ERROR_INVALID_PARAMETER,
-        }) {
-        Some((_, reason)) => Err(reason),
-        None => Ok(()),
-    }
+    stop_held_tree(tree, unverified, &mut process_table)
 }
 
 #[cfg(unix)]
@@ -2083,7 +2197,10 @@ mod tests {
             Some((taken, table))
         };
         let mut tree = vec![(root, Held::open(root).unwrap())];
-        assert_eq!(terminate_tree(&mut tree, &mut table), Tree::Killed);
+        assert_eq!(
+            terminate_tree(&mut tree, Vec::new(), &mut table),
+            Tree::Killed
+        );
         assert!(looks >= 3, "{looks}");
         assert_eq!(family.ended(), (true, true));
 
@@ -2097,11 +2214,30 @@ mod tests {
         let root = family.root.id();
         let mut tree = vec![(root, Held::open(root).unwrap())];
         assert_eq!(
-            terminate_tree(&mut tree, &mut table),
+            terminate_tree(&mut tree, Vec::new(), &mut table),
             Tree::Fallback(format!(
                 "pid {root} descendants could not be checked: process snapshot unavailable"
             ))
         );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn only_an_older_protected_process_is_ruled_out_as_a_child() {
+        let child = UnverifiedChild {
+            pid: 42,
+            reason: String::new(),
+            denied_parent_started: Some(100),
+        };
+        assert!(child.predates_parent(&[(42, 89)]));
+        for times in [&[][..], &[(43, 89)], &[(42, 0)], &[(42, 90)], &[(42, 101)]] {
+            assert!(!child.predates_parent(times));
+        }
+        let unknown = UnverifiedChild {
+            denied_parent_started: None,
+            ..child
+        };
+        assert!(!unknown.predates_parent(&[(42, 89)]));
     }
 
     /// A test-owned process that exits when its input closes.
@@ -2156,7 +2292,10 @@ mod tests {
             }
             Some((0, Vec::new()))
         };
-        assert_eq!(terminate_tree(&mut tree, &mut table), Tree::Killed);
+        assert_eq!(
+            terminate_tree(&mut tree, Vec::new(), &mut table),
+            Tree::Killed
+        );
         assert_eq!(looks, 3);
         root.wait().unwrap();
         child.wait().unwrap();
