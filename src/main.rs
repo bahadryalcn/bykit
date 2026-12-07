@@ -435,7 +435,7 @@ Only http:// to 127.0.0.1, localhost or [::1] (any other host exits 2), so no se
         /// Files or directories to search (defaults to current directory)
         paths: Vec<PathBuf>,
         /// Only paths or file names that match; with ! in front, all others (repeatable)
-        #[arg(long)]
+        #[arg(short = 'g', long)]
         glob: Vec<String>,
     },
     /// List direct file imports and importers
@@ -542,7 +542,14 @@ directories down. Dense directories show counts instead of file names.
         #[arg(default_value = ".")]
         dir: PathBuf,
         /// Directory levels to expand
-        #[arg(long, value_name = "N", default_value_t = 3)]
+        #[arg(
+            short = 'L',
+            short_alias = 'd',
+            long,
+            alias = "max-depth",
+            value_name = "N",
+            default_value_t = 3
+        )]
         depth: usize,
         /// List file sizes in bytes, folding directories beyond --depth
         #[arg(long)]
@@ -675,7 +682,7 @@ struct ReadArgs {
     #[arg(long, value_name = "REV")]
     rev: Option<String>,
     /// Only lines A:B (1-based, inclusive)
-    #[arg(long, value_name = "A:B", conflicts_with_all = ["symbol", "at", "outline", "start", "end"])]
+    #[arg(short = 'L', long, alias = "range", value_name = "A:B", conflicts_with_all = ["symbol", "at", "outline", "start", "end"])]
     lines: Option<String>,
     /// First line, as in --lines A:B (alone: on to the end)
     #[arg(long, value_name = "A", conflicts_with_all = ["symbol", "at", "outline", "around"])]
@@ -687,13 +694,13 @@ struct ReadArgs {
     #[arg(long)]
     tag: bool,
     /// Only the declaration with this name
-    #[arg(long, value_name = "NAME", conflicts_with_all = ["at", "outline"])]
+    #[arg(short = 's', long, value_name = "NAME", conflicts_with_all = ["at", "outline"])]
     symbol: Option<String>,
     /// Only the declaration enclosing 1-based line LINE
     #[arg(long, value_name = "LINE", conflicts_with_all = ["lines", "symbol", "outline", "around"])]
     at: Option<usize>,
     /// List the declarations with their line numbers (also accepts a directory)
-    #[arg(long)]
+    #[arg(short = 'o', long)]
     outline: bool,
     /// Only --outline declarations matching this regular expression
     #[arg(long = "match", value_name = "PATTERN", requires = "outline")]
@@ -818,10 +825,10 @@ struct FindArgs {
     #[arg(long = "path", hide = true)]
     path_flag: Vec<PathBuf>,
     /// Only paths or file names that match; with ! in front, all others (repeatable)
-    #[arg(long)]
+    #[arg(short = 'g', long)]
     glob: Vec<String>,
     /// Only files of this type, such as ts, rust or py (repeatable)
-    #[arg(long = "type")]
+    #[arg(short = 't', long = "type")]
     types: Vec<String>,
     /// Ignore upper and lower case
     #[arg(short = 'i', long)]
@@ -830,17 +837,24 @@ struct FindArgs {
     #[arg(long, conflicts_with = "literal")]
     regex: bool,
     /// Exact text, no regular expression
-    #[arg(short = 'F', long)]
+    #[arg(short = 'F', long, alias = "fixed-strings")]
     literal: bool,
     /// Only the names of the files with matches
-    #[arg(long, conflicts_with = "count")]
+    #[arg(
+        short = 'l',
+        long,
+        alias = "files-with-matches",
+        conflicts_with = "count"
+    )]
     files: bool,
     /// Only the number of matching lines in each file
-    #[arg(long)]
+    #[arg(short = 'c', long)]
     count: bool,
     /// Show at most N matches (with --files: N files), instead of piping into head
     #[arg(
+        short = 'm',
         long,
+        aliases = ["max-count", "limit"],
         value_name = "N",
         value_parser = clap::builder::RangedU64ValueParser::<usize>::new().range(1..),
         conflicts_with = "count"

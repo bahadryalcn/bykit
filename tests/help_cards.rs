@@ -53,7 +53,7 @@ fn root_help_keeps_the_full_listing_available() {
 #[test]
 fn known_usage_error_keeps_its_exit_code_and_json_envelope() {
     let output = cargo_bin_cmd!("bykit")
-        .args(["find", "name", ".", "--limit", "1", "--json"])
+        .args(["find", "name", ".", "--include", "*.rs", "--json"])
         .env("BYKIT_STATS", "off")
         .assert()
         .code(2)
@@ -61,7 +61,7 @@ fn known_usage_error_keeps_its_exit_code_and_json_envelope() {
         .clone();
     let result: serde_json::Value = serde_json::from_slice(&output.stderr).unwrap();
     let error = result["output"].as_str().unwrap();
-    assert!(error.contains("unexpected argument '--limit'"), "{error}");
-    assert!(error.contains("Hint: Limit matches"), "{error}");
+    assert!(error.contains("unexpected argument '--include'"), "{error}");
+    assert!(error.contains("Hint: Filter paths"), "{error}");
     assert!(output.stdout.is_empty());
 }
