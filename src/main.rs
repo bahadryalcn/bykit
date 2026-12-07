@@ -1590,7 +1590,7 @@ fn read_command(args: &ReadArgs, opts: &Opts) -> Result<Body> {
             (symbol.is_some(), "--symbol"),
             (at.is_some(), "--at"),
             (around.is_some(), "--around"),
-            (*outline && specs.len() == 1, "--outline"),
+            (*outline, "--outline"),
         ];
         if let Some((_, flag)) = other.into_iter().find(|(set, _)| *set) {
             return Err(input(format!(
