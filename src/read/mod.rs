@@ -1064,8 +1064,8 @@ fn outline_dir(dir: &Path, filter: Option<&Regex>) -> Result<Body> {
     })
 }
 
-mod langs;
 mod blocks;
+mod langs;
 mod many;
 mod outline;
 #[cfg(test)]
