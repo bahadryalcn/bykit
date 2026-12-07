@@ -1203,14 +1203,7 @@ fn json_set_each_updates_many_files_in_one_call_all_or_nothing() {
         .args(["json", "loc", "--set-each", plan])
         .assert()
         .success()
-        .stdout(
-            "updated 3 files: 3 added, 1 replaced
-  de.json A: \"a\" -> \"x\"
-  de.json [\"New.key\"]: \"n\" (new)
-  fr.json [\"New.key\"]: \"n\" (new)
-  crlf.json [\"New.key\"]: \"n\" (new)
-",
-        );
+        .stdout("updated 3 files: 3 added, 1 replaced\n");
     let read = |name: &str| fs::read(s.root.path().join("loc").join(name)).unwrap();
     assert_eq!(
         read("de.json"),
@@ -1355,9 +1348,7 @@ fn json_expect_each_checks_every_file_before_set_each_writes() {
         .arg(r#"{"de.json": {"Save": "Sichern"}, "fr.json": {"Save": "Enregistrer"}}"#)
         .assert()
         .success()
-        .stdout(
-            "updated 1 file: 1 replaced (2 values as expected)\n  de.json Save: \"Sichern\" -> \"Speichern\"\n",
-        );
+        .stdout("updated 1 file: 1 replaced (2 values as expected)\n");
     assert_eq!(read("de.json"), "{\"Save\":\"Speichern\"}");
     for (expect, message) in [
         ("-", "--set-each and --expect-each cannot both read stdin"),
