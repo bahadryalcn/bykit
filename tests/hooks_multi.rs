@@ -415,6 +415,82 @@ fn handlers_speak_each_agent_protocol() {
     }
 }
 
+#[test]
+fn literal_reads_rewrite_without_granting_permission() {
+    let project = Project::new();
+    project.write("read me.txt", "first\nsecond\nthird\n");
+    project.write("binary.dat", "needle\0");
+    project.write("bom.txt", "\u{feff}needle");
+    let run = |agent: &str, command: &str, timeout: u64| {
+        handle(
+            &project,
+            agent,
+            json!({"hook_event_name":"PreToolUse","cwd":project.path(),"tool_name":"Bash",
+                   "tool_input":{"command":command,"timeout":timeout,"description":"keep me"}}),
+        )
+    };
+    for (command, expected, timeout) in [
+        (
+            "head -n 2 'read me.txt'",
+            "bykit read --all --lines 1:2 -- 'read me.txt'",
+            5_000,
+        ),
+        (
+            "sed -n '2,3p' 'read me.txt'",
+            "bykit read --all --lines 2:3 -- 'read me.txt'",
+            5_000,
+        ),
+        ("npm test", "bykit run --timeout 601 -- npm test", 600_001),
+    ] {
+        let reply: Value = serde_json::from_str(&run("claude", command, timeout)).unwrap();
+        assert_eq!(
+            reply["hookSpecificOutput"],
+            json!({
+                "hookEventName":"PreToolUse",
+                "updatedInput":{"command":expected,"timeout":timeout,"description":"keep me"}
+            })
+        );
+    }
+    for command in [
+        "head -n 2 'read me.txt' | sort",
+        "head -n 2 'read me.txt'; git status",
+        "head -n 0 'read me.txt'",
+        "sed -n '3,2p' 'read me.txt'",
+        "sed -n '1,2p;3d' 'read me.txt'",
+        "head -n 2 \"$FILE\"",
+        "grep -F needle binary.dat",
+        "grep needle bom.txt",
+    ] {
+        assert_eq!(run("claude", command, 5_000), "", "{command}");
+    }
+    let powershell = "Get-Content -LiteralPath '.\\read me.txt' -TotalCount 2";
+    let out = run("codex", powershell, 5_000);
+    if cfg!(windows) {
+        let reply: Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(
+            reply["hookSpecificOutput"],
+            json!({
+                "hookEventName":"PreToolUse",
+                "updatedInput":{
+                   "command":"bykit read --all --lines 1:2 -- '.\\read me.txt'",
+                   "timeout":5000,
+                   "description":"keep me"
+                }
+            })
+        );
+    } else {
+        assert!(out.is_empty());
+    }
+    for command in [
+        "Get-Content 'read me.txt' -Raw",
+        "Get-Content 'read me.txt' -TotalCount 2 | Select-Object -First 1",
+        "Get-Content \"$env:TEMP\" -TotalCount 2",
+        "Get-Content -Path a.txt,b.txt -TotalCount 2",
+    ] {
+        assert_eq!(run("codex", command, 5_000), "", "{command}");
+    }
+}
+
 const HANDLERS: [&str; 6] = [
     "claude",
     "codex",

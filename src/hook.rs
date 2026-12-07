@@ -505,7 +505,7 @@ fn reply(agent: Agent, event: Value) -> Option<Value> {
                 return None;
             }
             let cwd = absolute(&event["cwd"])?;
-            Some(json!({"command": rewrite(event["command"].as_str()?, cwd)?}))
+            Some(json!({"command": rewrite(event["command"].as_str()?, cwd, false, None)?}))
         }
         Agent::Gemini => {
             if event["hook_event_name"] != "BeforeTool" || event["tool_name"] != "run_shell_command"
@@ -514,7 +514,7 @@ fn reply(agent: Agent, event: Value) -> Option<Value> {
             }
             let cwd = absolute(&event["cwd"])?;
             let mut input = event["tool_input"].as_object()?.clone();
-            let command = rewrite(input.get("command")?.as_str()?, cwd)?;
+            let command = rewrite(input.get("command")?.as_str()?, cwd, false, None)?;
             input.insert("command".into(), command.into());
             Some(json!({"hookSpecificOutput":{"hookEventName":"BeforeTool","tool_input":input}}))
         }
@@ -535,7 +535,13 @@ fn reply(agent: Agent, event: Value) -> Option<Value> {
             }
             let cwd = absolute(&event["cwd"])?;
             let mut input = event["tool_input"].as_object()?.clone();
-            let command = rewrite(input.get("command")?.as_str()?, cwd)?;
+            // These hosts use PowerShell on Windows. Only explicit cmdlet forms get
+            // PowerShell parsing; POSIX commands keep their strict word grammar.
+            let powershell = cfg!(windows) && matches!(agent, Agent::Codex | Agent::Antigravity);
+            let timeout = matches!(agent, Agent::Claude)
+                .then(|| input.get("timeout").and_then(Value::as_u64))
+                .flatten();
+            let command = rewrite(input.get("command")?.as_str()?, cwd, powershell, timeout)?;
             input.insert("command".into(), command.into());
             // Leave approval to the host. The full input object preserves fields like timeout.
             Some(json!({"hookSpecificOutput":{"hookEventName":"PreToolUse","updatedInput":input}}))
@@ -548,30 +554,141 @@ fn absolute(value: &Value) -> Option<&Path> {
     path.is_absolute().then_some(path)
 }
 
-fn rewrite(command: &str, cwd: &Path) -> Option<String> {
-    // Accept only literal shell words. Pipes, quotes, globs, assignments, substitutions,
-    // redirects, escape characters and multi-line commands keep their original behavior.
-    if !command
-        .bytes()
-        .all(|byte| byte.is_ascii_alphanumeric() || b" \t_./:-".contains(&byte))
+/// A literal token and its original spelling for re-emission.
+type Word<'a> = (&'a str, &'a str);
+
+fn literal_words(mut command: &str, powershell: bool) -> Option<Vec<Word<'_>>> {
+    let mut words = Vec::new();
+    let allow = |byte: u8| {
+        byte.is_ascii_alphanumeric() || b"_./:,-".contains(&byte) || (powershell && byte == b'\\')
+    };
+    loop {
+        command = command.trim_start_matches([' ', '\t']);
+        let Some(first) = command.as_bytes().first().copied() else {
+            return Some(words);
+        };
+        let (literal, consumed) = if matches!(first, b'\'' | b'"') {
+            let end = command[1..].find(char::from(first))? + 1;
+            let literal = &command[1..end];
+            if literal.is_empty() || !literal.bytes().all(|byte| allow(byte) || byte == b' ') {
+                return None;
+            }
+            (literal, end + 1)
+        } else {
+            let end = command.find([' ', '\t']).unwrap_or(command.len());
+            let literal = &command[..end];
+            if !literal.bytes().all(allow) || (powershell && literal.contains(',')) {
+                return None;
+            }
+            (literal, end)
+        };
+        let (original, rest) = command.split_at(consumed);
+        if !rest.is_empty() && !rest.starts_with([' ', '\t']) {
+            return None;
+        }
+        words.push((literal, original));
+        command = rest;
+    }
+}
+
+fn plain_text(cwd: &Path, path: &str) -> bool {
+    if path.starts_with('-') || path.contains(':') {
+        return false;
+    }
+    let mut candidate = cwd.to_path_buf();
+    for component in Path::new(path).components() {
+        match component {
+            Component::CurDir => continue,
+            Component::Normal(part) => candidate.push(part),
+            _ => return false,
+        }
+        if !fs::symlink_metadata(&candidate)
+            .is_ok_and(|meta| !(meta.is_symlink() || (!meta.is_dir() && !meta.is_file())))
+        {
+            return false;
+        }
+    }
+    // Keep hook work bounded and refuse inputs whose decoding or binary search differs.
+    const MAX_TEXT: u64 = 256 * 1024;
+    if !fs::metadata(&candidate).is_ok_and(|meta| meta.is_file() && meta.len() <= MAX_TEXT) {
+        return false;
+    }
+    let mut bytes = Vec::new();
+    fs::File::open(candidate).is_ok_and(|file| {
+        file.take(MAX_TEXT + 1).read_to_end(&mut bytes).is_ok()
+            && bytes.len() as u64 <= MAX_TEXT
+            && !bytes.contains(&0)
+            && !bytes.starts_with(b"\xef\xbb\xbf")
+            && std::str::from_utf8(&bytes).is_ok()
+    })
+}
+
+fn positive(word: &str) -> Option<usize> {
+    word.parse().ok().filter(|n| *n > 0)
+}
+
+fn rewrite(command: &str, cwd: &Path, powershell: bool, timeout: Option<u64>) -> Option<String> {
+    let cmdlet = powershell
+        && command
+            .split_ascii_whitespace()
+            .next()
+            .is_some_and(|name| name.eq_ignore_ascii_case("Get-Content"));
+    let parsed = literal_words(command, cmdlet)?;
+    let words: Vec<_> = parsed.iter().map(|&(value, _)| value).collect();
+    // Quoted command names are strings in PowerShell rather than invocations.
+    if parsed
+        .first()
+        .is_some_and(|(value, original)| value != original)
     {
         return None;
     }
-    let words: Vec<_> = command.split_ascii_whitespace().collect();
-    let file = |path: &str| {
-        !path.starts_with('-')
-            && !path.contains(':')
-            && Path::new(path)
-                .components()
-                .all(|part| matches!(part, Component::CurDir | Component::Normal(_)))
-            && fs::symlink_metadata(cwd.join(path)).is_ok_and(|meta| meta.is_file())
+    let file = |path: &str| plain_text(cwd, path);
+    let range = |index: usize, first: usize, last: usize| {
+        (first <= last && file(words[index])).then(|| {
+            format!(
+                "bykit read --all --lines {first}:{last} -- {}",
+                parsed[index].1
+            )
+        })
     };
     match words.as_slice() {
-        ["npm", "test"] => Some("bykit run -- npm test".into()),
-        ["cat", path] if file(path) => Some(format!("bykit read -- {path}")),
-        ["grep", "-F", pattern, path] if !pattern.starts_with('-') && file(path) => {
-            Some(format!("bykit find -F -e {pattern} -- {path}"))
+        ["npm", "test"] => {
+            // Claude's timeout is milliseconds. Its outer deadline stays in the
+            // input, but bykit must not impose a shorter 300-second default.
+            let timeout = timeout
+                .filter(|&ms| ms > 300_000)
+                .map(|ms| ms.div_ceil(1000));
+            Some(match timeout {
+                Some(seconds) => format!("bykit run --timeout {seconds} -- npm test"),
+                None => "bykit run -- npm test".into(),
+            })
         }
+        ["cat", path] if file(path) => Some(format!("bykit read -- {}", parsed[1].1)),
+        ["head", "-n", count, _] => range(3, 1, positive(count)?),
+        ["sed", "-n", address, _] => {
+            let (first, last) = address.strip_suffix('p')?.split_once(',')?;
+            range(3, positive(first)?, positive(last)?)
+        }
+        [name, option, _, flag, count]
+            if cmdlet
+                && name.eq_ignore_ascii_case("Get-Content")
+                && (option.eq_ignore_ascii_case("-LiteralPath")
+                    || option.eq_ignore_ascii_case("-Path"))
+                && flag.eq_ignore_ascii_case("-TotalCount") =>
+        {
+            range(2, 1, positive(count)?)
+        }
+        [name, _, flag, count]
+            if cmdlet
+                && name.eq_ignore_ascii_case("Get-Content")
+                && flag.eq_ignore_ascii_case("-TotalCount") =>
+        {
+            range(1, 1, positive(count)?)
+        }
+        ["grep", "-F", pattern, path] if !pattern.starts_with('-') && file(path) => Some(format!(
+            "bykit find -F -e {} -- {}",
+            parsed[2].1, parsed[3].1
+        )),
         ["grep", pattern, path]
             if !pattern.starts_with('-')
                 && pattern
@@ -579,7 +696,10 @@ fn rewrite(command: &str, cwd: &Path) -> Option<String> {
                     .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
                 && file(path) =>
         {
-            Some(format!("bykit find -F -e {pattern} -- {path}"))
+            Some(format!(
+                "bykit find -F -e {} -- {}",
+                parsed[1].1, parsed[2].1
+            ))
         }
         _ => None,
     }
