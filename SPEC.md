@@ -371,6 +371,9 @@ final line says so and names `--chars N`. `replace` previews use the same window
 `--max N` (N >= 1, not with `--count`) keeps the first N matches in path order (with
 `--files`, the first N files) and adds the line `(--max N: first N of TOTAL matches)`; the
 context after the last kept match stays, the context before the first dropped one goes.
+`--enclosing` shows the declaration around a match where the language can be scanned.
+Long declarations keep the lines near the match and a command for the complete range.
+Files larger than 256 KiB use ordinary matches and context.
 
 - `-C N`/`--context N` (0 to 20, default 0; not with `--files` or `--count`, else exit 2)
   also shows the N lines before and after each match as `41- text` (a match is
@@ -670,8 +673,10 @@ HEAD, or a range past the end of the file). An untracked file has `0 commits`. `
 ### `bykit init [--skill]`
 In the current repository: write a starter `bykit.json` (detect package manager/check
 scripts where obvious), append the agent instruction block (below) to `AGENTS.md`
-and/or `CLAUDE.md` if present and not already there. An unchanged block of an earlier version
-(up to 0.3.2) is replaced by the current one; a customized block stays. Prints what it
+and/or `CLAUDE.md` if present and not already there. If `CLAUDE.md` starts with an existing
+`@AGENTS.md` or `@./AGENTS.md` import, write the guidance once in `AGENTS.md`.
+An unchanged block of an earlier version is replaced by the current one. A customized block
+stays. Prints what it
 changed, one line per file: `created <path>` for a file that did not exist, `updated <path>`
 for one that did, and `Already initialized; no changes` when nothing changed. Idempotent.
 With `--skill`, install the bundled skill under `.agents/skills/bykit/SKILL.md`.
@@ -1016,6 +1021,9 @@ password, passphrase or host key. If the deadline stops a program that has turne
 the terminal, echo can stay off (`stty sane` or `reset` restores it on Unix).
 
 ### `bykit json FILE [query]`
+
+`bykit json FILE [FILES...] --check` validates the supported formats without printing
+their contents. It reports invalid or unreadable files and exits 1 if any fail.
 
 Reads JSON, JSONC (`.jsonc`, JSON5-compatible parser including comments and trailing
 commas), YAML (`.yaml`/`.yml`) and TOML (`.toml`); other extensions use strict JSON.
@@ -2536,6 +2544,10 @@ exit 2 before serving; if it disappears later, 404. The `serving` line ends with
 
 ### `bykit wait TARGET... [--match REGEX] [--timeout SECONDS]`
 
+For file targets, `--match REGEX --tail N` (1–100 lines) adds recent log context
+to both ready and timed-out results. Context reads at most the final 64 KiB and
+shows at most 200 characters per line.
+
 Waits until every target is ready. A round of checks starts every 25 ms during the first
 second, then the pause grows to 100 ms at 4 s (a round that takes longer is followed by the
 next at once). The deadline defaults to 30 seconds; fractions are allowed. A timeout of 0 or
@@ -2710,6 +2722,9 @@ of a line that does not parse is ever printed, also not in warnings, `--json` or
 
 ### `bykit map [DIR] [--depth N]`
 
+`--sizes` lists file sizes in bytes up to the selected depth, with counts for
+deeper directories.
+
 A compact overview of a repository in one call (DIR defaults to `.`, N to 3). It walks like
 `find`: `.gitignore` and other ignore files apply (also outside Git), dot directories are
 included and `.git` is skipped. Unreadable paths are left out and noted in the last line.
@@ -2741,7 +2756,7 @@ that is not a directory exits 2. Paged like other output (`--budget`, `--page`, 
 
 ```
 Never write files with Python, Node or shell scripts or heredocs: they change line endings.
-Edit with your own edit tool or `bykit edit`/`bykit replace`. Read `bykit edit --help` before your first patch.
+Edit with your own edit tool or `bykit edit`/`bykit replace`. See `bykit edit -h` for patch examples.
 Search with `find` (`--max N`, `--files`). Read with `read`, `--outline` or `read a.ts:40-90 b.ts:10-30`.
 Orient with `map`, `symbol NAME`, `refs NAME`, `deps FILE`, `history FILE` or `diff`.
 Start tests and builds with `bykit run -- CMD`. `bykit log` finds diagnostics in its saved `log:`.

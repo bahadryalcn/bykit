@@ -1579,6 +1579,35 @@ or `--files`, then use `--page N`; `--all` only when needed.
 }
 
 #[test]
+fn init_uses_existing_claude_import_without_duplicating_guidance() {
+    let s = Sandbox::new();
+    fs::create_dir(s.path().join(".git")).unwrap();
+    s.write("AGENTS.md", "# Agent rules\n");
+    s.write("CLAUDE.md", "@AGENTS.md\n\nOwner guidance\n");
+    s.cmd().arg("init").assert().success();
+    let agents = fs::read_to_string(s.path().join("AGENTS.md")).unwrap();
+    assert!(agents.contains("`bykit edit`"));
+    assert_eq!(
+        fs::read_to_string(s.path().join("CLAUDE.md")).unwrap(),
+        "@AGENTS.md\n\nOwner guidance\n"
+    );
+    let generated = agents.split_once("\n\n").unwrap().1;
+    s.write(
+        "CLAUDE.md",
+        format!("@AGENTS.md\n\nOwner guidance\n\n{generated}"),
+    );
+    s.cmd().arg("init").assert().success();
+    let imported = fs::read_to_string(s.path().join("CLAUDE.md")).unwrap();
+    assert!(imported.starts_with("@AGENTS.md\n\nOwner guidance\n"));
+    assert!(!imported.contains("`bykit edit`"));
+    s.cmd().arg("init").assert().success();
+    assert_eq!(
+        fs::read_to_string(s.path().join("CLAUDE.md")).unwrap(),
+        imported
+    );
+}
+
+#[test]
 fn init_refreshes_040_block_to_the_full_command_set_once() {
     let s = Sandbox::new();
     fs::create_dir(s.path().join(".git")).unwrap();

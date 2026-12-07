@@ -323,7 +323,7 @@ fn load_from(user: Option<PathBuf>, project: Option<PathBuf>) -> Result<Config> 
 
 const BLOCK_START: &str =
     "Never write files with Python, Node or shell scripts or heredocs: they change line endings.";
-const BLOCK: &str = "Edit with your own edit tool or `bykit edit`/`bykit replace`. Read `bykit edit --help` before your first patch.
+const BLOCK: &str = "Edit with your own edit tool or `bykit edit`/`bykit replace`. See `bykit edit -h` for patch examples.
 Search with `find` (`--max N`, `--files`). Read with `read`, `--outline` or `read a.ts:40-90 b.ts:10-30`.
 Orient with `map`, `symbol NAME`, `refs NAME`, `deps FILE`, `history FILE` or `diff`.
 Start tests and builds with `bykit run -- CMD`. `bykit log` finds diagnostics in its saved `log:`.
@@ -420,10 +420,21 @@ const BLOCK_STARTS: [&str; 4] = [
     LEGACY_BLOCK_START,
 ];
 
+fn imports_agents(text: &str) -> bool {
+    text.lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .is_some_and(|line| matches!(line, "@AGENTS.md" | "@./AGENTS.md"))
+}
+
 pub fn bykit_block_status(path: &Path) -> (bool, bool) {
     Document::load(path).map_or((false, false), |doc| {
+        let has_block = BLOCK_STARTS.iter().any(|start| doc.text.contains(start));
+        if !has_block && path.ends_with("CLAUDE.md") && imports_agents(&doc.text) {
+            return bykit_block_status(&path.with_file_name("AGENTS.md"));
+        }
         (
-            BLOCK_STARTS.iter().any(|start| doc.text.contains(start)),
+            has_block,
             doc.text.contains(&format!("{BLOCK_START}\n{BLOCK}")),
         )
     })
@@ -494,6 +505,19 @@ pub fn init(install_skill: bool, invocation: &mut crate::governance::Invocation)
             // One of them can be a link to the other, and it stays one.
             let path = fs::canonicalize(&path).unwrap_or(path);
             let mut doc = Document::load(&path)?;
+            if name == "CLAUDE.md"
+                && imports_agents(&doc.text)
+                && fs::canonicalize(root.join("AGENTS.md")).is_ok_and(|agents| agents != path)
+            {
+                if let Some(duplicate) = std::iter::once(&block)
+                    .chain(&previous_blocks)
+                    .find(|candidate| doc.text.contains(candidate.as_str()))
+                {
+                    doc.text = doc.text.replacen(duplicate.as_str(), "", 1);
+                    docs.insert(path, doc);
+                }
+                continue;
+            }
             if let Some(previous) = previous_blocks
                 .iter()
                 .find(|b| doc.text.contains(b.as_str()))
