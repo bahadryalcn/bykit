@@ -8,7 +8,7 @@ Bykit replaces the throwaway Python, Node.js and shell scripts that coding agent
 
 [Bycoda](https://bycoda.codes/en/) installs Bykit for its agents. The same binary runs on its own with Claude Code, OpenAI Codex, Cursor, OpenCode and any terminal coding agent.
 
-## Core Commands (Bykit 0.4.5)
+## Core Commands (Bykit 0.4.6)
 
 - `bykit map [DIR] [--depth N]`: Single-call compact repository overview (languages, manifests, entrypoints, folded directory tree).
 - `bykit deps FILE [ROOT]`: 1st-degree incoming and outgoing import graph for TypeScript/JavaScript (including `tsconfig.json` aliases and dynamic `import()`), Rust, Python, and Go.
@@ -17,7 +17,7 @@ Bykit replaces the throwaway Python, Node.js and shell scripts that coding agent
 - `bykit symbol NAME PATH [--body]` / `bykit refs NAME [PATH]`: Project-wide declaration lookup and grouped references in one call.
 - `bykit edit` / `bykit replace`: Exact, prevalidated multi-file patches (with closest-line hints on miss) and summary-first bulk replacements preserving encodings and line endings.
 - `bykit diff [A..B] [--file PATH] [--conflicts]` / `bykit history [PATH] [-S TEXT] [--lines A:B] [--blame]`: Compact diffs, merge-conflict hunks, repo-wide or file Git history, pickaxe search, and grouped blame.
-- `bykit run [--grep RE] [--tail N] [--detach --name N | --ps | --logs N | --stop N] -- CMD` / `bykit check [--changed]`: Failure summaries, tracked background jobs, saved full logs, and changed-file project checks.
+- `bykit run [--grep RE] [--head N | --tail N] [--detach --name N | --ps | --logs N | --stop N] -- CMD` / `bykit check [--changed]`: Failure summaries (keeping first error under `--head`/`--tail`), tracked background jobs, saved full logs, and changed-file project checks.
 - `bykit log PATH [--match REGEX]`: Fast diagnostic extraction from saved logs (byte-level ANSI stripping and SIMD prefiltering) with physical line numbers.
 - `bykit json FILE [QUERY] [--set | --delete | --expect | --set-each | --missing-in | --unused-in]`: Structured reads, comment-preserving YAML/TOML edits, optimistic `--expect` checks, and locale auditing.
 - `bykit sql FILE [QUERY]`: Read-only SQL over SQLite databases, `.csv`, `.jsonl`, and `.ndjson` files.
