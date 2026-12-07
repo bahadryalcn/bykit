@@ -511,12 +511,16 @@ fn go(tokens: &[&str], parent: &Path, edges: &mut Edges) {
     }
 }
 
+/// The imports of `file`. With `wanted`, a JavaScript import is resolved only if its quoted
+/// specifier holds one of the needles: the incoming scan looks for one file, and an import that
+/// does not spell it cannot name it, so the file probes for every other import are saved.
 fn dependencies(
     language: Language,
     source: &str,
     file: &Path,
     root: &Path,
     configs: &JsConfigs,
+    wanted: Option<&AhoCorasick>,
 ) -> Edges {
     let mut edges = Edges::default();
     let parent = file.parent().unwrap_or(root);
@@ -532,6 +536,11 @@ fn dependencies(
     match language {
         Language::JavaScript => {
             for spec in javascript(&tokens) {
+                // Quoted as in the source, so that the needles `'.`, `".` and `` `. `` match a
+                // relative specifier as they match the file.
+                if wanted.is_some_and(|wanted| !wanted.is_match(&format!("'{spec}'"))) {
+                    continue;
+                }
                 let path = spec.replace('\\', "/");
                 if matches!(path.as_str(), "." | "..")
                     || path.starts_with("./")
@@ -614,6 +623,43 @@ fn section(output: &mut Vec<String>, title: &str, paths: BTreeSet<String>) {
     output.extend(paths.into_iter().map(|path| format!("  {path}")));
 }
 
+/// The source files below `root` other than `file`, found on several threads and sorted, so that
+/// the first file that cannot be read is the same on every run.
+fn sources(root: &Path, file: &Path) -> Result<Vec<(PathBuf, Language)>> {
+    let found = Mutex::new(Vec::new());
+    let errors = Mutex::new(Vec::new());
+    WalkBuilder::new(root)
+        .require_git(false)
+        .hidden(false)
+        .filter_entry(|entry| entry.file_name() != ".git")
+        .build_parallel()
+        .run(|| {
+            let (found, errors) = (&found, &errors);
+            Box::new(move |entry| {
+                let entry = match entry {
+                    Ok(entry) => entry,
+                    Err(error) => {
+                        errors.lock().unwrap().push(error.to_string());
+                        return ignore::WalkState::Quit;
+                    }
+                };
+                let path = entry.path();
+                if path != file && entry.file_type().is_some_and(|kind| kind.is_file()) {
+                    if let Some(language) = Language::of(path) {
+                        found.lock().unwrap().push((entry.into_path(), language));
+                    }
+                }
+                ignore::WalkState::Continue
+            })
+        });
+    if let Some(error) = errors.into_inner().unwrap().into_iter().min() {
+        return Err(failed(error));
+    }
+    let mut found = found.into_inner().unwrap();
+    found.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+    Ok(found)
+}
+
 pub fn run(file: &Path, root: &Path) -> Result<Body> {
     if !file.is_file() {
         return Err(input(format!(
@@ -635,24 +681,9 @@ pub fn run(file: &Path, root: &Path) -> Result<Body> {
     let file = canonicalize(file)?;
     let root = canonicalize(root)?;
     let configs = JsConfigs::default();
-    let mut outgoing = dependencies(language, &read(&file)?, &file, &root, &configs);
+    let mut outgoing = dependencies(language, &read(&file)?, &file, &root, &configs, None);
     outgoing.files.remove(&file);
-    let mut candidates = Vec::new();
-    for entry in WalkBuilder::new(&root)
-        .require_git(false)
-        .hidden(false)
-        .filter_entry(|entry| entry.file_name() != ".git")
-        .build()
-    {
-        let entry = entry.map_err(|error| failed(error.to_string()))?;
-        let path = entry.path();
-        if path == file || !entry.file_type().is_some_and(|kind| kind.is_file()) {
-            continue;
-        }
-        if let Some(language) = Language::of(path) {
-            candidates.push((entry.into_path(), language));
-        }
-    }
+    let candidates = sources(&root, &file)?;
     let finder = AhoCorasick::builder()
         .ascii_case_insensitive(true)
         .build(needles(&file, language, &configs))
@@ -666,10 +697,12 @@ pub fn run(file: &Path, root: &Path) -> Result<Body> {
         }
         let source = String::from_utf8(bytes)
             .map_err(|error| failed(format!("{}: {error}", display(&path))))?;
-        Ok(dependencies(language, &source, &path, &root, &configs)
-            .files
-            .contains(&file)
-            .then(|| display(&path)))
+        Ok(
+            dependencies(language, &source, &path, &root, &configs, Some(&finder))
+                .files
+                .contains(&file)
+                .then(|| display(&path)),
+        )
     });
     let mut incoming = BTreeSet::new();
     for path in found {
