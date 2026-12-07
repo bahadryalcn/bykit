@@ -5,14 +5,15 @@ mod checks;
 mod config;
 mod data;
 mod data_toml;
-mod enclosing;
 mod data_yaml;
 mod deps;
 mod diff;
 mod edit_report;
+mod enclosing;
 mod env_check;
 mod files;
 mod governance;
+mod help;
 mod history;
 mod hook;
 mod http;
@@ -1722,7 +1723,8 @@ fn parse_cli(
                 })
                 // Examples come last in the help, so it is only cut on request.
                 .unwrap_or(config.as_ref().map_or(usize::MAX, |config| config.budget));
-            let rendered = paging::render_plain(&error.to_string(), budget, json);
+            let rendered =
+                paging::render_plain(&help::render(&error, &command, &args), budget, json);
             output::print(&rendered.text, code);
             if let Some(config) = config {
                 stats::log(
