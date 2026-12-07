@@ -131,6 +131,25 @@ fn wait_match_timeout_shows_a_bounded_tail() {
 }
 
 #[test]
+fn wait_tail_keeps_a_complete_line_at_the_window_boundary() {
+    let sandbox = Sandbox::new();
+    let first = "at the boundary\n";
+    let last = "x".repeat(64 * 1024 - first.len() - 1);
+    std::fs::write(
+        sandbox.root.path().join("server.log"),
+        format!("ready\n{first}{last}\n"),
+    )
+    .unwrap();
+    let (output, _) = sandbox.run(&["server.log", "--match", "^ready$", "--tail", "2"]);
+    let out = text(&output);
+    assert!(output.status.success(), "{out}");
+    assert!(
+        out.contains("tail: server.log (last 2 lines, limited to final 64 KiB)\nat the boundary\n"),
+        "{out}"
+    );
+}
+
+#[test]
 fn http_target_reports_status() {
     let s = Sandbox::new();
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();

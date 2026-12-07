@@ -493,15 +493,57 @@ impl Format {
     }
 
     fn parse(self, text: &str) -> Result<Value> {
+        self.parse_with_source(text, true)
+    }
+
+    fn parse_with_source(self, text: &str, show_source: bool) -> Result<Value> {
         Ok(match self {
-            Self::Yaml => serde_yaml::from_str(text).map_err(|e| input(e.to_string()))?,
+            Self::Yaml => serde_yaml::from_str(text).map_err(|e| {
+                parse_diagnostic(
+                    &e,
+                    "YAML",
+                    e.location()
+                        .map(|location| (location.line(), location.column())),
+                    show_source,
+                )
+            })?,
             Self::Toml => data_toml::with_stack(|| {
                 data_toml::check_depth(text)?;
-                let value: toml::Value = toml::from_str(text).map_err(|e| input(e.to_string()))?;
-                Ok(serde_json::to_value(value)?)
+                let value: toml::Value = toml::from_str(text).map_err(|e: toml::de::Error| {
+                    let location = e
+                        .span()
+                        .and_then(|span| text.get(..span.start))
+                        .map(|before| {
+                            let line = before.bytes().filter(|&byte| byte == b'\n').count() + 1;
+                            let column = before
+                                .rsplit('\n')
+                                .next()
+                                .unwrap_or_default()
+                                .chars()
+                                .count()
+                                + 1;
+                            (line, column)
+                        });
+                    parse_diagnostic(&e, "TOML", location, show_source)
+                })?;
+                serde_json::to_value(value)
+                    .map_err(|e| parse_diagnostic(&e, "TOML", None, show_source))
             })?,
-            Self::Jsonc => json5::from_str(text).map_err(|e| input(e.to_string()))?,
-            Self::Json => serde_json::from_str(text)?,
+            Self::Jsonc => json5::from_str(text).map_err(|e| {
+                let json5::Error::Message { location, .. } = &e;
+                parse_diagnostic(
+                    &e,
+                    "JSONC",
+                    location
+                        .as_ref()
+                        .map(|location| (location.line, location.column)),
+                    show_source,
+                )
+            })?,
+            Self::Json => serde_json::from_str(text).map_err(|e| {
+                let location = (e.line() > 0).then(|| (e.line(), e.column().max(1)));
+                parse_diagnostic(&e, "JSON", location, show_source)
+            })?,
         })
     }
 
@@ -514,6 +556,22 @@ impl Format {
             Self::Json | Self::Jsonc => None,
         }
     }
+}
+
+fn parse_diagnostic(
+    error: &impl std::fmt::Display,
+    format: &str,
+    location: Option<(usize, usize)>,
+    show_source: bool,
+) -> Error {
+    if show_source {
+        return input(error.to_string());
+    }
+    // Parser messages can contain a full source line or a value quoted in the error itself.
+    input(match location {
+        Some((line, column)) => format!("invalid {format} at line {line}, column {column}"),
+        None => format!("invalid {format}"),
+    })
 }
 
 fn load(path: &Path) -> Result<(Document, Value, Format)> {
@@ -531,9 +589,10 @@ pub fn check(paths: impl IntoIterator<Item = impl AsRef<Path>>) -> Result<String
     for path in paths {
         let path = path.as_ref();
         count += 1;
-        if let Err(error) =
-            crate::files::with_decoded_text(path, |text| Format::of(path).parse(text).map(|_| ()))
-        {
+        let checked = crate::files::with_decoded_text(path, |text| {
+            Format::of(path).parse_with_source(text, false).map(|_| ())
+        });
+        if let Err(error) = checked {
             errors.push(format!(
                 "{}: {}",
                 crate::files::display(path),

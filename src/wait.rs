@@ -147,11 +147,18 @@ fn tail_text(path: &std::path::Path, count: usize) -> io::Result<String> {
     let mut file = std::fs::File::open(path)?;
     let length = file.metadata()?.len();
     let offset = length.saturating_sub(TAIL_BYTES);
-    file.seek(SeekFrom::Start(offset))?;
+    file.seek(SeekFrom::Start(offset.saturating_sub(1)))?;
+    let starts_at_line = if offset == 0 {
+        true
+    } else {
+        let mut before = [0];
+        file.read_exact(&mut before)?;
+        before[0] == b'\n'
+    };
     let mut bytes = Vec::new();
     file.take(length - offset).read_to_end(&mut bytes)?;
     let tail = String::from_utf8_lossy(&bytes);
-    let tail = if offset > 0 {
+    let tail = if !starts_at_line {
         // The first record can start in the middle of a line.
         tail.split_once('\n').map_or(tail.as_ref(), |(_, rest)| {
             if rest.is_empty() {

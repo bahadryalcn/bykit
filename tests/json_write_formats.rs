@@ -69,6 +69,30 @@ fn check_reports_each_invalid_file_and_refuses_other_modes() {
     assert_eq!(sandbox.text("good.json"), "{}");
 }
 
+#[test]
+fn check_reports_locations_without_showing_malformed_source() {
+    let sandbox = Sandbox::new();
+    let value = "fixture_value_not_for_output";
+    sandbox.write(
+        "bad.toml",
+        &format!("# line one\nkey = \"{value}\" trailing\n"),
+    );
+    sandbox.write("bad.jsonc", &format!("{{\"key\": \"{value}\" trailing}}\n"));
+    let (code, text) = sandbox.json(&["--check", "bad.toml", "bad.jsonc"]);
+    assert_eq!(code, 1, "{text}");
+    assert!(
+        text.contains("bad.toml: invalid TOML at line 2, column "),
+        "{text}"
+    );
+    assert!(
+        text.contains("bad.jsonc: invalid JSONC at line 1, column "),
+        "{text}"
+    );
+    assert!(!text.contains(value), "{text}");
+    // A normal read still gives the established detailed syntax diagnostic.
+    assert!(sandbox.fails(&["bad.toml"]).contains(value));
+}
+
 impl Sandbox {
     fn new() -> Self {
         Self {
