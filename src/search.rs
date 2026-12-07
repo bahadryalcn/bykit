@@ -1483,6 +1483,14 @@ pub(crate) fn declaration_candidates(
 }
 
 pub fn search(query: &Query) -> Result<Body> {
+    search_view(query, false)
+}
+
+pub fn search_enclosing(query: &Query) -> Result<Body> {
+    search_view(query, true)
+}
+
+fn search_view(query: &Query, enclosing: bool) -> Result<Body> {
     let &Query {
         files,
         count,
@@ -1507,8 +1515,12 @@ pub fn search(query: &Query) -> Result<Body> {
         missing,
         skipped,
         timed_out,
-        clipped,
-    } = scan(query, |_| true, name_of)?;
+        mut clipped,
+    } = scan(
+        query,
+        |_| true,
+        |path| (name_of(path), enclosing.then(|| path.to_path_buf())),
+    )?;
     let found = if files {
         hits.len()
     } else {
@@ -1542,21 +1554,39 @@ pub fn search(query: &Query) -> Result<Body> {
     };
     let counted: Vec<_> = hits
         .iter()
-        .map(|hit| (hit.path.clone(), hit.matches))
+        .map(|hit| (hit.path.0.clone(), hit.matches))
         .collect();
     let mut text = Vec::new();
     let mut heads = BTreeSet::new();
+    let mut units = Vec::new();
     for hit in hits {
+        let (name, path) = hit.path;
         if count {
-            text.push(format!("{}: {}", hit.path, hit.matches));
-        } else {
-            if !files {
-                heads.insert(hit.path.clone());
+            text.push(format!("{name}: {}", hit.matches));
+            continue;
+        }
+        if !files {
+            heads.insert(name.clone());
+        }
+        if let Some(path) = path {
+            let shown =
+                crate::enclosing::show(&path, &name, hit.lines, query.before, query.after, chars);
+            text.push(name);
+            units.extend(shown.starts.into_iter().map(|at| at + text.len()));
+            text.extend(shown.lines);
+            if shown.context_only {
+                text.push("(declaration unavailable; showing matching lines and context)".into());
             }
-            text.push(hit.path);
+            clipped |= shown.clipped;
+        } else {
+            text.push(name);
             text.extend(hit.lines);
         }
     }
+    if !units.is_empty() {
+        units.push(text.len());
+    }
+    let mut prefix = 0;
     let summary = if files {
         plural(matched_files, "file")
     } else {
@@ -1584,6 +1614,7 @@ pub fn search(query: &Query) -> Result<Body> {
         if deadline.is_none() {
             // `--all` has no footer.
             text.insert(0, format!("({note})"));
+            prefix += 1;
         }
         partial.push(note);
     }
@@ -1592,12 +1623,14 @@ pub fn search(query: &Query) -> Result<Body> {
         let note = format!("{NOT_SEARCHED}{}", clip(&names.join(", ")));
         let place = crate::files::looked_in(&missing[0]);
         text.insert(0, format!("{note}{place}"));
+        prefix += 1;
         partial.push(note);
     }
     if matched_files == 0 && !partial.is_empty() && !strict {
         // With text of its own, the result keeps what `partial` says.
         text.push("no matches".into());
     }
+    units.iter_mut().for_each(|at| *at += prefix);
     let text = text.join("\n");
     let head = format!(
         "{summary}, {} with --all",
@@ -1610,6 +1643,7 @@ pub fn search(query: &Query) -> Result<Body> {
         partial: (!partial.is_empty()).then(|| partial.join(" · ")),
         index: (matched_files > 0).then(|| index_of(&counted, head, files, !files && !count)),
         heads,
+        units,
         ..Default::default()
     })
 }

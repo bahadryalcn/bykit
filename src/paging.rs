@@ -55,6 +55,8 @@ pub struct Body {
     /// Lines that start a group, such as each file's path in `find`: a page that starts
     /// inside a group repeats its first line, so every line on it has its file.
     pub heads: BTreeSet<String>,
+    /// Sorted starting line indexes of declaration blocks. Ordinary text leaves this empty.
+    pub units: Vec<usize>,
     /// Set for numbered lines of one file: see `FileLines`.
     pub file_lines: Option<FileLines>,
     /// More fields of the `--json` object, such as the changed places of `edit`.
@@ -108,6 +110,7 @@ fn clip(line: &str, cap: usize, json: bool) -> String {
 fn paginate(
     lines: &[&str],
     heads: &BTreeSet<String>,
+    units: &[usize],
     first: usize,
     cap: usize,
     json: bool,
@@ -121,12 +124,42 @@ fn paginate(
         let whole = clip(line, cap, json);
         let is_head = !heads.is_empty() && heads.contains(*line);
         // A group's first line goes to the next page with the line after it.
+        let leading = heads.contains(*line);
+        let start = at + usize::from(leading);
         let next = match lines.get(at + 1) {
             Some(next) if is_head && !heads.contains(*next) => sep + cost_str(next, json).min(cap),
             _ => 0,
         };
+        let next = units
+            .binary_search(&start)
+            .ok()
+            .filter(|_| start < lines.len())
+            .and_then(|index| {
+                let stop = units.get(index + 1).copied().unwrap_or(lines.len());
+                let group = lines[start..stop.min(lines.len())]
+                    .iter()
+                    .take_while(|line| !heads.contains(**line))
+                    .map(|line| cost_str(line, json) + sep)
+                    .sum::<usize>();
+                let heading = if leading { Some(*line) } else { head };
+                let heading = heading.map_or(0, |head| cost_str(head, json) + sep);
+                (group + heading <= cap).then(|| {
+                    if leading {
+                        group
+                    } else {
+                        group.saturating_sub(cost_str(&whole, json) + sep)
+                    }
+                })
+            })
+            .unwrap_or(next);
         let room = if pages.is_empty() { first } else { cap };
         if !current.is_empty() && used + sep + cost_str(&whole, json) + next > room {
+            if !units.is_empty()
+                && current.len() > 1
+                && current.last().is_some_and(|line| line == "--")
+            {
+                current.pop();
+            }
             pages.push(std::mem::take(&mut current));
             used = 0;
             // The page starts inside a group: its first line comes again, if both fit.
@@ -322,7 +355,7 @@ fn layout_at(body: &Body, budget: usize, json: bool, lines: &[&str]) -> Layout {
                 index: Vec::new(),
             };
         }
-        let mut pages = paginate(lines, &body.heads, cap, cap, json);
+        let mut pages = paginate(lines, &body.heads, &body.units, cap, cap, json);
         let mut index = Vec::new();
         // The index takes at most half of the first page; the rest starts the result.
         if let (Some(make), true) = (&body.index, pages.len() > 1) {
@@ -332,6 +365,7 @@ fn layout_at(body: &Body, budget: usize, json: bool, lines: &[&str]) -> Layout {
             pages = paginate(
                 lines,
                 &body.heads,
+                &body.units,
                 cap.saturating_sub(used).max(1),
                 cap,
                 json,

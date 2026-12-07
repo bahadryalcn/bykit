@@ -5,6 +5,7 @@ mod checks;
 mod config;
 mod data;
 mod data_toml;
+mod enclosing;
 mod data_yaml;
 mod deps;
 mod diff;
@@ -837,11 +838,13 @@ struct FindArgs {
         short = 'C',
         long,
         value_name = "N",
-        default_value_t = 0,
         value_parser = clap::value_parser!(u8).range(0..=20),
         conflicts_with_all = ["files", "count"]
     )]
-    context: u8,
+    context: Option<u8>,
+    /// Show each match in the declaration that encloses it
+    #[arg(short = 'W', long, visible_alias = "function-context", conflicts_with_all = ["files", "count"])]
+    enclosing: bool,
     /// Like --context, but only after each match
     #[arg(
         short = 'A',
@@ -1394,6 +1397,7 @@ fn run(
             count,
             chars,
             context,
+            enclosing,
             after_context,
             before_context,
             max,
@@ -1408,7 +1412,8 @@ fn run(
                 None => (pattern.as_deref().unwrap_or_default(), paths.clone()),
             };
             paths.extend(path_flag.iter().cloned());
-            search::search(&search::Query {
+            let context = context.unwrap_or(if *enclosing { enclosing::WINDOW } else { 0 });
+            let query = search::Query {
                 pattern,
                 paths: &paths,
                 globs: glob,
@@ -1418,12 +1423,17 @@ fn run(
                 files: *files,
                 count: *count,
                 chars: *chars,
-                before: usize::from(before_context.unwrap_or(*context)),
-                after: usize::from(after_context.unwrap_or(*context)),
+                before: usize::from(before_context.unwrap_or(context)),
+                after: usize::from(after_context.unwrap_or(context)),
                 strict: false,
                 deadline: (!cli.all).then(scan_deadline),
                 max: *max,
-            })
+            };
+            if *enclosing {
+                search::search_enclosing(&query)
+            } else {
+                search::search(&query)
+            }
         }
         Command::Symbol { name, paths, body } => {
             read::symbol(paths, name, *body, (!cli.all).then(scan_deadline))

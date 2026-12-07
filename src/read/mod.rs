@@ -1065,6 +1065,7 @@ fn outline_dir(dir: &Path, filter: Option<&Regex>) -> Result<Body> {
 }
 
 mod langs;
+mod blocks;
 mod many;
 mod outline;
 #[cfg(test)]
@@ -1072,6 +1073,9 @@ mod outline;
 mod outline_tests;
 mod scan;
 
+#[cfg(test)]
+pub(crate) use blocks::Block;
+pub(crate) use blocks::{enclosing_blocks, BlockAt};
 pub use many::{read_many, specs, RANGE_BUDGET};
 use outline::declarations;
 #[cfg(test)]
