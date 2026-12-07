@@ -139,6 +139,55 @@ struct Scan {
 /// Longest matched line shown in the ready message.
 const MATCH_SHOWN: usize = 200;
 
+/// Bound a tail even when the final line has no newline and keeps growing.
+const TAIL_BYTES: u64 = 64 * 1024;
+
+fn tail_text(path: &std::path::Path, count: usize) -> io::Result<String> {
+    use std::io::{Seek, SeekFrom};
+    let mut file = std::fs::File::open(path)?;
+    let length = file.metadata()?.len();
+    let offset = length.saturating_sub(TAIL_BYTES);
+    file.seek(SeekFrom::Start(offset))?;
+    let mut bytes = Vec::new();
+    file.take(length - offset).read_to_end(&mut bytes)?;
+    let tail = String::from_utf8_lossy(&bytes);
+    let tail = if offset > 0 {
+        // The first record can start in the middle of a line.
+        tail.split_once('\n').map_or(tail.as_ref(), |(_, rest)| {
+            if rest.is_empty() {
+                tail.as_ref()
+            } else {
+                rest
+            }
+        })
+    } else {
+        tail.as_ref()
+    };
+    let mut lines: Vec<_> = tail.lines().rev().take(count).collect();
+    lines.reverse();
+    let mut shown = Vec::new();
+    for line in lines {
+        let mut chars = line.chars();
+        let mut prefix: String = chars.by_ref().take(MATCH_SHOWN).collect();
+        if chars.next().is_some() {
+            prefix.push('…');
+        }
+        shown.push(prefix);
+    }
+    let label = path.to_string_lossy().replace('\\', "/");
+    let count = crate::search::plural(shown.len(), "line");
+    let note = if offset > 0 {
+        ", limited to final 64 KiB"
+    } else {
+        ""
+    };
+    Ok(if shown.is_empty() {
+        format!("tail: {label} ({count}{note})")
+    } else {
+        format!("tail: {label} (last {count}{note})\n{}", shown.join("\n"))
+    })
+}
+
 fn scan_for(
     path: &std::path::Path,
     regex: &regex::Regex,
@@ -521,10 +570,14 @@ pub fn run(
     log: Option<&std::path::Path>,
     contains: Option<&str>,
     pattern: Option<&str>,
+    tail: Option<usize>,
     timeout: f64,
 ) -> Result<String> {
     if !timeout.is_finite() || timeout <= 0.0 || timeout > 1e9 {
         return Err(input("--timeout must be positive seconds"));
+    }
+    if tail.is_some_and(|count| !(1..=100).contains(&count)) {
+        return Err(input("--tail must be between 1 and 100 lines"));
     }
     let mut parsed = targets
         .iter()
@@ -562,7 +615,7 @@ pub fn run(
             contains: text.to_owned(),
         });
     }
-    run_targets(parsed, timeout, system_resolve)
+    run_targets(parsed, timeout, system_resolve, tail)
 }
 
 #[cfg(test)]
@@ -574,10 +627,15 @@ fn run_with(targets: &[String], timeout: f64, resolve: Resolve) -> Result<String
         .iter()
         .map(|t| Target::parse(t))
         .collect::<Result<Vec<_>>>()?;
-    run_targets(parsed, timeout, resolve)
+    run_targets(parsed, timeout, resolve, None)
 }
 
-fn run_targets(parsed: Vec<Target>, timeout: f64, resolve: Resolve) -> Result<String> {
+fn run_targets(
+    parsed: Vec<Target>,
+    timeout: f64,
+    resolve: Resolve,
+    tail: Option<usize>,
+) -> Result<String> {
     if parsed.is_empty() {
         return Err(input(
             "wait needs at least one target: PORT, :PORT, http(s)://URL, pid:N, a file path, or --log FILE --contains TEXT",
@@ -595,22 +653,35 @@ fn run_targets(parsed: Vec<Target>, timeout: f64, resolve: Resolve) -> Result<St
     // Per target: Ok((elapsed, detail)) once ready, Err(last reason) until then.
     let mut state: Vec<std::result::Result<(Duration, Option<String>), String>> =
         vec![Err("not checked".into()); parsed.len()];
+    let mut evidence = vec![None; parsed.len()];
+    let collect_tail = |target: &Target| match (target, tail) {
+        (Target::Match { path, .. }, Some(count)) => Some(
+            tail_text(path, count)
+                .unwrap_or_else(|error| format!("tail: {} ({})", target.label(), short(&error))),
+        ),
+        _ => None,
+    };
     loop {
         let round = Instant::now();
-        for ((target, lookup), slot) in parsed.iter().zip(&mut lookups).zip(&mut state) {
+        for (index, ((target, lookup), slot)) in
+            parsed.iter().zip(&mut lookups).zip(&mut state).enumerate()
+        {
             if slot.is_ok() {
                 continue;
             }
             *slot = target
                 .check(lookup, start, deadline)
                 .map(|detail| (start.elapsed(), detail));
+            if slot.is_ok() {
+                evidence[index] = collect_tail(target);
+            }
         }
         if state.iter().all(|s| s.is_ok()) {
             break;
         }
         let now = Instant::now();
         if now >= deadline {
-            let lines: Vec<String> = parsed
+            let mut lines: Vec<String> = parsed
                 .iter()
                 .zip(&state)
                 .filter_map(|(target, slot)| {
@@ -619,6 +690,12 @@ fn run_targets(parsed: Vec<Target>, timeout: f64, resolve: Resolve) -> Result<St
                     })
                 })
                 .collect();
+            lines.extend(
+                parsed
+                    .iter()
+                    .zip(evidence)
+                    .filter_map(|(target, captured)| captured.or_else(|| collect_tail(target))),
+            );
             return Err(failed(lines.join("\n")));
         }
         // A round that took longer than the pause is followed by the next one at once.
@@ -628,15 +705,20 @@ fn run_targets(parsed: Vec<Target>, timeout: f64, resolve: Resolve) -> Result<St
     Ok(parsed
         .iter()
         .zip(state)
-        .map(|(target, slot)| {
+        .zip(evidence)
+        .map(|((target, slot), evidence)| {
             let (after, detail) = slot.expect("all ready");
-            match detail {
+            let ready = match detail {
                 Some(status) => format!(
                     "ready: {} ({status}) after {}",
                     target.label(),
                     seconds(after)
                 ),
                 None => format!("ready: {} after {}", target.label(), seconds(after)),
+            };
+            match evidence {
+                Some(evidence) => format!("{ready}\n{evidence}"),
+                None => ready,
             }
         })
         .collect::<Vec<_>>()

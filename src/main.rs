@@ -300,6 +300,9 @@ enum Command {
         /// File targets are ready once they hold a line matching REGEX (shown when ready)
         #[arg(long = "match", value_name = "REGEX")]
         pattern: Option<String>,
+        /// Show the last 1 to 100 log lines on a match or timeout
+        #[arg(long, value_name = "N", requires = "pattern")]
+        tail: Option<usize>,
         /// Seconds before giving up
         #[arg(long, default_value_t = 30.0, allow_negative_numbers = true)]
         timeout: f64,
@@ -541,6 +544,9 @@ directories down. Dense directories show counts instead of file names.
         /// Directory levels to expand
         #[arg(long, value_name = "N", default_value_t = 3)]
         depth: usize,
+        /// List file sizes in bytes, folding directories beyond --depth
+        #[arg(long)]
+        sizes: bool,
     },
     /// Summarize local invocation statistics
     Stats {
@@ -591,8 +597,14 @@ struct HistoryArgs {
 struct JsonArgs {
     /// JSON, JSONC, YAML or TOML file
     file: PathBuf,
-    /// Path such as a.b[0].c, or a root key as it is
+    /// Path such as a.b[0].c, a literal root key, or the second file with --check
     query: Option<String>,
+    /// Additional files to validate with --check
+    #[arg(value_name = "FILE", requires = "check")]
+    check_files: Vec<PathBuf>,
+    /// Validate one or more files without printing their values
+    #[arg(long, conflicts_with_all = ["keys", "set", "delete", "missing_in", "unused_in", "has", "set_each", "expect", "expect_each"])]
+    check: bool,
     /// List the keys of the object, or the indices of the array
     #[arg(long)]
     keys: bool,
@@ -1077,6 +1089,18 @@ fn run(
             }
             diff::run(paths, file.as_deref(), *staged, base.as_deref())
         }
+        Command::Json(JsonArgs {
+            file,
+            query,
+            check_files,
+            check: true,
+            ..
+        }) => data::check(
+            std::iter::once(file.as_path())
+                .chain(query.as_deref().map(std::path::Path::new))
+                .chain(check_files.iter().map(PathBuf::as_path)),
+        )
+        .map(Body::text),
         Command::Json(JsonArgs { file, has, .. }) if !has.is_empty() => {
             data::has(file, has).map(Body::text)
         }
@@ -1226,12 +1250,14 @@ fn run(
             log,
             contains,
             pattern,
+            tail,
             timeout,
         } => wait::run(
             targets,
             log.as_deref(),
             contains.as_deref(),
             pattern.as_deref(),
+            *tail,
             *timeout,
         )
         .map(Body::text),
@@ -1562,7 +1588,7 @@ fn run(
                 ..Body::text(text)
             })
         }
-        Command::Map { dir, depth } => map::map(dir, *depth),
+        Command::Map { dir, depth, sizes } => map::map(dir, *depth, *sizes),
         Command::Stats { since } => stats::summary(since.as_deref(), cli.json).map(Body::text),
     }
 }

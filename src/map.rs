@@ -30,7 +30,7 @@ const SHOW_TYPES: usize = 8;
 /// Larger manifests are not parsed.
 const MAX_MANIFEST_BYTES: u64 = 1 << 20;
 
-pub fn map(dir: &Path, depth: usize) -> Result<Body> {
+pub fn map(dir: &Path, depth: usize, sizes: bool) -> Result<Body> {
     let name = match display(dir) {
         name if name.is_empty() => ".".to_owned(),
         name => name,
@@ -58,7 +58,11 @@ pub fn map(dir: &Path, depth: usize) -> Result<Body> {
                 .unwrap_or(path)
         })
         .collect();
-    let mut text = summary(&name, dir, &files, depth);
+    let mut text = if sizes {
+        inventory(&name, dir, &files, depth)
+    } else {
+        summary(&name, dir, &files, depth)
+    };
     if let Some(note) = skipped.note() {
         text.push_str(&note);
         text.push('\n');
@@ -68,6 +72,28 @@ pub fn map(dir: &Path, depth: usize) -> Result<Body> {
         summary: Some(count(files.len(), "file")),
         ..Default::default()
     })
+}
+
+/// Show file sizes from metadata, leaving deep paths folded into directory counts.
+fn inventory(name: &str, root: &Path, files: &[PathBuf], depth: usize) -> String {
+    let mut out = format!("map: {name} · {} (bytes)\n", count(files.len(), "file"));
+    let mut folded = BTreeMap::new();
+    for path in files {
+        if within(path, depth) {
+            let shown = slash(path);
+            match root.join(path).metadata() {
+                Ok(file) => out.push_str(&format!("{shown}\t{} B\n", file.len())),
+                Err(_) => out.push_str(&format!("{shown}\tsize unavailable\n")),
+            }
+        } else {
+            let parent: PathBuf = path.components().take(depth.saturating_add(1)).collect();
+            *folded.entry(parent).or_insert(0) += 1;
+        }
+    }
+    for (dir, total) in folded {
+        out.push_str(&format!("{}/\t{}\n", slash(&dir), count(total, "file")));
+    }
+    out
 }
 
 /// The whole overview for `files`, relative to `root`.
@@ -127,7 +153,7 @@ fn summary(name: &str, root: &Path, files: &[PathBuf], depth: usize) -> String {
 
 /// Whether a file lies at most `depth` directories below the root.
 fn within(path: &Path, depth: usize) -> bool {
-    path.components().count() <= depth + 1
+    path.components().count().saturating_sub(1) <= depth
 }
 
 /// `1 file`, `2 files`

@@ -70,6 +70,67 @@ fn listening_port_is_ready_quickly() {
 }
 
 #[test]
+fn wait_match_tail_keeps_the_readiness_line_and_recent_context() {
+    let sandbox = Sandbox::new();
+    std::fs::write(
+        sandbox.root.path().join("server.log"),
+        "booting\r\nready\r\nrequest one\r\nrequest two",
+    )
+    .unwrap();
+    let (output, _) = sandbox.run(&["server.log", "--match", "^ready$", "--tail", "2"]);
+    let out = text(&output);
+    assert!(output.status.success(), "{out}");
+    assert!(
+        out.starts_with("ready: server.log (line 2: ready)"),
+        "{out}"
+    );
+    assert!(
+        out.contains("tail: server.log (last 2 lines)\nrequest one\nrequest two"),
+        "{out}"
+    );
+    assert!(!out.contains("booting"), "{out}");
+}
+
+#[test]
+fn wait_match_timeout_shows_a_bounded_tail() {
+    let sandbox = Sandbox::new();
+    std::fs::write(
+        sandbox.root.path().join("server.log"),
+        format!("{}\nrecent log line", "old log line\n".repeat(6_000)),
+    )
+    .unwrap();
+    let (output, _) = sandbox.run(&[
+        "server.log",
+        "--match",
+        "^ready$",
+        "--tail",
+        "1",
+        "--timeout",
+        "0.1",
+    ]);
+    let out = text(&output);
+    assert_eq!(output.status.code(), Some(1), "{out}");
+    assert!(out.contains("no matching line yet"), "{out}");
+    assert!(
+        out.contains("tail: server.log (last 1 line, limited to final 64 KiB)\nrecent log line"),
+        "{out}"
+    );
+    assert!(!out.contains("old log line"), "{out}");
+    for (args, expected) in [
+        (&["server.log", "--tail", "2"][..], "--match"),
+        (
+            &["server.log", "--match", "ready", "--tail", "0"][..],
+            "between 1 and 100",
+        ),
+    ] {
+        let (output, _) = sandbox.run(args);
+        let out = text(&output);
+        assert_eq!(output.status.code(), Some(2), "{out}");
+        assert!(out.contains(expected), "{out}");
+    }
+}
+
+#[test]
 fn http_target_reports_status() {
     let s = Sandbox::new();
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();

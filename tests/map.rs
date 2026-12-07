@@ -101,6 +101,24 @@ fn summarizes_types_manifests_entrypoints_and_tree() {
 }
 
 #[test]
+fn map_sizes_lists_visible_bytes_and_folds_deeper_files() {
+    let sandbox = Sandbox::new();
+    sandbox.write("root.txt", "abc\n");
+    sandbox.write("src/visible.txt", "de");
+    sandbox.write("src/nested/deep.txt", "deep");
+    sandbox.write(".gitignore", "*.log\n");
+    sandbox.write("ignored.log", "ignored");
+    let (code, text) = sandbox.run(&["map", "--sizes", "--depth", "1"]);
+    assert_eq!(code, 0, "{text}");
+    assert!(text.contains("root.txt\t4 B\n"), "{text}");
+    assert!(text.contains("src/visible.txt\t2 B\n"), "{text}");
+    assert!(text.contains("src/nested/\t1 file\n"), "{text}");
+    assert!(!text.contains("deep.txt"), "{text}");
+    assert!(text.contains("map: . · 4 files (bytes)"), "{text}");
+    assert!(!text.contains("ignored.log\t"), "{text}");
+}
+
+#[test]
 fn depth_folds_deeper_directories() {
     let s = Sandbox::new();
     s.project();

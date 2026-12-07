@@ -19,6 +19,56 @@ struct Sandbox {
     home: TempDir,
 }
 
+#[test]
+fn check_validates_mixed_formats_without_printing_or_rewriting_values() {
+    let sandbox = Sandbox::new();
+    for (file, text) in [
+        ("a.json", "{\"key\": \"value\"}\r\n"),
+        ("b.jsonc", "{\"key\": true, /* comment */ }"),
+        ("c.yaml", "key: value\n"),
+        ("d.toml", "key = \"value\"\n"),
+    ] {
+        sandbox.write(file, text);
+    }
+    assert_eq!(
+        sandbox.ok(&["a.json", "b.jsonc", "--check", "c.yaml", "d.toml"]),
+        "checked 4 files\n"
+    );
+    assert_eq!(sandbox.text("a.json"), "{\"key\": \"value\"}\r\n");
+    let (code, text) = sandbox.json(&["a.json", "key"]);
+    assert_eq!((code, text.as_str()), (0, "\"value\"\n"));
+}
+
+#[test]
+fn check_reports_each_invalid_file_and_refuses_other_modes() {
+    let sandbox = Sandbox::new();
+    sandbox.write("good.json", "{}");
+    sandbox.write("bad.json", "{");
+    sandbox.write("bad.toml", "unclosed = [");
+    let (code, text) = sandbox.json(&[
+        "--check",
+        "good.json",
+        "bad.json",
+        "bad.toml",
+        "missing.yaml",
+    ]);
+    assert_eq!(code, 1, "{text}");
+    assert!(
+        text.contains("checked 4 files: 3 invalid or unreadable"),
+        "{text}"
+    );
+    for file in ["bad.json:", "bad.toml:", "missing.yaml:"] {
+        assert!(text.contains(file), "{text}");
+    }
+    assert!(sandbox
+        .fails(&["good.json", "--check", "--set", "x=1"])
+        .contains("--check"));
+    assert!(sandbox
+        .fails(&["good.json", "bad.json", "bad.toml"])
+        .contains("--check"));
+    assert_eq!(sandbox.text("good.json"), "{}");
+}
+
 impl Sandbox {
     fn new() -> Self {
         Self {

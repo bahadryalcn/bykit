@@ -523,6 +523,36 @@ fn load(path: &Path) -> Result<(Document, Value, Format)> {
     Ok((document, value, format))
 }
 
+/// Validate the supplied data files with the same parsers as normal reads.
+/// Keep a single document in memory and report every invalid file together.
+pub fn check(paths: impl IntoIterator<Item = impl AsRef<Path>>) -> Result<String> {
+    let mut count = 0;
+    let mut errors = Vec::new();
+    for path in paths {
+        let path = path.as_ref();
+        count += 1;
+        if let Err(error) =
+            crate::files::with_decoded_text(path, |text| Format::of(path).parse(text).map(|_| ()))
+        {
+            errors.push(format!(
+                "{}: {}",
+                crate::files::display(path),
+                error.message
+            ));
+        }
+    }
+    if errors.is_empty() {
+        Ok(format!("checked {}", plural(count, "file")))
+    } else {
+        Err(crate::failed(format!(
+            "checked {}: {} invalid or unreadable\n{}",
+            plural(count, "file"),
+            errors.len(),
+            errors.join("\n")
+        )))
+    }
+}
+
 /// The file to write: behind a link, the file it leads to, so that the link stays.
 fn target(path: &Path) -> PathBuf {
     fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
