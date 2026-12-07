@@ -1225,12 +1225,7 @@ fn set_each_mixes_formats_and_writes_all_or_nothing() {
         assert!(error.trim_end().ends_with("; nothing written"), "{error}");
     }
     let output = s.ok(&[".", "--set-each", &plan.to_string()]);
-    assert!(
-        output.starts_with(
-            "updated 5 files: 3 added, 5 replaced\n  a.json [\"k.x\"]: \"old\" -> \"yeni\"\n"
-        ),
-        "{output}"
-    );
+    assert_eq!(output, "updated 5 files: 3 added, 5 replaced\n");
     assert_eq!(output.lines().count(), 9, "{output}");
     let expected = [
         "{\n  \"k.x\": \"yeni\",\n  \"m\": 1\n}\n",

@@ -1338,7 +1338,6 @@ pub fn set_each(
     }
     let (mut documents, mut totals) = (BTreeMap::new(), [0usize; 3]);
     let (mut checked, mut misses) = (0, Vec::new());
-    let mut lines = Vec::new();
     let count = files.len();
     for (name, entries) in files {
         let Value::Object(entries) = entries else {
@@ -1361,8 +1360,7 @@ pub fn set_each(
         for (path, _) in &mutations {
             totals[usize::from(get(&value, path).is_ok())] += 1;
         }
-        let (_, write, changes) = apply(&mut document, &mut value, &mutations, format, &name)?;
-        lines.extend(changes.into_iter().map(|line| format!("{name} {line}")));
+        let (_, write, _) = apply(&mut document, &mut value, &mutations, format, &name)?;
         if write {
             documents.insert(target(&path), document);
         }
@@ -1401,9 +1399,8 @@ pub fn set_each(
         }
     }
     Ok(format!(
-        "updated {count} file{}: {changes}{}",
-        if count == 1 { "" } else { "s" },
-        change_lines(&lines, "bykit json FILE KEY")
+        "updated {count} file{}: {changes}",
+        if count == 1 { "" } else { "s" }
     ))
 }
 
