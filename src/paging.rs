@@ -13,10 +13,27 @@ pub struct Opts {
     pub slack: usize,
 }
 
-/// First page of a long file: its footer is fixed, `pages` is the whole-file page count.
+/// First page of a long file: an outline and its first lines. The footer reads
+/// `outline + lines 1-K of N · full text: --page 1 (P pages)`, K the last line it shows.
 pub struct Overview {
-    pub footer: String,
+    /// The page count of the whole file, numbered.
     pub pages: usize,
+    /// The file's line count.
+    pub lines: usize,
+    /// Added at the end of the footer, such as how many lines were clipped.
+    pub note: Option<String>,
+}
+
+/// The line above the file's own lines in an overview.
+pub const OVERVIEW_LINES: &str = "First lines (";
+
+/// A view of numbered file lines (`N: text`): every page, also a single one, ends with
+/// `lines A-B of N`, the first and last line it shows and the file's line count.
+#[derive(Clone)]
+pub struct FileLines {
+    pub total: usize,
+    /// Added to that line, such as how many lines were clipped.
+    pub note: Option<String>,
 }
 
 /// A command result before paging.
@@ -38,6 +55,8 @@ pub struct Body {
     /// Lines that start a group, such as each file's path in `find`: a page that starts
     /// inside a group repeats its first line, so every line on it has its file.
     pub heads: BTreeSet<String>,
+    /// Set for numbered lines of one file: see `FileLines`.
+    pub file_lines: Option<FileLines>,
 }
 
 impl Body {
@@ -181,11 +200,38 @@ fn lead(body: &Body) -> Option<&str> {
     body.summary.as_deref().filter(|_| body.summary_first)
 }
 
-fn footer(page: usize, pages: usize, body: &Body) -> String {
+/// The first and last line number of numbered lines (`N: text`).
+fn span(lines: &[String]) -> Option<(usize, usize)> {
+    let number = |line: &String| {
+        let (digits, _) = line.split_once(": ")?;
+        digits.parse::<usize>().ok()
+    };
+    let first = lines.iter().find_map(number)?;
+    let last = lines.iter().rev().find_map(number)?;
+    Some((first, last))
+}
+
+/// `lines A-B of N`, with the note of `FileLines`.
+fn lines_line(file: &FileLines, span: Option<(usize, usize)>) -> String {
+    let mut line = match span {
+        Some((first, last)) => format!("lines {first}-{last} of {}", file.total),
+        None => format!("0 lines of {}", file.total),
+    };
+    if let Some(note) = &file.note {
+        line.push_str(" · ");
+        line.push_str(note);
+    }
+    line
+}
+
+fn footer(page: usize, pages: usize, body: &Body, shown: Option<(usize, usize)>) -> String {
     let lower = if body.partial.is_some() { "≥" } else { "" };
     let mut parts = vec![format!("page {page}/{lower}{pages}")];
     if !body.summary_first {
         parts.extend(body.summary.clone());
+    }
+    if let Some(file) = &body.file_lines {
+        parts.push(lines_line(file, shown));
     }
     parts.extend(body.partial.clone());
     if page < pages {
@@ -238,7 +284,12 @@ fn layout_at(body: &Body, budget: usize, json: bool, lines: &[&str]) -> Layout {
     } else {
         0
     } + lead(body).map_or(0, |line| cost_str(line, json) + sep);
-    if body.partial.is_none() && body.overview.is_none() && frame + total_cost < budget {
+    // The widest `lines A-B of N` line, below a single page.
+    let file_line = body.file_lines.as_ref().map_or(0, |file| {
+        cost_str(&lines_line(file, Some((file.total, file.total))), json) + sep
+    });
+    if body.partial.is_none() && body.overview.is_none() && frame + file_line + total_cost < budget
+    {
         return Layout {
             pages: vec![lines.iter().map(|l| (*l).to_owned()).collect()],
             single: true,
@@ -246,8 +297,14 @@ fn layout_at(body: &Body, budget: usize, json: bool, lines: &[&str]) -> Layout {
         };
     }
     let footer_cost = |pages: usize| match &body.overview {
-        Some(overview) => cost_str(&overview.footer, json) + sep,
-        None => cost_str(&footer(pages, pages + 1, body), json) + sep,
+        Some(overview) => cost_str(&overview_footer(overview, usize::MAX), json) + sep,
+        None => {
+            let widest = body
+                .file_lines
+                .as_ref()
+                .map(|file| (file.total, file.total));
+            cost_str(&footer(pages, pages + 1, body, widest), json) + sep
+        }
     };
     // The footer grows with the page count's digits, which depends on the page size.
     let mut reserve = footer_cost(1);
@@ -287,8 +344,32 @@ fn layout_at(body: &Body, budget: usize, json: bool, lines: &[&str]) -> Layout {
     }
 }
 
-pub fn page_count(text: &str, opts: &Opts) -> usize {
-    let body = Body::text(text);
+/// The footer of an overview, when it shows the file up to line `last`.
+fn overview_footer(overview: &Overview, last: usize) -> String {
+    let pages = overview.pages;
+    let range = if last == 0 {
+        "first lines".into()
+    } else {
+        format!("lines 1-{} of {}", last.min(overview.lines), overview.lines)
+    };
+    let mut footer = format!(
+        "outline + {range} · full text: --page 1 ({pages} page{})",
+        if pages == 1 { "" } else { "s" }
+    );
+    if let Some(note) = &overview.note {
+        footer.push_str(" · ");
+        footer.push_str(note);
+    }
+    footer
+}
+
+/// The pages of numbered file lines (`FileLines` of `total` lines) at `opts`.
+pub fn page_count(text: &str, total: usize, opts: &Opts) -> usize {
+    let body = Body {
+        text: text.to_owned(),
+        file_lines: Some(FileLines { total, note: None }),
+        ..Default::default()
+    };
     layout(&body, opts, &lines_of(&body)).pages.len()
 }
 
@@ -347,7 +428,17 @@ pub fn render(body: &Body, opts: &Opts) -> std::result::Result<Rendered, String>
     } = layout(body, opts, &lines);
     if let Some(overview) = &body.overview {
         let saved = total_raw.saturating_sub(raw(&pages[0]));
-        let value = format!("{}\n{}", pages[0].join("\n"), overview.footer);
+        // Only the file's lines count, not the outline above them.
+        let first = pages[0]
+            .iter()
+            .position(|line| line.starts_with(OVERVIEW_LINES))
+            .map_or(pages[0].len(), |at| at + 1);
+        let last = span(&pages[0][first..]).map_or(0, |(_, last)| last);
+        let value = format!(
+            "{}\n{}",
+            pages[0].join("\n"),
+            overview_footer(overview, last)
+        );
         let value = encode(&value, json!(1), overview.pages, body, saved, opts.json);
         return Ok(finish(value, saved));
     }
@@ -372,9 +463,13 @@ pub fn render(body: &Body, opts: &Opts) -> std::result::Result<Rendered, String>
             format!("{line}\n{value}")
         };
     }
+    let shown_span = span(&pages[page - 1]);
     if !single {
         value.push('\n');
-        value.push_str(&footer(page, pages.len(), body));
+        value.push_str(&footer(page, pages.len(), body, shown_span));
+    } else if let Some(file) = body.file_lines.as_ref().filter(|file| file.note.is_some()) {
+        value.push('\n');
+        value.push_str(&lines_line(file, shown_span));
     }
     let value = encode(&value, json!(page), pages.len(), body, saved, opts.json);
     Ok(finish(value, saved))

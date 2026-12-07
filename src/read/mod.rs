@@ -1,7 +1,7 @@
 use crate::{
     files::{load_text, with_decoded_text, Document},
     input,
-    paging::{self, Body, Opts, Overview},
+    paging::{self, Body, FileLines, Opts, Overview},
     process,
     search::plural,
     Result,
@@ -276,7 +276,15 @@ fn line_range(range: &str) -> Result<(usize, usize)> {
     Ok((start, end))
 }
 
-fn read_range(path: &Path, range: &str, tag: bool, snapshot: Option<&Document>) -> Result<String> {
+/// Each range `(A, B)` (1-based, inclusive) of a file, numbered, and the file's line count.
+/// A range is cut at the end of the file; one that starts after it is empty. With `tag`, each
+/// range starts with `tag: HEX` and must exist in full.
+fn read_ranges(
+    path: &Path,
+    ranges: &[(usize, usize)],
+    tag: bool,
+    snapshot: Option<&Document>,
+) -> Result<(Vec<String>, usize)> {
     if tag {
         let loaded;
         let doc = match snapshot {
@@ -286,33 +294,44 @@ fn read_range(path: &Path, range: &str, tag: bool, snapshot: Option<&Document>) 
                 &loaded
             }
         };
-        let (start, end) = line_range(range)?;
-        let value = crate::files::line_tag(doc, start, end).ok_or_else(|| {
-            input(format!(
-                "lines {start}:{end} outside the file's {}",
-                plural(doc.text.lines().count(), "line")
-            ))
-        })?;
-        let output = numbered(doc.text.lines().take(end).skip(start - 1), start - 1);
-        return Ok(format!("tag: {value}\n{output}"));
+        let total = doc.text.lines().count();
+        let mut parts = Vec::new();
+        for &(start, end) in ranges {
+            let value = crate::files::line_tag(doc, start, end).ok_or_else(|| {
+                input(format!(
+                    "lines {start}:{end} outside the file's {}",
+                    plural(total, "line")
+                ))
+            })?;
+            let output = numbered(doc.text.lines().take(end).skip(start - 1), start - 1);
+            parts.push(format!("tag: {value}\n{output}"));
+        }
+        return Ok((parts, total));
     }
     let select = |text: &str, normalized: bool| {
-        let (start, end) = line_range(range)?;
-        let lines = text.split_inclusive('\n').take(end).skip(start - 1);
-        let lines = lines.map(|raw| {
-            let Some(line) = raw.strip_suffix('\n') else {
-                return raw;
-            };
-            // Normalizing CRLF removes the first CR. str::lines removes a
-            // remaining CR just before the same LF, as for a raw CRCRLF.
-            let line = line.strip_suffix('\r').unwrap_or(line);
-            if normalized {
-                line
-            } else {
-                line.strip_suffix('\r').unwrap_or(line)
-            }
-        });
-        Ok(numbered(lines, start - 1))
+        let lines: Vec<&str> = text
+            .split_inclusive('\n')
+            .map(|raw| {
+                let Some(line) = raw.strip_suffix('\n') else {
+                    return raw;
+                };
+                // Normalizing CRLF removes the first CR. str::lines removes a
+                // remaining CR just before the same LF, as for a raw CRCRLF.
+                let line = line.strip_suffix('\r').unwrap_or(line);
+                if normalized {
+                    line
+                } else {
+                    line.strip_suffix('\r').unwrap_or(line)
+                }
+            })
+            .collect();
+        let parts = ranges
+            .iter()
+            .map(|&(start, end)| {
+                numbered(lines.iter().copied().take(end).skip(start - 1), start - 1)
+            })
+            .collect();
+        Ok((parts, lines.len()))
     };
     match snapshot {
         Some(doc) => select(&doc.text, true),
@@ -320,7 +339,105 @@ fn read_range(path: &Path, range: &str, tag: bool, snapshot: Option<&Document>) 
     }
 }
 
+/// One line range as a page of numbered lines that ends with `lines A-B of N`.
+fn read_range(path: &Path, range: &str, tag: bool, snapshot: Option<&Document>) -> Result<Body> {
+    let (start, end) = line_range(range)?;
+    let (mut parts, total) = read_ranges(path, &[(start, end)], tag, snapshot)?;
+    if total == 0 {
+        return Ok(Body::text("0 lines"));
+    }
+    if start > total {
+        return Ok(Body::text(past_end(start, end, total)));
+    }
+    Ok(Body {
+        text: parts.remove(0),
+        file_lines: Some(FileLines { total, note: None }),
+        ..Default::default()
+    })
+}
+
+/// What a range that starts after the last line shows.
+fn past_end(start: usize, end: usize, total: usize) -> String {
+    format!(
+        "0 lines: {start}-{end} is past the end (the file has {})",
+        plural(total, "line")
+    )
+}
+
 const AROUND_MATCHES: usize = 5;
+
+/// Characters on each side of an `--around` match, without `--chars`.
+pub const AROUND_CHARS: usize = 300;
+
+/// Longest line `read` shows without `--chars`. Lines this long are data, minified code or
+/// SVG paths: in a large repository 48 of 2.9 million lines, holding 93 % of the characters
+/// a limit of 1,000 would cut (36 of them in `.svg` files).
+pub const LINE_CHARS: usize = 2000;
+
+/// `line` cut to `max` characters, marked with how many were cut, or `None` when it fits.
+fn clip_line(line: &str, max: usize) -> Option<String> {
+    let (cut, _) = line.char_indices().nth(max)?;
+    let rest = line[cut..].chars().count();
+    Some(format!("{}… (+{rest} chars)", &line[..cut]))
+}
+
+/// Lines longer than `chars` (default `LINE_CHARS`; 0 never) cut, with a note that says how
+/// many were cut and how to see them whole. `exact` (`--all`, `--tag`) keeps lines whole
+/// unless `--chars` is given.
+pub fn clip_body(mut body: Body, chars: Option<usize>, exact: bool, opts: &Opts) -> Body {
+    let max = match chars {
+        Some(0) => return body,
+        Some(max) => max,
+        None if exact => return body,
+        None => LINE_CHARS,
+    };
+    let mut clipped = 0;
+    let mut longest = 0;
+    let lines: Vec<String> = body
+        .text
+        .split('\n')
+        .map(|line| match clip_line(line, max) {
+            Some(cut) => {
+                clipped += 1;
+                longest = longest.max(line.len());
+                cut
+            }
+            None => line.to_owned(),
+        })
+        .collect();
+    if clipped == 0 {
+        return body;
+    }
+    body.text = lines.join("\n");
+    // A line longer than a page is cut by the page all the same: show the text around a match.
+    let around = if longest > RANGE_BUDGET {
+        ", or text around a match: --around TEXT"
+    } else {
+        ""
+    };
+    let note = format!(
+        "{} clipped at {max} chars; whole lines: --chars 0{around}",
+        plural(clipped, "line")
+    );
+    if let Some(file) = &mut body.file_lines {
+        file.note = Some(match file.note.take() {
+            Some(before) => format!("{before} · {note}"),
+            None => note,
+        });
+    } else if let Some(overview) = &mut body.overview {
+        overview.note = Some(note);
+        // The pages of `--page N` hold the clipped lines too.
+        let whole = body
+            .text
+            .split_once(&format!("\n{}", paging::OVERVIEW_LINES))
+            .and_then(|(_, rest)| rest.split_once('\n'))
+            .map_or("", |(_, whole)| whole);
+        overview.pages = paging::page_count(whole, overview.lines, opts);
+    } else {
+        body.text = format!("{}\n{note}", body.text);
+    }
+    body
+}
 
 /// The text around each occurrence of `needle`: for minified files, where one line holds
 /// the whole program and line ranges are useless.
@@ -468,7 +585,19 @@ pub fn read(
     }
     let snapshot = rev.map(|rev| at_revision(path, rev)).transpose()?;
     if let Some(range) = range {
-        return read_range(path, range, tag, snapshot.as_ref()).map(Body::text);
+        let mut body = read_range(path, range, tag, snapshot.as_ref())?;
+        let (_, end) = line_range(range)?;
+        let extension = source_extension(path);
+        if let Some(file) = body.file_lines.as_mut().filter(|file| end < file.total) {
+            if outlined(&extension) {
+                let text = match &snapshot {
+                    Some(doc) => Cow::Borrowed(doc.text.as_str()),
+                    None => Cow::Owned(load_text(path)?),
+                };
+                file.note = goes_on(&text, &extension, end);
+            }
+        }
+        return Ok(body);
     }
     let text = match snapshot {
         Some(doc) => doc.text,
@@ -486,7 +615,14 @@ pub fn read(
         }
         // An explicit --page reads the whole file, numbered, page by page.
         if opts.page.is_some() {
-            return Ok(Body::text(numbered(text.lines(), 0)));
+            return Ok(Body {
+                text: numbered(text.lines(), 0),
+                file_lines: Some(FileLines {
+                    total: text.lines().count(),
+                    note: None,
+                }),
+                ..Default::default()
+            });
         }
         if text.len() <= opts.budget || text.chars().nth(opts.budget).is_none() {
             return Ok(Body::text(text));
@@ -543,10 +679,14 @@ pub fn read(
             return Err(input(message));
         }
         let (first, end) = block(&lines, &places, &declarations, hits[0].0, extension);
-        return Ok(Body::text(numbered(
-            lines.iter().copied().take(end).skip(first),
-            first,
-        )));
+        return Ok(Body {
+            text: numbered(lines.iter().copied().take(end).skip(first), first),
+            file_lines: Some(FileLines {
+                total: lines.len(),
+                note: None,
+            }),
+            ..Default::default()
+        });
     }
     if let Some(line) = at {
         if lines.is_empty() {
@@ -569,10 +709,14 @@ pub fn read(
                     crate::files::display(path)
                 ))
             })?;
-        return Ok(Body::text(numbered(
-            lines.iter().copied().take(end).skip(first),
-            first,
-        )));
+        return Ok(Body {
+            text: numbered(lines.iter().copied().take(end).skip(first), first),
+            file_lines: Some(FileLines {
+                total: lines.len(),
+                note: None,
+            }),
+            ..Default::default()
+        });
     }
     let listing = declarations
         .iter()
@@ -616,20 +760,40 @@ pub fn read(
         Some(note) => format!("{note}\n{outline_text}"),
         None => outline_text,
     };
-    let pages = paging::page_count(&whole, opts);
+    let pages = paging::page_count(&whole, lines.len(), opts);
     Ok(Body {
         text: format!(
             "Outline:\n{outline_text}{outline_hint}\nFirst lines (use --lines A:B or --symbol NAME):\n{whole}"
         ),
         overview: Some(Overview {
-            footer: format!(
-                "outline + first lines · {pages} {} · full text: --page 1",
-                if pages == 1 { "page" } else { "pages" }
-            ),
             pages,
+            lines: lines.len(),
+            note: None,
         }),
         ..Default::default()
     })
+}
+
+/// When 1-based line `last`, the end of a range, lies inside a declaration that goes on
+/// below it: `NAME continues to line N`, so the next read can take the rest at once.
+fn goes_on(text: &str, extension: &str, last: usize) -> Option<String> {
+    let lines: Vec<_> = text.lines().collect();
+    let places = places(&lines, extension);
+    let declarations = declarations(&lines, &places, extension);
+    let mut best: Option<(usize, usize)> = None;
+    for (index, _) in declarations.iter().enumerate() {
+        let (first, end) = block(&lines, &places, &declarations, index, extension);
+        let inside = first < last && last < end;
+        if inside && best.is_none_or(|(_, best_end)| end - first < best_end) {
+            best = Some((index, end - first));
+        }
+    }
+    let (index, _) = best?;
+    let (_, end) = block(&lines, &places, &declarations, index, extension);
+    Some(format!(
+        "{} continues to line {end}",
+        qualified(&declarations[index])
+    ))
 }
 
 /// The narrowest declaration block `(first, end)` enclosing 0-based `target`.
@@ -898,7 +1062,7 @@ mod outline;
 mod outline_tests;
 mod scan;
 
-pub use many::{read_many, split_spec, RANGE_BUDGET};
+pub use many::{read_many, specs, RANGE_BUDGET};
 use outline::declarations;
 #[cfg(test)]
 use scan::element;

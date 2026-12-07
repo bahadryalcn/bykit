@@ -644,8 +644,14 @@ struct ReadArgs {
     #[arg(long, value_name = "REV")]
     rev: Option<String>,
     /// Only lines A:B (1-based, inclusive)
-    #[arg(long, value_name = "A:B", conflicts_with_all = ["symbol", "at", "outline"])]
+    #[arg(long, value_name = "A:B", conflicts_with_all = ["symbol", "at", "outline", "start", "end"])]
     lines: Option<String>,
+    /// First line, as in --lines A:B (alone: on to the end)
+    #[arg(long, value_name = "A", conflicts_with_all = ["symbol", "at", "outline", "around"])]
+    start: Option<usize>,
+    /// Last line, as in --lines A:B (alone: from line 1)
+    #[arg(long, value_name = "B", conflicts_with_all = ["symbol", "at", "outline", "around"])]
+    end: Option<usize>,
     /// Print a tag for the exact bytes of the selected lines (needs a line range)
     #[arg(long)]
     tag: bool,
@@ -664,9 +670,10 @@ struct ReadArgs {
     /// Show the text around each occurrence (for minified or very long lines)
     #[arg(long, conflicts_with_all = ["lines", "symbol", "at", "outline"])]
     around: Option<String>,
-    /// Characters shown on each side of an --around match
-    #[arg(long, default_value_t = 300, requires = "around")]
-    chars: usize,
+    /// Clip each line to N characters, marking how many were cut (default 2000; 0: never).
+    /// With --around: the characters shown on each side of a match (default 300)
+    #[arg(long, value_name = "N")]
+    chars: Option<usize>,
 }
 
 #[derive(Args)]
@@ -1519,6 +1526,8 @@ fn read_command(args: &ReadArgs, opts: &Opts) -> Result<Body> {
         paths,
         rev,
         lines,
+        start,
+        end,
         tag,
         symbol,
         at,
@@ -1527,7 +1536,17 @@ fn read_command(args: &ReadArgs, opts: &Opts) -> Result<Body> {
         around,
         chars,
     } = args;
-    let specs: Vec<_> = paths.iter().map(|p| read::split_spec(p)).collect();
+    // `--start A --end B` is `--lines A:B`; either one alone reads on to the end or from line 1.
+    let spelled = match (start, end) {
+        (None, None) => None,
+        (start, end) => Some(format!(
+            "{}:{}",
+            start.unwrap_or(1),
+            end.unwrap_or(usize::MAX)
+        )),
+    };
+    let lines = &lines.clone().or(spelled);
+    let specs = read::specs(paths);
     let inline = specs.iter().any(|(_, range)| range.is_some());
     if inline {
         let other = [
@@ -1550,9 +1569,10 @@ fn read_command(args: &ReadArgs, opts: &Opts) -> Result<Body> {
     }
     if let [(path, range)] = specs.as_slice() {
         if let Some(needle) = around {
-            return read::around(path, needle, *chars, rev.as_deref()).map(Body::text);
+            let chars = chars.unwrap_or(read::AROUND_CHARS);
+            return read::around(path, needle, chars, rev.as_deref()).map(Body::text);
         }
-        return read::read(
+        let body = read::read(
             path,
             range.as_deref().or(lines.as_deref()),
             *tag,
@@ -1562,10 +1582,12 @@ fn read_command(args: &ReadArgs, opts: &Opts) -> Result<Body> {
             pattern.as_deref(),
             rev.as_deref(),
             opts,
-        );
+        )?;
+        // The whole file as it is, unnumbered, is exact like --all.
+        let raw = body.file_lines.is_none() && body.overview.is_none();
+        return Ok(read::clip_body(body, *chars, opts.all || *tag || raw, opts));
     }
     let single_only = [
-        (rev.is_some(), "--rev"),
         (symbol.is_some(), "--symbol"),
         (at.is_some(), "--at"),
         (around.is_some(), "--around"),
@@ -1573,14 +1595,16 @@ fn read_command(args: &ReadArgs, opts: &Opts) -> Result<Body> {
     if let Some((_, flag)) = single_only.into_iter().find(|(set, _)| *set) {
         return Err(input(format!("{flag} reads one file; give only one FILE")));
     }
-    read::read_many(
+    let body = read::read_many(
         &specs,
         lines.as_deref(),
         *tag,
         *outline,
         pattern.as_deref(),
+        rev.as_deref(),
         opts,
-    )
+    )?;
+    Ok(read::clip_body(body, *chars, opts.all || *tag, opts))
 }
 
 /// Whether `bykit read` was given an explicit line range (`--lines` or `FILE:A-B`) or
@@ -1589,11 +1613,13 @@ fn chosen_view(command: &Command) -> bool {
     match command {
         Command::Read(args) => {
             args.lines.is_some()
+                || args.start.is_some()
+                || args.end.is_some()
                 || args.outline
-                || args
-                    .paths
+                || read::specs(&args.paths)
                     .iter()
-                    .any(|path| read::split_spec(path).1.is_some())
+                    .enumerate()
+                    .any(|(at, (_, range))| range.is_some() || at > 0)
         }
         _ => false,
     }

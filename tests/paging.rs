@@ -526,11 +526,17 @@ fn read_default_gives_page_count_and_page_reads_whole_file() {
     assert!(default.contains("Outline:"));
     assert!(default.contains("First lines"));
     let footer = default.lines().last().unwrap();
+    // `outline + lines 1-K of 100 · full text: --page 1 (N pages)`
+    assert!(footer.starts_with("outline + lines 1-"), "{footer}");
+    assert!(
+        footer.contains(" of 100 · full text: --page 1 ("),
+        "{footer}"
+    );
     let pages: usize = footer
-        .split(" pages")
+        .split(" pages)")
         .next()
         .unwrap()
-        .rsplit(' ')
+        .rsplit('(')
         .next()
         .unwrap()
         .parse()
