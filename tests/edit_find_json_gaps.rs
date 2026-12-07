@@ -149,7 +149,10 @@ fn every_kind_of_edit_keeps_the_endings_of_other_lines() {
     s.write("a.txt", MIXED);
     assert_eq!(
         s.edit(json!({"edits": [{"path": "a.txt", "old": "two", "new": "2\n2"}]})),
-        (0, "a.txt  +2 -1 lines\n".into())
+        (
+            0,
+            "a.txt:2-3  +2 -1 lines\n\n==> a.txt:1-4 <==\n1: one\n2: 2\n3: 2\n4: three\n".into()
+        )
     );
 }
 
@@ -244,7 +247,7 @@ fn create_makes_the_missing_directories() {
         (code, out.as_str()),
         (
             0,
-            "new/b.txt  +1 -0 lines\nnew/deep/a.txt  +1 -0 lines\nold.txt  +1 -1 lines\n"
+            "new/b.txt:1  +1 -0 lines\nnew/deep/a.txt:1  +1 -0 lines\nold.txt:1  +1 -1 lines\n"
         )
     );
     assert_eq!(s.read("new/deep/a.txt"), "two\n");

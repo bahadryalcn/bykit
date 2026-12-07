@@ -307,11 +307,12 @@ fn yaml_and_toml_take_the_same_paths() {
     for (file, value) in [("data.yaml", "4\n"), ("data.toml", "6\n")] {
         let output = s.cmd().args([file, ".a.b[-1]"]).output().unwrap();
         assert_eq!(String::from_utf8_lossy(&output.stdout), value);
-        for set in [".a.b[-1]=1", "$.a[\"b\"][0]=2"] {
+        for (set, change) in [(".a.b[-1]=1", "a.b[-1]: "), ("$.a[\"b\"][0]=2", "a.b[0]: ")] {
             let output = s.cmd().args([file, "--set", set]).output().unwrap();
-            assert_eq!(
-                String::from_utf8_lossy(&output.stdout),
-                format!("updated {file}: 1 replaced\n")
+            let text = String::from_utf8_lossy(&output.stdout);
+            assert!(
+                text.starts_with(&format!("updated {file}: 1 replaced\n  {change}")),
+                "{text}"
             );
         }
     }

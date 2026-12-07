@@ -8,6 +8,7 @@ mod data_toml;
 mod data_yaml;
 mod deps;
 mod diff;
+mod edit_report;
 mod env_check;
 mod files;
 mod governance;
@@ -344,6 +345,16 @@ Only http:// to 127.0.0.1, localhost or [::1] (any other host exits 2), so no se
         /// Read the patch or plan from this file (default: stdin)
         #[arg(long)]
         file: Option<PathBuf>,
+        /// After the write, print every changed place with 3 lines around it (as bykit read
+        /// prints them); small edits show 1 line around by default
+        #[arg(long, conflicts_with = "no_show")]
+        show: bool,
+        /// Print only where each file changed, also for a small edit
+        #[arg(long)]
+        no_show: bool,
+        /// Check every edit and print what would change, but write nothing
+        #[arg(long, visible_alias = "dry-run")]
+        check: bool,
     },
     /// Move or rename a file or directory
     #[command(
@@ -390,6 +401,9 @@ Only http:// to 127.0.0.1, localhost or [::1] (any other host exits 2), so no se
         /// Write nothing if there are more matches than this
         #[arg(long, default_value_t = 2000)]
         max: usize,
+        /// Write nothing unless there are exactly N matches in all (also checked without --apply)
+        #[arg(long, value_name = "N")]
+        expect: Option<usize>,
     },
     /// Search regular expressions, respecting ignore files
     #[command(
@@ -1026,6 +1040,8 @@ fn run(
                 ))
             }
             Command::Ask { .. } => return Err(input("ask output is not paged")),
+            // Another page would apply the edits again.
+            Command::Edit { .. } => return Err(input("edit output is not paged")),
             Command::Mv { refs: false, .. } => {
                 return Err(input("mv output is not paged without --refs"))
             }
@@ -1284,7 +1300,12 @@ fn run(
             .map(Body::text)
         }
         Command::Run(args) => args.run(command_budget, cli.all, run_output),
-        Command::Edit { file } => {
+        Command::Edit {
+            file,
+            show,
+            no_show,
+            check,
+        } => {
             let plan = if let Some(path) = file {
                 std::fs::read_to_string(path).map_err(|e| {
                     let place = if path.exists() {
@@ -1299,7 +1320,20 @@ fn run(
                 std::io::stdin().read_to_string(&mut plan)?;
                 plan
             };
-            files::edit(&plan, config, invocation).map(Body::text)
+            let report = edit_report::Options {
+                show: if *show {
+                    edit_report::Show::All
+                } else if *no_show {
+                    edit_report::Show::None
+                } else {
+                    edit_report::Show::Auto
+                },
+                check: *check,
+                budget: command_budget,
+                all: cli.all,
+                json: cli.json,
+            };
+            files::edit(&plan, config, invocation, &report)
         }
         Command::Mv { src, dst, refs } => {
             invocation.check_move(src, dst, opts.page.unwrap_or(1) == 1)?;
@@ -1315,6 +1349,7 @@ fn run(
             regex,
             apply,
             max,
+            expect,
         } => {
             // A mistyped option must not be taken as text. After `--`, everything is text.
             let after = std::env::args_os()
@@ -1341,6 +1376,7 @@ fn run(
                 *regex,
                 *apply,
                 *max,
+                *expect,
                 cli.all,
                 invocation,
             )

@@ -1027,11 +1027,17 @@ fn path_errors_are_the_same_as_for_json() {
     // A literal root key wins over the path, and the output text is the same.
     for file in ["a.json", "a.yaml", "a.toml"] {
         let output = s.ok(&[file, "--set", "s.t=y", "--set", r#"{"n o":1}"#]);
-        assert_eq!(output, format!("updated {file}: 1 added, 1 replaced\n"));
+        assert_eq!(
+            output,
+            format!("updated {file}: 1 added, 1 replaced\n  [\"s.t\"]: \"x\" -> \"y\"\n  n o: 1 (new)\n")
+        );
         assert_eq!(s.ok(&[file, "s.t"]), "\"y\"\n");
         assert_eq!(s.ok(&[file, "n o"]), "1\n");
         let output = s.ok(&[file, "--delete", "s.t"]);
-        assert_eq!(output, format!("updated {file}: 1 deleted\n"));
+        assert_eq!(
+            output,
+            format!("updated {file}: 1 deleted\n  [\"s.t\"]: \"y\" (deleted)\n")
+        );
     }
 }
 
@@ -1219,7 +1225,13 @@ fn set_each_mixes_formats_and_writes_all_or_nothing() {
         assert!(error.trim_end().ends_with("; nothing written"), "{error}");
     }
     let output = s.ok(&[".", "--set-each", &plan.to_string()]);
-    assert_eq!(output, "updated 5 files: 3 added, 5 replaced\n");
+    assert!(
+        output.starts_with(
+            "updated 5 files: 3 added, 5 replaced\n  a.json [\"k.x\"]: \"old\" -> \"yeni\"\n"
+        ),
+        "{output}"
+    );
+    assert_eq!(output.lines().count(), 9, "{output}");
     let expected = [
         "{\n  \"k.x\": \"yeni\",\n  \"m\": 1\n}\n",
         "# c\r\nk.x: yeni # d\r\nm: 1\r\n",

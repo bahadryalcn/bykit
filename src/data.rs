@@ -797,23 +797,26 @@ pub fn mutate(value: &mut Value, path: &[Part], replacement: Option<Value>) -> R
 
 /// Applies every mutation to `value` and `document`: YAML and TOML change only the edited
 /// text, JSON and JSONC are rendered again in the file's own style (indent and trailing
-/// newline). Returns a summary such as "1 added, 2 replaced" and whether the file needs
-/// writing. `name` is the file's name in errors.
+/// newline). Returns a summary such as "1 added, 2 replaced", whether the file needs
+/// writing, and one line for each change (see `changed`). `name` is the file's name in errors.
 fn apply(
     document: &mut Document,
     value: &mut Value,
     mutations: &[Mutation],
     format: Format,
     name: &str,
-) -> Result<(String, bool)> {
+) -> Result<(String, bool, Vec<String>)> {
     let editor = format.editor();
     let (mut added, mut replaced, mut deleted) = (0, 0, 0);
+    let mut lines = Vec::new();
     for (path, replacement) in mutations {
-        match (replacement, get(value, path).is_ok()) {
+        let old = get(value, path).ok().cloned();
+        match (replacement, old.is_some()) {
             (None, _) => deleted += 1,
             (Some(_), true) => replaced += 1,
             (Some(_), false) => added += 1,
         }
+        lines.push(changed(path, old.as_ref(), replacement.as_ref()));
         mutate(value, path, replacement.clone())?;
     }
     let changes = [
@@ -829,7 +832,7 @@ fn apply(
     if let Some(edit) = editor {
         let text = edit(&document.text, mutations).map_err(|e| refusal(name, &e.message))?;
         if text == document.text {
-            return Ok((changes, false));
+            return Ok((changes, false, lines));
         }
         if document.text.contains('\r') || text.contains('\r') {
             return Err(refusal(
@@ -846,7 +849,7 @@ fn apply(
             ));
         }
         document.text = text;
-        return Ok((changes, true));
+        return Ok((changes, true, lines));
     }
     let indent = document.text.lines().find_map(|line| {
         let whitespace: String = line
@@ -869,7 +872,49 @@ fn apply(
     if newline {
         document.text.push('\n');
     }
-    Ok((changes, true))
+    Ok((changes, true, lines))
+}
+
+/// Values in a change line are cut after this many characters.
+const CHANGE_CHARS: usize = 80;
+/// Change lines printed for one call; the rest are counted.
+const CHANGES_SHOWN: usize = 20;
+
+/// One change as `path: old -> new`, `path: new (new)` or `path: old (deleted)`, with the
+/// values as JSON, cut after `CHANGE_CHARS`.
+fn changed(path: &[Part], old: Option<&Value>, new: Option<&Value>) -> String {
+    let clip = |value: &Value| {
+        let text = value.to_string();
+        match text.char_indices().nth(CHANGE_CHARS) {
+            Some((at, _)) => format!("{}…", &text[..at]),
+            None => text,
+        }
+    };
+    let path = show(path);
+    match (old, new) {
+        (Some(old), Some(new)) if same(old, new) => format!("{path}: {} (unchanged)", clip(new)),
+        (Some(old), Some(new)) => format!("{path}: {} -> {}", clip(old), clip(new)),
+        (None, Some(new)) => format!("{path}: {} (new)", clip(new)),
+        (Some(old), None) => format!("{path}: {} (deleted)", clip(old)),
+        (None, None) => format!("{path}: (deleted)"),
+    }
+}
+
+/// The change lines below a summary, indented, at most `CHANGES_SHOWN` of them; `read`
+/// is the command that shows the rest.
+fn change_lines(lines: &[String], read: &str) -> String {
+    let mut text: String = lines
+        .iter()
+        .take(CHANGES_SHOWN)
+        .map(|line| format!("\n  {line}"))
+        .collect();
+    if lines.len() > CHANGES_SHOWN {
+        text.push_str(&format!(
+            "\n  and {} more (read them with {read})",
+            lines.len() - CHANGES_SHOWN
+        ));
+    }
+    text
 }
 
 /// `path=value` split at the first `=` outside `[...]` and its quotes (escapes respected),
@@ -1030,7 +1075,7 @@ pub fn run(
             mutations.push((path_in(&value, path)?, None));
         }
         let applied = apply(&mut document, &mut value, &mutations, format, &name);
-        let (changes, write) = applied.map_err(|mut error| {
+        let (changes, write, lines) = applied.map_err(|mut error| {
             let bytes = document.original.as_deref().unwrap_or_default();
             if let Some(hint) = hint(file, bytes, set) {
                 error.message += &format!("; create it first with {hint}");
@@ -1040,9 +1085,10 @@ pub fn run(
         if write {
             commit(&BTreeMap::from([(target(file), document)]))?;
         }
+        let lines = change_lines(&lines, &format!("bykit json {name}"));
         return Ok(match checked {
-            Some(checked) => format!("updated {name}: {changes} ({checked})"),
-            None => format!("updated {name}: {changes}"),
+            Some(checked) => format!("updated {name}: {changes} ({checked}){lines}"),
+            None => format!("updated {name}: {changes}{lines}"),
         });
     }
     let value = get(&value, &path_in(&value, query.unwrap_or(""))?)?;
@@ -1292,6 +1338,7 @@ pub fn set_each(
     }
     let (mut documents, mut totals) = (BTreeMap::new(), [0usize; 3]);
     let (mut checked, mut misses) = (0, Vec::new());
+    let mut lines = Vec::new();
     let count = files.len();
     for (name, entries) in files {
         let Value::Object(entries) = entries else {
@@ -1314,7 +1361,8 @@ pub fn set_each(
         for (path, _) in &mutations {
             totals[usize::from(get(&value, path).is_ok())] += 1;
         }
-        let (_, write) = apply(&mut document, &mut value, &mutations, format, &name)?;
+        let (_, write, changes) = apply(&mut document, &mut value, &mutations, format, &name)?;
+        lines.extend(changes.into_iter().map(|line| format!("{name} {line}")));
         if write {
             documents.insert(target(&path), document);
         }
@@ -1353,8 +1401,9 @@ pub fn set_each(
         }
     }
     Ok(format!(
-        "updated {count} file{}: {changes}",
-        if count == 1 { "" } else { "s" }
+        "updated {count} file{}: {changes}{}",
+        if count == 1 { "" } else { "s" },
+        change_lines(&lines, "bykit json FILE KEY")
     ))
 }
 

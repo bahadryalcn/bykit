@@ -1398,7 +1398,8 @@ pub fn edit(
     plan: &str,
     config: &Config,
     invocation: &mut crate::governance::Invocation,
-) -> Result<String> {
+    output: &crate::edit_report::Options,
+) -> Result<crate::paging::Body> {
     if plan.trim().is_empty() {
         return Err(input(format!("empty edit plan; {PLAN_SHAPE}")));
     }
@@ -1433,7 +1434,7 @@ pub fn edit(
         return Err(report(total, errors));
     }
     invocation.check_paths(documents.keys().map(PathBuf::as_path))?;
-    finish(documents, config)
+    finish(documents, config, output)
 }
 
 /// Joins per-edit failures into one error; nothing has been written at this point.
@@ -1854,9 +1855,15 @@ fn match_lines(text: &str, found: &[usize]) -> String {
     list
 }
 
-fn finish(mut documents: BTreeMap<PathBuf, Document>, config: &Config) -> Result<String> {
-    commit(&documents)?;
-    if let Some(format) = &config.format {
+fn finish(
+    mut documents: BTreeMap<PathBuf, Document>,
+    config: &Config,
+    output: &crate::edit_report::Options,
+) -> Result<crate::paging::Body> {
+    if !output.check {
+        commit(&documents)?;
+    }
+    if let Some(format) = config.format.as_ref().filter(|_| !output.check) {
         let paths: Vec<_> = documents
             .keys()
             .filter(|p| {
@@ -1902,7 +1909,7 @@ fn finish(mut documents: BTreeMap<PathBuf, Document>, config: &Config) -> Result
             }
         }
     }
-    Ok(documents
+    let changes: Vec<_> = documents
         .iter()
         .map(|(path, doc)| {
             // Text with exact endings can hold a `\r` before its line ending, like the original.
@@ -1911,19 +1918,15 @@ fn finish(mut documents: BTreeMap<PathBuf, Document>, config: &Config) -> Result
             } else {
                 doc.text.replace("\r\n", "\n")
             };
-            let diff = similar::TextDiff::from_lines(&doc.original_text, &new);
-            let (mut added, mut removed) = (0, 0);
-            for change in diff.iter_all_changes() {
-                match change.tag() {
-                    similar::ChangeTag::Insert => added += 1,
-                    similar::ChangeTag::Delete => removed += 1,
-                    similar::ChangeTag::Equal => (),
-                }
-            }
-            format!("{}  +{added} -{removed} lines", display(path))
+            crate::edit_report::FileChange::new(
+                display(path),
+                &doc.original_text,
+                new,
+                doc.original.is_none(),
+            )
         })
-        .collect::<Vec<_>>()
-        .join("\n"))
+        .collect();
+    Ok(crate::edit_report::report(&changes, output))
 }
 
 /// Why an anchor missed, when it can be told: an escaping slip (a real line break or tab

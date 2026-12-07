@@ -1614,9 +1614,37 @@ pub fn search(query: &Query) -> Result<Body> {
     })
 }
 
-/// An applied run lists its files without --all only up to this many: all of them, or none.
-/// The header has the totals, and `bykit diff` lists the files.
-const APPLIED_SHOWN: usize = 3;
+/// An applied run lists its first files without --all, each with its count and the lines
+/// of its first changes. The header has the totals, and `bykit diff` lists every file.
+const APPLIED_SHOWN: usize = 10;
+/// Lines named for each file of an applied run.
+const APPLIED_LINES: usize = 3;
+
+/// `line 4`, `lines 4 and 9`, or `first at lines 4, 9 and 12` when `lines`, the lines of the
+/// first matches, are not all `count` of them.
+fn line_list(lines: &[usize], count: usize) -> String {
+    let first = if count > lines.len() { "first at " } else { "" };
+    let mut shown: Vec<String> = lines.iter().map(usize::to_string).collect();
+    shown.dedup();
+    match shown.split_last() {
+        Some((one, [])) => format!("{first}line {one}"),
+        Some((last, rest)) => format!("{first}lines {} and {last}", rest.join(", ")),
+        None => String::new(),
+    }
+}
+
+#[cfg(test)]
+mod line_list_tests {
+    use super::line_list;
+
+    #[test]
+    fn names_each_line_once_and_says_when_there_are_more_matches() {
+        assert_eq!(line_list(&[4], 1), "line 4");
+        assert_eq!(line_list(&[2, 3, 3], 3), "lines 2 and 3");
+        assert_eq!(line_list(&[4, 9, 12], 8), "first at lines 4, 9 and 12");
+        assert_eq!(line_list(&[7, 7, 7], 5), "first at line 7");
+    }
+}
 
 #[allow(clippy::too_many_arguments)]
 pub fn replace(
@@ -1626,6 +1654,7 @@ pub fn replace(
     regex: bool,
     apply: bool,
     max: usize,
+    expect: Option<usize>,
     all: bool,
     invocation: &mut crate::governance::Invocation,
 ) -> Result<Body> {
@@ -1645,6 +1674,8 @@ pub fn replace(
     let mut previews = Vec::new();
     let mut matches = 0;
     let mut files = 0;
+    // `name: count (lines ...)` for each file, for an --expect that is not met.
+    let mut places = Vec::new();
     if apply {
         invocation.check_paths(
             paths
@@ -1685,6 +1716,24 @@ pub fn replace(
         let count = matcher.find_iter(&doc.text).count();
         if count == 0 {
             return Ok(None);
+        }
+        // Where the first changes are in the text as it will be: each replacement before
+        // them may add or remove line breaks.
+        let (mut at, mut changed) = (Vec::new(), Vec::new());
+        let mut shift = 0isize;
+        for found in matcher.captures_iter(&doc.text).take(APPLIED_LINES) {
+            let hit = found.get(0).expect("the whole match");
+            let mut new = String::new();
+            if regex {
+                found.expand(replacement, &mut new);
+            } else {
+                new.push_str(replacement);
+            }
+            let breaks = |text: &str| text.bytes().filter(|&b| b == b'\n').count();
+            let line = breaks(&doc.text[..hit.start()]) + 1;
+            at.push(line);
+            changed.push(line.saturating_add_signed(shift));
+            shift += breaks(&new) as isize - breaks(hit.as_str()) as isize;
         }
         let mut lines = Vec::new();
         for hit in matcher.find_iter(&doc.text).take(if apply { 0 } else { 3 }) {
@@ -1735,7 +1784,13 @@ pub fn replace(
             };
             doc
         });
-        Ok(Some(Scanned { doc, count, lines }))
+        Ok(Some(Scanned {
+            doc,
+            count,
+            lines,
+            at,
+            changed,
+        }))
     };
     // Results come back in path order, so output and the first reported error match a serial scan.
     for (path, scanned) in paths
@@ -1755,10 +1810,17 @@ pub fn replace(
             .to_string()
             .replace(std::path::MAIN_SEPARATOR, "/");
         let count = scanned.count;
+        places.push(format!(
+            "{name}: {count} ({})",
+            line_list(&scanned.at, count)
+        ));
         if apply {
-            // An applied run lists one line per file, not the replaced text, and only a few
-            // files unless --all: another page would run the replace again.
-            previews.push(format!("{name}: {count}"));
+            // An applied run lists one line per file, not the replaced text, and only the
+            // first files unless --all: another page would run the replace again.
+            previews.push(format!(
+                "{name}: {count} ({})",
+                line_list(&scanned.changed, count)
+            ));
         } else {
             previews.push(format!("{name} ({})", plural(count, "match")));
         }
@@ -1766,6 +1828,29 @@ pub fn replace(
         if let Some(doc) = scanned.doc {
             documents.insert(path.clone(), doc);
         }
+    }
+    if let Some(expected) = expect.filter(|&expected| expected != matches) {
+        let shown = places.len().min(APPLIED_SHOWN);
+        let more = places.len() - shown;
+        places.truncate(shown);
+        if more > 0 {
+            places.push(format!("and {}", plural(more, "more file")));
+        }
+        return Err(crate::Error {
+            reason: Some("changed"),
+            ..failed(format!(
+                "{} in {}, expected {expected}; nothing written{}",
+                plural(matches, "match"),
+                plural(files, "file"),
+                places
+                    .iter()
+                    .map(|p| format!(
+                        "
+{p}"
+                    ))
+                    .collect::<String>()
+            ))
+        });
     }
     if apply {
         // `canonical_files` resolved them.
@@ -1798,7 +1883,11 @@ pub fn replace(
         if apply { " (applied)" } else { " (dry run)" }
     );
     if apply && !all && files > APPLIED_SHOWN {
-        previews.clear();
+        previews.truncate(APPLIED_SHOWN);
+        previews.push(format!(
+            "and {} (bykit diff lists them)",
+            plural(files - APPLIED_SHOWN, "more file")
+        ));
     }
     // The totals head every page, so no reader needs `| tail` to see them.
     Ok(Body {
@@ -1819,6 +1908,9 @@ struct Scanned {
     doc: Option<Document>,
     count: usize,
     lines: Vec<String>,
+    /// The lines of the first matches, and of their replacements in the replaced text.
+    at: Vec<usize>,
+    changed: Vec<usize>,
 }
 
 /// Walked files as sorted, deduplicated canonical paths, so overlapping roots name each file once.

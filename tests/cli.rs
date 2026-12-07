@@ -212,7 +212,7 @@ fn edit_many_sequential_create_and_line_summary() {
     let output = s.edit(json!({"edits":[{"path":"a.txt","old":"one","new":"new"},{"path":"a.txt","old":"new","new":"done"},{"path":"b.txt","create":"created\n"}]})).assert().success().get_output().stdout.clone();
     assert!(String::from_utf8(output)
         .unwrap()
-        .contains("a.txt  +1 -1 lines"));
+        .contains("a.txt:1  +1 -1 lines\nb.txt:1  +1 -0 lines"));
     assert_eq!(
         fs::read_to_string(s.path().join("a.txt")).unwrap(),
         "done\ntwo\n"
@@ -1172,8 +1172,8 @@ foo 2
     assert_eq!(
         String::from_utf8(applied).unwrap(),
         "3 matches in 2 files (applied)
-a.txt: 2
-b.txt: 1
+a.txt: 2 (lines 1 and 2)
+b.txt: 1 (line 1)
 "
     );
 }
@@ -1205,6 +1205,10 @@ fn json_set_each_updates_many_files_in_one_call_all_or_nothing() {
         .success()
         .stdout(
             "updated 3 files: 3 added, 1 replaced
+  de.json A: \"a\" -> \"x\"
+  de.json [\"New.key\"]: \"n\" (new)
+  fr.json [\"New.key\"]: \"n\" (new)
+  crlf.json [\"New.key\"]: \"n\" (new)
 ",
         );
     let read = |name: &str| fs::read(s.root.path().join("loc").join(name)).unwrap();
@@ -1291,13 +1295,17 @@ fn json_expect_writes_only_while_the_old_values_are_there() {
         ])
         .assert()
         .success()
-        .stdout("updated de.json: 1 replaced (1 value as expected)\n");
+        .stdout(
+            "updated de.json: 1 replaced (1 value as expected)\n  Save: \"Sichern\" -> \"Speichern\"\n",
+        );
     s.cmd()
         .args(["json", "de.json", "--expect", "Save=Speichern"])
         .args(["--delete", "Copy link"])
         .assert()
         .success()
-        .stdout("updated de.json: 1 deleted (1 value as expected)\n");
+        .stdout(
+            "updated de.json: 1 deleted (1 value as expected)\n  Copy link: \"Link kopieren\" (deleted)\n",
+        );
     assert!(read().contains("\"Save\": \"Speichern\""));
     s.cmd()
         .args(["json", "de.json", "--expect", "Save"])
@@ -1347,7 +1355,9 @@ fn json_expect_each_checks_every_file_before_set_each_writes() {
         .arg(r#"{"de.json": {"Save": "Sichern"}, "fr.json": {"Save": "Enregistrer"}}"#)
         .assert()
         .success()
-        .stdout("updated 1 file: 1 replaced (2 values as expected)\n");
+        .stdout(
+            "updated 1 file: 1 replaced (2 values as expected)\n  de.json Save: \"Sichern\" -> \"Speichern\"\n",
+        );
     assert_eq!(read("de.json"), "{\"Save\":\"Speichern\"}");
     for (expect, message) in [
         ("-", "--set-each and --expect-each cannot both read stdin"),

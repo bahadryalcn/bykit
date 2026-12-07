@@ -306,14 +306,35 @@ fn dotted_literal_keys_can_be_read_set_and_deleted() {
         root,
         &["json", "en.json", "--set", "settings.title=Ayarlar"],
     );
-    assert_eq!((code, text.as_str()), (0, "updated en.json: 1 replaced\n"));
+    assert_eq!(
+        (code, text.as_str()),
+        (
+            0,
+            "updated en.json: 1 replaced\n  [\"settings.title\"]: \"Settings\" -> \"Ayarlar\"\n"
+        )
+    );
     let (code, text) = run(root, &["json", "en.json", "--delete", "Copy link."]);
-    assert_eq!((code, text.as_str()), (0, "updated en.json: 1 deleted\n"));
+    assert_eq!(
+        (code, text.as_str()),
+        (
+            0,
+            "updated en.json: 1 deleted\n  [\"Copy link.\"]: \"Copy link.\" (deleted)\n"
+        )
+    );
     let (code, text) = run(root, &["json", "en.json", "--delete", "settings.title"]);
-    assert_eq!((code, text.as_str()), (0, "updated en.json: 1 deleted\n"));
+    assert_eq!(
+        (code, text.as_str()),
+        (
+            0,
+            "updated en.json: 1 deleted\n  [\"settings.title\"]: \"Ayarlar\" (deleted)\n"
+        )
+    );
     // Without a literal root key of that name, dots still walk into objects.
     let (code, text) = run(root, &["json", "en.json", "--delete", "a.b"]);
-    assert_eq!((code, text.as_str()), (0, "updated en.json: 1 deleted\n"));
+    assert_eq!(
+        (code, text.as_str()),
+        (0, "updated en.json: 1 deleted\n  a.b: 1 (deleted)\n")
+    );
     assert_eq!(
         fs::read_to_string(root.join("en.json")).unwrap(),
         "{\n  \"a\": {}\n}\n"

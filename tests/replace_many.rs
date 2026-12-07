@@ -63,21 +63,28 @@ impl Tree {
 }
 
 #[test]
-fn an_applied_run_lists_a_few_files_or_only_the_totals() {
+fn an_applied_run_lists_the_first_files_and_counts_the_rest() {
     let t = Tree::new();
     let names = t.files(25);
-    // Up to 3 files, every one.
+    // Up to 10 files, every one.
     let few = &names[..3];
     let mut args = vec!["replace", "old", "new"];
     args.extend(few.iter().map(String::as_str));
     args.push("--apply");
     let mut expected = vec!["3 matches in 3 files (applied)".to_owned()];
-    expected.extend(few.iter().map(|name| format!("{name}: 1")));
+    expected.extend(few.iter().map(|name| format!("{name}: 1 (line 1)")));
     assert_eq!(t.stdout(&args), expected.join("\n") + "\n");
-    // More files: only the totals.
+    // More files: the first 10, then how many more and where to see them.
+    let mut expected = vec!["22 matches in 22 files (applied)".to_owned()];
+    expected.extend(
+        names[3..13]
+            .iter()
+            .map(|name| format!("{name}: 1 (line 1)")),
+    );
+    expected.push("and 12 more files (bykit diff lists them)".into());
     assert_eq!(
         t.stdout(&["replace", "old", "new", ".", "--apply"]),
-        "22 matches in 22 files (applied)\n"
+        expected.join("\n") + "\n"
     );
     for name in &names {
         assert_eq!(t.read(name), "use new\n");
@@ -87,7 +94,10 @@ fn an_applied_run_lists_a_few_files_or_only_the_totals() {
     let mut lines = all.lines().skip_while(|line| line.starts_with('~'));
     assert_eq!(lines.next(), Some("25 matches in 25 files (applied)"));
     let listed: Vec<&str> = lines.collect();
-    let expected: Vec<String> = names.iter().map(|name| format!("{name}: 1")).collect();
+    let expected: Vec<String> = names
+        .iter()
+        .map(|name| format!("{name}: 1 (line 1)"))
+        .collect();
     assert_eq!(listed, expected);
     // A dry run still pages through every file.
     let dry = t.stdout(&["replace", "newer", "x", "."]);

@@ -57,6 +57,8 @@ pub struct Body {
     pub heads: BTreeSet<String>,
     /// Set for numbered lines of one file: see `FileLines`.
     pub file_lines: Option<FileLines>,
+    /// More fields of the `--json` object, such as the changed places of `edit`.
+    pub fields: Option<serde_json::Map<String, Value>>,
 }
 
 impl Body {
@@ -191,6 +193,9 @@ fn encode(value: &str, page: Value, pages: usize, body: &Body, saved: usize, jso
     }
     if body.partial.is_some() {
         object["partial"] = true.into();
+    }
+    for (key, value) in body.fields.iter().flatten() {
+        object[key] = value.clone();
     }
     object.to_string()
 }

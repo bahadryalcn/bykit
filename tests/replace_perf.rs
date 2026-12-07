@@ -92,7 +92,7 @@ fn many_files_report_in_sorted_path_order_with_previews() {
         expected.len()
     )];
     for path in &expected {
-        applied.push(format!("{}: 3", path.display()).replace('\\', "/"));
+        applied.push(format!("{}: 3 (lines 2 and 3)", path.display()).replace('\\', "/"));
     }
     assert_eq!(
         t.stdout(&["replace", "useTr", "useT", "src", "--apply", "--all"]),
