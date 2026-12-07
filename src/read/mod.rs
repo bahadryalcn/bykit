@@ -590,11 +590,21 @@ pub fn read(
         let extension = source_extension(path);
         if let Some(file) = body.file_lines.as_mut().filter(|file| end < file.total) {
             if outlined(&extension) {
-                let text = match &snapshot {
-                    Some(doc) => Cow::Borrowed(doc.text.as_str()),
-                    None => Cow::Owned(load_text(path)?),
+                // The optional hint must not turn a narrow range into a full source scan.
+                const MAX_HINT_BYTES: usize = 256 * 1024;
+                file.note = match &snapshot {
+                    Some(doc) if doc.text.len() <= MAX_HINT_BYTES => {
+                        goes_on(&doc.text, &extension, end)
+                    }
+                    None if std::fs::metadata(path)
+                        .is_ok_and(|meta| meta.len() <= MAX_HINT_BYTES as u64) =>
+                    {
+                        with_decoded_text(path, |text| Ok(goes_on(text, &extension, end)))
+                            .ok()
+                            .flatten()
+                    }
+                    _ => None,
                 };
-                file.note = goes_on(&text, &extension, end);
             }
         }
         return Ok(body);
