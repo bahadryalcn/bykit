@@ -142,13 +142,22 @@ impl Tab {
 
     /// Navigate and wait for `load`. Events from before the navigation are dropped.
     pub fn load(&mut self, url: &str) -> Result<()> {
+        self.load_until(url, false)
+    }
+
+    /// Navigate through DOM readiness so an explicit selector can set the remaining wait.
+    pub(crate) fn load_dom(&mut self, url: &str) -> Result<()> {
+        self.load_until(url, true)
+    }
+
+    fn load_until(&mut self, url: &str, dom: bool) -> Result<()> {
         self.browser.loading = true;
-        let loaded = self.load_page(url);
+        let loaded = self.load_page(url, dom);
         self.browser.loading = false;
         loaded.map_err(|e| e.in_phase("load"))
     }
 
-    fn load_page(&mut self, url: &str) -> Result<()> {
+    fn load_page(&mut self, url: &str, dom: bool) -> Result<()> {
         // With network output on, no error may bring the raw URL back.
         let shown = match &self.browser.network {
             Some(_) => network::redact_url(url),
@@ -175,11 +184,26 @@ impl Tab {
                 return Err(failed(format!("cannot load {shown}")));
             }
         }
-        if self
-            .browser
-            .wait_event("Page.loadEventFired", self.deadline)?
-            .is_none()
-        {
+        let event = if dom {
+            let Some(loader) = navigated["loaderId"].as_str() else {
+                return Err(failed(format!(
+                    "cannot load {shown}: the navigation started a download"
+                )));
+            };
+            // A queued DOM-ready event from the previous document cannot satisfy this wait.
+            let committed = self.browser.wait_position(self.deadline, |event| {
+                event["method"] == "Page.frameNavigated"
+                    && event["params"]["frame"]["loaderId"] == loader
+            })?;
+            let Some(committed) = committed else {
+                return Err(self.browser.out_of_time(&format!("loading {shown}")));
+            };
+            self.browser.events.drain(..=committed);
+            "Page.domContentEventFired"
+        } else {
+            "Page.loadEventFired"
+        };
+        if self.browser.wait_event(event, self.deadline)?.is_none() {
             return Err(self.browser.out_of_time(&format!("loading {shown}")));
         }
         Ok(())

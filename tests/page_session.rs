@@ -601,6 +601,15 @@ fn session_keeps_the_tab_between_calls_and_closes() {
         (0, format!("session {} closed", guard.name).as_str())
     );
     guard.assert_closed();
+    #[cfg(windows)]
+    {
+        // The watcher can still be asleep. A closed browser must not prevent moving
+        // the session directory tree when the owner cleans up the test state.
+        let sessions = guard.state().join("bykit/sessions");
+        let moved = sessions.with_file_name("sessions-moved");
+        fs::rename(&sessions, &moved).expect("closed session root can be moved");
+        fs::rename(&moved, &sessions).unwrap();
+    }
     assert_no_browser(&guard.profile());
     let (code, text, _) = guard.page(&["--close"]);
     assert_eq!(

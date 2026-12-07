@@ -90,6 +90,35 @@ fn a_navigation_reply_and_a_load_event_have_distinct_timeout_phases() {
     }
 }
 
+#[test]
+fn dom_readiness_only_uses_the_document_that_committed() {
+    for ready in [false, true] {
+        let (mut tab, calls) =
+            fake_tab(Duration::from_millis(350), OnDialog::Dismiss, move |call| {
+                let mut replies = vec![
+                    json!({"id": call["id"], "result": {"loaderId": "new"}}),
+                    json!({"method": "Page.domContentEventFired"}),
+                    json!({"method": "Page.frameNavigated", "params": {
+                        "frame": {"id": "F", "loaderId": "new"}
+                    }}),
+                ];
+                if ready {
+                    replies.push(json!({"method": "Page.domContentEventFired"}));
+                }
+                replies
+            });
+        let result = tab.load_dom("http://example.invalid/");
+        if ready {
+            result.unwrap();
+        } else {
+            let error = result.unwrap_err();
+            assert_eq!(error.phase, Some("load"), "{}", error.message);
+        }
+        drop(tab);
+        assert_eq!(methods(&calls.join().unwrap()), ["Page.navigate"]);
+    }
+}
+
 fn tab(browser: Browser) -> Tab {
     Tab {
         deadline: browser.deadline,

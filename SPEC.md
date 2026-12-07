@@ -1914,7 +1914,9 @@ Without `--text`, `--html`, `--eval`, `--console`, `--a11y`, `--a11y-changes`, `
 implied. Errors: not a URL, an invalid selector (also for `--a11y` and every action),
 `--text`/`--html`/`--a11y` matching nothing (exit 2); `--click CSS: no element matched within
 Ns`, other action errors, `page script failed: …`, cannot load URL, timed out (exit 1).
-`--wait-for` names its selector when time runs out, as for `shot URL`. If actions were
+`--wait-for` names its selector when time runs out, as for `shot URL`. For a page read
+with no actions or network report, an explicit selector can be checked once the DOM
+is ready, while other resources are still loading. If actions were
 completed before the error, the line below its message says how many, without their
 selectors or values: `1 of 3 actions completed before this error` (`1 of 1 action …`). This
 covers failures in a later action, in the waits and in the output. The failed action is not

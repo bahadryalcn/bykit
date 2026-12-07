@@ -995,8 +995,15 @@ fn start_watcher(name: &str, state: &State) -> Result<()> {
         state.pid.to_string(),
         state.started.to_string(),
     ];
-    // Its working directory is the sessions root, so it never pins the caller's directory.
-    let watcher = spawn_detached(&exe, &args, &root()?)?;
+    // On Windows a process's current directory holds a directory handle. The watcher
+    // sleeps between checks and can outlive a successful close briefly, so give it
+    // the volume root rather than pinning an otherwise removable state directory.
+    let cwd = if cfg!(windows) {
+        exe.ancestors().last().unwrap_or(&exe).to_path_buf()
+    } else {
+        root()?
+    };
+    let watcher = spawn_detached(&exe, &args, &cwd)?;
     watcher.started(&exe).map(|_| ())
 }
 

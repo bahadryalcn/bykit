@@ -1161,6 +1161,11 @@ async function capture() {
             "Content-Type: text/html\r\n",
             "<title>Empty</title>",
         ),
+        "/ready-with-hanging-image" => (
+            "200 OK",
+            "Content-Type: text/html\r\n",
+            "<title>Ready</title><p id=ready>Ready to read</p><img src=/hang-image>",
+        ),
         path if path.starts_with("/hang") => {
             // Until the browser gives up on it.
             let _ = stream.set_read_timeout(Some(Duration::from_secs(120)));
@@ -1174,6 +1179,32 @@ async function capture() {
         "HTTP/1.1 {status}\r\n{extra}Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
         body.len()
     );
+}
+
+#[test]
+fn a_wait_selector_can_be_read_before_an_image_finishes_loading() {
+    let guard = Guard::new("ready");
+    if !browser_available(&guard) {
+        return;
+    }
+    let server = Server::start();
+    let url = format!("http://{}/ready-with-hanging-image", server.host);
+    let (code, text) = guard.run(&[
+        "page",
+        &url,
+        "--wait-for",
+        "#ready",
+        "--text",
+        "#ready",
+        "--timeout",
+        "8",
+    ]);
+    assert_eq!(code, 0, "{text}");
+    assert!(
+        text.contains("--- text #ready ---\nReady to read"),
+        "{text}"
+    );
+    guard.finish();
 }
 
 /// Lines of the network section, without the header line.

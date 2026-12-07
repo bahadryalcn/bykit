@@ -321,11 +321,11 @@ impl Browser {
                 let event = json!({"method": "Page.frameNavigated", "params": params});
                 self.events.push(event);
             }
-            "Page.loadEventFired" if self.loading => {
+            method @ ("Page.loadEventFired" | "Page.domContentEventFired") if self.loading => {
                 // A second one directly after the first adds nothing.
                 let last = self.events.last();
-                if last.is_none_or(|last| last["method"] != "Page.loadEventFired") {
-                    self.events.push(json!({"method": "Page.loadEventFired"}));
+                if last.is_none_or(|last| last["method"] != method) {
+                    self.events.push(json!({"method": method}));
                 }
             }
             "Runtime.consoleAPICalled" | "Runtime.exceptionThrown" | "Log.entryAdded" => {

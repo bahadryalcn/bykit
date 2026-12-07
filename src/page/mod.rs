@@ -549,7 +549,13 @@ fn read_sections(
         tab.watch_network().map_err(|e| e.in_phase("tab_setup"))?;
     }
     if let Some(url) = options.url {
-        tab.load(url)?;
+        // An explicit selector governs a read without actions. Waiting on unrelated
+        // resources first would consume that selector's timeout before checking it.
+        if options.wait_for.is_some() && options.actions.is_empty() && !options.network {
+            tab.load_dom(url)?;
+        } else {
+            tab.load(url)?;
+        }
     }
     let a11y_before = match options.a11y_changes {
         Some(selector) => Some(a11y::section(tab, selector)?),
