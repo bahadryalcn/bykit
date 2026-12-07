@@ -167,3 +167,54 @@ fn a_later_failure_in_the_last_line_is_added() {
     assert!(out.contains(&end), "{out}");
     assert_eq!(out.matches("FAIL one").count(), 1, "{out}");
 }
+
+#[test]
+fn short_failing_output_stays_whole_without_split_or_redundant_log() {
+    let rustc = "\
+error[E0425]: cannot find value `a` in this scope
+ --> bad.rs:2:5
+  |
+2 |     a
+  |     ^ not found in this scope
+
+error[E0425]: cannot find value `b` in this scope
+ --> bad.rs:3:5
+  |
+3 |     b
+  |     ^ not found in this scope
+
+error: aborting due to 2 previous errors
+
+For more information about this error, try `rustc --explain E0425`.
+";
+    let out = run(&[], &[], rustc, 1);
+    assert_eq!(out, format!("{rustc}exit: 1\n"));
+    assert!(!out.contains("… last lines:"), "{out}");
+    assert!(!out.contains("log: "), "{out}");
+
+    // A noisy failing log that generic selection compresses keeps the compact selection.
+    let noise: String = (0..60)
+        .map(|i| format!("compiling module_{i} with lots of ordinary build chatter\n"))
+        .collect();
+    let noisy = format!("error[E0425]: missing x\n --> a.rs:1:1\n{noise}done\n");
+    let out = run(&[], &[], &noisy, 1);
+    assert!(out.contains("… last lines:\n"), "{out}");
+    assert!(out.contains("log: "), "{out}");
+    assert!(out.chars().count() < noisy.chars().count(), "{out}");
+}
+
+#[test]
+fn consecutive_blank_lines_collapse_inside_diagnostic_context() {
+    let log = format!(
+        "error: boom\n\n\n\ndetail after blanks\n{}",
+        (0..20)
+            .map(|i| format!("step {i} done\n"))
+            .collect::<String>()
+    );
+    let out = run(&[], &[], &log, 1);
+    assert!(
+        out.contains("error: boom\n\ndetail after blanks\n"),
+        "{out}"
+    );
+    assert!(!out.contains("error: boom\n\n\n"), "{out}");
+}

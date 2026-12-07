@@ -1241,7 +1241,7 @@ per-user state directory under `jobs`. Set `BYKIT_JOBS_DIR` to use a different d
 against each line without terminal escapes), each as `N: line` with N its line number in the
 log, then `grep: M of T lines match /REGEX/` (a log of one line: `grep: 1 of 1 line matches
 /REGEX/`; or `grep: no line of T matches /REGEX/`).
-`run --tail N` prints the last N lines, then `tail: last N of T lines`. Both together keep the
+`run --tail N` prints the last N lines, then `tail: last N of T lines`. When the command exits nonzero and those last lines omit the first strong failure, bykit prepends that first failure block (`first error, log lines A-B:` or `first error, log line A:`, up to half the budget) so `--tail` never hides why the command failed. Both together keep the
 last N matching lines (`grep: last N of M lines matching /REGEX/ (T lines)`). The full output
 is still saved, the `log:` and `exit:` lines follow as usual, and the exit code is the
 command's. Lines longer than 1000 characters end in `…`. What does not fit the budget is left
@@ -1402,7 +1402,9 @@ the usual `log:`/`exit:` footer (exit code, `--all` and budget handling are unch
 restored from the `E` line of the ONE failure section whose title is exactly that test
 (`name`, `Class.name`, or `ERROR at setup of`/`teardown of` + that for errors); with no
 match or several sections of the same title (the same test name in two modules) the reason
-stays as pytest printed it, never borrowed from another section) and
+stays as pytest printed it, never borrowed from another section; when `assert expr, "msg"`
+produces `AssertionError: msg` without `assert `, the `E assert ...` line and up to two
+`where` lines from that same unique section are appended with ` | `) and
 `FAILED name: panic message | left: … | right: …` (cargo: the message lines of the test's
 `---- name stdout ----` block joined with ` | `, at most five, or the first two output lines
 for doctests; no block means the bare name). Each line clips at 240 chars. Totals: pytest's
@@ -1713,7 +1715,10 @@ again with a lower limit; if it then does not fit its own rules, the general sel
 used. The budget also counts any config warning above the output. Output ends with
 `log: PATH` and `exit: N`
 (plus the deadline hint when a deadline is exceeded). The `log:` line is left out when the
-output shows all that the log holds: a log of at most eight lines, none over 200 chars, or
+output shows all that the log holds: a log of at most eight lines, none over 200 chars; a
+short failing log whose whole text (no line over 200 chars, no carriage-return redraws) fits
+the budget and is no longer than the diagnostic selection plus a typical `log:` line (printed
+unchanged without `… last lines:` so short errors stay intact); or
 a tsc or ESLint summary that lists every problem, none cut or masked, outside a script. It
 stays after a deadline (processes may still write to the log), with `--all`, `--grep`,
 `--tail` and `--json`, when the output does not fit the budget, and in the report of several

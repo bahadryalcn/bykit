@@ -54,6 +54,46 @@ fn fixture_flood() {
     std::process::exit(0);
 }
 
+/// Prints a strong failure near the top followed by 40 passing lines and a summary, then exits 1.
+#[test]
+fn fixture_hidden_failure() {
+    if !gated() {
+        return;
+    }
+    {
+        let mut out = std::io::stdout().lock();
+        writeln!(out, "step 0 starting").unwrap();
+        writeln!(out, "FAIL src/ui/Button.test.tsx").unwrap();
+        writeln!(out, "  Expected: \"primary\"").unwrap();
+        writeln!(out, "  Received: \"secondary\"").unwrap();
+        writeln!(out, "    at src/ui/Button.test.tsx:42:10").unwrap();
+        writeln!(out).unwrap();
+        for n in 1..=40 {
+            writeln!(out, "gate {n} passed").unwrap();
+        }
+        writeln!(out, "CI preflight finished").unwrap();
+        out.flush().unwrap();
+    }
+    std::process::exit(1);
+}
+
+/// Prints a strong failure word but exits 0.
+#[test]
+fn fixture_pass_with_fail_word() {
+    if !gated() {
+        return;
+    }
+    {
+        let mut out = std::io::stdout().lock();
+        writeln!(out, "FAIL expected-negative-test").unwrap();
+        for n in 1..=20 {
+            writeln!(out, "step {n} ok").unwrap();
+        }
+        out.flush().unwrap();
+    }
+    std::process::exit(0);
+}
+
 /// Leaves the marker file `ran-unnamed` and exits 0.
 #[test]
 fn fixture_mark() {
@@ -256,6 +296,57 @@ fn bad_filters_are_refused_before_the_command_runs() {
         assert!(text.contains(message), "{options:?}: {text}");
     }
     assert!(!s.ran("unnamed"), "a refused run started the command");
+}
+
+#[test]
+fn tail_prepends_first_failure_when_hidden_and_keeps_exit_code_and_log() {
+    let s = Sandbox::new();
+    let (code, text) = s.run_fixture(&["--tail", "5"], "fixture_hidden_failure");
+    assert_eq!(code, 1, "{text}");
+    assert!(text.starts_with("first error, log lines "), "{text}");
+    assert!(text.contains("FAIL src/ui/Button.test.tsx\n"), "{text}");
+    assert!(text.contains("  Expected: \"primary\"\n"), "{text}");
+    assert!(text.contains("  Received: \"secondary\"\n"), "{text}");
+    assert!(!text.contains("gate 1 passed"), "{text}");
+    assert!(text.contains("\n…\ngate 37 passed\n"), "{text}");
+    assert!(
+        text.contains("CI preflight finished\ntail: last 5 of "),
+        "{text}"
+    );
+    assert!(text.contains("\nexit: 1"), "{text}");
+    let log = fs::read_to_string(log_of(&s, &text)).unwrap();
+    assert!(log.contains("gate 1 passed\n"), "{log}");
+
+    // When the first failure is already inside the tail, do not duplicate it.
+    let (code, text) = s.run_fixture(&["--tail", "55"], "fixture_hidden_failure");
+    assert_eq!(code, 1, "{text}");
+    assert!(!text.contains("first error, log line"), "{text}");
+    assert_eq!(
+        text.matches("FAIL src/ui/Button.test.tsx").count(),
+        1,
+        "{text}"
+    );
+
+    // Passing runs never prepend a first-error block.
+    let (code, text) = s.run_fixture(&["--tail", "5"], "fixture_pass_with_fail_word");
+    assert_eq!(code, 0, "{text}");
+    assert!(!text.contains("first error, log line"), "{text}");
+
+    // Small JSON budget still stays within the budget with zero truncation.
+    let out = s
+        .cmd()
+        .args(["run", "--tail", "5", "--json", "--budget", "600", "--"])
+        .args(s.fixture("fixture_hidden_failure"))
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    let raw = String::from_utf8(out.stderr).unwrap();
+    assert!(raw.chars().count() <= 600, "{raw}");
+    let row: Value = serde_json::from_str(&raw).unwrap();
+    assert_eq!(row["truncatedChars"], 0, "{raw}");
+    let body = row["output"].as_str().unwrap();
+    assert!(body.contains("FAIL src/ui/Button.test.tsx"), "{body}");
+    assert!(body.contains("CI preflight finished"), "{body}");
 }
 
 // ---- check --changed ----

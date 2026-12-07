@@ -937,6 +937,7 @@ fn execute(
         None
     };
     let gh_logs = scanned.is_some_and(|(_, gh_logs)| gh_logs);
+    let mut raw_for_compact: Option<String> = None;
     // A complete pytest / cargo test log gets a per-failure summary; anything else (compile
     // errors, collection errors, count mismatches, other tools) takes the generic path below.
     if !gh_logs && reader.metadata()?.len() <= RUNNER_LOG_MAX {
@@ -959,6 +960,16 @@ fn execute(
         }
         if let Some(summary) = found {
             return done(summary.text, summary.kind, summary.whole);
+        }
+        // Keep small failing logs in memory so we can avoid splitting or bloating them below.
+        if code != 0
+            && !json
+            && !keep_log
+            && !exit.timed_out
+            && exit.interrupted.is_none()
+            && text.len() <= budget.saturating_mul(4)
+        {
+            raw_for_compact = Some(text);
         }
     }
     let total = match scanned {
@@ -1270,11 +1281,21 @@ fn execute(
     let mut selected = String::new();
     let mut last: Option<usize> = None;
     let mut last_section = None;
+    let mut last_blank = false;
     for ((number, _), (section, line)) in chosen {
+        let first_line = section.map(|s| s.first_line);
+        let blank = line.trim().is_empty();
+        if blank
+            && last_blank
+            && first_line == last_section
+            && last.is_some_and(|prev| number == prev + 1)
+        {
+            last = Some(number);
+            continue;
+        }
         if last.is_some_and(|last| number > last + 1) {
             selected.push_str("…\n");
         }
-        let first_line = section.map(|s| s.first_line);
         if first_line != last_section {
             if let Some(section) = section {
                 selected.push_str(&section.heading);
@@ -1285,6 +1306,7 @@ fn execute(
         selected.push_str(&line);
         selected.push('\n');
         last = Some(number);
+        last_blank = blank;
     }
     let shows_hits = !selected.is_empty();
     if dropped {
@@ -1308,14 +1330,64 @@ fn execute(
     selected.push_str(&tail_text);
     // Every line, each whole: the log holds nothing more.
     let whole = total <= TAIL_LINES && !has_blocks && !long_line && !cut_tail;
+    if !whole {
+        if let Some(raw) = raw_for_compact.as_deref() {
+            if let Some(text) = compact_short_failure(raw, &selected, &exit, timeout, budget) {
+                return done(text, kind, true);
+            }
+        }
+    }
     done(selected, kind, whole)
+}
+
+/// Returns the whole failing log unchanged (with trailing blank lines trimmed) when every line
+/// fits without clipping or progress redraws, the output fits in `budget` without a `log:` line,
+/// and printing it whole is no longer than `selected` plus a typical `log:` line. That prevents
+/// small failing outputs (such as `rustc` diagnostics) from being split by `… last lines:` or
+/// inflated by a redundant `log:` path.
+fn compact_short_failure(
+    raw: &str,
+    selected: &str,
+    exit: &Exit,
+    timeout: u64,
+    budget: usize,
+) -> Option<String> {
+    let mut lines: Vec<&str> = raw.split('\n').collect();
+    if raw.ends_with('\n') {
+        lines.pop();
+    }
+    while lines.last().is_some_and(|l| l.trim().is_empty()) {
+        lines.pop();
+    }
+    if lines.is_empty() {
+        return None;
+    }
+    for line in &lines {
+        if line.chars().count() > TAIL_CHARS {
+            return None;
+        }
+        if line.strip_suffix('\r').unwrap_or(line).contains('\r') {
+            return None;
+        }
+    }
+    let whole_chars: usize = lines.iter().map(|l| l.chars().count() + 1).sum();
+    let end_chars = command_footer(None, exit, timeout).chars().count();
+    if whole_chars + end_chars >= budget {
+        return None;
+    }
+    if whole_chars > selected.chars().count() + TYPICAL_LOG_LINE.len() {
+        return None;
+    }
+    Some(lines.iter().map(|l| format!("{l}\n")).collect())
 }
 
 /// Longest line `run --grep` / `--tail` shows; the rest is in the log.
 const FILTER_LINE_CHARS: usize = 1000;
 
 /// The lines of the log that `filter` keeps, as much of them as the budget holds, then one
-/// summary line. With `--grep`, each line starts with its line number in the log.
+/// summary line. With `--grep`, each line starts with its line number in the log. With `--tail`
+/// alone on a failing command, if the tail omits the first strong failure, that failure block is
+/// prepended so `--tail` never hides why the command failed.
 fn filtered(
     filter: &Filter,
     reader: &fs::File,
@@ -1338,6 +1410,8 @@ fn filtered(
     } else {
         usize::MAX
     };
+    let mut first_error = (exit.code != 0 && filter.tail.is_some() && filter.grep.is_none())
+        .then(FirstError::default);
     loop {
         raw.clear();
         if log.read_until(b'\n', &mut raw)? == 0 {
@@ -1350,6 +1424,9 @@ fn filtered(
         let line = String::from_utf8_lossy(&raw);
         plain.clear();
         let text = strip_ansi_into(&line, &mut plain);
+        if let Some(error) = &mut first_error {
+            error.push(total, text);
+        }
         if filter.grep.as_ref().is_some_and(|re| !re.is_match(text)) {
             continue;
         }
@@ -1357,10 +1434,7 @@ fn filtered(
         if kept_chars > keep_limit {
             continue;
         }
-        let mut shown: String = text.chars().take(FILTER_LINE_CHARS).collect();
-        if shown.len() < text.len() {
-            shown.push('…');
-        }
+        let shown = clip_filter_line(text);
         kept_chars += shown.len();
         kept.push_back((total, shown));
         if kept.len() > tail {
@@ -1406,7 +1480,7 @@ fn filtered(
         )
     };
     let end = format!("{MORE}{summary}{footer}");
-    let room = crate::output::command_room(&end, budget, json);
+    let mut room = crate::output::command_room(&end, budget, json);
     let size = |line: &str| {
         if json {
             crate::output::json_chars(line) + 2
@@ -1414,6 +1488,27 @@ fn filtered(
             line.chars().count() + 1
         }
     };
+    // When `--tail` hides the first strong failure of a failing command, prepend that failure
+    // block using at most half the room so the requested tail lines still fit.
+    let mut error_text = String::new();
+    let mut error_gap = false;
+    if let Some(error) = first_error.and_then(FirstError::finish) {
+        let tail_start = kept.front().map_or(usize::MAX, |(n, _)| *n);
+        if error.hit_line < tail_start {
+            let block: Vec<&(usize, String)> = error
+                .lines
+                .iter()
+                .take_while(|(n, _)| *n < tail_start)
+                .collect();
+            if let Some((rendered, cost, last_err_line)) =
+                render_first_error(&block, error.hit_line, tail_start, room / 2, &size)
+            {
+                room = room.saturating_sub(cost);
+                error_text = rendered;
+                error_gap = last_err_line + 1 < tail_start && !kept.is_empty();
+            }
+        }
+    }
     // The first lines with --grep alone; the last lines whenever --tail is given.
     let from_end = filter.tail.is_some();
     let mut used = 0;
@@ -1434,6 +1529,7 @@ fn filtered(
     // Lines past the keep limit were counted, not kept.
     let hidden = if from_end { lines.len() } else { matched } - fit;
     let mut text = String::new();
+    text.push_str(&error_text);
     let shown: &[String] = if from_end {
         &lines[lines.len() - fit..]
     } else {
@@ -1441,6 +1537,8 @@ fn filtered(
     };
     if from_end && hidden > 0 {
         text.push_str(&more_lines(hidden));
+    } else if error_gap {
+        text.push_str("…\n");
     }
     for line in shown {
         text.push_str(line);
@@ -1451,6 +1549,190 @@ fn filtered(
     }
     text.push_str(&summary);
     Ok(text)
+}
+
+/// A line as `run --grep` / `--tail` shows it: at most `FILTER_LINE_CHARS`, then `…`.
+fn clip_filter_line(text: &str) -> String {
+    let mut shown: String = text.chars().take(FILTER_LINE_CHARS).collect();
+    if shown.len() < text.len() {
+        shown.push('…');
+    }
+    shown
+}
+
+/// Most lines after the first hit line that `run --tail` keeps for the first failure.
+const FIRST_ERROR_LINES: usize = 12;
+
+/// Streaming detector for the first failure block in a log: the first line with a strong hit
+/// (not a passing test), the non-blank line before it, and up to `FIRST_ERROR_LINES` lines
+/// after it (stopping at two consecutive blank lines, a passing test line, or a blank line
+/// followed by another error with the same 5-char prefix). Bounded O(1) memory, O(N) time.
+#[derive(Default)]
+struct FirstError {
+    before: Option<(usize, String)>,
+    hit_line: Option<usize>,
+    lines: Vec<(usize, String)>,
+    prefix: String,
+    after: usize,
+    blanks: usize,
+    done: bool,
+}
+
+struct FinishedFirstError {
+    hit_line: usize,
+    lines: Vec<(usize, String)>,
+}
+
+impl FirstError {
+    fn push(&mut self, number: usize, text: &str) {
+        if self.done {
+            return;
+        }
+        let line = if text.contains('\r') {
+            if self.hit_line.is_none() {
+                text.split('\r')
+                    .find(|state| {
+                        let s = state.trim_end();
+                        !s.trim().is_empty()
+                            && !is_passing(s)
+                            && find_hit(s).is_some_and(|(tier, _)| tier == 0)
+                    })
+                    .or_else(|| text.rsplit('\r').find(|state| !state.trim().is_empty()))
+                    .unwrap_or_default()
+                    .trim_end()
+            } else {
+                text.rsplit('\r')
+                    .find(|state| !state.trim().is_empty())
+                    .unwrap_or_default()
+                    .trim_end()
+            }
+        } else {
+            text.trim_end()
+        };
+        let prefix = |s: &str| s.chars().take(5).collect::<String>();
+        if self.hit_line.is_none() {
+            if line.trim().is_empty() || is_passing(line) {
+                self.before = None;
+            } else if find_hit(line).is_some_and(|(tier, _)| tier == 0) {
+                self.hit_line = Some(number);
+                self.lines.extend(self.before.take());
+                self.lines.push((number, clip_filter_line(line)));
+                self.prefix = prefix(line);
+            } else {
+                self.before = Some((number, clip_filter_line(line)));
+            }
+            return;
+        }
+        if line.trim().is_empty() {
+            self.blanks += 1;
+            self.done = self.blanks >= 2;
+            return;
+        }
+        if is_passing(line)
+            || (self.blanks > 0 && (prefix(line) == self.prefix || !continues_error(line)))
+        {
+            self.done = true;
+            return;
+        }
+        self.blanks = 0;
+        self.lines.push((number, clip_filter_line(line)));
+        self.after += 1;
+        self.done = self.after >= FIRST_ERROR_LINES;
+    }
+
+    fn finish(self) -> Option<FinishedFirstError> {
+        let hit_line = self.hit_line?;
+        (!self.lines.is_empty()).then_some(FinishedFirstError {
+            hit_line,
+            lines: self.lines,
+        })
+    }
+}
+
+/// Whether `line` after a single blank line still looks like part of the same failure block
+/// (indented detail, diff, assertion values, compiler note/help, or a stack frame).
+fn continues_error(line: &str) -> bool {
+    line.starts_with([' ', '\t'])
+        || [
+            "Expected",
+            "Received",
+            "- ",
+            "+ ",
+            "-->",
+            "|",
+            "at ",
+            "note:",
+            "help:",
+            "Caused by:",
+        ]
+        .iter()
+        .any(|start| line.starts_with(start))
+}
+
+/// Renders the first error block within `max_room`, ensuring at least the hit line fits (dropping
+/// the preceding context line if needed). Returns the rendered text, total char cost (including
+/// any `…` separator before the tail), and the last log line number included.
+fn render_first_error(
+    block: &[&(usize, String)],
+    hit_line: usize,
+    tail_start: usize,
+    max_room: usize,
+    size: &dyn Fn(&str) -> usize,
+) -> Option<(String, usize, usize)> {
+    let try_slice = |slice: &[&(usize, String)]| -> Option<(String, usize, usize)> {
+        let first_n = slice.first()?.0;
+        let max_last_n = slice.last()?.0;
+        let header_for = |a: usize, b: usize| {
+            if b > a {
+                format!("first error, log lines {a}-{b}:")
+            } else {
+                format!("first error, log line {a}:")
+            }
+        };
+        let sep_cost = if max_last_n + 1 < tail_start {
+            size("…")
+        } else {
+            0
+        };
+        let max_header_cost = size(&header_for(first_n, max_last_n));
+        if max_header_cost + sep_cost >= max_room {
+            return None;
+        }
+        let mut kept: Vec<(usize, &str)> = Vec::new();
+        let mut body_cost = 0usize;
+        for &(n, line) in slice {
+            let line_cost = size(line);
+            if max_header_cost + sep_cost + body_cost + line_cost > max_room {
+                break;
+            }
+            body_cost += line_cost;
+            kept.push((*n, line.as_str()));
+        }
+        if !kept.iter().any(|(n, _)| *n == hit_line) {
+            return None;
+        }
+        let last_n = kept.last()?.0;
+        let header = header_for(first_n, last_n);
+        let actual_sep = if last_n + 1 < tail_start {
+            size("…")
+        } else {
+            0
+        };
+        let mut text = String::new();
+        text.push_str(&header);
+        text.push('\n');
+        for (_, line) in &kept {
+            text.push_str(line);
+            text.push('\n');
+        }
+        Some((text, size(&header) + body_cost + actual_sep, last_n))
+    };
+    try_slice(block).or_else(|| {
+        let hit_pos = block.iter().position(|(n, _)| *n == hit_line)?;
+        (hit_pos > 0)
+            .then(|| try_slice(&block[hit_pos..]))
+            .flatten()
+    })
 }
 
 /// `path`: the log, `None` when the output has no `log:` line.
