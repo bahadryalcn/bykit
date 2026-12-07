@@ -128,13 +128,19 @@ UTF-8 JSON-RPC 2.0 message. The server supports `initialize`,
 `bykit_symbol`, `bykit_json`, `bykit_sql`, `bykit_diff`, and `bykit_log`.
 These tools provide read-only operations. Tool results carry one text
 content item and an `isError` flag. The text uses the configured budget
-(4,000 characters by default, overridable with `--budget`) and ends in `…`
-when clipped to a positive budget. Relative paths resolve from the server's
-working directory.
+(4,000 characters by default, overridable with `--budget`). Long multiline
+results use the CLI's page boundaries and footer. Pass the next page as
+`"page": N` in the same tool arguments. A single long line can still end in
+`…`. Relative paths resolve from the server's working directory.
 
 ## Wave 1 commands
 
 ### `bykit edit`
+Existing-file unified diffs and filename-prefixed `<<<<<<< SEARCH` / `=======` /
+`>>>>>>> REPLACE` blocks are accepted on stdin or via `--file`. Each old block
+must match exactly once. Use the native create format for new files. Git delete,
+rename, mode, binary and missing-newline markers are rejected.
+
 Apply many exact replacements across many files in one call. Input as JSON on stdin or
 `--file plan.json`:
 
@@ -700,9 +706,12 @@ Both commands honor `BYKIT_READ_ONLY`, protected paths and the events log.
 `installed`, `not installed` or `unreadable`; `bykit doctor` shows the same under `hooks`.
 Bykit must be on the agent's PATH.
 
-The hook rewrites bare `npm test`, `cat FILE`, and `grep [-F] WORD FILE` into
-compact Bykit commands. File arguments must be plain project-relative paths to regular
-files. Regex searches, shell operators, and flags outside these forms stay as written.
+The hook rewrites literal `npm test`, `cat FILE`, `grep [-F] WORD FILE`,
+`head -n N FILE` and `sed -n 'A,Bp' FILE` into compact Bykit commands. On Windows,
+Codex and Antigravity also recognize literal `Get-Content FILE -TotalCount N` (including
+`-Path` and `-LiteralPath` forms). File reads use bounded text checks before rewriting.
+Longer Claude test timeouts are carried into `bykit run`. Compound shell expressions,
+pipelines and unrecognized arguments stay as written.
 The host applies its permission rules to the rewritten command. Plan-mode and
 outside-sandbox calls keep their original input. The hook protocol prints JSON only
 when it rewrites a command: `hookSpecificOutput.updatedInput` for PreToolUse hosts,

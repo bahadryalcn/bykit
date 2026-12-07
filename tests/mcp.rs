@@ -162,3 +162,51 @@ fn tool_errors_leave_server_running_and_results_are_clipped() {
     );
     assert_eq!(responses[3]["result"], json!({}));
 }
+
+#[test]
+fn long_results_can_be_resumed_by_page() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(
+        dir.path().join("many.txt"),
+        (1..=24)
+            .map(|n| format!("sample line {n:02}: alphabet\n"))
+            .collect::<String>(),
+    )
+    .unwrap();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_bykit"))
+        .args(["mcp", "--budget", "260"])
+        .current_dir(dir.path())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut input = child.stdin.take().unwrap();
+    for (id, page) in [(1, None), (2, Some(2)), (3, Some(0)), (4, Some(999))] {
+        let mut args = json!({"path":"many.txt", "lines":"1:24"});
+        if let Some(page) = page {
+            args["page"] = json!(page);
+        }
+        let call = json!({"jsonrpc":"2.0","id":id,"method":"tools/call",
+            "params":{"name":"bykit_read","arguments":args}});
+        writeln!(input, "{call}").unwrap();
+    }
+    drop(input);
+    let output = child.wait_with_output().unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let results: Vec<Value> = String::from_utf8(output.stdout)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    let text = |at: usize| {
+        results[at]["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+    };
+    assert!(text(0).contains("sample line 01") && text(0).contains("next: --page 2"));
+    assert!(text(1).contains("page 2/") && !text(1).contains("sample line 01"));
+    assert_eq!(results[2]["result"]["isError"], true);
+    assert!(text(2).contains("positive integer"));
+    assert_eq!(results[3]["result"]["isError"], true);
+    assert!(text(3).contains("out of range"));
+}

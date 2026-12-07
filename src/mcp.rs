@@ -184,11 +184,15 @@ const TOOLS: &[Tool] = &[
 
 impl Tool {
     fn describe(&self) -> Value {
-        let properties: Map<_, _> = self
+        let mut properties: Map<_, _> = self
             .fields
             .iter()
             .map(|(name, kind)| (name.to_string(), kind.schema()))
             .collect();
+        properties.insert(
+            "page".into(),
+            json!({"type": "integer", "minimum": 1, "description": "Result page, starting at 1. Request the page named in the footer for more."}),
+        );
         json!({
             "name": self.name,
             "description": self.description,
@@ -210,18 +214,49 @@ impl Tool {
                 .ok_or_else(|| input("Expected an arguments object")),
             None => Ok(&empty),
         }
-        .and_then(|args| self.run(args, budget));
-        let (text, is_error) = match result {
-            Ok(body) => {
-                let mut text = body.text;
-                if let Some(note) = body.partial {
-                    text = format!("({note})\n{text}");
-                }
-                (text, false)
+        .and_then(|args| {
+            let page = match args.get("page") {
+                Some(value) => Some(
+                    value
+                        .as_u64()
+                        .and_then(|n| usize::try_from(n).ok())
+                        .filter(|&n| n > 0)
+                        .ok_or_else(|| {
+                            input("Invalid argument: page (expected a positive integer)")
+                        })?,
+                ),
+                None => None,
+            };
+            let body = self.run(args, budget)?;
+            if page.is_some()
+                || (body.text.contains('\n')
+                    && body.text.chars().take(budget.saturating_add(1)).count() > budget)
+            {
+                let rendered = crate::paging::render(
+                    &body,
+                    &Opts {
+                        budget,
+                        all: false,
+                        json: false,
+                        page,
+                        slack: 0,
+                    },
+                )
+                .map_err(input)?;
+                Ok(rendered.text)
+            } else {
+                let text = match body.partial {
+                    Some(note) => format!("({note})\n{}", body.text),
+                    None => body.text,
+                };
+                Ok(clip(text, budget))
             }
-            Err(error) => (error.message, true),
+        });
+        let (text, is_error) = match result {
+            Ok(text) => (text, false),
+            Err(error) => (clip(error.message, budget), true),
         };
-        json!({"content": [{"type": "text", "text": clip(text, budget)}], "isError": is_error})
+        json!({"content": [{"type": "text", "text": text}], "isError": is_error})
     }
 
     fn run(&self, args: &Map<String, Value>, budget: usize) -> crate::Result<Body> {
@@ -231,6 +266,9 @@ impl Tool {
             }
         }
         for (name, value) in args {
+            if name == "page" {
+                continue;
+            }
             match self.fields.iter().find(|(field, _)| *field == name) {
                 Some((_, kind)) if kind.accepts(value) => {}
                 Some(_) => return Err(input(format!("Invalid argument: {name}"))),
