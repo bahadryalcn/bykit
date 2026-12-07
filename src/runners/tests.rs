@@ -540,3 +540,110 @@ fn tokens_ends_on_any_text_and_never_counts_more_than_its_chars() {
         assert_eq!(count == 0, text.is_empty(), "{text:?}");
     }
 }
+
+#[test]
+fn pytest_attaches_assertion_evidence_only_from_unique_section() {
+    let log = "\
+============================= test session starts =============================
+collected 3 items
+
+test_a.py FFF                                                            [100%]
+
+================================== FAILURES ===================================
+__________________________________ test_bad ___________________________________
+
+    def test_bad():
+>       assert inc(3) == 5, \"math\"
+E       AssertionError: math
+E       \x1b[31massert 4 == 5\x1b[0m
+E        +  where 4 = inc(3)
+
+test_a.py:5: AssertionError
+_________________________________ test_plain __________________________________
+
+    def test_plain():
+>       assert 1 == 2
+E       assert 1 == 2
+
+test_a.py:9: AssertionError
+__________________________________ test_dup ___________________________________
+E       AssertionError: first
+E       assert 10 == 20
+__________________________________ test_dup ___________________________________
+E       AssertionError: second
+E       assert 30 == 40
+=========================== short test summary info ===========================
+FAILED test_a.py::test_bad - AssertionError: math
+FAILED test_a.py::test_plain - assert 1 == 2
+FAILED m1/test_a.py::test_dup - AssertionError: first
+FAILED m2/test_a.py::test_dup - AssertionError: second
+======================== 4 failed in 0.12s ====================================
+";
+    let text = summarize(log, 1, 4000).unwrap();
+    assert!(
+        text.contains("FAILED test_a.py::test_bad - AssertionError: math | assert 4 == 5 | + where 4 = inc(3)\n"),
+        "{text}"
+    );
+    assert!(
+        text.contains("FAILED test_a.py::test_plain - assert 1 == 2\n"),
+        "{text}"
+    );
+    assert!(!text.contains('\x1b'), "{text}");
+    // Ambiguous duplicate section titles never borrow assertion evidence.
+    assert!(
+        text.contains("FAILED m1/test_a.py::test_dup - AssertionError: first\n"),
+        "{text}"
+    );
+    assert!(!text.contains("assert 10 == 20"), "{text}");
+    assert!(!text.contains("assert 30 == 40"), "{text}");
+}
+
+#[test]
+fn vitest_3_rows_jest_same_file_and_singular_overflow_count() {
+    let vitest3 = "
+ RUN  v3.2.0 /work/app
+
+ ❯ test/a.test.js (2 tests | 1 failed) 10ms
+   × adds numbers 4ms
+     → expected 4 to be 5
+
+⎯⎯⎯⎯⎯⎯ Failed Tests 1 ⎯⎯⎯⎯⎯⎯⎯
+
+ FAIL  test/a.test.js > adds numbers
+AssertionError: expected 4 to be 5
+
+ ❯ test/a.test.js:3:20
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[1/1]⎯
+
+
+ Test Files  1 failed (1)
+      Tests  1 failed | 1 passed (2)
+   Start at  10:00:00
+   Duration  100ms
+";
+    let text = summarize(vitest3, 1, 4000).unwrap();
+    assert!(
+        text.starts_with(
+            "FAIL test/a.test.js > adds numbers (3:20): AssertionError: expected 4 to be 5\n"
+        ),
+        "{text}"
+    );
+
+    // Overflowing jest failures use singular/plural `more failed test(s)`, never `testss`.
+    let mut jest = String::from("FAIL packages/app/src/a.test.js\n");
+    for i in 0..4 {
+        jest.push_str(&format!(
+            "  ● suite › case {i}\n\n    Error: failure number {i} with enough padding text\n\n      at Object.<anonymous> (other_a.test.js:99:1)\n      at Object.<anonymous> (src/a.test.js:{}:7)\n\n",
+            i + 10
+        ));
+    }
+    jest.push_str("Test Suites: 1 failed, 1 total\nTests:       4 failed, 4 total\nSnapshots:   0 total\nTime:        0.5 s\nRan all test suites.\n");
+    let full = summarize(&jest, 1, 4000).unwrap();
+    // Matches `src/a.test.js` at folder boundary, not `other_a.test.js`.
+    assert!(full.contains("case 0 (10:7):"), "{full}");
+    assert!(!full.contains("(99:1)"), "{full}");
+    let tight = summarize(&jest, 1, 240).unwrap();
+    assert!(tight.contains("more failed test"), "{tight}");
+    assert!(!tight.contains("testss"), "{tight}");
+}

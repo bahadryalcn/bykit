@@ -118,7 +118,7 @@ pub(super) fn pytest(lines: &[&str], code: i32, limit: usize) -> Option<String> 
             open = false;
         } else if let Some(e) = line.strip_prefix("E ") {
             if let (true, Some((_, list))) = (open, full.last_mut()) {
-                list.push(e.trim().to_owned());
+                list.push(strip_ansi(e).trim().to_owned());
             }
         }
     }
@@ -129,10 +129,24 @@ pub(super) fn pytest(lines: &[&str], code: i32, limit: usize) -> Option<String> 
     let failures: Vec<String> = entries
         .iter()
         .map(|(id, reason)| {
+            let section = find_section(id, &full, &titles);
             let mut reason = reason.clone();
             if let Some(prefix) = reason.strip_suffix("...") {
-                if let Some(found) = restore_reason(id, prefix, &full, &titles) {
+                if let Some(found) = section
+                    .and_then(|list| list.iter().find(|e| e.starts_with(prefix)))
+                    .cloned()
+                {
                     reason = found;
+                }
+            }
+            // When `assert expr, "msg"` fails, pytest's short summary prints only
+            // `AssertionError: msg` and drops the `E   assert ...` values line. Attach that
+            // assertion evidence from the test's unique failure section.
+            if reason == "AssertionError"
+                || (reason.starts_with("AssertionError:") && !reason.contains("assert "))
+            {
+                if let Some(evidence) = section.and_then(assertion_evidence) {
+                    reason = format!("{reason} | {evidence}");
                 }
             }
             let head = id.clone();
@@ -314,15 +328,14 @@ fn pytest_warnings(lines: &[&str], total_at: usize) -> Vec<Range<usize>> {
         .collect()
 }
 
-/// The full `E` line for a summary entry (`FAILED path::Class::test`) whose reason was clipped,
-/// taken from the one failure section whose title names exactly that test. Several candidate
-/// sections (same test name in two modules) or none means no restoration.
-fn restore_reason(
+/// The `E` lines of the ONE failure section whose title names exactly `id`
+/// (`FAILED path::Class::test`). Several candidate sections (same test name in two modules)
+/// or none returns `None` so evidence is never borrowed from another test.
+fn find_section<'a>(
     id: &str,
-    prefix: &str,
-    sections: &[(String, Vec<String>)],
+    sections: &'a [(String, Vec<String>)],
     titles: &HashMap<&str, Vec<usize>>,
-) -> Option<String> {
+) -> Option<&'a [String]> {
     let (label, node) = id.split_once(' ')?;
     let name = node.split_once("::")?.1.replace("::", ".");
     let wanted: Vec<String> = if label == "ERROR" {
@@ -341,7 +354,31 @@ fn restore_reason(
     if matching.next().is_some() {
         return None;
     }
-    list.iter().find(|e| e.starts_with(prefix)).cloned()
+    Some(list)
+}
+
+/// Extracts the `assert ...` expression and up to two immediately following `+/- where ...`
+/// introspection lines from a test's `E` lines, joined with ` | `.
+fn assertion_evidence(errors: &[String]) -> Option<String> {
+    let start = errors.iter().position(|e| e.starts_with("assert "))?;
+    let mut parts = vec![errors[start].clone()];
+    for line in errors[start + 1..].iter().take(2) {
+        if let Some(rest) = line.strip_prefix("+ ") {
+            let rest = rest.trim_start();
+            if rest.starts_with("where ") {
+                parts.push(format!("+ {rest}"));
+                continue;
+            }
+        } else if let Some(rest) = line.strip_prefix("- ") {
+            let rest = rest.trim_start();
+            if rest.starts_with("where ") {
+                parts.push(format!("- {rest}"));
+                continue;
+            }
+        }
+        break;
+    }
+    Some(parts.join(" | "))
 }
 
 /// Lines pytest prints around a passing run.

@@ -356,7 +356,8 @@ pub(super) fn vitest(lines: &[&str], code: i32, limit: usize) -> Option<String> 
     static TAIL: OnceLock<Regex> = OnceLock::new();
     static SEP: OnceLock<Regex> = OnceLock::new();
     let rows = ROWS.get_or_init(|| {
-        Regex::new(r"^(?:\s*$|\s*RUN\s+v\S+.*|\s*[✓❯×↓] \S.*)$").expect("vitest rows")
+        // Vitest 3 prints the message of a failed test under its row: `     → expected 4 …`.
+        Regex::new(r"^(?:\s*$|\s*RUN\s+v\S+.*|\s*[✓❯×↓] \S.*|\s+→ \S.*)$").expect("vitest rows")
     });
     let tail = TAIL.get_or_init(|| {
         Regex::new(r"^(?:\s*$|\s+Start at\s+\S.*|\s+Duration\s+\S.*)$").expect("vitest tail")
@@ -424,8 +425,7 @@ pub(super) fn vitest(lines: &[&str], code: i32, limit: usize) -> Option<String> 
         let at = body
             .iter()
             .take_while(|l| !l.starts_with('⎯'))
-            .find_map(|l| at_re.captures(l))
-            .filter(|c| c[1].replace('\\', "/").ends_with(&file.replace('\\', "/")))
+            .find_map(|l| at_re.captures(l).filter(|c| same_file(&c[1], file)))
             .map(|c| format!(" ({}:{})", &c[2], &c[3]))
             .unwrap_or_default();
         let head = format!("FAIL {id}{at}");
@@ -441,7 +441,7 @@ pub(super) fn vitest(lines: &[&str], code: i32, limit: usize) -> Option<String> 
     if distinct.len() != failed_files {
         return None;
     }
-    Some(assemble(failures, &totals, limit, "failed tests"))
+    Some(assemble(failures, &totals, limit, "failed test"))
 }
 
 // ---------------------------------------------------------------------------- jest
@@ -682,12 +682,10 @@ pub(super) fn jest(lines: &[&str], code: i32, limit: usize) -> Option<String> {
         .iter()
         .map(|block| {
             let file = suites[block.suite].0;
-            let wanted = file.replace('\\', "/");
             let at = block
                 .body
                 .iter()
-                .find_map(|l| at_re.captures(l))
-                .filter(|c| c[1].replace('\\', "/").ends_with(&wanted))
+                .find_map(|l| at_re.captures(l).filter(|c| same_file(&c[1], file)))
                 .map(|c| format!(" ({}:{})", &c[2], &c[3]))
                 .unwrap_or_default();
             let message = jest_message(&block.body);
@@ -702,7 +700,21 @@ pub(super) fn jest(lines: &[&str], code: i32, limit: usize) -> Option<String> {
             )
         })
         .collect();
-    Some(assemble(failures, &totals, limit, "failed tests"))
+    Some(assemble(failures, &totals, limit, "failed test"))
+}
+
+/// Whether a stack frame's path names the suite `file`: one ends with the other at a folder
+/// boundary, with either separator (jest prints frames relative to its `rootDir`).
+fn same_file(frame: &str, file: &str) -> bool {
+    let frame = frame.replace('\\', "/");
+    let file = file.replace('\\', "/");
+    let within = |long: &str, short: &str| {
+        long == short
+            || long
+                .strip_suffix(short)
+                .is_some_and(|rest| rest.ends_with('/'))
+    };
+    within(&frame, &file) || within(&file, &frame)
 }
 
 /// The first paragraph of a jest failure (at most three lines); for a matcher failure

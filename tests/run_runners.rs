@@ -1078,7 +1078,7 @@ fn pytest_failures_and_errors_get_ids_reasons_and_totals() {
     let (text, code) = shown("pytest");
     assert_eq!(code, 1, "{text}");
     for fact in [
-        "FAILED tests/test_api.py::test_login - AssertionError: login failed for bob",
+        "FAILED tests/test_api.py::test_login - AssertionError: login failed for bob | assert 403 == 200",
         // pytest clipped this reason; the `E` line has the whole message.
         "FAILED tests/test_db.py::TestRepo::test_save - TypeError: 'NoneType' object is not subscriptable",
         "ERROR tests/test_db.py::test_conn - RuntimeError: database is locked",
