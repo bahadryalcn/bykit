@@ -130,6 +130,7 @@ fn serves_tools_over_stdio() {
 fn tool_errors_leave_server_running_and_results_are_clipped() {
     let dir = tempfile::tempdir().unwrap();
     fs::write(dir.path().join("long.txt"), "é🙂abcdef").unwrap();
+    fs::write(dir.path().join("multiline.txt"), "first\nsecond\nthird\n").unwrap();
     let mut child = Command::new(env!("CARGO_BIN_EXE_bykit"))
         .args(["mcp", "--budget", "6"])
         .current_dir(dir.path())
@@ -144,6 +145,7 @@ fn tool_errors_leave_server_running_and_results_are_clipped() {
         json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"bykit_read","arguments":{"path":"missing.txt"}}}),
         json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"bykit_read","arguments":{"path":"long.txt"}}}),
         json!({"jsonrpc":"2.0","id":4,"method":"ping"}),
+        json!({"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"bykit_read","arguments":{"path":"multiline.txt","lines":"1:3"}}}),
     ] {
         writeln!(input, "{message}").unwrap();
     }
@@ -155,7 +157,7 @@ fn tool_errors_leave_server_running_and_results_are_clipped() {
         .lines()
         .map(|line| serde_json::from_str(line).unwrap())
         .collect();
-    assert_eq!(responses.len(), 4);
+    assert_eq!(responses.len(), 5);
     assert_eq!(responses[0]["result"]["isError"], true);
     assert_eq!(responses[1]["result"]["isError"], true);
     assert_eq!(
@@ -163,6 +165,16 @@ fn tool_errors_leave_server_running_and_results_are_clipped() {
         json!({"isError":false,"content":[{"type":"text","text":"é🙂abc…"}]})
     );
     assert_eq!(responses[3]["result"], json!({}));
+    let limited = &responses[4]["result"];
+    assert_eq!(limited["isError"], true);
+    assert!(
+        limited["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .chars()
+            .count()
+            <= 6
+    );
 }
 
 #[test]

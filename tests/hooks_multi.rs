@@ -416,6 +416,57 @@ fn handlers_speak_each_agent_protocol() {
 }
 
 #[test]
+fn handlers_leave_restricted_or_conflicting_scope_untouched() {
+    let project = Project::new();
+    project.write("sample.txt", "hello\n");
+    project.write("other/sample.txt", "different\n");
+    let cwd = project.path();
+    for (agent, event_name, tool) in JSON_AGENTS
+        .iter()
+        .map(|(agent, _, event, tool)| (*agent, *event, *tool))
+        .chain([("opencode", "", "bash")])
+    {
+        let event = json!({
+            "hook_event_name": event_name,
+            "tool_name": tool,
+            "tool": tool,
+            "cwd": cwd,
+            "command": "cat sample.txt",
+            "tool_input": {"command": "cat sample.txt"}
+        });
+        assert!(
+            !handle(&project, agent, event.clone()).is_empty(),
+            "{agent}"
+        );
+        for (in_args, key, value) in [
+            (false, "permission_mode", json!("plan")),
+            (true, "approval_mode", json!("PLAN")),
+            (false, "dangerouslyDisableSandbox", json!(true)),
+            (true, "dangerouslyDisableSandbox", json!(true)),
+            (true, "sandbox_permissions", json!("require_escalated")),
+            (false, "sandbox", json!(false)),
+            (false, "workdir", json!(cwd.join("other"))),
+            (true, "cwd", json!(cwd.join("other"))),
+            (true, "workdir", json!("other")),
+            (true, "dir_path", json!(cwd.join("other"))),
+            (true, "workdir", json!(7)),
+        ] {
+            let mut blocked = event.clone();
+            if in_args {
+                blocked["tool_input"][key] = value;
+            } else {
+                blocked[key] = value;
+            }
+            assert_eq!(handle(&project, agent, blocked), "", "{agent}: {key}");
+        }
+        let mut same = event;
+        same["tool_input"]["workdir"] = json!(cwd.canonicalize().unwrap());
+        same["tool_input"]["dir_path"] = json!(".");
+        assert!(!handle(&project, agent, same).is_empty(), "{agent}");
+    }
+}
+
+#[test]
 fn literal_reads_rewrite_without_granting_permission() {
     let project = Project::new();
     project.write("read me.txt", "first\nsecond\nthird\n");

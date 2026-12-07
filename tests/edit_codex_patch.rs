@@ -1,5 +1,10 @@
 use assert_cmd::cargo::cargo_bin_cmd;
-use std::{fs, path::Path, process::Output, time::Duration};
+use std::{
+    fs,
+    path::Path,
+    process::{Command, Output},
+    time::Duration,
+};
 use tempfile::tempdir;
 
 fn edit(root: &Path, patch: &str) -> Output {
@@ -113,6 +118,69 @@ fn unified_diff_updates_existing_files_with_unique_context() {
 }
 
 #[test]
+fn git_diff_requires_real_terminated_lines_and_keeps_batch_atomic() {
+    let dir = tempdir().unwrap();
+    let root = dir.path();
+    let git = |args: &[&str]| {
+        Command::new("git")
+            .current_dir(root)
+            .args(["-c", "core.autocrlf=false", "-c", "core.safecrlf=false"])
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let assert_git = |args: &[&str]| {
+        let output = git(args);
+        assert!(output.status.success(), "{args:?}: {output:?}");
+        output.stdout
+    };
+    assert_git(&["init", "-q"]);
+    let blank = root.join("blank.txt");
+    let newline = root.join("newline.txt");
+    let other = root.join("other.txt");
+    for (path, before) in [
+        (&blank, "anchor\n\n"),
+        (&newline, "old\n"),
+        (&other, "other\n"),
+    ] {
+        fs::write(path, before).unwrap();
+    }
+    assert_git(&["add", "--", "blank.txt", "newline.txt", "other.txt"]);
+    fs::write(&blank, "anchor\nupdated\n").unwrap();
+    fs::write(&newline, "new\n").unwrap();
+    fs::write(&other, "edited\n").unwrap();
+    let patch = assert_git(&["diff", "--no-ext-diff", "--no-textconv", "--"]);
+    fs::write(root.join("example.diff"), &patch).unwrap();
+    let patch = String::from_utf8(patch).unwrap();
+    for (blank_text, newline_text, diagnostic) in [
+        ("anchor\n", "old\n", "hunk matched 0 times"),
+        ("anchor\n\n", "old", "the final line has no newline"),
+    ] {
+        fs::write(&blank, blank_text).unwrap();
+        fs::write(&newline, newline_text).unwrap();
+        fs::write(&other, "other\n").unwrap();
+        let checked = git(&["apply", "--check", "example.diff"]);
+        assert!(!checked.status.success(), "{checked:?}");
+        let output = edit(root, &patch);
+        assert_eq!(output.status.code(), Some(2), "{output:?}");
+        let error = String::from_utf8_lossy(&output.stderr);
+        assert!(error.contains(diagnostic), "{error}");
+        assert_eq!(fs::read_to_string(&blank).unwrap(), blank_text);
+        assert_eq!(fs::read_to_string(&newline).unwrap(), newline_text);
+        assert_eq!(fs::read_to_string(&other).unwrap(), "other\n");
+    }
+
+    fs::write(&blank, "anchor\n\n").unwrap();
+    fs::write(&newline, "old\n").unwrap();
+    assert_git(&["apply", "--check", "example.diff"]);
+    let output = edit(root, &patch);
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(fs::read_to_string(&blank).unwrap(), "anchor\nupdated\n");
+    assert_eq!(fs::read_to_string(&newline).unwrap(), "new\n");
+    assert_eq!(fs::read_to_string(&other).unwrap(), "edited\n");
+}
+
+#[test]
 fn malformed_unsafe_or_stale_unified_diff_writes_nothing() {
     let dir = tempdir().unwrap();
     let root = dir.path();
@@ -178,7 +246,7 @@ fn search_replace_accepts_fenced_and_unfenced_existing_file_blocks() {
     let dir = tempdir().unwrap();
     let root = dir.path();
     fs::write(root.join("one.txt"), "before\n  token\n").unwrap();
-    fs::write(root.join("two.txt"), "second\n").unwrap();
+    fs::write(root.join("two.txt"), "second").unwrap();
     let patch =
         "one.txt\n```text\n<<<<<<< SEARCH\n  token\n=======\n  updated\n>>>>>>> REPLACE\n```\n\n\
                  two.txt\n<<<<<<< SEARCH\nsecond\n=======\nnew\n>>>>>>> REPLACE\n";
@@ -188,7 +256,7 @@ fn search_replace_accepts_fenced_and_unfenced_existing_file_blocks() {
         fs::read(root.join("one.txt")).unwrap(),
         b"before\n  updated\n"
     );
-    assert_eq!(fs::read(root.join("two.txt")).unwrap(), b"new\n");
+    assert_eq!(fs::read(root.join("two.txt")).unwrap(), b"new");
 }
 
 #[test]

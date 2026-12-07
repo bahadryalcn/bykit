@@ -243,6 +243,9 @@ impl Tool {
                     },
                 )
                 .map_err(input)?;
+                if rendered.text.chars().take(budget.saturating_add(1)).count() > budget {
+                    return Err(input("Raise --budget to fit a result page"));
+                }
                 Ok(rendered.text)
             } else {
                 let text = match body.partial {

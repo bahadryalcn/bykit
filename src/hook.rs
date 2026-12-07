@@ -211,9 +211,12 @@ export const BykitHook = async ({ directory }) => ({
   "tool.execute.before": async (input, output) => {
     const args = output?.args;
     if (input?.tool !== "bash" || typeof args?.command !== "string") return;
+    if (args.workdir != null && typeof args.workdir !== "string") return;
     const cwd = path.resolve(directory, typeof args.workdir === "string" ? args.workdir : ".");
     const result = spawnSync("bykit", ["hook", "opencode"], {
-      input: JSON.stringify({ tool: "bash", cwd, command: args.command }),
+      input: JSON.stringify({
+        ...input, cwd, command: args.command, tool_input: { ...args, workdir: cwd },
+      }),
       encoding: "utf8",
       timeout: 5000,
     });
@@ -499,12 +502,12 @@ fn typed(agent: Agent) -> crate::Error {
 }
 
 fn reply(agent: Agent, event: Value) -> Option<Value> {
+    let cwd = checked_cwd(&event)?;
     match agent {
         Agent::Opencode => {
             if event["tool"] != "bash" {
                 return None;
             }
-            let cwd = absolute(&event["cwd"])?;
             Some(json!({"command": rewrite(event["command"].as_str()?, cwd, false, None)?}))
         }
         Agent::Gemini => {
@@ -512,7 +515,6 @@ fn reply(agent: Agent, event: Value) -> Option<Value> {
             {
                 return None;
             }
-            let cwd = absolute(&event["cwd"])?;
             let mut input = event["tool_input"].as_object()?.clone();
             let command = rewrite(input.get("command")?.as_str()?, cwd, false, None)?;
             input.insert("command".into(), command.into());
@@ -526,14 +528,9 @@ fn reply(agent: Agent, event: Value) -> Option<Value> {
                     .iter()
                     .any(|name| event["tool_name"] == *name),
             };
-            if event["hook_event_name"] != "PreToolUse"
-                || !shell
-                || event["permission_mode"] == "plan"
-                || event["tool_input"]["dangerouslyDisableSandbox"] == true
-            {
+            if event["hook_event_name"] != "PreToolUse" || !shell {
                 return None;
             }
-            let cwd = absolute(&event["cwd"])?;
             let mut input = event["tool_input"].as_object()?.clone();
             // These hosts use PowerShell on Windows. Only explicit cmdlet forms get
             // PowerShell parsing; POSIX commands keep their strict word grammar.
@@ -549,9 +546,66 @@ fn reply(agent: Agent, event: Value) -> Option<Value> {
     }
 }
 
-fn absolute(value: &Value) -> Option<&Path> {
-    let path = Path::new(value.as_str()?);
-    path.is_absolute().then_some(path)
+fn restricted_scope(value: &Value) -> bool {
+    [
+        "permission_mode",
+        "permissionMode",
+        "approval_mode",
+        "approvalMode",
+        "mode",
+    ]
+    .iter()
+    .any(|field| {
+        value[field]
+            .as_str()
+            .is_some_and(|mode| mode.eq_ignore_ascii_case("plan"))
+    }) || value["dangerouslyDisableSandbox"] == true
+        || value["dangerously_disable_sandbox"] == true
+        || value["sandbox"] == false
+        || value["sandbox_permissions"] == "require_escalated"
+        || ["sandbox_mode", "sandboxMode"].iter().any(|field| {
+            matches!(
+                value[field].as_str(),
+                Some("danger-full-access" | "disabled")
+            )
+        })
+}
+
+fn checked_cwd(event: &Value) -> Option<&Path> {
+    let input = &event["tool_input"];
+    if restricted_scope(event) || restricted_scope(input) {
+        return None;
+    }
+    let cwd = Path::new(event["cwd"].as_str()?);
+    if !cwd.is_absolute() {
+        return None;
+    }
+    // Validate the same directory the shell will use for the unchanged arguments.
+    // Gemini's dir_path is relative to its workspace; a different directory,
+    // even one the event legitimately names, falls outside this rewrite's proof.
+    for value in [
+        &event["workdir"],
+        &event["dir_path"],
+        &input["cwd"],
+        &input["workdir"],
+        &input["dir_path"],
+    ] {
+        if value.is_null() {
+            continue;
+        }
+        let path = Path::new(value.as_str()?);
+        if path.as_os_str().is_empty() || (path.has_root() && !path.is_absolute()) {
+            return None;
+        }
+        if !path.is_absolute() && matches!(path.components().next(), Some(Component::Prefix(_))) {
+            return None;
+        }
+        let resolved = cwd.join(path);
+        if resolved != cwd && resolved.canonicalize().ok()? != cwd.canonicalize().ok()? {
+            return None;
+        }
+    }
+    Some(cwd)
 }
 
 /// A literal token and its original spelling for re-emission.

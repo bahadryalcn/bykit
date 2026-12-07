@@ -28,6 +28,7 @@ pub enum Item {
         old: Vec<String>,
         new: Vec<String>,
         kept: Vec<(usize, usize)>,
+        unified: bool,
     },
     /// Exact-substring replacement, like a JSON `{old, new, all}` change.
     Fragment {
@@ -95,6 +96,7 @@ fn close(open: Open, items: &mut Vec<Item>) -> Result<()> {
                 old,
                 new,
                 kept,
+                unified: false,
             });
         }
         Open::Fragment { started, .. } => {
@@ -555,6 +557,7 @@ fn parse_unified(text: &str) -> Result<Vec<Item>> {
                 old,
                 new,
                 kept,
+                unified: true,
             });
         }
         if items.len() == first_hunk {
@@ -623,6 +626,7 @@ fn parse_search_replace(text: &str) -> Result<Vec<Item>> {
             old,
             new,
             kept: Vec::new(),
+            unified: false,
         });
     }
     Ok(items)

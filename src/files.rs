@@ -1267,6 +1267,7 @@ struct Hunk {
     old: Vec<String>,
     new: Vec<String>,
     kept: Vec<(usize, usize)>,
+    unified: bool,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -1360,8 +1361,14 @@ fn patch_edits(text: &str) -> Result<Vec<Labeled>> {
                     old,
                     new,
                     kept,
+                    unified,
                 } => Edit {
-                    hunk: Some(Hunk { old, new, kept }),
+                    hunk: Some(Hunk {
+                        old,
+                        new,
+                        kept,
+                        unified,
+                    }),
                     ..blank(path)
                 },
                 crate::patch::Item::Fragment {
@@ -1708,16 +1715,33 @@ fn apply(edit: Edit, documents: &mut BTreeMap<PathBuf, Document>) -> Result<()> 
 /// leave out the context lines.
 fn hunk_edits(
     text: &str,
-    Hunk { old, new, kept }: &Hunk,
+    Hunk {
+        old,
+        new,
+        kept,
+        unified,
+    }: &Hunk,
 ) -> std::result::Result<Vec<(Range<usize>, String)>, String> {
     if old.is_empty() {
         return Err("a hunk needs at least one context or '-' line to locate it".into());
     }
     let lines: Vec<&str> = text.split('\n').collect();
-    let at: Vec<usize> = (0..lines.len().saturating_sub(old.len().saturating_sub(1)))
-        .filter(|&i| lines[i..i + old.len()].iter().zip(old).all(|(a, b)| a == b))
+    // A unified hunk without an EOF marker describes terminated lines only.
+    // split()'s final item is either the empty sentinel after the last LF or
+    // a real unterminated line. Neither is available to a unified hunk.
+    let searchable = lines.len() - usize::from(*unified);
+    let matches = |i: usize| lines[i..i + old.len()].iter().zip(old).all(|(a, b)| a == b);
+    let at: Vec<usize> = (0..searchable.saturating_sub(old.len() - 1))
+        .filter(|&i| matches(i))
         .collect();
     match at.as_slice() {
+        [] if *unified
+            && !text.ends_with('\n')
+            && lines.len() >= old.len()
+            && matches(lines.len() - old.len()) =>
+        {
+            Err("hunk matched 0 times: the final line has no newline; unified hunks require terminated lines".into())
+        }
         [] => Err(format!(
             "hunk matched 0 times{}",
             miss_hint(text, &old.join("\n"), 0)
@@ -2338,6 +2362,7 @@ mod tests {
                     old: x(3),
                     new: x(2),
                     kept,
+                    unified: false,
                 };
                 let edits = hunk_edits(&doc.text, &hunk).unwrap();
                 doc.splice(&edits);
@@ -2376,7 +2401,16 @@ mod tests {
                 expected.extend(&lines[at + old.len()..]);
                 let expected = expected.join("\n");
                 let mut doc = document(&text);
-                let edits = hunk_edits(&text, &Hunk { old, new, kept }).unwrap();
+                let edits = hunk_edits(
+                    &text,
+                    &Hunk {
+                        old,
+                        new,
+                        kept,
+                        unified: false,
+                    },
+                )
+                .unwrap();
                 doc.splice(&edits);
                 assert_eq!(doc.text, expected, "{text:?} {edits:?}");
             }
