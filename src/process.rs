@@ -269,11 +269,11 @@ fn wait_for_child(child: &std::process::Child, remaining: Duration) {
 }
 
 #[cfg(windows)]
-struct RunJob(std::os::windows::io::OwnedHandle);
+pub(crate) struct RunJob(std::os::windows::io::OwnedHandle);
 
 #[cfg(windows)]
 impl RunJob {
-    fn new() -> Option<Self> {
+    pub(crate) fn new() -> Option<Self> {
         use std::os::windows::io::{FromRawHandle, OwnedHandle};
         use windows_sys::Win32::System::JobObjects::CreateJobObjectW;
         // SAFETY: null arguments create an unnamed, non-inheritable job.
@@ -282,7 +282,7 @@ impl RunJob {
         (!handle.is_null()).then(|| Self(unsafe { OwnedHandle::from_raw_handle(handle) }))
     }
 
-    fn assign(&self, child: &std::process::Child) -> bool {
+    pub(crate) fn assign(&self, child: &std::process::Child) -> bool {
         use std::os::windows::io::AsRawHandle;
         use windows_sys::Win32::System::JobObjects::AssignProcessToJobObject;
         // Stable Command exposes the process handle only after spawn. Preserve
@@ -291,14 +291,14 @@ impl RunJob {
         unsafe { AssignProcessToJobObject(self.0.as_raw_handle(), child.as_raw_handle()) != 0 }
     }
 
-    fn terminate(&self) -> bool {
+    pub(crate) fn terminate(&self) -> bool {
         use std::os::windows::io::AsRawHandle;
         use windows_sys::Win32::System::JobObjects::TerminateJobObject;
         // SAFETY: the job handle stays open during the call.
         unsafe { TerminateJobObject(self.0.as_raw_handle(), 124) != 0 }
     }
 
-    fn wait_empty(&self) -> bool {
+    pub(crate) fn wait_empty(&self) -> bool {
         use std::os::windows::io::AsRawHandle;
         use windows_sys::Win32::System::JobObjects::{
             JobObjectBasicAccountingInformation, QueryInformationJobObject,

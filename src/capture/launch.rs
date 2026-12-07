@@ -146,6 +146,8 @@ pub(crate) fn report_leftovers<T>(result: Result<T>, stopped: bool) -> Result<T>
 struct OneShot {
     child: Option<Child>,
     profile: Option<tempfile::TempDir>,
+    #[cfg(windows)]
+    job: Option<crate::process::RunJob>,
     /// Processes may still be running.
     left: bool,
 }
@@ -155,6 +157,14 @@ impl OneShot {
     /// a handle, and on Unix it is waited for only afterwards.
     fn stop_browser(&mut self) -> Option<ExitStatus> {
         let mut child = self.child.take()?;
+        #[cfg(windows)]
+        if let Some(job) = self.job.take() {
+            let previous_status = child.try_wait().ok().flatten();
+            let _ = job.terminate();
+            if job.wait_empty() {
+                return previous_status.or_else(|| child.try_wait().ok().flatten());
+            }
+        }
         let stopped = port::kill_own(child.id());
         let _ = child.kill();
         #[cfg(windows)]
@@ -223,6 +233,10 @@ impl Started {
             let child = command
                 .spawn()
                 .map_err(|e| failed(format!("cannot start {}: {e}", program.display())))?;
+            #[cfg(windows)]
+            {
+                state.job = crate::process::RunJob::new().filter(|job| job.assign(&child));
+            }
             state.child = Some(child);
         }
         let endpoint = loop {
