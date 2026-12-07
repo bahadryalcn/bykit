@@ -1013,6 +1013,195 @@ fn summary(changes: &str, others: &str, base: Option<&Base>) -> Body {
     }
 }
 
+#[derive(Default)]
+struct StatusCounts {
+    staged: usize,
+    unstaged: usize,
+    untracked: usize,
+    conflicted: usize,
+    renamed: usize,
+    copied: usize,
+}
+
+impl StatusCounts {
+    fn record(&mut self, kind: u8, xy: &[u8]) {
+        match kind {
+            b'?' => self.untracked += 1,
+            b'u' => self.conflicted += 1,
+            _ => {
+                self.staged += usize::from(xy[0] != b'.');
+                self.unstaged += usize::from(xy[1] != b'.');
+                self.renamed += usize::from(xy.contains(&b'R'));
+                self.copied += usize::from(xy.contains(&b'C'));
+            }
+        }
+    }
+
+    fn describe(&self) -> String {
+        [
+            (self.staged, "staged"),
+            (self.unstaged, "unstaged"),
+            (self.untracked, "untracked"),
+            (self.conflicted, "conflicted"),
+            (self.renamed, "renamed"),
+            (self.copied, "copied"),
+        ]
+        .into_iter()
+        .filter(|(n, _)| *n != 0)
+        .map(|(n, label)| format!("{n} {label}"))
+        .collect::<Vec<_>>()
+        .join(" · ")
+    }
+}
+
+/// Branch and folder totals from one Git process, including staged and unstaged
+/// changes which cancel each other in HEAD-to-worktree diff.
+pub fn status(paths: &[PathBuf]) -> Result<Body> {
+    let args = [
+        "--no-optional-locks",
+        "status",
+        "--porcelain=v2",
+        "-z",
+        "--branch",
+        "--ahead-behind",
+        "--renames",
+        "--untracked-files=all",
+        "--",
+    ];
+    let args: Vec<_> = args
+        .into_iter()
+        .map(str::to_owned)
+        .chain(paths.iter().map(|path| path.to_string_lossy().into_owned()))
+        .collect();
+    status_body(&process::git(&args)?.into_bytes())
+}
+
+fn status_body(raw: &[u8]) -> Result<Body> {
+    let invalid = || crate::failed("git status returned an invalid porcelain record");
+    let mut branch: &[u8] = b"(unknown)";
+    let mut oid: &[u8] = b"";
+    let mut ahead_behind = None;
+    let mut records = raw.split(|&byte| byte == 0);
+    let mut total = StatusCounts::default();
+    let mut folders = BTreeMap::<&[u8], StatusCounts>::new();
+    let mut special = Vec::new();
+    let mut count = 0;
+    while let Some(record) = records.next() {
+        let [kind, b' ', rest @ ..] = record else {
+            if record.is_empty() {
+                continue;
+            }
+            return Err(invalid());
+        };
+        if *kind == b'#' {
+            if let Some(head) = rest.strip_prefix(b"branch.head ") {
+                branch = head;
+            } else if let Some(id) = rest.strip_prefix(b"branch.oid ") {
+                oid = id;
+            } else if let Some(ab) = rest.strip_prefix(b"branch.ab ") {
+                let ab = std::str::from_utf8(ab).map_err(|_| invalid())?;
+                ahead_behind = Some(ab.split_once(' ').ok_or_else(invalid)?);
+            }
+            continue;
+        }
+        // Git's NUL form leaves paths verbatim, including spaces and newlines.
+        let field_count = match kind {
+            b'?' => 1,
+            b'1' => 8,
+            b'2' => 9,
+            b'u' => 10,
+            _ => return Err(invalid()),
+        };
+        let mut fields = rest.splitn(field_count, |&byte| byte == b' ');
+        let (xy, path) = if *kind == b'?' {
+            (b"..".as_slice(), rest)
+        } else {
+            let xy = fields
+                .next()
+                .filter(|xy| xy.len() == 2)
+                .ok_or_else(invalid)?;
+            let path = fields.nth(field_count - 2).ok_or_else(invalid)?;
+            (xy, path)
+        };
+        if path.is_empty() {
+            return Err(invalid());
+        }
+        if *kind == b'2' {
+            let previous = records
+                .next()
+                .filter(|path| !path.is_empty())
+                .ok_or_else(invalid)?;
+            let name = if xy.contains(&b'R') { "rename" } else { "copy" };
+            special.push(format!(
+                "{name}: {} -> {}",
+                shown_path(&String::from_utf8_lossy(previous)),
+                shown_path(&String::from_utf8_lossy(path))
+            ));
+        } else if *kind == b'u' {
+            special.push(format!(
+                "conflict: {}",
+                shown_path(&String::from_utf8_lossy(path))
+            ));
+        }
+        let directory = path
+            .iter()
+            .rposition(|&byte| byte == b'/')
+            .map_or(b"".as_slice(), |at| &path[..at]);
+        folders.entry(directory).or_default().record(*kind, xy);
+        total.record(*kind, xy);
+        count += 1;
+    }
+
+    let mut headline = if branch == b"(detached)" {
+        format!(
+            "detached HEAD {}",
+            String::from_utf8_lossy(&oid[..oid.len().min(12)])
+        )
+    } else {
+        format!("branch {}", shown_path(&String::from_utf8_lossy(branch)))
+    };
+    if oid == b"(initial)" {
+        headline.push_str(" (no commits)");
+    }
+    if let Some((ahead, behind)) = ahead_behind {
+        // Include tracking information only when Git reports comparable endpoints.
+        for (value, label) in [
+            (ahead.strip_prefix('+'), "ahead"),
+            (behind.strip_prefix('-'), "behind"),
+        ] {
+            let value: usize = value.and_then(|n| n.parse().ok()).ok_or_else(invalid)?;
+            if value != 0 {
+                headline.push_str(&format!(" · {label} {value}"));
+            }
+        }
+    }
+    headline.push_str(" · ");
+    if count == 0 {
+        headline.push_str(NO_CHANGES);
+        return Ok(Body::text(headline));
+    }
+    headline.push_str(&total.describe());
+    let mut rows: Vec<_> = folders
+        .into_iter()
+        .map(|(folder, counts)| {
+            let name = if folder.is_empty() {
+                ".".to_owned()
+            } else {
+                shown_path(&format!("{}/", String::from_utf8_lossy(folder)))
+            };
+            format!("{name} {}", counts.describe())
+        })
+        .collect();
+    rows.extend(special);
+    Ok(Body {
+        text: rows.join("\n"),
+        summary: Some(headline),
+        summary_first: true,
+        total: Some(count),
+        ..Default::default()
+    })
+}
+
 /// Keep the existing positional path filters. Only the first argument can name a range.
 pub fn split_range(paths: &[PathBuf]) -> (Option<&str>, &[PathBuf]) {
     if let Some((first, rest)) = paths.split_first() {

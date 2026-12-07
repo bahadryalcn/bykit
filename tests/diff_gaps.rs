@@ -62,6 +62,65 @@ struct Repo {
     home: TempDir,
 }
 
+#[test]
+fn status_counts_staged_and_unstaged_changes_by_folder() {
+    let repo = Repo::new();
+    assert_eq!(
+        repo.show("", &["--status"]),
+        ["branch trunk (no commits) · no changes"]
+    );
+    repo.write("src/old name.txt", "rename only\n");
+    repo.write("src/both.txt", "original\n");
+    repo.write("elsewhere/unstaged.txt", "original\n");
+    repo.write(".gitignore", "ignored/\n");
+    repo.commit("base");
+    repo.git(&["branch", "tracking"]);
+    repo.write("root.txt", "new commit\n");
+    repo.commit("ahead");
+    repo.git(&["branch", "--set-upstream-to=tracking"]);
+
+    repo.git(&["mv", "src/old name.txt", "src/new name.txt"]);
+    repo.write("src/both.txt", "staged\n");
+    repo.git(&["add", "--", "src/both.txt"]);
+    // The ordinary HEAD-to-worktree diff cannot show that this file is staged.
+    repo.write("src/both.txt", "original\n");
+    repo.write("elsewhere/unstaged.txt", "working tree\n");
+    repo.write("src/new.txt", "untracked\n");
+    repo.write("ignored/hidden.txt", "ignored\n");
+
+    assert_eq!(
+        repo.show("", &["--status"]),
+        [
+            "branch trunk · ahead 1 · 2 staged · 2 unstaged · 1 untracked · 1 renamed",
+            "elsewhere/ 1 unstaged",
+            "src/ 2 staged · 1 unstaged · 1 untracked · 1 renamed",
+            "rename: src/old name.txt -> src/new name.txt"
+        ]
+    );
+    assert_eq!(
+        repo.show("", &["--status", "elsewhere"]),
+        [
+            "branch trunk · ahead 1 · 1 unstaged",
+            "elsewhere/ 1 unstaged"
+        ]
+    );
+    assert_eq!(repo.git_processes("", &["--status"]), 1);
+    repo.fails(&["--status", "--staged"], 2);
+}
+
+#[test]
+fn status_labels_a_detached_head_and_keeps_clean_counts() {
+    let repo = Repo::new();
+    repo.write("a", "base\n");
+    repo.commit("base");
+    let id = repo.out(&["rev-parse", "HEAD"]);
+    repo.git(&["checkout", "-q", "--detach"]);
+    assert_eq!(
+        repo.show("", &["--status"]),
+        [format!("detached HEAD {} · no changes", &id[..12])]
+    );
+}
+
 impl Repo {
     /// A repository without commits whose first branch is `trunk`.
     fn new() -> Self {
@@ -218,6 +277,7 @@ fn diff_does_not_start_the_repository_fsmonitor() {
     let output = repo.command("", &["--file", "file.txt"]).output().unwrap();
     assert!(output.status.success(), "{output:?}");
     assert!(String::from_utf8_lossy(&output.stdout).contains("+after"));
+    assert!(repo.show("", &["--status"])[0].contains("1 unstaged"));
     assert!(!repo.path().join("fsmonitor-ran").exists());
 }
 
@@ -421,6 +481,14 @@ fn a_conflict_is_no_staged_change() {
     merge.args(["merge", "-q", "side"]);
     repo.isolate(&mut merge);
     assert!(!merge.output().unwrap().status.success());
+    assert_eq!(
+        repo.show("", &["--status"]),
+        [
+            "branch trunk · 1 conflicted",
+            ". 1 conflicted",
+            "conflict: a.txt"
+        ]
+    );
     for dir in ["", "sub"] {
         let all = repo.show(dir, &["--file", "a.txt"]);
         assert_eq!(all[0], "diff --cc a.txt", "{dir:?}: {all:?}");

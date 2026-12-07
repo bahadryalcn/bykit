@@ -836,6 +836,10 @@ result. Stats' saved-character count covers output not shown on the requested pa
 
 ### `bykit diff [paths…] [--staged] [--base REV] [--file PATH]`
 
+`bykit diff --status [paths…]` shows branch and ahead/behind information, then
+staged, unstaged, conflict and untracked counts by folder. Rename and conflict
+paths are listed separately.
+
 Uses Git CLI (30-second deadline for each invocation; no external diff/textconv).
 Default lists what changed from HEAD to the working tree, staged and unstaged together
 (`git diff HEAD`, renames found), grouped by folder: a line starts with the folder from the

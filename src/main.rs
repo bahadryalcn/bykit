@@ -573,6 +573,9 @@ struct DiffArgs {
     /// List unmerged files and conflict marker line ranges
     #[arg(long)]
     conflicts: bool,
+    /// Show branch and worktree status counts by folder in one Git query
+    #[arg(long, conflicts_with_all = ["file", "staged", "base", "conflicts"])]
+    status: bool,
 }
 
 #[derive(Args)]
@@ -1074,7 +1077,11 @@ fn run(
             staged,
             base,
             conflicts,
+            status,
         }) => {
+            if *status {
+                return diff::status(paths);
+            }
             let (range, paths) = diff::split_range(paths);
             if let Some(range) = range {
                 if *staged || base.is_some() || *conflicts {
