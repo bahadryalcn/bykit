@@ -152,6 +152,28 @@ img { display: block; max-inline-size: 100%; }
   letter-spacing: -0.09em;
 }
 
+.brand-icon {
+  display: block;
+  inline-size: 1.9rem;
+  block-size: 1.9rem;
+  border-radius: 0.48rem;
+  object-fit: cover;
+  box-shadow: 0 0 0 1px oklch(100% 0 0 / 0.14), 0 4px 14px oklch(0% 0 0 / 0.55);
+  transition: transform 0.25s var(--ease-out), box-shadow 0.25s var(--ease-out);
+}
+.wordmark:hover .brand-icon {
+  transform: translateY(-1px) scale(1.04);
+  box-shadow: 0 0 0 1px oklch(82% 0.13 80 / 0.45), 0 6px 20px oklch(82% 0.13 80 / 0.16);
+}
+.terminal-icon {
+  display: inline-block;
+  vertical-align: -3px;
+  inline-size: 1.05rem;
+  block-size: 1.05rem;
+  border-radius: 0.24rem;
+  margin-inline-end: 0.3rem;
+}
+
 .header-links, .footer-links, .actions {
   display: flex;
   flex-wrap: wrap;
@@ -270,7 +292,7 @@ img { display: block; max-inline-size: 100%; }
   letter-spacing: -0.068em;
 }
 
-.hero h1 span { color: var(--muted); }
+.hero h1 > span:not(.blur-word) { color: var(--muted); }
 .hero-intro p { max-inline-size: 36ch; font-size: clamp(1rem, 0.9rem + 0.4vw, 1.2rem); }
 .hero-intro small { color: var(--muted); font-size: 0.84rem; }
 
@@ -530,4 +552,291 @@ img { display: block; max-inline-size: 100%; }
     animation-duration: 0.01ms !important;
     scroll-behavior: auto !important;
   }
+  .aurora-stage { display: none; }
+  .logo-loop-track { animation: none !important; }
+  [data-reveal] { opacity: 1 !important; transform: none !important; filter: none !important; }
+}
+
+/* ===== ReactBits-inspired OLED Components & Motion ===== */
+
+/* 1. Aurora ambient backdrop (ReactBits Aurora) */
+main { position: relative; }
+.aurora-stage {
+  position: absolute;
+  inset: 0 0 auto 0;
+  block-size: min(44rem, 78vh);
+  overflow: clip;
+  pointer-events: none;
+  z-index: 0;
+  mask-image: linear-gradient(to bottom, #000 35%, transparent 100%);
+  -webkit-mask-image: linear-gradient(to bottom, #000 35%, transparent 100%);
+}
+.aurora-stage ~ * { position: relative; z-index: 1; }
+.aurora-blob {
+  position: absolute;
+  border-radius: 999px;
+  filter: blur(88px);
+  opacity: 0.2;
+  will-change: transform;
+}
+.aurora-blob-a {
+  inline-size: 34rem;
+  block-size: 22rem;
+  inset-block-start: -8rem;
+  inset-inline-start: 10%;
+  background: radial-gradient(circle, oklch(82% 0.13 80 / 0.85), transparent 70%);
+  animation: aurora-drift-a 16s ease-in-out infinite alternate;
+}
+.aurora-blob-b {
+  inline-size: 32rem;
+  block-size: 24rem;
+  inset-block-start: -6rem;
+  inset-inline-end: 8%;
+  background: radial-gradient(circle, oklch(80% 0.15 150 / 0.65), transparent 70%);
+  animation: aurora-drift-b 20s ease-in-out infinite alternate;
+}
+.aurora-blob-c {
+  inline-size: 28rem;
+  block-size: 18rem;
+  inset-block-start: 4rem;
+  inset-inline-start: 42%;
+  background: radial-gradient(circle, oklch(76% 0.11 250 / 0.45), transparent 72%);
+  animation: aurora-drift-c 18s ease-in-out infinite alternate;
+}
+.aurora-grid {
+  position: absolute;
+  inset: 0;
+  background-image:
+    linear-gradient(to right, oklch(100% 0 0 / 0.035) 1px, transparent 1px),
+    linear-gradient(to bottom, oklch(100% 0 0 / 0.035) 1px, transparent 1px);
+  background-size: 48px 48px;
+  mask-image: radial-gradient(ellipse 75% 70% at 50% 25%, #000 10%, transparent 78%);
+  -webkit-mask-image: radial-gradient(ellipse 75% 70% at 50% 25%, #000 10%, transparent 78%);
+}
+@keyframes aurora-drift-a {
+  from { transform: translate3d(0, 0, 0) scale(1); }
+  to { transform: translate3d(4rem, 2.5rem, 0) scale(1.12); }
+}
+@keyframes aurora-drift-b {
+  from { transform: translate3d(0, 0, 0) scale(1); }
+  to { transform: translate3d(-4.5rem, 3rem, 0) scale(1.08); }
+}
+@keyframes aurora-drift-c {
+  from { transform: translate3d(-2rem, 0, 0) scale(0.96); }
+  to { transform: translate3d(3rem, -2rem, 0) scale(1.1); }
+}
+
+/* 2. ShinyText pill (ReactBits ShinyText) */
+.shiny-pill {
+  position: relative;
+  overflow: hidden;
+  border: 1px solid oklch(100% 0 0 / 0.12);
+  box-shadow: 0 2px 16px oklch(0% 0 0 / 0.45);
+}
+.shiny-text {
+  background: linear-gradient(
+    115deg,
+    var(--muted) 32%,
+    #ffffff 48%,
+    var(--amber) 52%,
+    var(--muted) 68%
+  );
+  background-size: 240% 100%;
+  background-clip: text;
+  -webkit-background-clip: text;
+  color: transparent;
+  animation: shiny-sweep 4.8s linear infinite;
+}
+@keyframes shiny-sweep {
+  0% { background-position: 120% 0; }
+  100% { background-position: -120% 0; }
+}
+.eyebrow-dot {
+  animation: dot-pulse 2.6s ease-in-out infinite;
+}
+@keyframes dot-pulse {
+  0%, 100% { box-shadow: 0 0 8px var(--green); opacity: 1; }
+  50% { box-shadow: 0 0 14px var(--green), 0 0 4px #ffffff; opacity: 0.85; }
+}
+
+/* 3. StarBorder primary CTA (ReactBits StarBorder) */
+.button.star-border, a.button.star-border {
+  position: relative;
+  isolation: isolate;
+  overflow: hidden;
+  padding: 1.5px;
+  border: 0;
+  background: transparent;
+  box-shadow: 0 8px 28px oklch(82% 0.13 80 / 0.18);
+}
+.button.star-border::before, a.button.star-border::before {
+  content: "";
+  position: absolute;
+  inset: -120%;
+  z-index: -1;
+  background: conic-gradient(
+    from 0deg,
+    transparent 0deg,
+    transparent 230deg,
+    var(--amber) 295deg,
+    #ffffff 332deg,
+    var(--green) 352deg,
+    transparent 360deg
+  );
+  animation: star-spin 4.2s linear infinite;
+}
+.star-border-inner {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.45em;
+  min-block-size: calc(2.75rem - 3px);
+  padding-inline: 1.25rem;
+  border-radius: 999px;
+  background: var(--text);
+  color: var(--background);
+  font-weight: 660;
+  transition: background-color 0.18s var(--ease-out);
+}
+.button.star-border:hover .star-border-inner,
+a.button.star-border:hover .star-border-inner {
+  background: oklch(94% 0.02 80);
+}
+@keyframes star-spin {
+  to { transform: rotate(360deg); }
+}
+
+/* 4. BlurText headline word animation (ReactBits BlurText) */
+.blur-word {
+  display: inline-block;
+  opacity: 0;
+  filter: blur(10px);
+  transform: translateY(0.32em);
+  animation: blur-word-in 0.65s var(--ease-out) forwards;
+  animation-delay: var(--d, 0ms);
+}
+@keyframes blur-word-in {
+  to {
+    opacity: 1;
+    filter: blur(0);
+    transform: translateY(0);
+  }
+}
+
+/* 5. SpotlightCard interactive pointer glow (ReactBits SpotlightCard) */
+.spotlight-card {
+  position: relative;
+  overflow: hidden;
+  --mx: 50%;
+  --my: 50%;
+  --spot-alpha: 0;
+}
+.spotlight-card::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  border-radius: inherit;
+  opacity: var(--spot-alpha);
+  background: radial-gradient(
+    260px circle at var(--mx) var(--my),
+    oklch(82% 0.13 80 / 0.11),
+    oklch(100% 0 0 / 0.03) 45%,
+    transparent 72%
+  );
+  transition: opacity 0.25s var(--ease-out);
+  z-index: 2;
+}
+.spotlight-card:hover {
+  --spot-alpha: 1;
+}
+
+/* 6. LogoLoop seamless marquee (ReactBits LogoLoop) */
+.logo-loop-wrap {
+  border-block-start: 1px solid var(--line);
+  padding-block: 1.35rem;
+  overflow: hidden;
+  mask-image: linear-gradient(to right, transparent 0%, #000 10%, #000 90%, transparent 100%);
+  -webkit-mask-image: linear-gradient(to right, transparent 0%, #000 10%, #000 90%, transparent 100%);
+}
+.logo-loop {
+  display: flex;
+  inline-size: max-content;
+  gap: 0.75rem;
+}
+.logo-loop-track {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  padding-inline-end: 0.75rem;
+  animation: logo-loop-scroll 34s linear infinite;
+  will-change: transform;
+}
+.logo-loop:hover .logo-loop-track {
+  animation-play-state: paused;
+}
+.loop-chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 0.36rem 0.85rem;
+  border-radius: 999px;
+  background: var(--surface);
+  box-shadow: inset 0 0 0 1px var(--line);
+  color: var(--text);
+  font-size: 0.8rem;
+  font-weight: 560;
+  letter-spacing: -0.01em;
+  white-space: nowrap;
+}
+.loop-chip-accent {
+  background: var(--amber-soft);
+  box-shadow: inset 0 0 0 1px oklch(82% 0.13 80 / 0.32);
+  color: var(--amber);
+}
+.loop-chip-muted {
+  color: var(--muted);
+  font-family: var(--mono);
+  font-size: 0.75rem;
+}
+@keyframes logo-loop-scroll {
+  from { transform: translate3d(0, 0, 0); }
+  to { transform: translate3d(-100%, 0, 0); }
+}
+
+/* 7. Workflow category icon badges */
+.workflow-icon {
+  display: grid;
+  place-items: center;
+  inline-size: 2.1rem;
+  block-size: 2.1rem;
+  margin-block-end: 0.35rem;
+  border-radius: 0.62rem;
+  background: var(--background);
+  box-shadow: inset 0 0 0 1px var(--line);
+  color: var(--text);
+  transition: transform 0.22s var(--ease-out), box-shadow 0.22s var(--ease-out);
+}
+.workflow-icon-amber { color: var(--amber); background: var(--amber-soft); box-shadow: inset 0 0 0 1px oklch(82% 0.13 80 / 0.26); }
+.workflow-icon-green { color: var(--green); background: var(--green-soft); box-shadow: inset 0 0 0 1px oklch(80% 0.15 150 / 0.26); }
+.workflow:hover .workflow-icon { transform: translateY(-2px) scale(1.04); }
+
+/* 8. AnimatedContent scroll reveal (ReactBits AnimatedContent) */
+.js-ready [data-reveal] {
+  opacity: 0;
+  transform: translateY(16px);
+  transition: opacity 0.55s var(--ease-out), transform 0.55s var(--ease-out);
+}
+.js-ready [data-reveal].is-visible {
+  opacity: 1;
+  transform: translateY(0);
+}
+
+/* 9. ClickSpark overlay canvas (ReactBits ClickSpark) */
+.click-spark-canvas {
+  position: fixed;
+  inset: 0;
+  inline-size: 100vw;
+  block-size: 100vh;
+  pointer-events: none;
+  z-index: 90;
 }

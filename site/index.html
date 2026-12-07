@@ -19,6 +19,7 @@
     <link rel="canonical" href="https://bykit.bycoda.codes/">
     <link rel="alternate" type="text/plain" title="LLMs summary" href="https://bykit.bycoda.codes/llms.txt">
     <link rel="icon" href="assets/favicon.png" type="image/png">
+    <link rel="apple-touch-icon" href="assets/bykit-icon-512.png">
     <link rel="preload" href="assets/mona-sans.woff2" as="font" type="font/woff2" crossorigin>
     <link rel="stylesheet" href="styles.css">
     <script src="site.js" defer></script>
@@ -102,7 +103,7 @@
     <a class="skip-link" href="#main">Skip to content</a>
     <div class="header-wrap">
       <header class="header content-width">
-        <a class="wordmark" href="#top" aria-label="Bykit home"><span class="mark" aria-hidden="true">&gt;_</span>bykit</a>
+        <a class="wordmark" href="#top" aria-label="Bykit home"><img class="brand-icon" src="assets/bykit-icon.webp" width="30" height="30" alt="" aria-hidden="true">bykit</a>
         <nav class="header-links" aria-label="Main navigation">
           <a href="#workflows">What it does</a>
           <a href="#bycoda">Bycoda</a>
@@ -114,22 +115,29 @@
     </div>
 
     <main id="main" tabindex="-1">
+      <div class="aurora-stage" aria-hidden="true">
+        <div class="aurora-blob aurora-blob-a"></div>
+        <div class="aurora-blob aurora-blob-b"></div>
+        <div class="aurora-blob aurora-blob-c"></div>
+        <div class="aurora-grid"></div>
+      </div>
+
       <section class="hero content-width" aria-labelledby="hero-title">
         <div class="hero-intro">
-          <a class="eyebrow" href="#bycoda"><strong>Bykit 0.4.7</strong> Bundled by default in Bycoda</a>
-          <h1 id="hero-title">From failing test<br><span>to verified fix.</span></h1>
-          <p>Give your coding agent the error, the relevant code and the browser evidence in one local CLI, with full logs saved on disk.</p>
-          <div class="actions">
-            <a class="button button-primary" href="#install">Get Bykit</a>
-            <a class="button" href="benchmarks.html">Compare tools <span aria-hidden="true">↗</span></a>
+          <a class="eyebrow shiny-pill" href="#bycoda"><span class="eyebrow-dot" aria-hidden="true"></span><strong>Bykit 0.4.7</strong> <span class="shiny-text">Bundled by default in Bycoda</span></a>
+          <h1 id="hero-title" data-blur-text>From failing test<br><span>to verified fix.</span></h1>
+          <p data-reveal>Give your coding agent the error, the relevant code and the browser evidence in one local CLI, with full logs saved on disk.</p>
+          <div class="actions" data-reveal>
+            <a class="button button-primary star-border" href="#install" data-spark><span class="star-border-inner">Get Bykit</span></a>
+            <a class="button" href="benchmarks.html" data-spark>Compare tools <span aria-hidden="true">↗</span></a>
           </div>
-          <small>MIT licensed. Runs on Windows, macOS and Linux.</small>
+          <small data-reveal>MIT licensed · Single Rust binary · Windows, macOS &amp; Linux</small>
         </div>
 
-        <div class="terminal" data-demo aria-label="Bykit command examples">
+        <div class="terminal spotlight-card" data-demo data-spotlight aria-label="Bykit command examples">
           <div class="terminal-bar">
-            <span class="terminal-name"><span aria-hidden="true">&gt;_</span> See what the agent gets</span>
-            <span class="terminal-path">Bykit 0.4.7</span>
+            <span class="terminal-name"><img class="terminal-icon" src="assets/bykit-icon.webp" width="16" height="16" alt="" aria-hidden="true"> See what the agent gets</span>
+            <span class="terminal-path" data-decrypt>Bykit 0.4.7</span>
           </div>
           <div class="tabs" role="tablist" aria-label="Command examples" hidden>
             <button id="tab-test" type="button" role="tab" aria-controls="example-test" aria-selected="true">Diagnose a test</button>
@@ -183,68 +191,113 @@ Error: Test timed out…
 
       <section class="content-width" aria-label="Key benchmark highlights">
         <div class="kpi-strip">
-          <div class="kpi-card">
-            <span class="kpi-value accent-green"><!--bench:log.fewer-tokens-->99.9%<!--/bench--></span>
+          <div class="kpi-card spotlight-card" data-spotlight data-reveal>
+            <span class="kpi-value accent-green" data-countup><!--bench:log.fewer-tokens-->99.9%<!--/bench--></span>
             <span class="kpi-label">Fewer tokens on a 5,000-line failing test log on Windows: <!--bench:log.bykit.tokens-->161<!--/bench--> instead of <!--bench:log.other.tokens-->108,044<!--/bench--></span>
           </div>
-          <div class="kpi-card">
-            <span class="kpi-value accent-green"><!--bench:scripts.less-cpu-->78%<!--/bench--></span>
+          <div class="kpi-card spotlight-card" data-spotlight data-reveal>
+            <span class="kpi-value accent-green" data-countup><!--bench:scripts.less-cpu-->78%<!--/bench--></span>
             <span class="kpi-label">Less CPU time than Python scripts on the median of <!--bench:scripts.pairs-->20<!--/bench--> Windows tasks, with <!--bench:scripts.less-memory-->84%<!--/bench--> less memory</span>
           </div>
-          <div class="kpi-card">
-            <span class="kpi-value accent-amber"><!--bench:trace.less-time-->65%<!--/bench--></span>
+          <div class="kpi-card spotlight-card" data-spotlight data-reveal>
+            <span class="kpi-value accent-amber" data-countup><!--bench:trace.less-time-->65%<!--/bench--></span>
             <span class="kpi-label">Less time than Playwright CLI to trace browser requests on Windows, with <!--bench:trace.fewer-tokens-->55%<!--/bench--> fewer tokens</span>
           </div>
-          <div class="kpi-card">
+          <div class="kpi-card spotlight-card" data-spotlight data-reveal>
             <span class="kpi-value">1 binary</span>
             <span class="kpi-label">No runtime to install; a call starts in about <!--bench:startup-->11<!--/bench--> ms on Windows</span>
           </div>
         </div>
       </section>
 
+      <section class="logo-loop-wrap" aria-label="Supported coding agents and languages">
+        <div class="logo-loop" data-logo-loop>
+          <div class="logo-loop-track">
+            <span class="loop-chip loop-chip-accent">Bycoda</span>
+            <span class="loop-chip">Claude Code</span>
+            <span class="loop-chip">OpenAI Codex</span>
+            <span class="loop-chip">Cursor</span>
+            <span class="loop-chip">OpenCode</span>
+            <span class="loop-chip">Gemini CLI</span>
+            <span class="loop-chip">Antigravity</span>
+            <span class="loop-chip">MCP stdio</span>
+            <span class="loop-chip loop-chip-muted">TypeScript / JS</span>
+            <span class="loop-chip loop-chip-muted">Rust</span>
+            <span class="loop-chip loop-chip-muted">Python</span>
+            <span class="loop-chip loop-chip-muted">Go</span>
+            <span class="loop-chip loop-chip-muted">Java &amp; Kotlin</span>
+            <span class="loop-chip loop-chip-muted">C# &amp; Swift</span>
+            <span class="loop-chip loop-chip-muted">SQLite / JSON / TOML / YAML</span>
+          </div>
+          <div class="logo-loop-track" aria-hidden="true">
+            <span class="loop-chip loop-chip-accent">Bycoda</span>
+            <span class="loop-chip">Claude Code</span>
+            <span class="loop-chip">OpenAI Codex</span>
+            <span class="loop-chip">Cursor</span>
+            <span class="loop-chip">OpenCode</span>
+            <span class="loop-chip">Gemini CLI</span>
+            <span class="loop-chip">Antigravity</span>
+            <span class="loop-chip">MCP stdio</span>
+            <span class="loop-chip loop-chip-muted">TypeScript / JS</span>
+            <span class="loop-chip loop-chip-muted">Rust</span>
+            <span class="loop-chip loop-chip-muted">Python</span>
+            <span class="loop-chip loop-chip-muted">Go</span>
+            <span class="loop-chip loop-chip-muted">Java &amp; Kotlin</span>
+            <span class="loop-chip loop-chip-muted">C# &amp; Swift</span>
+            <span class="loop-chip loop-chip-muted">SQLite / JSON / TOML / YAML</span>
+          </div>
+        </div>
+      </section>
+
       <section class="workflows content-width" id="workflows" aria-labelledby="workflows-title">
-        <div class="section-heading">
+        <div class="section-heading" data-reveal>
           <h2 id="workflows-title">From search to review.</h2>
           <p>Use a command on its own, or let your agent combine them in one task.</p>
         </div>
         <div class="workflow-list">
-          <article class="workflow">
+          <article class="workflow spotlight-card" data-spotlight data-reveal>
             <div class="workflow-head">
+              <span class="workflow-icon" aria-hidden="true"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg></span>
               <h3>Find where to work</h3>
               <p>Map an unfamiliar repo in one call, trace imports (including tsconfig aliases), search with ignore rules, or read symbols, references and multi-file line ranges across 15+ languages.</p>
             </div>
             <code>map · deps · find · read · symbol · refs</code>
           </article>
-          <article class="workflow">
+          <article class="workflow spotlight-card" data-spotlight data-reveal>
             <div class="workflow-head">
+              <span class="workflow-icon" aria-hidden="true"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg></span>
               <h3>Change code precisely</h3>
               <p>Apply exact patches across files, preview bulk replacements, review file-scoped diffs and check compact Git history or blame.</p>
             </div>
             <code>edit · replace · diff · history</code>
           </article>
-          <article class="workflow">
+          <article class="workflow spotlight-card" data-spotlight data-reveal>
             <div class="workflow-head">
+              <span class="workflow-icon workflow-icon-amber" aria-hidden="true"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg></span>
               <h3>See what failed</h3>
-              <p>Summarize tests and builds, filter with <code>--grep</code>/<code>--tail</code>, run tracked background jobs with <code>--detach</code>, scan saved logs, and run changed-file project checks.</p>
+              <p>Summarize tests and builds, filter with <code>--grep</code>/<code>--head</code>/<code>--tail</code>, run tracked background jobs with <code>--detach</code>, scan saved logs, and run changed-file project checks.</p>
             </div>
             <code>run · check · log</code>
           </article>
-          <article class="workflow">
+          <article class="workflow spotlight-card" data-spotlight data-reveal>
             <div class="workflow-head">
+              <span class="workflow-icon workflow-icon-green" aria-hidden="true"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><ellipse cx="12" cy="5" rx="8" ry="3"/><path d="M4 5v6c0 1.66 3.58 3 8 3s8-1.34 8-3V5"/><path d="M4 11v6c0 1.66 3.58 3 8 3s8-1.34 8-3v-6"/></svg></span>
               <h3>Inspect data &amp; secrets safely</h3>
               <p>Read and edit JSON, YAML or TOML keys, query SQLite/CSV/JSONL read-only, and audit <code>.env</code> files without printing values.</p>
             </div>
             <code>json · sql · env</code>
           </article>
-          <article class="workflow">
+          <article class="workflow spotlight-card" data-spotlight data-reveal>
             <div class="workflow-head">
+              <span class="workflow-icon" aria-hidden="true"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="14" rx="2"/><path d="M3 9h18"/><path d="M8 20h8"/></svg></span>
               <h3>Verify the running app &amp; API</h3>
               <p>Wait for the dev server, probe local loopback HTTP APIs with automatic redaction, and capture browser evidence or theme PNGs in one call.</p>
             </div>
             <code>wait · http · page --evidence · shot</code>
           </article>
-          <article class="workflow">
+          <article class="workflow spotlight-card" data-spotlight data-reveal>
             <div class="workflow-head">
+              <span class="workflow-icon workflow-icon-green" aria-hidden="true"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polygon points="12 2 2 7 12 12 22 7 12 2"/><polyline points="2 17 12 22 22 17"/><polyline points="2 12 12 17 22 12"/></svg></span>
               <h3>Batch, MCP &amp; agent governance</h3>
               <p>Run multi-query reads in one process, serve stdio MCP, install hooks for 6 coding agents, and inspect policy or host capabilities with <code>doctor</code>.</p>
             </div>
@@ -288,25 +341,25 @@ Error: Test timed out…
       </section>
 
       <section class="bycoda-section content-width" id="bycoda" aria-labelledby="bycoda-title">
-        <div class="bycoda-banner">
+        <div class="bycoda-banner spotlight-card" data-spotlight data-reveal>
           <div class="section-heading">
             <h2 id="bycoda-title">Built in Bycoda.<br>Works anywhere.</h2>
             <p>Bykit grew out of real coding-agent transcripts in <a href="https://bycoda.codes/en/">Bycoda</a>, and Bycoda installs it for every agent it runs. Outside Bycoda you use the same binary.</p>
             <div class="actions">
-              <a class="button button-primary" href="https://bycoda.codes/en/">Explore Bycoda <span aria-hidden="true">↗</span></a>
+              <a class="button button-primary" href="https://bycoda.codes/en/" data-spark>Explore Bycoda <span aria-hidden="true">↗</span></a>
               <a class="button" href="#install">Use standalone</a>
             </div>
           </div>
           <div class="pill-grid">
-            <article class="info-card">
+            <article class="info-card spotlight-card" data-spotlight>
               <h3>Inside Bycoda</h3>
               <p>The Bycoda app ships Bykit with a pinned SHA-256 checksum and updates it with new releases. Python and Node are not needed.</p>
             </article>
-            <article class="info-card">
+            <article class="info-card spotlight-card" data-spotlight>
               <h3>With other agents</h3>
               <p>Use it from Claude Code, OpenAI Codex, Cursor, OpenCode or your own shell. <code>bykit init --skill</code> adds the Agent Skill to a project.</p>
             </article>
-            <article class="info-card">
+            <article class="info-card spotlight-card" data-spotlight>
               <h3>Local only</h3>
               <p>No background service, cloud proxy, telemetry or browser download. Browser commands attach to the Chrome, Edge or Chromium you already have.</p>
             </article>
@@ -391,7 +444,7 @@ Error: Test timed out…
     </main>
 
     <footer class="footer content-width">
-      <a class="wordmark" href="#top" aria-label="Bykit home"><span class="mark" aria-hidden="true">&gt;_</span>bykit</a>
+      <a class="wordmark" href="#top" aria-label="Bykit home"><img class="brand-icon" src="assets/bykit-icon.webp" width="28" height="28" alt="" aria-hidden="true">bykit</a>
       <div class="footer-links">
         <a href="https://github.com/bahadryalcn/bykit">GitHub</a>
         <a href="https://github.com/bahadryalcn/bykit/blob/main/SPEC.md">Command reference</a>
