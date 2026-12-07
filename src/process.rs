@@ -799,10 +799,11 @@ fn remove_old_log(path: &Path, age: Duration) {
     }
 }
 
-/// What `run --grep` and `run --tail` keep of the output: the lines matching `grep`, then the
-/// last `tail` of those. The whole output is still saved in the log.
+/// What `run --grep`, `run --head` and `run --tail` keep of the output: the lines matching `grep`,
+/// then the first `head` or last `tail` of those. The whole output is still saved in the log.
 pub struct Filter {
     pub grep: Option<regex::Regex>,
+    pub head: Option<usize>,
     pub tail: Option<usize>,
 }
 
@@ -1398,20 +1399,23 @@ fn filtered(
     json: bool,
 ) -> Result<String> {
     let mut log = BufReader::with_capacity(LOG_READ_BUF, rewind(reader)?);
+    let head = filter.head.unwrap_or(usize::MAX);
     let tail = filter.tail.unwrap_or(usize::MAX);
     let mut kept: std::collections::VecDeque<(usize, String)> = std::collections::VecDeque::new();
     let (mut total, mut matched) = (0usize, 0usize);
     let mut raw = Vec::new();
     let mut plain = String::new();
-    // Only grep without --tail can stop keeping lines early; it keeps the first ones.
+    // Only grep/head without --tail can stop keeping lines early; they keep the first ones.
     let mut kept_chars = 0usize;
     let keep_limit = if filter.tail.is_none() {
         budget.saturating_mul(2).max(1)
     } else {
         usize::MAX
     };
-    let mut first_error = (exit.code != 0 && filter.tail.is_some() && filter.grep.is_none())
-        .then(FirstError::default);
+    let mut first_error = (exit.code != 0
+        && (filter.tail.is_some() || filter.head.is_some())
+        && filter.grep.is_none())
+    .then(FirstError::default);
     loop {
         raw.clear();
         if log.read_until(b'\n', &mut raw)? == 0 {
@@ -1431,7 +1435,7 @@ fn filtered(
             continue;
         }
         matched += 1;
-        if kept_chars > keep_limit {
+        if kept.len() >= head || kept_chars > keep_limit {
             continue;
         }
         let shown = clip_filter_line(text);
@@ -1453,18 +1457,40 @@ fn filtered(
     let summary = match &filter.grep {
         Some(re) if matched == 0 => format!("grep: no line of {total} matches /{re}/\n"),
         Some(re) => {
-            let shown = matched.min(tail);
-            if shown < matched {
-                format!("grep: last {shown} of {matched} lines matching /{re}/ ({total} lines)\n")
+            if let Some(n) = filter.head {
+                let shown = matched.min(n);
+                if shown < matched {
+                    format!(
+                        "grep: first {shown} of {matched} lines matching /{re}/ ({total} lines)\n"
+                    )
+                } else {
+                    let verb = if total == 1 { "matches" } else { "match" };
+                    format!(
+                        "grep: {matched} of {} {verb} /{re}/\n",
+                        crate::search::plural(total, "line")
+                    )
+                }
             } else {
-                // A log of one line: `1 of 1 line matches`.
-                let verb = if total == 1 { "matches" } else { "match" };
-                format!(
-                    "grep: {matched} of {} {verb} /{re}/\n",
-                    crate::search::plural(total, "line")
-                )
+                let shown = matched.min(tail);
+                if shown < matched {
+                    format!(
+                        "grep: last {shown} of {matched} lines matching /{re}/ ({total} lines)\n"
+                    )
+                } else {
+                    // A log of one line: `1 of 1 line matches`.
+                    let verb = if total == 1 { "matches" } else { "match" };
+                    format!(
+                        "grep: {matched} of {} {verb} /{re}/\n",
+                        crate::search::plural(total, "line")
+                    )
+                }
             }
         }
+        None if filter.head.is_some() => format!(
+            "head: first {} of {}\n",
+            lines.len(),
+            crate::search::plural(total, "line")
+        ),
         None => format!(
             "tail: last {} of {}\n",
             lines.len(),
@@ -1488,28 +1514,46 @@ fn filtered(
             line.chars().count() + 1
         }
     };
-    // When `--tail` hides the first strong failure of a failing command, prepend that failure
-    // block using at most half the room so the requested tail lines still fit.
-    let mut error_text = String::new();
-    let mut error_gap = false;
+    // When `--tail` or `--head` hides the first strong failure of a failing command, include that
+    // failure block using at most half the room so the requested lines still fit.
+    let mut error_before = String::new();
+    let mut error_after = String::new();
+    let mut error_gap_before = false;
+    let mut error_gap_after = false;
     if let Some(error) = first_error.and_then(FirstError::finish) {
-        let tail_start = kept.front().map_or(usize::MAX, |(n, _)| *n);
-        if error.hit_line < tail_start {
-            let block: Vec<&(usize, String)> = error
-                .lines
-                .iter()
-                .take_while(|(n, _)| *n < tail_start)
-                .collect();
-            if let Some((rendered, cost, last_err_line)) =
-                render_first_error(&block, error.hit_line, tail_start, room / 2, &size)
-            {
-                room = room.saturating_sub(cost);
-                error_text = rendered;
-                error_gap = last_err_line + 1 < tail_start && !kept.is_empty();
+        if filter.tail.is_some() {
+            let tail_start = kept.front().map_or(usize::MAX, |(n, _)| *n);
+            if error.hit_line < tail_start {
+                let block: Vec<&(usize, String)> = error
+                    .lines
+                    .iter()
+                    .take_while(|(n, _)| *n < tail_start)
+                    .collect();
+                if let Some((rendered, cost, last_err_line)) =
+                    render_first_error(&block, error.hit_line, tail_start, room / 2, &size)
+                {
+                    room = room.saturating_sub(cost);
+                    error_before = rendered;
+                    error_gap_before = last_err_line + 1 < tail_start && !kept.is_empty();
+                }
+            }
+        } else if filter.head.is_some() {
+            let head_end = kept.back().map_or(0, |(n, _)| *n);
+            if error.hit_line > head_end {
+                let block: Vec<&(usize, String)> =
+                    error.lines.iter().filter(|(n, _)| *n > head_end).collect();
+                if let Some((rendered, cost, _)) =
+                    render_first_error(&block, error.hit_line, usize::MAX, room / 2, &size)
+                {
+                    let first_err_line = block.first().map_or(usize::MAX, |(n, _)| *n);
+                    room = room.saturating_sub(cost);
+                    error_after = rendered;
+                    error_gap_after = head_end + 1 < first_err_line && !kept.is_empty();
+                }
             }
         }
     }
-    // The first lines with --grep alone; the last lines whenever --tail is given.
+    // The first lines with --grep/--head; the last lines whenever --tail is given.
     let from_end = filter.tail.is_some();
     let mut used = 0;
     let mut fit = 0;
@@ -1527,9 +1571,13 @@ fn filtered(
         fit += 1;
     }
     // Lines past the keep limit were counted, not kept.
-    let hidden = if from_end { lines.len() } else { matched } - fit;
+    let hidden = if from_end || filter.head.is_some() {
+        lines.len()
+    } else {
+        matched
+    } - fit;
     let mut text = String::new();
-    text.push_str(&error_text);
+    text.push_str(&error_before);
     let shown: &[String] = if from_end {
         &lines[lines.len() - fit..]
     } else {
@@ -1537,7 +1585,7 @@ fn filtered(
     };
     if from_end && hidden > 0 {
         text.push_str(&more_lines(hidden));
-    } else if error_gap {
+    } else if error_gap_before {
         text.push_str("…\n");
     }
     for line in shown {
@@ -1546,6 +1594,12 @@ fn filtered(
     }
     if !from_end && hidden > 0 {
         text.push_str(&more_lines(hidden));
+    }
+    if !error_after.is_empty() {
+        if error_gap_after {
+            text.push_str("…\n");
+        }
+        text.push_str(&error_after);
     }
     text.push_str(&summary);
     Ok(text)

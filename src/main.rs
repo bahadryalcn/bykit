@@ -341,7 +341,7 @@ Only http:// to 127.0.0.1, localhost or [::1] (any other host exits 2), so no se
     },
     /// Run a command, saving full output to a log
     #[command(
-        after_help = "Examples:\n  bykit run -- npm test\n  bykit run --timeout 900 -- cargo test\n  bykit run -- bash -c 'npm run lint && npm test'   # shell syntax needs a shell\n\nShows the errors, the exit code of the command and a log: path. Use bykit log on that saved log to locate diagnostics, or bykit read --lines for context. Use --all when you need the whole output. A pipe such as | tail or | grep can hide the exit code; use --grep REGEX or --tail N instead: they keep the exit code and the full log.\n  bykit run --grep 'error|warning' -- cargo build   # matching lines, numbered as in the log\n  bykit run --tail 20 -- npm test                   # the last 20 lines\n  bykit run --grep FAIL --tail 5 -- npm test        # the last 5 matching lines"
+        after_help = "Examples:\n  bykit run -- npm test\n  bykit run --timeout 900 -- cargo test\n  bykit run -- bash -c 'npm run lint && npm test'   # shell syntax needs a shell\n\nShows the errors, the exit code of the command and a log: path. Use bykit log on that saved log to locate diagnostics, or bykit read --lines for context. Use --all when you need the whole output. A pipe such as | head, | tail or | grep can hide the exit code; use --grep REGEX, --head N or --tail N instead: they keep the exit code and the full log.\n  bykit run --grep 'error|warning' -- cargo build   # matching lines, numbered as in the log\n  bykit run --head 20 -- npm test                   # the first 20 lines\n  bykit run --tail 20 -- npm test                   # the last 20 lines\n  bykit run --grep FAIL --tail 5 -- npm test        # the last 5 matching lines"
     )]
     Run(Box<jobs::RunArgs>),
     /// Apply exact edits from stdin or --file: a raw patch, or a JSON plan
@@ -989,21 +989,30 @@ fn looks_like_option(text: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
 }
 
-/// `run --grep REGEX --tail N`: checked before the command starts, so a bad pattern runs
+/// `run --grep REGEX --head N --tail N`: checked before the command starts, so a bad pattern runs
 /// nothing.
 fn run_filter(
     grep: Option<&str>,
+    head: Option<usize>,
     tail: Option<usize>,
     all: bool,
 ) -> Result<Option<process::Filter>> {
-    if grep.is_none() && tail.is_none() {
+    if grep.is_none() && head.is_none() && tail.is_none() {
         return Ok(None);
     }
     if all {
-        return Err(input("--all cannot be combined with --grep or --tail"));
+        return Err(input(
+            "--all cannot be combined with --grep, --head or --tail",
+        ));
+    }
+    if head == Some(0) {
+        return Err(input("--head must be at least 1"));
     }
     if tail == Some(0) {
         return Err(input("--tail must be at least 1"));
+    }
+    if head.is_some() && tail.is_some() {
+        return Err(input("--head cannot be combined with --tail"));
     }
     let grep = match grep {
         Some("") => return Err(input("--grep must not be empty")),
@@ -1012,7 +1021,7 @@ fn run_filter(
         ),
         None => None,
     };
-    Ok(Some(process::Filter { grep, tail }))
+    Ok(Some(process::Filter { grep, head, tail }))
 }
 
 const SCAN_DEADLINE: Duration = Duration::from_secs(2);

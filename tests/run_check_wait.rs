@@ -281,14 +281,19 @@ fn bad_filters_are_refused_before_the_command_runs() {
     for (options, message) in [
         (&["--grep", "("][..], "invalid --grep regex"),
         (&["--grep", ""][..], "--grep must not be empty"),
+        (&["--head", "0"][..], "--head must be at least 1"),
         (&["--tail", "0"][..], "--tail must be at least 1"),
         (
+            &["--all", "--head", "3"][..],
+            "--all cannot be combined with --grep, --head or --tail",
+        ),
+        (
             &["--all", "--tail", "3"][..],
-            "--all cannot be combined with --grep or --tail",
+            "--all cannot be combined with --grep, --head or --tail",
         ),
         (
             &["--all", "--grep", "x"][..],
-            "--all cannot be combined with --grep or --tail",
+            "--all cannot be combined with --grep, --head or --tail",
         ),
     ] {
         let (code, text) = s.run_fixture(options, "fixture_mark");
@@ -347,6 +352,37 @@ fn tail_prepends_first_failure_when_hidden_and_keeps_exit_code_and_log() {
     let body = row["output"].as_str().unwrap();
     assert!(body.contains("FAIL src/ui/Button.test.tsx"), "{body}");
     assert!(body.contains("CI preflight finished"), "{body}");
+}
+
+#[test]
+fn head_shows_first_lines_composes_with_grep_and_keeps_hidden_failure() {
+    let s = Sandbox::new();
+    let (code, text) = s.run_fixture(&["--head", "4"], "fixture_numbers");
+    assert_eq!(code, 7, "{text}");
+    assert!(text.contains("line 1\n"), "{text}");
+    assert!(!text.contains("line 199\n"), "{text}");
+    assert!(text.contains("head: first 4 of "), "{text}");
+    assert!(text.contains("\nexit: 7"), "{text}");
+
+    // --grep + --head keeps the first N matches with line numbers.
+    let (code, text) = s.run_fixture(&["--grep", "ERROR", "--head", "2"], "fixture_numbers");
+    assert_eq!(code, 7, "{text}");
+    let shown: Vec<&str> = text.lines().filter(|l| l.contains(": ERROR at")).collect();
+    assert_eq!(shown.len(), 2, "{text}");
+    assert!(shown[0].ends_with(": ERROR at 50"), "{text}");
+    assert!(shown[1].ends_with(": ERROR at 100"), "{text}");
+    assert!(
+        text.contains("grep: first 2 of 4 lines matching /ERROR/"),
+        "{text}"
+    );
+
+    // When --head hides the first strong failure, append that failure block so it isn't lost.
+    let (code, text) = s.run_fixture(&["--head", "3"], "fixture_hidden_failure");
+    assert_eq!(code, 1, "{text}");
+    assert!(text.contains("step 0 starting\n"), "{text}");
+    assert!(text.contains("first error, log lines "), "{text}");
+    assert!(text.contains("FAIL src/ui/Button.test.tsx\n"), "{text}");
+    assert!(text.contains("\nexit: 1"), "{text}");
 }
 
 // ---- check --changed ----

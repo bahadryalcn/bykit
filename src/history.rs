@@ -40,7 +40,6 @@ pub fn run(
     if search == Some("") {
         return Err(input("--search needs text to find"));
     }
-    in_repository()?;
     let Some(path) = path else {
         return history(None, None, limit, search);
     };
@@ -49,6 +48,7 @@ pub fn run(
         return Err(input(format!("{shown} is a directory; give a file")));
     }
     if (blame || range.is_some()) && !path.exists() {
+        in_repository()?;
         return Err(input(format!("no such file: {shown}")));
     }
     if blame {
@@ -91,6 +91,9 @@ fn in_repository() -> Result<()> {
 /// Git refusing the file or the range is a usage error: exit 2 with git's own words.
 fn usage_error(error: Error) -> Error {
     let message = error.message.to_lowercase();
+    if message.contains("not a git repository") {
+        return input("not inside a git working tree");
+    }
     let usage = [
         "no such path",
         "has only",
@@ -149,6 +152,8 @@ fn history(
             ];
             if path.is_some() {
                 args.push("--follow");
+            } else {
+                args.push("--no-renames");
             }
             if let Some(search) = search {
                 args.extend(["-S", search]);
@@ -157,21 +162,16 @@ fn history(
             args.extend(path);
             match git(&args) {
                 Ok(output) => parse_numstat_log(&output),
-                Err(_)
+                Err(error)
                     if path.is_none()
-                        && git(&[
-                            "status",
-                            "--porcelain=v2",
-                            "--branch",
-                            "--untracked-files=no",
-                        ])
-                        .is_ok_and(|status| {
-                            status.lines().next() == Some("# branch.oid (initial)")
-                        }) =>
+                        && error
+                            .message
+                            .to_lowercase()
+                            .contains("does not have any commits yet") =>
                 {
                     Vec::new()
                 }
-                Err(error) => return Err(error),
+                Err(error) => return Err(usage_error(error)),
             }
         }
     };
