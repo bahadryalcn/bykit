@@ -75,9 +75,9 @@ fn check_reports_locations_without_showing_malformed_source() {
     let value = "fixture_value_not_for_output";
     sandbox.write(
         "bad.toml",
-        &format!("# line one\nkey = \"{value}\" trailing\n"),
+        format!("# line one\nkey = \"{value}\" trailing\n"),
     );
-    sandbox.write("bad.jsonc", &format!("{{\"key\": \"{value}\" trailing}}\n"));
+    sandbox.write("bad.jsonc", format!("{{\"key\": \"{value}\" trailing}}\n"));
     let (code, text) = sandbox.json(&["--check", "bad.toml", "bad.jsonc"]);
     assert_eq!(code, 1, "{text}");
     assert!(
