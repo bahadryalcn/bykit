@@ -483,6 +483,12 @@ fn symbols_include_what_belongs_to_them_above() {
     ] {
         s.symbol(file, text, symbol, first, last);
     }
+    // Bare `--symbol One` prefers `struct One` over `impl One` and notes the impl block.
+    s.write("a.rs", RUST);
+    let (code, out) = s.read(&["a.rs", "--symbol", "One"]);
+    assert_eq!(code, 0, "{out}");
+    assert!(out.contains("9: pub struct One;"), "{out}");
+    assert!(out.contains("also impl at L13 (One#2)"), "{out}");
     // The outline still shows the lines of the declarations.
     s.outline(
         "a.rs",

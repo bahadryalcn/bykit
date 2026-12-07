@@ -346,9 +346,14 @@ fn swift_outline_symbol_at_body_and_refs() {
         &["read", "Shapes.swift", "--symbol", "description"],
     );
     assert_eq!(numbers(&description), range(27, 31));
-    // The struct and its extension share the name.
-    let (code, out) = run(dir.path(), &["read", "Shapes.swift", "--symbol", "Circle"]);
-    assert_eq!(code, 2, "{out}");
+    // The struct and its extension share the name; bare `--symbol Circle` prefers the struct
+    // and notes the extension, while `Circle#2` still selects the extension directly.
+    let circle = ok(dir.path(), &["read", "Shapes.swift", "--symbol", "Circle"]);
+    assert_eq!(numbers(&circle), range(10, 23));
+    assert!(
+        circle.contains("also extension at L26 (Circle#2)"),
+        "{circle}"
+    );
     let extension = ok(
         dir.path(),
         &["read", "Shapes.swift", "--symbol", "Circle#2"],

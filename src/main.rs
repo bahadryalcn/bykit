@@ -107,32 +107,23 @@ impl From<serde_json::Error> for Error {
 
 const GUIDE: &str = "\
 Which command:
-  overview of a repository       bykit map (--depth 2)
-  search code                    bykit find 'a|b' src --glob '*.ts' --glob '!*.test.*'  (-C 3, --files, --count, --max N)
-  find a declaration             bykit symbol NAME src (--body)
-  imports and importers          bykit deps FILE (ROOT)
-  read part of a file            bykit read FILE --outline, then --symbol NAME or --lines 40:90
-  read several ranges at once    bykit read a.ts:40-90 b.ts:10-30  (several files also with --outline)
-  where a symbol is used         bykit refs NAME src  (declarations first, then uses by file)
-  change files                   bykit edit <<'EOF' (patch, see edit --help), or bykit replace OLD NEW src --apply
-  run tests or builds            bykit run -- npm test  (errors first, the full log in a file, the real exit code)
-  diagnostics in a saved log     bykit log FILE (--match REGEX)
-  run the project's checks       bykit check lint test --keep-going
-  review changes                 bykit diff, then bykit diff --file PATH
-  who changed a file or lines    bykit history FILE (--lines 40:90, --blame)
-  JSON, YAML, TOML, locale keys  bykit json FILE a.b  (--keys, --set, --delete, --has, --missing-in, --unused-in)
-  SQLite, read-only              bykit sql app.db 'select ...'
-  web pages and screenshots      bykit page URL --console, bykit shot URL --out a.png
-  call a local HTTP API          bykit http :5173/api/items  (POST ... --json-body '{}'; loopback only)
-  servers and ports              bykit serve DIR, bykit wait 5173 (not sleep), bykit port 5173 --kill
-  move a file                    bykit mv OLD NEW --refs
-  check a .env file (no values)  bykit env .env --compare .env.example
-  several read-only queries      bykit batch --file plan.json  (read, symbol, json, find)
-  MCP server over stdio          bykit mcp
+  bykit map (--depth 2)                          repo overview
+  bykit find 'a|b' src -g '*.ts' --max N         search (-F, -C 3, --files, --count)
+  bykit symbol NAME src (--body)                 find declaration
+  bykit refs NAME src / bykit deps FILE          symbol uses / imports
+  bykit read FILE --outline | --symbol NAME      or --lines 40:90, a.ts:40-90 b.ts:10-30
+  bykit edit <<'EOF' | bykit replace A B --apply exact patch or literal/regex replace
+  bykit run -- CMD | bykit check lint test       errors first + saved log (real exit code)
+  bykit log FILE (--match REGEX)                 diagnostics in saved log
+  bykit diff (--file PATH) | bykit history FILE  git diff / compact history & --blame
+  bykit json FILE a.b (--keys, --set, --delete)  JSON, YAML, TOML, locale keys
+  bykit sql app.db 'select ...'                  read-only SQLite/CSV/JSONL
+  bykit page URL --console | bykit shot URL      live browser & screenshots
+  bykit http :5173/api | serve | wait | port     local HTTP & server helpers
+  bykit mv OLD NEW --refs | bykit env .env       move file / check .env keys
+  bykit batch --file plan.json | bykit mcp       batch reads / MCP stdio server
 
-Output is short and paged, so do not pipe it into head, tail or grep: that also hides the
-exit code. Narrow the query, or use --page N. Edits are exact: nothing is written unless all
-of them apply. Examples: bykit COMMAND --help";
+Output is short and paged (do not pipe to head/tail/grep; use --page N). Examples: bykit COMMAND --help";
 
 const EDIT_HELP: &str = r#"Apply edits from stdin or --file: a raw patch (no escaping) or, if the input starts with `{`, a JSON plan.
 
@@ -252,13 +243,12 @@ enum Command {
   bykit json src/locales --set-each '{\"de.json\": {\"Save\": \"Speichern\"}}' --expect-each '{\"de.json\": {\"Save\": \"Sichern\"}}'"
     )]
     Json(JsonArgs),
-    /// Read a live page after optional actions: text, HTML, script result, console,
-    /// accessibility tree or network requests
+    /// Inspect a live page (text, HTML, console, a11y, network)
     #[command(
         after_help = "Examples:\n  bykit page http://127.0.0.1:5173/                     # title and visible text\n  bykit page http://127.0.0.1:5173/ --console           # console messages, exceptions, failed loads\n  bykit page URL --click '#settings' --wait-for '.panel' --text .panel\n  bykit page URL --eval 'document.querySelectorAll(\"li\").length'\n  bykit page URL --html 'main > header' --theme dark --size 800x900\n  bykit page --session dev URL                          # keep the browser and tab for later calls\n  bykit page --session dev --click '#next' --text main  # same tab, no reload\n  bykit page --session dev --tab admin URL              # a second, named tab\n  bykit page --session dev --tabs                       # list the tabs (no URL)\n  bykit page --session dev --close-tab admin\n  bykit page --session dev --close\n  bykit page URL --drag '#card' '#done' --text '#done'\n  bykit page URL --hover '#menu' --real-click '#save'    # real mouse input\n  bykit page URL --select '#lang=de' --dialog accept    # accept confirm() and other dialogs\n  bykit page URL --a11y                                 # accessibility tree of the page\n  bykit page URL --click-role 'button=Save'             # role and name as --a11y prints them\n  bykit page URL --a11y='#menu' --network               # `=` is required: --a11y CSS reads CSS as the URL\n\nOrder: load, actions in command-line order (each waits for its element), --wait-for, --wait, then output. Uses the same browser as `shot` (override: BYKIT_BROWSER). A session closes after 15 idle minutes."
     )]
     Page(Box<PageArgs>), // Keep Page's many flags out of the shared clap value.
-    /// Show the process listening on a TCP port; --kill stops it and its children
+    /// Show or --kill the process listening on a TCP port
     #[command(
         after_help = "Examples:\n  bykit port 5173\n  bykit port 5173 --kill     # kill the listener's process tree, then confirm the port is free"
     )]
@@ -268,7 +258,7 @@ enum Command {
         #[arg(long)]
         kill: bool,
     },
-    /// Serve a directory over HTTP on 127.0.0.1 (prints the URL first; runs until stopped)
+    /// Serve a directory over HTTP on 127.0.0.1
     #[command(
         after_help = "Examples:\n  bykit serve temp/fixture                 # free port; URL on the first line\n  bykit serve dist --port 4173\n  bykit serve temp/fixture --for 60        # stop after 60 seconds\n  bykit serve dist --spa                   # single-page app: unknown routes get index.html\n\nGET and HEAD only, index.html for directories, no caching, nothing outside DIR."
     )]
@@ -284,7 +274,7 @@ enum Command {
         #[arg(long)]
         spa: bool,
     },
-    /// Wait until ports, URLs or files are ready (polls every 100 ms)
+    /// Wait until ports, URLs, files or PIDs are ready
     #[command(
         after_help = "Examples:\n  bykit wait 5173                                  # TCP port on 127.0.0.1 or [::1], tried at once\n  bykit wait http://127.0.0.1:5173/ --timeout 60   # an HTTP GET answers below 500\n  bykit wait :8080 dist/index.html                 # every target must be ready\n  bykit wait server.log --match \"Listening on\"     # a line of the file matches the regex\n  bykit wait pid:12345 --timeout 600               # the process has ended\n\nTargets: PORT or :PORT (TCP connect), http://URL (GET; any status below 500 is ready), https://URL (TCP connect to host:port only, no TLS or status check), pid:N (process N has ended or was not running), anything else is a path that must exist (with --match: and hold a line matching REGEX). Prints one `ready:` line per target (exit 0); on timeout lists each target still not ready with its last error (exit 1)."
     )]
@@ -307,7 +297,7 @@ enum Command {
         #[arg(long, default_value_t = 30.0, allow_negative_numbers = true)]
         timeout: f64,
     },
-    /// Send one HTTP request to a local server and show status, key headers and body
+    /// Send a local HTTP request (loopback only, secrets redacted)
     #[command(after_help = "Examples:
   bykit http http://127.0.0.1:5173/api/health
   bykit http :5173/api/items                        # http://127.0.0.1:5173/api/items
@@ -425,7 +415,7 @@ Only http:// to 127.0.0.1, localhost or [::1] (any other host exits 2), so no se
         #[arg(long)]
         body: bool,
     },
-    /// Declarations of a symbol, then every line that references it, grouped by file
+    /// Declarations and references of a symbol, grouped by file
     #[command(after_help = "Examples:
   bykit refs parseCommand src
   bykit refs Engine.run --glob '*.ts' --glob '!*.test.*'")]
@@ -446,7 +436,7 @@ Only http:// to 127.0.0.1, localhost or [::1] (any other host exits 2), so no se
         #[arg(default_value = ".")]
         root: PathBuf,
     },
-    /// Compact Git history of a repository, file or line range, or grouped blame
+    /// Compact Git history or grouped blame
     #[command(after_help = "Examples:
   bykit history                               # latest repository commits
   bykit history -S registerRoutes             # commits that added or removed this text
@@ -467,7 +457,7 @@ Blame rows: L10-L24  hash  date  author  subject, one per run of lines from one 
         #[arg(long, value_name = "REGEX")]
         r#match: Option<String>,
     },
-    /// Query an SQLite database read-only (no query: tables with row counts)
+    /// Query SQLite, CSV or JSONL read-only
     #[command(after_help = "Examples:
   bykit sql host.db                       # tables and views with row counts
   bykit sql host.db --schema sessions     # CREATE statement(s)
@@ -481,7 +471,7 @@ Blame rows: L10-L24  hash  date  author  subject, one per run of lines from one 
         #[arg(long)]
         schema: bool,
     },
-    /// Inspect, compare or crop a PNG screenshot, or capture a URL with an installed browser
+    /// Capture, inspect, compare or crop a PNG screenshot
     #[command(
         after_help = "Examples:\n  bykit shot before.png                              # size, main colors, blank check\n  bykit shot before.png --compare after.png --out diff.png\n  bykit shot before.png --compare after.png --ignore 0,0,200,40\n  bykit shot page.png --crop 0,0,400,300 --out header.png\n  bykit shot http://127.0.0.1:1468/app.html --out app.png --size 1280x900,800x900 --theme light,dark --selector '#panel' --reduced-motion\n\nURL capture (http, https or file) uses Edge, Chrome or Chromium (override: BYKIT_BROWSER), headless with a temp profile. Several --size/--theme values write one file per combination: app-light-1280.png, app-light-800.png, app-dark-1280.png, ..."
     )]
@@ -500,7 +490,7 @@ Blame rows: L10-L24  hash  date  author  subject, one per run of lines from one 
         #[arg(long)]
         skill: bool,
     },
-    /// Opt in to compact Bash output in Claude Code, Codex, Gemini CLI, OpenCode, Grok or Antigravity
+    /// Install/remove agent Bash hooks
     Hook {
         #[command(subcommand)]
         action: hook::Action,

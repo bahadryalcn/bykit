@@ -253,6 +253,39 @@ fn find_symbol<'a>(
     }
 }
 
+/// Whether `line` opens a Rust `impl` block or a Swift `extension` block rather than a type definition.
+fn is_extension_block(line: &str, extension: &str) -> bool {
+    let mut words = line.split_whitespace();
+    match extension {
+        "rs" => {
+            let mut next = words.next();
+            while matches!(next, Some("unsafe" | "default")) {
+                next = words.next();
+            }
+            next.is_some_and(|w| w == "impl" || w.starts_with("impl<"))
+        }
+        "swift" => {
+            let mut next = words.next();
+            while matches!(
+                next,
+                Some(
+                    "public"
+                        | "private"
+                        | "fileprivate"
+                        | "internal"
+                        | "open"
+                        | "package"
+                        | "nonisolated"
+                )
+            ) {
+                next = words.next();
+            }
+            next == Some("extension")
+        }
+        _ => false,
+    }
+}
+
 fn numbered<'a>(lines: impl Iterator<Item = &'a str>, start: usize) -> String {
     let mut output = String::new();
     for (offset, line) in lines.enumerate() {
@@ -658,6 +691,7 @@ pub fn read(
         } else {
             direct
         };
+        let mut note = None;
         if let Some(n) = occurrence {
             if n == 0 || n > hits.len() {
                 return Err(input(format!(
@@ -667,6 +701,38 @@ pub fn read(
                 )));
             }
             hits = vec![hits[n - 1]];
+        } else if hits.len() > 1 {
+            // Prefer the type definition over its Rust `impl` or Swift `extension` blocks.
+            let mut primary = Vec::new();
+            let mut extras = Vec::new();
+            for (pos, &(idx, decl)) in hits.iter().enumerate() {
+                if is_extension_block(lines[decl.line], extension) {
+                    extras.push((pos + 1, decl.line + 1));
+                } else {
+                    primary.push((idx, decl));
+                }
+            }
+            if primary.len() == 1 && !extras.is_empty() {
+                let kind = if extension == "swift" {
+                    "extension"
+                } else {
+                    "impl"
+                };
+                let refs = extras
+                    .iter()
+                    .take(4)
+                    .map(|(n, line)| format!("L{line} ({base}#{n})"))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                let more = extras.len().saturating_sub(4);
+                let suffix = if more > 0 {
+                    format!(", +{more} more")
+                } else {
+                    String::new()
+                };
+                note = Some(format!("also {kind} at {refs}{suffix}"));
+                hits = primary;
+            }
         }
         if hits.len() != 1 {
             let mut message = format!(
@@ -693,7 +759,7 @@ pub fn read(
             text: numbered(lines.iter().copied().take(end).skip(first), first),
             file_lines: Some(FileLines {
                 total: lines.len(),
-                note: None,
+                note,
             }),
             ..Default::default()
         });
