@@ -19,6 +19,7 @@ impl Project {
         let home = tempdir().unwrap();
         Command::new(env!("CARGO_BIN_EXE_bykit"))
             .current_dir(self.0.path())
+            .env("BYKIT_STATS", "off")
             .env("HOME", home.path())
             .env("USERPROFILE", home.path())
             .arg("refs")

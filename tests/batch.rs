@@ -5,7 +5,10 @@ use tempfile::tempdir;
 
 fn batch(dir: &Path) -> Command {
     let mut command = cargo_bin_cmd!("bykit");
-    command.current_dir(dir).arg("batch");
+    command
+        .current_dir(dir)
+        .env("BYKIT_STATS", "off")
+        .arg("batch");
     command
 }
 
