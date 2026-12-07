@@ -440,6 +440,9 @@ pub fn git_exit(args: &[String], accept: &[i32]) -> Result<Captured> {
         "--no-pager".into(),
         "-c".into(),
         "core.quotepath=false".into(),
+        // Read-only queries must not invoke a repository's fsmonitor hook.
+        "-c".into(),
+        "core.fsmonitor=false".into(),
     ];
     command.extend_from_slice(args);
     output_with(&command, 30, &NO_PROMPTS, true, accept)

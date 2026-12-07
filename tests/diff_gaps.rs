@@ -201,6 +201,26 @@ impl Repo {
     }
 }
 
+#[test]
+fn diff_does_not_start_the_repository_fsmonitor() {
+    let repo = Repo::new();
+    repo.write("file.txt", "before\n");
+    repo.commit("initial");
+    repo.write("file.txt", "after\n");
+    let hook = repo.path().join(".git/fsmonitor-fixture");
+    fs::write(&hook, "#!/bin/sh\nprintf called > fsmonitor-ran\n").unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    repo.git(&["config", "core.fsmonitor", ".git/fsmonitor-fixture"]);
+    let output = repo.command("", &["--file", "file.txt"]).output().unwrap();
+    assert!(output.status.success(), "{output:?}");
+    assert!(String::from_utf8_lossy(&output.stdout).contains("+after"));
+    assert!(!repo.path().join("fsmonitor-ran").exists());
+}
+
 fn lines(output: &Output, dir: &str, args: &[&str]) -> Vec<String> {
     assert_eq!(
         output.status.code(),
