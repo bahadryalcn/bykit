@@ -8,7 +8,7 @@ Bykit replaces the throwaway Python, Node.js and shell scripts that coding agent
 
 [Bycoda](https://bycoda.codes/en/) installs Bykit for its agents. The same binary runs on its own with Claude Code, OpenAI Codex, Cursor, OpenCode and any terminal coding agent.
 
-## Core Commands (Bykit 0.4.8)
+## Core Commands (Bykit 0.4.9)
 
 - `bykit map [DIR] [--depth N]`: Single-call compact repository overview (languages, manifests, entrypoints, folded directory tree).
 - `bykit deps FILE [ROOT]`: 1st-degree incoming and outgoing import graph for TypeScript/JavaScript (including `tsconfig.json` aliases and dynamic `import()`), Rust, Python, and Go.
@@ -26,9 +26,9 @@ Bykit replaces the throwaway Python, Node.js and shell scripts that coding agent
 - `bykit page URL [--a11y | --a11y-changes | --console | --network | --evidence PNG | --axe FILE]`: Live browser inspection, persistent sessions with `@e1` element refs, password/token redaction, and single-call verification evidence.
 - `bykit shot URL --out FILE [--size ...] [--theme ...]`: Multi-viewport and light/dark screenshots, PNG diffing, and cropping.
 - `bykit port PORT [--kill]` / `bykit serve DIR` / `bykit wait TARGET [--match RE | pid:N]`: Local dev-server, log-pattern, and process lifecycle helpers.
-- `bykit batch [--file PLAN.json]`: Single-process multi-query read runner (`read`, `symbol`, `json`, `find`) for JSON arrays or JSONL.
-- `bykit mcp`: Zero-dependency stdio MCP server exposing Bykit's core read/search/data/git tools with typed JSON schemas.
-- `bykit init --skill` / `bykit hook install|uninstall|status [--agent claude|codex|gemini|opencode|grok|antigravity|all]` / `bykit doctor` / `bykit capabilities --json` / `bykit stats`: Multi-agent hooks, host governance (`BYKIT_SESSION`, `BYKIT_EVENTS`, `BYKIT_READ_ONLY`, protected paths), diagnostics, and local stats.
+- `bykit batch [--file PLAN.json]`: Single-process parallel multi-query read runner (`read`, `symbol`, `json`, `find`) for JSON arrays or JSONL with deterministic order.
+- `bykit mcp`: Zero-dependency stdio MCP server exposing Bykit's read/search/data/git/batch tools (`bykit_batch` + 64 MB stat-validated read cache) with flat JSON schemas.
+- `bykit setup [--agent A | --all] [--dry-run | --uninstall | --print]` / `bykit init --skill` / `bykit hook install|uninstall|status [--agent claude|codex|gemini|opencode|grok|antigravity|all]` / `bykit doctor` / `bykit capabilities --json` / `bykit stats [--ui]`: One-step atomic MCP + hook + skill setup, local loopback stats dashboard, host governance (`BYKIT_SESSION`, `BYKIT_EVENTS`, `BYKIT_READ_ONLY`, protected paths), and diagnostics.
 
 ## Verified Benchmark Highlights (Windows 11 x64, tiktoken o200k_base)
 
