@@ -1,5 +1,5 @@
 use crate::{
-    data, output,
+    data, files, output,
     paging::{Body, Opts},
     read, scan_deadline, search, Result,
 };
@@ -9,9 +9,12 @@ use std::{
     path::{Path, PathBuf},
 };
 
+/// Requests that scan directory trees, each already on up to 16 threads of its own.
+const HEAVY_WORKERS: usize = 2;
+
 #[derive(Deserialize)]
 #[serde(tag = "cmd", rename_all = "lowercase", deny_unknown_fields)]
-enum Request {
+pub(crate) enum Request {
     Read {
         path: PathBuf,
         lines: Option<String>,
@@ -60,7 +63,25 @@ fn parse(plan: &str) -> std::result::Result<Vec<Request>, String> {
         .collect()
 }
 
+/// The requests of an already parsed JSON array, as the `bykit_batch` MCP tool receives them.
+pub(crate) fn parse_value(value: &serde_json::Value) -> std::result::Result<Vec<Request>, String> {
+    let items = value
+        .as_array()
+        .ok_or_else(|| "expected an array of requests".to_owned())?;
+    items
+        .iter()
+        .enumerate()
+        .map(|(index, item)| {
+            Request::deserialize(item).map_err(|error| format!("request {}: {error}", index + 1))
+        })
+        .collect()
+}
+
 impl Request {
+    fn heavy(&self) -> bool {
+        matches!(self, Self::Symbol { .. } | Self::Find { .. })
+    }
+
     fn label(&self) -> (&'static str, String) {
         match self {
             Self::Read { path, .. } => ("read", crate::files::display(path)),
@@ -142,7 +163,7 @@ impl Request {
 }
 
 #[derive(Serialize)]
-struct Item {
+pub(crate) struct Item {
     index: usize,
     cmd: &'static str,
     target: String,
@@ -193,7 +214,58 @@ impl Item {
     }
 }
 
-pub fn run(file: Option<&Path>, json: bool, all: bool) -> i32 {
+/// Runs every request and returns the items in plan order. Reads and JSON queries share
+/// up to `workers` threads; `find` and `symbol` run on at most `HEAVY_WORKERS` of their own,
+/// since each one already scans on several threads. One worker runs the plan in order.
+pub(crate) fn run_plan(requests: &[Request], all: bool, workers: usize) -> Vec<Item> {
+    let run = |(index, request): (usize, &Request)| (index, Item::run(index + 1, request, all));
+    if workers <= 1 {
+        return requests
+            .iter()
+            .enumerate()
+            .map(run)
+            .map(|(_, item)| item)
+            .collect();
+    }
+    let (heavy, light): (Vec<_>, Vec<_>) = requests
+        .iter()
+        .enumerate()
+        .partition(|(_, request)| request.heavy());
+    let mut items = std::thread::scope(|scope| {
+        let heavy = (!heavy.is_empty()).then(|| {
+            scope.spawn(|| files::in_parallel_up_to(workers.min(HEAVY_WORKERS), heavy, run))
+        });
+        let mut items = files::in_parallel_up_to(workers, light, run);
+        if let Some(heavy) = heavy {
+            items.extend(heavy.join().unwrap());
+        }
+        items
+    });
+    items.sort_unstable_by_key(|(index, _)| *index);
+    items.into_iter().map(|(_, item)| item).collect()
+}
+
+fn print_all(items: &[Item], out: &mut impl Write) -> io::Result<()> {
+    items.iter().try_for_each(|item| item.print(out))
+}
+
+/// The plain-text result of a validated plan, as `bykit batch` prints it. Item errors are
+/// `error:` lines of their item, not a failure of the whole call.
+pub(crate) fn execute_to_body(requests: &[Request], all: bool) -> Body {
+    let items = run_plan(requests, all, files::READERS);
+    let mut out = Vec::new();
+    print_all(&items, &mut out).expect("writing to memory");
+    Body::text(String::from_utf8(out).expect("items are UTF-8"))
+}
+
+/// What one `bykit batch` call printed, for its stats record.
+pub struct Outcome {
+    pub code: i32,
+    pub chars: usize,
+    pub reason: Option<&'static str>,
+}
+
+pub fn run(file: Option<&Path>, json: bool, all: bool) -> Outcome {
     let plan = match file {
         Some(path) => std::fs::read_to_string(path)
             .map_err(|error| format!("{}: {error}", crate::files::display(path))),
@@ -211,27 +283,33 @@ pub fn run(file: Option<&Path>, json: bool, all: bool) -> i32 {
             let message = format!("invalid batch plan: {error}");
             let rendered = crate::paging::render_plain(&message, usize::MAX, json);
             output::print(&rendered.text, 2);
-            return 2;
+            return Outcome {
+                code: 2,
+                chars: rendered.chars,
+                reason: Some(if message.contains("os error") {
+                    "io"
+                } else {
+                    "schema"
+                }),
+            };
         }
     };
-    let mut out = io::stdout().lock();
-    let mut failed = false;
-    let items = requests.iter().enumerate().map(|(index, request)| {
-        let item = Item::run(index + 1, request, all);
-        failed |= item.error.is_some();
-        item
-    });
+    let items = run_plan(&requests, all, files::READERS);
+    let failed = items.iter().any(|item| item.error.is_some());
+    let mut text = Vec::new();
     if json {
-        let items: Vec<_> = items.collect();
-        if serde_json::to_writer(&mut out, &items).is_ok() {
-            let _ = writeln!(out);
+        if serde_json::to_writer(&mut text, &items).is_ok() {
+            text.push(b'\n');
         }
     } else {
-        for item in items {
-            let _ = item.print(&mut out);
-        }
+        let _ = print_all(&items, &mut text);
     }
-    i32::from(failed)
+    let _ = io::stdout().lock().write_all(&text);
+    Outcome {
+        code: i32::from(failed),
+        chars: String::from_utf8_lossy(&text).chars().count(),
+        reason: failed.then_some("partial"),
+    }
 }
 
 #[cfg(test)]
@@ -252,6 +330,54 @@ mod tests {
                 [Request::Read { .. }, Request::Find { fixed: true, .. }]
             ));
         }
+    }
+
+    #[test]
+    fn parallel_plans_match_the_serial_order_byte_for_byte() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        for n in 0..6 {
+            std::fs::write(
+                root.join(format!("f{n}.rs")),
+                format!("fn item{n}() {{\n    // marker {n}\n}}\n"),
+            )
+            .unwrap();
+        }
+        std::fs::write(root.join("data.json"), r#"{"a":{"b":[1,2]},"c":"x"}"#).unwrap();
+        let path = |name: &str| serde_json::Value::from(root.join(name).to_string_lossy());
+        let mut plan = Vec::new();
+        for n in 0..6 {
+            plan.push(serde_json::json!({"cmd":"read","path":path(&format!("f{n}.rs"))}));
+            plan.push(serde_json::json!({"cmd":"find","pattern":format!("marker {n}"),"paths":[path(".")],"fixed":true}));
+            plan.push(
+                serde_json::json!({"cmd":"symbol","name":format!("item{n}"),"paths":[path(".")]}),
+            );
+            plan.push(serde_json::json!({"cmd":"json","path":path("data.json"),"query":"a.b"}));
+        }
+        plan.push(serde_json::json!({"cmd":"read","path":path("missing.rs")}));
+        plan.push(serde_json::json!({"cmd":"find","pattern":"absent","paths":[path(".")]}));
+        let requests = parse_value(&serde_json::Value::Array(plan)).unwrap();
+        let serial = serde_json::to_string(&run_plan(&requests, true, 1)).unwrap();
+        for workers in [2, 4, 16] {
+            let parallel = serde_json::to_string(&run_plan(&requests, true, workers)).unwrap();
+            assert_eq!(serial, parallel, "{workers} workers");
+        }
+        let items = run_plan(&requests, true, 4);
+        assert!(items
+            .iter()
+            .enumerate()
+            .all(|(at, item)| item.index == at + 1));
+        assert!(items[24].error.as_deref().unwrap().contains("missing.rs"));
+        assert_eq!(items[25].error.as_deref(), Some("no matches"));
+        assert!(items[..24].iter().all(|item| item.error.is_none()));
+    }
+
+    #[test]
+    fn parsed_values_name_the_failing_request() {
+        let value = serde_json::json!([{"cmd":"read","path":"a"},{"cmd":"read","path":"b","x":1}]);
+        let error = parse_value(&value).err().unwrap();
+        assert!(error.starts_with("request 2: unknown field `x`"), "{error}");
+        assert!(parse_value(&serde_json::json!({"cmd":"read"})).is_err());
     }
 
     #[test]

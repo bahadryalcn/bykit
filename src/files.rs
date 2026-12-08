@@ -8,7 +8,7 @@ use std::{
     ops::Range,
     path::{Component, Path, PathBuf},
     process::{Command, Stdio},
-    sync::Mutex,
+    sync::{Arc, Mutex},
 };
 use tempfile::{NamedTempFile, TempPath};
 
@@ -254,6 +254,27 @@ fn read_bytes(path: &Path) -> Result<Vec<u8>> {
     fs::read(path).map_err(|e| failed(format!("{}: {e}", display(path))))
 }
 
+/// A file's bytes: read for this call, or shared with the `bykit mcp` read cache.
+pub(crate) enum Bytes {
+    Owned(Vec<u8>),
+    Shared(Arc<[u8]>),
+}
+
+impl std::ops::Deref for Bytes {
+    type Target = [u8];
+    fn deref(&self) -> &[u8] {
+        match self {
+            Self::Owned(bytes) => bytes,
+            Self::Shared(bytes) => bytes,
+        }
+    }
+}
+
+/// `read_bytes` for reads that never write the file back; see `cache`.
+fn read_shared(path: &Path) -> Result<Bytes> {
+    crate::cache::read(path).map_err(|e| failed(format!("{}: {e}", display(path))))
+}
+
 fn decode_text<'a>(path: &Path, bytes: &'a [u8]) -> Result<DecodedText<'a>> {
     let bom = bytes.starts_with(&[0xef, 0xbb, 0xbf]);
     let utf16 = if bytes.starts_with(&[0xff, 0xfe]) {
@@ -299,14 +320,14 @@ pub(crate) fn with_decoded_text<T>(
     path: &Path,
     visit: impl FnOnce(&str) -> Result<T>,
 ) -> Result<T> {
-    let bytes = read_bytes(path)?;
+    let bytes = read_shared(path)?;
     visit(&decode_text(path, &bytes)?.raw)
 }
 
 /// Reads the same normalized text as an editable document without retaining its
 /// original bytes, line endings, and pre-edit snapshot.
 pub(crate) fn load_text(path: &Path) -> Result<String> {
-    let bytes = read_bytes(path)?;
+    let bytes = read_shared(path)?;
     let DecodedText { raw, .. } = decode_text(path, &bytes)?;
     Ok(if raw.contains("\r\n") {
         raw.replace("\r\n", "\n")
@@ -1180,7 +1201,7 @@ const WRITERS: usize = if cfg!(target_vendor = "apple") { 4 } else { 16 };
 
 /// Threads of `in_parallel`, which mostly reads files. On macOS, 16 took 2.5 times the CPU
 /// time of 4 to read 4,000 files, for 8 ms less; on Linux, 8 took as long as 16 with less CPU.
-const READERS: usize = if cfg!(target_vendor = "apple") {
+pub(crate) const READERS: usize = if cfg!(target_vendor = "apple") {
     4
 } else if cfg!(windows) {
     16
@@ -1194,7 +1215,7 @@ pub fn in_parallel<I: Send, T: Send>(items: Vec<I>, work: impl Fn(I) -> T + Sync
 }
 
 /// `in_parallel` on at most `limit` threads.
-fn in_parallel_up_to<I: Send, T: Send>(
+pub(crate) fn in_parallel_up_to<I: Send, T: Send>(
     limit: usize,
     items: Vec<I>,
     work: impl Fn(I) -> T + Sync,

@@ -93,3 +93,43 @@ fn invalid_plan_produces_no_item_results_or_mutations() {
         assert_eq!(fs::read_to_string(&file).unwrap(), original);
     }
 }
+
+#[test]
+fn each_call_logs_one_stats_record() {
+    let dir = tempdir().unwrap();
+    let state = tempdir().unwrap();
+    fs::write(dir.path().join("a.txt"), "alpha\n").unwrap();
+    for (plan, code) in [
+        (r#"{"cmd":"read","path":"a.txt"}"#, 0),
+        (r#"{"cmd":"read","path":"missing.txt"}"#, 1),
+        (r#"{"cmd":"edit"}"#, 2),
+    ] {
+        batch(dir.path())
+            .env("BYKIT_STATS", "on")
+            .env("APPDATA", state.path())
+            .env("LOCALAPPDATA", state.path())
+            .env("XDG_STATE_HOME", state.path())
+            .env("XDG_CONFIG_HOME", state.path())
+            .env("HOME", state.path())
+            .write_stdin(plan)
+            .assert()
+            .code(code);
+    }
+    let log = fs::read_to_string(state.path().join("bykit/stats.jsonl")).unwrap();
+    let records: Vec<Value> = log
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert_eq!(records.len(), 3);
+    assert!(records.iter().all(|record| record["cmd"] == "batch"));
+    assert_eq!(
+        records
+            .iter()
+            .map(|record| record["exit"].clone())
+            .collect::<Vec<_>>(),
+        [json!(0), json!(1), json!(2)]
+    );
+    assert!(records[0]["outChars"].as_u64().unwrap() > 0);
+    assert_eq!(records[1]["reason"], "partial");
+    assert_eq!(records[2]["reason"], "schema");
+}

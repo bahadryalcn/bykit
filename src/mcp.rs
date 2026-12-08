@@ -1,23 +1,38 @@
-use crate::{data, diff, input, paging::Body, paging::Opts, process, read, search, sql};
+use crate::{
+    batch, cache, data, diff, input, paging::Body, paging::Opts, process, read, search, sql, stats,
+};
 use serde_json::{json, Map, Value};
 use std::{
     io::{self, BufRead, Write},
     path::{Path, PathBuf},
+    time::Instant,
 };
 
 const PROTOCOL_VERSIONS: &[&str] = &["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
 
-pub fn serve(budget: usize) -> io::Result<()> {
-    match serve_stream(io::stdin().lock(), io::stdout().lock(), budget) {
+/// Most requests one `bykit_batch` call runs.
+const MAX_BATCH: usize = 32;
+
+/// Serves until stdin closes. `stats` is the config's stats setting: each `tools/call` logs
+/// one record named `mcp.<tool>`. The server keeps unchanged files in memory between calls
+/// (see `cache`) unless `BYKIT_NO_CACHE` is set.
+pub fn serve(budget: usize, stats: bool) -> io::Result<()> {
+    cache::enable();
+    match serve_stream(io::stdin().lock(), io::stdout().lock(), budget, stats) {
         Err(error) if error.kind() == io::ErrorKind::BrokenPipe => Ok(()),
         result => result,
     }
 }
 
-fn serve_stream(mut reader: impl BufRead, mut writer: impl Write, budget: usize) -> io::Result<()> {
+fn serve_stream(
+    mut reader: impl BufRead,
+    mut writer: impl Write,
+    budget: usize,
+    stats: bool,
+) -> io::Result<()> {
     let mut line = Vec::new();
     while reader.read_until(b'\n', &mut line)? != 0 {
-        if let Some(response) = handle(&line, budget) {
+        if let Some(response) = handle(&line, budget, stats) {
             serde_json::to_writer(&mut writer, &response)?;
             writer.write_all(b"\n")?;
             writer.flush()?;
@@ -31,7 +46,7 @@ fn rpc_error(id: &Value, code: i32, message: &str) -> Value {
     json!({"jsonrpc": "2.0", "id": id, "error": {"code": code, "message": message}})
 }
 
-fn handle(line: &[u8], budget: usize) -> Option<Value> {
+fn handle(line: &[u8], budget: usize, stats: bool) -> Option<Value> {
     let Ok(request) = serde_json::from_slice::<Value>(line) else {
         return Some(rpc_error(&Value::Null, -32700, "Parse error"));
     };
@@ -71,7 +86,26 @@ fn handle(line: &[u8], budget: usize) -> Option<Value> {
             let Some(tool) = TOOLS.iter().find(|tool| tool.name == name) else {
                 return Some(rpc_error(id, -32602, "Unknown tool"));
             };
-            tool.call(request["params"].get("arguments"), budget)
+            let start = Instant::now();
+            let arguments = request["params"].get("arguments");
+            let (result, call) = tool.call(arguments, budget);
+            let page = arguments
+                .and_then(|args| args.get("page"))
+                .and_then(Value::as_u64)
+                .unwrap_or(1);
+            stats::log(
+                &format!("mcp.{}", tool.short_name()),
+                i32::from(call.reason.is_some()),
+                call.chars,
+                call.saved,
+                start.elapsed(),
+                stats,
+                Some(page.into()),
+                call.reason,
+                None,
+                None,
+            );
+            result
         }
         _ => return Some(rpc_error(id, -32601, "Method not found")),
     };
@@ -84,6 +118,8 @@ enum Kind {
     Bool,
     Strings,
     Integer(usize, usize),
+    /// The request list of `bykit_batch`; `batch::parse_value` checks each item.
+    Requests,
 }
 
 impl Kind {
@@ -93,6 +129,33 @@ impl Kind {
             Self::Bool => json!({"type": "boolean"}),
             Self::Strings => json!({"type": "array", "items": {"type": "string"}}),
             Self::Integer(min, max) => json!({"type": "integer", "minimum": min, "maximum": max}),
+            // Flat on purpose: one object type whose fields `cmd` selects; no `oneOf`, which
+            // several MCP clients reject. The fields are those of `batch::Request`.
+            Self::Requests => json!({
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["cmd"],
+                    "properties": {
+                        "cmd": {"type": "string", "enum": ["read", "symbol", "json", "find"]},
+                        "path": {"type": "string"},
+                        "paths": {"type": "array", "items": {"type": "string"}},
+                        "lines": {"type": "string"},
+                        "symbol": {"type": "string"},
+                        "at": {"type": "integer", "minimum": 1},
+                        "outline": {"type": "boolean"},
+                        "name": {"type": "string"},
+                        "body": {"type": "boolean"},
+                        "query": {"type": "string"},
+                        "keys": {"type": "boolean"},
+                        "pattern": {"type": "string"},
+                        "fixed": {"type": "boolean"},
+                        "files": {"type": "boolean"},
+                        "count": {"type": "boolean"}
+                    }
+                }
+            }),
         }
     }
 
@@ -107,8 +170,17 @@ impl Kind {
                 .as_u64()
                 .and_then(|n| usize::try_from(n).ok())
                 .is_some_and(|n| (min..=max).contains(&n)),
+            Self::Requests => value.is_array(),
         }
     }
+}
+
+/// What a `tools/call` returned, for its stats record.
+struct Call {
+    chars: usize,
+    saved: usize,
+    /// Set when the result is an error.
+    reason: Option<&'static str>,
 }
 
 struct Tool {
@@ -118,7 +190,7 @@ struct Tool {
     required: &'static [&'static str],
 }
 
-use Kind::{Bool, Integer, String as Text, Strings};
+use Kind::{Bool, Integer, Requests, String as Text, Strings};
 
 const TOOLS: &[Tool] = &[
     Tool {
@@ -180,9 +252,26 @@ const TOOLS: &[Tool] = &[
         fields: &[("paths", Strings), ("match", Text)],
         required: &["paths"],
     },
+    Tool {
+        name: "bykit_batch",
+        description: "Run 1-32 read-only requests in one call; results come in request order, \
+            each under `=== [i] cmd target ===`, and a failed item shows an `error:` line. Each \
+            request is an object with `cmd` and that command's fields. \
+            read: path, one of lines (A:B), symbol, at (line), outline. \
+            symbol: name, paths, body. \
+            json: path, query, keys. \
+            find: pattern, paths, fixed (literal), one of files, count.",
+        fields: &[("requests", Requests)],
+        required: &["requests"],
+    },
 ];
 
 impl Tool {
+    /// The name without its `bykit_` prefix, as stats records it.
+    fn short_name(&self) -> &'static str {
+        self.name.strip_prefix("bykit_").unwrap_or(self.name)
+    }
+
     fn describe(&self) -> Value {
         let mut properties: Map<_, _> = self
             .fields
@@ -206,7 +295,8 @@ impl Tool {
         })
     }
 
-    fn call(&self, arguments: Option<&Value>, budget: usize) -> Value {
+    fn call(&self, arguments: Option<&Value>, budget: usize) -> (Value, Call) {
+        let mut saved = 0;
         let empty = Map::new();
         let result = match arguments {
             Some(value) => value
@@ -246,20 +336,34 @@ impl Tool {
                 if rendered.text.chars().take(budget.saturating_add(1)).count() > budget {
                     return Err(input("Raise --budget to fit a result page"));
                 }
+                saved = rendered.saved;
                 Ok(rendered.text)
             } else {
                 let text = match body.partial {
                     Some(note) => format!("({note})\n{}", body.text),
                     None => body.text,
                 };
-                Ok(clip(text, budget))
+                let whole = text.chars().count();
+                let text = clip(text, budget);
+                saved = whole.saturating_sub(text.chars().count());
+                Ok(text)
             }
         });
-        let (text, is_error) = match result {
-            Ok(text) => (text, false),
-            Err(error) => (clip(error.message, budget), true),
+        let (text, reason) = match result {
+            Ok(text) => (text, None),
+            Err(error) => {
+                let reason = crate::failure_reason(&format!("mcp.{}", self.short_name()), &error);
+                (clip(error.message, budget), Some(reason.unwrap_or("other")))
+            }
         };
-        json!({"content": [{"type": "text", "text": text}], "isError": is_error})
+        let call = Call {
+            chars: text.chars().count(),
+            saved,
+            reason,
+        };
+        let value =
+            json!({"content": [{"type": "text", "text": text}], "isError": reason.is_some()});
+        (value, call)
     }
 
     fn run(&self, args: &Map<String, Value>, budget: usize) -> crate::Result<Body> {
@@ -362,6 +466,17 @@ impl Tool {
             .map(Body::text),
             "bykit_diff" => diff::run(&paths(), path("file"), flag("staged"), string("base")),
             "bykit_log" => process::log_evidence(&paths(), string("match"), false),
+            "bykit_batch" => {
+                let count = args["requests"].as_array().map_or(0, Vec::len);
+                if !(1..=MAX_BATCH).contains(&count) {
+                    return Err(input(format!(
+                        "Invalid argument: requests (expected 1 to {MAX_BATCH} requests, got {count})"
+                    )));
+                }
+                let requests = batch::parse_value(&args["requests"])
+                    .map_err(|error| input(format!("invalid batch plan: {error}")))?;
+                Ok(batch::execute_to_body(&requests, false))
+            }
             _ => unreachable!("tool must come from TOOLS"),
         }
     }
@@ -387,7 +502,8 @@ mod tests {
     fn notifications_have_no_response() {
         assert!(handle(
             br#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#,
-            4000
+            4000,
+            false
         )
         .is_none());
     }
@@ -396,7 +512,7 @@ mod tests {
     fn negotiates_only_supported_versions() {
         for (requested, expected) in [("2024-11-05", "2024-11-05"), ("unknown", "2025-11-25")] {
             let message = json!({"jsonrpc":"2.0", "id":1, "method":"initialize", "params":{"protocolVersion":requested}});
-            let response = handle(message.to_string().as_bytes(), 4000).unwrap();
+            let response = handle(message.to_string().as_bytes(), 4000, false).unwrap();
             assert_eq!(response["result"]["protocolVersion"], expected);
         }
     }
@@ -413,9 +529,211 @@ mod tests {
             ),
         ] {
             assert_eq!(
-                handle(message.as_bytes(), 4000).unwrap()["error"]["code"],
+                handle(message.as_bytes(), 4000, false).unwrap()["error"]["code"],
                 code
             );
+        }
+    }
+
+    const FORBIDDEN: &[&str] = &[
+        "anyOf",
+        "oneOf",
+        "allOf",
+        "not",
+        "$ref",
+        "$defs",
+        "if",
+        "then",
+        "else",
+        "const",
+        "patternProperties",
+        "nullable",
+    ];
+
+    /// Checks one schema and those inside it; returns how deep arrays and objects nest
+    /// below it (a string leaf is 0, an array of strings 1).
+    fn check_schema(schema: &Value, at: &str) -> usize {
+        let schema = schema
+            .as_object()
+            .unwrap_or_else(|| panic!("{at}: not an object"));
+        for key in schema.keys() {
+            assert!(!FORBIDDEN.contains(&key.as_str()), "{at}: {key}");
+        }
+        let kind = schema["type"]
+            .as_str()
+            .unwrap_or_else(|| panic!("{at}: type must be one string"));
+        if let Some(values) = schema.get("enum") {
+            let values = values.as_array().unwrap();
+            assert!(
+                !values.is_empty() && values.iter().all(Value::is_string),
+                "{at}"
+            );
+        }
+        match kind {
+            "object" => {
+                let properties = schema["properties"]
+                    .as_object()
+                    .unwrap_or_else(|| panic!("{at}: object without properties"));
+                assert_eq!(schema["additionalProperties"], false, "{at}");
+                for name in schema["required"].as_array().into_iter().flatten() {
+                    assert!(
+                        properties.contains_key(name.as_str().unwrap()),
+                        "{at}: {name}"
+                    );
+                }
+                1 + properties
+                    .iter()
+                    .map(|(name, inner)| check_schema(inner, &format!("{at}.{name}")))
+                    .max()
+                    .unwrap_or(0)
+            }
+            "array" => {
+                let items = schema
+                    .get("items")
+                    .unwrap_or_else(|| panic!("{at}: array without items"));
+                1 + check_schema(items, &format!("{at}[]"))
+            }
+            "string" | "integer" | "boolean" | "number" => 0,
+            other => panic!("{at}: type {other}"),
+        }
+    }
+
+    #[test]
+    fn tool_schemas_stay_flat_and_strict() {
+        let name = regex::Regex::new("^[a-zA-Z0-9_-]{1,64}$").unwrap();
+        for tool in TOOLS {
+            let described = tool.describe();
+            let keys: Vec<_> = described.as_object().unwrap().keys().collect();
+            assert_eq!(keys.len(), 4, "{}", tool.name);
+            assert!(name.is_match(described["name"].as_str().unwrap()));
+            assert!(!described["description"].as_str().unwrap().is_empty());
+            assert_eq!(described["annotations"], json!({"readOnlyHint": true}));
+            let schema = &described["inputSchema"];
+            assert_eq!(schema["type"], "object");
+            // Below the arguments object: `requests` (array), its item (object), `paths`
+            // (array of strings).
+            let depth = check_schema(schema, tool.name) - 1;
+            assert!(depth <= 3, "{}: depth {depth}", tool.name);
+        }
+    }
+
+    #[test]
+    fn tools_list_stays_compact() {
+        let response = handle(
+            br#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#,
+            4000,
+            false,
+        )
+        .unwrap();
+        let size = response["result"].to_string().len();
+        // 4,664 bytes when this bound was set: every tool's schema is sent with each
+        // session, so growth needs a reason.
+        assert!(size <= 5_500, "tools/list is {size} bytes");
+    }
+
+    /// The field names serde lists in "expected one of `a`, `b`" errors.
+    fn listed(error: &str) -> Vec<String> {
+        let list = error
+            .split("expected one of ")
+            .nth(1)
+            .unwrap_or_else(|| panic!("{error}"));
+        list.split('`')
+            .skip(1)
+            .step_by(2)
+            .map(str::to_owned)
+            .collect()
+    }
+
+    #[test]
+    fn batch_schema_matches_batch_requests() {
+        let schema = Requests.schema();
+        let item = &schema["items"];
+        let commands: Vec<String> = item["properties"]["cmd"]["enum"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|value| value.as_str().unwrap().to_owned())
+            .collect();
+        let probe = batch::parse_value(&json!([{"cmd": "__probe__"}]))
+            .err()
+            .unwrap();
+        assert_eq!(listed(&probe), commands);
+        let tool = TOOLS
+            .iter()
+            .find(|tool| tool.name == "bykit_batch")
+            .unwrap();
+        let mut fields = std::collections::BTreeSet::from(["cmd".to_owned()]);
+        for cmd in &commands {
+            let probe = batch::parse_value(&json!([{"cmd": cmd, "__probe__": 0}]))
+                .err()
+                .unwrap();
+            let own = listed(&probe);
+            // The description lists each command with its fields.
+            let line = tool
+                .description
+                .split(". ")
+                .find(|part| part.trim_start().starts_with(&format!("{cmd}: ")))
+                .unwrap_or_else(|| panic!("{cmd} missing in the description"));
+            for field in &own {
+                assert!(line.contains(field.as_str()), "{cmd}: {field}");
+            }
+            fields.extend(own);
+        }
+        let properties: std::collections::BTreeSet<_> = item["properties"]
+            .as_object()
+            .unwrap()
+            .keys()
+            .cloned()
+            .collect();
+        assert_eq!(fields, properties);
+    }
+
+    #[test]
+    fn batch_calls_check_the_plan_and_report_item_errors_inline() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("a.txt");
+        std::fs::write(&file, "alpha\n").unwrap();
+        let file = file.to_string_lossy().into_owned();
+        let call = |requests: Value| {
+            let message = json!({"jsonrpc":"2.0","id":1,"method":"tools/call",
+                "params":{"name":"bykit_batch","arguments":{"requests":requests}}});
+            let response = handle(message.to_string().as_bytes(), 4000, false).unwrap();
+            let result = &response["result"];
+            (
+                result["isError"].as_bool().unwrap(),
+                result["content"][0]["text"].as_str().unwrap().to_owned(),
+            )
+        };
+        let (error, text) = call(json!([
+            {"cmd":"read","path":file},
+            {"cmd":"read","path":"missing.txt"}
+        ]));
+        assert!(!error, "{text}");
+        assert!(text.starts_with("=== [1] read "), "{text}");
+        assert!(
+            text.contains("1: alpha") || text.contains("alpha"),
+            "{text}"
+        );
+        assert!(
+            text.contains("=== [2] read missing.txt ===\nerror: "),
+            "{text}"
+        );
+        for (requests, message) in [
+            (json!([]), "expected 1 to 32"),
+            (json!(vec![json!({"cmd":"read","path":file}); 33]), "got 33"),
+            (
+                json!([{"cmd":"read","path":file,"extra":true}]),
+                "unknown field `extra`",
+            ),
+            (
+                json!([{"cmd":"edit","path":file}]),
+                "unknown variant `edit`",
+            ),
+            (json!({"cmd":"read"}), "Invalid argument: requests"),
+        ] {
+            let (error, text) = call(requests);
+            assert!(error, "{text}");
+            assert!(text.contains(message), "{text}");
         }
     }
 

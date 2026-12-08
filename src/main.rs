@@ -1,5 +1,6 @@
 mod ask;
 mod batch;
+mod cache;
 mod capture;
 mod checks;
 mod config;
@@ -1812,13 +1813,28 @@ fn execute(cli: &Cli, start: Instant, invocation: &mut governance::Invocation) -
         _ => {}
     }
     if let Command::Batch { file } = &cli.command {
-        return batch::run(file.as_deref(), cli.json, cli.all);
+        let outcome = batch::run(file.as_deref(), cli.json, cli.all);
+        stats::log(
+            "batch",
+            outcome.code,
+            outcome.chars,
+            0,
+            start.elapsed(),
+            config::load().map_or(true, |config| config.stats_enabled),
+            None,
+            outcome.reason,
+            None,
+            None,
+        );
+        return outcome.code;
     }
     if matches!(cli.command, Command::Mcp) {
+        let loaded = config::load().ok();
         let budget = cli
             .budget
-            .unwrap_or_else(|| config::load().map_or(4000, |config| config.budget));
-        if let Err(error) = mcp::serve(budget) {
+            .unwrap_or_else(|| loaded.as_ref().map_or(4000, |config| config.budget));
+        let stats = loaded.is_none_or(|config| config.stats_enabled);
+        if let Err(error) = mcp::serve(budget, stats) {
             eprintln!("bykit mcp: {error}");
             return 1;
         }

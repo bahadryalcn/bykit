@@ -2,7 +2,9 @@ use serde_json::{json, Value};
 use std::{
     fs,
     io::{BufRead, BufReader, Write},
-    process::{Command, Stdio},
+    path::Path,
+    process::{Child, ChildStdin, ChildStdout, Command, Stdio},
+    time::{Duration, SystemTime},
 };
 
 #[test]
@@ -85,6 +87,14 @@ fn serves_tools_over_stdio() {
             "bykit_log",
             json!({"paths":["sample.log"]}),
             "ERROR sample failure",
+        ),
+        (
+            "bykit_batch",
+            json!({"requests":[
+                {"cmd":"read","path":"sample.rs"},
+                {"cmd":"json","path":"sample.json","query":"hello"}
+            ]}),
+            "=== [2] json sample.json ===\n\"world\"",
         ),
     ];
     let mut messages = vec![json!({"jsonrpc":"2.0","id":2,"method":"tools/list"})];
@@ -224,4 +234,149 @@ fn long_results_can_be_resumed_by_page() {
     assert!(text(2).contains("positive integer"));
     assert_eq!(results[3]["result"]["isError"], true);
     assert!(text(3).contains("out of range"));
+}
+
+/// A running `bykit mcp` that answers one request at a time.
+struct Server {
+    child: Child,
+    input: ChildStdin,
+    output: BufReader<ChildStdout>,
+    id: u64,
+}
+
+impl Server {
+    fn start(dir: &Path, envs: &[(&str, &str)]) -> Self {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_bykit"));
+        command
+            .arg("mcp")
+            .current_dir(dir)
+            .env("BYKIT_STATS", "off")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped());
+        for (key, value) in envs {
+            command.env(key, value);
+        }
+        let mut child = command.spawn().unwrap();
+        let input = child.stdin.take().unwrap();
+        let output = BufReader::new(child.stdout.take().unwrap());
+        Self {
+            child,
+            input,
+            output,
+            id: 0,
+        }
+    }
+
+    fn call(&mut self, name: &str, arguments: Value) -> Value {
+        self.id += 1;
+        let message = json!({"jsonrpc":"2.0","id":self.id,"method":"tools/call",
+            "params":{"name":name,"arguments":arguments}});
+        writeln!(self.input, "{message}").unwrap();
+        let mut line = String::new();
+        assert_ne!(self.output.read_line(&mut line).unwrap(), 0);
+        let response: Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(response["id"], self.id);
+        response["result"].clone()
+    }
+
+    fn text(&mut self, name: &str, arguments: Value) -> String {
+        let result = self.call(name, arguments);
+        assert_eq!(result["isError"], false, "{result}");
+        result["content"][0]["text"].as_str().unwrap().to_owned()
+    }
+
+    fn stop(self) {
+        drop(self.input);
+        let status = self.child.wait_with_output().unwrap();
+        assert!(status.status.success(), "{status:?}");
+    }
+}
+
+fn set_age(path: &Path, age: Duration) {
+    let file = fs::File::options().write(true).open(path).unwrap();
+    file.set_modified(SystemTime::now() - age).unwrap();
+}
+
+#[test]
+fn persistent_server_sees_same_length_rewrites_at_once() {
+    for envs in [&[][..], &[("BYKIT_NO_CACHE", "1")][..]] {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("note.txt");
+        let mut server = Server::start(dir.path(), envs);
+        let read = |server: &mut Server| server.text("bykit_read", json!({"path":"note.txt"}));
+        let batch = |server: &mut Server| {
+            server.text(
+                "bykit_batch",
+                json!({"requests":[{"cmd":"read","path":"note.txt"}]}),
+            )
+        };
+
+        // Rewritten within the same second, with the same length: never stale.
+        for text in ["one\n", "two\n", "six\n"] {
+            fs::write(&file, text).unwrap();
+            assert!(read(&mut server).contains(text.trim()), "{envs:?}");
+            assert!(batch(&mut server).contains(text.trim()), "{envs:?}");
+        }
+
+        // An old file can be served from memory; a rewrite of the same length still shows.
+        fs::write(&file, "old1\n").unwrap();
+        set_age(&file, Duration::from_secs(3600));
+        assert!(read(&mut server).contains("old1"));
+        assert!(read(&mut server).contains("old1"));
+        fs::write(&file, "new2\n").unwrap();
+        assert!(read(&mut server).contains("new2"), "{envs:?}");
+        fs::write(&file, "new3\n").unwrap();
+        set_age(&file, Duration::from_secs(7200));
+        assert!(read(&mut server).contains("new3"), "{envs:?}");
+        assert!(batch(&mut server).contains("new3"), "{envs:?}");
+
+        fs::remove_file(&file).unwrap();
+        let missing = server.call("bykit_read", json!({"path":"note.txt"}));
+        assert_eq!(missing["isError"], true);
+        server.stop();
+    }
+}
+
+#[test]
+fn tool_calls_log_one_stats_record_each() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("a.txt"), "alpha\n").unwrap();
+    let home = state.path().to_str().unwrap();
+    let envs = [
+        ("BYKIT_STATS", "on"),
+        ("APPDATA", home),
+        ("LOCALAPPDATA", home),
+        ("XDG_STATE_HOME", home),
+        ("XDG_CONFIG_HOME", home),
+        ("HOME", home),
+    ];
+    let mut server = Server::start(dir.path(), &envs);
+    server.text("bykit_read", json!({"path":"a.txt"}));
+    server.text(
+        "bykit_batch",
+        json!({"requests":[{"cmd":"find","pattern":"alpha","paths":["a.txt"]}]}),
+    );
+    let failed = server.call("bykit_read", json!({"path":"missing.txt"}));
+    assert_eq!(failed["isError"], true);
+    server.stop();
+    let log = fs::read_to_string(state.path().join("bykit/stats.jsonl")).unwrap();
+    let records: Vec<Value> = log
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    let commands: Vec<_> = records.iter().map(|record| record["cmd"].clone()).collect();
+    assert_eq!(
+        commands,
+        [json!("mcp.read"), json!("mcp.batch"), json!("mcp.read")]
+    );
+    assert_eq!(records[0]["exit"], 0);
+    assert_eq!(records[0]["page"], 1);
+    assert!(
+        records[1]["outChars"].as_u64().unwrap() > 0,
+        "{}",
+        records[1]
+    );
+    assert_eq!(records[2]["exit"], 1);
+    assert_eq!(records[2]["reason"], "io");
 }

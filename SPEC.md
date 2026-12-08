@@ -125,13 +125,39 @@ UTF-8 JSON-RPC 2.0 message. The server supports `initialize`,
 `notifications/initialized`, `ping`, `tools/list`, and `tools/call`.
 
 `tools/list` publishes input schemas for `bykit_find`, `bykit_read`,
-`bykit_symbol`, `bykit_json`, `bykit_sql`, `bykit_diff`, and `bykit_log`.
-These tools provide read-only operations. Tool results carry one text
-content item and an `isError` flag. The text uses the configured budget
-(4,000 characters by default, overridable with `--budget`). Long multiline
-results use the CLI's page boundaries and footer. Pass the next page as
-`"page": N` in the same tool arguments. A single long line can still end in
-`…`. Relative paths resolve from the server's working directory.
+`bykit_symbol`, `bykit_json`, `bykit_sql`, `bykit_diff`, `bykit_log`, and
+`bykit_batch`. These tools provide read-only operations (`readOnlyHint`). Tool
+results carry one text content item and an `isError` flag. The text uses the
+configured budget (4,000 characters by default, overridable with `--budget`).
+Long multiline results use the CLI's page boundaries and footer. Pass the next
+page as `"page": N` in the same tool arguments. A single long line can still end
+in `…`. Relative paths resolve from the server's working directory.
+
+Input schemas stay flat for strict clients: every `type` is one string, every
+object lists its `properties` with `additionalProperties: false`, and no schema
+uses `anyOf`, `oneOf`, `allOf`, `not`, `$ref`, `$defs`, `if`/`then`/`else`,
+`const`, `patternProperties` or `nullable`.
+
+`bykit_batch` takes `requests`, an array of 1 to 32 objects with the fields of
+a `bykit batch` plan line: `cmd` (`read`, `symbol`, `json` or `find`) and that
+command's fields. The result is the plain-text output of `bykit batch`, paged
+like other tools. An invalid list (empty, more than 32 requests, an unknown
+command or field) is an `isError: true` result and runs nothing; a failing item
+of a valid list is its own `error:` line and leaves `isError` false.
+
+The server keeps the bytes of files that `read` and `symbol` (also as batch
+requests) read in full in memory between calls, up to 64 MB in total and
+8 MB per file, least recently used first out. Each use compares a fresh `stat`
+of the path (size, modification time, and the change time, device and inode on
+Unix or the creation time on Windows) with the one taken when the file was read;
+any difference reads the file again. A file modified less than 2 seconds before
+it was read is never kept, so a rewrite of the same size within the file
+system's timestamp granularity is never served stale. `find` scans, `json`
+and every edit or write always read the file. `BYKIT_NO_CACHE=1` (or `true`,
+`yes`, `on`) turns the cache off; CLI commands never use it.
+
+Each `tools/call` adds one stats record named `mcp.<tool>` without the `bykit_`
+prefix (`mcp.read`, `mcp.batch`, ...), with exit 1 for an `isError` result.
 
 ## Wave 1 commands
 
@@ -450,6 +476,11 @@ and unknown fields exit 2. Results go to stdout in order, with one-based
 `index`, `cmd`, `target`, `text`, optional `summary` and optional `error`.
 Output is unpaged. Item errors and incomplete scans exit 1 after all items run.
 All successful items exit 0.
+
+Requests run in parallel: `read` and `json` on several threads, `find` and
+`symbol` on at most two, since each scan already uses threads of its own.
+Results keep the plan order and are the same as a run one request at a time.
+Each call adds one stats record named `batch`.
 
 ### `bykit symbol NAME [PATH...] [--body]`
 
