@@ -1315,11 +1315,14 @@ before sending SIGKILL to the remaining group. It always waits that long, even i
 command ends sooner. Windows rejects `--grace` (exit 2). On Windows, bykit tries
 to put the command in a Job Object, nested inside any inherited job when allowed.
 At the deadline it terminates the job, including members whose parents already
-exited. The job is assigned just after spawn, leaving a window in which a child
-can start outside it. If assignment or termination fails, bykit tries to stop
-its own process tree and the direct child. A fallback or unconfirmed job cleanup
-reports `processes may still be running`. Closing the job on normal exit does
-not stop its members.
+exited. A forced stop of bykit closes the job handle and ends its members when
+Windows accepted the kill-on-close limit. A process that explicitly breaks away
+from this job, such as one started by `bykit run --detach`, survives its timeout
+and forced-stop cleanup. The job is assigned just after spawn, leaving a window
+in which a child can start outside it. If assignment or termination fails, bykit
+tries to stop its own process tree and the direct child. A fallback or unconfirmed
+job cleanup reports `processes may still be running`. On normal exit, bykit
+disarms kill-on-close before closing the job so surviving members keep running.
 Both platforms exit 124 for a deadline and print
 `exit: 124 (deadline exceeded)` with a hint to raise `--timeout` or use
 `bykit wait PORT` for a background server. A command that exits 124 on its own
@@ -1356,7 +1359,7 @@ through a link, nor if they belong to another user or cannot be written to. If n
 directory can be used, it fails before it starts the command. Bykit creates the log
 before it starts the command. If bykit itself is forcibly stopped (Unix: SIGKILL), its
 final log footer may never print. Look in the log directory for the persisted file.
-The child can then outlive bykit and keep writing to it. Streams may interleave, as with a
+Any child still running can keep writing to it. Streams may interleave, as with a
 shared shell redirect. UTF-16 with a byte-order mark is decoded for display
 including `--all`. The log retains its original bytes. Git's internal captures
 use separate temporary stdout/stderr files so warnings never become status records.

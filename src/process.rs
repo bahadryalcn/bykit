@@ -150,7 +150,7 @@ fn capture_streams(
     #[cfg(windows)]
     let is_run = run.is_some();
     #[cfg(windows)]
-    let job = run.as_ref().and_then(|_| RunJob::new());
+    let job = run.as_ref().and_then(|_| RunJob::guarded());
     // The command leads its own process group, so a Ctrl-C or a signal to bykit does not
     // reach it. From here on such a signal does not end bykit: the loop below stops the group.
     let _watch = crate::signals::Watch::start();
@@ -173,6 +173,10 @@ fn capture_streams(
         let interrupted = crate::signals::received();
         if interrupted.is_none() {
             if let Some(status) = child.try_wait()? {
+                #[cfg(windows)]
+                if let Some(job) = &job {
+                    job.release();
+                }
                 #[cfg(unix)]
                 let signal = std::os::unix::process::ExitStatusExt::signal(&status);
                 #[cfg(not(unix))]
@@ -280,6 +284,44 @@ impl RunJob {
         let handle = unsafe { CreateJobObjectW(std::ptr::null(), std::ptr::null()) };
         // SAFETY: a non-null result is a new handle owned by this process.
         (!handle.is_null()).then(|| Self(unsafe { OwnedHandle::from_raw_handle(handle) }))
+    }
+
+    pub(crate) fn guarded() -> Option<Self> {
+        use windows_sys::Win32::System::JobObjects::{
+            JOB_OBJECT_LIMIT_BREAKAWAY_OK, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+        };
+
+        let job = Self::new()?;
+        // If Windows rejects these limits, keep the job for explicit timeout cleanup.
+        job.set_limits(JOB_OBJECT_LIMIT_BREAKAWAY_OK | JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE);
+        Some(job)
+    }
+
+    pub(crate) fn release(&self) -> bool {
+        use windows_sys::Win32::System::JobObjects::JOB_OBJECT_LIMIT_BREAKAWAY_OK;
+
+        // Leave background descendants alive after the root exits.
+        self.set_limits(JOB_OBJECT_LIMIT_BREAKAWAY_OK)
+    }
+
+    fn set_limits(&self, flags: u32) -> bool {
+        use std::os::windows::io::AsRawHandle;
+        use windows_sys::Win32::System::JobObjects::{
+            JobObjectExtendedLimitInformation, SetInformationJobObject,
+            JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+        };
+
+        let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+        limits.BasicLimitInformation.LimitFlags = flags;
+        // SAFETY: The handle is valid and the buffer matches the information class.
+        unsafe {
+            SetInformationJobObject(
+                self.0.as_raw_handle(),
+                JobObjectExtendedLimitInformation,
+                std::ptr::from_ref(&limits).cast(),
+                std::mem::size_of_val(&limits) as u32,
+            ) != 0
+        }
     }
 
     pub(crate) fn assign(&self, child: &std::process::Child) -> bool {
