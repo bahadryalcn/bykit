@@ -403,6 +403,8 @@ impl Invocation {
         ];
         let installed = |path| policy.root.join(path).is_file();
         let hooks = crate::hook::status(&policy.root);
+        let mcp = crate::setup::mcp_status(&policy.root);
+        let no_cache = env::var("BYKIT_NO_CACHE").ok().filter(|v| !v.is_empty());
         let config_status = if policy.configs.is_empty() {
             "missing"
         } else if policy.configs.iter().all(|file| file.status == "loaded") {
@@ -412,7 +414,7 @@ impl Invocation {
         };
         let version = env!("CARGO_PKG_VERSION");
         let report = if json {
-            serde_json::json!({
+            let mut body = serde_json::json!({
                 "version": version,
                 "binary": binary,
                 "policy": {
@@ -440,14 +442,28 @@ impl Invocation {
                         ((*agent).to_owned(), serde_json::json!({ "path": path, "installed": state }))
                     })
                     .collect::<serde_json::Map<_, _>>(),
-            })
-            .to_string()
+                "mcp": mcp
+                    .iter()
+                    .map(|(agent, path, state)| {
+                        ((*agent).to_owned(), serde_json::json!({ "path": path, "configured": state }))
+                    })
+                    .collect::<serde_json::Map<_, _>>(),
+            });
+            if let Some(value) = &no_cache {
+                body["no_cache"] = serde_json::json!(value);
+            }
+            body.to_string()
         } else {
             let installed_skills: Vec<_> =
                 skills.into_iter().filter(|path| installed(*path)).collect();
+            let mcp_line = match &no_cache {
+                Some(value) => format!("{} (BYKIT_NO_CACHE={value})", hook_label(&mcp)),
+                None => hook_label(&mcp),
+            };
             format!(
                 "bykit {version} ({})\nread_only={} session={} events={} allow_protected={} protected_paths={}\ngit: {}\nbrowser: {}\n.bykit.toml: {config_status}\nskills: {}\nAGENTS.md: {}\nCLAUDE.md: {}
-hooks: {}",
+hooks: {}
+mcp: {}",
                 show(binary.as_deref()),
                 self.read_only(),
                 self.session.as_deref().unwrap_or("unset"),
@@ -463,6 +479,7 @@ hooks: {}",
                 block_label(agents),
                 block_label(claude),
                 hook_label(&hooks),
+                mcp_line,
             )
         };
         output::print(&report, 0);
@@ -603,6 +620,7 @@ pub fn mutating(command: &Command) -> bool {
             !args.set.is_empty() || !args.delete.is_empty() || args.set_each.is_some()
         }
         Command::Hook { action } => action.mutating(),
+        Command::Setup(args) => !args.dry_run && !args.print,
         Command::Page(args) => args.evidence.is_some(),
         Command::Shot(args) => {
             args.out.is_some()

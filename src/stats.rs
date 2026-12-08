@@ -8,7 +8,7 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
-fn path() -> Option<PathBuf> {
+pub(crate) fn state_dir() -> Option<PathBuf> {
     if cfg!(windows) {
         std::env::var_os("LOCALAPPDATA").map(PathBuf::from)
     } else {
@@ -16,7 +16,11 @@ fn path() -> Option<PathBuf> {
             .map(PathBuf::from)
             .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/state")))
     }
-    .map(|p| p.join("bykit/stats.jsonl"))
+    .map(|p| p.join("bykit"))
+}
+
+fn path() -> Option<PathBuf> {
+    state_dir().map(|p| p.join("stats.jsonl"))
 }
 fn now() -> u64 {
     SystemTime::now()
@@ -447,7 +451,7 @@ fn page_bucket(page: &serde_json::Value) -> Option<&'static str> {
         _ => None,
     }
 }
-pub fn summary(since: Option<&str>, json: bool) -> Result<String> {
+pub(crate) fn parse_since(since: Option<&str>) -> Result<u64> {
     let seconds = if let Some(since) = since {
         let (number, multiplier) = if let Some(n) = since.strip_suffix('d') {
             (n, 86400u64)
@@ -466,60 +470,70 @@ pub fn summary(since: Option<&str>, json: bool) -> Result<String> {
     } else {
         u64::MAX
     };
-    let cutoff = now().saturating_sub(seconds);
+    Ok(now().saturating_sub(seconds))
+}
+
+fn read_entries(since: Option<&str>, mut visit: impl FnMut(Entry)) -> Result<()> {
+    let cutoff = parse_since(since)?;
     let file = match path().map(fs::File::open) {
         Some(Ok(file)) => Some(file),
         Some(Err(error)) if error.kind() != ErrorKind::NotFound => return Err(error.into()),
         _ => None,
     };
-    let mut totals: BTreeMap<String, Totals> = BTreeMap::new();
-    if let Some(file) = file {
-        let mut reader = BufReader::new(file);
-        let mut line = Vec::new();
-        loop {
-            line.clear();
-            if reader.read_until(b'\n', &mut line)? == 0 {
-                break;
-            }
-            // A partial append or malformed UTF-8 affects only its own record.
-            let Ok(entry) = serde_json::from_slice::<Entry>(&line) else {
-                continue;
-            };
-            // `cli` lines with a reason are argument errors outside any subcommand; older
-            // `cli` lines without one stay hidden.
-            if entry.ts < cutoff || (entry.cmd == "cli" && entry.reason.is_none()) {
-                continue;
-            }
-            let is_run = matches!(entry.cmd.as_str(), "run" | "check");
-            let total = totals.entry(entry.cmd).or_default();
-            total.count += 1;
-            total.out_chars += entry.out_chars;
-            total.truncated_chars += entry.truncated_chars;
-            total.failures += usize::from(entry.exit != 0);
-            if let (true, Some(raw_bytes), Some(kind)) =
-                (is_run, entry.raw_bytes, entry.summary_kind)
-            {
-                let run = total.run_output.get_or_insert_with(RunTotals::default);
-                run.count += 1;
-                run.raw_bytes += u128::from(raw_bytes);
-                run.out_chars += entry.out_chars;
-                *run.kinds.entry(kind.name().into()).or_default() += 1;
-            }
-            if let Some(phase) = entry.timeout_phase {
-                *total.timeout_phases.entry(phase).or_default() += 1;
-            }
-            if let Some(reason) = entry.reason {
-                *total.reasons.entry(reason).or_default() += 1;
-            }
-            let version = entry.v.unwrap_or_else(|| UNVERSIONED.into());
-            let per_version = total.versions.entry(version).or_default();
-            per_version.count += 1;
-            per_version.failures += usize::from(entry.exit != 0);
-            if let Some(bucket) = entry.page.as_ref().and_then(page_bucket) {
-                *total.pages.entry(bucket.into()).or_default() += 1;
-            }
+    let Some(file) = file else {
+        return Ok(());
+    };
+    let mut reader = BufReader::new(file);
+    let mut line = Vec::new();
+    loop {
+        line.clear();
+        if reader.read_until(b'\n', &mut line)? == 0 {
+            break;
         }
+        // A partial append or malformed UTF-8 affects only its own record.
+        let Ok(entry) = serde_json::from_slice::<Entry>(&line) else {
+            continue;
+        };
+        // `cli` lines with a reason are argument errors outside any subcommand; older
+        // `cli` lines without one stay hidden.
+        if entry.ts < cutoff || (entry.cmd == "cli" && entry.reason.is_none()) {
+            continue;
+        }
+        visit(entry);
     }
+    Ok(())
+}
+
+pub fn summary(since: Option<&str>, json: bool) -> Result<String> {
+    let mut totals: BTreeMap<String, Totals> = BTreeMap::new();
+    read_entries(since, |entry| {
+        let is_run = matches!(entry.cmd.as_str(), "run" | "check");
+        let total = totals.entry(entry.cmd).or_default();
+        total.count += 1;
+        total.out_chars += entry.out_chars;
+        total.truncated_chars += entry.truncated_chars;
+        total.failures += usize::from(entry.exit != 0);
+        if let (true, Some(raw_bytes), Some(kind)) = (is_run, entry.raw_bytes, entry.summary_kind) {
+            let run = total.run_output.get_or_insert_with(RunTotals::default);
+            run.count += 1;
+            run.raw_bytes += u128::from(raw_bytes);
+            run.out_chars += entry.out_chars;
+            *run.kinds.entry(kind.name().into()).or_default() += 1;
+        }
+        if let Some(phase) = entry.timeout_phase {
+            *total.timeout_phases.entry(phase).or_default() += 1;
+        }
+        if let Some(reason) = entry.reason {
+            *total.reasons.entry(reason).or_default() += 1;
+        }
+        let version = entry.v.unwrap_or_else(|| UNVERSIONED.into());
+        let per_version = total.versions.entry(version).or_default();
+        per_version.count += 1;
+        per_version.failures += usize::from(entry.exit != 0);
+        if let Some(bucket) = entry.page.as_ref().and_then(page_bucket) {
+            *total.pages.entry(bucket.into()).or_default() += 1;
+        }
+    })?;
     if json {
         return Ok(serde_json::to_string(&totals)?);
     }
@@ -594,9 +608,306 @@ pub fn summary(since: Option<&str>, json: bool) -> Result<String> {
         .join("\n"))
 }
 
+#[derive(Default)]
+struct CommandAcc {
+    calls: usize,
+    failures: usize,
+    out_chars: usize,
+    truncated_chars: usize,
+    total_ms: u128,
+    latencies: Vec<u128>,
+    reasons: BTreeMap<String, usize>,
+    pages: BTreeMap<String, usize>,
+    run_output: Option<RunTotals>,
+}
+
+#[derive(Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct DailyBucket {
+    date: String,
+    calls: usize,
+    failures: usize,
+    out_chars: usize,
+    truncated_chars: usize,
+    raw_bytes: u128,
+}
+
+#[derive(Default)]
+struct ReasonAcc {
+    count: usize,
+    last_ts: u64,
+    commands: BTreeMap<String, usize>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ReasonSummary {
+    reason: String,
+    count: usize,
+    last_ts: u64,
+    commands: BTreeMap<String, usize>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct RecentFailure {
+    ts: u64,
+    date: String,
+    cmd: String,
+    exit: i32,
+    reason: String,
+    ms: u128,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct CommandReport {
+    cmd: String,
+    calls: usize,
+    failures: usize,
+    failure_rate: f64,
+    out_chars: usize,
+    truncated_chars: usize,
+    total_ms: u128,
+    median_ms: u128,
+    reasons: BTreeMap<String, usize>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pages: BTreeMap<String, usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    run_output: Option<RunTotals>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ReportTotals {
+    calls: usize,
+    failures: usize,
+    failure_rate: f64,
+    total_ms: u128,
+    median_ms: u128,
+    out_chars: usize,
+    truncated_chars: usize,
+    run_output: RunTotals,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Report {
+    since: Option<String>,
+    generated_at: u64,
+    totals: ReportTotals,
+    commands: Vec<CommandReport>,
+    daily: Vec<DailyBucket>,
+    reasons: Vec<ReasonSummary>,
+    recent_failures: Vec<RecentFailure>,
+}
+
+fn median(values: &mut [u128]) -> u128 {
+    if values.is_empty() {
+        return 0;
+    }
+    values.sort_unstable();
+    let mid = values.len() / 2;
+    if values.len() % 2 == 1 {
+        values[mid]
+    } else {
+        (values[mid - 1] + values[mid]) / 2
+    }
+}
+
+fn failure_rate(failures: usize, calls: usize) -> f64 {
+    if calls == 0 {
+        0.0
+    } else {
+        failures as f64 / calls as f64
+    }
+}
+
+/// Converts a Unix timestamp in seconds to a UTC `YYYY-MM-DD` string.
+fn format_utc_date(ts: u64) -> String {
+    let days = (ts / 86_400) as i64;
+    let z = days + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = (z - era * 146_097) as u64;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = yoe as i64 + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = if m <= 2 { y + 1 } else { y };
+    format!("{y:04}-{m:02}-{d:02}")
+}
+
+/// Honest, measured metrics for the local stats dashboard.
+pub fn report(since: Option<&str>) -> Result<serde_json::Value> {
+    let mut total_calls = 0usize;
+    let mut total_failures = 0usize;
+    let mut total_ms = 0u128;
+    let mut total_out_chars = 0usize;
+    let mut total_truncated_chars = 0usize;
+    let mut all_latencies = Vec::new();
+    let mut total_run_output = RunTotals::default();
+    let mut by_cmd: BTreeMap<String, CommandAcc> = BTreeMap::new();
+    let mut by_day: BTreeMap<String, DailyBucket> = BTreeMap::new();
+    let mut by_reason: BTreeMap<String, ReasonAcc> = BTreeMap::new();
+    let mut recent_failures: Vec<RecentFailure> = Vec::new();
+
+    read_entries(since, |entry| {
+        let failed = entry.exit != 0;
+        let is_run = matches!(entry.cmd.as_str(), "run" | "check");
+        let date = format_utc_date(entry.ts);
+
+        total_calls += 1;
+        total_failures += usize::from(failed);
+        total_ms = total_ms.saturating_add(entry.ms);
+        total_out_chars = total_out_chars.saturating_add(entry.out_chars);
+        total_truncated_chars = total_truncated_chars.saturating_add(entry.truncated_chars);
+        all_latencies.push(entry.ms);
+
+        let day = by_day.entry(date.clone()).or_insert_with(|| DailyBucket {
+            date: date.clone(),
+            ..Default::default()
+        });
+        day.calls += 1;
+        day.failures += usize::from(failed);
+        day.out_chars = day.out_chars.saturating_add(entry.out_chars);
+        day.truncated_chars = day.truncated_chars.saturating_add(entry.truncated_chars);
+
+        let cmd_name = entry.cmd.clone();
+        let acc = by_cmd.entry(entry.cmd).or_default();
+        acc.calls += 1;
+        acc.failures += usize::from(failed);
+        acc.out_chars = acc.out_chars.saturating_add(entry.out_chars);
+        acc.truncated_chars = acc.truncated_chars.saturating_add(entry.truncated_chars);
+        acc.total_ms = acc.total_ms.saturating_add(entry.ms);
+        acc.latencies.push(entry.ms);
+
+        if let (true, Some(raw_bytes), Some(kind)) = (is_run, entry.raw_bytes, entry.summary_kind) {
+            let rb = u128::from(raw_bytes);
+            day.raw_bytes = day.raw_bytes.saturating_add(rb);
+            total_run_output.count += 1;
+            total_run_output.raw_bytes = total_run_output.raw_bytes.saturating_add(rb);
+            total_run_output.out_chars = total_run_output.out_chars.saturating_add(entry.out_chars);
+            *total_run_output
+                .kinds
+                .entry(kind.name().into())
+                .or_default() += 1;
+
+            let cmd_run = acc.run_output.get_or_insert_with(RunTotals::default);
+            cmd_run.count += 1;
+            cmd_run.raw_bytes = cmd_run.raw_bytes.saturating_add(rb);
+            cmd_run.out_chars = cmd_run.out_chars.saturating_add(entry.out_chars);
+            *cmd_run.kinds.entry(kind.name().into()).or_default() += 1;
+        } else if let Some(raw_bytes) = entry.raw_bytes {
+            day.raw_bytes = day.raw_bytes.saturating_add(u128::from(raw_bytes));
+        }
+
+        if let Some(bucket) = entry.page.as_ref().and_then(page_bucket) {
+            *acc.pages.entry(bucket.into()).or_default() += 1;
+        }
+
+        if let Some(reason_name) = entry.reason {
+            *acc.reasons.entry(reason_name.clone()).or_default() += 1;
+            let r = by_reason.entry(reason_name.clone()).or_default();
+            r.count += 1;
+            r.last_ts = r.last_ts.max(entry.ts);
+            *r.commands.entry(cmd_name.clone()).or_default() += 1;
+            if failed {
+                recent_failures.push(RecentFailure {
+                    ts: entry.ts,
+                    date,
+                    cmd: cmd_name,
+                    exit: entry.exit,
+                    reason: reason_name,
+                    ms: entry.ms,
+                });
+            }
+        } else if failed {
+            recent_failures.push(RecentFailure {
+                ts: entry.ts,
+                date,
+                cmd: cmd_name,
+                exit: entry.exit,
+                reason: "unknown".into(),
+                ms: entry.ms,
+            });
+        }
+    })?;
+
+    let mut commands: Vec<CommandReport> = by_cmd
+        .into_iter()
+        .map(|(cmd, mut acc)| CommandReport {
+            cmd,
+            calls: acc.calls,
+            failures: acc.failures,
+            failure_rate: failure_rate(acc.failures, acc.calls),
+            out_chars: acc.out_chars,
+            truncated_chars: acc.truncated_chars,
+            total_ms: acc.total_ms,
+            median_ms: median(&mut acc.latencies),
+            reasons: acc.reasons,
+            pages: acc.pages,
+            run_output: acc.run_output,
+        })
+        .collect();
+    commands.sort_by(|a, b| b.calls.cmp(&a.calls).then_with(|| a.cmd.cmp(&b.cmd)));
+
+    let mut reasons: Vec<ReasonSummary> = by_reason
+        .into_iter()
+        .map(|(reason, acc)| ReasonSummary {
+            reason,
+            count: acc.count,
+            last_ts: acc.last_ts,
+            commands: acc.commands,
+        })
+        .collect();
+    reasons.sort_by(|a, b| {
+        b.count
+            .cmp(&a.count)
+            .then_with(|| b.last_ts.cmp(&a.last_ts))
+            .then_with(|| a.reason.cmp(&b.reason))
+    });
+
+    recent_failures.sort_by_key(|a| std::cmp::Reverse(a.ts));
+    recent_failures.truncate(25);
+
+    let report = Report {
+        since: since.map(str::to_owned),
+        generated_at: now(),
+        totals: ReportTotals {
+            calls: total_calls,
+            failures: total_failures,
+            failure_rate: failure_rate(total_failures, total_calls),
+            total_ms,
+            median_ms: median(&mut all_latencies),
+            out_chars: total_out_chars,
+            truncated_chars: total_truncated_chars,
+            run_output: total_run_output,
+        },
+        commands,
+        daily: by_day.into_values().collect(),
+        reasons,
+        recent_failures,
+    };
+    Ok(serde_json::to_value(report)?)
+}
+
 #[cfg(test)]
 mod tests {
-    use super::reason;
+    use super::{format_utc_date, median, reason};
+
+    #[test]
+    fn utc_date_and_median_helpers() {
+        assert_eq!(format_utc_date(0), "1970-01-01");
+        assert_eq!(format_utc_date(951_782_400), "2000-02-29");
+        assert_eq!(format_utc_date(1_709_164_800), "2024-02-29");
+        assert_eq!(format_utc_date(1_709_251_200), "2024-03-01");
+        assert_eq!(median(&mut []), 0);
+        assert_eq!(median(&mut [42]), 42);
+        assert_eq!(median(&mut [10, 30, 20]), 20);
+        assert_eq!(median(&mut [10, 40, 20, 30]), 25);
+    }
 
     #[test]
     fn codex_patch_and_port_errors_keep_specific_reasons() {

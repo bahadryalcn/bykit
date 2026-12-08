@@ -1,0 +1,541 @@
+(function () {
+  "use strict";
+
+  const TOKEN_KEY = "bykit_dashboard_token";
+  const EST_KEY = "bykit_dashboard_estimator_v1";
+  const SVG_NS = "http://www.w3.org/2000/svg";
+
+  const PRESETS = {
+    "claude-sonnet": { cpt: 4.0, price: 3.0 },
+    "claude-opus": { cpt: 4.0, price: 15.0 },
+    "gpt-4o": { cpt: 4.0, price: 2.5 },
+    "gemini-pro": { cpt: 4.0, price: 1.25 },
+  };
+
+  let token = extractToken();
+  let activeSince = null;
+  let activeMetric = "calls";
+  let lastReport = null;
+
+  function extractToken() {
+    const hash = window.location.hash || "";
+    if (hash.length > 1) {
+      const params = new URLSearchParams(hash.slice(1));
+      const found = params.get("t");
+      if (found) {
+        try {
+          window.sessionStorage.setItem(TOKEN_KEY, found);
+        } catch (_) {}
+        try {
+          window.history.replaceState(
+            null,
+            "",
+            window.location.pathname + window.location.search
+          );
+        } catch (_) {}
+        return found;
+      }
+    }
+    try {
+      return window.sessionStorage.getItem(TOKEN_KEY) || "";
+    } catch (_) {
+      return "";
+    }
+  }
+
+  function fmtInt(n) {
+    return Number(n || 0).toLocaleString();
+  }
+
+  function fmtCompact(n) {
+    const v = Number(n || 0);
+    if (v >= 1_000_000_000) return (v / 1_000_000_000).toFixed(2) + "B";
+    if (v >= 1_000_000) return (v / 1_000_000).toFixed(2) + "M";
+    if (v >= 10_000) return (v / 1_000).toFixed(1) + "k";
+    return v.toLocaleString();
+  }
+
+  function fmtBytes(n) {
+    const v = Number(n || 0);
+    if (v >= 1_073_741_824) return (v / 1_073_741_824).toFixed(2) + " GiB";
+    if (v >= 1_048_576) return (v / 1_048_576).toFixed(2) + " MiB";
+    if (v >= 1024) return (v / 1024).toFixed(1) + " KiB";
+    return v + " B";
+  }
+
+  function fmtDuration(ms) {
+    const v = Number(ms || 0);
+    if (v >= 60_000) return (v / 60_000).toFixed(1) + "m";
+    if (v >= 1_000) return (v / 1_000).toFixed(2) + "s";
+    return v + " ms";
+  }
+
+  function setError(message) {
+    const el = document.getElementById("error-banner");
+    const pill = document.getElementById("status-pill");
+    if (message) {
+      el.textContent = message;
+      el.classList.remove("hidden");
+      pill.textContent = "Error";
+      pill.className = "pill pill-err";
+    } else {
+      el.textContent = "";
+      el.classList.add("hidden");
+    }
+  }
+
+  function setActiveRangeButton(since) {
+    const key = since || "all";
+    document.querySelectorAll(".range-btn").forEach((btn) => {
+      btn.classList.toggle("active", btn.dataset.since === key);
+    });
+  }
+
+  function renderKpis(report) {
+    const t = report.totals || {};
+    const run = t.runOutput || { count: 0, rawBytes: 0, outChars: 0, kinds: {} };
+    const pct = ((t.failureRate || 0) * 100).toFixed(1) + "%";
+
+    document.getElementById("kpi-calls").textContent = fmtInt(t.calls);
+    document.getElementById("kpi-calls-sub").textContent =
+      report.since ? "Window: last " + report.since : "Window: all recorded history";
+
+    document.getElementById("kpi-failures").textContent = fmtInt(t.failures);
+    document.getElementById("kpi-failures-sub").textContent = pct + " failure rate";
+
+    document.getElementById("kpi-truncated").textContent =
+      fmtCompact(t.truncatedChars) + " chars";
+    document.getElementById("kpi-truncated-sub").textContent =
+      fmtInt(t.outChars) + " output chars printed";
+
+    if (run.count > 0) {
+      document.getElementById("kpi-run").textContent =
+        fmtBytes(run.rawBytes) + " \u2192 " + fmtCompact(run.outChars) + " ch";
+      document.getElementById("kpi-run-sub").textContent =
+        fmtInt(run.count) +
+        " run/check calls (raw log bytes vs printed chars; different units)";
+    } else {
+      document.getElementById("kpi-run").textContent = "0 measured";
+      document.getElementById("kpi-run-sub").textContent =
+        "No measured run/check invocations in window";
+    }
+
+    document.getElementById("kpi-latency").textContent = fmtDuration(t.medianMs);
+    document.getElementById("kpi-latency-sub").textContent =
+      "Total: " + fmtDuration(t.totalMs);
+  }
+
+  function renderChart(report) {
+    const wrap = document.getElementById("chart-wrap");
+    wrap.textContent = "";
+    const daily = report.daily || [];
+    if (daily.length === 0) {
+      const empty = document.createElement("div");
+      empty.className = "empty-state";
+      empty.textContent = "No recorded invocations in this window.";
+      wrap.appendChild(empty);
+      return;
+    }
+
+    const width = Math.max(620, daily.length * 36 + 70);
+    const height = 210;
+    const padL = 56;
+    const padR = 16;
+    const padT = 16;
+    const padB = 34;
+    const plotW = width - padL - padR;
+    const plotH = height - padT - padB;
+
+    const values = daily.map((d) => Number(d[activeMetric] || 0));
+    const maxVal = Math.max(1, ...values);
+
+    const svg = document.createElementNS(SVG_NS, "svg");
+    svg.setAttribute("class", "chart-svg");
+    svg.setAttribute("viewBox", "0 0 " + width + " " + height);
+    svg.setAttribute("role", "img");
+    svg.setAttribute("aria-label", "Daily " + activeMetric + " chart");
+
+    const ticks = 4;
+    for (let i = 0; i <= ticks; i++) {
+      const ratio = i / ticks;
+      const y = padT + plotH * (1 - ratio);
+      const line = document.createElementNS(SVG_NS, "line");
+      line.setAttribute("x1", String(padL));
+      line.setAttribute("x2", String(width - padR));
+      line.setAttribute("y1", y.toFixed(1));
+      line.setAttribute("y2", y.toFixed(1));
+      line.setAttribute("class", "chart-grid");
+      svg.appendChild(line);
+
+      const label = document.createElementNS(SVG_NS, "text");
+      label.setAttribute("x", String(padL - 8));
+      label.setAttribute("y", (y + 4).toFixed(1));
+      label.setAttribute("text-anchor", "end");
+      label.setAttribute("class", "chart-axis");
+      const val = Math.round(maxVal * ratio);
+      label.textContent =
+        activeMetric === "rawBytes" ? fmtBytes(val) : fmtCompact(val);
+      svg.appendChild(label);
+    }
+
+    const step = plotW / daily.length;
+    const barW = Math.max(6, Math.min(32, step * 0.68));
+    const labelEvery = Math.max(1, Math.ceil(daily.length / 10));
+
+    daily.forEach((d, idx) => {
+      const val = Number(d[activeMetric] || 0);
+      const barH = Math.max(val > 0 ? 2 : 0, (val / maxVal) * plotH);
+      const x = padL + idx * step + (step - barW) / 2;
+      const y = padT + plotH - barH;
+
+      const rect = document.createElementNS(SVG_NS, "rect");
+      rect.setAttribute("x", x.toFixed(1));
+      rect.setAttribute("y", y.toFixed(1));
+      rect.setAttribute("width", barW.toFixed(1));
+      rect.setAttribute("height", barH.toFixed(1));
+      rect.setAttribute("rx", "3");
+      rect.setAttribute("class", "chart-bar");
+
+      const title = document.createElementNS(SVG_NS, "title");
+      title.textContent =
+        d.date +
+        ": " +
+        fmtInt(d.calls) +
+        " calls, " +
+        fmtInt(d.failures) +
+        " failures, " +
+        fmtInt(d.truncatedChars) +
+        " paged-out chars, " +
+        fmtInt(d.outChars) +
+        " output chars, " +
+        fmtBytes(d.rawBytes) +
+        " raw run bytes";
+      rect.appendChild(title);
+      svg.appendChild(rect);
+
+      if (idx % labelEvery === 0 || idx === daily.length - 1) {
+        const xLabel = document.createElementNS(SVG_NS, "text");
+        xLabel.setAttribute("x", (x + barW / 2).toFixed(1));
+        xLabel.setAttribute("y", String(height - 10));
+        xLabel.setAttribute("text-anchor", "middle");
+        xLabel.setAttribute("class", "chart-axis");
+        xLabel.textContent = d.date.slice(5);
+        svg.appendChild(xLabel);
+      }
+    });
+
+    wrap.appendChild(svg);
+  }
+
+  function renderCommands(report) {
+    const body = document.getElementById("commands-body");
+    body.textContent = "";
+    const commands = report.commands || [];
+    if (commands.length === 0) {
+      const tr = document.createElement("tr");
+      const td = document.createElement("td");
+      td.colSpan = 8;
+      td.className = "empty-state";
+      td.textContent = "No command data yet.";
+      tr.appendChild(td);
+      body.appendChild(tr);
+      return;
+    }
+
+    commands.forEach((c) => {
+      const tr = document.createElement("tr");
+
+      const tdCmd = document.createElement("td");
+      tdCmd.className = "cmd-badge";
+      tdCmd.textContent = c.cmd;
+      tr.appendChild(tdCmd);
+
+      const tdCalls = document.createElement("td");
+      tdCalls.className = "num";
+      tdCalls.textContent = fmtInt(c.calls);
+      tr.appendChild(tdCalls);
+
+      const tdFail = document.createElement("td");
+      tdFail.className = c.failures > 0 ? "num fail-text" : "num";
+      tdFail.textContent = fmtInt(c.failures);
+      tr.appendChild(tdFail);
+
+      const tdOut = document.createElement("td");
+      tdOut.className = "num";
+      tdOut.textContent = fmtInt(c.outChars);
+      tr.appendChild(tdOut);
+
+      const tdTrunc = document.createElement("td");
+      tdTrunc.className = "num";
+      tdTrunc.textContent = fmtInt(c.truncatedChars);
+      tr.appendChild(tdTrunc);
+
+      const tdMed = document.createElement("td");
+      tdMed.className = "num";
+      tdMed.textContent = fmtInt(c.medianMs);
+      tr.appendChild(tdMed);
+
+      const tdTot = document.createElement("td");
+      tdTot.className = "num";
+      tdTot.textContent = fmtInt(c.totalMs);
+      tr.appendChild(tdTot);
+
+      const tdReasons = document.createElement("td");
+      const entries = Object.entries(c.reasons || {}).sort((a, b) => b[1] - a[1]);
+      if (entries.length === 0) {
+        tdReasons.textContent = "—";
+      } else {
+        entries.slice(0, 3).forEach(([name, count]) => {
+          const span = document.createElement("span");
+          span.className = "reason-tag";
+          span.textContent = name + " " + count;
+          tdReasons.appendChild(span);
+        });
+      }
+      tr.appendChild(tdReasons);
+
+      body.appendChild(tr);
+    });
+  }
+
+  function renderReasons(report) {
+    const list = document.getElementById("reasons-list");
+    list.textContent = "";
+    const reasons = report.reasons || [];
+    if (reasons.length === 0) {
+      const empty = document.createElement("div");
+      empty.className = "empty-state";
+      empty.textContent = "No failures recorded in this window.";
+      list.appendChild(empty);
+      return;
+    }
+
+    reasons.forEach((r) => {
+      const row = document.createElement("div");
+      row.className = "reason-row";
+
+      const meta = document.createElement("div");
+      meta.className = "reason-meta";
+
+      const name = document.createElement("span");
+      name.className = "reason-name";
+      name.textContent = r.reason;
+      meta.appendChild(name);
+
+      const cmds = document.createElement("span");
+      cmds.className = "reason-cmds";
+      cmds.textContent = Object.entries(r.commands || {})
+        .sort((a, b) => b[1] - a[1])
+        .map(([k, v]) => k + " (" + v + ")")
+        .join(" · ");
+      meta.appendChild(cmds);
+
+      const count = document.createElement("span");
+      count.className = "reason-count";
+      count.textContent = fmtInt(r.count);
+
+      row.appendChild(meta);
+      row.appendChild(count);
+      list.appendChild(row);
+    });
+  }
+
+  function renderRecentFailures(report) {
+    const body = document.getElementById("recent-body");
+    body.textContent = "";
+    const items = report.recentFailures || [];
+    if (items.length === 0) {
+      const tr = document.createElement("tr");
+      const td = document.createElement("td");
+      td.colSpan = 5;
+      td.className = "empty-state";
+      td.textContent = "No recent failures.";
+      tr.appendChild(td);
+      body.appendChild(tr);
+      return;
+    }
+
+    items.forEach((f) => {
+      const tr = document.createElement("tr");
+
+      const tdDate = document.createElement("td");
+      tdDate.className = "num";
+      tdDate.textContent = f.date;
+      tr.appendChild(tdDate);
+
+      const tdCmd = document.createElement("td");
+      tdCmd.className = "cmd-badge";
+      tdCmd.textContent = f.cmd;
+      tr.appendChild(tdCmd);
+
+      const tdExit = document.createElement("td");
+      tdExit.className = "num fail-text";
+      tdExit.textContent = String(f.exit);
+      tr.appendChild(tdExit);
+
+      const tdReason = document.createElement("td");
+      const tag = document.createElement("span");
+      tag.className = "reason-tag";
+      tag.textContent = f.reason;
+      tdReason.appendChild(tag);
+      tr.appendChild(tdReason);
+
+      const tdMs = document.createElement("td");
+      tdMs.className = "num";
+      tdMs.textContent = fmtInt(f.ms);
+      tr.appendChild(tdMs);
+
+      body.appendChild(tr);
+    });
+  }
+
+  function loadEstimatorPrefs() {
+    const presetEl = document.getElementById("est-preset");
+    const cptEl = document.getElementById("est-cpt");
+    const priceEl = document.getElementById("est-price");
+    try {
+      const raw = window.localStorage.getItem(EST_KEY);
+      if (raw) {
+        const saved = JSON.parse(raw);
+        if (saved.preset) presetEl.value = saved.preset;
+        if (Number(saved.cpt) > 0) cptEl.value = String(saved.cpt);
+        if (Number(saved.price) >= 0) priceEl.value = String(saved.price);
+      }
+    } catch (_) {}
+  }
+
+  function saveEstimatorPrefs() {
+    const presetEl = document.getElementById("est-preset");
+    const cptEl = document.getElementById("est-cpt");
+    const priceEl = document.getElementById("est-price");
+    try {
+      window.localStorage.setItem(
+        EST_KEY,
+        JSON.stringify({
+          preset: presetEl.value,
+          cpt: Number(cptEl.value),
+          price: Number(priceEl.value),
+        })
+      );
+    } catch (_) {}
+  }
+
+  function updateEstimate() {
+    const cpt = Math.max(0.5, Number(document.getElementById("est-cpt").value) || 4.0);
+    const price = Math.max(0, Number(document.getElementById("est-price").value) || 0);
+    const truncated = Number(
+      (lastReport && lastReport.totals && lastReport.totals.truncatedChars) || 0
+    );
+    const tokens = truncated / cpt;
+    const cost = (tokens / 1_000_000) * price;
+
+    document.getElementById("est-tokens").textContent =
+      "~" + fmtCompact(Math.round(tokens)) + " tokens";
+    document.getElementById("est-cost").textContent =
+      "Estimate: ~$" + cost.toFixed(cost >= 1 ? 2 : 4) + " at $" + price.toFixed(2) + "/1M";
+  }
+
+  async function fetchReport(sinceOverride) {
+    if (!token) {
+      setError(
+        "Missing session token. Open the exact URL printed by `bykit stats --ui` (including #t=...)."
+      );
+      return;
+    }
+    const pill = document.getElementById("status-pill");
+    pill.textContent = "Loading…";
+    pill.className = "pill";
+
+    const url = sinceOverride
+      ? "/api/stats?since=" + encodeURIComponent(sinceOverride)
+      : "/api/stats";
+    try {
+      const res = await fetch(url, {
+        method: "GET",
+        headers: { "X-Bykit-Token": token },
+        cache: "no-store",
+      });
+      if (res.status === 403) {
+        setError(
+          "Session token rejected (403). Re-open the URL printed by `bykit stats --ui`."
+        );
+        return;
+      }
+      if (!res.ok) {
+        const text = await res.text();
+        setError("Failed to load stats (" + res.status + "): " + text);
+        return;
+      }
+      const data = await res.json();
+      lastReport = data;
+      activeSince = data.since || "all";
+      setError("");
+      setActiveRangeButton(data.since);
+      renderKpis(data);
+      renderChart(data);
+      renderCommands(data);
+      renderReasons(data);
+      renderRecentFailures(data);
+      updateEstimate();
+
+      pill.textContent = "Live";
+      pill.className = "pill pill-ok";
+      const updated = new Date((data.generatedAt || 0) * 1000);
+      document.getElementById("updated-at").textContent =
+        "Updated " + updated.toLocaleTimeString();
+    } catch (err) {
+      setError("Could not reach local dashboard server: " + String(err));
+    }
+  }
+
+  function wireEvents() {
+    document.querySelectorAll(".range-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const since = btn.dataset.since;
+        activeSince = since;
+        setActiveRangeButton(since === "all" ? null : since);
+        fetchReport(since);
+      });
+    });
+
+    document.querySelectorAll(".metric-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        activeMetric = btn.dataset.metric;
+        document.querySelectorAll(".metric-btn").forEach((b) => {
+          b.classList.toggle("active", b === btn);
+        });
+        if (lastReport) renderChart(lastReport);
+      });
+    });
+
+    document.getElementById("refresh-btn").addEventListener("click", () => {
+      fetchReport(activeSince);
+    });
+
+    const presetEl = document.getElementById("est-preset");
+    const cptEl = document.getElementById("est-cpt");
+    const priceEl = document.getElementById("est-price");
+
+    presetEl.addEventListener("change", () => {
+      const p = PRESETS[presetEl.value];
+      if (p) {
+        cptEl.value = String(p.cpt);
+        priceEl.value = String(p.price);
+      }
+      saveEstimatorPrefs();
+      updateEstimate();
+    });
+
+    [cptEl, priceEl].forEach((input) => {
+      input.addEventListener("input", () => {
+        presetEl.value = "custom";
+        saveEstimatorPrefs();
+        updateEstimate();
+      });
+    });
+  }
+
+  loadEstimatorPrefs();
+  wireEvents();
+  fetchReport(null);
+})();

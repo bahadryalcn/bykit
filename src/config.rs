@@ -440,11 +440,15 @@ pub fn bykit_block_status(path: &Path) -> (bool, bool) {
     })
 }
 
-pub fn init(install_skill: bool, invocation: &mut crate::governance::Invocation) -> Result<String> {
-    let root = project_root("init")?;
-    let mut docs = BTreeMap::new();
+pub(crate) fn plan_init_into(
+    root: &Path,
+    install_skill: bool,
+    include_claude_skill: bool,
+    docs: &mut BTreeMap<PathBuf, Document>,
+    create_dirs: &mut Vec<PathBuf>,
+) -> Result<()> {
     let config_path = root.join("bykit.json");
-    if !config_path.exists() {
+    if !config_path.exists() && !docs.contains_key(&config_path) {
         let mut config = json!({"budget": 4000, "stats": {"enabled": true}});
         let package = root.join("package.json");
         if package.is_file() {
@@ -533,7 +537,6 @@ pub fn init(install_skill: bool, invocation: &mut crate::governance::Invocation)
             docs.insert(path, doc);
         }
     }
-    let mut create_dirs = Vec::new();
     if install_skill {
         // Windows checkouts can embed CRLF while Document::load normalizes to LF.
         let skill = SKILL.replace("\r\n", "\n");
@@ -543,7 +546,8 @@ pub fn init(install_skill: bool, invocation: &mut crate::governance::Invocation)
             .join("skills")
             .join("bykit")
             .join("SKILL.md")];
-        if root.join(".claude").is_dir() || root.join("CLAUDE.md").is_file() {
+        if include_claude_skill || root.join(".claude").is_dir() || root.join("CLAUDE.md").is_file()
+        {
             skill_targets.push(
                 root.join(".claude")
                     .join("skills")
@@ -581,6 +585,14 @@ pub fn init(install_skill: bool, invocation: &mut crate::governance::Invocation)
             }
         }
     }
+    Ok(())
+}
+
+pub fn init(install_skill: bool, invocation: &mut crate::governance::Invocation) -> Result<String> {
+    let root = project_root("init")?;
+    let mut docs = BTreeMap::new();
+    let mut create_dirs = Vec::new();
+    plan_init_into(&root, install_skill, false, &mut docs, &mut create_dirs)?;
     invocation.check_paths(docs.keys().map(PathBuf::as_path))?;
     for parent in create_dirs {
         fs::create_dir_all(parent)?;

@@ -4,6 +4,7 @@ mod cache;
 mod capture;
 mod checks;
 mod config;
+mod dashboard;
 mod data;
 mod data_toml;
 mod data_yaml;
@@ -35,6 +36,7 @@ mod runners;
 mod search;
 mod serve;
 mod session;
+mod setup;
 mod shot;
 mod signals;
 mod sql;
@@ -209,7 +211,12 @@ impl Cli {
         T: Into<std::ffi::OsString> + Clone,
     {
         let mut cli = Self::try_parse_from(args)?;
-        if matches!(cli.command, Command::Hook { .. }) {
+        if let Command::Setup(ref mut args) = cli.command {
+            if cli.all {
+                args.all = true;
+                cli.all = false;
+            }
+        } else if matches!(cli.command, Command::Hook { .. }) {
             cli.all = false;
         }
         Ok(cli)
@@ -496,6 +503,11 @@ Blame rows: L10-L24  hash  date  author  subject, one per run of lines from one 
         #[command(subcommand)]
         action: hook::Action,
     },
+    /// Configure project-scope MCP servers, Bash hooks, and skills in one step
+    #[command(
+        after_help = "Examples:\n  bykit setup                                    # auto-detect agents from project markers\n  bykit setup --agent claude --agent codex       # configure specific agents\n  bykit setup --all --dry-run                    # preview all project-scope changes\n  bykit setup --uninstall --agent gemini         # remove only Bykit's hook and MCP entries\n  bykit setup --print --agent windsurf           # print ready-to-paste MCP snippet\n\nWrites only project-scope files inside the Git repository. Pre-existing files are backed up to Bykit's local state directory before modification."
+    )]
+    Setup(setup::Args),
     /// Internal: the idle watcher a `page --session` browser is started with
     #[command(name = "__session-watch", hide = true)]
     SessionWatch {
@@ -546,11 +558,23 @@ directories down. Dense directories show counts instead of file names.
         #[arg(long)]
         sizes: bool,
     },
-    /// Summarize local invocation statistics
+    /// Summarize local invocation statistics or launch the local web dashboard
     Stats {
         /// Only the time since then, such as 7d
         #[arg(long)]
         since: Option<String>,
+        /// Launch the read-only local web dashboard on 127.0.0.1
+        #[arg(long)]
+        ui: bool,
+        /// Port to listen on for --ui; 0 picks a free port
+        #[arg(long, value_name = "PORT")]
+        port: Option<u16>,
+        /// Do not open the system browser when starting --ui
+        #[arg(long)]
+        no_open: bool,
+        /// Stop the --ui server after this many seconds
+        #[arg(long = "for", value_name = "SECONDS")]
+        seconds: Option<u64>,
     },
 }
 // Derive the larger argument groups separately to limit Clap's debug stack frames.
@@ -968,6 +992,7 @@ impl Command {
             Self::Read(_) => "read",
             Self::Init { .. } => "init",
             Self::Hook { .. } => "hook",
+            Self::Setup(_) => "setup",
             Self::Map { .. } => "map",
             Self::Stats { .. } => "stats",
             Self::Env { .. } => "env",
@@ -1507,6 +1532,7 @@ fn run(
         Command::Read(args) => read_command(args, opts),
         Command::Init { skill } => config::init(*skill, invocation).map(Body::text),
         Command::Hook { action } => hook::configure(action, invocation).map(Body::text),
+        Command::Setup(args) => setup::run(args, invocation).map(Body::text),
         Command::Sql {
             database,
             query,
@@ -1610,7 +1636,19 @@ fn run(
             })
         }
         Command::Map { dir, depth, sizes } => map::map(dir, *depth, *sizes),
-        Command::Stats { since } => stats::summary(since.as_deref(), cli.json).map(Body::text),
+        Command::Stats {
+            since,
+            ui: false,
+            port,
+            no_open,
+            seconds,
+        } => {
+            if port.is_some() || *no_open || seconds.is_some() {
+                return Err(input("--port, --no-open and --for require --ui"));
+            }
+            stats::summary(since.as_deref(), cli.json).map(Body::text)
+        }
+        Command::Stats { ui: true, .. } => unreachable!("stats --ui is handled before CLI paging"),
     }
 }
 
@@ -1873,6 +1911,56 @@ fn execute(cli: &Cli, start: Instant, invocation: &mut governance::Invocation) -
             };
         }
     }
+    if let Command::Setup(args) = &cli.command {
+        if args.print {
+            return match setup::print(args) {
+                Ok(snippet) => {
+                    output::print(&snippet, 0);
+                    0
+                }
+                Err(error) => {
+                    let text = format!("error: {}", error.message);
+                    let rendered = paging::render_plain(&text, usize::MAX, cli.json);
+                    output::print(&rendered.text, error.code);
+                    error.code
+                }
+            };
+        }
+    }
+    if let Command::Stats {
+        since,
+        ui: true,
+        port,
+        no_open,
+        seconds,
+    } = &cli.command
+    {
+        let err = if cli.json {
+            Some(input("stats --ui cannot be combined with --json"))
+        } else if cli.page.is_some() {
+            Some(input("stats --ui cannot be combined with --page"))
+        } else {
+            None
+        };
+        if let Some(error) = err {
+            let text = format!("error: {}", error.message);
+            let rendered = paging::render_plain(&text, usize::MAX, cli.json);
+            output::print(&rendered.text, error.code);
+            return error.code;
+        }
+        return match dashboard::run(since.as_deref(), port.unwrap_or(0), *no_open, *seconds) {
+            Ok(summary) => {
+                output::print(&summary, 0);
+                0
+            }
+            Err(error) => {
+                let text = format!("error: {}", error.message);
+                let rendered = paging::render_plain(&text, usize::MAX, false);
+                output::print(&rendered.text, error.code);
+                error.code
+            }
+        };
+    }
     let loaded = config::load();
     let (budget, enabled) = loaded
         .as_ref()
@@ -2068,6 +2156,7 @@ fn page_log(cli: &Cli) -> Option<serde_json::Value> {
         Command::Run(ref args) if !args.paged() => None,
         Command::Check { .. }
         | Command::Serve { .. }
+        | Command::Stats { ui: true, .. }
         | Command::Wait { .. }
         | Command::Ask { .. }
         | Command::Mv { refs: false, .. } => None,
@@ -2158,6 +2247,15 @@ mod tests {
                 assert!(!cli.all, "{args:?}");
                 assert!(matches!(cli.command, Command::Hook { .. }), "{args:?}");
             }
+        }
+        for args in [
+            &["setup", "--all"][..],
+            &["setup", "--all", "--dry-run"],
+            &["setup", "--agent", "all"],
+        ] {
+            let cli = read(args);
+            assert!(!cli.all, "{args:?}");
+            assert!(matches!(cli.command, Command::Setup(_)), "{args:?}");
         }
         // Every other command keeps the global flag, before or after its name.
         assert!(read(&["find", "x", "--all"]).all);

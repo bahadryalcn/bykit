@@ -366,6 +366,95 @@ fn guard(root: &Path, path: &Path) -> Result<()> {
     Ok(())
 }
 
+pub(crate) fn path_for(root: &Path, agent: Agent) -> PathBuf {
+    root.join(spec(agent).path)
+}
+
+/// Plan one agent's hook change into an in-memory map of pending documents, reusing any
+/// already-planned `Document` at the same path (e.g. `.gemini/settings.json` shared with MCP).
+pub(crate) fn plan_into(
+    root: &Path,
+    agent: Agent,
+    install: bool,
+    writes: &mut BTreeMap<PathBuf, Document>,
+    removals: &mut Vec<PathBuf>,
+) -> Result<bool> {
+    let spec = spec(agent);
+    let path = root.join(spec.path);
+    if !install && !writes.contains_key(&path) && !path.exists() {
+        return Ok(false);
+    }
+    guard(root, &path)?;
+    let Kind::Json { event, .. } = spec.kind else {
+        return match plan_plugin(&path, install)? {
+            Change::Same => Ok(false),
+            Change::Write(doc) => {
+                writes.insert(path, doc);
+                Ok(true)
+            }
+            Change::Remove => {
+                removals.push(path);
+                Ok(true)
+            }
+        };
+    };
+    let group = group(&spec).expect("JSON hooks have a group");
+    let had_entry = writes.contains_key(&path);
+    let mut doc = if let Some(existing) = writes.remove(&path) {
+        existing
+    } else if path.exists() {
+        Document::load(&path)?
+    } else {
+        Document::new("{}".into())
+    };
+    let changed = apply_json_hook(&spec, event, &group, &mut doc.text, install)?;
+    if changed || had_entry {
+        writes.insert(path, doc);
+    }
+    Ok(changed)
+}
+
+fn apply_json_hook(
+    spec: &Spec,
+    event: &str,
+    group: &Value,
+    text: &mut String,
+    install: bool,
+) -> Result<bool> {
+    let mut settings: Value = if text.trim().is_empty() {
+        json!({})
+    } else {
+        serde_json::from_str(text).map_err(|error| input(format!("{}: {error}", spec.path)))?
+    };
+    let object = settings
+        .as_object_mut()
+        .ok_or_else(|| input(format!("{} must be a JSON object", spec.path)))?;
+    if !install && object.get("hooks").and_then(|h| h.get(event)).is_none() {
+        return Ok(false);
+    }
+    let hooks = object
+        .entry("hooks")
+        .or_insert_with(|| json!({}))
+        .as_object_mut()
+        .ok_or_else(|| input(format!("{}: hooks must be an object", spec.path)))?;
+    let list = hooks
+        .entry(event)
+        .or_insert_with(|| json!([]))
+        .as_array_mut()
+        .ok_or_else(|| input(format!("{}: hooks.{event} must be an array", spec.path)))?;
+    if install == list.contains(group) {
+        return Ok(false);
+    }
+    if install {
+        list.push(group.clone());
+    } else {
+        list.retain(|hook| hook != group);
+        prune(object, event);
+    }
+    *text = format!("{}\n", serde_json::to_string_pretty(&settings)?);
+    Ok(true)
+}
+
 fn plan(root: &Path, spec: &Spec, path: &Path, install: bool) -> Result<Change> {
     if !install && !path.exists() {
         return Ok(Change::Same);
@@ -380,37 +469,9 @@ fn plan(root: &Path, spec: &Spec, path: &Path, install: bool) -> Result<Change> 
     } else {
         Document::new("{}".into())
     };
-    let mut settings: Value = if doc.text.trim().is_empty() {
-        json!({})
-    } else {
-        serde_json::from_str(&doc.text).map_err(|error| input(format!("{}: {error}", spec.path)))?
-    };
-    let object = settings
-        .as_object_mut()
-        .ok_or_else(|| input(format!("{} must be a JSON object", spec.path)))?;
-    if !install && object.get("hooks").and_then(|h| h.get(event)).is_none() {
+    if !apply_json_hook(spec, event, &group, &mut doc.text, install)? {
         return Ok(Change::Same);
     }
-    let hooks = object
-        .entry("hooks")
-        .or_insert_with(|| json!({}))
-        .as_object_mut()
-        .ok_or_else(|| input(format!("{}: hooks must be an object", spec.path)))?;
-    let list = hooks
-        .entry(event)
-        .or_insert_with(|| json!([]))
-        .as_array_mut()
-        .ok_or_else(|| input(format!("{}: hooks.{event} must be an array", spec.path)))?;
-    if install == list.contains(&group) {
-        return Ok(Change::Same);
-    }
-    if install {
-        list.push(group);
-    } else {
-        list.retain(|hook| hook != &group);
-        prune(object, event);
-    }
-    doc.text = format!("{}\n", serde_json::to_string_pretty(&settings)?);
     Ok(Change::Write(doc))
 }
 

@@ -12,7 +12,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-const MAX_HEAD: usize = 16 * 1024;
+pub(crate) const MAX_HEAD: usize = 16 * 1024;
 const FILE_CHUNK: usize = 64 * 1024;
 const ACCEPT_RETRY: Duration = Duration::from_millis(20);
 const ERROR_DRAIN_TIME: Duration = Duration::from_millis(100);
@@ -143,7 +143,7 @@ fn serve(
     Ok(served.load(Ordering::Relaxed))
 }
 
-fn retry_accept(error: &io::Error) -> bool {
+pub(crate) fn retry_accept(error: &io::Error) -> bool {
     if matches!(
         error.kind(),
         ErrorKind::WouldBlock
@@ -190,11 +190,51 @@ fn retry_accept(error: &io::Error) -> bool {
     false
 }
 
-fn remaining(started: Instant, limit: Duration) -> io::Result<Duration> {
+pub(crate) fn remaining(started: Instant, limit: Duration) -> io::Result<Duration> {
     limit
         .checked_sub(started.elapsed())
         .filter(|left| !left.is_zero())
         .ok_or_else(|| ErrorKind::TimedOut.into())
+}
+
+pub(crate) enum HeadRead {
+    Complete(Vec<u8>),
+    Empty,
+    Incomplete,
+    TooLarge,
+}
+
+pub(crate) fn read_head(
+    stream: &mut TcpStream,
+    accepted: Instant,
+    limit: Duration,
+) -> io::Result<HeadRead> {
+    stream.set_nonblocking(false)?;
+    let mut request = Vec::new();
+    let mut buffer = [0u8; 4096];
+    while request.len() < MAX_HEAD {
+        let capacity = buffer.len().min(MAX_HEAD - request.len());
+        stream.set_read_timeout(Some(remaining(accepted, limit)?))?;
+        let read = match stream.read(&mut buffer[..capacity]) {
+            Err(e) if e.kind() == ErrorKind::Interrupted => continue,
+            result => result?,
+        };
+        if read == 0 {
+            return Ok(if request.is_empty() {
+                HeadRead::Empty
+            } else {
+                HeadRead::Incomplete
+            });
+        }
+        remaining(accepted, limit)?;
+        let search = request.len().saturating_sub(3);
+        request.extend_from_slice(&buffer[..read]);
+        if let Some(end) = request[search..].windows(4).position(|w| w == b"\r\n\r\n") {
+            request.truncate(search + end + 4);
+            return Ok(HeadRead::Complete(request));
+        }
+    }
+    Ok(HeadRead::TooLarge)
 }
 
 /// `full` tells whether all connections are in use, so that others can be waiting.
@@ -207,40 +247,24 @@ fn handle(
     accepted: Instant,
     full: &dyn Fn() -> bool,
 ) -> io::Result<bool> {
-    stream.set_nonblocking(false)?;
-    let mut request = Vec::new();
-    let mut buffer = [0u8; 4096];
-    while request.len() < MAX_HEAD {
-        let capacity = buffer.len().min(MAX_HEAD - request.len());
-        stream.set_read_timeout(Some(remaining(accepted, limits.read)?))?;
-        let read = match stream.read(&mut buffer[..capacity]) {
-            Err(e) if e.kind() == ErrorKind::Interrupted => continue,
-            result => result?,
-        };
-        if read == 0 {
-            return if request.is_empty() {
-                Ok(false)
-            } else {
-                let response = plain("400 Bad Request");
-                send_response(&mut stream, response, false, limits.write, full)
-            };
+    match read_head(&mut stream, accepted, limits.read)? {
+        HeadRead::Empty => Ok(false),
+        HeadRead::Incomplete => {
+            let response = plain("400 Bad Request");
+            send_response(&mut stream, response, false, limits.write, full)
         }
-        remaining(accepted, limits.read)?;
-        let search = request.len().saturating_sub(3);
-        request.extend_from_slice(&buffer[..read]);
-        if let Some(end) = request[search..].windows(4).position(|w| w == b"\r\n\r\n") {
-            let head = &request[..search + end + 4];
-            let (response, head_only) = request_response(head, root, spa, bound);
-            return send_response(&mut stream, response, head_only, limits.write, full);
+        HeadRead::Complete(head) => {
+            let (response, head_only) = request_response(&head, root, spa, bound);
+            send_response(&mut stream, response, head_only, limits.write, full)
         }
+        HeadRead::TooLarge => send_response(
+            &mut stream,
+            plain("431 Request Header Fields Too Large"),
+            false,
+            limits.write,
+            full,
+        ),
     }
-    send_response(
-        &mut stream,
-        plain("431 Request Header Fields Too Large"),
-        false,
-        limits.write,
-        full,
-    )
 }
 
 fn request_response(head: &[u8], root: &Root, spa: bool, bound: IpAddr) -> (Response, bool) {
@@ -279,7 +303,7 @@ fn request_response(head: &[u8], root: &Root, spa: bool, bound: IpAddr) -> (Resp
     (respond(method, &target, root, fallback), head_only)
 }
 
-fn token(word: &[u8]) -> bool {
+pub(crate) fn token(word: &[u8]) -> bool {
     !word.is_empty()
         && word
             .iter()
@@ -342,6 +366,17 @@ fn allowed_host(authority: &str, bound: IpAddr) -> bool {
         })
 }
 
+/// Strict loopback host check requiring exact `127.0.0.1:<port>` or `localhost:<port>`.
+pub(crate) fn exact_loopback_host(authority: &str, port: u16) -> bool {
+    let Some((name, host_port)) = authority.split_once(':') else {
+        return false;
+    };
+    if !valid_port(host_port) || host_port.parse::<u16>().ok() != Some(port) {
+        return false;
+    }
+    name == "127.0.0.1" || name.eq_ignore_ascii_case("localhost")
+}
+
 fn valid_port(port: &str) -> bool {
     port.bytes().all(|b| b.is_ascii_digit()) && port.parse::<u16>().is_ok()
 }
@@ -392,7 +427,7 @@ fn send_response(
     Ok(true)
 }
 
-fn drain_error_request(stream: &mut TcpStream) {
+pub(crate) fn drain_error_request(stream: &mut TcpStream) {
     let started = Instant::now();
     let mut left = ERROR_DRAIN_BYTES;
     let mut buffer = [0; 4096];
