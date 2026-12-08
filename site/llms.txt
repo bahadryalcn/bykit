@@ -8,7 +8,7 @@ Bykit replaces the throwaway Python, Node.js and shell scripts that coding agent
 
 [Bycoda](https://bycoda.codes/en/) installs Bykit for its agents. The same binary runs on its own with Claude Code, OpenAI Codex, Cursor, OpenCode and any terminal coding agent.
 
-## Core Commands (Bykit 0.4.7)
+## Core Commands (Bykit 0.4.8)
 
 - `bykit map [DIR] [--depth N]`: Single-call compact repository overview (languages, manifests, entrypoints, folded directory tree).
 - `bykit deps FILE [ROOT]`: 1st-degree incoming and outgoing import graph for TypeScript/JavaScript (including `tsconfig.json` aliases and dynamic `import()`), Rust, Python, and Go.
