@@ -1,5 +1,5 @@
 //! Runner-specific summaries for `bykit run`: pytest, `cargo test`, TypeScript `tsc`, ESLint,
-//! Vitest, jest and `go test` (also when run through npm, pnpm or yarn v1 scripts),
+//! Vitest, Playwright, jest and `go test` (also through npm, pnpm or yarn scripts),
 //! `npm install`/`npm ci` and BuildKit's plain `docker build` output, recognised from the shape
 //! of the log (never from argv). A summary is produced only when every check on the whole log
 //! agrees; anything unusual falls back to the generic selection in `process::run`.
@@ -290,6 +290,7 @@ fn test_tools(
             })
         })
         .or_else(|| vitest(plain, code, limit).map(|text| part(text, SummaryKind::Vitest)))
+        .or_else(|| playwright(plain, code, limit).map(|text| part(text, SummaryKind::Playwright)))
         .or_else(|| jest(plain, code, limit).map(|text| part(text, SummaryKind::Jest)))
         .or_else(|| gotest(plain, code, limit).map(|text| part(text, SummaryKind::GoTest)))
 }
@@ -479,7 +480,9 @@ mod gotest;
 mod js;
 mod mask;
 mod npm;
+mod playwright;
 mod pytest;
+use playwright::playwright;
 #[cfg(test)]
 mod tests;
 

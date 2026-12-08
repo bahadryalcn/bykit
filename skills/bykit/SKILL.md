@@ -7,6 +7,12 @@ description: Compact CLI for code search, symbol/range reads, exact patches, tes
 
 Compact, paged CLI for coding agents. Quick card: `bykit CMD -h`. Full flags: `bykit CMD --help`.
 
+## Start here
+- Use `bykit run -- <command>` for test/build output compression: `npm test`, `pnpm test`, `yarn test`, `vitest run`, `playwright test`, `cargo test`, `pytest`, or your build command. Known formats get compact summaries; unknown output uses generic error selection. Real exit code and full saved log remain available.
+- Use `map`, `find`, `symbol`, `refs`, `json`, `sql` and `diff` for focused structural reads and searches.
+- When the harness has native Edit/Write/checkpoint tools, keep using them. `bykit edit` is optional regardless of file count.
+- `bykit mcp` stays read-only. Shell-first harnesses can use CLI commands directly.
+
 ## Commands
 - **Map & search:** `bykit map [--depth 2]` · `bykit find PAT [PATH] [-F] [-C 3] [-g '*.ts'] [--files|--count|--max N]`
 - **Symbols & deps:** `bykit symbol NAME [PATH] [--body]` · `bykit refs NAME [PATH] [-g '!*.test.*']` · `bykit deps FILE [ROOT]`
@@ -22,6 +28,7 @@ Compact, paged CLI for coding agents. Quick card: `bykit CMD -h`. Full flags: `b
 - Never pipe into `| head`, `| tail`, or `| grep`: output is already budgeted and pipes hide exit codes. Narrow the query or use `--page N` (use `--all` only when full output is required).
 - When `bykit run` or `bykit check` truncates, inspect the printed `log:` path with `bykit log`, `bykit find PAT LOG -C 3`, or `bykit read LOG --lines A:B`.
 - `bykit init --skill` installs this skill; `bykit hook install [--codex|--gemini|--opencode|--grok|--antigravity|--all]` enables Bash rewrites.
+- Hosts can capture `bykit hook print --agent codex` (or `claude`, `gemini`, `grok`, `antigravity`) as settings JSON and merge it into supported launch-time settings. `--agent opencode` emits JavaScript plugin source for the host to load. This prints the same fragment as install, writes no files, and does not itself enable a harness hook API.
 
 ## Patch format (`bykit edit`)
 ```bash

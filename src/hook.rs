@@ -23,6 +23,11 @@ pub enum Action {
     Uninstall(Targets),
     /// Show where Bykit's hook is installed (default: all agents)
     Status(Targets),
+    /// Print settings JSON or OpenCode plugin source without reading/writing project config
+    Print {
+        #[arg(long, value_enum)]
+        agent: Agent,
+    },
     #[command(hide = true)]
     Claude,
     #[command(hide = true)]
@@ -47,12 +52,14 @@ impl Action {
             Self::Opencode => Agent::Opencode,
             Self::Grok => Agent::Grok,
             Self::Antigravity => Agent::Antigravity,
-            Self::Install(_) | Self::Uninstall(_) | Self::Status(_) => return None,
+            Self::Install(_) | Self::Uninstall(_) | Self::Status(_) | Self::Print { .. } => {
+                return None
+            }
         })
     }
 
     pub fn mutating(&self) -> bool {
-        !matches!(self, Self::Status(_))
+        !matches!(self, Self::Status(_) | Self::Print { .. })
     }
 }
 
@@ -236,6 +243,20 @@ fn group(spec: &Spec) -> Option<Value> {
             "hooks": [{"type": "command", "command": format!("bykit hook {}", spec.name)}],
         })),
         Kind::Plugin => None,
+    }
+}
+
+/// Launch-time fragment. The caller owns merging settings or loading plugin source.
+pub fn print(agent: Agent) -> Result<String> {
+    if agent == Agent::All {
+        return Err(input("hook print requires one agent, not all"));
+    }
+    let spec = spec(agent);
+    match spec.kind {
+        Kind::Json { event, .. } => Ok(serde_json::to_string_pretty(
+            &json!({"hooks": {event: [group(&spec).expect("JSON hook")]}}),
+        )?),
+        Kind::Plugin => Ok(PLUGIN.trim_end().into()),
     }
 }
 
@@ -611,11 +632,14 @@ fn checked_cwd(event: &Value) -> Option<&Path> {
 /// A literal token and its original spelling for re-emission.
 type Word<'a> = (&'a str, &'a str);
 
-fn literal_words(mut command: &str, powershell: bool) -> Option<Vec<Word<'_>>> {
+/// `powershell` is the host shell; `cmdlet` selects the strict grammar of cmdlet forms.
+fn literal_words(mut command: &str, powershell: bool, cmdlet: bool) -> Option<Vec<Word<'_>>> {
     let mut words = Vec::new();
     let allow = |byte: u8| {
-        byte.is_ascii_alphanumeric() || b"_./:,-".contains(&byte) || (powershell && byte == b'\\')
+        byte.is_ascii_alphanumeric() || b"_./:,-".contains(&byte) || (cmdlet && byte == b'\\')
     };
+    // PowerShell also ends strings at typographic quotes; refuse them in every shell.
+    let smart = |c: char| matches!(c, '\u{2018}'..='\u{201E}');
     loop {
         command = command.trim_start_matches([' ', '\t']);
         let Some(first) = command.as_bytes().first().copied() else {
@@ -624,7 +648,17 @@ fn literal_words(mut command: &str, powershell: bool) -> Option<Vec<Word<'_>>> {
         let (literal, consumed) = if matches!(first, b'\'' | b'"') {
             let end = command[1..].find(char::from(first))? + 1;
             let literal = &command[1..end];
-            if literal.is_empty() || !literal.bytes().all(|byte| allow(byte) || byte == b' ') {
+            let safe = if cmdlet {
+                literal.bytes().all(|byte| allow(byte) || byte == b' ')
+            } else if first == b'\'' {
+                !literal.chars().any(|c| c.is_control() || smart(c))
+            } else {
+                // `$`, backquote and backslash expand or escape inside double quotes.
+                !literal
+                    .chars()
+                    .any(|c| c.is_control() || smart(c) || matches!(c, '$' | '`' | '\\'))
+            };
+            if literal.is_empty() || !safe {
                 return None;
             }
             (literal, end + 1)
@@ -681,13 +715,110 @@ fn positive(word: &str) -> Option<usize> {
     word.parse().ok().filter(|n| *n > 0)
 }
 
+/// Only flags with matching find semantics; reject stdin, unknown flags and conflicts.
+fn rewrite_rg(parsed: &[Word<'_>]) -> Option<String> {
+    let mut flags = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    let mut pattern = None;
+    let mut paths = Vec::new();
+    let (mut index, mut positional, mut files, mut count, mut context) =
+        (1, false, false, false, false);
+    while index < parsed.len() {
+        let (word, original) = parsed[index];
+        if !positional && word == "--" {
+            positional = true;
+        } else if !positional && word.starts_with('-') {
+            let key = match word {
+                "-n" | "--line-number" => "n",
+                "-i" | "--ignore-case" => "i",
+                "-F" | "--fixed-strings" => "F",
+                "-l" | "--files-with-matches" => "l",
+                "-c" | "--count" => "c",
+                "-C" | "--context" => "C",
+                "-A" | "--after-context" => "A",
+                "-B" | "--before-context" => "B",
+                _ => "",
+            };
+            if !key.is_empty() && !seen.insert(key) {
+                return None;
+            }
+            match word {
+                "-n" | "--line-number" | "-i" | "--ignore-case" | "-F" | "--fixed-strings" => {
+                    flags.push(original)
+                }
+                "-l" | "--files-with-matches" => {
+                    files = true;
+                    flags.push("--files");
+                }
+                "-c" | "--count" => {
+                    count = true;
+                    flags.push("--count");
+                }
+                "-g" | "--glob" | "-t" | "--type" | "-C" | "--context" | "-A"
+                | "--after-context" | "-B" | "--before-context" => {
+                    index += 1;
+                    let (value, spelling) = *parsed.get(index)?;
+                    if matches!(
+                        word,
+                        "-C" | "--context" | "-A" | "--after-context" | "-B" | "--before-context"
+                    ) {
+                        context = true;
+                        if value.parse::<u8>().ok()? > 20 {
+                            return None;
+                        }
+                    } else if value.starts_with('-') {
+                        return None;
+                    }
+                    flags.extend([original, spelling]);
+                }
+                _ => return None,
+            }
+        } else if pattern.is_none() {
+            pattern = Some(original);
+        } else {
+            if word == "-" || word.contains(['*', '?', '[', ']']) {
+                return None;
+            }
+            paths.push(original);
+        }
+        index += 1;
+    }
+    if (files && count) || (context && (files || count)) {
+        return None;
+    }
+    let mut args = vec!["bykit find"];
+    args.extend(flags);
+    args.extend(["-e", pattern?, "--"]);
+    args.extend(paths);
+    Some(args.join(" "))
+}
+
+/// A one-shot test run: a known runner, optionally through `npx`, `pnpm exec`, `yarn` or
+/// `python -m`, followed only by test paths or name filters. Flags stay unrewritten because
+/// some (`--watch`, `--ui`, `--debug`, `--headed`) wait for a person.
+fn test_run(words: &[&str]) -> bool {
+    let runner = match words {
+        ["npm" | "pnpm" | "yarn", "test", rest @ ..] => rest,
+        ["cargo", "test", rest @ ..] => rest,
+        ["npx" | "yarn", "vitest", "run", rest @ ..]
+        | ["pnpm", "exec", "vitest", "run", rest @ ..]
+        | ["vitest", "run", rest @ ..] => rest,
+        ["npx" | "yarn", "playwright", "test", rest @ ..]
+        | ["pnpm", "exec", "playwright", "test", rest @ ..]
+        | ["playwright", "test", rest @ ..] => rest,
+        ["python" | "python3" | "py", "-m", "pytest", rest @ ..] | ["pytest", rest @ ..] => rest,
+        _ => return false,
+    };
+    runner.iter().all(|word| !word.starts_with('-'))
+}
+
 fn rewrite(command: &str, cwd: &Path, powershell: bool, timeout: Option<u64>) -> Option<String> {
     let cmdlet = powershell
         && command
             .split_ascii_whitespace()
             .next()
             .is_some_and(|name| name.eq_ignore_ascii_case("Get-Content"));
-    let parsed = literal_words(command, cmdlet)?;
+    let parsed = literal_words(command, powershell, cmdlet)?;
     let words: Vec<_> = parsed.iter().map(|&(value, _)| value).collect();
     // Quoted command names are strings in PowerShell rather than invocations.
     if parsed
@@ -706,17 +837,18 @@ fn rewrite(command: &str, cwd: &Path, powershell: bool, timeout: Option<u64>) ->
         })
     };
     match words.as_slice() {
-        ["npm", "test"] => {
+        _ if test_run(&words) => {
             // Claude's timeout is milliseconds. Its outer deadline stays in the
             // input, but bykit must not impose a shorter 300-second default.
             let timeout = timeout
                 .filter(|&ms| ms > 300_000)
                 .map(|ms| ms.div_ceil(1000));
             Some(match timeout {
-                Some(seconds) => format!("bykit run --timeout {seconds} -- npm test"),
-                None => "bykit run -- npm test".into(),
+                Some(seconds) => format!("bykit run --timeout {seconds} -- {}", command.trim()),
+                None => format!("bykit run -- {}", command.trim()),
             })
         }
+        ["rg", ..] => rewrite_rg(&parsed),
         ["cat", path] if file(path) => Some(format!("bykit read -- {}", parsed[1].1)),
         ["head", "-n", count, _] => range(3, 1, positive(count)?),
         ["sed", "-n", address, _] => {

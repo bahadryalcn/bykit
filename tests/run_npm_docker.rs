@@ -194,6 +194,87 @@ const GO_FAIL_LOG: &str = "--- FAIL: TestAdd (0.00s)\n    math_test.go:12: Add(1
 const GO_FAIL: &str = "FAIL example.com/demo/math\n  TestAdd: math_test.go:12: Add(1, 2) = 4, want 3\n  TestSub: math_test.go:20: Sub(1, 2) = 1, want -1\ngo test: 2 failures in 1 of 4 packages\n";
 const GO_PASS_LOG: &str = "ok  \texample.com/demo/math\t0.004s\nok  \texample.com/demo/a\t0.002s\nok  \texample.com/demo/b\t0.002s\nok  \texample.com/demo/c\t0.002s\n";
 
+// Handwritten Playwright list reporter replay; no browser installation required.
+fn playwright_log(failed: bool) -> (String, String) {
+    let mut log = String::from("\nRunning 12 tests using 2 workers\n\n");
+    for id in 1..=12 {
+        let mark = if failed && id == 12 { "✘" } else { "✓" };
+        log.push_str(&format!(
+            "  {mark}  {id} [chromium] › example.spec.ts:{id}:1 › case {id} (20ms)\n"
+        ));
+    }
+    let suffix = if failed {
+        "  1) [chromium] › example.spec.ts:12:1 › case 12\n\n    Error: expect(received).toBe(expected)\n    Expected: 2\n    Received: 1\n\n      at helper (src/helper.ts:20:3)\n      at example.spec.ts:15:7\n\n  1 failed\n    [chromium] › example.spec.ts:12:1 › case 12\n  11 passed (1.2s)\n"
+    } else {
+        "  12 passed (1.2s)\n"
+    };
+    log.push_str(suffix);
+    (log, suffix.into())
+}
+
+#[test]
+fn playwright_list_compresses_progress_and_keeps_full_failure_stack() {
+    for failed in [false, true] {
+        let code = i32::from(failed);
+        let (log, expected) = playwright_log(failed);
+        summary(&log, code, &expected);
+        summary(
+            &npm("test", "playwright test", &log),
+            code,
+            &format!("> demo@1.0.0 test: playwright test\n{expected}"),
+        );
+        summary(
+            &pnpm10("test", "playwright test", &log, code),
+            code,
+            &format!("> demo@1.0.0 test: playwright test\n{expected}"),
+        );
+        summary(
+            &yarn("playwright test", &log, code),
+            code,
+            &format!("$ playwright test\n{expected}"),
+        );
+        let full = replay(&log, code, &["--all"]);
+        assert!(full.contains(&log), "{full}");
+    }
+}
+
+#[test]
+fn playwright_unknown_or_incomplete_output_falls_back() {
+    let (log, _) = playwright_log(false);
+    for changed in [
+        log.replace("12 passed", "11 passed"),
+        log.replace("Running 12", "Running 13"),
+        log.replace("case 2 (20ms)", "case 2 (20ms) (retry #1)"),
+        format!("{log}Error: browser crashed\n    at launch (browser.js:2:1)\n"),
+    ] {
+        let text = replay(&changed, 0, &[]);
+        assert!(!text.starts_with("  12 passed"), "{text}");
+        assert!(text.contains("exit: 0"));
+    }
+    let text = replay(
+        &format!("{log}Error: browser crashed\n    at launch (browser.js:2:1)\n"),
+        1,
+        &[],
+    );
+    assert!(
+        text.contains("browser crashed") && text.contains("browser.js:2:1"),
+        "{text}"
+    );
+}
+
+#[test]
+fn playwright_failure_details_mask_credentials_without_losing_frames() {
+    let (log, _) = playwright_log(true);
+    let log = log.replace(
+        "    Received: 1",
+        "    Received: 1\n    Authorization: Bearer private-value",
+    );
+    let text = replay(&log, 1, &[]);
+    assert!(!text.contains("private-value"), "{text}");
+    assert!(text.contains("src/helper.ts:20:3"), "{text}");
+    assert!(!text.contains("case 1 (20ms)"), "{text}");
+}
+
 // ------------------------------------------------------------------------------- wrappers
 
 #[test]

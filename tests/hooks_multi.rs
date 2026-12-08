@@ -29,6 +29,174 @@ const JSON_AGENTS: [(&str, &str, &str, &str); 5] = [
 ];
 const PLUGIN: &str = ".opencode/plugins/bykit.js";
 
+#[test]
+fn print_emits_install_fragments_without_touching_even_non_repository_directories() {
+    for (agent, path, _, _) in JSON_AGENTS {
+        let project = Project::new();
+        fs::remove_dir(project.path().join(".git")).unwrap();
+        // Invalid project config must not affect launch-time output.
+        project.write("bykit.json", "{");
+        let mut before: Vec<_> = fs::read_dir(project.path())
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        before.sort();
+        let output = project
+            .bykit()
+            .env("BYKIT_READ_ONLY", "1")
+            .args(["hook", "print", "--agent", agent])
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{agent}: {:?}", output);
+        assert!(output.stderr.is_empty());
+        let fragment: Value = serde_json::from_slice(&output.stdout).unwrap();
+        let mut after: Vec<_> = fs::read_dir(project.path())
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        after.sort();
+        assert_eq!(before, after);
+        fs::create_dir(project.path().join(".git")).unwrap();
+        fs::remove_file(project.path().join("bykit.json")).unwrap();
+        project.hook(&["install", "--agent", agent]);
+        assert_eq!(fragment, project.json(path));
+    }
+    let project = Project::new();
+    let source = project.hook(&["print", "--agent", "opencode"]);
+    assert!(!project.exists(".opencode"));
+    project.hook(&["install", "--opencode"]);
+    assert_eq!(source, project.read(PLUGIN));
+    project
+        .bykit()
+        .args(["hook", "print", "--agent", "all"])
+        .assert()
+        .failure();
+    let output = project
+        .bykit()
+        .args(["--json", "hook", "print", "--agent", "all"])
+        .output()
+        .unwrap();
+    assert!(output.stdout.is_empty());
+    let error: Value = serde_json::from_slice(&output.stderr).unwrap();
+    assert!(error.to_string().contains("requires one agent"), "{error}");
+}
+
+#[test]
+fn shell_first_search_and_test_rewrites_are_conservative() {
+    let project = Project::new();
+    let rewrite = |command: &str| {
+        handle(
+            &project,
+            "codex",
+            json!({
+                "hook_event_name":"PreToolUse", "cwd":project.path(), "tool_name":"shell",
+                "tool_input":{"command":command,"timeout":600001}
+            }),
+        )
+    };
+    for command in [
+        "npm test",
+        "pnpm test",
+        "yarn test",
+        "vitest run",
+        "cargo test",
+        "pytest",
+        "playwright test",
+        "npx vitest run",
+        "pnpm exec vitest run src/a.test.ts",
+        "yarn vitest run",
+        "npx playwright test e2e/login.spec.ts",
+        "python -m pytest tests/test_a.py",
+        "pytest 'tests/test_a.py::test_one'",
+        "cargo test parser",
+    ] {
+        let response: Value = serde_json::from_str(&rewrite(command)).unwrap();
+        assert_eq!(
+            response["hookSpecificOutput"]["updatedInput"]["command"],
+            format!("bykit run -- {command}")
+        );
+        for suffix in [
+            " | head",
+            " > out.log",
+            " 2>&1",
+            " && echo ok",
+            "; echo ok",
+            "\necho ok",
+        ] {
+            assert!(
+                rewrite(&format!("{command}{suffix}")).is_empty(),
+                "{command}{suffix}"
+            );
+        }
+    }
+    for (command, expected) in [
+        ("rg needle", "bykit find -e needle --"),
+        ("rg \"foo|bar\" src", "bykit find -e \"foo|bar\" -- src"),
+        (
+            "rg -n -i -F needle src tests",
+            "bykit find -n -i -F -e needle -- src tests",
+        ),
+        (
+            "rg 'foo|bar' src -g '*.rs' -C 3",
+            "bykit find -g '*.rs' -C 3 -e 'foo|bar' -- src",
+        ),
+        ("rg -l needle src", "bykit find --files -e needle -- src"),
+        ("rg --count needle", "bykit find --count -e needle --"),
+        (
+            "rg -t rust -A 2 -B 1 -- '-pattern' src",
+            "bykit find -t rust -A 2 -B 1 -e '-pattern' -- src",
+        ),
+    ] {
+        let response: Value = serde_json::from_str(&rewrite(command)).unwrap();
+        assert_eq!(
+            response["hookSpecificOutput"]["updatedInput"]["command"],
+            expected
+        );
+    }
+    for command in [
+        "rg needle | head",
+        "rg needle > out",
+        "rg needle < input",
+        "rg needle && pytest",
+        "rg --files",
+        "rg -q needle",
+        "rg --replace x needle",
+        "rg -e one -e two",
+        "rg -m 2 needle",
+        "rg -C 21 needle",
+        "rg -l -c needle",
+        "rg -l -C 2 needle",
+        "rg needle -",
+        "rg \"$PATTERN\"",
+        "rg $(pattern)",
+        "rg \"`pattern`\"",
+        "rg -g",
+        "rg -i --ignore-case needle",
+        "rg needle 'src/*.rs'",
+        "rg",
+        "npm install",
+        "pnpm build",
+        "vitest",
+        "vitest --watch",
+        "cargo clean",
+        "pytest --help",
+        "bykit run -- pytest",
+        "'pytest'",
+        "npx vitest",
+        "npx vitest run --watch",
+        "npx playwright test --ui",
+        "npx playwright test --debug",
+        "pytest --pdb",
+        "cargo test -- --nocapture",
+        "python -m pip install pytest",
+        // PowerShell ends strings at typographic quotes too.
+        "rg 'a\u{2019}; echo x; \u{2018}' src",
+        "rg \"a\u{201D}; echo x; \u{201C}\" src",
+    ] {
+        assert!(rewrite(command).is_empty(), "{command}");
+    }
+}
+
 impl Project {
     fn new() -> Self {
         let project = Self(tempdir().unwrap());

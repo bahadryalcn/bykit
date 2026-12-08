@@ -1830,6 +1830,21 @@ fn execute(cli: &Cli, start: Instant, invocation: &mut governance::Invocation) -
         return 0;
     }
     if let Command::Hook { action } = &cli.command {
+        if let hook::Action::Print { agent } = action {
+            // The fragment itself is the output: never paged or wrapped, even with --json.
+            return match hook::print(*agent) {
+                Ok(fragment) => {
+                    output::print(&fragment, 0);
+                    0
+                }
+                Err(error) => {
+                    let text = format!("error: {}", error.message);
+                    let rendered = paging::render_plain(&text, usize::MAX, cli.json);
+                    output::print(&rendered.text, error.code);
+                    error.code
+                }
+            };
+        }
         if let Some(agent) = action.handler() {
             return match hook::handle(agent) {
                 Ok(()) => 0,
