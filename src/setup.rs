@@ -271,7 +271,7 @@ pub fn run(args: &Args, invocation: &mut crate::governance::Invocation) -> Resul
     if !args.no_mcp {
         for &agent in &agents {
             if let Some(target) = agent.mcp_target() {
-                plan_mcp(&root, target, install, &mut writes)?;
+                plan_mcp(&root, target, install, &mut writes, &mut notes)?;
             } else if install {
                 notes.push(format!(
                     "note: {} MCP config is user-global; skipped project write (run `bykit setup --print --agent {}`)",
@@ -293,12 +293,7 @@ pub fn run(args: &Args, invocation: &mut crate::governance::Invocation) -> Resul
 
     // Check every planned write/removal (including init/skill paths) against governance.
     if !args.dry_run {
-        invocation.check_paths(
-            writes
-                .keys()
-                .chain(removals.iter())
-                .map(PathBuf::as_path),
-        )?;
+        invocation.check_paths(writes.keys().chain(removals.iter()).map(PathBuf::as_path))?;
     } else {
         for path in writes.keys().chain(removals.iter()) {
             invocation.observe(path);
@@ -408,6 +403,7 @@ fn plan_mcp(
     target: McpTarget,
     install: bool,
     writes: &mut BTreeMap<PathBuf, Document>,
+    notes: &mut Vec<String>,
 ) -> Result<bool> {
     let path = root.join(target.path);
     if !install && !writes.contains_key(&path) && !path.exists() {
@@ -422,6 +418,7 @@ fn plan_mcp(
             json!({"command": "bykit", "args": ["mcp"]}),
             install,
             writes,
+            notes,
         ),
         McpFormat::OpencodeJson => plan_json_mcp(
             &path,
@@ -430,8 +427,9 @@ fn plan_mcp(
             json!({"type": "local", "command": ["bykit", "mcp"]}),
             install,
             writes,
+            notes,
         ),
-        McpFormat::CodexToml => plan_codex_toml(&path, target.path, install, writes),
+        McpFormat::CodexToml => plan_codex_toml(&path, target.path, install, writes, notes),
     }
 }
 
@@ -442,6 +440,7 @@ fn plan_json_mcp(
     entry: Value,
     install: bool,
     writes: &mut BTreeMap<PathBuf, Document>,
+    notes: &mut Vec<String>,
 ) -> Result<bool> {
     let had_entry = writes.contains_key(path);
     let mut doc = if let Some(existing) = writes.remove(path) {
@@ -466,8 +465,18 @@ fn plan_json_mcp(
             .or_insert_with(|| json!({}))
             .as_object_mut()
             .ok_or_else(|| input(format!("{rel}: {container_key} must be an object")))?;
-        if container.get("bykit") == Some(&entry) {
-            false
+        if let Some(existing) = container.get("bykit") {
+            if existing == &entry {
+                false
+            } else if existing.is_object() {
+                notes.push(format!(
+                    "note: kept existing {container_key}.bykit in {rel}"
+                ));
+                false
+            } else {
+                container.insert("bykit".into(), entry);
+                true
+            }
         } else {
             container.insert("bykit".into(), entry);
             true
@@ -517,6 +526,7 @@ fn plan_codex_toml(
     rel: &str,
     install: bool,
     writes: &mut BTreeMap<PathBuf, Document>,
+    notes: &mut Vec<String>,
 ) -> Result<bool> {
     let had_entry = writes.contains_key(path);
     let mut doc = if let Some(existing) = writes.remove(path) {
@@ -537,8 +547,16 @@ fn plan_codex_toml(
             let Some(table) = existing.as_table_like() else {
                 return Err(input(format!("{rel}: mcp_servers must be a table")));
             };
-            if table.get("bykit").is_some_and(codex_bykit_matches) {
-                false
+            if let Some(bykit) = table.get("bykit") {
+                if codex_bykit_matches(bykit) {
+                    false
+                } else if bykit.is_table_like() {
+                    notes.push(format!("note: kept existing mcp_servers.bykit in {rel}"));
+                    false
+                } else {
+                    insert_codex_bykit(&mut toml_doc, rel)?;
+                    true
+                }
             } else {
                 insert_codex_bykit(&mut toml_doc, rel)?;
                 true
@@ -746,12 +764,16 @@ mod tests {
         let root = dir.path().canonicalize().unwrap();
         let path = root.join(".codex/config.toml");
         fs::create_dir_all(path.parent().unwrap()).unwrap();
-        let original = "# Top comment\nmodel = \"o3\"\n\n[mcp_servers.other]\ncommand = \"other\"\n";
+        let original =
+            "# Top comment\nmodel = \"o3\"\n\n[mcp_servers.other]\ncommand = \"other\"\n";
         fs::write(&path, original).unwrap();
 
         let mut writes = BTreeMap::new();
-        let changed = plan_codex_toml(&path, ".codex/config.toml", true, &mut writes).unwrap();
+        let mut notes = Vec::new();
+        let changed =
+            plan_codex_toml(&path, ".codex/config.toml", true, &mut writes, &mut notes).unwrap();
         assert!(changed);
+        assert!(notes.is_empty());
         let text = &writes.get(&path).unwrap().text;
         assert!(text.contains("# Top comment"));
         assert!(text.contains("model = \"o3\""));
@@ -759,11 +781,14 @@ mod tests {
         assert!(text.contains("[mcp_servers.bykit]"));
 
         // Second install is idempotent.
-        let again = plan_codex_toml(&path, ".codex/config.toml", true, &mut writes).unwrap();
+        let again =
+            plan_codex_toml(&path, ".codex/config.toml", true, &mut writes, &mut notes).unwrap();
         assert!(!again);
+        assert!(notes.is_empty());
 
         // Uninstall removes only bykit and preserves other entries and comments.
-        let removed = plan_codex_toml(&path, ".codex/config.toml", false, &mut writes).unwrap();
+        let removed =
+            plan_codex_toml(&path, ".codex/config.toml", false, &mut writes, &mut notes).unwrap();
         assert!(removed);
         let after = &writes.get(&path).unwrap().text;
         assert!(after.contains("# Top comment"));

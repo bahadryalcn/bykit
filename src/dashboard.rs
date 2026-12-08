@@ -1,7 +1,10 @@
 //! Read-only local stats dashboard over loopback HTTP (`127.0.0.1` only).
 use crate::{
     failed, input, process,
-    serve::{drain_error_request, exact_loopback_host, read_head, remaining, retry_accept, token, HeadRead},
+    serve::{
+        drain_error_request, exact_loopback_host, read_head, remaining, retry_accept, token,
+        HeadRead,
+    },
     signals, stats, Result,
 };
 use std::{
@@ -428,7 +431,9 @@ fn fill_os_random(buf: &mut [u8]) -> io::Result<()> {
     if status == 0 {
         Ok(())
     } else {
-        Err(io::Error::other(format!("BCryptGenRandom failed: {status:#x}")))
+        Err(io::Error::other(format!(
+            "BCryptGenRandom failed: {status:#x}"
+        )))
     }
 }
 
@@ -478,6 +483,11 @@ fn open_browser(url: &str) {
         c.arg(url);
         c
     };
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        cmd.process_group(0);
+    }
     let _ = cmd
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -521,8 +531,14 @@ mod tests {
 
     #[test]
     fn query_since_validation() {
-        assert_eq!(parse_since_query(None, Some("7d")).unwrap(), Some("7d".into()));
-        assert_eq!(parse_since_query(Some("since=all"), Some("7d")).unwrap(), None);
+        assert_eq!(
+            parse_since_query(None, Some("7d")).unwrap(),
+            Some("7d".into())
+        );
+        assert_eq!(
+            parse_since_query(Some("since=all"), Some("7d")).unwrap(),
+            None
+        );
         assert_eq!(
             parse_since_query(Some("since=30d"), None).unwrap(),
             Some("30d".into())

@@ -125,7 +125,15 @@ fn cli_flag_validation_rejects_invalid_combinations() {
         &["stats", "--for", "3"],
         &["stats", "--ui", "--json", "--no-open", "--for", "3"],
         &["stats", "--ui", "--page", "1", "--no-open", "--for", "3"],
-        &["stats", "--ui", "--since", "bogus", "--no-open", "--for", "3"],
+        &[
+            "stats",
+            "--ui",
+            "--since",
+            "bogus",
+            "--no-open",
+            "--for",
+            "3",
+        ],
     ] {
         let out = run(args);
         assert_eq!(
@@ -144,14 +152,14 @@ fn rejects_bad_host_wrong_port_missing_or_wrong_token_and_post() {
     let wrong_port = if port == u16::MAX { port - 1 } else { port + 1 };
 
     // Bad Host
-    let resp = server.request(format!("GET / HTTP/1.1\r\nHost: evil.com:{port}\r\n\r\n").as_bytes());
+    let resp =
+        server.request(format!("GET / HTTP/1.1\r\nHost: evil.com:{port}\r\n\r\n").as_bytes());
     assert!(resp.starts_with("HTTP/1.1 403 Forbidden\r\n"), "{resp}");
     assert_security_headers(split_http(&resp).0);
 
     // Wrong port in Host
-    let resp = server.request(
-        format!("GET / HTTP/1.1\r\nHost: 127.0.0.1:{wrong_port}\r\n\r\n").as_bytes(),
-    );
+    let resp = server
+        .request(format!("GET / HTTP/1.1\r\nHost: 127.0.0.1:{wrong_port}\r\n\r\n").as_bytes());
     assert!(resp.starts_with("HTTP/1.1 403 Forbidden\r\n"), "{resp}");
 
     // Missing port in Host
@@ -159,9 +167,8 @@ fn rejects_bad_host_wrong_port_missing_or_wrong_token_and_post() {
     assert!(resp.starts_with("HTTP/1.1 403 Forbidden\r\n"), "{resp}");
 
     // Missing X-Bykit-Token on /api/stats
-    let resp = server.request(
-        format!("GET /api/stats HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n").as_bytes(),
-    );
+    let resp = server
+        .request(format!("GET /api/stats HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n").as_bytes());
     assert!(resp.starts_with("HTTP/1.1 403 Forbidden\r\n"), "{resp}");
     assert_security_headers(split_http(&resp).0);
 
@@ -263,13 +270,25 @@ fn serves_static_assets_and_seeded_api_stats_with_security_headers() {
 
     // GET /, /app.js, /app.css
     for (path, content_type, needle) in [
-        ("/", "text/html; charset=utf-8", "<script src=\"/app.js\"></script>"),
+        (
+            "/",
+            "text/html; charset=utf-8",
+            "<script src=\"/app.js\"></script>",
+        ),
         ("/app.js", "text/javascript; charset=utf-8", "X-Bykit-Token"),
-        ("/app.css", "text/css; charset=utf-8", "prefers-color-scheme"),
+        (
+            "/app.css",
+            "text/css; charset=utf-8",
+            "prefers-color-scheme",
+        ),
     ] {
-        let resp = server.request(format!("GET {path} HTTP/1.1\r\nHost: {host}\r\n\r\n").as_bytes());
+        let resp =
+            server.request(format!("GET {path} HTTP/1.1\r\nHost: {host}\r\n\r\n").as_bytes());
         let (headers, body) = split_http(&resp);
-        assert!(headers.starts_with("HTTP/1.1 200 OK\r\n"), "{path}: {headers}");
+        assert!(
+            headers.starts_with("HTTP/1.1 200 OK\r\n"),
+            "{path}: {headers}"
+        );
         assert!(
             headers.contains(&format!("Content-Type: {content_type}")),
             "{path}: {headers}"
@@ -295,7 +314,10 @@ fn serves_static_assets_and_seeded_api_stats_with_security_headers() {
         .as_bytes(),
     );
     let (api_headers, api_body) = split_http(&api_resp);
-    assert!(api_headers.starts_with("HTTP/1.1 200 OK\r\n"), "{api_headers}");
+    assert!(
+        api_headers.starts_with("HTTP/1.1 200 OK\r\n"),
+        "{api_headers}"
+    );
     assert!(api_headers.contains("Content-Type: application/json; charset=utf-8"));
     assert_security_headers(api_headers);
 
@@ -350,5 +372,8 @@ fn serves_static_assets_and_seeded_api_stats_with_security_headers() {
         )
         .as_bytes(),
     );
-    assert!(bad_since.starts_with("HTTP/1.1 400 Bad Request\r\n"), "{bad_since}");
+    assert!(
+        bad_since.starts_with("HTTP/1.1 400 Bad Request\r\n"),
+        "{bad_since}"
+    );
 }

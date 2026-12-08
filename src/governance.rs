@@ -404,7 +404,7 @@ impl Invocation {
         let installed = |path| policy.root.join(path).is_file();
         let hooks = crate::hook::status(&policy.root);
         let mcp = crate::setup::mcp_status(&policy.root);
-        let no_cache = env::var("BYKIT_NO_CACHE").ok().filter(|v| !v.is_empty());
+        let no_cache = crate::cache::is_disabled();
         let config_status = if policy.configs.is_empty() {
             "missing"
         } else if policy.configs.iter().all(|file| file.status == "loaded") {
@@ -449,16 +449,17 @@ impl Invocation {
                     })
                     .collect::<serde_json::Map<_, _>>(),
             });
-            if let Some(value) = &no_cache {
-                body["no_cache"] = serde_json::json!(value);
+            if no_cache {
+                body["no_cache"] = serde_json::json!(true);
             }
             body.to_string()
         } else {
             let installed_skills: Vec<_> =
                 skills.into_iter().filter(|path| installed(*path)).collect();
-            let mcp_line = match &no_cache {
-                Some(value) => format!("{} (BYKIT_NO_CACHE={value})", hook_label(&mcp)),
-                None => hook_label(&mcp),
+            let mcp_line = if no_cache {
+                format!("{} (BYKIT_NO_CACHE)", hook_label(&mcp))
+            } else {
+                hook_label(&mcp)
             };
             format!(
                 "bykit {version} ({})\nread_only={} session={} events={} allow_protected={} protected_paths={}\ngit: {}\nbrowser: {}\n.bykit.toml: {config_status}\nskills: {}\nAGENTS.md: {}\nCLAUDE.md: {}

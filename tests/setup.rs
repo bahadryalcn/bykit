@@ -80,7 +80,10 @@ fn dry_run_writes_nothing_and_creates_no_backups() {
     let out = project.setup(&["--agent", "claude", "--agent", "codex", "--dry-run"]);
     assert!(out.contains("would update .mcp.json"), "{out}");
     assert!(out.contains("would create .codex/config.toml"), "{out}");
-    assert!(out.contains("would create .claude/settings.local.json"), "{out}");
+    assert!(
+        out.contains("would create .claude/settings.local.json"),
+        "{out}"
+    );
     assert!(!project.exists(".codex/config.toml"));
     assert!(!project.exists(".claude/settings.local.json"));
     assert!(!project.exists("bykit.json"));
@@ -99,7 +102,9 @@ fn install_is_idempotent_and_backs_up_preexisting_files_outside_repo() {
         "# Keep my comment\nmodel = \"o3\"\n\n[mcp_servers.other]\ncommand = \"other\"\n",
     );
 
-    let first = project.setup(&["--agent", "claude", "--agent", "codex", "--agent", "cursor", "--agent", "opencode"]);
+    let first = project.setup(&[
+        "--agent", "claude", "--agent", "codex", "--agent", "cursor", "--agent", "opencode",
+    ]);
     assert!(first.contains("backup: "), "expected backup line: {first}");
     // No .bak files inside repo.
     assert!(!project.exists(".codex/config.toml.bak"));
@@ -136,8 +141,13 @@ fn install_is_idempotent_and_backs_up_preexisting_files_outside_repo() {
     let codex_before = project.read(".codex/config.toml");
 
     // Second run is idempotent and makes no changes.
-    let second = project.setup(&["--agent", "claude", "--agent", "codex", "--agent", "cursor", "--agent", "opencode"]);
-    assert!(second.contains("Already configured; no changes"), "{second}");
+    let second = project.setup(&[
+        "--agent", "claude", "--agent", "codex", "--agent", "cursor", "--agent", "opencode",
+    ]);
+    assert!(
+        second.contains("Already configured; no changes"),
+        "{second}"
+    );
     assert!(!second.contains("backup: "), "{second}");
     assert_eq!(project.read(".mcp.json"), mcp_before);
     assert_eq!(project.read(".codex/config.toml"), codex_before);
@@ -172,14 +182,7 @@ fn uninstall_removes_only_bykit_entries_and_preserves_foreign_keys() {
     );
 
     project.setup(&[
-        "--agent",
-        "claude",
-        "--agent",
-        "codex",
-        "--agent",
-        "cursor",
-        "--agent",
-        "opencode",
+        "--agent", "claude", "--agent", "codex", "--agent", "cursor", "--agent", "opencode",
     ]);
 
     project.setup(&[
@@ -197,7 +200,10 @@ fn uninstall_removes_only_bykit_entries_and_preserves_foreign_keys() {
     let claude_mcp = project.json(".mcp.json");
     assert_eq!(claude_mcp["keep"], true);
     assert!(claude_mcp["mcpServers"].get("bykit").is_none());
-    assert_eq!(claude_mcp["mcpServers"]["foreign"]["command"], "foreign-mcp");
+    assert_eq!(
+        claude_mcp["mcpServers"]["foreign"]["command"],
+        "foreign-mcp"
+    );
 
     // Cursor had only bykit -> empty mcpServers container pruned.
     assert_eq!(project.json(".cursor/mcp.json"), json!({}));
@@ -265,11 +271,7 @@ fn invalid_json_or_toml_aborts_atomically_without_writing_anything() {
     // Invalid JSON aborts all agents.
     let project = Project::new();
     project.write("opencode.json", "{ broken json");
-    let out = project
-        .bykit()
-        .args(["setup", "--all"])
-        .output()
-        .unwrap();
+    let out = project.bykit().args(["setup", "--all"]).output().unwrap();
     assert_eq!(out.status.code(), Some(2), "{out:?}");
     assert!(!project.exists(".mcp.json"));
     assert!(!project.exists(".codex/config.toml"));
@@ -403,7 +405,7 @@ fn auto_detection_and_doctor_mcp_status() {
     assert_eq!(report["mcp"]["claude"]["configured"], true);
     assert_eq!(report["mcp"]["claude"]["path"], ".mcp.json");
     assert_eq!(report["mcp"]["codex"]["configured"], false);
-    assert_eq!(report["no_cache"], "1");
+    assert_eq!(report["no_cache"], true);
 
     let doc_text = project
         .bykit()
@@ -414,5 +416,54 @@ fn auto_detection_and_doctor_mcp_status() {
     assert!(doc_text.status.success());
     let text = String::from_utf8_lossy(&doc_text.stdout);
     assert!(text.contains("hooks: claude"), "{text}");
-    assert!(text.contains("mcp: claude (BYKIT_NO_CACHE=1)"), "{text}");
+    assert!(text.contains("mcp: claude (BYKIT_NO_CACHE)"), "{text}");
+
+    // BYKIT_NO_CACHE=0 does not disable the cache, so doctor must not report no_cache.
+    let doc_zero = project
+        .bykit()
+        .env("BYKIT_NO_CACHE", "0")
+        .args(["doctor", "--json"])
+        .output()
+        .unwrap();
+    assert!(doc_zero.status.success());
+    let report_zero: Value = serde_json::from_slice(&doc_zero.stdout).unwrap();
+    assert!(report_zero.get("no_cache").is_none(), "{report_zero}");
+}
+
+#[test]
+fn setup_preserves_customized_bykit_mcp_entries() {
+    let project = Project::new();
+    let custom_json = json!({
+        "mcpServers": {
+            "bykit": {"command": "/custom/bykit", "args": ["--budget", "8000", "mcp"]}
+        }
+    });
+    project.write(
+        ".mcp.json",
+        &format!("{}\n", serde_json::to_string_pretty(&custom_json).unwrap()),
+    );
+    let custom_toml =
+        "[mcp_servers.bykit]\ncommand = \"/custom/bykit\"\nargs = [\"--budget\", \"8000\", \"mcp\"]\n";
+    project.write(".codex/config.toml", custom_toml);
+
+    let out = project.setup(&[
+        "--agent",
+        "claude",
+        "--agent",
+        "codex",
+        "--no-hooks",
+        "--no-skill",
+    ]);
+    assert!(
+        out.contains("kept existing mcpServers.bykit in .mcp.json"),
+        "{out}"
+    );
+    assert!(
+        out.contains("kept existing mcp_servers.bykit in .codex/config.toml"),
+        "{out}"
+    );
+
+    let after_json: Value = serde_json::from_str(&project.read(".mcp.json")).unwrap();
+    assert_eq!(after_json, custom_json);
+    assert_eq!(project.read(".codex/config.toml"), custom_toml);
 }

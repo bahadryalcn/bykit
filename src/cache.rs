@@ -33,12 +33,16 @@ static CACHE: OnceLock<Mutex<Lru>> = OnceLock::new();
 
 /// Turns the cache on for this process unless `BYKIT_NO_CACHE` is `1`, `true`, `yes` or `on`.
 pub fn enable() {
-    if !opted_out(std::env::var("BYKIT_NO_CACHE").ok().as_deref()) {
+    if !is_disabled() {
         ENABLED.store(true, Ordering::Relaxed);
     }
 }
 
-fn opted_out(value: Option<&str>) -> bool {
+pub(crate) fn is_disabled() -> bool {
+    opted_out(std::env::var("BYKIT_NO_CACHE").ok().as_deref())
+}
+
+pub(crate) fn opted_out(value: Option<&str>) -> bool {
     value.is_some_and(|value| {
         matches!(
             value.trim().to_ascii_lowercase().as_str(),
@@ -181,6 +185,9 @@ fn read_in(cache: &Mutex<Lru>, path: &Path, now: SystemTime) -> io::Result<Bytes
     }
     let mut file = File::open(path)?;
     let before = file.metadata()?;
+    if before.len() > MAX_ENTRY as u64 {
+        return fs::read(path).map(Bytes::Owned);
+    }
     let mut bytes = Vec::with_capacity(usize::try_from(before.len()).unwrap_or(0));
     file.read_to_end(&mut bytes)?;
     let after = file.metadata()?;

@@ -145,9 +145,10 @@ like other tools. An invalid list (empty, more than 32 requests, an unknown
 command or field) is an `isError: true` result and runs nothing; a failing item
 of a valid list is its own `error:` line and leaves `isError` false.
 
-The server keeps the bytes of files that `read` and `symbol` (also as batch
-requests) read in full in memory between calls, up to 64 MB in total and
-8 MB per file, least recently used first out. Each use compares a fresh `stat`
+The server keeps the bytes of files read through read-only text paths (`read`,
+`symbol`, `diff` and enclosing-context lookups, including batch requests) in
+memory between calls, up to 64 MB in total and 8 MB per file, least recently used
+first out. Each use compares a fresh `stat`
 of the path (size, modification time, and the change time, device and inode on
 Unix or the creation time on Windows) with the one taken when the file was read;
 any difference reads the file again. A file modified less than 2 seconds before
