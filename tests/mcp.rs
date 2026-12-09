@@ -434,7 +434,10 @@ fn initialize_includes_short_instructions_highlighting_batch() {
             "bykit_find",
             "bykit_read",
         ] {
-            assert!(instructions.contains(tool), "{tool} missing: {instructions}");
+            assert!(
+                instructions.contains(tool),
+                "{tool} missing: {instructions}"
+            );
         }
     }
 }

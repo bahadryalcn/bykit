@@ -847,6 +847,7 @@ fn cd_prefix_rewrites_safe_literal_dirs_and_rejects_escapes_and_compounds() {
     let lines: String = (1..=45).map(|n| format!("line {n}\n")).collect();
     project.write("file.ts", &lines);
     project.write("sub/inner.ts", "alpha\nbeta\ngamma\n");
+    project.write("sub~1/short.ts", "short name\n");
     project.write("sub dir/spaced.ts", "hello\nworld\n");
     project.write("src/app.rs", "fn main() {}\n");
 
@@ -888,6 +889,16 @@ fn cd_prefix_rewrites_safe_literal_dirs_and_rejects_escapes_and_compounds() {
         (
             "cd sub && cat inner.ts",
             "cd sub && bykit read -- inner.ts",
+            5_000,
+        ),
+        (
+            "cd sub~1 && cat short.ts",
+            "cd sub~1 && bykit read -- short.ts",
+            5_000,
+        ),
+        (
+            "cd 'sub~1' && cat short.ts",
+            "cd 'sub~1' && bykit read -- short.ts",
             5_000,
         ),
         (
@@ -980,6 +991,9 @@ fn cd_prefix_rewrites_safe_literal_dirs_and_rejects_escapes_and_compounds() {
         "cd sub && cat file.ts".into(),
         "cd - && pnpm test".into(),
         "cd ~ && pnpm test".into(),
+        "cd ~/sub && pnpm test".into(),
+        "cd ~user && pnpm test".into(),
+        "cd '~' && pnpm test".into(),
         "cd $DIR && pnpm test".into(),
         "cd \"$DIR\" && pnpm test".into(),
         "cd $(pwd) && pnpm test".into(),
@@ -1387,11 +1401,7 @@ fn test_truncation_pipes_rewrite_to_bykit_run_and_reject_other_pipes() {
         "echo ok | tail -n 5",
         "cat sub/inner.ts | head -n 5",
     ] {
-        assert_eq!(
-            claude(command, 5_000),
-            "",
-            "should not rewrite: {command}"
-        );
+        assert_eq!(claude(command, 5_000), "", "should not rewrite: {command}");
     }
 }
 

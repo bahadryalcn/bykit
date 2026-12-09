@@ -1222,12 +1222,12 @@ fn parse_cd_prefix(command: &str, powershell: bool) -> Option<(&str, &str, &str)
     let first = *after_space.as_bytes().first()?;
     let smart = |c: char| matches!(c, '\u{2018}'..='\u{201E}');
     let unquoted_allow = |byte: u8| {
-        byte.is_ascii_alphanumeric() || b"_./:-".contains(&byte) || (powershell && byte == b'\\')
+        byte.is_ascii_alphanumeric() || b"_./:-~".contains(&byte) || (powershell && byte == b'\\')
     };
     let (literal, consumed) = if matches!(first, b'\'' | b'"') {
         let end = after_space[1..].find(char::from(first))? + 1;
         let literal = &after_space[1..end];
-        if literal.is_empty() {
+        if literal.is_empty() || literal.starts_with('~') {
             return None;
         }
         let unsafe_char = |c: char| {
@@ -1235,7 +1235,7 @@ fn parse_cd_prefix(command: &str, powershell: bool) -> Option<(&str, &str, &str)
                 || smart(c)
                 || matches!(
                     c,
-                    '*' | '?' | '[' | ']' | '~' | ';' | '|' | '&' | '>' | '<' | '$' | '`'
+                    '*' | '?' | '[' | ']' | ';' | '|' | '&' | '>' | '<' | '$' | '`'
                 )
                 || (first == b'"' && c == '\\')
         };
@@ -1248,7 +1248,7 @@ fn parse_cd_prefix(command: &str, powershell: bool) -> Option<(&str, &str, &str)
             .find([' ', '\t', '&', ';', '|', '>', '<', '\n', '\r'])
             .unwrap_or(after_space.len());
         let literal = &after_space[..end];
-        if literal.is_empty() || !literal.bytes().all(unquoted_allow) {
+        if literal.is_empty() || literal.starts_with('~') || !literal.bytes().all(unquoted_allow) {
             return None;
         }
         (literal, end)
