@@ -726,7 +726,13 @@ fn literal_words(mut command: &str, powershell: bool, cmdlet: bool) -> Option<Ve
         } else {
             let end = command.find([' ', '\t']).unwrap_or(command.len());
             let literal = &command[..end];
-            if !literal.bytes().all(allow) || (powershell && literal.contains(',')) {
+            let ok = literal.bytes().all(allow)
+                || (!cmdlet
+                    && literal.starts_with("--")
+                    && literal.split_once('=').is_some_and(|(flag, val)| {
+                        !val.is_empty() && flag.bytes().all(allow) && val.bytes().all(allow)
+                    }));
+            if !ok || (powershell && literal.contains(',')) {
                 return None;
             }
             (literal, end)
@@ -854,26 +860,492 @@ fn rewrite_rg(parsed: &[Word<'_>]) -> Option<String> {
     Some(args.join(" "))
 }
 
+fn context_count(value: &str) -> Option<&str> {
+    if !value.is_empty()
+        && value.bytes().all(|b| b.is_ascii_digit())
+        && value.parse::<u8>().ok()? <= 20
+    {
+        Some(value)
+    } else {
+        None
+    }
+}
+
+fn has_ere_backref(pattern: &str) -> bool {
+    let bytes = pattern.as_bytes();
+    let mut index = 0;
+    while index < bytes.len() {
+        if bytes[index] == b'\\' {
+            if let Some(&next) = bytes.get(index + 1) {
+                if matches!(next, b'1'..=b'9') {
+                    return true;
+                }
+                index += 2;
+                continue;
+            }
+        }
+        index += 1;
+    }
+    false
+}
+
+/// Only flags with matching find semantics; reject stdin, unknown flags and conflicts.
+fn rewrite_grep(parsed: &[Word<'_>], cwd: &Path) -> Option<String> {
+    let mut flags = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    let mut pattern: Option<Word<'_>> = None;
+    let mut paths: Vec<Word<'_>> = Vec::new();
+    let (mut index, mut positional) = (1, false);
+    let (mut recursive, mut fixed, mut extended, mut files, mut count, mut context) =
+        (false, false, false, false, false, false);
+
+    while index < parsed.len() {
+        let (word, original) = parsed[index];
+        if !positional && word == "--" {
+            positional = true;
+        } else if !positional && word.starts_with('-') {
+            // Avoid GNU-vs-BSD ambiguity by refusing flags after the pattern.
+            if pattern.is_some() {
+                return None;
+            }
+            if word.starts_with("--") {
+                if let Some((flag, val)) = word.split_once('=') {
+                    let (key, emitted) = match flag {
+                        "--context" => ("C", "-C"),
+                        "--after-context" => ("A", "-A"),
+                        "--before-context" => ("B", "-B"),
+                        _ => return None,
+                    };
+                    if !seen.insert(key) {
+                        return None;
+                    }
+                    context = true;
+                    flags.extend([emitted, context_count(val)?]);
+                } else {
+                    match word {
+                        "--recursive" | "--dereference-recursive" => {
+                            if !seen.insert("r") {
+                                return None;
+                            }
+                            recursive = true;
+                        }
+                        "--line-number" => {
+                            if !seen.insert("n") {
+                                return None;
+                            }
+                            flags.push("-n");
+                        }
+                        "--ignore-case" => {
+                            if !seen.insert("i") {
+                                return None;
+                            }
+                            flags.push("-i");
+                        }
+                        "--fixed-strings" => {
+                            if !seen.insert("F") {
+                                return None;
+                            }
+                            fixed = true;
+                            flags.push("-F");
+                        }
+                        "--extended-regexp" => {
+                            if !seen.insert("E") {
+                                return None;
+                            }
+                            extended = true;
+                        }
+                        "--files-with-matches" => {
+                            if !seen.insert("l") {
+                                return None;
+                            }
+                            files = true;
+                            flags.push("--files");
+                        }
+                        "--count" => {
+                            if !seen.insert("c") {
+                                return None;
+                            }
+                            count = true;
+                            flags.push("--count");
+                        }
+                        "--context" | "--after-context" | "--before-context" => {
+                            let (key, emitted) = match word {
+                                "--context" => ("C", "-C"),
+                                "--after-context" => ("A", "-A"),
+                                "--before-context" => ("B", "-B"),
+                                _ => unreachable!(),
+                            };
+                            if !seen.insert(key) {
+                                return None;
+                            }
+                            index += 1;
+                            let (value, _) = *parsed.get(index)?;
+                            context = true;
+                            flags.extend([emitted, context_count(value)?]);
+                        }
+                        _ => return None,
+                    }
+                }
+            } else if word.len() > 1 {
+                let short = &word[1..];
+                for (offset, ch) in short.char_indices() {
+                    match ch {
+                        'r' | 'R' => {
+                            if !seen.insert("r") {
+                                return None;
+                            }
+                            recursive = true;
+                        }
+                        'n' => {
+                            if !seen.insert("n") {
+                                return None;
+                            }
+                            flags.push("-n");
+                        }
+                        'i' => {
+                            if !seen.insert("i") {
+                                return None;
+                            }
+                            flags.push("-i");
+                        }
+                        'F' => {
+                            if !seen.insert("F") {
+                                return None;
+                            }
+                            fixed = true;
+                            flags.push("-F");
+                        }
+                        'E' => {
+                            if !seen.insert("E") {
+                                return None;
+                            }
+                            extended = true;
+                        }
+                        'l' => {
+                            if !seen.insert("l") {
+                                return None;
+                            }
+                            files = true;
+                            flags.push("--files");
+                        }
+                        'c' => {
+                            if !seen.insert("c") {
+                                return None;
+                            }
+                            count = true;
+                            flags.push("--count");
+                        }
+                        'C' | 'A' | 'B' => {
+                            let (key, emitted) = match ch {
+                                'C' => ("C", "-C"),
+                                'A' => ("A", "-A"),
+                                'B' => ("B", "-B"),
+                                _ => unreachable!(),
+                            };
+                            if !seen.insert(key) {
+                                return None;
+                            }
+                            context = true;
+                            let rest = &short[offset + ch.len_utf8()..];
+                            let count_val = if rest.is_empty() {
+                                index += 1;
+                                let (value, _) = *parsed.get(index)?;
+                                context_count(value)?
+                            } else {
+                                context_count(rest)?
+                            };
+                            flags.extend([emitted, count_val]);
+                            break;
+                        }
+                        _ => return None,
+                    }
+                }
+            } else {
+                // Bare `-` before pattern is invalid/stdin.
+                return None;
+            }
+        } else if pattern.is_none() {
+            pattern = Some((word, original));
+        } else {
+            if word == "-" || word.contains(['*', '?', '[', ']']) {
+                return None;
+            }
+            paths.push((word, original));
+        }
+        index += 1;
+    }
+
+    if (fixed && extended) || (files && count) || (context && (files || count)) {
+        return None;
+    }
+    let (pat_value, pat_original) = pattern?;
+    if extended {
+        if has_ere_backref(pat_value) {
+            return None;
+        }
+    } else if !fixed {
+        // Default `grep` uses POSIX BRE; only patterns free of BRE metacharacters have
+        // identical fixed-string semantics in `bykit find -F`.
+        if pat_value
+            .bytes()
+            .any(|b| matches!(b, b'.' | b'*' | b'[' | b']' | b'^' | b'$' | b'\\'))
+        {
+            return None;
+        }
+        flags.push("-F");
+    }
+    if !recursive {
+        // Without `-r`/`-R`, omitted paths read stdin and directories fail; verify every
+        // target is a plain text file inside `cwd`.
+        if paths.is_empty() || !paths.iter().all(|&(path, _)| plain_text(cwd, path)) {
+            return None;
+        }
+    }
+
+    let mut args = vec!["bykit find"];
+    args.extend(flags);
+    args.extend(["-e", pat_original, "--"]);
+    args.extend(paths.into_iter().map(|(_, original)| original));
+    Some(args.join(" "))
+}
+
+fn forbidden_test_flag(word: &str) -> bool {
+    let flag = word.split_once('=').map_or(word, |(name, _)| name);
+    matches!(
+        flag,
+        "--watch" | "-w" | "--ui" | "--debug" | "--headed" | "--inspect" | "--inspect-brk"
+    )
+}
+
 /// A one-shot test run: a known runner, optionally through `npx`, `pnpm exec`, `yarn` or
-/// `python -m`, followed only by test paths or name filters. Flags stay unrewritten because
-/// some (`--watch`, `--ui`, `--debug`, `--headed`) wait for a person.
+/// `python -m`, followed by test paths, name filters or allowlisted one-shot flags.
+/// Interactive or unknown flags stay unrewritten because some (`--watch`, `-w`, `--ui`,
+/// `--debug`, `--headed`, `--inspect`, `--inspect-brk`) wait for a person.
 fn test_run(words: &[&str]) -> bool {
-    let runner = match words {
-        ["npm" | "pnpm" | "yarn", "test", rest @ ..] => rest,
-        ["cargo", "test", rest @ ..] => rest,
+    let (is_cargo, runner) = match words {
+        ["npm" | "pnpm" | "yarn", "test", rest @ ..] => (false, rest),
+        ["pnpm", "--filter", pkg, "test", rest @ ..]
+            if !pkg.is_empty() && !pkg.starts_with('-') =>
+        {
+            (false, rest)
+        }
+        ["pnpm", filter, "test", rest @ ..]
+            if filter
+                .strip_prefix("--filter=")
+                .is_some_and(|pkg| !pkg.is_empty() && !pkg.starts_with('-')) =>
+        {
+            (false, rest)
+        }
+        ["cargo", "test", rest @ ..] => (true, rest),
         ["npx" | "yarn", "vitest", "run", rest @ ..]
         | ["pnpm", "exec", "vitest", "run", rest @ ..]
-        | ["vitest", "run", rest @ ..] => rest,
+        | ["vitest", "run", rest @ ..] => (false, rest),
+        ["npx" | "yarn", "vp", "test", "run", rest @ ..]
+        | ["pnpm", "exec", "vp", "test", "run", rest @ ..]
+        | ["vp", "test", "run", rest @ ..] => (false, rest),
         ["npx" | "yarn", "playwright", "test", rest @ ..]
         | ["pnpm", "exec", "playwright", "test", rest @ ..]
-        | ["playwright", "test", rest @ ..] => rest,
-        ["python" | "python3" | "py", "-m", "pytest", rest @ ..] | ["pytest", rest @ ..] => rest,
+        | ["playwright", "test", rest @ ..] => (false, rest),
+        ["python" | "python3" | "py", "-m", "pytest", rest @ ..] | ["pytest", rest @ ..] => {
+            (false, rest)
+        }
         _ => return false,
     };
-    runner.iter().all(|word| !word.starts_with('-'))
+
+    let mut index = 0;
+    let mut after_double_dash = false;
+    while index < runner.len() {
+        let word = runner[index];
+        if word == "--" {
+            if after_double_dash {
+                return false;
+            }
+            after_double_dash = true;
+            index += 1;
+            continue;
+        }
+        if !word.starts_with('-') {
+            index += 1;
+            continue;
+        }
+        if forbidden_test_flag(word) {
+            return false;
+        }
+        if let Some((flag, value)) = word.split_once('=') {
+            if matches!(
+                flag,
+                "--config" | "--testNamePattern" | "--filter" | "--reporter"
+            ) && !value.is_empty()
+                && !value.starts_with('-')
+            {
+                index += 1;
+                continue;
+            }
+            return false;
+        }
+        match word {
+            "--config" | "-c" | "-t" | "--testNamePattern" | "--filter" | "--reporter" | "-k" => {
+                let Some(value) = runner.get(index + 1) else {
+                    return false;
+                };
+                if value.is_empty() || value.starts_with('-') {
+                    return false;
+                }
+                index += 2;
+            }
+            "--run" | "--no-color" => {
+                index += 1;
+            }
+            "--nocapture" if is_cargo && after_double_dash => {
+                index += 1;
+            }
+            flag if flag.len() >= 2
+                && flag.len() <= 4
+                && !flag.starts_with("--")
+                && flag[1..].bytes().all(|b| matches!(b, b'q' | b'v' | b'x')) =>
+            {
+                index += 1;
+            }
+            _ => return false,
+        }
+    }
+    true
+}
+
+fn parse_cd_prefix(command: &str, powershell: bool) -> Option<(&str, &str, &str)> {
+    let trimmed = command.trim_start_matches([' ', '\t']);
+    let after_cd = trimmed.strip_prefix("cd")?;
+    if !after_cd.starts_with([' ', '\t']) {
+        return None;
+    }
+    let after_space = after_cd.trim_start_matches([' ', '\t']);
+    let first = *after_space.as_bytes().first()?;
+    let smart = |c: char| matches!(c, '\u{2018}'..='\u{201E}');
+    let unquoted_allow = |byte: u8| {
+        byte.is_ascii_alphanumeric() || b"_./:-".contains(&byte) || (powershell && byte == b'\\')
+    };
+    let (literal, consumed) = if matches!(first, b'\'' | b'"') {
+        let end = after_space[1..].find(char::from(first))? + 1;
+        let literal = &after_space[1..end];
+        if literal.is_empty() {
+            return None;
+        }
+        let unsafe_char = |c: char| {
+            c.is_control()
+                || smart(c)
+                || matches!(
+                    c,
+                    '*' | '?' | '[' | ']' | '~' | ';' | '|' | '&' | '>' | '<' | '$' | '`'
+                )
+                || (first == b'"' && c == '\\')
+        };
+        if literal.chars().any(unsafe_char) {
+            return None;
+        }
+        (literal, end + 1)
+    } else {
+        let end = after_space
+            .find([' ', '\t', '&', ';', '|', '>', '<', '\n', '\r'])
+            .unwrap_or(after_space.len());
+        let literal = &after_space[..end];
+        if literal.is_empty() || !literal.bytes().all(unquoted_allow) {
+            return None;
+        }
+        (literal, end)
+    };
+    let (original, after_dir) = after_space.split_at(consumed);
+    let after_dir = after_dir.trim_start_matches([' ', '\t']);
+    let rest = after_dir.strip_prefix("&&")?;
+    if rest.starts_with('&') {
+        return None;
+    }
+    let rest = rest.trim_start_matches([' ', '\t']);
+    if rest.is_empty() {
+        return None;
+    }
+    Some((literal, original, rest))
+}
+
+fn msys_drive_path(dir: &str) -> Option<PathBuf> {
+    let bytes = dir.as_bytes();
+    if bytes.len() >= 2 && bytes[0] == b'/' && bytes[1].is_ascii_alphabetic() {
+        if bytes.len() == 2 {
+            return Some(PathBuf::from(format!("{}:/", bytes[1] as char)));
+        }
+        if bytes[2] == b'/' {
+            return Some(PathBuf::from(format!("{}:{}", bytes[1] as char, &dir[2..])));
+        }
+    }
+    None
+}
+
+fn resolve_cd_dir(cwd: &Path, dir: &str, powershell: bool) -> Option<PathBuf> {
+    if dir.is_empty() || dir.starts_with('-') {
+        return None;
+    }
+    let msys = if cfg!(windows) && !powershell {
+        msys_drive_path(dir)
+    } else {
+        None
+    };
+    let path = msys.as_deref().unwrap_or_else(|| Path::new(dir));
+    if path.as_os_str().is_empty() || (path.has_root() && !path.is_absolute()) {
+        return None;
+    }
+    if !path.is_absolute() && matches!(path.components().next(), Some(Component::Prefix(_))) {
+        return None;
+    }
+    if path.components().any(|c| matches!(c, Component::ParentDir)) {
+        return None;
+    }
+    let raw = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        cwd.join(path)
+    };
+    // Rebuild from components so trailing slashes and `.` segments cannot mask a symlink.
+    let candidate: PathBuf = raw.components().collect();
+    let canon_cwd = cwd.canonicalize().ok()?;
+    let canon_target = candidate.canonicalize().ok()?;
+    if !canon_target.starts_with(&canon_cwd) {
+        return None;
+    }
+    // Walk upward to `cwd`, rejecting any symlink inside `cwd`.
+    let mut cursor = candidate.as_path();
+    loop {
+        if cursor == cwd {
+            if !fs::metadata(cursor).ok()?.is_dir() {
+                return None;
+            }
+            break;
+        }
+        let meta = fs::symlink_metadata(cursor).ok()?;
+        if meta.is_symlink() || !meta.is_dir() {
+            return None;
+        }
+        if cursor.canonicalize().ok()? == canon_cwd {
+            break;
+        }
+        cursor = cursor.parent()?;
+    }
+    Some(canon_target)
 }
 
 fn rewrite(command: &str, cwd: &Path, powershell: bool, timeout: Option<u64>) -> Option<String> {
+    if let Some((dir_literal, dir_original, rest)) = parse_cd_prefix(command, powershell) {
+        let target_cwd = resolve_cd_dir(cwd, dir_literal, powershell)?;
+        let rewritten = rewrite_single(rest, &target_cwd, powershell, timeout)?;
+        return Some(format!("cd {dir_original} && {rewritten}"));
+    }
+    rewrite_single(command, cwd, powershell, timeout)
+}
+
+fn rewrite_single(
+    command: &str,
+    cwd: &Path,
+    powershell: bool,
+    timeout: Option<u64>,
+) -> Option<String> {
     let cmdlet = powershell
         && command
             .split_ascii_whitespace()
@@ -910,6 +1382,7 @@ fn rewrite(command: &str, cwd: &Path, powershell: bool, timeout: Option<u64>) ->
             })
         }
         ["rg", ..] => rewrite_rg(&parsed),
+        ["grep", ..] => rewrite_grep(&parsed, cwd),
         ["cat", path] if file(path) => Some(format!("bykit read -- {}", parsed[1].1)),
         ["head", "-n", count, _] => range(3, 1, positive(count)?),
         ["sed", "-n", address, _] => {
@@ -931,22 +1404,6 @@ fn rewrite(command: &str, cwd: &Path, powershell: bool, timeout: Option<u64>) ->
                 && flag.eq_ignore_ascii_case("-TotalCount") =>
         {
             range(1, 1, positive(count)?)
-        }
-        ["grep", "-F", pattern, path] if !pattern.starts_with('-') && file(path) => Some(format!(
-            "bykit find -F -e {} -- {}",
-            parsed[2].1, parsed[3].1
-        )),
-        ["grep", pattern, path]
-            if !pattern.starts_with('-')
-                && pattern
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
-                && file(path) =>
-        {
-            Some(format!(
-                "bykit find -F -e {} -- {}",
-                parsed[1].1, parsed[2].1
-            ))
         }
         _ => None,
     }

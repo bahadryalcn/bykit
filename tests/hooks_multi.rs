@@ -109,6 +109,8 @@ fn shell_first_search_and_test_rewrites_are_conservative() {
         "python -m pytest tests/test_a.py",
         "pytest 'tests/test_a.py::test_one'",
         "cargo test parser",
+        "cargo test -- --nocapture",
+        "pnpm exec vp test run --config host/vitest.config.ts",
     ] {
         let response: Value = serde_json::from_str(&rewrite(command)).unwrap();
         assert_eq!(
@@ -187,7 +189,7 @@ fn shell_first_search_and_test_rewrites_are_conservative() {
         "npx playwright test --ui",
         "npx playwright test --debug",
         "pytest --pdb",
-        "cargo test -- --nocapture",
+        "cargo test -- --ignored",
         "python -m pip install pytest",
         // PowerShell ends strings at typographic quotes too.
         "rg 'a\u{2019}; echo x; \u{2018}' src",
@@ -836,5 +838,441 @@ fn all_agents_prints_no_size_line() {
         let json: Value = serde_json::from_str(&json).unwrap();
         assert_eq!(json["page"], 1, "{action}: {json}");
         assert_eq!(json["output"].as_str().unwrap().lines().count(), 6);
+    }
+}
+
+#[test]
+fn cd_prefix_rewrites_safe_literal_dirs_and_rejects_escapes_and_compounds() {
+    let project = Project::new();
+    let lines: String = (1..=45).map(|n| format!("line {n}\n")).collect();
+    project.write("file.ts", &lines);
+    project.write("sub/inner.ts", "alpha\nbeta\ngamma\n");
+    project.write("sub dir/spaced.ts", "hello\nworld\n");
+    project.write("src/app.rs", "fn main() {}\n");
+
+    let outside = tempdir().unwrap();
+    fs::write(outside.path().join("secret.txt"), "top secret\n").unwrap();
+
+    let claude = |command: &str, timeout: u64| {
+        handle(
+            &project,
+            "claude",
+            json!({
+                "hook_event_name": "PreToolUse",
+                "cwd": project.path(),
+                "tool_name": "Bash",
+                "tool_input": {"command": command, "timeout": timeout}
+            }),
+        )
+    };
+    let rewritten = |command: &str, timeout: u64| -> String {
+        let out = claude(command, timeout);
+        assert!(!out.is_empty(), "expected rewrite for: {command}");
+        let reply: Value = serde_json::from_str(&out).unwrap();
+        reply["hookSpecificOutput"]["updatedInput"]["command"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+
+    let fwd_root = project.path().to_string_lossy().replace('\\', "/");
+    let fwd_sub = project
+        .path()
+        .join("sub")
+        .to_string_lossy()
+        .replace('\\', "/");
+    let fwd_outside = outside.path().to_string_lossy().replace('\\', "/");
+
+    for (command, expected, timeout) in [
+        ("cd . && pnpm test", "cd . && bykit run -- pnpm test", 5_000),
+        (
+            "cd sub && cat inner.ts",
+            "cd sub && bykit read -- inner.ts",
+            5_000,
+        ),
+        (
+            "cd sub && sed -n 1,2p inner.ts",
+            "cd sub && bykit read --all --lines 1:2 -- inner.ts",
+            5_000,
+        ),
+        (
+            "cd 'sub dir' && cat spaced.ts",
+            "cd 'sub dir' && bykit read -- spaced.ts",
+            5_000,
+        ),
+        (
+            "cd \"sub dir\" && grep -rn \"hello\" .",
+            "cd \"sub dir\" && bykit find -n -F -e \"hello\" -- .",
+            5_000,
+        ),
+        (
+            &format!("cd {fwd_root} && sed -n 10,40p file.ts"),
+            &format!("cd {fwd_root} && bykit read --all --lines 10:40 -- file.ts"),
+            5_000,
+        ),
+        (
+            &format!("cd {fwd_sub} && grep -rn \"alpha\" ."),
+            &format!("cd {fwd_sub} && bykit find -n -F -e \"alpha\" -- ."),
+            5_000,
+        ),
+        (
+            &format!("cd {fwd_root} && pnpm test"),
+            &format!("cd {fwd_root} && bykit run --timeout 601 -- pnpm test"),
+            600_001,
+        ),
+    ] {
+        assert_eq!(rewritten(command, timeout), expected, "{command}");
+    }
+
+    // Verify MSYS2 Git Bash `/c/...` drive syntax for Claude and backslash path for Codex on Windows.
+    #[cfg(windows)]
+    {
+        let bytes = fwd_root.as_bytes();
+        if bytes.len() >= 3
+            && bytes[0].is_ascii_alphabetic()
+            && bytes[1] == b':'
+            && bytes[2] == b'/'
+        {
+            let drive = (bytes[0] as char).to_ascii_lowercase();
+            let msys_root = format!("/{drive}{}", &fwd_root[2..]);
+            assert_eq!(
+                rewritten(&format!("cd {msys_root} && grep -rn \"main\" src/"), 5_000),
+                format!("cd {msys_root} && bykit find -n -F -e \"main\" -- src/")
+            );
+        }
+        let win_root = project.path().to_string_lossy().into_owned();
+        let codex_out = handle(
+            &project,
+            "codex",
+            json!({
+                "hook_event_name": "PreToolUse",
+                "cwd": project.path(),
+                "tool_name": "Bash",
+                "tool_input": {"command": format!("cd {win_root} && pnpm test")}
+            }),
+        );
+        let reply: Value = serde_json::from_str(&codex_out).unwrap();
+        assert_eq!(
+            reply["hookSpecificOutput"]["updatedInput"]["command"],
+            format!("cd {win_root} && bykit run -- pnpm test")
+        );
+    }
+
+    // Also works through OpenCode and Gemini handlers.
+    let opencode_out = handle(
+        &project,
+        "opencode",
+        json!({"tool": "bash", "cwd": project.path(), "command": "cd sub && pnpm test"}),
+    );
+    assert_eq!(
+        serde_json::from_str::<Value>(&opencode_out).unwrap(),
+        json!({"command": "cd sub && bykit run -- pnpm test"})
+    );
+
+    // Unsafe `cd`, escapes, compound commands, pipes, redirections, and bad inner targets must stay untouched.
+    let mut blocked = vec![
+        format!("cd {fwd_outside} && pnpm test"),
+        format!("cd {fwd_outside} && cat secret.txt"),
+        "cd .. && pnpm test".into(),
+        "cd sub/.. && pnpm test".into(),
+        "cd missing && pnpm test".into(),
+        "cd file.ts && pnpm test".into(),
+        "cd sub && cat file.ts".into(),
+        "cd - && pnpm test".into(),
+        "cd ~ && pnpm test".into(),
+        "cd $DIR && pnpm test".into(),
+        "cd \"$DIR\" && pnpm test".into(),
+        "cd $(pwd) && pnpm test".into(),
+        "cd `pwd` && pnpm test".into(),
+        "cd sub* && pnpm test".into(),
+        "cd 'sub*' && pnpm test".into(),
+        "cd 'sub; echo hi' && pnpm test".into(),
+        "cd sub && pnpm test && echo ok".into(),
+        "cd sub && cd . && pnpm test".into(),
+        "cd sub && pnpm test; echo ok".into(),
+        "cd sub; pnpm test".into(),
+        "cd sub && pnpm test | head".into(),
+        "cd sub && pnpm test > out.log".into(),
+        "cd sub || pnpm test".into(),
+        "cd sub & pnpm test".into(),
+        "cd sub &&& pnpm test".into(),
+        "cd sub\n&& pnpm test".into(),
+        "cd sub && pnpm test --watch".into(),
+        "cd sub && echo hi".into(),
+    ];
+
+    // Symlink / junction escape and link-inside-cwd checks.
+    #[cfg(unix)]
+    let make_dir_link =
+        |target: &Path, link: &Path| std::os::unix::fs::symlink(target, link).is_ok();
+    #[cfg(windows)]
+    let make_dir_link = |target: &Path, link: &Path| {
+        std::os::windows::fs::symlink_dir(target, link).is_ok()
+            || std::process::Command::new("cmd")
+                .args(["/C", "mklink", "/J"])
+                .arg(link)
+                .arg(target)
+                .output()
+                .is_ok_and(|out| out.status.success())
+    };
+
+    let sym_out = project.path().join("sym_out");
+    assert!(make_dir_link(outside.path(), &sym_out));
+    blocked.push("cd sym_out && pnpm test".into());
+    blocked.push("cd sym_out && cat secret.txt".into());
+
+    let sym_in = project.path().join("sym_in");
+    assert!(make_dir_link(&project.path().join("sub"), &sym_in));
+    blocked.push("cd sym_in && cat inner.ts".into());
+    blocked.push("cd sym_in/ && cat inner.ts".into());
+
+    let sym_self = project.path().join("sym_self");
+    assert!(make_dir_link(project.path(), &sym_self));
+    blocked.push("cd sym_self && pnpm test".into());
+
+    for command in blocked {
+        assert_eq!(claude(&command, 5_000), "", "should not rewrite: {command}");
+    }
+}
+
+#[test]
+fn grep_rewrites_safe_flags_and_rejects_unsafe_forms() {
+    let project = Project::new();
+    project.write("sample.txt", "hello world\nfoo bar\n");
+    project.write("binary.dat", "needle\0");
+    project.write("bom.txt", "\u{feff}needle");
+    project.write("src/lib.rs", "pub fn foo() {}\n");
+
+    let run = |command: &str| {
+        handle(
+            &project,
+            "claude",
+            json!({
+                "hook_event_name": "PreToolUse",
+                "cwd": project.path(),
+                "tool_name": "Bash",
+                "tool_input": {"command": command}
+            }),
+        )
+    };
+
+    for (command, expected) in [
+        (
+            "grep -rn \"foo\" src/",
+            "bykit find -n -F -e \"foo\" -- src/",
+        ),
+        (
+            "grep -Rn \"foo\" src/",
+            "bykit find -n -F -e \"foo\" -- src/",
+        ),
+        (
+            "grep -rni \"foo\" src/",
+            "bykit find -n -i -F -e \"foo\" -- src/",
+        ),
+        (
+            "grep -rnE \"foo|bar\" src/",
+            "bykit find -n -e \"foo|bar\" -- src/",
+        ),
+        (
+            "grep -rnF \"a.b\" src/",
+            "bykit find -n -F -e \"a.b\" -- src/",
+        ),
+        (
+            "grep -rl \"foo\" src/",
+            "bykit find --files -F -e \"foo\" -- src/",
+        ),
+        (
+            "grep -rc \"foo\" src/",
+            "bykit find --count -F -e \"foo\" -- src/",
+        ),
+        (
+            "grep -r -n -i \"foo\" src tests",
+            "bykit find -n -i -F -e \"foo\" -- src tests",
+        ),
+        (
+            "grep -rn -C 3 \"foo\" src/",
+            "bykit find -n -C 3 -F -e \"foo\" -- src/",
+        ),
+        (
+            "grep -rnC3 \"foo\" src/",
+            "bykit find -n -C 3 -F -e \"foo\" -- src/",
+        ),
+        (
+            "grep -rn -A 2 -B 1 -E 'foo|bar' src",
+            "bykit find -n -A 2 -B 1 -e 'foo|bar' -- src",
+        ),
+        (
+            "grep -r --context=0 \"foo\" src",
+            "bykit find -C 0 -F -e \"foo\" -- src",
+        ),
+        (
+            "grep -r --context 20 \"foo\" src",
+            "bykit find -C 20 -F -e \"foo\" -- src",
+        ),
+        (
+            "grep -rn -- -pattern src",
+            "bykit find -n -F -e -pattern -- src",
+        ),
+        ("grep -rn \"foo\"", "bykit find -n -F -e \"foo\" --"),
+        (
+            "grep -n -i hello sample.txt",
+            "bykit find -n -i -F -e hello -- sample.txt",
+        ),
+        (
+            "grep -E 'foo|bar' sample.txt",
+            "bykit find -e 'foo|bar' -- sample.txt",
+        ),
+        (
+            "grep -l hello sample.txt",
+            "bykit find --files -F -e hello -- sample.txt",
+        ),
+        (
+            "grep -c hello sample.txt",
+            "bykit find --count -F -e hello -- sample.txt",
+        ),
+        (
+            "grep -C 2 hello sample.txt",
+            "bykit find -C 2 -F -e hello -- sample.txt",
+        ),
+    ] {
+        let out = run(command);
+        assert!(!out.is_empty(), "expected rewrite for: {command}");
+        let reply: Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(
+            reply["hookSpecificOutput"]["updatedInput"]["command"], expected,
+            "{command}"
+        );
+    }
+
+    for command in [
+        // Unsupported flags
+        "grep -rn -v foo src",
+        "grep -rnw foo src",
+        "grep -rno foo src",
+        "grep -rnP foo src",
+        "grep -rnq foo src",
+        "grep -rn -m 5 foo src",
+        "grep -rn -e a -e b src",
+        // Conflicts and duplicates
+        "grep -rnFE foo src",
+        "grep -rlc foo src",
+        "grep -rl -C 2 foo src",
+        "grep -rc -A 1 foo src",
+        "grep -r -R foo src",
+        "grep -i --ignore-case -r foo src",
+        // Invalid/out-of-range context
+        "grep -rn -C 21 foo src",
+        "grep -rnC21 foo src",
+        "grep -rn -C -1 foo src",
+        "grep -rn -C",
+        // Stdin or omitted path without -r
+        "grep -n foo",
+        "grep -E foo",
+        "grep -rn foo -",
+        "grep -rn -",
+        // Globs, pipes, redirections, compounds
+        "grep -rn foo 'src/*.rs'",
+        "grep -rn foo src | head",
+        "grep -rn foo src; echo ok",
+        "grep -rn foo src > out",
+        // BRE metacharacters without -F or -E
+        "grep -rn \"a.b\" src/",
+        "grep -rn \"^foo\" src/",
+        "grep -rn \"foo*\" src/",
+        // ERE backreference unsupported in Rust regex
+        "grep -rnE '(foo)\\1' src/",
+        // Non-recursive directory, binary, BOM, missing
+        "grep -n foo src",
+        "grep -n -F needle binary.dat",
+        "grep -n needle bom.txt",
+        "grep -n foo missing.txt",
+        // Flags after pattern
+        "grep -r foo src -i",
+        // Variables / subshells
+        "grep -rn \"$PAT\" src",
+        "grep -rn $(pat) src",
+    ] {
+        assert_eq!(run(command), "", "should not rewrite: {command}");
+    }
+}
+
+#[test]
+fn test_run_allows_safe_oneshot_flags_and_rejects_interactive_or_unknown() {
+    let project = Project::new();
+    let run = |command: &str| {
+        handle(
+            &project,
+            "claude",
+            json!({
+                "hook_event_name": "PreToolUse",
+                "cwd": project.path(),
+                "tool_name": "Bash",
+                "tool_input": {"command": command}
+            }),
+        )
+    };
+
+    for command in [
+        "pnpm exec vp test run",
+        "pnpm exec vp test run --config host/vitest.config.ts",
+        "pnpm exec vp test run --config=host/vitest.config.ts -t \"renders header\"",
+        "vitest run -c vitest.config.ts --testNamePattern \"login\" --reporter verbose --run --no-color",
+        "pnpm test --filter web",
+        "pnpm --filter web test",
+        "pnpm --filter=web test --run",
+        "npm test -- --run --no-color",
+        "npx playwright test --config playwright.config.ts --reporter=list --no-color",
+        "cargo test -- --nocapture",
+        "cargo test parser -- --nocapture",
+        "pytest -q -v -x -k \"test_auth\" tests/test_auth.py",
+        "pytest -qx -k auth tests/test_auth.py",
+        "python -m pytest -v -k \"login\" tests/",
+    ] {
+        let out = run(command);
+        assert!(!out.is_empty(), "expected rewrite for: {command}");
+        let reply: Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(
+            reply["hookSpecificOutput"]["updatedInput"]["command"],
+            format!("bykit run -- {command}"),
+            "{command}"
+        );
+    }
+
+    for command in [
+        // Interactive / waiting flags
+        "vitest run --watch",
+        "vitest run -w",
+        "vitest run --watch=true",
+        "pnpm exec vp test run --watch",
+        "pnpm exec vp test run -w",
+        "pnpm exec vp test",
+        "playwright test --ui",
+        "playwright test --debug",
+        "playwright test --headed",
+        "vitest run --inspect",
+        "vitest run --inspect-brk",
+        "vitest run --inspect-brk=9229",
+        "npm test -- --watch",
+        "npm test -- -w",
+        "pnpm --filter web test --watch",
+        // Unknown / unsafe flags
+        "vitest run --coverage",
+        "vitest run -u",
+        "vitest run --unknown",
+        "cargo test -- --ignored",
+        "cargo test --nocapture",
+        "vitest run -- --nocapture",
+        "pytest --pdb",
+        "pytest --help",
+        "pytest -qw",
+        "pnpm exec vp test run --config",
+        "vitest run -t --run",
+        // Pipes, compounds, env assignments
+        "pnpm exec vp test run | head",
+        "pnpm exec vp test run; echo ok",
+        "pnpm exec vp test run > out.log",
+        "CI=1 pnpm exec vp test run",
+    ] {
+        assert_eq!(run(command), "", "should not rewrite: {command}");
     }
 }
