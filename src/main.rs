@@ -236,7 +236,11 @@ enum Command {
         file: Option<PathBuf>,
     },
     /// Serve read-only Bykit tools over MCP stdio
-    Mcp,
+    Mcp {
+        /// Working directory for the MCP server (default: current directory)
+        #[arg(long, value_name = "PATH")]
+        cwd: Option<PathBuf>,
+    },
     /// Check the installation and active governance policy
     Doctor,
     /// Print the machine-readable capability manifest
@@ -998,7 +1002,7 @@ impl Command {
             Self::Env { .. } => "env",
             Self::Sql { .. } => "sql",
             Self::Shot(..) => "shot",
-            Self::Mcp => "mcp",
+            Self::Mcp { .. } => "mcp",
             Self::Doctor => "doctor",
             Self::Capabilities => "capabilities",
         }
@@ -1108,7 +1112,7 @@ fn run(
     }
     match &cli.command {
         Command::Batch { .. } => unreachable!("batch writes its own result format"),
-        Command::Mcp => unreachable!("MCP is handled before CLI rendering"),
+        Command::Mcp { .. } => unreachable!("MCP is handled before CLI rendering"),
         Command::Doctor | Command::Capabilities => unreachable!("standalone report"),
         Command::Diff(DiffArgs {
             paths,
@@ -1866,7 +1870,13 @@ fn execute(cli: &Cli, start: Instant, invocation: &mut governance::Invocation) -
         );
         return outcome.code;
     }
-    if matches!(cli.command, Command::Mcp) {
+    if let Command::Mcp { cwd } = &cli.command {
+        if let Some(dir) = cwd {
+            if let Err(error) = mcp::bind_cwd(dir) {
+                eprintln!("bykit mcp: {}", error.message);
+                return error.code;
+            }
+        }
         let loaded = config::load().ok();
         let budget = cli
             .budget

@@ -10,8 +10,26 @@ use std::{
 
 const PROTOCOL_VERSIONS: &[&str] = &["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
 
+const INSTRUCTIONS: &str = "Use bykit_batch to run multiple reads, searches, symbol, or JSON queries in parallel (cached) in one turn. For single structural queries, prefer bykit_symbol, bykit_json, bykit_sql, bykit_diff, bykit_find, or bykit_read.";
+
 /// Most requests one `bykit_batch` call runs.
 const MAX_BATCH: usize = 32;
+
+/// Validates `dir` as an existing directory and binds the process working directory to it.
+pub fn bind_cwd(dir: &Path) -> crate::Result<()> {
+    let meta = std::fs::metadata(dir).map_err(|error| {
+        if error.kind() == io::ErrorKind::NotFound {
+            input(format!("--cwd {}: directory not found", dir.display()))
+        } else {
+            input(format!("--cwd {}: {error}", dir.display()))
+        }
+    })?;
+    if !meta.is_dir() {
+        return Err(input(format!("--cwd {}: not a directory", dir.display())));
+    }
+    std::env::set_current_dir(dir)
+        .map_err(|error| input(format!("--cwd {}: {error}", dir.display())))
+}
 
 /// Serves until stdin closes. `stats` is the config's stats setting: each `tools/call` logs
 /// one record named `mcp.<tool>`. The server keeps unchanged files in memory between calls
@@ -74,7 +92,8 @@ fn handle(line: &[u8], budget: usize, stats: bool) -> Option<Value> {
             json!({
                 "protocolVersion": version,
                 "capabilities": {"tools": {}},
-                "serverInfo": {"name": "bykit", "version": env!("CARGO_PKG_VERSION")}
+                "serverInfo": {"name": "bykit", "version": env!("CARGO_PKG_VERSION")},
+                "instructions": INSTRUCTIONS
             })
         }
         "ping" => json!({}),
@@ -514,6 +533,10 @@ mod tests {
             let message = json!({"jsonrpc":"2.0", "id":1, "method":"initialize", "params":{"protocolVersion":requested}});
             let response = handle(message.to_string().as_bytes(), 4000, false).unwrap();
             assert_eq!(response["result"]["protocolVersion"], expected);
+            let instructions = response["result"]["instructions"].as_str().unwrap();
+            assert!(!instructions.is_empty());
+            assert!(instructions.chars().count() <= 280);
+            assert!(instructions.contains("bykit_batch"));
         }
     }
 

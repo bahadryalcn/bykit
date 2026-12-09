@@ -1276,3 +1276,233 @@ fn test_run_allows_safe_oneshot_flags_and_rejects_interactive_or_unknown() {
         assert_eq!(run(command), "", "should not rewrite: {command}");
     }
 }
+
+#[test]
+fn test_truncation_pipes_rewrite_to_bykit_run_and_reject_other_pipes() {
+    let project = Project::new();
+    project.write("sub/inner.ts", "export const x = 1;\n");
+
+    let claude = |command: &str, timeout: u64| {
+        handle(
+            &project,
+            "claude",
+            json!({
+                "hook_event_name": "PreToolUse",
+                "cwd": project.path(),
+                "tool_name": "Bash",
+                "tool_input": {"command": command, "timeout": timeout}
+            }),
+        )
+    };
+
+    for (command, expected, timeout) in [
+        (
+            "cargo test 2>&1 | tail -n 50",
+            "bykit run -- cargo test",
+            5_000,
+        ),
+        (
+            "cargo test 2>&1 | head -n 30",
+            "bykit run -- cargo test",
+            5_000,
+        ),
+        ("cargo test | tail -n 20", "bykit run -- cargo test", 5_000),
+        ("cargo test | head -n 40", "bykit run -- cargo test", 5_000),
+        (
+            "cargo test 2>&1 | tail -50",
+            "bykit run -- cargo test",
+            5_000,
+        ),
+        ("cargo test | head -20", "bykit run -- cargo test", 5_000),
+        (
+            "cargo test 2>&1 | tail -n50",
+            "bykit run -- cargo test",
+            5_000,
+        ),
+        (
+            "pnpm test 2>&1 | tail -n 30",
+            "bykit run -- pnpm test",
+            5_000,
+        ),
+        (
+            "pytest -q tests/test_a.py 2>&1 | tail -n 25",
+            "bykit run -- pytest -q tests/test_a.py",
+            5_000,
+        ),
+        (
+            "pytest -k \"a|b\" 2>&1 | tail -n 20",
+            "bykit run -- pytest -k \"a|b\"",
+            5_000,
+        ),
+        (
+            "cd sub && cargo test 2>&1 | tail -n 40",
+            "cd sub && bykit run -- cargo test",
+            5_000,
+        ),
+        (
+            "cd sub && pnpm test | head -30",
+            "cd sub && bykit run -- pnpm test",
+            5_000,
+        ),
+        (
+            "cargo test 2>&1 | tail -n 50",
+            "bykit run --timeout 601 -- cargo test",
+            600_001,
+        ),
+    ] {
+        let out = claude(command, timeout);
+        assert!(!out.is_empty(), "expected rewrite for: {command}");
+        let reply: Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(
+            reply["hookSpecificOutput"]["updatedInput"]["command"], expected,
+            "{command}"
+        );
+    }
+
+    for command in [
+        // Other pipe sinks must stay untouched
+        "cargo test 2>&1 | grep FAIL",
+        "cargo test | grep -i error",
+        "cargo test | awk '{print $1}'",
+        "cargo test | tee out.log",
+        "cargo test | wc -l",
+        // Bare head/tail, zero/offset counts, follow mode
+        "cargo test | head",
+        "cargo test | tail",
+        "cargo test 2>&1 | tail -n 0",
+        "cargo test 2>&1 | tail -n +5",
+        "cargo test 2>&1 | tail -f",
+        // Multi-stage pipes, redirections, compounds
+        "cargo test 2>&1 | tail -n 20 | grep err",
+        "cargo test 2>&1 | tail -n 20 > out.log",
+        "cargo test > out.log",
+        "cargo test >> out.log",
+        "cargo test > out.log 2>&1 | tail -n 20",
+        "cargo test || tail -n 20",
+        "cargo test 2>&1 | tail -n 20 && echo done",
+        "cargo test 2>&1 | tail -n 20; echo done",
+        // Interactive / non-test commands must not be rewritten
+        "vitest run --watch 2>&1 | tail -n 20",
+        "npm test -- -w | tail -n 20",
+        "echo ok | tail -n 5",
+        "cat sub/inner.ts | head -n 5",
+    ] {
+        assert_eq!(
+            claude(command, 5_000),
+            "",
+            "should not rewrite: {command}"
+        );
+    }
+}
+
+#[test]
+fn git_diff_rewrites_safe_readonly_forms_and_rejects_unsupported() {
+    let project = Project::new();
+    project.write("src/app.rs", "fn main() {}\n");
+    project.write("sub/inner.ts", "export const a = 1;\n");
+    project.write("sub dir/spaced.ts", "export const b = 2;\n");
+
+    let run = |command: &str| {
+        handle(
+            &project,
+            "claude",
+            json!({
+                "hook_event_name": "PreToolUse",
+                "cwd": project.path(),
+                "tool_name": "Bash",
+                "tool_input": {"command": command}
+            }),
+        )
+    };
+
+    for (command, expected) in [
+        ("git diff", "bykit diff"),
+        ("git diff --staged", "bykit diff --staged"),
+        ("git diff --cached", "bykit diff --staged"),
+        ("git diff --stat", "bykit diff"),
+        ("git diff --staged --stat", "bykit diff --staged"),
+        ("git diff --cached --stat", "bykit diff --staged"),
+        ("git diff --stat --staged", "bykit diff --staged"),
+        (
+            "git diff main -- src/app.rs",
+            "bykit diff --base main --file src/app.rs",
+        ),
+        (
+            "git diff HEAD -- src/app.rs",
+            "bykit diff --base HEAD --file src/app.rs",
+        ),
+        (
+            "git diff --staged main -- src/app.rs",
+            "bykit diff --staged --base main --file src/app.rs",
+        ),
+        ("git diff -- src/app.rs", "bykit diff --file src/app.rs"),
+        (
+            "git diff --staged -- src/app.rs",
+            "bykit diff --staged --file src/app.rs",
+        ),
+        ("git diff src/app.rs", "bykit diff --file src/app.rs"),
+        ("git diff --stat -- src/app.rs", "bykit diff -- src/app.rs"),
+        (
+            "git diff main..HEAD -- src/app.rs",
+            "bykit diff main..HEAD --file src/app.rs",
+        ),
+        ("cd sub && git diff", "cd sub && bykit diff"),
+        (
+            "cd sub && git diff --staged",
+            "cd sub && bykit diff --staged",
+        ),
+        (
+            "cd sub && git diff main -- inner.ts",
+            "cd sub && bykit diff --base main --file inner.ts",
+        ),
+        (
+            "git diff -- 'sub dir/spaced.ts'",
+            "bykit diff --file 'sub dir/spaced.ts'",
+        ),
+    ] {
+        let out = run(command);
+        assert!(!out.is_empty(), "expected rewrite for: {command}");
+        let reply: Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(
+            reply["hookSpecificOutput"]["updatedInput"]["command"], expected,
+            "{command}"
+        );
+    }
+
+    for command in [
+        // Unsupported / formatting flags
+        "git diff --name-only",
+        "git diff --name-status",
+        "git diff -U5",
+        "git diff -U 5",
+        "git diff --unified=5",
+        "git diff --no-index a.txt b.txt",
+        "git diff --word-diff",
+        "git diff --shortstat",
+        "git diff --numstat",
+        "git diff -w",
+        "git diff --check",
+        // Conflicting / duplicate / ambiguous forms
+        "git diff --staged --cached",
+        "git diff --staged main..HEAD",
+        "git diff a b",
+        "git diff main HEAD -- src/app.rs",
+        // Pipes, redirections, compounds
+        "git diff | head -n 20",
+        "git diff | grep foo",
+        "git diff > patch.diff",
+        "git diff >> patch.diff",
+        "git diff && git status",
+        "git diff; echo ok",
+        // Globs, pathspec magic, parent traversal, variables, non-diff
+        "git diff -- 'src/*.rs'",
+        "git diff -- ':(exclude)Cargo.lock'",
+        "git diff HEAD:src/app.rs",
+        "git diff -- ../outside.rs",
+        "git diff -- -weird",
+        "git diff \"$REV\" -- src/app.rs",
+        "git status",
+    ] {
+        assert_eq!(run(command), "", "should not rewrite: {command}");
+    }
+}

@@ -223,6 +223,7 @@ impl Invocation {
             Command::Batch { file } | Command::Ask { file, .. } => {
                 file.iter().map(PathBuf::as_path).collect()
             }
+            Command::Mcp { cwd } => cwd.iter().map(PathBuf::as_path).collect(),
             Command::Page(args) => args.evidence.iter().map(PathBuf::as_path).collect(),
             Command::Shot(args) => args
                 .image

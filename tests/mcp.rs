@@ -380,3 +380,142 @@ fn tool_calls_log_one_stats_record_each() {
     assert_eq!(records[2]["exit"], 1);
     assert_eq!(records[2]["reason"], "io");
 }
+
+#[test]
+fn initialize_includes_short_instructions_highlighting_batch() {
+    let dir = tempfile::tempdir().unwrap();
+    for version in ["2025-11-25", "2024-11-05"] {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_bykit"))
+            .arg("mcp")
+            .current_dir(dir.path())
+            .env("BYKIT_STATS", "off")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut input = child.stdin.take().unwrap();
+        writeln!(
+            input,
+            "{}",
+            json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "initialize",
+                "params": {
+                    "protocolVersion": version,
+                    "capabilities": {},
+                    "clientInfo": {"name": "test", "version": "1"}
+                }
+            })
+        )
+        .unwrap();
+        drop(input);
+        let output = child.wait_with_output().unwrap();
+        assert!(output.status.success(), "{output:?}");
+        assert!(output.stderr.is_empty(), "{output:?}");
+        let response: Value =
+            serde_json::from_str(String::from_utf8(output.stdout).unwrap().trim()).unwrap();
+        let instructions = response["result"]["instructions"]
+            .as_str()
+            .expect("initialize result should include instructions");
+        assert!(!instructions.is_empty());
+        assert!(
+            instructions.chars().count() <= 280,
+            "instructions too long ({} chars): {instructions}",
+            instructions.chars().count()
+        );
+        assert!(instructions.contains("bykit_batch"), "{instructions}");
+        for tool in [
+            "bykit_symbol",
+            "bykit_json",
+            "bykit_sql",
+            "bykit_diff",
+            "bykit_find",
+            "bykit_read",
+        ] {
+            assert!(instructions.contains(tool), "{tool} missing: {instructions}");
+        }
+    }
+}
+
+#[test]
+fn cwd_flag_binds_working_directory_and_rejects_invalid_paths() {
+    let launch_dir = tempfile::tempdir().unwrap();
+    let target_dir = tempfile::tempdir().unwrap();
+    fs::write(target_dir.path().join("marker.txt"), "bound via cwd\n").unwrap();
+
+    // Valid directory: server started from launch_dir reads files in target_dir.
+    let mut child = Command::new(env!("CARGO_BIN_EXE_bykit"))
+        .args(["mcp", "--cwd"])
+        .arg(target_dir.path())
+        .current_dir(launch_dir.path())
+        .env("BYKIT_STATS", "off")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut input = child.stdin.take().unwrap();
+    writeln!(
+        input,
+        "{}",
+        json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": {"name": "bykit_read", "arguments": {"path": "marker.txt"}}
+        })
+    )
+    .unwrap();
+    drop(input);
+    let output = child.wait_with_output().unwrap();
+    assert!(output.status.success(), "{output:?}");
+    assert!(output.stderr.is_empty(), "{output:?}");
+    let response: Value =
+        serde_json::from_str(String::from_utf8(output.stdout).unwrap().trim()).unwrap();
+    assert_eq!(response["result"]["isError"], false, "{response}");
+    assert!(
+        response["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("bound via cwd"),
+        "{response}"
+    );
+
+    // Non-existent path: fails cleanly on stderr with no stdout output.
+    let missing = target_dir.path().join("does-not-exist");
+    let out = Command::new(env!("CARGO_BIN_EXE_bykit"))
+        .args(["mcp", "--cwd"])
+        .arg(&missing)
+        .current_dir(launch_dir.path())
+        .env("BYKIT_STATS", "off")
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    assert!(out.stdout.is_empty());
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("--cwd") && stderr.contains("directory not found"),
+        "{stderr}"
+    );
+
+    // Regular file instead of directory: fails cleanly on stderr.
+    let file = target_dir.path().join("marker.txt");
+    let out = Command::new(env!("CARGO_BIN_EXE_bykit"))
+        .args(["mcp", "--cwd"])
+        .arg(&file)
+        .current_dir(launch_dir.path())
+        .env("BYKIT_STATS", "off")
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    assert!(out.stdout.is_empty());
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("--cwd") && stderr.contains("not a directory"),
+        "{stderr}"
+    );
+}

@@ -1340,12 +1340,239 @@ fn rewrite(command: &str, cwd: &Path, powershell: bool, timeout: Option<u64>) ->
     rewrite_single(command, cwd, powershell, timeout)
 }
 
+fn format_test_run(command: &str, timeout: Option<u64>) -> String {
+    // Claude's timeout is milliseconds. Its outer deadline stays in the
+    // input, but bykit must not impose a shorter 300-second default.
+    let timeout = timeout
+        .filter(|&ms| ms > 300_000)
+        .map(|ms| ms.div_ceil(1000));
+    match timeout {
+        Some(seconds) => format!("bykit run --timeout {seconds} -- {}", command.trim()),
+        None => format!("bykit run -- {}", command.trim()),
+    }
+}
+
+/// Strips a single trailing output-truncation pipe (`[2>&1] | tail|head -n N|-N`)
+/// from a command string. Returns `None` for any other pipe, redirection, or compound.
+fn strip_test_truncation_pipe(command: &str) -> Option<&str> {
+    if command.contains(['\n', '\r']) {
+        return None;
+    }
+    let mut quote: Option<char> = None;
+    let mut pipe_at: Option<usize> = None;
+    let mut chars = command.char_indices().peekable();
+    while let Some((index, ch)) = chars.next() {
+        if let Some(q) = quote {
+            if ch == q {
+                quote = None;
+            }
+            continue;
+        }
+        match ch {
+            '\'' | '"' => quote = Some(ch),
+            '|' => {
+                if pipe_at.is_some() || matches!(chars.peek(), Some(&(_, '|' | '&'))) {
+                    return None;
+                }
+                pipe_at = Some(index);
+            }
+            _ => {}
+        }
+    }
+    if quote.is_some() {
+        return None;
+    }
+    let pipe = pipe_at?;
+    let (left, right) = (&command[..pipe], &command[pipe + 1..]);
+    let tokens: Vec<&str> = right
+        .split([' ', '\t'])
+        .filter(|token| !token.is_empty())
+        .collect();
+    let positive_digits = |word: &str| {
+        !word.is_empty() && word.bytes().all(|b| b.is_ascii_digit()) && positive(word).is_some()
+    };
+    let valid_sink = match tokens.as_slice() {
+        ["tail" | "head", "-n", count] => positive_digits(count),
+        ["tail" | "head", flag] => flag
+            .strip_prefix("-n")
+            .or_else(|| flag.strip_prefix('-'))
+            .is_some_and(positive_digits),
+        _ => false,
+    };
+    if !valid_sink {
+        return None;
+    }
+    let mut left = left.trim_end_matches([' ', '\t']);
+    if let Some(before) = left.strip_suffix("2>&1") {
+        if !before.ends_with([' ', '\t']) {
+            return None;
+        }
+        left = before.trim_end_matches([' ', '\t']);
+    }
+    let left = left.trim_start_matches([' ', '\t']);
+    (!left.is_empty()).then_some(left)
+}
+
+fn safe_git_rev(word: &str) -> bool {
+    !word.is_empty()
+        && !word.starts_with(['-', '/', '\\'])
+        && !["./", "../", ".\\", "..\\"]
+            .iter()
+            .any(|prefix| word.starts_with(prefix))
+        && !word.contains(':')
+        && !word.contains(['*', '?', '[', ']'])
+        && !word.bytes().all(|b| b == b'.')
+        && !Path::new(word).is_absolute()
+}
+
+fn safe_git_path(word: &str) -> bool {
+    !word.is_empty()
+        && !word.starts_with('-')
+        && !word.contains(':')
+        && !word.contains(['*', '?', '[', ']'])
+        && !Path::new(word).is_absolute()
+        && !Path::new(word)
+            .components()
+            .any(|c| matches!(c, Component::ParentDir))
+}
+
+fn is_dir_path(cwd: &Path, path: &str) -> bool {
+    path.ends_with('/') || path.ends_with('\\') || cwd.join(path).is_dir()
+}
+
+/// Rewrites simple read-only `git diff` invocations into `bykit diff`.
+/// Rejects unsupported flags (`--name-only`, `-U`, `--no-index`, etc.), multiple refs,
+/// glob/magic pathspecs, and ambiguous multi-positional forms without `--`.
+fn rewrite_git_diff(parsed: &[Word<'_>], cwd: &Path) -> Option<String> {
+    if parsed.len() < 2 || parsed[0].0 != "git" || parsed[1].0 != "diff" {
+        return None;
+    }
+    let mut staged = false;
+    let mut stat = false;
+    let mut saw_double_dash = false;
+    let mut pre: Vec<Word<'_>> = Vec::new();
+    let mut post: Vec<Word<'_>> = Vec::new();
+
+    for &(word, original) in &parsed[2..] {
+        if saw_double_dash {
+            post.push((word, original));
+        } else if word == "--" {
+            saw_double_dash = true;
+        } else if word.starts_with('-') {
+            match word {
+                "--staged" | "--cached" => {
+                    if staged {
+                        return None;
+                    }
+                    staged = true;
+                }
+                "--stat" => {
+                    if stat {
+                        return None;
+                    }
+                    stat = true;
+                }
+                _ => return None,
+            }
+        } else {
+            pre.push((word, original));
+        }
+    }
+
+    let (rev, paths): (Option<Word<'_>>, Vec<Word<'_>>) = if saw_double_dash {
+        if pre.len() > 1 {
+            return None;
+        }
+        if let Some(&(word, _)) = pre.first() {
+            if !safe_git_rev(word) {
+                return None;
+            }
+        }
+        if !post.iter().all(|&(word, _)| safe_git_path(word)) {
+            return None;
+        }
+        (pre.first().copied(), post)
+    } else {
+        match pre.as_slice() {
+            [] => (None, Vec::new()),
+            &[(word, original)] => {
+                if word.contains("..") {
+                    if !safe_git_rev(word)
+                        || ["./", "../", ".\\", "..\\"]
+                            .iter()
+                            .any(|prefix| word.starts_with(prefix))
+                        || Path::new(word).is_absolute()
+                        || cwd.join(word).exists()
+                    {
+                        return None;
+                    }
+                    (Some((word, original)), Vec::new())
+                } else if safe_git_path(word) && cwd.join(word).exists() {
+                    (None, vec![(word, original)])
+                } else if safe_git_rev(word) {
+                    (Some((word, original)), Vec::new())
+                } else {
+                    return None;
+                }
+            }
+            _ => return None,
+        }
+    };
+
+    let is_range = rev.is_some_and(|(word, _)| word.contains(".."));
+    if let Some((word, _)) = rev.filter(|_| is_range) {
+        if staged
+            || ["./", "../", ".\\", "..\\"]
+                .iter()
+                .any(|prefix| word.starts_with(prefix))
+            || Path::new(word).is_absolute()
+            || cwd.join(word).exists()
+        {
+            return None;
+        }
+    }
+
+    let mut args: Vec<&str> = vec!["bykit", "diff"];
+    if staged {
+        args.push("--staged");
+    }
+    if let Some((_, original)) = rev {
+        if is_range {
+            args.push(original);
+        } else {
+            args.extend(["--base", original]);
+        }
+    }
+    if paths.len() == 1 && !stat && !is_dir_path(cwd, paths[0].0) {
+        args.extend(["--file", paths[0].1]);
+    } else if !paths.is_empty() {
+        if !is_range && paths[0].0.contains("..") {
+            return None;
+        }
+        args.push("--");
+        args.extend(paths.iter().map(|&(_, original)| original));
+    }
+
+    Some(args.join(" "))
+}
+
 fn rewrite_single(
     command: &str,
     cwd: &Path,
     powershell: bool,
     timeout: Option<u64>,
 ) -> Option<String> {
+    if let Some(inner) = strip_test_truncation_pipe(command) {
+        let parsed = literal_words(inner, powershell, false)?;
+        if parsed
+            .first()
+            .is_some_and(|(value, original)| value != original)
+        {
+            return None;
+        }
+        let words: Vec<_> = parsed.iter().map(|&(value, _)| value).collect();
+        return test_run(&words).then(|| format_test_run(inner, timeout));
+    }
     let cmdlet = powershell
         && command
             .split_ascii_whitespace()
@@ -1370,19 +1597,10 @@ fn rewrite_single(
         })
     };
     match words.as_slice() {
-        _ if test_run(&words) => {
-            // Claude's timeout is milliseconds. Its outer deadline stays in the
-            // input, but bykit must not impose a shorter 300-second default.
-            let timeout = timeout
-                .filter(|&ms| ms > 300_000)
-                .map(|ms| ms.div_ceil(1000));
-            Some(match timeout {
-                Some(seconds) => format!("bykit run --timeout {seconds} -- {}", command.trim()),
-                None => format!("bykit run -- {}", command.trim()),
-            })
-        }
+        _ if test_run(&words) => Some(format_test_run(command, timeout)),
         ["rg", ..] => rewrite_rg(&parsed),
         ["grep", ..] => rewrite_grep(&parsed, cwd),
+        ["git", "diff", ..] => rewrite_git_diff(&parsed, cwd),
         ["cat", path] if file(path) => Some(format!("bykit read -- {}", parsed[1].1)),
         ["head", "-n", count, _] => range(3, 1, positive(count)?),
         ["sed", "-n", address, _] => {
