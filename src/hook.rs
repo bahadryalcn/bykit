@@ -724,18 +724,63 @@ fn literal_words(mut command: &str, powershell: bool, cmdlet: bool) -> Option<Ve
             }
             (literal, end + 1)
         } else {
-            let end = command.find([' ', '\t']).unwrap_or(command.len());
-            let literal = &command[..end];
-            let ok = literal.bytes().all(allow)
-                || (!cmdlet
-                    && literal.starts_with("--")
-                    && literal.split_once('=').is_some_and(|(flag, val)| {
-                        !val.is_empty() && flag.bytes().all(allow) && val.bytes().all(allow)
-                    }));
-            if !ok || (powershell && literal.contains(',')) {
-                return None;
+            let mut quoted_flag_eq = None;
+            if !cmdlet && command.starts_with("--") {
+                let prefix_end = command
+                    .find([' ', '\t', '=', '\'', '"'])
+                    .unwrap_or(command.len());
+                if command.as_bytes().get(prefix_end) == Some(&b'=') {
+                    let flag = &command[..prefix_end];
+                    let after_eq = &command[prefix_end + 1..];
+                    if let Some(&q) = after_eq
+                        .as_bytes()
+                        .first()
+                        .filter(|&&b| matches!(b, b'\'' | b'"'))
+                    {
+                        let end = after_eq[1..].find(char::from(q))? + 1;
+                        let val = &after_eq[1..end];
+                        let safe = if q == b'\'' {
+                            !val.chars().any(|c| c.is_control() || smart(c))
+                        } else {
+                            !val.chars().any(|c| {
+                                c.is_control() || smart(c) || matches!(c, '$' | '`' | '\\')
+                            })
+                        };
+                        if flag.len() <= 2
+                            || !flag.bytes().all(allow)
+                            || (powershell && flag.contains(','))
+                            || val.is_empty()
+                            || !safe
+                        {
+                            return None;
+                        }
+                        let consumed = prefix_end + 1 + end + 1;
+                        quoted_flag_eq = Some((&command[..consumed], consumed));
+                    }
+                }
             }
-            (literal, end)
+            if let Some((literal, consumed)) = quoted_flag_eq {
+                (literal, consumed)
+            } else {
+                let end = command.find([' ', '\t']).unwrap_or(command.len());
+                let literal = &command[..end];
+                let allow_word = |word: &str| {
+                    !word.starts_with('~')
+                        && !word.contains(":~")
+                        && !word.contains("=~")
+                        && word.bytes().all(|b| allow(b) || (!cmdlet && b == b'~'))
+                };
+                let ok = allow_word(literal)
+                    || (!cmdlet
+                        && literal.starts_with("--")
+                        && literal.split_once('=').is_some_and(|(flag, val)| {
+                            !val.is_empty() && flag.bytes().all(allow) && allow_word(val)
+                        }));
+                if !ok || (powershell && literal.contains(',')) {
+                    return None;
+                }
+                (literal, end)
+            }
         };
         let (original, rest) = command.split_at(consumed);
         if !rest.is_empty() && !rest.starts_with([' ', '\t']) {
@@ -782,8 +827,25 @@ fn positive(word: &str) -> Option<usize> {
     word.parse().ok().filter(|n| *n > 0)
 }
 
+fn positive_digits(word: &str) -> Option<usize> {
+    (!word.is_empty() && word.bytes().all(|b| b.is_ascii_digit()))
+        .then(|| positive(word))
+        .flatten()
+}
+
+fn unquote_word(word: &str) -> &str {
+    if word.len() >= 2
+        && ((word.starts_with('\'') && word.ends_with('\''))
+            || (word.starts_with('"') && word.ends_with('"')))
+    {
+        &word[1..word.len() - 1]
+    } else {
+        word
+    }
+}
+
 /// Only flags with matching find semantics; reject stdin, unknown flags and conflicts.
-fn rewrite_rg(parsed: &[Word<'_>]) -> Option<String> {
+fn rewrite_rg(parsed: &[Word<'_>], max: Option<usize>) -> Option<String> {
     let mut flags = Vec::new();
     let mut seen = std::collections::HashSet::new();
     let mut pattern = None;
@@ -850,11 +912,15 @@ fn rewrite_rg(parsed: &[Word<'_>]) -> Option<String> {
         }
         index += 1;
     }
-    if (files && count) || (context && (files || count)) {
+    if (files && count) || (context && (files || count)) || (max.is_some() && count) {
         return None;
     }
+    let limit_str = max.map(|n| n.to_string());
     let mut args = vec!["bykit find"];
     args.extend(flags);
+    if let Some(ref limit) = limit_str {
+        args.extend(["--max", limit.as_str()]);
+    }
     args.extend(["-e", pattern?, "--"]);
     args.extend(paths);
     Some(args.join(" "))
@@ -890,7 +956,7 @@ fn has_ere_backref(pattern: &str) -> bool {
 }
 
 /// Only flags with matching find semantics; reject stdin, unknown flags and conflicts.
-fn rewrite_grep(parsed: &[Word<'_>], cwd: &Path) -> Option<String> {
+fn rewrite_grep(parsed: &[Word<'_>], cwd: &Path, max: Option<usize>) -> Option<String> {
     let mut flags = Vec::new();
     let mut seen = std::collections::HashSet::new();
     let mut pattern: Option<Word<'_>> = None;
@@ -910,19 +976,43 @@ fn rewrite_grep(parsed: &[Word<'_>], cwd: &Path) -> Option<String> {
             }
             if word.starts_with("--") {
                 if let Some((flag, val)) = word.split_once('=') {
-                    let (key, emitted) = match flag {
-                        "--context" => ("C", "-C"),
-                        "--after-context" => ("A", "-A"),
-                        "--before-context" => ("B", "-B"),
-                        _ => return None,
-                    };
-                    if !seen.insert(key) {
+                    if !original.starts_with("--") {
                         return None;
                     }
-                    context = true;
-                    flags.extend([emitted, context_count(val)?]);
+                    if flag == "--include" {
+                        let (_, val_orig) = original.split_once('=')?;
+                        let val_lit = unquote_word(val_orig);
+                        if val_lit.is_empty()
+                            || val_lit.starts_with('-')
+                            || val_lit.starts_with('!')
+                        {
+                            return None;
+                        }
+                        flags.extend(["-g", val_orig]);
+                    } else {
+                        let (key, emitted) = match flag {
+                            "--context" => ("C", "-C"),
+                            "--after-context" => ("A", "-A"),
+                            "--before-context" => ("B", "-B"),
+                            _ => return None,
+                        };
+                        if !seen.insert(key) {
+                            return None;
+                        }
+                        context = true;
+                        flags.extend([emitted, context_count(val)?]);
+                    }
                 } else {
                     match word {
+                        "--include" => {
+                            index += 1;
+                            let (value, spelling) = *parsed.get(index)?;
+                            if value.is_empty() || value.starts_with('-') || value.starts_with('!')
+                            {
+                                return None;
+                            }
+                            flags.extend(["-g", spelling]);
+                        }
                         "--recursive" | "--dereference-recursive" => {
                             if !seen.insert("r") {
                                 return None;
@@ -1075,7 +1165,11 @@ fn rewrite_grep(parsed: &[Word<'_>], cwd: &Path) -> Option<String> {
         index += 1;
     }
 
-    if (fixed && extended) || (files && count) || (context && (files || count)) {
+    if (fixed && extended)
+        || (files && count)
+        || (context && (files || count))
+        || (max.is_some() && count)
+    {
         return None;
     }
     let (pat_value, pat_original) = pattern?;
@@ -1102,8 +1196,12 @@ fn rewrite_grep(parsed: &[Word<'_>], cwd: &Path) -> Option<String> {
         }
     }
 
+    let limit_str = max.map(|n| n.to_string());
     let mut args = vec!["bykit find"];
     args.extend(flags);
+    if let Some(ref limit) = limit_str {
+        args.extend(["--max", limit.as_str()]);
+    }
     args.extend(["-e", pat_original, "--"]);
     args.extend(paths.into_iter().map(|(_, original)| original));
     Some(args.join(" "))
@@ -1130,9 +1228,10 @@ fn test_run(words: &[&str]) -> bool {
             (false, rest)
         }
         ["pnpm", filter, "test", rest @ ..]
-            if filter
-                .strip_prefix("--filter=")
-                .is_some_and(|pkg| !pkg.is_empty() && !pkg.starts_with('-')) =>
+            if filter.strip_prefix("--filter=").is_some_and(|pkg| {
+                let pkg = unquote_word(pkg);
+                !pkg.is_empty() && !pkg.starts_with('-')
+            }) =>
         {
             (false, rest)
         }
@@ -1172,11 +1271,12 @@ fn test_run(words: &[&str]) -> bool {
             return false;
         }
         if let Some((flag, value)) = word.split_once('=') {
+            let val = unquote_word(value);
             if matches!(
                 flag,
                 "--config" | "--testNamePattern" | "--filter" | "--reporter"
-            ) && !value.is_empty()
-                && !value.starts_with('-')
+            ) && !val.is_empty()
+                && !val.starts_with('-')
             {
                 index += 1;
                 continue;
@@ -1210,6 +1310,250 @@ fn test_run(words: &[&str]) -> bool {
         }
     }
     true
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum LintKind {
+    Oxlint,
+    Eslint,
+    Tsc,
+    Tsrs,
+    VpLint,
+    VpFmt,
+    Prettier,
+    CargoClippy,
+    CargoCheck,
+    RuffCheck,
+    Mypy,
+    Pyright,
+}
+
+fn forbidden_lint_flag(word: &str) -> bool {
+    let flag = word.split_once('=').map_or(word, |(name, _)| name);
+    matches!(
+        flag,
+        "--fix"
+            | "--fix-dangerously"
+            | "--fix-suggestions"
+            | "--fix-dry-run"
+            | "--write"
+            | "-w"
+            | "--watch"
+            | "--allow-dirty"
+            | "--allow-staged"
+            | "--ui"
+            | "--debug"
+            | "--inspect"
+            | "--inspect-brk"
+            | "--help"
+            | "-h"
+            | "--version"
+            | "-V"
+    )
+}
+
+/// Safe read-only lint or typecheck invocation. Rejects mutating, interactive, and unknown flags.
+fn lint_or_typecheck_run(words: &[&str]) -> bool {
+    let (kind, rest) = match words {
+        ["npx" | "yarn", "oxlint", rest @ ..]
+        | ["pnpm", "exec", "oxlint", rest @ ..]
+        | ["oxlint", rest @ ..] => (LintKind::Oxlint, rest),
+
+        ["npx" | "yarn", "eslint", rest @ ..]
+        | ["pnpm", "exec", "eslint", rest @ ..]
+        | ["eslint", rest @ ..] => (LintKind::Eslint, rest),
+
+        ["npx" | "yarn", "tsc", rest @ ..]
+        | ["pnpm", "exec", "tsc", rest @ ..]
+        | ["tsc", rest @ ..] => (LintKind::Tsc, rest),
+
+        ["npx" | "yarn", "tsrs", rest @ ..]
+        | ["pnpm", "exec", "tsrs", rest @ ..]
+        | ["tsrs", rest @ ..] => (LintKind::Tsrs, rest),
+
+        ["npx" | "yarn", "vp", "lint", rest @ ..]
+        | ["pnpm", "exec", "vp", "lint", rest @ ..]
+        | ["vp", "lint", rest @ ..] => (LintKind::VpLint, rest),
+
+        ["npx" | "yarn", "vp", "fmt", rest @ ..]
+        | ["pnpm", "exec", "vp", "fmt", rest @ ..]
+        | ["vp", "fmt", rest @ ..] => (LintKind::VpFmt, rest),
+
+        ["npx" | "yarn", "prettier", rest @ ..]
+        | ["pnpm", "exec", "prettier", rest @ ..]
+        | ["prettier", rest @ ..] => (LintKind::Prettier, rest),
+
+        ["cargo", "clippy", rest @ ..] => (LintKind::CargoClippy, rest),
+        ["cargo", "check", rest @ ..] => (LintKind::CargoCheck, rest),
+
+        ["python" | "python3" | "py", "-m", "ruff", "check", rest @ ..]
+        | ["ruff", "check", rest @ ..] => (LintKind::RuffCheck, rest),
+
+        ["python" | "python3" | "py", "-m", "mypy", rest @ ..] | ["mypy", rest @ ..] => {
+            (LintKind::Mypy, rest)
+        }
+
+        ["npx" | "yarn", "pyright", rest @ ..]
+        | ["pnpm", "exec", "pyright", rest @ ..]
+        | ["python" | "python3" | "py", "-m", "pyright", rest @ ..]
+        | ["pyright", rest @ ..] => (LintKind::Pyright, rest),
+
+        _ => return false,
+    };
+
+    let mut index = 0;
+    let mut saw_no_emit = false;
+    let mut saw_check = false;
+    let mut after_double_dash = false;
+    let mut clippy_args_after_dd = 0usize;
+
+    while index < rest.len() {
+        let word = rest[index];
+        if after_double_dash {
+            if kind != LintKind::CargoClippy {
+                return false;
+            }
+            if matches!(word, "-D" | "-W" | "-A") {
+                let Some(lint) = rest.get(index + 1) else {
+                    return false;
+                };
+                if lint.is_empty()
+                    || lint.starts_with('-')
+                    || !lint
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b"_:-".contains(&b))
+                {
+                    return false;
+                }
+                clippy_args_after_dd += 1;
+                index += 2;
+                continue;
+            }
+            return false;
+        }
+        if word == "--" {
+            if kind != LintKind::CargoClippy {
+                return false;
+            }
+            after_double_dash = true;
+            index += 1;
+            continue;
+        }
+        if !word.starts_with('-') {
+            index += 1;
+            continue;
+        }
+        if forbidden_lint_flag(word) {
+            return false;
+        }
+        if let Some((flag, value)) = word.split_once('=') {
+            let val = unquote_word(value);
+            if matches!(flag, "--config" | "--project") && !val.is_empty() && !val.starts_with('-')
+            {
+                index += 1;
+                continue;
+            }
+            return false;
+        }
+        match word {
+            "--noEmit" if matches!(kind, LintKind::Tsc | LintKind::Tsrs) => {
+                saw_no_emit = true;
+                index += 1;
+            }
+            "--fast" if matches!(kind, LintKind::Tsrs | LintKind::Tsc) => {
+                index += 1;
+            }
+            "--check" if matches!(kind, LintKind::VpFmt | LintKind::Prettier) => {
+                saw_check = true;
+                index += 1;
+            }
+            "--all-targets" | "--locked"
+                if matches!(kind, LintKind::CargoClippy | LintKind::CargoCheck) =>
+            {
+                index += 1;
+            }
+            "--quiet" | "-q" | "--no-color" => {
+                index += 1;
+            }
+            "--config" | "-c" | "-p" | "--project" => {
+                let Some(value) = rest.get(index + 1) else {
+                    return false;
+                };
+                if value.is_empty() || value.starts_with('-') {
+                    return false;
+                }
+                index += 2;
+            }
+            _ => return false,
+        }
+    }
+
+    if after_double_dash && clippy_args_after_dd == 0 {
+        return false;
+    }
+    match kind {
+        LintKind::Tsc | LintKind::Tsrs => saw_no_emit,
+        LintKind::VpFmt | LintKind::Prettier => saw_check,
+        _ => true,
+    }
+}
+
+fn strip_leading_timeout<'a, 'b>(
+    command: &'a str,
+    parsed: &'b [Word<'a>],
+) -> Option<(u64, &'a str, &'b [Word<'a>])> {
+    if parsed.len() < 3 || parsed[0] != ("timeout", "timeout") {
+        return None;
+    }
+    let (secs_word, secs_orig) = parsed[1];
+    if secs_word != secs_orig
+        || secs_word.is_empty()
+        || !secs_word.bytes().all(|b| b.is_ascii_digit())
+    {
+        return None;
+    }
+    let secs = secs_word.parse::<u64>().ok().filter(|&n| n > 0)?;
+    let trimmed = command.trim_start_matches([' ', '\t']);
+    let after_timeout = trimmed.strip_prefix("timeout")?;
+    if !after_timeout.starts_with([' ', '\t']) {
+        return None;
+    }
+    let after_space = after_timeout.trim_start_matches([' ', '\t']);
+    let after_secs = after_space.strip_prefix(secs_orig)?;
+    if !after_secs.starts_with([' ', '\t']) {
+        return None;
+    }
+    let inner = after_secs.trim_start_matches([' ', '\t']);
+    if inner.is_empty() {
+        return None;
+    }
+    let inner_parsed = &parsed[2..];
+    if inner_parsed
+        .first()
+        .is_some_and(|(value, original)| value != original)
+    {
+        return None;
+    }
+    Some((secs, inner, inner_parsed))
+}
+
+fn rewrite_run(command: &str, powershell: bool, timeout: Option<u64>) -> Option<String> {
+    let parsed = literal_words(command, powershell, false)?;
+    if parsed
+        .first()
+        .is_some_and(|(value, original)| value != original)
+    {
+        return None;
+    }
+    let (explicit_timeout, run_cmd, run_parsed) =
+        if let Some((secs, inner, inner_parsed)) = strip_leading_timeout(command, &parsed) {
+            (Some(secs), inner, inner_parsed)
+        } else {
+            (None, command, parsed.as_slice())
+        };
+    let words: Vec<_> = run_parsed.iter().map(|&(value, _)| value).collect();
+    (test_run(&words) || lint_or_typecheck_run(&words))
+        .then(|| format_test_run(run_cmd, timeout, explicit_timeout))
 }
 
 fn parse_cd_prefix(command: &str, powershell: bool) -> Option<(&str, &str, &str)> {
@@ -1340,21 +1684,27 @@ fn rewrite(command: &str, cwd: &Path, powershell: bool, timeout: Option<u64>) ->
     rewrite_single(command, cwd, powershell, timeout)
 }
 
-fn format_test_run(command: &str, timeout: Option<u64>) -> String {
+fn format_test_run(command: &str, timeout: Option<u64>, explicit_timeout: Option<u64>) -> String {
     // Claude's timeout is milliseconds. Its outer deadline stays in the
     // input, but bykit must not impose a shorter 300-second default.
-    let timeout = timeout
+    let claude_secs = timeout
         .filter(|&ms| ms > 300_000)
         .map(|ms| ms.div_ceil(1000));
-    match timeout {
+    let effective = match (explicit_timeout, claude_secs) {
+        (Some(explicit), Some(claude)) => Some(explicit.max(claude)),
+        (Some(explicit), None) => Some(explicit),
+        (None, Some(claude)) => Some(claude),
+        (None, None) => None,
+    };
+    match effective {
         Some(seconds) => format!("bykit run --timeout {seconds} -- {}", command.trim()),
         None => format!("bykit run -- {}", command.trim()),
     }
 }
 
-/// Strips a single trailing output-truncation pipe (`[2>&1] | tail|head -n N|-N`)
-/// from a command string. Returns `None` for any other pipe, redirection, or compound.
-fn strip_test_truncation_pipe(command: &str) -> Option<&str> {
+/// Splits a single-line command on its sole unquoted `|`, rejecting `||`, `|&`,
+/// multiple pipes, escaped quotes inside double quotes, unclosed quotes, and newlines.
+fn split_single_pipe(command: &str) -> Option<(&str, &str)> {
     if command.contains(['\n', '\r']) {
         return None;
     }
@@ -1363,6 +1713,9 @@ fn strip_test_truncation_pipe(command: &str) -> Option<&str> {
     let mut chars = command.char_indices().peekable();
     while let Some((index, ch)) = chars.next() {
         if let Some(q) = quote {
+            if q == '"' && ch == '\\' {
+                return None;
+            }
             if ch == q {
                 quote = None;
             }
@@ -1383,34 +1736,199 @@ fn strip_test_truncation_pipe(command: &str) -> Option<&str> {
         return None;
     }
     let pipe = pipe_at?;
-    let (left, right) = (&command[..pipe], &command[pipe + 1..]);
+    Some((&command[..pipe], &command[pipe + 1..]))
+}
+
+fn parse_head_count(tokens: &[&str]) -> Option<usize> {
+    match tokens {
+        ["head", "-n", count] => positive_digits(count),
+        ["head", flag] => flag
+            .strip_prefix("-n")
+            .or_else(|| flag.strip_prefix('-'))
+            .and_then(positive_digits),
+        _ => None,
+    }
+}
+
+fn parse_test_truncation_sink(right: &str) -> bool {
     let tokens: Vec<&str> = right
         .split([' ', '\t'])
         .filter(|token| !token.is_empty())
         .collect();
-    let positive_digits = |word: &str| {
-        !word.is_empty() && word.bytes().all(|b| b.is_ascii_digit()) && positive(word).is_some()
-    };
-    let valid_sink = match tokens.as_slice() {
-        ["tail" | "head", "-n", count] => positive_digits(count),
+    match tokens.as_slice() {
+        ["tail" | "head", "-n", count] => positive_digits(count).is_some(),
         ["tail" | "head", flag] => flag
             .strip_prefix("-n")
             .or_else(|| flag.strip_prefix('-'))
-            .is_some_and(positive_digits),
+            .and_then(positive_digits)
+            .is_some(),
         _ => false,
-    };
-    if !valid_sink {
+    }
+}
+
+fn parse_search_truncation_sink(right: &str, powershell: bool) -> Option<usize> {
+    let tokens: Vec<&str> = right
+        .split([' ', '\t'])
+        .filter(|token| !token.is_empty())
+        .collect();
+    if let Some(count) = parse_head_count(&tokens) {
+        return Some(count);
+    }
+    if powershell {
+        if let [cmd, flag, count] = tokens.as_slice() {
+            if cmd.eq_ignore_ascii_case("Select-Object") && flag.eq_ignore_ascii_case("-First") {
+                return positive_digits(count);
+            }
+        }
+    }
+    None
+}
+
+fn parse_git_show_pipe_sink(right: &str, powershell: bool) -> Option<(usize, usize)> {
+    let parsed = literal_words(right, powershell, false)?;
+    if parsed
+        .first()
+        .is_some_and(|(value, original)| value != original)
+    {
         return None;
     }
-    let mut left = left.trim_end_matches([' ', '\t']);
-    if let Some(before) = left.strip_suffix("2>&1") {
-        if !before.ends_with([' ', '\t']) {
-            return None;
+    let words: Vec<_> = parsed.iter().map(|&(value, _)| value).collect();
+    match words.as_slice() {
+        ["head", "-n", count] if parsed[1].0 == parsed[1].1 && parsed[2].0 == parsed[2].1 => {
+            Some((1, positive_digits(count)?))
         }
-        left = before.trim_end_matches([' ', '\t']);
+        ["head", flag] if parsed[1].0 == parsed[1].1 => {
+            let count = flag
+                .strip_prefix("-n")
+                .or_else(|| flag.strip_prefix('-'))
+                .and_then(positive_digits)?;
+            Some((1, count))
+        }
+        ["sed", "-n", address] if parsed[1].0 == parsed[1].1 => {
+            let (first, last) = address.strip_suffix('p')?.split_once(',')?;
+            let first = positive_digits(first)?;
+            let last = positive_digits(last)?;
+            (first <= last).then_some((first, last))
+        }
+        _ => None,
     }
-    let left = left.trim_start_matches([' ', '\t']);
-    (!left.is_empty()).then_some(left)
+}
+
+fn rewrite_piped(
+    command: &str,
+    cwd: &Path,
+    powershell: bool,
+    timeout: Option<u64>,
+) -> Option<String> {
+    let (raw_left, raw_right) = split_single_pipe(command)?;
+
+    // 1. Test / lint / typecheck run with `[2>&1] | tail|head -n N|-N`
+    if parse_test_truncation_sink(raw_right) {
+        let mut left = raw_left.trim_end_matches([' ', '\t']);
+        let mut valid_left = true;
+        if let Some(before) = left.strip_suffix("2>&1") {
+            if !before.ends_with([' ', '\t']) {
+                valid_left = false;
+            } else {
+                left = before.trim_end_matches([' ', '\t']);
+            }
+        }
+        let left = left.trim_start_matches([' ', '\t']);
+        if valid_left && !left.is_empty() {
+            if let Some(rewritten) = rewrite_run(left, powershell, timeout) {
+                return Some(rewritten);
+            }
+        }
+    }
+
+    // 2. Single `rg` / `grep` with `| head -n N|-N|-nN` (or PowerShell `| Select-Object -First N`)
+    if let Some(max) = parse_search_truncation_sink(raw_right, powershell) {
+        let left = raw_left.trim_matches([' ', '\t']);
+        if let Some(parsed) = literal_words(left, powershell, false) {
+            if !parsed
+                .first()
+                .is_some_and(|(value, original)| value != original)
+            {
+                let rewritten = match parsed.first().map(|&(value, _)| value) {
+                    Some("rg") => rewrite_rg(&parsed, Some(max)),
+                    Some("grep") => rewrite_grep(&parsed, cwd, Some(max)),
+                    _ => None,
+                };
+                if rewritten.is_some() {
+                    return rewritten;
+                }
+            }
+        }
+    }
+
+    // 3. Single `git show REV:PATH` with `| sed -n A,Bp` or `| head -n N|-N`
+    if let Some(lines) = parse_git_show_pipe_sink(raw_right, powershell) {
+        let left = raw_left.trim_matches([' ', '\t']);
+        if let Some(parsed) = literal_words(left, powershell, false) {
+            if !parsed
+                .first()
+                .is_some_and(|(value, original)| value != original)
+            {
+                if let Some(rewritten) = rewrite_git_show(&parsed, Some(lines)) {
+                    return Some(rewritten);
+                }
+            }
+        }
+    }
+
+    None
+}
+
+/// Rewrites PowerShell `(Get-Content [-Path|-LiteralPath] <path>)[A..B]` (0-based inclusive)
+/// into `bykit read --all --lines (A+1):(B+1) -- <path>`.
+fn rewrite_powershell_slice(command: &str, cwd: &Path) -> Option<String> {
+    if command.contains(['\n', '\r']) {
+        return None;
+    }
+    let trimmed = command.trim_matches([' ', '\t']);
+    let rest = trimmed.strip_prefix('(')?;
+    let (inside_parens, slice_expr) = rest.split_once(")[")?;
+    let slice_inner = slice_expr.strip_suffix(']')?;
+    let (start_str, end_str) = slice_inner.split_once("..")?;
+    if end_str.contains("..") {
+        return None;
+    }
+    let non_neg = |s: &str| -> Option<usize> {
+        (!s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()))
+            .then(|| s.parse::<usize>().ok())
+            .flatten()
+    };
+    let a = non_neg(start_str)?;
+    let b = non_neg(end_str)?;
+    if a > b {
+        return None;
+    }
+    let first = a.checked_add(1)?;
+    let last = b.checked_add(1)?;
+
+    let inner = inside_parens.trim_matches([' ', '\t']);
+    let parsed = literal_words(inner, true, true)?;
+    if parsed
+        .first()
+        .is_some_and(|(value, original)| value != original)
+    {
+        return None;
+    }
+    let words: Vec<_> = parsed.iter().map(|&(value, _)| value).collect();
+    let path_index = match words.as_slice() {
+        [name, _] if name.eq_ignore_ascii_case("Get-Content") => 1,
+        [name, option, _]
+            if name.eq_ignore_ascii_case("Get-Content")
+                && (option.eq_ignore_ascii_case("-LiteralPath")
+                    || option.eq_ignore_ascii_case("-Path")) =>
+        {
+            2
+        }
+        _ => return None,
+    };
+    let (path_literal, path_original) = parsed[path_index];
+    plain_text(cwd, path_literal)
+        .then(|| format!("bykit read --all --lines {first}:{last} -- {path_original}"))
 }
 
 fn safe_git_rev(word: &str) -> bool {
@@ -1556,22 +2074,108 @@ fn rewrite_git_diff(parsed: &[Word<'_>], cwd: &Path) -> Option<String> {
     Some(args.join(" "))
 }
 
+/// Rewrites read-only `git status` with optional `-s`/`--short`/`-b`/`--branch`/`-sb`/`-bs`
+/// into `bykit diff --status`.
+fn rewrite_git_status(parsed: &[Word<'_>]) -> Option<String> {
+    if parsed.len() < 2 || parsed[0].0 != "git" || parsed[1].0 != "status" {
+        return None;
+    }
+    let mut short = false;
+    let mut branch = false;
+    for &(word, _) in &parsed[2..] {
+        match word {
+            "-s" | "--short" => {
+                if short {
+                    return None;
+                }
+                short = true;
+            }
+            "-b" | "--branch" => {
+                if branch {
+                    return None;
+                }
+                branch = true;
+            }
+            "-sb" | "-bs" => {
+                if short || branch {
+                    return None;
+                }
+                short = true;
+                branch = true;
+            }
+            _ => return None,
+        }
+    }
+    Some("bykit diff --status".into())
+}
+
+/// Rewrites read-only `git show REV:PATH` (optionally with a line range from `| sed` / `| head`)
+/// into `bykit read --all --rev <rev> [--lines A:B] -- <path>`.
+fn rewrite_git_show(parsed: &[Word<'_>], lines: Option<(usize, usize)>) -> Option<String> {
+    if parsed.len() != 3 || parsed[0].0 != "git" || parsed[1].0 != "show" {
+        return None;
+    }
+    let (spec_literal, spec_original) = parsed[2];
+    let (rev, path) = spec_literal.split_once(':')?;
+    if !safe_git_rev(rev)
+        || rev.contains("..")
+        || rev.starts_with('~')
+        || !rev
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"_./-~".contains(&b))
+    {
+        return None;
+    }
+    if !safe_git_path(path)
+        || path.starts_with(['/', '\\', '~'])
+        || path.ends_with(['/', '\\'])
+        || path == "."
+    {
+        return None;
+    }
+    let path_out = if spec_original == spec_literal {
+        path.to_owned()
+    } else {
+        let quote = spec_original.chars().next()?;
+        if !matches!(quote, '\'' | '"') || !spec_original.ends_with(quote) {
+            return None;
+        }
+        if !path
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"_./- ".contains(&b))
+        {
+            return None;
+        }
+        if path.contains(' ') {
+            format!("{quote}{path}{quote}")
+        } else {
+            path.to_owned()
+        }
+    };
+    match lines {
+        Some((first, last)) => Some(format!(
+            "bykit read --all --rev {rev} --lines {first}:{last} -- {path_out}"
+        )),
+        None => Some(format!("bykit read --all --rev {rev} -- {path_out}")),
+    }
+}
+
 fn rewrite_single(
     command: &str,
     cwd: &Path,
     powershell: bool,
     timeout: Option<u64>,
 ) -> Option<String> {
-    if let Some(inner) = strip_test_truncation_pipe(command) {
-        let parsed = literal_words(inner, powershell, false)?;
-        if parsed
-            .first()
-            .is_some_and(|(value, original)| value != original)
-        {
-            return None;
+    if let Some(rewritten) = rewrite_piped(command, cwd, powershell, timeout) {
+        return Some(rewritten);
+    }
+    if powershell {
+        if let Some(rewritten) = rewrite_powershell_slice(command, cwd) {
+            return Some(rewritten);
         }
-        let words: Vec<_> = parsed.iter().map(|&(value, _)| value).collect();
-        return test_run(&words).then(|| format_test_run(inner, timeout));
+    }
+    if let Some(rewritten) = rewrite_run(command, powershell, timeout) {
+        return Some(rewritten);
     }
     let cmdlet = powershell
         && command
@@ -1597,10 +2201,11 @@ fn rewrite_single(
         })
     };
     match words.as_slice() {
-        _ if test_run(&words) => Some(format_test_run(command, timeout)),
-        ["rg", ..] => rewrite_rg(&parsed),
-        ["grep", ..] => rewrite_grep(&parsed, cwd),
+        ["rg", ..] => rewrite_rg(&parsed, None),
+        ["grep", ..] => rewrite_grep(&parsed, cwd, None),
         ["git", "diff", ..] => rewrite_git_diff(&parsed, cwd),
+        ["git", "status", ..] => rewrite_git_status(&parsed),
+        ["git", "show", ..] => rewrite_git_show(&parsed, None),
         ["cat", path] if file(path) => Some(format!("bykit read -- {}", parsed[1].1)),
         ["head", "-n", count, _] => range(3, 1, positive(count)?),
         ["sed", "-n", address, _] => {

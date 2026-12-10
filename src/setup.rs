@@ -1,4 +1,4 @@
-//! One-step project-scope agent setup (`bykit setup`): MCP config, Bash hooks, and skills.
+//! One-step project-scope and user-global agent setup (`bykit setup`): MCP config, Bash hooks, and skills.
 use crate::{
     config::{plan_init_into, project_root},
     data_toml, failed,
@@ -18,9 +18,15 @@ pub struct Args {
     /// Target agent; repeat it or use `all`
     #[arg(long = "agent", value_enum, value_name = "AGENT")]
     pub agents: Vec<Agent>,
-    /// Configure every supported project-scope agent (populated from `--all`)
+    /// Configure every supported agent (populated from `--all`)
     #[arg(skip)]
     pub all: bool,
+    /// Configure user-global agent configs under your home directory (works outside Git repos)
+    #[arg(long)]
+    pub global: bool,
+    /// Override the bykit executable path written into MCP and hook entries (default: `bykit`)
+    #[arg(long, value_name = "PATH")]
+    pub binary: Option<PathBuf>,
     /// Show planned file changes without writing anything
     #[arg(long)]
     pub dry_run: bool,
@@ -82,6 +88,24 @@ struct McpTarget {
     format: McpFormat,
 }
 
+#[derive(Clone, Copy)]
+enum GlobalHookKind {
+    Json {
+        event: &'static str,
+        matcher: &'static str,
+        agent: &'static str,
+    },
+    OpencodePlugin,
+}
+
+#[derive(Clone, Copy)]
+struct GlobalHookTarget {
+    path: &'static str,
+    kind: GlobalHookKind,
+}
+
+const OPENCODE_PLUGIN_MARKER: &str = "// bykit hook plugin";
+
 impl Agent {
     pub fn name(self) -> &'static str {
         match self {
@@ -135,6 +159,94 @@ impl Agent {
         }
     }
 
+    fn global_mcp_target(self) -> Option<McpTarget> {
+        match self {
+            Self::Claude => Some(McpTarget {
+                path: ".claude.json",
+                format: McpFormat::StandardJson,
+            }),
+            Self::Codex => Some(McpTarget {
+                path: ".codex/config.toml",
+                format: McpFormat::CodexToml,
+            }),
+            Self::Gemini => Some(McpTarget {
+                path: ".gemini/settings.json",
+                format: McpFormat::StandardJson,
+            }),
+            Self::Cursor => Some(McpTarget {
+                path: ".cursor/mcp.json",
+                format: McpFormat::StandardJson,
+            }),
+            Self::Opencode => Some(McpTarget {
+                path: ".config/opencode/opencode.json",
+                format: McpFormat::OpencodeJson,
+            }),
+            Self::Grok => Some(McpTarget {
+                path: ".grok/settings.json",
+                format: McpFormat::StandardJson,
+            }),
+            Self::Antigravity => Some(McpTarget {
+                path: ".gemini/antigravity/mcp_config.json",
+                format: McpFormat::StandardJson,
+            }),
+            Self::Windsurf => Some(McpTarget {
+                path: ".codeium/windsurf/mcp_config.json",
+                format: McpFormat::StandardJson,
+            }),
+            Self::All => None,
+        }
+    }
+
+    fn global_hook_target(self) -> Option<GlobalHookTarget> {
+        match self {
+            Self::Claude => Some(GlobalHookTarget {
+                path: ".claude/settings.json",
+                kind: GlobalHookKind::Json {
+                    event: "PreToolUse",
+                    matcher: "Bash",
+                    agent: "claude",
+                },
+            }),
+            Self::Codex => Some(GlobalHookTarget {
+                path: ".codex/hooks.json",
+                kind: GlobalHookKind::Json {
+                    event: "PreToolUse",
+                    matcher: "Bash",
+                    agent: "codex",
+                },
+            }),
+            Self::Gemini => Some(GlobalHookTarget {
+                path: ".gemini/settings.json",
+                kind: GlobalHookKind::Json {
+                    event: "BeforeTool",
+                    matcher: "run_shell_command",
+                    agent: "gemini",
+                },
+            }),
+            Self::Opencode => Some(GlobalHookTarget {
+                path: ".config/opencode/plugins/bykit.js",
+                kind: GlobalHookKind::OpencodePlugin,
+            }),
+            Self::Grok => Some(GlobalHookTarget {
+                path: ".grok/settings.json",
+                kind: GlobalHookKind::Json {
+                    event: "PreToolUse",
+                    matcher: "Bash",
+                    agent: "grok",
+                },
+            }),
+            Self::Antigravity => Some(GlobalHookTarget {
+                path: ".antigravity/hooks.json",
+                kind: GlobalHookKind::Json {
+                    event: "PreToolUse",
+                    matcher: "Bash",
+                    agent: "antigravity",
+                },
+            }),
+            Self::Cursor | Self::Windsurf | Self::All => None,
+        }
+    }
+
     fn snippet_format(self) -> McpFormat {
         match self {
             Self::Codex => McpFormat::CodexToml,
@@ -155,11 +267,12 @@ pub fn print(args: &Args) -> Result<String> {
         ));
     }
     let agent = args.agents[0];
+    let binary = resolve_binary(args.binary.as_deref())?;
     match agent.snippet_format() {
         McpFormat::StandardJson => Ok(serde_json::to_string_pretty(&json!({
             "mcpServers": {
                 "bykit": {
-                    "command": "bykit",
+                    "command": binary,
                     "args": ["mcp"]
                 }
             }
@@ -168,14 +281,33 @@ pub fn print(args: &Args) -> Result<String> {
             "mcp": {
                 "bykit": {
                     "type": "local",
-                    "command": ["bykit", "mcp"]
+                    "command": [binary, "mcp"]
                 }
             }
         }))?),
         McpFormat::CodexToml => {
-            Ok("[mcp_servers.bykit]\ncommand = \"bykit\"\nargs = [\"mcp\"]".into())
+            let mut doc = toml_edit::DocumentMut::new();
+            insert_codex_bykit(&mut doc, "--print", &binary)?;
+            Ok(doc.to_string().trim_end().to_string())
         }
     }
+}
+
+fn user_home_dir() -> Result<PathBuf> {
+    let home = if cfg!(windows) {
+        std::env::var_os("USERPROFILE")
+            .filter(|v| !v.is_empty())
+            .or_else(|| std::env::var_os("HOME").filter(|v| !v.is_empty()))
+    } else {
+        std::env::var_os("HOME").filter(|v| !v.is_empty())
+    }
+    .map(PathBuf::from)
+    .ok_or_else(|| input("cannot determine user home directory (HOME / USERPROFILE unset)"))?;
+    if !home.is_absolute() {
+        return Err(input("user home directory must be an absolute path"));
+    }
+    home.canonicalize()
+        .map_err(|error| failed(format!("cannot access user home directory: {error}")))
 }
 
 fn detect_agents(root: &Path) -> Vec<Agent> {
@@ -204,6 +336,50 @@ fn detect_agents(root: &Path) -> Vec<Agent> {
     found
 }
 
+fn has_gemini_dir(home: &Path) -> bool {
+    let gemini = home.join(".gemini");
+    if !gemini.is_dir() {
+        return false;
+    }
+    let Ok(entries) = fs::read_dir(&gemini) else {
+        return true;
+    };
+    let names: Vec<_> = entries
+        .filter_map(|entry| entry.ok().map(|item| item.file_name()))
+        .collect();
+    // Treat `.gemini` as Gemini CLI unless it only exists to hold Antigravity's subdir.
+    names.is_empty() || names.iter().any(|name| name != "antigravity")
+}
+
+fn detect_global_agents(home: &Path) -> Vec<Agent> {
+    let mut found = Vec::new();
+    if home.join(".claude").is_dir() || home.join(".claude.json").is_file() {
+        found.push(Agent::Claude);
+    }
+    if home.join(".codex").is_dir() {
+        found.push(Agent::Codex);
+    }
+    if has_gemini_dir(home) {
+        found.push(Agent::Gemini);
+    }
+    if home.join(".cursor").is_dir() {
+        found.push(Agent::Cursor);
+    }
+    if home.join(".config/opencode").is_dir() {
+        found.push(Agent::Opencode);
+    }
+    if home.join(".grok").is_dir() {
+        found.push(Agent::Grok);
+    }
+    if home.join(".gemini/antigravity").is_dir() || home.join(".antigravity").is_dir() {
+        found.push(Agent::Antigravity);
+    }
+    if home.join(".codeium/windsurf").is_dir() {
+        found.push(Agent::Windsurf);
+    }
+    found
+}
+
 fn resolve_agents(root: &Path, args: &Args) -> Result<Vec<Agent>> {
     if args.all || args.agents.contains(&Agent::All) {
         return Ok(CONCRETE_AGENTS.to_vec());
@@ -214,12 +390,19 @@ fn resolve_agents(root: &Path, args: &Args) -> Result<Vec<Agent>> {
         chosen.dedup();
         return Ok(chosen);
     }
-    let detected = detect_agents(root);
+    let detected = if args.global {
+        detect_global_agents(root)
+    } else {
+        detect_agents(root)
+    };
     if detected.is_empty() {
-        return Err(input(
+        return Err(input(if args.global {
+            "no installed coding agents detected in home directory; pass --agent <AGENT> \
+             (claude, codex, gemini, cursor, opencode, grok, antigravity, windsurf) or --all"
+        } else {
             "no agent project markers detected; pass --agent <AGENT> \
-             (claude, codex, gemini, cursor, opencode, grok, antigravity, windsurf) or --all",
-        ));
+             (claude, codex, gemini, cursor, opencode, grok, antigravity, windsurf) or --all"
+        }));
     }
     Ok(detected)
 }
@@ -228,7 +411,12 @@ pub fn run(args: &Args, invocation: &mut crate::governance::Invocation) -> Resul
     if args.print {
         return print(args);
     }
-    let root = project_root("setup")?.canonicalize()?;
+    let root = if args.global {
+        user_home_dir()?
+    } else {
+        project_root("setup")?.canonicalize()?
+    };
+    let binary = resolve_binary(args.binary.as_deref())?;
     let agents = resolve_agents(&root, args)?;
     let install = !args.uninstall;
 
@@ -236,12 +424,21 @@ pub fn run(args: &Args, invocation: &mut crate::governance::Invocation) -> Resul
     let mut candidate_paths: BTreeSet<PathBuf> = BTreeSet::new();
     for &agent in &agents {
         if !args.no_hooks {
-            if let Some(ha) = agent.hook_agent() {
+            if args.global {
+                if let Some(target) = agent.global_hook_target() {
+                    candidate_paths.insert(root.join(target.path));
+                }
+            } else if let Some(ha) = agent.hook_agent() {
                 candidate_paths.insert(hook::path_for(&root, ha));
             }
         }
         if !args.no_mcp {
-            if let Some(target) = agent.mcp_target() {
+            let target = if args.global {
+                agent.global_mcp_target()
+            } else {
+                agent.mcp_target()
+            };
+            if let Some(target) = target {
                 candidate_paths.insert(root.join(target.path));
             }
         }
@@ -262,7 +459,11 @@ pub fn run(args: &Args, invocation: &mut crate::governance::Invocation) -> Resul
 
     if !args.no_hooks {
         for &agent in &agents {
-            if let Some(ha) = agent.hook_agent() {
+            if args.global {
+                if let Some(target) = agent.global_hook_target() {
+                    plan_global_hook(&root, target, &binary, install, &mut writes, &mut removals)?;
+                }
+            } else if let Some(ha) = agent.hook_agent() {
                 hook::plan_into(&root, ha, install, &mut writes, &mut removals)?;
             }
         }
@@ -270,8 +471,21 @@ pub fn run(args: &Args, invocation: &mut crate::governance::Invocation) -> Resul
 
     if !args.no_mcp {
         for &agent in &agents {
-            if let Some(target) = agent.mcp_target() {
-                plan_mcp(&root, target, install, &mut writes, &mut notes)?;
+            let target = if args.global {
+                agent.global_mcp_target()
+            } else {
+                agent.mcp_target()
+            };
+            if let Some(target) = target {
+                plan_mcp(
+                    &root,
+                    target,
+                    &binary,
+                    install,
+                    args.global,
+                    &mut writes,
+                    &mut notes,
+                )?;
             } else if install {
                 notes.push(format!(
                     "note: {} MCP config is user-global; skipped project write (run `bykit setup --print --agent {}`)",
@@ -282,7 +496,7 @@ pub fn run(args: &Args, invocation: &mut crate::governance::Invocation) -> Resul
         }
     }
 
-    if install && !args.no_skill {
+    if install && !args.no_skill && !args.global {
         let include_claude = agents.contains(&Agent::Claude);
         plan_init_into(&root, true, include_claude, &mut writes, &mut create_dirs)?;
     }
@@ -309,10 +523,16 @@ pub fn run(args: &Args, invocation: &mut crate::governance::Invocation) -> Resul
             } else {
                 "would create"
             };
-            lines.push(format!("{verb} {}", rel_display(&root, path)));
+            lines.push(format!(
+                "{verb} {}",
+                display_target(&root, path, args.global)
+            ));
         }
         for path in &removals {
-            lines.push(format!("would remove {}", rel_display(&root, path)));
+            lines.push(format!(
+                "would remove {}",
+                display_target(&root, path, args.global)
+            ));
         }
         lines.extend(notes);
         if lines.is_empty() {
@@ -358,10 +578,16 @@ pub fn run(args: &Args, invocation: &mut crate::governance::Invocation) -> Resul
     }
 
     for (path, verb) in writes.keys().zip(verbs) {
-        lines.push(format!("{verb} {}", rel_display(&root, path)));
+        lines.push(format!(
+            "{verb} {}",
+            display_target(&root, path, args.global)
+        ));
     }
     for path in &removals {
-        lines.push(format!("removed {}", rel_display(&root, path)));
+        lines.push(format!(
+            "removed {}",
+            display_target(&root, path, args.global)
+        ));
     }
     lines.extend(notes);
 
@@ -382,10 +608,38 @@ fn rel_display(root: &Path, path: &Path) -> String {
     shown.strip_prefix("//?/").unwrap_or(&shown).to_owned()
 }
 
-fn guard_regular_in_repo(root: &Path, path: &Path) -> Result<()> {
-    let outside = || input("setup target must be a regular file inside the repository");
+fn display_target(root: &Path, path: &Path, global: bool) -> String {
+    if !global {
+        return rel_display(root, path);
+    }
+    if let Ok(rel) = path.strip_prefix(root) {
+        return format!(
+            "~/{}",
+            rel.to_string_lossy()
+                .replace(std::path::MAIN_SEPARATOR, "/")
+        );
+    }
+    rel_display(root, path)
+}
+
+fn guard_regular_in_root(root: &Path, path: &Path, global: bool) -> Result<()> {
+    let outside = || {
+        input(if global {
+            "setup target must be a regular file inside the user home directory"
+        } else {
+            "setup target must be a regular file inside the repository"
+        })
+    };
     if fs::symlink_metadata(path).is_ok_and(|meta| !meta.is_file()) {
         return Err(outside());
+    }
+    for ancestor in path.ancestors().skip(1) {
+        if ancestor == root {
+            break;
+        }
+        if fs::symlink_metadata(ancestor).is_ok_and(|meta| meta.file_type().is_symlink()) {
+            return Err(outside());
+        }
     }
     let existing = path
         .ancestors()
@@ -398,10 +652,254 @@ fn guard_regular_in_repo(root: &Path, path: &Path) -> Result<()> {
     Ok(())
 }
 
+fn resolve_binary(override_path: Option<&Path>) -> Result<String> {
+    let Some(path) = override_path else {
+        return Ok("bykit".into());
+    };
+    let raw = path.to_string_lossy();
+    let trimmed = raw.trim();
+    let normalized = trimmed
+        .strip_prefix(r"\\?\")
+        .unwrap_or(trimmed)
+        .replace('\\', "/");
+    if normalized.is_empty()
+        || normalized
+            .chars()
+            .any(|c| c.is_control() || matches!(c, '"' | '$' | '`'))
+    {
+        return Err(input(format!("invalid --binary path: {}", path.display())));
+    }
+    Ok(normalized)
+}
+
+fn format_hook_command(binary: &str, agent: &str) -> String {
+    if binary == "bykit" {
+        format!("bykit hook {agent}")
+    } else if binary
+        .chars()
+        .any(|c| c.is_whitespace() || matches!(c, '\'' | '(' | ')' | '&' | ';'))
+    {
+        format!("\"{binary}\" hook {agent}")
+    } else {
+        format!("{binary} hook {agent}")
+    }
+}
+
+fn plan_global_hook(
+    home: &Path,
+    target: GlobalHookTarget,
+    binary: &str,
+    install: bool,
+    writes: &mut BTreeMap<PathBuf, Document>,
+    removals: &mut Vec<PathBuf>,
+) -> Result<bool> {
+    let path = home.join(target.path);
+    if !install && !writes.contains_key(&path) && !path.exists() {
+        return Ok(false);
+    }
+    guard_regular_in_root(home, &path, true)?;
+    match target.kind {
+        GlobalHookKind::Json {
+            event,
+            matcher,
+            agent,
+        } => {
+            let shown = format!("~/{}", target.path);
+            let command = format_hook_command(binary, agent);
+            plan_global_json_hook(
+                &path, &shown, event, matcher, agent, &command, install, writes,
+            )
+        }
+        GlobalHookKind::OpencodePlugin => {
+            plan_global_opencode_plugin(home, &path, binary, install, writes, removals)
+        }
+    }
+}
+
+fn is_bykit_hook_entry(item: &Value, agent: &str) -> bool {
+    let Some(cmd) = item.get("command").and_then(Value::as_str) else {
+        return false;
+    };
+    let suffix = format!(" hook {agent}");
+    let Some(prefix) = cmd.strip_suffix(&suffix) else {
+        return false;
+    };
+    let exe = prefix.trim().trim_matches(['"', '\'']);
+    let name = Path::new(exe)
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or(exe);
+    name.eq_ignore_ascii_case("bykit") || name.eq_ignore_ascii_case("bykit.exe")
+}
+
+fn group_has_bykit_hook(group: &Value, agent: &str) -> bool {
+    group
+        .get("hooks")
+        .and_then(Value::as_array)
+        .is_some_and(|entries| {
+            entries
+                .iter()
+                .any(|entry| is_bykit_hook_entry(entry, agent))
+        })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn plan_global_json_hook(
+    path: &Path,
+    shown: &str,
+    event: &str,
+    matcher: &str,
+    agent: &str,
+    command: &str,
+    install: bool,
+    writes: &mut BTreeMap<PathBuf, Document>,
+) -> Result<bool> {
+    let had_entry = writes.contains_key(path);
+    let mut doc = if let Some(existing) = writes.remove(path) {
+        existing
+    } else if path.exists() {
+        Document::load(path)?
+    } else {
+        Document::new("{}".into())
+    };
+    let mut settings: Value = if doc.text.trim().is_empty() {
+        json!({})
+    } else {
+        serde_json::from_str(&doc.text).map_err(|error| input(format!("{shown}: {error}")))?
+    };
+    let object = settings
+        .as_object_mut()
+        .ok_or_else(|| input(format!("{shown} must be a JSON object")))?;
+
+    let changed = if install {
+        let hooks = object
+            .entry("hooks")
+            .or_insert_with(|| json!({}))
+            .as_object_mut()
+            .ok_or_else(|| input(format!("{shown}: hooks must be an object")))?;
+        let list = hooks
+            .entry(event)
+            .or_insert_with(|| json!([]))
+            .as_array_mut()
+            .ok_or_else(|| input(format!("{shown}: hooks.{event} must be an array")))?;
+        if list.iter().any(|group| group_has_bykit_hook(group, agent)) {
+            false
+        } else {
+            list.push(json!({
+                "matcher": matcher,
+                "hooks": [{"type": "command", "command": command}],
+            }));
+            true
+        }
+    } else {
+        let mut removed_any = false;
+        let mut hooks_is_empty = false;
+        if let Some(hooks_val) = object.get_mut("hooks") {
+            let hooks = hooks_val
+                .as_object_mut()
+                .ok_or_else(|| input(format!("{shown}: hooks must be an object")))?;
+            let mut list_is_empty = false;
+            if let Some(list_val) = hooks.get_mut(event) {
+                let list = list_val
+                    .as_array_mut()
+                    .ok_or_else(|| input(format!("{shown}: hooks.{event} must be an array")))?;
+                let mut kept = Vec::with_capacity(list.len());
+                for mut group in list.drain(..) {
+                    if group_has_bykit_hook(&group, agent) {
+                        removed_any = true;
+                        if let Some(entries) = group.get_mut("hooks").and_then(Value::as_array_mut)
+                        {
+                            entries.retain(|entry| !is_bykit_hook_entry(entry, agent));
+                            if !entries.is_empty() {
+                                kept.push(group);
+                            }
+                        }
+                    } else {
+                        kept.push(group);
+                    }
+                }
+                *list = kept;
+                list_is_empty = list.is_empty();
+            }
+            if removed_any && list_is_empty {
+                hooks.shift_remove(event);
+            }
+            hooks_is_empty = hooks.is_empty();
+        }
+        if removed_any && hooks_is_empty {
+            object.shift_remove("hooks");
+        }
+        removed_any
+    };
+
+    if changed {
+        doc.text = format!("{}\n", serde_json::to_string_pretty(&settings)?);
+    }
+    if changed || had_entry {
+        writes.insert(path.to_path_buf(), doc);
+    }
+    Ok(changed)
+}
+
+fn plan_global_opencode_plugin(
+    home: &Path,
+    path: &Path,
+    binary: &str,
+    install: bool,
+    writes: &mut BTreeMap<PathBuf, Document>,
+    removals: &mut Vec<PathBuf>,
+) -> Result<bool> {
+    let current = if path.exists() {
+        Some(fs::read_to_string(path)?)
+    } else {
+        None
+    };
+    let ours = current
+        .as_deref()
+        .is_some_and(|text| text.starts_with(OPENCODE_PLUGIN_MARKER));
+    if install {
+        let mut template = hook::print(hook::Agent::Opencode)?.replace("\r\n", "\n");
+        if binary != "bykit" {
+            let quoted = serde_json::to_string(binary)?;
+            template =
+                template.replacen("spawnSync(\"bykit\",", &format!("spawnSync({quoted},"), 1);
+        }
+        let expected = format!("{template}\n");
+        if current
+            .as_deref()
+            .map(|text| text.replace("\r\n", "\n"))
+            .as_deref()
+            == Some(expected.as_str())
+        {
+            return Ok(false);
+        }
+        if current.is_some() && !ours {
+            return Err(input(format!(
+                "{} exists and was not written by bykit",
+                display_target(home, path, true)
+            )));
+        }
+        let mut doc = match current {
+            Some(_) => Document::load(path)?,
+            None => Document::new(String::new()),
+        };
+        doc.text = expected;
+        writes.insert(path.to_path_buf(), doc);
+        Ok(true)
+    } else if ours {
+        removals.push(path.to_path_buf());
+        Ok(true)
+    } else {
+        Ok(false)
+    }
+}
+
 fn plan_mcp(
     root: &Path,
     target: McpTarget,
+    binary: &str,
     install: bool,
+    global: bool,
     writes: &mut BTreeMap<PathBuf, Document>,
     notes: &mut Vec<String>,
 ) -> Result<bool> {
@@ -409,27 +907,32 @@ fn plan_mcp(
     if !install && !writes.contains_key(&path) && !path.exists() {
         return Ok(false);
     }
-    guard_regular_in_repo(root, &path)?;
+    guard_regular_in_root(root, &path, global)?;
+    let shown = if global {
+        format!("~/{}", target.path)
+    } else {
+        target.path.to_owned()
+    };
     match target.format {
         McpFormat::StandardJson => plan_json_mcp(
             &path,
-            target.path,
+            &shown,
             "mcpServers",
-            json!({"command": "bykit", "args": ["mcp"]}),
+            json!({"command": binary, "args": ["mcp"]}),
             install,
             writes,
             notes,
         ),
         McpFormat::OpencodeJson => plan_json_mcp(
             &path,
-            target.path,
+            &shown,
             "mcp",
-            json!({"type": "local", "command": ["bykit", "mcp"]}),
+            json!({"type": "local", "command": [binary, "mcp"]}),
             install,
             writes,
             notes,
         ),
-        McpFormat::CodexToml => plan_codex_toml(&path, target.path, install, writes, notes),
+        McpFormat::CodexToml => plan_codex_toml(&path, &shown, binary, install, writes, notes),
     }
 }
 
@@ -509,11 +1012,11 @@ fn plan_json_mcp(
     Ok(changed)
 }
 
-fn codex_bykit_matches(item: &toml_edit::Item) -> bool {
+fn codex_bykit_matches(item: &toml_edit::Item, binary: &str) -> bool {
     let Some(table) = item.as_table_like() else {
         return false;
     };
-    let command_ok = table.get("command").and_then(|v| v.as_str()) == Some("bykit");
+    let command_ok = table.get("command").and_then(|v| v.as_str()) == Some(binary);
     let args_ok = table
         .get("args")
         .and_then(|v| v.as_array())
@@ -524,6 +1027,7 @@ fn codex_bykit_matches(item: &toml_edit::Item) -> bool {
 fn plan_codex_toml(
     path: &Path,
     rel: &str,
+    binary: &str,
     install: bool,
     writes: &mut BTreeMap<PathBuf, Document>,
     notes: &mut Vec<String>,
@@ -548,21 +1052,21 @@ fn plan_codex_toml(
                 return Err(input(format!("{rel}: mcp_servers must be a table")));
             };
             if let Some(bykit) = table.get("bykit") {
-                if codex_bykit_matches(bykit) {
+                if codex_bykit_matches(bykit, binary) {
                     false
                 } else if bykit.is_table_like() {
                     notes.push(format!("note: kept existing mcp_servers.bykit in {rel}"));
                     false
                 } else {
-                    insert_codex_bykit(&mut toml_doc, rel)?;
+                    insert_codex_bykit(&mut toml_doc, rel, binary)?;
                     true
                 }
             } else {
-                insert_codex_bykit(&mut toml_doc, rel)?;
+                insert_codex_bykit(&mut toml_doc, rel, binary)?;
                 true
             }
         } else {
-            insert_codex_bykit(&mut toml_doc, rel)?;
+            insert_codex_bykit(&mut toml_doc, rel, binary)?;
             true
         }
     } else {
@@ -601,7 +1105,11 @@ fn plan_codex_toml(
     Ok(changed)
 }
 
-fn insert_codex_bykit(toml_doc: &mut toml_edit::DocumentMut, rel: &str) -> Result<()> {
+fn insert_codex_bykit(
+    toml_doc: &mut toml_edit::DocumentMut,
+    rel: &str,
+    binary: &str,
+) -> Result<()> {
     if !toml_doc.contains_key("mcp_servers") {
         let mut parent = toml_edit::Table::new();
         parent.set_implicit(true);
@@ -614,7 +1122,7 @@ fn insert_codex_bykit(toml_doc: &mut toml_edit::DocumentMut, rel: &str) -> Resul
         return Err(input(format!("{rel}: mcp_servers must be a table")));
     };
     let mut bykit = toml_edit::Table::new();
-    bykit.insert("command", toml_edit::value("bykit"));
+    bykit.insert("command", toml_edit::value(binary));
     let mut args = toml_edit::Array::new();
     args.push("mcp");
     bykit.insert("args", toml_edit::value(args));
@@ -770,8 +1278,15 @@ mod tests {
 
         let mut writes = BTreeMap::new();
         let mut notes = Vec::new();
-        let changed =
-            plan_codex_toml(&path, ".codex/config.toml", true, &mut writes, &mut notes).unwrap();
+        let changed = plan_codex_toml(
+            &path,
+            ".codex/config.toml",
+            "bykit",
+            true,
+            &mut writes,
+            &mut notes,
+        )
+        .unwrap();
         assert!(changed);
         assert!(notes.is_empty());
         let text = &writes.get(&path).unwrap().text;
@@ -781,19 +1296,97 @@ mod tests {
         assert!(text.contains("[mcp_servers.bykit]"));
 
         // Second install is idempotent.
-        let again =
-            plan_codex_toml(&path, ".codex/config.toml", true, &mut writes, &mut notes).unwrap();
+        let again = plan_codex_toml(
+            &path,
+            ".codex/config.toml",
+            "bykit",
+            true,
+            &mut writes,
+            &mut notes,
+        )
+        .unwrap();
         assert!(!again);
         assert!(notes.is_empty());
 
         // Uninstall removes only bykit and preserves other entries and comments.
-        let removed =
-            plan_codex_toml(&path, ".codex/config.toml", false, &mut writes, &mut notes).unwrap();
+        let removed = plan_codex_toml(
+            &path,
+            ".codex/config.toml",
+            "bykit",
+            false,
+            &mut writes,
+            &mut notes,
+        )
+        .unwrap();
         assert!(removed);
         let after = &writes.get(&path).unwrap().text;
         assert!(after.contains("# Top comment"));
         assert!(after.contains("model = \"o3\""));
         assert!(after.contains("[mcp_servers.other]"));
         assert!(!after.contains("bykit"));
+    }
+
+    #[test]
+    fn global_json_hook_idempotent_inside_shared_group_and_uninstall_preserves_siblings() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let path = root.join(".claude/settings.json");
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let initial = json!({
+            "theme": "dark",
+            "hooks": {
+                "PreToolUse": [
+                    {
+                        "matcher": "Bash",
+                        "hooks": [
+                            {"type": "command", "command": "user-guard"},
+                            {"type": "command", "command": "bykit hook claude"}
+                        ]
+                    }
+                ]
+            }
+        });
+        fs::write(
+            &path,
+            format!("{}\n", serde_json::to_string_pretty(&initial).unwrap()),
+        )
+        .unwrap();
+
+        let mut writes = BTreeMap::new();
+        // Already present inside an existing group -> idempotent no-op.
+        let changed = plan_global_json_hook(
+            &path,
+            "~/.claude/settings.json",
+            "PreToolUse",
+            "Bash",
+            "claude",
+            "bykit hook claude",
+            true,
+            &mut writes,
+        )
+        .unwrap();
+        assert!(!changed);
+        assert!(writes.is_empty());
+
+        // Uninstall removes only the bykit command and preserves the sibling hook and foreign keys.
+        let removed = plan_global_json_hook(
+            &path,
+            "~/.claude/settings.json",
+            "PreToolUse",
+            "Bash",
+            "claude",
+            "bykit hook claude",
+            false,
+            &mut writes,
+        )
+        .unwrap();
+        assert!(removed);
+        let after: Value = serde_json::from_str(&writes.get(&path).unwrap().text).unwrap();
+        assert_eq!(after["theme"], "dark");
+        let list = after["hooks"]["PreToolUse"].as_array().unwrap();
+        assert_eq!(list.len(), 1);
+        let entries = list[0]["hooks"].as_array().unwrap();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0]["command"], "user-guard");
     }
 }

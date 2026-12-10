@@ -150,14 +150,15 @@ Raw patch:
   @@ end                   (needed before the next `*** ` line)
   *** append src/a.ts      (text added at the end of the file)
   *** create src/new.ts    (new file; content verbatim until the next `*** ` line)
+  *** delete src/old.ts    (remove an existing file; no body lines)
 A hunk's old text (context + `-`) must occur exactly once: add context to make it unique.
 Copy whole lines, also the last one: a line that is cut off does not match. An empty line in a hunk is a blank context line. Fragment text has no trailing
 newline (add an empty line before the marker for one); only exact marker lines count inside.
 Consecutive fragments need only one closing `@@ end`: an `@@ old` after `@@ new` starts the next.
 
 Framed patch: `*** Begin Patch`, then `*** Add File: PATH` with '+'-prefixed
-content or `*** Update File: PATH` with exact hunks, then `*** End Patch`.
-Deletes, moves and `*** End of File` are unsupported.
+content, `*** Update File: PATH` with exact hunks, or `*** Delete File: PATH`,
+then `*** End Patch`. Moves and `*** End of File` are unsupported.
 
 JSON plan:
   {"edits": [
@@ -166,7 +167,8 @@ JSON plan:
     {"path": "src/a.ts", "lines": "67:104", "new": "text"},
     {"path": "src/b.ts", "changes": [{"old": "a", "new": "b"}, {"old": "c", "new": "d"}]},
     {"path": "src/a.ts", "append": "text"},
-    {"path": "src/new.ts", "create": "content"}
+    {"path": "src/new.ts", "create": "content"},
+    {"path": "src/old.ts", "delete": true}
   ]}
 `old` must match once (unless "all"); `from`/`to` replace from the start of `from` to the
 end of `to`; `lines` are 1-based as in `bykit read --lines`. "\n" in code is "\\n" in JSON.
@@ -460,9 +462,9 @@ Only http:// to 127.0.0.1, localhost or [::1] (any other host exits 2), so no se
 History rows: hash · date · author · subject · +added/-removed (in the range with --lines).
 Blame rows: L10-L24  hash  date  author  subject, one per run of lines from one commit.")]
     History(HistoryArgs),
-    /// Locate diagnostics in saved log files
+    /// Locate diagnostics in saved log files or stdin (`-`)
     Log {
-        /// Explicit log files or directories containing .log files
+        /// Explicit log files, directories containing .log files, or `-` for stdin
         #[arg(required = true)]
         paths: Vec<PathBuf>,
         /// Keep diagnostic lines matching this regular expression
@@ -844,7 +846,7 @@ struct FindArgs {
     #[arg(long = "path", hide = true)]
     path_flag: Vec<PathBuf>,
     /// Only paths or file names that match; with ! in front, all others (repeatable)
-    #[arg(short = 'g', long)]
+    #[arg(short = 'g', long, alias = "include")]
     glob: Vec<String>,
     /// Only files of this type, such as ts, rust or py (repeatable)
     #[arg(short = 't', long = "type")]
@@ -1531,7 +1533,7 @@ fn run(
             search.as_deref(),
         ),
         Command::Log { paths, r#match } => {
-            process::log_evidence(paths, r#match.as_deref(), cli.all)
+            process::log_evidence_cli(paths, r#match.as_deref(), cli.all)
         }
         Command::Read(args) => read_command(args, opts),
         Command::Init { skill } => config::init(*skill, invocation).map(Body::text),
@@ -2444,5 +2446,22 @@ mod tests {
             panic!("ask with both flags");
         };
         assert_eq!(file, Some(PathBuf::from("r.json")));
+    }
+
+    #[test]
+    fn find_include_and_log_stdin_parse() {
+        let Ok(Command::Find(args)) = parse(&["find", "needle", "src", "--include", "*.rs"]) else {
+            panic!("find --include");
+        };
+        assert_eq!(args.glob, ["*.rs"]);
+        let Ok(Command::Log { paths, r#match }) = parse(&["log", "-", "--match", "ERROR"]) else {
+            panic!("log -");
+        };
+        assert_eq!(paths, [PathBuf::from("-")]);
+        assert_eq!(r#match.as_deref(), Some("ERROR"));
+        assert_eq!(
+            parse(&["log", "--bogus"]).err(),
+            Some(ErrorKind::UnknownArgument)
+        );
     }
 }

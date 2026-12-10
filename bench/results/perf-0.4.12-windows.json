@@ -1,0 +1,1182 @@
+{
+  "generatedAt": "2026-12-10 21:55:35 +03:00",
+  "bykitVersion": "bykit 0.4.12",
+  "tokenMethod": "tiktoken o200k_base",
+  "environment": {
+    "os": "Windows 11",
+    "arch": "AMD64",
+    "cpus": 32,
+    "python": "3.12.10"
+  },
+  "benchmarks": [
+    {
+      "name": "find literal (400 files, --max 20)",
+      "category": "Search & Navigation",
+      "passed": true,
+      "runs": 9,
+      "p50Ms": 19.88,
+      "p95Ms": 25.6,
+      "minMs": 16.95,
+      "maxMs": 25.6,
+      "outChars": 1396,
+      "outTokens": 493,
+      "baselineLabel": "git grep (unpaged)",
+      "baselineP50Ms": 59.43,
+      "baselineChars": 13400,
+      "baselineTokens": 4800,
+      "tokenSavedPct": 89.7,
+      "speedup": 2.99
+    },
+    {
+      "name": "find regex + glob + context (-C 2)",
+      "category": "Search & Navigation",
+      "passed": true,
+      "runs": 9,
+      "p50Ms": 18.7,
+      "p95Ms": 19.68,
+      "minMs": 16.94,
+      "maxMs": 19.68,
+      "outChars": 3896,
+      "outTokens": 1198,
+      "baselineLabel": "git grep -E -C2",
+      "baselineP50Ms": 44.12,
+      "baselineChars": 71387,
+      "baselineTokens": 22999,
+      "tokenSavedPct": 94.8,
+      "speedup": 2.36
+    },
+    {
+      "name": "find --count (400 files)",
+      "category": "Search & Navigation",
+      "passed": true,
+      "runs": 9,
+      "p50Ms": 20.38,
+      "p95Ms": 21.94,
+      "minMs": 17.89,
+      "maxMs": 21.94,
+      "outChars": 5600,
+      "outTokens": 2400,
+      "baselineLabel": "git grep -c",
+      "baselineP50Ms": 50.21,
+      "baselineChars": 5400,
+      "baselineTokens": 2200,
+      "tokenSavedPct": -9.1,
+      "speedup": 2.46
+    },
+    {
+      "name": "symbol declaration lookup + --body (400 files)",
+      "category": "Search & Navigation",
+      "passed": true,
+      "runs": 9,
+      "p50Ms": 29.11,
+      "p95Ms": 31.32,
+      "minMs": 25.98,
+      "maxMs": 31.32,
+      "outChars": 289,
+      "outTokens": 92,
+      "baselineLabel": "reading whole file",
+      "baselineP50Ms": null,
+      "baselineChars": 931,
+      "baselineTokens": 287,
+      "tokenSavedPct": 67.9,
+      "speedup": null
+    },
+    {
+      "name": "refs grouped symbol uses (400 files)",
+      "category": "Search & Navigation",
+      "passed": true,
+      "runs": 9,
+      "p50Ms": 38.5,
+      "p95Ms": 39.6,
+      "minMs": 36.8,
+      "maxMs": 39.6,
+      "outChars": 3995,
+      "outTokens": 1292,
+      "baselineLabel": "git grep (unpaged)",
+      "baselineP50Ms": 46.16,
+      "baselineChars": 31432,
+      "baselineTokens": 10009,
+      "tokenSavedPct": 87.1,
+      "speedup": 1.2
+    },
+    {
+      "name": "deps 1st-degree import graph",
+      "category": "Search & Navigation",
+      "passed": true,
+      "runs": 9,
+      "p50Ms": 37.38,
+      "p95Ms": 40.87,
+      "minMs": 35.86,
+      "maxMs": 40.87,
+      "outChars": 3998,
+      "outTokens": 1483,
+      "baselineLabel": null,
+      "baselineP50Ms": null,
+      "baselineChars": null,
+      "baselineTokens": null,
+      "tokenSavedPct": null,
+      "speedup": null
+    },
+    {
+      "name": "map --depth 3 repo overview (400 files)",
+      "category": "Search & Navigation",
+      "passed": true,
+      "runs": 9,
+      "p50Ms": 16.25,
+      "p95Ms": 17.52,
+      "minMs": 15.52,
+      "maxMs": 17.52,
+      "outChars": 957,
+      "outTokens": 455,
+      "baselineLabel": "git ls-files (flat list)",
+      "baselineP50Ms": 40.11,
+      "baselineChars": 11808,
+      "baselineTokens": 4545,
+      "tokenSavedPct": 90.0,
+      "speedup": 2.47
+    },
+    {
+      "name": "read --lines 100:180 (600-line TS)",
+      "category": "File Reading",
+      "passed": true,
+      "runs": 9,
+      "p50Ms": 13.85,
+      "p95Ms": 22.11,
+      "minMs": 11.84,
+      "maxMs": 22.11,
+      "outChars": 3275,
+      "outTokens": 873,
+      "baselineLabel": "full file read",
+      "baselineP50Ms": null,
+      "baselineChars": 16614,
+      "baselineTokens": 4030,
+      "tokenSavedPct": 78.3,
+      "speedup": null
+    },
+    {
+      "name": "read --outline (600-line TS, 60 functions)",
+      "category": "File Reading",
+      "passed": true,
+      "runs": 9,
+      "p50Ms": 14.01,
+      "p95Ms": 16.64,
+      "minMs": 13.24,
+      "maxMs": 16.64,
+      "outChars": 4726,
+      "outTokens": 1020,
+      "baselineLabel": "full file read",
+      "baselineP50Ms": null,
+      "baselineChars": 16614,
+      "baselineTokens": 4030,
+      "tokenSavedPct": 74.7,
+      "speedup": null
+    },
+    {
+      "name": "read multi-file inline ranges (4 files, 1 call)",
+      "category": "File Reading",
+      "passed": true,
+      "runs": 9,
+      "p50Ms": 9.25,
+      "p95Ms": 10.92,
+      "minMs": 7.65,
+      "maxMs": 10.92,
+      "outChars": 1733,
+      "outTokens": 581,
+      "baselineLabel": "4 full file reads",
+      "baselineP50Ms": null,
+      "baselineChars": 2751,
+      "baselineTokens": 851,
+      "tokenSavedPct": 31.7,
+      "speedup": null
+    },
+    {
+      "name": "batch CLI --file plan.json (12 parallel queries)",
+      "category": "MCP & Batch",
+      "passed": true,
+      "runs": 9,
+      "p50Ms": 34.29,
+      "p95Ms": 35.3,
+      "minMs": 32.59,
+      "maxMs": 35.3,
+      "outChars": 5711,
+      "outTokens": 1800,
+      "baselineLabel": null,
+      "baselineP50Ms": null,
+      "baselineChars": null,
+      "baselineTokens": null,
+      "tokenSavedPct": null,
+      "speedup": null
+    },
+    {
+      "name": "mcp initialize + tools/list (8 tools + instructions)",
+      "category": "MCP & Batch",
+      "passed": true,
+      "runs": 9,
+      "p50Ms": 9.07,
+      "p95Ms": 11.54,
+      "minMs": 8.06,
+      "maxMs": 11.54,
+      "outChars": 5000,
+      "outTokens": 1378,
+      "baselineLabel": null,
+      "baselineP50Ms": null,
+      "baselineChars": null,
+      "baselineTokens": null,
+      "tokenSavedPct": null,
+      "speedup": null
+    },
+    {
+      "name": "mcp warm cached bykit_read (per-call, 20x) vs CLI spawn",
+      "category": "MCP & Batch",
+      "passed": true,
+      "runs": 20,
+      "p50Ms": 0.58,
+      "p95Ms": 0.68,
+      "minMs": 0.52,
+      "maxMs": 0.74,
+      "outChars": 3213,
+      "outTokens": 854,
+      "baselineLabel": "CLI bykit read spawn",
+      "baselineP50Ms": 14.24,
+      "baselineChars": 3213,
+      "baselineTokens": 854,
+      "tokenSavedPct": 0.0,
+      "speedup": 24.52
+    },
+    {
+      "name": "mcp bykit_batch (12 mixed parallel queries) vs 12 CLI calls",
+      "category": "MCP & Batch",
+      "passed": true,
+      "runs": 8,
+      "p50Ms": 23.38,
+      "p95Ms": 25.26,
+      "minMs": 22.42,
+      "maxMs": 25.26,
+      "outChars": 5711,
+      "outTokens": 1800,
+      "baselineLabel": "12 sequential CLI calls",
+      "baselineP50Ms": 211.74,
+      "baselineChars": 5203,
+      "baselineTokens": 1633,
+      "tokenSavedPct": -10.2,
+      "speedup": 9.06
+    },
+    {
+      "name": "json deep key query (2,000-key file)",
+      "category": "Structured Data",
+      "passed": true,
+      "runs": 9,
+      "p50Ms": 9.12,
+      "p95Ms": 12.45,
+      "minMs": 8.27,
+      "maxMs": 12.45,
+      "outChars": 39,
+      "outTokens": 8,
+      "baselineLabel": "reading full JSON",
+      "baselineP50Ms": null,
+      "baselineChars": 149831,
+      "baselineTokens": 35375,
+      "tokenSavedPct": 100.0,
+      "speedup": null
+    },
+    {
+      "name": "json --keys (2,000-key file)",
+      "category": "Structured Data",
+      "passed": true,
+      "runs": 9,
+      "p50Ms": 10.76,
+      "p95Ms": 12.22,
+      "minMs": 8.45,
+      "maxMs": 12.22,
+      "outChars": 440,
+      "outTokens": 160,
+      "baselineLabel": "reading full JSON",
+      "baselineP50Ms": null,
+      "baselineChars": 149831,
+      "baselineTokens": 35375,
+      "tokenSavedPct": 99.5,
+      "speedup": null
+    },
+    {
+      "name": "json --set nested YAML (comment-preserving)",
+      "category": "Structured Data",
+      "passed": true,
+      "runs": 9,
+      "p50Ms": 16.79,
+      "p95Ms": 23.12,
+      "minMs": 14.7,
+      "maxMs": 23.12,
+      "outChars": 60,
+      "outTokens": 20,
+      "baselineLabel": null,
+      "baselineP50Ms": null,
+      "baselineChars": null,
+      "baselineTokens": null,
+      "tokenSavedPct": null,
+      "speedup": null
+    },
+    {
+      "name": "sql aggregate query (10,000-row SQLite DB)",
+      "category": "Structured Data",
+      "passed": true,
+      "runs": 9,
+      "p50Ms": 11.68,
+      "p95Ms": 13.91,
+      "minMs": 10.06,
+      "maxMs": 13.91,
+      "outChars": 226,
+      "outTokens": 120,
+      "baselineLabel": "python -c sqlite3",
+      "baselineP50Ms": 42.79,
+      "baselineChars": 221,
+      "baselineTokens": 120,
+      "tokenSavedPct": 0.0,
+      "speedup": 3.66
+    },
+    {
+      "name": "sql read-only query on 5,000-row CSV",
+      "category": "Structured Data",
+      "passed": true,
+      "runs": 9,
+      "p50Ms": 18.42,
+      "p95Ms": 20.56,
+      "minMs": 16.5,
+      "maxMs": 20.56,
+      "outChars": 117,
+      "outTokens": 57,
+      "baselineLabel": "reading raw CSV",
+      "baselineP50Ms": null,
+      "baselineChars": 113085,
+      "baselineTokens": 63010,
+      "tokenSavedPct": 99.9,
+      "speedup": null
+    },
+    {
+      "name": "edit atomic 3-file raw patch",
+      "category": "Edit, Replace & Git",
+      "passed": true,
+      "runs": 9,
+      "p50Ms": 26.46,
+      "p95Ms": 32.08,
+      "minMs": 21.77,
+      "maxMs": 32.08,
+      "outChars": 402,
+      "outTokens": 150,
+      "baselineLabel": null,
+      "baselineP50Ms": null,
+      "baselineChars": null,
+      "baselineTokens": null,
+      "tokenSavedPct": null,
+      "speedup": null
+    },
+    {
+      "name": "replace dry-run (120 files, parallel scanner)",
+      "category": "Edit, Replace & Git",
+      "passed": true,
+      "runs": 9,
+      "p50Ms": 16.53,
+      "p95Ms": 17.01,
+      "minMs": 13.54,
+      "maxMs": 17.01,
+      "outChars": 3992,
+      "outTokens": 1297,
+      "baselineLabel": null,
+      "baselineP50Ms": null,
+      "baselineChars": null,
+      "baselineTokens": null,
+      "tokenSavedPct": null,
+      "speedup": null
+    },
+    {
+      "name": "diff compact summary (15 modified + 5 untracked)",
+      "category": "Edit, Replace & Git",
+      "passed": true,
+      "runs": 9,
+      "p50Ms": 77.38,
+      "p95Ms": 79.92,
+      "minMs": 71.88,
+      "maxMs": 79.92,
+      "outChars": 456,
+      "outTokens": 198,
+      "baselineLabel": "raw git diff",
+      "baselineP50Ms": 63.41,
+      "baselineChars": 5012,
+      "baselineTokens": 1804,
+      "tokenSavedPct": 89.0,
+      "speedup": 0.82
+    },
+    {
+      "name": "history (30-commit file log)",
+      "category": "Edit, Replace & Git",
+      "passed": true,
+      "runs": 9,
+      "p50Ms": 74.76,
+      "p95Ms": 77.96,
+      "minMs": 67.47,
+      "maxMs": 77.96,
+      "outChars": 2238,
+      "outTokens": 885,
+      "baselineLabel": "raw git log -n 30",
+      "baselineP50Ms": 48.59,
+      "baselineChars": 4876,
+      "baselineTokens": 1887,
+      "tokenSavedPct": 53.1,
+      "speedup": 0.65
+    },
+    {
+      "name": "run noisy test output digest (~150 KB, 3 failures)",
+      "category": "Run, Hook & OS",
+      "passed": true,
+      "runs": 5,
+      "p50Ms": 64.98,
+      "p95Ms": 66.32,
+      "minMs": 60.6,
+      "maxMs": 66.32,
+      "outChars": 528,
+      "outTokens": 176,
+      "baselineLabel": "raw test output",
+      "baselineP50Ms": 40.28,
+      "baselineChars": 112700,
+      "baselineTokens": 44163,
+      "tokenSavedPct": 99.6,
+      "speedup": 0.62
+    },
+    {
+      "name": "hook claude rewrite/passthrough latency (5 rule mix)",
+      "category": "Run, Hook & OS",
+      "passed": true,
+      "runs": 45,
+      "p50Ms": 10.5,
+      "p95Ms": 11.8,
+      "minMs": 7.49,
+      "maxMs": 11.98,
+      "outChars": 107,
+      "outTokens": 26,
+      "baselineLabel": null,
+      "baselineP50Ms": null,
+      "baselineChars": null,
+      "baselineTokens": null,
+      "tokenSavedPct": null,
+      "speedup": null
+    },
+    {
+      "name": "port listener lookup (native OS snapshot)",
+      "category": "Run, Hook & OS",
+      "passed": true,
+      "runs": 9,
+      "p50Ms": 28.34,
+      "p95Ms": 36.98,
+      "minMs": 25.29,
+      "maxMs": 36.98,
+      "outChars": 33,
+      "outTokens": 12,
+      "baselineLabel": "PowerShell Get-NetTCPConnection",
+      "baselineP50Ms": 987.91,
+      "baselineChars": 75,
+      "baselineTokens": 19,
+      "tokenSavedPct": 36.8,
+      "speedup": 34.86
+    }
+  ],
+  "telemetry": {
+    "totalRecords": 49885,
+    "firstTs": "2026-11-16 04:06",
+    "lastTs": "2026-12-10 21:52",
+    "latestVersion": "0.4.12",
+    "latestCalls": 1211,
+    "mcpCallsAllTime": 1,
+    "totalOutChars": 92358846,
+    "totalSavedChars": 139009255,
+    "totalRunRawBytes": 212205323,
+    "totalRunOutChars": 3736027,
+    "versions": [
+      {
+        "version": "0.4.0",
+        "calls": 678,
+        "fails": 62,
+        "failPct": 9.1,
+        "realFails": 36,
+        "realFailPct": 5.3,
+        "p50Ms": 12.0,
+        "p95Ms": 508.0,
+        "outChars": 745719,
+        "savedChars": 1231777,
+        "runRawBytes": 7652,
+        "runOutChars": 2869,
+        "runCompressionPct": 62.5
+      },
+      {
+        "version": "0.4.1",
+        "calls": 4662,
+        "fails": 240,
+        "failPct": 5.1,
+        "realFails": 66,
+        "realFailPct": 1.4,
+        "p50Ms": 3.0,
+        "p95Ms": 182.0,
+        "outChars": 13617986,
+        "savedChars": 37210419,
+        "runRawBytes": 3071715,
+        "runOutChars": 309645,
+        "runCompressionPct": 89.9
+      },
+      {
+        "version": "0.4.2",
+        "calls": 560,
+        "fails": 32,
+        "failPct": 5.7,
+        "realFails": 19,
+        "realFailPct": 3.4,
+        "p50Ms": 8.0,
+        "p95Ms": 822.0,
+        "outChars": 929980,
+        "savedChars": 648040,
+        "runRawBytes": 19034,
+        "runOutChars": 5377,
+        "runCompressionPct": 71.8
+      },
+      {
+        "version": "0.4.3",
+        "calls": 20,
+        "fails": 2,
+        "failPct": 10.0,
+        "realFails": 1,
+        "realFailPct": 5.0,
+        "p50Ms": 11.0,
+        "p95Ms": 47.0,
+        "outChars": 2829,
+        "savedChars": 386,
+        "runRawBytes": 0,
+        "runOutChars": 0,
+        "runCompressionPct": null
+      },
+      {
+        "version": "0.4.4",
+        "calls": 448,
+        "fails": 32,
+        "failPct": 7.1,
+        "realFails": 14,
+        "realFailPct": 3.1,
+        "p50Ms": 15.0,
+        "p95Ms": 11572.0,
+        "outChars": 534190,
+        "savedChars": 67059,
+        "runRawBytes": 1937315,
+        "runOutChars": 49208,
+        "runCompressionPct": 97.5
+      },
+      {
+        "version": "0.4.5",
+        "calls": 1625,
+        "fails": 299,
+        "failPct": 18.4,
+        "realFails": 210,
+        "realFailPct": 12.9,
+        "p50Ms": 121.0,
+        "p95Ms": 160782.0,
+        "outChars": 1729715,
+        "savedChars": 1955307,
+        "runRawBytes": 3257237,
+        "runOutChars": 308989,
+        "runCompressionPct": 90.5
+      },
+      {
+        "version": "0.4.6",
+        "calls": 1302,
+        "fails": 111,
+        "failPct": 8.5,
+        "realFails": 53,
+        "realFailPct": 4.1,
+        "p50Ms": 47.0,
+        "p95Ms": 280.0,
+        "outChars": 2464902,
+        "savedChars": 16087295,
+        "runRawBytes": 748903,
+        "runOutChars": 20669,
+        "runCompressionPct": 97.2
+      },
+      {
+        "version": "0.4.7",
+        "calls": 1399,
+        "fails": 123,
+        "failPct": 8.8,
+        "realFails": 68,
+        "realFailPct": 4.9,
+        "p50Ms": 17.0,
+        "p95Ms": 654.0,
+        "outChars": 1720998,
+        "savedChars": 3562646,
+        "runRawBytes": 257276,
+        "runOutChars": 23798,
+        "runCompressionPct": 90.8
+      },
+      {
+        "version": "0.4.8",
+        "calls": 3891,
+        "fails": 343,
+        "failPct": 8.8,
+        "realFails": 193,
+        "realFailPct": 5.0,
+        "p50Ms": 9.0,
+        "p95Ms": 1845.0,
+        "outChars": 4268394,
+        "savedChars": 15115620,
+        "runRawBytes": 3474334,
+        "runOutChars": 202704,
+        "runCompressionPct": 94.2
+      },
+      {
+        "version": "0.4.9",
+        "calls": 49,
+        "fails": 7,
+        "failPct": 14.3,
+        "realFails": 6,
+        "realFailPct": 12.2,
+        "p50Ms": 19.0,
+        "p95Ms": 35911.0,
+        "outChars": 37594,
+        "savedChars": 163676,
+        "runRawBytes": 392643,
+        "runOutChars": 10413,
+        "runCompressionPct": 97.3
+      },
+      {
+        "version": "0.4.10",
+        "calls": 78,
+        "fails": 15,
+        "failPct": 19.2,
+        "realFails": 2,
+        "realFailPct": 2.6,
+        "p50Ms": 57.0,
+        "p95Ms": 10122.0,
+        "outChars": 106781,
+        "savedChars": 439767,
+        "runRawBytes": 373125,
+        "runOutChars": 15636,
+        "runCompressionPct": 95.8
+      },
+      {
+        "version": "0.4.11",
+        "calls": 58,
+        "fails": 5,
+        "failPct": 8.6,
+        "realFails": 4,
+        "realFailPct": 6.9,
+        "p50Ms": 7.0,
+        "p95Ms": 4220.0,
+        "outChars": 164329,
+        "savedChars": 39080,
+        "runRawBytes": 3994,
+        "runOutChars": 689,
+        "runCompressionPct": 82.7
+      },
+      {
+        "version": "0.4.12",
+        "calls": 1211,
+        "fails": 115,
+        "failPct": 9.5,
+        "realFails": 66,
+        "realFailPct": 5.5,
+        "p50Ms": 17.0,
+        "p95Ms": 1769.0,
+        "outChars": 2039510,
+        "savedChars": 3816843,
+        "runRawBytes": 435370,
+        "runOutChars": 20648,
+        "runCompressionPct": 95.3
+      }
+    ],
+    "daily14d": [
+      {
+        "date": "2026-11-27",
+        "calls": 6681,
+        "fails": 344,
+        "realFails": 344,
+        "savedChars": 738521
+      },
+      {
+        "date": "2026-11-28",
+        "calls": 3221,
+        "fails": 574,
+        "realFails": 574,
+        "savedChars": 5081492
+      },
+      {
+        "date": "2026-11-29",
+        "calls": 3220,
+        "fails": 342,
+        "realFails": 342,
+        "savedChars": 27500299
+      },
+      {
+        "date": "2026-11-30",
+        "calls": 944,
+        "fails": 53,
+        "realFails": 49,
+        "savedChars": 417463
+      },
+      {
+        "date": "2026-12-01",
+        "calls": 4955,
+        "fails": 372,
+        "realFails": 270,
+        "savedChars": 1455334
+      },
+      {
+        "date": "2026-12-02",
+        "calls": 3343,
+        "fails": 237,
+        "realFails": 47,
+        "savedChars": 1157541
+      },
+      {
+        "date": "2026-12-03",
+        "calls": 3386,
+        "fails": 225,
+        "realFails": 86,
+        "savedChars": 650475
+      },
+      {
+        "date": "2026-12-04",
+        "calls": 1431,
+        "fails": 147,
+        "realFails": 56,
+        "savedChars": 1314117
+      },
+      {
+        "date": "2026-12-05",
+        "calls": 1156,
+        "fails": 96,
+        "realFails": 41,
+        "savedChars": 1592255
+      },
+      {
+        "date": "2026-12-06",
+        "calls": 5709,
+        "fails": 318,
+        "realFails": 115,
+        "savedChars": 38539369
+      },
+      {
+        "date": "2026-12-07",
+        "calls": 3180,
+        "fails": 426,
+        "realFails": 269,
+        "savedChars": 17878899
+      },
+      {
+        "date": "2026-12-08",
+        "calls": 2682,
+        "fails": 213,
+        "realFails": 105,
+        "savedChars": 15428429
+      },
+      {
+        "date": "2026-12-09",
+        "calls": 2767,
+        "fails": 277,
+        "realFails": 164,
+        "savedChars": 4044913
+      },
+      {
+        "date": "2026-12-10",
+        "calls": 1379,
+        "fails": 133,
+        "realFails": 78,
+        "savedChars": 3895052
+      }
+    ],
+    "latestByCmd": [
+      {
+        "cmd": "find",
+        "calls": 686,
+        "fails": 65,
+        "realFails": 22,
+        "p50Ms": 35.0,
+        "p95Ms": 326.0,
+        "maxMs": 3502.0,
+        "outChars": 1144610,
+        "savedChars": 3193253,
+        "rawBytes": 0,
+        "reasons": [
+          {
+            "reason": "no_matches",
+            "count": 43
+          },
+          {
+            "reason": "path_syntax",
+            "count": 11
+          },
+          {
+            "reason": "io",
+            "count": 9
+          },
+          {
+            "reason": "usage_unknown_flag",
+            "count": 2
+          }
+        ]
+      },
+      {
+        "cmd": "read",
+        "calls": 210,
+        "fails": 2,
+        "realFails": 2,
+        "p50Ms": 6.0,
+        "p95Ms": 11.0,
+        "maxMs": 30.0,
+        "outChars": 715054,
+        "savedChars": 831,
+        "rawBytes": 0,
+        "reasons": [
+          {
+            "reason": "data",
+            "count": 2
+          }
+        ]
+      },
+      {
+        "cmd": "page",
+        "calls": 63,
+        "fails": 17,
+        "realFails": 17,
+        "p50Ms": 1253.0,
+        "p95Ms": 30011.0,
+        "maxMs": 45314.0,
+        "outChars": 43750,
+        "savedChars": 82819,
+        "rawBytes": 0,
+        "reasons": [
+          {
+            "reason": "not_found",
+            "count": 5
+          },
+          {
+            "reason": "multiple_matches",
+            "count": 4
+          },
+          {
+            "reason": "other",
+            "count": 4
+          },
+          {
+            "reason": "usage_conflict",
+            "count": 2
+          },
+          {
+            "reason": "script",
+            "count": 1
+          }
+        ]
+      },
+      {
+        "cmd": "json",
+        "calls": 51,
+        "fails": 2,
+        "realFails": 2,
+        "p50Ms": 58.0,
+        "p95Ms": 198.0,
+        "maxMs": 488.0,
+        "outChars": 15132,
+        "savedChars": 71054,
+        "rawBytes": 0,
+        "reasons": [
+          {
+            "reason": "path_syntax",
+            "count": 1
+          },
+          {
+            "reason": "other",
+            "count": 1
+          }
+        ]
+      },
+      {
+        "cmd": "replace",
+        "calls": 50,
+        "fails": 3,
+        "realFails": 3,
+        "p50Ms": 5.0,
+        "p95Ms": 73.0,
+        "maxMs": 124.0,
+        "outChars": 10067,
+        "savedChars": 11945,
+        "rawBytes": 0,
+        "reasons": [
+          {
+            "reason": "changed",
+            "count": 2
+          },
+          {
+            "reason": "io",
+            "count": 1
+          }
+        ]
+      },
+      {
+        "cmd": "sql",
+        "calls": 39,
+        "fails": 8,
+        "realFails": 8,
+        "p50Ms": 9.0,
+        "p95Ms": 1777.0,
+        "maxMs": 4832.0,
+        "outChars": 54972,
+        "savedChars": 437822,
+        "rawBytes": 0,
+        "reasons": [
+          {
+            "reason": "not_found",
+            "count": 8
+          }
+        ]
+      },
+      {
+        "cmd": "shot",
+        "calls": 36,
+        "fails": 7,
+        "realFails": 7,
+        "p50Ms": 1678.0,
+        "p95Ms": 30082.0,
+        "maxMs": 30109.0,
+        "outChars": 4217,
+        "savedChars": 0,
+        "rawBytes": 0,
+        "reasons": [
+          {
+            "reason": "usage",
+            "count": 4
+          },
+          {
+            "reason": "timeout",
+            "count": 3
+          }
+        ]
+      },
+      {
+        "cmd": "edit",
+        "calls": 32,
+        "fails": 4,
+        "realFails": 4,
+        "p50Ms": 42.0,
+        "p95Ms": 77.0,
+        "maxMs": 127.0,
+        "outChars": 17981,
+        "savedChars": 0,
+        "rawBytes": 0,
+        "reasons": [
+          {
+            "reason": "not_found",
+            "count": 2
+          },
+          {
+            "reason": "other",
+            "count": 1
+          },
+          {
+            "reason": "io",
+            "count": 1
+          }
+        ]
+      },
+      {
+        "cmd": "port",
+        "calls": 22,
+        "fails": 0,
+        "realFails": 0,
+        "p50Ms": 2.0,
+        "p95Ms": 104.0,
+        "maxMs": 106.0,
+        "outChars": 533,
+        "savedChars": 0,
+        "rawBytes": 0,
+        "reasons": []
+      },
+      {
+        "cmd": "run",
+        "calls": 17,
+        "fails": 7,
+        "realFails": 1,
+        "p50Ms": 7881.0,
+        "p95Ms": 168375.0,
+        "maxMs": 300033.0,
+        "outChars": 20664,
+        "savedChars": 0,
+        "rawBytes": 435370,
+        "reasons": [
+          {
+            "reason": "command_failed",
+            "count": 6
+          },
+          {
+            "reason": "timeout",
+            "count": 1
+          }
+        ]
+      },
+      {
+        "cmd": "diff",
+        "calls": 2,
+        "fails": 0,
+        "realFails": 0,
+        "p50Ms": 46.0,
+        "p95Ms": 121.0,
+        "maxMs": 121.0,
+        "outChars": 4757,
+        "savedChars": 12793,
+        "rawBytes": 0,
+        "reasons": []
+      },
+      {
+        "cmd": "http",
+        "calls": 2,
+        "fails": 0,
+        "realFails": 0,
+        "p50Ms": 12.0,
+        "p95Ms": 24.0,
+        "maxMs": 24.0,
+        "outChars": 3851,
+        "savedChars": 510,
+        "rawBytes": 0,
+        "reasons": []
+      },
+      {
+        "cmd": "stats",
+        "calls": 1,
+        "fails": 0,
+        "realFails": 0,
+        "p50Ms": 33.0,
+        "p95Ms": 33.0,
+        "maxMs": 33.0,
+        "outChars": 3922,
+        "savedChars": 5816,
+        "rawBytes": 0,
+        "reasons": []
+      }
+    ],
+    "frictionLatest": [
+      {
+        "cmd": "find",
+        "reason": "path_syntax",
+        "count": 11
+      },
+      {
+        "cmd": "find",
+        "reason": "io",
+        "count": 9
+      },
+      {
+        "cmd": "sql",
+        "reason": "not_found",
+        "count": 8
+      },
+      {
+        "cmd": "page",
+        "reason": "not_found",
+        "count": 5
+      },
+      {
+        "cmd": "page",
+        "reason": "multiple_matches",
+        "count": 4
+      },
+      {
+        "cmd": "page",
+        "reason": "other",
+        "count": 4
+      },
+      {
+        "cmd": "shot",
+        "reason": "usage",
+        "count": 4
+      },
+      {
+        "cmd": "shot",
+        "reason": "timeout",
+        "count": 3
+      },
+      {
+        "cmd": "find",
+        "reason": "usage_unknown_flag",
+        "count": 2
+      },
+      {
+        "cmd": "page",
+        "reason": "usage_conflict",
+        "count": 2
+      },
+      {
+        "cmd": "replace",
+        "reason": "changed",
+        "count": 2
+      },
+      {
+        "cmd": "read",
+        "reason": "data",
+        "count": 2
+      }
+    ],
+    "friction7d": [
+      {
+        "cmd": "find",
+        "reason": "io",
+        "count": 111
+      },
+      {
+        "cmd": "json",
+        "reason": "not_found",
+        "count": 79
+      },
+      {
+        "cmd": "find",
+        "reason": "path_syntax",
+        "count": 67
+      },
+      {
+        "cmd": "find",
+        "reason": "usage_unknown_flag",
+        "count": 48
+      },
+      {
+        "cmd": "deps",
+        "reason": "other",
+        "count": 45
+      },
+      {
+        "cmd": "shot",
+        "reason": "timeout",
+        "count": 38
+      },
+      {
+        "cmd": "run",
+        "reason": "timeout",
+        "count": 35
+      },
+      {
+        "cmd": "sql",
+        "reason": "not_found",
+        "count": 30
+      },
+      {
+        "cmd": "page",
+        "reason": "timeout",
+        "count": 29
+      },
+      {
+        "cmd": "json",
+        "reason": "path_syntax",
+        "count": 25
+      },
+      {
+        "cmd": "edit",
+        "reason": "not_found",
+        "count": 20
+      },
+      {
+        "cmd": "json",
+        "reason": "io",
+        "count": 20
+      }
+    ]
+  }
+}

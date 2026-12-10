@@ -1,0 +1,666 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Bykit Performans &amp; Kullanım Raporu</title>
+<style>
+  *, *::before, *::after { box-sizing: border-box; }
+  html, body {
+    margin: 0;
+    padding: 0;
+    font-family: var(--font-sans, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif);
+    color: var(--foreground, #e6edf3);
+    line-height: 1.45;
+  }
+  .wrap {
+    width: 100%;
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+  }
+  .meta-bar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 12px 16px;
+    background: var(--card, #161b22);
+    border: 1px solid var(--border, #2b313a);
+    border-radius: var(--radius, 10px);
+  }
+  .meta-title {
+    font-size: 16px;
+    font-weight: 700;
+    letter-spacing: -0.01em;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .pill {
+    font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+    font-size: 11px;
+    font-weight: 600;
+    padding: 2px 8px;
+    border-radius: 999px;
+    background: var(--accent-surface, rgba(56, 189, 248, 0.14));
+    color: var(--accent, #38bdf8);
+    border: 1px solid var(--border, #2b313a);
+  }
+  .pill.ok {
+    background: color-mix(in srgb, var(--success, #22c55e) 15%, transparent);
+    color: var(--success, #22c55e);
+  }
+  .pill.warn {
+    background: var(--warning-surface, rgba(245, 158, 11, 0.14));
+    color: var(--warning, #f59e0b);
+  }
+  .pill.bad {
+    background: var(--destructive-surface, rgba(239, 68, 68, 0.14));
+    color: var(--destructive, #ef4444);
+  }
+  .meta-sub {
+    font-size: 12px;
+    color: var(--muted-foreground, #8b949e);
+    font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+  }
+  .kpi-grid {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 10px;
+  }
+  @media (max-width: 640px) {
+    .kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  }
+  .card {
+    background: var(--card, #161b22);
+    border: 1px solid var(--border, #2b313a);
+    border-radius: var(--radius, 10px);
+    padding: 16px;
+  }
+  .kpi {
+    padding: 12px 14px;
+  }
+  .kpi-label {
+    font-size: 11px;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    color: var(--muted-foreground, #8b949e);
+    margin-bottom: 4px;
+  }
+  .kpi-val {
+    font-size: 22px;
+    font-weight: 700;
+    font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+    line-height: 1.15;
+  }
+  .kpi-sub {
+    font-size: 11px;
+    color: var(--muted-foreground, #8b949e);
+    margin-top: 4px;
+  }
+  .tabs {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+  .tab-btn {
+    border: 1px solid var(--border, #2b313a);
+    background: var(--secondary, #21262d);
+    color: var(--secondary-foreground, #c9d1d9);
+    border-radius: var(--radius, 8px);
+    padding: 6px 12px;
+    font-size: 12px;
+    font-weight: 600;
+    cursor: pointer;
+    font-family: inherit;
+  }
+  .tab-btn.active {
+    background: var(--primary, #38bdf8);
+    color: var(--primary-foreground, #0b1220);
+    border-color: var(--primary, #38bdf8);
+  }
+  .panel { display: none; flex-direction: column; gap: 14px; }
+  .panel.active { display: flex; }
+  .two-col {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 12px;
+  }
+  @media (max-width: 640px) {
+    .two-col { grid-template-columns: 1fr; }
+  }
+  .section-h {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 8px;
+    margin: 0 0 10px 0;
+  }
+  .section-h h2 {
+    margin: 0;
+    font-size: 13px;
+    font-weight: 700;
+  }
+  .section-h span {
+    font-size: 11px;
+    color: var(--muted-foreground, #8b949e);
+  }
+  .chart-box {
+    width: 100%;
+    overflow: hidden;
+  }
+  svg text {
+    font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+    fill: var(--foreground, #e6edf3);
+  }
+  svg text.muted {
+    fill: var(--muted-foreground, #8b949e);
+  }
+  .table-wrap {
+    width: 100%;
+    overflow-x: auto;
+  }
+  table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 12px;
+  }
+  th, td {
+    text-align: left;
+    padding: 6px 8px;
+    border-bottom: 1px solid var(--border, #2b313a);
+    white-space: nowrap;
+  }
+  th {
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--muted-foreground, #8b949e);
+    text-transform: uppercase;
+    letter-spacing: 0.03em;
+  }
+  td.num, th.num {
+    text-align: right;
+    font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+  }
+  td.name {
+    white-space: normal;
+    min-width: 180px;
+  }
+  .filter-row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin-bottom: 10px;
+  }
+  .chip {
+    font-size: 11px;
+    padding: 3px 9px;
+    border-radius: 999px;
+    border: 1px solid var(--border, #2b313a);
+    background: transparent;
+    color: var(--muted-foreground, #8b949e);
+    cursor: pointer;
+    font-family: inherit;
+  }
+  .chip.active {
+    background: var(--accent-surface, rgba(56, 189, 248, 0.14));
+    color: var(--accent, #38bdf8);
+    border-color: var(--accent, #38bdf8);
+  }
+  .bar-inline {
+    display: inline-block;
+    height: 7px;
+    border-radius: 4px;
+    vertical-align: middle;
+    margin-right: 6px;
+  }
+  .callout-grid {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 10px;
+  }
+  @media (max-width: 640px) {
+    .callout-grid { grid-template-columns: 1fr; }
+  }
+  .callout {
+    background: var(--secondary, #1c2128);
+    border: 1px solid var(--border, #2b313a);
+    border-radius: var(--radius, 8px);
+    padding: 10px 12px;
+    font-size: 12px;
+  }
+  .callout-title {
+    font-size: 12px;
+    font-weight: 700;
+    margin-bottom: 4px;
+    color: var(--foreground, #e6edf3);
+  }
+  .callout p {
+    margin: 0;
+    color: var(--muted-foreground, #8b949e);
+    font-size: 11.5px;
+  }
+  .callout p strong {
+    color: var(--foreground, #e6edf3);
+    font-weight: 600;
+  }
+</style>
+</head>
+<body>
+<div class="wrap" id="app"></div>
+<script>
+const DATA = {"generatedAt": "2026-12-10 21:55:35 +03:00", "bykitVersion": "bykit 0.4.12", "tokenMethod": "tiktoken o200k_base", "environment": {"os": "Windows 11", "arch": "AMD64", "cpus": 32, "python": "3.12.10"}, "benchmarks": [{"name": "find literal (400 files, --max 20)", "category": "Search & Navigation", "passed": true, "runs": 9, "p50Ms": 19.88, "p95Ms": 25.6, "minMs": 16.95, "maxMs": 25.6, "outChars": 1396, "outTokens": 493, "baselineLabel": "git grep (unpaged)", "baselineP50Ms": 59.43, "baselineChars": 13400, "baselineTokens": 4800, "tokenSavedPct": 89.7, "speedup": 2.99}, {"name": "find regex + glob + context (-C 2)", "category": "Search & Navigation", "passed": true, "runs": 9, "p50Ms": 18.7, "p95Ms": 19.68, "minMs": 16.94, "maxMs": 19.68, "outChars": 3896, "outTokens": 1198, "baselineLabel": "git grep -E -C2", "baselineP50Ms": 44.12, "baselineChars": 71387, "baselineTokens": 22999, "tokenSavedPct": 94.8, "speedup": 2.36}, {"name": "find --count (400 files)", "category": "Search & Navigation", "passed": true, "runs": 9, "p50Ms": 20.38, "p95Ms": 21.94, "minMs": 17.89, "maxMs": 21.94, "outChars": 5600, "outTokens": 2400, "baselineLabel": "git grep -c", "baselineP50Ms": 50.21, "baselineChars": 5400, "baselineTokens": 2200, "tokenSavedPct": -9.1, "speedup": 2.46}, {"name": "symbol declaration lookup + --body (400 files)", "category": "Search & Navigation", "passed": true, "runs": 9, "p50Ms": 29.11, "p95Ms": 31.32, "minMs": 25.98, "maxMs": 31.32, "outChars": 289, "outTokens": 92, "baselineLabel": "reading whole file", "baselineP50Ms": null, "baselineChars": 931, "baselineTokens": 287, "tokenSavedPct": 67.9, "speedup": null}, {"name": "refs grouped symbol uses (400 files)", "category": "Search & Navigation", "passed": true, "runs": 9, "p50Ms": 38.5, "p95Ms": 39.6, "minMs": 36.8, "maxMs": 39.6, "outChars": 3995, "outTokens": 1292, "baselineLabel": "git grep (unpaged)", "baselineP50Ms": 46.16, "baselineChars": 31432, "baselineTokens": 10009, "tokenSavedPct": 87.1, "speedup": 1.2}, {"name": "deps 1st-degree import graph", "category": "Search & Navigation", "passed": true, "runs": 9, "p50Ms": 37.38, "p95Ms": 40.87, "minMs": 35.86, "maxMs": 40.87, "outChars": 3998, "outTokens": 1483, "baselineLabel": null, "baselineP50Ms": null, "baselineChars": null, "baselineTokens": null, "tokenSavedPct": null, "speedup": null}, {"name": "map --depth 3 repo overview (400 files)", "category": "Search & Navigation", "passed": true, "runs": 9, "p50Ms": 16.25, "p95Ms": 17.52, "minMs": 15.52, "maxMs": 17.52, "outChars": 957, "outTokens": 455, "baselineLabel": "git ls-files (flat list)", "baselineP50Ms": 40.11, "baselineChars": 11808, "baselineTokens": 4545, "tokenSavedPct": 90.0, "speedup": 2.47}, {"name": "read --lines 100:180 (600-line TS)", "category": "File Reading", "passed": true, "runs": 9, "p50Ms": 13.85, "p95Ms": 22.11, "minMs": 11.84, "maxMs": 22.11, "outChars": 3275, "outTokens": 873, "baselineLabel": "full file read", "baselineP50Ms": null, "baselineChars": 16614, "baselineTokens": 4030, "tokenSavedPct": 78.3, "speedup": null}, {"name": "read --outline (600-line TS, 60 functions)", "category": "File Reading", "passed": true, "runs": 9, "p50Ms": 14.01, "p95Ms": 16.64, "minMs": 13.24, "maxMs": 16.64, "outChars": 4726, "outTokens": 1020, "baselineLabel": "full file read", "baselineP50Ms": null, "baselineChars": 16614, "baselineTokens": 4030, "tokenSavedPct": 74.7, "speedup": null}, {"name": "read multi-file inline ranges (4 files, 1 call)", "category": "File Reading", "passed": true, "runs": 9, "p50Ms": 9.25, "p95Ms": 10.92, "minMs": 7.65, "maxMs": 10.92, "outChars": 1733, "outTokens": 581, "baselineLabel": "4 full file reads", "baselineP50Ms": null, "baselineChars": 2751, "baselineTokens": 851, "tokenSavedPct": 31.7, "speedup": null}, {"name": "batch CLI --file plan.json (12 parallel queries)", "category": "MCP & Batch", "passed": true, "runs": 9, "p50Ms": 34.29, "p95Ms": 35.3, "minMs": 32.59, "maxMs": 35.3, "outChars": 5711, "outTokens": 1800, "baselineLabel": null, "baselineP50Ms": null, "baselineChars": null, "baselineTokens": null, "tokenSavedPct": null, "speedup": null}, {"name": "mcp initialize + tools/list (8 tools + instructions)", "category": "MCP & Batch", "passed": true, "runs": 9, "p50Ms": 9.07, "p95Ms": 11.54, "minMs": 8.06, "maxMs": 11.54, "outChars": 5000, "outTokens": 1378, "baselineLabel": null, "baselineP50Ms": null, "baselineChars": null, "baselineTokens": null, "tokenSavedPct": null, "speedup": null}, {"name": "mcp warm cached bykit_read (per-call, 20x) vs CLI spawn", "category": "MCP & Batch", "passed": true, "runs": 20, "p50Ms": 0.58, "p95Ms": 0.68, "minMs": 0.52, "maxMs": 0.74, "outChars": 3213, "outTokens": 854, "baselineLabel": "CLI bykit read spawn", "baselineP50Ms": 14.24, "baselineChars": 3213, "baselineTokens": 854, "tokenSavedPct": 0.0, "speedup": 24.52}, {"name": "mcp bykit_batch (12 mixed parallel queries) vs 12 CLI calls", "category": "MCP & Batch", "passed": true, "runs": 8, "p50Ms": 23.38, "p95Ms": 25.26, "minMs": 22.42, "maxMs": 25.26, "outChars": 5711, "outTokens": 1800, "baselineLabel": "12 sequential CLI calls", "baselineP50Ms": 211.74, "baselineChars": 5203, "baselineTokens": 1633, "tokenSavedPct": -10.2, "speedup": 9.06}, {"name": "json deep key query (2,000-key file)", "category": "Structured Data", "passed": true, "runs": 9, "p50Ms": 9.12, "p95Ms": 12.45, "minMs": 8.27, "maxMs": 12.45, "outChars": 39, "outTokens": 8, "baselineLabel": "reading full JSON", "baselineP50Ms": null, "baselineChars": 149831, "baselineTokens": 35375, "tokenSavedPct": 100.0, "speedup": null}, {"name": "json --keys (2,000-key file)", "category": "Structured Data", "passed": true, "runs": 9, "p50Ms": 10.76, "p95Ms": 12.22, "minMs": 8.45, "maxMs": 12.22, "outChars": 440, "outTokens": 160, "baselineLabel": "reading full JSON", "baselineP50Ms": null, "baselineChars": 149831, "baselineTokens": 35375, "tokenSavedPct": 99.5, "speedup": null}, {"name": "json --set nested YAML (comment-preserving)", "category": "Structured Data", "passed": true, "runs": 9, "p50Ms": 16.79, "p95Ms": 23.12, "minMs": 14.7, "maxMs": 23.12, "outChars": 60, "outTokens": 20, "baselineLabel": null, "baselineP50Ms": null, "baselineChars": null, "baselineTokens": null, "tokenSavedPct": null, "speedup": null}, {"name": "sql aggregate query (10,000-row SQLite DB)", "category": "Structured Data", "passed": true, "runs": 9, "p50Ms": 11.68, "p95Ms": 13.91, "minMs": 10.06, "maxMs": 13.91, "outChars": 226, "outTokens": 120, "baselineLabel": "python -c sqlite3", "baselineP50Ms": 42.79, "baselineChars": 221, "baselineTokens": 120, "tokenSavedPct": 0.0, "speedup": 3.66}, {"name": "sql read-only query on 5,000-row CSV", "category": "Structured Data", "passed": true, "runs": 9, "p50Ms": 18.42, "p95Ms": 20.56, "minMs": 16.5, "maxMs": 20.56, "outChars": 117, "outTokens": 57, "baselineLabel": "reading raw CSV", "baselineP50Ms": null, "baselineChars": 113085, "baselineTokens": 63010, "tokenSavedPct": 99.9, "speedup": null}, {"name": "edit atomic 3-file raw patch", "category": "Edit, Replace & Git", "passed": true, "runs": 9, "p50Ms": 26.46, "p95Ms": 32.08, "minMs": 21.77, "maxMs": 32.08, "outChars": 402, "outTokens": 150, "baselineLabel": null, "baselineP50Ms": null, "baselineChars": null, "baselineTokens": null, "tokenSavedPct": null, "speedup": null}, {"name": "replace dry-run (120 files, parallel scanner)", "category": "Edit, Replace & Git", "passed": true, "runs": 9, "p50Ms": 16.53, "p95Ms": 17.01, "minMs": 13.54, "maxMs": 17.01, "outChars": 3992, "outTokens": 1297, "baselineLabel": null, "baselineP50Ms": null, "baselineChars": null, "baselineTokens": null, "tokenSavedPct": null, "speedup": null}, {"name": "diff compact summary (15 modified + 5 untracked)", "category": "Edit, Replace & Git", "passed": true, "runs": 9, "p50Ms": 77.38, "p95Ms": 79.92, "minMs": 71.88, "maxMs": 79.92, "outChars": 456, "outTokens": 198, "baselineLabel": "raw git diff", "baselineP50Ms": 63.41, "baselineChars": 5012, "baselineTokens": 1804, "tokenSavedPct": 89.0, "speedup": 0.82}, {"name": "history (30-commit file log)", "category": "Edit, Replace & Git", "passed": true, "runs": 9, "p50Ms": 74.76, "p95Ms": 77.96, "minMs": 67.47, "maxMs": 77.96, "outChars": 2238, "outTokens": 885, "baselineLabel": "raw git log -n 30", "baselineP50Ms": 48.59, "baselineChars": 4876, "baselineTokens": 1887, "tokenSavedPct": 53.1, "speedup": 0.65}, {"name": "run noisy test output digest (~150 KB, 3 failures)", "category": "Run, Hook & OS", "passed": true, "runs": 5, "p50Ms": 64.98, "p95Ms": 66.32, "minMs": 60.6, "maxMs": 66.32, "outChars": 528, "outTokens": 176, "baselineLabel": "raw test output", "baselineP50Ms": 40.28, "baselineChars": 112700, "baselineTokens": 44163, "tokenSavedPct": 99.6, "speedup": 0.62}, {"name": "hook claude rewrite/passthrough latency (5 rule mix)", "category": "Run, Hook & OS", "passed": true, "runs": 45, "p50Ms": 10.5, "p95Ms": 11.8, "minMs": 7.49, "maxMs": 11.98, "outChars": 107, "outTokens": 26, "baselineLabel": null, "baselineP50Ms": null, "baselineChars": null, "baselineTokens": null, "tokenSavedPct": null, "speedup": null}, {"name": "port listener lookup (native OS snapshot)", "category": "Run, Hook & OS", "passed": true, "runs": 9, "p50Ms": 28.34, "p95Ms": 36.98, "minMs": 25.29, "maxMs": 36.98, "outChars": 33, "outTokens": 12, "baselineLabel": "PowerShell Get-NetTCPConnection", "baselineP50Ms": 987.91, "baselineChars": 75, "baselineTokens": 19, "tokenSavedPct": 36.8, "speedup": 34.86}], "telemetry": {"totalRecords": 49885, "firstTs": "2026-11-16 04:06", "lastTs": "2026-12-10 21:52", "latestVersion": "0.4.12", "latestCalls": 1211, "mcpCallsAllTime": 1, "totalOutChars": 92358846, "totalSavedChars": 139009255, "totalRunRawBytes": 212205323, "totalRunOutChars": 3736027, "versions": [{"version": "0.4.0", "calls": 678, "fails": 62, "failPct": 9.1, "realFails": 36, "realFailPct": 5.3, "p50Ms": 12.0, "p95Ms": 508.0, "outChars": 745719, "savedChars": 1231777, "runRawBytes": 7652, "runOutChars": 2869, "runCompressionPct": 62.5}, {"version": "0.4.1", "calls": 4662, "fails": 240, "failPct": 5.1, "realFails": 66, "realFailPct": 1.4, "p50Ms": 3.0, "p95Ms": 182.0, "outChars": 13617986, "savedChars": 37210419, "runRawBytes": 3071715, "runOutChars": 309645, "runCompressionPct": 89.9}, {"version": "0.4.2", "calls": 560, "fails": 32, "failPct": 5.7, "realFails": 19, "realFailPct": 3.4, "p50Ms": 8.0, "p95Ms": 822.0, "outChars": 929980, "savedChars": 648040, "runRawBytes": 19034, "runOutChars": 5377, "runCompressionPct": 71.8}, {"version": "0.4.3", "calls": 20, "fails": 2, "failPct": 10.0, "realFails": 1, "realFailPct": 5.0, "p50Ms": 11.0, "p95Ms": 47.0, "outChars": 2829, "savedChars": 386, "runRawBytes": 0, "runOutChars": 0, "runCompressionPct": null}, {"version": "0.4.4", "calls": 448, "fails": 32, "failPct": 7.1, "realFails": 14, "realFailPct": 3.1, "p50Ms": 15.0, "p95Ms": 11572.0, "outChars": 534190, "savedChars": 67059, "runRawBytes": 1937315, "runOutChars": 49208, "runCompressionPct": 97.5}, {"version": "0.4.5", "calls": 1625, "fails": 299, "failPct": 18.4, "realFails": 210, "realFailPct": 12.9, "p50Ms": 121.0, "p95Ms": 160782.0, "outChars": 1729715, "savedChars": 1955307, "runRawBytes": 3257237, "runOutChars": 308989, "runCompressionPct": 90.5}, {"version": "0.4.6", "calls": 1302, "fails": 111, "failPct": 8.5, "realFails": 53, "realFailPct": 4.1, "p50Ms": 47.0, "p95Ms": 280.0, "outChars": 2464902, "savedChars": 16087295, "runRawBytes": 748903, "runOutChars": 20669, "runCompressionPct": 97.2}, {"version": "0.4.7", "calls": 1399, "fails": 123, "failPct": 8.8, "realFails": 68, "realFailPct": 4.9, "p50Ms": 17.0, "p95Ms": 654.0, "outChars": 1720998, "savedChars": 3562646, "runRawBytes": 257276, "runOutChars": 23798, "runCompressionPct": 90.8}, {"version": "0.4.8", "calls": 3891, "fails": 343, "failPct": 8.8, "realFails": 193, "realFailPct": 5.0, "p50Ms": 9.0, "p95Ms": 1845.0, "outChars": 4268394, "savedChars": 15115620, "runRawBytes": 3474334, "runOutChars": 202704, "runCompressionPct": 94.2}, {"version": "0.4.9", "calls": 49, "fails": 7, "failPct": 14.3, "realFails": 6, "realFailPct": 12.2, "p50Ms": 19.0, "p95Ms": 35911.0, "outChars": 37594, "savedChars": 163676, "runRawBytes": 392643, "runOutChars": 10413, "runCompressionPct": 97.3}, {"version": "0.4.10", "calls": 78, "fails": 15, "failPct": 19.2, "realFails": 2, "realFailPct": 2.6, "p50Ms": 57.0, "p95Ms": 10122.0, "outChars": 106781, "savedChars": 439767, "runRawBytes": 373125, "runOutChars": 15636, "runCompressionPct": 95.8}, {"version": "0.4.11", "calls": 58, "fails": 5, "failPct": 8.6, "realFails": 4, "realFailPct": 6.9, "p50Ms": 7.0, "p95Ms": 4220.0, "outChars": 164329, "savedChars": 39080, "runRawBytes": 3994, "runOutChars": 689, "runCompressionPct": 82.7}, {"version": "0.4.12", "calls": 1211, "fails": 115, "failPct": 9.5, "realFails": 66, "realFailPct": 5.5, "p50Ms": 17.0, "p95Ms": 1769.0, "outChars": 2039510, "savedChars": 3816843, "runRawBytes": 435370, "runOutChars": 20648, "runCompressionPct": 95.3}], "daily14d": [{"date": "2026-11-27", "calls": 6681, "fails": 344, "realFails": 344, "savedChars": 738521}, {"date": "2026-11-28", "calls": 3221, "fails": 574, "realFails": 574, "savedChars": 5081492}, {"date": "2026-11-29", "calls": 3220, "fails": 342, "realFails": 342, "savedChars": 27500299}, {"date": "2026-11-30", "calls": 944, "fails": 53, "realFails": 49, "savedChars": 417463}, {"date": "2026-12-01", "calls": 4955, "fails": 372, "realFails": 270, "savedChars": 1455334}, {"date": "2026-12-02", "calls": 3343, "fails": 237, "realFails": 47, "savedChars": 1157541}, {"date": "2026-12-03", "calls": 3386, "fails": 225, "realFails": 86, "savedChars": 650475}, {"date": "2026-12-04", "calls": 1431, "fails": 147, "realFails": 56, "savedChars": 1314117}, {"date": "2026-12-05", "calls": 1156, "fails": 96, "realFails": 41, "savedChars": 1592255}, {"date": "2026-12-06", "calls": 5709, "fails": 318, "realFails": 115, "savedChars": 38539369}, {"date": "2026-12-07", "calls": 3180, "fails": 426, "realFails": 269, "savedChars": 17878899}, {"date": "2026-12-08", "calls": 2682, "fails": 213, "realFails": 105, "savedChars": 15428429}, {"date": "2026-12-09", "calls": 2767, "fails": 277, "realFails": 164, "savedChars": 4044913}, {"date": "2026-12-10", "calls": 1379, "fails": 133, "realFails": 78, "savedChars": 3895052}], "latestByCmd": [{"cmd": "find", "calls": 686, "fails": 65, "realFails": 22, "p50Ms": 35.0, "p95Ms": 326.0, "maxMs": 3502.0, "outChars": 1144610, "savedChars": 3193253, "rawBytes": 0, "reasons": [{"reason": "no_matches", "count": 43}, {"reason": "path_syntax", "count": 11}, {"reason": "io", "count": 9}, {"reason": "usage_unknown_flag", "count": 2}]}, {"cmd": "read", "calls": 210, "fails": 2, "realFails": 2, "p50Ms": 6.0, "p95Ms": 11.0, "maxMs": 30.0, "outChars": 715054, "savedChars": 831, "rawBytes": 0, "reasons": [{"reason": "data", "count": 2}]}, {"cmd": "page", "calls": 63, "fails": 17, "realFails": 17, "p50Ms": 1253.0, "p95Ms": 30011.0, "maxMs": 45314.0, "outChars": 43750, "savedChars": 82819, "rawBytes": 0, "reasons": [{"reason": "not_found", "count": 5}, {"reason": "multiple_matches", "count": 4}, {"reason": "other", "count": 4}, {"reason": "usage_conflict", "count": 2}, {"reason": "script", "count": 1}]}, {"cmd": "json", "calls": 51, "fails": 2, "realFails": 2, "p50Ms": 58.0, "p95Ms": 198.0, "maxMs": 488.0, "outChars": 15132, "savedChars": 71054, "rawBytes": 0, "reasons": [{"reason": "path_syntax", "count": 1}, {"reason": "other", "count": 1}]}, {"cmd": "replace", "calls": 50, "fails": 3, "realFails": 3, "p50Ms": 5.0, "p95Ms": 73.0, "maxMs": 124.0, "outChars": 10067, "savedChars": 11945, "rawBytes": 0, "reasons": [{"reason": "changed", "count": 2}, {"reason": "io", "count": 1}]}, {"cmd": "sql", "calls": 39, "fails": 8, "realFails": 8, "p50Ms": 9.0, "p95Ms": 1777.0, "maxMs": 4832.0, "outChars": 54972, "savedChars": 437822, "rawBytes": 0, "reasons": [{"reason": "not_found", "count": 8}]}, {"cmd": "shot", "calls": 36, "fails": 7, "realFails": 7, "p50Ms": 1678.0, "p95Ms": 30082.0, "maxMs": 30109.0, "outChars": 4217, "savedChars": 0, "rawBytes": 0, "reasons": [{"reason": "usage", "count": 4}, {"reason": "timeout", "count": 3}]}, {"cmd": "edit", "calls": 32, "fails": 4, "realFails": 4, "p50Ms": 42.0, "p95Ms": 77.0, "maxMs": 127.0, "outChars": 17981, "savedChars": 0, "rawBytes": 0, "reasons": [{"reason": "not_found", "count": 2}, {"reason": "other", "count": 1}, {"reason": "io", "count": 1}]}, {"cmd": "port", "calls": 22, "fails": 0, "realFails": 0, "p50Ms": 2.0, "p95Ms": 104.0, "maxMs": 106.0, "outChars": 533, "savedChars": 0, "rawBytes": 0, "reasons": []}, {"cmd": "run", "calls": 17, "fails": 7, "realFails": 1, "p50Ms": 7881.0, "p95Ms": 168375.0, "maxMs": 300033.0, "outChars": 20664, "savedChars": 0, "rawBytes": 435370, "reasons": [{"reason": "command_failed", "count": 6}, {"reason": "timeout", "count": 1}]}, {"cmd": "diff", "calls": 2, "fails": 0, "realFails": 0, "p50Ms": 46.0, "p95Ms": 121.0, "maxMs": 121.0, "outChars": 4757, "savedChars": 12793, "rawBytes": 0, "reasons": []}, {"cmd": "http", "calls": 2, "fails": 0, "realFails": 0, "p50Ms": 12.0, "p95Ms": 24.0, "maxMs": 24.0, "outChars": 3851, "savedChars": 510, "rawBytes": 0, "reasons": []}, {"cmd": "stats", "calls": 1, "fails": 0, "realFails": 0, "p50Ms": 33.0, "p95Ms": 33.0, "maxMs": 33.0, "outChars": 3922, "savedChars": 5816, "rawBytes": 0, "reasons": []}], "frictionLatest": [{"cmd": "find", "reason": "path_syntax", "count": 11}, {"cmd": "find", "reason": "io", "count": 9}, {"cmd": "sql", "reason": "not_found", "count": 8}, {"cmd": "page", "reason": "not_found", "count": 5}, {"cmd": "page", "reason": "multiple_matches", "count": 4}, {"cmd": "page", "reason": "other", "count": 4}, {"cmd": "shot", "reason": "usage", "count": 4}, {"cmd": "shot", "reason": "timeout", "count": 3}, {"cmd": "find", "reason": "usage_unknown_flag", "count": 2}, {"cmd": "page", "reason": "usage_conflict", "count": 2}, {"cmd": "replace", "reason": "changed", "count": 2}, {"cmd": "read", "reason": "data", "count": 2}], "friction7d": [{"cmd": "find", "reason": "io", "count": 111}, {"cmd": "json", "reason": "not_found", "count": 79}, {"cmd": "find", "reason": "path_syntax", "count": 67}, {"cmd": "find", "reason": "usage_unknown_flag", "count": 48}, {"cmd": "deps", "reason": "other", "count": 45}, {"cmd": "shot", "reason": "timeout", "count": 38}, {"cmd": "run", "reason": "timeout", "count": 35}, {"cmd": "sql", "reason": "not_found", "count": 30}, {"cmd": "page", "reason": "timeout", "count": 29}, {"cmd": "json", "reason": "path_syntax", "count": 25}, {"cmd": "edit", "reason": "not_found", "count": 20}, {"cmd": "json", "reason": "io", "count": 20}]}};
+
+const fmtInt = (n) => (n == null ? "—" : Math.round(n).toLocaleString("en-US"));
+const fmtMs = (n) => (n == null ? "—" : n < 10 ? n.toFixed(2) + " ms" : n < 100 ? n.toFixed(1) + " ms" : Math.round(n).toLocaleString("en-US") + " ms");
+const fmtShort = (n) => {
+  if (n >= 1e6) return (n / 1e6).toFixed(2) + "M";
+  if (n >= 1e3) return (n / 1e3).toFixed(1) + "K";
+  return String(n);
+};
+const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+
+function svgHorizontalBars(items, { height, color, valueFmt, maxVal }) {
+  const w = 680;
+  const labelW = 210;
+  const valW = 132;
+  const barW = w - labelW - valW - 14;
+  const padY = 6;
+  const rowH = Math.max(20, Math.floor((height - padY * 2) / Math.max(1, items.length)));
+  const actualH = padY * 2 + rowH * items.length;
+  const mx = maxVal || Math.max(...items.map((d) => d.value), 1);
+
+  let rows = "";
+  items.forEach((d, i) => {
+    const y = padY + i * rowH;
+    const bw = Math.max(2, (Math.max(0, d.value) / mx) * barW);
+    const barColor = d.color || color;
+    const label = d.label.length > 31 ? d.label.slice(0, 30) + "…" : d.label;
+    rows += `
+      <text x="${labelW - 8}" y="${y + rowH * 0.65}" text-anchor="end" font-size="11">${esc(label)}</text>
+      <rect x="${labelW}" y="${y + 4}" width="${barW}" height="${rowH - 8}" rx="4" fill="var(--secondary, #21262d)" opacity="0.6"/>
+      <rect x="${labelW}" y="${y + 4}" width="${bw.toFixed(1)}" height="${rowH - 8}" rx="4" fill="${barColor}"/>
+      <text x="${labelW + barW + 8}" y="${y + rowH * 0.65}" font-size="11" font-weight="600">${esc(valueFmt(d))}</text>
+    `;
+  });
+  return `<svg viewBox="0 0 ${w} ${actualH}" width="100%" height="${actualH}" role="img">${rows}</svg>`;
+}
+
+function svgDailyTrend(days, height = 165) {
+  const w = 660;
+  const padL = 42, padR = 14, padT = 16, padB = 26;
+  const innerW = w - padL - padR;
+  const innerH = height - padT - padB;
+  const maxCalls = Math.max(...days.map((d) => d.calls), 1);
+  const step = innerW / Math.max(1, days.length);
+  const bw = Math.max(8, step * 0.58);
+
+  let grid = "";
+  for (let g = 0; g <= 3; g++) {
+    const y = padT + (innerH * g) / 3;
+    const val = Math.round(maxCalls * (1 - g / 3));
+    grid += `<line x1="${padL}" y1="${y.toFixed(1)}" x2="${w - padR}" y2="${y.toFixed(1)}" stroke="var(--border, #2b313a)" stroke-dasharray="3,3"/>`;
+    grid += `<text class="muted" x="${padL - 6}" y="${(y + 4).toFixed(1)}" text-anchor="end" font-size="10">${fmtShort(val)}</text>`;
+  }
+
+  let bars = "";
+  let failLine = [];
+  days.forEach((d, i) => {
+    const x = padL + i * step + (step - bw) / 2;
+    const h = (d.calls / maxCalls) * innerH;
+    const y = padT + innerH - h;
+    const fh = (d.realFails / maxCalls) * innerH;
+    const fy = padT + innerH - fh;
+    bars += `<rect x="${x.toFixed(1)}" y="${y.toFixed(1)}" width="${bw.toFixed(1)}" height="${Math.max(2, h).toFixed(1)}" rx="3" fill="var(--chart-1, #38bdf8)" opacity="0.82"/>`;
+    if (d.realFails > 0) {
+      bars += `<rect x="${x.toFixed(1)}" y="${fy.toFixed(1)}" width="${bw.toFixed(1)}" height="${Math.max(2, fh).toFixed(1)}" rx="2" fill="var(--destructive, #ef4444)"/>`;
+    }
+    const cx = x + bw / 2;
+    failLine.push(`${cx.toFixed(1)},${y.toFixed(1)}`);
+    if (i % 2 === 0 || i === days.length - 1) {
+      bars += `<text class="muted" x="${cx.toFixed(1)}" y="${height - 7}" text-anchor="middle" font-size="10">${esc(d.date.slice(5))}</text>`;
+    }
+  });
+
+  return `<svg viewBox="0 0 ${w} ${height}" width="100%" height="${height}" role="img">${grid}${bars}</svg>`;
+}
+
+function render() {
+  const b = DATA.benchmarks || [];
+  const t = DATA.telemetry || {};
+  const passedCount = b.filter((x) => x.passed).length;
+  const vLatest = (t.versions || []).find((x) => x.version === t.latestVersion) || {};
+  const mcpWarm = b.find((x) => x.name.includes("mcp warm cached"));
+  const mcpBatch = b.find((x) => x.name.includes("mcp bykit_batch"));
+  const portBench = b.find((x) => x.name.includes("port listener"));
+  const runBench = b.find((x) => x.name.includes("run noisy test"));
+
+  const topTokenBench = b
+    .filter((x) => x.tokenSavedPct != null && x.tokenSavedPct > 0)
+    .sort((a, c) => c.tokenSavedPct - a.tokenSavedPct)
+    .slice(0, 10)
+    .map((x) => ({
+      label: x.name.split(" (")[0],
+      value: x.tokenSavedPct,
+      sub: `${fmtInt(x.outTokens)} tok`,
+      color: x.tokenSavedPct >= 90 ? "var(--chart-2, #22c55e)" : "var(--chart-1, #38bdf8)",
+    }));
+
+  const speedBench = b
+    .filter((x) => x.speedup != null && x.speedup > 1)
+    .sort((a, c) => c.speedup - a.speedup)
+    .slice(0, 8)
+    .map((x) => ({
+      label: x.name.split(" (")[0],
+      value: x.speedup,
+      p50: x.p50Ms,
+      color: x.speedup >= 8 ? "var(--chart-3, #a855f7)" : "var(--chart-4, #f59e0b)",
+    }));
+
+  const cmdBars = (t.latestByCmd || []).slice(0, 10).map((c) => ({
+    label: `${c.cmd} (p50 ${fmtMs(c.p50Ms)})`,
+    value: c.calls,
+    fails: c.realFails,
+    color: c.realFails > 5 ? "var(--chart-4, #f59e0b)" : "var(--chart-1, #38bdf8)",
+  }));
+
+  const categories = ["Tümü", ...Array.from(new Set(b.map((x) => x.category)))];
+
+  const app = document.getElementById("app");
+  app.innerHTML = `
+    <div class="meta-bar">
+      <div>
+        <div class="meta-title">
+          <span>Bykit Performans &amp; Telemetri Durumu</span>
+          <span class="pill">${esc(DATA.bykitVersion)}</span>
+          <span class="pill ok">${passedCount}/${b.length} Benchmark PASS</span>
+          <span class="pill ok">6/6 Yeni Rust Perf Test</span>
+        </div>
+        <div class="meta-sub">${esc(DATA.environment.os)} (${esc(DATA.environment.arch)}, ${DATA.environment.cpus} CPU) · ${esc(DATA.tokenMethod)} · ${esc(DATA.generatedAt)}</div>
+      </div>
+    </div>
+
+    <div class="kpi-grid">
+      <div class="card kpi">
+        <div class="kpi-label">0.4.12 Gerçek Çağrı</div>
+        <div class="kpi-val">${fmtInt(t.latestCalls)}</div>
+        <div class="kpi-sub">Toplam tarihçe: ${fmtInt(t.totalRecords)} çağrı</div>
+      </div>
+      <div class="card kpi">
+        <div class="kpi-label">0.4.12 Gerçek Hata</div>
+        <div class="kpi-val">${vLatest.realFailPct != null ? vLatest.realFailPct + "%" : "—"}</div>
+        <div class="kpi-sub">${fmtInt(vLatest.realFails)} gerçek · ${fmtInt((vLatest.fails || 0) - (vLatest.realFails || 0))} beklenen exit</div>
+      </div>
+      <div class="card kpi">
+        <div class="kpi-label">0.4.12 Tasarruf</div>
+        <div class="kpi-val">${fmtShort(vLatest.savedChars || 0)}</div>
+        <div class="kpi-sub">karakter kesildi · run -${vLatest.runCompressionPct ?? 0}%</div>
+      </div>
+      <div class="card kpi">
+        <div class="kpi-label">En Hızlı Kazançlar</div>
+        <div class="kpi-val">${mcpWarm ? mcpWarm.p50Ms.toFixed(2) + "ms" : "—"}</div>
+        <div class="kpi-sub">MCP cache ${mcpWarm ? mcpWarm.speedup + "x" : ""} · batch ${mcpBatch ? mcpBatch.speedup + "x" : ""} · port ${portBench ? portBench.speedup + "x" : ""}</div>
+      </div>
+    </div>
+
+    <div class="tabs" role="tablist">
+      <button class="tab-btn active" data-tab="overview">Genel Bakış &amp; Grafikler</button>
+      <button class="tab-btn" data-tab="bench">26 Canlı Benchmark</button>
+      <button class="tab-btn" data-tab="telemetry">Sürüm &amp; 0.4.12 Telemetri</button>
+      <button class="tab-btn" data-tab="friction">Hata &amp; Sürtünme Analizi</button>
+    </div>
+
+    <section class="panel active" id="panel-overview">
+      <div class="callout-grid">
+        <div class="callout">
+          <div class="callout-title">MCP Cache &amp; Batch Farkı</div>
+          <p>Canlı testte sıcak MCP <code>bykit_read</code> <strong>${mcpWarm ? mcpWarm.p50Ms.toFixed(2) : "?"}ms</strong> (${mcpWarm ? mcpWarm.speedup : "?"}x), 12'li <code>bykit_batch</code> <strong>${mcpBatch ? mcpBatch.p50Ms.toFixed(1) : "?"}ms</strong> (${mcpBatch ? mcpBatch.speedup : "?"}x). Ancak tüm geçmişte MCP kullanımı hâlâ <strong>${t.mcpCallsAllTime || 0}</strong> çağrı.</p>
+        </div>
+        <div class="callout">
+          <div class="callout-title">Token &amp; Log Sıkıştırma</div>
+          <p><code>run</code> 150 KB test çıktısını <strong>-${runBench ? runBench.tokenSavedPct : 99}%</strong> küçültüp 176 tokene indirdi; gerçek <code>0.4.12</code> kullanımında 435 KB → 20.6 KB (<strong>-%${vLatest.runCompressionPct ?? 95}</strong>).</p>
+        </div>
+        <div class="callout">
+          <div class="callout-title">Ana Sürtünme Noktaları</div>
+          <p><code>0.4.12</code>'de en sık gerçek hatalar: <code>find path_syntax</code> (11), <code>find io</code> (9), <code>sql not_found</code> (8), <code>page</code> etkileşim hataları (16).</p>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="section-h">
+          <h2>Canlı 0.4.12 Benchmark — Token Tasarrufu (%)</h2>
+          <span>tiktoken o200k_base · 400 dosya, 2K JSON, 10K SQLite, 150KB test logu</span>
+        </div>
+        <div class="chart-box">
+          ${svgHorizontalBars(topTokenBench, { height: 240, maxVal: 100, valueFmt: (d) => `-${d.value.toFixed(1)}% (${d.sub})` })}
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="section-h">
+          <h2>Hızlanma Katsayısı (Baseline'a Göre p50)</h2>
+          <span>Yüksek = daha hızlı</span>
+        </div>
+        <div class="chart-box">
+          ${svgHorizontalBars(speedBench, { height: 196, valueFmt: (d) => `${d.value}x (${fmtMs(d.p50)})` })}
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="section-h">
+          <h2>0.4.12 Gerçek Kullanım — Komut Dağılımı &amp; p50 Gecikme</h2>
+          <span>${fmtInt(t.latestCalls)} çağrı · ${esc(t.firstTs)} .. ${esc(t.lastTs)}</span>
+        </div>
+        <div class="chart-box">
+          ${svgHorizontalBars(cmdBars, { height: 230, valueFmt: (d) => `${d.value} (${d.fails} hata)` })}
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="section-h">
+          <h2>Son 14 Günlük Kullanım Trendi</h2>
+          <span>Mavi: toplam çağrı · Kırmızı: gerçek hata</span>
+        </div>
+        <div class="chart-box">
+          ${svgDailyTrend(t.daily14d || [], 165)}
+        </div>
+      </div>
+    </section>
+
+    <section class="panel" id="panel-bench">
+      <div class="card">
+        <div class="section-h">
+          <h2>Tam 26 İş Yükü Benchmark Matrisi (${esc(DATA.bykitVersion)})</h2>
+          <span>9 koşu + 2 warmup · BYKIT_STATS=off</span>
+        </div>
+        <div class="filter-row" id="cat-filters">
+          ${categories.map((c, idx) => `<button class="chip ${idx === 0 ? "active" : ""}" data-cat="${esc(c)}">${esc(c)}</button>`).join("")}
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>İş Yükü</th>
+                <th>Kategori</th>
+                <th class="num">p50</th>
+                <th class="num">p95</th>
+                <th class="num">Token</th>
+                <th class="num">Tasarruf</th>
+                <th class="num">Hız</th>
+                <th>Durum</th>
+              </tr>
+            </thead>
+            <tbody id="bench-tbody"></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <section class="panel" id="panel-telemetry">
+      <div class="card">
+        <div class="section-h">
+          <h2>Sürüm Bazlı Performans &amp; Hata Evrimi (0.4.0 → ${esc(t.latestVersion)})</h2>
+          <span>Toplam ${fmtInt(t.totalRecords)} kayıt · ${fmtShort(t.totalSavedChars || 0)} kesilen karakter</span>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Sürüm</th>
+                <th class="num">Çağrı</th>
+                <th class="num">Tüm Fail</th>
+                <th class="num">Gerçek Hata</th>
+                <th class="num">p50</th>
+                <th class="num">p95</th>
+                <th class="num">Kesilen Char</th>
+                <th class="num">Run Sıkıştırma</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${(t.versions || []).slice().reverse().map((v) => `
+                <tr>
+                  <td><strong>${esc(v.version)}</strong></td>
+                  <td class="num">${fmtInt(v.calls)}</td>
+                  <td class="num">${v.fails} (${v.failPct}%)</td>
+                  <td class="num">${v.realFails} (${v.realFailPct}%)</td>
+                  <td class="num">${fmtMs(v.p50Ms)}</td>
+                  <td class="num">${fmtMs(v.p95Ms)}</td>
+                  <td class="num">${fmtShort(v.savedChars)}</td>
+                  <td class="num">${v.runCompressionPct != null ? "-" + v.runCompressionPct + "%" : "—"}</td>
+                </tr>
+              `).join("")}
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="section-h">
+          <h2>${esc(t.latestVersion)} Komut Bazlı Detay</h2>
+          <span>${fmtInt(t.latestCalls)} çağrı</span>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Komut</th>
+                <th class="num">Çağrı</th>
+                <th class="num">Gerçek Hata</th>
+                <th class="num">p50</th>
+                <th class="num">p95</th>
+                <th class="num">Max</th>
+                <th class="num">Çıktı Char</th>
+                <th class="num">Tasarruf Char</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${(t.latestByCmd || []).map((c) => `
+                <tr>
+                  <td><code>${esc(c.cmd)}</code></td>
+                  <td class="num">${fmtInt(c.calls)}</td>
+                  <td class="num">${c.realFails}</td>
+                  <td class="num">${fmtMs(c.p50Ms)}</td>
+                  <td class="num">${fmtMs(c.p95Ms)}</td>
+                  <td class="num">${fmtMs(c.maxMs)}</td>
+                  <td class="num">${fmtShort(c.outChars)}</td>
+                  <td class="num">${fmtShort(c.savedChars)}</td>
+                </tr>
+              `).join("")}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <section class="panel" id="panel-friction">
+      <div class="two-col">
+        <div class="card">
+          <div class="section-h">
+            <h2>${esc(t.latestVersion)} Gerçek Hata Nedenleri</h2>
+            <span>no_matches &amp; command_failed hariç</span>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead><tr><th>Komut</th><th>Neden</th><th class="num">Adet</th></tr></thead>
+              <tbody>
+                ${(t.frictionLatest || []).map((f) => `
+                  <tr>
+                    <td><code>${esc(f.cmd)}</code></td>
+                    <td><span class="pill warn">${esc(f.reason)}</span></td>
+                    <td class="num">${f.count}</td>
+                  </tr>
+                `).join("")}
+              </tbody>
+            </table>
+          </div>
+        </div>
+        <div class="card">
+          <div class="section-h">
+            <h2>Son 7 Gün Gerçek Hata Nedenleri</h2>
+            <span>Tüm sürümler toplamı</span>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead><tr><th>Komut</th><th>Neden</th><th class="num">Adet</th></tr></thead>
+              <tbody>
+                ${(t.friction7d || []).map((f) => `
+                  <tr>
+                    <td><code>${esc(f.cmd)}</code></td>
+                    <td><span class="pill warn">${esc(f.reason)}</span></td>
+                    <td class="num">${f.count}</td>
+                  </tr>
+                `).join("")}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+    </section>
+  `;
+
+  function renderBenchRows(cat) {
+    const tbody = document.getElementById("bench-tbody");
+    const rows = cat === "Tümü" ? b : b.filter((x) => x.category === cat);
+    tbody.innerHTML = rows.map((x) => {
+      const tokCell = x.tokenSavedPct == null ? "—" : (x.tokenSavedPct >= 0 ? `-${x.tokenSavedPct}%` : `+${Math.abs(x.tokenSavedPct)}%`);
+      const spdCell = x.speedup == null ? "—" : `${x.speedup}x`;
+      return `
+        <tr>
+          <td class="name">${esc(x.name)}</td>
+          <td>${esc(x.category)}</td>
+          <td class="num">${fmtMs(x.p50Ms)}</td>
+          <td class="num">${fmtMs(x.p95Ms)}</td>
+          <td class="num">${fmtInt(x.outTokens)}</td>
+          <td class="num">${tokCell}</td>
+          <td class="num">${spdCell}</td>
+          <td><span class="pill ${x.passed ? "ok" : "bad"}">${x.passed ? "PASS" : "FAIL"}</span></td>
+        </tr>
+      `;
+    }).join("");
+  }
+  renderBenchRows("Tümü");
+
+  document.querySelectorAll(".tab-btn").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      document.querySelectorAll(".tab-btn").forEach((b2) => b2.classList.remove("active"));
+      document.querySelectorAll(".panel").forEach((p) => p.classList.remove("active"));
+      btn.classList.add("active");
+      document.getElementById("panel-" + btn.dataset.tab).classList.add("active");
+    });
+  });
+
+  document.querySelectorAll("#cat-filters .chip").forEach((chip) => {
+    chip.addEventListener("click", () => {
+      document.querySelectorAll("#cat-filters .chip").forEach((c2) => c2.classList.remove("active"));
+      chip.classList.add("active");
+      renderBenchRows(chip.dataset.cat);
+    });
+  });
+}
+
+render();
+</script>
+</body>
+</html>

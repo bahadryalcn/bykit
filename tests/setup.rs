@@ -467,3 +467,637 @@ fn setup_preserves_customized_bykit_mcp_entries() {
     assert_eq!(after_json, custom_json);
     assert_eq!(project.read(".codex/config.toml"), custom_toml);
 }
+
+struct GlobalEnv {
+    cwd: TempDir,
+    home: TempDir,
+    state: TempDir,
+}
+
+impl GlobalEnv {
+    fn new() -> Self {
+        Self {
+            cwd: tempdir().unwrap(),
+            home: tempdir().unwrap(),
+            state: tempdir().unwrap(),
+        }
+    }
+
+    fn cwd_path(&self) -> &Path {
+        self.cwd.path()
+    }
+
+    fn home_path(&self) -> &Path {
+        self.home.path()
+    }
+
+    fn state_path(&self) -> &Path {
+        self.state.path()
+    }
+
+    fn mkdir_home(&self, rel: &str) {
+        fs::create_dir_all(self.home_path().join(rel)).unwrap();
+    }
+
+    fn write_home(&self, rel: &str, text: &str) {
+        let path = self.home_path().join(rel);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, text).unwrap();
+    }
+
+    fn read_home(&self, rel: &str) -> String {
+        fs::read_to_string(self.home_path().join(rel)).unwrap()
+    }
+
+    fn json_home(&self, rel: &str) -> Value {
+        serde_json::from_str(&self.read_home(rel)).unwrap()
+    }
+
+    fn exists_home(&self, rel: &str) -> bool {
+        self.home_path().join(rel).exists()
+    }
+
+    fn bykit(&self) -> Command {
+        let mut cmd = cargo_bin_cmd!("bykit");
+        cmd.current_dir(self.cwd_path())
+            .env_remove("BYKIT_SESSION")
+            .env_remove("BYKIT_EVENTS")
+            .env_remove("BYKIT_READ_ONLY")
+            .env_remove("BYKIT_ALLOW_PROTECTED")
+            .env_remove("BYKIT_NO_CACHE")
+            .env("LOCALAPPDATA", self.state_path())
+            .env("XDG_STATE_HOME", self.state_path())
+            .env("APPDATA", self.state_path().join("config"))
+            .env("XDG_CONFIG_HOME", self.state_path().join("config"))
+            .env("HOME", self.home_path())
+            .env("USERPROFILE", self.home_path())
+            .env("BYKIT_STATS", "off");
+        cmd
+    }
+
+    fn setup(&self, args: &[&str]) -> String {
+        let out = self.bykit().arg("setup").args(args).output().unwrap();
+        assert!(
+            out.status.success(),
+            "setup {args:?} failed: {}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    }
+}
+
+#[test]
+fn global_auto_detects_installed_agents_outside_git_repo() {
+    let env = GlobalEnv::new();
+    // Empty home dir -> exit 2 listing valid --agent / --all choices.
+    let empty = env.bykit().args(["setup", "--global"]).output().unwrap();
+    assert_eq!(empty.status.code(), Some(2), "{empty:?}");
+    let err = String::from_utf8_lossy(&empty.stderr);
+    assert!(err.contains("--agent"), "{err}");
+    assert!(err.contains("--all"), "{err}");
+
+    // Seed installed markers for Claude (.claude.json file), Cursor, Windsurf, and Antigravity.
+    env.write_home(".claude.json", r#"{"numStartups": 3}"#);
+    env.mkdir_home(".cursor");
+    env.mkdir_home(".codeium/windsurf");
+    env.mkdir_home(".gemini/antigravity");
+
+    let first = env.setup(&["--global"]);
+    assert!(first.contains("~/.claude.json"), "{first}");
+    assert!(first.contains("~/.claude/settings.json"), "{first}");
+    assert!(first.contains("~/.cursor/mcp.json"), "{first}");
+    assert!(
+        first.contains("~/.codeium/windsurf/mcp_config.json"),
+        "{first}"
+    );
+    assert!(
+        first.contains("~/.gemini/antigravity/mcp_config.json"),
+        "{first}"
+    );
+    assert!(first.contains("~/.antigravity/hooks.json"), "{first}");
+
+    // Project working directory stays completely untouched (no bykit.json / skills).
+    let cwd_entries: Vec<_> = fs::read_dir(env.cwd_path()).unwrap().collect();
+    assert!(cwd_entries.is_empty(), "{cwd_entries:?}");
+
+    // Detected providers configured; undetected providers untouched.
+    assert_eq!(env.json_home(".claude.json")["numStartups"], 3);
+    assert_eq!(
+        env.json_home(".claude.json")["mcpServers"]["bykit"],
+        json!({"command": "bykit", "args": ["mcp"]})
+    );
+    assert_eq!(
+        env.json_home(".claude/settings.json")["hooks"]["PreToolUse"][0]["hooks"][0]["command"],
+        "bykit hook claude"
+    );
+    assert_eq!(
+        env.json_home(".cursor/mcp.json")["mcpServers"]["bykit"],
+        json!({"command": "bykit", "args": ["mcp"]})
+    );
+    assert_eq!(
+        env.json_home(".codeium/windsurf/mcp_config.json")["mcpServers"]["bykit"],
+        json!({"command": "bykit", "args": ["mcp"]})
+    );
+    assert_eq!(
+        env.json_home(".gemini/antigravity/mcp_config.json")["mcpServers"]["bykit"],
+        json!({"command": "bykit", "args": ["mcp"]})
+    );
+    assert_eq!(
+        env.json_home(".antigravity/hooks.json")["hooks"]["PreToolUse"][0]["hooks"][0]["command"],
+        "bykit hook antigravity"
+    );
+    assert!(!env.exists_home(".codex/config.toml"));
+    assert!(!env.exists_home(".gemini/settings.json"));
+    assert!(!env.exists_home(".config/opencode/opencode.json"));
+    assert!(!env.exists_home(".grok/settings.json"));
+
+    // Second run is idempotent with no changes and no backup.
+    let second = env.setup(&["--global"]);
+    assert!(
+        second.contains("Already configured; no changes"),
+        "{second}"
+    );
+    assert!(!second.contains("backup: "), "{second}");
+}
+
+#[test]
+fn global_dry_run_writes_nothing_and_creates_no_backups() {
+    let env = GlobalEnv::new();
+    env.write_home(".claude.json", r#"{"keep": true}"#);
+    env.write_home(".codex/config.toml", "# note\nmodel = \"o3\"\n");
+
+    let out = env.setup(&["--global", "--all", "--dry-run"]);
+    assert!(out.contains("would update ~/.claude.json"), "{out}");
+    assert!(
+        out.contains("would create ~/.claude/settings.json"),
+        "{out}"
+    );
+    assert!(out.contains("would update ~/.codex/config.toml"), "{out}");
+    assert!(out.contains("would create ~/.codex/hooks.json"), "{out}");
+    assert!(
+        out.contains("would create ~/.gemini/settings.json"),
+        "{out}"
+    );
+    assert!(out.contains("would create ~/.cursor/mcp.json"), "{out}");
+    assert!(
+        out.contains("would create ~/.config/opencode/opencode.json"),
+        "{out}"
+    );
+    assert!(
+        out.contains("would create ~/.config/opencode/plugins/bykit.js"),
+        "{out}"
+    );
+    assert!(out.contains("would create ~/.grok/settings.json"), "{out}");
+    assert!(
+        out.contains("would create ~/.gemini/antigravity/mcp_config.json"),
+        "{out}"
+    );
+    assert!(
+        out.contains("would create ~/.antigravity/hooks.json"),
+        "{out}"
+    );
+    assert!(
+        out.contains("would create ~/.codeium/windsurf/mcp_config.json"),
+        "{out}"
+    );
+
+    assert_eq!(env.read_home(".claude.json"), r#"{"keep": true}"#);
+    assert_eq!(
+        env.read_home(".codex/config.toml"),
+        "# note\nmodel = \"o3\"\n"
+    );
+    assert!(!env.exists_home(".claude/settings.json"));
+    assert!(!env.exists_home(".gemini/settings.json"));
+    assert!(!env.exists_home(".config/opencode/plugins/bykit.js"));
+    assert!(!env.state_path().join("bykit/backups").exists());
+}
+
+#[test]
+fn global_all_installs_idempotently_and_uninstalls_preserving_foreign_state_with_backups() {
+    let env = GlobalEnv::new();
+    env.write_home(
+        ".claude.json",
+        &serde_json::to_string_pretty(&json!({
+            "numStartups": 7,
+            "mcpServers": {
+                "other": {"command": "other-mcp", "args": []}
+            }
+        }))
+        .unwrap(),
+    );
+    env.write_home(
+        ".claude/settings.json",
+        &serde_json::to_string_pretty(&json!({
+            "theme": "dark",
+            "hooks": {
+                "PreToolUse": [
+                    {"matcher": "Read", "hooks": [{"type": "command", "command": "user-hook"}]}
+                ],
+                "OtherEvent": [
+                    {"hooks": [{"type": "command", "command": "other-event"}]}
+                ]
+            }
+        }))
+        .unwrap(),
+    );
+    env.write_home(
+        ".codex/config.toml",
+        "# Top comment\nmodel = \"o3\"\n\n[mcp_servers.foreign]\ncommand = \"foreign\"\n",
+    );
+    env.write_home(
+        ".codex/hooks.json",
+        &serde_json::to_string_pretty(&json!({
+            "keep": 1,
+            "hooks": {
+                "PreToolUse": [
+                    {"matcher": "Bash", "hooks": [{"type": "command", "command": "codex-sibling"}]}
+                ]
+            }
+        }))
+        .unwrap(),
+    );
+    env.write_home(
+        ".gemini/settings.json",
+        &serde_json::to_string_pretty(&json!({
+            "theme": "ocean",
+            "mcpServers": {
+                "other": {"command": "gemini-other"}
+            },
+            "hooks": {
+                "BeforeTool": [
+                    {"matcher": "other_tool", "hooks": [{"type": "command", "command": "gemini-hook"}]}
+                ]
+            }
+        }))
+        .unwrap(),
+    );
+    env.write_home(
+        ".cursor/mcp.json",
+        &serde_json::to_string_pretty(&json!({
+            "mcpServers": {
+                "foreign": {"command": "cursor-other"}
+            }
+        }))
+        .unwrap(),
+    );
+    env.write_home(
+        ".config/opencode/opencode.json",
+        &serde_json::to_string_pretty(&json!({
+            "theme": "nord",
+            "mcp": {
+                "foreign": {"type": "local", "command": ["foreign"]}
+            }
+        }))
+        .unwrap(),
+    );
+    env.write_home(
+        ".grok/settings.json",
+        &serde_json::to_string_pretty(&json!({
+            "model": "grok-3",
+            "mcpServers": {
+                "other": {"command": "grok-other"}
+            }
+        }))
+        .unwrap(),
+    );
+    env.write_home(
+        ".gemini/antigravity/mcp_config.json",
+        &serde_json::to_string_pretty(&json!({"custom": true})).unwrap(),
+    );
+    env.write_home(
+        ".codeium/windsurf/mcp_config.json",
+        &serde_json::to_string_pretty(&json!({
+            "mcpServers": {
+                "other": {"command": "ws-other"}
+            }
+        }))
+        .unwrap(),
+    );
+
+    let first = env.setup(&["--global", "--all"]);
+    let backup_line = first
+        .lines()
+        .find(|line| line.starts_with("backup: "))
+        .expect("expected backup line");
+    let backup_dir = Path::new(backup_line.strip_prefix("backup: ").unwrap());
+    assert!(backup_dir.join(".claude.json").is_file());
+    assert!(backup_dir.join(".claude/settings.json").is_file());
+    assert!(backup_dir.join(".codex/config.toml").is_file());
+    assert!(backup_dir.join(".gemini/settings.json").is_file());
+    assert!(backup_dir.join(".grok/settings.json").is_file());
+
+    // Verify all 8 MCP configs and 6 hook configs.
+    let std_mcp = json!({"command": "bykit", "args": ["mcp"]});
+    assert_eq!(
+        env.json_home(".claude.json")["mcpServers"]["bykit"],
+        std_mcp
+    );
+    assert_eq!(env.json_home(".claude.json")["numStartups"], 7);
+    assert_eq!(
+        env.json_home(".claude.json")["mcpServers"]["other"]["command"],
+        "other-mcp"
+    );
+
+    let claude_hooks = env.json_home(".claude/settings.json");
+    assert_eq!(claude_hooks["theme"], "dark");
+    assert_eq!(
+        claude_hooks["hooks"]["PreToolUse"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+    assert_eq!(
+        claude_hooks["hooks"]["PreToolUse"][1]["hooks"][0]["command"],
+        "bykit hook claude"
+    );
+    assert_eq!(
+        claude_hooks["hooks"]["OtherEvent"][0]["hooks"][0]["command"],
+        "other-event"
+    );
+
+    let codex_toml = env.read_home(".codex/config.toml");
+    assert!(codex_toml.contains("# Top comment"));
+    assert!(codex_toml.contains("model = \"o3\""));
+    assert!(codex_toml.contains("[mcp_servers.foreign]"));
+    assert!(codex_toml.contains("[mcp_servers.bykit]"));
+
+    let codex_hooks = env.json_home(".codex/hooks.json");
+    assert_eq!(codex_hooks["keep"], 1);
+    assert_eq!(
+        codex_hooks["hooks"]["PreToolUse"].as_array().unwrap().len(),
+        2
+    );
+    assert_eq!(
+        codex_hooks["hooks"]["PreToolUse"][1]["hooks"][0]["command"],
+        "bykit hook codex"
+    );
+
+    let gemini = env.json_home(".gemini/settings.json");
+    assert_eq!(gemini["theme"], "ocean");
+    assert_eq!(gemini["mcpServers"]["other"]["command"], "gemini-other");
+    assert_eq!(gemini["mcpServers"]["bykit"], std_mcp);
+    assert_eq!(gemini["hooks"]["BeforeTool"].as_array().unwrap().len(), 2);
+    assert_eq!(
+        gemini["hooks"]["BeforeTool"][1]["matcher"],
+        "run_shell_command"
+    );
+    assert_eq!(
+        gemini["hooks"]["BeforeTool"][1]["hooks"][0]["command"],
+        "bykit hook gemini"
+    );
+
+    assert_eq!(
+        env.json_home(".cursor/mcp.json")["mcpServers"]["bykit"],
+        std_mcp
+    );
+    assert_eq!(
+        env.json_home(".config/opencode/opencode.json")["mcp"]["bykit"],
+        json!({"type": "local", "command": ["bykit", "mcp"]})
+    );
+    assert!(env
+        .read_home(".config/opencode/plugins/bykit.js")
+        .starts_with("// bykit hook plugin"));
+
+    let grok = env.json_home(".grok/settings.json");
+    assert_eq!(grok["model"], "grok-3");
+    assert_eq!(grok["mcpServers"]["other"]["command"], "grok-other");
+    assert_eq!(grok["mcpServers"]["bykit"], std_mcp);
+    assert_eq!(
+        grok["hooks"]["PreToolUse"][0]["hooks"][0]["command"],
+        "bykit hook grok"
+    );
+
+    assert_eq!(
+        env.json_home(".gemini/antigravity/mcp_config.json")["mcpServers"]["bykit"],
+        std_mcp
+    );
+    assert_eq!(
+        env.json_home(".antigravity/hooks.json")["hooks"]["PreToolUse"][0]["hooks"][0]["command"],
+        "bykit hook antigravity"
+    );
+    assert_eq!(
+        env.json_home(".codeium/windsurf/mcp_config.json")["mcpServers"]["bykit"],
+        std_mcp
+    );
+
+    // Nothing created in cwd.
+    assert!(fs::read_dir(env.cwd_path()).unwrap().next().is_none());
+
+    // Idempotent second run.
+    let claude_before = env.read_home(".claude.json");
+    let gemini_before = env.read_home(".gemini/settings.json");
+    let codex_before = env.read_home(".codex/config.toml");
+    let second = env.setup(&["--global", "--all"]);
+    assert!(
+        second.contains("Already configured; no changes"),
+        "{second}"
+    );
+    assert!(!second.contains("backup: "), "{second}");
+    assert_eq!(env.read_home(".claude.json"), claude_before);
+    assert_eq!(env.read_home(".gemini/settings.json"), gemini_before);
+    assert_eq!(env.read_home(".codex/config.toml"), codex_before);
+
+    // Uninstall removes only Bykit entries, keeps all foreign state & settings files, and backs up.
+    let uninstall = env.setup(&["--global", "--uninstall", "--all"]);
+    assert!(
+        uninstall.contains("backup: "),
+        "expected backup on uninstall: {uninstall}"
+    );
+
+    let claude_after = env.json_home(".claude.json");
+    assert_eq!(claude_after["numStartups"], 7);
+    assert!(claude_after["mcpServers"].get("bykit").is_none());
+    assert_eq!(claude_after["mcpServers"]["other"]["command"], "other-mcp");
+
+    let claude_hooks_after = env.json_home(".claude/settings.json");
+    assert_eq!(claude_hooks_after["theme"], "dark");
+    assert_eq!(
+        claude_hooks_after["hooks"]["PreToolUse"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    assert_eq!(
+        claude_hooks_after["hooks"]["PreToolUse"][0]["hooks"][0]["command"],
+        "user-hook"
+    );
+    assert_eq!(
+        claude_hooks_after["hooks"]["OtherEvent"][0]["hooks"][0]["command"],
+        "other-event"
+    );
+
+    let codex_after = env.read_home(".codex/config.toml");
+    assert!(codex_after.contains("# Top comment"));
+    assert!(codex_after.contains("model = \"o3\""));
+    assert!(codex_after.contains("[mcp_servers.foreign]"));
+    assert!(!codex_after.contains("bykit"));
+
+    let codex_hooks_after = env.json_home(".codex/hooks.json");
+    assert_eq!(codex_hooks_after["keep"], 1);
+    assert_eq!(
+        codex_hooks_after["hooks"]["PreToolUse"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    assert_eq!(
+        codex_hooks_after["hooks"]["PreToolUse"][0]["hooks"][0]["command"],
+        "codex-sibling"
+    );
+
+    let gemini_after = env.json_home(".gemini/settings.json");
+    assert_eq!(gemini_after["theme"], "ocean");
+    assert!(gemini_after["mcpServers"].get("bykit").is_none());
+    assert_eq!(
+        gemini_after["mcpServers"]["other"]["command"],
+        "gemini-other"
+    );
+    assert_eq!(
+        gemini_after["hooks"]["BeforeTool"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    assert_eq!(
+        gemini_after["hooks"]["BeforeTool"][0]["hooks"][0]["command"],
+        "gemini-hook"
+    );
+
+    assert!(env.json_home(".cursor/mcp.json")["mcpServers"]
+        .get("bykit")
+        .is_none());
+    assert_eq!(
+        env.json_home(".cursor/mcp.json")["mcpServers"]["foreign"]["command"],
+        "cursor-other"
+    );
+
+    let opencode_after = env.json_home(".config/opencode/opencode.json");
+    assert_eq!(opencode_after["theme"], "nord");
+    assert!(opencode_after["mcp"].get("bykit").is_none());
+    assert_eq!(opencode_after["mcp"]["foreign"]["type"], "local");
+    assert!(!env.exists_home(".config/opencode/plugins/bykit.js"));
+
+    let grok_after = env.json_home(".grok/settings.json");
+    assert_eq!(grok_after["model"], "grok-3");
+    assert!(grok_after.get("hooks").is_none());
+    assert!(grok_after["mcpServers"].get("bykit").is_none());
+    assert_eq!(grok_after["mcpServers"]["other"]["command"], "grok-other");
+
+    let ag_mcp_after = env.json_home(".gemini/antigravity/mcp_config.json");
+    assert_eq!(ag_mcp_after["custom"], true);
+    assert!(ag_mcp_after.get("mcpServers").is_none());
+    // User's hooks.json is pruned to {}, never deleted.
+    assert!(env.exists_home(".antigravity/hooks.json"));
+    assert_eq!(env.json_home(".antigravity/hooks.json"), json!({}));
+
+    let ws_after = env.json_home(".codeium/windsurf/mcp_config.json");
+    assert!(ws_after["mcpServers"].get("bykit").is_none());
+    assert_eq!(ws_after["mcpServers"]["other"]["command"], "ws-other");
+
+    // Second uninstall is a clean no-op.
+    let uninstall_again = env.setup(&["--global", "--uninstall", "--all"]);
+    assert!(
+        uninstall_again.contains("Already configured; no changes"),
+        "{uninstall_again}"
+    );
+}
+
+#[test]
+fn global_refuses_foreign_opencode_plugin_atomically() {
+    let env = GlobalEnv::new();
+    let foreign = "export const Custom = () => {};\n";
+    env.write_home(".config/opencode/plugins/bykit.js", foreign);
+
+    let out = env
+        .bykit()
+        .args([
+            "setup", "--global", "--agent", "opencode", "--agent", "claude",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(2), "{out:?}");
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("not written by bykit"),
+        "{out:?}"
+    );
+    assert_eq!(env.read_home(".config/opencode/plugins/bykit.js"), foreign);
+    assert!(!env.exists_home(".claude.json"));
+
+    // Uninstall also leaves the foreign plugin untouched.
+    let uninstall = env.setup(&["--global", "--uninstall", "--agent", "opencode"]);
+    assert!(
+        uninstall.contains("Already configured; no changes"),
+        "{uninstall}"
+    );
+    assert_eq!(env.read_home(".config/opencode/plugins/bykit.js"), foreign);
+}
+
+#[test]
+fn global_custom_binary_configures_all_agents_and_uninstalls_cleanly() {
+    let env = GlobalEnv::new();
+    let custom_raw = r"C:\Users\Alice Smith\.bycoda-host\bin\bykit.exe";
+    let custom_norm = "C:/Users/Alice Smith/.bycoda-host/bin/bykit.exe";
+
+    let first = env.setup(&["--global", "--all", "--binary", custom_raw]);
+    assert!(first.contains("~/.claude.json"), "{first}");
+
+    let std_mcp = json!({"command": custom_norm, "args": ["mcp"]});
+    assert_eq!(
+        env.json_home(".claude.json")["mcpServers"]["bykit"],
+        std_mcp
+    );
+    assert_eq!(
+        env.json_home(".claude/settings.json")["hooks"]["PreToolUse"][0]["hooks"][0]["command"],
+        format!("\"{custom_norm}\" hook claude")
+    );
+    assert_eq!(
+        env.json_home(".codex/hooks.json")["hooks"]["PreToolUse"][0]["hooks"][0]["command"],
+        format!("\"{custom_norm}\" hook codex")
+    );
+    let codex_toml = env.read_home(".codex/config.toml");
+    assert!(
+        codex_toml.contains(&format!("command = \"{custom_norm}\"")),
+        "{codex_toml}"
+    );
+    assert_eq!(
+        env.json_home(".config/opencode/opencode.json")["mcp"]["bykit"],
+        json!({"type": "local", "command": [custom_norm, "mcp"]})
+    );
+    let opencode_plugin = env.read_home(".config/opencode/plugins/bykit.js");
+    assert!(
+        opencode_plugin.contains(&format!("spawnSync(\"{custom_norm}\",")),
+        "{opencode_plugin}"
+    );
+
+    // Second run with the same --binary is idempotent.
+    let second = env.setup(&["--global", "--all", "--binary", custom_raw]);
+    assert!(
+        second.contains("Already configured; no changes"),
+        "{second}"
+    );
+
+    // Uninstall works cleanly even without passing --binary.
+    let uninstall = env.setup(&["--global", "--uninstall", "--all"]);
+    assert!(!uninstall.contains("Already configured"), "{uninstall}");
+    assert!(env.json_home(".claude.json").get("mcpServers").is_none());
+    assert!(env
+        .json_home(".claude/settings.json")
+        .get("hooks")
+        .is_none());
+    assert!(env.json_home(".codex/hooks.json").get("hooks").is_none());
+    assert!(!env.read_home(".codex/config.toml").contains("bykit"));
+    assert!(!env.exists_home(".config/opencode/plugins/bykit.js"));
+
+    // Reject invalid --binary containing shell-unsafe quotes or control chars.
+    let bad = env
+        .bykit()
+        .args(["setup", "--global", "--all", "--binary", "bad\"path"])
+        .output()
+        .unwrap();
+    assert_eq!(bad.status.code(), Some(2), "{bad:?}");
+}

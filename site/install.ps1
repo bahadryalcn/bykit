@@ -5,6 +5,7 @@
 # $env:BYKIT_VERSION      a version such as 0.4.4 (default: the latest release)
 # $env:BYKIT_INSTALL_DIR  where to put bykit.exe (default: the folder of the bykit already on
 #                         PATH, otherwise %LOCALAPPDATA%\Programs\bykit)
+# $env:BYKIT_NO_SETUP     set to 1 to skip automatic global agent setup (`bykit setup --global`)
 #
 # The archive is checked against the SHA256SUMS file of the same release before anything is
 # installed. The install folder is added to the user PATH only when it was chosen by default
@@ -108,6 +109,31 @@
                 }
                 $env:Path = "$env:Path;$dir"
                 Write-Host "Added $dir to your user PATH. Open a new terminal to use bykit there."
+            }
+        }
+
+        if ($env:BYKIT_NO_SETUP -ne '1') {
+            $prevEap = $ErrorActionPreference
+            $ErrorActionPreference = 'Continue'
+            try {
+                $setupOut = & $destination setup --global 2>&1
+                $setupExit = $LASTEXITCODE
+            } catch {
+                $setupOut = $null
+                $setupExit = 1
+            } finally {
+                $ErrorActionPreference = $prevEap
+            }
+            if ($setupExit -eq 0) {
+                $setupText = ($setupOut | Out-String).Trim()
+                if ($setupText) {
+                    Write-Host "Configured detected coding agents globally:`n$setupText"
+                } else {
+                    Write-Host "Configured detected coding agents globally."
+                }
+            } else {
+                $global:LASTEXITCODE = 0
+                Write-Host "Skipped global agent setup (no supported agents detected). Run 'bykit setup --global --all' to configure all agents."
             }
         }
     } finally {

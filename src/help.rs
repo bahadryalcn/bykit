@@ -144,7 +144,6 @@ fn hint(error: &clap::Error, command: &str) -> Option<&'static str> {
         return None;
     };
     match (command, arg.as_str()) {
-        ("find", "--include") => Some("Filter paths with bykit find PATTERN PATH --glob '*.rs'."),
         ("find", "--limit") => Some("Limit matches with bykit find PATTERN PATH --max N."),
         ("page", "--url") => Some("Give the URL directly: bykit page URL --a11y."),
         ("wait", "--url" | "--port") => Some("Give the target directly: bykit wait 5173."),

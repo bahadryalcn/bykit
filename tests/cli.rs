@@ -2055,6 +2055,87 @@ Output is paged: narrow by path first, then `--page N`; `--all` only when needed
 }
 
 #[test]
+fn find_include_alias_matches_glob() {
+    let s = Sandbox::new();
+    fs::create_dir_all(s.path().join("src")).unwrap();
+    s.write("src/a.rs", "let needle = 1;\n");
+    s.write("src/b.ts", "const needle = 2;\n");
+    let with_glob = s
+        .cmd()
+        .args(["find", "needle", "src", "-g", "*.rs"])
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    let with_include = s
+        .cmd()
+        .args(["find", "needle", "src", "--include", "*.rs"])
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    assert_eq!(with_include, with_glob);
+    let text = String::from_utf8(with_include).unwrap();
+    assert!(text.contains("src/a.rs"), "{text}");
+    assert!(!text.contains("src/b.ts"), "{text}");
+}
+
+#[test]
+fn log_reads_from_stdin_and_filters_with_match() {
+    let s = Sandbox::new();
+    let sample =
+        "ok case-1\nFAIL tests/a.ts\nERROR: connection refused\nAssertionError: mismatch\n";
+    let all = s
+        .cmd()
+        .args(["log", "-"])
+        .write_stdin(sample)
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    let all = String::from_utf8(all).unwrap();
+    assert!(all.contains("stdin:2: FAIL tests/a.ts"), "{all}");
+    assert!(all.contains("stdin:3: ERROR: connection refused"), "{all}");
+    assert!(all.contains("stdin:4: AssertionError: mismatch"), "{all}");
+    assert!(!all.contains("ok case-1"), "{all}");
+
+    let filtered = s
+        .cmd()
+        .args(["log", "-", "--match", "ERROR"])
+        .write_stdin(sample)
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    let filtered = String::from_utf8(filtered).unwrap();
+    assert!(
+        filtered.contains("stdin:3: ERROR: connection refused"),
+        "{filtered}"
+    );
+    assert!(!filtered.contains("FAIL tests/a.ts"), "{filtered}");
+
+    s.write("other.log", "ERROR: from file\n");
+    let mixed = s
+        .cmd()
+        .args(["log", "-", "other.log"])
+        .write_stdin(sample)
+        .assert()
+        .code(2)
+        .get_output()
+        .stderr
+        .clone();
+    assert!(
+        String::from_utf8_lossy(&mixed).contains("cannot be combined with other paths"),
+        "{}",
+        String::from_utf8_lossy(&mixed)
+    );
+}
+
+#[test]
 fn init_refreshes_second_generation_guidance_once() {
     let s = Sandbox::new();
     fs::create_dir(s.path().join(".git")).unwrap();

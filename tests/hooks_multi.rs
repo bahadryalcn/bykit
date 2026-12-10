@@ -1511,7 +1511,506 @@ fn git_diff_rewrites_safe_readonly_forms_and_rejects_unsupported() {
         "git diff -- ../outside.rs",
         "git diff -- -weird",
         "git diff \"$REV\" -- src/app.rs",
-        "git status",
+        "git log",
+    ] {
+        assert_eq!(run(command), "", "should not rewrite: {command}");
+    }
+}
+
+#[test]
+fn timeout_prefix_and_lint_typecheck_rewrites_are_safe() {
+    let project = Project::new();
+    project.write("sub/inner.ts", "export const x = 1;\n");
+
+    let claude = |command: &str, timeout: u64| {
+        handle(
+            &project,
+            "claude",
+            json!({
+                "hook_event_name": "PreToolUse",
+                "cwd": project.path(),
+                "tool_name": "Bash",
+                "tool_input": {"command": command, "timeout": timeout}
+            }),
+        )
+    };
+
+    for (command, expected, timeout) in [
+        (
+            "timeout 300 pnpm exec oxlint src 2>&1 | tail -15",
+            "bykit run --timeout 300 -- pnpm exec oxlint src",
+            5_000,
+        ),
+        (
+            "timeout 240 pnpm exec tsrs --noEmit --fast 2>&1 | tail -30",
+            "bykit run --timeout 240 -- pnpm exec tsrs --noEmit --fast",
+            5_000,
+        ),
+        (
+            "timeout 300 cargo test 2>&1 | tail -n 50",
+            "bykit run --timeout 300 -- cargo test",
+            5_000,
+        ),
+        (
+            "timeout 120 cargo test",
+            "bykit run --timeout 120 -- cargo test",
+            5_000,
+        ),
+        (
+            "timeout 240 cargo test",
+            "bykit run --timeout 601 -- cargo test",
+            600_001,
+        ),
+        (
+            "timeout 900 cargo test",
+            "bykit run --timeout 900 -- cargo test",
+            600_001,
+        ),
+        ("oxlint src", "bykit run -- oxlint src", 5_000),
+        (
+            "npx eslint -c eslint.config.js src",
+            "bykit run -- npx eslint -c eslint.config.js src",
+            5_000,
+        ),
+        (
+            "yarn tsc --noEmit -p tsconfig.json",
+            "bykit run -- yarn tsc --noEmit -p tsconfig.json",
+            5_000,
+        ),
+        (
+            "pnpm exec tsrs --noEmit --fast",
+            "bykit run -- pnpm exec tsrs --noEmit --fast",
+            5_000,
+        ),
+        (
+            "pnpm exec vp lint src",
+            "bykit run -- pnpm exec vp lint src",
+            5_000,
+        ),
+        (
+            "pnpm exec vp fmt --check",
+            "bykit run -- pnpm exec vp fmt --check",
+            5_000,
+        ),
+        (
+            "npx prettier --check src",
+            "bykit run -- npx prettier --check src",
+            5_000,
+        ),
+        (
+            "cargo clippy --all-targets --locked -- -D warnings",
+            "bykit run -- cargo clippy --all-targets --locked -- -D warnings",
+            5_000,
+        ),
+        (
+            "cargo check --all-targets -q",
+            "bykit run -- cargo check --all-targets -q",
+            5_000,
+        ),
+        ("ruff check src", "bykit run -- ruff check src", 5_000),
+        (
+            "python3 -m ruff check --config pyproject.toml src",
+            "bykit run -- python3 -m ruff check --config pyproject.toml src",
+            5_000,
+        ),
+        (
+            "python -m mypy src",
+            "bykit run -- python -m mypy src",
+            5_000,
+        ),
+        (
+            "npx pyright --project pyrightconfig.json src",
+            "bykit run -- npx pyright --project pyrightconfig.json src",
+            5_000,
+        ),
+        (
+            "cd sub && timeout 180 pnpm exec oxlint . 2>&1 | tail -20",
+            "cd sub && bykit run --timeout 180 -- pnpm exec oxlint .",
+            5_000,
+        ),
+    ] {
+        let out = claude(command, timeout);
+        assert!(!out.is_empty(), "expected rewrite for: {command}");
+        let reply: Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(
+            reply["hookSpecificOutput"]["updatedInput"]["command"], expected,
+            "{command}"
+        );
+    }
+
+    for command in [
+        // Invalid timeout arguments
+        "timeout 0 cargo test",
+        "timeout -k 5 300 cargo test",
+        "timeout 10s cargo test",
+        "timeout 300",
+        "timeout 300 'pytest'",
+        "timeout 300 rg needle src",
+        // Missing required read-only flags
+        "tsc",
+        "npx tsc -p tsconfig.json",
+        "pnpm exec tsrs --fast",
+        "vp fmt",
+        "vp fmt src",
+        "prettier src",
+        // Mutating / interactive / informational / unknown flags
+        "prettier --write src",
+        "oxlint --fix src",
+        "oxlint --fix-dangerously src",
+        "eslint --fix src",
+        "eslint --fix-suggestions src",
+        "cargo clippy --fix",
+        "cargo clippy --fix --allow-dirty",
+        "cargo clippy --allow-staged",
+        "cargo clippy --",
+        "cargo clippy -- --fix",
+        "ruff check --fix src",
+        "ruff format src",
+        "eslint --watch src",
+        "eslint -w src",
+        "oxlint --help",
+        "oxlint -h",
+        "oxlint --version",
+        "oxlint -V",
+        "oxlint --unknown-flag src",
+        // Unsafe pipes / compounds
+        "pnpm exec oxlint src | grep error",
+        "timeout 300 pnpm exec oxlint src; echo ok",
+    ] {
+        assert_eq!(claude(command, 5_000), "", "should not rewrite: {command}");
+    }
+}
+
+#[test]
+fn grep_include_and_search_truncation_pipes_rewrite_safely() {
+    let project = Project::new();
+    project.write("src/lib.rs", "pub fn foo() {}\n");
+    project.write("sub/inner.ts", "export const alpha = 1;\n");
+
+    let run = |agent: &str, command: &str| {
+        handle(
+            &project,
+            agent,
+            json!({
+                "hook_event_name": "PreToolUse",
+                "cwd": project.path(),
+                "tool_name": "Bash",
+                "tool_input": {"command": command}
+            }),
+        )
+    };
+
+    for (command, expected) in [
+        (
+            "grep -rn --include=\"*.ts\" \"foo\" src/",
+            "bykit find -n -g \"*.ts\" -F -e \"foo\" -- src/",
+        ),
+        (
+            "grep -rn --include='*.rs' foo src/",
+            "bykit find -n -g '*.rs' -F -e foo -- src/",
+        ),
+        (
+            "grep -rn --include '*.ts' --include '*.tsx' \"foo\" src/",
+            "bykit find -n -g '*.ts' -g '*.tsx' -F -e \"foo\" -- src/",
+        ),
+        (
+            "grep -rn --include=Cargo.toml foo src/",
+            "bykit find -n -g Cargo.toml -F -e foo -- src/",
+        ),
+        (
+            "grep -rn \"foo\" src/ | head -n 60",
+            "bykit find -n -F --max 60 -e \"foo\" -- src/",
+        ),
+        (
+            "grep -rn \"foo\" src/ | head -40",
+            "bykit find -n -F --max 40 -e \"foo\" -- src/",
+        ),
+        (
+            "grep -rn \"foo\" src/ | head -n25",
+            "bykit find -n -F --max 25 -e \"foo\" -- src/",
+        ),
+        (
+            "grep -rn --include=\"*.ts\" \"foo\" src/ | head -n 30",
+            "bykit find -n -g \"*.ts\" -F --max 30 -e \"foo\" -- src/",
+        ),
+        (
+            "rg \"foo|bar\" src | head -n 20",
+            "bykit find --max 20 -e \"foo|bar\" -- src",
+        ),
+        (
+            "rg -n -i needle src | head -15",
+            "bykit find -n -i --max 15 -e needle -- src",
+        ),
+        (
+            "rg -l needle src | head -n10",
+            "bykit find --files --max 10 -e needle -- src",
+        ),
+        (
+            "rg -- \"--count\" src | head -n 5",
+            "bykit find --max 5 -e \"--count\" -- src",
+        ),
+        (
+            "cd sub && rg \"alpha\" . | head -n 12",
+            "cd sub && bykit find --max 12 -e \"alpha\" -- .",
+        ),
+        (
+            "cd sub && grep -rn --include=\"*.ts\" \"alpha\" . | head -20",
+            "cd sub && bykit find -n -g \"*.ts\" -F --max 20 -e \"alpha\" -- .",
+        ),
+    ] {
+        let out = run("claude", command);
+        assert!(!out.is_empty(), "expected rewrite for: {command}");
+        let reply: Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(
+            reply["hookSpecificOutput"]["updatedInput"]["command"], expected,
+            "{command}"
+        );
+    }
+
+    // PowerShell `Select-Object -First N` only rewrites on Windows PowerShell hosts.
+    for (command, expected) in [
+        (
+            "rg \"foo\" src | Select-Object -First 25",
+            "bykit find --max 25 -e \"foo\" -- src",
+        ),
+        (
+            "grep -rn \"foo\" src/ | select-object -first 15",
+            "bykit find -n -F --max 15 -e \"foo\" -- src/",
+        ),
+    ] {
+        assert_eq!(
+            run("claude", command),
+            "",
+            "claude must not rewrite: {command}"
+        );
+        let out = run("codex", command);
+        if cfg!(windows) {
+            let reply: Value = serde_json::from_str(&out).unwrap();
+            assert_eq!(
+                reply["hookSpecificOutput"]["updatedInput"]["command"], expected,
+                "{command}"
+            );
+        } else {
+            assert!(out.is_empty(), "{command}");
+        }
+    }
+
+    for command in [
+        "grep -rn --include='' foo src/",
+        "grep -rn --include= foo src/",
+        "grep -rn --include -bad foo src/",
+        "grep -rn --include='-bad' foo src/",
+        "grep -rn --include='!*.test.ts' foo src/",
+        "grep -rn --include=\"*.ts\"",
+        "grep -rn --include=\"$GLOB\" foo src/",
+        "grep -rn --include=*.ts foo src/",
+        "rg needle | head",
+        "grep -rn foo src | head",
+        "rg needle | head -n 0",
+        "rg needle | tail -n 10",
+        "rg --count needle src | head -n 10",
+        "rg -c needle src | head -n 10",
+        "grep -rc foo src | head -n 10",
+        "grep -rn --count foo src | head -n 10",
+        "rg needle src 2>&1 | head -n 10",
+        "rg needle src | head -n 10 | grep x",
+        "rg needle src | head -n 10 > out.txt",
+        "rg needle src | Select-Object -First 0",
+        "rg needle src | Select-Object -First 10 -Skip 2",
+    ] {
+        assert_eq!(run("codex", command), "", "should not rewrite: {command}");
+    }
+}
+
+#[test]
+fn powershell_get_content_slice_rewrites_on_windows_only() {
+    let project = Project::new();
+    project.write("read me.txt", "first\nsecond\nthird\n");
+    project.write("sub/inner.ts", "alpha\nbeta\ngamma\n");
+    project.write("binary.dat", "needle\0");
+
+    let run = |agent: &str, command: &str| {
+        handle(
+            &project,
+            agent,
+            json!({
+                "hook_event_name": "PreToolUse",
+                "cwd": project.path(),
+                "tool_name": "Bash",
+                "tool_input": {"command": command}
+            }),
+        )
+    };
+
+    for (command, expected) in [
+        (
+            "(Get-Content 'read me.txt')[0..9]",
+            "bykit read --all --lines 1:10 -- 'read me.txt'",
+        ),
+        (
+            "(Get-Content -LiteralPath '.\\read me.txt')[410..427]",
+            "bykit read --all --lines 411:428 -- '.\\read me.txt'",
+        ),
+        (
+            "(get-content -path sub\\inner.ts)[0..0]",
+            "bykit read --all --lines 1:1 -- sub\\inner.ts",
+        ),
+        (
+            "( Get-Content sub\\inner.ts )[1..2]",
+            "bykit read --all --lines 2:3 -- sub\\inner.ts",
+        ),
+        (
+            "cd sub && (Get-Content inner.ts)[0..1]",
+            "cd sub && bykit read --all --lines 1:2 -- inner.ts",
+        ),
+    ] {
+        assert_eq!(
+            run("claude", command),
+            "",
+            "claude must not rewrite: {command}"
+        );
+        let out = run("codex", command);
+        if cfg!(windows) {
+            let reply: Value = serde_json::from_str(&out).unwrap();
+            assert_eq!(
+                reply["hookSpecificOutput"]["updatedInput"]["command"], expected,
+                "{command}"
+            );
+        } else {
+            assert!(out.is_empty(), "{command}");
+        }
+    }
+
+    for command in [
+        "(Get-Content 'read me.txt')[-5..-1]",
+        "(Get-Content 'read me.txt')[5..2]",
+        "(Get-Content \"$env:TEMP\")[0..5]",
+        "(Get-Content -Path a.txt,b.txt)[0..5]",
+        "(Get-Content 'read me.txt')[0..5] | Select-Object -First 2",
+        "(Get-Content 'read me.txt')[0..5]; echo hi",
+        "(Get-Content binary.dat)[0..5]",
+        "(Get-Content 'read me.txt' -Raw)[0..5]",
+        "('Get-Content' 'read me.txt')[0..5]",
+    ] {
+        assert_eq!(run("codex", command), "", "should not rewrite: {command}");
+    }
+}
+
+#[test]
+fn git_status_and_git_show_rewrites_are_readonly_and_safe() {
+    let project = Project::new();
+    project.write("src/app.rs", "fn main() {}\n");
+    project.write("sub/inner.ts", "export const a = 1;\n");
+
+    let run = |command: &str| {
+        handle(
+            &project,
+            "claude",
+            json!({
+                "hook_event_name": "PreToolUse",
+                "cwd": project.path(),
+                "tool_name": "Bash",
+                "tool_input": {"command": command}
+            }),
+        )
+    };
+
+    for (command, expected) in [
+        ("git status", "bykit diff --status"),
+        ("git status -s", "bykit diff --status"),
+        ("git status --short", "bykit diff --status"),
+        ("git status -b", "bykit diff --status"),
+        ("git status --branch", "bykit diff --status"),
+        ("git status -sb", "bykit diff --status"),
+        ("git status -bs", "bykit diff --status"),
+        ("git status -s -b", "bykit diff --status"),
+        ("git status --short --branch", "bykit diff --status"),
+        ("cd sub && git status -sb", "cd sub && bykit diff --status"),
+        (
+            "git show HEAD:src/app.rs",
+            "bykit read --all --rev HEAD -- src/app.rs",
+        ),
+        (
+            "git show HEAD~1:src/app.rs",
+            "bykit read --all --rev HEAD~1 -- src/app.rs",
+        ),
+        (
+            "git show 'HEAD:sub dir/spaced.ts'",
+            "bykit read --all --rev HEAD -- 'sub dir/spaced.ts'",
+        ),
+        (
+            "git show \"main:sub dir/spaced.ts\"",
+            "bykit read --all --rev main -- \"sub dir/spaced.ts\"",
+        ),
+        (
+            "git show HEAD:src/app.rs | sed -n 10,40p",
+            "bykit read --all --rev HEAD --lines 10:40 -- src/app.rs",
+        ),
+        (
+            "git show HEAD:src/app.rs | sed -n '10,40p'",
+            "bykit read --all --rev HEAD --lines 10:40 -- src/app.rs",
+        ),
+        (
+            "git show HEAD:src/app.rs | head -n 25",
+            "bykit read --all --rev HEAD --lines 1:25 -- src/app.rs",
+        ),
+        (
+            "git show HEAD:src/app.rs | head -25",
+            "bykit read --all --rev HEAD --lines 1:25 -- src/app.rs",
+        ),
+        (
+            "git show HEAD:src/app.rs | head -n25",
+            "bykit read --all --rev HEAD --lines 1:25 -- src/app.rs",
+        ),
+        (
+            "cd sub && git show HEAD:inner.ts | sed -n '1,2p'",
+            "cd sub && bykit read --all --rev HEAD --lines 1:2 -- inner.ts",
+        ),
+    ] {
+        let out = run(command);
+        assert!(!out.is_empty(), "expected rewrite for: {command}");
+        let reply: Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(
+            reply["hookSpecificOutput"]["updatedInput"]["command"], expected,
+            "{command}"
+        );
+    }
+
+    for command in [
+        // Unsupported git status forms
+        "git status --porcelain",
+        "git status --porcelain=v1",
+        "git status --ignored",
+        "git status -u",
+        "git status --untracked-files=no",
+        "git status src/",
+        "git status -- src/",
+        "git status -s --short",
+        "git status -sb -b",
+        "git status | head -n 10",
+        "git status > out.txt",
+        // Unsupported / unsafe git show forms
+        "git show HEAD",
+        "git show --stat HEAD:src/app.rs",
+        "git show HEAD:src/",
+        "git show HEAD:.",
+        "git show :src/app.rs",
+        "git show HEAD:",
+        "git show HEAD:../outside.rs",
+        "git show HEAD:src/*.rs",
+        "git show HEAD:src/a:b.rs",
+        "git show main..HEAD:src/app.rs",
+        "git show 'HEAD;echo hi:src/app.rs'",
+        "git show 'HEAD:src/app.rs;echo hi'",
+        "git show HEAD:src/app.rs | head",
+        "git show HEAD:src/app.rs | head -n 0",
+        "git show HEAD:src/app.rs | tail -n 10",
+        "git show HEAD:src/app.rs | sed -n '40,10p'",
+        "git show HEAD:src/app.rs | sed -n '0,10p'",
+        "git show HEAD:src/app.rs | sed -n '1,10p;2d'",
+        "git show HEAD:src/app.rs | grep main",
+        "git show HEAD:src/app.rs 2>&1 | head -n 10",
+        "git show HEAD:src/app.rs > old.rs",
     ] {
         assert_eq!(run(command), "", "should not rewrite: {command}");
     }

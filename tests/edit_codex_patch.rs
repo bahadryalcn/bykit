@@ -7,19 +7,26 @@ use std::{
 };
 use tempfile::tempdir;
 
-fn edit(root: &Path, patch: &str) -> Output {
-    cargo_bin_cmd!("bykit")
-        .current_dir(root)
+fn edit_with(root: &Path, extra_args: &[&str], env: &[(&str, &str)], patch: &str) -> Output {
+    let mut cmd = cargo_bin_cmd!("bykit");
+    cmd.current_dir(root)
         .env("APPDATA", root)
         .env("LOCALAPPDATA", root)
         .env("XDG_CONFIG_HOME", root)
         .env("XDG_STATE_HOME", root)
         .env("HOME", root)
         .arg("edit")
+        .args(extra_args)
         .timeout(Duration::from_secs(30))
-        .write_stdin(patch)
-        .output()
-        .unwrap()
+        .write_stdin(patch);
+    for (key, value) in env {
+        cmd.env(key, value);
+    }
+    cmd.output().unwrap()
+}
+
+fn edit(root: &Path, patch: &str) -> Output {
+    edit_with(root, &[], &[], patch)
 }
 
 #[test]
@@ -47,8 +54,8 @@ fn invalid_framed_patches_write_nothing() {
     let update = "*** Update File: old.txt";
     for (section, message) in [
         (
-            "*** Delete File: old.txt".into(),
-            "unsupported patch directive: *** Delete File:",
+            "*** Delete File: old.txt\n-exact".into(),
+            "Delete File takes no content lines",
         ),
         (
             "*** Move to: other.txt".into(),
@@ -294,4 +301,169 @@ fn search_replace_rejects_stale_or_ambiguous_blocks_atomically() {
         assert!(error.contains(message), "{second}: {error}");
         assert_eq!(fs::read(root.join("one.txt")).unwrap(), original);
     }
+}
+
+#[test]
+fn framed_raw_and_json_deletes_succeed() {
+    let dir = tempdir().unwrap();
+    let root = dir.path();
+    fs::write(root.join("framed_gone.txt"), "bye\n").unwrap();
+    fs::write(root.join("raw_gone.txt"), "raw\n").unwrap();
+    fs::write(root.join("json_gone.txt"), "one\ntwo\n").unwrap();
+    fs::write(root.join("keep.txt"), "one\n").unwrap();
+
+    let output = edit(
+        root,
+        "*** Begin Patch\n*** Delete File: framed_gone.txt\n*** Update File: keep.txt\n-one\n+two\n*** End Patch\n",
+    );
+    assert!(output.status.success(), "{output:?}");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("deleted framed_gone.txt"), "{stdout}");
+    assert!(!root.join("framed_gone.txt").exists());
+    assert_eq!(fs::read(root.join("keep.txt")).unwrap(), b"two\n");
+
+    let output = edit(
+        root,
+        "*** delete raw_gone.txt\n*** keep.txt\n-two\n+three\n",
+    );
+    assert!(output.status.success(), "{output:?}");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("deleted raw_gone.txt"), "{stdout}");
+    assert!(!root.join("raw_gone.txt").exists());
+    assert_eq!(fs::read(root.join("keep.txt")).unwrap(), b"three\n");
+
+    let output = edit_with(
+        root,
+        &["--json"],
+        &[],
+        r#"{"edits":[{"path":"json_gone.txt","delete":true}]}"#,
+    );
+    assert!(output.status.success(), "{output:?}");
+    let parsed: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(parsed["written"], true);
+    assert_eq!(parsed["files"][0]["path"], "json_gone.txt");
+    assert_eq!(parsed["files"][0]["deleted"], true);
+    assert_eq!(parsed["files"][0]["removed"], 2);
+    assert!(!root.join("json_gone.txt").exists());
+}
+
+#[test]
+fn delete_is_atomic_when_another_hunk_fails() {
+    let dir = tempdir().unwrap();
+    let root = dir.path();
+    fs::write(root.join("victim.txt"), "keep me\n").unwrap();
+    fs::write(root.join("keep.txt"), "one\n").unwrap();
+    let output = edit(
+        root,
+        "*** Begin Patch\n*** Delete File: victim.txt\n*** Add File: nested/new.txt\n+new\n*** Update File: keep.txt\n-missing\n+two\n*** End Patch\n",
+    );
+    assert_eq!(output.status.code(), Some(2), "{output:?}");
+    assert!(String::from_utf8_lossy(&output.stderr).contains("hunk matched 0 times"));
+    assert_eq!(fs::read(root.join("victim.txt")).unwrap(), b"keep me\n");
+    assert_eq!(fs::read(root.join("keep.txt")).unwrap(), b"one\n");
+    assert!(!root.join("nested").exists());
+}
+
+#[test]
+fn delete_check_preserves_file_and_reports_deletion() {
+    let dir = tempdir().unwrap();
+    let root = dir.path();
+    fs::write(root.join("keep.txt"), "still here\n").unwrap();
+    let output = edit_with(
+        root,
+        &["--check"],
+        &[],
+        "*** Begin Patch\n*** Delete File: keep.txt\n*** End Patch\n",
+    );
+    assert!(output.status.success(), "{output:?}");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("deleted keep.txt"), "{stdout}");
+    assert!(stdout.contains("nothing written (--check)"), "{stdout}");
+    assert_eq!(fs::read(root.join("keep.txt")).unwrap(), b"still here\n");
+}
+
+#[test]
+fn delete_rejects_missing_directory_body_and_conflicts() {
+    let dir = tempdir().unwrap();
+    let root = dir.path();
+    fs::write(root.join("keep.txt"), "one\n").unwrap();
+    fs::create_dir(root.join("subdir")).unwrap();
+    for (patch, expected) in [
+        (
+            "*** Begin Patch\n*** Update File: keep.txt\n-one\n+two\n*** Delete File: missing.txt\n*** End Patch\n",
+            "file not found",
+        ),
+        (
+            "*** Begin Patch\n*** Update File: keep.txt\n-one\n+two\n*** Delete File: subdir\n*** End Patch\n",
+            "cannot delete a directory",
+        ),
+        (
+            "*** delete keep.txt\n-one\n",
+            "`*** delete` takes no content lines",
+        ),
+        (
+            "*** Begin Patch\n*** Update File: keep.txt\n-one\n+two\n*** Delete File: keep.txt\n*** End Patch\n",
+            "cannot both edit and delete the same file",
+        ),
+        (
+            "*** Begin Patch\n*** Delete File: keep.txt\n*** Update File: keep.txt\n-one\n+two\n*** End Patch\n",
+            "cannot both edit and delete the same file",
+        ),
+        (
+            "*** Begin Patch\n*** Delete File: keep.txt\n*** Delete File: keep.txt\n*** End Patch\n",
+            "duplicate delete for the same file",
+        ),
+        (
+            r#"{"edits":[{"path":"keep.txt","delete":true,"old":"one","new":"two"}]}"#,
+            "delete cannot include",
+        ),
+    ] {
+        let output = edit(root, patch);
+        assert_eq!(output.status.code(), Some(2), "{patch}: {output:?}");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(stderr.contains(expected), "{patch}: {stderr}");
+        assert_eq!(fs::read(root.join("keep.txt")).unwrap(), b"one\n");
+        assert!(root.join("subdir").is_dir());
+    }
+}
+
+#[test]
+fn delete_blocks_protected_paths_and_read_only_mode() {
+    let dir = tempdir().unwrap();
+    let root = dir.path();
+    fs::create_dir(root.join(".git")).unwrap();
+    fs::write(root.join(".env"), "SECRET=1\n").unwrap();
+    fs::write(root.join("secret.txt"), "protected\n").unwrap();
+    fs::write(root.join("normal.txt"), "ok\n").unwrap();
+    fs::write(
+        root.join(".bykit.toml"),
+        "[policy]\nprotected_paths = [\"secret.txt\"]\n",
+    )
+    .unwrap();
+
+    for path in [".env", "secret.txt"] {
+        let output = edit(
+            root,
+            &format!("*** Begin Patch\n*** Delete File: {path}\n*** End Patch\n"),
+        );
+        assert_eq!(output.status.code(), Some(2), "{path}: {output:?}");
+        assert!(
+            String::from_utf8_lossy(&output.stderr).contains("protected path"),
+            "{path}: {output:?}"
+        );
+        assert!(root.join(path).is_file());
+    }
+
+    let output = edit_with(
+        root,
+        &[],
+        &[("BYKIT_READ_ONLY", "1")],
+        "*** Begin Patch\n*** Delete File: normal.txt\n*** End Patch\n",
+    );
+    assert_eq!(output.status.code(), Some(2), "{output:?}");
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("read-only mode"),
+        "{output:?}"
+    );
+    assert_eq!(fs::read(root.join("normal.txt")).unwrap(), b"ok\n");
 }

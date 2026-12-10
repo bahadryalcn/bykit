@@ -16,6 +16,7 @@
 //! whole file content verbatim until the next *** line
 //! *** append path/a.ts
 //! text added at the end of the file, verbatim until the next *** line
+//! *** delete path/old.ts
 //! ```
 use crate::{input, Result};
 use std::path::{Component, Path, PathBuf};
@@ -45,6 +46,9 @@ pub enum Item {
         path: PathBuf,
         content: String,
     },
+    Delete {
+        path: PathBuf,
+    },
 }
 
 pub const PATCH_SHAPE: &str = "expected a patch: `*** path` then hunk lines starting with ' ' (context), '-' or '+' (`@@` starts the next hunk), or `*** create path` then the file content (see bykit edit --help)";
@@ -71,6 +75,9 @@ enum Open {
         path: PathBuf,
         lines: Vec<String>,
         append: bool,
+    },
+    Delete {
+        path: PathBuf,
     },
 }
 
@@ -118,6 +125,9 @@ fn close(open: Open, items: &mut Vec<Item>) -> Result<()> {
             } else {
                 Item::Create { path, content }
             });
+        }
+        Open::Delete { path } => {
+            items.push(Item::Delete { path });
         }
     }
     Ok(())
@@ -241,7 +251,14 @@ pub fn parse(text: &str) -> Result<Vec<Item>> {
                 .strip_prefix("create ")
                 .map(|p| (p, false))
                 .or_else(|| header.strip_prefix("append ").map(|p| (p, true)));
-            if let Some((path, append)) = target {
+            if let Some(path) = header.strip_prefix("delete ") {
+                let path = path.trim();
+                if path.is_empty() {
+                    return Err(input(format!("line {number}: `*** delete` needs a path")));
+                }
+                section = None;
+                open = Open::Delete { path: path.into() };
+            } else if let Some((path, append)) = target {
                 let path = path.trim();
                 if path.is_empty() {
                     return Err(input(format!(
@@ -308,6 +325,14 @@ pub fn parse(text: &str) -> Result<Vec<Item>> {
                 }
             },
             Open::Fragment { .. } => unreachable!("fragments are consumed above"),
+            Open::Delete { .. } => {
+                if !line.trim().is_empty() {
+                    return Err(input(format!(
+                        "line {number}: `*** delete` takes no content lines: {}",
+                        crate::files::clip(line)
+                    )));
+                }
+            }
             Open::None => {
                 if !line.trim().is_empty() {
                     return Err(input(format!(
@@ -343,10 +368,17 @@ fn parse_framed(text: &str) -> Result<Vec<Item>> {
             return Ok(items);
         }
         if line.starts_with("***") {
-            let (path, add) = if let Some(path) = line.strip_prefix("*** Add File:") {
-                (path, true)
+            enum Kind {
+                Add,
+                Update,
+                Delete,
+            }
+            let (path, kind) = if let Some(path) = line.strip_prefix("*** Add File:") {
+                (path, Kind::Add)
             } else if let Some(path) = line.strip_prefix("*** Update File:") {
-                (path, false)
+                (path, Kind::Update)
+            } else if let Some(path) = line.strip_prefix("*** Delete File:") {
+                (path, Kind::Delete)
             } else {
                 return Err(input(format!(
                     "line {number}: unsupported patch directive: {}",
@@ -360,14 +392,14 @@ fn parse_framed(text: &str) -> Result<Vec<Item>> {
                     "line {number}: patch directive needs a path"
                 )));
             }
-            open = if add {
-                Open::Create {
+            open = match kind {
+                Kind::Add => Open::Create {
                     path: path.into(),
                     lines: Vec::new(),
                     append: false,
-                }
-            } else {
-                patch_hunk(path.into(), number + 1)
+                },
+                Kind::Update => patch_hunk(path.into(), number + 1),
+                Kind::Delete => Open::Delete { path: path.into() },
             };
             continue;
         }
@@ -400,6 +432,12 @@ fn parse_framed(text: &str) -> Result<Vec<Item>> {
                     )));
                 }
             },
+            Open::Delete { .. } => {
+                return Err(input(format!(
+                    "line {number}: Delete File takes no content lines: {}",
+                    crate::files::clip(line)
+                )));
+            }
             _ => return Err(input(format!("line {number}: expected a patch directive"))),
         }
     }

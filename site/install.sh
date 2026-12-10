@@ -6,9 +6,10 @@
 # BYKIT_VERSION      a version such as 0.4.4 (default: the latest release)
 # BYKIT_INSTALL_DIR  where to put the binary (default: the folder of the bykit already on PATH,
 #                    otherwise ~/.local/bin)
+# BYKIT_NO_SETUP     set to 1 to skip automatic global agent setup (`bykit setup --global`)
 #
 # The archive is checked against the SHA256SUMS file of the same release before anything is
-# installed. Nothing else on the system is changed: no shell profile, no PATH.
+# installed. No shell profile or PATH is changed.
 
 set -eu
 
@@ -145,6 +146,18 @@ main() {
     found=$(command -v bykit 2>/dev/null || true)
     if [ -n "$found" ] && [ "$found" != "$dir/bykit" ]; then
         echo "Note: another bykit comes first on PATH: $found"
+    fi
+
+    if [ "${BYKIT_NO_SETUP:-}" != "1" ]; then
+        if setup_out=$("$dir/bykit" setup --global 2>/dev/null); then
+            if [ -n "$setup_out" ]; then
+                printf 'Configured detected coding agents globally:\n%s\n' "$setup_out"
+            else
+                echo "Configured detected coding agents globally."
+            fi
+        else
+            echo "Skipped global agent setup (no supported agents detected). Run 'bykit setup --global --all' to configure all agents."
+        fi
     fi
 }
 

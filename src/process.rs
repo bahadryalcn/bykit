@@ -2332,45 +2332,71 @@ pub(crate) fn log_evidence(
     pattern: Option<&str>,
     all: bool,
 ) -> Result<crate::paging::Body> {
+    log_evidence_inner(paths, pattern, all, false)
+}
+
+pub(crate) fn log_evidence_cli(
+    paths: &[PathBuf],
+    pattern: Option<&str>,
+    all: bool,
+) -> Result<crate::paging::Body> {
+    log_evidence_inner(paths, pattern, all, true)
+}
+
+fn log_evidence_inner(
+    paths: &[PathBuf],
+    pattern: Option<&str>,
+    all: bool,
+    allow_stdin: bool,
+) -> Result<crate::paging::Body> {
     const MAX_HITS: usize = 2_000;
     let pattern = pattern
         .map(regex::Regex::new)
         .transpose()
         .map_err(|e| input(format!("regex parse error: {e}")))?;
-    let mut files = std::collections::BTreeSet::new();
-    for path in paths {
-        let metadata = std::fs::metadata(path)
-            .map_err(|e| failed(format!("{}: {e}", crate::files::display(path))))?;
-        if metadata.is_file() {
-            files.insert(path.clone());
-        } else if metadata.is_dir() {
-            for entry in std::fs::read_dir(path)? {
-                let entry = entry?;
-                let path = entry.path();
-                if entry.file_type()?.is_file()
-                    && path
-                        .extension()
-                        .is_some_and(|ext| ext.eq_ignore_ascii_case("log"))
-                {
-                    files.insert(path);
-                }
-            }
-        } else {
-            return Err(input(format!(
-                "{}: expected a log file or directory",
-                crate::files::display(path)
-            )));
-        }
-    }
-    if files.is_empty() {
-        return Err(input("no log files in the selected paths"));
-    }
     let mut hits = Vec::new();
-    for path in &files {
-        log_evidence_file(path, pattern.as_ref(), &mut hits, MAX_HITS)
-            .map_err(|e| failed(format!("{}: {e}", crate::files::display(path))))?;
-        if hits.len() > MAX_HITS {
-            break;
+    if allow_stdin && paths.iter().any(|path| path.as_os_str() == "-") {
+        if paths.len() > 1 {
+            return Err(input("`-` (stdin) cannot be combined with other paths"));
+        }
+        let mut stdin = std::io::stdin().lock();
+        log_evidence_reader(&mut stdin, "stdin", pattern.as_ref(), &mut hits, MAX_HITS)
+            .map_err(|e| failed(format!("stdin: {e}")))?;
+    } else {
+        let mut files = std::collections::BTreeSet::new();
+        for path in paths {
+            let metadata = std::fs::metadata(path)
+                .map_err(|e| failed(format!("{}: {e}", crate::files::display(path))))?;
+            if metadata.is_file() {
+                files.insert(path.clone());
+            } else if metadata.is_dir() {
+                for entry in std::fs::read_dir(path)? {
+                    let entry = entry?;
+                    let path = entry.path();
+                    if entry.file_type()?.is_file()
+                        && path
+                            .extension()
+                            .is_some_and(|ext| ext.eq_ignore_ascii_case("log"))
+                    {
+                        files.insert(path);
+                    }
+                }
+            } else {
+                return Err(input(format!(
+                    "{}: expected a log file or directory",
+                    crate::files::display(path)
+                )));
+            }
+        }
+        if files.is_empty() {
+            return Err(input("no log files in the selected paths"));
+        }
+        for path in &files {
+            log_evidence_file(path, pattern.as_ref(), &mut hits, MAX_HITS)
+                .map_err(|e| failed(format!("{}: {e}", crate::files::display(path))))?;
+            if hits.len() > MAX_HITS {
+                break;
+            }
         }
     }
     let clipped = hits.len() > MAX_HITS;

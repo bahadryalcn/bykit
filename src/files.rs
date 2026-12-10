@@ -1265,6 +1265,8 @@ struct Edit {
     new: Option<String>,
     create: Option<String>,
     #[serde(default)]
+    delete: bool,
+    #[serde(default)]
     all: bool,
     #[serde(default)]
     overwrite: bool,
@@ -1304,6 +1306,11 @@ struct Change {
     tag: Option<String>,
 }
 
+/// An existing regular file scheduled for deletion.
+struct DeletedFile {
+    original: Vec<u8>,
+    lines: usize,
+}
 /// One expanded edit and the label errors use to point at it in the plan.
 struct Labeled {
     label: String,
@@ -1321,6 +1328,7 @@ fn expand(index: usize, edit: Edit) -> Result<Vec<Labeled>> {
     if edit.old.is_some()
         || edit.new.is_some()
         || edit.create.is_some()
+        || edit.delete
         || edit.from.is_some()
         || edit.to.is_some()
         || edit.append.is_some()
@@ -1328,7 +1336,7 @@ fn expand(index: usize, edit: Edit) -> Result<Vec<Labeled>> {
         || edit.all
     {
         return Err(input(format!(
-            "{label}: changes cannot be combined with old, new, create, from, to, append, lines or all"
+            "{label}: changes cannot be combined with old, new, create, delete, from, to, append, lines or all"
         )));
     }
     Ok(changes
@@ -1341,6 +1349,7 @@ fn expand(index: usize, edit: Edit) -> Result<Vec<Labeled>> {
                 old: change.old,
                 new: Some(change.new),
                 create: None,
+                delete: false,
                 all: change.all,
                 overwrite: false,
                 from: change.from,
@@ -1366,6 +1375,7 @@ fn patch_edits(text: &str) -> Result<Vec<Labeled>> {
                 old: None,
                 new: None,
                 create: None,
+                delete: false,
                 all: false,
                 overwrite: false,
                 from: None,
@@ -1411,6 +1421,10 @@ fn patch_edits(text: &str) -> Result<Vec<Labeled>> {
                     append: Some(content),
                     ..blank(path)
                 },
+                crate::patch::Item::Delete { path } => Edit {
+                    delete: true,
+                    ..blank(path)
+                },
             };
             Labeled {
                 label: format!("edit {}", index + 1),
@@ -1444,13 +1458,14 @@ pub fn edit(
     invocation.check_paths(edits.iter().map(|edit| edit.edit.path.as_path()))?;
     let total = edits.len();
     let mut documents = BTreeMap::new();
+    let mut deletions = BTreeMap::new();
     // Check every edit before reporting, so one retry can fix all of them. A failed edit
     // leaves the in-memory text unchanged; later edits are checked against that text.
     let mut errors = Vec::new();
     for Labeled { label, edit } in edits {
         let place = looked_in(&edit.path);
-        let unread = edit.create.is_none() && !edit.path.exists();
-        if let Err(mut error) = apply(edit, &mut documents) {
+        let unread = edit.create.is_none() && !edit.delete && !edit.path.exists();
+        if let Err(mut error) = apply(edit, &mut documents, &mut deletions) {
             // Code 1: the file could not be read.
             if unread && error.code == 1 {
                 error.message += &place;
@@ -1461,8 +1476,13 @@ pub fn edit(
     if !errors.is_empty() {
         return Err(report(total, errors));
     }
-    invocation.check_paths(documents.keys().map(PathBuf::as_path))?;
-    finish(documents, config, output)
+    invocation.check_paths(
+        documents
+            .keys()
+            .chain(deletions.keys())
+            .map(PathBuf::as_path),
+    )?;
+    finish(documents, deletions, config, output)
 }
 
 /// Joins per-edit failures into one error; nothing has been written at this point.
@@ -1549,10 +1569,84 @@ pub fn looked_in(path: &Path) -> String {
     }
 }
 
-fn apply(edit: Edit, documents: &mut BTreeMap<PathBuf, Document>) -> Result<()> {
+fn apply(
+    edit: Edit,
+    documents: &mut BTreeMap<PathBuf, Document>,
+    deletions: &mut BTreeMap<PathBuf, DeletedFile>,
+) -> Result<()> {
     {
         if edit.tag.is_some() && edit.lines.is_none() {
             return Err(input("tag requires lines"));
+        }
+        let block = edit.from.is_some() || edit.to.is_some() || edit.lines.is_some();
+        if edit.delete {
+            if edit.old.is_some()
+                || edit.new.is_some()
+                || edit.create.is_some()
+                || edit.all
+                || edit.overwrite
+                || block
+                || edit.append.is_some()
+                || edit.hunk.is_some()
+            {
+                return Err(input(
+                    "delete cannot include old, new, create, from, to, append, lines, overwrite or all",
+                ));
+            }
+            let (parent, _) = folder_of(&edit, documents)?;
+            let name = edit
+                .path
+                .file_name()
+                .ok_or_else(|| input("edit path must name a file"))?;
+            if documents.contains_key(&parent.join(name)) {
+                return Err(input(format!(
+                    "{}: cannot both edit and delete the same file",
+                    display(&edit.path)
+                )));
+            }
+            let metadata = fs::symlink_metadata(&edit.path).map_err(|e| {
+                if e.kind() == ErrorKind::NotFound {
+                    input(format!(
+                        "{}: file not found{}",
+                        display(&edit.path),
+                        looked_in(&edit.path)
+                    ))
+                } else {
+                    failed(format!("{}: {e}", display(&edit.path)))
+                }
+            })?;
+            if metadata.is_dir() {
+                return Err(input(format!(
+                    "{}: cannot delete a directory",
+                    display(&edit.path)
+                )));
+            }
+            if !metadata.is_file() {
+                return Err(input(format!(
+                    "{}: expected a regular file",
+                    display(&edit.path)
+                )));
+            }
+            let path = fs::canonicalize(&edit.path)?;
+            if documents.contains_key(&path) {
+                return Err(input(format!(
+                    "{}: cannot both edit and delete the same file",
+                    display(&edit.path)
+                )));
+            }
+            if deletions.contains_key(&path) {
+                return Err(input(format!(
+                    "{}: duplicate delete for the same file",
+                    display(&edit.path)
+                )));
+            }
+            let original = read_bytes(&path)?;
+            let lines = match decode_text(&path, &original) {
+                Ok(decoded) => decoded.raw.replace("\r\n", "\n").lines().count(),
+                Err(_) => 0,
+            };
+            deletions.insert(path, DeletedFile { original, lines });
+            return Ok(());
         }
         let (parent, existing) = folder_of(&edit, documents)?;
         let name = edit
@@ -1564,7 +1658,12 @@ fn apply(edit: Edit, documents: &mut BTreeMap<PathBuf, Document>) -> Result<()> 
         } else {
             parent.join(name)
         };
-        let block = edit.from.is_some() || edit.to.is_some() || edit.lines.is_some();
+        if deletions.contains_key(&path) {
+            return Err(input(format!(
+                "{}: cannot both edit and delete the same file",
+                display(&edit.path)
+            )));
+        }
         if let Some(create) = edit.create {
             if edit.old.is_some()
                 || edit.new.is_some()
@@ -1902,11 +2001,28 @@ fn match_lines(text: &str, found: &[usize]) -> String {
 
 fn finish(
     mut documents: BTreeMap<PathBuf, Document>,
+    deletions: BTreeMap<PathBuf, DeletedFile>,
     config: &Config,
     output: &crate::edit_report::Options,
 ) -> Result<crate::paging::Body> {
     if !output.check {
-        commit(&documents)?;
+        for (path, deleted) in &deletions {
+            let unchanged = fs::symlink_metadata(path).is_ok_and(|m| m.is_file())
+                && fs::read(path).ok().as_deref() == Some(deleted.original.as_slice());
+            if !unchanged {
+                return Err(input(format!(
+                    "{}: changed during validation",
+                    display(path)
+                )));
+            }
+        }
+        if !documents.is_empty() {
+            commit(&documents)?;
+        }
+        for path in deletions.keys() {
+            fs::remove_file(path)
+                .map_err(|e| failed(format!("{}: cannot delete: {e}", display(path))))?;
+        }
     }
     if let Some(format) = config.format.as_ref().filter(|_| !output.check) {
         let paths: Vec<_> = documents
@@ -1971,7 +2087,40 @@ fn finish(
             )
         })
         .collect();
-    Ok(crate::edit_report::report(&changes, output))
+    let mut body = crate::edit_report::report(&changes, output);
+    if !deletions.is_empty() {
+        let deleted_lines: Vec<String> = deletions
+            .keys()
+            .map(|path| format!("deleted {}", display(path)))
+            .collect();
+        let deleted_block = deleted_lines.join("\n");
+        if body.text.is_empty() {
+            body.text = deleted_block;
+        } else if let Some(at) = body.text.find("\n\n") {
+            body.text.insert(at, '\n');
+            body.text.insert_str(at + 1, &deleted_block);
+        } else if let Some(prefix) = body.text.strip_suffix("nothing written (--check)") {
+            body.text = format!("{prefix}{deleted_block}\nnothing written (--check)");
+        } else {
+            body.text.push('\n');
+            body.text.push_str(&deleted_block);
+        }
+        if let Some(fields) = body.fields.as_mut() {
+            if let Some(serde_json::Value::Array(files)) = fields.get_mut("files") {
+                for (path, deleted) in &deletions {
+                    files.push(serde_json::json!({
+                        "path": display(path),
+                        "added": 0,
+                        "removed": deleted.lines,
+                        "created": false,
+                        "deleted": true,
+                        "places": [],
+                    }));
+                }
+            }
+        }
+    }
+    Ok(body)
 }
 
 /// Why an anchor missed, when it can be told: an escaping slip (a real line break or tab
