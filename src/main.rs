@@ -832,7 +832,7 @@ struct PageArgs {
 #[derive(Args)]
 struct FindArgs {
     /// Regular expression (with -F: exact text); a|b finds either
-    #[arg(required_unless_present = "pattern_flag")]
+    #[arg(required_unless_present_any = ["pattern_flag", "files"])]
     pattern: Option<String>,
     /// Files, directories or globs (default: everything here)
     paths: Vec<PathBuf>,
@@ -842,8 +842,8 @@ struct FindArgs {
     /// rg/grep habit: line numbers are always shown.
     #[arg(short = 'n', long = "line-number", hide = true)]
     line_number: bool,
-    /// rg habit: `--path DIR`, same as a positional path.
-    #[arg(long = "path", hide = true)]
+    /// rg habit: `--path DIR` / `--in DIR`, same as a positional path.
+    #[arg(long = "path", alias = "in", hide = true)]
     path_flag: Vec<PathBuf>,
     /// Only paths or file names that match; with ! in front, all others (repeatable)
     #[arg(short = 'g', long, alias = "include")]
@@ -1487,6 +1487,18 @@ fn run(
                     let mut all: Vec<PathBuf> = pattern.iter().map(PathBuf::from).collect();
                     all.extend(paths.iter().cloned());
                     (flag.as_str(), all)
+                }
+                None if *files && paths.is_empty() && path_flag.is_empty() => {
+                    // `bykit find --files` or `bykit find --files DIR` (rg `--files` habit):
+                    // treat a sole positional that names an existing directory as a search root
+                    // instead of compiling it as a regex pattern (which also breaks Windows `\` paths).
+                    match pattern.as_deref() {
+                        Some(candidate) if std::path::Path::new(candidate).is_dir() => {
+                            ("", vec![PathBuf::from(candidate)])
+                        }
+                        Some(pat) => (pat, Vec::new()),
+                        None => ("", Vec::new()),
+                    }
                 }
                 None => (pattern.as_deref().unwrap_or_default(), paths.clone()),
             };

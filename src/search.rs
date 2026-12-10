@@ -1344,6 +1344,24 @@ fn scan<T: Send>(
         Some(&skipped),
     )?;
     paths.retain(|path| include(path));
+    // Pure file listing (`bykit find --files [DIR]` with omitted pattern): skip opening files.
+    if files && query.pattern.is_empty() {
+        let hits = paths
+            .into_iter()
+            .map(|path| Hit {
+                path: hit_path(&path),
+                lines: Vec::new(),
+                matches: 1,
+            })
+            .collect();
+        return Ok(SearchResults {
+            hits,
+            missing,
+            skipped: skipped.into_inner().expect("skipped lock"),
+            timed_out: false,
+            clipped: false,
+        });
+    }
     let clipped = AtomicBool::new(false);
     let started = Instant::now();
     // Workers claim chunks of 8 files in path order, so results are a deterministic prefix.

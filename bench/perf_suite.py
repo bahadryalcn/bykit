@@ -1,14 +1,14 @@
 #!/usr/bin/env python3
-"""Comprehensive Bykit performance benchmark + telemetry analyzer.
+"""Comprehensive Bykit performance benchmark + live telemetry & session analyzer.
 
-Measures 24 real-world workloads across 6 categories on a synthetic polyglot
+Measures 35 real-world workloads across 6 categories on a synthetic polyglot
 workspace (400 source files, 2,000-key JSON, YAML, 10,000-row SQLite DB,
 5,000-row CSV, 30-commit Git repo, 150 KB failing test log, live TCP port)
 with BYKIT_STATS=off and isolated temp state directories.
 
 Usage:
     python bench/perf_suite.py [--bykit PATH] [--runs 9] [--warmup 2]
-                               [--stats PATH] [--json OUT.json]
+                               [--stats PATH] [--compare OLD.json] [--json OUT.json]
 """
 
 from __future__ import annotations
@@ -575,6 +575,55 @@ def bench_mcp_suite(bykit: str, ws: Path, env: dict[str, str], runs: int) -> lis
         }
     )
 
+    # 4. MCP bykit_batch 32-query max stress (parallel cached) vs 32 sequential CLI reads
+    p = start_server(budget=32000)
+    rpc(p, 1, "initialize", {"protocolVersion": "2025-11-25", "capabilities": {}})
+    batch32 = [
+        {"cmd": "read", "path": f"src/mod_{i % 20:02d}/service_{i % 10:02d}.ts", "lines": "1:15"}
+        for i in range(32)
+    ]
+    b32_times: list[float] = []
+    b32_ok = True
+    b32_text = ""
+    for i in range(runs):
+        r, ms = rpc(p, 200 + i, "tools/call", {"name": "bykit_batch", "arguments": {"requests": batch32}})
+        if i >= 1:
+            b32_times.append(ms)
+        if r.get("result", {}).get("isError"):
+            b32_ok = False
+        b32_text = r["result"]["content"][0]["text"]
+    assert p.stdin
+    p.stdin.close()
+    p.wait(timeout=10)
+
+    cli32_totals: list[float] = []
+    for _ in range(2):
+        t0 = time.perf_counter()
+        for req in batch32:
+            run_cmd([bykit, "read", req["path"], "--lines", "1:15"], ws, env)
+        cli32_totals.append((time.perf_counter() - t0) * 1000.0)
+
+    results.append(
+        {
+            "name": "mcp bykit_batch 32-query max stress vs 32 CLI spawns",
+            "category": "MCP & Batch",
+            "passed": b32_ok and "=== [32]" in b32_text,
+            "runs": len(b32_times),
+            "p50Ms": round(pct(b32_times, 50), 2),
+            "p95Ms": round(pct(b32_times, 95), 2),
+            "minMs": round(min(b32_times), 2),
+            "maxMs": round(max(b32_times), 2),
+            "outChars": len(b32_text),
+            "outTokens": count_tokens(b32_text),
+            "baselineLabel": "32 sequential CLI spawns",
+            "baselineP50Ms": round(pct(cli32_totals, 50), 2),
+            "baselineChars": len(b32_text),
+            "baselineTokens": count_tokens(b32_text),
+            "tokenSavedPct": 0.0,
+            "speedup": round(pct(cli32_totals, 50) / max(0.01, pct(b32_times, 50)), 2),
+        }
+    )
+
     return results
 
 
@@ -656,43 +705,71 @@ def analyze_telemetry(stats_path: Path) -> dict[str, object] | None:
                 d["realFails"] += 1
     daily = [{"date": k, **by_day[k]} for k in sorted(by_day.keys())]
 
-    # Latest version (0.4.12) breakdown by command
+    # Latest version + recent 0.4.12+ wave + post-0.4.12 (0.4.13+) breakdown
     latest_ver = sorted(by_ver.keys(), key=ver_key)[-1]
     latest_rows = by_ver[latest_ver]
-    latest_by_cmd: dict[str, list[dict]] = defaultdict(list)
-    for r in latest_rows:
-        latest_by_cmd[r.get("cmd", "?")].append(r)
+    wave_rows = [r for r in rows if ver_key(r.get("v") or "0.0.0") >= (0, 4, 12)]
+    post12_rows = [r for r in rows if ver_key(r.get("v") or "0.0.0") >= (0, 4, 13)]
 
-    latest_cmds = []
-    for cmd, rs in sorted(latest_by_cmd.items(), key=lambda kv: -len(kv[1])):
-        ms = [float(r["ms"]) for r in rs if isinstance(r.get("ms"), (int, float))]
-        fails = [r for r in rs if r.get("exit", 0) != 0]
-        real_fails = [r for r in fails if r.get("reason") not in ("no_matches", "command_failed")]
-        reasons = Counter(r.get("reason") or "none" for r in fails).most_common(5)
-        latest_cmds.append(
-            {
-                "cmd": cmd,
-                "calls": len(rs),
-                "fails": len(fails),
-                "realFails": len(real_fails),
-                "p50Ms": round(pct(ms, 50), 1),
-                "p95Ms": round(pct(ms, 95), 1),
-                "maxMs": round(max(ms, default=0.0), 1),
-                "outChars": sum(r.get("outChars", 0) or 0 for r in rs),
-                "savedChars": sum(r.get("truncatedChars", 0) or 0 for r in rs),
-                "rawBytes": sum(r.get("rawBytes", 0) or 0 for r in rs),
-                "reasons": [{"reason": k, "count": v} for k, v in reasons],
-            }
-        )
+    def summarize_cohort(cohort_rows: list[dict]) -> dict[str, object]:
+        by_cmd: dict[str, list[dict]] = defaultdict(list)
+        for r in cohort_rows:
+            by_cmd[r.get("cmd", "?")].append(r)
+        cmds_out = []
+        for cmd, rs in sorted(by_cmd.items(), key=lambda kv: -len(kv[1])):
+            ms = [float(r["ms"]) for r in rs if isinstance(r.get("ms"), (int, float))]
+            fails = [r for r in rs if r.get("exit", 0) != 0]
+            real_fails = [r for r in fails if r.get("reason") not in ("no_matches", "command_failed")]
+            reasons = Counter(r.get("reason") or "none" for r in fails).most_common(5)
+            cmds_out.append(
+                {
+                    "cmd": cmd,
+                    "calls": len(rs),
+                    "fails": len(fails),
+                    "realFails": len(real_fails),
+                    "p50Ms": round(pct(ms, 50), 1),
+                    "p95Ms": round(pct(ms, 95), 1),
+                    "maxMs": round(max(ms, default=0.0), 1),
+                    "outChars": sum(r.get("outChars", 0) or 0 for r in rs),
+                    "savedChars": sum(r.get("truncatedChars", 0) or 0 for r in rs),
+                    "rawBytes": sum(r.get("rawBytes", 0) or 0 for r in rs),
+                    "reasons": [{"reason": k, "count": v} for k, v in reasons],
+                }
+            )
+        fails_all = [r for r in cohort_rows if r.get("exit", 0) != 0]
+        real_fails_all = [r for r in fails_all if r.get("reason") not in ("no_matches", "command_failed")]
+        ms_all = [float(r["ms"]) for r in cohort_rows if isinstance(r.get("ms"), (int, float))]
+        run_raw = sum(r.get("rawBytes", 0) or 0 for r in cohort_rows)
+        run_out = sum(r.get("outChars", 0) or 0 for r in cohort_rows if r.get("rawBytes"))
+        friction = Counter(
+            (r.get("cmd", "?"), r.get("reason") or "other")
+            for r in cohort_rows
+            if r.get("exit", 0) != 0 and r.get("reason") not in ("no_matches", "command_failed")
+        ).most_common(12)
+        return {
+            "calls": len(cohort_rows),
+            "fails": len(fails_all),
+            "failPct": round(len(fails_all) / len(cohort_rows) * 100.0, 1) if cohort_rows else 0.0,
+            "realFails": len(real_fails_all),
+            "realFailPct": round(len(real_fails_all) / len(cohort_rows) * 100.0, 1) if cohort_rows else 0.0,
+            "p50Ms": round(pct(ms_all, 50), 1),
+            "p95Ms": round(pct(ms_all, 95), 1),
+            "savedChars": sum(r.get("truncatedChars", 0) or 0 for r in cohort_rows),
+            "runRawBytes": run_raw,
+            "runOutChars": run_out,
+            "runCompressionPct": round((1.0 - run_out / run_raw) * 100.0, 1) if run_raw > 0 else None,
+            "mcpCalls": sum(1 for r in cohort_rows if str(r.get("cmd", "")).startswith("mcp.")),
+            "byCmd": cmds_out,
+            "friction": [{"cmd": c, "reason": r, "count": n} for (c, r), n in friction],
+        }
 
-    # Top real failure reasons in latest version + last 7 days
+    wave_summary = summarize_cohort(wave_rows)
+    post12_summary = summarize_cohort(post12_rows)
+    latest_summary = summarize_cohort(latest_rows)
+
+    # Top real failure reasons in last 7 days
     cutoff_7d = max_ts - 7 * 86400
     rows_7d = [r for r in rows if r.get("ts", 0) >= cutoff_7d]
-    friction_latest = Counter(
-        (r.get("cmd", "?"), r.get("reason") or "other")
-        for r in latest_rows
-        if r.get("exit", 0) != 0 and r.get("reason") not in ("no_matches", "command_failed")
-    ).most_common(12)
     friction_7d = Counter(
         (r.get("cmd", "?"), r.get("reason") or "other")
         for r in rows_7d
@@ -711,6 +788,10 @@ def analyze_telemetry(stats_path: Path) -> dict[str, object] | None:
         "lastTs": dt.datetime.fromtimestamp(max_ts, tz).strftime("%Y-%m-%d %H:%M"),
         "latestVersion": latest_ver,
         "latestCalls": len(latest_rows),
+        "waveLabel": f"0.4.12..{latest_ver}",
+        "recentWave": wave_summary,
+        "post0412Label": f"0.4.13..{latest_ver}",
+        "post0412": post12_summary,
         "mcpCallsAllTime": mcp_total,
         "totalOutChars": total_out,
         "totalSavedChars": total_saved,
@@ -718,9 +799,120 @@ def analyze_telemetry(stats_path: Path) -> dict[str, object] | None:
         "totalRunOutChars": total_run_out,
         "versions": versions_out,
         "daily14d": daily,
-        "latestByCmd": latest_cmds,
-        "frictionLatest": [{"cmd": c, "reason": r, "count": n} for (c, r), n in friction_latest],
+        "latestByCmd": wave_summary["byCmd"],
+        "latestVersionByCmd": latest_summary["byCmd"],
+        "frictionLatest": wave_summary["friction"],
         "friction7d": [{"cmd": c, "reason": r, "count": n} for (c, r), n in friction_7d],
+    }
+
+
+def audit_live_sessions(bykit: str, env: dict[str, str], ws: Path) -> dict[str, object]:
+    """Scan recent Claude Code & Codex transcripts (last 48h) and measure real-world hook capture on this binary."""
+    home = Path(os.environ.get("USERPROFILE") or os.environ.get("HOME") or "")
+    cutoff = time.time() - 48 * 3600
+    claude_sessions = 0
+    claude_with_bykit_mcp = 0
+    claude_bash_cmds: list[tuple[str, str]] = []
+    claude_bykit_direct = 0
+
+    claude_root = home / ".claude" / "projects"
+    if claude_root.is_dir():
+        recent_files = sorted(
+            [
+                jf
+                for jf in claude_root.rglob("*.jsonl")
+                if jf.is_file() and jf.stat().st_mtime >= cutoff
+            ],
+            key=lambda p: p.stat().st_mtime,
+            reverse=True,
+        )
+        for jf in recent_files:
+            claude_sessions += 1
+            saw_mcp = False
+            sess_cwd = ""
+            try:
+                for line in jf.read_text(encoding="utf-8", errors="replace").splitlines():
+                    if not line.strip():
+                        continue
+                    d = json.loads(line)
+                    if d.get("cwd"):
+                        sess_cwd = str(d["cwd"])
+                    if d.get("type") == "attachment":
+                        att = d.get("attachment") or {}
+                        if att.get("type") == "environment":
+                            wd = (att.get("snapshot") or {}).get("workingDirectory")
+                            if wd:
+                                sess_cwd = str(wd)
+                        if att.get("type") == "mcp_instructions_delta" and "bykit" in str(att.get("addedNames", [])):
+                            saw_mcp = True
+                    msg = d.get("message")
+                    if isinstance(msg, dict) and isinstance(msg.get("content"), list):
+                        for c in msg["content"]:
+                            if isinstance(c, dict) and c.get("type") == "tool_use":
+                                name = str(c.get("name", ""))
+                                inp = c.get("input") if isinstance(c.get("input"), dict) else {}
+                                if "bykit" in name.lower():
+                                    claude_bykit_direct += 1
+                                elif name == "Bash":
+                                    cmd = str(inp.get("command", "")).strip()
+                                    if cmd:
+                                        if "bykit " in cmd or cmd.startswith("bykit"):
+                                            claude_bykit_direct += 1
+                                        cwd = sess_cwd or str(ws)
+                                        claude_bash_cmds.append((cmd, cwd))
+            except Exception:
+                continue
+            if saw_mcp:
+                claude_with_bykit_mcp += 1
+
+    # Replay the 300 most recent non-bykit Bash commands (newest sessions first) through live `bykit hook claude`
+    sample = [
+        pair
+        for pair in claude_bash_cmds
+        if not pair[0].startswith("bykit") and " bykit " not in pair[0]
+    ][:300]
+    rewritten_total = 0
+    rewritten_semicolon = 0
+    msys_cd_prefix = 0
+    rewritten_kinds: Counter[str] = Counter()
+    for cmd, cwd_str in sample:
+        if cmd.startswith("cd /") and " && " in cmd:
+            msys_cd_prefix += 1
+        use_cwd = cwd_str if Path(cwd_str).is_dir() else str(ws)
+        payload = json.dumps(
+            {
+                "hook_event_name": "PreToolUse",
+                "cwd": use_cwd,
+                "tool_name": "Bash",
+                "tool_input": {"command": cmd},
+            }
+        )
+        code, out, _, _ = run_cmd([bykit, "hook", "claude"], Path(use_cwd), env, stdin_text=payload)
+        if code == 0 and out.strip():
+            rewritten_total += 1
+            if ";" in cmd:
+                rewritten_semicolon += 1
+            try:
+                new_cmd = json.loads(out)["hookSpecificOutput"]["updatedInput"]["command"]
+                for token in ("bykit find", "bykit read", "bykit run", "bykit diff"):
+                    if token in new_cmd:
+                        rewritten_kinds[token] += 1
+                        break
+            except Exception:
+                rewritten_kinds["other"] += 1
+
+    return {
+        "windowHours": 48,
+        "claudeSessions": claude_sessions,
+        "claudeSessionsWithBykitMcp": claude_with_bykit_mcp,
+        "claudeBashCommands": len(claude_bash_cmds),
+        "claudeBykitDirect": claude_bykit_direct,
+        "hookReplaySample": len(sample),
+        "hookReplayCaptured": rewritten_total,
+        "hookReplayCapturePct": round(rewritten_total / len(sample) * 100.0, 1) if sample else 0.0,
+        "hookReplaySemicolonCaptured": rewritten_semicolon,
+        "msysCdPrefixCount": msys_cd_prefix,
+        "hookReplayByTarget": [{"target": k, "count": v} for k, v in rewritten_kinds.most_common()],
     }
 
 
@@ -733,6 +925,7 @@ def main() -> int:
         "--stats",
         default=os.path.join(os.environ.get("LOCALAPPDATA", ""), "bykit", "stats.jsonl"),
     )
+    ap.add_argument("--compare", help="Optional baseline perf JSON (e.g. perf-0.4.12-windows.json) for delta comparison")
     ap.add_argument("--json", dest="json_out", help="Write full results JSON here")
     args = ap.parse_args()
 
@@ -780,6 +973,20 @@ def main() -> int:
                 check_fn=lambda o, e, c: "service_" in o and ".rs" not in o,
                 baseline_cmd=["git", "grep", "-n", "-E", "-C2", "target_token_alpha|target_token_beta", "--", "src/*.ts"],
                 baseline_label="git grep -E -C2",
+            )
+        )
+        benchmarks.append(
+            bench_cli(
+                "find --include '*.ts' alias + --max 15 (0.4.13+)",
+                "Search & Navigation",
+                [bykit, "find", "-F", "target_token_alpha", "src", "--include", "*.ts", "--max", "15"],
+                ws,
+                env,
+                runs,
+                warm,
+                check_fn=lambda o, e, c: "service_" in o and ".rs" not in o,
+                baseline_cmd=["git", "grep", "-n", "-F", "target_token_alpha", "--", "src/*.ts"],
+                baseline_label="git grep (unpaged)",
             )
         )
         benchmarks.append(
@@ -879,6 +1086,20 @@ def main() -> int:
                 check_fn=lambda o, e, c: "pipelineStep_00" in o and "pipelineStep_59" in o,
                 baseline_text=big_full,
                 baseline_label="full file read",
+            )
+        )
+        benchmarks.append(
+            bench_cli(
+                "read --rev HEAD --lines 1:40 (git history read)",
+                "File Reading",
+                [bykit, "read", "--rev", "HEAD", "--lines", "1:40", "--", "src/big_engine.ts"],
+                ws,
+                env,
+                runs,
+                warm,
+                check_fn=lambda o, e, c: "pipelineStep_00" in o,
+                baseline_cmd=["git", "show", "HEAD:src/big_engine.ts"],
+                baseline_label="raw git show HEAD:file",
             )
         )
         benchmarks.append(
@@ -1066,6 +1287,50 @@ def main() -> int:
         )
         reset_edit_files()
 
+        del_patch = (
+            "*** Begin Patch\n"
+            "*** Delete File: mut/item_001.ts\n"
+            "\n"
+            "*** Update File: mut/item_000.ts\n"
+            "-export const label_000 = 'legacyToken';\n"
+            "+export const label_000 = 'modernToken';\n"
+            "*** End Patch\n"
+        )
+        benchmarks.append(
+            bench_cli(
+                "edit atomic update + *** Delete File: (0.4.14+)",
+                "Edit, Replace & Git",
+                [bykit, "edit"],
+                ws,
+                env,
+                runs,
+                warm,
+                stdin_text=del_patch,
+                before_each=reset_edit_files,
+                check_fn=lambda o, e, c: (
+                    "deleted mut/item_001.ts" in o
+                    and not (ws / "mut/item_001.ts").exists()
+                    and "modernToken" in (ws / "mut/item_000.ts").read_text(encoding="utf-8")
+                ),
+            )
+        )
+        reset_edit_files()
+        benchmarks.append(
+            bench_cli(
+                "edit --check dry-run delete ('would delete')",
+                "Edit, Replace & Git",
+                [bykit, "edit", "--check"],
+                ws,
+                env,
+                runs,
+                warm,
+                stdin_text=del_patch,
+                before_each=reset_edit_files,
+                check_fn=lambda o, e, c: "would delete mut/item_001.ts" in o and (ws / "mut/item_001.ts").exists(),
+            )
+        )
+        reset_edit_files()
+
         benchmarks.append(
             bench_cli(
                 "replace dry-run (120 files, parallel scanner)",
@@ -1126,34 +1391,56 @@ def main() -> int:
             )
         )
 
-        # Hook overhead across 6 representative events (including 0.4.11-0.4.12 rules)
+        # Stdin log evidence filter (`bykit log -`, 0.4.13+) on the ~150 KB failing test output
+        _, noisy_raw, _, _ = run_cmd([sys.executable, "fake_test_runner.py"], ws, env)
+        benchmarks.append(
+            bench_cli(
+                "log - stdin filter (~150 KB log, 0.4.13+)",
+                "Run, Hook & OS",
+                [bykit, "log", "-", "--match", "AssertionError"],
+                ws,
+                env,
+                runs,
+                warm,
+                stdin_text=noisy_raw,
+                baseline_text=noisy_raw,
+                baseline_label="raw 150 KB log",
+                check_fn=lambda o, e, c: "case_0712" in o and "case_2103" in o,
+            )
+        )
+
+        # Hook overhead across 9 representative events (0.4.11-0.4.15 rules + fail-open)
         hook_events = [
-            json.dumps({"hook_event_name": "PreToolUse", "cwd": str(ws), "tool_name": "Bash", "tool_input": {"command": "cargo test 2>&1 | tail -n 50"}}),
-            json.dumps({"hook_event_name": "PreToolUse", "cwd": str(ws), "tool_name": "Bash", "tool_input": {"command": "git diff --staged -- src/big_engine.ts"}}),
-            json.dumps({"hook_event_name": "PreToolUse", "cwd": str(ws), "tool_name": "Bash", "tool_input": {"command": "cd src && grep -rn target_token_alpha ."}}),
-            json.dumps({"hook_event_name": "PreToolUse", "cwd": str(ws), "tool_name": "Bash", "tool_input": {"command": "cat src/big_engine.ts"}}),
-            json.dumps({"hook_event_name": "PreToolUse", "cwd": str(ws), "tool_name": "Bash", "tool_input": {"command": "cargo test && echo done"}}),  # fail-open
+            (json.dumps({"hook_event_name": "PreToolUse", "cwd": str(ws), "tool_name": "Bash", "tool_input": {"command": "cargo test 2>&1 | tail -n 50"}}), True),
+            (json.dumps({"hook_event_name": "PreToolUse", "cwd": str(ws), "tool_name": "Bash", "tool_input": {"command": "timeout 120 cargo clippy --all-targets -- -D warnings 2>&1 | tail -n 30"}}), True),
+            (json.dumps({"hook_event_name": "PreToolUse", "cwd": str(ws), "tool_name": "Bash", "tool_input": {"command": "grep -rn target_token_alpha --include='*.ts' src/ | head -15"}}), True),
+            (json.dumps({"hook_event_name": "PreToolUse", "cwd": str(ws), "tool_name": "Bash", "tool_input": {"command": "sed -n 1,25p src/big_engine.ts; echo ----; sed -n 100,130p src/big_engine.ts"}}), True),
+            (json.dumps({"hook_event_name": "PreToolUse", "cwd": str(ws), "tool_name": "Bash", "tool_input": {"command": "grep -rn target_token_alpha src; grep -rn target_token_beta src"}}), True),
+            (json.dumps({"hook_event_name": "PreToolUse", "cwd": str(ws), "tool_name": "Bash", "tool_input": {"command": "git show HEAD:src/big_engine.ts | sed -n 1,20p"}}), True),
+            (json.dumps({"hook_event_name": "PreToolUse", "cwd": str(ws), "tool_name": "Bash", "tool_input": {"command": "git diff --staged -- src/big_engine.ts"}}), True),
+            (json.dumps({"hook_event_name": "PreToolUse", "cwd": str(ws), "tool_name": "Bash", "tool_input": {"command": "git status -s"}}), False),
+            (json.dumps({"hook_event_name": "PreToolUse", "cwd": str(ws), "tool_name": "Bash", "tool_input": {"command": "cat src/big_engine.ts; echo ok"}}), False),
         ]
         hook_times: list[float] = []
         hook_ok = True
         hook_sample = ""
         for loop in range(warm + runs):
-            for idx, ev in enumerate(hook_events):
+            for idx, (ev, expect_rewrite) in enumerate(hook_events):
                 code, out, _, ms = run_cmd([bykit, "hook", "claude"], ws, env, stdin_text=ev)
                 if code != 0:
                     hook_ok = False
-                if idx < 4 and "bykit" not in out:
+                if expect_rewrite and "bykit" not in out:
                     hook_ok = False
-                if idx == 4 and out.strip() != "":
+                if not expect_rewrite and out.strip() != "":
                     hook_ok = False
                 if loop >= warm:
                     hook_times.append(ms)
-                    if idx == 0:
+                    if idx == 3:
                         hook_sample = out
 
         benchmarks.append(
             {
-                "name": "hook claude rewrite/passthrough latency (5 rule mix)",
+                "name": "hook claude 9-rule mix (incl. ';' chains & fail-open)",
                 "category": "Run, Hook & OS",
                 "passed": hook_ok,
                 "runs": len(hook_times),
@@ -1163,6 +1450,88 @@ def main() -> int:
                 "maxMs": round(max(hook_times), 2),
                 "outChars": len(hook_sample),
                 "outTokens": count_tokens(hook_sample),
+                "baselineLabel": None,
+                "baselineP50Ms": None,
+                "baselineChars": None,
+                "baselineTokens": None,
+                "tokenSavedPct": None,
+                "speedup": None,
+            }
+        )
+
+        # Hook `--self` off-PATH + `BYKIT_DISABLE_HOOK=1` latency & safety verification (0.4.14+)
+        off_path_env = env.copy()
+        off_path_env["PATH"] = ""
+        dis_env = env.copy()
+        dis_env["BYKIT_DISABLE_HOOK"] = "1"
+        sem_ev = json.dumps({"hook_event_name": "PreToolUse", "cwd": str(ws), "tool_name": "Bash", "tool_input": {"command": "cat src/big_engine.ts; echo ----; head -n 5 src/big_engine.ts"}})
+        self_times: list[float] = []
+        self_ok = True
+        self_sample = ""
+        for i in range(warm + runs):
+            c1, o1, _, m1 = run_cmd([bykit, "hook", "claude", "--self"], ws, off_path_env, stdin_text=sem_ev)
+            c2, o2, _, _ = run_cmd([bykit, "hook", "claude", "--self"], ws, dis_env, stdin_text=sem_ev)
+            if c1 != 0 or c2 != 0 or o2.strip() != "" or "read -- src/big_engine.ts" not in o1:
+                self_ok = False
+            else:
+                rew_cmd = json.loads(o1)["hookSpecificOutput"]["updatedInput"]["command"]
+                if rew_cmd.startswith("bykit "):
+                    self_ok = False
+            if i >= warm:
+                self_times.append(m1)
+                self_sample = o1
+
+        benchmarks.append(
+            {
+                "name": "hook --self (empty PATH) + BYKIT_DISABLE_HOOK (0.4.14+)",
+                "category": "Run, Hook & OS",
+                "passed": self_ok,
+                "runs": len(self_times),
+                "p50Ms": round(pct(self_times, 50), 2),
+                "p95Ms": round(pct(self_times, 95), 2),
+                "minMs": round(min(self_times), 2),
+                "maxMs": round(max(self_times), 2),
+                "outChars": len(self_sample),
+                "outTokens": count_tokens(self_sample),
+                "baselineLabel": None,
+                "baselineP50Ms": None,
+                "baselineChars": None,
+                "baselineTokens": None,
+                "tokenSavedPct": None,
+                "speedup": None,
+            }
+        )
+
+        # Global setup --all --binary + idempotency + uninstall in isolated fake HOME (0.4.13-0.4.14)
+        setup_times: list[float] = []
+        setup_ok = True
+        setup_sample = ""
+        for i in range(max(3, runs // 2)):
+            fake_home = tmp_path / f"fake_home_{i}"
+            fake_home.mkdir()
+            s_env = env.copy()
+            s_env["HOME"] = str(fake_home)
+            s_env["USERPROFILE"] = str(fake_home)
+            c1, o1, _, m1 = run_cmd([bykit, "setup", "--global", "--all", "--binary", bykit], ws, s_env)
+            c2, o2, _, _ = run_cmd([bykit, "setup", "--global", "--all", "--binary", bykit], ws, s_env)
+            c3, o3, _, _ = run_cmd([bykit, "setup", "--global", "--uninstall", "--all"], ws, s_env)
+            if c1 != 0 or c2 != 0 or c3 != 0 or "Already configured" not in o2:
+                setup_ok = False
+            setup_times.append(m1)
+            setup_sample = o1
+
+        benchmarks.append(
+            {
+                "name": "setup --global --all --binary (8 agents + backup, 0.4.14+)",
+                "category": "Run, Hook & OS",
+                "passed": setup_ok,
+                "runs": len(setup_times),
+                "p50Ms": round(pct(setup_times, 50), 2),
+                "p95Ms": round(pct(setup_times, 95), 2),
+                "minMs": round(min(setup_times), 2),
+                "maxMs": round(max(setup_times), 2),
+                "outChars": len(setup_sample),
+                "outTokens": count_tokens(setup_sample),
                 "baselineLabel": None,
                 "baselineP50Ms": None,
                 "baselineChars": None,
@@ -1200,7 +1569,39 @@ def main() -> int:
         finally:
             sock.close()
 
+        session_audit = audit_live_sessions(bykit, env, ws)
+
     telemetry = analyze_telemetry(Path(args.stats)) if args.stats else None
+
+    comparison = None
+    if args.compare and Path(args.compare).is_file():
+        old = json.loads(Path(args.compare).read_text(encoding="utf-8"))
+        old_by_name = {item["name"]: item for item in old.get("benchmarks", [])}
+        deltas = []
+        for item in benchmarks:
+            prev = old_by_name.get(item["name"])
+            if not prev:
+                continue
+            p_old = float(prev.get("p50Ms") or 0.0)
+            p_new = float(item.get("p50Ms") or 0.0)
+            delta_ms = round(p_new - p_old, 2)
+            delta_pct = round(((p_new - p_old) / p_old) * 100.0, 1) if p_old > 0 else 0.0
+            deltas.append(
+                {
+                    "name": item["name"],
+                    "category": item["category"],
+                    "oldP50Ms": p_old,
+                    "newP50Ms": p_new,
+                    "deltaMs": delta_ms,
+                    "deltaPct": delta_pct,
+                }
+            )
+        comparison = {
+            "baselineVersion": old.get("bykitVersion", "baseline"),
+            "baselineGeneratedAt": old.get("generatedAt", ""),
+            "matchedCount": len(deltas),
+            "deltas": deltas,
+        }
 
     payload = {
         "generatedAt": dt.datetime.now(dt.timezone(dt.timedelta(hours=3))).strftime("%Y-%m-%d %H:%M:%S +03:00"),
@@ -1214,6 +1615,8 @@ def main() -> int:
         },
         "benchmarks": benchmarks,
         "telemetry": telemetry,
+        "sessionAudit": session_audit,
+        "comparison": comparison,
     }
 
     print(f"\nCompleted {len(benchmarks)} benchmarks ({sum(1 for b in benchmarks if b['passed'])}/{len(benchmarks)} passed):")

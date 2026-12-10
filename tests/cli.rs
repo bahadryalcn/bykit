@@ -2169,3 +2169,51 @@ Output is paged: narrow by path first, then
         fs::read_to_string(s.path().join("AGENTS.md")).unwrap()
     );
 }
+
+#[test]
+fn find_files_lists_directories_without_pattern_and_accepts_in_alias() {
+    let s = Sandbox::new();
+    fs::create_dir_all(s.path().join("src")).unwrap();
+    fs::create_dir_all(s.path().join("docs")).unwrap();
+    s.write("src/a.rs", "pub fn alpha() {}\n");
+    s.write("src/empty.ts", "");
+    s.write("docs/readme.md", "hello\n");
+
+    // `bykit find --files` lists all files in cwd (including empty files).
+    let all_out = s.cmd().args(["find", "--files"]).output().unwrap();
+    assert!(all_out.status.success(), "{all_out:?}");
+    let all_text = String::from_utf8_lossy(&all_out.stdout);
+    assert!(all_text.contains("src/a.rs"), "{all_text}");
+    assert!(all_text.contains("src/empty.ts"), "{all_text}");
+    assert!(all_text.contains("docs/readme.md"), "{all_text}");
+
+    // `bykit find --files <DIR>` treats an existing directory path (including Windows backslashes)
+    // as the search root rather than compiling it as a regex pattern.
+    let abs_src = s.path().join("src");
+    let dir_out = s
+        .cmd()
+        .args(["find", "--files", &abs_src.to_string_lossy()])
+        .output()
+        .unwrap();
+    assert!(dir_out.status.success(), "{dir_out:?}");
+    let dir_text = String::from_utf8_lossy(&dir_out.stdout);
+    assert!(dir_text.contains("src/a.rs"), "{dir_text}");
+    assert!(dir_text.contains("src/empty.ts"), "{dir_text}");
+    assert!(!dir_text.contains("docs/readme.md"), "{dir_text}");
+
+    // `bykit find --files <PATTERN>` still filters by content when the arg is not a directory.
+    let pat_out = s.cmd().args(["find", "--files", "alpha"]).output().unwrap();
+    assert!(pat_out.status.success(), "{pat_out:?}");
+    let pat_text = String::from_utf8_lossy(&pat_out.stdout);
+    assert!(pat_text.contains("src/a.rs"), "{pat_text}");
+    assert!(!pat_text.contains("docs/readme.md"), "{pat_text}");
+
+    // `--in DIR` alias works like `--path DIR`.
+    let in_out = s
+        .cmd()
+        .args(["find", "alpha", "--in", "src"])
+        .output()
+        .unwrap();
+    assert!(in_out.status.success(), "{in_out:?}");
+    assert!(String::from_utf8_lossy(&in_out.stdout).contains("src/a.rs"));
+}

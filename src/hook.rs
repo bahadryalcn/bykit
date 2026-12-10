@@ -1884,12 +1884,22 @@ fn rewrite(
     };
     if let Some((dir_literal, dir_original, rest)) = parse_cd_prefix(command, powershell) {
         let target_cwd = resolve_cd_dir(cwd, dir_literal, powershell)?;
+        // When `cd <dir>` is a no-op to the current `cwd` (common in Git Bash on Windows, e.g.
+        // `cd /g/repo && ...`), a read-only `;` chain cannot diverge on cwd if `cd` fails.
+        let same_cwd = cwd.canonicalize().ok().is_some_and(|c| c == target_cwd);
+        if same_cwd {
+            if let Some(rewritten) =
+                rewrite_semicolon_chain(rest, &target_cwd, powershell, &apply_bin)
+            {
+                return Some(format!("cd {dir_original} && {rewritten}"));
+            }
+        }
         let rewritten = apply_bin(rewrite_single(
             rest,
             &target_cwd,
             powershell,
             timeout,
-            true,
+            !same_cwd,
         )?);
         return Some(format!("cd {dir_original} && {rewritten}"));
     }
@@ -2046,6 +2056,9 @@ fn rewrite_piped_readonly(
                 let rewritten = match parsed.first().map(|&(value, _)| value) {
                     Some("rg") => rewrite_rg(&parsed, Some(max)),
                     Some("grep") => rewrite_grep(&parsed, cwd, Some(max)),
+                    Some("cat") if parsed.len() == 2 && plain_text(cwd, parsed[1].0) => Some(
+                        format!("bykit read --all --lines 1:{max} -- {}", parsed[1].1),
+                    ),
                     _ => None,
                 };
                 if rewritten.is_some() {

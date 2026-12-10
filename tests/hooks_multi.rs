@@ -1399,7 +1399,7 @@ fn test_truncation_pipes_rewrite_to_bykit_run_and_reject_other_pipes() {
         "vitest run --watch 2>&1 | tail -n 20",
         "npm test -- -w | tail -n 20",
         "echo ok | tail -n 5",
-        "cat sub/inner.ts | head -n 5",
+        "cat sub/inner.ts | tail -n 5",
     ] {
         assert_eq!(claude(command, 5_000), "", "should not rewrite: {command}");
     }
@@ -2110,6 +2110,18 @@ fn readonly_semicolon_chains_rewrite_safely_and_reject_unsafe_compounds() {
             "head -n 2 a.txt; git diff --stat; git show HEAD:src/app.rs",
             "bykit read --all --lines 1:2 -- a.txt; bykit diff; bykit read --all --rev HEAD -- src/app.rs",
         ),
+        (
+            "cat a.txt | head -n 2",
+            "bykit read --all --lines 1:2 -- a.txt",
+        ),
+        (
+            "cat a.txt | head -2; echo ----; cat b.txt | head -2",
+            "bykit read --all --lines 1:2 -- a.txt; echo ----; bykit read --all --lines 1:2 -- b.txt",
+        ),
+        (
+            "cd . && sed -n 1,2p a.txt; echo ----; sed -n 2,3p b.txt",
+            "cd . && bykit read --all --lines 1:2 -- a.txt; echo ----; bykit read --all --lines 2:3 -- b.txt",
+        ),
     ] {
         let out = run(command);
         assert!(!out.is_empty(), "expected rewrite for: {command}");
@@ -2119,6 +2131,32 @@ fn readonly_semicolon_chains_rewrite_safely_and_reject_unsafe_compounds() {
             "{command}"
         );
     }
+
+    // Same-cwd `cd <cwd> && <readonly semicolon chain>` also rewrites cleanly (including MSYS2
+    // `/<drive>/...` paths on Windows).
+    let canon = project.path().canonicalize().unwrap();
+    let canon_str = canon.to_string_lossy();
+    let stripped = canon_str.strip_prefix(r"\\?\").unwrap_or(&canon_str);
+    let cd_same = if cfg!(windows) && stripped.as_bytes().get(1) == Some(&b':') {
+        let drive = (stripped.as_bytes()[0] as char).to_ascii_lowercase();
+        let rest = stripped[2..].replace('\\', "/");
+        format!("/{drive}{rest}")
+    } else {
+        stripped.replace('\\', "/")
+    };
+    let msys_cmd = format!("cd {cd_same} && cat a.txt | head -2; echo ----; grep -rn foo src");
+    let msys_out = run(&msys_cmd);
+    assert!(
+        !msys_out.is_empty(),
+        "expected same-cwd rewrite: {msys_cmd}"
+    );
+    let msys_reply: Value = serde_json::from_str(&msys_out).unwrap();
+    assert_eq!(
+        msys_reply["hookSpecificOutput"]["updatedInput"]["command"],
+        format!(
+            "cd {cd_same} && bykit read --all --lines 1:2 -- a.txt; echo ----; bykit find -n -F -e foo -- src"
+        )
+    );
 
     // Unsafe, side-effecting, trailing-echo, test-run, cd-mixed, or too-long chains stay untouched.
     for command in [

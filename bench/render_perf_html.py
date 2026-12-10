@@ -344,17 +344,27 @@ function svgDailyTrend(days, height = 165) {
 function render() {
   const b = DATA.benchmarks || [];
   const t = DATA.telemetry || {};
+  const sa = DATA.sessionAudit || null;
+  const cmp = DATA.comparison || null;
   const passedCount = b.filter((x) => x.passed).length;
+  const wave = t.recentWave || {};
+  const post12 = t.post0412 || {};
+  const waveLabel = t.waveLabel || t.latestVersion || "son sürüm";
+  const post12Label = t.post0412Label || t.latestVersion || "0.4.13+";
   const vLatest = (t.versions || []).find((x) => x.version === t.latestVersion) || {};
   const mcpWarm = b.find((x) => x.name.includes("mcp warm cached"));
-  const mcpBatch = b.find((x) => x.name.includes("mcp bykit_batch"));
+  const mcpBatch = b.find((x) => x.name.includes("mcp bykit_batch (12"));
+  const mcpBatch32 = b.find((x) => x.name.includes("32-query max stress"));
   const portBench = b.find((x) => x.name.includes("port listener"));
   const runBench = b.find((x) => x.name.includes("run noisy test"));
+  const logStdinBench = b.find((x) => x.name.includes("log - stdin"));
+  const hookBench = b.find((x) => x.name.includes("hook claude 9-rule"));
+  const setupBench = b.find((x) => x.name.includes("setup --global --all"));
 
   const topTokenBench = b
     .filter((x) => x.tokenSavedPct != null && x.tokenSavedPct > 0)
     .sort((a, c) => c.tokenSavedPct - a.tokenSavedPct)
-    .slice(0, 10)
+    .slice(0, 12)
     .map((x) => ({
       label: x.name.split(" (")[0],
       value: x.tokenSavedPct,
@@ -365,7 +375,7 @@ function render() {
   const speedBench = b
     .filter((x) => x.speedup != null && x.speedup > 1)
     .sort((a, c) => c.speedup - a.speedup)
-    .slice(0, 8)
+    .slice(0, 10)
     .map((x) => ({
       label: x.name.split(" (")[0],
       value: x.speedup,
@@ -387,10 +397,10 @@ function render() {
     <div class="meta-bar">
       <div>
         <div class="meta-title">
-          <span>Bykit Performans &amp; Telemetri Durumu</span>
+          <span>Bykit Canlı Performans &amp; Telemetri Raporu</span>
           <span class="pill">${esc(DATA.bykitVersion)}</span>
           <span class="pill ok">${passedCount}/${b.length} Benchmark PASS</span>
-          <span class="pill ok">6/6 Yeni Rust Perf Test</span>
+          ${sa ? `<span class="pill ok">Hook Yakalama ${sa.hookReplayCapturePct}% (${sa.hookReplayCaptured}/${sa.hookReplaySample})</span>` : ""}
         </div>
         <div class="meta-sub">${esc(DATA.environment.os)} (${esc(DATA.environment.arch)}, ${DATA.environment.cpus} CPU) · ${esc(DATA.tokenMethod)} · ${esc(DATA.generatedAt)}</div>
       </div>
@@ -398,57 +408,58 @@ function render() {
 
     <div class="kpi-grid">
       <div class="card kpi">
-        <div class="kpi-label">0.4.12 Gerçek Çağrı</div>
-        <div class="kpi-val">${fmtInt(t.latestCalls)}</div>
-        <div class="kpi-sub">Toplam tarihçe: ${fmtInt(t.totalRecords)} çağrı</div>
+        <div class="kpi-label">${esc(waveLabel)} Gerçek Çağrı</div>
+        <div class="kpi-val">${fmtInt(wave.calls ?? t.latestCalls)}</div>
+        <div class="kpi-sub">${esc(post12Label)}: ${fmtInt(post12.calls || 0)} · Toplam: ${fmtInt(t.totalRecords)}</div>
       </div>
       <div class="card kpi">
-        <div class="kpi-label">0.4.12 Gerçek Hata</div>
-        <div class="kpi-val">${vLatest.realFailPct != null ? vLatest.realFailPct + "%" : "—"}</div>
-        <div class="kpi-sub">${fmtInt(vLatest.realFails)} gerçek · ${fmtInt((vLatest.fails || 0) - (vLatest.realFails || 0))} beklenen exit</div>
+        <div class="kpi-label">${esc(waveLabel)} Gerçek Hata</div>
+        <div class="kpi-val">${wave.realFailPct != null ? wave.realFailPct + "%" : "—"}</div>
+        <div class="kpi-sub">${fmtInt(wave.realFails || 0)} gerçek · ${esc(post12Label)}: ${post12.realFails || 0} hata (${post12.realFailPct ?? 0}%)</div>
       </div>
       <div class="card kpi">
-        <div class="kpi-label">0.4.12 Tasarruf</div>
-        <div class="kpi-val">${fmtShort(vLatest.savedChars || 0)}</div>
-        <div class="kpi-sub">karakter kesildi · run -${vLatest.runCompressionPct ?? 0}%</div>
+        <div class="kpi-label">Canlı Hook &amp; MCP</div>
+        <div class="kpi-val">${sa ? sa.hookReplayCapturePct + "%" : fmtShort(wave.savedChars || 0)}</div>
+        <div class="kpi-sub">${sa ? `${sa.hookReplayCaptured}/${sa.hookReplaySample} Bash (${sa.hookReplaySemicolonCaptured} ';' zinciri) · MCP: ${t.mcpCallsAllTime || 0}` : `run -${wave.runCompressionPct ?? 0}%`}</div>
       </div>
       <div class="card kpi">
         <div class="kpi-label">En Hızlı Kazançlar</div>
         <div class="kpi-val">${mcpWarm ? mcpWarm.p50Ms.toFixed(2) + "ms" : "—"}</div>
-        <div class="kpi-sub">MCP cache ${mcpWarm ? mcpWarm.speedup + "x" : ""} · batch ${mcpBatch ? mcpBatch.speedup + "x" : ""} · port ${portBench ? portBench.speedup + "x" : ""}</div>
+        <div class="kpi-sub">MCP cache ${mcpWarm ? mcpWarm.speedup + "x" : ""} · 32x batch ${mcpBatch32 ? mcpBatch32.speedup + "x" : ""} · port ${portBench ? portBench.speedup + "x" : ""}</div>
       </div>
     </div>
 
     <div class="tabs" role="tablist">
       <button class="tab-btn active" data-tab="overview">Genel Bakış &amp; Grafikler</button>
-      <button class="tab-btn" data-tab="bench">26 Canlı Benchmark</button>
-      <button class="tab-btn" data-tab="telemetry">Sürüm &amp; 0.4.12 Telemetri</button>
-      <button class="tab-btn" data-tab="friction">Hata &amp; Sürtünme Analizi</button>
+      <button class="tab-btn" data-tab="bench">${b.length} Canlı Benchmark</button>
+      <button class="tab-btn" data-tab="telemetry">Canlı Telemetri (${esc(waveLabel)})</button>
+      <button class="tab-btn" data-tab="sessions">Oturum, Hook &amp; 0.4.12→0.4.15 Delta</button>
+      <button class="tab-btn" data-tab="friction">Hata &amp; Sürtünme</button>
     </div>
 
     <section class="panel active" id="panel-overview">
       <div class="callout-grid">
         <div class="callout">
-          <div class="callout-title">MCP Cache &amp; Batch Farkı</div>
-          <p>Canlı testte sıcak MCP <code>bykit_read</code> <strong>${mcpWarm ? mcpWarm.p50Ms.toFixed(2) : "?"}ms</strong> (${mcpWarm ? mcpWarm.speedup : "?"}x), 12'li <code>bykit_batch</code> <strong>${mcpBatch ? mcpBatch.p50Ms.toFixed(1) : "?"}ms</strong> (${mcpBatch ? mcpBatch.speedup : "?"}x). Ancak tüm geçmişte MCP kullanımı hâlâ <strong>${t.mcpCallsAllTime || 0}</strong> çağrı.</p>
+          <div class="callout-title">MCP Cache &amp; 32'li Batch</div>
+          <p>Sıcak MCP <code>bykit_read</code> <strong>${mcpWarm ? mcpWarm.p50Ms.toFixed(2) : "?"}ms</strong> (${mcpWarm ? mcpWarm.speedup : "?"}x), 12'li <code>bykit_batch</code> <strong>${mcpBatch ? mcpBatch.p50Ms.toFixed(1) : "?"}ms</strong> (${mcpBatch ? mcpBatch.speedup : "?"}x), 32'li stress batch <strong>${mcpBatch32 ? mcpBatch32.p50Ms.toFixed(1) : "?"}ms</strong> (${mcpBatch32 ? mcpBatch32.speedup : "?"}x). Canlı MCP çağrısı: <strong>${t.mcpCallsAllTime || 0}</strong>.</p>
         </div>
         <div class="callout">
-          <div class="callout-title">Token &amp; Log Sıkıştırma</div>
-          <p><code>run</code> 150 KB test çıktısını <strong>-${runBench ? runBench.tokenSavedPct : 99}%</strong> küçültüp 176 tokene indirdi; gerçek <code>0.4.12</code> kullanımında 435 KB → 20.6 KB (<strong>-%${vLatest.runCompressionPct ?? 95}</strong>).</p>
+          <div class="callout-title">Yeni 0.4.13–0.4.15 Özellikleri</div>
+          <p><code>log -</code> stdin 150 KB logda <strong>-${logStdinBench ? logStdinBench.tokenSavedPct : 99}%</strong> token (${logStdinBench ? fmtMs(logStdinBench.p50Ms) : ""}), 9 kurallı hook (<code>;</code> dahil) <strong>${hookBench ? fmtMs(hookBench.p50Ms) : "?"}</strong>, 8 agent <code>setup --global --binary</code> <strong>${setupBench ? fmtMs(setupBench.p50Ms) : "?"}</strong>.</p>
         </div>
         <div class="callout">
-          <div class="callout-title">Ana Sürtünme Noktaları</div>
-          <p><code>0.4.12</code>'de en sık gerçek hatalar: <code>find path_syntax</code> (11), <code>find io</code> (9), <code>sql not_found</code> (8), <code>page</code> etkileşim hataları (16).</p>
+          <div class="callout-title">Son 48s Gerçek Oturum Taraması</div>
+          <p>${sa ? `<strong>${sa.claudeSessions}</strong> oturumda <strong>${fmtInt(sa.claudeBashCommands)}</strong> Bash (${fmtInt(sa.claudeBykitDirect)} direkt bykit); son ${sa.hookReplaySample} komutun <strong>${sa.hookReplayCaptured}</strong>'ü (<strong>%${sa.hookReplayCapturePct}</strong>, ${sa.hookReplaySemicolonCaptured} ';' zinciri) yakalandı. <strong>${sa.msysCdPrefixCount || 0}</strong> komut MSYS <code>cd /g/... &amp;&amp;</code> önekli.` : "Oturum taraması yok."}</p>
         </div>
       </div>
 
       <div class="card">
         <div class="section-h">
-          <h2>Canlı 0.4.12 Benchmark — Token Tasarrufu (%)</h2>
-          <span>tiktoken o200k_base · 400 dosya, 2K JSON, 10K SQLite, 150KB test logu</span>
+          <h2>Canlı ${esc(DATA.bykitVersion)} Benchmark — Token Tasarrufu (%)</h2>
+          <span>tiktoken o200k_base · 400 dosya, 2K JSON, 10K SQLite, 150KB log</span>
         </div>
         <div class="chart-box">
-          ${svgHorizontalBars(topTokenBench, { height: 240, maxVal: 100, valueFmt: (d) => `-${d.value.toFixed(1)}% (${d.sub})` })}
+          ${svgHorizontalBars(topTokenBench, { height: 276, maxVal: 100, valueFmt: (d) => `-${d.value.toFixed(1)}% (${d.sub})` })}
         </div>
       </div>
 
@@ -458,14 +469,14 @@ function render() {
           <span>Yüksek = daha hızlı</span>
         </div>
         <div class="chart-box">
-          ${svgHorizontalBars(speedBench, { height: 196, valueFmt: (d) => `${d.value}x (${fmtMs(d.p50)})` })}
+          ${svgHorizontalBars(speedBench, { height: 230, valueFmt: (d) => `${d.value}x (${fmtMs(d.p50)})` })}
         </div>
       </div>
 
       <div class="card">
         <div class="section-h">
-          <h2>0.4.12 Gerçek Kullanım — Komut Dağılımı &amp; p50 Gecikme</h2>
-          <span>${fmtInt(t.latestCalls)} çağrı · ${esc(t.firstTs)} .. ${esc(t.lastTs)}</span>
+          <h2>${esc(waveLabel)} Gerçek Kullanım — Komut Dağılımı &amp; p50 Gecikme</h2>
+          <span>${fmtInt(wave.calls ?? t.latestCalls)} çağrı · ${esc(t.firstTs)} .. ${esc(t.lastTs)}</span>
         </div>
         <div class="chart-box">
           ${svgHorizontalBars(cmdBars, { height: 230, valueFmt: (d) => `${d.value} (${d.fails} hata)` })}
@@ -474,7 +485,7 @@ function render() {
 
       <div class="card">
         <div class="section-h">
-          <h2>Son 14 Günlük Kullanım Trendi</h2>
+          <h2>Son 14 Günlük Kullanım Trendi (Canlı stats.jsonl)</h2>
           <span>Mavi: toplam çağrı · Kırmızı: gerçek hata</span>
         </div>
         <div class="chart-box">
@@ -486,7 +497,7 @@ function render() {
     <section class="panel" id="panel-bench">
       <div class="card">
         <div class="section-h">
-          <h2>Tam 26 İş Yükü Benchmark Matrisi (${esc(DATA.bykitVersion)})</h2>
+          <h2>Tam ${b.length} İş Yükü Benchmark Matrisi (${esc(DATA.bykitVersion)})</h2>
           <span>9 koşu + 2 warmup · BYKIT_STATS=off</span>
         </div>
         <div class="filter-row" id="cat-filters">
@@ -550,49 +561,113 @@ function render() {
         </div>
       </div>
 
+      <div class="two-col">
+        <div class="card">
+          <div class="section-h">
+            <h2>${esc(waveLabel)} Komut Bazlı Detay</h2>
+            <span>${fmtInt(wave.calls || 0)} çağrı</span>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr><th>Komut</th><th class="num">Çağrı</th><th class="num">Hata</th><th class="num">p50</th><th class="num">Tasarruf</th></tr>
+              </thead>
+              <tbody>
+                ${(t.latestByCmd || []).map((c) => `
+                  <tr>
+                    <td><code>${esc(c.cmd)}</code></td>
+                    <td class="num">${fmtInt(c.calls)}</td>
+                    <td class="num">${c.realFails}</td>
+                    <td class="num">${fmtMs(c.p50Ms)}</td>
+                    <td class="num">${fmtShort(c.savedChars)}</td>
+                  </tr>
+                `).join("")}
+              </tbody>
+            </table>
+          </div>
+        </div>
+        <div class="card">
+          <div class="section-h">
+            <h2>Yeni Sürümler (${esc(post12Label)}) Canlı Kullanım</h2>
+            <span>${fmtInt(post12.calls || 0)} çağrı · ${post12.mcpCalls || 0} MCP</span>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr><th>Komut</th><th class="num">Çağrı</th><th class="num">Hata</th><th class="num">p50</th><th class="num">Tasarruf</th></tr>
+              </thead>
+              <tbody>
+                ${(post12.byCmd || []).map((c) => `
+                  <tr>
+                    <td><code>${esc(c.cmd)}</code></td>
+                    <td class="num">${fmtInt(c.calls)}</td>
+                    <td class="num">${c.realFails}</td>
+                    <td class="num">${fmtMs(c.p50Ms)}</td>
+                    <td class="num">${fmtShort(c.savedChars)}</td>
+                  </tr>
+                `).join("")}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="panel" id="panel-sessions">
+      ${sa ? `
       <div class="card">
         <div class="section-h">
-          <h2>${esc(t.latestVersion)} Komut Bazlı Detay</h2>
-          <span>${fmtInt(t.latestCalls)} çağrı</span>
+          <h2>Son 48 Saat Gerçek Oturum &amp; v0.4.15 Hook Replay</h2>
+          <span>${sa.claudeSessions} Claude oturumu · ${sa.claudeSessionsWithBykitMcp} oturumda Turn-1 bykit MCP</span>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>Hook Hedef Komutu</th><th class="num">Yakalanan Komut</th></tr></thead>
+            <tbody>
+              ${(sa.hookReplayByTarget || []).map((r) => `
+                <tr><td><code>${esc(r.target)}</code></td><td class="num">${fmtInt(r.count)}</td></tr>
+              `).join("")}
+              <tr><td><strong>Toplam Yakalanan (son ${sa.hookReplaySample} Bash)</strong></td><td class="num"><strong>${sa.hookReplayCaptured} (${sa.hookReplayCapturePct}%) · ${sa.hookReplaySemicolonCaptured} ';' zinciri</strong></td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>` : ""}
+
+      ${cmp ? `
+      <div class="card">
+        <div class="section-h">
+          <h2>${esc(cmp.baselineVersion)} → ${esc(DATA.bykitVersion)} Gecikme Karşılaştırması (p50)</h2>
+          <span>${cmp.matchedCount} ortak iş yükü</span>
         </div>
         <div class="table-wrap">
           <table>
             <thead>
-              <tr>
-                <th>Komut</th>
-                <th class="num">Çağrı</th>
-                <th class="num">Gerçek Hata</th>
-                <th class="num">p50</th>
-                <th class="num">p95</th>
-                <th class="num">Max</th>
-                <th class="num">Çıktı Char</th>
-                <th class="num">Tasarruf Char</th>
-              </tr>
+              <tr><th>İş Yükü</th><th class="num">${esc(cmp.baselineVersion)}</th><th class="num">${esc(DATA.bykitVersion)}</th><th class="num">Fark</th></tr>
             </thead>
             <tbody>
-              ${(t.latestByCmd || []).map((c) => `
-                <tr>
-                  <td><code>${esc(c.cmd)}</code></td>
-                  <td class="num">${fmtInt(c.calls)}</td>
-                  <td class="num">${c.realFails}</td>
-                  <td class="num">${fmtMs(c.p50Ms)}</td>
-                  <td class="num">${fmtMs(c.p95Ms)}</td>
-                  <td class="num">${fmtMs(c.maxMs)}</td>
-                  <td class="num">${fmtShort(c.outChars)}</td>
-                  <td class="num">${fmtShort(c.savedChars)}</td>
-                </tr>
-              `).join("")}
+              ${(cmp.deltas || []).map((d) => {
+                const cls = d.deltaPct <= -5 ? "ok" : d.deltaPct >= 15 ? "warn" : "";
+                const sign = d.deltaMs > 0 ? "+" : "";
+                return `
+                  <tr>
+                    <td class="name">${esc(d.name)}</td>
+                    <td class="num">${fmtMs(d.oldP50Ms)}</td>
+                    <td class="num">${fmtMs(d.newP50Ms)}</td>
+                    <td class="num"><span class="pill ${cls}">${sign}${d.deltaMs.toFixed(1)} ms (${sign}${d.deltaPct}%)</span></td>
+                  </tr>
+                `;
+              }).join("")}
             </tbody>
           </table>
         </div>
-      </div>
+      </div>` : ""}
     </section>
 
     <section class="panel" id="panel-friction">
       <div class="two-col">
         <div class="card">
           <div class="section-h">
-            <h2>${esc(t.latestVersion)} Gerçek Hata Nedenleri</h2>
+            <h2>${esc(waveLabel)} Gerçek Hata Nedenleri</h2>
             <span>no_matches &amp; command_failed hariç</span>
           </div>
           <div class="table-wrap">
