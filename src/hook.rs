@@ -1760,6 +1760,111 @@ fn resolve_cd_dir(cwd: &Path, dir: &str, powershell: bool) -> Option<PathBuf> {
     Some(canon_target)
 }
 
+/// Splits a single-line command on top-level unquoted `;` into 2..=6 non-empty segments,
+/// rejecting `;;`, empty segments, unclosed quotes, escaped quotes inside double quotes,
+/// and newlines.
+fn split_semicolon_chain(command: &str) -> Option<Vec<&str>> {
+    if command.contains(['\n', '\r']) {
+        return None;
+    }
+    let mut quote: Option<char> = None;
+    let mut segments = Vec::new();
+    let mut start = 0usize;
+    let mut chars = command.char_indices().peekable();
+    while let Some((index, ch)) = chars.next() {
+        if let Some(q) = quote {
+            if q == '"' && ch == '\\' {
+                return None;
+            }
+            if ch == q {
+                quote = None;
+            }
+            continue;
+        }
+        match ch {
+            '\'' | '"' => quote = Some(ch),
+            ';' => {
+                if matches!(chars.peek(), Some(&(_, ';'))) {
+                    return None;
+                }
+                let seg = command[start..index].trim_matches([' ', '\t']);
+                if seg.is_empty() {
+                    return None;
+                }
+                segments.push(seg);
+                if segments.len() >= 6 {
+                    return None;
+                }
+                start = index + 1;
+            }
+            _ => {}
+        }
+    }
+    if quote.is_some() || segments.is_empty() {
+        return None;
+    }
+    let tail = command[start..].trim_matches([' ', '\t']);
+    if tail.is_empty() {
+        return None;
+    }
+    segments.push(tail);
+    (2..=6).contains(&segments.len()).then_some(segments)
+}
+
+/// True for a plain literal separator like `echo ----` or `echo "=== file ==="`, rejecting
+/// option flags (`-n`, `-e`, `-E`), shell expansions, redirections, and quoted command names.
+fn is_safe_echo_separator(segment: &str, powershell: bool) -> bool {
+    let Some(parsed) = literal_words(segment, powershell, false) else {
+        return false;
+    };
+    if parsed.len() < 2 || parsed.len() > 7 {
+        return false;
+    }
+    if parsed[0].0 != "echo" || parsed[0].0 != parsed[0].1 {
+        return false;
+    }
+    parsed[1..].iter().all(|&(word, _)| {
+        let is_echo_flag = word.strip_prefix('-').is_some_and(|rest| {
+            !rest.is_empty() && rest.bytes().all(|b| matches!(b, b'n' | b'e' | b'E'))
+        });
+        !is_echo_flag && !word.is_empty()
+    })
+}
+
+/// Rewrites a pure `;`-separated chain of 2..=6 read-only commands (with optional interior
+/// literal `echo` separators such as `echo ----`). First and last segments must both be
+/// rewritable read-only commands so exit codes and fail-open behavior are preserved, and
+/// `run`/test commands or unknown segments always cause the entire command to stay untouched.
+fn rewrite_semicolon_chain(
+    command: &str,
+    cwd: &Path,
+    powershell: bool,
+    apply_bin: &impl Fn(String) -> String,
+) -> Option<String> {
+    let segments = split_semicolon_chain(command)?;
+    let last_idx = segments.len() - 1;
+    let mut out = Vec::with_capacity(segments.len());
+    let mut readonly_count = 0usize;
+    let mut prev_was_echo = false;
+    for (idx, seg) in segments.into_iter().enumerate() {
+        if let Some(rewritten) = rewrite_readonly_single(seg, cwd, powershell, false) {
+            out.push(apply_bin(rewritten));
+            readonly_count += 1;
+            prev_was_echo = false;
+        } else if idx > 0
+            && idx < last_idx
+            && !prev_was_echo
+            && is_safe_echo_separator(seg, powershell)
+        {
+            out.push(seg.to_owned());
+            prev_was_echo = true;
+        } else {
+            return None;
+        }
+    }
+    (readonly_count >= 2).then(|| out.join("; "))
+}
+
 fn rewrite(
     command: &str,
     cwd: &Path,
@@ -1787,6 +1892,9 @@ fn rewrite(
             true,
         )?);
         return Some(format!("cd {dir_original} && {rewritten}"));
+    }
+    if let Some(rewritten) = rewrite_semicolon_chain(command, cwd, powershell, &apply_bin) {
+        return Some(rewritten);
     }
     Some(apply_bin(rewrite_single(
         command, cwd, powershell, timeout, false,
@@ -1919,6 +2027,52 @@ fn parse_git_show_pipe_sink(right: &str, powershell: bool) -> Option<(usize, usi
     }
 }
 
+fn rewrite_piped_readonly(
+    command: &str,
+    cwd: &Path,
+    powershell: bool,
+    from_cd: bool,
+) -> Option<String> {
+    let (raw_left, raw_right) = split_single_pipe(command)?;
+
+    // 1. Single `rg` / `grep` with `| head -n N|-N|-nN` (or PowerShell `| Select-Object -First N`)
+    if let Some(max) = parse_search_truncation_sink(raw_right, powershell) {
+        let left = raw_left.trim_matches([' ', '\t']);
+        if let Some(parsed) = literal_words(left, powershell, false) {
+            if !parsed
+                .first()
+                .is_some_and(|(value, original)| value != original)
+            {
+                let rewritten = match parsed.first().map(|&(value, _)| value) {
+                    Some("rg") => rewrite_rg(&parsed, Some(max)),
+                    Some("grep") => rewrite_grep(&parsed, cwd, Some(max)),
+                    _ => None,
+                };
+                if rewritten.is_some() {
+                    return rewritten;
+                }
+            }
+        }
+    }
+
+    // 2. Single `git show REV:PATH` with `| sed -n A,Bp` or `| head -n N|-N`
+    if let Some(lines) = parse_git_show_pipe_sink(raw_right, powershell) {
+        let left = raw_left.trim_matches([' ', '\t']);
+        if let Some(parsed) = literal_words(left, powershell, false) {
+            if !parsed
+                .first()
+                .is_some_and(|(value, original)| value != original)
+            {
+                if let Some(rewritten) = rewrite_git_show(&parsed, cwd, from_cd, Some(lines)) {
+                    return Some(rewritten);
+                }
+            }
+        }
+    }
+
+    None
+}
+
 fn rewrite_piped(
     command: &str,
     cwd: &Path,
@@ -1947,42 +2101,7 @@ fn rewrite_piped(
         }
     }
 
-    // 2. Single `rg` / `grep` with `| head -n N|-N|-nN` (or PowerShell `| Select-Object -First N`)
-    if let Some(max) = parse_search_truncation_sink(raw_right, powershell) {
-        let left = raw_left.trim_matches([' ', '\t']);
-        if let Some(parsed) = literal_words(left, powershell, false) {
-            if !parsed
-                .first()
-                .is_some_and(|(value, original)| value != original)
-            {
-                let rewritten = match parsed.first().map(|&(value, _)| value) {
-                    Some("rg") => rewrite_rg(&parsed, Some(max)),
-                    Some("grep") => rewrite_grep(&parsed, cwd, Some(max)),
-                    _ => None,
-                };
-                if rewritten.is_some() {
-                    return rewritten;
-                }
-            }
-        }
-    }
-
-    // 3. Single `git show REV:PATH` with `| sed -n A,Bp` or `| head -n N|-N`
-    if let Some(lines) = parse_git_show_pipe_sink(raw_right, powershell) {
-        let left = raw_left.trim_matches([' ', '\t']);
-        if let Some(parsed) = literal_words(left, powershell, false) {
-            if !parsed
-                .first()
-                .is_some_and(|(value, original)| value != original)
-            {
-                if let Some(rewritten) = rewrite_git_show(&parsed, cwd, from_cd, Some(lines)) {
-                    return Some(rewritten);
-                }
-            }
-        }
-    }
-
-    None
+    rewrite_piped_readonly(command, cwd, powershell, from_cd)
 }
 
 /// Rewrites PowerShell `(Get-Content [-Path|-LiteralPath] <path>)[A..B]` (0-based inclusive)
@@ -2244,23 +2363,19 @@ fn rewrite_git_show(
     }
 }
 
-fn rewrite_single(
+fn rewrite_readonly_single(
     command: &str,
     cwd: &Path,
     powershell: bool,
-    timeout: Option<u64>,
     from_cd: bool,
 ) -> Option<String> {
-    if let Some(rewritten) = rewrite_piped(command, cwd, powershell, timeout, from_cd) {
+    if let Some(rewritten) = rewrite_piped_readonly(command, cwd, powershell, from_cd) {
         return Some(rewritten);
     }
     if powershell {
         if let Some(rewritten) = rewrite_powershell_slice(command, cwd) {
             return Some(rewritten);
         }
-    }
-    if let Some(rewritten) = rewrite_run(command, powershell, timeout) {
-        return Some(rewritten);
     }
     let cmdlet = powershell
         && command
@@ -2314,6 +2429,22 @@ fn rewrite_single(
         }
         _ => None,
     }
+}
+
+fn rewrite_single(
+    command: &str,
+    cwd: &Path,
+    powershell: bool,
+    timeout: Option<u64>,
+    from_cd: bool,
+) -> Option<String> {
+    if let Some(rewritten) = rewrite_piped(command, cwd, powershell, timeout, from_cd) {
+        return Some(rewritten);
+    }
+    if let Some(rewritten) = rewrite_run(command, powershell, timeout) {
+        return Some(rewritten);
+    }
+    rewrite_readonly_single(command, cwd, powershell, from_cd)
 }
 
 #[cfg(test)]

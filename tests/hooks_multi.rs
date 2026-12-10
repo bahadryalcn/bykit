@@ -2068,3 +2068,108 @@ fn hook_self_emits_exe_when_off_path_and_disable_env_suppresses_rewrites() {
         "{rewritten}"
     );
 }
+
+#[test]
+fn readonly_semicolon_chains_rewrite_safely_and_reject_unsafe_compounds() {
+    let project = Project::new();
+    project.write("a.txt", "alpha\nbeta\ngamma\n");
+    project.write("b.txt", "one\ntwo\nthree\n");
+    project.write("src/app.rs", "pub fn foo() {}\npub fn bar() {}\n");
+
+    let run = |command: &str| {
+        handle(
+            &project,
+            "claude",
+            json!({
+                "hook_event_name": "PreToolUse",
+                "cwd": project.path(),
+                "tool_name": "Bash",
+                "tool_input": {"command": command}
+            }),
+        )
+    };
+
+    for (command, expected) in [
+        (
+            "sed -n 1,2p a.txt; echo ----; sed -n 2,3p b.txt",
+            "bykit read --all --lines 1:2 -- a.txt; echo ----; bykit read --all --lines 2:3 -- b.txt",
+        ),
+        (
+            "cat a.txt; cat b.txt",
+            "bykit read -- a.txt; bykit read -- b.txt",
+        ),
+        (
+            "grep -rn foo src; grep -rn bar src",
+            "bykit find -n -F -e foo -- src; bykit find -n -F -e bar -- src",
+        ),
+        (
+            "rg foo src | head -5; echo '=== next ==='; rg bar src | head -10",
+            "bykit find --max 5 -e foo -- src; echo '=== next ==='; bykit find --max 10 -e bar -- src",
+        ),
+        (
+            "head -n 2 a.txt; git diff --stat; git show HEAD:src/app.rs",
+            "bykit read --all --lines 1:2 -- a.txt; bykit diff; bykit read --all --rev HEAD -- src/app.rs",
+        ),
+    ] {
+        let out = run(command);
+        assert!(!out.is_empty(), "expected rewrite for: {command}");
+        let reply: Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(
+            reply["hookSpecificOutput"]["updatedInput"]["command"], expected,
+            "{command}"
+        );
+    }
+
+    // Unsafe, side-effecting, trailing-echo, test-run, cd-mixed, or too-long chains stay untouched.
+    for command in [
+        "cat a.txt; echo ok",
+        "echo ----; cat a.txt; cat b.txt",
+        "cat a.txt; echo ----; echo ====; cat b.txt",
+        "cat a.txt; echo -n sep; cat b.txt",
+        "cat a.txt; echo $SECRET; cat b.txt",
+        "cat a.txt; rm b.txt; cat a.txt",
+        "cat a.txt; git status",
+        "cargo test; cat a.txt",
+        "cat a.txt; cargo test",
+        "cd src && cat app.rs; cat app.rs",
+        "for f in a.txt b.txt; do cat $f; done",
+        "cat a.txt;; cat b.txt",
+        "cat a.txt; cat b.txt;",
+        "cat a.txt; cat b.txt > out.txt",
+        "cat a.txt; cat a.txt; cat a.txt; cat a.txt; cat a.txt; cat a.txt; cat a.txt",
+    ] {
+        assert_eq!(run(command), "", "should not rewrite: {command}");
+    }
+
+    // With `--self` and empty PATH, every rewritten segment receives the executable path.
+    let event = json!({
+        "hook_event_name": "PreToolUse",
+        "cwd": project.path(),
+        "tool_name": "Bash",
+        "tool_input": {"command": "cat a.txt; echo ----; cat b.txt"}
+    })
+    .to_string();
+    let off_path = project
+        .bykit()
+        .env("PATH", "")
+        .args(["hook", "claude", "--self"])
+        .write_stdin(event)
+        .output()
+        .unwrap();
+    assert!(off_path.status.success());
+    let reply: Value = serde_json::from_slice(&off_path.stdout).unwrap();
+    let rewritten = reply["hookSpecificOutput"]["updatedInput"]["command"]
+        .as_str()
+        .unwrap();
+    let parts: Vec<&str> = rewritten.split("; ").collect();
+    assert_eq!(parts.len(), 3, "{rewritten}");
+    assert!(
+        !parts[0].starts_with("bykit ") && parts[0].ends_with(" read -- a.txt"),
+        "{rewritten}"
+    );
+    assert_eq!(parts[1], "echo ----");
+    assert!(
+        !parts[2].starts_with("bykit ") && parts[2].ends_with(" read -- b.txt"),
+        "{rewritten}"
+    );
+}
