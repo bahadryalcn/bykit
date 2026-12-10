@@ -149,14 +149,30 @@ main() {
     fi
 
     if [ "${BYKIT_NO_SETUP:-}" != "1" ]; then
-        if setup_out=$("$dir/bykit" setup --global 2>/dev/null); then
+        setup_ok=0
+        case ":$PATH:" in
+            *":$dir:"*)
+                if setup_out=$("$dir/bykit" setup --global 2>&1); then setup_ok=1; fi
+                ;;
+            *)
+                if setup_out=$("$dir/bykit" setup --global --binary "$dir/bykit" 2>&1); then setup_ok=1; fi
+                ;;
+        esac
+        if [ "$setup_ok" -eq 1 ]; then
             if [ -n "$setup_out" ]; then
                 printf 'Configured detected coding agents globally:\n%s\n' "$setup_out"
             else
                 echo "Configured detected coding agents globally."
             fi
         else
-            echo "Skipped global agent setup (no supported agents detected). Run 'bykit setup --global --all' to configure all agents."
+            case "$setup_out" in
+                *"no installed coding agents detected"*)
+                    echo "Skipped global agent setup (no supported agents detected). Run 'bykit setup --global --all' to configure all agents."
+                    ;;
+                *)
+                    printf 'Skipped global agent setup: %s\n' "$setup_out"
+                    ;;
+            esac
         fi
     fi
 }

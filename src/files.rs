@@ -2016,12 +2016,38 @@ fn finish(
                 )));
             }
         }
-        if !documents.is_empty() {
-            commit(&documents)?;
+        // Stage deletions via same-directory renames before committing edits so any rename or
+        // commit failure rolls back every deletion cleanly instead of leaving partial state.
+        let mut trashed: Vec<(PathBuf, PathBuf)> = Vec::with_capacity(deletions.len());
+        let pid = std::process::id();
+        let restore_trashed = |items: &[(PathBuf, PathBuf)]| {
+            for (orig, temp) in items.iter().rev() {
+                let _ = fs::rename(temp, orig);
+            }
+        };
+        for (idx, path) in deletions.keys().enumerate() {
+            let parent = path.parent().unwrap_or_else(|| Path::new("."));
+            let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("file");
+            let mut trash = parent.join(format!(".{name}.bykit-del-{pid}-{idx}"));
+            let mut salt = 0usize;
+            while trash.exists() {
+                salt += 1;
+                trash = parent.join(format!(".{name}.bykit-del-{pid}-{idx}-{salt}"));
+            }
+            if let Err(error) = fs::rename(path, &trash) {
+                restore_trashed(&trashed);
+                return Err(failed(format!("{}: cannot delete: {error}", display(path))));
+            }
+            trashed.push((path.clone(), trash));
         }
-        for path in deletions.keys() {
-            fs::remove_file(path)
-                .map_err(|e| failed(format!("{}: cannot delete: {e}", display(path))))?;
+        if !documents.is_empty() {
+            if let Err(error) = commit(&documents) {
+                restore_trashed(&trashed);
+                return Err(error);
+            }
+        }
+        for (_, trash) in &trashed {
+            let _ = fs::remove_file(trash);
         }
     }
     if let Some(format) = config.format.as_ref().filter(|_| !output.check) {
@@ -2089,9 +2115,14 @@ fn finish(
         .collect();
     let mut body = crate::edit_report::report(&changes, output);
     if !deletions.is_empty() {
+        let verb = if output.check {
+            "would delete"
+        } else {
+            "deleted"
+        };
         let deleted_lines: Vec<String> = deletions
             .keys()
-            .map(|path| format!("deleted {}", display(path)))
+            .map(|path| format!("{verb} {}", display(path)))
             .collect();
         let deleted_block = deleted_lines.join("\n");
         if body.text.is_empty() {

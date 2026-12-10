@@ -452,46 +452,114 @@ pub fn run(args: &Args, invocation: &mut crate::governance::Invocation) -> Resul
     }
 
     // Unified atomic planning pass: nothing is written until every target validates cleanly.
+    // In global auto-detect mode (no explicit --agent / --all), a single malformed agent file
+    // (for example JSONC comments in one editor's config) is skipped with a note instead of
+    // blocking every other detected agent.
+    let auto_detect_global = args.global && !args.all && args.agents.is_empty();
     let mut writes: BTreeMap<PathBuf, Document> = BTreeMap::new();
     let mut removals: Vec<PathBuf> = Vec::new();
     let mut create_dirs: Vec<PathBuf> = Vec::new();
     let mut notes: Vec<String> = Vec::new();
 
-    if !args.no_hooks {
+    if auto_detect_global {
+        let mut first_error: Option<crate::Error> = None;
+        let mut succeeded_any = false;
         for &agent in &agents {
-            if args.global {
-                if let Some(target) = agent.global_hook_target() {
-                    plan_global_hook(&root, target, &binary, install, &mut writes, &mut removals)?;
+            let mut staged_writes: BTreeMap<PathBuf, Document> = BTreeMap::new();
+            let mut staged_removals: Vec<PathBuf> = Vec::new();
+            let mut staged_notes = Vec::new();
+            let outcome = (|| -> Result<()> {
+                if !args.no_hooks {
+                    if let Some(target) = agent.global_hook_target() {
+                        plan_global_hook(
+                            &root,
+                            target,
+                            &binary,
+                            install,
+                            &mut staged_writes,
+                            &mut staged_removals,
+                        )?;
+                    }
                 }
-            } else if let Some(ha) = agent.hook_agent() {
-                hook::plan_into(&root, ha, install, &mut writes, &mut removals)?;
+                if !args.no_mcp {
+                    if let Some(target) = agent.global_mcp_target() {
+                        plan_mcp(
+                            &root,
+                            target,
+                            &binary,
+                            install,
+                            true,
+                            &mut staged_writes,
+                            &mut staged_notes,
+                        )?;
+                    }
+                }
+                Ok(())
+            })();
+            match outcome {
+                Ok(()) => {
+                    writes.extend(staged_writes);
+                    removals.extend(staged_removals);
+                    notes.extend(staged_notes);
+                    succeeded_any = true;
+                }
+                Err(error) => {
+                    notes.push(format!("note: skipped {}: {}", agent.name(), error.message));
+                    if first_error.is_none() {
+                        first_error = Some(error);
+                    }
+                }
             }
         }
-    }
+        if !succeeded_any {
+            if let Some(error) = first_error {
+                return Err(error);
+            }
+        }
+    } else {
+        if !args.no_hooks {
+            for &agent in &agents {
+                if args.global {
+                    if let Some(target) = agent.global_hook_target() {
+                        plan_global_hook(
+                            &root,
+                            target,
+                            &binary,
+                            install,
+                            &mut writes,
+                            &mut removals,
+                        )?;
+                    }
+                } else if let Some(ha) = agent.hook_agent() {
+                    hook::plan_into(&root, ha, install, &mut writes, &mut removals)?;
+                }
+            }
+        }
 
-    if !args.no_mcp {
-        for &agent in &agents {
-            let target = if args.global {
-                agent.global_mcp_target()
-            } else {
-                agent.mcp_target()
-            };
-            if let Some(target) = target {
-                plan_mcp(
-                    &root,
-                    target,
-                    &binary,
-                    install,
-                    args.global,
-                    &mut writes,
-                    &mut notes,
-                )?;
-            } else if install {
-                notes.push(format!(
-                    "note: {} MCP config is user-global; skipped project write (run `bykit setup --print --agent {}`)",
-                    agent.name(),
-                    agent.name()
-                ));
+        if !args.no_mcp {
+            for &agent in &agents {
+                let target = if args.global {
+                    agent.global_mcp_target()
+                } else {
+                    agent.mcp_target()
+                };
+                if let Some(target) = target {
+                    plan_mcp(
+                        &root,
+                        target,
+                        &binary,
+                        install,
+                        args.global,
+                        &mut writes,
+                        &mut notes,
+                    )?;
+                } else if install {
+                    notes.push(format!(
+                        "note: {} MCP config is user-global; skipped project write (run `bykit setup --print --agent {}`)",
+                        agent.name(),
+                        agent.name()
+                    ));
+                }
             }
         }
     }
@@ -652,16 +720,27 @@ fn guard_regular_in_root(root: &Path, path: &Path, global: bool) -> Result<()> {
     Ok(())
 }
 
+fn looks_like_windows_path(path: &str) -> bool {
+    let bytes = path.as_bytes();
+    path.starts_with(r"\\?\")
+        || (bytes.len() >= 3
+            && bytes[0].is_ascii_alphabetic()
+            && bytes[1] == b':'
+            && matches!(bytes[2], b'\\' | b'/'))
+}
+
 fn resolve_binary(override_path: Option<&Path>) -> Result<String> {
     let Some(path) = override_path else {
         return Ok("bykit".into());
     };
     let raw = path.to_string_lossy();
     let trimmed = raw.trim();
-    let normalized = trimmed
-        .strip_prefix(r"\\?\")
-        .unwrap_or(trimmed)
-        .replace('\\', "/");
+    let stripped = trimmed.strip_prefix(r"\\?\").unwrap_or(trimmed);
+    let normalized = if cfg!(windows) || looks_like_windows_path(trimmed) {
+        stripped.replace('\\', "/")
+    } else {
+        stripped.to_owned()
+    };
     if normalized.is_empty()
         || normalized
             .chars()
@@ -675,13 +754,16 @@ fn resolve_binary(override_path: Option<&Path>) -> Result<String> {
 fn format_hook_command(binary: &str, agent: &str) -> String {
     if binary == "bykit" {
         format!("bykit hook {agent}")
-    } else if binary
-        .chars()
-        .any(|c| c.is_whitespace() || matches!(c, '\'' | '(' | ')' | '&' | ';'))
-    {
-        format!("\"{binary}\" hook {agent}")
+    } else if binary.chars().any(|c| {
+        c.is_whitespace()
+            || matches!(
+                c,
+                '\'' | '(' | ')' | '&' | ';' | '|' | '<' | '>' | '*' | '?'
+            )
+    }) {
+        format!("\"{binary}\" hook {agent} --self")
     } else {
-        format!("{binary} hook {agent}")
+        format!("{binary} hook {agent} --self")
     }
 }
 
@@ -720,15 +802,22 @@ fn is_bykit_hook_entry(item: &Value, agent: &str) -> bool {
     let Some(cmd) = item.get("command").and_then(Value::as_str) else {
         return false;
     };
+    let trimmed = cmd.trim();
+    let without_self = trimmed.strip_suffix(" --self").unwrap_or(trimmed);
     let suffix = format!(" hook {agent}");
-    let Some(prefix) = cmd.strip_suffix(&suffix) else {
+    let Some(prefix) = without_self.strip_suffix(&suffix) else {
         return false;
     };
-    let exe = prefix.trim().trim_matches(['"', '\'']);
-    let name = Path::new(exe)
-        .file_name()
-        .and_then(|n| n.to_str())
-        .unwrap_or(exe);
+    let prefix = prefix.trim();
+    if prefix.is_empty()
+        || prefix
+            .chars()
+            .any(|c| c.is_control() || matches!(c, ';' | '|' | '&' | '\n' | '\r'))
+    {
+        return false;
+    }
+    let exe = prefix.trim_matches(['"', '\'']);
+    let name = exe.rsplit(['/', '\\']).next().unwrap_or(exe);
     name.eq_ignore_ascii_case("bykit") || name.eq_ignore_ascii_case("bykit.exe")
 }
 
@@ -782,8 +871,27 @@ fn plan_global_json_hook(
             .or_insert_with(|| json!([]))
             .as_array_mut()
             .ok_or_else(|| input(format!("{shown}: hooks.{event} must be an array")))?;
-        if list.iter().any(|group| group_has_bykit_hook(group, agent)) {
-            false
+        if let Some(existing_group) = list
+            .iter_mut()
+            .find(|group| group_has_bykit_hook(group, agent))
+        {
+            let mut updated = false;
+            if let Some(entries) = existing_group
+                .get_mut("hooks")
+                .and_then(Value::as_array_mut)
+            {
+                for entry in entries {
+                    if is_bykit_hook_entry(entry, agent)
+                        && entry.get("command").and_then(Value::as_str) != Some(command)
+                    {
+                        if let Some(obj) = entry.as_object_mut() {
+                            obj.insert("command".into(), json!(command));
+                            updated = true;
+                        }
+                    }
+                }
+            }
+            updated
         } else {
             list.push(json!({
                 "matcher": matcher,
@@ -861,8 +969,11 @@ fn plan_global_opencode_plugin(
         let mut template = hook::print(hook::Agent::Opencode)?.replace("\r\n", "\n");
         if binary != "bykit" {
             let quoted = serde_json::to_string(binary)?;
-            template =
-                template.replacen("spawnSync(\"bykit\",", &format!("spawnSync({quoted},"), 1);
+            template = template.replacen(
+                "spawnSync(\"bykit\", [\"hook\", \"opencode\"],",
+                &format!("spawnSync({quoted}, [\"hook\", \"opencode\", \"--self\"],"),
+                1,
+            );
         }
         let expected = format!("{template}\n");
         if current
@@ -919,6 +1030,7 @@ fn plan_mcp(
             &shown,
             "mcpServers",
             json!({"command": binary, "args": ["mcp"]}),
+            binary,
             install,
             writes,
             notes,
@@ -928,6 +1040,7 @@ fn plan_mcp(
             &shown,
             "mcp",
             json!({"type": "local", "command": [binary, "mcp"]}),
+            binary,
             install,
             writes,
             notes,
@@ -936,11 +1049,50 @@ fn plan_mcp(
     }
 }
 
+fn is_bykit_binary_name(command: &str) -> bool {
+    let exe = command.trim().trim_matches(['"', '\'']);
+    let name = exe.rsplit(['/', '\\']).next().unwrap_or(exe);
+    name.eq_ignore_ascii_case("bykit") || name.eq_ignore_ascii_case("bykit.exe")
+}
+
+fn is_standard_bykit_json_mcp(existing: &Value, container_key: &str) -> bool {
+    let Some(obj) = existing.as_object() else {
+        return false;
+    };
+    if container_key == "mcp" {
+        if obj.len() != 2 || obj.get("type").and_then(Value::as_str) != Some("local") {
+            return false;
+        }
+        return obj
+            .get("command")
+            .and_then(Value::as_array)
+            .is_some_and(|arr| {
+                arr.len() == 2
+                    && arr[0].as_str().is_some_and(is_bykit_binary_name)
+                    && arr[1].as_str() == Some("mcp")
+            });
+    }
+    if obj.len() != 2 {
+        return false;
+    }
+    let command_ok = obj
+        .get("command")
+        .and_then(Value::as_str)
+        .is_some_and(is_bykit_binary_name);
+    let args_ok = obj
+        .get("args")
+        .and_then(Value::as_array)
+        .is_some_and(|arr| arr.len() == 1 && arr[0].as_str() == Some("mcp"));
+    command_ok && args_ok
+}
+
+#[allow(clippy::too_many_arguments)]
 fn plan_json_mcp(
     path: &Path,
     rel: &str,
     container_key: &str,
     entry: Value,
+    binary: &str,
     install: bool,
     writes: &mut BTreeMap<PathBuf, Document>,
     notes: &mut Vec<String>,
@@ -971,6 +1123,9 @@ fn plan_json_mcp(
         if let Some(existing) = container.get("bykit") {
             if existing == &entry {
                 false
+            } else if binary != "bykit" && is_standard_bykit_json_mcp(existing, container_key) {
+                container.insert("bykit".into(), entry);
+                true
             } else if existing.is_object() {
                 notes.push(format!(
                     "note: kept existing {container_key}.bykit in {rel}"
@@ -1010,6 +1165,24 @@ fn plan_json_mcp(
         writes.insert(path.to_path_buf(), doc);
     }
     Ok(changed)
+}
+
+fn is_standard_bykit_codex_toml(item: &toml_edit::Item) -> bool {
+    let Some(table) = item.as_table_like() else {
+        return false;
+    };
+    if table.len() != 2 {
+        return false;
+    }
+    let command_ok = table
+        .get("command")
+        .and_then(|v| v.as_str())
+        .is_some_and(is_bykit_binary_name);
+    let args_ok = table
+        .get("args")
+        .and_then(|v| v.as_array())
+        .is_some_and(|arr| arr.len() == 1 && arr.get(0).and_then(|v| v.as_str()) == Some("mcp"));
+    command_ok && args_ok
 }
 
 fn codex_bykit_matches(item: &toml_edit::Item, binary: &str) -> bool {
@@ -1054,6 +1227,9 @@ fn plan_codex_toml(
             if let Some(bykit) = table.get("bykit") {
                 if codex_bykit_matches(bykit, binary) {
                     false
+                } else if binary != "bykit" && is_standard_bykit_codex_toml(bykit) {
+                    insert_codex_bykit(&mut toml_doc, rel, binary)?;
+                    true
                 } else if bykit.is_table_like() {
                     notes.push(format!("note: kept existing mcp_servers.bykit in {rel}"));
                     false

@@ -1911,8 +1911,8 @@ fn execute(cli: &Cli, start: Instant, invocation: &mut governance::Invocation) -
                 }
             };
         }
-        if let Some(agent) = action.handler() {
-            return match hook::handle(agent) {
+        if let Some((agent, self_exe)) = action.handler() {
+            return match hook::handle(agent, self_exe) {
                 Ok(()) => 0,
                 Err(error) => {
                     let text = format!("error: {}", error.message);

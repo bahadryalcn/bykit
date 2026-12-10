@@ -1558,7 +1558,7 @@ fn timeout_prefix_and_lint_typecheck_rewrites_are_safe() {
         ),
         (
             "timeout 240 cargo test",
-            "bykit run --timeout 601 -- cargo test",
+            "bykit run --timeout 240 -- cargo test",
             600_001,
         ),
         (
@@ -1734,6 +1734,10 @@ fn grep_include_and_search_truncation_pipes_rewrite_safely() {
             "bykit find -n -g \"*.ts\" -F --max 30 -e \"foo\" -- src/",
         ),
         (
+            "grep -rn \"foo\" --include='*.ts' src/ | head -5",
+            "bykit find -n -g '*.ts' -F --max 5 -e \"foo\" -- src/",
+        ),
+        (
             "rg \"foo|bar\" src | head -n 20",
             "bykit find --max 20 -e \"foo|bar\" -- src",
         ),
@@ -1897,35 +1901,26 @@ fn powershell_get_content_slice_rewrites_on_windows_only() {
 }
 
 #[test]
-fn git_status_and_git_show_rewrites_are_readonly_and_safe() {
+fn git_show_rewrites_only_repo_root_files_and_git_status_is_left_untouched() {
     let project = Project::new();
     project.write("src/app.rs", "fn main() {}\n");
     project.write("sub/inner.ts", "export const a = 1;\n");
 
-    let run = |command: &str| {
+    let run_in = |cwd: &Path, command: &str| {
         handle(
             &project,
             "claude",
             json!({
                 "hook_event_name": "PreToolUse",
-                "cwd": project.path(),
+                "cwd": cwd,
                 "tool_name": "Bash",
                 "tool_input": {"command": command}
             }),
         )
     };
+    let run = |command: &str| run_in(project.path(), command);
 
     for (command, expected) in [
-        ("git status", "bykit diff --status"),
-        ("git status -s", "bykit diff --status"),
-        ("git status --short", "bykit diff --status"),
-        ("git status -b", "bykit diff --status"),
-        ("git status --branch", "bykit diff --status"),
-        ("git status -sb", "bykit diff --status"),
-        ("git status -bs", "bykit diff --status"),
-        ("git status -s -b", "bykit diff --status"),
-        ("git status --short --branch", "bykit diff --status"),
-        ("cd sub && git status -sb", "cd sub && bykit diff --status"),
         (
             "git show HEAD:src/app.rs",
             "bykit read --all --rev HEAD -- src/app.rs",
@@ -1962,10 +1957,6 @@ fn git_status_and_git_show_rewrites_are_readonly_and_safe() {
             "git show HEAD:src/app.rs | head -n25",
             "bykit read --all --rev HEAD --lines 1:25 -- src/app.rs",
         ),
-        (
-            "cd sub && git show HEAD:inner.ts | sed -n '1,2p'",
-            "cd sub && bykit read --all --rev HEAD --lines 1:2 -- inner.ts",
-        ),
     ] {
         let out = run(command);
         assert!(!out.is_empty(), "expected rewrite for: {command}");
@@ -1976,19 +1967,31 @@ fn git_status_and_git_show_rewrites_are_readonly_and_safe() {
         );
     }
 
+    // Running `git show REV:PATH` from a subdirectory must NOT be rewritten because git resolves
+    // `REV:PATH` from repo root while `bykit read --rev` resolves relative to cwd.
+    assert_eq!(
+        run_in(&project.path().join("sub"), "git show HEAD:src/app.rs"),
+        ""
+    );
+    assert_eq!(
+        run_in(&project.path().join("sub"), "git show HEAD:inner.ts"),
+        ""
+    );
+
     for command in [
-        // Unsupported git status forms
+        // git status is intentionally left untouched so file paths and exit codes are preserved.
+        "git status",
+        "git status -s",
+        "git status --short",
+        "git status -sb",
+        "cd sub && git status -sb",
         "git status --porcelain",
-        "git status --porcelain=v1",
-        "git status --ignored",
-        "git status -u",
-        "git status --untracked-files=no",
-        "git status src/",
-        "git status -- src/",
-        "git status -s --short",
-        "git status -sb -b",
         "git status | head -n 10",
         "git status > out.txt",
+        // Subdirectory cd + git show or tree/directory targets must not be rewritten.
+        "cd sub && git show HEAD:inner.ts | sed -n '1,2p'",
+        "git show HEAD:src",
+        "git show HEAD:sub",
         // Unsupported / unsafe git show forms
         "git show HEAD",
         "git show --stat HEAD:src/app.rs",
@@ -2014,4 +2017,54 @@ fn git_status_and_git_show_rewrites_are_readonly_and_safe() {
     ] {
         assert_eq!(run(command), "", "should not rewrite: {command}");
     }
+}
+
+#[test]
+fn hook_self_emits_exe_when_off_path_and_disable_env_suppresses_rewrites() {
+    let project = Project::new();
+    project.write("note.txt", "hello\n");
+    let event = json!({
+        "hook_event_name": "PreToolUse",
+        "cwd": project.path(),
+        "tool_name": "Bash",
+        "tool_input": {"command": "cat note.txt"}
+    })
+    .to_string();
+
+    // BYKIT_DISABLE_HOOK=1 makes the hook a silent pass-through.
+    let disabled = project
+        .bykit()
+        .env("BYKIT_DISABLE_HOOK", "1")
+        .args(["hook", "claude"])
+        .write_stdin(event.clone())
+        .output()
+        .unwrap();
+    assert!(disabled.status.success());
+    assert!(disabled.stdout.is_empty());
+
+    // `--self` with empty PATH emits the absolute executable path instead of bare `bykit`.
+    let off_path = project
+        .bykit()
+        .env("PATH", "")
+        .args(["hook", "claude", "--self"])
+        .write_stdin(event)
+        .output()
+        .unwrap();
+    assert!(off_path.status.success());
+    let reply: Value = serde_json::from_slice(&off_path.stdout).unwrap();
+    let rewritten = reply["hookSpecificOutput"]["updatedInput"]["command"]
+        .as_str()
+        .unwrap();
+    assert!(
+        rewritten.ends_with(" read -- note.txt"),
+        "expected read rewrite: {rewritten}"
+    );
+    assert!(
+        !rewritten.starts_with("bykit "),
+        "expected absolute exe path when off PATH: {rewritten}"
+    );
+    assert!(
+        rewritten.to_ascii_lowercase().contains("bykit"),
+        "{rewritten}"
+    );
 }

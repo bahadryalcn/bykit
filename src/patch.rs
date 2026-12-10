@@ -433,10 +433,12 @@ fn parse_framed(text: &str) -> Result<Vec<Item>> {
                 }
             },
             Open::Delete { .. } => {
-                return Err(input(format!(
-                    "line {number}: Delete File takes no content lines: {}",
-                    crate::files::clip(line)
-                )));
+                if !line.is_empty() {
+                    return Err(input(format!(
+                        "line {number}: Delete File takes no content lines: {}",
+                        crate::files::clip(line)
+                    )));
+                }
             }
             _ => return Err(input(format!("line {number}: expected a patch directive"))),
         }

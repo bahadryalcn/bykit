@@ -314,7 +314,7 @@ fn framed_raw_and_json_deletes_succeed() {
 
     let output = edit(
         root,
-        "*** Begin Patch\n*** Delete File: framed_gone.txt\n*** Update File: keep.txt\n-one\n+two\n*** End Patch\n",
+        "*** Begin Patch\n*** Delete File: framed_gone.txt\n\n*** Update File: keep.txt\n-one\n+two\n*** End Patch\n",
     );
     assert!(output.status.success(), "{output:?}");
     let stdout = String::from_utf8_lossy(&output.stdout);
@@ -377,7 +377,8 @@ fn delete_check_preserves_file_and_reports_deletion() {
     );
     assert!(output.status.success(), "{output:?}");
     let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(stdout.contains("deleted keep.txt"), "{stdout}");
+    assert!(stdout.contains("would delete keep.txt"), "{stdout}");
+    assert!(!stdout.contains("deleted keep.txt"), "{stdout}");
     assert!(stdout.contains("nothing written (--check)"), "{stdout}");
     assert_eq!(fs::read(root.join("keep.txt")).unwrap(), b"still here\n");
 }

@@ -133,7 +133,14 @@
                 }
             } else {
                 $global:LASTEXITCODE = 0
-                Write-Host "Skipped global agent setup (no supported agents detected). Run 'bykit setup --global --all' to configure all agents."
+                $setupText = ($setupOut | Out-String).Trim()
+                if ($setupText -like '*no installed coding agents detected*') {
+                    Write-Host "Skipped global agent setup (no supported agents detected). Run 'bykit setup --global --all' to configure all agents."
+                } elseif ($setupText) {
+                    Write-Host "Skipped global agent setup: $setupText"
+                } else {
+                    Write-Host "Skipped global agent setup. Run 'bykit setup --global --all' to configure all agents."
+                }
             }
         }
     } finally {

@@ -15,6 +15,13 @@ use std::{
     path::{Component, Path, PathBuf},
 };
 
+#[derive(clap::Args, Default)]
+pub struct HandlerArgs {
+    /// Emit this binary's own path in rewritten commands when `bykit` is not on PATH
+    #[arg(long = "self")]
+    pub self_exe: bool,
+}
+
 #[derive(clap::Subcommand)]
 pub enum Action {
     /// Add the Bash hook for the selected agents (default: Claude Code)
@@ -29,29 +36,29 @@ pub enum Action {
         agent: Agent,
     },
     #[command(hide = true)]
-    Claude,
+    Claude(HandlerArgs),
     #[command(hide = true)]
-    Codex,
+    Codex(HandlerArgs),
     #[command(hide = true)]
-    Gemini,
+    Gemini(HandlerArgs),
     #[command(hide = true)]
-    Opencode,
+    Opencode(HandlerArgs),
     #[command(hide = true)]
-    Grok,
+    Grok(HandlerArgs),
     #[command(hide = true)]
-    Antigravity,
+    Antigravity(HandlerArgs),
 }
 
 impl Action {
-    /// The agent whose hook protocol this action answers, if it is a protocol handler.
-    pub fn handler(&self) -> Option<Agent> {
+    /// The agent whose hook protocol this action answers (and whether `--self` was passed).
+    pub fn handler(&self) -> Option<(Agent, bool)> {
         Some(match self {
-            Self::Claude => Agent::Claude,
-            Self::Codex => Agent::Codex,
-            Self::Gemini => Agent::Gemini,
-            Self::Opencode => Agent::Opencode,
-            Self::Grok => Agent::Grok,
-            Self::Antigravity => Agent::Antigravity,
+            Self::Claude(args) => (Agent::Claude, args.self_exe),
+            Self::Codex(args) => (Agent::Codex, args.self_exe),
+            Self::Gemini(args) => (Agent::Gemini, args.self_exe),
+            Self::Opencode(args) => (Agent::Opencode, args.self_exe),
+            Self::Grok(args) => (Agent::Grok, args.self_exe),
+            Self::Antigravity(args) => (Agent::Antigravity, args.self_exe),
             Self::Install(_) | Self::Uninstall(_) | Self::Status(_) | Self::Print { .. } => {
                 return None
             }
@@ -551,13 +558,81 @@ pub fn status(root: &Path) -> Vec<(&'static str, &'static str, Option<bool>)> {
         .collect()
 }
 
+fn hook_disabled() -> bool {
+    std::env::var("BYKIT_DISABLE_HOOK").is_ok_and(|value| {
+        matches!(
+            value.trim().to_ascii_lowercase().as_str(),
+            "1" | "true" | "yes" | "on"
+        )
+    })
+}
+
+fn bykit_on_path() -> bool {
+    let Some(path_var) = std::env::var_os("PATH") else {
+        return false;
+    };
+    let names: &[&str] = if cfg!(windows) {
+        &["bykit.exe", "bykit.cmd", "bykit.bat", "bykit"]
+    } else {
+        &["bykit"]
+    };
+    for dir in std::env::split_paths(&path_var) {
+        if dir.as_os_str().is_empty() {
+            continue;
+        }
+        for name in names {
+            if dir.join(name).is_file() {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn resolve_rewrite_bin(self_exe: bool, powershell: bool) -> Option<String> {
+    if !self_exe || bykit_on_path() {
+        return Some("bykit".into());
+    }
+    let exe = std::env::current_exe().ok()?;
+    let raw = exe.to_string_lossy();
+    let stripped = raw.strip_prefix(r"\\?\").unwrap_or(&raw);
+    let normalized = if cfg!(windows) {
+        stripped.replace('\\', "/")
+    } else {
+        stripped.to_owned()
+    };
+    if normalized.is_empty()
+        || normalized.chars().any(|c| {
+            c.is_control()
+                || matches!(
+                    c,
+                    '"' | '\'' | '$' | '`' | ';' | '&' | '|' | '<' | '>' | '*' | '?' | '(' | ')'
+                )
+        })
+    {
+        return None;
+    }
+    if normalized.chars().any(char::is_whitespace) {
+        if powershell {
+            Some(format!("& \"{normalized}\""))
+        } else {
+            Some(format!("\"{normalized}\""))
+        }
+    } else {
+        Some(normalized)
+    }
+}
+
 /// Answers one hook event from `agent` on stdin. Prints JSON only when it rewrites a command.
-pub fn handle(agent: Agent) -> Result<()> {
+pub fn handle(agent: Agent, self_exe: bool) -> Result<()> {
     let stdin = std::io::stdin();
     // A host sends the event through a pipe. At a terminal a person typed the handler's
     // name, and no event will come.
     if stdin.is_terminal() {
         return Err(typed(agent));
+    }
+    if hook_disabled() {
+        return Ok(());
     }
     let mut bytes = Vec::new();
     let rewritten = stdin
@@ -567,7 +642,7 @@ pub fn handle(agent: Agent) -> Result<()> {
         .ok()
         .filter(|read| (*read as u64) <= MAX_INPUT)
         .and_then(|_| serde_json::from_slice(&bytes).ok())
-        .and_then(|event| reply(agent, event));
+        .and_then(|event| reply(agent, event, self_exe));
     if let Some(response) = rewritten {
         println!("{response}");
     }
@@ -583,14 +658,16 @@ fn typed(agent: Agent) -> crate::Error {
     ))
 }
 
-fn reply(agent: Agent, event: Value) -> Option<Value> {
+fn reply(agent: Agent, event: Value, self_exe: bool) -> Option<Value> {
     let cwd = checked_cwd(&event)?;
     match agent {
         Agent::Opencode => {
             if event["tool"] != "bash" {
                 return None;
             }
-            Some(json!({"command": rewrite(event["command"].as_str()?, cwd, false, None)?}))
+            Some(
+                json!({"command": rewrite(event["command"].as_str()?, cwd, false, None, self_exe)?}),
+            )
         }
         Agent::Gemini => {
             if event["hook_event_name"] != "BeforeTool" || event["tool_name"] != "run_shell_command"
@@ -598,7 +675,7 @@ fn reply(agent: Agent, event: Value) -> Option<Value> {
                 return None;
             }
             let mut input = event["tool_input"].as_object()?.clone();
-            let command = rewrite(input.get("command")?.as_str()?, cwd, false, None)?;
+            let command = rewrite(input.get("command")?.as_str()?, cwd, false, None, self_exe)?;
             input.insert("command".into(), command.into());
             Some(json!({"hookSpecificOutput":{"hookEventName":"BeforeTool","tool_input":input}}))
         }
@@ -620,7 +697,13 @@ fn reply(agent: Agent, event: Value) -> Option<Value> {
             let timeout = matches!(agent, Agent::Claude)
                 .then(|| input.get("timeout").and_then(Value::as_u64))
                 .flatten();
-            let command = rewrite(input.get("command")?.as_str()?, cwd, powershell, timeout)?;
+            let command = rewrite(
+                input.get("command")?.as_str()?,
+                cwd,
+                powershell,
+                timeout,
+                self_exe,
+            )?;
             input.insert("command".into(), command.into());
             // Leave approval to the host. The full input object preserves fields like timeout.
             Some(json!({"hookSpecificOutput":{"hookEventName":"PreToolUse","updatedInput":input}}))
@@ -970,8 +1053,10 @@ fn rewrite_grep(parsed: &[Word<'_>], cwd: &Path, max: Option<usize>) -> Option<S
         if !positional && word == "--" {
             positional = true;
         } else if !positional && word.starts_with('-') {
-            // Avoid GNU-vs-BSD ambiguity by refusing flags after the pattern.
-            if pattern.is_some() {
+            let is_include = word == "--include" || word.starts_with("--include=");
+            // Avoid GNU-vs-BSD ambiguity by refusing other flags after the pattern, while still
+            // supporting the common GNU `grep -rn pat --include='*.ts' .` ordering.
+            if pattern.is_some() && !is_include {
                 return None;
             }
             if word.starts_with("--") {
@@ -1675,27 +1760,47 @@ fn resolve_cd_dir(cwd: &Path, dir: &str, powershell: bool) -> Option<PathBuf> {
     Some(canon_target)
 }
 
-fn rewrite(command: &str, cwd: &Path, powershell: bool, timeout: Option<u64>) -> Option<String> {
+fn rewrite(
+    command: &str,
+    cwd: &Path,
+    powershell: bool,
+    timeout: Option<u64>,
+    self_exe: bool,
+) -> Option<String> {
+    let bin = resolve_rewrite_bin(self_exe, powershell)?;
+    let apply_bin = |rewritten: String| -> String {
+        if bin == "bykit" {
+            rewritten
+        } else if let Some(rest) = rewritten.strip_prefix("bykit ") {
+            format!("{bin} {rest}")
+        } else {
+            rewritten
+        }
+    };
     if let Some((dir_literal, dir_original, rest)) = parse_cd_prefix(command, powershell) {
         let target_cwd = resolve_cd_dir(cwd, dir_literal, powershell)?;
-        let rewritten = rewrite_single(rest, &target_cwd, powershell, timeout)?;
+        let rewritten = apply_bin(rewrite_single(
+            rest,
+            &target_cwd,
+            powershell,
+            timeout,
+            true,
+        )?);
         return Some(format!("cd {dir_original} && {rewritten}"));
     }
-    rewrite_single(command, cwd, powershell, timeout)
+    Some(apply_bin(rewrite_single(
+        command, cwd, powershell, timeout, false,
+    )?))
 }
 
 fn format_test_run(command: &str, timeout: Option<u64>, explicit_timeout: Option<u64>) -> String {
     // Claude's timeout is milliseconds. Its outer deadline stays in the
-    // input, but bykit must not impose a shorter 300-second default.
+    // input, but bykit must not impose a shorter 300-second default. An explicit
+    // `timeout N` prefix from the command always wins so it is never lengthened.
     let claude_secs = timeout
         .filter(|&ms| ms > 300_000)
         .map(|ms| ms.div_ceil(1000));
-    let effective = match (explicit_timeout, claude_secs) {
-        (Some(explicit), Some(claude)) => Some(explicit.max(claude)),
-        (Some(explicit), None) => Some(explicit),
-        (None, Some(claude)) => Some(claude),
-        (None, None) => None,
-    };
+    let effective = explicit_timeout.or(claude_secs);
     match effective {
         Some(seconds) => format!("bykit run --timeout {seconds} -- {}", command.trim()),
         None => format!("bykit run -- {}", command.trim()),
@@ -1819,6 +1924,7 @@ fn rewrite_piped(
     cwd: &Path,
     powershell: bool,
     timeout: Option<u64>,
+    from_cd: bool,
 ) -> Option<String> {
     let (raw_left, raw_right) = split_single_pipe(command)?;
 
@@ -1869,7 +1975,7 @@ fn rewrite_piped(
                 .first()
                 .is_some_and(|(value, original)| value != original)
             {
-                if let Some(rewritten) = rewrite_git_show(&parsed, Some(lines)) {
+                if let Some(rewritten) = rewrite_git_show(&parsed, cwd, from_cd, Some(lines)) {
                     return Some(rewritten);
                 }
             }
@@ -2074,45 +2180,22 @@ fn rewrite_git_diff(parsed: &[Word<'_>], cwd: &Path) -> Option<String> {
     Some(args.join(" "))
 }
 
-/// Rewrites read-only `git status` with optional `-s`/`--short`/`-b`/`--branch`/`-sb`/`-bs`
-/// into `bykit diff --status`.
-fn rewrite_git_status(parsed: &[Word<'_>]) -> Option<String> {
-    if parsed.len() < 2 || parsed[0].0 != "git" || parsed[1].0 != "status" {
-        return None;
-    }
-    let mut short = false;
-    let mut branch = false;
-    for &(word, _) in &parsed[2..] {
-        match word {
-            "-s" | "--short" => {
-                if short {
-                    return None;
-                }
-                short = true;
-            }
-            "-b" | "--branch" => {
-                if branch {
-                    return None;
-                }
-                branch = true;
-            }
-            "-sb" | "-bs" => {
-                if short || branch {
-                    return None;
-                }
-                short = true;
-                branch = true;
-            }
-            _ => return None,
-        }
-    }
-    Some("bykit diff --status".into())
-}
-
 /// Rewrites read-only `git show REV:PATH` (optionally with a line range from `| sed` / `| head`)
-/// into `bykit read --all --rev <rev> [--lines A:B] -- <path>`.
-fn rewrite_git_show(parsed: &[Word<'_>], lines: Option<(usize, usize)>) -> Option<String> {
-    if parsed.len() != 3 || parsed[0].0 != "git" || parsed[1].0 != "show" {
+/// into `bykit read --all --rev <rev> [--lines A:B] -- <path>` only when `cwd` is the git repo
+/// top-level (since git resolves `REV:PATH` relative to the repo root, whereas `bykit read --rev`
+/// resolves relative to `cwd`) and `PATH` is not a directory/tree.
+fn rewrite_git_show(
+    parsed: &[Word<'_>],
+    cwd: &Path,
+    from_cd: bool,
+    lines: Option<(usize, usize)>,
+) -> Option<String> {
+    if from_cd
+        || !cwd.join(".git").exists()
+        || parsed.len() != 3
+        || parsed[0].0 != "git"
+        || parsed[1].0 != "show"
+    {
         return None;
     }
     let (spec_literal, spec_original) = parsed[2];
@@ -2130,6 +2213,7 @@ fn rewrite_git_show(parsed: &[Word<'_>], lines: Option<(usize, usize)>) -> Optio
         || path.starts_with(['/', '\\', '~'])
         || path.ends_with(['/', '\\'])
         || path == "."
+        || cwd.join(path).is_dir()
     {
         return None;
     }
@@ -2165,8 +2249,9 @@ fn rewrite_single(
     cwd: &Path,
     powershell: bool,
     timeout: Option<u64>,
+    from_cd: bool,
 ) -> Option<String> {
-    if let Some(rewritten) = rewrite_piped(command, cwd, powershell, timeout) {
+    if let Some(rewritten) = rewrite_piped(command, cwd, powershell, timeout, from_cd) {
         return Some(rewritten);
     }
     if powershell {
@@ -2204,8 +2289,7 @@ fn rewrite_single(
         ["rg", ..] => rewrite_rg(&parsed, None),
         ["grep", ..] => rewrite_grep(&parsed, cwd, None),
         ["git", "diff", ..] => rewrite_git_diff(&parsed, cwd),
-        ["git", "status", ..] => rewrite_git_status(&parsed),
-        ["git", "show", ..] => rewrite_git_show(&parsed, None),
+        ["git", "show", ..] => rewrite_git_show(&parsed, cwd, from_cd, None),
         ["cat", path] if file(path) => Some(format!("bykit read -- {}", parsed[1].1)),
         ["head", "-n", count, _] => range(3, 1, positive(count)?),
         ["sed", "-n", address, _] => {

@@ -1043,6 +1043,19 @@ fn global_custom_binary_configures_all_agents_and_uninstalls_cleanly() {
     let custom_raw = r"C:\Users\Alice Smith\.bycoda-host\bin\bykit.exe";
     let custom_norm = "C:/Users/Alice Smith/.bycoda-host/bin/bykit.exe";
 
+    // Seed a foreign compound command ending in `bykit hook claude` that uninstall must NOT remove.
+    env.write_home(
+        ".claude/settings.json",
+        &serde_json::to_string_pretty(&json!({
+            "hooks": {
+                "PreToolUse": [
+                    {"matcher": "Bash", "hooks": [{"type": "command", "command": "echo ok; /x/bykit hook claude"}]}
+                ]
+            }
+        }))
+        .unwrap(),
+    );
+
     let first = env.setup(&["--global", "--all", "--binary", custom_raw]);
     assert!(first.contains("~/.claude.json"), "{first}");
 
@@ -1052,12 +1065,12 @@ fn global_custom_binary_configures_all_agents_and_uninstalls_cleanly() {
         std_mcp
     );
     assert_eq!(
-        env.json_home(".claude/settings.json")["hooks"]["PreToolUse"][0]["hooks"][0]["command"],
-        format!("\"{custom_norm}\" hook claude")
+        env.json_home(".claude/settings.json")["hooks"]["PreToolUse"][1]["hooks"][0]["command"],
+        format!("\"{custom_norm}\" hook claude --self")
     );
     assert_eq!(
         env.json_home(".codex/hooks.json")["hooks"]["PreToolUse"][0]["hooks"][0]["command"],
-        format!("\"{custom_norm}\" hook codex")
+        format!("\"{custom_norm}\" hook codex --self")
     );
     let codex_toml = env.read_home(".codex/config.toml");
     assert!(
@@ -1070,7 +1083,9 @@ fn global_custom_binary_configures_all_agents_and_uninstalls_cleanly() {
     );
     let opencode_plugin = env.read_home(".config/opencode/plugins/bykit.js");
     assert!(
-        opencode_plugin.contains(&format!("spawnSync(\"{custom_norm}\",")),
+        opencode_plugin.contains(&format!(
+            "spawnSync(\"{custom_norm}\", [\"hook\", \"opencode\", \"--self\"],"
+        )),
         "{opencode_plugin}"
     );
 
@@ -1081,14 +1096,38 @@ fn global_custom_binary_configures_all_agents_and_uninstalls_cleanly() {
         "{second}"
     );
 
-    // Uninstall works cleanly even without passing --binary.
+    // Changing --binary updates existing standard bykit MCP and hook entries in place.
+    let updated_bin = "C:/Users/Alice Smith/.bycoda-prod/bin/bykit.exe";
+    let moved = env.setup(&["--global", "--all", "--binary", updated_bin]);
+    assert!(moved.contains("~/.claude.json"), "{moved}");
+    assert_eq!(
+        env.json_home(".claude.json")["mcpServers"]["bykit"],
+        json!({"command": updated_bin, "args": ["mcp"]})
+    );
+    assert_eq!(
+        env.json_home(".claude/settings.json")["hooks"]["PreToolUse"][1]["hooks"][0]["command"],
+        format!("\"{updated_bin}\" hook claude --self")
+    );
+    assert!(env
+        .read_home(".codex/config.toml")
+        .contains(&format!("command = \"{updated_bin}\"")));
+
+    // Uninstall removes only Bykit entries and preserves the unrelated compound hook.
     let uninstall = env.setup(&["--global", "--uninstall", "--all"]);
     assert!(!uninstall.contains("Already configured"), "{uninstall}");
     assert!(env.json_home(".claude.json").get("mcpServers").is_none());
-    assert!(env
-        .json_home(".claude/settings.json")
-        .get("hooks")
-        .is_none());
+    let claude_hooks_after = env.json_home(".claude/settings.json");
+    assert_eq!(
+        claude_hooks_after["hooks"]["PreToolUse"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    assert_eq!(
+        claude_hooks_after["hooks"]["PreToolUse"][0]["hooks"][0]["command"],
+        "echo ok; /x/bykit hook claude"
+    );
     assert!(env.json_home(".codex/hooks.json").get("hooks").is_none());
     assert!(!env.read_home(".codex/config.toml").contains("bykit"));
     assert!(!env.exists_home(".config/opencode/plugins/bykit.js"));
@@ -1100,4 +1139,23 @@ fn global_custom_binary_configures_all_agents_and_uninstalls_cleanly() {
         .output()
         .unwrap();
     assert_eq!(bad.status.code(), Some(2), "{bad:?}");
+}
+
+#[test]
+fn global_auto_detect_skips_one_malformed_agent_and_configures_others() {
+    let env = GlobalEnv::new();
+    env.write_home(".claude.json", r#"{"numStartups": 1}"#);
+    // Malformed JSONC comment in OpenCode config must not block Claude setup in auto-detect mode.
+    env.write_home(
+        ".config/opencode/opencode.json",
+        "{\n  // comment\n  \"theme\": \"dark\"\n}\n",
+    );
+
+    let out = env.setup(&["--global"]);
+    assert!(out.contains("~/.claude.json"), "{out}");
+    assert!(out.contains("note: skipped opencode:"), "{out}");
+    assert_eq!(
+        env.json_home(".claude.json")["mcpServers"]["bykit"],
+        json!({"command": "bykit", "args": ["mcp"]})
+    );
 }
