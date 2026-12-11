@@ -1,16 +1,21 @@
 # bykit token benchmark
 
-For the Bykit 0.3.5 speed, token and coverage matrix, see the [benchmark tables](../docs/benchmark-tables.md) and [methodology](../docs/benchmarks.md).
+See the [versioned results](results/README.md), [cross-platform benchmark tables](../docs/benchmark-tables.md) and [methodology](../docs/benchmarks.md).
 
 ```
 python bench/run.py                       # fixtures only, prints markdown tables
 python bench/run.py --bykit target/release/bykit.exe
+python bench/perf_suite.py --bykit target/release/bykit.exe --fixtures-only --json target/perf.json
 python bench/run.py --corpus DIR --corpus-repo GIT_DIR   # optional real edits, read from outside the repo
 python bench/usage.py --roots DIR [DIR ...] [--since YYYY-MM-DD]   # bykit vs inline python/node per ISO week
 python bench/gen_fixtures.py              # regenerate bench/fixtures (synthetic only)
 ```
 
 - Tokens: tiktoken `o200k_base` if installed, else chars/4 (labelled in the output).
+- For shareable CLI and MCP checks, `perf_suite.py --fixtures-only` skips personal session history
+  and telemetry. It counts response tokens only. The MCP handshake includes the compact JSON
+  results of both `initialize` and `tools/list`. Older reports counted only the tool list.
+  Compare totals within one suite. The separate `compare.py` reports include command tokens.
 - Edit arms: python heredoc, `bykit edit` plan, native Edit calls (simulated, exact-match; the real tool
   may normalise line endings), raw patch (`arms_patch.py`: per change the cheaper of minimal whole-line hunks and an `@@ old`/`@@ new`/`@@ end` fragment, run through `bykit edit`).
   Results are compared byte-for-byte with a reference result; CRLF/LF-only differences are the

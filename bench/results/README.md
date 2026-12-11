@@ -1,5 +1,23 @@
 # Benchmark results
 
+## Bykit 0.4.20 Windows preview
+
+Measured 12 December 2026 on a shared Windows 11 x64 host. This local release build
+predates the optional batch-only mode and the latest doctor and stats changes.
+The binary SHA-256 was `7c095fde5288830c9b5c2ae2cfac94940865331ae9b3b422a974f25c13157db4`.
+Concurrent work can affect timings. These runs leave the published three-platform
+matrix intact.
+
+- [CLI and MCP performance checks](perf-0.4.20-windows.json) passed 34/34 synthetic
+  fixtures with `perf_suite.py --fixtures-only`. The tool server used its default
+  eight tools. A warm server handled 12 mixed requests or 32 reads (20 distinct
+  files) in one call. Each batch had one warmup and eight measured calls. Each CLI
+  comparison had three timed groups of sequential launches. Times exclude server
+  startup. Tokens count output only, using tiktoken o200k_base.
+- The 2,200-test fixture retained all three failure IDs. The wrapper returned 176
+  tokens versus 44,163 raw tokens and took 51.84 ms versus 36.28 ms. Fixture
+  checks test specific facts, not full equivalence of compressed output.
+
 ## bykit 0.4.3
 
 Measured on 6 December 2026: Windows and macOS with release builds of commit `79a1540`, Linux in Docker

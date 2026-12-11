@@ -45,7 +45,11 @@ bykit page --session app --click-ref '@e1' --evidence review.png
 | Inspect a browser or capture UI evidence | `page` reads text, accessibility, console and network output. `shot` captures sizes and themes and compares PNGs. | [agent-browser](https://agent-browser.dev/) for browser automation with agent-friendly refs, [Playwright CLI](https://playwright.dev/agent-cli/installation) for browser sessions and debugging workflows. |
 | See what changed in Git | `diff` gives a compact overview and a file-scoped patch. | [Git](https://git-scm.com/docs/git-diff) for the full diff and revision options. |
 
-### Measured examples
+### Bykit 0.4.20 preview on Windows
+
+All 34 [CLI and MCP fixture checks](bench/results/perf-0.4.20-windows.json) passed on a shared Windows 11 x64 machine. A warm MCP server handled 12 mixed queries in **27.10 ms** versus **325.26 ms** for 12 separate CLI processes. The batch used 1,800 response tokens, 10.2% more than the CLI's 1,633. With 32 reads, batching used 5,254 tokens versus 5,478. These medians exclude MCP startup. [Build, method and coverage](bench/results/README.md)
+
+### Cross-platform matrix examples (0.4.3)
 
 Each row compares the same workload on Windows 11 x64. Tokens include the command and captured output. Time is median wall-clock time. All rows below passed the fixture's result checks on both sides.
 
@@ -93,6 +97,24 @@ brew install bahadryalcn/bykit/bykit
 The scripts download the release archive for your system, check it against `SHA256SUMS`, replace any `bykit` already on your `PATH` (or install to `~/.local/bin` / `%LOCALAPPDATA%\Programs\bykit`), and run `bykit setup --global` for coding agents already detected on your machine. Set `BYKIT_NO_SETUP=1` to install the binary only, `BYKIT_VERSION` for another version, or `BYKIT_INSTALL_DIR` for another folder. Run the command again to update. Browser commands use installed Chrome, Edge, or Chromium.
 
 ## Agent setup (global or project-only)
+
+Run `bykit doctor` in the project to check each agent's MCP configuration and hooks.
+Use `bykit stats --since 7d` or `bykit stats --ui` for hook outcomes and measured
+output savings by agent. A pass-through can be intentional. Set `BYKIT_STATS=off`
+to disable local recording.
+
+The Cursor plugin provides the MCP server and skill. Both Cursor and Claude Code
+require the `bykit` executable on PATH.
+
+With Bykit installed on your PATH, Claude Code can also load the skill, MCP server and hooks from this checkout using `claude --plugin-dir .`. Choose one setup method to avoid duplicate hooks. For a checkout published to GitHub with the marketplace manifest, use:
+
+```text
+/plugin install bykit --marketplace bahadryalcn/bykit
+```
+
+For MCPB releases, download the `.mcpb` asset and check its SHA-256 against `SHA256SUMS` before opening it in a compatible client. It includes native binaries for Windows x64 and macOS and Linux on x64 and ARM64. The release workflow verifies the published bundle against `server.json` before submitting the metadata to the MCP Registry.
+
+By default `bykit mcp` exposes eight read-only tools. Use `bykit mcp --batch-only` to expose only `bykit_batch` with all seven request types. In 0.4.20 the compact JSON results of `initialize` and `tools/list` together measured 1,450 tokens by default and 539 in batch-only mode (tiktoken o200k_base). Host formatting and deferred loading affect actual prompt cost. Reproduce with `python bench/mcp_startup.py bykit`.
 
 `bykit setup` configures MCP server registration, Bash hooks, and a short marked instruction block (`<!-- bykit:start --> ... <!-- bykit:end -->`) so agents actually discover and call `bykit_batch`, `bykit_json`, `bykit_sql`, `bykit_diff`, and `bykit run` automatically. Pre-existing files are backed up to Bykit's local state directory before any change, and every created or updated path is printed.
 

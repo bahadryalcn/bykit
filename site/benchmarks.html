@@ -64,7 +64,7 @@
       <section class="bench-intro content-width" aria-labelledby="bench-title">
         <div>
           <h1 id="bench-title">Compare tools</h1>
-          <p>Compare token usage, speed and accuracy on the same task.</p>
+          <p>Compare token usage, speed and accuracy on the same task. <a href="#preview-0420">See the 0.4.20 Windows preview</a>.</p>
         </div>
         <aside class="bench-run" aria-label="Benchmark dataset">
           <dl id="run-metadata" hidden>
@@ -227,7 +227,7 @@
       <section class="bench-section content-width" id="matrix" aria-labelledby="matrix-title">
         <header class="bench-heading">
           <div>
-            <h2 id="matrix-title">All results</h2>
+            <h2 id="matrix-title">Cross-platform results · 0.4.3</h2>
             <p>Charts and tables for every measured row. Filter by platform, tool, workload, scale or status.</p>
           </div>
           <div class="bench-links">
@@ -394,6 +394,30 @@
           </nav>
           <p class="comparison-note" id="matrix-note">Total tokens count the command and its captured output with <code>o200k_base</code>. Median and p90 are wall-clock times. CPU time is the mean user + kernel time of every process the call started, read from a Windows job object or from <code>wait4</code> on macOS and Linux. Peak memory is the median peak of the largest of those processes: private commit on Windows and resident set on macOS and Linux, so compare it within one platform. Background browser daemons count too: through the Windows job, and on macOS and Linux by sampling every process the call started, including ones that left its process tree. Coverage checks the expected result, such as retained failures, byte-identical edits or valid PNGs. Reported rows have no check, and a dash means no measurement.</p>
         </div>
+      </section>
+
+      <section class="bench-section content-width" id="preview-0420" aria-labelledby="preview-0420-title">
+        <header class="bench-heading">
+          <div>
+            <h2 id="preview-0420-title">0.4.20 Windows preview</h2>
+            <p>All 34 fixture checks passed on a shared Windows 11 x64 machine. Timings are medians. Token counts cover responses only, using o200k_base.</p>
+          </div>
+          <div class="bench-links">
+            <a href="https://github.com/bahadryalcn/bykit/blob/main/bench/results/perf-0.4.20-windows.json">CLI and MCP data ↗</a>
+          </div>
+        </header>
+        <div class="bench-scroll" tabindex="0" role="region" aria-label="Warm MCP and CLI timings">
+          <table class="bench-table">
+            <caption>Warm MCP server compared with separate Bykit CLI processes</caption>
+            <thead><tr><th scope="col">Task</th><th scope="col">MCP time</th><th scope="col">CLI time</th><th scope="col">MCP tokens</th><th scope="col">CLI tokens</th></tr></thead>
+            <tbody>
+              <tr><th scope="row">Read 81 cached lines</th><td>0.65 ms</td><td>16.08 ms</td><td>854</td><td>873</td></tr>
+              <tr><th scope="row">12 mixed queries</th><td>27.10 ms</td><td>325.26 ms</td><td>1,800</td><td>1,633</td></tr>
+              <tr><th scope="row">32 reads across 20 files</th><td>3.58 ms</td><td>712.64 ms</td><td>5,254</td><td>5,478</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <p>The mixed batch finished 12 times faster and used 10.2% more output tokens. Starting the eight-tool MCP server, listing tools and closing it took 10.70 ms separately.</p>
       </section>
 
       <section class="bench-section content-width" id="agent-adoption" aria-labelledby="adoption-title">

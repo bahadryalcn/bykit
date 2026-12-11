@@ -331,7 +331,9 @@ def bench_cli(
         for i in range(1 + base_runs):
             if before_each:
                 before_each()
-            _, bout, berr, bms = run_cmd(baseline_cmd, cwd, env)
+            base_code, bout, berr, bms = run_cmd(baseline_cmd, cwd, env)
+            if base_code not in allow_exit:
+                raise RuntimeError(f"{name}: {baseline_label} exited {base_code}")
             if i >= 1:
                 base_times.append(bms)
                 base_out = bout if bout else berr
@@ -420,7 +422,8 @@ def bench_mcp_suite(bykit: str, ws: Path, env: dict[str, str], runs: int) -> lis
         tools = r2.get("result", {}).get("tools", [])
         if not instr or "bykit_batch" not in instr or len(tools) != 8:
             init_ok = False
-        init_out = json.dumps(r2["result"])
+        # Include both response payloads in the token cost, as the timing does.
+        init_out = json.dumps([r1["result"], r2["result"]], separators=(",", ":"))
 
     results.append(
         {
@@ -468,7 +471,11 @@ def bench_mcp_suite(bykit: str, ws: Path, env: dict[str, str], runs: int) -> lis
     # Baseline: 20 sequential CLI reads
     cli_single_times: list[float] = []
     for _ in range(20):
-        _, _, _, ms = run_cmd([bykit, "read", "src/big_engine.ts", "--lines", "100:180"], ws, env)
+        code, cli_text, _, ms = run_cmd([bykit, "read", "src/big_engine.ts", "--lines", "100:180"], ws, env)
+        # The CLI adds a navigation footer. Compare all requested source lines,
+        # keeping the full responses (including footers) for token accounting.
+        lines = cli_text.splitlines()[:81]
+        warm_ok &= code == 0 and len(lines) == 81 and lines == warm_text.splitlines()[:81]
         cli_single_times.append(ms)
 
     results.append(
@@ -485,9 +492,9 @@ def bench_mcp_suite(bykit: str, ws: Path, env: dict[str, str], runs: int) -> lis
             "outTokens": count_tokens(warm_text),
             "baselineLabel": "CLI bykit read spawn",
             "baselineP50Ms": round(pct(cli_single_times, 50), 2),
-            "baselineChars": len(warm_text),
-            "baselineTokens": count_tokens(warm_text),
-            "tokenSavedPct": 0.0,
+            "baselineChars": len(cli_text),
+            "baselineTokens": count_tokens(cli_text),
+            "tokenSavedPct": round((1 - count_tokens(warm_text) / max(1, count_tokens(cli_text))) * 100, 1),
             "speedup": round(pct(cli_single_times, 50) / max(0.01, pct(warm_times, 50)), 2),
         }
     )
@@ -549,7 +556,8 @@ def bench_mcp_suite(bykit: str, ws: Path, env: dict[str, str], runs: int) -> lis
         t0 = time.perf_counter()
         parts = []
         for c in seq_cli_cmds:
-            _, out, _, _ = run_cmd(c, ws, env)
+            code, out, _, _ = run_cmd(c, ws, env)
+            batch_ok &= code == 0 and bool(out.strip())
             parts.append(out)
         seq_totals.append((time.perf_counter() - t0) * 1000.0)
         seq_out_combined = "\n".join(parts)
@@ -597,11 +605,16 @@ def bench_mcp_suite(bykit: str, ws: Path, env: dict[str, str], runs: int) -> lis
     p.wait(timeout=10)
 
     cli32_totals: list[float] = []
-    for _ in range(2):
+    for _ in range(3):
         t0 = time.perf_counter()
+        parts = []
         for req in batch32:
-            run_cmd([bykit, "read", req["path"], "--lines", "1:15"], ws, env)
+            code, out, _, _ = run_cmd([bykit, "read", req["path"], "--lines", "1:15"], ws, env)
+            lines = out.splitlines()[:15]
+            b32_ok &= code == 0 and len(lines) == 15 and "\n".join(lines) in b32_text
+            parts.append(out)
         cli32_totals.append((time.perf_counter() - t0) * 1000.0)
+    cli32_text = "\n".join(parts)
 
     results.append(
         {
@@ -617,9 +630,9 @@ def bench_mcp_suite(bykit: str, ws: Path, env: dict[str, str], runs: int) -> lis
             "outTokens": count_tokens(b32_text),
             "baselineLabel": "32 sequential CLI spawns",
             "baselineP50Ms": round(pct(cli32_totals, 50), 2),
-            "baselineChars": len(b32_text),
-            "baselineTokens": count_tokens(b32_text),
-            "tokenSavedPct": 0.0,
+            "baselineChars": len(cli32_text),
+            "baselineTokens": count_tokens(cli32_text),
+            "tokenSavedPct": round((1 - count_tokens(b32_text) / max(1, count_tokens(cli32_text))) * 100, 1),
             "speedup": round(pct(cli32_totals, 50) / max(0.01, pct(b32_times, 50)), 2),
         }
     )
@@ -925,6 +938,8 @@ def main() -> int:
         "--stats",
         default=os.path.join(os.environ.get("LOCALAPPDATA", ""), "bykit", "stats.jsonl"),
     )
+    ap.add_argument("--fixtures-only", action="store_true",
+                    help="Skip local telemetry and personal session history for shareable reports")
     ap.add_argument("--compare", help="Optional baseline perf JSON (e.g. perf-0.4.12-windows.json) for delta comparison")
     ap.add_argument("--json", dest="json_out", help="Write full results JSON here")
     args = ap.parse_args()
@@ -1384,7 +1399,7 @@ def main() -> int:
                 1,
                 allow_exit=(1,),
                 check_fn=lambda o, e, c: (
-                    "case_0712" in (o + e) and "case_2103" in (o + e) and "log:" in (o + e)
+                    all(case in (o + e) for case in ("case_0712", "case_1455", "case_2103", "log:"))
                 ),
                 baseline_cmd=[sys.executable, "fake_test_runner.py"],
                 baseline_label="raw test output",
@@ -1405,7 +1420,7 @@ def main() -> int:
                 stdin_text=noisy_raw,
                 baseline_text=noisy_raw,
                 baseline_label="raw 150 KB log",
-                check_fn=lambda o, e, c: "case_0712" in o and "case_2103" in o,
+                check_fn=lambda o, e, c: all(case in o for case in ("case_0712", "case_1455", "case_2103")),
             )
         )
 
@@ -1414,8 +1429,8 @@ def main() -> int:
             (json.dumps({"hook_event_name": "PreToolUse", "cwd": str(ws), "tool_name": "Bash", "tool_input": {"command": "cargo test 2>&1 | tail -n 50"}}), True),
             (json.dumps({"hook_event_name": "PreToolUse", "cwd": str(ws), "tool_name": "Bash", "tool_input": {"command": "timeout 120 cargo clippy --all-targets -- -D warnings 2>&1 | tail -n 30"}}), True),
             (json.dumps({"hook_event_name": "PreToolUse", "cwd": str(ws), "tool_name": "Bash", "tool_input": {"command": "grep -rn target_token_alpha --include='*.ts' src/ | head -15"}}), True),
-            (json.dumps({"hook_event_name": "PreToolUse", "cwd": str(ws), "tool_name": "Bash", "tool_input": {"command": "sed -n 1,25p src/big_engine.ts; echo ----; sed -n 100,130p src/big_engine.ts"}}), True),
-            (json.dumps({"hook_event_name": "PreToolUse", "cwd": str(ws), "tool_name": "Bash", "tool_input": {"command": "grep -rn target_token_alpha src; grep -rn target_token_beta src"}}), True),
+            (json.dumps({"hook_event_name": "PreToolUse", "cwd": str(ws), "tool_name": "Bash", "tool_input": {"command": "sed -n 1,25p src/big_engine.ts; echo ----; sed -n 100,130p src/big_engine.ts"}}), False),
+            (json.dumps({"hook_event_name": "PreToolUse", "cwd": str(ws), "tool_name": "Bash", "tool_input": {"command": "grep -rn target_token_alpha src; grep -rn target_token_beta src"}}), False),
             (json.dumps({"hook_event_name": "PreToolUse", "cwd": str(ws), "tool_name": "Bash", "tool_input": {"command": "git show HEAD:src/big_engine.ts | sed -n 1,20p"}}), True),
             (json.dumps({"hook_event_name": "PreToolUse", "cwd": str(ws), "tool_name": "Bash", "tool_input": {"command": "git diff --staged -- src/big_engine.ts"}}), True),
             (json.dumps({"hook_event_name": "PreToolUse", "cwd": str(ws), "tool_name": "Bash", "tool_input": {"command": "git status -s"}}), False),
@@ -1435,7 +1450,7 @@ def main() -> int:
                     hook_ok = False
                 if loop >= warm:
                     hook_times.append(ms)
-                    if idx == 3:
+                    if idx == 0:
                         hook_sample = out
 
         benchmarks.append(
@@ -1464,13 +1479,13 @@ def main() -> int:
         off_path_env["PATH"] = ""
         dis_env = env.copy()
         dis_env["BYKIT_DISABLE_HOOK"] = "1"
-        sem_ev = json.dumps({"hook_event_name": "PreToolUse", "cwd": str(ws), "tool_name": "Bash", "tool_input": {"command": "cat src/big_engine.ts; echo ----; head -n 5 src/big_engine.ts"}})
+        read_ev = json.dumps({"hook_event_name": "PreToolUse", "cwd": str(ws), "tool_name": "Bash", "tool_input": {"command": "cat src/big_engine.ts"}})
         self_times: list[float] = []
         self_ok = True
         self_sample = ""
         for i in range(warm + runs):
-            c1, o1, _, m1 = run_cmd([bykit, "hook", "claude", "--self"], ws, off_path_env, stdin_text=sem_ev)
-            c2, o2, _, _ = run_cmd([bykit, "hook", "claude", "--self"], ws, dis_env, stdin_text=sem_ev)
+            c1, o1, _, m1 = run_cmd([bykit, "hook", "claude", "--self"], ws, off_path_env, stdin_text=read_ev)
+            c2, o2, _, _ = run_cmd([bykit, "hook", "claude", "--self"], ws, dis_env, stdin_text=read_ev)
             if c1 != 0 or c2 != 0 or o2.strip() != "" or "read -- src/big_engine.ts" not in o1:
                 self_ok = False
             else:
@@ -1522,7 +1537,7 @@ def main() -> int:
 
         benchmarks.append(
             {
-                "name": "setup --global --all --binary (8 agents + backup, 0.4.14+)",
+                "name": "setup --global --all --binary (isolated home, install twice + uninstall check)",
                 "category": "Run, Hook & OS",
                 "passed": setup_ok,
                 "runs": len(setup_times),
@@ -1569,9 +1584,9 @@ def main() -> int:
         finally:
             sock.close()
 
-        session_audit = audit_live_sessions(bykit, env, ws)
+        session_audit = None if args.fixtures_only else audit_live_sessions(bykit, env, ws)
 
-    telemetry = analyze_telemetry(Path(args.stats)) if args.stats else None
+    telemetry = analyze_telemetry(Path(args.stats)) if args.stats and not args.fixtures_only else None
 
     comparison = None
     if args.compare and Path(args.compare).is_file():
