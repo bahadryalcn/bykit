@@ -127,10 +127,11 @@
             if ($setupExit -eq 0) {
                 $setupText = ($setupOut | Out-String).Trim()
                 if ($setupText) {
-                    Write-Host "Configured detected coding agents globally:`n$setupText"
+                    Write-Host "Configured detected coding agents globally (MCP, hooks, and marked bykit instruction block):`n$setupText"
                 } else {
-                    Write-Host "Configured detected coding agents globally."
+                    Write-Host "Configured detected coding agents globally (MCP, hooks, and marked bykit instruction block)."
                 }
+                Write-Host "Tip: run 'bykit setup --global --uninstall' to undo, or 'bykit setup' inside a repo for project-only setup."
             } else {
                 $global:LASTEXITCODE = 0
                 $setupText = ($setupOut | Out-String).Trim()

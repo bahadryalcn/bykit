@@ -758,39 +758,54 @@ OpenCode plugin.
 file). Typed at a terminal it reads nothing, prints an error that names
 `bykit hook install --agent <agent>` and exits 2.
 
-### `bykit setup [--agent A]... [--all] [--dry-run] [--uninstall] [--print] [--no-hooks] [--no-mcp] [--no-skill]`
+### `bykit setup [--global] [--binary PATH] [--agent A]... [--all] [--dry-run] [--uninstall] [--print] [--no-hooks] [--no-mcp] [--no-instructions] [--no-skill]`
 
-Configure project-scope MCP servers, Bash hooks, and starter skill/init files in one atomic step.
+Configure MCP servers, Bash hooks, marked agent instructions (`<!-- bykit:start --> ... <!-- bykit:end -->`), and (in project scope) starter skill/init files in one atomic step.
 Target agents are selected with `--agent` (`claude`, `codex`, `gemini`, `cursor`, `opencode`,
-`grok`, `antigravity`, `windsurf`, `all`) or `--all` (which means every agent, not global `--all`).
-Without `--agent` or `--all`, `setup` detects project markers (`.claude/` or `CLAUDE.md`, `.codex/`,
-`.gemini/`, `.cursor/`, `.opencode/` or `opencode.json`, `.grok/`, `.antigravity/`) and exits 2
-with the valid choices if none are found.
+`grok`, `antigravity`, `windsurf`, `hermes`, `pi`, `omp`, `all`) or `--all` (which means every
+agent, not global `--all`).
 
-Project-scope MCP files written:
+- **Project-only mode (default, no `--global`):** runs inside a Git repository and never writes to
+  user-global home directories. Without `--agent` or `--all`, detects project markers (`.claude/` or
+  `CLAUDE.md`, `.codex/`, `.gemini/`, `.cursor/`, `.opencode/` or `opencode.json`, `.grok/`,
+  `.antigravity/` or `.agents/mcp_config.json`, `.hermes/`, `.pi/`, `.omp/`) and exits 2 with the
+  valid choices if none are found.
+- **User-global mode (`--global`):** works outside Git repositories and targets detected agents under
+  `$HOME` / `%USERPROFILE%`. In auto-detect mode (no explicit `--agent` or `--all`), a single
+  malformed agent config is skipped with a note so other detected agents still succeed. `--binary PATH`
+  overrides the executable written into MCP and hook entries (and passes `--self` to global hooks).
 
-| Agent | Project MCP file | Registration |
+MCP, hook, and marked instruction targets:
+
+| Agent | Project MCP / instructions | Global MCP / hook / instructions (`--global`) |
 |---|---|---|
-| Claude Code | `.mcp.json` | `mcpServers.bykit` (`command: "bykit", args: ["mcp"]`) |
-| Codex | `.codex/config.toml` | `[mcp_servers.bykit]` via format-preserving TOML edit |
-| Gemini CLI | `.gemini/settings.json` | `mcpServers.bykit` (planned together with Gemini hooks in one document) |
-| Cursor | `.cursor/mcp.json` | `mcpServers.bykit` |
-| OpenCode | `opencode.json` | `mcp.bykit` (`type: "local", command: ["bykit", "mcp"]`) |
+| Claude Code | `.mcp.json` · `CLAUDE.md` | `~/.claude.json` · `~/.claude/settings.json` · `~/.claude/CLAUDE.md` |
+| Codex | `.codex/config.toml` · `AGENTS.md` | `~/.codex/config.toml` · `~/.codex/hooks.json` · `~/.codex/AGENTS.md` |
+| Gemini CLI | `.gemini/settings.json` · `GEMINI.md` | `~/.gemini/settings.json` (MCP + hook) · `~/.gemini/GEMINI.md` |
+| OpenCode | `opencode.json` · `AGENTS.md` | `~/.config/opencode/opencode.json` · `~/.config/opencode/plugins/bykit.js` · `~/.config/opencode/AGENTS.md` |
+| Cursor | `.cursor/mcp.json` · `AGENTS.md` | `~/.cursor/mcp.json` |
+| Grok | `.grok/config.toml` · `AGENTS.md` | `~/.grok/config.toml` (TOML MCP + hook) · `~/.grok/AGENTS.md` |
+| Antigravity | `.agents/mcp_config.json` · `AGENTS.md` | `~/.gemini/config/mcp_config.json` (or legacy `~/.gemini/antigravity/mcp_config.json`) · `~/.antigravity/hooks.json` · `~/.gemini/GEMINI.md` |
+| Windsurf | `--print` only | `~/.codeium/windsurf/mcp_config.json` |
+| Hermes | `AGENTS.md` (`--print` for MCP) | `~/.hermes/config.yaml` (`mcp_servers.bykit`) |
+| Pi (`pi`) | `AGENTS.md` | `~/.pi/agent/AGENTS.md` |
+| Oh My Pi (`omp`) | `AGENTS.md` | `~/.omp/agent/AGENTS.md` |
 
-`setup` never writes to user-global home directories. For user-global agents (`windsurf`,
-`antigravity`, `grok`), normal install skips the MCP file with a note pointing to `--print`.
 `bykit setup --print --agent <A>` prints the ready-to-paste JSON/TOML MCP snippet without touching
 disk (unpaged and unwrapped).
 
-All target files (hooks unless `--no-hooks`, MCP unless `--no-mcp`, and `init --skill` files unless
-`--no-skill`) are validated and checked against `BYKIT_READ_ONLY` and `protected_paths` before any
-write occurs; one invalid JSON/TOML file or protected path aborts the entire operation with exit 2
-and leaves disk untouched. Before modifying pre-existing files (when not `--dry-run`), originals are
-backed up to a timestamped folder under Bykit's local state directory (`%LOCALAPPDATA%/bykit/backups/`
-or `~/.local/state/bykit/backups/`) and reported with a `backup:` line. `--dry-run` prints planned
-operations without writing or creating backups. `--uninstall` removes only Bykit's own MCP entries
-(pruning empty containers) and hooks while preserving foreign keys. `bykit doctor` reports project
-MCP configuration status under `mcp`.
+Unless `--no-instructions` is given, `setup` appends or updates a short marked block
+(`<!-- bykit:start --> ... <!-- bykit:end -->`) in each target agent's instruction file without
+modifying foreign content (skipping project `CLAUDE.md` when it starts with `@AGENTS.md` and
+`AGENTS.md` is also managed). `--uninstall` removes only Bykit's own MCP entries (pruning empty
+containers), hooks, and the marked instruction block (deleting the `.md` file only if it becomes
+empty). All target files (hooks unless `--no-hooks`, MCP unless `--no-mcp`, instructions unless
+`--no-instructions`, and project `bykit.json`/`SKILL.md` unless `--no-skill`) are validated and
+checked against `BYKIT_READ_ONLY` and `protected_paths` before any write occurs. Before modifying
+pre-existing files (when not `--dry-run`), originals are backed up to a timestamped folder under
+Bykit's local state directory (`%LOCALAPPDATA%/bykit/backups/` or `~/.local/state/bykit/backups/`)
+and reported with a `backup:` line. `--dry-run` prints planned operations without writing or creating
+backups. `bykit doctor` reports project MCP configuration status under `mcp`.
 
 ### `bykit stats [--since 7d] [--json] [--ui [--port PORT] [--no-open] [--for SECONDS]]`
 Reads the stats log (`%LOCALAPPDATA%/bykit/stats.jsonl` / `~/.local/state/bykit/`):

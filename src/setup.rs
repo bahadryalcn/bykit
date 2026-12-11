@@ -1,7 +1,7 @@
 //! One-step project-scope and user-global agent setup (`bykit setup`): MCP config, Bash hooks, and skills.
 use crate::{
     config::{plan_init_into, project_root},
-    data_toml, failed,
+    data_toml, data_yaml, failed,
     files::{commit, display, Document},
     hook, input, stats, Result,
 };
@@ -30,7 +30,7 @@ pub struct Args {
     /// Show planned file changes without writing anything
     #[arg(long)]
     pub dry_run: bool,
-    /// Remove Bykit's MCP entries and hooks while preserving foreign keys
+    /// Remove Bykit's MCP entries, hooks, and marked instruction block while preserving foreign content
     #[arg(long)]
     pub uninstall: bool,
     /// Print the MCP config snippet for one --agent without modifying files
@@ -42,7 +42,10 @@ pub struct Args {
     /// Skip installing or removing MCP server configuration
     #[arg(long)]
     pub no_mcp: bool,
-    /// Skip starter bykit.json, AGENTS.md/CLAUDE.md guidance, and SKILL.md
+    /// Skip installing or removing the marked Bykit instruction block in CLAUDE.md/AGENTS.md/GEMINI.md
+    #[arg(long)]
+    pub no_instructions: bool,
+    /// Skip starter bykit.json and SKILL.md (project-scope only)
     #[arg(long)]
     pub no_skill: bool,
 }
@@ -57,11 +60,14 @@ pub enum Agent {
     Grok,
     Antigravity,
     Windsurf,
+    Hermes,
+    Pi,
+    Omp,
     /// Every supported agent
     All,
 }
 
-const CONCRETE_AGENTS: [Agent; 8] = [
+const CONCRETE_AGENTS: [Agent; 11] = [
     Agent::Claude,
     Agent::Codex,
     Agent::Gemini,
@@ -70,6 +76,9 @@ const CONCRETE_AGENTS: [Agent; 8] = [
     Agent::Grok,
     Agent::Antigravity,
     Agent::Windsurf,
+    Agent::Hermes,
+    Agent::Pi,
+    Agent::Omp,
 ];
 
 #[derive(Clone, Copy)]
@@ -79,7 +88,9 @@ enum McpFormat {
     /// `mcp.bykit = {"type": "local", "command": ["bykit", "mcp"]}`
     OpencodeJson,
     /// `[mcp_servers.bykit]` with `command = "bykit"`, `args = ["mcp"]`
-    CodexToml,
+    TomlMcpServers,
+    /// `mcp_servers:\n  bykit:\n    command: bykit\n    args: [mcp]`
+    YamlMcpServers,
 }
 
 #[derive(Clone, Copy)]
@@ -95,6 +106,9 @@ enum GlobalHookKind {
         matcher: &'static str,
         agent: &'static str,
     },
+    TomlPreToolUse {
+        agent: &'static str,
+    },
     OpencodePlugin,
 }
 
@@ -105,6 +119,12 @@ struct GlobalHookTarget {
 }
 
 const OPENCODE_PLUGIN_MARKER: &str = "// bykit hook plugin";
+const INSTRUCTIONS_START: &str = "<!-- bykit:start -->";
+const INSTRUCTIONS_END: &str = "<!-- bykit:end -->";
+const INSTRUCTIONS_BODY: &str = "\
+When `bykit` MCP tools are available (load them via `ToolSearch` with `\"bykit\"` if deferred):
+- Prefer `bykit_batch` for multi-file searches/reads, `bykit_json` for JSON/YAML/TOML keys, `bykit_sql` for SQLite/CSV/JSONL queries, and `bykit_symbol`/`bykit_find`/`bykit_diff` over ad-hoc `python -c` or compound Bash chains.
+- For test/build commands, prefer `bykit run -- <cmd>` (do not pipe `bykit` output into `head`/`tail`/`grep`).";
 
 impl Agent {
     pub fn name(self) -> &'static str {
@@ -117,6 +137,9 @@ impl Agent {
             Self::Grok => "grok",
             Self::Antigravity => "antigravity",
             Self::Windsurf => "windsurf",
+            Self::Hermes => "hermes",
+            Self::Pi => "pi",
+            Self::Omp => "omp",
             Self::All => "all",
         }
     }
@@ -129,7 +152,7 @@ impl Agent {
             Self::Opencode => Some(hook::Agent::Opencode),
             Self::Grok => Some(hook::Agent::Grok),
             Self::Antigravity => Some(hook::Agent::Antigravity),
-            Self::Cursor | Self::Windsurf | Self::All => None,
+            Self::Cursor | Self::Windsurf | Self::Hermes | Self::Pi | Self::Omp | Self::All => None,
         }
     }
 
@@ -141,7 +164,7 @@ impl Agent {
             }),
             Self::Codex => Some(McpTarget {
                 path: ".codex/config.toml",
-                format: McpFormat::CodexToml,
+                format: McpFormat::TomlMcpServers,
             }),
             Self::Gemini => Some(McpTarget {
                 path: ".gemini/settings.json",
@@ -155,11 +178,19 @@ impl Agent {
                 path: "opencode.json",
                 format: McpFormat::OpencodeJson,
             }),
-            Self::Grok | Self::Antigravity | Self::Windsurf | Self::All => None,
+            Self::Grok => Some(McpTarget {
+                path: ".grok/config.toml",
+                format: McpFormat::TomlMcpServers,
+            }),
+            Self::Antigravity => Some(McpTarget {
+                path: ".agents/mcp_config.json",
+                format: McpFormat::StandardJson,
+            }),
+            Self::Windsurf | Self::Hermes | Self::Pi | Self::Omp | Self::All => None,
         }
     }
 
-    fn global_mcp_target(self) -> Option<McpTarget> {
+    fn global_mcp_target(self, home: &Path) -> Option<McpTarget> {
         match self {
             Self::Claude => Some(McpTarget {
                 path: ".claude.json",
@@ -167,7 +198,7 @@ impl Agent {
             }),
             Self::Codex => Some(McpTarget {
                 path: ".codex/config.toml",
-                format: McpFormat::CodexToml,
+                format: McpFormat::TomlMcpServers,
             }),
             Self::Gemini => Some(McpTarget {
                 path: ".gemini/settings.json",
@@ -182,18 +213,34 @@ impl Agent {
                 format: McpFormat::OpencodeJson,
             }),
             Self::Grok => Some(McpTarget {
-                path: ".grok/settings.json",
-                format: McpFormat::StandardJson,
+                path: ".grok/config.toml",
+                format: McpFormat::TomlMcpServers,
             }),
-            Self::Antigravity => Some(McpTarget {
-                path: ".gemini/antigravity/mcp_config.json",
-                format: McpFormat::StandardJson,
-            }),
+            Self::Antigravity => {
+                // Antigravity 2.0 moved global MCP config to ~/.gemini/config/mcp_config.json.
+                // Keep targeting ~/.gemini/antigravity/mcp_config.json only for legacy 1.x homes
+                // that have ~/.gemini/antigravity without ~/.gemini/config.
+                let path = if home.join(".gemini/config").is_dir()
+                    || !home.join(".gemini/antigravity").is_dir()
+                {
+                    ".gemini/config/mcp_config.json"
+                } else {
+                    ".gemini/antigravity/mcp_config.json"
+                };
+                Some(McpTarget {
+                    path,
+                    format: McpFormat::StandardJson,
+                })
+            }
             Self::Windsurf => Some(McpTarget {
                 path: ".codeium/windsurf/mcp_config.json",
                 format: McpFormat::StandardJson,
             }),
-            Self::All => None,
+            Self::Hermes => Some(McpTarget {
+                path: ".hermes/config.yaml",
+                format: McpFormat::YamlMcpServers,
+            }),
+            Self::Pi | Self::Omp | Self::All => None,
         }
     }
 
@@ -228,12 +275,8 @@ impl Agent {
                 kind: GlobalHookKind::OpencodePlugin,
             }),
             Self::Grok => Some(GlobalHookTarget {
-                path: ".grok/settings.json",
-                kind: GlobalHookKind::Json {
-                    event: "PreToolUse",
-                    matcher: "Bash",
-                    agent: "grok",
-                },
+                path: ".grok/config.toml",
+                kind: GlobalHookKind::TomlPreToolUse { agent: "grok" },
             }),
             Self::Antigravity => Some(GlobalHookTarget {
                 path: ".antigravity/hooks.json",
@@ -243,15 +286,46 @@ impl Agent {
                     agent: "antigravity",
                 },
             }),
-            Self::Cursor | Self::Windsurf | Self::All => None,
+            Self::Cursor | Self::Windsurf | Self::Hermes | Self::Pi | Self::Omp | Self::All => None,
         }
     }
 
-    fn snippet_format(self) -> McpFormat {
+    fn instruction_target(self, global: bool) -> Option<&'static str> {
+        if global {
+            match self {
+                Self::Claude => Some(".claude/CLAUDE.md"),
+                Self::Codex => Some(".codex/AGENTS.md"),
+                Self::Gemini | Self::Antigravity => Some(".gemini/GEMINI.md"),
+                Self::Opencode => Some(".config/opencode/AGENTS.md"),
+                Self::Grok => Some(".grok/AGENTS.md"),
+                Self::Pi => Some(".pi/agent/AGENTS.md"),
+                Self::Omp => Some(".omp/agent/AGENTS.md"),
+                Self::Cursor | Self::Windsurf | Self::Hermes | Self::All => None,
+            }
+        } else {
+            match self {
+                Self::Claude => Some("CLAUDE.md"),
+                Self::Codex
+                | Self::Opencode
+                | Self::Grok
+                | Self::Antigravity
+                | Self::Cursor
+                | Self::Hermes
+                | Self::Pi
+                | Self::Omp => Some("AGENTS.md"),
+                Self::Gemini => Some("GEMINI.md"),
+                Self::Windsurf | Self::All => None,
+            }
+        }
+    }
+
+    fn snippet_format(self) -> Option<McpFormat> {
         match self {
-            Self::Codex => McpFormat::CodexToml,
-            Self::Opencode => McpFormat::OpencodeJson,
-            _ => McpFormat::StandardJson,
+            Self::Codex | Self::Grok => Some(McpFormat::TomlMcpServers),
+            Self::Opencode => Some(McpFormat::OpencodeJson),
+            Self::Hermes => Some(McpFormat::YamlMcpServers),
+            Self::Pi | Self::Omp | Self::All => None,
+            _ => Some(McpFormat::StandardJson),
         }
     }
 }
@@ -263,12 +337,19 @@ pub fn print(args: &Args) -> Result<String> {
     }
     if args.all || args.agents.len() != 1 || args.agents[0] == Agent::All {
         return Err(input(
-            "setup --print requires one --agent (claude, codex, gemini, cursor, opencode, grok, antigravity, windsurf)",
+            "setup --print requires one --agent (claude, codex, gemini, cursor, opencode, grok, antigravity, windsurf, hermes)",
         ));
     }
     let agent = args.agents[0];
+    let Some(format) = agent.snippet_format() else {
+        return Err(input(format!(
+            "{} does not use a static MCP config file (use `bykit setup --agent {}` for AGENTS.md instructions)",
+            agent.name(),
+            agent.name()
+        )));
+    };
     let binary = resolve_binary(args.binary.as_deref())?;
-    match agent.snippet_format() {
+    match format {
         McpFormat::StandardJson => Ok(serde_json::to_string_pretty(&json!({
             "mcpServers": {
                 "bykit": {
@@ -285,10 +366,22 @@ pub fn print(args: &Args) -> Result<String> {
                 }
             }
         }))?),
-        McpFormat::CodexToml => {
+        McpFormat::TomlMcpServers => {
             let mut doc = toml_edit::DocumentMut::new();
             insert_codex_bykit(&mut doc, "--print", &binary)?;
             Ok(doc.to_string().trim_end().to_string())
+        }
+        McpFormat::YamlMcpServers => {
+            let yaml = serde_yaml::to_string(&json!({
+                "mcp_servers": {
+                    "bykit": {
+                        "command": binary,
+                        "args": ["mcp"]
+                    }
+                }
+            }))
+            .map_err(|error| failed(format!("failed to render YAML snippet: {error}")))?;
+            Ok(yaml.trim_end().to_string())
         }
     }
 }
@@ -330,8 +423,17 @@ fn detect_agents(root: &Path) -> Vec<Agent> {
     if root.join(".grok").is_dir() {
         found.push(Agent::Grok);
     }
-    if root.join(".antigravity").is_dir() {
+    if root.join(".antigravity").is_dir() || root.join(".agents/mcp_config.json").is_file() {
         found.push(Agent::Antigravity);
+    }
+    if root.join(".hermes").is_dir() {
+        found.push(Agent::Hermes);
+    }
+    if root.join(".pi").is_dir() {
+        found.push(Agent::Pi);
+    }
+    if root.join(".omp").is_dir() {
+        found.push(Agent::Omp);
     }
     found
 }
@@ -347,8 +449,15 @@ fn has_gemini_dir(home: &Path) -> bool {
     let names: Vec<_> = entries
         .filter_map(|entry| entry.ok().map(|item| item.file_name()))
         .collect();
-    // Treat `.gemini` as Gemini CLI unless it only exists to hold Antigravity's subdir.
-    names.is_empty() || names.iter().any(|name| name != "antigravity")
+    // Treat `.gemini` as Gemini CLI unless it only exists to hold Antigravity's subdirs
+    // (plus the shared `GEMINI.md` written for Antigravity).
+    let has_antigravity = names.iter().any(|n| n == "antigravity" || n == "config");
+    names.is_empty()
+        || names.iter().any(|name| {
+            name != "antigravity"
+                && name != "config"
+                && !(has_antigravity && name == "GEMINI.md")
+        })
 }
 
 fn detect_global_agents(home: &Path) -> Vec<Agent> {
@@ -371,11 +480,23 @@ fn detect_global_agents(home: &Path) -> Vec<Agent> {
     if home.join(".grok").is_dir() {
         found.push(Agent::Grok);
     }
-    if home.join(".gemini/antigravity").is_dir() || home.join(".antigravity").is_dir() {
+    if home.join(".gemini/config").is_dir()
+        || home.join(".gemini/antigravity").is_dir()
+        || home.join(".antigravity").is_dir()
+    {
         found.push(Agent::Antigravity);
     }
     if home.join(".codeium/windsurf").is_dir() {
         found.push(Agent::Windsurf);
+    }
+    if home.join(".hermes").is_dir() {
+        found.push(Agent::Hermes);
+    }
+    if home.join(".pi/agent").is_dir() {
+        found.push(Agent::Pi);
+    }
+    if home.join(".omp/agent").is_dir() {
+        found.push(Agent::Omp);
     }
     found
 }
@@ -398,10 +519,10 @@ fn resolve_agents(root: &Path, args: &Args) -> Result<Vec<Agent>> {
     if detected.is_empty() {
         return Err(input(if args.global {
             "no installed coding agents detected in home directory; pass --agent <AGENT> \
-             (claude, codex, gemini, cursor, opencode, grok, antigravity, windsurf) or --all"
+             (claude, codex, gemini, cursor, opencode, grok, antigravity, windsurf, hermes, pi, omp) or --all"
         } else {
             "no agent project markers detected; pass --agent <AGENT> \
-             (claude, codex, gemini, cursor, opencode, grok, antigravity, windsurf) or --all"
+             (claude, codex, gemini, cursor, opencode, grok, antigravity, windsurf, hermes, pi, omp) or --all"
         }));
     }
     Ok(detected)
@@ -434,12 +555,27 @@ pub fn run(args: &Args, invocation: &mut crate::governance::Invocation) -> Resul
         }
         if !args.no_mcp {
             let target = if args.global {
-                agent.global_mcp_target()
+                agent.global_mcp_target(&root)
             } else {
                 agent.mcp_target()
             };
             if let Some(target) = target {
                 candidate_paths.insert(root.join(target.path));
+            }
+        }
+        if args.global {
+            if agent == Agent::Grok && root.join(".grok/settings.json").is_file() {
+                candidate_paths.insert(root.join(".grok/settings.json"));
+            }
+            if agent == Agent::Antigravity
+                && root.join(".gemini/antigravity/mcp_config.json").is_file()
+            {
+                candidate_paths.insert(root.join(".gemini/antigravity/mcp_config.json"));
+            }
+        }
+        if !args.no_instructions {
+            if let Some(rel) = agent.instruction_target(args.global) {
+                candidate_paths.insert(root.join(rel));
             }
         }
     }
@@ -482,7 +618,7 @@ pub fn run(args: &Args, invocation: &mut crate::governance::Invocation) -> Resul
                     }
                 }
                 if !args.no_mcp {
-                    if let Some(target) = agent.global_mcp_target() {
+                    if let Some(target) = agent.global_mcp_target(&root) {
                         plan_mcp(
                             &root,
                             target,
@@ -492,6 +628,31 @@ pub fn run(args: &Args, invocation: &mut crate::governance::Invocation) -> Resul
                             &mut staged_writes,
                             &mut staged_notes,
                         )?;
+                    }
+                }
+                plan_legacy_global_cleanup(
+                    &root,
+                    agent,
+                    !args.no_hooks,
+                    !args.no_mcp,
+                    install,
+                    &mut staged_writes,
+                    &mut staged_removals,
+                )?;
+                if !args.no_instructions {
+                    if let Some(rel) = agent.instruction_target(true) {
+                        let target_path = root.join(rel);
+                        if !writes.contains_key(&target_path) && !removals.contains(&target_path) {
+                            plan_instructions(
+                                &root,
+                                rel,
+                                install,
+                                true,
+                                false,
+                                &mut staged_writes,
+                                &mut staged_removals,
+                            )?;
+                        }
                     }
                 }
                 Ok(())
@@ -539,7 +700,7 @@ pub fn run(args: &Args, invocation: &mut crate::governance::Invocation) -> Resul
         if !args.no_mcp {
             for &agent in &agents {
                 let target = if args.global {
-                    agent.global_mcp_target()
+                    agent.global_mcp_target(&root)
                 } else {
                     agent.mcp_target()
                 };
@@ -553,7 +714,7 @@ pub fn run(args: &Args, invocation: &mut crate::governance::Invocation) -> Resul
                         &mut writes,
                         &mut notes,
                     )?;
-                } else if install {
+                } else if install && !args.global && agent.global_mcp_target(&root).is_some() {
                     notes.push(format!(
                         "note: {} MCP config is user-global; skipped project write (run `bykit setup --print --agent {}`)",
                         agent.name(),
@@ -562,11 +723,50 @@ pub fn run(args: &Args, invocation: &mut crate::governance::Invocation) -> Resul
                 }
             }
         }
+        if args.global {
+            for &agent in &agents {
+                plan_legacy_global_cleanup(
+                    &root,
+                    agent,
+                    !args.no_hooks,
+                    !args.no_mcp,
+                    install,
+                    &mut writes,
+                    &mut removals,
+                )?;
+            }
+        }
+        if !args.no_instructions {
+            let targets_agents_md = !args.global
+                && agents
+                    .iter()
+                    .any(|agent| agent.instruction_target(false) == Some("AGENTS.md"));
+            for &agent in &agents {
+                if let Some(rel) = agent.instruction_target(args.global) {
+                    plan_instructions(
+                        &root,
+                        rel,
+                        install,
+                        args.global,
+                        targets_agents_md,
+                        &mut writes,
+                        &mut removals,
+                    )?;
+                }
+            }
+        }
     }
 
     if install && !args.no_skill && !args.global {
         let include_claude = agents.contains(&Agent::Claude);
-        plan_init_into(&root, true, include_claude, &mut writes, &mut create_dirs)?;
+        plan_init_into(
+            &root,
+            true,
+            include_claude,
+            false,
+            &mut writes,
+            &mut create_dirs,
+        )?;
     }
 
     // Deduplicate removals.
@@ -767,6 +967,126 @@ fn format_hook_command(binary: &str, agent: &str) -> String {
     }
 }
 
+fn rendered_instruction_block() -> String {
+    format!("{INSTRUCTIONS_START}\n{INSTRUCTIONS_BODY}\n{INSTRUCTIONS_END}")
+}
+
+fn imports_agents_md(text: &str) -> bool {
+    text.lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .is_some_and(|line| matches!(line, "@AGENTS.md" | "@./AGENTS.md"))
+}
+
+fn plan_instructions(
+    root: &Path,
+    rel_path: &str,
+    install: bool,
+    global: bool,
+    targets_agents_md: bool,
+    writes: &mut BTreeMap<PathBuf, Document>,
+    removals: &mut Vec<PathBuf>,
+) -> Result<()> {
+    let path = root.join(rel_path);
+    guard_regular_in_root(root, &path, global)?;
+
+    if writes.contains_key(&path) || removals.contains(&path) {
+        return Ok(());
+    }
+
+    let existing_doc = if path.is_file() {
+        Some(Document::load(&path)?)
+    } else {
+        None
+    };
+
+    let display_name = display_target(root, &path, global);
+
+    if install {
+        let block = rendered_instruction_block();
+        let Some(mut doc) = existing_doc else {
+            writes.insert(path, Document::new(format!("{block}\n")));
+            return Ok(());
+        };
+        // Avoid duplicating into CLAUDE.md when it already delegates to AGENTS.md in the same repo.
+        if !global && rel_path == "CLAUDE.md" && imports_agents_md(&doc.text) {
+            let agents_path = root.join("AGENTS.md");
+            let agents_has_block = targets_agents_md
+                || writes
+                    .get(&agents_path)
+                    .is_some_and(|d| d.text.contains(INSTRUCTIONS_START))
+                || (agents_path.is_file()
+                    && Document::load(&agents_path)
+                        .is_ok_and(|d| d.text.contains(INSTRUCTIONS_START)));
+            if agents_has_block {
+                return Ok(());
+            }
+        }
+        let start_idx = doc.text.find(INSTRUCTIONS_START);
+        let end_idx = doc.text.find(INSTRUCTIONS_END);
+        match (start_idx, end_idx) {
+            (Some(start), Some(end)) if start < end => {
+                let end_after = end + INSTRUCTIONS_END.len();
+                let mut updated =
+                    String::with_capacity(doc.text.len() - (end_after - start) + block.len());
+                updated.push_str(&doc.text[..start]);
+                updated.push_str(&block);
+                updated.push_str(&doc.text[end_after..]);
+                if updated == doc.text {
+                    return Ok(());
+                }
+                doc.text = updated;
+                writes.insert(path, doc);
+                Ok(())
+            }
+            (None, None) => {
+                if doc.text.trim().is_empty() {
+                    doc.text = format!("{block}\n");
+                } else {
+                    doc.text = format!("{}\n\n{block}\n", doc.text.trim_end());
+                }
+                writes.insert(path, doc);
+                Ok(())
+            }
+            _ => Err(input(format!(
+                "incomplete bykit instruction markers in {display_name}; fix or remove the dangling marker"
+            ))),
+        }
+    } else {
+        let Some(mut doc) = existing_doc else {
+            return Ok(());
+        };
+        let start_idx = doc.text.find(INSTRUCTIONS_START);
+        let end_idx = doc.text.find(INSTRUCTIONS_END);
+        match (start_idx, end_idx) {
+            (None, None) => Ok(()),
+            (Some(start), Some(end)) if start < end => {
+                let before = doc.text[..start].trim_end();
+                let after_raw = &doc.text[end + INSTRUCTIONS_END.len()..];
+                let after = after_raw.trim_start_matches(['\r', '\n']);
+                if before.is_empty() && after.is_empty() {
+                    writes.remove(&path);
+                    removals.push(path);
+                    return Ok(());
+                }
+                let updated = if before.is_empty() {
+                    format!("{}\n", after.trim_end())
+                } else if after.is_empty() {
+                    format!("{before}\n")
+                } else {
+                    format!("{before}\n\n{}\n", after.trim_end())
+                };
+                doc.text = updated;
+                writes.insert(path, doc);
+                Ok(())
+            }
+            _ => Err(input(format!(
+                "incomplete bykit instruction markers in {display_name}; fix or remove the dangling marker"
+            ))),
+        }
+    }
+}
+
 fn plan_global_hook(
     home: &Path,
     target: GlobalHookTarget,
@@ -792,16 +1112,18 @@ fn plan_global_hook(
                 &path, &shown, event, matcher, agent, &command, install, writes,
             )
         }
+        GlobalHookKind::TomlPreToolUse { agent } => {
+            let shown = format!("~/{}", target.path);
+            let command = format_hook_command(binary, agent);
+            plan_global_toml_hook(&path, &shown, agent, &command, install, writes)
+        }
         GlobalHookKind::OpencodePlugin => {
             plan_global_opencode_plugin(home, &path, binary, install, writes, removals)
         }
     }
 }
 
-fn is_bykit_hook_entry(item: &Value, agent: &str) -> bool {
-    let Some(cmd) = item.get("command").and_then(Value::as_str) else {
-        return false;
-    };
+fn is_bykit_hook_command(cmd: &str, agent: &str) -> bool {
     let trimmed = cmd.trim();
     let without_self = trimmed.strip_suffix(" --self").unwrap_or(trimmed);
     let suffix = format!(" hook {agent}");
@@ -819,6 +1141,297 @@ fn is_bykit_hook_entry(item: &Value, agent: &str) -> bool {
     let exe = prefix.trim_matches(['"', '\'']);
     let name = exe.rsplit(['/', '\\']).next().unwrap_or(exe);
     name.eq_ignore_ascii_case("bykit") || name.eq_ignore_ascii_case("bykit.exe")
+}
+
+fn is_bykit_hook_entry(item: &Value, agent: &str) -> bool {
+    item.get("command")
+        .and_then(Value::as_str)
+        .is_some_and(|cmd| is_bykit_hook_command(cmd, agent))
+}
+
+fn plan_global_toml_hook(
+    path: &Path,
+    shown: &str,
+    agent: &str,
+    command: &str,
+    install: bool,
+    writes: &mut BTreeMap<PathBuf, Document>,
+) -> Result<bool> {
+    let had_entry = writes.contains_key(path);
+    let mut doc = if let Some(existing) = writes.remove(path) {
+        existing
+    } else if path.exists() {
+        Document::load(path)?
+    } else {
+        Document::new(String::new())
+    };
+    data_toml::check_depth(&doc.text)?;
+    let mut toml_doc: toml_edit::DocumentMut = doc
+        .text
+        .parse()
+        .map_err(|error| input(format!("{shown}: {error}")))?;
+
+    let changed = if install {
+        if !toml_doc.contains_key("hooks") {
+            let mut hooks_tbl = toml_edit::Table::new();
+            hooks_tbl.set_implicit(true);
+            toml_doc.insert("hooks", toml_edit::Item::Table(hooks_tbl));
+        }
+        let Some(hooks_tbl) = toml_doc
+            .get_mut("hooks")
+            .and_then(toml_edit::Item::as_table_like_mut)
+        else {
+            return Err(input(format!("{shown}: hooks must be a table")));
+        };
+        if !hooks_tbl.contains_key("PreToolUse") {
+            hooks_tbl.insert(
+                "PreToolUse",
+                toml_edit::Item::ArrayOfTables(toml_edit::ArrayOfTables::new()),
+            );
+        }
+        let Some(groups) = hooks_tbl
+            .get_mut("PreToolUse")
+            .and_then(toml_edit::Item::as_array_of_tables_mut)
+        else {
+            return Err(input(format!(
+                "{shown}: hooks.PreToolUse must be an array of tables"
+            )));
+        };
+
+        let mut found = false;
+        let mut updated = false;
+        for group in groups.iter_mut() {
+            if let Some(entries) = group
+                .get_mut("hooks")
+                .and_then(toml_edit::Item::as_array_of_tables_mut)
+            {
+                for entry in entries.iter_mut() {
+                    if entry
+                        .get("command")
+                        .and_then(toml_edit::Item::as_str)
+                        .is_some_and(|cmd| is_bykit_hook_command(cmd, agent))
+                    {
+                        found = true;
+                        if entry.get("command").and_then(toml_edit::Item::as_str) != Some(command) {
+                            entry.insert("command", toml_edit::value(command));
+                            updated = true;
+                        }
+                    }
+                }
+            }
+        }
+        if !found {
+            let mut hook_entry = toml_edit::Table::new();
+            hook_entry.insert("type", toml_edit::value("command"));
+            hook_entry.insert("command", toml_edit::value(command));
+            let mut inner = toml_edit::ArrayOfTables::new();
+            inner.push(hook_entry);
+            let mut group = toml_edit::Table::new();
+            group.insert("matcher", toml_edit::value("Bash"));
+            group.insert("hooks", toml_edit::Item::ArrayOfTables(inner));
+            groups.push(group);
+            updated = true;
+        }
+        updated
+    } else {
+        let mut updated = false;
+        let mut remove_hooks_table = false;
+        if let Some(hooks_item) = toml_doc.get_mut("hooks") {
+            let Some(hooks_tbl) = hooks_item.as_table_like_mut() else {
+                return Err(input(format!("{shown}: hooks must be a table")));
+            };
+            let mut remove_event = false;
+            if let Some(event_item) = hooks_tbl.get_mut("PreToolUse") {
+                let Some(groups) = event_item.as_array_of_tables_mut() else {
+                    return Err(input(format!(
+                        "{shown}: hooks.PreToolUse must be an array of tables"
+                    )));
+                };
+                let mut kept_groups = toml_edit::ArrayOfTables::new();
+                for mut group in groups.iter().cloned() {
+                    let mut group_changed = false;
+                    let mut group_empty = false;
+                    if let Some(entries) = group
+                        .get_mut("hooks")
+                        .and_then(toml_edit::Item::as_array_of_tables_mut)
+                    {
+                        let before = entries.len();
+                        let mut kept_entries = toml_edit::ArrayOfTables::new();
+                        for entry in entries.iter() {
+                            let is_ours = entry
+                                .get("command")
+                                .and_then(toml_edit::Item::as_str)
+                                .is_some_and(|cmd| is_bykit_hook_command(cmd, agent));
+                            if !is_ours {
+                                kept_entries.push(entry.clone());
+                            }
+                        }
+                        if kept_entries.len() != before {
+                            group_changed = true;
+                            updated = true;
+                            if kept_entries.is_empty() {
+                                group_empty = true;
+                            } else {
+                                group.insert("hooks", toml_edit::Item::ArrayOfTables(kept_entries));
+                            }
+                        }
+                    }
+                    if !(group_changed && group_empty) {
+                        kept_groups.push(group);
+                    }
+                }
+                if updated {
+                    if kept_groups.is_empty() {
+                        remove_event = true;
+                    } else {
+                        *groups = kept_groups;
+                    }
+                }
+            }
+            if remove_event {
+                hooks_tbl.remove("PreToolUse");
+            }
+            if hooks_tbl.is_empty() {
+                remove_hooks_table = true;
+            }
+        }
+        if remove_hooks_table {
+            toml_doc.remove("hooks");
+        }
+        updated
+    };
+
+    if changed {
+        let mut rendered = toml_doc.to_string();
+        if !rendered.is_empty() && !rendered.ends_with('\n') {
+            rendered.push('\n');
+        }
+        rendered
+            .parse::<toml::Table>()
+            .map_err(|error| input(format!("{shown}: {error}")))?;
+        doc.text = rendered;
+    }
+    if changed || had_entry {
+        writes.insert(path.to_path_buf(), doc);
+    }
+    Ok(changed)
+}
+
+fn plan_legacy_global_cleanup(
+    home: &Path,
+    agent: Agent,
+    clean_hooks: bool,
+    clean_mcp: bool,
+    install: bool,
+    writes: &mut BTreeMap<PathBuf, Document>,
+    removals: &mut Vec<PathBuf>,
+) -> Result<()> {
+    match agent {
+        Agent::Grok => {
+            // Prior versions wrote Grok MCP/hooks into ~/.grok/settings.json instead of
+            // ~/.grok/config.toml. Clean up only Bykit's own legacy entries there.
+            let legacy = home.join(".grok/settings.json");
+            if !legacy.is_file() {
+                return Ok(());
+            }
+            guard_regular_in_root(home, &legacy, true)?;
+            let mut doc = Document::load(&legacy)?;
+            let Ok(mut val) = serde_json::from_str::<Value>(&doc.text) else {
+                return Ok(());
+            };
+            let Some(obj) = val.as_object_mut() else {
+                return Ok(());
+            };
+            let mut changed = false;
+            if clean_mcp {
+                if let Some(servers) = obj.get_mut("mcpServers").and_then(Value::as_object_mut) {
+                    if servers
+                        .get("bykit")
+                        .is_some_and(|e| is_standard_bykit_json_mcp(e, "mcpServers"))
+                    {
+                        servers.remove("bykit");
+                        changed = true;
+                        if servers.is_empty() {
+                            obj.remove("mcpServers");
+                        }
+                    }
+                }
+            }
+            if clean_hooks {
+                if let Some(hooks) = obj.get_mut("hooks").and_then(Value::as_object_mut) {
+                    if let Some(groups) = hooks.get_mut("PreToolUse").and_then(Value::as_array_mut)
+                    {
+                        let before = groups.len();
+                        groups.retain(|group| !group_has_bykit_hook(group, "grok"));
+                        if groups.len() != before {
+                            changed = true;
+                            if groups.is_empty() {
+                                hooks.remove("PreToolUse");
+                            }
+                        }
+                    }
+                    if hooks.is_empty() {
+                        obj.remove("hooks");
+                    }
+                }
+            }
+            if changed {
+                if obj.is_empty() {
+                    writes.remove(&legacy);
+                    removals.push(legacy);
+                } else {
+                    doc.text = format!("{}\n", serde_json::to_string_pretty(&val)?);
+                    writes.insert(legacy, doc);
+                }
+            }
+            Ok(())
+        }
+        Agent::Antigravity => {
+            // When Antigravity 2.0 (~/.gemini/config) is active or on uninstall, remove any
+            // legacy mcpServers.bykit entry left in ~/.gemini/antigravity/mcp_config.json.
+            if !clean_mcp {
+                return Ok(());
+            }
+            let active_path = agent
+                .global_mcp_target(home)
+                .map(|t| t.path)
+                .unwrap_or_default();
+            if install && active_path == ".gemini/antigravity/mcp_config.json" {
+                return Ok(());
+            }
+            let legacy = home.join(".gemini/antigravity/mcp_config.json");
+            if !legacy.is_file() || writes.contains_key(&legacy) {
+                return Ok(());
+            }
+            guard_regular_in_root(home, &legacy, true)?;
+            let mut doc = Document::load(&legacy)?;
+            let Ok(mut val) = serde_json::from_str::<Value>(&doc.text) else {
+                return Ok(());
+            };
+            let Some(obj) = val.as_object_mut() else {
+                return Ok(());
+            };
+            let mut changed = false;
+            if let Some(servers) = obj.get_mut("mcpServers").and_then(Value::as_object_mut) {
+                if servers
+                    .get("bykit")
+                    .is_some_and(|e| is_standard_bykit_json_mcp(e, "mcpServers"))
+                {
+                    servers.remove("bykit");
+                    changed = true;
+                    if servers.is_empty() {
+                        obj.remove("mcpServers");
+                    }
+                }
+            }
+            if changed {
+                doc.text = format!("{}\n", serde_json::to_string_pretty(&val)?);
+                writes.insert(legacy, doc);
+            }
+            Ok(())
+        }
+        _ => Ok(()),
+    }
 }
 
 fn group_has_bykit_hook(group: &Value, agent: &str) -> bool {
@@ -1045,7 +1658,8 @@ fn plan_mcp(
             writes,
             notes,
         ),
-        McpFormat::CodexToml => plan_codex_toml(&path, &shown, binary, install, writes, notes),
+        McpFormat::TomlMcpServers => plan_codex_toml(&path, &shown, binary, install, writes, notes),
+        McpFormat::YamlMcpServers => plan_yaml_mcp(&path, &shown, binary, install, writes, notes),
     }
 }
 
@@ -1306,6 +1920,313 @@ fn insert_codex_bykit(
     Ok(())
 }
 
+fn yaml_indent(line: &str) -> usize {
+    line.bytes().take_while(|&b| b == b' ').count()
+}
+
+fn yaml_key_name(trimmed: &str) -> Option<&str> {
+    if trimmed.is_empty() || trimmed.starts_with('#') || trimmed.starts_with('-') {
+        return None;
+    }
+    let colon = trimmed.find(':')?;
+    let after = &trimmed[colon + 1..];
+    if !after.is_empty() && !after.starts_with(' ') && !after.starts_with('\t') {
+        return None;
+    }
+    let key = trimmed[..colon].trim();
+    Some(key.trim_matches(['"', '\'']))
+}
+
+/// Finds the `(start_line, end_line_exclusive)` span of a YAML mapping key at `target_indent`
+/// within `lines[from..to]`. Excludes trailing blank/comment lines belonging to the next sibling.
+fn find_yaml_block_span(
+    lines: &[&str],
+    from: usize,
+    to: usize,
+    target_indent: usize,
+    key: &str,
+) -> Option<(usize, usize)> {
+    let mut start = None;
+    for (idx, line) in lines.iter().enumerate().take(to).skip(from) {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        if yaml_indent(line) == target_indent && yaml_key_name(trimmed) == Some(key) {
+            start = Some(idx);
+            break;
+        }
+    }
+    let start = start?;
+    let mut end = start + 1;
+    let mut last_content = start + 1;
+    while end < to {
+        let line = lines[end];
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            end += 1;
+            continue;
+        }
+        if yaml_indent(line) <= target_indent {
+            break;
+        }
+        end += 1;
+        last_content = end;
+    }
+    Some((start, last_content))
+}
+
+fn format_yaml_bykit_lines(indent: usize, binary: &str) -> Result<Vec<String>> {
+    let pad = " ".repeat(indent);
+    let inner = " ".repeat(indent + 2);
+    let item = " ".repeat(indent + 4);
+    let cmd = serde_json::to_string(binary)?;
+    Ok(vec![
+        format!("{pad}bykit:"),
+        format!("{inner}command: {cmd}"),
+        format!("{inner}args:"),
+        format!("{item}- mcp"),
+    ])
+}
+
+fn plan_yaml_mcp(
+    path: &Path,
+    rel: &str,
+    binary: &str,
+    install: bool,
+    writes: &mut BTreeMap<PathBuf, Document>,
+    notes: &mut Vec<String>,
+) -> Result<bool> {
+    let had_entry = writes.contains_key(path);
+    let mut doc = if let Some(existing) = writes.remove(path) {
+        existing
+    } else if path.exists() {
+        Document::load(path)?
+    } else {
+        Document::new(String::new())
+    };
+    if data_yaml::several_documents(&doc.text) {
+        return Err(input(format!("{rel}: {}", data_yaml::SEVERAL_DOCUMENTS)));
+    }
+    let entry = json!({"command": binary, "args": ["mcp"]});
+    let parsed: Value = if doc.text.trim().is_empty() {
+        json!({})
+    } else {
+        let val: Value =
+            serde_yaml::from_str(&doc.text).map_err(|error| input(format!("{rel}: {error}")))?;
+        if val.is_null() {
+            json!({})
+        } else {
+            val
+        }
+    };
+    let Some(root_obj) = parsed.as_object() else {
+        return Err(input(format!("{rel} must be a YAML mapping")));
+    };
+
+    let render_lines = |lines: Vec<String>| -> String {
+        if lines.is_empty() {
+            String::new()
+        } else {
+            format!("{}\n", lines.join("\n"))
+        }
+    };
+
+    let changed = if install {
+        if let Some(servers_val) = root_obj.get("mcp_servers").filter(|v| !v.is_null()) {
+            let Some(servers) = servers_val.as_object() else {
+                return Err(input(format!("{rel}: mcp_servers must be a mapping")));
+            };
+            if let Some(existing) = servers.get("bykit") {
+                if existing == &entry {
+                    false
+                } else if binary != "bykit" && is_standard_bykit_json_mcp(existing, "mcp_servers") {
+                    let src_lines: Vec<&str> = doc.text.lines().collect();
+                    let (ms_start, ms_end) =
+                        find_yaml_block_span(&src_lines, 0, src_lines.len(), 0, "mcp_servers")
+                            .ok_or_else(|| {
+                                input(format!("{rel}: cannot locate mcp_servers block"))
+                            })?;
+                    let child_indent = src_lines[ms_start + 1..ms_end]
+                        .iter()
+                        .find(|l| !l.trim().is_empty() && !l.trim().starts_with('#'))
+                        .map(|l| yaml_indent(l))
+                        .unwrap_or(2);
+                    let (b_start, b_end) =
+                        find_yaml_block_span(&src_lines, ms_start + 1, ms_end, child_indent, "bykit")
+                            .ok_or_else(|| {
+                                input(format!("{rel}: cannot locate mcp_servers.bykit block"))
+                            })?;
+                    let mut out: Vec<String> =
+                        src_lines[..b_start].iter().map(|s| (*s).to_owned()).collect();
+                    out.extend(format_yaml_bykit_lines(child_indent, binary)?);
+                    out.extend(src_lines[b_end..].iter().map(|s| (*s).to_owned()));
+                    doc.text = render_lines(out);
+                    true
+                } else if existing.is_object() {
+                    notes.push(format!("note: kept existing mcp_servers.bykit in {rel}"));
+                    false
+                } else {
+                    let mut next_root = parsed.clone();
+                    next_root["mcp_servers"]["bykit"] = entry.clone();
+                    doc.text = serde_yaml::to_string(&next_root)
+                        .map_err(|error| failed(format!("{rel}: {error}")))?;
+                    true
+                }
+            } else {
+                let src_lines: Vec<&str> = doc.text.lines().collect();
+                if let Some((ms_start, ms_end)) =
+                    find_yaml_block_span(&src_lines, 0, src_lines.len(), 0, "mcp_servers")
+                {
+                    let header_rest = src_lines[ms_start]
+                        .split_once(':')
+                        .map(|(_, r)| r.trim())
+                        .unwrap_or("");
+                    if header_rest.starts_with('{') {
+                        // Flow mapping (`mcp_servers: {}` or `{other: ...}`): replace whole block.
+                        let mut next_servers = servers.clone();
+                        next_servers.insert("bykit".into(), entry.clone());
+                        let mut next_root = parsed.clone();
+                        next_root["mcp_servers"] = Value::Object(next_servers);
+                        doc.text = serde_yaml::to_string(&next_root)
+                            .map_err(|error| failed(format!("{rel}: {error}")))?;
+                    } else {
+                        let child_indent = src_lines[ms_start + 1..ms_end]
+                            .iter()
+                            .find(|l| !l.trim().is_empty() && !l.trim().starts_with('#'))
+                            .map(|l| yaml_indent(l))
+                            .unwrap_or(2);
+                        let mut out: Vec<String> =
+                            src_lines[..ms_end].iter().map(|s| (*s).to_owned()).collect();
+                        out.extend(format_yaml_bykit_lines(child_indent, binary)?);
+                        out.extend(src_lines[ms_end..].iter().map(|s| (*s).to_owned()));
+                        doc.text = render_lines(out);
+                    }
+                } else {
+                    let mut next_root = parsed.clone();
+                    next_root["mcp_servers"]["bykit"] = entry.clone();
+                    doc.text = serde_yaml::to_string(&next_root)
+                        .map_err(|error| failed(format!("{rel}: {error}")))?;
+                }
+                true
+            }
+        } else {
+            let mut block = vec!["mcp_servers:".to_owned()];
+            block.extend(format_yaml_bykit_lines(2, binary)?);
+            let trimmed = doc.text.trim_end();
+            if trimmed.is_empty() {
+                doc.text = render_lines(block);
+            } else {
+                // Remove null `mcp_servers:` header if present before appending.
+                let src_lines: Vec<&str> = doc.text.lines().collect();
+                if let Some((ms_start, ms_end)) =
+                    find_yaml_block_span(&src_lines, 0, src_lines.len(), 0, "mcp_servers")
+                {
+                    let mut out: Vec<String> =
+                        src_lines[..ms_start].iter().map(|s| (*s).to_owned()).collect();
+                    out.extend(block);
+                    out.extend(src_lines[ms_end..].iter().map(|s| (*s).to_owned()));
+                    doc.text = render_lines(out);
+                } else {
+                    doc.text = format!("{trimmed}\n{}", render_lines(block));
+                }
+            }
+            true
+        }
+    } else {
+        match root_obj.get("mcp_servers") {
+            None => false,
+            Some(servers_val) if servers_val.is_null() => false,
+            Some(servers_val) => {
+                let Some(servers) = servers_val.as_object() else {
+                    return Err(input(format!("{rel}: mcp_servers must be a mapping")));
+                };
+                if !servers.contains_key("bykit") {
+                    false
+                } else {
+                    let src_lines: Vec<&str> = doc.text.lines().collect();
+                    if let Some((ms_start, ms_end)) =
+                        find_yaml_block_span(&src_lines, 0, src_lines.len(), 0, "mcp_servers")
+                    {
+                        if servers.len() == 1 {
+                            let mut out: Vec<String> =
+                                src_lines[..ms_start].iter().map(|s| (*s).to_owned()).collect();
+                            out.extend(src_lines[ms_end..].iter().map(|s| (*s).to_owned()));
+                            doc.text = render_lines(out);
+                        } else {
+                            let child_indent = src_lines[ms_start + 1..ms_end]
+                                .iter()
+                                .find(|l| !l.trim().is_empty() && !l.trim().starts_with('#'))
+                                .map(|l| yaml_indent(l))
+                                .unwrap_or(2);
+                            if let Some((b_start, b_end)) = find_yaml_block_span(
+                                &src_lines,
+                                ms_start + 1,
+                                ms_end,
+                                child_indent,
+                                "bykit",
+                            ) {
+                                let mut out: Vec<String> =
+                                    src_lines[..b_start].iter().map(|s| (*s).to_owned()).collect();
+                                out.extend(src_lines[b_end..].iter().map(|s| (*s).to_owned()));
+                                doc.text = render_lines(out);
+                            } else {
+                                let mut next_root = parsed.clone();
+                                if let Some(m) =
+                                    next_root["mcp_servers"].as_object_mut()
+                                {
+                                    m.remove("bykit");
+                                }
+                                doc.text = serde_yaml::to_string(&next_root)
+                                    .map_err(|error| failed(format!("{rel}: {error}")))?;
+                            }
+                        }
+                    } else {
+                        let mut next_root = parsed.clone();
+                        if let Some(m) = next_root.as_object_mut() {
+                            if servers.len() == 1 {
+                                m.remove("mcp_servers");
+                            } else if let Some(s) = m.get_mut("mcp_servers").and_then(Value::as_object_mut) {
+                                s.remove("bykit");
+                            }
+                        }
+                        doc.text = serde_yaml::to_string(&next_root)
+                            .map_err(|error| failed(format!("{rel}: {error}")))?;
+                    }
+                    true
+                }
+            }
+        }
+    };
+
+    if changed {
+        // Validate round-trip parse before committing.
+        let verified: Value = if doc.text.trim().is_empty() {
+            json!({})
+        } else {
+            let v: Value = serde_yaml::from_str(&doc.text)
+                .map_err(|error| input(format!("{rel}: {error}")))?;
+            if v.is_null() { json!({}) } else { v }
+        };
+        if install {
+            if verified.pointer("/mcp_servers/bykit") != Some(&entry) {
+                return Err(input(format!(
+                    "{rel}: YAML round-trip verification failed for mcp_servers.bykit"
+                )));
+            }
+        } else if verified.pointer("/mcp_servers/bykit").is_some() {
+            return Err(input(format!(
+                "{rel}: YAML round-trip verification failed to remove mcp_servers.bykit"
+            )));
+        }
+    }
+
+    if changed || had_entry {
+        writes.insert(path.to_path_buf(), doc);
+    }
+    Ok(changed)
+}
+
 fn create_backup(root: &Path, existing: &[&PathBuf]) -> Result<PathBuf> {
     let base = stats::state_dir()
         .ok_or_else(|| failed("cannot locate bykit state directory for backups"))?
@@ -1336,12 +2257,14 @@ fn create_backup(root: &Path, existing: &[&PathBuf]) -> Result<PathBuf> {
     Ok(backup_dir)
 }
 
-const PROJECT_MCP_AGENTS: [Agent; 5] = [
+const PROJECT_MCP_AGENTS: [Agent; 7] = [
     Agent::Claude,
     Agent::Codex,
     Agent::Gemini,
     Agent::Cursor,
     Agent::Opencode,
+    Agent::Grok,
+    Agent::Antigravity,
 ];
 
 /// `(agent, config path, configured)` for every project-scope MCP agent; used by `bykit doctor`.
@@ -1381,7 +2304,7 @@ fn check_mcp_configured(root: &Path, target: McpTarget) -> Option<bool> {
             let value: Value = serde_json::from_str(&text).ok()?;
             Some(value.pointer("/mcp/bykit").is_some_and(Value::is_object))
         }
-        McpFormat::CodexToml => {
+        McpFormat::TomlMcpServers => {
             data_toml::check_depth(&text).ok()?;
             let doc: toml_edit::DocumentMut = text.parse().ok()?;
             Some(
@@ -1389,6 +2312,17 @@ fn check_mcp_configured(root: &Path, target: McpTarget) -> Option<bool> {
                     .and_then(|item| item.as_table_like())
                     .and_then(|tbl| tbl.get("bykit"))
                     .is_some_and(|item| item.is_table_like()),
+            )
+        }
+        McpFormat::YamlMcpServers => {
+            if data_yaml::several_documents(&text) {
+                return None;
+            }
+            let value: Value = serde_yaml::from_str(&text).ok()?;
+            Some(
+                value
+                    .pointer("/mcp_servers/bykit")
+                    .is_some_and(Value::is_object),
             )
         }
     }
@@ -1399,12 +2333,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn print_emits_valid_json_and_toml_snippets() {
+    fn print_emits_valid_json_toml_and_yaml_snippets() {
         for agent in [
             Agent::Claude,
             Agent::Gemini,
             Agent::Cursor,
-            Agent::Grok,
             Agent::Antigravity,
             Agent::Windsurf,
         ] {
@@ -1417,6 +2350,36 @@ mod tests {
             let parsed: Value = serde_json::from_str(&out).unwrap();
             assert_eq!(parsed["mcpServers"]["bykit"]["command"], "bykit");
             assert_eq!(parsed["mcpServers"]["bykit"]["args"], json!(["mcp"]));
+        }
+
+        for agent in [Agent::Codex, Agent::Grok] {
+            let toml_out = print(&Args {
+                agents: vec![agent],
+                print: true,
+                ..Default::default()
+            })
+            .unwrap();
+            let parsed: toml::Table = toml_out.parse().unwrap();
+            assert_eq!(parsed["mcp_servers"]["bykit"]["command"].as_str(), Some("bykit"));
+        }
+
+        let hermes = print(&Args {
+            agents: vec![Agent::Hermes],
+            print: true,
+            ..Default::default()
+        })
+        .unwrap();
+        let parsed_yaml: Value = serde_yaml::from_str(&hermes).unwrap();
+        assert_eq!(parsed_yaml["mcp_servers"]["bykit"]["command"], "bykit");
+        assert_eq!(parsed_yaml["mcp_servers"]["bykit"]["args"], json!(["mcp"]));
+
+        for agent in [Agent::Pi, Agent::Omp] {
+            assert!(print(&Args {
+                agents: vec![agent],
+                print: true,
+                ..Default::default()
+            })
+            .is_err());
         }
 
         let opencode = print(&Args {

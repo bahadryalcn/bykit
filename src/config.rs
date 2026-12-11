@@ -444,6 +444,7 @@ pub(crate) fn plan_init_into(
     root: &Path,
     install_skill: bool,
     include_claude_skill: bool,
+    write_guidance: bool,
     docs: &mut BTreeMap<PathBuf, Document>,
     create_dirs: &mut Vec<PathBuf>,
 ) -> Result<()> {
@@ -503,38 +504,40 @@ pub(crate) fn plan_init_into(
              For a single definition or a one-place edit,\nyour own tools are enough. {BLOCK_PAGING}"
         ),
     ];
-    for name in ["AGENTS.md", "CLAUDE.md"] {
-        let path = root.join(name);
-        if path.is_file() {
-            // One of them can be a link to the other, and it stays one.
-            let path = fs::canonicalize(&path).unwrap_or(path);
-            let mut doc = Document::load(&path)?;
-            if name == "CLAUDE.md"
-                && imports_agents(&doc.text)
-                && fs::canonicalize(root.join("AGENTS.md")).is_ok_and(|agents| agents != path)
-            {
-                if let Some(duplicate) = std::iter::once(&block)
-                    .chain(&previous_blocks)
-                    .find(|candidate| doc.text.contains(candidate.as_str()))
+    if write_guidance {
+        for name in ["AGENTS.md", "CLAUDE.md"] {
+            let path = root.join(name);
+            if path.is_file() {
+                // One of them can be a link to the other, and it stays one.
+                let path = fs::canonicalize(&path).unwrap_or(path);
+                let mut doc = Document::load(&path)?;
+                if name == "CLAUDE.md"
+                    && imports_agents(&doc.text)
+                    && fs::canonicalize(root.join("AGENTS.md")).is_ok_and(|agents| agents != path)
                 {
-                    doc.text = doc.text.replacen(duplicate.as_str(), "", 1);
-                    docs.insert(path, doc);
-                }
-                continue;
-            }
-            if let Some(previous) = previous_blocks
-                .iter()
-                .find(|b| doc.text.contains(b.as_str()))
-            {
-                doc.text = doc.text.replace(previous.as_str(), &block);
-            } else {
-                // Customized older guidance belongs to the repository owner.
-                if BLOCK_STARTS.iter().any(|line| doc.text.contains(line)) {
+                    if let Some(duplicate) = std::iter::once(&block)
+                        .chain(&previous_blocks)
+                        .find(|candidate| doc.text.contains(candidate.as_str()))
+                    {
+                        doc.text = doc.text.replacen(duplicate.as_str(), "", 1);
+                        docs.insert(path, doc);
+                    }
                     continue;
                 }
-                doc.text = format!("{}\n\n{block}\n", doc.text.trim_end());
+                if let Some(previous) = previous_blocks
+                    .iter()
+                    .find(|b| doc.text.contains(b.as_str()))
+                {
+                    doc.text = doc.text.replace(previous.as_str(), &block);
+                } else {
+                    // Customized older guidance belongs to the repository owner.
+                    if BLOCK_STARTS.iter().any(|line| doc.text.contains(line)) {
+                        continue;
+                    }
+                    doc.text = format!("{}\n\n{block}\n", doc.text.trim_end());
+                }
+                docs.insert(path, doc);
             }
-            docs.insert(path, doc);
         }
     }
     if install_skill {
@@ -592,7 +595,7 @@ pub fn init(install_skill: bool, invocation: &mut crate::governance::Invocation)
     let root = project_root("init")?;
     let mut docs = BTreeMap::new();
     let mut create_dirs = Vec::new();
-    plan_init_into(&root, install_skill, false, &mut docs, &mut create_dirs)?;
+    plan_init_into(&root, install_skill, false, true, &mut docs, &mut create_dirs)?;
     invocation.check_paths(docs.keys().map(PathBuf::as_path))?;
     for parent in create_dirs {
         fs::create_dir_all(parent)?;

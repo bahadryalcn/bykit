@@ -648,9 +648,10 @@ fn global_dry_run_writes_nothing_and_creates_no_backups() {
         out.contains("would create ~/.config/opencode/plugins/bykit.js"),
         "{out}"
     );
-    assert!(out.contains("would create ~/.grok/settings.json"), "{out}");
+    assert!(out.contains("would create ~/.grok/config.toml"), "{out}");
+    assert!(out.contains("would create ~/.grok/AGENTS.md"), "{out}");
     assert!(
-        out.contains("would create ~/.gemini/antigravity/mcp_config.json"),
+        out.contains("would create ~/.gemini/config/mcp_config.json"),
         "{out}"
     );
     assert!(
@@ -659,6 +660,18 @@ fn global_dry_run_writes_nothing_and_creates_no_backups() {
     );
     assert!(
         out.contains("would create ~/.codeium/windsurf/mcp_config.json"),
+        "{out}"
+    );
+    assert!(
+        out.contains("would create ~/.hermes/config.yaml"),
+        "{out}"
+    );
+    assert!(
+        out.contains("would create ~/.pi/agent/AGENTS.md"),
+        "{out}"
+    );
+    assert!(
+        out.contains("would create ~/.omp/agent/AGENTS.md"),
         "{out}"
     );
 
@@ -752,18 +765,16 @@ fn global_all_installs_idempotently_and_uninstalls_preserving_foreign_state_with
         .unwrap(),
     );
     env.write_home(
-        ".grok/settings.json",
-        &serde_json::to_string_pretty(&json!({
-            "model": "grok-3",
-            "mcpServers": {
-                "other": {"command": "grok-other"}
-            }
-        }))
-        .unwrap(),
+        ".grok/config.toml",
+        "# Grok top comment\n[ui]\ncompact_mode = false\n\n[mcp_servers.other]\ncommand = \"grok-other\"\n",
     );
     env.write_home(
-        ".gemini/antigravity/mcp_config.json",
+        ".gemini/config/mcp_config.json",
         &serde_json::to_string_pretty(&json!({"custom": true})).unwrap(),
+    );
+    env.write_home(
+        ".hermes/config.yaml",
+        "# Hermes comment\nmodel: hermes-4\nmcp_servers:\n  other:\n    command: hermes-other\n    args:\n      - serve\n",
     );
     env.write_home(
         ".codeium/windsurf/mcp_config.json",
@@ -785,7 +796,8 @@ fn global_all_installs_idempotently_and_uninstalls_preserving_foreign_state_with
     assert!(backup_dir.join(".claude/settings.json").is_file());
     assert!(backup_dir.join(".codex/config.toml").is_file());
     assert!(backup_dir.join(".gemini/settings.json").is_file());
-    assert!(backup_dir.join(".grok/settings.json").is_file());
+    assert!(backup_dir.join(".grok/config.toml").is_file());
+    assert!(backup_dir.join(".hermes/config.yaml").is_file());
 
     // Verify all 8 MCP configs and 6 hook configs.
     let std_mcp = json!({"command": "bykit", "args": ["mcp"]});
@@ -860,17 +872,15 @@ fn global_all_installs_idempotently_and_uninstalls_preserving_foreign_state_with
         .read_home(".config/opencode/plugins/bykit.js")
         .starts_with("// bykit hook plugin"));
 
-    let grok = env.json_home(".grok/settings.json");
-    assert_eq!(grok["model"], "grok-3");
-    assert_eq!(grok["mcpServers"]["other"]["command"], "grok-other");
-    assert_eq!(grok["mcpServers"]["bykit"], std_mcp);
-    assert_eq!(
-        grok["hooks"]["PreToolUse"][0]["hooks"][0]["command"],
-        "bykit hook grok"
-    );
+    let grok_toml = env.read_home(".grok/config.toml");
+    assert!(grok_toml.contains("# Grok top comment"), "{grok_toml}");
+    assert!(grok_toml.contains("[mcp_servers.other]"), "{grok_toml}");
+    assert!(grok_toml.contains("[mcp_servers.bykit]"), "{grok_toml}");
+    assert!(grok_toml.contains("bykit hook grok"), "{grok_toml}");
+    assert!(env.read_home(".grok/AGENTS.md").contains("bykit_batch"));
 
     assert_eq!(
-        env.json_home(".gemini/antigravity/mcp_config.json")["mcpServers"]["bykit"],
+        env.json_home(".gemini/config/mcp_config.json")["mcpServers"]["bykit"],
         std_mcp
     );
     assert_eq!(
@@ -881,6 +891,16 @@ fn global_all_installs_idempotently_and_uninstalls_preserving_foreign_state_with
         env.json_home(".codeium/windsurf/mcp_config.json")["mcpServers"]["bykit"],
         std_mcp
     );
+    let hermes_yaml = env.read_home(".hermes/config.yaml");
+    assert!(hermes_yaml.contains("# Hermes comment"), "{hermes_yaml}");
+    assert!(hermes_yaml.contains("hermes-other"), "{hermes_yaml}");
+    assert!(hermes_yaml.contains("bykit"), "{hermes_yaml}");
+    assert!(env
+        .read_home(".pi/agent/AGENTS.md")
+        .contains("<!-- bykit:start -->"));
+    assert!(env
+        .read_home(".omp/agent/AGENTS.md")
+        .contains("<!-- bykit:start -->"));
 
     // Nothing created in cwd.
     assert!(fs::read_dir(env.cwd_path()).unwrap().next().is_none());
@@ -982,13 +1002,13 @@ fn global_all_installs_idempotently_and_uninstalls_preserving_foreign_state_with
     assert_eq!(opencode_after["mcp"]["foreign"]["type"], "local");
     assert!(!env.exists_home(".config/opencode/plugins/bykit.js"));
 
-    let grok_after = env.json_home(".grok/settings.json");
-    assert_eq!(grok_after["model"], "grok-3");
-    assert!(grok_after.get("hooks").is_none());
-    assert!(grok_after["mcpServers"].get("bykit").is_none());
-    assert_eq!(grok_after["mcpServers"]["other"]["command"], "grok-other");
+    let grok_after = env.read_home(".grok/config.toml");
+    assert!(grok_after.contains("# Grok top comment"), "{grok_after}");
+    assert!(grok_after.contains("[mcp_servers.other]"), "{grok_after}");
+    assert!(!grok_after.contains("bykit"), "{grok_after}");
+    assert!(!env.exists_home(".grok/AGENTS.md"));
 
-    let ag_mcp_after = env.json_home(".gemini/antigravity/mcp_config.json");
+    let ag_mcp_after = env.json_home(".gemini/config/mcp_config.json");
     assert_eq!(ag_mcp_after["custom"], true);
     assert!(ag_mcp_after.get("mcpServers").is_none());
     // User's hooks.json is pruned to {}, never deleted.
@@ -998,6 +1018,13 @@ fn global_all_installs_idempotently_and_uninstalls_preserving_foreign_state_with
     let ws_after = env.json_home(".codeium/windsurf/mcp_config.json");
     assert!(ws_after["mcpServers"].get("bykit").is_none());
     assert_eq!(ws_after["mcpServers"]["other"]["command"], "ws-other");
+
+    let hermes_after = env.read_home(".hermes/config.yaml");
+    assert!(hermes_after.contains("# Hermes comment"), "{hermes_after}");
+    assert!(hermes_after.contains("hermes-other"), "{hermes_after}");
+    assert!(!hermes_after.contains("bykit"), "{hermes_after}");
+    assert!(!env.exists_home(".pi/agent/AGENTS.md"));
+    assert!(!env.exists_home(".omp/agent/AGENTS.md"));
 
     // Second uninstall is a clean no-op.
     let uninstall_again = env.setup(&["--global", "--uninstall", "--all"]);
@@ -1157,5 +1184,310 @@ fn global_auto_detect_skips_one_malformed_agent_and_configures_others() {
     assert_eq!(
         env.json_home(".claude.json")["mcpServers"]["bykit"],
         json!({"command": "bykit", "args": ["mcp"]})
+    );
+}
+
+#[test]
+fn global_instructions_install_upgrade_preserve_foreign_and_uninstall() {
+    let env = GlobalEnv::new();
+    env.write_home(".claude.json", r#"{"numStartups": 1}"#);
+    env.write_home(".codex/AGENTS.md", "# My Codex rules\n\nKeep me.\n");
+    env.write_home(
+        ".gemini/GEMINI.md",
+        "<!-- bykit:start -->\noutdated block\n<!-- bykit:end -->\n\n# Gemini tail\n",
+    );
+    env.write_home(".config/opencode/opencode.json", r#"{"theme": "nord"}"#);
+
+    let first = env.setup(&["--global"]);
+    assert!(first.contains("created ~/.claude/CLAUDE.md"), "{first}");
+    assert!(first.contains("updated ~/.codex/AGENTS.md"), "{first}");
+    assert!(first.contains("updated ~/.gemini/GEMINI.md"), "{first}");
+    assert!(
+        first.contains("created ~/.config/opencode/AGENTS.md"),
+        "{first}"
+    );
+
+    let claude_md = env.read_home(".claude/CLAUDE.md");
+    assert!(claude_md.contains("<!-- bykit:start -->"), "{claude_md}");
+    assert!(claude_md.contains("bykit_batch"), "{claude_md}");
+    assert!(claude_md.contains("<!-- bykit:end -->"), "{claude_md}");
+
+    let codex_md = env.read_home(".codex/AGENTS.md");
+    assert!(codex_md.starts_with("# My Codex rules\n\nKeep me.\n\n<!-- bykit:start -->"));
+
+    let gemini_md = env.read_home(".gemini/GEMINI.md");
+    assert!(!gemini_md.contains("outdated block"), "{gemini_md}");
+    assert!(gemini_md.contains("bykit_batch"), "{gemini_md}");
+    assert!(gemini_md.contains("# Gemini tail"), "{gemini_md}");
+
+    // Second run is completely idempotent.
+    let second = env.setup(&["--global"]);
+    assert!(second.contains("Already configured; no changes"), "{second}");
+
+    // Uninstall removes empty files created by bykit and restores foreign-content files cleanly.
+    let uninstall = env.setup(&["--global", "--uninstall"]);
+    assert!(
+        uninstall.contains("removed ~/.claude/CLAUDE.md"),
+        "{uninstall}"
+    );
+    assert!(
+        uninstall.contains("updated ~/.codex/AGENTS.md"),
+        "{uninstall}"
+    );
+    assert!(
+        uninstall.contains("updated ~/.gemini/GEMINI.md"),
+        "{uninstall}"
+    );
+    assert!(
+        uninstall.contains("removed ~/.config/opencode/AGENTS.md"),
+        "{uninstall}"
+    );
+
+    assert!(!env.exists_home(".claude/CLAUDE.md"));
+    assert!(!env.exists_home(".config/opencode/AGENTS.md"));
+    assert_eq!(
+        env.read_home(".codex/AGENTS.md"),
+        "# My Codex rules\n\nKeep me.\n"
+    );
+    assert_eq!(env.read_home(".gemini/GEMINI.md"), "# Gemini tail\n");
+}
+
+#[test]
+fn global_no_instructions_and_dangling_marker_handling() {
+    let env = GlobalEnv::new();
+    env.write_home(".claude.json", r#"{"numStartups": 1}"#);
+    env.write_home(".codex/config.toml", "model = \"o3\"\n");
+
+    let out = env.setup(&["--global", "--no-instructions"]);
+    assert!(out.contains("~/.claude.json"), "{out}");
+    assert!(!env.exists_home(".claude/CLAUDE.md"));
+    assert!(!env.exists_home(".codex/AGENTS.md"));
+
+    // A dangling start marker in one agent skips only that agent in global auto-detect mode.
+    env.write_home(".codex/AGENTS.md", "# Rules\n<!-- bykit:start -->\n");
+    let auto = env.setup(&["--global"]);
+    assert!(auto.contains("created ~/.claude/CLAUDE.md"), "{auto}");
+    assert!(auto.contains("note: skipped codex:"), "{auto}");
+    assert_eq!(
+        env.read_home(".codex/AGENTS.md"),
+        "# Rules\n<!-- bykit:start -->\n"
+    );
+}
+
+#[test]
+fn project_only_setup_manages_marked_instructions_and_uninstalls_cleanly() {
+    let project = Project::new();
+    project.write("AGENTS.md", "# Repo Rules\n\nExisting team guidance.\n");
+
+    let first = project.setup(&[
+        "--agent", "claude", "--agent", "codex", "--agent", "gemini", "--agent", "opencode",
+    ]);
+    assert!(first.contains("created CLAUDE.md"), "{first}");
+    assert!(first.contains("updated AGENTS.md"), "{first}");
+    assert!(first.contains("created GEMINI.md"), "{first}");
+
+    let agents_md = project.read("AGENTS.md");
+    assert!(agents_md.starts_with("# Repo Rules\n\nExisting team guidance.\n\n<!-- bykit:start -->"));
+    // Codex + OpenCode both target AGENTS.md; the block must appear exactly once.
+    assert_eq!(agents_md.matches("<!-- bykit:start -->").count(), 1);
+    assert!(project.read("CLAUDE.md").contains("bykit_batch"));
+    assert!(project.read("GEMINI.md").contains("bykit_batch"));
+
+    // Idempotent second run.
+    let second = project.setup(&[
+        "--agent", "claude", "--agent", "codex", "--agent", "gemini", "--agent", "opencode",
+    ]);
+    assert!(second.contains("Already configured; no changes"), "{second}");
+
+    // Project uninstall cleanly removes the marked block without touching team guidance.
+    let uninstall = project.setup(&[
+        "--uninstall",
+        "--agent",
+        "claude",
+        "--agent",
+        "codex",
+        "--agent",
+        "gemini",
+        "--agent",
+        "opencode",
+    ]);
+    assert!(uninstall.contains("removed CLAUDE.md"), "{uninstall}");
+    assert!(uninstall.contains("updated AGENTS.md"), "{uninstall}");
+    assert!(uninstall.contains("removed GEMINI.md"), "{uninstall}");
+    assert!(!project.exists("CLAUDE.md"));
+    assert!(!project.exists("GEMINI.md"));
+    assert_eq!(
+        project.read("AGENTS.md"),
+        "# Repo Rules\n\nExisting team guidance.\n"
+    );
+}
+
+#[test]
+fn project_claude_md_importing_agents_md_is_not_duplicated() {
+    let project = Project::new();
+    project.write("AGENTS.md", "# Shared rules\n");
+    project.write("CLAUDE.md", "@AGENTS.md\n");
+
+    let out = project.setup(&["--agent", "claude", "--agent", "codex", "--no-skill"]);
+    assert!(out.contains("updated AGENTS.md"), "{out}");
+    assert!(!out.contains("CLAUDE.md"), "{out}");
+    assert_eq!(project.read("CLAUDE.md"), "@AGENTS.md\n");
+    assert!(project.read("AGENTS.md").contains("<!-- bykit:start -->"));
+}
+
+#[test]
+fn project_no_instructions_leaves_markdown_untouched() {
+    let project = Project::new();
+    let out = project.setup(&["--agent", "claude", "--no-instructions", "--no-skill"]);
+    assert!(out.contains(".mcp.json"), "{out}");
+    assert!(!project.exists("CLAUDE.md"));
+}
+
+#[test]
+fn global_grok_and_antigravity_migrate_legacy_files_and_detect_hermes_pi_omp() {
+    let env = GlobalEnv::new();
+    // Stale Grok JSON file created by earlier bykit versions (only bykit entries -> should be removed).
+    env.write_home(
+        ".grok/settings.json",
+        &serde_json::to_string_pretty(&json!({
+            "hooks": {
+                "PreToolUse": [
+                    {"matcher": "Bash", "hooks": [{"type": "command", "command": "C:/old/bykit.exe hook grok --self"}]}
+                ]
+            },
+            "mcpServers": {
+                "bykit": {"command": "C:/old/bykit.exe", "args": ["mcp"]}
+            }
+        }))
+        .unwrap(),
+    );
+    env.write_home(".grok/config.toml", "[ui]\nyolo = false\n");
+
+    // Antigravity 2.0 (~/.gemini/config) + legacy ~/.gemini/antigravity/mcp_config.json with foreign + bykit.
+    env.write_home(
+        ".gemini/config/mcp_config.json",
+        &serde_json::to_string_pretty(&json!({
+            "mcpServers": {
+                "rea": {"command": "node", "args": ["rea.mjs"]}
+            }
+        }))
+        .unwrap(),
+    );
+    env.write_home(
+        ".gemini/antigravity/mcp_config.json",
+        &serde_json::to_string_pretty(&json!({
+            "mcpServers": {
+                "firebase": {"command": "firebase", "args": ["mcp"]},
+                "bykit": {"command": "C:/old/bykit.exe", "args": ["mcp"]}
+            }
+        }))
+        .unwrap(),
+    );
+
+    // Hermes, Pi, and OMP installed markers.
+    env.write_home(".hermes/config.yaml", "# keep\nmodel: hermes\n");
+    env.mkdir_home(".pi/agent");
+    env.mkdir_home(".omp/agent");
+
+    let custom_bin = "C:/bycoda/bin/bykit.exe";
+    let out = env.setup(&["--global", "--binary", custom_bin]);
+    assert!(out.contains("updated ~/.grok/config.toml"), "{out}");
+    assert!(out.contains("removed ~/.grok/settings.json"), "{out}");
+    assert!(out.contains("created ~/.grok/AGENTS.md"), "{out}");
+    assert!(
+        out.contains("updated ~/.gemini/config/mcp_config.json"),
+        "{out}"
+    );
+    assert!(
+        out.contains("updated ~/.gemini/antigravity/mcp_config.json"),
+        "{out}"
+    );
+    assert!(out.contains("created ~/.gemini/GEMINI.md"), "{out}");
+    assert!(out.contains("updated ~/.hermes/config.yaml"), "{out}");
+    assert!(out.contains("created ~/.pi/agent/AGENTS.md"), "{out}");
+    assert!(out.contains("created ~/.omp/agent/AGENTS.md"), "{out}");
+    // Gemini CLI must NOT be falsely detected when ~/.gemini only holds antigravity/ and config/.
+    assert!(!env.exists_home(".gemini/settings.json"));
+
+    // Verify stale Grok JSON removed & real config.toml has MCP + TOML hook.
+    assert!(!env.exists_home(".grok/settings.json"));
+    let grok_toml = env.read_home(".grok/config.toml");
+    assert!(grok_toml.contains("[mcp_servers.bykit]"), "{grok_toml}");
+    assert!(grok_toml.contains(custom_bin), "{grok_toml}");
+    assert!(
+        grok_toml.contains(&format!("{custom_bin} hook grok --self")),
+        "{grok_toml}"
+    );
+
+    // Verify Antigravity 2.0 got bykit and legacy file preserved foreign `firebase` while dropping `bykit`.
+    assert_eq!(
+        env.json_home(".gemini/config/mcp_config.json")["mcpServers"]["bykit"],
+        json!({"command": custom_bin, "args": ["mcp"]})
+    );
+    assert_eq!(
+        env.json_home(".gemini/config/mcp_config.json")["mcpServers"]["rea"]["command"],
+        "node"
+    );
+    let legacy_ag = env.json_home(".gemini/antigravity/mcp_config.json");
+    assert!(legacy_ag["mcpServers"].get("bykit").is_none());
+    assert_eq!(legacy_ag["mcpServers"]["firebase"]["command"], "firebase");
+
+    // Verify Hermes YAML preserved comment and updated binary cleanly on re-run.
+    let hermes_yaml = env.read_home(".hermes/config.yaml");
+    assert!(hermes_yaml.contains("# keep"), "{hermes_yaml}");
+    assert!(hermes_yaml.contains(custom_bin), "{hermes_yaml}");
+
+    // Second run is idempotent.
+    let second = env.setup(&["--global", "--binary", custom_bin]);
+    assert!(second.contains("Already configured; no changes"), "{second}");
+
+    // Changing --binary updates Hermes YAML and Grok TOML in place.
+    let newer_bin = "C:/bycoda-v2/bin/bykit.exe";
+    let moved = env.setup(&["--global", "--binary", newer_bin]);
+    assert!(moved.contains("updated ~/.hermes/config.yaml"), "{moved}");
+    assert!(moved.contains("updated ~/.grok/config.toml"), "{moved}");
+    assert!(env.read_home(".hermes/config.yaml").contains(newer_bin));
+    assert!(env.read_home(".grok/config.toml").contains(newer_bin));
+}
+
+#[test]
+fn project_setup_supports_grok_antigravity_cursor_hermes_pi_omp() {
+    let project = Project::new();
+    let out = project.setup(&[
+        "--agent",
+        "grok",
+        "--agent",
+        "antigravity",
+        "--agent",
+        "cursor",
+        "--agent",
+        "hermes",
+        "--agent",
+        "pi",
+        "--agent",
+        "omp",
+        "--no-skill",
+    ]);
+    assert!(out.contains("created .grok/config.toml"), "{out}");
+    assert!(out.contains("created .agents/mcp_config.json"), "{out}");
+    assert!(out.contains("created .cursor/mcp.json"), "{out}");
+    assert!(out.contains("created AGENTS.md"), "{out}");
+    assert!(out.contains("--print --agent hermes"), "{out}");
+    assert!(!out.contains("--print --agent pi"), "{out}");
+    assert!(!out.contains("--print --agent omp"), "{out}");
+
+    assert!(project
+        .read(".grok/config.toml")
+        .contains("[mcp_servers.bykit]"));
+    assert_eq!(
+        project.json(".agents/mcp_config.json")["mcpServers"]["bykit"],
+        json!({"command": "bykit", "args": ["mcp"]})
+    );
+    assert_eq!(
+        project
+            .read("AGENTS.md")
+            .matches("<!-- bykit:start -->")
+            .count(),
+        1
     );
 }

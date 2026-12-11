@@ -160,10 +160,11 @@ main() {
         esac
         if [ "$setup_ok" -eq 1 ]; then
             if [ -n "$setup_out" ]; then
-                printf 'Configured detected coding agents globally:\n%s\n' "$setup_out"
+                printf 'Configured detected coding agents globally (MCP, hooks, and marked bykit instruction block):\n%s\n' "$setup_out"
             else
-                echo "Configured detected coding agents globally."
+                echo "Configured detected coding agents globally (MCP, hooks, and marked bykit instruction block)."
             fi
+            echo "Tip: run 'bykit setup --global --uninstall' to undo, or 'bykit setup' inside a repo for project-only setup."
         else
             case "$setup_out" in
                 *"no installed coding agents detected"*)

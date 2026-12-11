@@ -509,9 +509,9 @@ Blame rows: L10-L24  hash  date  author  subject, one per run of lines from one 
         #[command(subcommand)]
         action: hook::Action,
     },
-    /// Configure project-scope MCP servers, Bash hooks, and skills in one step
+    /// Configure project-scope or user-global MCP servers, Bash hooks, and agent instructions
     #[command(
-        after_help = "Examples:\n  bykit setup                                    # auto-detect agents from project markers\n  bykit setup --agent claude --agent codex       # configure specific agents\n  bykit setup --all --dry-run                    # preview all project-scope changes\n  bykit setup --uninstall --agent gemini         # remove only Bykit's hook and MCP entries\n  bykit setup --print --agent windsurf           # print ready-to-paste MCP snippet\n\nWrites only project-scope files inside the Git repository. Pre-existing files are backed up to Bykit's local state directory before modification."
+        after_help = "Examples:\n  bykit setup                                    # project-only: auto-detect agents in this repo\n  bykit setup --agent claude --agent codex       # project-only: configure specific agents\n  bykit setup --global                           # user-global: configure detected agents under ~\n  bykit setup --global --dry-run                 # preview global changes without writing\n  bykit setup --global --no-instructions         # global MCP + hooks without touching CLAUDE.md/AGENTS.md\n  bykit setup --uninstall                        # remove Bykit entries and marked instruction block (project)\n  bykit setup --global --uninstall               # remove global MCP, hooks, and marked instruction block\n  bykit setup --print --agent windsurf           # print ready-to-paste MCP snippet\n\nWithout --global, writes only project-scope files inside the Git repository. With --global, updates user-global agent configs under your home directory. Pre-existing files are backed up to Bykit's local state directory before modification."
     )]
     Setup(setup::Args),
     /// Internal: the idle watcher a `page --session` browser is started with

@@ -90,14 +90,39 @@ Homebrew (macOS and Linux):
 brew install bahadryalcn/bykit/bykit
 ```
 
-The scripts download the release archive for your system, check it against `SHA256SUMS`, and replace the `bykit` already on your `PATH`; without one they install to `~/.local/bin` (`%LOCALAPPDATA%\Programs\bykit` on Windows, which is added to the user `PATH`). Set `BYKIT_VERSION` for another version and `BYKIT_INSTALL_DIR` for another folder. Run the command again to update. Browser commands use installed Chrome, Edge, or Chromium.
+The scripts download the release archive for your system, check it against `SHA256SUMS`, replace any `bykit` already on your `PATH` (or install to `~/.local/bin` / `%LOCALAPPDATA%\Programs\bykit`), and run `bykit setup --global` for coding agents already detected on your machine. Set `BYKIT_NO_SETUP=1` to install the binary only, `BYKIT_VERSION` for another version, or `BYKIT_INSTALL_DIR` for another folder. Run the command again to update. Browser commands use installed Chrome, Edge, or Chromium.
+
+## Agent setup (global or project-only)
+
+`bykit setup` configures MCP server registration, Bash hooks, and a short marked instruction block (`<!-- bykit:start --> ... <!-- bykit:end -->`) so agents actually discover and call `bykit_batch`, `bykit_json`, `bykit_sql`, `bykit_diff`, and `bykit run` automatically. Pre-existing files are backed up to Bykit's local state directory before any change, and every created or updated path is printed.
+
+**Global setup** (all projects, run automatically by the install scripts unless `BYKIT_NO_SETUP=1`):
 
 ```sh
-bykit --version
-bykit init --skill
+bykit setup --global                  # auto-detect installed agents under ~
+bykit setup --global --dry-run        # preview every file that would be touched
+bykit setup --global --uninstall      # cleanly remove MCP, hooks, and the marked block
 ```
 
-Run `init --skill` in your project to add the agent skill and starter checks configuration. Usage statistics are stored locally. [Skill guide](skills/bykit/SKILL.md) · [Optional Claude Code hook](SPEC.md#bykit-hook-install-and-bykit-hook-uninstall) · [Local statistics](SPEC.md#bykit-stats---since-7d---json)
+Global files touched per detected agent (existing user content is preserved):
+- **MCP & hooks:** `~/.claude.json` + `~/.claude/settings.json` (Claude Code), `~/.codex/config.toml` + `~/.codex/hooks.json` (Codex), `~/.gemini/settings.json` (Gemini CLI), `~/.config/opencode/opencode.json` + `~/.config/opencode/plugins/bykit.js` (OpenCode), `~/.grok/config.toml` (Grok, TOML MCP + hooks), `~/.gemini/config/mcp_config.json` + `~/.antigravity/hooks.json` (Antigravity 2.0), `~/.hermes/config.yaml` (Hermes), plus Cursor (`~/.cursor/mcp.json`) and Windsurf (`~/.codeium/windsurf/mcp_config.json`).
+- **Marked 3-line instruction block (`<!-- bykit:start -->`):** `~/.claude/CLAUDE.md` (Claude Code), `~/.codex/AGENTS.md` (Codex), `~/.gemini/GEMINI.md` (Gemini CLI / Antigravity), `~/.config/opencode/AGENTS.md` (OpenCode), `~/.grok/AGENTS.md` (Grok), `~/.pi/agent/AGENTS.md` (Pi), and `~/.omp/agent/AGENTS.md` (Oh My Pi).
+
+**Project-only setup** (keep your home directory untouched and opt in per repo):
+
+```sh
+# 1) Install without global setup (or undo global setup with `bykit setup --global --uninstall`)
+BYKIT_NO_SETUP=1 curl -fsSL https://bykit.bycoda.codes/install.sh | sh
+
+# 2) Inside any Git repo:
+bykit setup --agent claude --agent codex
+bykit setup --dry-run                 # preview project files only
+bykit setup --uninstall               # remove project MCP, hooks, and marked block
+```
+
+Project-only `bykit setup` writes only inside the repo (`.mcp.json`, `.codex/config.toml`, `.gemini/settings.json`, `.cursor/mcp.json`, `opencode.json`, `.grok/config.toml`, `.agents/mcp_config.json`, agent hooks, `bykit.json`, skills, and the same marked `<!-- bykit:start -->` block in `CLAUDE.md` / `AGENTS.md` / `GEMINI.md`).
+
+Opt-out flags work in both modes: `--no-instructions`, `--no-hooks`, `--no-mcp`, `--no-skill` (project-only). Usage statistics are stored locally. [Skill guide](skills/bykit/SKILL.md) · [Setup reference](SPEC.md#bykit-setup) · [Local statistics](SPEC.md#bykit-stats---since-7d---json)
 
 <details>
 <summary>Install by hand</summary>
