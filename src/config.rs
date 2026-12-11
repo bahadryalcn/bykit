@@ -595,7 +595,14 @@ pub fn init(install_skill: bool, invocation: &mut crate::governance::Invocation)
     let root = project_root("init")?;
     let mut docs = BTreeMap::new();
     let mut create_dirs = Vec::new();
-    plan_init_into(&root, install_skill, false, true, &mut docs, &mut create_dirs)?;
+    plan_init_into(
+        &root,
+        install_skill,
+        false,
+        true,
+        &mut docs,
+        &mut create_dirs,
+    )?;
     invocation.check_paths(docs.keys().map(PathBuf::as_path))?;
     for parent in create_dirs {
         fs::create_dir_all(parent)?;

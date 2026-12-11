@@ -662,18 +662,9 @@ fn global_dry_run_writes_nothing_and_creates_no_backups() {
         out.contains("would create ~/.codeium/windsurf/mcp_config.json"),
         "{out}"
     );
-    assert!(
-        out.contains("would create ~/.hermes/config.yaml"),
-        "{out}"
-    );
-    assert!(
-        out.contains("would create ~/.pi/agent/AGENTS.md"),
-        "{out}"
-    );
-    assert!(
-        out.contains("would create ~/.omp/agent/AGENTS.md"),
-        "{out}"
-    );
+    assert!(out.contains("would create ~/.hermes/config.yaml"), "{out}");
+    assert!(out.contains("would create ~/.pi/agent/AGENTS.md"), "{out}");
+    assert!(out.contains("would create ~/.omp/agent/AGENTS.md"), "{out}");
 
     assert_eq!(env.read_home(".claude.json"), r#"{"keep": true}"#);
     assert_eq!(
@@ -1222,7 +1213,10 @@ fn global_instructions_install_upgrade_preserve_foreign_and_uninstall() {
 
     // Second run is completely idempotent.
     let second = env.setup(&["--global"]);
-    assert!(second.contains("Already configured; no changes"), "{second}");
+    assert!(
+        second.contains("Already configured; no changes"),
+        "{second}"
+    );
 
     // Uninstall removes empty files created by bykit and restores foreign-content files cleanly.
     let uninstall = env.setup(&["--global", "--uninstall"]);
@@ -1287,7 +1281,9 @@ fn project_only_setup_manages_marked_instructions_and_uninstalls_cleanly() {
     assert!(first.contains("created GEMINI.md"), "{first}");
 
     let agents_md = project.read("AGENTS.md");
-    assert!(agents_md.starts_with("# Repo Rules\n\nExisting team guidance.\n\n<!-- bykit:start -->"));
+    assert!(
+        agents_md.starts_with("# Repo Rules\n\nExisting team guidance.\n\n<!-- bykit:start -->")
+    );
     // Codex + OpenCode both target AGENTS.md; the block must appear exactly once.
     assert_eq!(agents_md.matches("<!-- bykit:start -->").count(), 1);
     assert!(project.read("CLAUDE.md").contains("bykit_batch"));
@@ -1297,7 +1293,10 @@ fn project_only_setup_manages_marked_instructions_and_uninstalls_cleanly() {
     let second = project.setup(&[
         "--agent", "claude", "--agent", "codex", "--agent", "gemini", "--agent", "opencode",
     ]);
-    assert!(second.contains("Already configured; no changes"), "{second}");
+    assert!(
+        second.contains("Already configured; no changes"),
+        "{second}"
+    );
 
     // Project uninstall cleanly removes the marked block without touching team guidance.
     let uninstall = project.setup(&[
@@ -1439,7 +1438,10 @@ fn global_grok_and_antigravity_migrate_legacy_files_and_detect_hermes_pi_omp() {
 
     // Second run is idempotent.
     let second = env.setup(&["--global", "--binary", custom_bin]);
-    assert!(second.contains("Already configured; no changes"), "{second}");
+    assert!(
+        second.contains("Already configured; no changes"),
+        "{second}"
+    );
 
     // Changing --binary updates Hermes YAML and Grok TOML in place.
     let newer_bin = "C:/bycoda-v2/bin/bykit.exe";

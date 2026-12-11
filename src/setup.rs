@@ -454,9 +454,7 @@ fn has_gemini_dir(home: &Path) -> bool {
     let has_antigravity = names.iter().any(|n| n == "antigravity" || n == "config");
     names.is_empty()
         || names.iter().any(|name| {
-            name != "antigravity"
-                && name != "config"
-                && !(has_antigravity && name == "GEMINI.md")
+            name != "antigravity" && name != "config" && !(has_antigravity && name == "GEMINI.md")
         })
 }
 
@@ -2052,13 +2050,20 @@ fn plan_yaml_mcp(
                         .find(|l| !l.trim().is_empty() && !l.trim().starts_with('#'))
                         .map(|l| yaml_indent(l))
                         .unwrap_or(2);
-                    let (b_start, b_end) =
-                        find_yaml_block_span(&src_lines, ms_start + 1, ms_end, child_indent, "bykit")
-                            .ok_or_else(|| {
-                                input(format!("{rel}: cannot locate mcp_servers.bykit block"))
-                            })?;
-                    let mut out: Vec<String> =
-                        src_lines[..b_start].iter().map(|s| (*s).to_owned()).collect();
+                    let (b_start, b_end) = find_yaml_block_span(
+                        &src_lines,
+                        ms_start + 1,
+                        ms_end,
+                        child_indent,
+                        "bykit",
+                    )
+                    .ok_or_else(|| {
+                        input(format!("{rel}: cannot locate mcp_servers.bykit block"))
+                    })?;
+                    let mut out: Vec<String> = src_lines[..b_start]
+                        .iter()
+                        .map(|s| (*s).to_owned())
+                        .collect();
                     out.extend(format_yaml_bykit_lines(child_indent, binary)?);
                     out.extend(src_lines[b_end..].iter().map(|s| (*s).to_owned()));
                     doc.text = render_lines(out);
@@ -2096,8 +2101,10 @@ fn plan_yaml_mcp(
                             .find(|l| !l.trim().is_empty() && !l.trim().starts_with('#'))
                             .map(|l| yaml_indent(l))
                             .unwrap_or(2);
-                        let mut out: Vec<String> =
-                            src_lines[..ms_end].iter().map(|s| (*s).to_owned()).collect();
+                        let mut out: Vec<String> = src_lines[..ms_end]
+                            .iter()
+                            .map(|s| (*s).to_owned())
+                            .collect();
                         out.extend(format_yaml_bykit_lines(child_indent, binary)?);
                         out.extend(src_lines[ms_end..].iter().map(|s| (*s).to_owned()));
                         doc.text = render_lines(out);
@@ -2122,8 +2129,10 @@ fn plan_yaml_mcp(
                 if let Some((ms_start, ms_end)) =
                     find_yaml_block_span(&src_lines, 0, src_lines.len(), 0, "mcp_servers")
                 {
-                    let mut out: Vec<String> =
-                        src_lines[..ms_start].iter().map(|s| (*s).to_owned()).collect();
+                    let mut out: Vec<String> = src_lines[..ms_start]
+                        .iter()
+                        .map(|s| (*s).to_owned())
+                        .collect();
                     out.extend(block);
                     out.extend(src_lines[ms_end..].iter().map(|s| (*s).to_owned()));
                     doc.text = render_lines(out);
@@ -2149,8 +2158,10 @@ fn plan_yaml_mcp(
                         find_yaml_block_span(&src_lines, 0, src_lines.len(), 0, "mcp_servers")
                     {
                         if servers.len() == 1 {
-                            let mut out: Vec<String> =
-                                src_lines[..ms_start].iter().map(|s| (*s).to_owned()).collect();
+                            let mut out: Vec<String> = src_lines[..ms_start]
+                                .iter()
+                                .map(|s| (*s).to_owned())
+                                .collect();
                             out.extend(src_lines[ms_end..].iter().map(|s| (*s).to_owned()));
                             doc.text = render_lines(out);
                         } else {
@@ -2166,15 +2177,15 @@ fn plan_yaml_mcp(
                                 child_indent,
                                 "bykit",
                             ) {
-                                let mut out: Vec<String> =
-                                    src_lines[..b_start].iter().map(|s| (*s).to_owned()).collect();
+                                let mut out: Vec<String> = src_lines[..b_start]
+                                    .iter()
+                                    .map(|s| (*s).to_owned())
+                                    .collect();
                                 out.extend(src_lines[b_end..].iter().map(|s| (*s).to_owned()));
                                 doc.text = render_lines(out);
                             } else {
                                 let mut next_root = parsed.clone();
-                                if let Some(m) =
-                                    next_root["mcp_servers"].as_object_mut()
-                                {
+                                if let Some(m) = next_root["mcp_servers"].as_object_mut() {
                                     m.remove("bykit");
                                 }
                                 doc.text = serde_yaml::to_string(&next_root)
@@ -2186,7 +2197,9 @@ fn plan_yaml_mcp(
                         if let Some(m) = next_root.as_object_mut() {
                             if servers.len() == 1 {
                                 m.remove("mcp_servers");
-                            } else if let Some(s) = m.get_mut("mcp_servers").and_then(Value::as_object_mut) {
+                            } else if let Some(s) =
+                                m.get_mut("mcp_servers").and_then(Value::as_object_mut)
+                            {
                                 s.remove("bykit");
                             }
                         }
@@ -2206,7 +2219,11 @@ fn plan_yaml_mcp(
         } else {
             let v: Value = serde_yaml::from_str(&doc.text)
                 .map_err(|error| input(format!("{rel}: {error}")))?;
-            if v.is_null() { json!({}) } else { v }
+            if v.is_null() {
+                json!({})
+            } else {
+                v
+            }
         };
         if install {
             if verified.pointer("/mcp_servers/bykit") != Some(&entry) {
@@ -2360,7 +2377,10 @@ mod tests {
             })
             .unwrap();
             let parsed: toml::Table = toml_out.parse().unwrap();
-            assert_eq!(parsed["mcp_servers"]["bykit"]["command"].as_str(), Some("bykit"));
+            assert_eq!(
+                parsed["mcp_servers"]["bykit"]["command"].as_str(),
+                Some("bykit")
+            );
         }
 
         let hermes = print(&Args {
