@@ -44,10 +44,17 @@ Time is the median wall clock; CPU is user + kernel time of every process the ca
 - **Find process listening on a port (Windows):** Bykit 17 tokens (28.6 ms, 2.3 MB) vs. PowerShell 90 tokens (4.25 s, 103 MB).
 - **Against Python scripts (median of 20 Windows tasks):** 4.6× less CPU time and 6.2× less peak memory.
 
+## Live Multi-Provider Agent Benchmarks (Bykit 0.4.18)
+
+Measured on an unbiased pre-release audit & fix task (18 JS modules, JSON/YAML/TOML, SQLite/CSV/JSONL, 500-line log, uncommitted Git diff regression, 5 failing tests; zero mention of Bykit in repo or prompt):
+- Adoption share across eligible ops (0 shell `for/cat`/`sqlite3`/`python -c`/`awk` escapes, 100% test + audit pass): Antigravity Gemini 4 Neon **87.5%** (14/16), Codex GPT-6.1 Terra **87.0%** (20/23), Claude Code Haiku 5.5 **80.0%** (16/20), Antigravity Gemini 4 Hydrogen **75.0%** (12/16), Claude Code Opus 5.5 **75.0%** (12/16), Codex GPT-6.2 Sol **71.4%** (25/35).
+- Apples-to-apples OFF vs ON A/B (exact same task & model): Codex GPT-6.2 Sol **-21.8%** uncached input / **-11.4%** weighted input cost / **-3.2%** output; Codex GPT-6.1 Terra **-18.6%** uncached input / **-1.7%** weighted input; Claude Haiku 5.5 **-8.3%** cost / **-24.7%** wall time on the small repo and **-15.2%** cost / **-30.0%** cache create / **-14.8%** cache read (89% Bykit share) on a 120-file / 1.2 MB monorepo (45 KB test stdout, 10,000-line log); Claude Opus 5.5 **-11.6%** cache read on the 120-file monorepo; live 0.4.18 telemetry compressed 301 `bykit run` logs from **5.04 MB → 193 KB (-96.2%)** with a **99.5% Page-1 hit rate**.
+
 ## Links
 
 - Website: https://bykit.bycoda.codes/
 - Benchmark explorer (693 rows, Windows, macOS and Linux): https://bykit.bycoda.codes/benchmarks.html
+- Live agent A/B benchmarks: https://bykit.bycoda.codes/benchmarks.html#agent-adoption
 - Benchmark dataset (JSON): https://bykit.bycoda.codes/assets/benchmark-data.json
 - GitHub Repository: https://github.com/bahadryalcn/bykit
 - Command Specification (`SPEC.md`): https://github.com/bahadryalcn/bykit/blob/main/SPEC.md

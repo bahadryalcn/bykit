@@ -68,6 +68,7 @@
           <div class="bench-links">
             <a class="button button-primary" href="#workflows">What each tool covers</a>
             <a class="button" href="#measured">See measured results <span aria-hidden="true">↓</span></a>
+            <a class="button" href="#agent-adoption">Live agent A/B <span aria-hidden="true">↓</span></a>
           </div>
         </div>
         <aside class="bench-run" aria-label="Benchmark dataset">
@@ -389,6 +390,152 @@
           </nav>
           <p class="comparison-note" id="matrix-note">Total tokens count the command and its captured output with <code>o200k_base</code>. Median and p90 are wall-clock times. CPU time is the mean user + kernel time of every process the call started, read from a Windows job object or from <code>wait4</code> on macOS and Linux. Peak memory is the median peak of the largest of those processes: private commit on Windows and resident set on macOS and Linux, so compare it within one platform. Background browser daemons count too: through the Windows job, and on macOS and Linux by sampling every process the call started, including ones that left its process tree. Coverage checks the expected result, such as retained failures, byte-identical edits or valid PNGs. Reported rows have no check, and a dash means no measurement.</p>
         </div>
+      </section>
+
+      <section class="bench-section content-width" id="agent-adoption" aria-labelledby="adoption-title">
+        <header class="bench-heading">
+          <h2 id="adoption-title">Live multi-provider agent benchmarks (Bykit 0.4.18)</h2>
+          <p>End-to-end coding-agent runs on an unbiased pre-release audit &amp; fix repo (18 JS modules, JSON/YAML/TOML configs, SQLite + CSV + JSONL data, a 500-line worker log, an uncommitted Git regression, and 5 failing tests — zero mention of Bykit in the repo or prompt).</p>
+        </header>
+
+        <div class="bench-scroll" tabindex="0" role="region" aria-label="Multi-provider Bykit adoption rates">
+          <table class="bench-table">
+            <caption class="sr-only">Bykit tool adoption across Claude Code, Codex, and Antigravity</caption>
+            <thead>
+              <tr>
+                <th scope="col">Provider / Model</th>
+                <th scope="col">Bykit share (eligible ops)</th>
+                <th scope="col">Bykit MCP calls</th>
+                <th scope="col"><code>bykit run</code></th>
+                <th scope="col">Shell anti-pattern escapes</th>
+                <th scope="col">Wall time</th>
+                <th scope="col">Tests &amp; Audit</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <th scope="row">Antigravity · Gemini 4 Neon</th>
+                <td><strong>87.5%</strong> (14 / 16)</td>
+                <td>12 (<code>sql</code> ×6, <code>batch</code> ×4, <code>diff</code> ×1, <code>log</code> ×1)</td>
+                <td>2 / 2</td>
+                <td>0</td>
+                <td>84.3 s</td>
+                <td>6/6 · 10/10</td>
+              </tr>
+              <tr>
+                <th scope="row">Codex · GPT-6.1 Terra</th>
+                <td><strong>87.0%</strong> (20 / 23)</td>
+                <td>18 (<code>diff</code> ×7, <code>sql</code> ×5, <code>batch</code> ×4, <code>log</code> ×2)</td>
+                <td>2 / 2</td>
+                <td>0</td>
+                <td>29.4 s</td>
+                <td>6/6 · 10/10</td>
+              </tr>
+              <tr>
+                <th scope="row">Claude Code · Haiku 5.5</th>
+                <td><strong>80.0%</strong> (16 / 20)</td>
+                <td>14 (<code>sql</code> ×9, <code>batch</code> ×3, <code>log</code> ×1, <code>diff</code> ×1)</td>
+                <td>2 / 2</td>
+                <td>0</td>
+                <td>52.0 s</td>
+                <td>6/6 · 10/10</td>
+              </tr>
+              <tr>
+                <th scope="row">Antigravity · Gemini 4 Hydrogen</th>
+                <td><strong>75.0%</strong> (12 / 16)</td>
+                <td>10 (<code>sql</code> ×5, <code>batch</code> ×3, <code>diff</code> ×1, <code>log</code> ×1)</td>
+                <td>2 / 2</td>
+                <td>0</td>
+                <td>56.9 s</td>
+                <td>6/6 · 10/10</td>
+              </tr>
+              <tr>
+                <th scope="row">Claude Code · Opus 5.5</th>
+                <td><strong>75.0%</strong> (12 / 16)</td>
+                <td>10 (<code>sql</code> ×6, <code>batch</code> ×3, <code>log</code> ×1)</td>
+                <td>2 / 2</td>
+                <td>0</td>
+                <td>68.0 s</td>
+                <td>6/6 · 10/10</td>
+              </tr>
+              <tr>
+                <th scope="row">Codex · GPT-6.2 Sol</th>
+                <td><strong>71.4%</strong> (25 / 35)</td>
+                <td>23 (<code>diff</code> ×7, <code>sql</code> ×7, <code>batch</code> ×5, <code>find</code> ×3, <code>log</code> ×1)</td>
+                <td>2 / 2</td>
+                <td>0</td>
+                <td>93.1 s</td>
+                <td>6/6 · 10/10</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <header class="bench-heading" style="margin-top: 2.5rem;">
+          <h3>Apples-to-apples OFF vs ON A/B (API-billed tokens &amp; cost)</h3>
+          <p>Same task, same model, and same machine with Bykit completely uninstalled (OFF) vs Bykit 0.4.18 global setup (ON).</p>
+        </header>
+
+        <div class="bench-scroll" tabindex="0" role="region" aria-label="OFF vs ON API token and cost A/B results">
+          <table class="bench-table">
+            <caption class="sr-only">Apples-to-apples OFF vs ON API token and cost comparison</caption>
+            <thead>
+              <tr>
+                <th scope="col">Model</th>
+                <th scope="col">Key token metric (OFF → ON)</th>
+                <th scope="col">Output tokens (OFF → ON)</th>
+                <th scope="col">Effective cost delta</th>
+                <th scope="col">Wall time (OFF → ON)</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <th scope="row">Codex · GPT-6.2 Sol</th>
+                <td>Uncached input: 37,969 → <strong>29,684</strong> (<strong>-21.8%</strong>)</td>
+                <td>5,407 → <strong>5,232</strong> (<strong>-3.2%</strong>)</td>
+                <td><strong>-11.4%</strong> weighted input</td>
+                <td>92.8 s → 93.1 s</td>
+              </tr>
+              <tr>
+                <th scope="row">Codex · GPT-6.1 Terra</th>
+                <td>Uncached input: 42,950 → <strong>34,944</strong> (<strong>-18.6%</strong>)</td>
+                <td>2,234 → 2,294 (+2.7%)</td>
+                <td><strong>-1.7%</strong> weighted input</td>
+                <td>29.8 s → <strong>29.4 s</strong> (-1.3%)</td>
+              </tr>
+              <tr>
+                <th scope="row">Claude Code · Haiku 5.5</th>
+                <td>Cache create: 51,116 → <strong>51,018</strong> (-0.2%)</td>
+                <td>11,858 → <strong>8,353</strong> (<strong>-29.6%</strong>)</td>
+                <td><strong>-8.3%</strong> ($0.0206 → $0.0189)</td>
+                <td>71.8 s → <strong>54.1 s</strong> (<strong>-24.7%</strong>)</td>
+              </tr>
+              <tr>
+                <th scope="row">Claude Code · Opus 5.5 <small>(small ~5 KB repo)</small></th>
+                <td>Cache read: 473,822 → 503,333 (+6.2%)</td>
+                <td>5,727 → 6,949 (+21.3%)</td>
+                <td>+9.4% ($0.5392 → $0.5899)*</td>
+                <td>73.1 s → 83.4 s</td>
+              </tr>
+              <tr>
+                <th scope="row">Claude Code · Haiku 5.5 <small>(large 120-file / 1.2 MB monorepo)</small></th>
+                <td>Cache create: 71,430 → <strong>50,005</strong> (<strong>-30.0%</strong>) · read <strong>-14.8%</strong></td>
+                <td>8,614 → 11,430</td>
+                <td><strong>-15.2%</strong> ($0.0250 → $0.0212)</td>
+                <td>61.7 s → 65.7 s</td>
+              </tr>
+              <tr>
+                <th scope="row">Claude Code · Opus 5.5 <small>(large 120-file / 1.2 MB monorepo)</small></th>
+                <td>Cache read: 474,567 → <strong>419,505</strong> (<strong>-11.6%</strong>)</td>
+                <td>4,634 → 5,476 (+18.2%)</td>
+                <td>+9.6% ($0.5165 → $0.5660)*</td>
+                <td>54.2 s → 56.3 s</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <p class="comparison-note"><strong>Scale &amp; real-world telemetry:</strong> Moving from the small ~5 KB fixture to the 120-file / 1.2 MB monorepo (45 KB noisy test stdout, 10,000-line / 1 MB worker log, 5,000-row CSV, 1,000-row SQLite, 2,000-line JSONL) nearly doubled Haiku 5.5’s cost savings (<strong>-8.3% → -15.2%</strong>, with <strong>-30.0%</strong> cache creation and 89% Bykit share) and flipped Opus 5.5’s <code>cache_read</code> from +6.2% to <strong>-11.6%</strong> (-55K tokens). On short 16-turn Opus runs, the one-time <code>ToolSearch</code> schema load + separate <code>bykit_sql</code> turns still outweigh per-turn savings; in longer production sessions, live Bykit 0.4.18 telemetry across 916 calls compressed 301 <code>bykit run</code> test/build logs from <strong>5.04 MB → 193 KB (-96.2%)</strong> with a <strong>99.5% Page-1 hit rate</strong> (858 of 862 paginated calls needed no Page 2). Shell anti-pattern escapes count <code>for/cat</code> dump loops, ad-hoc <code>sqlite3</code>/<code>python -c</code> data queries, <code>awk</code> on CSV/JSONL, and piped <code>npm test | tail/grep</code>.</p>
       </section>
     </main>
 

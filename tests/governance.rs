@@ -728,3 +728,50 @@ fn names_in_another_letter_case_stay_writable_where_case_counts() {
         );
     }
 }
+
+#[test]
+fn doctor_warns_when_path_resolves_a_different_bykit_binary() {
+    let project = Project::new();
+    let shadow_dir = project.path().join("shadow-bin");
+    fs::create_dir_all(&shadow_dir).unwrap();
+    let exe_name = if cfg!(windows) { "bykit.exe" } else { "bykit" };
+    let shadow_exe = shadow_dir.join(exe_name);
+    fs::copy(assert_cmd::cargo::cargo_bin!("bykit"), &shadow_exe).unwrap();
+
+    let joined_path = std::env::join_paths([shadow_dir.as_path()]).unwrap();
+    let text = String::from_utf8(
+        project
+            .bykit()
+            .env("PATH", &joined_path)
+            .arg("doctor")
+            .assert()
+            .success()
+            .get_output()
+            .stdout
+            .clone(),
+    )
+    .unwrap();
+    assert!(
+        text.contains("binaries: WARN PATH resolves bykit"),
+        "expected duplicate binary warning in doctor text:\n{text}"
+    );
+
+    let json_out = String::from_utf8(
+        project
+            .bykit()
+            .env("PATH", &joined_path)
+            .args(["doctor", "--json"])
+            .assert()
+            .success()
+            .get_output()
+            .stdout
+            .clone(),
+    )
+    .unwrap();
+    let parsed: Value = serde_json::from_str(&json_out).unwrap();
+    let bins = parsed["binaries"].as_array().expect("binaries array");
+    assert_eq!(bins.len(), 1);
+    assert_eq!(bins[0]["active_on_path"], true);
+    assert_eq!(bins[0]["current"], false);
+    assert_eq!(bins[0]["version"], env!("CARGO_PKG_VERSION"));
+}

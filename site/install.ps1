@@ -69,8 +69,11 @@
             $dir = $env:BYKIT_INSTALL_DIR
             $chosen = $true
         } else {
-            # Replace the bykit that is already used, so there are never two of them on PATH.
-            $current = Get-Command bykit.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+            # Replace the non-Bycoda bykit already on PATH so there are never two user copies.
+            $bycodaBin = Join-Path $env:USERPROFILE '.bycoda-host\bin'
+            $current = Get-Command bykit.exe -All -CommandType Application -ErrorAction SilentlyContinue |
+                Where-Object { (Split-Path -Parent $_.Source).TrimEnd('\') -ine $bycodaBin.TrimEnd('\') } |
+                Select-Object -First 1
             if ($current) {
                 $dir = Split-Path -Parent $current.Source
                 $chosen = $true
@@ -95,6 +98,13 @@
         $installed = & $destination --version
         if ($LASTEXITCODE -ne 0) { throw "bykit install: $destination does not run" }
         Write-Host "Installed $installed in $dir"
+
+        $otherCopies = @(Get-Command bykit.exe -All -CommandType Application -ErrorAction SilentlyContinue |
+            Where-Object { $_.Source -ine $destination } |
+            Select-Object -ExpandProperty Source -Unique)
+        if ($otherCopies.Count -gt 0) {
+            Write-Host "Note: another bykit exists on PATH ($($otherCopies -join ', ')). Run 'bykit doctor' to inspect precedence."
+        }
 
         $onPath = ($env:Path -split ';' | Where-Object { $_.TrimEnd('\') -ieq $dir.TrimEnd('\') }).Count -gt 0
         if (-not $onPath) {

@@ -396,6 +396,8 @@ impl Invocation {
         let git = crate::process::output(&["git".into(), "--version".into()], 3).is_ok();
         let browser = capture::find_browser();
         let binary = env::current_exe().ok();
+        let version = env!("CARGO_PKG_VERSION");
+        let path_binaries = detect_path_binaries(binary.as_deref(), version);
         let agents = config::bykit_block_status(&policy.root.join("AGENTS.md"));
         let claude = config::bykit_block_status(&policy.root.join("CLAUDE.md"));
         let skills = [
@@ -413,11 +415,11 @@ impl Invocation {
         } else {
             "error"
         };
-        let version = env!("CARGO_PKG_VERSION");
         let report = if json {
             let mut body = serde_json::json!({
                 "version": version,
                 "binary": binary,
+                "binaries": path_binaries,
                 "policy": {
                     "read_only": self.read_only(),
                     "session": self.session,
@@ -462,7 +464,8 @@ impl Invocation {
             } else {
                 hook_label(&mcp)
             };
-            format!(
+            let binaries_warn = binaries_warning(&path_binaries, binary.as_deref(), version);
+            let mut text = format!(
                 "bykit {version} ({})\nread_only={} session={} events={} allow_protected={} protected_paths={}\ngit: {}\nbrowser: {}\n.bykit.toml: {config_status}\nskills: {}\nAGENTS.md: {}\nCLAUDE.md: {}
 hooks: {}
 mcp: {}",
@@ -482,7 +485,12 @@ mcp: {}",
                 block_label(claude),
                 hook_label(&hooks),
                 mcp_line,
-            )
+            );
+            if let Some(warn) = binaries_warn {
+                text.push('\n');
+                text.push_str(&warn);
+            }
+            text
         };
         output::print(&report, 0);
     }
@@ -516,6 +524,106 @@ fn block_label((present, current): (bool, bool)) -> &'static str {
 
 fn show(path: Option<&Path>) -> String {
     path.map_or_else(|| "unset".into(), |path| path.display().to_string())
+}
+
+#[derive(Serialize)]
+struct PathBinary {
+    path: String,
+    version: Option<String>,
+    active_on_path: bool,
+    current: bool,
+}
+
+fn detect_path_binaries(current: Option<&Path>, current_version: &str) -> Vec<PathBinary> {
+    let Some(path_var) = env::var_os("PATH") else {
+        return Vec::new();
+    };
+    let current_canon = current.and_then(|p| fs::canonicalize(p).ok());
+    let exe_name = if cfg!(windows) { "bykit.exe" } else { "bykit" };
+    let mut seen: Vec<PathBuf> = Vec::new();
+    let mut found: Vec<PathBinary> = Vec::new();
+    let mut active_assigned = false;
+
+    for dir in env::split_paths(&path_var) {
+        if dir.as_os_str().is_empty() {
+            continue;
+        }
+        let candidate = dir.join(exe_name);
+        if !candidate.is_file() {
+            continue;
+        }
+        let canon = fs::canonicalize(&candidate).unwrap_or_else(|_| candidate.clone());
+        if seen.iter().any(|p| p == &canon) {
+            continue;
+        }
+        seen.push(canon.clone());
+        let is_current = current_canon.as_ref().is_some_and(|c| c == &canon)
+            || current.is_some_and(|c| c == candidate);
+        let version = if is_current {
+            Some(current_version.to_owned())
+        } else {
+            probe_bykit_version(&candidate)
+        };
+        let active_on_path = !active_assigned;
+        active_assigned = true;
+        found.push(PathBinary {
+            path: candidate.display().to_string(),
+            version,
+            active_on_path,
+            current: is_current,
+        });
+    }
+    found
+}
+
+fn probe_bykit_version(binary: &Path) -> Option<String> {
+    let out = std::process::Command::new(binary)
+        .arg("--version")
+        .env_remove("BYKIT_EVENTS")
+        .env("BYKIT_STATS", "0")
+        .stdin(std::process::Stdio::null())
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let raw = String::from_utf8_lossy(&out.stdout);
+    let line = raw.lines().next()?.trim();
+    let token = line.strip_prefix("bykit ")?.split_whitespace().next()?;
+    if token.chars().next().is_some_and(|c| c.is_ascii_digit()) {
+        Some(token.to_owned())
+    } else {
+        None
+    }
+}
+
+fn binaries_warning(
+    binaries: &[PathBinary],
+    current: Option<&Path>,
+    current_version: &str,
+) -> Option<String> {
+    let active = binaries.iter().find(|b| b.active_on_path)?;
+    if !active.current {
+        let active_ver = active.version.as_deref().unwrap_or("unknown");
+        let cur_path = show(current);
+        return Some(format!(
+            "binaries: WARN PATH resolves bykit {active_ver} ({}), while running {current_version} ({cur_path}) — update or remove the older copy",
+            active.path
+        ));
+    }
+    if binaries.len() > 1 {
+        let others: Vec<String> = binaries
+            .iter()
+            .filter(|b| !b.active_on_path)
+            .map(|b| format!("{} ({})", b.version.as_deref().unwrap_or("unknown"), b.path))
+            .collect();
+        return Some(format!(
+            "binaries: WARN shadowed installs on PATH: {} (active: {current_version} at {})",
+            others.join(", "),
+            active.path
+        ));
+    }
+    None
 }
 
 fn millis(duration: std::time::Duration) -> u64 {

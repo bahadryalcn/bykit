@@ -83,9 +83,10 @@ install_dir() {
         echo "$BYKIT_INSTALL_DIR"
         return
     fi
-    # Replace the bykit that is already used, so there are never two of them on PATH.
+    # Replace the non-Bycoda bykit already on PATH so there are never two user copies.
+    bycoda_bin="$HOME/.bycoda-host/bin"
     current=$(command -v bykit 2>/dev/null || true)
-    if [ -n "$current" ] && [ -f "$current" ] && [ ! -L "$current" ] && [ -w "$(dirname "$current")" ]; then
+    if [ -n "$current" ] && [ "$(dirname "$current")" != "$bycoda_bin" ] && [ -f "$current" ] && [ ! -L "$current" ] && [ -w "$(dirname "$current")" ]; then
         dirname "$current"
         return
     fi
