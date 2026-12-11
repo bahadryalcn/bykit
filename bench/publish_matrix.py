@@ -230,6 +230,11 @@ def tidy(row, platform, sampled):
     return row
 
 
+def offline_script(dataset):
+    # A classic script can load beside file:// pages where fetch is blocked.
+    return "window.bykitBenchmarkData=" + json.dumps(dataset, separators=(",", ":")) + ";\n"
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--report", nargs=3, action="append", required=True, metavar=("SUITE", "JSON", "MD"),
@@ -292,6 +297,8 @@ def main():
     dataset = {"title": "Bykit benchmark matrix", "environment": options.environment,
                "measuredAt": options.measured_at, "tools": tools, "rows": rows}
     E.save_json(options.out_json, dataset)
+    if options.out_json.name == "benchmark-data.json":
+        options.out_json.with_suffix(".js").write_text(offline_script(dataset), encoding="utf-8")
     E.save(options.out_md, "\n".join(markdown(dataset)) + "\n")
 
 

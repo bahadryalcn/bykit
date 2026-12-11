@@ -1,8 +1,4 @@
 const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-if (!reducedMotion) {
-  document.documentElement.classList.add("js-ready");
-}
-
 /* ===== Terminal Tabs (accessible) ===== */
 const demo = document.querySelector("[data-demo]");
 if (demo) {
@@ -27,11 +23,7 @@ if (demo) {
 
   tabList.addEventListener("click", (event) => {
     const index = tabs.indexOf(event.target.closest('[role="tab"]'));
-    if (index >= 0) {
-      activateTab(index);
-      const decryptEl = demo.querySelector("[data-decrypt]");
-      if (decryptEl && !reducedMotion) runDecrypt(decryptEl);
-    }
+    if (index >= 0) activateTab(index);
   });
 
   tabList.addEventListener("keydown", (event) => {
@@ -88,119 +80,6 @@ if (!reducedMotion && window.matchMedia("(hover: hover) and (pointer: fine)").ma
       card.style.setProperty("--mx", `${event.clientX - rect.left}px`);
       card.style.setProperty("--my", `${event.clientY - rect.top}px`);
     });
-  });
-}
-
-/* ===== ReactBits: BlurText ===== */
-if (!reducedMotion) {
-  document.querySelectorAll("[data-blur-text]").forEach((heading) => {
-    let delay = 0;
-    const wrapTextNodes = (node) => {
-      if (node.nodeType === Node.TEXT_NODE) {
-        const text = node.textContent;
-        if (!text.trim()) return;
-        const frag = document.createDocumentFragment();
-        text.split(/(\s+)/).forEach((part) => {
-          if (!part) return;
-          if (/^\s+$/.test(part)) {
-            frag.appendChild(document.createTextNode(part));
-          } else {
-            const span = document.createElement("span");
-            span.className = "blur-word";
-            span.style.setProperty("--d", `${delay}ms`);
-            span.textContent = part;
-            delay += 65;
-            frag.appendChild(span);
-          }
-        });
-        node.replaceWith(frag);
-      } else if (node.nodeType === Node.ELEMENT_NODE && node.tagName !== "BR") {
-        [...node.childNodes].forEach(wrapTextNodes);
-      }
-    };
-    [...heading.childNodes].forEach(wrapTextNodes);
-  });
-}
-
-/* ===== ReactBits: DecryptedText ===== */
-const GLYPHS = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._/-";
-function runDecrypt(el) {
-  const target = el.dataset.decryptTarget || el.textContent.trim();
-  el.dataset.decryptTarget = target;
-  let frame = 0;
-  const totalFrames = 14;
-  clearInterval(el._decryptTimer);
-  el._decryptTimer = setInterval(() => {
-    frame += 1;
-    const reveal = Math.floor((frame / totalFrames) * target.length);
-    let out = "";
-    for (let i = 0; i < target.length; i += 1) {
-      if (i < reveal || target[i] === " ") {
-        out += target[i];
-      } else {
-        out += GLYPHS[Math.floor(Math.random() * GLYPHS.length)];
-      }
-    }
-    el.textContent = out;
-    if (frame >= totalFrames) {
-      clearInterval(el._decryptTimer);
-      el.textContent = target;
-    }
-  }, 28);
-}
-
-if (!reducedMotion) {
-  document.querySelectorAll("[data-decrypt]").forEach((el) => runDecrypt(el));
-}
-
-/* ===== ReactBits: AnimatedContent (scroll reveal) & CountUp ===== */
-function animateCountUp(el) {
-  if (el.dataset.counted) return;
-  el.dataset.counted = "1";
-  const raw = el.textContent.trim();
-  const match = raw.match(/^([^0-9]*)([0-9]+(?:\.[0-9]+)?)(.*)$/);
-  if (!match) return;
-  const [, prefix, numStr, suffix] = match;
-  const target = parseFloat(numStr);
-  const decimals = (numStr.split(".")[1] || "").length;
-  const duration = 900;
-  const start = performance.now();
-  const tick = (now) => {
-    const t = Math.min(1, (now - start) / duration);
-    const eased = 1 - Math.pow(1 - t, 3);
-    const current = target * eased;
-    el.textContent = `${prefix}${current.toFixed(decimals)}${suffix}`;
-    if (t < 1) {
-      requestAnimationFrame(tick);
-    } else {
-      el.textContent = raw;
-    }
-  };
-  requestAnimationFrame(tick);
-}
-
-if (!reducedMotion && "IntersectionObserver" in window) {
-  const revealObserver = new IntersectionObserver(
-    (entries) => {
-      entries.forEach((entry) => {
-        if (!entry.isIntersecting) return;
-        const el = entry.target;
-        el.classList.add("is-visible");
-        el.querySelectorAll("[data-countup]").forEach(animateCountUp);
-        if (el.hasAttribute("data-countup")) animateCountUp(el);
-        revealObserver.unobserve(el);
-      });
-    },
-    { threshold: 0.05, rootMargin: "0px 0px 80px 0px" }
-  );
-
-  document.querySelectorAll("[data-reveal]").forEach((el) => {
-    const siblings = el.parentElement?.querySelectorAll(":scope > [data-reveal]");
-    if (siblings && siblings.length > 1) {
-      const pos = [...siblings].indexOf(el);
-      el.style.transitionDelay = `${Math.min(pos * 55, 220)}ms`;
-    }
-    revealObserver.observe(el);
   });
 }
 

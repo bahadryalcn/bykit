@@ -1,0 +1,14 @@
+{
+  "dependencies": {
+    "esbuild": "0.28.2",
+    "panelui-web": "0.21.0",
+    "preact": "11.3.0",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "tailwindcss": "4.3.5"
+  },
+  "private": true,
+  "scripts": {
+    "build": "esbuild charts.jsx --bundle --minify --jsx=automatic --alias:react=preact/compat --alias:react-dom=preact/compat --outfile=../bench-charts.js"
+  }
+}

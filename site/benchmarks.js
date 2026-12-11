@@ -89,7 +89,7 @@ function verdict(bykitValue, otherValue, metric) {
 function listWords(words) {
   return words.length < 2 ? words.join("") : `${words.slice(0, -1).join(", ")} and ${words.at(-1)}`;
 }
-const pageSize = 25;
+const pageSize = 8;
 const examples = [
   {
     id: "logs",
@@ -315,8 +315,9 @@ function exampleTakeaway(rows) {
   return summary.join(" ");
 }
 
-function renderExamples(data, applyFilters, toolLabel) {
+function renderExamples(data, openResults, toolLabel) {
   const runChoices = document.querySelector("#example-choices");
+  const picker = document.querySelector("#task-picker");
   const toolGrid = document.querySelector("#example-tools");
   const title = document.querySelector("#example-title");
   const context = document.querySelector("#example-context");
@@ -325,15 +326,9 @@ function renderExamples(data, applyFilters, toolLabel) {
   const casesById = new Map(examples.map((example) => [example.id, example]));
   let activeExample;
 
-  function renderMetric(row, metric, label, maximum) {
-    const item = element("div", null, "example-metric");
-    item.append(element("dt", label), element("dd", metricValue(row[metric], metric)));
-    if (validNumber(row[metric])) item.lastElementChild.append(makeMeter(row[metric], metric, maximum));
-    return item;
-  }
-
   function renderExample(example) {
     activeExample = example;
+    picker.value = example.id;
     for (const button of runChoices.children) {
       button.setAttribute("aria-pressed", String(button.dataset.example === example.id));
     }
@@ -351,27 +346,46 @@ function renderExamples(data, applyFilters, toolLabel) {
       return;
     }
     takeaway.textContent = exampleTakeaway(rows);
-    const maxTokens = Math.max(1, ...rows.filter((row) => validNumber(row.tokens)).map((row) => row.tokens));
-    const maxOf = (metric) => Math.max(1, ...rows.filter((row) => validNumber(row[metric])).map((row) => row[metric]));
-    toolGrid.replaceChildren(...rows.map((row) => {
-      const card = element("article", null, "example-tool");
-      card.dataset.tool = row.tool;
-      const name = element("h4", toolLabel(row.tool));
+    const columns = [
+      ["tokens", "Tokens"], ["medianMs", "Median time"],
+      ["cpuMs", "CPU time"], ["peakMb", "Peak memory"],
+    ];
+    const table = element("table", null, "task-table");
+    table.setAttribute("aria-labelledby", "example-title");
+    const head = table.createTHead().insertRow();
+    for (const label of ["Command", "Result", ...columns.map(([, label]) => label)]) {
+      const th = element("th", label);
+      th.scope = "col";
+      head.append(th);
+    }
+    const body = table.createTBody();
+    const complete = rows.filter(row => row.status === "complete");
+    for (const row of rows) {
+      const tr = body.insertRow();
+      const name = element("th", toolLabel(row.tool));
+      name.scope = "row";
       if (row.variant) name.append(element("code", row.variant));
-      const measures = element("dl", null, "example-measures");
-      measures.append(renderMetric(row, "medianMs", "Median time", maxOf("medianMs")), renderMetric(row, "tokens", "Total tokens", maxTokens),
-        renderMetric(row, "cpuMs", "CPU time", maxOf("cpuMs")), renderMetric(row, "peakMb", "Peak memory", maxOf("peakMb")));
-      const proof = element("p", null, "example-proof");
+      tr.append(name);
       const status = element("span", statusLabels[row.status] ?? statusLabels.unavailable, "row-status");
       status.dataset.status = row.status;
-      proof.append(status);
-      if (row.coverageLabel) proof.append(element("span", row.coverageLabel));
-      card.append(name, measures, proof);
-      return card;
-    }));
+      tr.insertCell().append(status);
+      if (row.coverageLabel) status.after(" " + row.coverageLabel);
+      for (const [metric, label] of columns) {
+        const cell = tr.insertCell();
+        cell.dataset.label = label;
+        cell.textContent = metricValue(row[metric], metric);
+        const values = complete.map(item => item[metric]).filter(validNumber);
+        if (row.status === "complete" && values.length > 1 && row[metric] === Math.min(...values)) {
+          cell.className = "best-value";
+          cell.append(element("span", " (best)", "sr-only"));
+        }
+      }
+    }
+    toolGrid.replaceChildren(table);
   }
 
   for (const example of examples) {
+    picker.append(option(example.label, example.id));
     const button = element("button", example.label, "surface-button");
     button.type = "button";
     button.dataset.example = example.id;
@@ -379,6 +393,7 @@ function renderExamples(data, applyFilters, toolLabel) {
     button.addEventListener("click", () => renderExample(example));
     runChoices.append(button);
   }
+  picker.addEventListener("change", () => renderExample(casesById.get(picker.value)));
   for (const link of document.querySelectorAll("a[data-example]")) {
     const example = casesById.get(link.dataset.example);
     if (example) link.addEventListener("click", () => renderExample(example));
@@ -389,7 +404,7 @@ function renderExamples(data, applyFilters, toolLabel) {
     filters.scale.value = activeExample.scale;
     filters.workload.value = workloadKey({ platform: "windows", ...activeExample });
     filters.sort.value = "workload";
-    applyFilters();
+    openResults(activeExample.platform ?? "windows");
   });
   renderExample(examples[0]);
   document.querySelector("#benchmark-examples").hidden = false;
@@ -456,6 +471,9 @@ function createDataExplorer(data) {
   function selectTool(toolId) {
     filters.tool.value = filters.tool.value === toolId ? "" : toolId;
     applyFilters();
+    overview.open = false;
+    filters.tool.focus({ preventScroll: true });
+    filters.tool.scrollIntoView({ block: "center" });
   }
 
   function verdictCell(result, label) {
@@ -588,18 +606,22 @@ function createDataExplorer(data) {
     document.querySelector("#rings-value").textContent = medTokSave !== null ? `${oneDecimal.format(medTokSave)}%` : "No data";
 
     const overall = shares(completePairs);
-    // The rings are optional: without bench-charts.js the legend still lists every share.
-    if (typeof BenchCharts !== "undefined") BenchCharts.rings(
-      document.querySelector("#ring-plot"),
-      document.querySelector("#ring-legend"),
-      winMetrics.map((metric) => ({
-        label: metric.label,
-        short: metric.short,
-        share: overall[metric.key].share,
-        detail: `${integer.format(overall[metric.key].wins)} of ${integer.format(overall[metric.key].total)} pairs`,
-      })),
-      { value: integer.format(completePairs.length), caption: "pairs" },
-    );
+    // The result tables remain usable if the optional chart bundle fails to load.
+    const legend = document.querySelector("#ring-legend");
+    const items = winMetrics.map((metric) => ({
+      label: metric.label,
+      short: metric.short,
+      share: overall[metric.key].share,
+      detail: `${integer.format(overall[metric.key].wins)} of ${integer.format(overall[metric.key].total)} pairs`,
+    }));
+    if (window.BenchCharts) {
+      legend.replaceChildren();
+      window.BenchCharts.rings(document.querySelector("#ring-plot"), legend, items,
+        { value: integer.format(completePairs.length), caption: "pairs" });
+    } else {
+      legend.replaceChildren(...items.map(item => element("li",
+        item.label + " · " + (item.share == null ? "No data" : Math.round(item.share * 100) + "%") + " · " + item.detail)));
+    }
 
     const byPlatform = groupBy(completePairs, (p) => rowPlatform(p.base));
     renderShareTable(Object.keys(platformLabels).filter((id) => byPlatform.has(id)).map((id) => [id, byPlatform.get(id)]));
@@ -618,6 +640,7 @@ function createDataExplorer(data) {
   filters.scale.append(...scales.map((id) => option(scaleLabels[id] ?? id, id)));
   for (const [, suiteRows] of groupBy(data.rows, (row) => JSON.stringify([rowPlatform(row), row.suite]))) {
     const optgroup = document.createElement("optgroup");
+    optgroup.dataset.os = rowPlatform(suiteRows[0]);
     optgroup.label = `${platformLabels[rowPlatform(suiteRows[0])]}, ${suiteRows[0].suite}`;
     for (const [key, [row]] of groupBy(suiteRows, workloadKey)) optgroup.append(option(row.workload, key));
     filters.workload.append(optgroup);
@@ -773,7 +796,8 @@ function createDataExplorer(data) {
 
     const headers = { tokens: "Tokens", medianMs: "Time", cpuMs: "CPU time", peakMb: "Peak memory" };
     const cells = ["tokens", "medianMs", "cpuMs", "peakMb"].map((metric) => {
-      const cell = verdictCell(verdict(base[metric], rival[metric], metric), headers[metric]);
+      const comparable = base.status === "complete" && rival.status === "complete";
+      const cell = verdictCell(comparable ? verdict(base[metric], rival[metric], metric) : null, headers[metric]);
       if (cell.dataset.tone === "none") cell.firstChild.textContent = "Not compared";
       cell.append(element("small", `${compareValue(base, metric)} vs. ${compareValue(rival, metric)}`));
       return cell;
@@ -815,6 +839,7 @@ function createDataExplorer(data) {
     const isCompare = viewMode === "compare";
     compareTable.hidden = !isCompare;
     rawTable.hidden = isCompare;
+    document.querySelector("#compare-hint").hidden = !isCompare;
     viewCompareBtn.setAttribute("aria-pressed", String(isCompare));
     viewRawBtn.setAttribute("aria-pressed", String(!isCompare));
 
@@ -848,7 +873,35 @@ function createDataExplorer(data) {
     }
   }
 
+  const overview = document.querySelector("#summary-charts");
+  let renderedPlatform;
+  let chartRequested = false;
+  function updateOverview() {
+    if (!overview.open || renderedPlatform === activePlatform) return;
+    if (!chartRequested) {
+      chartRequested = true;
+      const script = document.createElement("script");
+      script.src = "bench-charts.js";
+      script.onload = () => {
+        renderedPlatform = undefined;
+        updateOverview();
+      };
+      script.onerror = () => {
+        document.querySelector("#ring-plot").textContent = "Chart unavailable. See the percentages alongside.";
+      };
+      document.head.append(script);
+    }
+    renderOverview(data.rows.filter(row => !activePlatform || rowPlatform(row) === activePlatform));
+    renderedPlatform = activePlatform;
+    syncOverviewSelection();
+  }
+  overview.addEventListener("toggle", updateOverview);
+
   function applyFilters() {
+    for (const group of filters.workload.querySelectorAll("optgroup")) {
+      group.hidden = !!activePlatform && group.dataset.os !== activePlatform;
+      if (group.hidden && group.contains(filters.workload.selectedOptions[0])) filters.workload.value = "";
+    }
     const platformRows = activePlatform
       ? data.rows.filter((row) => rowPlatform(row) === activePlatform)
       : data.rows;
@@ -865,7 +918,9 @@ function createDataExplorer(data) {
     pairs = sortPairs(
       buildAllPairs(workloadAndScaleRows).filter((p) =>
         (!filters.tool.value || filters.tool.value === "bykit" || p.rival.tool === filters.tool.value) &&
-        (!filters.status.value || p.rival.status === filters.status.value || p.base.status === filters.status.value)),
+        (!filters.status.value || (filters.status.value === "complete"
+          ? p.base.status === "complete" && p.rival.status === "complete"
+          : p.rival.status === filters.status.value || p.base.status === filters.status.value))),
       filters.sort.value,
     );
 
@@ -873,7 +928,7 @@ function createDataExplorer(data) {
     for (const btn of platformButtons) {
       btn.setAttribute("aria-pressed", String(btn.dataset.platform === activePlatform));
     }
-    renderOverview(platformRows);
+    updateOverview();
     syncOverviewSelection();
     showChartGroups();
     renderTable();
@@ -919,24 +974,73 @@ function createDataExplorer(data) {
   });
 
   applyFilters();
-  renderExamples(data, applyFilters, toolLabel);
+  renderExamples(data, platform => {
+    activePlatform = platform;
+    viewMode = "raw";
+    applyFilters();
+  }, toolLabel);
+}
+
+function bundledData() {
+  return new Promise((resolve, reject) => {
+    const script = document.createElement("script");
+    script.src = "assets/benchmark-data.js";
+    script.onload = () => {
+      resolve(window.bykitBenchmarkData);
+      delete window.bykitBenchmarkData;
+    };
+    script.onerror = () => reject(new Error("Bundled benchmark data unavailable"));
+    document.head.append(script);
+  });
+}
+
+async function readBenchmarkData() {
+  if (location.protocol === "file:") return bundledData();
+  try {
+    const response = await fetch("assets/benchmark-data.json", { signal: AbortSignal.timeout(5000) });
+    if (!response.ok) throw new Error(`Benchmark data returned ${response.status}`);
+    const data = await response.json();
+    if (!Array.isArray(data?.rows) || !Array.isArray(data?.tools)) throw new Error("Invalid benchmark result format");
+    return data;
+  } catch (error) {
+    console.warn("Using the bundled benchmark snapshot", error);
+    return bundledData();
+  }
 }
 
 async function loadData() {
   loadMessage.textContent = "Loading benchmark results…";
   loadMessage.hidden = false;
   try {
-    const response = await fetch("assets/benchmark-data.json");
-    if (!response.ok) throw new Error(`Benchmark data returned ${response.status}`);
-    const data = await response.json();
+    const data = await readBenchmarkData();
     if (!Array.isArray(data.rows) || !Array.isArray(data.tools)) throw new Error("Invalid benchmark result format");
     showRunMetadata(data);
     createDataExplorer(data);
     explorer.hidden = false;
     loadMessage.hidden = true;
-  } catch {
-    loadMessage.textContent = "The interactive results could not load. The full tables and raw data are linked below.";
+  } catch (error) {
+    console.error("Could not display benchmark results", error);
+    const retry = element("button", "Retry", "surface-button");
+    retry.addEventListener("click", () => location.reload());
+    loadMessage.replaceChildren("Could not load the benchmark data. ", retry, " ",
+      document.querySelector('a[download]').cloneNode(true));
   }
 }
 
+const views = document.querySelectorAll("main > .bench-section");
+const links = document.querySelectorAll(".bench-nav a");
+function showView(event) {
+  const target = document.getElementById(location.hash.slice(1));
+  const current = target?.closest(".bench-section") ?? document.getElementById("measured");
+  for (const section of views) section.hidden = section !== current;
+  for (const link of links) {
+    if (link.hash === "#" + current.id) link.setAttribute("aria-current", "page");
+    else link.removeAttribute("aria-current");
+  }
+  if (event && (target === current || !location.hash)) {
+    window.scrollTo({ top: 0, behavior: "instant" });
+  }
+}
+window.addEventListener("hashchange", showView);
+showView();
 loadData();

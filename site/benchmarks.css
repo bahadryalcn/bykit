@@ -23,10 +23,10 @@
 .bench-page .bench-intro {
   display: flex;
   flex-wrap: wrap;
-  align-items: flex-end;
+  align-items: center;
   justify-content: space-between;
-  gap: clamp(1.8rem, 5vw, 4.5rem);
-  padding-block: clamp(3rem, 8vw, 7.15rem) var(--bench-section);
+  gap: 1.25rem;
+  padding-block: clamp(1.4rem, 3vw, 2.6rem);
 }
 
 .bench-page .bench-intro > div {
@@ -35,8 +35,7 @@
 }
 
 .bench-page .bench-intro h1 {
-  max-inline-size: 12ch;
-  font-size: clamp(3rem, 8vw, 6.2rem);
+  font-size: clamp(2.25rem, 4vw, 3.5rem);
   font-weight: 640;
   letter-spacing: -0.075em;
   line-height: 0.96;
@@ -44,7 +43,7 @@
 
 .bench-page .bench-intro h1 + p {
   max-inline-size: 53ch;
-  margin-block-start: 1.4rem;
+  margin-block-start: .7rem;
   color: var(--muted);
   font-size: clamp(0.98rem, 1.4vw, 1.17rem);
 }
@@ -59,7 +58,7 @@
 .bench-page .bench-intro .bench-links { margin-block-start: 1.5rem; column-gap: 0.6rem; }
 
 .bench-page .bench-run {
-  flex: 0 1 18.5rem;
+  flex: 0 1 auto;
   min-inline-size: min(100%, 15rem);
   align-self: flex-end;
   padding-inline-start: 1rem;
@@ -68,15 +67,11 @@
   font-size: 0.9rem;
 }
 
-.bench-page .bench-run dl { margin-block: 0 0.9rem; }
+.bench-page .bench-run dl { display: flex; flex-wrap: wrap; gap: .4rem 1.3rem; margin: 0; }
 
 .bench-page .bench-run dl > div {
-  display: flex;
-  justify-content: space-between;
-  align-items: baseline;
-  gap: 0.6rem;
-  padding-block: 0.55rem;
-  border-block-end: 1px solid var(--line);
+  display: grid;
+  gap: .2rem;
 }
 
 .bench-page .bench-run dd {
@@ -94,7 +89,7 @@
 }
 
 .bench-page .bench-section {
-  padding-block: clamp(2.3rem, 5vw, 4.2rem) var(--bench-section);
+  padding-block: 1.5rem var(--bench-section);
   border-block-start: 1px solid var(--line);
   scroll-margin-block-start: 1.1rem;
 }
@@ -110,7 +105,7 @@
 
 .bench-page .bench-heading h2 {
   color: var(--text);
-  font-size: clamp(2rem, 4.4vw, 3.7rem);
+  font-size: clamp(1.45rem, 2.2vw, 2rem);
   font-weight: 620;
   line-height: 1.02;
   letter-spacing: -0.055em;
@@ -275,63 +270,67 @@
 .bench-page .example-header p { margin-block-start: 0.4rem; }
 .bench-page .example-takeaway { border-block-start: 1px solid var(--line); }
 
-.bench-page .example-tools {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 13rem), 1fr));
-  gap: 1px;
-  border-block-start: 1px solid var(--line);
-  background: var(--line);
+.bench-nav {
+  display: flex;
+  gap: clamp(.6rem, 3vw, 2rem);
+  flex-wrap: wrap;
+  scroll-margin-top: 5rem;
 }
-
-.bench-page .example-tool {
-  padding: clamp(0.85rem, 1.5vw, 1.2rem);
-  display: grid;
-  grid-template-rows: minmax(3.6rem, 1fr) auto auto;
-  gap: 0.75rem;
-  min-inline-size: 0;
-  background: var(--bench-panel);
-}
-
-.bench-page .example-tool[data-tool="bykit"] {
-  background: color-mix(in oklch, var(--bench-highlight) 5%, var(--bench-panel));
-}
-
-.bench-page .example-tool h4 {
-  margin: 0;
-  font-size: 1.03rem;
-  font-weight: 660;
-}
-
-.bench-page .example-tool h4 code {
-  display: block;
-  margin-block-start: 0.22rem;
+.bench-nav a {
+  text-decoration: none;
+  padding: .8rem 0;
   color: var(--muted);
-  font: 400 0.72rem / 1.45 var(--bench-mono);
-  overflow-wrap: anywhere;
-}
-
-.bench-page .example-measures {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 0.4rem 0.75rem;
-  margin: 0;
-}
-
-.bench-page .example-metric dt { color: var(--muted); font-size: 0.72rem; }
-.bench-page .example-metric dd {
-  margin: 0;
-  font-size: clamp(0.91rem, 1.65vw, 1.22rem);
   font-weight: 600;
+  border-bottom: 2px solid transparent;
+}
+.bench-nav a:is(:hover, [aria-current]) { color: var(--text); border-color: var(--kitt-red); }
+.bench-page .bench-heading { margin-bottom: 1rem; }
+/* Avoid flashing the feature matrix while the deferred script initializes. */
+@media (scripting: enabled) {
+  .bench-nav:not(:has([aria-current])) ~ .bench-section:not(#measured, :target) { display: none; }
+}
+.task-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: .9rem;
   font-variant-numeric: tabular-nums;
 }
-.bench-page .example-metric progress { margin-block-start: 0.36rem; }
-.bench-page .example-proof {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: baseline;
-  gap: 0.18rem 0.4rem;
-  color: var(--muted);
-  font-size: 0.76rem;
+.task-table :is(th, td) { padding: .85rem 1rem; border-top: 1px solid var(--line); text-align: end; }
+.task-table :is(th, td):nth-child(-n+2) { text-align: start; }
+.task-table thead th { font-size: .8rem; color: var(--muted); background: var(--hover); }
+.task-table tbody th { max-width: 22rem; }
+.task-table code { display: block; overflow-wrap: anywhere; font: .73rem/1.5 var(--bench-mono); color: var(--muted); }
+.task-table td:nth-child(2) { color: var(--muted); font-size: .8rem; }
+.task-table .best-value { color: var(--green); font-weight: 700; }
+.task-table tbody tr:hover { background: var(--hover); }
+#task-picker { display: none; }
+@media (width < 58rem) {
+  #task-picker { display: block; width: 100%; margin-bottom: .8rem; font-size: 1rem; }
+  #example-choices { display: none; }
+  .bench-page .bench-run { flex-basis: 100%; border: 0; padding: 0; }
+  .bench-page .bench-run dl { gap: .4rem .75rem; font-size: .78rem; }
+  .bench-page .bench-run dd { text-align: start; font-size: .74rem; }
+  .task-table, .task-table tbody { display: block; }
+  .task-table thead { position: absolute; clip-path: inset(50%); width: 1px; height: 1px; overflow: hidden; }
+  .task-table tbody tr {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    padding: 1rem;
+    gap: .65rem;
+    border-top: 1px solid var(--line);
+  }
+  .task-table tbody :is(th, td) { padding: 0; border: 0; text-align: start; }
+  .task-table tbody td:nth-child(2) { text-align: end; }
+  .task-table td[data-label]::before {
+    content: attr(data-label);
+    display: block;
+    font-size: .72rem;
+    font-weight: 400;
+    color: var(--muted);
+  }
+}
+@media (width < 32rem) {
+  .bench-nav { font-size: .8rem; gap: .45rem; justify-content: space-between; }
 }
 
 .bench-page .load-note,
@@ -476,15 +475,34 @@
   align-items: center;
   gap: 1.25rem;
 }
-.bench-page .ring-svg { display: block; inline-size: 100%; max-inline-size: 13.5rem; block-size: auto; margin-inline: auto; }
-.bench-page .ring { transition: opacity 0.15s var(--ease-out); }
-.bench-page .ring.is-dim { opacity: 0.3; }
-.bench-page .ring-track { fill: none; stroke: var(--viz-track); }
-.bench-page .ring-arc { fill: none; stroke: var(--bench-highlight); stroke-linecap: round; transition: stroke-dasharray 0.75s var(--ease-out); }
-.bench-page .ring-label { fill: var(--muted); font-size: 9px; font-weight: 600; pointer-events: none; }
-.bench-page .ring-label.is-on-arc { fill: var(--ink-on-accent); }
-.bench-page .ring-center-value { fill: var(--text); font-size: 26px; font-weight: 700; letter-spacing: -0.04em; font-variant-numeric: tabular-nums; }
-.bench-page .ring-center-caption { fill: var(--muted); font-size: 10px; }
+.bench-page .billing-heading { margin-top: 2.5rem; }
+.ring-layout {
+  --chart-1: var(--kitt-red-bright);
+  --chart-2: var(--amber);
+  --chart-3: var(--green);
+  --chart-4: var(--blue);
+}
+#ring-plot { width: min(100%, 13.5rem); margin: auto; }
+[data-slot="ring-chart"] { display: grid; }
+[data-slot="ring-chart-plot"], [data-slot="ring-chart-center"] { grid-area: 1 / 1; }
+[data-slot="ring-chart-plot"] { position: relative; border-radius: 50%; }
+[data-slot="ring-chart-plot"] svg { position: absolute; inset: 0; cursor: pointer; touch-action: pan-y; }
+[data-slot="ring-chart-center"] { place-self: center; display: grid; text-align: center; pointer-events: none; }
+[data-slot="ring-chart-center"] strong { font-size: 1.45rem; letter-spacing: -.04em; }
+[data-slot="ring-chart-center"] small { color: var(--muted); font-size: .73rem; }
+.ring-legend-name::before {
+  content: "";
+  display: inline-block;
+  width: .55rem;
+  height: .55rem;
+  border-radius: 50%;
+  margin-right: .5rem;
+  background: var(--swatch);
+}
+@media (prefers-reduced-motion: no-preference) {
+  [data-slot="ring-chart-ring"] { transition: opacity .15s; }
+  [data-slot="ring-chart-ring"] circle { transition: stroke-dasharray var(--ring-duration, .65s) ease-out; }
+}
 .bench-page .ring-legend { display: grid; gap: 0.15rem; margin: 0; padding: 0; list-style: none; }
 .bench-page .ring-legend-item {
   display: grid;

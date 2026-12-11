@@ -2,13 +2,18 @@ import json
 from pathlib import Path
 import unittest
 
-from publish_matrix import markdown
+from publish_matrix import markdown, offline_script
 
 
 ROOT = Path(__file__).resolve().parent.parent
 
 
 class PublishedMatrixTests(unittest.TestCase):
+    def test_offline_data_matches_download(self):
+        source = ROOT / "site/assets/benchmark-data.json"
+        self.assertEqual(source.with_suffix(".js").read_text(encoding="utf-8"),
+                         offline_script(json.loads(source.read_bytes())))
+
     def test_github_table_matches_website_data(self):
         dataset = json.loads((ROOT / "site/assets/benchmark-data.json").read_bytes())
         table = (ROOT / "docs/benchmark-tables.md").read_text(encoding="utf-8")

@@ -18,12 +18,11 @@
     <meta name="twitter:image" content="https://bykit.bycoda.codes/assets/bykit-workflows.webp">
     <link rel="canonical" href="https://bykit.bycoda.codes/benchmarks.html">
     <link rel="alternate" type="text/plain" title="LLMs summary" href="https://bykit.bycoda.codes/llms.txt">
-    <link rel="icon" href="assets/favicon.png" type="image/png">
-    <link rel="apple-touch-icon" href="assets/bykit-icon-512.png">
+    <link rel="icon" href="assets/favicon.png?v=2" type="image/png">
+    <link rel="apple-touch-icon" href="assets/bykit-icon-512.png?v=2">
     <link rel="preload" href="assets/mona-sans.woff2" as="font" type="font/woff2" crossorigin>
     <link rel="stylesheet" href="styles.css">
     <link rel="stylesheet" href="benchmarks.css">
-    <script src="bench-charts.js" defer></script>
     <script src="benchmarks.js" defer></script>
     <title>Tools and benchmarks | Bykit</title>
     <script type="application/ld+json">
@@ -49,7 +48,7 @@
     <a class="skip-link" href="#main">Skip to content</a>
     <div class="header-wrap">
       <header class="header content-width">
-        <a class="wordmark" href="index.html" aria-label="Bykit home"><img class="brand-icon" src="assets/bykit-icon.webp" width="30" height="30" alt="" aria-hidden="true">bykit</a>
+        <a class="wordmark" href="index.html" aria-label="Bykit home"><img class="brand-icon" src="assets/bykit-icon.webp?v=2" width="30" height="30" alt="" aria-hidden="true">bykit</a>
         <nav class="header-links" aria-label="Main navigation">
           <a href="index.html#workflows">What it does</a>
           <a href="index.html#bycoda">Bycoda</a>
@@ -58,18 +57,14 @@
           <a class="button button-small" href="index.html#install">Install</a>
         </nav>
       </header>
+      <div class="kitt-scanner-rail" aria-hidden="true"><span class="kitt-scanner-beam"></span></div>
     </div>
 
     <main id="main" tabindex="-1">
       <section class="bench-intro content-width" aria-labelledby="bench-title">
         <div>
-          <h1 id="bench-title">Which tool fits the job?</h1>
-          <p>Bykit next to the tools agents already use to find code, edit files, read test failures and check a running app. Each workload shows the time, tokens, CPU time, memory and evidence every command produced.</p>
-          <div class="bench-links">
-            <a class="button button-primary" href="#workflows">What each tool covers</a>
-            <a class="button" href="#measured">See measured results <span aria-hidden="true">↓</span></a>
-            <a class="button" href="#agent-adoption">Live agent A/B <span aria-hidden="true">↓</span></a>
-          </div>
+          <h1 id="bench-title">Compare tools</h1>
+          <p>Compare token usage, speed and accuracy on the same task.</p>
         </div>
         <aside class="bench-run" aria-label="Benchmark dataset">
           <dl id="run-metadata" hidden>
@@ -77,11 +72,17 @@
             <div><dt>Tool groups</dt><dd id="run-tools"></dd></div>
             <div><dt>Measured</dt><dd id="run-date"></dd></div>
           </dl>
-          <p id="run-platform">Windows 11 x64, macOS (Apple M5 Pro) and Linux (Debian in Docker on WSL2).</p>
           <a href="https://github.com/bahadryalcn/bykit/blob/main/docs/benchmarks.md">Read the benchmark method <span aria-hidden="true">↗</span></a>
         </aside>
       </section>
 
+      <nav class="bench-nav content-width" aria-label="Benchmark views">
+        <a href="#measured">By task</a>
+        <a href="#matrix">All results</a>
+        <a href="#workflows">Features</a>
+        <a href="#agent-adoption">Agent tests</a>
+      </nav>
+      <p class="load-note content-width" id="load-message" role="status" hidden></p>
       <section class="bench-section content-width" id="workflows" aria-labelledby="workflow-title">
         <header class="bench-heading">
           <h2 id="workflow-title">What each tool covers</h2>
@@ -202,12 +203,12 @@
 
       <section class="bench-section content-width" id="measured" aria-labelledby="measured-title">
         <header class="bench-heading">
-          <h2 id="measured-title">One task, several tools</h2>
-          <p>Pick a task to see what each command cost and what it kept.</p>
+          <h2 id="measured-title">Choose a task</h2>
+          <p>Green marks the lowest value among complete results.</p>
         </header>
         <noscript><p class="load-note">The interactive results use JavaScript. <a href="https://github.com/bahadryalcn/bykit/blob/main/docs/benchmark-tables.md">Open the full benchmark tables on GitHub.</a></p></noscript>
-        <p class="load-note" id="load-message" role="status" hidden></p>
         <div id="benchmark-examples" hidden>
+          <select id="task-picker" aria-labelledby="measured-title"></select>
           <div class="bench-pills" id="example-choices" role="group" aria-label="Measured tasks"></div>
           <section class="example-panel" id="measured-case" aria-labelledby="example-title">
             <div class="example-header">
@@ -215,7 +216,7 @@
                 <h3 id="example-title" aria-live="polite"></h3>
                 <p id="example-context"></p>
               </div>
-              <a class="example-matrix-link" id="example-matrix" href="#matrix">All results for this task <span aria-hidden="true">↓</span></a>
+              <a class="example-matrix-link" id="example-matrix" href="#matrix">View all runs ↗</a>
             </div>
             <div class="example-tools" id="example-tools"></div>
             <p class="example-takeaway" id="example-takeaway"></p>
@@ -226,7 +227,7 @@
       <section class="bench-section content-width" id="matrix" aria-labelledby="matrix-title">
         <header class="bench-heading">
           <div>
-            <h2 id="matrix-title">All benchmark results</h2>
+            <h2 id="matrix-title">All results</h2>
             <p>Charts and tables for every measured row. Filter by platform, tool, workload, scale or status.</p>
           </div>
           <div class="bench-links">
@@ -241,6 +242,8 @@
             <button class="surface-button" type="button" data-platform="macos" aria-pressed="false">macOS (Apple Silicon)</button>
             <button class="surface-button" type="button" data-platform="linux" aria-pressed="false">Linux (Docker on WSL2)</button>
           </div>
+          <details class="comparison-panel" id="summary-charts">
+            <summary>Platform overview and charts</summary>
           <div class="overview-grid" id="overview-charts">
             <section class="viz-card" aria-labelledby="rings-title">
               <header class="viz-head">
@@ -284,6 +287,7 @@
             </section>
           </div>
 
+          </details>
           <div class="explorer-filters">
             <label for="tool-filter">Tool <select id="tool-filter"><option value="">All tools</option></select></label>
             <label for="workload-filter">Workload <select id="workload-filter"><option value="">All workloads</option></select></label>
@@ -340,8 +344,8 @@
             <div class="table-title-left">
               <h3 id="all-results-title">Results</h3>
               <div class="view-toggle" role="group" aria-label="Matrix view mode">
-                <button class="surface-button" type="button" id="view-compare" aria-pressed="true">Bykit against each tool</button>
-                <button class="surface-button" type="button" id="view-raw" aria-pressed="false">Every measured row</button>
+                <button class="surface-button" type="button" id="view-compare" aria-pressed="true">Head to head</button>
+                <button class="surface-button" type="button" id="view-raw" aria-pressed="false">Raw data</button>
               </div>
             </div>
             <p id="results-count" role="status"></p>
@@ -471,7 +475,7 @@
           </table>
         </div>
 
-        <header class="bench-heading" style="margin-top: 2.5rem;">
+        <header class="bench-heading billing-heading">
           <h3>Apples-to-apples OFF vs ON A/B (API-billed tokens &amp; cost)</h3>
           <p>Same task, same model, and same machine with Bykit completely uninstalled (OFF) vs Bykit 0.4.18 global setup (ON).</p>
         </header>
@@ -540,7 +544,7 @@
     </main>
 
     <footer class="footer content-width">
-      <a class="wordmark" href="index.html" aria-label="Bykit home"><img class="brand-icon" src="assets/bykit-icon.webp" width="28" height="28" alt="" aria-hidden="true">bykit</a>
+      <a class="wordmark" href="index.html" aria-label="Bykit home"><img class="brand-icon" src="assets/bykit-icon.webp?v=2" width="28" height="28" alt="" aria-hidden="true">bykit</a>
       <div class="footer-links">
         <a href="https://github.com/bahadryalcn/bykit">GitHub</a>
         <a href="https://github.com/bahadryalcn/bykit/blob/main/SPEC.md">Command reference</a>
