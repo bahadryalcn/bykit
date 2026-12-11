@@ -421,7 +421,7 @@ fn initialize_includes_short_instructions_highlighting_batch() {
             .expect("initialize result should include instructions");
         assert!(!instructions.is_empty());
         assert!(
-            instructions.chars().count() <= 280,
+            instructions.chars().count() <= 340,
             "instructions too long ({} chars): {instructions}",
             instructions.chars().count()
         );
@@ -433,6 +433,10 @@ fn initialize_includes_short_instructions_highlighting_batch() {
             "bykit_diff",
             "bykit_find",
             "bykit_read",
+            "bykit_log",
+            "CSV",
+            "JSONL",
+            "FROM data",
         ] {
             assert!(
                 instructions.contains(tool),

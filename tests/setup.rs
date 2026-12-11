@@ -1201,6 +1201,17 @@ fn global_instructions_install_upgrade_preserve_foreign_and_uninstall() {
     let claude_md = env.read_home(".claude/CLAUDE.md");
     assert!(claude_md.contains("<!-- bykit:start -->"), "{claude_md}");
     assert!(claude_md.contains("bykit_batch"), "{claude_md}");
+    assert!(
+        claude_md.contains("select:mcp__bykit__bykit_batch,mcp__bykit__bykit_sql"),
+        "{claude_md}"
+    );
+    assert!(
+        claude_md.contains("Required over raw shell scripts"),
+        "{claude_md}"
+    );
+    assert!(claude_md.contains("SELECT ... FROM data"), "{claude_md}");
+    assert!(claude_md.contains("bykit run -- <cmd>"), "{claude_md}");
+    assert!(!claude_md.contains("Prefer `bykit_batch`"), "{claude_md}");
     assert!(claude_md.contains("<!-- bykit:end -->"), "{claude_md}");
 
     let codex_md = env.read_home(".codex/AGENTS.md");

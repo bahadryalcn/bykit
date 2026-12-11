@@ -10,7 +10,7 @@ use std::{
 
 const PROTOCOL_VERSIONS: &[&str] = &["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
 
-const INSTRUCTIONS: &str = "Use bykit_batch to run multiple reads, searches, symbol, or JSON queries in parallel (cached) in one turn. For single structural queries, prefer bykit_symbol, bykit_json, bykit_sql, bykit_diff, bykit_find, or bykit_read.";
+const INSTRUCTIONS: &str = "Use bykit_batch for multi-file read/find/symbol/json in one cached parallel call instead of shell for/cat/grep loops. Use bykit_sql for SQLite, CSV, and JSONL (SELECT ... FROM data) instead of sqlite3/python/awk. Use bykit_json (JSON/YAML/TOML), bykit_diff (Git diff), bykit_symbol, bykit_find, bykit_read, bykit_log.";
 
 /// Most requests one `bykit_batch` call runs.
 const MAX_BATCH: usize = 32;
@@ -250,13 +250,16 @@ const TOOLS: &[Tool] = &[
     },
     Tool {
         name: "bykit_sql",
-        description: "Query a SQLite database read-only, list tables, or inspect schema.",
+        description: "Query a SQLite database, `.csv`, or `.jsonl` file read-only (for CSV/JSONL, query \
+            table `data`, e.g. `SELECT ... FROM data`), list tables, or inspect schema. Use instead \
+            of sqlite3, python, or awk.",
         fields: &[("database", Text), ("query", Text), ("schema", Bool)],
         required: &["database"],
     },
     Tool {
         name: "bykit_diff",
-        description: "Summarize Git changes or show a unified diff for one file.",
+        description: "Summarize Git changes or show a unified diff for one file. Use instead of `git diff` \
+            for inspecting changes.",
         fields: &[
             ("paths", Strings),
             ("file", Text),
@@ -273,7 +276,8 @@ const TOOLS: &[Tool] = &[
     },
     Tool {
         name: "bykit_batch",
-        description: "Run 1-32 read-only requests in one call; results come in request order, \
+        description: "Run 1-32 read-only requests in one cached parallel call, replacing multi-file shell \
+            `cat`/`for`/`grep` loops; results come in request order, \
             each under `=== [i] cmd target ===`, and a failed item shows an `error:` line. Each \
             request is an object with `cmd` and that command's fields. \
             read: path, one of lines (A:B), symbol, at (line), outline. \
@@ -535,7 +539,7 @@ mod tests {
             assert_eq!(response["result"]["protocolVersion"], expected);
             let instructions = response["result"]["instructions"].as_str().unwrap();
             assert!(!instructions.is_empty());
-            assert!(instructions.chars().count() <= 280);
+            assert!(instructions.chars().count() <= 340);
             assert!(instructions.contains("bykit_batch"));
         }
     }

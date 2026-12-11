@@ -185,7 +185,7 @@ fn mcp_persistent_cache_and_max_32_batch_stay_consistent() {
     }));
     let instructions = init["result"]["instructions"].as_str().unwrap();
     assert!(instructions.contains("bykit_batch"));
-    assert!(instructions.chars().count() <= 280);
+    assert!(instructions.chars().count() <= 340);
 
     // 2. Full 32-request parallel batch (MAX_BATCH) succeeds in request order.
     let mut requests: Vec<Value> = (0..30)
@@ -344,6 +344,10 @@ fn hook_covers_latest_rewrites_and_stays_fail_open_on_unsafe_commands() {
             "bykit diff --base main --file src/app.rs",
         ),
         ("cd sub~1 && cat app.rs", "cd sub~1 && bykit read -- app.rs"),
+        (
+            "cargo test 2>&1 | grep FAIL",
+            "bykit run --grep FAIL -- cargo test",
+        ),
     ] {
         let out = run_hook(cmd);
         let parsed: Value = serde_json::from_str(&out).unwrap_or_else(|e| panic!("{cmd}: {e}"));
@@ -354,7 +358,7 @@ fn hook_covers_latest_rewrites_and_stays_fail_open_on_unsafe_commands() {
     }
 
     for blocked in [
-        "cargo test 2>&1 | grep FAIL",
+        "cargo test 2>&1 | grep -v FAIL",
         "git diff --name-only",
         "git diff -U5",
         "cd ~/sub && cargo test",

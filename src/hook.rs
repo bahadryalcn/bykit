@@ -235,10 +235,14 @@ export const BykitHook = async ({ directory }) => ({
       timeout: 5000,
     });
     if (result.status !== 0 || !result.stdout) return;
+    let reply;
     try {
-      const reply = JSON.parse(result.stdout);
-      if (typeof reply.command === "string") args.command = reply.command;
-    } catch {}
+      reply = JSON.parse(result.stdout);
+    } catch {
+      return;
+    }
+    if (typeof reply?.deny === "string") throw new Error(reply.deny);
+    if (typeof reply?.command === "string") args.command = reply.command;
   },
 });
 "#;
@@ -659,7 +663,22 @@ fn typed(agent: Agent) -> crate::Error {
 }
 
 fn reply(agent: Agent, event: Value, self_exe: bool) -> Option<Value> {
-    let cwd = checked_cwd(&event)?;
+    rewrite_reply(agent, &event, self_exe).or_else(|| strict_reply(agent, &event))
+}
+
+/// Claude Code matches only `Bash`; the hosts that adopted its protocol also name the shell
+/// tool `bash` or `shell`.
+fn shell_tool(agent: Agent, event: &Value) -> bool {
+    match agent {
+        Agent::Claude => event["tool_name"] == "Bash",
+        _ => ["Bash", "bash", "shell"]
+            .iter()
+            .any(|name| event["tool_name"] == *name),
+    }
+}
+
+fn rewrite_reply(agent: Agent, event: &Value, self_exe: bool) -> Option<Value> {
+    let cwd = checked_cwd(event)?;
     match agent {
         Agent::Opencode => {
             if event["tool"] != "bash" {
@@ -681,13 +700,7 @@ fn reply(agent: Agent, event: Value, self_exe: bool) -> Option<Value> {
         }
         _ => {
             // Claude Code and the hosts that adopted its PreToolUse protocol.
-            let shell = match agent {
-                Agent::Claude => event["tool_name"] == "Bash",
-                _ => ["Bash", "bash", "shell"]
-                    .iter()
-                    .any(|name| event["tool_name"] == *name),
-            };
-            if event["hook_event_name"] != "PreToolUse" || !shell {
+            if event["hook_event_name"] != "PreToolUse" || !shell_tool(agent, event) {
                 return None;
             }
             let mut input = event["tool_input"].as_object()?.clone();
@@ -709,6 +722,396 @@ fn reply(agent: Agent, event: Value, self_exe: bool) -> Option<Value> {
             Some(json!({"hookSpecificOutput":{"hookEventName":"PreToolUse","updatedInput":input}}))
         }
     }
+}
+
+/// Denies an unambiguous read-only anti-pattern with a reason that names the Bykit tool to use
+/// instead. On by default; `BYKIT_HOOK_STRICT=0` turns it off.
+fn strict_reply(agent: Agent, event: &Value) -> Option<Value> {
+    if !strict_enabled() {
+        return None;
+    }
+    match agent {
+        Agent::Opencode => {
+            if event["tool"] != "bash" {
+                return None;
+            }
+            let reason = strict_redirect(event["command"].as_str()?)?;
+            Some(json!({ "deny": reason }))
+        }
+        Agent::Gemini => {
+            if event["hook_event_name"] != "BeforeTool" || event["tool_name"] != "run_shell_command"
+            {
+                return None;
+            }
+            let reason = strict_redirect(event["tool_input"]["command"].as_str()?)?;
+            Some(json!({"decision": "deny", "reason": reason}))
+        }
+        _ => {
+            if event["hook_event_name"] != "PreToolUse" || !shell_tool(agent, event) {
+                return None;
+            }
+            let reason = strict_redirect(event["tool_input"]["command"].as_str()?)?;
+            Some(json!({"hookSpecificOutput":{
+                "hookEventName": "PreToolUse",
+                "permissionDecision": "deny",
+                "permissionDecisionReason": reason,
+            }}))
+        }
+    }
+}
+
+fn strict_enabled() -> bool {
+    !std::env::var("BYKIT_HOOK_STRICT").is_ok_and(|value| {
+        matches!(
+            value.trim().to_ascii_lowercase().as_str(),
+            "0" | "false" | "no" | "off"
+        )
+    })
+}
+
+const STRICT_BATCH: &str = "bykit: Avoid shell for/cat file-dump loops. Use mcp__bykit__bykit_batch (or `bykit read`) instead. (Set BYKIT_HOOK_STRICT=0 to bypass.)";
+const STRICT_SQL: &str = "bykit: Avoid ad-hoc sqlite3/python scripts for SQLite/CSV/JSONL queries. Use mcp__bykit__bykit_sql (for CSV/JSONL: SELECT ... FROM data) or `bykit sql` instead. (Set BYKIT_HOOK_STRICT=0 to bypass.)";
+const STRICT_AWK: &str = "bykit: Avoid awk on CSV/JSONL files. Use mcp__bykit__bykit_sql (SELECT ... FROM data) or `bykit sql` instead. (Set BYKIT_HOOK_STRICT=0 to bypass.)";
+
+/// Commands a read-only pipeline may pass output through.
+const STRICT_FILTERS: &[&str] = &[
+    "head", "tail", "wc", "grep", "sort", "uniq", "cut", "column", "cat", "nl",
+];
+
+/// Matches only three read-only anti-patterns where a Bykit tool is strictly better: a shell
+/// `for ... cat ... done` dump loop, an ad-hoc `sqlite3` or `python` query of SQLite, CSV or
+/// JSONL data, and `awk` over CSV or JSONL. Any write or mutation signal, compound with an
+/// unknown command, or shape it cannot prove read-only fails open.
+fn strict_redirect(command: &str) -> Option<&'static str> {
+    let command = command.trim();
+    if command.is_empty() || command.len() > 16 * 1024 || has_write_signal(command) {
+        return None;
+    }
+    let body = strip_loose_cd(command)?;
+    let heredoc = python_heredoc(body);
+    if command.contains("<<") && heredoc.is_none() {
+        return None;
+    }
+    if let Some(code) = heredoc {
+        return reads_data_in_python(code).then_some(STRICT_SQL);
+    }
+    if for_cat_loop(body) {
+        return Some(STRICT_BATCH);
+    }
+    let segments = pipe_segments(body)?;
+    // Every stage but the one that queries must be a plain line filter. `awk` may also read
+    // its input from a `cat`/`head` stage before it.
+    let query = segments
+        .iter()
+        .position(|segment| !STRICT_FILTERS.contains(&head_word(segment)))?;
+    if segments[query + 1..]
+        .iter()
+        .any(|segment| !STRICT_FILTERS.contains(&head_word(segment)))
+    {
+        return None;
+    }
+    let stage = segments[query];
+    let data_file = |exts: &str| {
+        regex::Regex::new(&format!(r#"[\w\-/\\]\.({exts})(['"\s)]|$)"#))
+            .is_ok_and(|re| segments.iter().any(|segment| re.is_match(segment)))
+    };
+    match head_word(stage) {
+        "sqlite3" if query == 0 && data_file("db|sqlite|sqlite3|db3") => Some(STRICT_SQL),
+        "python" | "python3" | "py"
+            if query == 0 && python_inline(stage).is_some_and(reads_data_in_python) =>
+        {
+            Some(STRICT_SQL)
+        }
+        "awk" | "gawk" | "mawk" => {
+            let program = stage;
+            let print_redirect = regex::Regex::new(r"\bprintf?\b[^;}\n]*>").ok()?;
+            if program.contains('|')
+                || program.contains("system(")
+                || program.contains("getline")
+                || print_redirect.is_match(program)
+            {
+                return None;
+            }
+            data_file("csv|jsonl|ndjson").then_some(STRICT_AWK)
+        }
+        _ => None,
+    }
+}
+
+/// The first word of a shell segment, without a Windows `.exe` suffix.
+fn head_word(segment: &str) -> &str {
+    let word = segment.split_whitespace().next().unwrap_or("");
+    word.strip_suffix(".exe").unwrap_or(word)
+}
+
+/// Drops a leading `cd <dir> &&`, refusing a directory with shell syntax.
+fn strip_loose_cd(command: &str) -> Option<&str> {
+    let Some(rest) = command.strip_prefix("cd ") else {
+        return Some(command);
+    };
+    let (dir, after) = rest.split_once("&&")?;
+    let dir = dir.trim();
+    (!dir.is_empty() && !dir.contains([';', '|', '&', '<', '>', '`', '$', '\n']))
+        .then(|| after.trim())
+        .filter(|after| !after.is_empty())
+}
+
+/// Any sign the command writes, deletes, installs, commits or runs something unproven.
+fn has_write_signal(command: &str) -> bool {
+    let mut text = command.to_owned();
+    for benign in [
+        "2>&1",
+        "1>&2",
+        ">&2",
+        "2>/dev/null",
+        "2> /dev/null",
+        "2>nul",
+        "2>NUL",
+    ] {
+        text = text.replace(benign, " ");
+    }
+    // A heredoc body is stdin text, not shell; only its command line can redirect.
+    let shell_text = if text.contains("<<") {
+        text.lines().next().unwrap_or("")
+    } else {
+        &text
+    };
+    if unquoted_redirect(shell_text) {
+        return true;
+    }
+    const SUBSTRINGS: &[&str] = &[
+        "sed -i",
+        ".write(",
+        ".writelines(",
+        "write_text(",
+        "write_bytes(",
+        "os.system",
+        "os.popen",
+        "subprocess",
+        "shutil",
+        "os.remove",
+        "os.unlink",
+        "os.rename",
+        "os.replace",
+        "os.makedirs",
+        "os.mkdir",
+        ".unlink(",
+        ".rename(",
+        ".mkdir(",
+        ".touch(",
+        ".to_csv(",
+        ".to_json(",
+        ".to_sql(",
+        ".to_parquet(",
+        ".to_excel(",
+        ".commit(",
+        "executescript",
+        "json.dump(",
+        "pickle.dump",
+        "exec(",
+        "eval(",
+        "urllib",
+        "requests.",
+        "-init",
+        "-cmd",
+    ];
+    if SUBSTRINGS.iter().any(|needle| text.contains(needle)) {
+        return true;
+    }
+    const PATTERNS: &[&str] = &[
+        // `open(..., 'w')`, `'a'`, `'x'`, `'r+'`, `"wb"` and keyword modes.
+        r#"open\([^)]*(['"][rbt]*[wax+][rbtwax+]*['"]|mode\s*=)"#,
+        r"(?i)\b(insert|update|delete|drop|alter|create|replace|attach|detach|vacuum|reindex|truncate|pragma)\s",
+        r#"(^|[\s'";])\.(import|output|once|save|backup|restore|clone|shell|system|read|excel|load|open|cd)\b"#,
+        r"(^|[\s;&|(`])(rm|mv|cp|mkdir|rmdir|touch|chmod|chown|ln|dd|truncate|tee|curl|wget|install)(\s|$)",
+        r"\bgit\s+(commit|checkout|add|push|pull|reset|rebase|merge|stash|restore|clean|rm|mv|switch|apply|cherry-pick|tag|branch)\b",
+        r"\b(npm|pnpm|yarn|bun)\s+(install|i|ci|add|remove|uninstall|update|publish|link)\b",
+        r"\bpip3?\s+install\b",
+        r"\bcargo(\s|$)",
+    ];
+    PATTERNS
+        .iter()
+        .any(|pattern| regex::Regex::new(pattern).is_ok_and(|re| re.is_match(&text)))
+}
+
+/// A `>` outside quotes, or an unclosed quote.
+fn unquoted_redirect(text: &str) -> bool {
+    let mut quote = None;
+    let mut chars = text.chars();
+    while let Some(c) = chars.next() {
+        match quote {
+            Some(q) => {
+                if q == '"' && c == '\\' {
+                    chars.next();
+                } else if c == q {
+                    quote = None;
+                }
+            }
+            None => match c {
+                '\\' => {
+                    chars.next();
+                }
+                '\'' | '"' => quote = Some(c),
+                '>' => return true,
+                _ => {}
+            },
+        }
+    }
+    quote.is_some()
+}
+
+/// Splits on unquoted `|`, refusing `||`, `|&`, `;`, `&`, newlines, backquotes, `$(`, `<(`
+/// and backslashes outside quotes, and unclosed quotes.
+fn pipe_segments(command: &str) -> Option<Vec<&str>> {
+    let mut quote = None;
+    let mut segments = Vec::new();
+    let mut start = 0;
+    let mut chars = command.char_indices().peekable();
+    while let Some((index, c)) = chars.next() {
+        if let Some(q) = quote {
+            if q == '"' && c == '\\' {
+                chars.next();
+            } else if c == q {
+                quote = None;
+            }
+            continue;
+        }
+        match c {
+            '\'' | '"' => quote = Some(c),
+            '|' => {
+                if matches!(chars.peek(), Some(&(_, '|' | '&'))) {
+                    return None;
+                }
+                segments.push(command[start..index].trim());
+                start = index + 1;
+            }
+            ';' | '&' | '\n' | '\r' | '`' | '\\' => return None,
+            '$' | '<' if matches!(chars.peek(), Some(&(_, '('))) => return None,
+            _ => {}
+        }
+    }
+    if quote.is_some() {
+        return None;
+    }
+    segments.push(command[start..].trim());
+    (!segments.iter().any(|segment| segment.is_empty())).then_some(segments)
+}
+
+/// The code of `python -c '<code>'` (optionally with flags such as `-u` before `-c`).
+fn python_inline(segment: &str) -> Option<&str> {
+    let after = segment.split_once(" -c ")?.1.trim_start();
+    let q = after.chars().next().filter(|c| matches!(c, '\'' | '"'))?;
+    let end = after[1..].find(q)? + 1;
+    Some(&after[1..end])
+}
+
+/// The body of `python3 - <<'EOF' ... EOF`, when nothing follows its terminator.
+fn python_heredoc(command: &str) -> Option<&str> {
+    let (first, rest) = command.split_once('\n')?;
+    let re = regex::Regex::new(
+        r#"^(python3?|py)(\.exe)?(\s+-)?\s*<<-?\s*(['"]?)([A-Za-z_][A-Za-z0-9_]*)(['"]?)\s*$"#,
+    )
+    .ok()?;
+    let caps = re.captures(first.trim())?;
+    if caps[4] != caps[6] {
+        return None;
+    }
+    let delim = &caps[5];
+    let mut offset = 0;
+    for line in rest.split_inclusive('\n') {
+        if line.trim() == delim {
+            let after = &rest[offset + line.len()..];
+            return after.trim().is_empty().then_some(&rest[..offset]);
+        }
+        offset += line.len();
+    }
+    None
+}
+
+/// Python code that reads a SQLite, CSV or JSONL file named in a string literal.
+fn reads_data_in_python(code: &str) -> bool {
+    let module = regex::Regex::new(
+        r"\bsqlite3\b|\bcsv\.|DictReader|\bjson\.loads?\b|read_csv|read_json|\bpandas\b|\bpd\.",
+    );
+    let file = regex::Regex::new(r#"['"][^'"\n]*\.(db|sqlite|sqlite3|db3|csv|jsonl|ndjson)['"]"#);
+    matches!((module, file), (Ok(module), Ok(file)) if module.is_match(code) && file.is_match(code))
+}
+
+/// A `for VAR in ...; do ... cat ...; done` loop whose body only prints files, optionally
+/// piped through a line filter.
+fn for_cat_loop(command: &str) -> bool {
+    if !command.starts_with("for ") {
+        return false;
+    }
+    let Some(segments) = loop_segments(command) else {
+        return false;
+    };
+    let header = regex::Regex::new(r"^for\s+[A-Za-z_][A-Za-z0-9_]*(\s+in\b.*)?$");
+    if !header.is_ok_and(|re| re.is_match(segments[0])) {
+        return false;
+    }
+    let Some(done) = segments
+        .iter()
+        .position(|segment| matches!(*segment, "done" | "do done"))
+    else {
+        return false;
+    };
+    const BODY: &[&str] = &[
+        "echo", "printf", "cat", "head", "tail", "sed", "wc", "grep", "rg", "ls", "basename",
+        "dirname", "test", "[", "[[", "true", ":", "nl", "fi", "",
+    ];
+    let mut saw_cat = false;
+    for segment in &segments[1..done] {
+        let mut words = segment.split_whitespace().peekable();
+        while words
+            .peek()
+            .is_some_and(|word| matches!(*word, "do" | "then" | "else" | "elif" | "if" | "!"))
+        {
+            words.next();
+        }
+        let head = words.next().unwrap_or("");
+        if !BODY.contains(&head) {
+            return false;
+        }
+        saw_cat |= head == "cat";
+    }
+    saw_cat
+        && segments[done + 1..]
+            .iter()
+            .all(|segment| STRICT_FILTERS.contains(&head_word(segment)))
+}
+
+/// Splits a loop on unquoted `;`, `&&`, `||`, `|` and newlines into trimmed non-empty commands.
+fn loop_segments(command: &str) -> Option<Vec<&str>> {
+    let mut quote = None;
+    let mut segments = Vec::new();
+    let mut start = 0;
+    let mut chars = command.char_indices();
+    while let Some((index, c)) = chars.next() {
+        if let Some(q) = quote {
+            if q == '"' && c == '\\' {
+                chars.next();
+            } else if c == q {
+                quote = None;
+            }
+            continue;
+        }
+        match c {
+            '\'' | '"' => quote = Some(c),
+            '`' => return None,
+            ';' | '&' | '|' | '\n' => {
+                segments.push(command[start..index].trim());
+                start = index + 1;
+            }
+            _ => {}
+        }
+    }
+    if quote.is_some() {
+        return None;
+    }
+    segments.push(command[start..].trim());
+    segments.retain(|segment| !segment.is_empty());
+    (!segments.is_empty()).then_some(segments)
 }
 
 fn restricted_scope(value: &Value) -> bool {
@@ -1925,14 +2328,15 @@ fn format_test_run(command: &str, timeout: Option<u64>, explicit_timeout: Option
     }
 }
 
-/// Splits a single-line command on its sole unquoted `|`, rejecting `||`, `|&`,
-/// multiple pipes, escaped quotes inside double quotes, unclosed quotes, and newlines.
-fn split_single_pipe(command: &str) -> Option<(&str, &str)> {
+/// Splits a single-line command on unquoted `|` into its stages (one when there is no pipe),
+/// rejecting `||`, `|&`, escaped quotes inside double quotes, unclosed quotes, and newlines.
+fn split_pipes(command: &str) -> Option<Vec<&str>> {
     if command.contains(['\n', '\r']) {
         return None;
     }
     let mut quote: Option<char> = None;
-    let mut pipe_at: Option<usize> = None;
+    let mut stages = Vec::new();
+    let mut start = 0usize;
     let mut chars = command.char_indices().peekable();
     while let Some((index, ch)) = chars.next() {
         if let Some(q) = quote {
@@ -1947,10 +2351,11 @@ fn split_single_pipe(command: &str) -> Option<(&str, &str)> {
         match ch {
             '\'' | '"' => quote = Some(ch),
             '|' => {
-                if pipe_at.is_some() || matches!(chars.peek(), Some(&(_, '|' | '&'))) {
+                if matches!(chars.peek(), Some(&(_, '|' | '&'))) {
                     return None;
                 }
-                pipe_at = Some(index);
+                stages.push(&command[start..index]);
+                start = index + 1;
             }
             _ => {}
         }
@@ -1958,8 +2363,16 @@ fn split_single_pipe(command: &str) -> Option<(&str, &str)> {
     if quote.is_some() {
         return None;
     }
-    let pipe = pipe_at?;
-    Some((&command[..pipe], &command[pipe + 1..]))
+    stages.push(&command[start..]);
+    Some(stages)
+}
+
+/// Splits a single-line command on its sole unquoted `|`.
+fn split_single_pipe(command: &str) -> Option<(&str, &str)> {
+    match split_pipes(command)?.as_slice() {
+        [left, right] => Some((left, right)),
+        _ => None,
+    }
 }
 
 fn parse_head_count(tokens: &[&str]) -> Option<usize> {
@@ -1973,20 +2386,166 @@ fn parse_head_count(tokens: &[&str]) -> Option<usize> {
     }
 }
 
-fn parse_test_truncation_sink(right: &str) -> bool {
+/// `head|tail -n N`, `-N` or `-nN` as Bykit's `--head N` or `--tail N`.
+fn parse_line_sink(right: &str) -> Option<(&'static str, usize)> {
     let tokens: Vec<&str> = right
         .split([' ', '\t'])
         .filter(|token| !token.is_empty())
         .collect();
-    match tokens.as_slice() {
-        ["tail" | "head", "-n", count] => positive_digits(count).is_some(),
-        ["tail" | "head", flag] => flag
-            .strip_prefix("-n")
-            .or_else(|| flag.strip_prefix('-'))
-            .and_then(positive_digits)
-            .is_some(),
-        _ => false,
+    let (cmd, count) = match tokens.as_slice() {
+        [cmd @ ("tail" | "head"), "-n", count] => (*cmd, positive_digits(count)?),
+        [cmd @ ("tail" | "head"), flag] => (
+            *cmd,
+            flag.strip_prefix("-n")
+                .or_else(|| flag.strip_prefix('-'))
+                .and_then(positive_digits)?,
+        ),
+        _ => return None,
+    };
+    Some((if cmd == "head" { "--head" } else { "--tail" }, count))
+}
+
+fn parse_test_truncation_sink(right: &str) -> bool {
+    parse_line_sink(right).is_some()
+}
+
+/// The command before an optional trailing ` 2>&1`, trimmed; `None` when nothing is left or
+/// the `2>&1` is glued to the previous word.
+fn strip_stderr_merge(left: &str) -> Option<&str> {
+    let mut left = left.trim_end_matches([' ', '\t']);
+    if let Some(before) = left.strip_suffix("2>&1") {
+        if !before.ends_with([' ', '\t']) {
+            return None;
+        }
+        left = before.trim_end_matches([' ', '\t']);
     }
+    let left = left.trim_start_matches([' ', '\t']);
+    (!left.is_empty()).then_some(left)
+}
+
+/// The `--grep` regex for a `grep [-E|-i|-F] PATTERN` stage reading stdin, quoted for the
+/// shell. Refuses other flags, file operands, BRE syntax that differs from Rust regex, and
+/// patterns Rust regex rejects.
+fn grep_sink_pattern(stage: &str, powershell: bool) -> Option<String> {
+    let parsed = literal_words(stage, powershell, false)?;
+    let (&(cmd, cmd_original), rest) = parsed.split_first()?;
+    if cmd != "grep" || cmd != cmd_original {
+        return None;
+    }
+    let (mut extended, mut ignore_case, mut fixed) = (false, false, false);
+    let mut pattern = None;
+    for &(value, original) in rest {
+        if value == original && value.len() > 1 && value.starts_with('-') {
+            for flag in value[1..].chars() {
+                match flag {
+                    'E' => extended = true,
+                    'i' => ignore_case = true,
+                    'F' => fixed = true,
+                    _ => return None,
+                }
+            }
+        } else if pattern.is_none() && !value.is_empty() {
+            pattern = Some(value);
+        } else {
+            return None;
+        }
+    }
+    let pattern = pattern?;
+    if extended && fixed {
+        return None;
+    }
+    let regex = if fixed {
+        regex::escape(pattern)
+    } else if extended {
+        if has_ere_backref(pattern) {
+            return None;
+        }
+        pattern.to_owned()
+    } else {
+        // In a basic regex these are literal or GNU escapes; Rust regex reads them otherwise.
+        if pattern.contains(['\\', '|', '+', '?', '(', ')', '{', '}']) {
+            return None;
+        }
+        pattern.to_owned()
+    };
+    let regex = if ignore_case {
+        format!("(?i){regex}")
+    } else {
+        regex
+    };
+    regex::Regex::new(&regex).ok()?;
+    if regex
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || b == b'_')
+    {
+        Some(regex)
+    } else if regex.contains('\'') || regex.chars().any(char::is_control) {
+        None
+    } else {
+        Some(format!("'{regex}'"))
+    }
+}
+
+/// `TEST [2>&1] | grep [-E|-i|-F] PATTERN [| head|tail -n N]` as
+/// `bykit run --grep PATTERN [--head|--tail N] -- TEST`.
+fn rewrite_test_grep(command: &str, powershell: bool, timeout: Option<u64>) -> Option<String> {
+    let stages = split_pipes(command)?;
+    let (left, grep, sink) = match stages.as_slice() {
+        [left, grep] => (*left, *grep, None),
+        [left, grep, sink] => (*left, *grep, Some(parse_line_sink(sink)?)),
+        _ => return None,
+    };
+    let pattern = grep_sink_pattern(grep, powershell)?;
+    let run = rewrite_run(strip_stderr_merge(left)?, powershell, timeout)?;
+    let rest = run.strip_prefix("bykit run ")?;
+    let limit = sink
+        .map(|(flag, count)| format!(" {flag} {count}"))
+        .unwrap_or_default();
+    Some(format!("bykit run --grep {pattern}{limit} {rest}"))
+}
+
+/// `echo $?`, `echo "EXIT=$?"`, `echo exit code: $?` and similar status echoes.
+fn is_exit_echo(segment: &str) -> bool {
+    let Some(rest) = segment.strip_prefix("echo") else {
+        return false;
+    };
+    if !rest.starts_with([' ', '\t']) {
+        return false;
+    }
+    let arg = rest.trim_matches([' ', '\t']);
+    let inner = if arg.len() >= 2 && arg.starts_with('"') && arg.ends_with('"') {
+        &arg[1..arg.len() - 1]
+    } else {
+        arg
+    };
+    inner.strip_suffix("$?").is_some_and(|label| {
+        label.len() <= 32
+            && label
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b" _:=-".contains(&b))
+    })
+}
+
+/// `TEST [2>&1] [| tail -n N | grep ...]; echo "EXIT=$?"` as `bykit run -- TEST`, which
+/// reports the exit code itself.
+fn rewrite_test_exit_echo(command: &str, powershell: bool, timeout: Option<u64>) -> Option<String> {
+    let segments = split_semicolon_chain(command)?;
+    let [test, echo] = segments.as_slice() else {
+        return None;
+    };
+    if !is_exit_echo(echo) {
+        return None;
+    }
+    if let Some(rewritten) = rewrite_test_grep(test, powershell, timeout) {
+        return Some(rewritten);
+    }
+    if let Some((left, right)) = split_single_pipe(test) {
+        if !parse_test_truncation_sink(right) {
+            return None;
+        }
+        return rewrite_run(strip_stderr_merge(left)?, powershell, timeout);
+    }
+    rewrite_run(strip_stderr_merge(test)?, powershell, timeout)
 }
 
 fn parse_search_truncation_sink(right: &str, powershell: bool) -> Option<usize> {
@@ -2097,20 +2656,10 @@ fn rewrite_piped(
 
     // 1. Test / lint / typecheck run with `[2>&1] | tail|head -n N|-N`
     if parse_test_truncation_sink(raw_right) {
-        let mut left = raw_left.trim_end_matches([' ', '\t']);
-        let mut valid_left = true;
-        if let Some(before) = left.strip_suffix("2>&1") {
-            if !before.ends_with([' ', '\t']) {
-                valid_left = false;
-            } else {
-                left = before.trim_end_matches([' ', '\t']);
-            }
-        }
-        let left = left.trim_start_matches([' ', '\t']);
-        if valid_left && !left.is_empty() {
-            if let Some(rewritten) = rewrite_run(left, powershell, timeout) {
-                return Some(rewritten);
-            }
+        if let Some(rewritten) =
+            strip_stderr_merge(raw_left).and_then(|left| rewrite_run(left, powershell, timeout))
+        {
+            return Some(rewritten);
         }
     }
 
@@ -2199,17 +2748,20 @@ fn is_dir_path(cwd: &Path, path: &str) -> bool {
 /// Rewrites simple read-only `git diff` invocations into `bykit diff`.
 /// Rejects unsupported flags (`--name-only`, `-U`, `--no-index`, etc.), multiple refs,
 /// glob/magic pathspecs, and ambiguous multi-positional forms without `--`.
+/// An optional `--no-pager` between `git` and `diff` is accepted (bykit never pages).
 fn rewrite_git_diff(parsed: &[Word<'_>], cwd: &Path) -> Option<String> {
-    if parsed.len() < 2 || parsed[0].0 != "git" || parsed[1].0 != "diff" {
-        return None;
-    }
+    let start = match parsed {
+        [("git", _), ("diff", _), ..] => 2,
+        [("git", _), ("--no-pager", _), ("diff", _), ..] => 3,
+        _ => return None,
+    };
     let mut staged = false;
     let mut stat = false;
     let mut saw_double_dash = false;
     let mut pre: Vec<Word<'_>> = Vec::new();
     let mut post: Vec<Word<'_>> = Vec::new();
 
-    for &(word, original) in &parsed[2..] {
+    for &(word, original) in &parsed[start..] {
         if saw_double_dash {
             post.push((word, original));
         } else if word == "--" {
@@ -2416,7 +2968,7 @@ fn rewrite_readonly_single(
     match words.as_slice() {
         ["rg", ..] => rewrite_rg(&parsed, None),
         ["grep", ..] => rewrite_grep(&parsed, cwd, None),
-        ["git", "diff", ..] => rewrite_git_diff(&parsed, cwd),
+        ["git", "diff", ..] | ["git", "--no-pager", "diff", ..] => rewrite_git_diff(&parsed, cwd),
         ["git", "show", ..] => rewrite_git_show(&parsed, cwd, from_cd, None),
         ["cat", path] if file(path) => Some(format!("bykit read -- {}", parsed[1].1)),
         ["head", "-n", count, _] => range(3, 1, positive(count)?),
@@ -2451,6 +3003,12 @@ fn rewrite_single(
     timeout: Option<u64>,
     from_cd: bool,
 ) -> Option<String> {
+    if let Some(rewritten) = rewrite_test_grep(command, powershell, timeout) {
+        return Some(rewritten);
+    }
+    if let Some(rewritten) = rewrite_test_exit_echo(command, powershell, timeout) {
+        return Some(rewritten);
+    }
     if let Some(rewritten) = rewrite_piped(command, cwd, powershell, timeout, from_cd) {
         return Some(rewritten);
     }

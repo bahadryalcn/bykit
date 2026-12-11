@@ -122,9 +122,10 @@ const OPENCODE_PLUGIN_MARKER: &str = "// bykit hook plugin";
 const INSTRUCTIONS_START: &str = "<!-- bykit:start -->";
 const INSTRUCTIONS_END: &str = "<!-- bykit:end -->";
 const INSTRUCTIONS_BODY: &str = "\
-When `bykit` MCP tools are available (load them via `ToolSearch` with `\"bykit\"` if deferred):
-- Prefer `bykit_batch` for multi-file searches/reads, `bykit_json` for JSON/YAML/TOML keys, `bykit_sql` for SQLite/CSV/JSONL queries, and `bykit_symbol`/`bykit_find`/`bykit_diff` over ad-hoc `python -c` or compound Bash chains.
-- For test/build commands, prefer `bykit run -- <cmd>` (do not pipe `bykit` output into `head`/`tail`/`grep`).";
+- If `bykit` MCP tools are deferred (e.g. Claude Code `ToolSearch`), load them on your first file/search/diff/data inspection turn: `ToolSearch` query `\"select:mcp__bykit__bykit_batch,mcp__bykit__bykit_sql,mcp__bykit__bykit_diff,mcp__bykit__bykit_json,mcp__bykit__bykit_symbol,mcp__bykit__bykit_log\"`.
+- Required over raw shell scripts: use `bykit_batch` instead of `for`/`cat`/`grep` multi-file shell loops; use `bykit_sql` for SQLite/CSV/JSONL (`SELECT ... FROM data`) instead of `sqlite3`/`python -c`/`awk`.
+- Use `bykit_json` for JSON/YAML/TOML, `bykit_diff` for Git diffs, `bykit_log` for noisy log files, and `bykit_symbol`/`bykit_find`/`bykit_read` for code lookups.
+- For test/build commands, run `bykit run -- <cmd>`; never pipe test output into `head`/`tail`/`grep`.";
 
 impl Agent {
     pub fn name(self) -> &'static str {

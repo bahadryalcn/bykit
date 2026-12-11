@@ -235,6 +235,8 @@ impl Project {
             .env_remove("BYKIT_EVENTS")
             .env_remove("BYKIT_READ_ONLY")
             .env_remove("BYKIT_ALLOW_PROTECTED")
+            .env_remove("BYKIT_HOOK_STRICT")
+            .env_remove("BYKIT_DISABLE_HOOK")
             .env("APPDATA", self.path().join("user-config"))
             .env("XDG_CONFIG_HOME", self.path().join("user-config"))
             .env("HOME", self.path().join("home"))
@@ -1363,6 +1365,16 @@ fn test_truncation_pipes_rewrite_to_bykit_run_and_reject_other_pipes() {
             "bykit run --timeout 601 -- cargo test",
             600_001,
         ),
+        (
+            "cargo test 2>&1 | grep FAIL",
+            "bykit run --grep FAIL -- cargo test",
+            5_000,
+        ),
+        (
+            "cargo test | grep -i error",
+            "bykit run --grep '(?i)error' -- cargo test",
+            5_000,
+        ),
     ] {
         let out = claude(command, timeout);
         assert!(!out.is_empty(), "expected rewrite for: {command}");
@@ -1375,8 +1387,6 @@ fn test_truncation_pipes_rewrite_to_bykit_run_and_reject_other_pipes() {
 
     for command in [
         // Other pipe sinks must stay untouched
-        "cargo test 2>&1 | grep FAIL",
-        "cargo test | grep -i error",
         "cargo test | awk '{print $1}'",
         "cargo test | tee out.log",
         "cargo test | wc -l",
@@ -1469,6 +1479,18 @@ fn git_diff_rewrites_safe_readonly_forms_and_rejects_unsupported() {
             "git diff -- 'sub dir/spaced.ts'",
             "bykit diff --file 'sub dir/spaced.ts'",
         ),
+        ("git --no-pager diff", "bykit diff"),
+        ("git --no-pager diff --stat", "bykit diff"),
+        ("git --no-pager diff --staged", "bykit diff --staged"),
+        (
+            "git --no-pager diff -- src/app.rs",
+            "bykit diff --file src/app.rs",
+        ),
+        (
+            "git --no-pager diff main -- src/app.rs",
+            "bykit diff --base main --file src/app.rs",
+        ),
+        ("cd sub && git --no-pager diff", "cd sub && bykit diff"),
     ] {
         let out = run(command);
         assert!(!out.is_empty(), "expected rewrite for: {command}");
@@ -1512,6 +1534,17 @@ fn git_diff_rewrites_safe_readonly_forms_and_rejects_unsupported() {
         "git diff -- -weird",
         "git diff \"$REV\" -- src/app.rs",
         "git log",
+        // `--no-pager` keeps every other check
+        "git --no-pager diff --name-only",
+        "git --no-pager diff -U5",
+        "git --no-pager diff | head -n 20",
+        "git --no-pager diff > patch.diff",
+        "git --no-pager diff a b",
+        "git --no-pager --no-pager diff",
+        "git diff --no-pager",
+        "git --paginate diff",
+        "git -C sub diff",
+        "git --no-pager log",
     ] {
         assert_eq!(run(command), "", "should not rewrite: {command}");
     }
@@ -1674,7 +1707,7 @@ fn timeout_prefix_and_lint_typecheck_rewrites_are_safe() {
         "oxlint -V",
         "oxlint --unknown-flag src",
         // Unsafe pipes / compounds
-        "pnpm exec oxlint src | grep error",
+        "pnpm exec oxlint src | grep -v error",
         "timeout 300 pnpm exec oxlint src; echo ok",
     ] {
         assert_eq!(claude(command, 5_000), "", "should not rewrite: {command}");
@@ -2170,7 +2203,6 @@ fn readonly_semicolon_chains_rewrite_safely_and_reject_unsafe_compounds() {
         "cargo test; cat a.txt",
         "cat a.txt; cargo test",
         "cd src && cat app.rs; cat app.rs",
-        "for f in a.txt b.txt; do cat $f; done",
         "cat a.txt;; cat b.txt",
         "cat a.txt; cat b.txt;",
         "cat a.txt; cat b.txt > out.txt",
@@ -2210,4 +2242,341 @@ fn readonly_semicolon_chains_rewrite_safely_and_reject_unsafe_compounds() {
         !parts[2].starts_with("bykit ") && parts[2].ends_with(" read -- b.txt"),
         "{rewritten}"
     );
+}
+
+fn claude_event(project: &Project, command: &str) -> Value {
+    json!({
+        "hook_event_name": "PreToolUse",
+        "cwd": project.path(),
+        "tool_name": "Bash",
+        "tool_input": {"command": command}
+    })
+}
+
+fn handle_env(project: &Project, agent: &str, event: &Value, env: &[(&str, &str)]) -> String {
+    let mut cmd = project.bykit();
+    for (key, value) in env {
+        cmd.env(key, value);
+    }
+    let output = cmd
+        .args(["hook", agent])
+        .write_stdin(event.to_string())
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    String::from_utf8_lossy(&output.stdout).into_owned()
+}
+
+#[test]
+fn test_grep_and_exit_echo_pipes_rewrite_to_bykit_run() {
+    let project = Project::new();
+    project.write("sub/inner.ts", "export const x = 1;\n");
+    for (command, expected) in [
+        (
+            "npm test 2>&1 | grep -E \"Error|fail\" | head -80",
+            "bykit run --grep 'Error|fail' --head 80 -- npm test",
+        ),
+        (
+            "npm test 2>&1 | grep -E 'Error|fail' | head -n 80",
+            "bykit run --grep 'Error|fail' --head 80 -- npm test",
+        ),
+        (
+            "cargo test 2>&1 | grep FAIL | tail -5",
+            "bykit run --grep FAIL --tail 5 -- cargo test",
+        ),
+        (
+            "npm test 2>&1 | grep -iE \"error|warn\"",
+            "bykit run --grep '(?i)error|warn' -- npm test",
+        ),
+        (
+            "npm test 2>&1 | grep -F \"a.b(\" | tail -n 3",
+            "bykit run --grep 'a\\.b\\(' --tail 3 -- npm test",
+        ),
+        (
+            "cd sub && npm test 2>&1 | grep -E \"FAIL|Error\" | head -40",
+            "cd sub && bykit run --grep 'FAIL|Error' --head 40 -- npm test",
+        ),
+        (
+            "pnpm exec oxlint src | grep error",
+            "bykit run --grep error -- pnpm exec oxlint src",
+        ),
+        ("npm test 2>&1; echo \"EXIT=$?\"", "bykit run -- npm test"),
+        ("npm test; echo $?", "bykit run -- npm test"),
+        (
+            "cargo test 2>&1; echo exit code: $?",
+            "bykit run -- cargo test",
+        ),
+        (
+            "cargo test 2>&1 | tail -n 30; echo \"EXIT=$?\"",
+            "bykit run -- cargo test",
+        ),
+        (
+            "cd sub && npm test 2>&1; echo \"EXIT=$?\"",
+            "cd sub && bykit run -- npm test",
+        ),
+    ] {
+        let out = handle(&project, "claude", claude_event(&project, command));
+        assert!(!out.is_empty(), "expected rewrite for: {command}");
+        let reply: Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(
+            reply["hookSpecificOutput"]["updatedInput"]["command"], expected,
+            "{command}"
+        );
+    }
+    for command in [
+        // Unsupported grep flags, file operands, BRE syntax, multiple patterns.
+        "npm test 2>&1 | grep -v FAIL",
+        "npm test 2>&1 | grep -n FAIL",
+        "npm test 2>&1 | grep -c FAIL",
+        "npm test 2>&1 | grep FAIL log.txt",
+        "npm test 2>&1 | grep -e FAIL",
+        "npm test 2>&1 | grep \"a|b\"",
+        "npm test 2>&1 | grep 'a\\|b'",
+        "npm test 2>&1 | grep -E 'a\\1'",
+        "npm test 2>&1 | grep -EF a",
+        "npm test 2>&1 | grep -E \"it's\"",
+        "npm test 2>&1 | grep --color=never FAIL",
+        // Output redirection, other sinks, non-test commands, interactive runs.
+        "npm test 2>&1 | grep FAIL > out.log",
+        "npm test 2>&1 | grep FAIL | wc -l",
+        "npm test 2>&1 | grep FAIL | head",
+        "npm test 2>&1 | grep FAIL | head -n 0",
+        "npm test 2>&1 | grep FAIL | head -5 | tail -2",
+        "echo hi | grep hi",
+        "cat sub/inner.ts | grep x",
+        "vitest --watch 2>&1 | grep FAIL",
+        // Other trailing echoes and chains keep their meaning.
+        "npm test; echo done",
+        "npm test; echo $HOME",
+        "npm test; echo '$?'",
+        "npm test; echo $?; echo again",
+        "npm run build; echo $?",
+        "npm test 2>&1 | wc -l; echo $?",
+    ] {
+        let out = handle(&project, "claude", claude_event(&project, command));
+        let rewritten = serde_json::from_str::<Value>(&out)
+            .ok()
+            .and_then(|reply| reply["hookSpecificOutput"].get("updatedInput").cloned());
+        assert_eq!(rewritten, None, "should not rewrite: {command}");
+    }
+}
+
+const SQL_REASON: &str = "bykit: Avoid ad-hoc sqlite3/python scripts for SQLite/CSV/JSONL queries. Use mcp__bykit__bykit_sql (for CSV/JSONL: SELECT ... FROM data) or `bykit sql` instead. (Set BYKIT_HOOK_STRICT=0 to bypass.)";
+const BATCH_REASON: &str = "bykit: Avoid shell for/cat file-dump loops. Use mcp__bykit__bykit_batch (or `bykit read`) instead. (Set BYKIT_HOOK_STRICT=0 to bypass.)";
+const AWK_REASON: &str = "bykit: Avoid awk on CSV/JSONL files. Use mcp__bykit__bykit_sql (SELECT ... FROM data) or `bykit sql` instead. (Set BYKIT_HOOK_STRICT=0 to bypass.)";
+
+fn strict_cases() -> Vec<(&'static str, &'static str)> {
+    vec![
+        (
+            "for f in a.txt b.txt; do cat $f; done",
+            BATCH_REASON,
+        ),
+        (
+            "for f in src/*.rs; do echo \"=== $f ===\"; cat \"$f\"; done",
+            BATCH_REASON,
+        ),
+        (
+            "for f in a.txt b.txt\ndo\n  echo \"--- $f\"\n  cat -n \"$f\"\ndone | head -200",
+            BATCH_REASON,
+        ),
+        (
+            "cd sub && for f in *.ts; do [ -f \"$f\" ] && cat \"$f\"; done",
+            BATCH_REASON,
+        ),
+        ("sqlite3 app.db \".tables\"", SQL_REASON),
+        (
+            "sqlite3 -header -column data/app.sqlite \"SELECT * FROM users LIMIT 5;\" | head -20",
+            SQL_REASON,
+        ),
+        (
+            "python3 -c \"import csv; print(list(csv.DictReader(open('data.csv')))[:3])\"",
+            SQL_REASON,
+        ),
+        (
+            "python -c \"import json; rows=[json.loads(l) for l in open('events.jsonl')]; print(len(rows))\"",
+            SQL_REASON,
+        ),
+        (
+            "python3 -c \"import sqlite3; c=sqlite3.connect('app.db'); print(c.execute('select count(*) from t').fetchall())\"",
+            SQL_REASON,
+        ),
+        (
+            "python3 - <<'EOF'\nimport csv\nrows = list(csv.DictReader(open('data.csv')))\nprint(sum(1 for r in rows if float(r['amount']) > 3))\nEOF",
+            SQL_REASON,
+        ),
+        ("awk -F, '{print $2}' data.csv | head", AWK_REASON),
+        ("awk -F, '$3 > 100 {print $1}' data.csv", AWK_REASON),
+        (
+            "cat data.csv | awk -F, '{s+=$2} END {print s}'",
+            AWK_REASON,
+        ),
+    ]
+}
+
+#[test]
+fn strict_mode_denies_read_only_anti_patterns_for_each_protocol() {
+    let project = Project::new();
+    for (command, reason) in strict_cases() {
+        let out = handle(&project, "claude", claude_event(&project, command));
+        let reply: Value = serde_json::from_str(&out)
+            .unwrap_or_else(|_| panic!("expected deny for: {command}: {out}"));
+        assert_eq!(
+            reply,
+            json!({"hookSpecificOutput":{
+                "hookEventName": "PreToolUse",
+                "permissionDecision": "deny",
+                "permissionDecisionReason": reason,
+            }}),
+            "{command}"
+        );
+    }
+    let command = "sqlite3 app.db \".tables\"";
+    for agent in ["codex", "grok", "antigravity"] {
+        for tool in ["Bash", "shell"] {
+            let mut event = claude_event(&project, command);
+            event["tool_name"] = json!(tool);
+            let reply: Value = serde_json::from_str(&handle(&project, agent, event)).unwrap();
+            assert_eq!(
+                reply["hookSpecificOutput"]["permissionDecision"], "deny",
+                "{agent}"
+            );
+            assert_eq!(
+                reply["hookSpecificOutput"]["permissionDecisionReason"], SQL_REASON,
+                "{agent}"
+            );
+        }
+    }
+    let gemini = handle(
+        &project,
+        "gemini",
+        json!({"hook_event_name":"BeforeTool","cwd":project.path(),
+               "tool_name":"run_shell_command","tool_input":{"command":command}}),
+    );
+    assert_eq!(
+        serde_json::from_str::<Value>(&gemini).unwrap(),
+        json!({"decision": "deny", "reason": SQL_REASON})
+    );
+    let opencode = handle(
+        &project,
+        "opencode",
+        json!({"tool":"bash","cwd":project.path(),"command":command}),
+    );
+    assert_eq!(
+        serde_json::from_str::<Value>(&opencode).unwrap(),
+        json!({ "deny": SQL_REASON })
+    );
+    // The OpenCode plugin turns a deny into a thrown error that blocks the tool.
+    let plugin = project.hook(&["print", "--agent", "opencode"]);
+    assert!(plugin.contains("throw new Error(reply.deny)"), "{plugin}");
+    // Other tools and events stay silent.
+    let mut read_tool = claude_event(&project, command);
+    read_tool["tool_name"] = json!("Read");
+    assert_eq!(handle(&project, "claude", read_tool), "");
+    let mut post = claude_event(&project, command);
+    post["hook_event_name"] = json!("PostToolUse");
+    assert_eq!(handle(&project, "claude", post), "");
+}
+
+#[test]
+fn strict_mode_is_opt_outable() {
+    let project = Project::new();
+    for (command, _) in strict_cases() {
+        let event = claude_event(&project, command);
+        for env in [
+            ("BYKIT_HOOK_STRICT", "0"),
+            ("BYKIT_HOOK_STRICT", "off"),
+            ("BYKIT_HOOK_STRICT", "false"),
+            ("BYKIT_DISABLE_HOOK", "1"),
+        ] {
+            assert_eq!(
+                handle_env(&project, "claude", &event, &[env]),
+                "",
+                "{env:?}: {command}"
+            );
+        }
+        // Any other value keeps strict mode on.
+        assert!(
+            !handle_env(&project, "claude", &event, &[("BYKIT_HOOK_STRICT", "1")]).is_empty(),
+            "{command}"
+        );
+    }
+    // Safe rewrites still apply with strict mode off.
+    let rewrite = handle_env(
+        &project,
+        "claude",
+        &claude_event(&project, "npm test 2>&1 | grep FAIL"),
+        &[("BYKIT_HOOK_STRICT", "0")],
+    );
+    let reply: Value = serde_json::from_str(&rewrite).unwrap();
+    assert_eq!(
+        reply["hookSpecificOutput"]["updatedInput"]["command"],
+        "bykit run --grep FAIL -- npm test"
+    );
+}
+
+#[test]
+fn strict_mode_never_blocks_writes_builds_or_unknown_commands() {
+    let project = Project::new();
+    for command in [
+        // Writes inside otherwise matching shapes.
+        "for f in a.txt b.txt; do cat $f > out.txt; done",
+        "for f in a.txt b.txt; do cat $f >> all.txt; done",
+        "for f in a.txt b.txt; do cat $f | tee -a all.txt; done",
+        "for f in a.txt b.txt; do cat $f; rm $f; done",
+        "for f in a.txt b.txt; do cat $f; git add $f; done",
+        "for f in *.rs; do sed -i 's/a/b/' $f; cat $f; done",
+        "for f in a.txt b.txt; do mv $f $f.bak; cat $f.bak; done",
+        "for f in a.txt; do cat $f; npm run build; done",
+        "for f in a.txt; do echo $f; done",
+        "for f in a.txt; do cat $f; done && cargo build",
+        "for f in a.txt; do cat $f; done; git commit -m x",
+        "sqlite3 app.db \"DELETE FROM users\"",
+        "sqlite3 app.db \"INSERT INTO users VALUES (1)\"",
+        "sqlite3 app.db \"UPDATE users SET a = 1\"",
+        "sqlite3 app.db \"DROP TABLE users\"",
+        "sqlite3 app.db \"CREATE TABLE t (a)\"",
+        "sqlite3 app.db \"ALTER TABLE t ADD b\"",
+        "sqlite3 app.db \"REPLACE INTO t VALUES (1)\"",
+        "sqlite3 app.db \".import data.csv t\"",
+        "sqlite3 app.db \".output out.txt\" \"SELECT 1\"",
+        "sqlite3 app.db .dump > backup.sql",
+        "sqlite3 app.db \".tables\" && npm run build",
+        "sqlite3 app.db \".tables\"; cargo test",
+        "sqlite3 --version",
+        "python3 -c \"import csv; w = csv.writer(open('data.csv', 'w')); w.writerow([1])\"",
+        "python3 -c \"import csv; f = open('data.csv', 'a'); f.write('x')\"",
+        "python3 -c \"import csv; open('out.csv', 'x')\"",
+        "python3 -c \"import json; rows=[json.loads(l) for l in open('e.jsonl')]; open('o.json','w').write(str(rows))\"",
+        "python3 -c \"from pathlib import Path; import csv; Path('o.csv').write_text('a')\"",
+        "python3 -c \"import pandas as pd; pd.read_csv('a.csv').to_csv('b.csv')\"",
+        "python3 -c \"import sqlite3; c=sqlite3.connect('app.db'); c.execute('DELETE FROM t'); c.commit()\"",
+        "python3 -c \"import sqlite3, os; os.remove('app.db')\"",
+        "python3 -c \"import csv, subprocess; subprocess.run(['ls', 'a.csv'])\"",
+        "python3 -c \"import csv; print(1)\" > out.txt",
+        "python3 -c \"print(1)\"",
+        "python3 -c \"import json; print(json.load(open('package.json')))\"",
+        "python3 script.py data.csv",
+        "python3 -m pytest tests",
+        "python3 - <<'EOF'\nimport csv\nopen('o.csv', 'w').write('a')\nEOF",
+        "python3 - <<'EOF'\nimport csv\nprint(list(csv.reader(open('a.csv'))))\nEOF\nnpm run build",
+        "cat <<'EOF' > notes.txt\nsqlite3 app.db\nEOF",
+        "awk -F, '{print $1 > \"out.txt\"}' data.csv",
+        "awk -F, '{print $1}' data.csv > out.txt",
+        "awk -F, '{system(\"rm \" $1)}' data.csv",
+        "awk -F, '{print $1 | \"sort\"}' data.csv",
+        "awk '{print $1}' notes.txt",
+        "awk -F, '{print $1}' data.csv && npm install",
+        "npm install",
+        "cargo build",
+        "git commit -m 'add data.csv'",
+        "git checkout main",
+        "mkdir out && cat a.csv",
+        "cat data.csv",
+    ] {
+        let out = handle(&project, "claude", claude_event(&project, command));
+        let decision = serde_json::from_str::<Value>(&out)
+            .ok()
+            .and_then(|reply| reply["hookSpecificOutput"].get("permissionDecision").cloned());
+        assert_eq!(decision, None, "must not deny: {command}: {out}");
+    }
 }
