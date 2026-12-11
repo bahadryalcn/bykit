@@ -139,7 +139,7 @@ uses `anyOf`, `oneOf`, `allOf`, `not`, `$ref`, `$defs`, `if`/`then`/`else`,
 `const`, `patternProperties` or `nullable`.
 
 `bykit_batch` takes `requests`, an array of 1 to 32 objects with the fields of
-a `bykit batch` plan line: `cmd` (`read`, `symbol`, `json` or `find`) and that
+a `bykit batch` plan line: `cmd` (`read`, `symbol`, `json`, `find`, `sql` or `log`) and that
 command's fields. The result is the plain-text output of `bykit batch`, paged
 like other tools. An invalid list (empty, more than 32 requests, an unknown
 command or field) is an `isError: true` result and runs nothing; a failing item
@@ -470,6 +470,11 @@ to the working directory.
 - `{"cmd":"json","path":"package.json","query":"name"}` also accepts `keys`.
 - `{"cmd":"find","pattern":"TODO","paths":["src"],"fixed":true}` also accepts
   `files` or `count`.
+- `{"cmd":"sql","database":"app.db","query":"SELECT count(*) FROM users"}` runs
+  like `bykit sql`: read-only, SQLite or `.csv`/`.jsonl` (table `data`); also
+  accepts `schema`, and `path` in place of `database`.
+- `{"cmd":"log","paths":["logs"],"match":"ERROR"}` runs like `bykit log`; also
+  accepts one `path`.
 
 The whole plan is validated before execution. Invalid plans, unsupported commands
 and unknown fields exit 2. Results go to stdout in order, with one-based
@@ -478,7 +483,7 @@ and unknown fields exit 2. Results go to stdout in order, with one-based
 Output is unpaged. Item errors and incomplete scans exit 1 after all items run.
 All successful items exit 0.
 
-Requests run in parallel: `read` and `json` on several threads, `find` and
+Requests run in parallel: `read`, `json`, `sql` and `log` on several threads, `find` and
 `symbol` on at most two, since each scan already uses threads of its own.
 Results keep the plan order and are the same as a run one request at a time.
 Each call adds one stats record named `batch`.

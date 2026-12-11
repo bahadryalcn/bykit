@@ -1,7 +1,27 @@
 use assert_cmd::{cargo::cargo_bin_cmd, Command};
+use libsqlite3_sys as ffi;
 use serde_json::{json, Value};
-use std::{fs, path::Path};
+use std::{ffi::CString, fs, path::Path};
 use tempfile::tempdir;
+
+fn create_database(path: &Path, sql: &str) {
+    let name = CString::new(path.to_string_lossy().as_bytes()).unwrap();
+    let script = CString::new(sql).unwrap();
+    let mut db = std::ptr::null_mut();
+    // SAFETY: test-only setup with valid C strings; the handle is closed below.
+    unsafe {
+        assert_eq!(ffi::sqlite3_open(name.as_ptr(), &mut db), ffi::SQLITE_OK);
+        let code = ffi::sqlite3_exec(
+            db,
+            script.as_ptr(),
+            None,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+        );
+        ffi::sqlite3_close(db);
+        assert_eq!(code, ffi::SQLITE_OK);
+    }
+}
 
 fn batch(dir: &Path) -> Command {
     let mut command = cargo_bin_cmd!("bykit");
@@ -132,4 +152,103 @@ fn each_call_logs_one_stats_record() {
     assert!(records[0]["outChars"].as_u64().unwrap() > 0);
     assert_eq!(records[1]["reason"], "partial");
     assert_eq!(records[2]["reason"], "schema");
+}
+
+#[test]
+fn mixes_sql_and_log_with_reads_and_isolates_item_errors() {
+    let dir = tempdir().unwrap();
+    let root = dir.path();
+    create_database(
+        &root.join("app.db"),
+        "CREATE TABLE users(id INTEGER, name TEXT); INSERT INTO users VALUES (1,'ada'),(2,'bob');",
+    );
+    fs::write(root.join("items.csv"), "name,qty\nwidget,3\ngadget,5\n").unwrap();
+    fs::write(
+        root.join("events.jsonl"),
+        "{\"level\":\"warn\",\"n\":1}\n{\"level\":\"error\",\"n\":2}\n",
+    )
+    .unwrap();
+    fs::write(root.join("app.log"), "INFO boot\nERROR disk full\n").unwrap();
+    fs::write(root.join("config.json"), r#"{"port":8080}"#).unwrap();
+    let plan = json!([
+        {"cmd":"read","path":"app.log","lines":"1:1"},
+        {"cmd":"json","path":"config.json","query":"port"},
+        {"cmd":"sql","database":"app.db","query":"SELECT name FROM users ORDER BY id"},
+        {"cmd":"sql","database":"app.db","query":"SELEC broken"},
+        {"cmd":"sql","path":"items.csv","query":"SELECT sum(qty) AS total FROM data"},
+        {"cmd":"sql","database":"events.jsonl","query":"SELECT n FROM data WHERE level = 'error'"},
+        {"cmd":"sql","database":"app.db","query":"DELETE FROM users"},
+        {"cmd":"sql","database":"app.db","schema":true},
+        {"cmd":"log","paths":["app.log"],"match":"disk"},
+        {"cmd":"log","path":"missing.log"}
+    ]);
+    let assertion = batch(root)
+        .arg("--json")
+        .write_stdin(plan.to_string())
+        .assert()
+        .code(1);
+    let items: Vec<Value> = serde_json::from_slice(&assertion.get_output().stdout).unwrap();
+    assert_eq!(items.len(), 10);
+    for (at, item) in items.iter().enumerate() {
+        assert_eq!(item["index"], at + 1);
+    }
+    let cmds: Vec<&str> = items
+        .iter()
+        .map(|item| item["cmd"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        cmds,
+        ["read", "json", "sql", "sql", "sql", "sql", "sql", "sql", "log", "log"]
+    );
+    let text = |at: usize| items[at]["text"].as_str().unwrap();
+    let error = |at: usize| items[at]["error"].as_str();
+    assert!(text(0).contains("INFO boot"));
+    assert_eq!(text(1), "8080");
+    assert!(text(2).contains("ada\nbob"), "{}", text(2));
+    assert!(error(3).unwrap().contains("syntax error"), "{:?}", error(3));
+    assert!(text(4).contains("total\n8"), "{}", text(4));
+    assert_eq!(items[4]["target"], "items.csv");
+    assert!(text(5).contains("n\n2"), "{}", text(5));
+    assert!(error(6).unwrap().contains("read-only"), "{:?}", error(6));
+    assert!(text(7).contains("CREATE TABLE users"));
+    assert!(text(8).contains("ERROR disk full"));
+    assert!(error(9).unwrap().contains("missing.log"));
+    for ok in [0, 1, 2, 4, 5, 7, 8] {
+        assert!(items[ok].get("error").is_none(), "{}", items[ok]);
+    }
+
+    // The rejected DELETE left the table whole.
+    let count = batch(root)
+        .write_stdin(
+            r#"{"cmd":"sql","database":"app.db","query":"SELECT count(*) AS n FROM users"}"#,
+        )
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    let count = String::from_utf8(count).unwrap();
+    assert!(
+        count.starts_with("=== [1] sql app.db ===\nn\n2\n"),
+        "{count}"
+    );
+}
+
+#[test]
+fn sql_and_log_plans_reject_unknown_fields_before_running() {
+    let dir = tempdir().unwrap();
+    for bad in [
+        r#"{"cmd":"sql","database":"app.db","query":"SELECT 1","write":true}"#,
+        r#"{"cmd":"sql","query":"SELECT 1"}"#,
+        r#"{"cmd":"log","paths":["app.log"],"pattern":"ERROR"}"#,
+        r#"{"cmd":"log","paths":["app.log"],"follow":true}"#,
+    ] {
+        let plan = format!("{{\"cmd\":\"read\",\"path\":\"a.txt\"}}\n{bad}");
+        let assertion = batch(dir.path()).write_stdin(plan).assert().code(2);
+        assert!(assertion.get_output().stdout.is_empty(), "{bad}");
+        assert!(
+            String::from_utf8_lossy(&assertion.get_output().stderr).contains("line 2"),
+            "{bad}"
+        );
+    }
 }

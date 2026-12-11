@@ -10,7 +10,7 @@ use std::{
 
 const PROTOCOL_VERSIONS: &[&str] = &["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
 
-const INSTRUCTIONS: &str = "Use bykit_batch for multi-file read/find/symbol/json in one cached parallel call instead of shell for/cat/grep loops. Use bykit_sql for SQLite, CSV, and JSONL (SELECT ... FROM data) instead of sqlite3/python/awk. Use bykit_json (JSON/YAML/TOML), bykit_diff (Git diff), bykit_symbol, bykit_find, bykit_read, bykit_log.";
+const INSTRUCTIONS: &str = "Use bykit_batch to run read/find/symbol/json/sql/log in one cached parallel call instead of shell for/cat/grep loops. Use bykit_sql for SQLite, CSV, and JSONL (SELECT ... FROM data) instead of sqlite3/python/awk. Use bykit_json (JSON/YAML/TOML), bykit_diff (Git diff), bykit_symbol, bykit_find, bykit_read, bykit_log.";
 
 /// Most requests one `bykit_batch` call runs.
 const MAX_BATCH: usize = 32;
@@ -157,7 +157,7 @@ impl Kind {
                     "additionalProperties": false,
                     "required": ["cmd"],
                     "properties": {
-                        "cmd": {"type": "string", "enum": ["read", "symbol", "json", "find"]},
+                        "cmd": {"type": "string", "enum": ["read", "symbol", "json", "find", "sql", "log"]},
                         "path": {"type": "string"},
                         "paths": {"type": "array", "items": {"type": "string"}},
                         "lines": {"type": "string"},
@@ -171,7 +171,10 @@ impl Kind {
                         "pattern": {"type": "string"},
                         "fixed": {"type": "boolean"},
                         "files": {"type": "boolean"},
-                        "count": {"type": "boolean"}
+                        "count": {"type": "boolean"},
+                        "database": {"type": "string"},
+                        "schema": {"type": "boolean"},
+                        "match": {"type": "string"}
                     }
                 }
             }),
@@ -283,7 +286,9 @@ const TOOLS: &[Tool] = &[
             read: path, one of lines (A:B), symbol, at (line), outline. \
             symbol: name, paths, body. \
             json: path, query, keys. \
-            find: pattern, paths, fixed (literal), one of files, count.",
+            find: pattern, paths, fixed (literal), one of files, count. \
+            sql: database (or path; SQLite, or .csv/.jsonl as table `data`), query, schema. \
+            log: paths (or path), match (regex).",
         fields: &[("requests", Requests)],
         required: &["requests"],
     },

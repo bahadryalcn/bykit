@@ -22,7 +22,7 @@ Compact, paged CLI for coding agents. Quick card: `bykit CMD -h`. Full flags: `b
 - **Git:** `bykit diff [--file PATH]` · `bykit history [FILE] [--lines A:B] [--blame] [--limit N]`
 - **Data & env:** `bykit json FILE [KEY] [--keys|--has KEY|--set k=v|--delete KEY|--expect k=v|--missing-in F]` (JSON/YAML/TOML) · `bykit sql DB ['SELECT ...']` (SQLite/CSV/JSONL) · `bykit env [FILE] [--compare .env.example]`
 - **Web & local:** `bykit page URL [--console|--a11y|--session S]` · `bykit shot URL --out a.png` · `bykit http [METHOD] :5173/path [--json-body '{}']` · `bykit serve DIR` · `bykit wait 5173|URL|FILE|pid:N` · `bykit port 5173 [--kill]`
-- **Batch & MCP:** `bykit batch --file plan.json --json` (`read`, `symbol`, `json`, `find`) · `bykit mcp`
+- **Batch & MCP:** `bykit batch --file plan.json --json` (`read`, `symbol`, `json`, `find`, `sql`, `log`) · `bykit mcp`
 
 ## Rules
 - Never pipe into `| head`, `| tail`, or `| grep`: output is already budgeted and pipes hide exit codes. Narrow the query or use `--page N` (use `--all` only when full output is required).

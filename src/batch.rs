@@ -1,7 +1,7 @@
 use crate::{
     data, files, output,
     paging::{Body, Opts},
-    read, scan_deadline, search, Result,
+    process, read, scan_deadline, search, sql, Result,
 };
 use serde::{Deserialize, Serialize};
 use std::{
@@ -47,6 +47,20 @@ pub(crate) enum Request {
         #[serde(default)]
         count: bool,
     },
+    Sql {
+        #[serde(alias = "path")]
+        database: PathBuf,
+        query: Option<String>,
+        #[serde(default)]
+        schema: bool,
+    },
+    Log {
+        path: Option<PathBuf>,
+        #[serde(default)]
+        paths: Vec<PathBuf>,
+        #[serde(rename = "match")]
+        pattern: Option<String>,
+    },
 }
 
 fn parse(plan: &str) -> std::result::Result<Vec<Request>, String> {
@@ -88,6 +102,15 @@ impl Request {
             Self::Symbol { name, .. } => ("symbol", name.clone()),
             Self::Json { path, .. } => ("json", crate::files::display(path)),
             Self::Find { pattern, .. } => ("find", pattern.clone()),
+            Self::Sql { database, .. } => ("sql", crate::files::display(database)),
+            Self::Log { path, paths, .. } => (
+                "log",
+                path.iter()
+                    .chain(paths)
+                    .map(|path| crate::files::display(path))
+                    .collect::<Vec<_>>()
+                    .join(" "),
+            ),
         }
     }
 
@@ -158,6 +181,22 @@ impl Request {
                     max: None,
                 })
             }
+            Self::Sql {
+                database,
+                query,
+                schema,
+            } => sql::run(database, query.as_deref(), *schema).map(Body::text),
+            Self::Log {
+                path,
+                paths,
+                pattern,
+            } => {
+                let paths: Vec<PathBuf> = path.iter().chain(paths).cloned().collect();
+                if paths.is_empty() {
+                    return Err(crate::input("log needs path or paths"));
+                }
+                process::log_evidence(&paths, pattern.as_deref(), false)
+            }
         }
     }
 }
@@ -214,7 +253,7 @@ impl Item {
     }
 }
 
-/// Runs every request and returns the items in plan order. Reads and JSON queries share
+/// Runs every request and returns the items in plan order. Reads, JSON, SQL and log queries share
 /// up to `workers` threads; `find` and `symbol` run on at most `HEAVY_WORKERS` of their own,
 /// since each one already scans on several threads. One worker runs the plan in order.
 pub(crate) fn run_plan(requests: &[Request], all: bool, workers: usize) -> Vec<Item> {
@@ -387,5 +426,49 @@ mod tests {
             assert!(error.contains("unknown variant"));
         }
         assert!(parse(r#"{"cmd":"json","path":"a.json","set":"a=2"}"#).is_err());
+        assert!(parse(r#"{"cmd":"sql","database":"a.db","apply":true}"#).is_err());
+        assert!(parse(r#"{"cmd":"sql","query":"SELECT 1"}"#).is_err());
+        assert!(parse(r#"{"cmd":"log","paths":["a.log"],"pattern":"x"}"#).is_err());
+    }
+
+    #[test]
+    fn parses_sql_and_log_fields() {
+        let requests = parse(concat!(
+            r#"{"cmd":"sql","database":"a.db","query":"SELECT 1","schema":true}"#,
+            "\n",
+            r#"{"cmd":"sql","path":"b.csv"}"#,
+            "\n",
+            r#"{"cmd":"log","paths":["a.log","logs"],"match":"ERROR"}"#,
+            "\n",
+            r#"{"cmd":"log","path":"b.log"}"#,
+        ))
+        .unwrap();
+        assert!(matches!(
+            &requests[..],
+            [
+                Request::Sql { schema: true, .. },
+                Request::Sql {
+                    schema: false,
+                    query: None,
+                    ..
+                },
+                Request::Log {
+                    pattern: Some(_),
+                    ..
+                },
+                Request::Log { pattern: None, .. },
+            ]
+        ));
+        assert_eq!(requests[1].label(), ("sql", "b.csv".to_owned()));
+        assert_eq!(requests[2].label(), ("log", "a.log logs".to_owned()));
+        let error = Request::Log {
+            path: None,
+            paths: Vec::new(),
+            pattern: None,
+        }
+        .execute(true)
+        .err()
+        .unwrap();
+        assert!(error.message.contains("path or paths"));
     }
 }

@@ -526,3 +526,90 @@ fn cwd_flag_binds_working_directory_and_rejects_invalid_paths() {
         "{stderr}"
     );
 }
+
+#[test]
+fn batch_runs_sql_and_log_beside_reads_and_isolates_failures() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    fs::write(root.join("items.csv"), "name,qty\nwidget,3\ngadget,5\n").unwrap();
+    fs::write(
+        root.join("events.jsonl"),
+        "{\"level\":\"warn\",\"n\":1}\n{\"level\":\"error\",\"n\":2}\n",
+    )
+    .unwrap();
+    fs::write(root.join("app.log"), "INFO boot\nERROR disk full\n").unwrap();
+    fs::write(root.join("config.json"), r#"{"port":8080}"#).unwrap();
+    let mut server = Server::start(root, &[]);
+
+    let tools = {
+        server.id += 1;
+        let message = json!({"jsonrpc":"2.0","id":server.id,"method":"tools/list"});
+        writeln!(server.input, "{message}").unwrap();
+        let mut line = String::new();
+        server.output.read_line(&mut line).unwrap();
+        serde_json::from_str::<Value>(&line).unwrap()["result"]["tools"].clone()
+    };
+    let batch = tools
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|tool| tool["name"] == "bykit_batch")
+        .unwrap();
+    let item = &batch["inputSchema"]["properties"]["requests"]["items"];
+    assert_eq!(item["additionalProperties"], false);
+    assert_eq!(
+        item["properties"]["cmd"]["enum"],
+        json!(["read", "symbol", "json", "find", "sql", "log"])
+    );
+    for field in ["database", "query", "schema", "paths", "match"] {
+        assert!(item["properties"][field]["type"].is_string(), "{field}");
+    }
+    assert!(item.get("oneOf").is_none());
+
+    let text = server.text(
+        "bykit_batch",
+        json!({"requests":[
+            {"cmd":"read","path":"app.log","lines":"1:1"},
+            {"cmd":"json","path":"config.json","query":"port"},
+            {"cmd":"sql","database":"items.csv","query":"SELECT sum(qty) AS total FROM data"},
+            {"cmd":"sql","database":"items.csv","query":"SELEC broken"},
+            {"cmd":"sql","database":"events.jsonl","query":"SELECT n FROM data WHERE level = 'error'"},
+            {"cmd":"sql","database":"events.jsonl","query":"DROP TABLE data"},
+            {"cmd":"log","paths":["app.log"],"match":"disk"}
+        ]}),
+    );
+    let mut previous = 0;
+    for heading in [
+        "=== [1] read app.log ===",
+        "=== [2] json config.json ===\n8080",
+        "=== [3] sql items.csv ===\ntotal\n8",
+        "=== [4] sql items.csv ===\nerror: ",
+        "=== [5] sql events.jsonl ===\nn\n2",
+        "=== [6] sql events.jsonl ===\nerror: read-only",
+        "=== [7] log app.log ===\napp.log:2: ERROR disk full",
+    ] {
+        let at = text
+            .find(heading)
+            .unwrap_or_else(|| panic!("{heading}: {text}"));
+        assert!(at >= previous, "{text}");
+        previous = at;
+    }
+    assert!(text.contains("syntax error"), "{text}");
+
+    // Unknown fields reject the whole list before anything runs.
+    let rejected = server.call(
+        "bykit_batch",
+        json!({"requests":[
+            {"cmd":"read","path":"app.log"},
+            {"cmd":"sql","database":"items.csv","query":"SELECT 1","write":true}
+        ]}),
+    );
+    assert_eq!(rejected["isError"], true);
+    let message = rejected["content"][0]["text"].as_str().unwrap();
+    assert!(
+        message.contains("request 2: unknown field `write`"),
+        "{message}"
+    );
+    assert!(!message.contains("==="), "{message}");
+    server.stop();
+}
