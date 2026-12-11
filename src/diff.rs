@@ -1399,6 +1399,49 @@ pub fn run(
     }
 }
 
+/// Serializes `run_in` calls that move the working directory.
+static CWD_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// `run`, inside `cwd` when one is given. The diff code reads the repository, its paths and
+/// git's output relative to the process working directory, so this moves that directory for
+/// the call and moves it back after. Callers must not run other relative-path work at the same
+/// time: `batch` runs these requests on their own, after the rest of a plan.
+pub fn run_in(
+    cwd: Option<&Path>,
+    paths: &[PathBuf],
+    file: Option<&Path>,
+    staged: bool,
+    base: Option<&str>,
+) -> Result<Body> {
+    let Some(dir) = cwd else {
+        return run(paths, file, staged, base);
+    };
+    let meta = std::fs::metadata(dir).map_err(|error| {
+        if error.kind() == std::io::ErrorKind::NotFound {
+            input(format!("cwd {}: directory not found", display(dir)))
+        } else {
+            input(format!("cwd {}: {error}", display(dir)))
+        }
+    })?;
+    if !meta.is_dir() {
+        return Err(input(format!("cwd {}: not a directory", display(dir))));
+    }
+    let _lock = CWD_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    /// Moves the working directory back, also when the diff panics.
+    struct Back(PathBuf);
+    impl Drop for Back {
+        fn drop(&mut self) {
+            let _ = std::env::set_current_dir(&self.0);
+        }
+    }
+    let _back = Back(std::env::current_dir()?);
+    std::env::set_current_dir(dir)
+        .map_err(|error| input(format!("cwd {}: {error}", display(dir))))?;
+    run(paths, file, staged, base)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

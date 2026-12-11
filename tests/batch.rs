@@ -252,3 +252,56 @@ fn sql_and_log_plans_reject_unknown_fields_before_running() {
         );
     }
 }
+
+#[test]
+fn diff_requests_run_in_their_cwd_without_moving_other_requests() {
+    let dir = tempdir().unwrap();
+    let root = dir.path();
+    let repo = root.join("repo");
+    fs::create_dir(&repo).unwrap();
+    fs::write(root.join("note.txt"), "outside\n").unwrap();
+    fs::write(repo.join("a.txt"), "alpha\n").unwrap();
+    let git = |args: &[&str]| {
+        let output = std::process::Command::new("git")
+            .current_dir(&repo)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CEILING_DIRECTORIES", root)
+            .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "git {args:?}");
+    };
+    git(&["init", "-q"]);
+    git(&["add", "a.txt"]);
+    git(&["commit", "-q", "-m", "one"]);
+    fs::write(repo.join("a.txt"), "alpha\nbeta\n").unwrap();
+    let plan = json!([
+        {"cmd":"read","path":"note.txt"},
+        {"cmd":"diff","cwd":"repo"},
+        {"cmd":"diff","cwd":"repo","file":"a.txt"},
+        {"cmd":"diff","cwd":"missing"},
+        {"cmd":"read","path":"note.txt"}
+    ]);
+    let assertion = batch(root)
+        .env("GIT_CEILING_DIRECTORIES", root)
+        .arg("--json")
+        .write_stdin(plan.to_string())
+        .assert()
+        .code(1);
+    let items: Vec<Value> = serde_json::from_slice(&assertion.get_output().stdout).unwrap();
+    let text = |at: usize| items[at]["text"].as_str().unwrap();
+    assert!(text(0).contains("outside"), "{}", items[0]);
+    assert_eq!(items[1]["cmd"], "diff");
+    assert_eq!(items[1]["target"], "repo");
+    assert!(text(1).contains("a.txt +1 -0"), "{}", items[1]);
+    assert!(text(2).contains("+beta"), "{}", items[2]);
+    assert!(items[3]["error"]
+        .as_str()
+        .unwrap()
+        .contains("directory not found"));
+    assert!(text(4).contains("outside"), "{}", items[4]);
+    for ok in [0, 1, 2, 4] {
+        assert!(items[ok].get("error").is_none(), "{}", items[ok]);
+    }
+}

@@ -160,7 +160,7 @@ fn shell_first_search_and_test_rewrites_are_conservative() {
         "rg needle > out",
         "rg needle < input",
         "rg needle && pytest",
-        "rg --files",
+        "rg --files -g '*.rs'",
         "rg -q needle",
         "rg --replace x needle",
         "rg -e one -e two",
@@ -1545,6 +1545,112 @@ fn git_diff_rewrites_safe_readonly_forms_and_rejects_unsupported() {
         "git --paginate diff",
         "git -C sub diff",
         "git --no-pager log",
+    ] {
+        assert_eq!(run(command), "", "should not rewrite: {command}");
+    }
+}
+
+#[test]
+fn rg_files_and_git_log_oneline_rewrite_only_safe_literal_forms() {
+    let project = Project::new();
+    project.write("src/app.rs", "fn main() {}\n");
+    project.write("sub/inner.ts", "export const a = 1;\n");
+    project.write("sub dir/spaced.ts", "export const b = 2;\n");
+
+    let run = |command: &str| {
+        handle(
+            &project,
+            "claude",
+            json!({
+                "hook_event_name": "PreToolUse",
+                "cwd": project.path(),
+                "tool_name": "Bash",
+                "tool_input": {"command": command}
+            }),
+        )
+    };
+
+    for (command, expected) in [
+        ("rg --files", "bykit find --files"),
+        ("rg --files src", "bykit find --files src"),
+        ("rg --files .", "bykit find --files ."),
+        ("rg --files 'sub dir'", "bykit find --files 'sub dir'"),
+        ("cd sub && rg --files", "cd sub && bykit find --files"),
+        ("git log -n 5 --oneline", "bykit history --limit 5"),
+        ("git log --oneline -n 5", "bykit history --limit 5"),
+        ("git log -20 --oneline", "bykit history --limit 20"),
+        ("git log --oneline -3", "bykit history --limit 3"),
+        (
+            "git log --oneline -n 10 src/app.rs",
+            "bykit history --limit 10 src/app.rs",
+        ),
+        (
+            "git log --oneline -n 10 -- src/app.rs",
+            "bykit history --limit 10 src/app.rs",
+        ),
+        (
+            "git log -5 --oneline 'sub dir/spaced.ts'",
+            "bykit history --limit 5 'sub dir/spaced.ts'",
+        ),
+        (
+            "git --no-pager log --oneline -n 8",
+            "bykit history --limit 8",
+        ),
+        ("git log --oneline -200", "bykit history --limit 200"),
+        (
+            "cd sub && git log --oneline -n 4 inner.ts",
+            "cd sub && bykit history --limit 4 inner.ts",
+        ),
+    ] {
+        let out = run(command);
+        assert!(!out.is_empty(), "expected rewrite for: {command}");
+        let reply: Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(
+            reply["hookSpecificOutput"]["updatedInput"]["command"], expected,
+            "{command}"
+        );
+    }
+
+    for command in [
+        // rg --files with other flags, missing folders, pipes and redirections
+        "rg --files -g '*.rs'",
+        "rg --files --hidden",
+        "rg --files src sub",
+        "rg --files missing",
+        "rg --files src/app.rs",
+        "rg --files ../outside",
+        "rg --files 'src/*'",
+        "rg --files | head -n 20",
+        "rg --files | grep app",
+        "rg --files > files.txt",
+        "rg --files; echo ok",
+        // git log without --oneline or a count, or with other flags
+        "git log",
+        "git log --oneline",
+        "git log -n 5",
+        "git log -n5 --oneline",
+        "git log -n 0 --oneline",
+        "git log -n 201 --oneline",
+        "git log -0 --oneline",
+        "git log -n 5 -n 6 --oneline",
+        "git log --oneline --oneline -n 5",
+        "git log --oneline -n 5 --format=%H",
+        "git log --oneline -n 5 --grep fix",
+        "git log --oneline -n 5 -S needle",
+        "git log --oneline -n 5 -p",
+        "git log --oneline -n 5 --stat",
+        "git log --oneline -n 5 main",
+        "git log --oneline -n 5 missing.rs",
+        "git log --oneline -n 5 src",
+        "git log --oneline -n 5 src/app.rs sub/inner.ts",
+        "git log --oneline -n 5 ../outside.rs",
+        "git log --oneline -n 5 'src/*.rs'",
+        "git log --oneline -n 5 | head -n 3",
+        "git log --oneline -n 5 > log.txt",
+        "git log --oneline -n 5 && git status",
+        "git log --oneline -n \"$N\"",
+        "git -C sub log --oneline -n 5",
+        "git --paginate log --oneline -n 5",
     ] {
         assert_eq!(run(command), "", "should not rewrite: {command}");
     }

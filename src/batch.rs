@@ -1,5 +1,5 @@
 use crate::{
-    data, files, output,
+    data, diff, files, output,
     paging::{Body, Opts},
     process, read, scan_deadline, search, sql, Result,
 };
@@ -61,6 +61,15 @@ pub(crate) enum Request {
         #[serde(rename = "match")]
         pattern: Option<String>,
     },
+    Diff {
+        cwd: Option<PathBuf>,
+        #[serde(default)]
+        paths: Vec<PathBuf>,
+        file: Option<PathBuf>,
+        #[serde(default)]
+        staged: bool,
+        base: Option<String>,
+    },
 }
 
 fn parse(plan: &str) -> std::result::Result<Vec<Request>, String> {
@@ -96,6 +105,11 @@ impl Request {
         matches!(self, Self::Symbol { .. } | Self::Find { .. })
     }
 
+    /// A diff in another folder moves the process working directory, so it runs alone.
+    fn exclusive(&self) -> bool {
+        matches!(self, Self::Diff { cwd: Some(_), .. })
+    }
+
     fn label(&self) -> (&'static str, String) {
         match self {
             Self::Read { path, .. } => ("read", crate::files::display(path)),
@@ -111,6 +125,25 @@ impl Request {
                     .collect::<Vec<_>>()
                     .join(" "),
             ),
+            Self::Diff {
+                cwd, file, paths, ..
+            } => {
+                let target = cwd
+                    .iter()
+                    .chain(file)
+                    .chain(paths)
+                    .map(|path| crate::files::display(path))
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                (
+                    "diff",
+                    if target.is_empty() {
+                        ".".into()
+                    } else {
+                        target
+                    },
+                )
+            }
         }
     }
 
@@ -197,6 +230,19 @@ impl Request {
                 }
                 process::log_evidence(&paths, pattern.as_deref(), false)
             }
+            Self::Diff {
+                cwd,
+                paths,
+                file,
+                staged,
+                base,
+            } => diff::run_in(
+                cwd.as_deref(),
+                paths,
+                file.as_deref(),
+                *staged,
+                base.as_deref(),
+            ),
         }
     }
 }
@@ -255,7 +301,8 @@ impl Item {
 
 /// Runs every request and returns the items in plan order. Reads, JSON, SQL and log queries share
 /// up to `workers` threads; `find` and `symbol` run on at most `HEAVY_WORKERS` of their own,
-/// since each one already scans on several threads. One worker runs the plan in order.
+/// since each one already scans on several threads. A `diff` with a `cwd` moves the working
+/// directory, so those run one at a time after the rest. One worker runs the plan in order.
 pub(crate) fn run_plan(requests: &[Request], all: bool, workers: usize) -> Vec<Item> {
     let run = |(index, request): (usize, &Request)| (index, Item::run(index + 1, request, all));
     if workers <= 1 {
@@ -266,10 +313,12 @@ pub(crate) fn run_plan(requests: &[Request], all: bool, workers: usize) -> Vec<I
             .map(|(_, item)| item)
             .collect();
     }
-    let (heavy, light): (Vec<_>, Vec<_>) = requests
+    let (exclusive, shared): (Vec<_>, Vec<_>) = requests
         .iter()
         .enumerate()
-        .partition(|(_, request)| request.heavy());
+        .partition(|(_, request)| request.exclusive());
+    let (heavy, light): (Vec<_>, Vec<_>) =
+        shared.into_iter().partition(|(_, request)| request.heavy());
     let mut items = std::thread::scope(|scope| {
         let heavy = (!heavy.is_empty()).then(|| {
             scope.spawn(|| files::in_parallel_up_to(workers.min(HEAVY_WORKERS), heavy, run))
@@ -280,6 +329,7 @@ pub(crate) fn run_plan(requests: &[Request], all: bool, workers: usize) -> Vec<I
         }
         items
     });
+    items.extend(exclusive.into_iter().map(run));
     items.sort_unstable_by_key(|(index, _)| *index);
     items.into_iter().map(|(_, item)| item).collect()
 }

@@ -1293,13 +1293,15 @@ fn scan<T: Send>(
     };
     let mut builder = RegexMatcherBuilder::new();
     builder.case_insensitive(ignore_case);
-    let mut matcher = builder.build(&pattern).map_err(|e| input(e.to_string()))?;
+    let mut matcher = builder
+        .build(&pattern)
+        .map_err(|e| regex_error(&pattern, e))?;
     // The same pattern for a single line: it places the visible window of a long line on its
     // match, and decides about line ends (below).
     let exact = regex::bytes::RegexBuilder::new(&pattern)
         .case_insensitive(ignore_case)
         .build()
-        .map_err(|e| input(e.to_string()))?;
+        .map_err(|e| regex_error(&pattern, e))?;
     let flags = if ignore_case { "(?i)" } else { "" };
     if !strict && needs_line_break(&format!("{flags}{pattern}")) {
         return Err(input(
@@ -1498,6 +1500,23 @@ pub(crate) fn declaration_candidates(
         skipped,
         partial,
     ))
+}
+
+/// Rust regex does not support lookaround; a pattern that uses it gets a hint on what to do.
+const LOOKAROUND_HINT: &str =
+    "Rust regex does not support lookaround ((?=)/(?!)); rewrite without lookaround or pass --fixed";
+
+/// The input error for a pattern that does not compile, with `LOOKAROUND_HINT` when it uses
+/// lookaround.
+fn regex_error(pattern: &str, error: impl std::fmt::Display) -> crate::Error {
+    let lookaround = ["(?=", "(?!", "(?<=", "(?<!"]
+        .iter()
+        .any(|open| pattern.contains(open));
+    if lookaround {
+        input(format!("{error}\n{LOOKAROUND_HINT}"))
+    } else {
+        input(error.to_string())
+    }
 }
 
 pub fn search(query: &Query) -> Result<Body> {

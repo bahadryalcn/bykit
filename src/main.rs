@@ -858,7 +858,7 @@ struct FindArgs {
     #[arg(long, conflicts_with = "literal")]
     regex: bool,
     /// Exact text, no regular expression
-    #[arg(short = 'F', long, alias = "fixed-strings")]
+    #[arg(short = 'F', long, aliases = ["fixed-strings", "fixed"])]
     literal: bool,
     /// Only the names of the files with matches
     #[arg(

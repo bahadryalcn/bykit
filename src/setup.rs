@@ -122,9 +122,9 @@ const OPENCODE_PLUGIN_MARKER: &str = "// bykit hook plugin";
 const INSTRUCTIONS_START: &str = "<!-- bykit:start -->";
 const INSTRUCTIONS_END: &str = "<!-- bykit:end -->";
 const INSTRUCTIONS_BODY: &str = "\
-- If `bykit` MCP tools are deferred (e.g. Claude Code `ToolSearch`), load them on your first file/search/diff/data inspection turn: `ToolSearch` query `\"select:mcp__bykit__bykit_batch,mcp__bykit__bykit_sql,mcp__bykit__bykit_diff,mcp__bykit__bykit_json,mcp__bykit__bykit_symbol,mcp__bykit__bykit_log\"`.
-- Required over raw shell scripts: use `bykit_batch` (read/find/symbol/json/sql/log in one parallel call) instead of `for`/`cat`/`grep` multi-file shell loops; use `bykit_sql` for SQLite/CSV/JSONL (`SELECT ... FROM data`) instead of `sqlite3`/`python -c`/`awk`.
-- Use `bykit_json` for JSON/YAML/TOML, `bykit_diff` for Git diffs, `bykit_log` for noisy log files, and `bykit_symbol`/`bykit_find`/`bykit_read` for code lookups.
+- If `bykit` MCP tools are deferred (e.g. Claude Code `ToolSearch`), load only the batch tool on your first file/search/diff/data inspection turn: `ToolSearch` query `\"select:mcp__bykit__bykit_batch\"`.
+- Required over raw shell scripts: one `bykit_batch` call runs `read`/`find`/`symbol`/`json`/`sql` (SQLite/CSV/JSONL, `SELECT ... FROM data`)/`log`/`diff` requests in parallel, instead of `for`/`cat`/`grep` loops, `git diff`, `sqlite3`, `python -c` or `awk`.
+- Batch even a single lookup: `{\"cmd\":\"diff\",\"cwd\":\"repo\"}`, `{\"cmd\":\"json\",\"path\":\"a.toml\",\"query\":\"x.y\"}`, `{\"cmd\":\"log\",\"paths\":[\"app.log\"],\"match\":\"ERROR\"}`.
 - For test/build commands, run `bykit run -- <cmd>`; never pipe test output into `head`/`tail`/`grep`.";
 
 impl Agent {

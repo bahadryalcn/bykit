@@ -10,7 +10,7 @@ use std::{
 
 const PROTOCOL_VERSIONS: &[&str] = &["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
 
-const INSTRUCTIONS: &str = "Use bykit_batch to run read/find/symbol/json/sql/log in one cached parallel call instead of shell for/cat/grep loops. Use bykit_sql for SQLite, CSV, and JSONL (SELECT ... FROM data) instead of sqlite3/python/awk. Use bykit_json (JSON/YAML/TOML), bykit_diff (Git diff), bykit_symbol, bykit_find, bykit_read, bykit_log.";
+const INSTRUCTIONS: &str = "Use bykit_batch as the one cached parallel tool for read/find/symbol/json/sql/log/diff instead of shell for/cat/grep loops, git diff, sqlite3, python or awk; its sql reads SQLite, CSV and JSONL (SELECT ... FROM data). Single-request tools: bykit_read, bykit_find, bykit_symbol, bykit_json (JSON/YAML/TOML), bykit_sql, bykit_log, bykit_diff.";
 
 /// Most requests one `bykit_batch` call runs.
 const MAX_BATCH: usize = 32;
@@ -157,7 +157,7 @@ impl Kind {
                     "additionalProperties": false,
                     "required": ["cmd"],
                     "properties": {
-                        "cmd": {"type": "string", "enum": ["read", "symbol", "json", "find", "sql", "log"]},
+                        "cmd": {"type": "string", "enum": ["read", "symbol", "json", "find", "sql", "log", "diff"]},
                         "path": {"type": "string"},
                         "paths": {"type": "array", "items": {"type": "string"}},
                         "lines": {"type": "string"},
@@ -174,7 +174,11 @@ impl Kind {
                         "count": {"type": "boolean"},
                         "database": {"type": "string"},
                         "schema": {"type": "boolean"},
-                        "match": {"type": "string"}
+                        "match": {"type": "string"},
+                        "cwd": {"type": "string"},
+                        "file": {"type": "string"},
+                        "staged": {"type": "boolean"},
+                        "base": {"type": "string"}
                     }
                 }
             }),
@@ -262,8 +266,9 @@ const TOOLS: &[Tool] = &[
     Tool {
         name: "bykit_diff",
         description: "Summarize Git changes or show a unified diff for one file. Use instead of `git diff` \
-            for inspecting changes.",
+            for inspecting changes; cwd runs it in another repository.",
         fields: &[
+            ("cwd", Text),
             ("paths", Strings),
             ("file", Text),
             ("staged", Bool),
@@ -288,7 +293,8 @@ const TOOLS: &[Tool] = &[
             json: path, query, keys. \
             find: pattern, paths, fixed (literal), one of files, count. \
             sql: database (or path; SQLite, or .csv/.jsonl as table `data`), query, schema. \
-            log: paths (or path), match (regex).",
+            log: paths (or path), match (regex). \
+            diff: cwd (repository folder), paths, file (unified diff), staged, base (REV).",
         fields: &[("requests", Requests)],
         required: &["requests"],
     },
@@ -492,7 +498,13 @@ impl Tool {
                 flag("schema"),
             )
             .map(Body::text),
-            "bykit_diff" => diff::run(&paths(), path("file"), flag("staged"), string("base")),
+            "bykit_diff" => diff::run_in(
+                path("cwd"),
+                &paths(),
+                path("file"),
+                flag("staged"),
+                string("base"),
+            ),
             "bykit_log" => process::log_evidence(&paths(), string("match"), false),
             "bykit_batch" => {
                 let count = args["requests"].as_array().map_or(0, Vec::len);

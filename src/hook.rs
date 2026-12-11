@@ -2864,6 +2864,75 @@ fn rewrite_git_diff(parsed: &[Word<'_>], cwd: &Path) -> Option<String> {
     Some(args.join(" "))
 }
 
+/// Rewrites `rg --files [DIR]` into `bykit find --files [DIR]`. `DIR` must name an existing
+/// directory below `cwd`: `bykit find --files X` lists the files of `X` only when it is one,
+/// and would search for `X` as a pattern otherwise. Any other flag fails open.
+fn rewrite_rg_files(parsed: &[Word<'_>], cwd: &Path) -> Option<String> {
+    match parsed {
+        [("rg", _), ("--files", _)] => Some("bykit find --files".into()),
+        [("rg", _), ("--files", _), (dir, original)]
+            if safe_git_path(dir) && cwd.join(dir).is_dir() =>
+        {
+            Some(format!("bykit find --files {original}"))
+        }
+        _ => None,
+    }
+}
+
+/// Most commits a rewritten `git log --oneline` may ask for.
+const MAX_LOG_COMMITS: usize = 200;
+
+/// Rewrites short read-only history listings, `git [--no-pager] log --oneline` with a count
+/// (`-n N` or `-N`, at most `MAX_LOG_COMMITS`) and at most one file, into
+/// `bykit history --limit N [PATH]`. The file must exist below `cwd`, so git cannot read it
+/// as a revision. Every other flag (`--format`, `--grep`, `-S`, `-p`, ...) fails open.
+fn rewrite_git_log(parsed: &[Word<'_>], cwd: &Path) -> Option<String> {
+    let start = match parsed {
+        [("git", _), ("log", _), ..] => 2,
+        [("git", _), ("--no-pager", _), ("log", _), ..] => 3,
+        _ => return None,
+    };
+    let (mut oneline, mut count, mut path, mut positional) = (false, None, None, false);
+    let mut index = start;
+    while index < parsed.len() {
+        let (word, original) = parsed[index];
+        if !positional && word == "--" {
+            positional = true;
+        } else if !positional && word == "--oneline" {
+            if oneline {
+                return None;
+            }
+            oneline = true;
+        } else if !positional && word.starts_with('-') {
+            let digits = if word == "-n" {
+                index += 1;
+                parsed.get(index)?.0
+            } else {
+                word.strip_prefix('-')?
+            };
+            if count.is_some() {
+                return None;
+            }
+            count = Some(positive_digits(digits).filter(|n| *n <= MAX_LOG_COMMITS)?);
+        } else {
+            if path.is_some() || !safe_git_path(word) || !cwd.join(word).is_file() {
+                return None;
+            }
+            path = Some(original);
+        }
+        index += 1;
+    }
+    if !oneline {
+        return None;
+    }
+    let mut out = format!("bykit history --limit {}", count?);
+    if let Some(path) = path {
+        out.push(' ');
+        out.push_str(path);
+    }
+    Some(out)
+}
+
 /// Rewrites read-only `git show REV:PATH` (optionally with a line range from `| sed` / `| head`)
 /// into `bykit read --all --rev <rev> [--lines A:B] -- <path>` only when `cwd` is the git repo
 /// top-level (since git resolves `REV:PATH` relative to the repo root, whereas `bykit read --rev`
@@ -2966,10 +3035,12 @@ fn rewrite_readonly_single(
         })
     };
     match words.as_slice() {
+        ["rg", "--files", ..] => rewrite_rg_files(&parsed, cwd),
         ["rg", ..] => rewrite_rg(&parsed, None),
         ["grep", ..] => rewrite_grep(&parsed, cwd, None),
         ["git", "diff", ..] | ["git", "--no-pager", "diff", ..] => rewrite_git_diff(&parsed, cwd),
         ["git", "show", ..] => rewrite_git_show(&parsed, cwd, from_cd, None),
+        ["git", "log", ..] | ["git", "--no-pager", "log", ..] => rewrite_git_log(&parsed, cwd),
         ["cat", path] if file(path) => Some(format!("bykit read -- {}", parsed[1].1)),
         ["head", "-n", count, _] => range(3, 1, positive(count)?),
         ["sed", "-n", address, _] => {

@@ -1202,9 +1202,15 @@ fn global_instructions_install_upgrade_preserve_foreign_and_uninstall() {
     assert!(claude_md.contains("<!-- bykit:start -->"), "{claude_md}");
     assert!(claude_md.contains("bykit_batch"), "{claude_md}");
     assert!(
-        claude_md.contains("select:mcp__bykit__bykit_batch,mcp__bykit__bykit_sql"),
+        claude_md.contains("`\"select:mcp__bykit__bykit_batch\"`"),
         "{claude_md}"
     );
+    assert!(!claude_md.contains("bykit_batch,mcp__"), "{claude_md}");
+    for domain in [
+        "`read`", "`find`", "`symbol`", "`json`", "`sql`", "`log`", "`diff`",
+    ] {
+        assert!(claude_md.contains(domain), "{domain}: {claude_md}");
+    }
     assert!(
         claude_md.contains("Required over raw shell scripts"),
         "{claude_md}"

@@ -2217,3 +2217,35 @@ fn find_files_lists_directories_without_pattern_and_accepts_in_alias() {
     assert!(in_out.status.success(), "{in_out:?}");
     assert!(String::from_utf8_lossy(&in_out.stdout).contains("src/a.rs"));
 }
+
+#[test]
+fn find_lookaround_errors_name_the_rewrite_and_fixed_finds_the_text() {
+    let s = Sandbox::new();
+    s.write("a.txt", "foo(?=bar)\nfoobar\n");
+    for pattern in ["foo(?=bar)", "foo(?!bar)", "(?<=x)foo", "(?<!x)foo"] {
+        let output = s.cmd().args(["find", pattern, "a.txt"]).output().unwrap();
+        assert_eq!(output.status.code(), Some(2), "{pattern}");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            stderr.contains(
+                "Rust regex does not support lookaround ((?=)/(?!)); \
+                 rewrite without lookaround or pass --fixed"
+            ),
+            "{pattern}: {stderr}"
+        );
+    }
+    // Other invalid patterns keep the plain error.
+    let output = s.cmd().args(["find", "foo(", "a.txt"]).output().unwrap();
+    assert_eq!(output.status.code(), Some(2));
+    assert!(!String::from_utf8_lossy(&output.stderr).contains("lookaround"));
+    // The hint's flag works.
+    let found = s
+        .cmd()
+        .args(["find", "foo(?=bar)", "a.txt", "--fixed"])
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    assert!(String::from_utf8_lossy(&found).contains("foo(?=bar)"));
+}

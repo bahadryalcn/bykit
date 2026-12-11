@@ -559,9 +559,11 @@ fn batch_runs_sql_and_log_beside_reads_and_isolates_failures() {
     assert_eq!(item["additionalProperties"], false);
     assert_eq!(
         item["properties"]["cmd"]["enum"],
-        json!(["read", "symbol", "json", "find", "sql", "log"])
+        json!(["read", "symbol", "json", "find", "sql", "log", "diff"])
     );
-    for field in ["database", "query", "schema", "paths", "match"] {
+    for field in [
+        "database", "query", "schema", "paths", "match", "cwd", "file", "staged", "base",
+    ] {
         assert!(item["properties"][field]["type"].is_string(), "{field}");
     }
     assert!(item.get("oneOf").is_none());
@@ -611,5 +613,65 @@ fn batch_runs_sql_and_log_beside_reads_and_isolates_failures() {
         "{message}"
     );
     assert!(!message.contains("==="), "{message}");
+    server.stop();
+}
+
+#[test]
+fn diff_runs_in_a_cwd_from_the_tool_and_from_batch() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let repo = root.join("repo");
+    fs::create_dir(&repo).unwrap();
+    fs::write(root.join("note.txt"), "outside\n").unwrap();
+    fs::write(repo.join("a.txt"), "alpha\n").unwrap();
+    let git = |args: &[&str]| {
+        let output = Command::new("git")
+            .current_dir(&repo)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "git {args:?}: {output:?}");
+    };
+    git(&["init", "-q"]);
+    git(&["add", "a.txt"]);
+    git(&["commit", "-q", "-m", "one"]);
+    fs::write(repo.join("a.txt"), "alpha\nbeta\n").unwrap();
+    let mut server = Server::start(root, &[]);
+
+    let text = server.text("bykit_diff", json!({"cwd":"repo"}));
+    assert!(text.contains("a.txt +1 -0"), "{text}");
+    let text = server.text("bykit_diff", json!({"cwd":"repo","file":"a.txt"}));
+    assert!(text.contains("+beta"), "{text}");
+    let missing = server.call("bykit_diff", json!({"cwd":"missing"}));
+    assert_eq!(missing["isError"], true);
+    let message = missing["content"][0]["text"].as_str().unwrap();
+    assert!(message.contains("directory not found"), "{message}");
+
+    // The server's own directory is unchanged after a diff elsewhere.
+    let text = server.text(
+        "bykit_batch",
+        json!({"requests":[
+            {"cmd":"diff","cwd":"repo"},
+            {"cmd":"read","path":"note.txt"},
+            {"cmd":"diff","cwd":"repo","file":"a.txt","staged":true}
+        ]}),
+    );
+    let mut previous = 0;
+    for heading in [
+        "=== [1] diff repo ===",
+        "a.txt +1 -0",
+        "=== [2] read note.txt ===",
+        "outside",
+        "=== [3] diff repo a.txt ===",
+    ] {
+        let at = text
+            .find(heading)
+            .unwrap_or_else(|| panic!("{heading}: {text}"));
+        assert!(at >= previous, "{text}");
+        previous = at;
+    }
+    assert!(!text.contains("+beta"), "{text}");
     server.stop();
 }
