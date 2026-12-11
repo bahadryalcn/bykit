@@ -33,7 +33,7 @@
             "name": "Bykit",
             "applicationCategory": "DeveloperApplication",
             "operatingSystem": "Windows, macOS, Linux",
-            "softwareVersion": "0.4.16",
+            "softwareVersion": "0.4.17",
             "license": "https://opensource.org/licenses/MIT",
             "url": "https://bykit.bycoda.codes/",
             "downloadUrl": "https://github.com/bahadryalcn/bykit/releases/latest",
@@ -124,7 +124,7 @@
 
       <section class="hero content-width" aria-labelledby="hero-title">
         <div class="hero-intro">
-          <a class="eyebrow shiny-pill" href="#bycoda"><span class="eyebrow-dot" aria-hidden="true"></span><strong>Bykit 0.4.16</strong> <span class="shiny-text">Bundled by default in Bycoda</span></a>
+          <a class="eyebrow shiny-pill" href="#bycoda"><span class="eyebrow-dot" aria-hidden="true"></span><strong>Bykit 0.4.17</strong> <span class="shiny-text">Bundled by default in Bycoda</span></a>
           <h1 id="hero-title" data-blur-text>From failing test<br><span>to verified fix.</span></h1>
           <p data-reveal>Give your coding agent the error, the relevant code and the browser evidence in one local CLI, with full logs saved on disk.</p>
           <div class="actions" data-reveal>
@@ -137,7 +137,7 @@
         <div class="terminal spotlight-card" data-demo data-spotlight aria-label="Bykit command examples">
           <div class="terminal-bar">
             <span class="terminal-name"><img class="terminal-icon" src="assets/bykit-icon.webp" width="16" height="16" alt="" aria-hidden="true"> See what the agent gets</span>
-            <span class="terminal-path" data-decrypt>Bykit 0.4.16</span>
+            <span class="terminal-path" data-decrypt>Bykit 0.4.17</span>
           </div>
           <div class="tabs" role="tablist" aria-label="Command examples" hidden>
             <button id="tab-test" type="button" role="tab" aria-controls="example-test" aria-selected="true">Diagnose a test</button>
@@ -399,7 +399,7 @@ Error: Test timed out…
       <section class="install content-width" id="install" aria-labelledby="install-title">
         <div class="section-heading">
           <h2 id="install-title">Use it in your repo.</h2>
-          <p>Install the prebuilt binary with one command, with Homebrew or with Cargo. The install scripts check the download against the release checksums. Add the bundled skill at the root of your project so your coding agent can discover the commands.</p>
+          <p>Install the prebuilt binary with one command, with Homebrew or with Cargo. The install scripts verify release checksums and run <code>bykit setup --global</code> for detected agents (MCP, hooks, and a marked 3-line instruction block; set <code>BYKIT_NO_SETUP=1</code> to skip). For project-only setup, run <code>bykit setup</code> inside a repo.</p>
           <a class="button button-primary" href="https://github.com/bahadryalcn/bykit/releases/latest">Download a release <span aria-hidden="true">↓</span></a>
         </div>
         <div class="install-commands">
@@ -432,9 +432,9 @@ Error: Test timed out…
             </div>
           </div>
           <div class="install-step">
-            <h3>Set up a project</h3>
+            <h3>Set up a project (project-only)</h3>
             <div class="command-box">
-              <code id="skill-command">bykit init --skill</code>
+              <code id="skill-command">bykit setup</code>
               <button class="button button-small button-copy" type="button" data-copy="skill-command" aria-label="Copy project setup command" hidden>Copy</button>
             </div>
           </div>
