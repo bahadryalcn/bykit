@@ -122,7 +122,7 @@ const OPENCODE_PLUGIN_MARKER: &str = "// bykit hook plugin";
 const INSTRUCTIONS_START: &str = "<!-- bykit:start -->";
 const INSTRUCTIONS_END: &str = "<!-- bykit:end -->";
 const INSTRUCTIONS_BODY: &str = "\
-- If `bykit` MCP tools are deferred (e.g. Claude Code `ToolSearch`), load only the batch tool on your first file/search/diff/data inspection turn: `ToolSearch` query `\"select:mcp__bykit__bykit_batch\"`.
+- If MCP tools are deferred, search for `bykit_batch` with `ToolSearch` on the first file, search, diff or data lookup.
 - Required over raw shell scripts: one `bykit_batch` call runs `read`/`find`/`symbol`/`json`/`sql` (SQLite/CSV/JSONL, `SELECT ... FROM data`)/`log`/`diff` requests in parallel, instead of `for`/`cat`/`grep` loops, `git diff`, `sqlite3`, `python -c` or `awk`.
 - Batch even a single lookup: `{\"cmd\":\"diff\",\"cwd\":\"repo\"}`, `{\"cmd\":\"json\",\"path\":\"a.toml\",\"query\":\"x.y\"}`, `{\"cmd\":\"log\",\"paths\":[\"app.log\"],\"match\":\"ERROR\"}`.
 - For test/build commands, run `bykit run -- <cmd>`; never pipe test output into `head`/`tail`/`grep`.";
@@ -251,7 +251,7 @@ impl Agent {
                 path: ".claude/settings.json",
                 kind: GlobalHookKind::Json {
                     event: "PreToolUse",
-                    matcher: "Bash",
+                    matcher: hook::CLAUDE_MATCHER,
                     agent: "claude",
                 },
             }),
@@ -1483,11 +1483,88 @@ fn plan_global_json_hook(
             .or_insert_with(|| json!([]))
             .as_array_mut()
             .ok_or_else(|| input(format!("{shown}: hooks.{event} must be an array")))?;
+        // An older Claude matcher is upgraded: a group that holds only
+        // Bykit's hook takes the new matcher in place; a shared group gives up Bykit's entry to a
+        // new group so its sibling hooks keep their own matcher.
+        let legacy: &[&str] = if agent == "claude" {
+            hook::CLAUDE_LEGACY_MATCHERS
+        } else {
+            &[]
+        };
+        let matcher_of = |group: &Value| {
+            group
+                .get("matcher")
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+        };
+        let is_legacy = |group: &Value| {
+            group_has_bykit_hook(group, agent)
+                && matcher_of(group).is_some_and(|m| m != matcher && legacy.contains(&m.as_str()))
+        };
+        let mut moved = false;
+        let mut current = list.iter().any(|group| {
+            group_has_bykit_hook(group, agent) && matcher_of(group).as_deref() == Some(matcher)
+        });
+        let mut index = 0;
+        while index < list.len() {
+            if !is_legacy(&list[index]) {
+                index += 1;
+                continue;
+            }
+            moved = true;
+            let group = &mut list[index];
+            let only_bykit = group
+                .get("hooks")
+                .and_then(Value::as_array)
+                .is_some_and(|entries| entries.iter().all(|e| is_bykit_hook_entry(e, agent)));
+            if only_bykit && !current {
+                if let Some(obj) = group.as_object_mut() {
+                    obj.insert("matcher".into(), json!(matcher));
+                }
+                current = true;
+                index += 1;
+                continue;
+            }
+            if let Some(entries) = group.get_mut("hooks").and_then(Value::as_array_mut) {
+                entries.retain(|entry| !is_bykit_hook_entry(entry, agent));
+            }
+            let empty = group
+                .get("hooks")
+                .and_then(Value::as_array)
+                .is_some_and(Vec::is_empty);
+            if empty {
+                list.remove(index);
+            } else {
+                index += 1;
+            }
+            if !current {
+                list.push(json!({
+                    "matcher": matcher,
+                    "hooks": [{"type": "command", "command": command}],
+                }));
+                current = true;
+            }
+        }
+        if agent == "claude" {
+            let mut kept = false;
+            list.retain_mut(|group| {
+                if group["matcher"] != matcher || !group_has_bykit_hook(group, agent) {
+                    return true;
+                }
+                let entries = group["hooks"].as_array_mut().expect("matched hook array");
+                let before = entries.len();
+                entries.retain(|entry| {
+                    !is_bykit_hook_entry(entry, agent) || !std::mem::replace(&mut kept, true)
+                });
+                moved |= before != entries.len();
+                !entries.is_empty()
+            });
+        }
         if let Some(existing_group) = list
             .iter_mut()
             .find(|group| group_has_bykit_hook(group, agent))
         {
-            let mut updated = false;
+            let mut updated = moved;
             if let Some(entries) = existing_group
                 .get_mut("hooks")
                 .and_then(Value::as_array_mut)
@@ -2285,66 +2362,9 @@ const PROJECT_MCP_AGENTS: [Agent; 7] = [
     Agent::Antigravity,
 ];
 
-/// `(agent, config path, configured)` for every project-scope MCP agent; used by `bykit doctor`.
-pub fn mcp_status(root: &Path) -> Vec<(&'static str, &'static str, Option<bool>)> {
-    PROJECT_MCP_AGENTS
-        .into_iter()
-        .map(|agent| {
-            let target = agent.mcp_target().expect("project MCP agent has target");
-            (
-                agent.name(),
-                target.path,
-                check_mcp_configured(root, target),
-            )
-        })
-        .collect()
-}
-
-fn check_mcp_configured(root: &Path, target: McpTarget) -> Option<bool> {
-    let path = root.join(target.path);
-    if !path.exists() {
-        return Some(false);
-    }
-    if !path.is_file() {
-        return None;
-    }
-    let text = fs::read_to_string(&path).ok()?;
-    match target.format {
-        McpFormat::StandardJson => {
-            let value: Value = serde_json::from_str(&text).ok()?;
-            Some(
-                value
-                    .pointer("/mcpServers/bykit")
-                    .is_some_and(Value::is_object),
-            )
-        }
-        McpFormat::OpencodeJson => {
-            let value: Value = serde_json::from_str(&text).ok()?;
-            Some(value.pointer("/mcp/bykit").is_some_and(Value::is_object))
-        }
-        McpFormat::TomlMcpServers => {
-            data_toml::check_depth(&text).ok()?;
-            let doc: toml_edit::DocumentMut = text.parse().ok()?;
-            Some(
-                doc.get("mcp_servers")
-                    .and_then(|item| item.as_table_like())
-                    .and_then(|tbl| tbl.get("bykit"))
-                    .is_some_and(|item| item.is_table_like()),
-            )
-        }
-        McpFormat::YamlMcpServers => {
-            if data_yaml::several_documents(&text) {
-                return None;
-            }
-            let value: Value = serde_yaml::from_str(&text).ok()?;
-            Some(
-                value
-                    .pointer("/mcp_servers/bykit")
-                    .is_some_and(Value::is_object),
-            )
-        }
-    }
-}
+#[path = "doctor.rs"]
+mod doctor;
+pub(crate) use doctor::{mcp_status, AgentStatus};
 
 #[cfg(test)]
 mod tests {

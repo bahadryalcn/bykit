@@ -10,7 +10,7 @@ use std::{
 
 const PROTOCOL_VERSIONS: &[&str] = &["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
 
-const INSTRUCTIONS: &str = "Use bykit_batch as the one cached parallel tool for read/find/symbol/json/sql/log/diff instead of shell for/cat/grep loops, git diff, sqlite3, python or awk; its sql reads SQLite, CSV and JSONL (SELECT ... FROM data). Single-request tools: bykit_read, bykit_find, bykit_symbol, bykit_json (JSON/YAML/TOML), bykit_sql, bykit_log, bykit_diff.";
+const INSTRUCTIONS: &str = "Use bykit_batch for cached parallel read/find/symbol/json/sql/log/diff instead of shell loops; sql queries SQLite/CSV/JSONL (SELECT ... FROM data). Single read-only tools: bykit_read, bykit_find, bykit_symbol, bykit_json, bykit_sql, bykit_log, bykit_diff.";
 
 /// Most requests one `bykit_batch` call runs.
 const MAX_BATCH: usize = 32;
@@ -34,9 +34,15 @@ pub fn bind_cwd(dir: &Path) -> crate::Result<()> {
 /// Serves until stdin closes. `stats` is the config's stats setting: each `tools/call` logs
 /// one record named `mcp.<tool>`. The server keeps unchanged files in memory between calls
 /// (see `cache`) unless `BYKIT_NO_CACHE` is set.
-pub fn serve(budget: usize, stats: bool) -> io::Result<()> {
+pub fn serve(budget: usize, stats: bool, batch_only: bool) -> io::Result<()> {
     cache::enable();
-    match serve_stream(io::stdin().lock(), io::stdout().lock(), budget, stats) {
+    match serve_stream(
+        io::stdin().lock(),
+        io::stdout().lock(),
+        budget,
+        stats,
+        batch_only,
+    ) {
         Err(error) if error.kind() == io::ErrorKind::BrokenPipe => Ok(()),
         result => result,
     }
@@ -47,10 +53,11 @@ fn serve_stream(
     mut writer: impl Write,
     budget: usize,
     stats: bool,
+    batch_only: bool,
 ) -> io::Result<()> {
     let mut line = Vec::new();
     while reader.read_until(b'\n', &mut line)? != 0 {
-        if let Some(response) = handle(&line, budget, stats) {
+        if let Some(response) = handle_request(&line, budget, stats, batch_only) {
             serde_json::to_writer(&mut writer, &response)?;
             writer.write_all(b"\n")?;
             writer.flush()?;
@@ -64,7 +71,12 @@ fn rpc_error(id: &Value, code: i32, message: &str) -> Value {
     json!({"jsonrpc": "2.0", "id": id, "error": {"code": code, "message": message}})
 }
 
+#[cfg(test)]
 fn handle(line: &[u8], budget: usize, stats: bool) -> Option<Value> {
+    handle_request(line, budget, stats, false)
+}
+
+fn handle_request(line: &[u8], budget: usize, stats: bool, batch_only: bool) -> Option<Value> {
     let Ok(request) = serde_json::from_slice::<Value>(line) else {
         return Some(rpc_error(&Value::Null, -32700, "Parse error"));
     };
@@ -83,6 +95,9 @@ fn handle(line: &[u8], budget: usize, stats: bool) -> Option<Value> {
         return Some(rpc_error(id, -32602, "Expected an object for params"));
     }
 
+    let mut tools = TOOLS
+        .iter()
+        .filter(|tool| !batch_only || tool.name == "bykit_batch");
     let result = match method? {
         "initialize" => {
             let version = request["params"]["protocolVersion"]
@@ -93,16 +108,18 @@ fn handle(line: &[u8], budget: usize, stats: bool) -> Option<Value> {
                 "protocolVersion": version,
                 "capabilities": {"tools": {}},
                 "serverInfo": {"name": "bykit", "version": env!("CARGO_PKG_VERSION")},
-                "instructions": INSTRUCTIONS
+                "instructions": if batch_only {
+                    "Use bykit_batch for 1-32 cached parallel read-only requests. Each needs cmd: read, find, symbol, json, sql, log or diff."
+                } else { INSTRUCTIONS }
             })
         }
         "ping" => json!({}),
-        "tools/list" => json!({"tools": TOOLS.iter().map(Tool::describe).collect::<Vec<_>>()}),
+        "tools/list" => json!({"tools": tools.map(Tool::describe).collect::<Vec<_>>()}),
         "tools/call" => {
             let Some(name) = request["params"]["name"].as_str() else {
                 return Some(rpc_error(id, -32602, "Expected a tool name"));
             };
-            let Some(tool) = TOOLS.iter().find(|tool| tool.name == name) else {
+            let Some(tool) = tools.find(|tool| tool.name == name) else {
                 return Some(rpc_error(id, -32602, "Unknown tool"));
             };
             let start = Instant::now();
@@ -278,8 +295,9 @@ const TOOLS: &[Tool] = &[
     },
     Tool {
         name: "bykit_log",
-        description: "Extract diagnostic lines from log files or directories, optionally by regex.",
-        fields: &[("paths", Strings), ("match", Text)],
+        description: "Extract diagnostic lines from log files or directories, optionally by regex \
+            match, or rank lines by query keywords (rare first) with context.",
+        fields: &[("paths", Strings), ("match", Text), ("query", Text)],
         required: &["paths"],
     },
     Tool {
@@ -293,7 +311,7 @@ const TOOLS: &[Tool] = &[
             json: path, query, keys. \
             find: pattern, paths, fixed (literal), one of files, count. \
             sql: database (or path; SQLite, or .csv/.jsonl as table `data`), query, schema. \
-            log: paths (or path), match (regex). \
+            log: paths (or path), one of match (regex), query (keywords). \
             diff: cwd (repository folder), paths, file (unified diff), staged, base (REV).",
         fields: &[("requests", Requests)],
         required: &["requests"],
@@ -505,7 +523,7 @@ impl Tool {
                 flag("staged"),
                 string("base"),
             ),
-            "bykit_log" => process::log_evidence(&paths(), string("match"), false),
+            "bykit_log" => process::log_evidence(&paths(), string("match"), string("query"), false),
             "bykit_batch" => {
                 let count = args["requests"].as_array().map_or(0, Vec::len);
                 if !(1..=MAX_BATCH).contains(&count) {
@@ -556,8 +574,20 @@ mod tests {
             assert_eq!(response["result"]["protocolVersion"], expected);
             let instructions = response["result"]["instructions"].as_str().unwrap();
             assert!(!instructions.is_empty());
-            assert!(instructions.chars().count() <= 340);
+            assert!(
+                instructions.chars().count() <= 280,
+                "instructions too long ({} chars): {instructions}",
+                instructions.chars().count()
+            );
             assert!(instructions.contains("bykit_batch"));
+            assert_eq!(TOOLS.len(), 8);
+            for tool in TOOLS {
+                assert!(
+                    instructions.contains(tool.name),
+                    "{} missing: {instructions}",
+                    tool.name
+                );
+            }
         }
     }
 

@@ -60,6 +60,7 @@ pub(crate) enum Request {
         paths: Vec<PathBuf>,
         #[serde(rename = "match")]
         pattern: Option<String>,
+        query: Option<String>,
     },
     Diff {
         cwd: Option<PathBuf>,
@@ -223,12 +224,13 @@ impl Request {
                 path,
                 paths,
                 pattern,
+                query,
             } => {
                 let paths: Vec<PathBuf> = path.iter().chain(paths).cloned().collect();
                 if paths.is_empty() {
                     return Err(crate::input("log needs path or paths"));
                 }
-                process::log_evidence(&paths, pattern.as_deref(), false)
+                process::log_evidence(&paths, pattern.as_deref(), query.as_deref(), false)
             }
             Self::Diff {
                 cwd,
@@ -515,10 +517,30 @@ mod tests {
             path: None,
             paths: Vec::new(),
             pattern: None,
+            query: None,
         }
         .execute(true)
         .err()
         .unwrap();
         assert!(error.message.contains("path or paths"));
+        let requests = parse(r#"{"cmd":"log","path":"a.log","query":"INV-7 timeout"}"#).unwrap();
+        assert!(matches!(
+            &requests[..],
+            [Request::Log {
+                pattern: None,
+                query: Some(_),
+                ..
+            }]
+        ));
+        let error = Request::Log {
+            path: Some("a.log".into()),
+            paths: Vec::new(),
+            pattern: Some("x".into()),
+            query: Some("y".into()),
+        }
+        .execute(true)
+        .err()
+        .unwrap();
+        assert!(error.message.contains("mutually exclusive"));
     }
 }

@@ -165,6 +165,14 @@ struct Spec {
     kind: Kind,
 }
 
+/// Claude Code's PreToolUse matcher for shell rewrites and representable Grep searches.
+pub(crate) const CLAUDE_MATCHER: &str = "Bash|PowerShell|Grep";
+
+/// Matchers that earlier Bykit versions wrote for Claude Code; install upgrades them in place and
+/// uninstall still removes them.
+pub(crate) const CLAUDE_LEGACY_MATCHERS: &[&str] =
+    &["Bash", "Bash|PowerShell", "Bash|PowerShell|Grep|Glob"];
+
 fn spec(agent: Agent) -> Spec {
     let pre_bash = Kind::Json {
         event: "PreToolUse",
@@ -175,7 +183,10 @@ fn spec(agent: Agent) -> Spec {
             name: "claude",
             label: "Claude Code",
             path: ".claude/settings.local.json",
-            kind: pre_bash,
+            kind: Kind::Json {
+                event: "PreToolUse",
+                matcher: CLAUDE_MATCHER,
+            },
         },
         Agent::Codex => Spec {
             name: "codex",
@@ -453,13 +464,48 @@ fn apply_json_hook(
         .or_insert_with(|| json!([]))
         .as_array_mut()
         .ok_or_else(|| input(format!("{}: hooks.{event} must be an array", spec.path)))?;
-    if install == list.contains(group) {
+    let matcher = group["matcher"].as_str().expect("generated matcher");
+    let entry = &group["hooks"][0];
+    let mut placed = false;
+    let mut changed = false;
+    list.retain_mut(|hook| {
+        let current = hook["matcher"] == matcher;
+        let legacy = spec.name == "claude"
+            && hook["matcher"]
+                .as_str()
+                .is_some_and(|m| CLAUDE_LEGACY_MATCHERS.contains(&m));
+        if !current && !legacy {
+            return true;
+        }
+        let Some(entries) = hook.get_mut("hooks").and_then(Value::as_array_mut) else {
+            return true;
+        };
+        if !entries.contains(entry) {
+            return true;
+        }
+        if install && !placed && (current || entries.len() == 1) {
+            let mut seen = false;
+            let before = entries.len();
+            entries.retain(|item| item != entry || !std::mem::replace(&mut seen, true));
+            changed |= before != entries.len() || legacy;
+            if legacy {
+                hook["matcher"] = json!(matcher);
+            }
+            placed = true;
+            return true;
+        }
+        changed = true;
+        entries.retain(|item| item != entry);
+        !entries.is_empty()
+    });
+    if install && !placed {
+        list.push(group.clone());
+        changed = true;
+    }
+    if !changed {
         return Ok(false);
     }
-    if install {
-        list.push(group.clone());
-    } else {
-        list.retain(|hook| hook != group);
+    if !install {
         prune(object, event);
     }
     *text = format!("{}\n", serde_json::to_string_pretty(&settings)?);
@@ -533,31 +579,77 @@ fn plan_plugin(path: &Path, install: bool) -> Result<Change> {
 }
 
 fn installed(root: &Path, spec: &Spec) -> Result<bool> {
-    let path = root.join(spec.path);
-    if !path.is_file() {
-        return Ok(false);
-    }
-    let text = fs::read_to_string(&path)?;
-    Ok(match spec.kind {
-        Kind::Json { event, .. } => {
-            let settings: Value = serde_json::from_str(&text).map_err(|e| input(e.to_string()))?;
-            let group = group(spec).expect("JSON hooks have a group");
-            settings
-                .pointer(&format!("/hooks/{event}"))
-                .and_then(Value::as_array)
-                .is_some_and(|list| list.contains(&group))
-        }
-        Kind::Plugin => text.starts_with(PLUGIN_MARKER),
-    })
+    hook_health(root, spec).map(|(present, _)| present)
 }
 
-/// `(agent, settings path, installed)` for every supported agent; used by `bykit doctor`.
-pub fn status(root: &Path) -> Vec<(&'static str, &'static str, Option<bool>)> {
+fn hook_health(root: &Path, spec: &Spec) -> Result<(bool, &'static str)> {
+    let path = root.join(spec.path);
+    if !path.try_exists()? {
+        return Ok((false, "missing"));
+    }
+    if !path.is_file() {
+        return Err(input("expected a hook configuration file"));
+    }
+    let text = fs::read_to_string(&path)?;
+    let (matches, stale) = match spec.kind {
+        Kind::Json { event, matcher } => {
+            let settings: Value = serde_json::from_str(&text).map_err(|e| input(e.to_string()))?;
+            if !settings.is_object() || settings.get("hooks").is_some_and(|v| !v.is_object()) {
+                return Err(input("expected hook settings object"));
+            }
+            let Some(groups) = settings["hooks"].get(event) else {
+                return Ok((false, "missing"));
+            };
+            let groups = groups
+                .as_array()
+                .ok_or_else(|| input("expected hook groups"))?;
+            let command = format!("bykit hook {}", spec.name);
+            let mut matches = 0;
+            let mut stale = false;
+            for group in groups {
+                let entries = group["hooks"]
+                    .as_array()
+                    .ok_or_else(|| input("expected hooks"))?;
+                for entry in entries {
+                    if entry["command"] == command {
+                        if group["matcher"] == matcher && entry["type"] == "command" {
+                            matches += 1;
+                        } else {
+                            stale = true;
+                        }
+                    }
+                }
+            }
+            (matches, stale)
+        }
+        Kind::Plugin => (usize::from(text.starts_with(PLUGIN_MARKER)), false),
+    };
+    let health = match matches {
+        0 if stale => "outdated",
+        0 => "missing",
+        _ if stale || matches > 1 => "duplicate",
+        _ if hook_disabled() => "disabled",
+        _ if !bykit_on_path() => "binary_missing",
+        _ => "configured",
+    };
+    Ok((matches > 0, health))
+}
+
+/// Project hook configuration, independent of whether the host loaded it.
+pub fn status(root: &Path) -> Vec<crate::setup::AgentStatus> {
     AGENTS
         .into_iter()
         .map(|agent| {
             let spec = spec(agent);
-            (spec.name, spec.path, installed(root, &spec).ok())
+            let (present, health) = hook_health(root, &spec)
+                .map(|(present, health)| (Some(present), health))
+                .unwrap_or((None, "invalid_config"));
+            crate::setup::AgentStatus {
+                agent: spec.name,
+                path: spec.path,
+                present,
+                health,
+            }
         })
         .collect()
 }
@@ -638,6 +730,7 @@ pub fn handle(agent: Agent, self_exe: bool) -> Result<()> {
     if hook_disabled() {
         return Ok(());
     }
+    let started = std::time::Instant::now();
     let mut bytes = Vec::new();
     let rewritten = stdin
         .lock()
@@ -646,7 +739,19 @@ pub fn handle(agent: Agent, self_exe: bool) -> Result<()> {
         .ok()
         .filter(|read| (*read as u64) <= MAX_INPUT)
         .and_then(|_| serde_json::from_slice(&bytes).ok())
-        .and_then(|event| reply(agent, event, self_exe));
+        .and_then(|event| {
+            let (response, outcome) = if let Some(reply) = rewrite_reply(agent, &event, self_exe) {
+                (Some(reply), "rewrite")
+            } else if let Some(reply) = strict_reply(agent, &event) {
+                (Some(reply), "redirect")
+            } else {
+                (None, passthrough(agent, &event)?)
+            };
+            if let Some(cwd) = checked_cwd(&event) {
+                crate::stats::hook(spec(agent).name, outcome, started.elapsed(), cwd);
+            }
+            response
+        });
     if let Some(response) = rewritten {
         println!("{response}");
     }
@@ -662,15 +767,45 @@ fn typed(agent: Agent) -> crate::Error {
     ))
 }
 
-fn reply(agent: Agent, event: Value, self_exe: bool) -> Option<Value> {
-    rewrite_reply(agent, &event, self_exe).or_else(|| strict_reply(agent, &event))
+/// Classify potential coverage gaps, never assume a passthrough could safely be rewritten.
+fn passthrough(agent: Agent, event: &Value) -> Option<&'static str> {
+    let command = match agent {
+        Agent::Opencode if event["tool"] == "bash" => event["command"].as_str()?,
+        Agent::Gemini
+            if event["hook_event_name"] == "BeforeTool"
+                && event["tool_name"] == "run_shell_command" =>
+        {
+            event["tool_input"]["command"].as_str()?
+        }
+        Agent::Claude
+            if event["hook_event_name"] == "PreToolUse" && event["tool_name"] == "Grep" =>
+        {
+            return Some("pass_search")
+        }
+        _ if event["hook_event_name"] == "PreToolUse" && shell_tool(agent, event) => {
+            event["tool_input"]["command"].as_str()?
+        }
+        _ => return None,
+    };
+    Some(match head_word(command) {
+        "cat" | "head" | "tail" | "sed" | "Get-Content" => "pass_read",
+        "grep" | "rg" => "pass_search",
+        "git" if command.split_whitespace().nth(1) == Some("diff") => "pass_diff",
+        "cargo" | "npm" | "pnpm" | "yarn" | "go"
+            if command.split_whitespace().nth(1) == Some("test") =>
+        {
+            "pass_test"
+        }
+        "pytest" | "vitest" | "jest" => "pass_test",
+        "bykit" => "already_bykit",
+        _ => "pass_other",
+    })
 }
 
-/// Claude Code matches only `Bash`; the hosts that adopted its protocol also name the shell
-/// tool `bash` or `shell`.
+/// Hosts that adopted Claude Code's protocol also name the shell tool `bash` or `shell`.
 fn shell_tool(agent: Agent, event: &Value) -> bool {
     match agent {
-        Agent::Claude => event["tool_name"] == "Bash",
+        Agent::Claude => matches!(event["tool_name"].as_str(), Some("Bash" | "PowerShell")),
         _ => ["Bash", "bash", "shell"]
             .iter()
             .any(|name| event["tool_name"] == *name),
@@ -710,13 +845,12 @@ fn rewrite_reply(agent: Agent, event: &Value, self_exe: bool) -> Option<Value> {
             let timeout = matches!(agent, Agent::Claude)
                 .then(|| input.get("timeout").and_then(Value::as_u64))
                 .flatten();
-            let command = rewrite(
-                input.get("command")?.as_str()?,
-                cwd,
-                powershell,
-                timeout,
-                self_exe,
-            )?;
+            let raw = input.get("command")?.as_str()?;
+            let command = if agent == Agent::Claude && event["tool_name"] == "PowerShell" {
+                rewrite_claude_powershell(raw, cwd, timeout, self_exe)?
+            } else {
+                rewrite(raw, cwd, powershell, timeout, self_exe)?
+            };
             input.insert("command".into(), command.into());
             // Leave approval to the host. The full input object preserves fields like timeout.
             Some(json!({"hookSpecificOutput":{"hookEventName":"PreToolUse","updatedInput":input}}))
@@ -747,10 +881,16 @@ fn strict_reply(agent: Agent, event: &Value) -> Option<Value> {
             Some(json!({"decision": "deny", "reason": reason}))
         }
         _ => {
-            if event["hook_event_name"] != "PreToolUse" || !shell_tool(agent, event) {
+            if event["hook_event_name"] != "PreToolUse" {
                 return None;
             }
-            let reason = strict_redirect(event["tool_input"]["command"].as_str()?)?;
+            let reason = if agent == Agent::Claude && event["tool_name"] == "Grep" {
+                claude_grep_redirect(&event["tool_input"])?
+            } else if shell_tool(agent, event) && event["tool_name"] != "PowerShell" {
+                strict_redirect(event["tool_input"]["command"].as_str()?)?.to_owned()
+            } else {
+                return None;
+            };
             Some(json!({"hookSpecificOutput":{
                 "hookEventName": "PreToolUse",
                 "permissionDecision": "deny",
@@ -769,34 +909,57 @@ fn strict_enabled() -> bool {
     })
 }
 
-const STRICT_BATCH: &str = "bykit: Avoid shell for/cat file-dump loops. Use mcp__bykit__bykit_batch (or `bykit read`) instead. (Set BYKIT_HOOK_STRICT=0 to bypass.)";
-const STRICT_SQL: &str = "bykit: Avoid ad-hoc sqlite3/python scripts for SQLite/CSV/JSONL queries. Use mcp__bykit__bykit_sql (for CSV/JSONL: SELECT ... FROM data) or `bykit sql` instead. (Set BYKIT_HOOK_STRICT=0 to bypass.)";
-const STRICT_AWK: &str = "bykit: Avoid awk on CSV/JSONL files. Use mcp__bykit__bykit_sql (SELECT ... FROM data) or `bykit sql` instead. (Set BYKIT_HOOK_STRICT=0 to bypass.)";
+fn claude_grep_redirect(input: &Value) -> Option<String> {
+    let input = input.as_object()?;
+    if input.keys().any(|key| {
+        !matches!(
+            key.as_str(),
+            "pattern" | "path" | "output_mode" | "-i" | "multiline"
+        )
+    }) || ["-i", "multiline"].iter().any(|key| {
+        input
+            .get(*key)
+            .is_some_and(|value| value.as_bool() != Some(false))
+    }) || input
+        .get("output_mode")
+        .is_some_and(|mode| mode != "files_with_matches")
+    {
+        return None;
+    }
+    let pattern = input.get("pattern")?.as_str()?;
+    if pattern.is_empty() || pattern.len() > 4096 || pattern.chars().any(char::is_control) {
+        return None;
+    }
+    regex::Regex::new(pattern).ok()?;
+    let mut request = json!({"cmd": "find", "pattern": pattern, "files": true});
+    if let Some(path) = input.get("path") {
+        let path = path
+            .as_str()
+            .filter(|path| !path.is_empty() && !path.starts_with('-'))?;
+        request["paths"] = json!([path]);
+    }
+    let arguments = json!({"requests": [request]});
+    Some(format!(
+        "bykit: Use bykit_batch with this request: {arguments}. If deferred, search for bykit_batch. (Set BYKIT_HOOK_STRICT=0 to bypass.)"
+    ))
+}
+const STRICT_SQL: &str = "bykit: Avoid ad-hoc sqlite3/python scripts for SQLite/CSV/JSONL queries. Use bykit_sql (for CSV/JSONL: SELECT ... FROM data) or `bykit sql` instead. (Set BYKIT_HOOK_STRICT=0 to bypass.)";
+const STRICT_AWK: &str = "bykit: Avoid awk on CSV/JSONL files. Use bykit_sql (SELECT ... FROM data) or `bykit sql` instead. (Set BYKIT_HOOK_STRICT=0 to bypass.)";
 
 /// Commands a read-only pipeline may pass output through.
 const STRICT_FILTERS: &[&str] = &[
     "head", "tail", "wc", "grep", "sort", "uniq", "cut", "column", "cat", "nl",
 ];
 
-/// Matches only three read-only anti-patterns where a Bykit tool is strictly better: a shell
-/// `for ... cat ... done` dump loop, an ad-hoc `sqlite3` or `python` query of SQLite, CSV or
-/// JSONL data, and `awk` over CSV or JSONL. Any write or mutation signal, compound with an
-/// unknown command, or shape it cannot prove read-only fails open.
+/// Redirect only standalone read-only data queries. Leave compound scripts untouched.
 fn strict_redirect(command: &str) -> Option<&'static str> {
     let command = command.trim();
     if command.is_empty() || command.len() > 16 * 1024 || has_write_signal(command) {
         return None;
     }
     let body = strip_loose_cd(command)?;
-    let heredoc = python_heredoc(body);
-    if command.contains("<<") && heredoc.is_none() {
+    if command.contains("<<") {
         return None;
-    }
-    if let Some(code) = heredoc {
-        return reads_data_in_python(code).then_some(STRICT_SQL);
-    }
-    if for_cat_loop(body) {
-        return Some(STRICT_BATCH);
     }
     let segments = pipe_segments(body)?;
     // Every stage but the one that queries must be a plain line filter. `awk` may also read
@@ -1005,29 +1168,6 @@ fn python_inline(segment: &str) -> Option<&str> {
     Some(&after[1..end])
 }
 
-/// The body of `python3 - <<'EOF' ... EOF`, when nothing follows its terminator.
-fn python_heredoc(command: &str) -> Option<&str> {
-    let (first, rest) = command.split_once('\n')?;
-    let re = regex::Regex::new(
-        r#"^(python3?|py)(\.exe)?(\s+-)?\s*<<-?\s*(['"]?)([A-Za-z_][A-Za-z0-9_]*)(['"]?)\s*$"#,
-    )
-    .ok()?;
-    let caps = re.captures(first.trim())?;
-    if caps[4] != caps[6] {
-        return None;
-    }
-    let delim = &caps[5];
-    let mut offset = 0;
-    for line in rest.split_inclusive('\n') {
-        if line.trim() == delim {
-            let after = &rest[offset + line.len()..];
-            return after.trim().is_empty().then_some(&rest[..offset]);
-        }
-        offset += line.len();
-    }
-    None
-}
-
 /// Python code that reads a SQLite, CSV or JSONL file named in a string literal.
 fn reads_data_in_python(code: &str) -> bool {
     let module = regex::Regex::new(
@@ -1035,83 +1175,6 @@ fn reads_data_in_python(code: &str) -> bool {
     );
     let file = regex::Regex::new(r#"['"][^'"\n]*\.(db|sqlite|sqlite3|db3|csv|jsonl|ndjson)['"]"#);
     matches!((module, file), (Ok(module), Ok(file)) if module.is_match(code) && file.is_match(code))
-}
-
-/// A `for VAR in ...; do ... cat ...; done` loop whose body only prints files, optionally
-/// piped through a line filter.
-fn for_cat_loop(command: &str) -> bool {
-    if !command.starts_with("for ") {
-        return false;
-    }
-    let Some(segments) = loop_segments(command) else {
-        return false;
-    };
-    let header = regex::Regex::new(r"^for\s+[A-Za-z_][A-Za-z0-9_]*(\s+in\b.*)?$");
-    if !header.is_ok_and(|re| re.is_match(segments[0])) {
-        return false;
-    }
-    let Some(done) = segments
-        .iter()
-        .position(|segment| matches!(*segment, "done" | "do done"))
-    else {
-        return false;
-    };
-    const BODY: &[&str] = &[
-        "echo", "printf", "cat", "head", "tail", "sed", "wc", "grep", "rg", "ls", "basename",
-        "dirname", "test", "[", "[[", "true", ":", "nl", "fi", "",
-    ];
-    let mut saw_cat = false;
-    for segment in &segments[1..done] {
-        let mut words = segment.split_whitespace().peekable();
-        while words
-            .peek()
-            .is_some_and(|word| matches!(*word, "do" | "then" | "else" | "elif" | "if" | "!"))
-        {
-            words.next();
-        }
-        let head = words.next().unwrap_or("");
-        if !BODY.contains(&head) {
-            return false;
-        }
-        saw_cat |= head == "cat";
-    }
-    saw_cat
-        && segments[done + 1..]
-            .iter()
-            .all(|segment| STRICT_FILTERS.contains(&head_word(segment)))
-}
-
-/// Splits a loop on unquoted `;`, `&&`, `||`, `|` and newlines into trimmed non-empty commands.
-fn loop_segments(command: &str) -> Option<Vec<&str>> {
-    let mut quote = None;
-    let mut segments = Vec::new();
-    let mut start = 0;
-    let mut chars = command.char_indices();
-    while let Some((index, c)) = chars.next() {
-        if let Some(q) = quote {
-            if q == '"' && c == '\\' {
-                chars.next();
-            } else if c == q {
-                quote = None;
-            }
-            continue;
-        }
-        match c {
-            '\'' | '"' => quote = Some(c),
-            '`' => return None,
-            ';' | '&' | '|' | '\n' => {
-                segments.push(command[start..index].trim());
-                start = index + 1;
-            }
-            _ => {}
-        }
-    }
-    if quote.is_some() {
-        return None;
-    }
-    segments.push(command[start..].trim());
-    segments.retain(|segment| !segment.is_empty());
-    (!segments.is_empty()).then_some(segments)
 }
 
 fn restricted_scope(value: &Value) -> bool {
@@ -2163,109 +2226,31 @@ fn resolve_cd_dir(cwd: &Path, dir: &str, powershell: bool) -> Option<PathBuf> {
     Some(canon_target)
 }
 
-/// Splits a single-line command on top-level unquoted `;` into 2..=6 non-empty segments,
-/// rejecting `;;`, empty segments, unclosed quotes, escaped quotes inside double quotes,
-/// and newlines.
-fn split_semicolon_chain(command: &str) -> Option<Vec<&str>> {
-    if command.contains(['\n', '\r']) {
-        return None;
-    }
-    let mut quote: Option<char> = None;
-    let mut segments = Vec::new();
-    let mut start = 0usize;
-    let mut chars = command.char_indices().peekable();
-    while let Some((index, ch)) = chars.next() {
-        if let Some(q) = quote {
-            if q == '"' && ch == '\\' {
-                return None;
-            }
-            if ch == q {
-                quote = None;
-            }
-            continue;
-        }
-        match ch {
-            '\'' | '"' => quote = Some(ch),
-            ';' => {
-                if matches!(chars.peek(), Some(&(_, ';'))) {
-                    return None;
-                }
-                let seg = command[start..index].trim_matches([' ', '\t']);
-                if seg.is_empty() {
-                    return None;
-                }
-                segments.push(seg);
-                if segments.len() >= 6 {
-                    return None;
-                }
-                start = index + 1;
-            }
-            _ => {}
-        }
-    }
-    if quote.is_some() || segments.is_empty() {
-        return None;
-    }
-    let tail = command[start..].trim_matches([' ', '\t']);
-    if tail.is_empty() {
-        return None;
-    }
-    segments.push(tail);
-    (2..=6).contains(&segments.len()).then_some(segments)
-}
-
-/// True for a plain literal separator like `echo ----` or `echo "=== file ==="`, rejecting
-/// option flags (`-n`, `-e`, `-E`), shell expansions, redirections, and quoted command names.
-fn is_safe_echo_separator(segment: &str, powershell: bool) -> bool {
-    let Some(parsed) = literal_words(segment, powershell, false) else {
-        return false;
-    };
-    if parsed.len() < 2 || parsed.len() > 7 {
-        return false;
-    }
-    if parsed[0].0 != "echo" || parsed[0].0 != parsed[0].1 {
-        return false;
-    }
-    parsed[1..].iter().all(|&(word, _)| {
-        let is_echo_flag = word.strip_prefix('-').is_some_and(|rest| {
-            !rest.is_empty() && rest.bytes().all(|b| matches!(b, b'n' | b'e' | b'E'))
-        });
-        !is_echo_flag && !word.is_empty()
-    })
-}
-
-/// Rewrites a pure `;`-separated chain of 2..=6 read-only commands (with optional interior
-/// literal `echo` separators such as `echo ----`). First and last segments must both be
-/// rewritable read-only commands so exit codes and fail-open behavior are preserved, and
-/// `run`/test commands or unknown segments always cause the entire command to stay untouched.
-fn rewrite_semicolon_chain(
+fn rewrite_claude_powershell(
     command: &str,
     cwd: &Path,
-    powershell: bool,
-    apply_bin: &impl Fn(String) -> String,
+    timeout: Option<u64>,
+    self_exe: bool,
 ) -> Option<String> {
-    let segments = split_semicolon_chain(command)?;
-    let last_idx = segments.len() - 1;
-    let mut out = Vec::with_capacity(segments.len());
-    let mut readonly_count = 0usize;
-    let mut prev_was_echo = false;
-    for (idx, seg) in segments.into_iter().enumerate() {
-        if let Some(rewritten) = rewrite_readonly_single(seg, cwd, powershell, false) {
-            out.push(apply_bin(rewritten));
-            readonly_count += 1;
-            prev_was_echo = false;
-        } else if idx > 0
-            && idx < last_idx
-            && !prev_was_echo
-            && is_safe_echo_separator(seg, powershell)
-        {
-            out.push(seg.to_owned());
-            prev_was_echo = true;
-        } else {
-            return None;
-        }
+    let command = command.trim_matches([' ', '\t']);
+    if command.contains(['\r', '\n', ';', '|', '&', '>', '<', '`']) {
+        return None;
     }
-    (readonly_count >= 2).then(|| out.join("; "))
+    let rewritten = if command.starts_with('(') {
+        rewrite_powershell_slice(command, cwd)?
+    } else {
+        let name = command.split_ascii_whitespace().next()?;
+        if name.eq_ignore_ascii_case("Get-Content") || matches!(name, "rg" | "git") {
+            rewrite_readonly_single(command, cwd, true, false)?
+        } else {
+            if name == "timeout" {
+                return None;
+            }
+            rewrite_run(command, true, timeout)?
+        }
+    };
+    let bin = resolve_rewrite_bin(self_exe, true)?;
+    Some(format!("{bin} {}", rewritten.strip_prefix("bykit ")?))
 }
 
 fn rewrite(
@@ -2287,16 +2272,7 @@ fn rewrite(
     };
     if let Some((dir_literal, dir_original, rest)) = parse_cd_prefix(command, powershell) {
         let target_cwd = resolve_cd_dir(cwd, dir_literal, powershell)?;
-        // When `cd <dir>` is a no-op to the current `cwd` (common in Git Bash on Windows, e.g.
-        // `cd /g/repo && ...`), a read-only `;` chain cannot diverge on cwd if `cd` fails.
         let same_cwd = cwd.canonicalize().ok().is_some_and(|c| c == target_cwd);
-        if same_cwd {
-            if let Some(rewritten) =
-                rewrite_semicolon_chain(rest, &target_cwd, powershell, &apply_bin)
-            {
-                return Some(format!("cd {dir_original} && {rewritten}"));
-            }
-        }
         let rewritten = apply_bin(rewrite_single(
             rest,
             &target_cwd,
@@ -2305,9 +2281,6 @@ fn rewrite(
             !same_cwd,
         )?);
         return Some(format!("cd {dir_original} && {rewritten}"));
-    }
-    if let Some(rewritten) = rewrite_semicolon_chain(command, cwd, powershell, &apply_bin) {
-        return Some(rewritten);
     }
     Some(apply_bin(rewrite_single(
         command, cwd, powershell, timeout, false,
@@ -2502,50 +2475,6 @@ fn rewrite_test_grep(command: &str, powershell: bool, timeout: Option<u64>) -> O
         .map(|(flag, count)| format!(" {flag} {count}"))
         .unwrap_or_default();
     Some(format!("bykit run --grep {pattern}{limit} {rest}"))
-}
-
-/// `echo $?`, `echo "EXIT=$?"`, `echo exit code: $?` and similar status echoes.
-fn is_exit_echo(segment: &str) -> bool {
-    let Some(rest) = segment.strip_prefix("echo") else {
-        return false;
-    };
-    if !rest.starts_with([' ', '\t']) {
-        return false;
-    }
-    let arg = rest.trim_matches([' ', '\t']);
-    let inner = if arg.len() >= 2 && arg.starts_with('"') && arg.ends_with('"') {
-        &arg[1..arg.len() - 1]
-    } else {
-        arg
-    };
-    inner.strip_suffix("$?").is_some_and(|label| {
-        label.len() <= 32
-            && label
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b" _:=-".contains(&b))
-    })
-}
-
-/// `TEST [2>&1] [| tail -n N | grep ...]; echo "EXIT=$?"` as `bykit run -- TEST`, which
-/// reports the exit code itself.
-fn rewrite_test_exit_echo(command: &str, powershell: bool, timeout: Option<u64>) -> Option<String> {
-    let segments = split_semicolon_chain(command)?;
-    let [test, echo] = segments.as_slice() else {
-        return None;
-    };
-    if !is_exit_echo(echo) {
-        return None;
-    }
-    if let Some(rewritten) = rewrite_test_grep(test, powershell, timeout) {
-        return Some(rewritten);
-    }
-    if let Some((left, right)) = split_single_pipe(test) {
-        if !parse_test_truncation_sink(right) {
-            return None;
-        }
-        return rewrite_run(strip_stderr_merge(left)?, powershell, timeout);
-    }
-    rewrite_run(strip_stderr_merge(test)?, powershell, timeout)
 }
 
 fn parse_search_truncation_sink(right: &str, powershell: bool) -> Option<usize> {
@@ -3067,6 +2996,50 @@ fn rewrite_readonly_single(
     }
 }
 
+/// Rewrites a plain read-only `curl [FLAGS] URL` GET into `bykit http URL`. Only
+/// `-s`, `-S`, their clusters and their long forms are
+/// accepted, with exactly one literal URL that `bykit http` itself accepts (plain `http://` to a
+/// loopback host). Any other flag, a second URL, or shell syntax fails open.
+fn rewrite_curl(command: &str, powershell: bool) -> Option<String> {
+    // PowerShell may resolve `curl` to its own web cmdlet, whose flags differ.
+    if powershell {
+        return None;
+    }
+    let parsed = literal_words(command, false, false)?;
+    let [("curl", "curl"), rest @ ..] = parsed.as_slice() else {
+        return None;
+    };
+    let mut url = None;
+    for &(word, original) in rest {
+        if let Some(long) = word.strip_prefix("--") {
+            if !matches!(long, "silent" | "show-error") {
+                return None;
+            }
+        } else if let Some(short) = word.strip_prefix('-') {
+            if short.is_empty() || !short.bytes().all(|b| matches!(b, b's' | b'S')) {
+                return None;
+            }
+        } else {
+            let lower = word.to_ascii_lowercase();
+            let target = word
+                .get(7..)
+                .and_then(|rest| rest.find(['/', '?', '#']).map(|i| &rest[i..]));
+            if url.is_some()
+                || !lower.starts_with("http://")
+                || target.is_some_and(|target| target.contains(['[', ']']))
+                || word.chars().any(|c| {
+                    c.is_whitespace() || c.is_control() || matches!(c, '$' | '`' | '{' | '}')
+                })
+                || !crate::http::accepts_url(word)
+            {
+                return None;
+            }
+            url = Some(original);
+        }
+    }
+    Some(format!("bykit http {}", url?))
+}
+
 fn rewrite_single(
     command: &str,
     cwd: &Path,
@@ -3077,13 +3050,14 @@ fn rewrite_single(
     if let Some(rewritten) = rewrite_test_grep(command, powershell, timeout) {
         return Some(rewritten);
     }
-    if let Some(rewritten) = rewrite_test_exit_echo(command, powershell, timeout) {
-        return Some(rewritten);
-    }
     if let Some(rewritten) = rewrite_piped(command, cwd, powershell, timeout, from_cd) {
         return Some(rewritten);
     }
     if let Some(rewritten) = rewrite_run(command, powershell, timeout) {
+        return Some(rewritten);
+    }
+    // Not in `rewrite_readonly_single`: a `;` chain of requests stays as it is.
+    if let Some(rewritten) = rewrite_curl(command, powershell) {
         return Some(rewritten);
     }
     rewrite_readonly_single(command, cwd, powershell, from_cd)

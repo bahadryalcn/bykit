@@ -10,7 +10,7 @@ const JSON_AGENTS: [(&str, &str, &str, &str); 5] = [
         "claude",
         ".claude/settings.local.json",
         "PreToolUse",
-        "Bash",
+        "Bash|PowerShell|Grep",
     ),
     ("codex", ".codex/hooks.json", "PreToolUse", "Bash"),
     (
@@ -598,6 +598,8 @@ fn handlers_leave_restricted_or_conflicting_scope_untouched() {
         .map(|(agent, _, event, tool)| (*agent, *event, *tool))
         .chain([("opencode", "", "bash")])
     {
+        // Claude's matcher lists several tools; the shell tool is `Bash`.
+        let tool = if agent == "claude" { "Bash" } else { tool };
         let event = json!({
             "hook_event_name": event_name,
             "tool_name": tool,
@@ -2209,7 +2211,7 @@ fn hook_self_emits_exe_when_off_path_and_disable_env_suppresses_rewrites() {
 }
 
 #[test]
-fn readonly_semicolon_chains_rewrite_safely_and_reject_unsafe_compounds() {
+fn compound_scripts_are_never_rewritten_or_denied() {
     let project = Project::new();
     project.write("a.txt", "alpha\nbeta\ngamma\n");
     project.write("b.txt", "one\ntwo\nthree\n");
@@ -2228,51 +2230,17 @@ fn readonly_semicolon_chains_rewrite_safely_and_reject_unsafe_compounds() {
         )
     };
 
-    for (command, expected) in [
-        (
-            "sed -n 1,2p a.txt; echo ----; sed -n 2,3p b.txt",
-            "bykit read --all --lines 1:2 -- a.txt; echo ----; bykit read --all --lines 2:3 -- b.txt",
-        ),
-        (
-            "cat a.txt; cat b.txt",
-            "bykit read -- a.txt; bykit read -- b.txt",
-        ),
-        (
-            "grep -rn foo src; grep -rn bar src",
-            "bykit find -n -F -e foo -- src; bykit find -n -F -e bar -- src",
-        ),
-        (
-            "rg foo src | head -5; echo '=== next ==='; rg bar src | head -10",
-            "bykit find --max 5 -e foo -- src; echo '=== next ==='; bykit find --max 10 -e bar -- src",
-        ),
-        (
-            "head -n 2 a.txt; git diff --stat; git show HEAD:src/app.rs",
-            "bykit read --all --lines 1:2 -- a.txt; bykit diff; bykit read --all --rev HEAD -- src/app.rs",
-        ),
-        (
-            "cat a.txt | head -n 2",
-            "bykit read --all --lines 1:2 -- a.txt",
-        ),
-        (
-            "cat a.txt | head -2; echo ----; cat b.txt | head -2",
-            "bykit read --all --lines 1:2 -- a.txt; echo ----; bykit read --all --lines 1:2 -- b.txt",
-        ),
-        (
-            "cd . && sed -n 1,2p a.txt; echo ----; sed -n 2,3p b.txt",
-            "cd . && bykit read --all --lines 1:2 -- a.txt; echo ----; bykit read --all --lines 2:3 -- b.txt",
-        ),
+    for command in [
+        "cat a.txt; cat b.txt",
+        "grep -rn foo src; grep -rn bar src",
+        "cd . && sed -n 1,2p a.txt; echo ----; sed -n 2,3p b.txt",
+        "for f in a.txt b.txt; do cat $f; done",
+        "cd . && for f in *.txt; do cat $f; done",
+        "python3 - <<'EOF'\nimport csv\nprint(list(csv.DictReader(open('data.csv'))))\nEOF",
+        "cd . && cat a.txt && cat b.txt",
     ] {
-        let out = run(command);
-        assert!(!out.is_empty(), "expected rewrite for: {command}");
-        let reply: Value = serde_json::from_str(&out).unwrap();
-        assert_eq!(
-            reply["hookSpecificOutput"]["updatedInput"]["command"], expected,
-            "{command}"
-        );
+        assert!(run(command).is_empty(), "{command}");
     }
-
-    // Same-cwd `cd <cwd> && <readonly semicolon chain>` also rewrites cleanly (including MSYS2
-    // `/<drive>/...` paths on Windows).
     let canon = project.path().canonicalize().unwrap();
     let canon_str = canon.to_string_lossy();
     let stripped = canon_str.strip_prefix(r"\\?\").unwrap_or(&canon_str);
@@ -2284,19 +2252,7 @@ fn readonly_semicolon_chains_rewrite_safely_and_reject_unsafe_compounds() {
         stripped.replace('\\', "/")
     };
     let msys_cmd = format!("cd {cd_same} && cat a.txt | head -2; echo ----; grep -rn foo src");
-    let msys_out = run(&msys_cmd);
-    assert!(
-        !msys_out.is_empty(),
-        "expected same-cwd rewrite: {msys_cmd}"
-    );
-    let msys_reply: Value = serde_json::from_str(&msys_out).unwrap();
-    assert_eq!(
-        msys_reply["hookSpecificOutput"]["updatedInput"]["command"],
-        format!(
-            "cd {cd_same} && bykit read --all --lines 1:2 -- a.txt; echo ----; bykit find -n -F -e foo -- src"
-        )
-    );
-
+    assert!(run(&msys_cmd).is_empty());
     // Unsafe, side-effecting, trailing-echo, test-run, cd-mixed, or too-long chains stay untouched.
     for command in [
         "cat a.txt; echo ok",
@@ -2317,7 +2273,7 @@ fn readonly_semicolon_chains_rewrite_safely_and_reject_unsafe_compounds() {
         assert_eq!(run(command), "", "should not rewrite: {command}");
     }
 
-    // With `--self` and empty PATH, every rewritten segment receives the executable path.
+    // Resolving the executable via --self must not change compound script handling.
     let event = json!({
         "hook_event_name": "PreToolUse",
         "cwd": project.path(),
@@ -2333,21 +2289,7 @@ fn readonly_semicolon_chains_rewrite_safely_and_reject_unsafe_compounds() {
         .output()
         .unwrap();
     assert!(off_path.status.success());
-    let reply: Value = serde_json::from_slice(&off_path.stdout).unwrap();
-    let rewritten = reply["hookSpecificOutput"]["updatedInput"]["command"]
-        .as_str()
-        .unwrap();
-    let parts: Vec<&str> = rewritten.split("; ").collect();
-    assert_eq!(parts.len(), 3, "{rewritten}");
-    assert!(
-        !parts[0].starts_with("bykit ") && parts[0].ends_with(" read -- a.txt"),
-        "{rewritten}"
-    );
-    assert_eq!(parts[1], "echo ----");
-    assert!(
-        !parts[2].starts_with("bykit ") && parts[2].ends_with(" read -- b.txt"),
-        "{rewritten}"
-    );
+    assert!(off_path.stdout.is_empty());
 }
 
 fn claude_event(project: &Project, command: &str) -> Value {
@@ -2374,7 +2316,7 @@ fn handle_env(project: &Project, agent: &str, event: &Value, env: &[(&str, &str)
 }
 
 #[test]
-fn test_grep_and_exit_echo_pipes_rewrite_to_bykit_run() {
+fn test_grep_pipes_rewrite_but_exit_echo_chains_pass_through() {
     let project = Project::new();
     project.write("sub/inner.ts", "export const x = 1;\n");
     for (command, expected) in [
@@ -2405,20 +2347,6 @@ fn test_grep_and_exit_echo_pipes_rewrite_to_bykit_run() {
         (
             "pnpm exec oxlint src | grep error",
             "bykit run --grep error -- pnpm exec oxlint src",
-        ),
-        ("npm test 2>&1; echo \"EXIT=$?\"", "bykit run -- npm test"),
-        ("npm test; echo $?", "bykit run -- npm test"),
-        (
-            "cargo test 2>&1; echo exit code: $?",
-            "bykit run -- cargo test",
-        ),
-        (
-            "cargo test 2>&1 | tail -n 30; echo \"EXIT=$?\"",
-            "bykit run -- cargo test",
-        ),
-        (
-            "cd sub && npm test 2>&1; echo \"EXIT=$?\"",
-            "cd sub && bykit run -- npm test",
         ),
     ] {
         let out = handle(&project, "claude", claude_event(&project, command));
@@ -2451,7 +2379,10 @@ fn test_grep_and_exit_echo_pipes_rewrite_to_bykit_run() {
         "echo hi | grep hi",
         "cat sub/inner.ts | grep x",
         "vitest --watch 2>&1 | grep FAIL",
-        // Other trailing echoes and chains keep their meaning.
+        "npm test; echo $?",
+        "npm test 2>&1; echo \"EXIT=$?\"",
+        "cargo test 2>&1 | tail -n 30; echo \"EXIT=$?\"",
+        "cd sub && npm test 2>&1; echo \"EXIT=$?\"",
         "npm test; echo done",
         "npm test; echo $HOME",
         "npm test; echo '$?'",
@@ -2467,28 +2398,11 @@ fn test_grep_and_exit_echo_pipes_rewrite_to_bykit_run() {
     }
 }
 
-const SQL_REASON: &str = "bykit: Avoid ad-hoc sqlite3/python scripts for SQLite/CSV/JSONL queries. Use mcp__bykit__bykit_sql (for CSV/JSONL: SELECT ... FROM data) or `bykit sql` instead. (Set BYKIT_HOOK_STRICT=0 to bypass.)";
-const BATCH_REASON: &str = "bykit: Avoid shell for/cat file-dump loops. Use mcp__bykit__bykit_batch (or `bykit read`) instead. (Set BYKIT_HOOK_STRICT=0 to bypass.)";
-const AWK_REASON: &str = "bykit: Avoid awk on CSV/JSONL files. Use mcp__bykit__bykit_sql (SELECT ... FROM data) or `bykit sql` instead. (Set BYKIT_HOOK_STRICT=0 to bypass.)";
+const SQL_REASON: &str = "bykit: Avoid ad-hoc sqlite3/python scripts for SQLite/CSV/JSONL queries. Use bykit_sql (for CSV/JSONL: SELECT ... FROM data) or `bykit sql` instead. (Set BYKIT_HOOK_STRICT=0 to bypass.)";
+const AWK_REASON: &str = "bykit: Avoid awk on CSV/JSONL files. Use bykit_sql (SELECT ... FROM data) or `bykit sql` instead. (Set BYKIT_HOOK_STRICT=0 to bypass.)";
 
 fn strict_cases() -> Vec<(&'static str, &'static str)> {
     vec![
-        (
-            "for f in a.txt b.txt; do cat $f; done",
-            BATCH_REASON,
-        ),
-        (
-            "for f in src/*.rs; do echo \"=== $f ===\"; cat \"$f\"; done",
-            BATCH_REASON,
-        ),
-        (
-            "for f in a.txt b.txt\ndo\n  echo \"--- $f\"\n  cat -n \"$f\"\ndone | head -200",
-            BATCH_REASON,
-        ),
-        (
-            "cd sub && for f in *.ts; do [ -f \"$f\" ] && cat \"$f\"; done",
-            BATCH_REASON,
-        ),
         ("sqlite3 app.db \".tables\"", SQL_REASON),
         (
             "sqlite3 -header -column data/app.sqlite \"SELECT * FROM users LIMIT 5;\" | head -20",
@@ -2504,10 +2418,6 @@ fn strict_cases() -> Vec<(&'static str, &'static str)> {
         ),
         (
             "python3 -c \"import sqlite3; c=sqlite3.connect('app.db'); print(c.execute('select count(*) from t').fetchall())\"",
-            SQL_REASON,
-        ),
-        (
-            "python3 - <<'EOF'\nimport csv\nrows = list(csv.DictReader(open('data.csv')))\nprint(sum(1 for r in rows if float(r['amount']) > 3))\nEOF",
             SQL_REASON,
         ),
         ("awk -F, '{print $2}' data.csv | head", AWK_REASON),
@@ -2581,6 +2491,197 @@ fn strict_mode_denies_read_only_anti_patterns_for_each_protocol() {
     let mut post = claude_event(&project, command);
     post["hook_event_name"] = json!("PostToolUse");
     assert_eq!(handle(&project, "claude", post), "");
+}
+
+fn claude_tool_event(project: &Project, tool: &str, input: Value) -> Value {
+    json!({
+        "hook_event_name": "PreToolUse",
+        "cwd": project.path(),
+        "tool_name": tool,
+        "tool_input": input,
+    })
+}
+
+#[test]
+fn claude_redirects_only_supported_grep_searches() {
+    let project = Project::new();
+    for (tool, input) in [("Grep", json!({"pattern": "needle", "path": "src"}))] {
+        let event = claude_tool_event(&project, tool, input);
+        let reply: Value = serde_json::from_str(&handle(&project, "claude", event.clone()))
+            .unwrap_or_else(|e| panic!("{tool}: {e}"));
+        assert_eq!(
+            reply,
+            json!({"hookSpecificOutput": {
+                "hookEventName": "PreToolUse",
+                "permissionDecision": "deny",
+                "permissionDecisionReason": format!(
+                    "bykit: Use bykit_batch with this request: {}. If deferred, search for bykit_batch. (Set BYKIT_HOOK_STRICT=0 to bypass.)",
+                    json!({"requests": [{"cmd": "find", "pattern": "needle", "files": true, "paths": ["src"]}]})
+                ),
+            }}),
+            "{tool}"
+        );
+        // Strict mode on by default; any value but an off word keeps it on.
+        assert!(
+            !handle_env(&project, "claude", &event, &[("BYKIT_HOOK_STRICT", "1")]).is_empty(),
+            "{tool}"
+        );
+        for env in [
+            ("BYKIT_HOOK_STRICT", "0"),
+            ("BYKIT_HOOK_STRICT", "off"),
+            ("BYKIT_HOOK_STRICT", "false"),
+            ("BYKIT_HOOK_STRICT", "no"),
+            ("BYKIT_DISABLE_HOOK", "1"),
+        ] {
+            assert_eq!(
+                handle_env(&project, "claude", &event, &[env]),
+                "",
+                "{tool} {env:?}"
+            );
+        }
+        // Only on PreToolUse, and only for Claude Code.
+        let mut post = event.clone();
+        post["hook_event_name"] = json!("PostToolUse");
+        assert_eq!(handle(&project, "claude", post), "", "{tool}");
+        for agent in ["codex", "grok", "antigravity"] {
+            assert_eq!(handle(&project, agent, event.clone()), "", "{agent} {tool}");
+        }
+    }
+    for (tool, input) in [
+        ("Glob", json!({"pattern": "**/*.rs"})),
+        ("Grep", json!({"pattern": "needle", "glob": "*.rs"})),
+        (
+            "Grep",
+            json!({"pattern": "needle", "output_mode": "content"}),
+        ),
+        ("Grep", json!({"pattern": "needle", "head_limit": 1})),
+        ("Grep", json!({"pattern": "needle", "-i": true})),
+        ("Grep", json!({"pattern": "needle", "multiline": true})),
+        ("Grep", json!({"pattern": "(?<=prefix)needle"})),
+        ("Grep", json!({})),
+        ("Read", json!({"file_path": "src/main.rs"})),
+        (
+            "Edit",
+            json!({"file_path": "a.rs", "old_string": "a", "new_string": "b"}),
+        ),
+        ("Write", json!({"file_path": "a.rs", "content": "x"})),
+        ("MultiEdit", json!({"file_path": "a.rs", "edits": []})),
+        ("NotebookEdit", json!({"notebook_path": "a.ipynb"})),
+        ("WebFetch", json!({"url": "https://example.com"})),
+        ("grep", json!({"pattern": "needle"})),
+        ("glob", json!({"pattern": "*.rs"})),
+    ] {
+        let event = claude_tool_event(&project, tool, input);
+        assert_eq!(handle(&project, "claude", event), "", "{tool}");
+    }
+}
+
+#[test]
+fn claude_powershell_rewrites_only_supported_single_commands() {
+    let project = Project::new();
+    project.write("sample file.txt", "one\ntwo\nthree\n");
+    let run = |command: &str| {
+        handle(
+            &project,
+            "claude",
+            claude_tool_event(
+                &project,
+                "PowerShell",
+                json!({"command": command, "timeout": 420_000}),
+            ),
+        )
+    };
+    for (command, expected) in [
+        (
+            "cargo test -- --nocapture",
+            "bykit run --timeout 420 -- cargo test -- --nocapture",
+        ),
+        (
+            "Get-Content -LiteralPath './sample file.txt' -TotalCount 2",
+            "bykit read --all --lines 1:2 -- './sample file.txt'",
+        ),
+    ] {
+        let reply: Value = serde_json::from_str(&run(command))
+            .unwrap_or_else(|error| panic!("{command}: {error}"));
+        assert_eq!(
+            reply["hookSpecificOutput"]["updatedInput"],
+            json!({"command": expected, "timeout": 420_000})
+        );
+    }
+    for command in [
+        "cargo test; cargo test",
+        "cargo test && cargo test",
+        "cargo test | Select-Object -First 2",
+        "cargo test\nWrite-Output done",
+        "cargo test 2>&1",
+        "cargo test -- \"$env:TEST_NAME\"",
+        "cargo test -- `$env:TEST_NAME",
+        "cargo test --% something",
+        "& 'cargo' test",
+        "'cargo' test",
+        "Get-Content a.txt,b.txt -TotalCount 2",
+        "cat 'sample file.txt'",
+        "curl -s http://localhost:5173",
+        "sqlite3 app.db 'select * from users'",
+    ] {
+        assert_eq!(run(command), "", "{command}");
+    }
+}
+
+#[test]
+fn claude_hook_upgrades_legacy_matchers_in_place_and_uninstalls_them() {
+    const PATH: &str = ".claude/settings.local.json";
+    let user = json!({"matcher": "Read", "hooks": [{"type": "command", "command": "user-hook"}]});
+    let sibling = json!({"matcher": "Bash", "hooks": [{"type": "command", "command": "other"}]});
+    for legacy in [
+        vec!["Bash"],
+        vec!["Bash|PowerShell"],
+        vec!["Bash|PowerShell|Grep|Glob"],
+        vec!["Bash", "Bash|PowerShell", "Bash|PowerShell|Grep|Glob"],
+    ] {
+        let project = Project::new();
+        let mut list = vec![user.clone()];
+        list.extend(legacy.iter().map(|m| bykit_group("claude", m)));
+        list.push(sibling.clone());
+        let settings = json!({"model": "keep-me", "hooks": {"PreToolUse": list}});
+        project.write(PATH, &serde_json::to_string_pretty(&settings).unwrap());
+
+        let out = project.hook(&["install", "--claude"]);
+        assert!(out.contains("Installed"), "{legacy:?}: {out}");
+        let parsed = project.json(PATH);
+        assert_eq!(parsed["model"], "keep-me");
+        assert_eq!(
+            parsed["hooks"]["PreToolUse"],
+            json!([user, bykit_group("claude", "Bash|PowerShell|Grep"), sibling]),
+            "{legacy:?}: upgraded in place, no duplicate"
+        );
+        let installed = project.read(PATH);
+        let again = project.hook(&["install", "--claude"]);
+        assert!(again.contains("already installed"), "{again}");
+        assert_eq!(project.read(PATH), installed);
+        let status = project.hook(&["status", "--claude"]);
+        assert!(status.contains("claude: installed"), "{status}");
+
+        project.hook(&["uninstall", "--claude"]);
+        assert_eq!(
+            project.json(PATH),
+            json!({"model": "keep-me", "hooks": {"PreToolUse": [user, sibling]}}),
+            "{legacy:?}"
+        );
+    }
+    // Uninstall also removes a legacy entry that was never upgraded.
+    for legacy in ["Bash", "Bash|PowerShell", "Bash|PowerShell|Grep|Glob"] {
+        let project = Project::new();
+        let settings = json!({"hooks": {"PreToolUse": [user, bykit_group("claude", legacy)]}});
+        project.write(PATH, &serde_json::to_string_pretty(&settings).unwrap());
+        let out = project.hook(&["uninstall", "--claude"]);
+        assert!(out.contains("Removed"), "{legacy}: {out}");
+        assert_eq!(
+            project.json(PATH),
+            json!({"hooks": {"PreToolUse": [user]}}),
+            "{legacy}"
+        );
+    }
 }
 
 #[test]
@@ -2684,5 +2785,137 @@ fn strict_mode_never_blocks_writes_builds_or_unknown_commands() {
             .ok()
             .and_then(|reply| reply["hookSpecificOutput"].get("permissionDecision").cloned());
         assert_eq!(decision, None, "must not deny: {command}: {out}");
+    }
+}
+
+#[test]
+fn curl_get_rewrites_only_quiet_loopback_requests() {
+    let project = Project::new();
+    project.write("sub/keep.txt", "x\n");
+    let run = |command: &str| {
+        handle(
+            &project,
+            "claude",
+            json!({
+                "hook_event_name": "PreToolUse",
+                "cwd": project.path(),
+                "tool_name": "Bash",
+                "tool_input": {"command": command}
+            }),
+        )
+    };
+
+    for (command, expected) in [
+        (
+            "curl http://localhost:3000/health",
+            "bykit http http://localhost:3000/health",
+        ),
+        (
+            "curl -s http://127.0.0.1:8080/api/items",
+            "bykit http http://127.0.0.1:8080/api/items",
+        ),
+        (
+            "curl -sS http://localhost:5173/",
+            "bykit http http://localhost:5173/",
+        ),
+        (
+            "curl -s 'http://localhost:3000/api?page=2&limit=5'",
+            "bykit http 'http://localhost:3000/api?page=2&limit=5'",
+        ),
+        (
+            "curl -s \"http://[::1]:3000/api?q=a\"",
+            "bykit http \"http://[::1]:3000/api?q=a\"",
+        ),
+        (
+            "cd sub && curl -s http://localhost:3000/health",
+            "cd sub && bykit http http://localhost:3000/health",
+        ),
+    ] {
+        let out = run(command);
+        assert!(!out.is_empty(), "expected rewrite for: {command}");
+        let reply: Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(
+            reply["hookSpecificOutput"]["updatedInput"]["command"], expected,
+            "{command}"
+        );
+    }
+
+    for command in [
+        // Hosts and schemes `bykit http` refuses
+        "curl -f http://localhost:5173",
+        "curl -L http://localhost:5173",
+        "curl -fsS http://localhost:5173",
+        "curl -sL http://localhost:5173",
+        "curl -fsSL http://localhost:5173",
+        "curl --fail http://localhost:5173",
+        "curl --location http://localhost:5173",
+        "curl --silent http://localhost:5173 --location",
+        "curl -s 'http://localhost:3000/items/[1-3]'",
+        "curl -s 'http://localhost:3000/{one,two}'",
+        "curl -s https://localhost:3000/health",
+        "curl -s https://example.com/",
+        "curl -s http://example.com/",
+        "curl -s http://10.0.0.5:8080/",
+        "curl -s localhost:3000/health",
+        "curl -s ftp://localhost/file",
+        // No URL, two URLs, or expansions in the URL
+        "curl -s",
+        "curl",
+        "curl -s http://localhost:3000/a http://localhost:3000/b",
+        "curl -s \"http://localhost:$PORT/health\"",
+        "curl -s 'http://localhost:3000/$x'",
+        "curl -s http://localhost:`cat port`/",
+        "curl -s 'http://localhost:3000/a b'",
+        // Writing, sending or other flags
+        "curl -X POST http://localhost:3000/api",
+        "curl --request DELETE http://localhost:3000/api/1",
+        "curl -XPOST http://localhost:3000/api",
+        "curl -d a=1 http://localhost:3000/api",
+        "curl --data a=1 http://localhost:3000/api",
+        "curl --data-raw x http://localhost:3000/api",
+        "curl --data-binary @f http://localhost:3000/api",
+        "curl -F f=@a http://localhost:3000/upload",
+        "curl --form f=@a http://localhost:3000/upload",
+        "curl -H 'Accept: text/html' http://localhost:3000/",
+        "curl --header 'X-A: 1' http://localhost:3000/",
+        "curl -u a:b http://localhost:3000/",
+        "curl --user a:b http://localhost:3000/",
+        "curl -b c=1 http://localhost:3000/",
+        "curl -c jar http://localhost:3000/",
+        "curl -o out.html http://localhost:3000/",
+        "curl --output out.html http://localhost:3000/",
+        "curl -O http://localhost:3000/file.txt",
+        "curl -T f http://localhost:3000/",
+        "curl -I http://localhost:3000/",
+        "curl --head http://localhost:3000/",
+        "curl -i http://localhost:3000/",
+        "curl --include http://localhost:3000/",
+        "curl -v http://localhost:3000/",
+        "curl -k http://localhost:3000/",
+        "curl --insecure http://localhost:3000/",
+        "curl -sv http://localhost:3000/",
+        "curl -s -- http://localhost:3000/",
+        "curl --silent=1 http://localhost:3000/",
+        // Pipes, redirections and compound commands
+        "curl -s http://localhost:3000/api | jq .",
+        "curl -s http://localhost:3000/api | head -n 5",
+        "curl -s http://localhost:3000/api > out.json",
+        "curl -s http://localhost:3000/api >> out.json",
+        "curl -s http://localhost:3000/api < in.txt",
+        "curl -s http://localhost:3000/api 2>&1",
+        "curl -s http://localhost:3000/a; curl -s http://localhost:3000/b",
+        "curl -s http://localhost:3000/a && echo ok",
+        "curl -s http://localhost:3000/a || echo down",
+        "curl -s http://localhost:3000/a &",
+        "cd sub && curl -s http://localhost:3000/a | jq .",
+        "cd sub && curl -X POST http://localhost:3000/a",
+        "\"curl\" -s http://localhost:3000/",
+        "sudo curl -s http://localhost:3000/",
+    ] {
+        let out = run(command);
+        assert!(
+            !out.contains("bykit http"),
+            "should not rewrite to bykit http: {command}: {out}"
+        );
     }
 }

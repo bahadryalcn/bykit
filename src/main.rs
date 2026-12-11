@@ -20,6 +20,7 @@ mod history;
 mod hook;
 mod http;
 mod jobs;
+mod log_query;
 mod map;
 mod mcp;
 mod mv;
@@ -239,6 +240,9 @@ enum Command {
     },
     /// Serve read-only Bykit tools over MCP stdio
     Mcp {
+        /// Expose only bykit_batch, with all seven read-only request types
+        #[arg(long)]
+        batch_only: bool,
         /// Working directory for the MCP server (default: current directory)
         #[arg(long, value_name = "PATH")]
         cwd: Option<PathBuf>,
@@ -470,6 +474,9 @@ Blame rows: L10-L24  hash  date  author  subject, one per run of lines from one 
         /// Keep diagnostic lines matching this regular expression
         #[arg(long, value_name = "REGEX")]
         r#match: Option<String>,
+        /// Rank lines by these keywords (rare terms weigh most) and show the best with context
+        #[arg(long, value_name = "TERMS", conflicts_with = "match")]
+        query: Option<String>,
     },
     /// Query SQLite, CSV or JSONL read-only
     #[command(after_help = "Examples:
@@ -1544,9 +1551,11 @@ fn run(
             *blame,
             search.as_deref(),
         ),
-        Command::Log { paths, r#match } => {
-            process::log_evidence_cli(paths, r#match.as_deref(), cli.all)
-        }
+        Command::Log {
+            paths,
+            r#match,
+            query,
+        } => process::log_evidence_cli(paths, r#match.as_deref(), query.as_deref(), cli.all),
         Command::Read(args) => read_command(args, opts),
         Command::Init { skill } => config::init(*skill, invocation).map(Body::text),
         Command::Hook { action } => hook::configure(action, invocation).map(Body::text),
@@ -1884,7 +1893,7 @@ fn execute(cli: &Cli, start: Instant, invocation: &mut governance::Invocation) -
         );
         return outcome.code;
     }
-    if let Command::Mcp { cwd } = &cli.command {
+    if let Command::Mcp { cwd, batch_only } = &cli.command {
         if let Some(dir) = cwd {
             if let Err(error) = mcp::bind_cwd(dir) {
                 eprintln!("bykit mcp: {}", error.message);
@@ -1896,7 +1905,7 @@ fn execute(cli: &Cli, start: Instant, invocation: &mut governance::Invocation) -
             .budget
             .unwrap_or_else(|| loaded.as_ref().map_or(4000, |config| config.budget));
         let stats = loaded.is_none_or(|config| config.stats_enabled);
-        if let Err(error) = mcp::serve(budget, stats) {
+        if let Err(error) = mcp::serve(budget, stats, *batch_only) {
             eprintln!("bykit mcp: {error}");
             return 1;
         }
@@ -2159,7 +2168,11 @@ fn execute(cli: &Cli, start: Instant, invocation: &mut governance::Invocation) -
         page_log(cli),
         reason,
         timeout_phase,
-        run_output,
+        run_output.map(|run| {
+            let newline =
+                !command_output || everything > 1 || rendered.chars > rendered.text.chars().count();
+            stats::Measurement::Run(run, rendered.text.len() + usize::from(newline))
+        }),
     );
     code
 }
@@ -2466,11 +2479,26 @@ mod tests {
             panic!("find --include");
         };
         assert_eq!(args.glob, ["*.rs"]);
-        let Ok(Command::Log { paths, r#match }) = parse(&["log", "-", "--match", "ERROR"]) else {
+        let Ok(Command::Log {
+            paths,
+            r#match,
+            query,
+        }) = parse(&["log", "-", "--match", "ERROR"])
+        else {
             panic!("log -");
         };
         assert_eq!(paths, [PathBuf::from("-")]);
         assert_eq!(r#match.as_deref(), Some("ERROR"));
+        assert_eq!(query, None);
+        let Ok(Command::Log { query, .. }) = parse(&["log", "a.log", "--query", "INV-1 timeout"])
+        else {
+            panic!("log --query");
+        };
+        assert_eq!(query.as_deref(), Some("INV-1 timeout"));
+        assert_eq!(
+            parse(&["log", "a.log", "--match", "x", "--query", "y"]).err(),
+            Some(ErrorKind::ArgumentConflict)
+        );
         assert_eq!(
             parse(&["log", "--bogus"]).err(),
             Some(ErrorKind::UnknownArgument)

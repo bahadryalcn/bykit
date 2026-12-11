@@ -51,6 +51,12 @@ struct Entry {
     v: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     raw_bytes: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    out_bytes: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    agent: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    hook_outcome: Option<String>,
     #[serde(
         default,
         deserialize_with = "read_summary_kind",
@@ -339,6 +345,71 @@ fn opted_out() -> bool {
     })
 }
 
+pub enum Measurement {
+    Run(RunOutput, usize),
+    Hook(&'static str, &'static str),
+}
+
+fn known_agent(value: &str) -> Option<&'static str> {
+    [
+        "claude",
+        "codex",
+        "gemini",
+        "opencode",
+        "grok",
+        "antigravity",
+        "cursor",
+        "windsurf",
+        "hermes",
+        "pi",
+        "omp",
+    ]
+    .into_iter()
+    .find(|name| value.eq_ignore_ascii_case(name))
+}
+
+fn agent_from_env() -> Option<&'static str> {
+    if let Ok(value) = std::env::var("BYKIT_AGENT") {
+        return known_agent(value.trim());
+    }
+    let mut markers = [
+        ("CLAUDECODE", "claude"),
+        ("CODEX_THREAD_ID", "codex"),
+        ("OPENCODE", "opencode"),
+        ("GEMINI_CLI", "gemini"),
+    ]
+    .into_iter()
+    .filter(|(key, _)| std::env::var(key).is_ok_and(|s| !s.is_empty() && s != "0" && s != "false"));
+    let (_, agent) = markers.next()?;
+    markers.next().is_none().then_some(agent)
+}
+
+pub fn hook(agent: &'static str, outcome: &'static str, elapsed: Duration, cwd: &std::path::Path) {
+    // Never apply the host's consent to an event from a different project.
+    if opted_out()
+        || !std::env::current_dir().is_ok_and(|p| {
+            p == cwd
+                || p.canonicalize()
+                    .is_ok_and(|p| cwd.canonicalize().is_ok_and(|c| c == p))
+        })
+        || !crate::config::load().is_ok_and(|cfg| cfg.stats_enabled)
+    {
+        return;
+    }
+    log(
+        "hook",
+        0,
+        0,
+        0,
+        elapsed,
+        true,
+        None,
+        None,
+        None,
+        Some(Measurement::Hook(agent, outcome)),
+    );
+}
+
 // One flat record per invocation; a parameter struct would only rename these fields.
 // `reason` may be any short category: `reason()` output or one the caller chose.
 #[allow(clippy::too_many_arguments)]
@@ -352,7 +423,7 @@ pub fn log(
     page: Option<serde_json::Value>,
     reason: Option<&str>,
     timeout_phase: Option<&str>,
-    run_output: Option<RunOutput>,
+    measurement: Option<Measurement>,
 ) {
     if !enabled || opted_out() {
         return;
@@ -366,7 +437,17 @@ pub fn log(
         let hash = cwd.bytes().fold(0xcbf29ce484222325u64, |h, b| {
             (h ^ u64::from(b)).wrapping_mul(0x100000001b3)
         });
+        let (run_output, out_bytes, agent, hook_outcome) = match measurement {
+            Some(Measurement::Run(run, bytes)) => (Some(run), Some(bytes), agent_from_env(), None),
+            Some(Measurement::Hook(agent, outcome)) => {
+                (None, None, known_agent(agent), Some(outcome.to_owned()))
+            }
+            None => (None, None, agent_from_env(), None),
+        };
         let entry = Entry {
+            out_bytes,
+            agent: agent.map(str::to_owned),
+            hook_outcome,
             ts: now(),
             cmd: cmd.into(),
             cwd_hash: format!("{hash:016x}"),
@@ -401,6 +482,8 @@ pub fn log(
 #[derive(Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct Totals {
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    agents: BTreeMap<String, AgentTotals>,
     count: usize,
     out_chars: usize,
     truncated_chars: usize,
@@ -426,6 +509,36 @@ struct RunTotals {
     raw_bytes: u128,
     out_chars: usize,
     kinds: BTreeMap<String, usize>,
+}
+
+#[derive(Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct AgentTotals {
+    calls: usize,
+    measured: usize,
+    raw_bytes: u128,
+    out_bytes: u128,
+    saved_bytes: i128,
+    outcomes: BTreeMap<String, usize>,
+}
+
+fn track_agent(agents: &mut BTreeMap<String, AgentTotals>, entry: &Entry) {
+    let name = entry
+        .agent
+        .as_deref()
+        .and_then(known_agent)
+        .unwrap_or("unknown");
+    let total = agents.entry(name.into()).or_default();
+    total.calls += 1;
+    if let Some(outcome) = &entry.hook_outcome {
+        *total.outcomes.entry(outcome.clone()).or_default() += 1;
+    }
+    if let (Some(raw), Some(out)) = (entry.raw_bytes, entry.out_bytes) {
+        total.measured += 1;
+        total.raw_bytes += u128::from(raw);
+        total.out_bytes += out as u128;
+        total.saved_bytes += i128::from(raw) - out as i128;
+    }
 }
 #[derive(Default, Serialize)]
 struct VersionTotals {
@@ -508,7 +621,10 @@ pub fn summary(since: Option<&str>, json: bool) -> Result<String> {
     let mut totals: BTreeMap<String, Totals> = BTreeMap::new();
     read_entries(since, |entry| {
         let is_run = matches!(entry.cmd.as_str(), "run" | "check");
-        let total = totals.entry(entry.cmd).or_default();
+        let total = totals.entry(entry.cmd.clone()).or_default();
+        if entry.agent.is_some() || is_run || entry.hook_outcome.is_some() {
+            track_agent(&mut total.agents, &entry);
+        }
         total.count += 1;
         total.out_chars += entry.out_chars;
         total.truncated_chars += entry.truncated_chars;
@@ -602,6 +718,16 @@ pub fn summary(since: Option<&str>, json: bool) -> Result<String> {
                     kinds.join(" · ")
                 ));
             }
+            for (agent, stats) in t.agents {
+                if stats.measured == 0 && stats.outcomes.is_empty() { continue; }
+                line.push_str(&format!("\n  {agent}"));
+                if stats.measured > 0 {
+                    line.push_str(&format!(" {} measured, {} raw bytes, {} printed bytes, {} net bytes saved", stats.measured, stats.raw_bytes, stats.out_bytes, stats.saved_bytes));
+                }
+                for (outcome, count) in stats.outcomes {
+                    line.push_str(&format!(" {outcome} {count}"));
+                }
+            }
             line
         })
         .collect::<Vec<_>>()
@@ -693,6 +819,7 @@ struct ReportTotals {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct Report {
+    agents: BTreeMap<String, AgentTotals>,
     since: Option<String>,
     generated_at: u64,
     totals: ReportTotals,
@@ -741,6 +868,7 @@ fn format_utc_date(ts: u64) -> String {
 
 /// Honest, measured metrics for the local stats dashboard.
 pub fn report(since: Option<&str>) -> Result<serde_json::Value> {
+    let mut agents = BTreeMap::new();
     let mut total_calls = 0usize;
     let mut total_failures = 0usize;
     let mut total_ms = 0u128;
@@ -754,6 +882,7 @@ pub fn report(since: Option<&str>) -> Result<serde_json::Value> {
     let mut recent_failures: Vec<RecentFailure> = Vec::new();
 
     read_entries(since, |entry| {
+        track_agent(&mut agents, &entry);
         let failed = entry.exit != 0;
         let is_run = matches!(entry.cmd.as_str(), "run" | "check");
         let date = format_utc_date(entry.ts);
@@ -873,6 +1002,7 @@ pub fn report(since: Option<&str>) -> Result<serde_json::Value> {
     recent_failures.truncate(25);
 
     let report = Report {
+        agents,
         since: since.map(str::to_owned),
         generated_at: now(),
         totals: ReportTotals {

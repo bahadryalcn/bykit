@@ -69,14 +69,14 @@ fn read_request(stream: &mut TcpStream) -> String {
 
 /// A one-shot server: answers the first request with `response` and sends the request
 /// it got back through the channel.
-fn serve(response: &'static [u8]) -> (String, mpsc::Receiver<String>) {
+fn serve(response: impl AsRef<[u8]> + Send + 'static) -> (String, mpsc::Receiver<String>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let base = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
     let (send, receive) = mpsc::channel();
     thread::spawn(move || {
         let (mut stream, _) = listener.accept().unwrap();
         let request = read_request(&mut stream);
-        stream.write_all(response).unwrap();
+        stream.write_all(response.as_ref()).unwrap();
         let _ = stream.shutdown(std::net::Shutdown::Write);
         send.send(request).unwrap();
     });
@@ -295,4 +295,215 @@ fn global_json_and_paging_apply() {
     ]);
     assert_eq!(output.status.code(), Some(2));
     assert!(text(&output).contains("--page sends the POST request again"));
+}
+
+#[test]
+fn a_long_body_is_saved_whole_and_its_path_shown() {
+    static BIG: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
+    let big = BIG.get_or_init(|| {
+        let items: Vec<String> = (0..300)
+            .map(|i| format!("{{\"id\":{i},\"name\":\"item {i}\"}}"))
+            .collect();
+        let body = format!(
+            "{{\"access_token\":\"secret-xyz\",\"items\":[{}]}}",
+            items.join(",")
+        );
+        let mut raw = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n",
+            body.len()
+        )
+        .into_bytes();
+        raw.extend_from_slice(body.as_bytes());
+        raw
+    });
+    let (base, _) = serve(big);
+    let sandbox = Sandbox::new();
+    let output = sandbox.run(&["--budget", "600", "http", &format!("{base}/api/items")]);
+    let out = text(&output);
+    assert_eq!(output.status.code(), Some(0), "{out}");
+    assert!(out.chars().count() <= 700, "{out}");
+    let path = out
+        .lines()
+        .find_map(|line| line.strip_prefix("note: full body saved: "))
+        .unwrap_or_else(|| panic!("no saved path: {out}"));
+    assert!(
+        path.contains("http-kept-") && path.ends_with(".json"),
+        "{out}"
+    );
+    assert!(out.contains(&format!("full body: {path}")), "{out}");
+    let saved = std::fs::read_to_string(path).unwrap();
+    let value: serde_json::Value = serde_json::from_str(&saved).unwrap();
+    assert_eq!(value["items"].as_array().unwrap().len(), 300);
+    assert_eq!(value["access_token"], "[redacted]");
+    assert!(!saved.contains("secret-xyz"));
+    // Displayed paths may use `/` on Windows; compare canonical forms.
+    assert!(std::fs::canonicalize(path)
+        .unwrap()
+        .starts_with(std::fs::canonicalize(sandbox.home.path()).unwrap()));
+
+    // A short body is not saved.
+    let (base, _) = serve(
+        b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 7\r\n\r\n{\"a\":1}",
+    );
+    let sandbox = Sandbox::new();
+    let output = sandbox.run(&["http", &format!("{base}/")]);
+    let out = text(&output);
+    assert!(!out.contains("full body"), "{out}");
+}
+
+#[test]
+fn an_unwritable_log_folder_does_not_fail_the_request() {
+    static BIG: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
+    let big = BIG.get_or_init(|| {
+        let body: String = (0..1000).map(|i| format!("row {i}\n")).collect();
+        let mut raw = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: {}\r\n\r\n",
+            body.len()
+        )
+        .into_bytes();
+        raw.extend_from_slice(body.as_bytes());
+        raw
+    });
+    let (base, _) = serve(big);
+    let sandbox = Sandbox::new();
+    // A file where the state folder should be: the log folder cannot be made.
+    std::fs::write(sandbox.home.path().join("bykit"), "not a folder").unwrap();
+    let output = sandbox.run(&["--all", "http", &format!("{base}/")]);
+    let out = text(&output);
+    assert_eq!(output.status.code(), Some(0), "{out}");
+    assert!(out.contains("row 999"), "{out}");
+    assert!(!out.contains("full body"), "{out}");
+}
+
+#[test]
+fn truncated_and_malformed_json_never_leak_secrets_or_claim_full_body() {
+    // A broken JSON document cannot be safely parsed or persisted.
+    static CUT_JSON: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
+    let cut_json = CUT_JSON.get_or_init(|| {
+        let items: Vec<String> = (0..500).map(|i| format!("{{\"id\":{i}}}")).collect();
+        let partial = format!(
+            "{{\"access_token\":\"cut-token-123\",\"nested\":{{\"password\":\"cut-pw-456\",\"apiKey\":991122}},\"items\":[{}],\"refresh_token\":\"tail-cut-789",
+            items.join(",")
+        );
+        let declared = partial.len() + 500;
+        let mut raw = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {declared}\r\n\r\n"
+        )
+        .into_bytes();
+        raw.extend_from_slice(partial.as_bytes());
+        raw
+    });
+    let (base, _rx) = serve(cut_json);
+    let sandbox = Sandbox::new();
+    let output = sandbox.run(&["--budget", "700", "http", &format!("{base}/cut")]);
+    let out = text(&output);
+    assert_eq!(output.status.code(), Some(0), "{out}");
+    assert!(out.contains("note: body cut off:"), "{out}");
+    assert!(!out.contains("full body"), "{out}");
+    assert!(out.contains("content withheld"), "{out}");
+    assert!(!out.contains("body saved:"), "{out}");
+    for secret in ["cut-token-123", "cut-pw-456", "991122", "tail-cut-789"] {
+        assert!(!out.contains(secret), "leaked {secret} to stdout: {out}");
+    }
+
+    // 2. Malformed/JSON-looking text/plain (>4 KiB, complete transfer, e.g. NDJSON / trailing junk):
+    //    must redact output and persisted file.
+    static PLAIN_JSON: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
+    let plain_json = PLAIN_JSON.get_or_init(|| {
+        let mut body = String::from(
+            "{\"access_token\":\"plain-tok-111\",\"author\":\"alice\"}\n\
+             {\"client_secret\":\"plain-sec-222\",\"nested\":{\"passwd\":\"plain-pw-333\"}}\n",
+        );
+        for i in 0..300 {
+            body.push_str(&format!("{{\"row\":{i},\"text\":\"padding\"}}\n"));
+        }
+        body.push_str("{\"session_id\":\"plain-sess-444\"");
+        let mut raw = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: {}\r\n\r\n",
+            body.len()
+        )
+        .into_bytes();
+        raw.extend_from_slice(body.as_bytes());
+        raw
+    });
+    let (base, _rx) = serve(plain_json);
+    let sandbox = Sandbox::new();
+    let output = sandbox.run(&["--budget", "700", "http", &format!("{base}/plain")]);
+    let out = text(&output);
+    assert_eq!(output.status.code(), Some(0), "{out}");
+    let path = out
+        .lines()
+        .find_map(|line| line.strip_prefix("note: partial body saved: "))
+        .unwrap_or_else(|| panic!("no saved path: {out}"));
+    let saved = std::fs::read_to_string(path).unwrap();
+    for secret in [
+        "plain-tok-111",
+        "plain-sec-222",
+        "plain-pw-333",
+        "plain-sess-444",
+    ] {
+        assert!(!out.contains(secret), "leaked {secret} to stdout: {out}");
+        assert!(!saved.contains(secret), "leaked {secret} to saved file");
+    }
+    assert!(saved.contains("\"author\":\"alice\""));
+    assert!(saved.contains("\"access_token\":\"[redacted]\""));
+    assert!(saved.contains("\"client_secret\":\"[redacted]\""));
+    assert!(saved.contains("\"passwd\":\"[redacted]\""));
+    assert!(!saved.contains("session_id"));
+    assert!(out.contains("incomplete JSON records withheld"));
+
+    // 3. Short malformed application/json (not persisted): must redact stdout too.
+    let (base, _rx) = serve(
+        b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 45\r\n\r\n{\"password\":\"short-pw-999\",\"token\":\"short-tk\"",
+    );
+    let output = Sandbox::new().run(&["http", &format!("{base}/short")]);
+    let out = text(&output);
+    assert_eq!(output.status.code(), Some(0), "{out}");
+    assert!(out.contains("note: body is not valid JSON"), "{out}");
+    assert!(!out.contains("short-pw-999"), "{out}");
+    assert!(!out.contains("short-tk"), "{out}");
+    assert!(out.contains("content withheld"), "{out}");
+}
+
+#[test]
+fn over_8mib_json_body_redacts_and_does_not_claim_full_saved() {
+    static HUGE: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
+    let huge = HUGE.get_or_init(|| {
+        const CAP: usize = 8 * 1024 * 1024;
+        let prefix = "{\"access_token\":\"huge-secret-xyz\",\"pad\":\"";
+        let total = CAP + 128;
+        let mut raw = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {total}\r\n\r\n"
+        )
+        .into_bytes();
+        raw.extend_from_slice(prefix.as_bytes());
+        raw.resize(raw.len() + (total - prefix.len() - 2), b'x');
+        raw.extend_from_slice(b"\"}");
+        raw
+    });
+    let (base, _rx) = serve(huge);
+    let sandbox = Sandbox::new();
+    let output = sandbox.run(&["--budget", "700", "http", &format!("{base}/huge")]);
+    let out = text(&output);
+    assert_eq!(output.status.code(), Some(0), "{out}");
+    assert!(out.contains("showing the first 8 MiB"), "{out}");
+    assert!(!out.contains("full body"), "{out}");
+    assert!(out.contains("content withheld"), "{out}");
+    assert!(!out.contains("body saved:"), "{out}");
+    assert!(!out.contains("huge-secret-xyz"), "{out}");
+}
+
+#[test]
+fn partial_plain_text_is_never_labelled_as_a_full_capture() {
+    let mut raw = b"HTTP/1.1 200 OK\r\nContent-Length: 7000\r\n\r\n".to_vec();
+    raw.extend_from_slice(&[b'x'; 5000]);
+    let (base, _rx) = serve(raw);
+    let sandbox = Sandbox::new();
+    let out = text(&sandbox.run(&["--budget", "700", "http", &base]));
+    assert!(!out.contains("full body"));
+    let path = out
+        .lines()
+        .find_map(|line| line.strip_prefix("note: partial body saved: "))
+        .unwrap();
+    assert_eq!(std::fs::read_to_string(path).unwrap(), "x".repeat(5000));
 }

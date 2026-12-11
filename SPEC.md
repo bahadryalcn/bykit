@@ -474,7 +474,7 @@ to the working directory.
   like `bykit sql`: read-only, SQLite or `.csv`/`.jsonl` (table `data`); also
   accepts `schema`, and `path` in place of `database`.
 - `{"cmd":"log","paths":["logs"],"match":"ERROR"}` runs like `bykit log`; also
-  accepts one `path`.
+  accepts one `path`, and `query` (ranked keywords) in place of `match`.
 
 The whole plan is validated before execution. Invalid plans, unsupported commands
 and unknown fields exit 2. Results go to stdout in order, with one-based
@@ -502,7 +502,7 @@ skipped paths or scan limits. No matches exit 1. The command respects common\npa
 
 Finds a symbol's declarations (same parser as `symbol`) and then every other line that uses it as a whole identifier, grouped by file with 1-based lines and trimmed source; declaration lines are not repeated as references, `Owner.name` searches for `name`, and paths, `--glob` and ignore rules work as in `find`. In `.css`, `.scss`, `.sass` and `.less` files, and in every file when NAME looks like a style name (it starts with `.`, `#`, `%`, `@`, `$` or `--`), `-` is part of an identifier, so `.btn` does not match `btn-primary`. No matches exit 1; standard paging and `--json` apply.
 
-### `bykit log PATH... [--match REGEX]`
+### `bykit log PATH... [--match REGEX | --query TERMS]`
 
 Reads saved logs and returns diagnostic excerpts with physical 1-based log
 lines. Specify files or directories. Directories include regular `.log` files at
@@ -511,6 +511,21 @@ diagnostic rules as `run`. `--match` filters the diagnostic excerpts, so use
 `bykit find` to search every line. Results are paged and a scan with over 2,000
 hits reports explicitly that it stopped. The original log and the command
 that created it are unaffected by inspection.
+
+`--query TERMS` ranks every line instead of extracting diagnostics. TERMS splits into
+lowercase words of letters, digits and `_` (each once, at most 32); a word matches a line
+token that starts with it or a `_`-separated part of one that does, ignoring case. Lines are
+scored with BM25 weights, so a term on few lines (an error code, an invoice id) counts far
+more than one on many (`error`, `timeout`), and the score is multiplied by the number of
+distinct terms the line holds. The best lines are shown with one line of context on each
+side as `PATH:LINE: text`, at most 20 windows that do not overlap, best first (ties in path
+and line order), separated by `--`; the footer counts matching lines and windows. No match
+prints `no lines matched query "TERMS"` and exits 0. A query without words, or both
+`--match` and `--query`, exits 2. A first pass measures term frequency. A second pass scores
+every match and retains only the best candidates. CLI stdin uses a replay buffer that
+spills to a temporary file above 8 MiB. File inputs are read twice. Lines longer than
+32 KiB are searched in chunks and shown as an excerpt around a match. `bykit_log` and batch
+`log` requests take the same `query` field.
 
 ### `bykit deps FILE [ROOT]`
 
@@ -731,7 +746,7 @@ printed and `--json` reports `"page": 1`:
 
 | Agent | Project file | Registration |
 |---|---|---|
-| Claude Code | `.claude/settings.local.json` | `hooks.PreToolUse` matcher `Bash`, `bykit hook claude` |
+| Claude Code | `.claude/settings.local.json` | `hooks.PreToolUse` matcher `Bash\|PowerShell\|Grep`, `bykit hook claude`. Strict mode redirects supported `Grep` file-list searches to `bykit_batch`. Filename globs stay native. Setup upgrades earlier matchers in place. |
 | Codex | `.codex/hooks.json` | `hooks.PreToolUse` matcher `Bash`, `bykit hook codex` |
 | Gemini CLI | `.gemini/settings.json` | `hooks.BeforeTool` matcher `run_shell_command`, `bykit hook gemini` |
 | OpenCode | `.opencode/plugins/bykit.js` | plugin on `tool.execute.before` that calls `bykit hook opencode` |
@@ -752,11 +767,19 @@ The hook rewrites literal `npm test`, `cat FILE`, `grep [-F] WORD FILE`,
 `head -n N FILE` and `sed -n 'A,Bp' FILE` into compact Bykit commands. On Windows,
 Codex and Antigravity also recognize literal `Get-Content FILE -TotalCount N` (including
 `-Path` and `-LiteralPath` forms). File reads use bounded text checks before rewriting.
-Longer Claude test timeouts are carried into `bykit run`. Compound shell expressions,
-pipelines and unrecognized arguments stay as written.
+A plain `curl [-s] [-S] URL` GET (including `-sS`, `--silent`, or `--show-error`)
+with exactly one literal URL that
+`bykit http` accepts (`http://` to a loopback host) becomes `bykit http URL`; any other
+flag, `https://`, a remote host, an expansion in the URL, a pipe, redirection or `;` chain
+stays as written. In particular, curl handles redirects and HTTP failure exit codes itself
+when `-L`, `--location`, `-f`, or `--fail` is present.
+Longer Claude test timeouts are carried into `bykit run`. Semicolon chains, loops,
+heredocs, multiple `&&` operators and unsupported pipelines stay as written.
+Claude can assign different prefixes to MCP tools installed directly and through
+plugins. Search for the short tool name (for example, `bykit_batch`) with ToolSearch.
 The host applies its permission rules to the rewritten command. Plan-mode and
-outside-sandbox calls keep their original input. The hook protocol prints JSON only
-when it rewrites a command: `hookSpecificOutput.updatedInput` for PreToolUse hosts,
+outside-sandbox calls keep their original input. Strict redirects return a denial
+with a suggested tool. Rewrites use `hookSpecificOutput.updatedInput` for PreToolUse hosts,
 `hookSpecificOutput.tool_input` for Gemini CLI BeforeTool, and `{"command": ...}` for the
 OpenCode plugin.
 `bykit hook <agent>` is that handler: the host starts it with the event on stdin (a pipe or a
@@ -810,20 +833,28 @@ checked against `BYKIT_READ_ONLY` and `protected_paths` before any write occurs.
 pre-existing files (when not `--dry-run`), originals are backed up to a timestamped folder under
 Bykit's local state directory (`%LOCALAPPDATA%/bykit/backups/` or `~/.local/state/bykit/backups/`)
 and reported with a `backup:` line. `--dry-run` prints planned operations without writing or creating
-backups. `bykit doctor` reports project MCP configuration status under `mcp`.
+backups. `bykit doctor` reports project MCP and hook health per agent. It tests the
+local MCP handshake only when the configured executable resolves to the running
+Bykit binary. Other executables remain unverified. This does not test the host's
+own connection. `bykit mcp --batch-only` lists and accepts only `bykit_batch`.
 
 ### `bykit stats [--since 7d] [--json] [--ui [--port PORT] [--no-open] [--for SECONDS]]`
 Reads the stats log (`%LOCALAPPDATA%/bykit/stats.jsonl` / `~/.local/state/bykit/`):
 per command count, total output chars, truncated chars saved, failures
 (`find: 3 calls, 2140 output chars, 0 truncated chars saved, 1 failure`).
 Each log line: `{ts, cmd, cwdHash, exit, outChars, truncatedChars, ms, page, reason?, timeoutPhase?, v?,
-rawBytes?, summaryKind?}` — `page` is the requested page number, `"all"`, or null for
+rawBytes?, summaryKind?, agent?, hookOutcome?, outBytes?}` — `page` is the requested page number, `"all"`, or null for
 commands that never page (`run`, `check`,
 `serve`, `wait`, `ask`, `mv` without `--refs`); `v` is the bykit version that wrote the line (absent before 0.2.6; such lines
 still count). `reason` is present on nonzero exits and contains a short category. A complete
 `find` with no matches records `no_matches` (exit 1). An incomplete scan for `find` (exit 1)
 or `json --unused-in` records `partial`. Other errors are classified before any config warning
 is put above them. No file contents, paths, or arguments are logged.
+Hook outcomes count rewrites, redirects, commands already using Bykit and
+pass-through categories. A pass-through may be intentional. Agent names come
+from the hook protocol, a recognized `BYKIT_AGENT` value or a single recognized
+host environment marker. Unattributed measurements use `unknown`. For measured
+runs, saved bytes equal raw output bytes minus printed bytes and may be negative.
 Browser timeouts in `page` and `shot` can include a fixed `timeoutPhase`
 (for example, `browser_connect`, `navigation`, `load`, `selector`, or `capture`).
 The summary counts phases separately under `timeout phases` (JSON: `timeoutPhases`).
@@ -1467,7 +1498,8 @@ use separate temporary stdout/stderr files so warnings never become status recor
 Logs are kept by default. To prune eligible logs older than N days at the start
 of a run or check, set `BYKIT_RUN_LOG_MAX_AGE_DAYS=N` to a positive integer.
 Pruning checks the modification time and only considers regular files named
-`run-kept-<six alphanumerics>.log` directly in the log directory. Files with open
+`run-kept-<six alphanumerics>.log`, or `http-kept-<six alphanumerics>` with `.log` or
+`.json` (bodies kept by `bykit http`), directly in the log directory. Files with open
 inherited redirects, links, legacy log names and files that cannot be checked
 safely are skipped. On Unix, pruning also checks the resolved ancestor chain,
 including for XDG state paths. The log directory and its parent must be owned
@@ -2565,7 +2597,9 @@ kills each listener's tree (Windows: descendants from ToolHelp snapshots are hel
 process handles and terminated children first. A process counts as a child only if it
 was created at or after its parent and before the snapshot. When a process cannot be
 opened for termination, bykit tries to open it to verify its creation time and wait
-for its exit. The processes in each snapshot get up to 2 s to end. The search repeats
+for its exit. The processes in each snapshot get up to 10 s to end once terminated
+(termination finishes only when every thread has left the kernel, which can be slow on a
+busy machine), or 2 s when they could not be terminated. The search repeats
 until it finds nothing new, up to 10 snapshots, because a process can start children
 until it exits. If the process list cannot be read, the root does not end, or the search
 limit is reached, `taskkill /T /F` runs only with an open root handle. If the handle
@@ -2724,9 +2758,20 @@ response headers in their order (`content-type`, `location`, `content-encoding`,
 printed as is; anything else is `[binary body: N bytes, TYPE]`. HEAD, 1xx, 204 and 304 have
 no body; interim 1xx answers are skipped. The body is framed by `Transfer-Encoding: chunked`,
 else `Content-Length`, else connection close. A body that ends early, is still arriving at
-the deadline, or exceeds 8 MiB is shown as far as it came, with a note. Output is paged like
+the deadline, or exceeds 8 MiB is marked partial. Malformed JSON is withheld from both
+output and storage. For a stream of JSON objects or arrays, only complete redacted records
+before the first parsing error are retained. Output is paged like
 other commands (footer summary `HTTP CODE`); `--page N` sends the request again, so it is
 refused (exit 2) for methods other than GET, HEAD and OPTIONS.
+
+A text body longer than 4 KiB as shown (pretty-printed and redacted) is also saved to
+bykit's log folder as `http-kept-XXXXXX.json` (JSON) or `http-kept-XXXXXX.log` (other text),
+so it can be read with `bykit read`, `bykit json` or `bykit log --query` without sending the
+request again. The path is printed as `note: full body saved: PATH` above the body and in
+the footer summary (`HTTP 200 · full body: PATH`). Incomplete captures use `partial body saved` and
+`partial body` instead. Saving fails open: if the folder is not
+writable, the answer is printed without the note. These files are pruned with run logs
+(`BYKIT_RUN_LOG_MAX_AGE_DAYS`).
 
 Redaction: `Authorization` and `Proxy-Authorization` keep only the scheme
 (`Bearer [redacted]`); `Cookie` and `Set-Cookie` keep cookie names and attributes; headers

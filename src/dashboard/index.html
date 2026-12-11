@@ -97,6 +97,30 @@
         </div>
       </section>
 
+      <section class="card panel hidden" id="agents-panel">
+        <div class="panel-head">
+          <div>
+            <h2>Agent activity</h2>
+            <p class="muted">Net savings compare raw logs and printed bytes for measured run/check calls. Pass-throughs may be intentional.</p>
+          </div>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead><tr>
+              <th>Agent</th>
+              <th class="num">Measured calls</th>
+              <th class="num">Log bytes</th>
+              <th class="num">Printed bytes</th>
+              <th class="num">Net bytes saved</th>
+              <th class="num">Rewrites</th>
+              <th class="num">Redirects</th>
+              <th>Pass-throughs</th>
+            </tr></thead>
+            <tbody id="agents-body"></tbody>
+          </table>
+        </div>
+      </section>
+
       <div class="two-col">
         <section class="card panel">
           <div class="panel-head">

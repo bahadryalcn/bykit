@@ -1,0 +1,18 @@
+{
+  "name": "bykit",
+  "owner": {
+    "name": "bahadryalcn",
+    "url": "https://github.com/bahadryalcn"
+  },
+  "metadata": {
+    "description": "Official Bykit plugin marketplace for Claude Code."
+  },
+  "plugins": [
+    {
+      "name": "bykit",
+      "description": "Single-binary Rust CLI & read-only MCP server for coding agents (bykit_batch, bykit_sql, bykit_json, bykit_diff, bykit_log, bykit_symbol, bykit_find, bykit_read) plus PreToolUse hooks.",
+      "version": "0.4.20",
+      "source": "./"
+    }
+  ]
+}

@@ -378,6 +378,121 @@ fn print_emits_clean_snippet_without_touching_disk() {
 }
 
 #[test]
+fn doctor_checks_local_mcp_and_ignores_untrusted_commands() {
+    let project = Project::new();
+    let binary = env!("CARGO_BIN_EXE_bykit");
+    project.write(
+        ".mcp.json",
+        &json!({"mcpServers":{"bykit":{
+            "command":binary, "args":["mcp","--batch-only","--cwd","."]
+        }}})
+        .to_string(),
+    );
+    project.write(
+        ".codex/config.toml",
+        "[mcp_servers.bykit]\ncommand = 'bykit'\nargs = ['mcp']\nenabled = false\n",
+    );
+    project.write(
+        "opencode.json",
+        r#"{"mcp":{"bykit":{"type":"local","command":["./not-here","mcp"]}}}"#,
+    );
+    project.write(
+        ".gemini/settings.json",
+        r#"{"mcpServers":{"bykit":{"command":"bykit","args":["run","secret-value"]}}}"#,
+    );
+    project.write(
+        ".cursor/mcp.json",
+        r#"{"mcpServers":{"bykit":{"command":"bykit","args":["mcp","--cwd","not-a-dir"]}}}"#,
+    );
+    project.write(".grok/config.toml", "[broken");
+    let other = if cfg!(windows) {
+        "./other.cmd"
+    } else {
+        "./other"
+    };
+    project.write(
+        other,
+        if cfg!(windows) {
+            "@echo bad>invoked"
+        } else {
+            "#!/bin/sh\ntouch invoked\n"
+        },
+    );
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(
+            project.path().join(other),
+            fs::Permissions::from_mode(0o755),
+        )
+        .unwrap();
+    }
+    project.write(
+        ".agents/mcp_config.json",
+        &json!({"mcpServers":{"bykit":{
+            "command":other, "args":["mcp"]
+        }}})
+        .to_string(),
+    );
+    let out = project.bykit().args(["doctor", "--json"]).output().unwrap();
+    assert!(out.status.success());
+    assert!(!project.exists("invoked"));
+    assert!(!String::from_utf8_lossy(&out.stdout).contains("secret-value"));
+    let report: Value = serde_json::from_slice(&out.stdout).unwrap();
+    for (agent, expected) in [
+        ("claude", "local_handshake_ok"),
+        ("codex", "disabled"),
+        ("opencode", "binary_missing"),
+        ("gemini", "invalid_args"),
+        ("cursor", "invalid_cwd"),
+        ("grok", "invalid_config"),
+        ("antigravity", "unverified"),
+    ] {
+        assert_eq!(
+            report["mcp"][agent]["health"], expected,
+            "{agent}: {report}"
+        );
+    }
+}
+
+#[test]
+fn doctor_reports_shared_disabled_duplicate_and_stale_hooks() {
+    let project = Project::new();
+    project.write(".claude/settings.local.json", r#"{"hooks":{"PreToolUse":[
+        {"matcher":"Bash|PowerShell|Grep","hooks":[{"type":"command","command":"something else"},{"type":"command","command":"bykit hook claude","timeout":10}]}
+    ]}}"#);
+    project.write(".codex/hooks.json", r#"{"hooks":{"PreToolUse":[
+        {"matcher":"Bash","hooks":[{"type":"command","command":"bykit hook codex"},{"type":"command","command":"bykit hook codex"}]}
+    ]}}"#);
+    project.write(
+        ".grok/settings.json",
+        r#"{"hooks":{"PreToolUse":[
+        {"matcher":"Other","hooks":[{"type":"command","command":"bykit hook grok"}]}
+    ]}}"#,
+    );
+    let out = project
+        .bykit()
+        .env("BYKIT_DISABLE_HOOK", "1")
+        .args(["doctor", "--json"])
+        .output()
+        .unwrap();
+    let report: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(report["hooks"]["claude"]["installed"], true);
+    assert_eq!(report["hooks"]["claude"]["health"], "disabled");
+    assert_eq!(report["hooks"]["codex"]["health"], "duplicate");
+    assert_eq!(report["hooks"]["grok"]["health"], "outdated");
+    assert_eq!(report["hooks"]["gemini"]["health"], "missing");
+    let out = project
+        .bykit()
+        .env_remove("BYKIT_DISABLE_HOOK")
+        .env("PATH", "")
+        .arg("doctor")
+        .output()
+        .unwrap();
+    assert!(String::from_utf8_lossy(&out.stdout).contains("project claude hook: binary_missing"));
+}
+
+#[test]
 fn auto_detection_and_doctor_mcp_status() {
     let project = Project::new();
     // No markers -> exit 2 listing valid --agent choices.
@@ -590,6 +705,14 @@ fn global_auto_detects_installed_agents_outside_git_repo() {
     assert_eq!(
         env.json_home(".claude/settings.json")["hooks"]["PreToolUse"][0]["hooks"][0]["command"],
         "bykit hook claude"
+    );
+    assert_eq!(
+        env.json_home(".claude/settings.json")["hooks"]["PreToolUse"][0]["matcher"],
+        "Bash|PowerShell|Grep"
+    );
+    assert_eq!(
+        env.json_home(".antigravity/hooks.json")["hooks"]["PreToolUse"][0]["matcher"],
+        "Bash"
     );
     assert_eq!(
         env.json_home(".cursor/mcp.json")["mcpServers"]["bykit"],
@@ -1202,10 +1325,10 @@ fn global_instructions_install_upgrade_preserve_foreign_and_uninstall() {
     assert!(claude_md.contains("<!-- bykit:start -->"), "{claude_md}");
     assert!(claude_md.contains("bykit_batch"), "{claude_md}");
     assert!(
-        claude_md.contains("`\"select:mcp__bykit__bykit_batch\"`"),
+        claude_md.contains("search for `bykit_batch`"),
         "{claude_md}"
     );
-    assert!(!claude_md.contains("bykit_batch,mcp__"), "{claude_md}");
+    assert!(!claude_md.contains("mcp__"), "{claude_md}");
     for domain in [
         "`read`", "`find`", "`symbol`", "`json`", "`sql`", "`log`", "`diff`",
     ] {
@@ -1509,4 +1632,136 @@ fn project_setup_supports_grok_antigravity_cursor_hermes_pi_omp() {
             .count(),
         1
     );
+}
+
+const CLAUDE_MATCHER: &str = "Bash|PowerShell|Grep";
+
+#[test]
+fn global_claude_hook_upgrades_legacy_matchers_without_duplicates_and_uninstalls() {
+    let user = json!({"matcher": "Read", "hooks": [{"type": "command", "command": "user-hook"}]});
+    for legacy in ["Bash", "Bash|PowerShell", "Bash|PowerShell|Grep|Glob"] {
+        // A group that holds only Bykit's hook takes the new matcher in place.
+        let env = GlobalEnv::new();
+        env.write_home(".claude.json", "{}");
+        env.write_home(
+            ".claude/settings.json",
+            &serde_json::to_string_pretty(&json!({
+                "theme": "dark",
+                "hooks": {"PreToolUse": [
+                    user,
+                    {"matcher": legacy, "hooks": [{"type": "command", "command": "bykit hook claude"}]}
+                ]}
+            }))
+            .unwrap(),
+        );
+        env.setup(&["--global", "--agent", "claude"]);
+        let settings = env.json_home(".claude/settings.json");
+        assert_eq!(settings["theme"], "dark");
+        assert_eq!(
+            settings["hooks"]["PreToolUse"],
+            json!([
+                user,
+                {"matcher": CLAUDE_MATCHER, "hooks": [{"type": "command", "command": "bykit hook claude"}]}
+            ]),
+            "{legacy}"
+        );
+        let before = env.read_home(".claude/settings.json");
+        let again = env.setup(&["--global", "--agent", "claude"]);
+        assert!(again.contains("Already configured; no changes"), "{again}");
+        assert_eq!(env.read_home(".claude/settings.json"), before);
+
+        env.setup(&["--global", "--uninstall", "--agent", "claude"]);
+        assert_eq!(
+            env.json_home(".claude/settings.json"),
+            json!({"theme": "dark", "hooks": {"PreToolUse": [user]}}),
+            "{legacy}"
+        );
+
+        // A legacy entry that was never upgraded still uninstalls cleanly.
+        let env = GlobalEnv::new();
+        env.write_home(
+            ".claude/settings.json",
+            &serde_json::to_string_pretty(&json!({"hooks": {"PreToolUse": [
+                user,
+                {"matcher": legacy, "hooks": [{"type": "command", "command": "bykit hook claude"}]}
+            ]}}))
+            .unwrap(),
+        );
+        env.setup(&["--global", "--uninstall", "--agent", "claude"]);
+        assert_eq!(
+            env.json_home(".claude/settings.json"),
+            json!({"hooks": {"PreToolUse": [user]}}),
+            "{legacy}"
+        );
+    }
+
+    // A shared legacy group keeps its sibling under the old matcher; Bykit moves to a new group.
+    // A second stale legacy copy is dropped so only one Bykit entry remains.
+    let env = GlobalEnv::new();
+    env.write_home(".claude.json", "{}");
+    env.write_home(
+        ".claude/settings.json",
+        &serde_json::to_string_pretty(&json!({"hooks": {"PreToolUse": [
+            {"matcher": "Bash", "hooks": [
+                {"type": "command", "command": "user-guard"},
+                {"type": "command", "command": "bykit hook claude"}
+            ]},
+            {"matcher": "Bash|PowerShell", "hooks": [{"type": "command", "command": "bykit hook claude"}]},
+            {"matcher": "Bash|PowerShell|Grep|Glob", "hooks": [{"type": "command", "command": "bykit hook claude"}]},
+            {"matcher": CLAUDE_MATCHER, "hooks": [{"type": "command", "command": "bykit hook claude"}]},
+            {"matcher": CLAUDE_MATCHER, "hooks": [{"type": "command", "command": "bykit hook claude"}]}
+        ]}}))
+        .unwrap(),
+    );
+    env.setup(&["--global", "--agent", "claude"]);
+    let list = env.json_home(".claude/settings.json")["hooks"]["PreToolUse"].clone();
+    assert_eq!(
+        list,
+        json!([
+            {"matcher": "Bash", "hooks": [{"type": "command", "command": "user-guard"}]},
+            {"matcher": CLAUDE_MATCHER, "hooks": [{"type": "command", "command": "bykit hook claude"}]}
+        ])
+    );
+    env.setup(&["--global", "--uninstall", "--agent", "claude"]);
+    assert_eq!(
+        env.json_home(".claude/settings.json"),
+        json!({"hooks": {"PreToolUse": [
+            {"matcher": "Bash", "hooks": [{"type": "command", "command": "user-guard"}]}
+        ]}})
+    );
+}
+
+#[test]
+fn project_claude_hook_upgrades_legacy_matchers_without_duplicates_and_uninstalls() {
+    const PATH: &str = ".claude/settings.local.json";
+    let user = json!({"matcher": "Read", "hooks": [{"type": "command", "command": "user-hook"}]});
+    for legacy in ["Bash", "Bash|PowerShell", "Bash|PowerShell|Grep|Glob"] {
+        let project = Project::new();
+        project.write(
+            PATH,
+            &serde_json::to_string_pretty(&json!({"hooks": {"PreToolUse": [
+                user,
+                {"matcher": legacy, "hooks": [{"type": "command", "command": "bykit hook claude"}]}
+            ]}}))
+            .unwrap(),
+        );
+        project.setup(&["--agent", "claude"]);
+        assert_eq!(
+            project.json(PATH)["hooks"]["PreToolUse"],
+            json!([
+                user,
+                {"matcher": CLAUDE_MATCHER, "hooks": [{"type": "command", "command": "bykit hook claude"}]}
+            ]),
+            "{legacy}"
+        );
+        let again = project.setup(&["--agent", "claude"]);
+        assert!(again.contains("Already configured; no changes"), "{again}");
+
+        project.setup(&["--uninstall", "--agent", "claude"]);
+        assert_eq!(
+            project.json(PATH),
+            json!({"hooks": {"PreToolUse": [user]}}),
+            "{legacy}"
+        );
+    }
 }

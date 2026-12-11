@@ -2249,3 +2249,79 @@ fn find_lookaround_errors_name_the_rewrite_and_fixed_finds_the_text() {
         .clone();
     assert!(String::from_utf8_lossy(&found).contains("foo(?=bar)"));
 }
+
+#[test]
+fn log_query_searches_across_chunks_and_preserves_line_numbers() {
+    let s = Sandbox::new();
+    let sample = format!(
+        "before\n{} rareinvoice {} billed_failed\nafter\n",
+        "x".repeat(32764),
+        "x".repeat(40000)
+    );
+    for term in ["rareinvoice", "failed"] {
+        let out = s
+            .cmd()
+            .args(["log", "-", "--query", term])
+            .write_stdin(sample.clone())
+            .assert()
+            .success()
+            .get_output()
+            .stdout
+            .clone();
+        let text = String::from_utf8(out).unwrap();
+        assert!(
+            text.starts_with("stdin:1: before\nstdin:2: ")
+                && text.contains(term)
+                && text.contains("stdin:3: after"),
+            "{text}"
+        );
+    }
+}
+
+#[test]
+fn log_query_ranks_rare_terms_with_context_and_conflicts_with_match() {
+    let s = Sandbox::new();
+    let sample = "boot ok\nerror timeout on db\nidle\nidle\nE4417 payment declined\nshutdown\n";
+    let out = s
+        .cmd()
+        .args(["log", "-", "--query", "error E4417"])
+        .write_stdin(sample)
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    let out = String::from_utf8(out).unwrap();
+    assert!(
+        out.starts_with("stdin:4: idle\nstdin:5: E4417 payment declined\nstdin:6: shutdown\n--\n"),
+        "{out}"
+    );
+    assert!(
+        out.contains("--\nstdin:1: boot ok\nstdin:2: error timeout on db\nstdin:3: idle"),
+        "{out}"
+    );
+
+    s.write("app.log", "alpha\nbeta\n");
+    let none = s
+        .cmd()
+        .args(["log", "app.log", "--query", "gamma"])
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    assert!(
+        String::from_utf8_lossy(&none).contains("no lines matched query \"gamma\""),
+        "{}",
+        String::from_utf8_lossy(&none)
+    );
+
+    s.cmd()
+        .args(["log", "app.log", "--query", "a", "--match", "b"])
+        .assert()
+        .code(2);
+    s.cmd()
+        .args(["log", "app.log", "--query", "!!"])
+        .assert()
+        .code(2);
+}

@@ -223,7 +223,7 @@ impl Invocation {
             Command::Batch { file } | Command::Ask { file, .. } => {
                 file.iter().map(PathBuf::as_path).collect()
             }
-            Command::Mcp { cwd } => cwd.iter().map(PathBuf::as_path).collect(),
+            Command::Mcp { cwd, .. } => cwd.iter().map(PathBuf::as_path).collect(),
             Command::Page(args) => args.evidence.iter().map(PathBuf::as_path).collect(),
             Command::Shot(args) => args
                 .image
@@ -441,14 +441,14 @@ impl Invocation {
                 },
                 "hooks": hooks
                     .iter()
-                    .map(|(agent, path, state)| {
-                        ((*agent).to_owned(), serde_json::json!({ "path": path, "installed": state }))
+                    .map(|check| {
+                        (check.agent.to_owned(), serde_json::json!({ "path": check.path, "installed": check.present, "health": check.health }))
                     })
                     .collect::<serde_json::Map<_, _>>(),
                 "mcp": mcp
                     .iter()
-                    .map(|(agent, path, state)| {
-                        ((*agent).to_owned(), serde_json::json!({ "path": path, "configured": state }))
+                    .map(|check| {
+                        (check.agent.to_owned(), serde_json::json!({ "path": check.path, "configured": check.present, "health": check.health }))
                     })
                     .collect::<serde_json::Map<_, _>>(),
             });
@@ -486,6 +486,14 @@ mcp: {}",
                 hook_label(&hooks),
                 mcp_line,
             );
+            for (kind, checks) in [("hook", hooks), ("mcp", mcp)] {
+                for check in checks.iter().filter(|c| c.health != "missing") {
+                    text.push_str(&format!(
+                        "\nproject {} {kind}: {} ({})",
+                        check.agent, check.health, check.path
+                    ));
+                }
+            }
             if let Some(warn) = binaries_warn {
                 text.push('\n');
                 text.push_str(&warn);
@@ -496,12 +504,12 @@ mcp: {}",
     }
 }
 
-fn hook_label(hooks: &[(&str, &str, Option<bool>)]) -> String {
+fn hook_label(hooks: &[crate::setup::AgentStatus]) -> String {
     let installed: Vec<_> = hooks
         .iter()
-        .filter_map(|(agent, _, state)| match state {
-            Some(true) => Some((*agent).to_owned()),
-            None => Some(format!("{agent} (unreadable)")),
+        .filter_map(|check| match check.present {
+            Some(true) => Some(check.agent.to_owned()),
+            None => Some(format!("{} (unreadable)", check.agent)),
             Some(false) => None,
         })
         .collect();

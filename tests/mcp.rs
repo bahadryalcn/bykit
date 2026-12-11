@@ -8,6 +8,46 @@ use std::{
 };
 
 #[test]
+fn batch_only_lists_and_accepts_only_batch() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("example.txt"), "batch-only sample").unwrap();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_bykit"))
+        .args(["mcp", "--batch-only", "--cwd"])
+        .arg(dir.path())
+        .env("BYKIT_STATS", "off")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    for (id, (method, params)) in [
+        ("initialize", json!({})),
+        ("tools/list", json!({})),
+        ("tools/call", json!({"name":"bykit_read","arguments":{"path":"example.txt"}})),
+        ("tools/call", json!({"name":"bykit_batch","arguments":{"requests":[{"cmd":"read","path":"example.txt"}]}})),
+    ].into_iter().enumerate() {
+        writeln!(stdin,"{}",json!({"jsonrpc":"2.0","id":id,"method":method,"params":params})).unwrap();
+    }
+    drop(stdin);
+    let output = child.wait_with_output().unwrap();
+    assert!(output.status.success());
+    let replies: Vec<Value> = serde_json::Deserializer::from_slice(&output.stdout)
+        .into_iter()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    let instructions = replies[0]["result"]["instructions"].as_str().unwrap();
+    assert!(instructions.contains("bykit_batch") && !instructions.contains("bykit_read"));
+    let tools = replies[1]["result"]["tools"].as_array().unwrap();
+    assert_eq!(tools.len(), 1);
+    assert_eq!(tools[0]["name"], "bykit_batch");
+    assert_eq!(replies[2]["error"]["code"], -32602);
+    assert!(replies[3]["result"]["content"][0]["text"]
+        .as_str()
+        .unwrap()
+        .contains("batch-only sample"));
+}
+
+#[test]
 fn serves_tools_over_stdio() {
     let dir = tempfile::tempdir().unwrap();
     fs::write(dir.path().join("sample.rs"), "fn sample() {}\n").unwrap();
@@ -115,6 +155,7 @@ fn serves_tools_over_stdio() {
     assert_eq!(responses.len(), calls.len() + 1);
     assert_eq!(responses[0]["id"], 2);
     let tools = responses[0]["result"]["tools"].as_array().unwrap();
+    assert_eq!(tools.len(), 8);
     assert_eq!(tools.len(), calls.len());
     for (index, (name, args, expected)) in calls.iter().enumerate() {
         let tool = tools.iter().find(|tool| tool["name"] == *name).unwrap();
@@ -421,7 +462,7 @@ fn initialize_includes_short_instructions_highlighting_batch() {
             .expect("initialize result should include instructions");
         assert!(!instructions.is_empty());
         assert!(
-            instructions.chars().count() <= 340,
+            instructions.chars().count() <= 280,
             "instructions too long ({} chars): {instructions}",
             instructions.chars().count()
         );
@@ -673,5 +714,62 @@ fn diff_runs_in_a_cwd_from_the_tool_and_from_batch() {
         previous = at;
     }
     assert!(!text.contains("+beta"), "{text}");
+    server.stop();
+}
+
+#[test]
+fn log_query_ranks_lines_in_bykit_log_and_batch() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let mut log = String::new();
+    for n in 0..30 {
+        log.push_str(&format!("INFO request {n} timeout error retry\n"));
+    }
+    log.push_str("WARN charge failed for invoice INV-90210\n");
+    log.push_str("INFO after\n");
+    fs::write(root.join("app.log"), log).unwrap();
+    let mut server = Server::start(root, &[]);
+
+    let text = server.text(
+        "bykit_log",
+        json!({"paths":["app.log"],"query":"timeout INV-90210"}),
+    );
+    assert!(
+        text.starts_with(
+            "app.log:30: INFO request 29 timeout error retry\n\
+             app.log:31: WARN charge failed for invoice INV-90210\n\
+             app.log:32: INFO after\n--\n"
+        ),
+        "{text}"
+    );
+
+    let text = server.text(
+        "bykit_log",
+        json!({"paths":["app.log"],"query":"nothing_like_this"}),
+    );
+    assert_eq!(text, "no lines matched query \"nothing_like_this\"");
+
+    let result = server.call(
+        "bykit_log",
+        json!({"paths":["app.log"],"query":"x","match":"y"}),
+    );
+    assert_eq!(result["isError"], true, "{result}");
+    assert!(result["content"][0]["text"]
+        .as_str()
+        .unwrap()
+        .contains("mutually exclusive"));
+
+    let result = server.call("bykit_log", json!({"paths":["app.log"],"query":" -- "}));
+    assert_eq!(result["isError"], true, "{result}");
+
+    let text = server.text(
+        "bykit_batch",
+        json!({"requests":[{"cmd":"log","path":"app.log","query":"invoice 90210"}]}),
+    );
+    assert!(
+        text.contains("=== [1] log app.log ===\napp.log:30: "),
+        "{text}"
+    );
+    assert!(text.contains("app.log:31: WARN charge failed"), "{text}");
     server.stop();
 }

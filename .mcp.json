@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "bykit": {
+      "command": "bykit",
+      "args": ["mcp"]
+    }
+  }
+}

@@ -185,7 +185,7 @@ fn mcp_persistent_cache_and_max_32_batch_stay_consistent() {
     }));
     let instructions = init["result"]["instructions"].as_str().unwrap();
     assert!(instructions.contains("bykit_batch"));
-    assert!(instructions.chars().count() <= 340);
+    assert!(instructions.chars().count() <= 280);
 
     // 2. Full 32-request parallel batch (MAX_BATCH) succeeds in request order.
     let mut requests: Vec<Value> = (0..30)

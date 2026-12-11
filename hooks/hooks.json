@@ -1,0 +1,16 @@
+{
+  "description": "Rewrite supported Bash and PowerShell commands to bykit and redirect supported Grep searches to bykit_batch.",
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Bash|PowerShell|Grep",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bykit hook claude"
+          }
+        ]
+      }
+    ]
+  }
+}

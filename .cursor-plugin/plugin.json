@@ -1,0 +1,14 @@
+{
+  "name": "bykit",
+  "description": "Search code, inspect diffs and query structured data with a read-only MCP server and the Bykit skill. Requires bykit on PATH.",
+  "version": "0.4.20",
+  "author": {
+    "name": "bahadryalcn"
+  },
+  "homepage": "https://bykit.bycoda.codes/",
+  "repository": "https://github.com/bahadryalcn/bykit",
+  "license": "MIT",
+  "logo": "site/assets/bykit-icon-512.png",
+  "mcpServers": ".mcp.json",
+  "hooks": ".cursor-plugin/hooks.json"
+}

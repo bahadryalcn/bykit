@@ -139,6 +139,7 @@ fn run_records_raw_bytes_and_kind_on_every_exit() {
         let logged = s.stats_log();
         let row: Value = serde_json::from_str(&logged).unwrap();
         assert_eq!(row["rawBytes"], json!(bytes.len()));
+        assert_eq!(row["outBytes"], json!(shown.len()));
         assert_eq!(row["outChars"], json!(shown.chars().count()));
         assert_eq!(row["summaryKind"], kind, "{mode}: {shown}");
         assert_eq!(row["reason"], reason);
@@ -150,6 +151,75 @@ fn run_records_raw_bytes_and_kind_on_every_exit() {
             assert!(bytes.len() > text.chars().count());
         }
     }
+}
+
+#[test]
+fn agent_savings_use_measured_bytes_and_an_allowlist() {
+    let s = Sandbox::new();
+    for agent in ["codex", "private-agent-name"] {
+        s.cmd()
+            .env("BYKIT_AGENT", agent)
+            .env(CHILD_MODE, "plain")
+            .args(["run", "--"])
+            .arg(std::env::current_exe().unwrap())
+            .args(FIXTURE_ARGS)
+            .assert()
+            .success();
+    }
+    let log = s.stats_log();
+    assert!(!log.contains("private-agent-name"));
+    let output = s.cmd().args(["stats", "--json"]).assert().success();
+    let envelope: Value = serde_json::from_slice(&output.get_output().stdout).unwrap();
+    let totals: Value = serde_json::from_str(envelope["output"].as_str().unwrap()).unwrap();
+    for (name, line) in ["codex", "unknown"].into_iter().zip(log.lines()) {
+        let entry: Value = serde_json::from_str(line).unwrap();
+        let expected = entry["rawBytes"].as_i64().unwrap() - entry["outBytes"].as_i64().unwrap();
+        assert_eq!(totals["run"]["agents"][name]["savedBytes"], expected);
+        assert_eq!(totals["run"]["agents"][name]["measured"], 1);
+    }
+}
+
+#[test]
+fn hook_outcomes_hide_commands_and_respect_opt_out() {
+    let s = Sandbox::new();
+    let event = |command: &str| {
+        json!({"cwd":s.0.path(),"hook_event_name":"PreToolUse",
+        "tool_name":"Bash", "tool_input":{"command":command}})
+        .to_string()
+    };
+    let invoke = |command: &str, stats: &str| {
+        s.cmd()
+            .env("BYKIT_STATS", stats)
+            .env("BYKIT_HOOK_STRICT", "1")
+            .env_remove("BYKIT_DISABLE_HOOK")
+            .args(["hook", "claude"])
+            .write_stdin(event(command))
+            .assert()
+            .success();
+    };
+    invoke("cargo test", "0");
+    assert!(!s.log_path().exists());
+    fs::write(
+        s.0.path().join("bykit.json"),
+        r#"{"stats":{"enabled":false}}"#,
+    )
+    .unwrap();
+    invoke("cargo test", "1");
+    assert!(!s.log_path().exists());
+    fs::write(s.0.path().join("bykit.json"), "{}").unwrap();
+    invoke("cargo test", "1");
+    invoke("cat private-arg; echo something", "1");
+    invoke("sqlite3 private-arg.db \".tables\"", "1");
+    let log = s.stats_log();
+    assert!(!log.contains("private-arg"));
+    assert!(!log.contains("cargo test"));
+    let output = s.cmd().args(["stats", "--json"]).assert().success();
+    let envelope: Value = serde_json::from_slice(&output.get_output().stdout).unwrap();
+    let totals: Value = serde_json::from_str(envelope["output"].as_str().unwrap()).unwrap();
+    assert_eq!(
+        totals["hook"]["agents"]["claude"]["outcomes"],
+        json!({"rewrite":1,"pass_read":1,"redirect":1})
+    );
 }
 
 #[test]

@@ -99,19 +99,51 @@ jobs:
     if: github.ref_type == 'tag'
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
-          path: assets
+          path: release-assets
           merge-multiple: true
+      - name: Bundle the native MCP server for all platforms
+        run: python3 .github/scripts/build-mcpb.py release-assets "$GITHUB_REF_NAME"
       - name: Generate checksums and publish
-        working-directory: assets
+        working-directory: release-assets
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           TAG: ${{ github.ref_name }}
         run: |
-          sha256sum bykit-* > SHA256SUMS
-          gh release create "$TAG" --verify-tag --generate-notes bykit-* SHA256SUMS
+          sha256sum bykit-* server.json > SHA256SUMS
+          gh release create "$TAG" --verify-tag --generate-notes bykit-* server.json SHA256SUMS
+
+  registry:
+    needs: publish
+    if: github.ref_type == 'tag' && github.repository == 'bahadryalcn/bykit'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Verify the released MCPB and publish its metadata
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          gh release download "$TAG" -p server.json -p "bykit-$TAG.mcpb" -p SHA256SUMS
+          sha256sum --check --ignore-missing SHA256SUMS
+          jq -e --arg tag "$TAG" --arg repo "$GH_REPO" --arg hash "$(sha256sum "bykit-$TAG.mcpb" | cut -d' ' -f1)" '
+            .version == ($tag | ltrimstr("v")) and
+            .packages[0].fileSha256 == $hash and
+            .packages[0].identifier == ("https://github.com/" + $repo + "/releases/download/" + $tag + "/bykit-" + $tag + ".mcpb")
+          ' server.json
+          curl -fsSL --retry 3 -o publisher.tar.gz https://github.com/modelcontextprotocol/registry/releases/download/v1.8.26/mcp-publisher_linux_amd64.tar.gz
+          echo "0236fbded8db89b856ac1497158895350e29343e57d6106647ee30cd570af2e6  publisher.tar.gz" | sha256sum -c -
+          tar -xzf publisher.tar.gz mcp-publisher
+          ./mcp-publisher validate
+          ./mcp-publisher login github-oidc
+          ./mcp-publisher publish
 
   # Writes the formula of this release to the Homebrew tap, so `brew upgrade bykit` finds it.
   homebrew:

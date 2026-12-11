@@ -691,6 +691,25 @@ const RETAINED_LOG_PREFIX: &str = "run-kept-";
 /// `log: ` and a log path in the default state folder, with its line break.
 const TYPICAL_LOG_LINE: &str = "log: C:/Users/name/AppData/Local/bykit/logs/run-kept-wv0WEl.log\n";
 
+/// Names of the full bodies `keep_body` saves; pruned like run logs.
+const KEPT_BODY_PREFIX: &str = "http-kept-";
+
+/// Saves `text` in the log folder as `http-kept-XXXXXX` with `suffix` (`.json` or `.log`), for
+/// a later read without sending the request again. `None` if the folder is not writable.
+pub(crate) fn keep_body(text: &str, suffix: &str) -> Option<PathBuf> {
+    use std::io::Write;
+    let directory = log_directory().ok()?;
+    prune_logs(&directory);
+    let mut file = tempfile::Builder::new()
+        .prefix(KEPT_BODY_PREFIX)
+        .suffix(suffix)
+        .rand_bytes(6)
+        .tempfile_in(&directory)
+        .ok()?;
+    file.write_all(text.as_bytes()).ok()?;
+    file.keep().ok().map(|(_, path)| path)
+}
+
 fn create_run_log(directory: &Path) -> Result<(fs::File, PathBuf)> {
     let mut builder = tempfile::Builder::new();
     #[cfg(unix)]
@@ -759,8 +778,15 @@ fn prune_logs(directory: &Path) {
         let name = entry.file_name();
         let valid = name
             .to_str()
-            .and_then(|s| s.strip_prefix(RETAINED_LOG_PREFIX))
-            .and_then(|s| s.strip_suffix(".log"))
+            .and_then(|s| {
+                s.strip_prefix(RETAINED_LOG_PREFIX)
+                    .and_then(|s| s.strip_suffix(".log"))
+                    .or_else(|| {
+                        s.strip_prefix(KEPT_BODY_PREFIX).and_then(|s| {
+                            s.strip_suffix(".log").or_else(|| s.strip_suffix(".json"))
+                        })
+                    })
+            })
             .is_some_and(|s| s.len() == 6 && s.bytes().all(|b| b.is_ascii_alphanumeric()));
         if valid && entry.file_type().is_ok_and(|kind| kind.is_file()) {
             remove_old_log(&entry.path(), age);
@@ -2330,68 +2356,135 @@ fn take_piece(held: &mut Vec<u8>, read: usize) -> (String, bool) {
 pub(crate) fn log_evidence(
     paths: &[PathBuf],
     pattern: Option<&str>,
+    query: Option<&str>,
     all: bool,
 ) -> Result<crate::paging::Body> {
-    log_evidence_inner(paths, pattern, all, false)
+    log_evidence_inner(paths, pattern, query, all, false)
 }
 
 pub(crate) fn log_evidence_cli(
     paths: &[PathBuf],
     pattern: Option<&str>,
+    query: Option<&str>,
     all: bool,
 ) -> Result<crate::paging::Body> {
-    log_evidence_inner(paths, pattern, all, true)
+    log_evidence_inner(paths, pattern, query, all, true)
+}
+
+/// The log files `paths` name: files as given, and the `.log` files directly in directories.
+fn log_files(paths: &[PathBuf]) -> Result<std::collections::BTreeSet<PathBuf>> {
+    let mut files = std::collections::BTreeSet::new();
+    for path in paths {
+        let metadata = std::fs::metadata(path)
+            .map_err(|e| failed(format!("{}: {e}", crate::files::display(path))))?;
+        if metadata.is_file() {
+            files.insert(path.clone());
+        } else if metadata.is_dir() {
+            for entry in std::fs::read_dir(path)? {
+                let entry = entry?;
+                let path = entry.path();
+                if entry.file_type()?.is_file()
+                    && path
+                        .extension()
+                        .is_some_and(|ext| ext.eq_ignore_ascii_case("log"))
+                {
+                    files.insert(path);
+                }
+            }
+        } else {
+            return Err(input(format!(
+                "{}: expected a log file or directory",
+                crate::files::display(path)
+            )));
+        }
+    }
+    if files.is_empty() {
+        return Err(input("no log files in the selected paths"));
+    }
+    Ok(files)
+}
+
+/// Scan every chunk of a physical line without retaining the entire line.
+fn each_log_line(
+    log: &mut impl BufRead,
+    ranker: &mut crate::log_query::Ranker,
+) -> std::io::Result<()> {
+    let mut plain = String::new();
+    while let Some(LogLine { start, rest }) = next_line(log)? {
+        let text = strip_ansi_into(&start, &mut plain);
+        if let Some(mut held) = rest {
+            ranker.long_line(text, || {
+                let (piece, more) = next_piece(log, &mut held)?;
+                Ok((strip_ansi(&piece).into_owned(), more))
+            })?;
+        } else {
+            ranker.line(text.strip_suffix('\r').unwrap_or(text));
+        }
+    }
+    Ok(())
+}
+
+fn log_query(paths: &[PathBuf], query: &str, stdin: bool) -> Result<crate::paging::Body> {
+    let mut ranker = crate::log_query::Ranker::new(query)?;
+    if stdin {
+        // Only CLI stdin needs a replay buffer. Files (including MCP inputs) stay read-only.
+        let mut replay = tempfile::spooled_tempfile(8 * 1024 * 1024);
+        std::io::copy(&mut std::io::stdin().lock(), &mut replay)?;
+        for scoring in [false, true] {
+            if scoring {
+                ranker.start_scoring();
+            }
+            replay.rewind()?;
+            ranker.file("stdin".into());
+            each_log_line(&mut BufReader::new(&mut replay), &mut ranker)?;
+        }
+    } else {
+        let files = log_files(paths)?;
+        for scoring in [false, true] {
+            if scoring {
+                ranker.start_scoring();
+            }
+            for path in &files {
+                let name = crate::files::display(path);
+                ranker.file(name.clone());
+                open_log(path)
+                    .and_then(|mut log| each_log_line(&mut log, &mut ranker))
+                    .map_err(|e| failed(format!("{name}: {e}")))?;
+            }
+        }
+    }
+    Ok(ranker.finish())
 }
 
 fn log_evidence_inner(
     paths: &[PathBuf],
     pattern: Option<&str>,
+    query: Option<&str>,
     all: bool,
     allow_stdin: bool,
 ) -> Result<crate::paging::Body> {
     const MAX_HITS: usize = 2_000;
+    if pattern.is_some() && query.is_some() {
+        return Err(input("match and query are mutually exclusive; choose one"));
+    }
+    let stdin = allow_stdin && paths.iter().any(|path| path.as_os_str() == "-");
+    if stdin && paths.len() > 1 {
+        return Err(input("`-` (stdin) cannot be combined with other paths"));
+    }
+    if let Some(query) = query {
+        return log_query(paths, query, stdin);
+    }
     let pattern = pattern
         .map(regex::Regex::new)
         .transpose()
         .map_err(|e| input(format!("regex parse error: {e}")))?;
     let mut hits = Vec::new();
-    if allow_stdin && paths.iter().any(|path| path.as_os_str() == "-") {
-        if paths.len() > 1 {
-            return Err(input("`-` (stdin) cannot be combined with other paths"));
-        }
+    if stdin {
         let mut stdin = std::io::stdin().lock();
         log_evidence_reader(&mut stdin, "stdin", pattern.as_ref(), &mut hits, MAX_HITS)
             .map_err(|e| failed(format!("stdin: {e}")))?;
     } else {
-        let mut files = std::collections::BTreeSet::new();
-        for path in paths {
-            let metadata = std::fs::metadata(path)
-                .map_err(|e| failed(format!("{}: {e}", crate::files::display(path))))?;
-            if metadata.is_file() {
-                files.insert(path.clone());
-            } else if metadata.is_dir() {
-                for entry in std::fs::read_dir(path)? {
-                    let entry = entry?;
-                    let path = entry.path();
-                    if entry.file_type()?.is_file()
-                        && path
-                            .extension()
-                            .is_some_and(|ext| ext.eq_ignore_ascii_case("log"))
-                    {
-                        files.insert(path);
-                    }
-                }
-            } else {
-                return Err(input(format!(
-                    "{}: expected a log file or directory",
-                    crate::files::display(path)
-                )));
-            }
-        }
-        if files.is_empty() {
-            return Err(input("no log files in the selected paths"));
-        }
-        for path in &files {
+        for path in &log_files(paths)? {
             log_evidence_file(path, pattern.as_ref(), &mut hits, MAX_HITS)
                 .map_err(|e| failed(format!("{}: {e}", crate::files::display(path))))?;
             if hits.len() > MAX_HITS {

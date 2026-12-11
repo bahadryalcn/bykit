@@ -500,12 +500,14 @@ fn stop_held_tree(
             Err(reason)
         }
         Tree::Fallback(mut reason) => {
-            let limit = Instant::now() + EXIT_GRACE;
+            let start = Instant::now();
             for (pid, held) in tree.iter().rev() {
                 if held.exited(Instant::now()) {
                     continue;
                 }
-                if let Some(issue) = exit_issue(*pid, held.terminate(), held.wait(limit)) {
+                let stop = held.terminate();
+                let wait = held.wait(exit_limit(start, &stop));
+                if let Some(issue) = exit_issue(*pid, stop, wait) {
                     if !reason.starts_with(&issue) {
                         reason.push_str("; ");
                         reason.push_str(&issue);
@@ -517,9 +519,27 @@ fn stop_held_tree(
     }
 }
 
-/// How long terminated processes may take to end.
+/// How long a process that could not be terminated may take to end on its own (it may
+/// already be exiting), and how long other waits for an exit last.
 #[cfg(windows)]
 const EXIT_GRACE: Duration = Duration::from_secs(2);
+/// How long a process may take to end after `TerminateProcess` succeeded. Termination is
+/// asynchronous: the process object is signalled only once all its threads have left the
+/// kernel, which on a loaded machine (a browser flushing its profile, a scanner holding its
+/// files) can take several seconds. Giving up earlier reports a browser that is about to
+/// end as one that may still run.
+#[cfg(windows)]
+const KILLED_GRACE: Duration = Duration::from_secs(10);
+
+/// When to stop waiting for a process whose termination, started at `start`, gave `stop`.
+#[cfg(windows)]
+fn exit_limit(start: Instant, stop: &std::result::Result<(), u32>) -> Instant {
+    start
+        + match stop {
+            Ok(()) => KILLED_GRACE,
+            Err(_) => EXIT_GRACE,
+        }
+}
 /// How often a tree is searched for processes that were started while it was stopped.
 #[cfg(windows)]
 const MAX_LOOKS: u32 = 10;
@@ -676,7 +696,7 @@ fn exit_issue(
             win32_reason(code)
         )),
         Ok(false) => Some(match stop {
-            Ok(()) => format!("pid {pid} did not exit within {}s", EXIT_GRACE.as_secs()),
+            Ok(()) => format!("pid {pid} did not exit within {}s", KILLED_GRACE.as_secs()),
             Err(code) => format!("pid {pid} could not be stopped: {}", win32_reason(code)),
         }),
     }
@@ -766,13 +786,14 @@ fn terminate_tree(
             .rev()
             .map(|(_, held)| held.terminate())
             .collect();
-        let limit = Instant::now() + EXIT_GRACE;
+        let start = Instant::now();
         for (offset, ((pid, held), stop)) in tree[done..]
             .iter()
             .zip(stopped.into_iter().rev())
             .enumerate()
         {
-            if let Some(issue) = exit_issue(*pid, stop, held.wait(limit)) {
+            let wait = held.wait(exit_limit(start, &stop));
+            if let Some(issue) = exit_issue(*pid, stop, wait) {
                 if *pid == root {
                     return Tree::Fallback(format!("{issue}, descendants could not be confirmed"));
                 }
@@ -1156,6 +1177,30 @@ fn mac_start(pid: u32, include_exited: bool) -> std::result::Result<Option<u64>,
     let Some(raw_pid) = i32::try_from(pid).ok().filter(|pid| *pid > 0) else {
         return Ok(None);
     };
+    // While a process exits, the kernel hides it from `proc_pidinfo` before the
+    // `KERN_PROC_PID` sysctl shows it as ending: for a short time neither answers. Ask again
+    // in that time instead of failing; give up only if it lasts.
+    let deadline = Instant::now() + MAC_EXIT_SETTLE;
+    loop {
+        match mac_start_once(raw_pid, pid, include_exited) {
+            Err(_) if Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            result => return result,
+        }
+    }
+}
+
+/// How long `mac_start` asks again for a process that is between running and ended.
+#[cfg(target_os = "macos")]
+const MAC_EXIT_SETTLE: Duration = Duration::from_millis(500);
+
+#[cfg(target_os = "macos")]
+fn mac_start_once(
+    raw_pid: i32,
+    pid: u32,
+    include_exited: bool,
+) -> std::result::Result<Option<u64>, String> {
     let mut info = std::mem::MaybeUninit::<libc::proc_bsdinfo>::uninit();
     let size = std::mem::size_of::<libc::proc_bsdinfo>() as libc::c_int;
     // SAFETY: proc_pidinfo writes at most size bytes to the aligned output buffer.
@@ -1172,8 +1217,9 @@ fn mac_start(pid: u32, include_exited: bool) -> std::result::Result<Option<u64>,
         if !may_exist(pid) {
             return Ok(None);
         }
-        // proc_pidinfo fails for a process that has ended but was not waited for yet.
-        return match mac_zombie_start(raw_pid) {
+        // proc_pidinfo fails for a process that is exiting or has ended but was not
+        // waited for yet.
+        return match mac_ending_start(raw_pid) {
             Some(start) if include_exited => Ok(Some(start)),
             Some(_) => Ok(None),
             None => Err(format!("pid {pid} could not be checked")),
@@ -1188,14 +1234,18 @@ fn mac_start(pid: u32, include_exited: bool) -> std::result::Result<Option<u64>,
     Ok(Some(micros))
 }
 
-/// The start time of a process that has ended but was not waited for, from the
-/// `KERN_PROC_PID` sysctl; `None` if it is not such a process or the query failed.
+/// The start time of a process that is exiting, or has ended but was not waited for, from
+/// the `KERN_PROC_PID` sysctl; `None` if it is not such a process or the query failed.
 #[cfg(target_os = "macos")]
-fn mac_zombie_start(pid: i32) -> Option<u64> {
+fn mac_ending_start(pid: i32) -> Option<u64> {
     // `libc` has no `struct kinfo_proc`; its size and the offsets of `kp_proc.p_starttime`
-    // (0, a `timeval`) and `kp_proc.p_stat` (36) are the same on arm64 and x86_64.
+    // (0, a `timeval`), `kp_proc.p_flag` (32, an `int`) and `kp_proc.p_stat` (36) are the
+    // same on arm64 and x86_64.
     const SIZE: usize = 648;
+    const FLAG: usize = 32;
     const STAT: usize = 36;
+    // `P_WEXIT` from <sys/proc.h>: the process is working on exiting.
+    const WEXIT: i32 = 0x0000_2000;
     let mut buffer = [0u64; SIZE / 8];
     let mut length = SIZE;
     let mut mib = [libc::CTL_KERN, libc::KERN_PROC, libc::KERN_PROC_PID, pid];
@@ -1215,7 +1265,8 @@ fn mac_zombie_start(pid: i32) -> Option<u64> {
     }
     // SAFETY: the buffer holds `SIZE` initialised bytes.
     let bytes = unsafe { std::slice::from_raw_parts(buffer.as_ptr().cast::<u8>(), SIZE) };
-    if u32::from(bytes[STAT]) != libc::SZOMB {
+    let flag = i32::from_ne_bytes(bytes[FLAG..FLAG + 4].try_into().ok()?);
+    if u32::from(bytes[STAT]) != libc::SZOMB && flag & WEXIT == 0 {
         return None;
     }
     let seconds = i64::from_ne_bytes(bytes[0..8].try_into().ok()?);
@@ -1979,6 +2030,57 @@ mod tests {
         assert!(table.contains(&(own, std::os::unix::process::parent_id())));
         // Other users' processes are listed too, as `ps` lists them.
         assert!(table.iter().any(|&(pid, _)| pid == 1));
+    }
+
+    /// A process seen while it exits is running or ended, never unknown: macOS hides an
+    /// exiting process from `proc_pidinfo` before it shows it as a zombie, and a job that
+    /// was being stopped failed with "could not be checked".
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn an_exiting_process_is_running_or_ended_never_unknown() {
+        for round in 0..40 {
+            let mut child = std::process::Command::new("sh")
+                .args(["-c", if round % 2 == 0 { "exit 0" } else { "sleep 5" }])
+                .spawn()
+                .unwrap();
+            let pid = child.id();
+            let started = child_started(&child).unwrap();
+            if round % 2 == 1 {
+                // SAFETY: the child is not waited for yet, so its pid is still its own.
+                assert_eq!(unsafe { libc::kill(pid as i32, libc::SIGKILL) }, 0);
+            }
+            let deadline = Instant::now() + Duration::from_secs(10);
+            loop {
+                match running_started(pid, started) {
+                    Ok(true) => assert!(Instant::now() < deadline, "pid {pid} kept running"),
+                    Ok(false) => break,
+                    Err(error) => panic!("round {round}: {error}"),
+                }
+            }
+            // Ended but not waited for: its identity is still readable as ended.
+            assert_eq!(child_started(&child), Some(started));
+            child.wait().unwrap();
+            assert_eq!(running_started(pid, started), Ok(false));
+        }
+    }
+
+    /// A terminated browser can take seconds to end on a busy machine; reporting it as
+    /// possibly running after 2 s failed `--close` while it was still ending.
+    #[cfg(windows)]
+    #[test]
+    fn a_terminated_process_gets_longer_to_end_than_one_that_refused() {
+        let start = Instant::now();
+        assert_eq!(exit_limit(start, &Ok(())), start + KILLED_GRACE);
+        assert_eq!(exit_limit(start, &Err(5)), start + EXIT_GRACE);
+        assert!(KILLED_GRACE >= Duration::from_secs(10));
+        assert_eq!(
+            exit_issue(7, Ok(()), Ok(false)).unwrap(),
+            "pid 7 did not exit within 10s"
+        );
+        assert_eq!(
+            exit_issue(7, Err(5), Ok(false)).unwrap(),
+            "pid 7 could not be stopped: access denied"
+        );
     }
 
     #[test]

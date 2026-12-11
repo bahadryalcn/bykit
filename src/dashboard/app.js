@@ -227,6 +227,30 @@
     wrap.appendChild(svg);
   }
 
+  function renderAgents(report) {
+    const body = document.getElementById("agents-body");
+    body.textContent = "";
+    for (const [agent, data] of Object.entries(report.agents || {})) {
+      const outcomes = data.outcomes || {};
+      if (!data.measured && !Object.keys(outcomes).length) continue;
+      const passes = Object.entries(outcomes)
+        .filter(([name]) => name.startsWith("pass_"))
+        .map(([name, count]) => name.slice(5) + " " + fmtInt(count));
+      const values = [
+        agent, fmtInt(data.measured),
+        ...[data.rawBytes, data.outBytes, data.savedBytes].map(value => data.measured ? fmtInt(value) : "—"),
+        fmtInt(outcomes.rewrite || 0), fmtInt(outcomes.redirect || 0), passes.join(" · ") || "—",
+      ];
+      const row = body.insertRow();
+      values.forEach((value, index) => {
+        const cell = row.insertCell();
+        if (index > 0 && index < values.length - 1) cell.className = "num";
+        cell.textContent = value;
+      });
+    }
+    document.getElementById("agents-panel").classList.toggle("hidden", !body.rows.length);
+  }
+
   function renderCommands(report) {
     const body = document.getElementById("commands-body");
     body.textContent = "";
@@ -472,6 +496,7 @@
       setError("");
       setActiveRangeButton(data.since);
       renderKpis(data);
+      renderAgents(data);
       renderChart(data);
       renderCommands(data);
       renderReasons(data);

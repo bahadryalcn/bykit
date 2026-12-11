@@ -18,6 +18,8 @@ const MAX_HEAD: usize = 64 * 1024;
 /// Body bytes kept; the rest is not read.
 const MAX_BODY: usize = 8 * 1024 * 1024;
 const REDACTED: &str = "[redacted]";
+/// Text bodies longer than this many bytes are also saved whole to the log folder.
+const KEEP_ABOVE: usize = 4 * 1024;
 
 /// Response headers shown without `--all-headers`.
 const KEY_HEADERS: &[&str] = &[
@@ -137,6 +139,11 @@ fn parse_url(text: &str) -> Result<Url> {
     })
 }
 
+/// Whether `bykit http` sends to `url` (plain `http://` to a loopback host).
+pub(crate) fn accepts_url(url: &str) -> bool {
+    parse_url(url).is_ok()
+}
+
 fn is_token(text: &str) -> bool {
     !text.is_empty()
         && text
@@ -188,8 +195,16 @@ fn token_patterns() -> &'static [(Regex, &'static str)] {
     })
 }
 
-/// Bearer tokens and JWTs in free text.
+/// Embedded JSON can itself be a credential document. Avoid guessing where a
+/// broken or escaped value ends. Only top-level records go through the JSON parser.
 fn redact_text(text: &str) -> String {
+    if text.contains('{')
+        && text.contains(':')
+        && text.contains(['"', '\''])
+        && (text.contains("\\u") || text.split(['"', '\'']).any(secret_name))
+    {
+        return REDACTED.to_owned();
+    }
     let mut text = text.to_owned();
     for (pattern, with) in token_patterns() {
         if pattern.is_match(&text) {
@@ -274,8 +289,7 @@ fn redact_json(value: &mut Value) {
     match value {
         Value::Object(map) => {
             for (key, value) in map.iter_mut() {
-                let scalar = !matches!(value, Value::Object(_) | Value::Array(_) | Value::Null);
-                if scalar && secret_name(key) {
+                if !value.is_null() && secret_name(key) {
                     *value = REDACTED.into();
                 } else {
                     redact_json(value);
@@ -494,6 +508,7 @@ struct Response {
     headers: Vec<(String, String)>,
     body: Vec<u8>,
     notes: Vec<String>,
+    truncated: bool,
 }
 
 impl Response {
@@ -526,7 +541,7 @@ fn read_head<R: Read>(conn: &mut Conn<R>) -> Result<Head> {
             Fill::Eof if conn.buf.is_empty() => {
                 return Err(failed(
                     "the server closed the connection without a response",
-                ))
+                ));
             }
             Fill::Eof => return Err(failed("the response ended inside its headers")),
         }
@@ -606,6 +621,14 @@ fn read_chunked<R: Read>(conn: &mut Conn<R>, notes: &mut Vec<String>) -> Result<
             return Ok(body);
         }
         let room = MAX_BODY.saturating_sub(body.len());
+        if size > room {
+            // Never buffer a whole oversized chunk. A zero-sized terminator
+            // after exactly MAX_BODY bytes is handled above.
+            read_to(conn, room, notes)?;
+            body.extend_from_slice(&conn.buf[..room.min(conn.buf.len())]);
+            notes.push("body larger than 8 MiB; showing the first 8 MiB".into());
+            return Ok(body);
+        }
         if !read_to(conn, size + 2, notes)? {
             let got = conn.buf.len().min(size).min(room);
             body.extend(conn.buf.drain(..got));
@@ -614,13 +637,8 @@ fn read_chunked<R: Read>(conn: &mut Conn<R>, notes: &mut Vec<String>) -> Result<
             }
             return Ok(body);
         }
-        let keep = size.min(room);
-        body.extend_from_slice(&conn.buf[..keep]);
+        body.extend_from_slice(&conn.buf[..size]);
         conn.buf.drain(..size + 2);
-        if body.len() >= MAX_BODY {
-            notes.push("body larger than 8 MiB; showing the first 8 MiB".into());
-            return Ok(body);
-        }
     }
 }
 
@@ -636,6 +654,7 @@ fn read_response<R: Read>(conn: &mut Conn<R>, method: &str) -> Result<Response> 
         headers,
         body: Vec::new(),
         notes: Vec::new(),
+        truncated: false,
     };
     if method == "HEAD" || code < 200 || code == 204 || code == 304 {
         return Ok(response);
@@ -648,6 +667,7 @@ fn read_response<R: Read>(conn: &mut Conn<R>, method: &str) -> Result<Response> 
     if chunked {
         response.body = read_chunked(conn, notes)?;
         response.notes = std::mem::take(notes);
+        response.truncated = !response.notes.is_empty();
         return Ok(response);
     }
     let length = response
@@ -672,7 +692,7 @@ fn read_response<R: Read>(conn: &mut Conn<R>, method: &str) -> Result<Response> 
             return Err(failed(format!(
                 "invalid Content-Length: {:?}",
                 response.header("content-length").unwrap_or_default()
-            )))
+            )));
         }
         // No length: the body ends when the server closes the connection.
         None => {
@@ -684,6 +704,7 @@ fn read_response<R: Read>(conn: &mut Conn<R>, method: &str) -> Result<Response> 
     }
     response.body = std::mem::take(&mut conn.buf);
     response.notes = std::mem::take(notes);
+    response.truncated = !response.notes.is_empty();
     Ok(response)
 }
 
@@ -692,7 +713,10 @@ fn is_json_type(kind: &str) -> bool {
     kind.eq_ignore_ascii_case("application/json") || kind.to_ascii_lowercase().ends_with("+json")
 }
 
-fn render(response: &Response, elapsed: Duration, all_headers: bool) -> Body {
+/// Saves the redacted capture and returns its path on success.
+type Keep = fn(&str, &str) -> Option<std::path::PathBuf>;
+
+fn render(response: &Response, elapsed: Duration, all_headers: bool, keep: Option<Keep>) -> Body {
     let reason = if response.reason.is_empty() {
         String::new()
     } else {
@@ -713,44 +737,97 @@ fn render(response: &Response, elapsed: Duration, all_headers: bool) -> Body {
     }
     let kind = response.header("content-type").unwrap_or_default();
     let mut text = None;
+    let mut json = false;
+    let mut binary = false;
+    let mut partial = response.truncated;
     if !response.body.is_empty() {
         let utf8 = std::str::from_utf8(&response.body)
             .ok()
             .filter(|text| !text.contains('\0'));
-        let looks_json = utf8.is_some_and(|t| t.trim_start().starts_with(['{', '[']));
-        if is_json_type(kind) || (looks_json && !kind.to_ascii_lowercase().contains("html")) {
+        let looks_json = utf8.is_some_and(|t| {
+            let t = t.trim_start_matches(['\u{feff}', ' ', '\r', '\t', '\n']);
+            // Keep bracketed log prefixes such as [INFO] readable.
+            t.starts_with('{')
+                || t.strip_prefix('[').is_some_and(|rest| {
+                    rest.trim_start()
+                        .starts_with(['{', '[', ']', '"', '-', 't', 'f', 'n'])
+                        || rest.trim_start().starts_with(|c: char| c.is_ascii_digit())
+                        || rest.contains('{')
+                })
+        });
+        if is_json_type(kind) || looks_json {
             match serde_json::from_slice::<Value>(&response.body) {
                 Ok(mut value) => {
                     redact_json(&mut value);
                     text = Some(serde_json::to_string_pretty(&value).unwrap_or_default());
+                    json = true;
                 }
-                Err(_) if is_json_type(kind) => {
-                    lines.push("note: body is not valid JSON".into());
+                Err(_) => {
+                    // A truncated object may contain *any* secret, even an array or
+                    // a broken escape. Never fall back to printing its raw bytes.
+                    // For NDJSON, retain only complete top-level records.
+                    let mut records = String::new();
+                    let stream =
+                        serde_json::Deserializer::from_slice(&response.body).into_iter::<Value>();
+                    for record in stream {
+                        let Ok(mut value @ (Value::Object(_) | Value::Array(_))) = record else {
+                            partial = true;
+                            break;
+                        };
+                        redact_json(&mut value);
+                        if !records.is_empty() {
+                            records.push('\n');
+                        }
+                        records.push_str(&value.to_string());
+                    }
+                    if records.is_empty() {
+                        lines.push("note: body is not valid JSON; content withheld".into());
+                    } else if partial {
+                        lines.push("note: incomplete JSON records withheld".into());
+                    }
+                    text = Some(records);
                 }
-                Err(_) => {}
             }
         }
         if text.is_none() {
             text = Some(match utf8 {
                 Some(body) => redact_text(body.trim_end_matches(['\r', '\n'])),
-                None => format!(
-                    "[binary body: {size} {unit}{}]",
-                    if kind.is_empty() {
-                        String::new()
-                    } else {
-                        format!(", {kind}")
-                    }
-                ),
+                None => {
+                    binary = true;
+                    format!(
+                        "[binary body: {size} {unit}{}]",
+                        if kind.is_empty() {
+                            String::new()
+                        } else {
+                            format!(", {kind}")
+                        }
+                    )
+                }
             });
         }
     }
     lines.extend(response.notes.iter().map(|note| format!("note: {note}")));
+    let text = text.map(|text| text.replace("\r\n", "\n"));
+    // Text only, as shown (secrets redacted): a binary body is shown as its size and type.
+    let kept = match (&text, keep) {
+        (Some(text), Some(keep)) if !binary && text.len() > KEEP_ABOVE => {
+            keep(text, if json { ".json" } else { ".log" })
+        }
+        _ => None,
+    };
+    let mut summary = format!("HTTP {}", response.code);
+    if let Some(path) = &kept {
+        let path = crate::files::display(path);
+        let label = if partial { "partial body" } else { "full body" };
+        lines.push(format!("note: {label} saved: {path}"));
+        summary.push_str(&format!(" · {label}: {path}"));
+    }
     if let Some(text) = text {
         lines.push(String::new());
-        lines.push(text.replace("\r\n", "\n"));
+        lines.push(text);
     }
     let mut body = Body::text(lines.join("\n"));
-    body.summary = Some(format!("HTTP {}", response.code));
+    body.summary = Some(summary);
     body
 }
 
@@ -796,7 +873,12 @@ pub fn run(request: &Request) -> Result<Body> {
         set_timeout: set_read_timeout,
     };
     let response = read_response(&mut conn, &sent.method)?;
-    Ok(render(&response, start.elapsed(), request.all_headers))
+    Ok(render(
+        &response,
+        start.elapsed(),
+        request.all_headers,
+        Some(crate::process::keep_body),
+    ))
 }
 
 #[cfg(test)]
@@ -1038,18 +1120,18 @@ mod tests {
             b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nX-Other: 1\r\nSet-Cookie: s=1; Path=/\r\nContent-Length: 27\r\n\r\n{\"a\":[1,2],\"token\":\"zzzzz\"}",
             "GET",
         );
-        let body = render(&r, Duration::from_millis(12), false);
+        let body = render(&r, Duration::from_millis(12), false, None);
         assert_eq!(
             body.text,
             "HTTP 200 OK · 12 ms · 27 bytes\ncontent-type: application/json\nset-cookie: s=[redacted]; Path=/\n\n{\n  \"a\": [\n    1,\n    2\n  ],\n  \"token\": \"[redacted]\"\n}"
         );
-        let all = render(&r, Duration::from_millis(12), true);
+        let all = render(&r, Duration::from_millis(12), true, None);
         assert!(all.text.contains("x-other: 1"));
         let r = answer(
             b"HTTP/1.1 200 OK\r\nContent-Type: image/png\r\n\r\n\x89PNG\0\xff",
             "GET",
         );
-        assert!(render(&r, Duration::ZERO, false)
+        assert!(render(&r, Duration::ZERO, false, None)
             .text
             .ends_with("\n\n[binary body: 6 bytes, image/png]"));
     }
@@ -1069,5 +1151,50 @@ mod tests {
             "{}",
             error.message
         );
+    }
+
+    #[test]
+    fn chunk_limit_requires_an_extra_byte_to_mark_partial() {
+        let mut raw = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n800000\r\n".to_vec();
+        raw.resize(raw.len() + MAX_BODY, b'x');
+        raw.extend_from_slice(b"\r\n0\r\n\r\n");
+        let complete = answer(&raw, "GET");
+        assert_eq!(complete.body.len(), MAX_BODY);
+        assert!(!complete.truncated);
+        raw.truncate(raw.len() - 5);
+        raw.extend_from_slice(b"1\r\ny\r\n0\r\n\r\n");
+        let partial = answer(&raw, "GET");
+        assert_eq!(partial.body.len(), MAX_BODY);
+        assert!(partial.truncated);
+    }
+
+    #[test]
+    fn bracketed_text_logs_are_readable() {
+        let response = answer(b"HTTP/1.1 200 OK\r\n\r\n[INFO] connected", "GET");
+        let body = render(&response, Duration::ZERO, false, None);
+        assert!(body.text.contains("[INFO] connected"));
+    }
+
+    #[test]
+    fn malformed_records_do_not_reach_output_or_storage() {
+        for text in [
+            r#"{"access_token":"dummy","other":"#,
+            r#"{"pass\u0077ord":["dummy"],"other":"#,
+            r#"{"apiKey":"dummy\"#,
+            r#"{"session": {"field":"dummy"}}"#,
+            r#"{"credentials":["dummy"]}"#,
+            r#"{"nested":"{\"password\":\"dummy\"}"}"#,
+            r#"log: {"auth":"dummy"}"#,
+            r#"log: {"pass\u0077ord":"dummy"}"#,
+            r#"{"password": dummy value}"#,
+            r#"{'access_token':'dummy'}"#,
+            r#"{"password":"dummy" junk"#,
+        ] {
+            let input = format!("HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\n\r\n{text}");
+            let response = answer(input.as_bytes(), "GET");
+            let body = render(&response, Duration::ZERO, false, None);
+            assert!(!body.text.contains("dummy"), "{}", body.text);
+            assert!(body.text.contains("withheld") || body.text.contains(REDACTED));
+        }
     }
 }
