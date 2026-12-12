@@ -140,6 +140,7 @@ pub(super) fn step_name(action: &Action) -> &'static str {
         Action::WaitFor(_) => "wait_for",
         Action::WaitText(_) => "wait_text",
         Action::Expect(_) => "expect",
+        Action::History(direction) => direction.flag(),
         Action::Flow(_) => unreachable!(),
     }
 }

@@ -53,7 +53,7 @@ pub struct Extraction<'a> {
     pub budget: Option<usize>,
 }
 
-#[derive(Default)]
+#[derive(Debug, Default)]
 pub struct Output {
     pub text: String,
     pub extract: Option<Value>,
@@ -161,7 +161,11 @@ pub fn actions_from_args(args: impl Iterator<Item = String>) -> Result<Vec<Actio
             .split_once('=')
             .map_or((arg.as_str(), None), |(a, b)| (a, Some(b.to_owned())));
         if inline.is_none() && matches!(flag, "--back" | "--forward") {
-            let direction = if flag == "--back" { History::Back } else { History::Forward };
+            let direction = if flag == "--back" {
+                History::Back
+            } else {
+                History::Forward
+            };
             actions.push(Action::History(direction));
         } else if flag == "--drag" {
             // Like clap, two separate values; `--drag=FROM TO` is refused.
@@ -654,7 +658,11 @@ pub fn read(
             }
             let text = sections.join("\n");
             Ok(Output {
-                text: if redactor.is_some() { flow::limit_output(&text) } else { text },
+                text: if redactor.is_some() {
+                    flow::limit_output(&text)
+                } else {
+                    text
+                },
                 extract,
             })
         }
@@ -780,7 +788,8 @@ fn read_sections(
             settle::before(tab, action, explicit_check).map_err(|e| e.in_phase("action"))?
         };
         let snapshot = |reference: &str| {
-            refs.as_ref().map(|(snapshot, _)| &**snapshot)
+            refs.as_ref()
+                .map(|(snapshot, _)| &**snapshot)
                 .ok_or_else(|| refs::missing(reference))
         };
         match action {
@@ -802,7 +811,9 @@ fn read_sections(
             Action::WaitText(text) => probe::wait_text(tab, text).map_err(|e| e.in_phase("wait")),
             Action::Expect(expectation) => expectation.run(tab),
             Action::History(direction) => {
-                let (snapshot, path) = refs.as_mut().ok_or_else(|| input("--back and --forward require --session"))?;
+                let (snapshot, path) = refs
+                    .as_mut()
+                    .ok_or_else(|| input("--back and --forward require --session"))?;
                 let entry = tab.history_entry(direction)?;
                 snapshot.invalidate()?;
                 snapshot.save(path)?;
@@ -898,24 +909,32 @@ fn read_sections(
         sections.push(format!("--- html {} ---", redact(selector)));
         sections.push(redact(&html));
     }
-    let extract = options.extract.as_ref().map(|request| {
-        extract::read(tab, request, redactor)
-    }).transpose()?;
-    let refs = refs.map(|(snapshot, _)| snapshot);
-    if let Some(path) = options.annotate {
-        let snapshot = refs.ok_or_else(|| input("--annotate requires --session"))?;
-        sections.extend(annotate::run(tab, path, options.interactive.flatten(), snapshot)?);
-    } else if let Some(selector) = options.interactive {
-        let snapshot = refs.ok_or_else(|| input("--interactive requires --session"))?;
-        sections.extend(a11y::interactive(
-            tab,
-            selector,
-            snapshot,
-            options.changes,
-            redactor,
-        )?);
-    } else if let Some(selector) = options.a11y {
-        sections.extend(a11y::section_with_refs(tab, selector, refs, redactor)?);
+    let extract = options
+        .extract
+        .as_ref()
+        .map(|request| extract::read(tab, request, redactor))
+        .transpose()?;
+    let mut refs = refs.map(|(snapshot, _)| snapshot);
+    if options.annotate.is_none() {
+        if let Some(selector) = options.interactive {
+            let snapshot = refs
+                .as_deref_mut()
+                .ok_or_else(|| input("--interactive requires --session"))?;
+            sections.extend(a11y::interactive(
+                tab,
+                selector,
+                snapshot,
+                options.changes,
+                redactor,
+            )?);
+        } else if let Some(selector) = options.a11y {
+            sections.extend(a11y::section_with_refs(
+                tab,
+                selector,
+                refs.as_deref_mut(),
+                redactor,
+            )?);
+        }
     }
     if let (Some(selector), Some(before)) = (options.a11y_changes, a11y_before) {
         let after = a11y::section(tab, selector, redactor)?;
@@ -938,6 +957,15 @@ fn read_sections(
         let subject = selector.map_or_else(|| "body".into(), redact);
         sections.push(format!("--- text {subject} ---"));
         sections.push(redact(&body));
+    }
+    if let Some(path) = options.annotate {
+        let snapshot = refs.ok_or_else(|| input("--annotate requires --session"))?;
+        sections.extend(annotate::run(
+            tab,
+            path,
+            options.interactive.flatten(),
+            snapshot,
+        )?);
     }
     if let Some(path) = evidence {
         crate::capture::save_evidence_png(tab, path)?;

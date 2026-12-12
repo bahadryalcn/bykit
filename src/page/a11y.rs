@@ -219,6 +219,15 @@ pub(super) fn interactive(
     changes: bool,
     redactor: Option<&flow::Redactor>,
 ) -> Result<Vec<String>> {
+    let (document, rows) = interactive_rows(tab, selector, redactor)?;
+    refs.interactive(document, selector, changes, rows)
+}
+
+pub(super) fn interactive_rows(
+    tab: &mut Tab,
+    selector: Option<&str>,
+    redactor: Option<&flow::Redactor>,
+) -> Result<(refs::Document, Vec<refs::ControlRow>)> {
     let document = refs::document(tab)?;
     let (groups, complete) = trees(tab, selector, "--interactive")?;
     let plain = settled_values(tab, true)?;
@@ -235,7 +244,7 @@ pub(super) fn interactive(
             failed("the page changed; take a new --interactive snapshot in this tab"),
         ));
     }
-    refs.interactive(document, selector, changes, rows)
+    Ok((document, rows))
 }
 
 fn controls(

@@ -442,20 +442,30 @@ fn epoch_ms() -> f64 {
 }
 
 pub fn run(name: &str, options: &page::Options) -> Result<String> {
+    run_output(name, options).map(|output| output.text)
+}
+
+pub fn run_output(name: &str, options: &page::Options) -> Result<page::Output> {
+    let text_output = |text| page::Output {
+        text,
+        extract: None,
+    };
     if options.tabs {
-        return list_tabs(name, options.timeout);
+        return list_tabs(name, options.timeout).map(text_output);
     }
     if let Some(tab) = options.close_tab {
-        return close_tab(name, tab, options.timeout);
+        return close_tab(name, tab, options.timeout).map(text_output);
     }
     if let Some(tab) = options.tab {
         check_tab_name(tab)?;
     }
     let since = epoch_ms();
+    let history = options.actions.iter().any(page::Action::changes_history);
     with_selected(
         name,
         options.tab,
         options.url,
+        history,
         options.timeout,
         options.on_dialog,
         |tab, new, origin| {
@@ -471,17 +481,26 @@ pub fn run(name: &str, options: &page::Options) -> Result<String> {
                     Origin::Adopted => " (adopted)",
                 });
             }
-            let save_refs = options.a11y.is_some() || options.interactive.is_some();
-            let uses_refs = save_refs || options.actions.iter().any(page::Action::uses_ref);
+            let save_refs = options.a11y.is_some()
+                || options.interactive.is_some()
+                || options.annotate.is_some();
+            let uses_refs =
+                save_refs || history || options.actions.iter().any(page::Action::uses_ref);
             if !uses_refs {
                 return page::read(tab, options, Some(since), &suffix, None);
             }
             // with_selected holds the session lock through both the read and the save.
             let path = root()?.join(name).join("a11y-refs.json");
             let mut refs = page::refs::Snapshot::load(&path)?;
-            let output = page::read(tab, options, Some(since), &suffix, Some(&mut refs))?;
+            let output = page::read(tab, options, Some(since), &suffix, Some((&mut refs, &path)))?;
             if save_refs {
                 refs.save(&path).map_err(|mut error| {
+                    if let Some(path) = options.annotate {
+                        error.message.push_str(&format!(
+                            "\nAnnotated screenshot saved to {} before the references could be saved.",
+                            crate::files::display(path)
+                        ));
+                    }
                     if !options.actions.is_empty() {
                         error.message.push_str(
                             "\nAll requested actions completed before the snapshot could be saved.",
@@ -506,6 +525,7 @@ pub fn with_tab(
         name,
         None,
         url,
+        false,
         timeout,
         OnDialog::Dismiss,
         |tab, new, _| use_tab(tab, new),
@@ -519,20 +539,30 @@ enum Origin {
     Adopted,
 }
 
+struct Selection<'a> {
+    tab_name: Option<&'a str>,
+    url: Option<&'a str>,
+    allow_blank: bool,
+}
+
 /// Run `use_tab` on the tab called `tab_name`, or on the default one.
-fn with_selected(
+fn with_selected<T>(
     name: &str,
     tab_name: Option<&str>,
     url: Option<&str>,
+    allow_blank: bool,
     timeout: Duration,
     on_dialog: OnDialog,
-    use_tab: impl FnOnce(&mut Tab, bool, Origin) -> Result<String>,
-) -> Result<String> {
+    use_tab: impl FnOnce(&mut Tab, bool, Origin) -> Result<T>,
+) -> Result<T> {
     let mut stopped = true;
     let result = select_tab(
         name,
-        tab_name,
-        url,
+        Selection {
+            tab_name,
+            url,
+            allow_blank,
+        },
         timeout,
         on_dialog,
         &mut stopped,
@@ -543,15 +573,19 @@ fn with_selected(
 
 /// `with_selected`; `stopped` becomes false when a browser this call had to stop may still
 /// be running.
-fn select_tab(
+fn select_tab<T>(
     name: &str,
-    tab_name: Option<&str>,
-    url: Option<&str>,
+    selection: Selection<'_>,
     timeout: Duration,
     on_dialog: OnDialog,
     stopped: &mut bool,
-    use_tab: impl FnOnce(&mut Tab, bool, Origin) -> Result<String>,
-) -> Result<String> {
+    use_tab: impl FnOnce(&mut Tab, bool, Origin) -> Result<T>,
+) -> Result<T> {
+    let Selection {
+        tab_name,
+        url,
+        allow_blank,
+    } = selection;
     let deadline = capture::from_now(timeout);
     let dir = root()?.join(name);
     let lock = Lock::acquire(&dir, name, deadline)?;
@@ -637,7 +671,7 @@ fn select_tab(
     });
     let mut tab = Tab::attach(browser, &target, timeout, url.is_some())
         .map_err(|e| e.in_phase("tab_setup"))?;
-    if url.is_none() {
+    if url.is_none() && !allow_blank {
         let adopted = matches!(origin, Origin::Adopted);
         if let Err(e) = check_page(&mut tab, name, named, adopted) {
             return Err(tab.finish_failed(e.in_phase("tab_setup")));

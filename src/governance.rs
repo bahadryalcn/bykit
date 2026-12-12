@@ -224,7 +224,12 @@ impl Invocation {
                 file.iter().map(PathBuf::as_path).collect()
             }
             Command::Mcp { cwd, .. } => cwd.iter().map(PathBuf::as_path).collect(),
-            Command::Page(args) => args.evidence.iter().map(PathBuf::as_path).collect(),
+            Command::Page(args) => args
+                .evidence
+                .iter()
+                .chain(&args.annotate)
+                .map(PathBuf::as_path)
+                .collect(),
             Command::Shot(args) => args
                 .image
                 .as_deref()
@@ -739,7 +744,7 @@ pub fn mutating(command: &Command) -> bool {
         }
         Command::Hook { action } => action.mutating(),
         Command::Setup(args) => !args.dry_run && !args.print,
-        Command::Page(args) => args.evidence.is_some(),
+        Command::Page(args) => args.evidence.is_some() || args.annotate.is_some(),
         Command::Shot(args) => {
             args.out.is_some()
                 && (args.compare.is_some()

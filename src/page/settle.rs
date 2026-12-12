@@ -8,6 +8,7 @@ enum Phase {
     Idle,
     Started,
     Committed,
+    WithinDocument,
     Ready,
 }
 
@@ -17,6 +18,13 @@ pub(crate) struct Navigation {
 }
 
 impl Navigation {
+    pub(crate) fn new(frame: &str) -> Self {
+        Self {
+            frame: frame.into(),
+            phase: Phase::Idle,
+        }
+    }
+
     pub(crate) fn observe(&mut self, event: &Value) {
         let params = &event["params"];
         let main = params["frameId"] == self.frame;
@@ -26,16 +34,19 @@ impl Navigation {
                 if let Some(id) = params["frame"]["id"].as_str() {
                     id.clone_into(&mut self.frame);
                 }
-                Phase::Committed
+                if params["type"] == "BackForwardCacheRestore" {
+                    Phase::Ready
+                } else {
+                    Phase::Committed
+                }
             }
             "Page.domContentEventFired" if self.phase == Phase::Committed => Phase::Ready,
             "Page.frameStoppedLoading" if main && self.phase == Phase::Committed => Phase::Ready,
-            // Cancelled navigation, download, or a change of fragment.
-            "Page.frameStoppedLoading" | "Page.navigatedWithinDocument"
-                if main && self.phase == Phase::Started =>
-            {
-                Phase::Idle
+            "Page.navigatedWithinDocument" if main && self.phase != Phase::Committed => {
+                Phase::WithinDocument
             }
+            // Cancelled navigation or download.
+            "Page.frameStoppedLoading" if main && self.phase == Phase::Started => Phase::Idle,
             _ => self.phase,
         };
     }
@@ -46,6 +57,10 @@ impl Navigation {
 
     pub(crate) fn ready(&self) -> bool {
         self.phase == Phase::Ready
+    }
+
+    pub(crate) fn history_ready(&self) -> bool {
+        matches!(self.phase, Phase::Ready | Phase::WithinDocument)
     }
 }
 
@@ -79,7 +94,10 @@ const WATCH: &str = r#"(() => {
     return true;
 })()"#;
 
-pub(super) struct Render(Option<Value>);
+pub(super) struct Render {
+    observed: Option<Value>,
+    explicit_frame: Option<String>,
+}
 
 pub(super) fn before(
     tab: &mut Tab,
@@ -94,6 +112,13 @@ pub(super) fn before(
     }
     let frame = main_frame(tab)?;
     let id = frame["id"].as_str().unwrap_or_default();
+    if selector_wait {
+        tab.watch_navigation(Navigation::new(id));
+        return Ok(Some(Render {
+            observed: None,
+            explicit_frame: Some(id.into()),
+        }));
+    }
     // A missing or replaced context only disables the early return. The
     // actual input still performs its own checks and is never replayed.
     let params = json!({"frameId": id, "worldName": "bykit-render"});
@@ -102,33 +127,47 @@ pub(super) fn before(
         .ok()
         .and_then(|world| world["executionContextId"].as_i64())
         .map(Value::from)
-        .filter(|ctx| selector_wait || tab.eval_in(ctx, WATCH.into()).is_ok_and(|ok| ok == true));
-    tab.watch_navigation(Navigation {
-        frame: id.into(),
-        phase: Phase::Idle,
-    });
-    // With an explicit selector the next probe already checks readiness. Keep
-    // the frame boundary for same-page handlers and pending navigations, but
-    // do not install or wait on the mutation observer.
-    let expression = if selector_wait {
-        "new Promise(r => { setTimeout(r, 50); requestAnimationFrame(() => setTimeout(r, 0)); })"
-    } else {
-        "globalThis.afterInput?.() ?? new Promise(r => setTimeout(r, 50))"
-    };
-    let signal = context.map(|context| {
+        .filter(|ctx| tab.eval_in(ctx, WATCH.into()).is_ok_and(|ok| ok == true));
+    tab.watch_navigation(Navigation::new(id));
+    let observed = context.map(|context| {
         json!({
             "contextId": context,
-            "expression": expression,
+            "expression": "globalThis.afterInput?.() ?? new Promise(r => setTimeout(r, 50))",
             "awaitPromise": true,
             "returnByValue": true
         })
     });
-    Ok(Some(Render(signal)))
+    Ok(Some(Render {
+        observed,
+        explicit_frame: None,
+    }))
 }
 
 impl Render {
     pub(super) fn after(self, tab: &mut Tab) -> Result<()> {
-        tab.wait_for_render(self.0)
+        let mut signal = self.observed;
+        // The next check controls readiness. Only create its render world if
+        // input did not already start navigating. Tab also rechecks after the
+        // create call, because that call can receive the first navigation event.
+        if let Some(frame) = self
+            .explicit_frame
+            .filter(|_| tab.render_in_current_document())
+        {
+            let context = tab
+                .call(
+                    "Page.createIsolatedWorld",
+                    json!({"frameId": frame, "worldName": "bykit-render"}),
+                )
+                .ok()
+                .and_then(|world| world["executionContextId"].as_i64());
+            signal = context.map(|context| json!({
+                "contextId": context,
+                "expression": "new Promise(r => { setTimeout(r, 50); requestAnimationFrame(() => setTimeout(r, 0)); })",
+                "awaitPromise": true,
+                "returnByValue": true
+            }));
+        }
+        tab.wait_for_render(signal)
     }
 }
 
@@ -152,7 +191,7 @@ mod tests {
         nav.observe(&json!({"method": "Page.domContentEventFired"}));
         assert!(nav.waiting());
         nav.observe(&event("Page.navigatedWithinDocument", "top"));
-        assert!(!nav.waiting() && !nav.ready());
+        assert!(!nav.waiting() && !nav.ready() && nav.history_ready());
         nav.observe(&json!({"method": "Page.frameNavigated", "params": {
             "frame": {"id": "new"}
         }}));

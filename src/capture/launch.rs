@@ -328,11 +328,11 @@ pub(crate) fn from_now(time: Duration) -> Instant {
 
 /// Run `use_tab` on a page of a fresh headless browser, which is stopped afterwards, also
 /// when a signal interrupts bykit (Unix).
-pub(crate) fn one_shot(
+pub(crate) fn one_shot<T>(
     timeout: Duration,
     on_dialog: OnDialog,
-    use_tab: impl FnOnce(&mut Tab) -> Result<String>,
-) -> Result<String> {
+    use_tab: impl FnOnce(&mut Tab) -> Result<T>,
+) -> Result<T> {
     let program = find_browser()?;
     // The browser leads its own process group, so a signal to bykit does not reach it. From
     // here on such a signal does not end bykit at once. Dropped last, after the browser has

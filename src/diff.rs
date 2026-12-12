@@ -10,6 +10,8 @@ use std::{
     path::{Component, Path, PathBuf},
 };
 
+pub(crate) mod semantic;
+
 const NO_CHANGES: &str = "no changes";
 
 fn git(args: Vec<String>, paths: &[PathBuf]) -> Result<String> {

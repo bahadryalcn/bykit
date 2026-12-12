@@ -45,7 +45,7 @@ fn fingerprint(value: impl Hash) -> u64 {
 
 #[derive(Deserialize, Serialize, PartialEq)]
 pub(super) struct Document {
-    frame: String,
+    pub(super) frame: String,
     loader: String,
 }
 
@@ -79,13 +79,19 @@ impl Snapshot {
     }
 
     pub(super) fn begin(&mut self, document: Document) -> Result<()> {
+        self.invalidate()?;
+        self.document = Some(document);
+        Ok(())
+    }
+
+    pub(super) fn invalidate(&mut self) -> Result<()> {
         self.first = self
             .first
             .max(1)
             .checked_add(self.nodes.len() as u64)
             .filter(|first| *first <= u64::MAX - super::a11y::MAX_NODES as u64)
             .ok_or_else(|| failed("the session ran out of references; open a new session"))?;
-        self.document = Some(document);
+        self.document = None;
         self.nodes.clear();
         self.compact = None;
         Ok(())
@@ -98,12 +104,43 @@ impl Snapshot {
         changes: bool,
         rows: Vec<ControlRow>,
     ) -> Result<Vec<String>> {
+        self.compact_rows(document, selector, changes, false, rows)
+    }
+
+    pub(super) fn annotated(
+        &mut self,
+        document: Document,
+        selector: Option<&str>,
+        rows: Vec<ControlRow>,
+    ) -> Result<Vec<String>> {
+        self.compact_rows(document, selector, false, true, rows)
+    }
+
+    pub(super) fn compact_labels(&self) -> Vec<(u64, i64)> {
+        let mut labels: Vec<_> = self
+            .compact
+            .iter()
+            .flat_map(|compact| &compact.entries)
+            .map(|(&node, &(number, _))| (number, node))
+            .collect();
+        labels.sort_unstable();
+        labels
+    }
+
+    fn compact_rows(
+        &mut self,
+        document: Document,
+        selector: Option<&str>,
+        changes: bool,
+        keep_ids: bool,
+        rows: Vec<ControlRow>,
+    ) -> Result<Vec<String>> {
         let scope = fingerprint(selector);
         let previous = self.compact.take().filter(|old| {
-            changes && self.document.as_ref() == Some(&document) && old.scope == scope
+            (changes || keep_ids) && self.document.as_ref() == Some(&document) && old.scope == scope
         });
         self.begin(document)?;
-        let delta = previous.is_some();
+        let delta = changes && previous.is_some();
         let mut old = previous
             .map(|snapshot| snapshot.entries)
             .unwrap_or_default();
@@ -117,11 +154,11 @@ impl Snapshot {
         {
             let digest = fingerprint(&baseline);
             let (id, prefix) = match old.remove(&node) {
-                Some((id, before)) if digest == before => {
+                Some((id, before)) if delta && digest == before => {
                     entries.insert(node, (id, digest));
                     continue;
                 }
-                Some((id, _)) => (id, "~ "),
+                Some((id, _)) => (id, if delta { "~ " } else { "" }),
                 None => {
                     let id = self.first;
                     self.first += 1; // begin reserved MAX_NODES consecutive numbers
@@ -132,8 +169,10 @@ impl Snapshot {
             let row = redacted.unwrap_or(baseline);
             lines.push(format!("{prefix}@{id} {row}"));
         }
-        for (id, _) in old.into_values() {
-            lines.push(format!("- @{id}"));
+        if delta {
+            for (id, _) in old.into_values() {
+                lines.push(format!("- @{id}"));
+            }
         }
         if lines.is_empty() {
             lines.push(if delta {

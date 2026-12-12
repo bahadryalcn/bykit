@@ -976,6 +976,57 @@ pub(crate) fn declared(text: &str, path: &Path, name: &str) -> Vec<(usize, Strin
         .collect()
 }
 
+/// A declaration as `diff --semantic` compares it, found with the same rules as `--outline`.
+pub(crate) struct DeclSpan {
+    /// The qualified name, such as `Server.start`.
+    pub name: String,
+    /// The 0-based line that names it.
+    pub line: usize,
+    /// Its block, 0-based and with an exclusive end, as `--symbol` reads it.
+    pub first: usize,
+    pub end: usize,
+    /// Containers around it: 0 at top level.
+    pub depth: usize,
+    /// The line that names it, trimmed, without a `{` or `;` at its end: the signature as far
+    /// as the outline knows it.
+    pub header: String,
+}
+
+/// The declarations of `text`, which is the content of `path` (only its extension counts).
+/// `None` for a file type that the outline has no rules for.
+pub(crate) fn declaration_spans(text: &str, path: &Path) -> Option<Vec<DeclSpan>> {
+    let extension = source_extension(path);
+    let extension = extension.as_str();
+    if !outlined(extension) {
+        return None;
+    }
+    let lines: Vec<&str> = text.lines().collect();
+    let places = places(&lines, extension);
+    let declarations = declarations(&lines, &places, extension);
+    Some(
+        declarations
+            .iter()
+            .enumerate()
+            .map(|(index, decl)| {
+                let (first, end) = block(&lines, &places, &declarations, index, extension);
+                let text = lines[decl.line].trim();
+                let header = text
+                    .strip_suffix('{')
+                    .or_else(|| text.strip_suffix(';'))
+                    .map_or(text, str::trim_end);
+                DeclSpan {
+                    name: qualified(decl),
+                    line: decl.line,
+                    first: first.min(decl.line),
+                    end: end.max(decl.line + 1),
+                    depth: decl.depth,
+                    header: header.to_owned(),
+                }
+            })
+            .collect(),
+    )
+}
+
 #[derive(Default)]
 struct SymbolMatches {
     locations: Vec<String>,
@@ -1206,6 +1257,7 @@ fn outline_dir(dir: &Path, filter: Option<&Regex>, numbers: bool) -> Result<Body
 }
 
 mod blocks;
+pub(crate) mod changes;
 mod langs;
 mod many;
 mod outline;

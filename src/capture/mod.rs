@@ -20,6 +20,8 @@ use std::{
 };
 use tungstenite::{Message, Utf8Bytes, WebSocket};
 
+pub(crate) mod annotation;
+
 #[derive(Debug, PartialEq, Clone, Copy)]
 pub enum Theme {
     Light,
@@ -183,7 +185,7 @@ fn pieces(start: f64, length: f64) -> Vec<(f64, f64)> {
 }
 
 /// A PNG of the viewport or, with `clip` (`[x, y, width, height]`), of that part of the page.
-fn screenshot(tab: &mut Tab, clip: Option<[f64; 4]>) -> Result<Vec<u8>> {
+pub(crate) fn screenshot(tab: &mut Tab, clip: Option<[f64; 4]>) -> Result<Vec<u8>> {
     let mut take = |params: Value| -> Result<Vec<u8>> {
         let shot = tab.call("Page.captureScreenshot", params)?;
         data_encoding::BASE64
@@ -234,29 +236,30 @@ fn screenshot(tab: &mut Tab, clip: Option<[f64; 4]>) -> Result<Vec<u8>> {
 }
 
 pub(crate) fn validate_evidence_path(path: &Path, size: (u32, u32)) -> Result<()> {
+    validate_png_path(path, size, "--evidence")
+}
+
+pub(crate) fn validate_png_path(path: &Path, size: (u32, u32), flag: &str) -> Result<()> {
     if !path
         .extension()
         .is_some_and(|ext| ext.eq_ignore_ascii_case("png"))
     {
-        return Err(input("--evidence needs a .png output path"));
+        return Err(input(format!("{flag} needs a .png output path")));
     }
     if u64::from(size.0) * u64::from(size.1) > crate::shot::MAX_PIXELS {
-        return Err(input("--evidence viewport is too large"));
+        return Err(input(format!("{flag} viewport is too large")));
     }
     let parent = output_parent(path);
     if !parent.is_dir() {
         return Err(input(format!(
-            "--evidence: directory {} does not exist",
+            "{flag}: directory {} does not exist",
             parent.display()
         )));
     }
     match std::fs::symlink_metadata(path) {
-        Ok(_) => Err(input(format!(
-            "--evidence: {} already exists",
-            path.display()
-        ))),
+        Ok(_) => Err(input(format!("{flag}: {} already exists", path.display()))),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(error) => Err(failed(format!("--evidence {}: {error}", path.display()))),
+        Err(error) => Err(failed(format!("{flag} {}: {error}", path.display()))),
     }
 }
 
@@ -267,17 +270,21 @@ fn output_parent(path: &Path) -> &Path {
 }
 
 pub(crate) fn save_evidence_png(tab: &mut Tab, path: &Path) -> Result<()> {
-    use std::io::Write;
     let png = screenshot(tab, None)?;
     let (width, height) = png_size(&png);
     if !png.starts_with(b"\x89PNG\r\n\x1a\n") || width == 0 || height == 0 {
         return Err(failed("browser returned an invalid evidence PNG"));
     }
+    save_new_png(path, &png, "--evidence")
+}
+
+pub(crate) fn save_new_png(path: &Path, png: &[u8], flag: &str) -> Result<()> {
+    use std::io::Write;
     let mut temporary = tempfile::NamedTempFile::new_in(output_parent(path))?;
-    temporary.write_all(&png)?;
+    temporary.write_all(png)?;
     temporary
         .persist_noclobber(path)
-        .map_err(|err| failed(format!("--evidence {}: {}", path.display(), err.error)))?;
+        .map_err(|err| failed(format!("{flag} {}: {}", path.display(), err.error)))?;
     Ok(())
 }
 

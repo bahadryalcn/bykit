@@ -1,6 +1,6 @@
 //! `bykit context 'task description' [PATH ...]`: compact, ranked code context for a task.
 
-mod deps;
+pub(crate) mod deps;
 mod query;
 mod rank;
 mod tokens;

@@ -3,9 +3,16 @@
 
 use crate::{
     config::Config,
+    context::deps,
     input, names, process,
     stats::{self, RunOutput},
     Error, Result,
+};
+use ignore::WalkBuilder;
+use std::{
+    collections::BTreeSet,
+    path::{Path, PathBuf},
+    time::{Duration, Instant},
 };
 
 pub struct Options {
@@ -185,7 +192,7 @@ pub fn run(
     }
 }
 
-/// What `check --changed` runs and leaves out.
+/// What `check --changed` or `check --affected` runs and leaves out.
 #[derive(Debug, Default, PartialEq)]
 pub struct Selection {
     /// Checks to run, in order.
@@ -194,16 +201,43 @@ pub struct Selection {
     pub skipped: Vec<(String, &'static str)>,
     /// Number of changed files found.
     pub changed: usize,
+    /// Number of affected files (changed + dependents/tests), set by `check --affected`.
+    pub affected: Option<usize>,
+    /// When `check --affected` falls back to running all candidate checks safely.
+    pub fallback: Option<String>,
 }
 
 impl Selection {
     /// The lines printed above the results of the checks that run.
     pub fn header(&self) -> String {
-        let mut text = format!(
-            "changed: {} file{}\n",
+        let changed_part = format!(
+            "changed: {} file{}",
             self.changed,
             if self.changed == 1 { "" } else { "s" }
         );
+        let mut text = if let Some(reason) = &self.fallback {
+            format!("{changed_part} · affected: uncertain ({reason}; running all checks)\n")
+        } else if let Some(affected) = self.affected {
+            let extra = affected.saturating_sub(self.changed);
+            if extra > 0 {
+                format!(
+                    "{changed_part} · affected: {affected} file{} (+{extra} {})\n",
+                    if affected == 1 { "" } else { "s" },
+                    if extra == 1 {
+                        "dependent/test"
+                    } else {
+                        "dependents/tests"
+                    }
+                )
+            } else {
+                format!(
+                    "{changed_part} · affected: {affected} file{}\n",
+                    if affected == 1 { "" } else { "s" }
+                )
+            }
+        } else {
+            format!("{changed_part}\n")
+        };
         for (name, why) in &self.skipped {
             text.push_str(&format!("{name}: skipped ({why})\n"));
         }
@@ -215,30 +249,42 @@ impl Selection {
 }
 
 const UNCHANGED: &str = "no changed file matches its paths";
+const UNAFFECTED: &str = "no affected file matches its paths";
 const NO_PATHS: &str = "no paths set";
+const NO_CHANGED_FILES: &str = "no changed files";
+const AFFECTED_MAX_DEPTH: usize = 16;
+
+fn resolve_candidates(config: &Config, names: &[String], flag: &str) -> Result<Vec<String>> {
+    if config.checks.is_empty() {
+        return Err(input(format!(
+            "check {flag}: no checks are configured (`checks` in bykit.json)"
+        )));
+    }
+    if names.is_empty() {
+        return Ok(config.checks.keys().cloned().collect());
+    }
+    for (index, name) in names.iter().enumerate() {
+        config.check(name)?;
+        if names[..index].contains(name) {
+            return Err(Error {
+                reason: Some("usage"),
+                ..input(format!("check given twice: {name}"))
+            });
+        }
+    }
+    Ok(names.to_vec())
+}
 
 /// `check --changed`: the given checks, or all configured ones, that `paths` ties to a changed
 /// file. When none of them sets `paths`, all of them run.
 pub fn select_changed(config: &Config, names: &[String]) -> Result<Selection> {
-    if config.checks.is_empty() {
-        return Err(input(
-            "check --changed: no checks are configured (`checks` in bykit.json)",
-        ));
-    }
-    let candidates: Vec<String> = if names.is_empty() {
-        config.checks.keys().cloned().collect()
-    } else {
-        for name in names {
-            config.check(name)?;
-        }
-        names.to_vec()
-    };
+    let candidates = resolve_candidates(config, names, "--changed")?;
     let entry = |name: &str| &config.checks[name];
     let root = match &config.project_dir {
         Some(dir) => dir.clone(),
         None => std::env::current_dir()?,
     };
-    let changed = changed_files(&root)?;
+    let changed = changed_files_for(&root, "--changed")?;
     let mut selection = Selection {
         changed: changed.len(),
         ..Selection::default()
@@ -264,6 +310,282 @@ pub fn select_changed(config: &Config, names: &[String]) -> Result<Selection> {
         }
     }
     Ok(selection)
+}
+
+/// `check --affected`: extends `--changed` by expanding changed files through conservative
+/// transitive reverse dependencies and related tests. Falls back safely to running all
+/// candidate checks when impact is uncertain (deleted paths, project/config manifests,
+/// unsupported non-doc file types, or incomplete impact scans), and runs checks without
+/// `paths` whenever files changed.
+pub fn select_affected(
+    config: &Config,
+    names: &[String],
+    deadline: Option<Duration>,
+) -> Result<Selection> {
+    let candidates = resolve_candidates(config, names, "--affected")?;
+    let entry = |name: &str| &config.checks[name];
+    let root = match &config.project_dir {
+        Some(dir) => dir.clone(),
+        None => std::env::current_dir()?,
+    };
+    let changed = changed_files_for(&root, "--affected")?;
+
+    // Validate all candidate path globs up front so invalid config always exits 2.
+    let mut compiled: Vec<(String, Option<globset::GlobSet>)> =
+        Vec::with_capacity(candidates.len());
+    for name in &candidates {
+        let paths = &entry(name).paths;
+        if paths.is_empty() {
+            compiled.push((name.clone(), None));
+        } else {
+            compiled.push((name.clone(), Some(glob_set(name, paths)?)));
+        }
+    }
+
+    let mut selection = Selection {
+        changed: changed.len(),
+        ..Selection::default()
+    };
+
+    if compiled.iter().all(|(_, set)| set.is_none()) {
+        selection.run = candidates;
+        selection.affected = Some(changed.len());
+        return Ok(selection);
+    }
+
+    if changed.is_empty() {
+        selection.affected = Some(0);
+        for (name, set) in compiled {
+            let reason = if set.is_some() {
+                UNAFFECTED
+            } else {
+                NO_CHANGED_FILES
+            };
+            selection.skipped.push((name, reason));
+        }
+        return Ok(selection);
+    }
+
+    let mut affected_files: BTreeSet<String> = changed.iter().cloned().collect();
+    let mut graph_seeds: Vec<PathBuf> = Vec::new();
+    let mut uncertain: Option<String> = None;
+
+    for file in &changed {
+        let full = root.join(file);
+        if !full.is_file() {
+            uncertain = Some(format!("deleted or missing path: {file}"));
+            break;
+        }
+        if is_global_config_or_manifest(file) {
+            uncertain = Some(format!("project/config file changed: {file}"));
+            break;
+        }
+        if deps::Language::of(&full).is_some() {
+            graph_seeds.push(full);
+        } else if !is_safe_non_code_leaf(file) {
+            uncertain = Some(format!(
+                "unsupported file type for dependency graph: {file}"
+            ));
+            break;
+        }
+    }
+
+    if uncertain.is_none() && !graph_seeds.is_empty() {
+        let deadline_at = deadline.map(|limit| Instant::now() + limit);
+        match walk_project_files(&root) {
+            Ok(scoped_files) => {
+                let impact = deps::reverse_impact(
+                    &graph_seeds,
+                    &scoped_files,
+                    &root,
+                    AFFECTED_MAX_DEPTH,
+                    deadline_at,
+                );
+                if impact.stopped_early {
+                    uncertain = Some("impact scan reached time budget".to_owned());
+                } else if impact.depth_capped {
+                    uncertain = Some(format!(
+                        "dependency depth exceeded limit ({AFFECTED_MAX_DEPTH})"
+                    ));
+                } else if impact.skipped_files > 0 {
+                    uncertain = Some("some source files could not be scanned".to_owned());
+                } else {
+                    for dep in impact.dependents {
+                        affected_files.insert(dep.display);
+                    }
+                    for test in impact.related_tests {
+                        affected_files.insert(test.display);
+                    }
+                }
+            }
+            Err(reason) => {
+                uncertain = Some(reason);
+            }
+        }
+    }
+
+    if let Some(reason) = uncertain {
+        selection.run = candidates;
+        selection.fallback = Some(reason);
+        return Ok(selection);
+    }
+
+    selection.affected = Some(affected_files.len());
+    for (name, set) in compiled {
+        match set {
+            None => {
+                // Safe fallback for unconfigured checks when files changed: never silently skip.
+                selection.run.push(name);
+            }
+            Some(set) => {
+                if affected_files
+                    .iter()
+                    .any(|file| set.is_match(&*names::composed(file)))
+                {
+                    selection.run.push(name);
+                } else {
+                    selection.skipped.push((name, UNAFFECTED));
+                }
+            }
+        }
+    }
+    Ok(selection)
+}
+
+fn is_global_config_or_manifest(rel_path: &str) -> bool {
+    let lower = rel_path.replace('\\', "/").to_ascii_lowercase();
+    let lower = lower.strip_prefix("./").unwrap_or(&lower);
+    if lower.starts_with(".github/") || lower.starts_with(".cargo/") || lower.contains("/.cargo/") {
+        return true;
+    }
+    let file_name = lower.rsplit('/').next().unwrap_or(lower);
+    if matches!(
+        file_name,
+        "bykit.json"
+            | ".bykit.json"
+            | "cargo.toml"
+            | "cargo.lock"
+            | "build.rs"
+            | "rust-toolchain"
+            | "rust-toolchain.toml"
+            | "package.json"
+            | "package-lock.json"
+            | "yarn.lock"
+            | "pnpm-lock.yaml"
+            | "pnpm-workspace.yaml"
+            | "bun.lock"
+            | "bun.lockb"
+            | "tsconfig.json"
+            | "jsconfig.json"
+            | "pyproject.toml"
+            | "setup.py"
+            | "setup.cfg"
+            | "requirements.txt"
+            | "poetry.lock"
+            | "uv.lock"
+            | "pipfile"
+            | "pipfile.lock"
+            | "pytest.ini"
+            | "tox.ini"
+            | "conftest.py"
+            | "go.mod"
+            | "go.sum"
+            | "go.work"
+            | "go.work.sum"
+            | "makefile"
+            | "gnumakefile"
+            | "cmakelists.txt"
+            | "meson.build"
+            | "justfile"
+            | "dockerfile"
+            | "docker-compose.yml"
+            | "docker-compose.yaml"
+            | "compose.yml"
+            | "compose.yaml"
+            | ".gitignore"
+            | ".ignore"
+            | ".eslintrc"
+            | ".eslintrc.json"
+            | ".eslintrc.js"
+            | ".eslintrc.cjs"
+            | ".prettierrc"
+            | ".editorconfig"
+    ) {
+        return true;
+    }
+    (file_name.starts_with("tsconfig.") && file_name.ends_with(".json"))
+        || (file_name.starts_with("jsconfig.") && file_name.ends_with(".json"))
+        || file_name.ends_with(".config.js")
+        || file_name.ends_with(".config.ts")
+        || file_name.ends_with(".config.mjs")
+        || file_name.ends_with(".config.cjs")
+}
+
+fn is_safe_non_code_leaf(rel_path: &str) -> bool {
+    let lower = rel_path.replace('\\', "/").to_ascii_lowercase();
+    let file_name = lower.rsplit('/').next().unwrap_or(&lower);
+    if matches!(
+        file_name,
+        "license"
+            | "license.txt"
+            | "license.md"
+            | "copying"
+            | "authors"
+            | "notice"
+            | "changelog"
+            | "changelog.md"
+            | "readme"
+    ) {
+        return true;
+    }
+    let ext = file_name.rsplit_once('.').map(|(_, ext)| ext).unwrap_or("");
+    matches!(
+        ext,
+        "md" | "mdx"
+            | "txt"
+            | "rst"
+            | "adoc"
+            | "png"
+            | "jpg"
+            | "jpeg"
+            | "gif"
+            | "webp"
+            | "ico"
+            | "bmp"
+            | "pdf"
+            | "woff"
+            | "woff2"
+            | "ttf"
+            | "otf"
+            | "mp3"
+            | "mp4"
+            | "wav"
+    )
+}
+
+fn walk_project_files(root: &Path) -> std::result::Result<Vec<(PathBuf, String)>, String> {
+    let mut files = Vec::new();
+    let walker = WalkBuilder::new(root)
+        .require_git(false)
+        .hidden(false)
+        .filter_entry(|entry| entry.file_name() != ".git")
+        .build();
+    for entry in walker {
+        let entry = entry.map_err(|e| format!("walk error: {e}"))?;
+        if !entry.file_type().is_some_and(|kind| kind.is_file()) {
+            continue;
+        }
+        let path = entry.into_path();
+        let rel = path
+            .strip_prefix(root)
+            .unwrap_or(&path)
+            .to_string_lossy()
+            .replace(std::path::MAIN_SEPARATOR, "/");
+        let rel = rel.strip_prefix("./").unwrap_or(&rel).to_owned();
+        files.push((path, rel));
+    }
+    files.sort_by(|a, b| a.1.cmp(&b.1));
+    Ok(files)
 }
 
 /// The patterns of one check. `src` and `src/` also match everything below `src`; a pattern
@@ -297,7 +619,7 @@ fn glob_set(name: &str, paths: &[String]) -> Result<globset::GlobSet> {
 
 /// Files that differ from HEAD, staged or not, and untracked files that are not ignored, as
 /// paths relative to `root` with `/`. Files outside `root` are left out.
-fn changed_files(root: &std::path::Path) -> Result<Vec<String>> {
+fn changed_files_for(root: &std::path::Path, flag: &str) -> Result<Vec<String>> {
     let dir = root.to_string_lossy().into_owned();
     let run = |args: &[&str]| -> Result<String> {
         let mut all = vec!["-C".to_owned(), dir.clone()];
@@ -305,7 +627,7 @@ fn changed_files(root: &std::path::Path) -> Result<Vec<String>> {
         process::git(&all)
             .map(|captured| captured.text)
             .map_err(|e| Error {
-                message: format!("check --changed needs git: {}", e.message.trim_end()),
+                message: format!("check {flag} needs git: {}", e.message.trim_end()),
                 ..e
             })
     };
@@ -587,5 +909,62 @@ mod tests {
         assert!(text.contains("(output left out, see the logs)"), "{text}");
         assert!(text.contains("/logs/a.log") && text.contains("/logs/b.log"));
         assert!(!text.contains("=="));
+    }
+
+    #[test]
+    fn selection_header_preserves_changed_and_formats_affected() {
+        let changed = Selection {
+            run: vec!["lint".into()],
+            skipped: vec![("docs".into(), UNCHANGED)],
+            changed: 1,
+            affected: None,
+            fallback: None,
+        };
+        assert_eq!(
+            changed.header(),
+            "changed: 1 file\ndocs: skipped (no changed file matches its paths)\n"
+        );
+
+        let affected = Selection {
+            run: vec!["lint".into(), "test".into()],
+            skipped: vec![("docs".into(), UNAFFECTED)],
+            changed: 1,
+            affected: Some(3),
+            fallback: None,
+        };
+        assert_eq!(
+            affected.header(),
+            "changed: 1 file · affected: 3 files (+2 dependents/tests)\ndocs: skipped (no affected file matches its paths)\n"
+        );
+
+        let fallback = Selection {
+            run: vec!["lint".into(), "docs".into()],
+            skipped: vec![],
+            changed: 1,
+            affected: None,
+            fallback: Some("deleted or missing path: src/old.ts".into()),
+        };
+        assert_eq!(
+            fallback.header(),
+            "changed: 1 file · affected: uncertain (deleted or missing path: src/old.ts; running all checks)\n"
+        );
+    }
+
+    #[test]
+    fn manifest_and_leaf_classification_is_conservative() {
+        assert!(is_global_config_or_manifest("Cargo.toml"));
+        assert!(is_global_config_or_manifest("packages/web/package.json"));
+        assert!(is_global_config_or_manifest("tsconfig.base.json"));
+        assert!(is_global_config_or_manifest("vite.config.ts"));
+        assert!(is_global_config_or_manifest(".github/workflows/ci.yml"));
+        assert!(is_global_config_or_manifest("bykit.json"));
+        assert!(!is_global_config_or_manifest("src/auth.ts"));
+        assert!(!is_global_config_or_manifest("docs/guide.md"));
+
+        assert!(is_safe_non_code_leaf("docs/guide.md"));
+        assert!(is_safe_non_code_leaf("README.md"));
+        assert!(is_safe_non_code_leaf("LICENSE"));
+        assert!(!is_safe_non_code_leaf("src/app.rb"));
+        assert!(!is_safe_non_code_leaf("config/settings.yaml"));
     }
 }

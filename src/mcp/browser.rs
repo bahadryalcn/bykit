@@ -199,6 +199,8 @@ pub fn run(args: &Map<String, Value>, sessions: &mut Sessions, budget: usize) ->
         theme: None,
         text: (output == "text").then_some(scope),
         html: None,
+        extract: None,
+        annotate: None,
         eval: None,
         console: flag("console"),
         actions: &steps,

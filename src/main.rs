@@ -10,6 +10,7 @@ mod data;
 mod data_toml;
 mod data_yaml;
 mod deps;
+mod diagnose;
 mod diff;
 mod edit_report;
 mod enclosing;
@@ -20,6 +21,7 @@ mod help;
 mod history;
 mod hook;
 mod http;
+mod impact;
 mod jobs;
 mod log_query;
 mod map;
@@ -332,7 +334,7 @@ Only http:// to 127.0.0.1, localhost or [::1] (any other host exits 2), so no se
     Http(HttpArgs),
     /// Run configured checks (default: changed), several one after another
     #[command(
-        after_help = "Examples:\n  bykit check                          # the check `changed`\n  bykit check lint test                # in this order; stops at the first failure\n  bykit check lint test --keep-going   # runs all, one result and log each\n\nSeveral names: unknown or repeated names exit 2 before any check starts. The exit code is that of the first failed check. --timeout and --grace apply to each check.\n\n--changed: a check may be {\"command\": [...], \"paths\": [\"src/**\", \"tests/**\"]}; paths are globs relative to bykit.json. Changed files are staged, unstaged and untracked (not ignored) files from git. Without names, all configured checks are considered; checks whose paths match no changed file are reported as skipped."
+        after_help = "Examples:\n  bykit check                          # the check `changed`\n  bykit check lint test                # in this order; stops at the first failure\n  bykit check lint test --keep-going   # runs all, one result and log each\n  bykit check --changed                # checks whose paths match git changes\n  bykit check --affected               # also covers dependents and related tests\n\nSeveral names: unknown or repeated names exit 2 before any check starts. The exit code is that of the first failed check. --timeout and --grace apply to each check.\n\n--changed: a check may be {\"command\": [...], \"paths\": [\"src/**\", \"tests/**\"]}; paths are globs relative to bykit.json. Changed files are staged, unstaged and untracked (not ignored) files from git. Without names, all configured checks are considered; checks whose paths match no changed file are reported as skipped.\n\n--affected: extends --changed by expanding changed files through conservative transitive reverse dependencies and related tests. Checks without `paths` run when files changed, and deleted/manifest/unsupported/incomplete paths fall back safely to running all candidate checks."
     )]
     Check {
         /// Names from `checks` in bykit.json
@@ -349,8 +351,12 @@ Only http:// to 127.0.0.1, localhost or [::1] (any other host exits 2), so no se
         keep_going: bool,
         /// Run only the checks whose `paths` match a file changed in git (all named or
         /// configured checks when none sets `paths`)
-        #[arg(long)]
+        #[arg(long, conflicts_with = "affected")]
         changed: bool,
+        /// Run checks whose `paths` match changed files or their conservative transitive
+        /// dependents and related tests (falls back safely when impact is uncertain)
+        #[arg(long, conflicts_with = "changed")]
+        affected: bool,
     },
     /// Run a command, saving full output to a log
     #[command(
@@ -462,6 +468,9 @@ Only http:// to 127.0.0.1, localhost or [::1] (any other host exits 2), so no se
         #[arg(default_value = ".")]
         root: PathBuf,
     },
+    /// Conservative transitive reverse dependencies for a path, or symbol declarations and call sites
+    #[command(after_help = impact::HELP)]
+    Impact(impact::Args),
     /// Gather compact, ranked code context for a task description
     #[command(after_help = context::HELP)]
     Context(context::Args),
@@ -488,6 +497,14 @@ Blame rows: L10-L24  hash  date  author  subject, one per run of lines from one 
         /// Rank lines by these keywords (rare terms weigh most) and show the best with context
         #[arg(long, value_name = "TERMS", conflicts_with = "match")]
         query: Option<String>,
+    },
+    /// Connect failures in a saved log to short local source excerpts
+    Diagnose {
+        /// Saved test or build log (a regular file)
+        log: PathBuf,
+        /// Source checkout used to resolve paths in the log
+        #[arg(long, default_value = ".", value_name = "DIR")]
+        root: PathBuf,
     },
     /// Query SQLite, CSV or JSONL read-only
     #[command(after_help = "Examples:
@@ -625,6 +642,11 @@ struct DiffArgs {
     /// List only tracked paths with unstaged changes (with --staged, staged changes)
     #[arg(long, conflicts_with_all = ["file", "base", "conflicts", "status"])]
     name_only: bool,
+    /// Per changed file, the declarations added (+), removed (-), with a changed signature
+    /// line (~) or edited (*), found with the --outline rules; works with paths, a range,
+    /// --staged and --base
+    #[arg(long, conflicts_with_all = ["file", "conflicts", "status", "name_only"])]
+    semantic: bool,
 }
 
 #[derive(Args)]
@@ -760,6 +782,16 @@ struct ReadArgs {
     /// With --around: the characters shown on each side of a match (default 300)
     #[arg(long, value_name = "N")]
     chars: Option<usize>,
+    /// Only the lines changed since this file's last --changes read, numbered; the first
+    /// read prints it all. Keeps keyed line digests, never the text, in bykit's state folder
+    #[arg(long, conflicts_with_all = ["rev", "lines", "start", "end", "tag", "symbol", "at", "outline", "pattern", "around", "no_line_numbers"])]
+    changes: bool,
+    /// With --changes: start a new baseline and print the whole file again
+    #[arg(long, requires = "changes")]
+    changes_reset: bool,
+    /// With --changes: keep a separate baseline under NAME (default: `default`)
+    #[arg(long, value_name = "NAME", requires = "changes")]
+    changes_scope: Option<String>,
 }
 
 #[derive(Args)]
@@ -788,6 +820,12 @@ struct PageArgs {
     /// outerHTML of the first element matching this selector
     #[arg(long)]
     html: Option<String>,
+    /// Extract one HTML table or list matched by CSS as structured JSON
+    #[arg(long, value_name = "CSS", conflicts_with_all = ["close", "tabs", "close_tab"])]
+    extract: Option<String>,
+    /// Save a viewport PNG labeled with the session's compact control references
+    #[arg(long, value_name = "PNG", requires = "session", conflicts_with_all = ["close", "tabs", "close_tab", "a11y", "changes", "evidence", "flow"])]
+    annotate: Option<PathBuf>,
     /// JavaScript expression to evaluate (promises are awaited); prints the result
     #[arg(long)]
     eval: Option<String>,
@@ -866,6 +904,12 @@ struct PageArgs {
     /// Wait until a CSS selector matches (after the clicks)
     #[arg(long)]
     wait_for: Option<String>,
+    /// Go back one history entry at this point in the action order
+    #[arg(long, action = clap::ArgAction::Count, requires = "session", conflicts_with_all = ["url", "close", "tabs", "close_tab", "flow"])]
+    back: u8,
+    /// Go forward one history entry at this point in the action order
+    #[arg(long, action = clap::ArgAction::Count, requires = "session", conflicts_with_all = ["url", "close", "tabs", "close_tab", "flow"])]
+    forward: u8,
     /// Run ordered actions from a JSON array in FILE
     #[arg(long, value_name = "FILE", conflicts_with_all = ["close", "tabs", "close_tab", "click", "click_role", "click_ref", "fill_ref", "select_ref", "hover_ref", "real_click", "hover", "select", "fill", "press", "drag", "expect", "wait_text"])]
     flow: Option<PathBuf>,
@@ -1047,8 +1091,10 @@ impl Command {
             Self::Symbol { .. } => "symbol",
             Self::Refs { .. } => "refs",
             Self::Deps { .. } => "deps",
+            Self::Impact(_) => "impact",
             Self::Context(_) => "context",
             Self::Log { .. } => "log",
+            Self::Diagnose { .. } => "diagnose",
             Self::History(_) => "history",
             Self::Read(_) => "read",
             Self::Init { .. } => "init",
@@ -1179,11 +1225,15 @@ fn run(
             conflicts,
             status,
             name_only,
+            semantic,
         }) => {
             if *status {
                 return diff::status(paths);
             }
             let (range, paths) = diff::split_range(paths);
+            if *semantic {
+                return diff::semantic::run(paths, range, *staged, base.as_deref());
+            }
             if *name_only {
                 if range.is_some() {
                     return Err(input("a diff range cannot be combined with --name-only"));
@@ -1258,6 +1308,8 @@ fn run(
                 close,
                 text,
                 html,
+                extract,
+                annotate,
                 eval,
                 console,
                 dialog,
@@ -1334,6 +1386,10 @@ fn run(
                 invocation.check_paths([path.as_path()])?;
                 capture::validate_evidence_path(path, *size)?;
             }
+            if let Some(path) = annotate {
+                invocation.check_paths([path.as_path()])?;
+                capture::validate_png_path(path, *size, "--annotate")?;
+            }
             let collect_evidence = flow.is_none() && evidence.is_some();
             let options = page::Options {
                 url: url.as_deref(),
@@ -1341,6 +1397,11 @@ fn run(
                 theme: themes.first().copied(),
                 text: text.as_deref().map(|s| Some(s).filter(|s| !s.is_empty())),
                 html: html.as_deref(),
+                extract: extract.as_deref().map(|selector| page::Extraction {
+                    selector,
+                    budget: (!opts.all).then_some(command_budget),
+                }),
+                annotate: annotate.as_deref(),
                 eval: eval.as_deref(),
                 console: *console || collect_evidence,
                 actions: &actions,
@@ -1371,11 +1432,20 @@ fn run(
                     _ => capture::OnDialog::Dismiss,
                 },
             };
-            match session {
-                Some(name) => session::run(name, &options),
+            let page::Output { text, extract } = match session {
+                Some(name) => session::run_output(name, &options),
                 None => page::run(&options),
+            }?;
+            let mut body = Body::text(text);
+            if let Some(extract) = extract {
+                if opts.json {
+                    body.fields = Some([("extract".into(), extract)].into_iter().collect());
+                } else {
+                    body.text.push_str("\n--- extract ---\n");
+                    body.text.push_str(&extract.to_string());
+                }
             }
-            .map(Body::text)
+            Ok(body)
         }
         Command::SessionWatch { .. } => Ok(Body::text("")),
         Command::Port { port, kill } => port::run(*port, *kill).map(Body::text),
@@ -1423,9 +1493,14 @@ fn run(
             grace,
             keep_going,
             changed,
+            affected,
         } => {
-            if *changed {
-                let selection = checks::select_changed(config, names)?;
+            if *changed || *affected {
+                let selection = if *affected {
+                    checks::select_affected(config, names, (!cli.all).then(scan_deadline))?
+                } else {
+                    checks::select_changed(config, names)?
+                };
                 let header = selection.header();
                 if selection.run.is_empty() {
                     return Ok(Body::text(header.trim_end().to_owned()));
@@ -1621,6 +1696,7 @@ fn run(
         }
         Command::Refs { name, paths, glob } => refs::run(name, paths, glob),
         Command::Deps { file, root } => deps::run(file, root),
+        Command::Impact(args) => impact::run(args, opts, (!cli.all).then(scan_deadline)),
         Command::Context(args) => context::run(args, opts, (!cli.all).then(scan_deadline)),
         Command::History(HistoryArgs {
             path,
@@ -1640,6 +1716,7 @@ fn run(
             r#match,
             query,
         } => process::log_evidence_cli(paths, r#match.as_deref(), query.as_deref(), cli.all),
+        Command::Diagnose { log, root } => diagnose::run(log, root, opts, invocation),
         Command::Read(args) => read_command(args, opts),
         Command::Init { skill } => config::init(*skill, invocation).map(Body::text),
         Command::Hook { action } => hook::configure(action, invocation).map(Body::text),
@@ -1765,6 +1842,18 @@ fn run(
 
 /// `bykit read`: one file as before, or several `FILE[:A-B]` specs in one call.
 fn read_command(args: &ReadArgs, opts: &Opts) -> Result<Body> {
+    if args.changes {
+        let [path] = args.paths.as_slice() else {
+            return Err(input("--changes reads one FILE; give only one"));
+        };
+        let body = read::changes::run(
+            path,
+            args.changes_reset,
+            args.changes_scope.as_deref(),
+            opts,
+        )?;
+        return Ok(read::clip_body(body, args.chars, opts.all, opts));
+    }
     let ReadArgs {
         paths,
         rev,
@@ -1780,6 +1869,7 @@ fn read_command(args: &ReadArgs, opts: &Opts) -> Result<Body> {
         pattern,
         around,
         chars,
+        ..
     } = args;
     let numbers = (*line_numbers || *no_line_numbers).then_some(*line_numbers);
     // `--start A --end B` is `--lines A:B`; either one alone reads on to the end or from line 1.

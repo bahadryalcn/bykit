@@ -441,6 +441,31 @@ impl Browser {
         Ok(None)
     }
 
+    /// A best-effort render wait should not start another full socket read slice
+    /// when only a fraction of that slice remains.
+    pub(super) fn pump_reply_until(&mut self, limit: Instant) -> Result<Option<u64>> {
+        let left = limit.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Ok(None);
+        }
+        let socket = &self.socket.get_ref().tcp;
+        let previous = socket.read_timeout()?;
+        let timeout = Some(
+            previous
+                .map_or(left, |duration| duration.min(left))
+                .max(Duration::from_millis(1)),
+        );
+        if previous == timeout {
+            return self.pump_reply();
+        }
+        socket.set_read_timeout(timeout)?;
+        let reply = self.pump_reply();
+        let restored = self.socket.get_ref().tcp.set_read_timeout(previous);
+        let reply = reply?;
+        restored?;
+        Ok(reply)
+    }
+
     /// Whether an earlier message was not sent completely.
     pub(super) fn broken(&self) -> bool {
         self.socket.get_ref().broken

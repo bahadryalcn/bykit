@@ -661,6 +661,8 @@ fn errors_count_the_actions_before_them() {
             theme: None,
             text: None,
             html: None,
+            extract: None,
+            annotate: None,
             eval: None,
             console: false,
             actions: &actions,

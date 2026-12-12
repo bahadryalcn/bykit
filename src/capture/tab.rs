@@ -246,6 +246,83 @@ impl Tab {
         }
     }
 
+    pub(crate) fn history_entry(&mut self, direction: &page::History) -> Result<i64> {
+        let history = self.call("Page.getNavigationHistory", json!({}))?;
+        let index = history["currentIndex"]
+            .as_i64()
+            .filter(|index| *index >= 0)
+            .ok_or_else(|| failed("the browser did not report the current history entry"))?;
+        let next = match direction {
+            page::History::Back => index.checked_sub(1),
+            page::History::Forward => index.checked_add(1),
+        };
+        next.and_then(|index| usize::try_from(index).ok())
+            .and_then(|index| history["entries"].get(index))
+            .and_then(|entry| entry["id"].as_i64())
+            .ok_or_else(|| {
+                page::because(
+                    "not_found",
+                    failed(format!(
+                        "{}: no history entry in that direction",
+                        direction.flag()
+                    )),
+                )
+            })
+    }
+
+    pub(crate) fn navigate_history(&mut self, direction: &page::History, entry: i64) -> Result<()> {
+        let tree = self.call("Page.getFrameTree", json!({}))?;
+        let id = tree["frameTree"]["frame"]["id"]
+            .as_str()
+            .ok_or_else(|| failed("the browser did not identify the main frame"))?;
+        self.watch_navigation(page::settle::Navigation::new(id));
+        self.browser.dialogs.stayed = false;
+        let result = self.traverse_history(direction.flag(), entry);
+        self.browser.navigation = None;
+        result.map_err(|error| error.in_phase("navigation"))
+    }
+
+    fn traverse_history(&mut self, flag: &str, entry: i64) -> Result<()> {
+        self.call("Page.navigateToHistoryEntry", json!({"entryId": entry}))?;
+        loop {
+            if self.browser.dialogs.stayed {
+                return Err(page::because(
+                    "refused",
+                    failed(format!(
+                        "{flag}: the open page asked to stay (beforeunload) and its dialog was dismissed"
+                    )),
+                ));
+            }
+            if self
+                .browser
+                .navigation
+                .as_ref()
+                .is_some_and(page::settle::Navigation::history_ready)
+            {
+                let history = self.call("Page.getNavigationHistory", json!({}))?;
+                let current = history["currentIndex"]
+                    .as_u64()
+                    .and_then(|index| usize::try_from(index).ok())
+                    .and_then(|index| history["entries"].get(index))
+                    .and_then(|current| current["id"].as_i64());
+                return if current == Some(entry) {
+                    Ok(())
+                } else {
+                    Err(failed(format!(
+                        "{flag}: the tab navigated to a different history entry"
+                    )))
+                };
+            }
+            self.browser.check_crashed()?;
+            if Instant::now() >= self.deadline {
+                return Err(self
+                    .browser
+                    .out_of_time(&format!("{flag} waiting for the history entry")));
+            }
+            self.browser.pump()?;
+        }
+    }
+
     /// Record console output from now on. A tab that was already open first repeats its
     /// older messages. A page can log very long text, and a message above the limit ends
     /// the connection.
@@ -505,17 +582,21 @@ impl Tab {
         self.browser.navigation = Some(navigation);
     }
 
+    pub(crate) fn render_in_current_document(&self) -> bool {
+        self.browser
+            .navigation
+            .as_ref()
+            .is_some_and(|nav| !nav.waiting() && !nav.ready())
+    }
+
     /// Wait for a best-effort render signal. A busy renderer or a background tab
     /// must not spend the next action's timeout. Only an actual navigation may
     /// extend the wait, and only until the new DOM is ready.
     pub(crate) fn wait_for_render(&mut self, signal: Option<Value>) -> Result<()> {
         let limit = from_now(Duration::from_millis(50)).min(self.deadline);
-        let browser = &mut self.browser;
         // The old world's context id can be reused in a new renderer.
-        let same_document = browser
-            .navigation
-            .as_ref()
-            .is_some_and(|nav| !nav.waiting() && !nav.ready());
+        let same_document = self.render_in_current_document();
+        let browser = &mut self.browser;
         let id = match signal {
             Some(params) if same_document && Instant::now() < limit => {
                 Some(browser.send(Some(&self.session), "Runtime.evaluate", params)?)
@@ -532,7 +613,12 @@ impl Tab {
             } else if nav.ready() || rendered || Instant::now() >= limit {
                 break;
             }
-            if let Some(reply) = browser.pump_reply()? {
+            let reply = if nav.waiting() {
+                browser.pump_reply()?
+            } else {
+                browser.pump_reply_until(limit)?
+            };
+            if let Some(reply) = reply {
                 rendered |= Some(reply) == id;
             }
         }
