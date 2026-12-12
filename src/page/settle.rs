@@ -103,6 +103,7 @@ pub(super) fn before(
     tab: &mut Tab,
     action: &Action,
     selector_wait: bool,
+    ref_frame: Option<&str>,
 ) -> Result<Option<Render>> {
     if matches!(
         action,
@@ -110,8 +111,16 @@ pub(super) fn before(
     ) {
         return Ok(None);
     }
-    let frame = main_frame(tab)?;
-    let id = frame["id"].as_str().unwrap_or_default();
+    // Use the snapshot's frame only to observe events. Resolving the click
+    // still verifies the live frame and loader before sending any input.
+    let frame;
+    let id = match ref_frame.filter(|_| selector_wait && matches!(action, Action::ClickRef(_))) {
+        Some(id) => id,
+        None => {
+            frame = main_frame(tab)?;
+            frame["id"].as_str().unwrap_or_default()
+        }
+    };
     if selector_wait {
         tab.watch_navigation(Navigation::new(id));
         return Ok(Some(Render {

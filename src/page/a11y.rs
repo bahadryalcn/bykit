@@ -120,7 +120,7 @@ pub(super) fn section_with_refs(
         snapshot.begin(refs::document(tab)?)?;
     }
     let (groups, complete) = trees(tab, selector, "--a11y")?;
-    let plain = settled_values(tab, false)?;
+    let plain = settled_values(tab, false, None)?;
     let (lines, total) = render(
         &groups,
         plain,
@@ -191,10 +191,14 @@ fn trees(tab: &mut Tab, selector: Option<&str>, flag: &str) -> Result<(Vec<Vec<N
     Ok((vec![tree], true))
 }
 
-fn settled_values(tab: &mut Tab, interactive: bool) -> Result<Vec<String>> {
+fn settled_values(
+    tab: &mut Tab,
+    interactive: bool,
+    mut document: Option<&refs::Document>,
+) -> Result<Vec<String>> {
     let since = Instant::now();
     loop {
-        match plain_values(tab, interactive) {
+        match plain_values(tab, interactive, document.take()) {
             // An error from the browser starts with the method: the page was just
             // replaced.
             Err(e)
@@ -230,7 +234,7 @@ pub(super) fn interactive_rows(
 ) -> Result<(refs::Document, Vec<refs::ControlRow>)> {
     let document = refs::document(tab)?;
     let (groups, complete) = trees(tab, selector, "--interactive")?;
-    let plain = settled_values(tab, true)?;
+    let plain = settled_values(tab, true, Some(&document))?;
     let rows = controls(&groups, plain, redactor, &mut |id| is_password(tab, id))?;
     // A partial tree would report omissions as removals and invalidate live refs.
     if !complete || rows.len() > MAX_NODES {
@@ -380,13 +384,11 @@ fn subtree(
             input(format!("{flag}: no element matches {selector}")),
         ));
     };
-    let described = tab.call("DOM.describeNode", json!({"objectId": object}))?;
-    let mut waiting = vec![described["node"]["backendNodeId"].clone()];
+    let mut waiting = vec![json!({"objectId": object})];
     let mut groups = Vec::new();
     let mut outside = 0;
-    while let Some(id) = waiting.pop() {
-        let query = json!({"backendNodeId": id});
-        let tree = nodes(tab, "Accessibility.queryAXTree", query, limit)?;
+    while let Some(mut query) = waiting.pop() {
+        let tree = nodes(tab, "Accessibility.queryAXTree", query.clone(), limit)?;
         if !tree.is_empty() {
             groups.push(tree);
             continue;
@@ -395,10 +397,9 @@ fn subtree(
             return Ok((groups, false));
         }
         outside += 1;
-        let mut described = tab.call(
-            "DOM.describeNode",
-            json!({"backendNodeId": id, "depth": 1, "pierce": true}),
-        )?;
+        query["depth"] = json!(1);
+        query["pierce"] = json!(true);
+        let mut described = tab.call("DOM.describeNode", query)?;
         let node = &mut described["node"];
         if hides_value(node) {
             continue;
@@ -418,7 +419,12 @@ fn subtree(
                 .map(|child| child["backendNodeId"].clone())
                 .collect(),
         };
-        waiting.extend(inner.into_iter().rev());
+        waiting.extend(
+            inner
+                .into_iter()
+                .rev()
+                .map(|id| json!({"backendNodeId": id})),
+        );
     }
     Ok((groups, true))
 }
@@ -487,8 +493,16 @@ return{state:'found',values:[...values]}})"#;
 
 /// See `PLAIN_VALUES`. The values are only compared, never printed. Without a complete
 /// answer, this is an error, so that nothing is printed unchecked.
-fn plain_values(tab: &mut Tab, interactive: bool) -> Result<Vec<String>> {
-    let mut seen = World::new().eval(tab, &format!("{PLAIN_VALUES}({interactive})"))?;
+fn plain_values(
+    tab: &mut Tab,
+    interactive: bool,
+    document: Option<&refs::Document>,
+) -> Result<Vec<String>> {
+    let mut seen = World::new().eval_with_document(
+        tab,
+        &format!("{PLAIN_VALUES}({interactive})"),
+        document,
+    )?;
     if seen["state"] != "found" {
         return Err(failed("Runtime.evaluate: the page was replaced"));
     }
@@ -917,7 +931,7 @@ pub fn matches(tab: &mut Tab, role: &str, name: &str) -> Result<(Vec<Match>, usi
     );
     let method = "Accessibility.getFullAXTree";
     let tree = nodes(tab, method, json!({}), &too_large)?;
-    let plain = plain_values(tab, false)?;
+    let plain = plain_values(tab, false, None)?;
     find(&[tree], plain, role, name, &mut |id| is_password(tab, id))
 }
 
@@ -1012,6 +1026,98 @@ fn shows_mask<'a>(node: &'a Node, children: &dyn Fn(&'a Node) -> Vec<&'a Node>) 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::capture::tests::{all_calls, fake_tab, result};
+
+    #[test]
+    fn scoped_interactive_reuses_the_start_frame_and_queries_the_selected_object() {
+        for replaced in [false, true] {
+            let mut frame_reads = 0;
+            let (mut tab, calls) =
+                fake_tab(Duration::from_secs(5), OnDialog::Dismiss, move |call| {
+                    let answer = match call["method"].as_str().unwrap() {
+                        "Page.getFrameTree" => {
+                            frame_reads += 1;
+                            let loader = if replaced && frame_reads == 3 {
+                                "replacement"
+                            } else {
+                                "original"
+                            };
+                            json!({"frameTree":{"frame":{"id":"F","loaderId":loader}}})
+                        }
+                        "Page.createIsolatedWorld" => json!({"executionContextId": 7}),
+                        "Runtime.evaluate" if call["params"].get("contextId").is_some() => {
+                            json!({"result": {"value": {"state": "found", "values": []}}})
+                        }
+                        "Runtime.evaluate" => json!({"result": {"objectId": "scope"}}),
+                        "Accessibility.queryAXTree" => {
+                            assert_eq!(call["params"], json!({"objectId": "scope"}));
+                            json!({"nodes": [{
+                                "nodeId": "1", "backendDOMNodeId": 15,
+                                "role": {"value": "link"}, "name": {"value": "Next"}
+                            }]})
+                        }
+                        "DOM.describeNode" => json!({"node":{"backendNodeId": 15}}),
+                        "Test.last" => json!({}),
+                        method => panic!("unexpected CDP call {method}"),
+                    };
+                    vec![result(call, answer)]
+                });
+            let mut snapshot = refs::Snapshot::default();
+            let output = interactive(&mut tab, Some("#scope"), &mut snapshot, false, None);
+            if replaced {
+                assert!(output.unwrap_err().message.contains("the page changed"));
+            } else {
+                assert_eq!(output.unwrap(), ["@1 link Next"]);
+            }
+            let calls = all_calls(tab, calls);
+            let methods: Vec<_> = calls
+                .iter()
+                .map(|call| call["method"].as_str().unwrap())
+                .collect();
+            assert_eq!(
+                methods,
+                [
+                    "Page.getFrameTree",
+                    "Runtime.evaluate",
+                    "Accessibility.queryAXTree",
+                    "Page.createIsolatedWorld",
+                    "Runtime.evaluate",
+                    "Page.getFrameTree",
+                    "Page.getFrameTree",
+                ],
+            );
+        }
+    }
+
+    #[test]
+    fn scoped_tree_descends_when_the_selected_object_has_no_ax_nodes() {
+        let (mut tab, calls) = fake_tab(Duration::from_secs(5), OnDialog::Dismiss, |call| {
+            let answer = match call["method"].as_str().unwrap() {
+                "Runtime.evaluate" => json!({"result": {"objectId": "scope"}}),
+                "Accessibility.queryAXTree" if call["params"]["objectId"] == "scope" => {
+                    json!({"nodes": []})
+                }
+                "DOM.describeNode" => {
+                    assert_eq!(
+                        call["params"],
+                        json!({"objectId": "scope", "depth": 1, "pierce": true})
+                    );
+                    json!({"node": {"children": [{"backendNodeId": 15}]}})
+                }
+                "Accessibility.queryAXTree" => {
+                    assert_eq!(call["params"], json!({"backendNodeId": 15}));
+                    json!({"nodes": [{"nodeId": "1", "backendDOMNodeId": 15}]})
+                }
+                "Test.last" => json!({}),
+                method => panic!("unexpected CDP call {method}"),
+            };
+            vec![result(call, answer)]
+        });
+        let (groups, complete) = subtree(&mut tab, "#scope", "--interactive", "").unwrap();
+        assert!(complete);
+        assert_eq!(groups[0][0].dom_id, Some(15));
+        assert_eq!(all_calls(tab, calls).len(), 4);
+    }
 
     /// Without values from scripts.
     fn render(

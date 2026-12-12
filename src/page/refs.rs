@@ -46,7 +46,7 @@ fn fingerprint(value: impl Hash) -> u64 {
 #[derive(Deserialize, Serialize, PartialEq)]
 pub(super) struct Document {
     pub(super) frame: String,
-    loader: String,
+    pub(super) loader: String,
 }
 
 pub(super) fn document(tab: &mut Tab) -> Result<Document> {
@@ -63,6 +63,12 @@ pub(super) fn document(tab: &mut Tab) -> Result<Document> {
 }
 
 impl Snapshot {
+    pub(super) fn frame(&self) -> Option<&str> {
+        self.document
+            .as_ref()
+            .map(|document| document.frame.as_str())
+    }
+
     pub(crate) fn load(path: &Path) -> Result<Self> {
         match fs::read(path) {
             Ok(bytes) => Ok(serde_json::from_slice(&bytes)?),
@@ -462,13 +468,18 @@ mod action_tests {
     }
 
     #[test]
-    fn click_checks_the_document_after_resolving_the_snapshot_object() {
+    fn click_with_a_selector_wait_uses_one_live_frame_check_before_input() {
         for loader in ["original", "replacement"] {
             let (outcome, calls) = action(
                 json!({"nodeType": 1}),
                 loader,
                 json!({"result": {"value": "ok"}}),
-                |snapshot, tab| snapshot.click(tab, "@e1"),
+                |snapshot, tab| {
+                    let click = super::super::Action::ClickRef("@e1".into());
+                    let ready = super::super::settle::before(tab, &click, true, snapshot.frame())?;
+                    assert!(ready.is_some());
+                    snapshot.click(tab, "@e1")
+                },
             );
             let methods: Vec<_> = calls
                 .iter()

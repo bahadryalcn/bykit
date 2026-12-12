@@ -785,7 +785,9 @@ fn read_sections(
         let ready = if action.is_check() || action.changes_history() {
             None
         } else {
-            settle::before(tab, action, explicit_check).map_err(|e| e.in_phase("action"))?
+            let ref_frame = refs.as_ref().and_then(|(snapshot, _)| snapshot.frame());
+            settle::before(tab, action, explicit_check, ref_frame)
+                .map_err(|e| e.in_phase("action"))?
         };
         let snapshot = |reference: &str| {
             refs.as_ref()
@@ -1333,6 +1335,15 @@ impl World {
     /// ended, and then the script did not run.
     /// The first script in a new world must change nothing, as it can run elsewhere.
     fn eval(&mut self, tab: &mut Tab, script: &str) -> Result<Value> {
+        self.eval_with_document(tab, script, None)
+    }
+
+    fn eval_with_document(
+        &mut self,
+        tab: &mut Tab,
+        script: &str,
+        document: Option<&refs::Document>,
+    ) -> Result<Value> {
         if let Some(element) = &self.element {
             return element.eval(tab, &format!("return {script}"), None);
         }
@@ -1343,14 +1354,19 @@ impl World {
                 (context, check, None)
             }
             None => {
-                let frame = main_frame(tab)?;
-                let options = json!({"frameId": frame["id"], "worldName": "bykit"});
+                let (id, loader) = if let Some(document) = document {
+                    (json!(document.frame), json!(document.loader))
+                } else {
+                    let mut frame = main_frame(tab)?;
+                    (frame["id"].take(), frame["loaderId"].take())
+                };
+                let options = json!({"frameId": id, "worldName": "bykit"});
                 let world = tab.call("Page.createIsolatedWorld", options)?;
                 self.count += 1;
                 self.key = format!("'{:x}-{}'", self.started, self.count);
                 let check = format!("self===top&&(globalThis.bykitWorld={},true)", self.key);
                 let context = world["executionContextId"].clone();
-                (context, check, Some(frame["loaderId"].clone()))
+                (context, check, Some(loader))
             }
         };
         let seen = tab.eval_in(&context, format!("{check}?{script}:{{state:'lost'}}"))?;
