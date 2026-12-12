@@ -31,6 +31,7 @@ Each probe has its own result check and reports its median only if every sample 
 - `impact src/billing.ts --json` identifies `tests/invoicing.test.ts` as the direct importing test and excludes the unrelated shipping test.
 - `impact --symbol validateInvoiceTotal --json` identifies the declaration, exact test call, and separate import reference at their expected source lines.
 - `diff --semantic` identifies an updated function signature and an added function.
+- `diff --semantic --all` (`diff --semantic (24 files)`) runs in an isolated temporary Git repository with 24 modified TypeScript files (12 body-only edits, 12 signature edits, each containing an unchanged neighbor function) plus 4 unchanged neighbor files. Verification checks exact per-file classification, summary totals, and full non-truncated output, catching dropped, misassigned, or leaked neighbor entries.
 - `read src/notes.ts --changes` primes an opt-in baseline, then returns the edited line while omitting distant unchanged lines. Only the second call is timed.
 - `check --affected` writes a witness proving only the importing invoicing check ran. The test's filename differs from the changed billing source, so a same-name match cannot satisfy the probe.
 - `page --extract '#items'` returns the exact ordered table structure, including headers, cell metadata, and caption. Timing includes a one-shot browser startup.

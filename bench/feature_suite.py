@@ -48,6 +48,8 @@ NOTE_BEFORE = (
     + "\n" * 30 + "// fixture end sentinel\n"
 )
 NOTE_AFTER = NOTE_BEFORE.replace("originalFixtureNote", "updatedFixtureNote")
+SEMANTIC_MULTI_COUNT = 24
+SEMANTIC_MULTI_UNCHANGED = 4
 
 # Each click advances only from its preceding state. A missing, repeated, or
 # reordered click cannot produce the equivalent final state.
@@ -377,6 +379,41 @@ def git_fixture(root, env):
     return witness
 
 
+def semantic_multi_files():
+    baseline = {}
+    edited = {}
+    for index in range(1, SEMANTIC_MULTI_COUNT + 1):
+        tag = f"{index:02d}"
+        path = f"src/module{tag}.ts"
+        keep = f"\nexport function keepModule{tag}(value: number): number {{\n  return value;\n}}\n"
+        if index % 2 == 1:
+            baseline[path] = f"export function computeModule{tag}(value: number): number {{\n  return value + {index};\n}}\n{keep}"
+            edited[path] = f"export function computeModule{tag}(value: number): number {{\n  return value + {index + 100};\n}}\n{keep}"
+        else:
+            baseline[path] = f"export function formatModule{tag}(value: number): string {{\n  return String(value);\n}}\n{keep}"
+            edited[path] = f"export function formatModule{tag}(value: number, label: string): string {{\n  return `${{label}}:${{value}}`;\n}}\n{keep}"
+    for index in range(1, SEMANTIC_MULTI_UNCHANGED + 1):
+        tag = f"{index:02d}"
+        baseline[f"src/neighbor{tag}.ts"] = f"export function neighborHelper{tag}(value: number): number {{\n  return value * 2;\n}}\n"
+    return baseline, edited
+
+
+def semantic_multi_fixture(root, env):
+    root.mkdir(parents=True, exist_ok=True)
+    baseline, edited = semantic_multi_files()
+    for path, content in baseline.items():
+        write(root, path, content)
+    git = shutil.which("git")
+    if not git:
+        raise Unavailable("Git is required for the command fixtures")
+    for args in (["init", "-q"], ["add", "."],
+                 ["-c", "user.name=Bykit benchmark", "-c", "user.email=benchmark@localhost", "commit", "-qm", "Multi-file fixture baseline"]):
+        invoke([git, *args], root, env)
+    for path, content in edited.items():
+        write(root, path, content)
+    return root
+
+
 def context_result(output):
     data = json.loads(output)
     files = data["files"]
@@ -445,6 +482,56 @@ def semantic_result(output):
             "Semantic diff did not mark formatReceipt as added")
 
 
+def semantic_multi_result(output):
+    half = SEMANTIC_MULTI_COUNT // 2
+    summary = f"{SEMANTIC_MULTI_COUNT} changed files · 0 added, 0 removed, {half} signatures, {half} edited"
+    require("not compared" not in output and "next: --page" not in output and "… " not in output,
+            "Multi-file semantic diff output was truncated or skipped files")
+    require("neighbor" not in output and "keepModule" not in output,
+            "Multi-file semantic diff reported an unchanged neighbor")
+    sections = {}
+    current = None
+    saw_summary = False
+    for line in output.splitlines():
+        if not line:
+            continue
+        if re.fullmatch(r"~[\d,]+ chars?", line):
+            continue
+        if line == summary:
+            saw_summary = True
+            continue
+        if line.startswith(" "):
+            require(current is not None, "Multi-file semantic diff emitted a declaration before any file header")
+            sections[current].append(line)
+            continue
+        match = re.fullmatch(r"(\S+)\s+\+\d+\s+-\d+", line)
+        require(match is not None, f"Unexpected multi-file semantic diff header: {brief(line)}")
+        path = match.group(1).replace("\\", "/")
+        require(path not in sections, f"Multi-file semantic diff repeated {path}")
+        sections[path] = []
+        current = path
+    require(saw_summary, "Multi-file semantic diff summary counts did not match")
+    expected_paths = {f"src/module{index:02d}.ts" for index in range(1, SEMANTIC_MULTI_COUNT + 1)}
+    require(set(sections) == expected_paths,
+            f"Multi-file semantic diff returned {len(sections)} of {SEMANTIC_MULTI_COUNT} expected files")
+    for index in range(1, SEMANTIC_MULTI_COUNT + 1):
+        tag = f"{index:02d}"
+        path = f"src/module{tag}.ts"
+        lines = sections[path]
+        if index % 2 == 1:
+            require(
+                len(lines) == 1 and re.match(rf"^\s*\* \d+(?:-\d+)?: .*\bcomputeModule{tag}\b", lines[0]),
+                f"Multi-file semantic diff misclassified body edit in {path}",
+            )
+        else:
+            require(
+                len(lines) == 2
+                and re.match(rf"^\s*~ \d+: .*\bformatModule{tag}\b.*\blabel: string\b", lines[0])
+                and re.match(rf"^\s*was: .*\bformatModule{tag}\(value: number\): string", lines[1]),
+                f"Multi-file semantic diff misclassified signature edit in {path}",
+            )
+
+
 def png_dimensions(png):
     signature = b"\x89PNG\r\n\x1a\n"
     require(len(png) > 33 and png[:16] == signature + b"\x00\x00\x00\x0dIHDR"
@@ -461,14 +548,18 @@ class Probe:
 
 def probe_series(bykit, root, env, origin, repeats):
     witness = git_fixture(root, env)
+    multi_root = semantic_multi_fixture(root.parent / "semantic-multi", env)
 
     def cli(*args):
         return invoke([bykit, *args], root, env)
 
-    def probe(args, verify):
-        output, elapsed = cli(*args)
+    def probe_in(cwd, args, verify):
+        output, elapsed = invoke([bykit, *args], cwd, env)
         verify(output)
         return elapsed
+
+    def probe(args, verify):
+        return probe_in(root, args, verify)
 
     def diagnose(output):
         expect_text(output.replace("\\", "/"), SOURCE + ":2")
@@ -527,6 +618,8 @@ def probe_series(bykit, root, env, origin, repeats):
             ("impact", "--symbol", INVOICE_SYMBOL, "src", "tests", "--json", "--all"), impact_symbol_result)),
         Probe("diff --semantic", "Identify a changed signature and an added declaration", lambda: probe(
             ("diff", "--semantic"), semantic_result)),
+        Probe("diff --semantic (24 files)", "Classify mixed body and signature edits across 24 files", lambda: probe_in(
+            multi_root, ("diff", "--semantic", "--all"), semantic_multi_result)),
         Probe("read --changes", "Return the changed line after a baseline read", changes),
         Probe("check --affected", "Run the dependent test without running unrelated checks", affected),
         Probe("page --extract", "Return scoped table headers and rows in order", lambda: probe(

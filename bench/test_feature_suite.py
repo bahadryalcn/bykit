@@ -62,6 +62,89 @@ class FeatureSuiteTests(unittest.TestCase):
         with self.assertRaises(suite.InvalidResult):
             suite.semantic_result(edited.replace("~", "+") + "\n" + added.replace("+", "~"))
 
+    def test_semantic_multi_fixture_has_24_mixed_edits_and_unchanged_neighbors(self):
+        baseline, edited = suite.semantic_multi_files()
+        self.assertEqual(len(edited), suite.SEMANTIC_MULTI_COUNT)
+        self.assertEqual(len(baseline), suite.SEMANTIC_MULTI_COUNT + suite.SEMANTIC_MULTI_UNCHANGED)
+        for index in range(1, suite.SEMANTIC_MULTI_COUNT + 1):
+            tag = f"{index:02d}"
+            path = f"src/module{tag}.ts"
+            self.assertIn(path, edited)
+            self.assertNotEqual(baseline[path], edited[path])
+            self.assertIn(f"keepModule{tag}", baseline[path])
+            self.assertIn(f"keepModule{tag}", edited[path])
+        for index in range(1, suite.SEMANTIC_MULTI_UNCHANGED + 1):
+            path = f"src/neighbor{index:02d}.ts"
+            self.assertIn(path, baseline)
+            self.assertNotIn(path, edited)
+
+    def test_semantic_multi_result_catches_dropped_swapped_and_neighbor_results(self):
+        def make_blocks():
+            blocks = {}
+            for index in range(1, suite.SEMANTIC_MULTI_COUNT + 1):
+                tag = f"{index:02d}"
+                path = f"src/module{tag}.ts"
+                if index % 2 == 1:
+                    blocks[path] = [
+                        f"{path} +1 -1",
+                        f"  * 1-3: export function computeModule{tag}(value: number): number {{",
+                    ]
+                else:
+                    blocks[path] = [
+                        f"{path} +2 -2",
+                        f"  ~ 1: export function formatModule{tag}(value: number, label: string): string {{",
+                        f"      was: export function formatModule{tag}(value: number): string {{",
+                    ]
+            return blocks
+
+        def render(blocks, *, summary=None, extra_tail=()):
+            half = suite.SEMANTIC_MULTI_COUNT // 2
+            header = summary or (
+                f"{suite.SEMANTIC_MULTI_COUNT} changed files · 0 added, 0 removed, {half} signatures, {half} edited"
+            )
+            lines = ["~2,200 chars", header]
+            for path in sorted(blocks):
+                lines.extend(blocks[path])
+            lines.extend(extra_tail)
+            return "\n".join(lines)
+
+        valid = make_blocks()
+        suite.semantic_multi_result(render(valid))
+
+        dropped = make_blocks()
+        dropped.pop("src/module24.ts")
+
+        swapped = make_blocks()
+        swapped["src/module01.ts"][1], swapped["src/module03.ts"][1] = (
+            swapped["src/module03.ts"][1],
+            swapped["src/module01.ts"][1],
+        )
+
+        wrong_marker = make_blocks()
+        wrong_marker["src/module01.ts"][1] = wrong_marker["src/module01.ts"][1].replace("*", "~", 1)
+
+        leaked_fn = make_blocks()
+        leaked_fn["src/module01.ts"].append(
+            "  * 5-7: export function keepModule01(value: number): number {"
+        )
+
+        leaked_neighbor = make_blocks()
+        leaked_neighbor["src/neighbor01.ts"] = [
+            "src/neighbor01.ts +1 -1",
+            "  * 1-3: export function neighborHelper01(value: number): number {",
+        ]
+
+        for name, bad in (
+            ("dropped", render(dropped)),
+            ("swapped", render(swapped)),
+            ("wrong_marker", render(wrong_marker)),
+            ("leaked_fn", render(leaked_fn)),
+            ("leaked_neighbor", render(leaked_neighbor)),
+            ("paged", render(valid, extra_tail=("page 1/2 · next: --page 2",))),
+        ):
+            with self.subTest(case=name), self.assertRaises(suite.InvalidResult):
+                suite.semantic_multi_result(bad)
+
     def test_path_impact_requires_direct_import_and_excludes_shipping(self):
         direct = {"path": suite.TEST.replace("/", "\\"), "isTest": True}
         data = {
