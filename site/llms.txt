@@ -1,6 +1,6 @@
 # Bykit
 
-> A local, single-binary Rust CLI for coding agents: code search, symbol lookup, exact file edits, test and saved-log diagnostics, JSON/YAML/TOML and SQLite/CSV/JSONL inspection, and headless browser verification. MIT licensed, zero runtime dependencies, bundled by default in Bycoda.
+> Bykit is a local CLI for coding agents. Summarize failed tests, read one function at a time and check the fix in a browser. Full logs stay on disk. MIT licensed and bundled with Bycoda.
 
 ## Overview
 
