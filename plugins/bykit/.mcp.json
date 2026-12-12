@@ -1,8 +1,8 @@
 {
   "mcpServers": {
     "bykit": {
-      "command": "node",
-      "args": ["${CLAUDE_PLUGIN_ROOT}/scripts/mcp.cjs"]
+      "command": "sh",
+      "args": ["${CLAUDE_PLUGIN_ROOT}/scripts/mcp.sh"]
     }
   }
 }

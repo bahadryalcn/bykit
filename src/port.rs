@@ -1492,9 +1492,36 @@ pub(crate) fn close_started(
     // A group keeps its ID while any member remains. A new leader must never be
     // signalled if the old group disappeared and the ID was reused.
     if owns_group && group_id_still_owned(pid, started) && !signal(-raw) {
+        // Darwin may still have the group while its last helpers are exiting.
+        // Never signal the numeric group again: its id could be reused.
+        #[cfg(target_os = "macos")]
+        if wait_for_group_removal(raw, Duration::from_secs(2)) {
+            return Ok(());
+        }
         return Err(format!("pid {pid} process group could not be stopped"));
     }
     Ok(())
+}
+
+#[cfg(target_os = "macos")]
+fn wait_for_group_removal(leader: i32, timeout: Duration) -> bool {
+    if leader <= 1 {
+        return false;
+    }
+    let deadline = Instant::now() + timeout;
+    loop {
+        // SAFETY: signal zero probes the group only. A permission error
+        // cannot establish that the group is gone.
+        if unsafe { libc::kill(-leader, 0) } != 0
+            && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH)
+        {
+            return true;
+        }
+        if Instant::now() >= deadline {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
 }
 
 #[cfg(unix)]
@@ -2030,6 +2057,22 @@ mod tests {
         assert!(table.contains(&(own, std::os::unix::process::parent_id())));
         // Other users' processes are listed too, as `ps` lists them.
         assert!(table.iter().any(|&(pid, _)| pid == 1));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn group_removal_wait_does_not_kill_or_accept_a_live_group() {
+        use std::os::unix::process::CommandExt;
+        let mut child = std::process::Command::new("sleep")
+            .arg("1")
+            .process_group(0)
+            .spawn()
+            .unwrap();
+        let leader = child.id() as i32;
+        assert!(!wait_for_group_removal(leader, Duration::ZERO));
+        let reaper = std::thread::spawn(move || child.wait().unwrap());
+        assert!(wait_for_group_removal(leader, Duration::from_secs(5)));
+        assert!(reaper.join().unwrap().success());
     }
 
     /// A process seen while it exits is running or ended, never unknown: macOS hides an

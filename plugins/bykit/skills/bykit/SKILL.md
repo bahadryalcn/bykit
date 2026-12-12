@@ -6,7 +6,7 @@ description: Search a local codebase, inspect files and symbols, compare Git cha
 # Bykit
 
 Use the local read-only MCP server for repository inspection. The plugin requires
-Node.js and the Bykit CLI on PATH. If tools are deferred, search for `bykit_batch`.
+`sh` and the Bykit CLI on PATH. If tools are deferred, search for `bykit_batch`.
 
 Group independent requests into one call. For example, to inspect a project and
 locate its entry point, send these arguments to `bykit_batch`.
