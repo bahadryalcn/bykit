@@ -23,6 +23,7 @@ Try a test command you already use. If the summary needs more context, use the p
 ### Review Git changes and history
 
 - `bykit read src/main.rs --rev HEAD~1 --lines 1:40` reads lines from the committed file. Use `--outline` or `--symbol NAME` to navigate that revision.
+- `bykit read src/main.rs --line-numbers` shows source positions. Use `bykit read src/main.rs:1-40 --no-line-numbers` for plain source. Both flags work across read modes. MCP and batch reads accept `"line_numbers": true` or `false`.
 - `bykit diff main..HEAD` summarizes changes between two commits. `bykit diff main...HEAD --file src/main.rs` shows the patch from the merge base to `HEAD`.
 - `bykit diff --conflicts` lists unmerged files and the inclusive line ranges of their conflict markers. It also lists unmerged files without markers.
 - `bykit history` shows recent repository commits with total lines added and removed. `bykit history -S 'registerRoutes'` finds commits that changed the number of occurrences of that text. Supply a file path to narrow the search.
@@ -80,14 +81,16 @@ The 60-file comparison checks paths and exact line counts. The patch comparison 
 
 ## Install
 
-With npm and Node.js 18 or newer, install the full CLI from the release archive:
+Install the [npm package](https://www.npmjs.com/package/bykit) with Node.js 18 or newer:
 
 ```sh
-npm install -g https://github.com/bahadryalcn/bykit/releases/download/v0.4.21/bykit-0.4.21.tgz
+npm install -g bykit
 bykit --version
 ```
 
-This archive includes the CLI and `bykit mcp` for Windows x64, macOS x64 and ARM64, and Linux x64 and ARM64. Its SHA-256 is `d98f5873359afd98355dcb23a1840448bcce324b400db7566913cf89f1e8f84f`. It was added after the v0.4.21 checksums were generated.
+For one-off use, run `npx -y bykit --help`. The package includes the CLI and `bykit mcp` for Windows x64, macOS x64 and ARM64, and Linux x64 and ARM64.
+
+The [v0.4.21 release archive](https://github.com/bahadryalcn/bykit/releases/download/v0.4.21/bykit-0.4.21.tgz) was added after the release checksums were generated. Its SHA-256 is `d98f5873359afd98355dcb23a1840448bcce324b400db7566913cf89f1e8f84f`.
 
 macOS and Linux:
 
