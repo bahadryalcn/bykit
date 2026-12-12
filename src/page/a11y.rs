@@ -17,7 +17,6 @@ const MAX_INDENT: usize = 40;
 const MAX_OUTSIDE: usize = 500;
 /// Matches that `--click-role` lists if there are several; at least 2.
 const MAX_MATCHES: usize = 5;
-const TOO_LARGE: &str = "--a11y: the accessibility tree is too large: narrow with --a11y=CSS";
 /// What browsers show for each character of a masked field (`-webkit-text-security`:
 /// disc, which password fields use, circle and square).
 const MASKS: [char; 3] = ['•', '◦', '■'];
@@ -103,76 +102,33 @@ fn ax_properties<'de, D: Deserializer<'de>>(from: D) -> std::result::Result<Prop
         .collect())
 }
 
-pub fn section(tab: &mut Tab, selector: Option<&str>) -> Result<Vec<String>> {
-    section_with_refs(tab, selector, None)
+pub(super) fn section(
+    tab: &mut Tab,
+    selector: Option<&str>,
+    redactor: Option<&flow::Redactor>,
+) -> Result<Vec<String>> {
+    section_with_refs(tab, selector, None, redactor)
 }
 
 pub(super) fn section_with_refs(
     tab: &mut Tab,
     selector: Option<&str>,
     mut refs: Option<&mut refs::Snapshot>,
+    redactor: Option<&flow::Redactor>,
 ) -> Result<Vec<String>> {
     if let Some(snapshot) = &mut refs {
         snapshot.begin(refs::document(tab)?)?;
     }
-    tab.allow_large_messages();
-    let mut complete = true;
-    let groups = match selector {
-        None => {
-            let method = "Accessibility.getFullAXTree";
-            vec![nodes(tab, method, json!({}), TOO_LARGE)?]
-        }
-        Some(selector) => {
-            let groups;
-            (groups, complete) = subtree(tab, selector)?;
-            groups
-        }
-    };
-    let since = Instant::now();
-    let plain = loop {
-        match plain_values(tab) {
-            // An error from the browser starts with the method: the page was just
-            // replaced.
-            Err(e)
-                if e.reason.is_none()
-                    && ["Page.", "Runtime."]
-                        .iter()
-                        .any(|d| e.message.starts_with(d))
-                    && since.elapsed() < SETTLE
-                    && Instant::now() < tab.deadline =>
-            {
-                tab.pause(50)?;
-            }
-            result => break result?,
-        }
-    };
+    let (groups, complete) = trees(tab, selector, "--a11y")?;
+    let plain = settled_values(tab, false)?;
     let (lines, total) = render(
         &groups,
         plain,
+        redactor,
         &mut |id| is_password(tab, id),
         &mut |entry, line| {
             if let (Some(snapshot), Some(id)) = (&mut refs, entry.node.dom_id) {
-                if matches!(
-                    entry.role,
-                    "button"
-                        | "checkbox"
-                        | "combobox"
-                        | "link"
-                        | "listbox"
-                        | "menuitem"
-                        | "menuitemcheckbox"
-                        | "menuitemradio"
-                        | "option"
-                        | "radio"
-                        | "searchbox"
-                        | "slider"
-                        | "spinbutton"
-                        | "switch"
-                        | "tab"
-                        | "textbox"
-                        | "treeitem"
-                        | "DisclosureTriangle"
-                ) {
+                if interactive_role(entry.role) {
                     line.push_str(&snapshot.label(id));
                 }
             }
@@ -181,7 +137,9 @@ pub(super) fn section_with_refs(
     if let Some(snapshot) = refs {
         snapshot.check_document(tab)?;
     }
-    let label = selector.map_or(String::new(), |selector| format!(" {selector}"));
+    let label = selector.map_or(String::new(), |selector| {
+        format!(" {}", flow::redact_field(redactor, selector))
+    });
     let mut section = vec![format!("--- a11y{label}: {} ---", plural(total, "node"))];
     section.extend(lines);
     if total > MAX_NODES {
@@ -197,6 +155,150 @@ pub(super) fn section_with_refs(
         section.push("(nothing here is exposed to assistive technology)".into());
     }
     Ok(section)
+}
+
+fn interactive_role(role: &str) -> bool {
+    matches!(
+        role,
+        "button"
+            | "checkbox"
+            | "combobox"
+            | "link"
+            | "listbox"
+            | "menuitem"
+            | "menuitemcheckbox"
+            | "menuitemradio"
+            | "option"
+            | "radio"
+            | "searchbox"
+            | "slider"
+            | "spinbutton"
+            | "switch"
+            | "tab"
+            | "textbox"
+            | "treeitem"
+            | "DisclosureTriangle"
+    )
+}
+
+fn trees(tab: &mut Tab, selector: Option<&str>, flag: &str) -> Result<(Vec<Vec<Node>>, bool)> {
+    tab.allow_large_messages();
+    let limit = format!("{flag}: the accessibility tree is too large: narrow with {flag}=CSS");
+    if let Some(selector) = selector {
+        return subtree(tab, selector, flag, &limit);
+    }
+    let tree = nodes(tab, "Accessibility.getFullAXTree", json!({}), &limit)?;
+    Ok((vec![tree], true))
+}
+
+fn settled_values(tab: &mut Tab, interactive: bool) -> Result<Vec<String>> {
+    let since = Instant::now();
+    loop {
+        match plain_values(tab, interactive) {
+            // An error from the browser starts with the method: the page was just
+            // replaced.
+            Err(e)
+                if e.reason.is_none()
+                    && ["Page.", "Runtime."]
+                        .iter()
+                        .any(|d| e.message.starts_with(d))
+                    && since.elapsed() < SETTLE
+                    && Instant::now() < tab.deadline =>
+            {
+                tab.pause(50)?;
+            }
+            result => return result,
+        }
+    }
+}
+
+pub(super) fn interactive(
+    tab: &mut Tab,
+    selector: Option<&str>,
+    refs: &mut refs::Snapshot,
+    changes: bool,
+    redactor: Option<&flow::Redactor>,
+) -> Result<Vec<String>> {
+    let document = refs::document(tab)?;
+    let (groups, complete) = trees(tab, selector, "--interactive")?;
+    let plain = settled_values(tab, true)?;
+    let rows = controls(&groups, plain, redactor, &mut |id| is_password(tab, id))?;
+    // A partial tree would report omissions as removals and invalidate live refs.
+    if !complete || rows.len() > MAX_NODES {
+        return Err(failed(
+            "--interactive: too many elements, narrow with --interactive=CSS",
+        ));
+    }
+    if refs::document(tab)? != document {
+        return Err(because(
+            "not_found",
+            failed("the page changed; take a new --interactive snapshot in this tab"),
+        ));
+    }
+    refs.interactive(document, selector, changes, rows)
+}
+
+fn controls(
+    groups: &[Vec<Node>],
+    plain: Vec<String>,
+    redactor: Option<&flow::Redactor>,
+    password: &mut dyn FnMut(Option<i64>) -> Result<bool>,
+) -> Result<Vec<refs::ControlRow>> {
+    let mut password = once(password);
+    let secrets = find_secrets(groups, plain, &mut password, true)?;
+    let mut rows = Vec::new();
+    let mut seen = HashSet::new();
+    walk(groups, &secrets, &mut |entry| {
+        let hidden = entry.is_hidden(&mut password)?;
+        let Some(id) = entry.node.dom_id else {
+            return Ok(hidden);
+        };
+        if rows.len() <= MAX_NODES && interactive_role(entry.role) && seen.insert(id) {
+            // Attach the toggle state to the role, before any page-supplied
+            // text. An ordinary button has no suffix, even if its name is "-".
+            let pressed = match property(entry.node, "pressed") {
+                Value::Bool(true) => Some('+'),
+                Value::Bool(false) => Some('-'),
+                Value::String(value) => match value.as_str() {
+                    "true" => Some('+'),
+                    "false" => Some('-'),
+                    "mixed" => Some('~'),
+                    _ => None,
+                },
+                _ => None,
+            };
+            let row = |name: &str, redactor| {
+                let mut row = entry.role.to_owned();
+                if let Some(sign) = pressed {
+                    row.push(sign);
+                }
+                if !name.is_empty() {
+                    row.push(' ');
+                    row.push_str(name);
+                }
+                row.push_str(&states_except(
+                    entry.node,
+                    pressed.map(|_| "pressed"),
+                    redactor,
+                ));
+                row
+            };
+            let baseline = row(entry.name, None);
+            let redacted = redactor.map(|redactor| {
+                row(
+                    &display_name(entry.node, &secrets, redactor),
+                    Some(redactor),
+                )
+            });
+            rows.push(refs::ControlRow {
+                node: id,
+                baseline,
+                redacted,
+            });
+        }
+        Ok(hidden)
+    })?;
+    Ok(rows)
 }
 
 /// Diff two password-redacted `--a11y` sections (ignoring their header lines).
@@ -242,7 +344,12 @@ fn nodes(tab: &mut Tab, method: &str, params: Value, too_large: &str) -> Result<
 
 /// The trees below the first match; several when the element itself is not in the
 /// accessibility tree (`role=none`). `false` when the search for them stopped early.
-fn subtree(tab: &mut Tab, selector: &str) -> Result<(Vec<Vec<Node>>, bool)> {
+fn subtree(
+    tab: &mut Tab,
+    selector: &str,
+    flag: &str,
+    limit: &str,
+) -> Result<(Vec<Vec<Node>>, bool)> {
     let quoted = serde_json::to_string(selector)?;
     let found = tab.call(
         "Runtime.evaluate",
@@ -254,14 +361,14 @@ fn subtree(tab: &mut Tab, selector: &str) -> Result<(Vec<Vec<Node>>, bool)> {
             .unwrap_or_default();
         return Err(invalid_selector(
             failed(format!("page script failed: {text}")),
-            "--a11y",
+            flag,
             &quoted,
         ));
     }
     let Some(object) = found["result"]["objectId"].as_str() else {
         return Err(because(
             "not_found",
-            input(format!("--a11y: no element matches {selector}")),
+            input(format!("{flag}: no element matches {selector}")),
         ));
     };
     let described = tab.call("DOM.describeNode", json!({"objectId": object}))?;
@@ -270,7 +377,7 @@ fn subtree(tab: &mut Tab, selector: &str) -> Result<(Vec<Vec<Node>>, bool)> {
     let mut outside = 0;
     while let Some(id) = waiting.pop() {
         let query = json!({"backendNodeId": id});
-        let tree = nodes(tab, "Accessibility.queryAXTree", query, TOO_LARGE)?;
+        let tree = nodes(tab, "Accessibility.queryAXTree", query, limit)?;
         if !tree.is_empty() {
             groups.push(tree);
             continue;
@@ -345,7 +452,7 @@ fn hides_value(node: &Value) -> bool {
 /// `autocomplete`. They can be anywhere, also outside the tree: the name of another
 /// element can repeat a value, and so can the text below a field that is not in the
 /// tree. Scripts cannot look into closed shadow roots.
-const PLAIN_VALUES: &str = r#"(()=>{
+pub(super) const PLAIN_VALUES: &str = r#"(interactive=>{
 const get=(type,key)=>Object.getOwnPropertyDescriptor(type.prototype,key).get;
 const shadowOf=get(Element,'shadowRoot'),textOf=get(Node,'textContent');
 const has=Element.prototype.hasAttribute,values=new Set(),roots=[document];
@@ -358,6 +465,7 @@ for(const root of roots){
   if(inner)roots.push(inner);
   const isInput=e instanceof HTMLInputElement;
   const isField=isInput||e instanceof HTMLTextAreaElement;
+   if(interactive&&isInput&&e.type==='password'&&e.value)values.add(e.value);
   if(isInput?other.test(e.type):!isField&&!has.call(e,'contenteditable'))continue;
   const mask=getComputedStyle(e).getPropertyValue('-webkit-text-security');
   const named=isInput&&password.test(e.getAttribute('autocomplete')??'');
@@ -366,12 +474,12 @@ for(const root of roots){
   if(!value)continue;
   values.add(value);
   if(isInput&&e.type==='number')values.add(String(e.valueAsNumber))}}
-return{state:'found',values:[...values]}})()"#;
+return{state:'found',values:[...values]}})"#;
 
 /// See `PLAIN_VALUES`. The values are only compared, never printed. Without a complete
 /// answer, this is an error, so that nothing is printed unchecked.
-fn plain_values(tab: &mut Tab) -> Result<Vec<String>> {
-    let mut seen = World::new().eval(tab, PLAIN_VALUES)?;
+fn plain_values(tab: &mut Tab, interactive: bool) -> Result<Vec<String>> {
+    let mut seen = World::new().eval(tab, &format!("{PLAIN_VALUES}({interactive})"))?;
     if seen["state"] != "found" {
         return Err(failed("Runtime.evaluate: the page was replaced"));
     }
@@ -380,14 +488,14 @@ fn plain_values(tab: &mut Tab) -> Result<Vec<String>> {
 
 /// The values of secret fields, each on one line, the longest first.
 #[derive(Default)]
-struct Secrets(Vec<String>);
+pub(super) struct Secrets(Vec<String>);
 
 impl Secrets {
     /// Shorter values are common in ordinary text, so only whole words are hidden.
     /// Otherwise, the gaps in the text would tell the value.
     const MIN_PART: usize = 4;
 
-    fn new(values: Vec<String>) -> Self {
+    pub(super) fn new(values: Vec<String>) -> Self {
         let mut values: Vec<String> = values
             .iter()
             .map(|value| flat(value, usize::MAX))
@@ -405,7 +513,7 @@ impl Secrets {
 
     /// The function `full` without these values. They are looked for in the whole text,
     /// as a part of one could be left after it is shortened.
-    fn full(&self, raw: &str) -> String {
+    pub(super) fn full(&self, raw: &str) -> String {
         if self.0.is_empty() {
             return full(raw);
         }
@@ -479,6 +587,10 @@ fn property<'a>(node: &'a Node, name: &str) -> &'a Value {
 }
 
 fn states(node: &Node) -> String {
+    states_except(node, None, None)
+}
+
+fn states_except(node: &Node, skip: Option<&str>, redactor: Option<&flow::Redactor>) -> String {
     let mut out = String::new();
     for name in FLAGS {
         // The page itself is nearly always focused.
@@ -489,9 +601,15 @@ fn states(node: &Node) -> String {
         }
     }
     for name in SETTINGS {
+        if Some(name) == skip {
+            continue;
+        }
         let value = match property(node, name) {
             Value::Null => continue,
-            Value::String(value) => flat(value, 20),
+            Value::String(value) if matches!(value.as_str(), "true" | "false" | "mixed") => {
+                value.clone()
+            }
+            Value::String(value) => flat(&flow::redact_field(redactor, value), 20),
             value => value.to_string(),
         };
         if name != "invalid" || value != "false" {
@@ -499,6 +617,11 @@ fn states(node: &Node) -> String {
         }
     }
     out
+}
+
+fn display_name(node: &Node, secrets: &Secrets, redactor: &flow::Redactor) -> String {
+    let name = secrets.full(node.name.as_deref().unwrap_or_default());
+    network::clip(&redactor.redact(name), TEXT_CHARS)
 }
 
 /// A node that is printed, with its shortened texts.
@@ -542,17 +665,19 @@ fn once<'a>(
 
 /// `plain` and the hidden values in the tree, also of fields that scripts cannot see. A
 /// name can repeat the value of a later field, so this comes before any output. After
-/// `MAX_NODES` nodes, the DOM is not asked.
+/// `MAX_NODES` nodes, the full tree stops asking the DOM. Compact output may
+/// include controls much farther down the page, so it checks all candidate fields.
 fn find_secrets(
     groups: &[Vec<Node>],
     plain: Vec<String>,
     password: &mut dyn FnMut(Option<i64>) -> Result<bool>,
+    interactive: bool,
 ) -> Result<Secrets> {
     let mut values = plain;
     let mut seen = 0;
     walk(groups, &Secrets::default(), &mut |entry| {
         seen += 1;
-        let hidden = if seen > MAX_NODES {
+        let hidden = if !interactive && seen > MAX_NODES {
             entry.masked
         } else {
             entry.is_hidden(password)?
@@ -575,11 +700,12 @@ fn find_secrets(
 fn render(
     groups: &[Vec<Node>],
     plain: Vec<String>,
+    redactor: Option<&flow::Redactor>,
     password: &mut dyn FnMut(Option<i64>) -> Result<bool>,
     annotate: &mut dyn FnMut(&Entry, &mut String),
 ) -> Result<(Vec<String>, usize)> {
     let mut password = once(password);
-    let secrets = find_secrets(groups, plain, &mut password)?;
+    let secrets = find_secrets(groups, plain, &mut password, false)?;
     let mut lines = Vec::new();
     let mut total = 0;
     walk(groups, &secrets, &mut |entry| {
@@ -590,11 +716,28 @@ fn render(
         let hidden = entry.is_hidden(&mut password)?;
         let indent = "  ".repeat(entry.depth.min(MAX_INDENT));
         let mut line = format!("{indent}{}", entry.role);
-        if !entry.name.is_empty() {
-            line.push_str(&format!(" {}", serde_json::to_string(entry.name)?));
+        let name = redactor.map(|redactor| display_name(entry.node, &secrets, redactor));
+        let name = name.as_deref().unwrap_or(entry.name);
+        if !name.is_empty() {
+            line.push_str(&format!(" {}", serde_json::to_string(name)?));
         }
-        line.push_str(if hidden { " value hidden" } else { entry.shown });
-        line.push_str(&states(entry.node));
+        if hidden {
+            line.push_str(" value hidden");
+        } else if let Some(redactor) = redactor.filter(|_| !entry.shown.is_empty()) {
+            let raw = match &entry.node.value {
+                Value::String(value) => secrets.full(value),
+                other => secrets.full(&other.to_string()),
+            };
+            let value = network::clip(&redactor.redact(raw), TEXT_CHARS);
+            if entry.node.value.is_string() {
+                line.push_str(&format!(" value={}", serde_json::to_string(&value)?));
+            } else {
+                line.push_str(&format!(" value={value}"));
+            }
+        } else {
+            line.push_str(entry.shown);
+        }
+        line.push_str(&states_except(entry.node, None, redactor));
         if entry.role == "Iframe" {
             line.push_str(" (content not shown)");
         }
@@ -765,7 +908,7 @@ pub fn matches(tab: &mut Tab, role: &str, name: &str) -> Result<(Vec<Match>, usi
     );
     let method = "Accessibility.getFullAXTree";
     let tree = nodes(tab, method, json!({}), &too_large)?;
-    let plain = plain_values(tab)?;
+    let plain = plain_values(tab, false)?;
     find(&[tree], plain, role, name, &mut |id| is_password(tab, id))
 }
 
@@ -780,7 +923,7 @@ fn find(
     password: &mut dyn FnMut(Option<i64>) -> Result<bool>,
 ) -> Result<(Vec<Match>, usize)> {
     let mut password = once(password);
-    let secrets = find_secrets(groups, plain, &mut password)?;
+    let secrets = find_secrets(groups, plain, &mut password, false)?;
     let mut found = Vec::new();
     let mut total = 0;
     // The nodes around the current one, outermost first; empty without a name.
@@ -866,7 +1009,7 @@ mod tests {
         groups: &[Vec<Node>],
         password: &mut dyn FnMut(Option<i64>) -> Result<bool>,
     ) -> Result<(Vec<String>, usize)> {
-        super::render(groups, Vec::new(), password, &mut |_, _| {})
+        super::render(groups, Vec::new(), None, password, &mut |_, _| {})
     }
 
     fn find(
@@ -906,7 +1049,8 @@ mod tests {
         let groups = [tree];
         let plain = || ["SECRET", "4321", "••••", " "].map(str::to_owned).to_vec();
         let mut password = |id: Option<i64>| -> Result<bool> { Ok(id == Some(9)) };
-        let (lines, _) = super::render(&groups, plain(), &mut password, &mut |_, _| {}).unwrap();
+        let (lines, _) =
+            super::render(&groups, plain(), None, &mut password, &mut |_, _| {}).unwrap();
         let cut = format!("  heading \"{}••…\"", "x".repeat(TEXT_CHARS - 2));
         assert_eq!(
             lines,
@@ -969,6 +1113,88 @@ mod tests {
             .map(|(name, value)| json!({"name": name, "value": {"value": value}}))
             .collect();
         json!({"value": {"value": value}, "properties": properties})
+    }
+
+    #[test]
+    fn compact_toggle_suffix_is_separate_from_the_name() {
+        let toggle = |id, value| {
+            node(
+                id,
+                "button",
+                "-",
+                &[],
+                with(Value::Null, &[("pressed", value)]),
+            )
+        };
+        let tree = vec![
+            node(1, "button", "-", &[], json!({})),
+            toggle(2, json!("false")),
+            toggle(3, json!("true")),
+            toggle(4, json!("mixed")),
+            toggle(5, json!(false)),
+            toggle(6, json!(true)),
+            toggle(7, json!("unknown")),
+        ];
+        assert_eq!(states(&tree[1]), " pressed=false");
+        let rows = controls(&[tree], vec![], None, &mut |_| Ok(false)).unwrap();
+        let rows: Vec<_> = rows
+            .into_iter()
+            .map(|row| (row.node, row.baseline))
+            .collect();
+        assert_eq!(
+            rows,
+            [
+                (1, "button -".into()),
+                (2, "button- -".into()),
+                (3, "button+ -".into()),
+                (4, "button~ -".into()),
+                (5, "button- -".into()),
+                (6, "button+ -".into()),
+                (7, "button - pressed=unknown".into()),
+            ]
+        );
+    }
+
+    #[test]
+    fn compact_controls_are_distinct_and_redacted_before_clipping() {
+        let empty = || json!({});
+        let tree = vec![
+            node(1, "main", "Skip", &[2, 3, 4, 5, 7, 8], empty()),
+            node(2, "button", "Go\nSECRET", &[], empty()),
+            node(3, "button", "Go SECRET", &[], empty()),
+            node(4, "link", "No DOM", &[], json!({"backendDOMNodeId": null})),
+            node(5, "textbox", "Key", &[6], with(json!("SECRET"), &[])),
+            node(6, "button", "Hidden child", &[], empty()),
+            node(
+                7,
+                "checkbox",
+                "Stay",
+                &[],
+                with(Value::Null, &[("checked", json!("true"))]),
+            ),
+            node(8, "textbox", "Email", &[], with(json!("a@b.c"), &[])),
+        ];
+        let mut calls = Vec::new();
+        let rows = controls(&[tree], vec![], None, &mut |id| {
+            calls.push(id);
+            Ok(id == Some(5))
+        })
+        .unwrap();
+        let rows: Vec<_> = rows
+            .into_iter()
+            .map(|row| (row.node, row.baseline))
+            .collect();
+        assert_eq!(calls, [Some(5), Some(8)]);
+        assert_eq!(
+            rows,
+            [
+                (2, "button Go •••".into()),
+                (3, "button Go •••".into()),
+                (5, "textbox Key".into()),
+                (7, "checkbox Stay checked=true".into()),
+                (8, "textbox Email".into()),
+            ]
+        );
     }
 
     #[test]

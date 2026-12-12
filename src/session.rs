@@ -471,11 +471,8 @@ pub fn run(name: &str, options: &page::Options) -> Result<String> {
                     Origin::Adopted => " (adopted)",
                 });
             }
-            let uses_refs = options.a11y.is_some()
-                || options
-                    .actions
-                    .iter()
-                    .any(|action| matches!(action, page::Action::ClickRef(_)));
+            let save_refs = options.a11y.is_some() || options.interactive.is_some();
+            let uses_refs = save_refs || options.actions.iter().any(page::Action::uses_ref);
             if !uses_refs {
                 return page::read(tab, options, Some(since), &suffix, None);
             }
@@ -483,7 +480,7 @@ pub fn run(name: &str, options: &page::Options) -> Result<String> {
             let path = root()?.join(name).join("a11y-refs.json");
             let mut refs = page::refs::Snapshot::load(&path)?;
             let output = page::read(tab, options, Some(since), &suffix, Some(&mut refs))?;
-            if options.a11y.is_some() {
+            if save_refs {
                 refs.save(&path).map_err(|mut error| {
                     if !options.actions.is_empty() {
                         error.message.push_str(

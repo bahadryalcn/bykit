@@ -9,6 +9,7 @@ use crate::{
 use serde_json::{json, Value};
 use std::{
     collections::VecDeque,
+    path::Path,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
@@ -20,9 +21,12 @@ pub struct Options<'a> {
     /// `Some(None)` is the whole body; `Some(Some(selector))` one element.
     pub text: Option<Option<&'a str>>,
     pub html: Option<&'a str>,
+    pub extract: Option<Extraction<'a>>,
+    pub annotate: Option<&'a Path>,
     pub eval: Option<&'a str>,
     pub console: bool,
     pub actions: &'a [Action],
+    pub summary: bool,
     pub wait_ms: u64,
     pub wait_for: Option<&'a str>,
     pub timeout: Duration,
@@ -35,11 +39,24 @@ pub struct Options<'a> {
     pub a11y: Option<Option<&'a str>>,
     /// Accessibility tree changes caused by actions (`Some(None)`: whole page, `Some(Some(css))`: one element).
     pub a11y_changes: Option<Option<&'a str>>,
+    pub interactive: Option<Option<&'a str>>,
+    pub changes: bool,
     /// Local `axe-core` script file to run on the page.
     pub axe: Option<&'a std::path::Path>,
     pub network: bool,
     pub evidence: Option<&'a std::path::Path>,
     pub on_dialog: OnDialog,
+}
+
+pub struct Extraction<'a> {
+    pub selector: &'a str,
+    pub budget: Option<usize>,
+}
+
+#[derive(Default)]
+pub struct Output {
+    pub text: String,
+    pub extract: Option<Value>,
 }
 
 /// Longest console line kept; stack-heavy messages are clipped.
@@ -59,6 +76,9 @@ const RELEASE_GRACE: Duration = Duration::from_millis(500);
 pub enum Action {
     Click(String),
     ClickRef(String),
+    HoverRef(String),
+    FillRef(String, String),
+    SelectRef(String, String),
     /// Role and whole name.
     ClickRole(String, String),
     RealClick(String),
@@ -69,6 +89,65 @@ pub enum Action {
     Press(String),
     /// Source and target selectors.
     Drag(String, String),
+    WaitFor(String),
+    WaitText(String),
+    Expect(probe::Expectation),
+    History(History),
+    Flow(Box<Action>),
+}
+
+pub enum History {
+    Back,
+    Forward,
+}
+
+impl History {
+    pub(crate) fn flag(&self) -> &'static str {
+        match self {
+            Self::Back => "--back",
+            Self::Forward => "--forward",
+        }
+    }
+}
+
+impl Action {
+    pub fn uses_ref(&self) -> bool {
+        matches!(
+            self.operation(),
+            Self::ClickRef(_) | Self::FillRef(..) | Self::HoverRef(_) | Self::SelectRef(..)
+        )
+    }
+
+    pub fn changes_history(&self) -> bool {
+        matches!(self.operation(), Self::History(_))
+    }
+
+    fn operation(&self) -> &Self {
+        match self {
+            Self::Flow(action) => action,
+            other => other,
+        }
+    }
+
+    fn is_check(&self) -> bool {
+        matches!(
+            self.operation(),
+            Self::WaitFor(_) | Self::WaitText(_) | Self::Expect(_)
+        )
+    }
+
+    fn selector(&self) -> Option<&str> {
+        match self.operation() {
+            Self::Click(css)
+            | Self::RealClick(css)
+            | Self::Hover(css)
+            | Self::Fill(css, _)
+            | Self::Select(css, _)
+            | Self::WaitFor(css)
+            | Self::Expect(probe::Expectation::Selector(css)) => Some(css),
+            _ => None,
+        }
+    }
 }
 
 pub fn actions_from_args(args: impl Iterator<Item = String>) -> Result<Vec<Action>> {
@@ -81,7 +160,10 @@ pub fn actions_from_args(args: impl Iterator<Item = String>) -> Result<Vec<Actio
         let (flag, inline) = arg
             .split_once('=')
             .map_or((arg.as_str(), None), |(a, b)| (a, Some(b.to_owned())));
-        if flag == "--drag" {
+        if inline.is_none() && matches!(flag, "--back" | "--forward") {
+            let direction = if flag == "--back" { History::Back } else { History::Forward };
+            actions.push(Action::History(direction));
+        } else if flag == "--drag" {
             // Like clap, two separate values; `--drag=FROM TO` is refused.
             let pair = match inline {
                 None => args.next().zip(args.next()),
@@ -92,51 +174,32 @@ pub fn actions_from_args(args: impl Iterator<Item = String>) -> Result<Vec<Actio
         } else if [
             "--click",
             "--click-ref",
+            "--hover-ref",
+            "--fill-ref",
+            "--select-ref",
             "--click-role",
             "--real-click",
             "--hover",
             "--fill",
             "--select",
             "--press",
+            "--wait-text",
+            "--expect",
         ]
         .contains(&flag)
         {
             let value = inline
                 .or_else(|| args.next())
                 .ok_or_else(|| input(format!("{flag} needs a value")))?;
-            actions.push(match flag {
-                "--click" => Action::Click(value),
-                "--click-ref" => {
-                    refs::parse(&value)?;
-                    Action::ClickRef(value)
-                }
-                "--click-role" => {
-                    let (role, name) = a11y::parse_target(&value)?;
-                    Action::ClickRole(role, name)
-                }
-                "--real-click" => Action::RealClick(value),
-                "--hover" => Action::Hover(value),
-                "--select" => {
-                    let (selector, option) =
-                        split_fill(&value).ok_or_else(|| input("--select expects CSS=VALUE"))?;
-                    Action::Select(selector.into(), option.into())
-                }
-                "--fill" => {
-                    let (selector, text) =
-                        split_fill(&value).ok_or_else(|| input("--fill expects CSS=TEXT"))?;
-                    Action::Fill(selector.into(), text.into())
-                }
-                _ => {
-                    validate_key(&value)?;
-                    Action::Press(value)
-                }
-            });
+            actions.push(parse_action(flag, value)?);
         } else if inline.is_none()
             && ([
                 "--session",
                 "--tab",
                 "--close-tab",
                 "--html",
+                "--extract",
+                "--annotate",
                 "--eval",
                 "--size",
                 "--theme",
@@ -145,6 +208,7 @@ pub fn actions_from_args(args: impl Iterator<Item = String>) -> Result<Vec<Actio
                 "--timeout",
                 "--dialog",
                 "--evidence",
+                "--flow",
             ]
             .contains(&flag)
                 || (flag == "--text" && args.peek().is_some_and(|s| !s.starts_with('-'))))
@@ -153,6 +217,62 @@ pub fn actions_from_args(args: impl Iterator<Item = String>) -> Result<Vec<Actio
         }
     }
     Ok(actions)
+}
+
+fn parse_action(flag: &str, value: String) -> Result<Action> {
+    let action = match flag {
+        "--click" => Action::Click(value),
+        "--click-ref" | "--hover-ref" => {
+            refs::parse(&value)?;
+            if flag == "--click-ref" {
+                Action::ClickRef(value)
+            } else {
+                Action::HoverRef(value)
+            }
+        }
+        "--fill-ref" | "--select-ref" => {
+            let (reference, text) = value
+                .split_once('=')
+                .ok_or_else(|| input(format!("{flag} expects REF=VALUE")))?;
+            refs::parse(reference)?;
+            if flag == "--fill-ref" {
+                Action::FillRef(reference.into(), text.into())
+            } else {
+                Action::SelectRef(reference.into(), text.into())
+            }
+        }
+        "--click-role" => {
+            let (role, name) = a11y::parse_target(&value)?;
+            Action::ClickRole(role, name)
+        }
+        "--real-click" => Action::RealClick(value),
+        "--hover" => Action::Hover(value),
+        "--select" | "--fill" => {
+            let format = if flag == "--fill" {
+                "CSS=TEXT"
+            } else {
+                "CSS=VALUE"
+            };
+            let (selector, text) = split_fill(&value)
+                .filter(|(selector, _)| !selector.trim().is_empty())
+                .ok_or_else(|| input(format!("{flag} expects {format}")))?;
+            if flag == "--select" {
+                Action::Select(selector.into(), text.into())
+            } else {
+                Action::Fill(selector.into(), text.into())
+            }
+        }
+        "--press" => {
+            validate_key(&value)?;
+            Action::Press(value)
+        }
+        "--wait-for" => Action::WaitFor(value),
+        "--wait-text" if !value.trim().is_empty() => Action::WaitText(value),
+        "--wait-text" => return Err(input("--wait-text expects nonempty text")),
+        "--expect" => Action::Expect(probe::Expectation::parse(value)?),
+        _ => unreachable!("unknown page action"),
+    };
+    Ok(action)
 }
 
 /// The selector and the text of a `--fill` or `--select` value.
@@ -454,11 +574,35 @@ fn too_late(tab: &Tab, flag: &str, selector: &str, when: &str) -> Error {
     )
 }
 
+/// `(e, value, byRef)`. A focus handler can replace a referenced field or
+/// change its type, so check it again before passing the value to the setter.
+const FILL: &str = r#"
+const check=()=>{
+ if(byRef){
+  if(!e.isConnected||e.ownerDocument!==document)return 'missing';
+  if(e.matches(':disabled')||e.closest('[aria-disabled="true" i]'))return 'disabled';
+  if(e.readOnly||e.matches('[aria-readonly="true" i]'))return 'readonly'}
+ if(e instanceof HTMLInputElement&&['checkbox','radio','file','button','submit','image','reset','hidden','range','color'].includes(e.type))return 'invalid';
+ if(byRef&&!(e instanceof HTMLInputElement||e instanceof HTMLTextAreaElement||e.isContentEditable))return 'invalid'};
+let problem=check();
+if(problem)return problem;
+e.scrollIntoView({block:'nearest'});
+e.focus();
+if(byRef&&(problem=check()))return problem;
+if(e instanceof HTMLInputElement||e instanceof HTMLTextAreaElement){
+ const p=e instanceof HTMLInputElement?HTMLInputElement.prototype:HTMLTextAreaElement.prototype;
+ Object.getOwnPropertyDescriptor(p,'value').set.call(e,value)}
+else if(e.isContentEditable)e.textContent=value;
+else return 'invalid';
+e.dispatchEvent(new Event('input',{bubbles:true}));
+e.dispatchEvent(new Event('change',{bubbles:true}));
+return 'ok'"#;
+
 fn fill(tab: &mut Tab, selector: &str, value: &str) -> Result<()> {
     let quoted = serde_json::to_string(selector)?;
     let value = serde_json::to_string(value)?;
     let script = |commit: bool| {
-        format!("(()=>{{const e=document.querySelector({quoted});if(!e)return 'missing';if(!{commit})return 'found';if(e instanceof HTMLInputElement&&['checkbox','radio','file','button','submit','image','reset','hidden','range','color'].includes(e.type))return 'invalid';e.scrollIntoView({{block:'nearest'}});e.focus();if(e instanceof HTMLInputElement||e instanceof HTMLTextAreaElement){{const p=e instanceof HTMLInputElement?HTMLInputElement.prototype:HTMLTextAreaElement.prototype;Object.getOwnPropertyDescriptor(p,'value').set.call(e,{value})}}else if(e.isContentEditable){{e.textContent={value}}}else return 'invalid';e.dispatchEvent(new Event('input',{{bubbles:true}}));e.dispatchEvent(new Event('change',{{bubbles:true}}));return 'ok'}})()")
+        format!("(()=>{{const e=document.querySelector({quoted});if(!e)return 'missing';if(!{commit})return 'found';const byRef=false,value={value};{FILL}}})()")
     };
     match change(tab, "--fill", selector, "the change", script)?.as_str() {
         "invalid" => Err(failed(format!("--fill {selector}: not a text field"))),
@@ -466,7 +610,7 @@ fn fill(tab: &mut Tab, selector: &str, value: &str) -> Result<()> {
     }
 }
 
-pub fn run(options: &Options) -> Result<String> {
+pub fn run(options: &Options) -> Result<Output> {
     one_shot(options.timeout, options.on_dialog, |tab| {
         read(tab, options, None, "", None)
     })
@@ -480,29 +624,71 @@ pub fn read(
     options: &Options,
     since: Option<f64>,
     suffix: &str,
-    refs: Option<&mut refs::Snapshot>,
-) -> Result<String> {
-    let mut done = 0;
-    let result = match read_sections(tab, options, since, suffix, &mut done, refs) {
-        Ok(mut sections) => {
+    refs: Option<(&mut refs::Snapshot, &Path)>,
+) -> Result<Output> {
+    let redactor = matches!(options.actions.first(), Some(Action::Flow(_)))
+        .then(|| flow::Redactor::new(options.actions));
+    let mut progress = Progress::default();
+    let result = match read_sections(
+        tab,
+        options,
+        since,
+        suffix,
+        redactor.as_ref(),
+        &mut progress,
+        refs,
+    ) {
+        Ok((mut sections, extract)) => {
             // Last, so that dialogs opened by `--eval` are listed too.
             sections.splice(1..1, tab.finish_dialogs());
-            Ok(sections.join("\n"))
+            if options.summary {
+                sections[0] = flat(&sections[0], 320);
+            }
+            if redactor.is_some() || options.summary {
+                let noun = if redactor.is_some() {
+                    "flow steps"
+                } else {
+                    "actions"
+                };
+                sections.insert(1, format!("{noun} completed: {}", progress.done));
+            }
+            let text = sections.join("\n");
+            Ok(Output {
+                text: if redactor.is_some() { flow::limit_output(&text) } else { text },
+                extract,
+            })
         }
         Err(mut e) => {
             e = e.in_phase("page_read");
             // Not repeating them can matter, for example for a form that was sent. The
             // first line stays the error, also for the statistics.
-            if done > 0 {
-                let total = options.actions.len();
-                let noun = if total == 1 { "action" } else { "actions" };
-                let line = format!("\n{done} of {total} {noun} completed before this error");
-                e.message.push_str(&line);
+            let capture = if redactor.is_some() {
+                e = flow::failure(e, options.actions, progress.step, progress.done);
+                progress.step.is_some()
+            } else {
+                let failed_check = progress.step.filter(|&i| options.actions[i].is_check());
+                if let Some(i) = failed_check {
+                    e.message = format!("action {}: {}", i + 1, e.message);
+                }
+                if progress.done > 0 {
+                    let done = progress.done;
+                    let total = options.actions.len();
+                    let noun = if total == 1 { "action" } else { "actions" };
+                    let line = format!("\n{done} of {total} {noun} completed before this error");
+                    e.message.push_str(&line);
+                }
+                failed_check.is_some()
+            };
+            let mut e = tab.finish_failed(e);
+            if let Some(path) = options.evidence.filter(|_| capture && e.code != 2) {
+                e.message.push('\n');
+                e.message
+                    .push_str(flow::evidence(tab, path, options.actions));
             }
-            Err(tab.finish_failed(e))
+            Err(e)
         }
     };
-    if !options.network {
+    if redactor.is_some() || !options.network {
         return result;
     }
     // Script errors and the browser's own messages can quote URLs.
@@ -510,6 +696,12 @@ pub fn read(
         message: network::redact_text(&e.message),
         ..e
     })
+}
+
+#[derive(Default)]
+struct Progress {
+    done: usize,
+    step: Option<usize>,
 }
 
 /// An error whose stats category is set here: messages that hold selectors or names could
@@ -530,19 +722,23 @@ pub(crate) fn flat(text: &str, max: usize) -> String {
     network::clip(&words.join(" "), max)
 }
 
-/// The header line, then the lines of each section. `done` counts the completed actions.
+/// The header line, then the lines of each section.
 fn read_sections(
     tab: &mut Tab,
     options: &Options,
     since: Option<f64>,
     suffix: &str,
-    done: &mut usize,
-    refs: Option<&mut refs::Snapshot>,
-) -> Result<Vec<String>> {
+    redactor: Option<&flow::Redactor>,
+    progress: &mut Progress,
+    mut refs: Option<(&mut refs::Snapshot, &Path)>,
+) -> Result<(Vec<String>, Option<Value>)> {
+    let is_flow = redactor.is_some();
     tab.emulate(options.size, options.theme, false)
         .map_err(|e| e.in_phase("tab_setup"))?;
     if options.console {
-        tab.watch_console(Console::new(since, options.network))
+        let mut console = Console::new(since, options.network || is_flow);
+        console.flow_values = redactor.cloned().unwrap_or_default();
+        tab.watch_console(console)
             .map_err(|e| e.in_phase("tab_setup"))?;
     }
     if options.network {
@@ -551,23 +747,48 @@ fn read_sections(
     if let Some(url) = options.url {
         // An explicit selector governs a read without actions. Waiting on unrelated
         // resources first would consume that selector's timeout before checking it.
-        if options.wait_for.is_some() && options.actions.is_empty() && !options.network {
+        let starts_with_wait = matches!(
+            options.actions.first().map(Action::operation),
+            Some(Action::WaitFor(_) | Action::WaitText(_))
+        );
+        if !options.network
+            && (starts_with_wait || (options.wait_for.is_some() && options.actions.is_empty()))
+        {
             tab.load_dom(url)?;
         } else {
             tab.load(url)?;
         }
     }
+    if is_flow {
+        if let Some(step) = probe::invalid_selector(tab, options.actions)? {
+            progress.step = Some(step - 1);
+            return Err(because("selector", input("--flow: invalid CSS selector")));
+        }
+    }
     let a11y_before = match options.a11y_changes {
-        Some(selector) => Some(a11y::section(tab, selector)?),
+        Some(selector) => Some(a11y::section(tab, selector, redactor)?),
         None => None,
     };
-    for action in options.actions {
+    for (index, action) in options.actions.iter().enumerate() {
+        progress.step = Some(index);
+        let later = options.actions.get(index + 1);
+        let explicit_check = later.map_or(options.wait_for.is_some(), Action::is_check);
+        let action = action.operation();
+        let ready = if action.is_check() || action.changes_history() {
+            None
+        } else {
+            settle::before(tab, action, explicit_check).map_err(|e| e.in_phase("action"))?
+        };
+        let snapshot = |reference: &str| {
+            refs.as_ref().map(|(snapshot, _)| &**snapshot)
+                .ok_or_else(|| refs::missing(reference))
+        };
         match action {
             Action::Click(selector) => click(tab, selector),
-            Action::ClickRef(reference) => refs
-                .as_deref()
-                .ok_or_else(|| refs::missing(reference))
-                .and_then(|snapshot| snapshot.click(tab, reference)),
+            Action::ClickRef(r) => snapshot(r).and_then(|s| s.click(tab, r)),
+            Action::HoverRef(r) => snapshot(r).and_then(|s| s.hover(tab, r)),
+            Action::FillRef(r, text) => snapshot(r).and_then(|s| s.fill(tab, r, text)),
+            Action::SelectRef(r, value) => snapshot(r).and_then(|s| s.select(tab, r, value)),
             Action::ClickRole(role, name) => click_role::run(tab, role, name),
             Action::RealClick(selector) => pointer::click(tab, selector),
             Action::Hover(selector) => pointer::hover(tab, selector),
@@ -575,33 +796,58 @@ fn read_sections(
             Action::Fill(selector, value) => fill(tab, selector, value),
             Action::Press(key) => press(tab, key),
             Action::Drag(from, to) => drag::run(tab, from, to, options.size),
+            Action::WaitFor(selector) => {
+                probe::wait_selector(tab, selector).map_err(|e| e.in_phase("selector"))
+            }
+            Action::WaitText(text) => probe::wait_text(tab, text).map_err(|e| e.in_phase("wait")),
+            Action::Expect(expectation) => expectation.run(tab),
+            Action::History(direction) => {
+                let (snapshot, path) = refs.as_mut().ok_or_else(|| input("--back and --forward require --session"))?;
+                let entry = tab.history_entry(direction)?;
+                snapshot.invalidate()?;
+                snapshot.save(path)?;
+                tab.navigate_history(direction, entry)
+            }
+            Action::Flow(_) => unreachable!(),
         }
         .map_err(|e| e.in_phase("action"))?;
-        *done += 1;
-        // Let handlers and the re-render they start run before the next step. `drag::run`
-        // has done that.
-        if !matches!(action, Action::Fill(..) | Action::Drag(..)) {
-            tab.pause(50).map_err(|e| e.in_phase("action"))?;
+        progress.done += 1;
+        if let Some(ready) = ready {
+            ready.after(tab).map_err(|e| e.in_phase("action"))?;
         }
+        progress.step = None;
     }
     if let Some(selector) = options.wait_for {
         tab.wait_for(selector, "--wait-for")
             .map_err(|e| e.in_phase("selector"))?;
     }
     tab.pause(options.wait_ms).map_err(|e| e.in_phase("wait"))?;
-    let text_only = options.html.is_none()
+    let redact = |text: &str| flow::redact_field(redactor, text);
+    let summary = options.summary.then(|| summary::collect(tab)).transpose()?;
+    let inline_values = (options.summary && !is_flow && !options.actions.is_empty())
+        .then(|| flow::Redactor::new(options.actions));
+    let summary_values = redactor.or(inline_values.as_ref());
+    let text_only = !options.summary
+        && options.html.is_none()
+        && options.extract.is_none()
+        && options.annotate.is_none()
         && options.eval.is_none()
         && !options.console
         && options.a11y.is_none()
         && options.a11y_changes.is_none()
+        && options.interactive.is_none()
         && options.axe.is_none()
         && !options.network;
     let body_only = text_only && options.text.is_none_or(|selector| selector.is_none());
-    let head = tab.eval(if body_only {
-        "[document.title, location.href, document.body ? document.body.innerText : null]".into()
+    let head = if summary.is_some() {
+        Value::Null
     } else {
-        "[document.title, location.href]".into()
-    })?;
+        tab.eval(if body_only {
+            "[document.title, location.href, document.body ? document.body.innerText : null]".into()
+        } else {
+            "[document.title, location.href]".into()
+        })?
+    };
     let (width, height) = options.size;
     let (mut title, mut url) = (
         head[0].as_str().unwrap_or_default().to_owned(),
@@ -611,8 +857,11 @@ fn read_sections(
             .unwrap_or_default()
             .to_owned(),
     );
-    if options.network {
+    if let Some(summary) = &summary {
+        (title, url) = summary.header(summary_values);
+    } else if options.network || is_flow {
         (title, url) = (network::redact_text(&title), network::redact_url(&url));
+        (title, url) = (redact(&title), redact(&url));
     }
     let mut sections = vec![format!(
         "{} · {url} · {width}×{height}{suffix}",
@@ -622,13 +871,17 @@ fn read_sections(
             &title
         }
     )];
+    if let Some(summary) = &summary {
+        sections.extend(summary.lines(&title, summary_values));
+    }
     // Default when nothing is asked for: the visible text of the page.
     let text = match options.text {
         None if text_only => Some(None),
         other => other,
     };
     let console_at = sections.len();
-    if options.evidence.is_none() {
+    let evidence = options.evidence.filter(|_| !is_flow);
+    if evidence.is_none() {
         if let Some(console) = tab.console() {
             sections.extend(console.lines());
         }
@@ -638,22 +891,39 @@ fn read_sections(
     if let Some(expression) = options.eval {
         let result = tab.eval_raw(expression.to_owned())?;
         sections.push("--- eval ---".into());
-        sections.push(render_value(&result));
+        sections.push(redact(&render_value(&result)));
     }
     if let Some(selector) = options.html {
         let html = element_property(tab, Some(selector), "outerHTML", "--html")?;
-        sections.push(format!("--- html {selector} ---"));
-        sections.push(html);
+        sections.push(format!("--- html {} ---", redact(selector)));
+        sections.push(redact(&html));
     }
-    if let Some(selector) = options.a11y {
-        sections.extend(a11y::section_with_refs(tab, selector, refs)?);
+    let extract = options.extract.as_ref().map(|request| {
+        extract::read(tab, request, redactor)
+    }).transpose()?;
+    let refs = refs.map(|(snapshot, _)| snapshot);
+    if let Some(path) = options.annotate {
+        let snapshot = refs.ok_or_else(|| input("--annotate requires --session"))?;
+        sections.extend(annotate::run(tab, path, options.interactive.flatten(), snapshot)?);
+    } else if let Some(selector) = options.interactive {
+        let snapshot = refs.ok_or_else(|| input("--interactive requires --session"))?;
+        sections.extend(a11y::interactive(
+            tab,
+            selector,
+            snapshot,
+            options.changes,
+            redactor,
+        )?);
+    } else if let Some(selector) = options.a11y {
+        sections.extend(a11y::section_with_refs(tab, selector, refs, redactor)?);
     }
     if let (Some(selector), Some(before)) = (options.a11y_changes, a11y_before) {
-        let after = a11y::section(tab, selector)?;
-        sections.extend(a11y::changes(selector, &before, &after));
+        let after = a11y::section(tab, selector, redactor)?;
+        let label = selector.map(redact);
+        sections.extend(a11y::changes(label.as_deref(), &before, &after));
     }
     if let Some(path) = options.axe {
-        sections.extend(run_axe(tab, path)?);
+        sections.extend(run_axe(tab, path, redactor)?);
     }
     if let Some(selector) = text {
         let body = if body_only {
@@ -665,31 +935,38 @@ fn read_sections(
         } else {
             element_property(tab, selector, "innerText", "--text")?
         };
-        sections.push(format!("--- text {} ---", selector.unwrap_or("body")));
-        sections.push(body);
+        let subject = selector.map_or_else(|| "body".into(), redact);
+        sections.push(format!("--- text {subject} ---"));
+        sections.push(redact(&body));
     }
-    if let Some(path) = options.evidence {
+    if let Some(path) = evidence {
         crate::capture::save_evidence_png(tab, path)?;
     }
     if let Some(log) = tab.network() {
-        let lines = if options.evidence.is_some() {
+        let lines = if evidence.is_some() {
             log.failure_lines()
+        } else if let Some(redactor) = redactor {
+            log.flow_lines(redactor)
         } else {
             log.lines()
         };
         sections.splice(network_at..network_at, lines);
     }
-    if let Some(path) = options.evidence {
+    if let Some(path) = evidence {
         if let Some(console) = tab.console() {
             sections.splice(console_at..console_at, console.lines());
         }
         sections.insert(1, format!("screenshot: {}", crate::files::display(path)));
     }
-    Ok(sections)
+    Ok((sections, extract))
 }
 
 /// Run the user's local `axe-core` script on the page and format its violations.
-fn run_axe(tab: &mut Tab, path: &std::path::Path) -> Result<Vec<String>> {
+fn run_axe(
+    tab: &mut Tab,
+    path: &std::path::Path,
+    redactor: Option<&flow::Redactor>,
+) -> Result<Vec<String>> {
     let script = std::fs::read_to_string(path)
         .map_err(|e| input(format!("--axe {}: {e}", path.display())))?;
     let source = serde_json::to_string(&script)?;
@@ -717,10 +994,11 @@ targets:(v.nodes||[]).slice(0,3).map(n=>Array.isArray(n.target)?n.target.join(' 
         lines.push("(no violations)".into());
         return Ok(lines);
     }
+    let redact = |text: &str| flow::redact_field(redactor, text);
     for v in violations {
-        let id = v["id"].as_str().unwrap_or("unknown");
-        let impact = v["impact"].as_str().unwrap_or("unknown");
-        let help = flat(v["help"].as_str().unwrap_or(""), 160);
+        let id = redact(v["id"].as_str().unwrap_or("unknown"));
+        let impact = redact(v["impact"].as_str().unwrap_or("unknown"));
+        let help = flat(&redact(v["help"].as_str().unwrap_or("")), 160);
         let nodes = v["nodes"].as_u64().unwrap_or(0);
         let targets: Vec<&str> = v["targets"]
             .as_array()
@@ -733,7 +1011,7 @@ targets:(v.nodes||[]).slice(0,3).map(n=>Array.isArray(n.target)?n.target.join(' 
         let mut row = format!("[{impact}] {id} ({nodes} {node_word}): {help}");
         if !targets.is_empty() {
             row.push_str(" — ");
-            row.push_str(&flat(&targets.join(", "), 120));
+            row.push_str(&flat(&redact(&targets.join(", ")), 120));
         }
         lines.push(row);
     }
@@ -801,6 +1079,7 @@ pub(crate) struct Console {
     /// Older messages are skipped (ms since the epoch).
     since: Option<f64>,
     redact: bool,
+    flow_values: flow::Redactor,
     first: Vec<String>,
     last: VecDeque<String>,
     /// How many lines between these were dropped, and how many of them were errors.
@@ -813,6 +1092,7 @@ impl Console {
         Self {
             since,
             redact,
+            flow_values: flow::Redactor::default(),
             first: Vec::new(),
             last: VecDeque::new(),
             dropped: 0,
@@ -822,7 +1102,11 @@ impl Console {
 
     /// Drop all messages so far.
     pub(crate) fn clear(&mut self) {
-        *self = Self::new(self.since, self.redact);
+        let flow_values = std::mem::take(&mut self.flow_values);
+        *self = Self {
+            flow_values,
+            ..Self::new(self.since, self.redact)
+        };
     }
 
     /// Take in an event.
@@ -831,7 +1115,7 @@ impl Console {
         if times.is_some_and(|(since, time)| time < since) {
             return;
         }
-        let Some(line) = console_line(event, self.redact) else {
+        let Some(line) = console_line_with_values(event, self.redact, &self.flow_values) else {
             return;
         };
         if self.first.len() < MAX_CONSOLE / 2 {
@@ -871,12 +1155,17 @@ impl Console {
 
 /// The line for a console call, an uncaught exception or a browser log entry (a failed
 /// request, CSP, …). `redact` treats the URLs in it like those of `--network`.
-fn console_line(event: &Value, redact: bool) -> Option<String> {
+fn console_line_with_values(
+    event: &Value,
+    redact: bool,
+    flow_values: &flow::Redactor,
+) -> Option<String> {
     let location = |url: &Value, line: &Value| match url.as_str().filter(|_| redact) {
-        Some(url) => location(&json!(network::redact_url(url)), line),
+        Some(url) => location(&json!(flow_values.redact(network::redact_url(url))), line),
         None => location(url, line),
     };
     let message = |text: String| {
+        let text = flow_values.redact(text);
         if redact {
             network::redact_start(&text)
         } else {
@@ -938,6 +1227,11 @@ fn console_line(event: &Value, redact: bool) -> Option<String> {
     Some(clip(&line))
 }
 
+#[cfg(test)]
+fn console_line(event: &Value, redact: bool) -> Option<String> {
+    console_line_with_values(event, redact, &flow::Redactor::default())
+}
+
 /// When a console event happened, in ms since the epoch (`Runtime.Timestamp`).
 fn event_time(event: &Value) -> Option<f64> {
     let params = &event["params"];
@@ -978,6 +1272,8 @@ fn clip(line: &str) -> String {
 /// code cannot replace its functions. A new page ends it, and then the next script gets a
 /// new one.
 struct World {
+    /// A reference stays bound to one object even across repeated checks.
+    element: Option<refs::Element>,
     context: Option<Value>,
     /// Marks the current world: the id of one that has ended can mean another one in a new
     /// page. It is made of `started` and `count`, how many worlds there were.
@@ -995,6 +1291,7 @@ impl World {
     fn new() -> Self {
         let now = SystemTime::now().duration_since(UNIX_EPOCH);
         Self {
+            element: None,
             context: None,
             key: String::new(),
             started: now.unwrap_or_default().as_nanos(),
@@ -1008,6 +1305,9 @@ impl World {
     /// ended, and then the script did not run.
     /// The first script in a new world must change nothing, as it can run elsewhere.
     fn eval(&mut self, tab: &mut Tab, script: &str) -> Result<Value> {
+        if let Some(element) = &self.element {
+            return element.eval(tab, &format!("return {script}"), None);
+        }
         // Taken out, so that after an error the next call makes a new world.
         let (context, check, page) = match self.context.take() {
             Some(context) => {
@@ -1163,12 +1463,11 @@ fn unusable(tab: &Tab, flag: &str, selector: &str, seen: &Value) -> Error {
     )
 }
 
-/// `(selector, wanted, commit)`: find one option and, with `commit`, choose it. No page
+/// `(e, wanted, commit)`: find one option and, with `commit`, choose it. No page
 /// code can run between the checks and the choice, so a state other than `ok` means that
 /// nothing was changed. The element gets no focus: a focus handler could change the
 /// options, or replace the element.
 const SELECT: &str = r#"
-const e=Document.prototype.querySelector.call(document,selector);
 if(!e)return{state:'missing'};
 if(!(e instanceof HTMLSelectElement))return{state:'not-select'};
 if(e.matches(':disabled'))return{state:'disabled'};
@@ -1197,7 +1496,7 @@ fn select(tab: &mut Tab, selector: &str, option: &str) -> Result<()> {
         serde_json::to_string(option)?,
     );
     let script = |commit: bool| {
-        format!("((selector,wanted,commit)=>{{{SELECT}}})({quoted},{wanted},{commit})")
+        format!("((e,wanted,commit)=>{{{SELECT}}})(Document.prototype.querySelector.call(document,{quoted}),{wanted},{commit})")
     };
     let mut world = World::new();
     loop {
@@ -1286,10 +1585,18 @@ const hitAt=([x,y])=>{
 const within=(n,e)=>{for(;n;n=up(n))if(n===e)return true;return false};"#;
 
 mod a11y;
+mod annotate;
 mod click_role;
 mod drag;
+mod extract;
+mod flow;
 pub(crate) mod network;
 mod pointer;
+mod probe;
 pub(crate) mod refs;
+pub(crate) mod settle;
+mod summary;
 #[cfg(test)]
 mod tests;
+
+pub(crate) use flow::{actions_from_file, actions_from_flow};

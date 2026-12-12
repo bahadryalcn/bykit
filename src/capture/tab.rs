@@ -459,6 +459,9 @@ impl Tab {
     pub fn wait_for(&mut self, selector: &str, flag: &str) -> Result<()> {
         let quoted = serde_json::to_string(selector)?;
         let mut answered = false;
+        // Content rendered just after DOMContentLoaded often misses only the
+        // first probe. Back off to the usual polling rate for slower pages.
+        let mut delay = Duration::from_millis(2);
         loop {
             match self.eval(format!("!!document.querySelector({quoted})")) {
                 Ok(Value::Bool(true)) => return Ok(()),
@@ -475,10 +478,12 @@ impl Tab {
                 }
                 Err(e) => return Err(invalid_selector(e, flag, &quoted)),
             }
-            if Instant::now() >= self.deadline {
+            let remaining = self.deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
                 return Err(self.not_found_in_time(selector, false));
             }
-            std::thread::sleep(Duration::from_millis(50));
+            std::thread::sleep(delay.min(remaining));
+            delay = (delay * 2).min(Duration::from_millis(50));
         }
     }
 
@@ -494,6 +499,45 @@ impl Tab {
             self.browser.out_of_time(&doing)
         };
         error.with_reason("timeout").in_phase("selector")
+    }
+
+    pub(crate) fn watch_navigation(&mut self, navigation: page::settle::Navigation) {
+        self.browser.navigation = Some(navigation);
+    }
+
+    /// Wait for a best-effort render signal. A busy renderer or a background tab
+    /// must not spend the next action's timeout. Only an actual navigation may
+    /// extend the wait, and only until the new DOM is ready.
+    pub(crate) fn wait_for_render(&mut self, signal: Option<Value>) -> Result<()> {
+        let limit = from_now(Duration::from_millis(50)).min(self.deadline);
+        let browser = &mut self.browser;
+        // The old world's context id can be reused in a new renderer.
+        let same_document = browser
+            .navigation
+            .as_ref()
+            .is_some_and(|nav| !nav.waiting() && !nav.ready());
+        let id = match signal {
+            Some(params) if same_document && Instant::now() < limit => {
+                Some(browser.send(Some(&self.session), "Runtime.evaluate", params)?)
+            }
+            _ => None,
+        };
+        let mut rendered = false;
+        while let Some(nav) = &browser.navigation {
+            browser.check_crashed()?;
+            if nav.waiting() {
+                if Instant::now() >= self.deadline {
+                    return Err(browser.out_of_time("waiting for the new page"));
+                }
+            } else if nav.ready() || rendered || Instant::now() >= limit {
+                break;
+            }
+            if let Some(reply) = browser.pump_reply()? {
+                rendered |= Some(reply) == id;
+            }
+        }
+        browser.navigation = None;
+        Ok(())
     }
 
     /// Sleep `ms` (capped by the deadline) while draining events so the socket never backs up.

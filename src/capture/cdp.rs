@@ -205,6 +205,8 @@ pub(crate) struct Browser {
     pub(super) events: Vec<Value>,
     /// `Tab::load` is running.
     pub(super) loading: bool,
+    /// Main-frame events can arrive before the input command returns.
+    pub(super) navigation: Option<page::settle::Navigation>,
     /// Set by `Tab::watch_console`. Console events are reduced to lines when they arrive.
     pub(super) console: Option<page::Console>,
     /// Set by `Tab::watch_network`. Network events carry headers and post data, so each is
@@ -276,6 +278,7 @@ impl Browser {
             next_id: 0,
             events: Vec::new(),
             loading: false,
+            navigation: None,
             console: None,
             network: None,
             on_dialog: OnDialog::default(),
@@ -296,6 +299,9 @@ impl Browser {
     /// any number of events of any size, so only what is needed of them is kept.
     pub(super) fn keep(&mut self, event: Value) {
         let params = &event["params"];
+        if let Some(navigation) = &mut self.navigation {
+            navigation.observe(&event);
+        }
         match event["method"].as_str().unwrap_or_default() {
             // Not stored: they hold the dialog's text.
             "Page.javascriptDialogOpening" => self.dialogs.opened(params["type"].as_str()),
@@ -414,14 +420,25 @@ impl Browser {
     /// Take in one message, if any arrives soon, while no call waits for its reply. The
     /// caller checks the time.
     pub(super) fn pump(&mut self) -> Result<()> {
-        let event = self.read()?.and_then(|text| {
-            let message = serde_json::from_str::<Incoming<IgnoredAny>>(&text).ok()?;
-            message.event()
-        });
-        if let Some(event) = event {
+        self.pump_reply().map(|_| ())
+    }
+
+    /// Like `pump`, also reporting the id of a successful call, if any.
+    /// A destroyed execution context during navigation is not a render signal.
+    pub(super) fn pump_reply(&mut self) -> Result<Option<u64>> {
+        let Some(text) = self.read()? else {
+            return Ok(None);
+        };
+        let Ok(message) = serde_json::from_str::<Incoming<IgnoredAny>>(&text) else {
+            return Ok(None);
+        };
+        if message.id.is_some() && message.error.is_none() {
+            return Ok(message.id);
+        }
+        if let Some(event) = message.event() {
             self.keep(event);
         }
-        Ok(())
+        Ok(None)
     }
 
     /// Whether an earlier message was not sent completely.

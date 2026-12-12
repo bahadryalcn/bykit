@@ -607,7 +607,7 @@ impl Row {
         }
     }
 
-    fn line(&self) -> String {
+    fn line(&self, redactor: Option<&super::flow::Redactor>) -> String {
         let mut state = Vec::new();
         state.extend(self.status.map(|status| status.to_string()));
         // After a 4xx or 5xx a load error only says that the body was dropped.
@@ -633,7 +633,7 @@ impl Row {
             "{} {} {} · {} · {bytes} · {time}",
             self.method,
             state.join(" "),
-            self.url,
+            super::flow::redact_field(redactor, &self.url),
             self.kind
         )
     }
@@ -809,14 +809,18 @@ impl Log {
 
     /// The section: failures first, then the rest, each in start order.
     pub fn lines(&self) -> Vec<String> {
-        self.render(false)
+        self.render(false, None)
     }
 
     pub(super) fn failure_lines(&self) -> Vec<String> {
-        self.render(true)
+        self.render(true, None)
     }
 
-    fn render(&self, failures_only: bool) -> Vec<String> {
+    pub(super) fn flow_lines(&self, redactor: &super::flow::Redactor) -> Vec<String> {
+        self.render(false, Some(redactor))
+    }
+
+    fn render(&self, failures_only: bool, redactor: Option<&super::flow::Redactor>) -> Vec<String> {
         let mut rows: Vec<(&u64, &Row)> = self.rows.iter().collect();
         rows.sort_by(|(a_seq, a), (b_seq, b)| {
             b.failed()
@@ -832,7 +836,11 @@ impl Log {
         if failures_only {
             rows.truncate(failed);
         }
-        lines.extend(rows.iter().take(MAX_ROWS).map(|(_, row)| row.line()));
+        lines.extend(
+            rows.iter()
+                .take(MAX_ROWS)
+                .map(|(_, row)| row.line(redactor)),
+        );
         let total = if failures_only {
             failed as u64 + self.untracked
         } else {

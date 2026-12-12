@@ -664,6 +664,7 @@ fn errors_count_the_actions_before_them() {
             eval: None,
             console: false,
             actions: &actions,
+            summary: false,
             wait_ms: 0,
             wait_for: None,
             timeout: Duration::from_secs(20),
@@ -672,6 +673,8 @@ fn errors_count_the_actions_before_them() {
             close_tab: None,
             a11y: None,
             a11y_changes: None,
+            interactive: None,
+            changes: false,
             axe: None,
             network: false,
             evidence: None,
@@ -947,6 +950,9 @@ fn actions_keep_command_line_order() {
                 .map(|action| match action {
                     Action::Click(selector) => format!("click {selector}"),
                     Action::ClickRef(reference) => format!("click-ref {reference}"),
+                    Action::HoverRef(r) => format!("hover-ref {r}"),
+                    Action::FillRef(r, text) => format!("fill-ref {r} {text}"),
+                    Action::SelectRef(r, value) => format!("select-ref {r} {value}"),
                     Action::ClickRole(role, name) => format!("click-role {role} {name}"),
                     Action::RealClick(selector) => format!("real-click {selector}"),
                     Action::Hover(selector) => format!("hover {selector}"),
@@ -954,6 +960,9 @@ fn actions_keep_command_line_order() {
                     Action::Fill(selector, text) => format!("fill {selector} {text}"),
                     Action::Press(key) => format!("press {key}"),
                     Action::Drag(from, to) => format!("drag {from} {to}"),
+                    Action::WaitText(text) => format!("wait-text {text}"),
+                    Action::Expect(probe::Expectation::Text(text)) => format!("expect text={text}"),
+                    _ => panic!("unexpected ordered action"),
                 })
                 .collect::<Vec<_>>()
         })
@@ -978,9 +987,16 @@ fn actions_keep_command_line_order() {
             "#c",
             "#d",
             "--a11y=main",
+            "--fill-ref=@1=a=b",
+            "--select-ref",
+            "@e4=",
+            "--hover-ref=@3",
             "--click-ref=@e2",
             "--press",
             "Enter",
+            "--wait-text=Done",
+            "--expect",
+            "text=Done",
             "--",
             "--click",
             "#no",
@@ -991,8 +1007,13 @@ fn actions_keep_command_line_order() {
             "drag [x=\"1\"] #b",
             "fill #q v",
             "drag #c #d",
+            "fill-ref @1 a=b",
+            "select-ref @e4 ",
+            "hover-ref @3",
             "click-ref @e2",
             "press Enter",
+            "wait-text Done",
+            "expect text=Done",
         ]
     );
     assert_eq!(
@@ -1034,6 +1055,83 @@ fn actions_keep_command_line_order() {
     ] {
         assert_eq!(parse(bad).unwrap_err().code, 2, "{bad:?}");
     }
+}
+
+#[test]
+fn flow_parses_all_steps_without_exposing_values() {
+    let actions = actions_from_flow(&json!([
+        {"fill": "[name='q']=a=b"},
+        {"click_ref": "@1"},
+        {"fill_ref": "@e2="},
+        {"hover_ref": "@3"},
+        {"select_ref": "@4=X"},
+        {"wait_for": "#status"},
+        {"wait_text": "Ready"},
+        {"expect": "url=https://example.test/?a=b"}
+    ]))
+    .unwrap();
+    assert_eq!(
+        actions.iter().map(flow::step_name).collect::<Vec<_>>(),
+        [
+            "fill",
+            "click_ref",
+            "fill_ref",
+            "hover_ref",
+            "select_ref",
+            "wait_for",
+            "wait_text",
+            "expect"
+        ]
+    );
+    assert!(
+        matches!(actions[0].operation(), Action::Fill(css, text) if css == "[name='q']" && text == "a=b")
+    );
+    assert!(
+        matches!(actions[2].operation(), Action::FillRef(id, text) if id == "@e2" && text.is_empty())
+    );
+    assert!(actions[1..5].iter().all(Action::uses_ref));
+    for invalid in [
+        json!({"private": "example"}),
+        json!({"click": "#a", "expect": "text=example"}),
+        json!({"expect": "private=example"}),
+        json!({"fill": "=private-example"}),
+        json!({"press": "private-example"}),
+        json!({"wait_text": " "}),
+        json!({"click": 3}),
+    ] {
+        let error = actions_from_flow(&json!([{"click": "#first"}, invalid]))
+            .err()
+            .unwrap();
+        assert_eq!(error.code, 2);
+        assert!(error.message.contains("step 2"), "{}", error.message);
+        assert!(!error.message.contains("private") && !error.message.contains("example"));
+    }
+}
+
+#[test]
+fn flow_file_rejects_duplicate_keys_and_trailing_data() {
+    use std::io::Write;
+    let mut file = tempfile::NamedTempFile::new().unwrap();
+    file.write_all(
+        br##"[{"click":"#first"},{"fill":"#password=secret","fill":"#password=other"}]"##,
+    )
+    .unwrap();
+    let error = actions_from_file(file.path()).err().unwrap();
+    assert!(error.message.contains("step 2"), "{}", error.message);
+    assert!(!error.message.contains("secret"));
+
+    let mut trailing = tempfile::NamedTempFile::new().unwrap();
+    trailing.write_all(br##"[{"click":"#first"}] []"##).unwrap();
+    assert!(actions_from_file(trailing.path()).is_err());
+}
+
+#[test]
+fn flow_output_masks_entered_values_and_common_escaped_forms() {
+    let actions = actions_from_flow(&json!([{"fill_ref": "@1=s<e c&\""}])).unwrap();
+    let redactor = flow::Redactor::new(&actions);
+    let output =
+        redactor.redact("s<e c&\" s&lt;e c&amp;&quot; s%3Ce+c%26%22 s<e c&\\\"".to_owned());
+    assert_eq!(output, "[redacted] [redacted] [redacted] [redacted]");
 }
 
 #[test]

@@ -95,11 +95,14 @@ fn check(root: &Path, format: McpFormat, entry: &Value, probe: &OnceLock<bool>) 
         return "invalid_args";
     };
     let mut batch = false;
+    let mut browser = false;
     let mut cwd = false;
     while let Some((flag, rest)) = flags.split_first() {
         flags = rest;
         match flag.as_str() {
-            Some("--batch-only") if !batch => batch = true,
+            // `bykit mcp` refuses the two together.
+            Some("--batch-only") if !batch && !browser => batch = true,
+            Some("--browser") if !browser && !batch => browser = true,
             Some("--cwd") if !cwd => {
                 let Some((dir, rest)) = flags.split_first() else {
                     return "invalid_args";
@@ -187,4 +190,54 @@ fn initialize(current: &Path) -> bool {
     let _ = child.kill();
     let _ = child.wait();
     false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    /// Flags that pass reach the binary lookup; this command never exists, so a valid entry
+    /// is `binary_missing` and no process starts.
+    fn health(args: Value) -> &'static str {
+        let root = tempfile::tempdir().unwrap();
+        fs::create_dir(root.path().join("sub")).unwrap();
+        let entry = json!({"command": "./not-here-bykit", "args": args});
+        check(
+            root.path(),
+            McpFormat::StandardJson,
+            &entry,
+            &OnceLock::new(),
+        )
+    }
+
+    #[test]
+    fn mcp_flags_accept_browser_but_not_with_batch_only_or_twice() {
+        for args in [
+            json!(["mcp"]),
+            json!(["mcp", "--browser"]),
+            json!(["mcp", "--browser", "--cwd", "sub"]),
+            json!(["mcp", "--cwd", "sub", "--browser"]),
+            json!(["mcp", "--batch-only", "--cwd", "sub"]),
+        ] {
+            assert_eq!(health(args.clone()), "binary_missing", "{args}");
+        }
+        for args in [
+            json!(["mcp", "--browser", "--browser"]),
+            json!(["mcp", "--batch-only", "--batch-only"]),
+            json!(["mcp", "--browser", "--batch-only"]),
+            json!(["mcp", "--batch-only", "--browser"]),
+            json!(["mcp", "--cwd", "sub", "--cwd", "sub"]),
+            json!(["mcp", "--browser=true"]),
+            json!(["mcp", "--cwd"]),
+            json!(["mcp", "--headed"]),
+            json!(["page", "--browser"]),
+        ] {
+            assert_eq!(health(args.clone()), "invalid_args", "{args}");
+        }
+        assert_eq!(
+            health(json!(["mcp", "--browser", "--cwd", "missing"])),
+            "invalid_cwd"
+        );
+    }
 }

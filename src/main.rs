@@ -4,6 +4,7 @@ mod cache;
 mod capture;
 mod checks;
 mod config;
+mod context;
 mod dashboard;
 mod data;
 mod data_toml;
@@ -112,6 +113,7 @@ impl From<serde_json::Error> for Error {
 const GUIDE: &str = "\
 Which command:
   bykit map (--depth 2)                          repo overview
+  bykit context 'task' [PATH...]                 compact ranked code context
   bykit find 'a|b' src -g '*.ts' --max N         search (-F, -C 3, --files, --count)
   bykit symbol NAME src (--body)                 find declaration
   bykit refs NAME src / bykit deps FILE          symbol uses / imports
@@ -243,6 +245,9 @@ enum Command {
         /// Expose only bykit_batch, with all seven read-only request types
         #[arg(long)]
         batch_only: bool,
+        /// Also expose bykit_page: isolated headless browser sessions (http(s) only)
+        #[arg(long, conflicts_with = "batch_only")]
+        browser: bool,
         /// Working directory for the MCP server (default: current directory)
         #[arg(long, value_name = "PATH")]
         cwd: Option<PathBuf>,
@@ -457,6 +462,9 @@ Only http:// to 127.0.0.1, localhost or [::1] (any other host exits 2), so no se
         #[arg(default_value = ".")]
         root: PathBuf,
     },
+    /// Gather compact, ranked code context for a task description
+    #[command(after_help = context::HELP)]
+    Context(context::Args),
     /// Compact Git history or grouped blame
     #[command(after_help = "Examples:
   bykit history                               # latest repository commits
@@ -792,9 +800,18 @@ struct PageArgs {
     /// Click like --click, but the only element with this role and whole name of --a11y
     #[arg(long, value_name = "ROLE=NAME")]
     click_role: Vec<String>,
-    /// Click a reference from this session's latest --a11y snapshot (for example @e1)
+    /// Click a reference from this session's --interactive or --a11y snapshot
     #[arg(long, value_name = "REF", requires = "session", conflicts_with_all = ["url", "close", "tabs", "close_tab"])]
     click_ref: Vec<String>,
+    /// Fill a field by reference, for example --fill-ref @3=alice
+    #[arg(long, value_name = "REF=TEXT", requires = "session", conflicts_with_all = ["url", "close", "tabs", "close_tab"])]
+    fill_ref: Vec<String>,
+    /// Choose an option by value or label on a referenced select
+    #[arg(long, value_name = "REF=VALUE", requires = "session", conflicts_with_all = ["url", "close", "tabs", "close_tab"])]
+    select_ref: Vec<String>,
+    /// Move the real mouse over a referenced control
+    #[arg(long, value_name = "REF", requires = "session", conflicts_with_all = ["url", "close", "tabs", "close_tab"])]
+    hover_ref: Vec<String>,
     /// Click with real mouse input; fails if the element is hidden, covered or disabled
     #[arg(long, value_name = "CSS")]
     real_click: Vec<String>,
@@ -822,13 +839,19 @@ struct PageArgs {
     /// Accessibility tree changes caused by actions, or for --a11y-changes=CSS (`=` required)
     #[arg(long, value_name = "CSS", num_args = 0..=1, require_equals = true, default_missing_value = "")]
     a11y_changes: Option<String>,
+    /// Compact session controls with refs, optionally scoped by --interactive=CSS
+    #[arg(long, value_name = "CSS", num_args = 0..=1, require_equals = true, default_missing_value = "", requires = "session", conflicts_with_all = ["close", "tabs", "close_tab", "a11y", "a11y_changes"])]
+    interactive: Option<String>,
+    /// Show changes since the last matching --interactive snapshot (default scope: whole page)
+    #[arg(long, requires = "session", conflicts_with_all = ["close", "tabs", "close_tab", "a11y", "a11y_changes"])]
+    changes: bool,
     /// Run a local axe-core script FILE on the page and report accessibility violations
     #[arg(long, value_name = "FILE")]
     axe: Option<PathBuf>,
     /// Report the page's network requests
     #[arg(long)]
     network: bool,
-    /// Collect accessibility, console, failed requests and a screenshot in one call
+    /// Collect a screenshot and diagnostics, or save a PNG on flow step failure
     #[arg(long, value_name = "PNG", conflicts_with_all = ["close", "tabs", "close_tab"])]
     evidence: Option<PathBuf>,
     /// Viewport WIDTHxHEIGHT
@@ -843,6 +866,18 @@ struct PageArgs {
     /// Wait until a CSS selector matches (after the clicks)
     #[arg(long)]
     wait_for: Option<String>,
+    /// Run ordered actions from a JSON array in FILE
+    #[arg(long, value_name = "FILE", conflicts_with_all = ["close", "tabs", "close_tab", "click", "click_role", "click_ref", "fill_ref", "select_ref", "hover_ref", "real_click", "hover", "select", "fill", "press", "drag", "expect", "wait_text"])]
+    flow: Option<PathBuf>,
+    /// Wait for visible text at this point in the action order (repeatable)
+    #[arg(long, value_name = "TEXT", conflicts_with_all = ["close", "tabs", "close_tab"])]
+    wait_text: Vec<String>,
+    /// Assert text=TEXT, url=URL or selector=CSS in action order (repeatable)
+    #[arg(long, value_name = "CONDITION", conflicts_with_all = ["close", "tabs", "close_tab"])]
+    expect: Vec<String>,
+    /// Summarize the page heading, visible fields, errors and actions
+    #[arg(long, conflicts_with_all = ["close", "tabs", "close_tab"])]
+    summary: bool,
     /// Seconds before the browser is killed
     #[arg(long, default_value_t = 30)]
     timeout: u64,
@@ -1012,6 +1047,7 @@ impl Command {
             Self::Symbol { .. } => "symbol",
             Self::Refs { .. } => "refs",
             Self::Deps { .. } => "deps",
+            Self::Context(_) => "context",
             Self::Log { .. } => "log",
             Self::History(_) => "history",
             Self::Read(_) => "read",
@@ -1229,12 +1265,16 @@ fn run(
                 theme,
                 wait,
                 wait_for,
+                flow,
+                summary,
                 timeout,
                 tab,
                 tabs,
                 close_tab,
                 a11y,
                 a11y_changes,
+                interactive,
+                changes,
                 axe,
                 network,
                 evidence,
@@ -1269,16 +1309,32 @@ fn run(
                     return Err(input(format!("--axe {}: file not found", path.display())));
                 }
             }
-            let actions = page::actions_from_args(std::env::args().skip(1))?;
+            let actions = if let Some(path) = flow {
+                let actions = page::actions_from_file(path)?;
+                if actions.iter().any(page::Action::uses_ref)
+                    && (session.is_none() || url.is_some())
+                {
+                    return Err(input("--flow reference actions need --session and no URL"));
+                }
+                actions
+            } else {
+                page::actions_from_args(std::env::args().skip(1))?
+            };
             if a11y_changes.is_some() && actions.is_empty() {
                 return Err(input(
                     "--a11y-changes requires at least one action such as --click or --fill",
                 ));
             }
             if let Some(path) = evidence {
+                if flow.is_none() && (interactive.is_some() || *changes) {
+                    return Err(input(
+                        "--evidence with --interactive or --changes requires --flow",
+                    ));
+                }
                 invocation.check_paths([path.as_path()])?;
                 capture::validate_evidence_path(path, *size)?;
             }
+            let collect_evidence = flow.is_none() && evidence.is_some();
             let options = page::Options {
                 url: url.as_deref(),
                 size: *size,
@@ -1286,8 +1342,9 @@ fn run(
                 text: text.as_deref().map(|s| Some(s).filter(|s| !s.is_empty())),
                 html: html.as_deref(),
                 eval: eval.as_deref(),
-                console: *console || evidence.is_some(),
+                console: *console || collect_evidence,
                 actions: &actions,
+                summary: *summary,
                 wait_ms: *wait,
                 wait_for: wait_for.as_deref(),
                 timeout: Duration::from_secs(*timeout),
@@ -1297,12 +1354,17 @@ fn run(
                 a11y: a11y
                     .as_deref()
                     .map(|s| Some(s).filter(|s| !s.is_empty()))
-                    .or_else(|| evidence.as_ref().map(|_| None)),
+                    .or_else(|| collect_evidence.then_some(None)),
                 a11y_changes: a11y_changes
                     .as_deref()
                     .map(|s| Some(s).filter(|s| !s.is_empty())),
+                interactive: interactive
+                    .as_deref()
+                    .map(|s| Some(s).filter(|s| !s.is_empty()))
+                    .or_else(|| changes.then_some(None)),
+                changes: *changes,
                 axe: axe.as_deref(),
-                network: *network || evidence.is_some(),
+                network: *network || collect_evidence,
                 evidence: evidence.as_deref(),
                 on_dialog: match dialog.as_deref() {
                     Some("accept") => capture::OnDialog::Accept,
@@ -1559,6 +1621,7 @@ fn run(
         }
         Command::Refs { name, paths, glob } => refs::run(name, paths, glob),
         Command::Deps { file, root } => deps::run(file, root),
+        Command::Context(args) => context::run(args, opts, (!cli.all).then(scan_deadline)),
         Command::History(HistoryArgs {
             path,
             lines,
@@ -1919,7 +1982,12 @@ fn execute(cli: &Cli, start: Instant, invocation: &mut governance::Invocation) -
         );
         return outcome.code;
     }
-    if let Command::Mcp { cwd, batch_only } = &cli.command {
+    if let Command::Mcp {
+        cwd,
+        batch_only,
+        browser,
+    } = &cli.command
+    {
         if let Some(dir) = cwd {
             if let Err(error) = mcp::bind_cwd(dir) {
                 eprintln!("bykit mcp: {}", error.message);
@@ -1931,7 +1999,7 @@ fn execute(cli: &Cli, start: Instant, invocation: &mut governance::Invocation) -
             .budget
             .unwrap_or_else(|| loaded.as_ref().map_or(4000, |config| config.budget));
         let stats = loaded.is_none_or(|config| config.stats_enabled);
-        if let Err(error) = mcp::serve(budget, stats, *batch_only) {
+        if let Err(error) = mcp::serve(budget, stats, *batch_only, *browser) {
             eprintln!("bykit mcp: {error}");
             return 1;
         }
@@ -2029,6 +2097,14 @@ fn execute(cli: &Cli, start: Instant, invocation: &mut governance::Invocation) -
     // still wins.
     let budget = if cli.budget.is_none() && chosen_view(&cli.command) {
         budget.max(read::RANGE_BUDGET)
+    } else if cli.budget.is_none() {
+        match &cli.command {
+            Command::Context(args) => match args.max_tokens {
+                Some(max_tokens) => budget.max(context::token_budget_chars(max_tokens)),
+                None => budget,
+            },
+            _ => budget,
+        }
     } else {
         budget
     };

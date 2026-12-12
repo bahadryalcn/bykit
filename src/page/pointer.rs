@@ -10,7 +10,7 @@ use super::*;
 /// content. A click that would open a native list or a file dialog is refused, also on
 /// a label: these are not part of the page, and can block it.
 const REACH: &str = r#"
-const e=query(document,selector);
+const e=selector===null?this:query(document,selector);
 if(!e)return{state:'missing'};
 const control=e instanceof HTMLLabelElement?e.control:null;
 if([e,closest(e,'button'),control].some(n=>n&&matches(n,':disabled')))return{state:'disabled'};
@@ -55,7 +55,7 @@ return{state:'covered',by:get('Element','localName')(cover)+(id?'#'+id:name?'.'+
 
 pub fn click(tab: &mut Tab, selector: &str) -> Result<()> {
     let flag = "--real-click";
-    let point = reach(tab, flag, selector, true)?;
+    let point = reach(tab, flag, selector, true, None)?;
     let pressed = mouse(tab, "mousePressed", point, 1);
     if !tab.call_sent() {
         // Then there is nothing to release.
@@ -81,14 +81,25 @@ pub fn click(tab: &mut Tab, selector: &str) -> Result<()> {
 }
 
 pub fn hover(tab: &mut Tab, selector: &str) -> Result<()> {
-    reach(tab, "--hover", selector, false)?;
+    reach(tab, "--hover", selector, false, None)?;
+    Ok(())
+}
+
+pub(super) fn hover_ref(tab: &mut Tab, reference: &str, element: refs::Element) -> Result<()> {
+    reach(tab, "--hover-ref", reference, false, Some(element))?;
     Ok(())
 }
 
 /// Move the mouse to the element and return where it is. For a click, handlers of the
 /// move can cover or move the element, so this checks again that the mouse reaches it.
 /// If it does not, the mouse follows the element until the deadline.
-fn reach(tab: &mut Tab, flag: &str, selector: &str, click: bool) -> Result<Point> {
+fn reach(
+    tab: &mut Tab,
+    flag: &str,
+    selector: &str,
+    click: bool,
+    element: Option<refs::Element>,
+) -> Result<Point> {
     // A hidden tab gets no input; a popup from an earlier action would hide this one.
     if let Err(e) = tab.call("Page.bringToFront", json!({})) {
         let when = if click {
@@ -98,8 +109,10 @@ fn reach(tab: &mut Tab, flag: &str, selector: &str, click: bool) -> Result<Point
         };
         return Err(step_failed(tab, flag, selector, when, e));
     }
-    let quoted = serde_json::to_string(selector)?;
+    // With an object id, REACH runs on the same element for both hit tests.
+    let quoted = serde_json::to_string(&element.is_none().then_some(selector))?;
     let mut world = World::new();
+    world.element = element;
     let mut at: Option<Point> = None;
     loop {
         let script = format!(

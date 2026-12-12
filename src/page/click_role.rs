@@ -10,6 +10,22 @@ const CLICK: &str = "function(){if(!this.isConnected)return 'missing';\
     if(typeof this.click!=='function')return 'no-click';\
     this.scrollIntoView({block:'nearest'});this.focus();this.click();return 'ok'}";
 
+// A reference is tied to the original element. Focus handlers can remove it
+// or disable it, and a failed check must not trigger a second lookup.
+const CLICK_REF: &str = r#"function(){
+ const check=()=>{
+  if(!this.isConnected||this.ownerDocument!==document||self!==top)return 'missing';
+  if(this.closest(':disabled,[aria-disabled="true" i]'))return 'disabled';
+  if(typeof this.click!=='function')return 'no-click'};
+ let problem=check();
+ if(problem)return problem;
+ this.scrollIntoView({block:'nearest'});
+ this.focus();
+ problem=check();
+ if(problem)return problem;
+ this.click();
+ return 'ok'}"#;
+
 pub fn run(tab: &mut Tab, role: &str, name: &str) -> Result<()> {
     let target = a11y::show_target(role, name);
     // Why there is nothing to click yet, as for `unusable`; null if that is not known.
@@ -119,9 +135,10 @@ fn look(
 /// Whether the element was clicked. If not, it is no longer in the page, and nothing was
 /// changed. After an error, the click must not be sent again.
 pub(super) fn click(tab: &mut Tab, flag: &str, target: &str, object: &str) -> Result<bool> {
+    let script = if flag == FLAG { CLICK } else { CLICK_REF };
     let clicked = tab.call(
         "Runtime.callFunctionOn",
-        json!({"objectId": object, "functionDeclaration": CLICK, "returnByValue": true}),
+        json!({"objectId": object, "functionDeclaration": script, "returnByValue": true}),
     );
     let answer = match clicked {
         Ok(answer) => answer,
@@ -141,6 +158,7 @@ pub(super) fn click(tab: &mut Tab, flag: &str, target: &str, object: &str) -> Re
         }
         Some("ok") => return Ok(true),
         Some("missing") => return Ok(false),
+        Some("disabled") => ("refused", "the element is disabled".into()),
         Some("no-click") => (
             "refused",
             "the element has no click() (use --real-click CSS)".into(),

@@ -367,6 +367,180 @@ fn short_refs_target_the_snapshot_element_and_reject_stale_refs() {
 }
 
 #[test]
+fn interactive_refs_follow_actions_and_report_only_changed_controls() {
+    if !browser_available() {
+        return;
+    }
+    let guard = Guard::new("controls");
+    fs::write(guard.dir.path().join("page.html"), r#"<!doctype html>
+<p>unrelated paragraph</p>
+<main>
+<input id="q" aria-label="Query">
+<input type="password" value="hidden-value" aria-label="Password">
+<select id="s" aria-label="Plan"><option value="f">Free</option><option value="p">Pro</option></select>
+<button onmouseenter="document.body.dataset.over='yes'">Preview</button>
+<button id="submit" onclick="this.textContent='Done';document.querySelector('#remove').remove();document.querySelector('main').insertAdjacentHTML('beforeend','<button>New</button>')">Save</button>
+<button id="remove">Remove</button>
+</main><button>Outside</button>"#).unwrap();
+    let page = |args: &[&str]| {
+        let (code, text, _) = guard.page(args);
+        assert_eq!(code, 0, "{text}");
+        text
+    };
+    let first = page(&[&guard.url(), "--interactive=main", "--changes"]);
+    assert!(first.contains("(full snapshot)"), "{first}");
+    for absent in ["unrelated paragraph", "hidden-value", "Outside"] {
+        assert!(!first.contains(absent), "{first}");
+    }
+    let reference = |name: &str| {
+        first
+            .lines()
+            .find(|l| l.starts_with('@') && l.contains(name))
+            .unwrap_or_else(|| panic!("missing {name}: {first}"))
+            .split_whitespace()
+            .next()
+            .unwrap()
+            .to_string()
+    };
+    let query = reference("Query");
+    let save = reference("Save");
+    let remove = reference("Remove");
+    assert!(query[1..].parse::<u64>().is_ok());
+    let delta = page(&[
+        "--fill-ref",
+        &format!("{query}=a=b"),
+        "--select-ref",
+        &format!("{}=Pro", reference("Plan")),
+        "--hover-ref",
+        &reference("Preview"),
+        "--click-ref",
+        &save,
+        "--interactive=main",
+        "--changes",
+        "--eval",
+        "q.value + ':' + s.value + ':' + document.body.dataset.over",
+    ]);
+    assert!(delta.contains("a=b:p:yes"), "{delta}");
+    assert!(delta.contains(&format!("~ {save} button Done")), "{delta}");
+    assert!(delta.contains(&format!("- {remove}")), "{delta}");
+    assert!(
+        delta.contains("+ @") && delta.contains("button New"),
+        "{delta}"
+    );
+    assert!(
+        !delta.contains("Password") && !delta.contains("Preview"),
+        "{delta}"
+    );
+    let unchanged = page(&["--interactive=main", "--changes"]);
+    assert!(unchanged.contains("(no changes)"), "{unchanged}");
+    let (code, text, _) = guard.page(&["--click-ref", &remove]);
+    assert_eq!(code, 1, "{text}");
+    let cleared = page(&[
+        "--fill-ref",
+        &format!("{query}="),
+        "--eval",
+        "q.value.length",
+    ]);
+    assert!(cleared.trim_end().ends_with('0'), "{cleared}");
+    let reset = page(&["--changes"]);
+    assert!(
+        reset.contains("(full snapshot)") && reset.contains("Outside"),
+        "{reset}"
+    );
+    let state = fs::read_to_string(guard.session_dir().join("a11y-refs.json")).unwrap();
+    for absent in ["hidden-value", "Query", "Preview"] {
+        assert!(!state.contains(absent));
+    }
+    for args in [
+        vec!["--fill-ref".to_string(), format!("{query}=bad")],
+        vec![
+            "--select-ref".to_string(),
+            format!("{}=Free", reference("Plan")),
+        ],
+        vec!["--hover-ref".to_string(), reference("Preview")],
+    ] {
+        let (code, text, _) = guard.page(&[&args[0], &args[1]]);
+        assert_eq!(code, 1, "{text}");
+        assert!(text.contains("stale or unknown"), "{text}");
+    }
+}
+
+#[test]
+fn reference_fill_never_retargets_or_leaks_values_on_failure() {
+    if !browser_available() {
+        return;
+    }
+    let guard = Guard::new("ref-fill");
+    fs::write(guard.dir.path().join("page.html"), r#"<!doctype html>
+<input aria-label="Field" disabled>
+<input aria-label="Field" readonly>
+<input aria-label="Field" aria-disabled="true">
+<input aria-label="Field" onfocus="this.replaceWith(this.cloneNode())">
+<input aria-label="Field" type="password" oninput="document.title+='I'" onchange="document.title+='C'">"#).unwrap();
+    let (code, text, _) = guard.page(&[&guard.url(), "--a11y"]);
+    assert_eq!(code, 0, "{text}");
+    let fields: Vec<_> = text
+        .lines()
+        .filter(|line| line.contains("textbox \"Field\""))
+        .filter_map(|line| line.rsplit_once(" [")?.1.strip_suffix(']'))
+        .collect();
+    assert_eq!(fields.len(), 5, "{text}");
+    for (r, reason) in fields
+        .iter()
+        .zip(["disabled", "read-only", "disabled", "stale"])
+    {
+        let (code, msg, _) = guard.page(&["--fill-ref", &format!("{r}=private-value")]);
+        assert_eq!(code, 1, "{r} should fail with {reason}: {msg}");
+        assert!(
+            msg.contains(reason) && !msg.contains("private-value"),
+            "{msg}"
+        );
+    }
+    let (code, text, _) = guard.page(&[
+        "--fill-ref", &format!("{}=private-value", fields[4]), "--interactive", "--eval",
+        "document.title + ':' + [...document.querySelectorAll('input')].map(e => e.value.length).join(',')",
+    ]);
+    assert_eq!(code, 0, "{text}");
+    assert!(
+        text.contains("IC:0,0,0,0,13") && !text.contains("private-value"),
+        "{text}"
+    );
+}
+
+#[test]
+fn interactive_changes_reset_on_navigation_and_wait_for_late_content() {
+    if !browser_available() {
+        return;
+    }
+    let guard = Guard::new("ref-navigation");
+    fs::write(
+        guard.dir.path().join("page.html"),
+        r#"<a href="next.html">Next</a>"#,
+    )
+    .unwrap();
+    fs::write(
+        guard.dir.path().join("next.html"),
+        r#"<button>Other</button><script>
+        setTimeout(() => document.body.insertAdjacentHTML('beforeend',
+            '<button id="ready">Ready</button>'), 120)
+        </script>"#,
+    )
+    .unwrap();
+    let (code, text, _) = guard.page(&[&guard.url(), "--interactive"]);
+    assert_eq!(code, 0, "{text}");
+    assert!(text.contains("@1 link Next"), "{text}");
+    let (code, text, _) = guard.page(&["--click-ref", "@1", "--wait-for", "#ready", "--changes"]);
+    assert_eq!(code, 0, "{text}");
+    assert!(
+        text.contains("(full snapshot)") && text.contains("button Ready"),
+        "{text}"
+    );
+    let (code, text, _) = guard.page(&["--click-ref", "@1"]);
+    assert_eq!(code, 1, "{text}");
+    assert!(text.contains("stale or unknown"), "{text}");
+}
+
+#[test]
 fn actions_and_screenshot_share_session() {
     if !browser_available() {
         return;

@@ -10,10 +10,17 @@ use std::{
 
 const PROTOCOL_VERSIONS: &[&str] = &["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
 
+mod browser;
+
+use browser::Sessions;
+
 const INSTRUCTIONS: &str = "Use bykit_batch for cached parallel read/find/symbol/json/sql/log/diff instead of shell loops; sql queries SQLite/CSV/JSONL (SELECT ... FROM data). Single read-only tools: bykit_read, bykit_find, bykit_symbol, bykit_json, bykit_sql, bykit_log, bykit_diff.";
 
 /// Most requests one `bykit_batch` call runs.
 const MAX_BATCH: usize = 32;
+
+/// Added to the instructions by `--browser`.
+const BROWSER_INSTRUCTIONS: &str = " bykit_page drives an isolated headless browser: http(s) url, ordered actions, waits and expects; output changes returns @refs, then only what changed.";
 
 /// Validates `dir` as an existing directory and binds the process working directory to it.
 pub fn bind_cwd(dir: &Path) -> crate::Result<()> {
@@ -33,19 +40,32 @@ pub fn bind_cwd(dir: &Path) -> crate::Result<()> {
 
 /// Serves until stdin closes. `stats` is the config's stats setting: each `tools/call` logs
 /// one record named `mcp.<tool>`. The server keeps unchanged files in memory between calls
-/// (see `cache`) unless `BYKIT_NO_CACHE` is set.
-pub fn serve(budget: usize, stats: bool, batch_only: bool) -> io::Result<()> {
+/// (see `cache`) unless `BYKIT_NO_CACHE` is set. `browser` adds `bykit_page`; the browser
+/// sessions it opens are closed when this returns, however it ends.
+pub fn serve(budget: usize, stats: bool, batch_only: bool, browser: bool) -> io::Result<()> {
+    if batch_only && browser {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "--browser cannot be combined with --batch-only",
+        ));
+    }
     cache::enable();
-    match serve_stream(
+    let mut sessions = browser.then(Sessions::new);
+    let result = match serve_stream(
         io::stdin().lock(),
         io::stdout().lock(),
         budget,
         stats,
         batch_only,
+        sessions.as_mut(),
     ) {
         Err(error) if error.kind() == io::ErrorKind::BrokenPipe => Ok(()),
         result => result,
+    };
+    if let Some(sessions) = sessions.as_mut() {
+        sessions.close_all();
     }
+    result
 }
 
 fn serve_stream(
@@ -54,10 +74,12 @@ fn serve_stream(
     budget: usize,
     stats: bool,
     batch_only: bool,
+    mut sessions: Option<&mut Sessions>,
 ) -> io::Result<()> {
     let mut line = Vec::new();
     while reader.read_until(b'\n', &mut line)? != 0 {
-        if let Some(response) = handle_request(&line, budget, stats, batch_only) {
+        let browser = sessions.as_deref_mut();
+        if let Some(response) = handle_request(&line, budget, stats, batch_only, browser) {
             serde_json::to_writer(&mut writer, &response)?;
             writer.write_all(b"\n")?;
             writer.flush()?;
@@ -73,10 +95,17 @@ fn rpc_error(id: &Value, code: i32, message: &str) -> Value {
 
 #[cfg(test)]
 fn handle(line: &[u8], budget: usize, stats: bool) -> Option<Value> {
-    handle_request(line, budget, stats, false)
+    handle_request(line, budget, stats, false, None)
 }
 
-fn handle_request(line: &[u8], budget: usize, stats: bool, batch_only: bool) -> Option<Value> {
+/// `sessions` is set only with `--browser`, and only then is `bykit_page` listed.
+fn handle_request(
+    line: &[u8],
+    budget: usize,
+    stats: bool,
+    batch_only: bool,
+    sessions: Option<&mut Sessions>,
+) -> Option<Value> {
     let Ok(request) = serde_json::from_slice::<Value>(line) else {
         return Some(rpc_error(&Value::Null, -32700, "Parse error"));
     };
@@ -95,8 +124,10 @@ fn handle_request(line: &[u8], budget: usize, stats: bool, batch_only: bool) -> 
         return Some(rpc_error(id, -32602, "Expected an object for params"));
     }
 
+    let browser = sessions.is_some();
     let mut tools = TOOLS
         .iter()
+        .chain(std::iter::once(&BROWSER).filter(|_| browser))
         .filter(|tool| !batch_only || tool.name == "bykit_batch");
     let result = match method? {
         "initialize" => {
@@ -109,8 +140,10 @@ fn handle_request(line: &[u8], budget: usize, stats: bool, batch_only: bool) -> 
                 "capabilities": {"tools": {}},
                 "serverInfo": {"name": "bykit", "version": env!("CARGO_PKG_VERSION")},
                 "instructions": if batch_only {
-                    "Use bykit_batch for 1-32 cached parallel read-only requests. Each needs cmd: read, find, symbol, json, sql, log or diff."
-                } else { INSTRUCTIONS }
+                    "Use bykit_batch for 1-32 cached parallel read-only requests. Each needs cmd: read, find, symbol, json, sql, log or diff.".to_owned()
+                } else if browser {
+                    format!("{INSTRUCTIONS}{BROWSER_INSTRUCTIONS}")
+                } else { INSTRUCTIONS.to_owned() }
             })
         }
         "ping" => json!({}),
@@ -124,7 +157,7 @@ fn handle_request(line: &[u8], budget: usize, stats: bool, batch_only: bool) -> 
             };
             let start = Instant::now();
             let arguments = request["params"].get("arguments");
-            let (result, call) = tool.call(arguments, budget);
+            let (result, call) = tool.call(arguments, budget, sessions);
             let page = arguments
                 .and_then(|args| args.get("page"))
                 .and_then(Value::as_u64)
@@ -156,6 +189,11 @@ enum Kind {
     Integer(usize, usize),
     /// The request list of `bykit_batch`; `batch::parse_value` checks each item.
     Requests,
+    /// The steps of `bykit_page`: objects with one string each; `page::actions_from_flow`
+    /// checks them.
+    Steps,
+    /// One of these strings.
+    Choice(&'static [&'static str]),
 }
 
 impl Kind {
@@ -200,6 +238,17 @@ impl Kind {
                     }
                 }
             }),
+            Self::Steps => json!({
+                "type": "array",
+                "maxItems": browser::MAX_STEPS,
+                "items": {
+                    "type": "object",
+                    "minProperties": 1,
+                    "maxProperties": 1,
+                    "additionalProperties": {"type": "string"}
+                }
+            }),
+            Self::Choice(values) => json!({"type": "string", "enum": values}),
         }
     }
 
@@ -215,6 +264,15 @@ impl Kind {
                 .and_then(|n| usize::try_from(n).ok())
                 .is_some_and(|n| (min..=max).contains(&n)),
             Self::Requests => value.is_array(),
+            Self::Steps => value.as_array().is_some_and(|steps| {
+                steps.len() <= browser::MAX_STEPS
+                    && steps.iter().all(|step| {
+                        step.as_object().is_some_and(|step| {
+                            step.len() == 1 && step.values().all(Value::is_string)
+                        })
+                    })
+            }),
+            Self::Choice(values) => value.as_str().is_some_and(|text| values.contains(&text)),
         }
     }
 }
@@ -234,7 +292,32 @@ struct Tool {
     required: &'static [&'static str],
 }
 
-use Kind::{Bool, Integer, Requests, String as Text, Strings};
+use Kind::{Bool, Choice, Integer, Requests, Steps, String as Text, Strings};
+
+/// Listed only with `--browser`; not read-only, and never paged (a second page would run
+/// the actions again).
+const BROWSER: Tool = Tool {
+    name: "bykit_page",
+    description: "Drive an isolated headless browser session kept between calls. url: http(s) page \
+        to open; omit to stay on the current page. actions: ordered one-key steps, e.g. \
+        [{\"fill\":\"#q=abc\"},{\"click\":\"#go\"},{\"wait_text\":\"Done\"},{\"expect\":\"text=Done\"}]; \
+        *_ref steps take @N refs from earlier output. output: changes (default: interactive \
+        @refs, later only what changed), interactive, summary or text; scope: CSS limiting it. \
+        wait_for: CSS. close: end the session. No scripts or local files.",
+    fields: &[
+        ("session", Text),
+        ("url", Text),
+        ("actions", Steps),
+        ("output", Choice(browser::OUTPUTS)),
+        ("scope", Text),
+        ("wait_for", Text),
+        ("wait_ms", Integer(0, 10_000)),
+        ("console", Bool),
+        ("timeout", Integer(1, 60)),
+        ("close", Bool),
+    ],
+    required: &[],
+};
 
 const TOOLS: &[Tool] = &[
     Tool {
@@ -326,16 +409,28 @@ impl Tool {
         self.name.strip_prefix("bykit_").unwrap_or(self.name)
     }
 
+    /// Whether a long result is paged; read-only tools only.
+    fn pages(&self) -> bool {
+        self.name != BROWSER.name
+    }
+
     fn describe(&self) -> Value {
         let mut properties: Map<_, _> = self
             .fields
             .iter()
             .map(|(name, kind)| (name.to_string(), kind.schema()))
             .collect();
-        properties.insert(
-            "page".into(),
-            json!({"type": "integer", "minimum": 1, "description": "1-based page. See footer for next page."}),
-        );
+        if self.pages() {
+            properties.insert(
+                "page".into(),
+                json!({"type": "integer", "minimum": 1, "description": "1-based page. See footer for next page."}),
+            );
+        }
+        let annotations = if self.pages() {
+            json!({"readOnlyHint": true})
+        } else {
+            json!({"readOnlyHint": false, "destructiveHint": false, "openWorldHint": true})
+        };
         json!({
             "name": self.name,
             "description": self.description,
@@ -345,11 +440,16 @@ impl Tool {
                 "required": self.required,
                 "additionalProperties": false
             },
-            "annotations": {"readOnlyHint": true}
+            "annotations": annotations
         })
     }
 
-    fn call(&self, arguments: Option<&Value>, budget: usize) -> (Value, Call) {
+    fn call(
+        &self,
+        arguments: Option<&Value>,
+        budget: usize,
+        sessions: Option<&mut Sessions>,
+    ) -> (Value, Call) {
         let mut saved = 0;
         let empty = Map::new();
         let result = match arguments {
@@ -359,7 +459,7 @@ impl Tool {
             None => Ok(&empty),
         }
         .and_then(|args| {
-            let page = match args.get("page") {
+            let page = match args.get("page").filter(|_| self.pages()) {
                 Some(value) => Some(
                     value
                         .as_u64()
@@ -371,10 +471,11 @@ impl Tool {
                 ),
                 None => None,
             };
-            let body = self.run(args, budget)?;
-            if page.is_some()
-                || (body.text.contains('\n')
-                    && body.text.chars().take(budget.saturating_add(1)).count() > budget)
+            let body = self.run(args, budget, sessions)?;
+            if self.pages()
+                && (page.is_some()
+                    || (body.text.contains('\n')
+                        && body.text.chars().take(budget.saturating_add(1)).count() > budget))
             {
                 let rendered = crate::paging::render(
                     &body,
@@ -420,14 +521,19 @@ impl Tool {
         (value, call)
     }
 
-    fn run(&self, args: &Map<String, Value>, budget: usize) -> crate::Result<Body> {
+    fn run(
+        &self,
+        args: &Map<String, Value>,
+        budget: usize,
+        sessions: Option<&mut Sessions>,
+    ) -> crate::Result<Body> {
         for name in self.required {
             if !args.contains_key(*name) {
                 return Err(input(format!("Missing argument: {name}")));
             }
         }
         for (name, value) in args {
-            if name == "page" {
+            if name == "page" && self.pages() {
                 continue;
             }
             match self.fields.iter().find(|(field, _)| *field == name) {
@@ -538,7 +644,11 @@ impl Tool {
                     .map_err(|error| input(format!("invalid batch plan: {error}")))?;
                 Ok(batch::execute_to_body(&requests, false))
             }
-            _ => unreachable!("tool must come from TOOLS"),
+            "bykit_page" => match sessions {
+                Some(sessions) => browser::run(args, sessions, budget).map(Body::text),
+                None => Err(input("bykit_page needs bykit mcp --browser")),
+            },
+            _ => unreachable!("tool must come from TOOLS or BROWSER"),
         }
     }
 }
@@ -812,6 +922,109 @@ mod tests {
             assert!(error, "{text}");
             assert!(text.contains(message), "{text}");
         }
+    }
+
+    #[test]
+    fn browser_tool_is_opt_in_compact_and_never_paged() {
+        let list = br#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#;
+        let names = |response: &Value| -> Vec<String> {
+            response["result"]["tools"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|tool| tool["name"].as_str().unwrap().to_owned())
+                .collect()
+        };
+        let plain = handle(list, 4000, false).unwrap();
+        assert!(!names(&plain).contains(&"bykit_page".to_owned()));
+        let call = json!({"jsonrpc":"2.0","id":2,"method":"tools/call",
+            "params":{"name":"bykit_page","arguments":{"url":"http://127.0.0.1/"}}});
+        let refused = handle(call.to_string().as_bytes(), 4000, false).unwrap();
+        assert_eq!(refused["error"]["code"], -32602);
+
+        let mut sessions = Sessions::with_prefix("mcpunit-".into());
+        let listed = handle_request(list, 4000, false, false, Some(&mut sessions)).unwrap();
+        let tools = listed["result"]["tools"].as_array().unwrap();
+        assert_eq!(names(&listed).len(), TOOLS.len() + 1);
+        let page = tools
+            .iter()
+            .find(|tool| tool["name"] == "bykit_page")
+            .unwrap();
+        assert_eq!(page["annotations"]["readOnlyHint"], false);
+        let properties = page["inputSchema"]["properties"].as_object().unwrap();
+        assert!(!properties.contains_key("page"));
+        assert_eq!(page["inputSchema"]["additionalProperties"], false);
+        assert_eq!(properties["output"]["enum"], json!(browser::OUTPUTS));
+        assert!(
+            page.to_string().len() <= 2_000,
+            "bykit_page is {} bytes",
+            page.to_string().len()
+        );
+        // The read-only tools stay exactly as without --browser.
+        let plain_tools = plain["result"]["tools"].as_array().unwrap();
+        assert_eq!(&tools[..TOOLS.len()], plain_tools.as_slice());
+
+        let init = br#"{"jsonrpc":"2.0","id":3,"method":"initialize","params":{}}"#;
+        let instructions = handle_request(init, 4000, false, false, Some(&mut sessions)).unwrap()
+            ["result"]["instructions"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        assert!(instructions.starts_with(INSTRUCTIONS) && instructions.contains("bykit_page"));
+
+        // Wrong input is a tool error, not a protocol error, and starts no browser.
+        for (arguments, message) in [
+            (json!({"url": "file:///etc/hosts"}), "http(s)"),
+            (
+                json!({"url": "http://h/", "page": 2}),
+                "Unknown argument: page",
+            ),
+            (
+                json!({"url": "http://h/", "timeout": 0}),
+                "Invalid argument: timeout",
+            ),
+            (
+                json!({"url": "http://h/", "output": "eval"}),
+                "Invalid argument: output",
+            ),
+            (
+                json!({"url": "http://h/", "actions": {"click": "#a"}}),
+                "Invalid argument: actions",
+            ),
+            (
+                json!({"url": "http://h/", "actions": [{"click": "#a", "press": "Enter"}]}),
+                "Invalid argument: actions",
+            ),
+            (
+                json!({"url": "http://h/", "actions": [{"eval": "1"}]}),
+                "not available",
+            ),
+            (
+                json!({"url": "http://h/", "eval": "1"}),
+                "Unknown argument: eval",
+            ),
+        ] {
+            let call = json!({"jsonrpc":"2.0","id":4,"method":"tools/call",
+                "params":{"name":"bykit_page","arguments":arguments}});
+            let response = handle_request(
+                call.to_string().as_bytes(),
+                4000,
+                false,
+                false,
+                Some(&mut sessions),
+            )
+            .unwrap();
+            let result = &response["result"];
+            let text = result["content"][0]["text"].as_str().unwrap();
+            assert_eq!(result["isError"], true, "{arguments}: {text}");
+            assert!(text.contains(message), "{arguments}: {text}");
+        }
+    }
+
+    #[test]
+    fn browser_and_batch_only_exclude_each_other() {
+        let error = serve(4000, false, true, true).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
     }
 
     #[test]

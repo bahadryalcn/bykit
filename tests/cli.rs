@@ -629,6 +629,24 @@ fn read_at_selects_the_narrowest_enclosing_declaration() {
 }
 
 #[test]
+fn interactive_page_flags_reject_incompatible_calls_before_launch() {
+    let s = Sandbox::new();
+    for invalid in [
+        vec!["http://localhost", "--interactive"],
+        vec!["http://localhost", "--changes"],
+        vec!["--session", "s", "--interactive", "--a11y"],
+        vec!["--session", "s", "--changes", "--tabs"],
+        vec!["--session", "s", "--interactive", "--evidence", "x.png"],
+        vec!["--session", "s", "--fill-ref", "@2"],
+        vec!["--session", "s", "--select-ref", "@0=x"],
+        vec!["--session", "s", "--hover-ref", "@e-1"],
+        vec!["--session", "s", "http://localhost", "--fill-ref", "@1=abc"],
+    ] {
+        s.cmd().arg("page").args(invalid).assert().code(2);
+    }
+}
+
+#[test]
 fn page_a11y_changes_requires_an_action() {
     let s = Sandbox::new();
     s.cmd()
