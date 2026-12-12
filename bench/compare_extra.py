@@ -138,7 +138,7 @@ def tokf_rows(ws, bykit, tokf, rtk, env, runs, suite):
     C.gen_workspace(ws, scale)
     targets = C.change_files(ws, scale)
     for workload, check, arms, validate in C.diff_cases(ws, targets, bykit, rtk, tokf):
-        C.verify(arms, validate)
+        C.verify_diff(ws, bykit, arms, check, validate, names=True)
         yield from measure(suite, workload, arms, env, runs, None, "large", 2, validation=check)
 
     tests = ws / "pyproj"

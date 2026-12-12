@@ -24,6 +24,9 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
       - run: cargo build --release --locked
       - name: Install comparison tools
         run: |
@@ -48,7 +51,9 @@ jobs:
             fetch https://github.com/BurntSushi/ripgrep/releases/download/16.0.0/ripgrep-16.0.0-aarch64-apple-darwin.tar.gz 5a145656d5067144001bfce6648767fd3254599aa736f1ffdb7fb907760b8ca1 --strip-components=1
             fetch https://github.com/rtk-ai/rtk/releases/download/v1.3.0/rtk-aarch64-apple-darwin.tar.gz f815ede4d19294150fb4d5cd6be337a2007ac621b8d3f669f5c9dce7996ef134 rtk
           fi
-          echo "$PWD:$PWD/venv/bin:$PWD/node_modules/.bin" >> "$GITHUB_PATH"
+          echo "$PWD" >> "$GITHUB_PATH"
+          echo "$PWD/venv/bin" >> "$GITHUB_PATH"
+          echo "$PWD/node_modules/.bin" >> "$GITHUB_PATH"
       - name: Measure CLI and agent tools
         run: |
           ab=$(find "$RUNNER_TEMP/tools/node_modules/@agent-browser" -name agent-browser -type f -print -quit)
@@ -75,6 +80,17 @@ jobs:
           tar -xzf pkg.tgz bgrep
           cd "$GITHUB_WORKSPACE"
           python bench/compare_extra.py --bykit "$PWD/target/release/bykit" --bgrep "$RUNNER_TEMP/tools/bgrep" --suite bgrep --runs 15 --out "$OUT/bgrep.json"
+      - name: Measure Linux peak RSS separately from latency
+        if: runner.os == 'Linux'
+        env:
+          BENCH_MAXRSS_WRAPPER: /usr/bin/time
+        run: |
+          ab=$(find "$RUNNER_TEMP/tools/node_modules/@agent-browser" -name agent-browser -type f -print -quit)
+          args=(--bykit "$PWD/target/release/bykit" --runs 3)
+          python bench/compare.py "${args[@]}" --new-modes --warmup 1 --out "$OUT/usual-peak.md" --json "$OUT/usual-peak.json"
+          python bench/compare_rivals.py "${args[@]}" --new-modes --warmup 1 --rtk "$(command -v rtk)" --agent-browser "$ab" --out "$OUT/agents-peak.md" --json "$OUT/agents-peak.json"
+          python bench/compare_extra.py "${args[@]}" --rtk "$(command -v rtk)" --tokf "$(command -v tokf)" --suite tokf --out "$OUT/tokf-peak.json"
+          python bench/compare_extra.py "${args[@]}" --bgrep "$RUNNER_TEMP/tools/bgrep" --suite bgrep --out "$OUT/bgrep-peak.json"
       - uses: actions/upload-artifact@v4
         if: always()
         with:

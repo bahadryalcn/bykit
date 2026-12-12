@@ -45,7 +45,7 @@ def main():
             if arm.skip or len(counts[arm]) != 9:
                 raise ValueError(arm.skip or "missing run")
             output = statistics.median(counts[arm][2:])
-            row = record("Log summary 0.4.21", "Generic test log (5,000 tests, 3 failures)", "large",
+            row = record("Log summary", "Generic test log (5,000 tests, 3 failures)", "large",
                          dict(arm=arm.name, written=arm.written, output=output, total=arm.written + output,
                               correct="9/9 runs", samples=7, validation="test-summary",
                               median=statistics.median(arm.times), p90=max(arm.times)))

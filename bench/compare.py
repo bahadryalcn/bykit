@@ -825,18 +825,21 @@ def diff_cases(ws, orig, bk, rtk=None, tokf=None):
            lambda text: re.sub(r"^~[\d,]+ chars\n", "", text) == patch)
 
 
+def verify_diff(ws, bk, arms, check, validate, names):
+    verify(arms, validate)
+    if names and check == "paths":
+        args = ["diff", "--name-only", "--all"]
+        label = " ".join(["bykit", *args])
+        arms.insert(0, Arm(label, T(label), [dict(cmd=[bk, *args], cwd=ws)],
+                           validate=lambda text: validate(re.sub(r"^~[\d,]+ chars\n", "", text))))
+
+
 def task_diff(ws, info, bk, env, rep, runs, warm, sc, rtk=None, runner=measure, names=False):
     orig = change_files(ws, sc)
     rows = []
     try:
         for title, check, arms, validate in diff_cases(ws, orig, bk, rtk):
-            verify(arms, validate)
-            if names and check == "paths":
-                args = ["diff", "--name-only", "--all"]
-                label = " ".join(["bykit", *args])
-                arms.insert(0, Arm(label, T(label), [dict(cmd=[bk, *args], cwd=ws)],
-                                   validate=lambda text, check_paths=validate:
-                                       check_paths(re.sub(r"^~[\d,]+ chars\n", "", text))))
+            verify_diff(ws, bk, arms, check, validate, names)
             runner(arms, env, runs, warm)
             rows += rep.table(title, arms, validation=check)
     finally:
