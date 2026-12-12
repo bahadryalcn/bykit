@@ -17,10 +17,11 @@ from publish_matrix import record
 
 
 class Check(C.Report):
-    def __init__(self, old, suite, *, pair_paths=False):
+    def __init__(self, old, suite, *, pair_paths=False, direct_git=None):
         super().__init__()
         self.old, self.suite = old, suite
         self.pair_paths = pair_paths
+        self.direct_git = direct_git
         self.paired, self.rows = [], []
         self.failed = False
 
@@ -45,15 +46,28 @@ class Check(C.Report):
                     before=candidate.before, check=candidate.check, validate=candidate.validate)
         arms.insert(0, old)
         expected = set()
+        direct = None
+        git_outputs = set()
+        if self.direct_git and candidate.name.startswith("bykit diff "):
+            git, = [a for a in arms if a.name.startswith("git diff ")]
+            git_step, = git.steps
+            direct = C.Arm(candidate.name + " (direct Git)", candidate.written,
+                           [dict(step, env=dict(env, BYKIT_GIT=self.direct_git))], validate=candidate.validate)
+            raw = C.Arm(git.name + " (direct Git)", git.written,
+                        [dict(git_step, cmd=[self.direct_git, *git_step["cmd"][1:]])], validate=git.validate)
+            arms.extend([direct, raw])
 
         def once(arm, env):
             result = C.run_once(arm, env)
-            if arm in (old, candidate):
+            if arm in (old, candidate, direct):
                 expected.add(result[1:])
+            if self.direct_git and arm.name.startswith("git diff "):
+                git_outputs.add(result[1:])
             return result
 
         C.measure(arms, env, runs, warm, once=once, probed=probed, mirrored=True)
-        self.same = len(expected) == 1
+        self.same = len(expected) == 1 and len(git_outputs) <= 1
+        self.git_pairs = [(candidate, direct), (git, raw)] if direct else []
         self.runs = runs
         self.warm = warm + bool(probed)
 
@@ -68,6 +82,7 @@ class Check(C.Report):
             return results
         before, after = arms[:2]
         ok = (self.same and all(len(a.times) == self.runs for a in (before, after))
+              and all(len(a.times) == self.runs for pair in self.git_pairs for a in pair)
               and any(not r["arm"].startswith("bykit") and r.get("eligible") for r in results)
               and all(r.get("eligible") or (not r["arm"].startswith("bykit")
                                            and r.get("skipped", "").startswith("skipped:")) for r in results))
@@ -78,6 +93,13 @@ class Check(C.Report):
                      afterMs=[round(t * 1000, 3) for t in after.times])
         if ok:
             entry["pairedDeltaMs"] = [round(t * 1000, 3) for t in ab.paired_difference(before.times, after.times)]
+            if self.git_pairs:
+                entry["directGit"] = [
+                    dict(arm=a.name, defaultMs=[round(t * 1000, 3) for t in a.times],
+                         directMs=[round(t * 1000, 3) for t in b.times],
+                         pairedDeltaMs=[round(t * 1000, 3) for t in ab.paired_difference(a.times, b.times)])
+                    for a, b in self.git_pairs
+                ]
         self.paired.append(entry)
         for result in results[1:]:
             row = record(self.suite, title, self.scale, result)
@@ -100,6 +122,8 @@ def main():
     parser.add_argument("--new-modes", action="store_true", help="Also check diff --name-only and replace --quiet")
     parser.add_argument("--pair-paths", action="store_true",
                         help="Compare diff --name-only on both builds when both support it")
+    parser.add_argument("--direct-git", type=Path,
+                        help="Also run the candidate and Git with this exact executable for each diff task")
     options = parser.parse_args()
     selected = set(options.only.split(","))
     if not selected <= {"find", "symbol", "diff", "replace", "json", "missing", "sql"} or min(options.runs, options.edits) < 1:
@@ -109,7 +133,10 @@ def main():
     old, new = (str(p.resolve(strict=True)) for p in (options.old, options.new))
     C.RG = C.which("rg")
     env = C.R.make_env()
-    check = Check(old, options.suite, pair_paths=options.pair_paths)
+    direct = str(options.direct_git.resolve(strict=True)) if options.direct_git else None
+    if direct and env.get("BYKIT_GIT"):
+        parser.error("Unset BYKIT_GIT for the default Git comparison")
+    check = Check(old, options.suite, pair_paths=options.pair_paths, direct_git=direct)
     hashes = {side: hashlib.sha256(Path(binary).read_bytes()).hexdigest()
               for side, binary in (("before", old), ("after", new))}
     versions = {"bykit": E.version([new, "--version"]) + " (local " + hashes["after"][:8] + ")",
@@ -118,6 +145,10 @@ def main():
     for tool in ("sqlite3", "node", "jq"):
         if binary := C.which(tool):
             versions[tool] = E.version([binary, "--version"])
+    if direct:
+        versions["directGit"] = E.version([direct, "--version"])
+        hashes["directGit"] = hashlib.sha256(Path(direct).read_bytes()).hexdigest()
+        hashes["git"] = hashlib.sha256(Path(C.which("git")).read_bytes()).hexdigest()
     for name, scale in C.SCALES.items():
         check.scale = name
         ws = Path(E.temp_dir("bykit-check-"))

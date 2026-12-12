@@ -477,8 +477,28 @@ pub fn git(args: &[String]) -> Result<Captured> {
 /// with the standard output. For commands such as `git merge-base`, where 1 is an answer and
 /// every other failure is an error.
 pub fn git_exit(args: &[String], accept: &[i32]) -> Result<Captured> {
+    // Git for Windows can have a separate launcher ahead of the real executable.
+    // Never infer its replacement: the launcher may configure helpers or filters.
+    let mut program = String::from("git");
+    if let Some(path) = std::env::var_os("BYKIT_GIT").filter(|path| !path.is_empty()) {
+        let path = Path::new(&path);
+        if !path.is_absolute() {
+            return Err(input("BYKIT_GIT must be an absolute path to Git"));
+        }
+        #[cfg(windows)]
+        if !path
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("exe"))
+        {
+            return Err(input("BYKIT_GIT must point to a Git .exe"));
+        }
+        program = path
+            .to_str()
+            .ok_or_else(|| input("BYKIT_GIT must be valid Unicode"))?
+            .into();
+    }
     let mut command = vec![
-        "git".into(),
+        program,
         "--no-pager".into(),
         "-c".into(),
         "core.quotepath=false".into(),
@@ -487,22 +507,16 @@ pub fn git_exit(args: &[String], accept: &[i32]) -> Result<Captured> {
         "core.fsmonitor=false".into(),
     ];
     command.extend_from_slice(args);
-    output_with(&command, 30, &NO_PROMPTS, true, accept)
+    output_with(&command, 30, true, accept)
 }
 
 /// Run a helper program to completion (killed after `timeout` seconds) and return its
 /// stdout, decoded lossily; a non-zero exit is an error carrying stderr.
 pub fn output(command: &[String], timeout: u64) -> Result<Captured> {
-    output_with(command, timeout, &[], false, &[])
+    output_with(command, timeout, false, &[])
 }
 
-fn output_with(
-    command: &[String],
-    timeout: u64,
-    variables: &[(&str, &str)],
-    share_console: bool,
-    accept: &[i32],
-) -> Result<Captured> {
+fn output_with(command: &[String], timeout: u64, git: bool, accept: &[i32]) -> Result<Captured> {
     let mut log = tempfile::tempfile()?;
     let mut errors = tempfile::tempfile()?;
     let exit = capture_streams(
@@ -510,8 +524,8 @@ fn output_with(
         timeout,
         &log,
         &errors,
-        variables,
-        share_console,
+        if git { &NO_PROMPTS } else { &[] },
+        git,
         None,
     )?;
     // Only seen when helpers run on several threads: the last of them to return ends bykit.
@@ -527,7 +541,12 @@ fn output_with(
         errors.seek(SeekFrom::Start(0))?;
         let mut bytes = Vec::new();
         errors.read_to_end(&mut bytes)?;
-        let program = command.first().map_or("", String::as_str);
+        // Keep Git diagnostics stable for history and stats with a custom path.
+        let program = if git {
+            "git"
+        } else {
+            command.first().map_or("", String::as_str)
+        };
         return Err(failed(format!(
             "{program} exit {code}: {}",
             String::from_utf8_lossy(&bytes)

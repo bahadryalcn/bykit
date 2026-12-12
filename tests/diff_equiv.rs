@@ -13,6 +13,51 @@ use std::{
 };
 use tempfile::{tempdir, TempDir};
 
+#[test]
+fn explicit_git_binary_does_not_depend_on_path_or_fall_back_to_it() {
+    let repo = Repo::new();
+    repo.write("one.txt", "old\n");
+    repo.commit();
+    repo.write("one.txt", "new\n");
+    let name = if cfg!(windows) { "git.exe" } else { "git" };
+    let git = std::env::split_paths(&std::env::var_os("PATH").unwrap())
+        .map(|dir| dir.join(name))
+        .find(|path| path.is_absolute() && path.is_file())
+        .unwrap();
+    let args = ["--name-only"];
+    let expected = repo
+        .command(&args)
+        .env_remove("BYKIT_GIT")
+        .output()
+        .unwrap();
+    assert!(expected.status.success());
+    let actual = repo
+        .command(&args)
+        .env("PATH", repo.home.path())
+        .env("BYKIT_GIT", &git)
+        .output()
+        .unwrap();
+    assert!(actual.status.success(), "{actual:?}");
+    assert_eq!(actual.stdout, expected.stdout);
+    let outside = Repo::folder();
+    let failure = outside
+        .command(&args)
+        .env("BYKIT_GIT", &git)
+        .output()
+        .unwrap();
+    let default_failure = outside
+        .command(&args)
+        .env_remove("BYKIT_GIT")
+        .output()
+        .unwrap();
+    assert!(!failure.status.success());
+    assert_eq!(failure.stderr, default_failure.stderr);
+    for bad in [PathBuf::from(name), repo.home.path().join(name)] {
+        let rejected = repo.command(&args).env("BYKIT_GIT", bad).output().unwrap();
+        assert!(!rejected.status.success());
+    }
+}
+
 struct Repo {
     root: TempDir,
     home: TempDir,

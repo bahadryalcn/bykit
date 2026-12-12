@@ -16,8 +16,8 @@ class PathComparisonTests(unittest.TestCase):
                 self.assertEqual(a, b[::-1])
             self.assertEqual(C.round_order(arms, 1), arms[1:] + arms[:1])
 
-    def compare(self, pair, previous="a.txt"):
-        check = check_cli.Check("old", "fixture", pair_paths=pair)
+    def compare(self, pair, previous="a.txt", direct_git=None):
+        check = check_cli.Check("old", "fixture", pair_paths=pair, direct_git=direct_git)
         check.scale = "small"
         arms = [
             C.Arm("bykit diff --name-only --all", 8, [dict(cmd=["new", "diff", "--name-only", "--all"])]),
@@ -27,6 +27,13 @@ class PathComparisonTests(unittest.TestCase):
 
         def once(arm, env):
             cmd = arm.steps[0]["cmd"]
+            if arm.name.endswith("(direct Git)"):
+                if cmd[0] == "new":
+                    self.assertEqual(arm.steps[0]["env"]["BYKIT_GIT"], direct_git)
+                else:
+                    self.assertEqual(cmd, [direct_git, "diff", "--name-only"])
+            else:
+                self.assertNotIn("BYKIT_GIT", env)
             if cmd[0] == "old":
                 self.assertEqual(cmd[1:], ["diff", "--name-only", "--all"])
                 return 0.015, previous, 0
@@ -43,6 +50,16 @@ class PathComparisonTests(unittest.TestCase):
         self.assertEqual(check.paired, [])
         self.assertEqual(len(check.rows), 2)
         self.assertFalse(any("previousMedianMs" in row for row in check.rows))
+
+    def test_explicit_git_measures_both_tools_without_changing_the_defaults(self):
+        check = self.compare(True, direct_git="custom-git")
+        self.assertFalse(check.failed)
+        self.assertEqual([r["tool"] for r in check.rows], ["bykit", "git", "bykit", "git"])
+        self.assertEqual(sum("pairedDeltaMs" in r for r in check.rows), 1)
+        bykit, git = check.paired[0]["directGit"]
+        self.assertEqual(bykit["arm"], "bykit diff --name-only --all")
+        self.assertEqual(git["arm"], "git diff --name-only")
+        self.assertEqual(bykit["pairedDeltaMs"], [0] * 3)
 
     def test_preview_checks_same_command_and_excludes_warmup(self):
         check = self.compare(True)

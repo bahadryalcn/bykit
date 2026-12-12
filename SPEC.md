@@ -987,6 +987,13 @@ staged, unstaged, conflict and untracked counts by folder. Rename and conflict
 paths are listed separately.
 
 Uses Git CLI (30-second deadline for each invocation; no external diff/textconv).
+By default the Git helper uses the system search path. Set the process environment
+variable `BYKIT_GIT` to an absolute path to a trusted Git executable to select it for
+Bykit's Git queries only. On Windows the path must end in `.exe`. An empty value
+keeps the default. An invalid override fails rather than falling back. A direct
+Git executable can avoid launcher startup costs, but may also omit environment
+setup for filters or credential helpers. Leave the variable unset if needed.
+
 Default lists what changed from HEAD to the working tree, staged and unstaged together
 (`git diff HEAD`, renames found), grouped by folder: a line starts with the folder from the
 repository root and a final `/`, then names its files, separated by `, `:

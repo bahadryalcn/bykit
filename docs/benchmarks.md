@@ -151,6 +151,14 @@ that flag, `--new-modes` checks the new paths command against Git only.
 The paired search report also retains the earlier build's mean CPU time
 and median peak memory when available. Compare those values within one run.
 
+To measure the cost of the Git launcher, use `--only diff --pair-paths --direct-git PATH`
+with a candidate that supports `BYKIT_GIT`. Leave that variable unset in the calling
+shell. The runner keeps the normal Git and Bykit commands, then runs both with
+the specified executable. It checks that each tool's output stays unchanged.
+The `directGit` timing arrays compare each tool with itself on the same fixture.
+The direct executable can have a different environment for filters and helpers.
+This synthetic repository uses neither. The experiment does not change the machine's PATH.
+
 ```powershell
 python bench/check_cli.py before.exe after.exe --new-modes --only find,symbol,diff,json,missing,sql,replace --suite "Windows candidate vs 0.4.21" --out bench/results/checked-candidate-windows.json
 python bench/compare_extra.py --bykit (Resolve-Path after.exe).Path --before before.exe --bgrep (Get-Command bgrep.exe).Source --suite "Windows preview · bgrep" --runs 32 --out bench/results/checked-candidate-bgrep.json
