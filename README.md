@@ -163,7 +163,7 @@ python3 .github/scripts/build-npx.py target/grok-release/bykit-v0.4.22.mcpb
 python3 .github/scripts/test-npx.py target/grok-release/bykit-mcp-0.4.22.tgz
 ```
 
-By default `bykit mcp` exposes eight read-only tools. Use `bykit mcp --batch-only` to expose only `bykit_batch` with all seven request types. Measure startup with `python bench/mcp_startup.py bykit`.
+By default `bykit mcp` exposes eight read-only tools. Use `bykit mcp --batch-only` to expose only `bykit_batch` with all seven request types. Source builds also add opt-in `bykit mcp --browser` to expose `bykit_page` for isolated headless `http(s)` sessions (unreleased, not in published release packages; see [docs/browser-mcp.md](docs/browser-mcp.md)). Measure startup with `python bench/mcp_startup.py bykit`.
 
 </details>
 
@@ -212,6 +212,32 @@ bykit wait 5173
 bykit page --session app http://127.0.0.1:5173 --a11y
 bykit page --session app --click-ref '@e1' --evidence review.png
 ```
+
+In a source checkout (unreleased, not in published release packages; check `bykit page --help`), you can request just the form controls and act on them by reference. Substitute the references from the first call.
+
+```sh
+bykit page --session app --interactive=form
+bykit page --session app --fill-ref '@3=alice' --select-ref '@4=Pro' --click-ref '@5' --interactive=form --changes
+```
+
+The second call lists added, updated and removed controls in the same form.
+Use `--wait-for CSS` when a result depends on a later network response, or `--flow FILE.json`, `--wait-text`, `--expect` and `--summary` for multi-step checks (see [docs/page-flow.md](docs/page-flow.md)).
+
+</details>
+
+<details>
+<summary>Unreleased features (source checkout only)</summary>
+
+These commands and flags exist only in source builds and are not included in the released CLI packages above. Run `bykit --help` or `bykit CMD --help` to confirm what your binary supports before using them.
+
+- **Task context (`bykit context`):** `bykit context 'TASK' [PATH ...] [-g GLOB] [--max-files N] [--max-tokens N] [--tokens] [--no-deps]` gathers deterministically ranked files, local snippets, and direct local imports/importers for a task description ([docs/context.md](docs/context.md)).
+- **Browser flows, summaries & compact controls:** `bykit page --session NAME` adds `--interactive[=CSS]`, `--changes`, `--click-ref` / `--hover-ref` / `--fill-ref` / `--select-ref`, repeatable `--wait-text` and `--expect`, JSON action files via `--flow FILE.json`, and `--summary`, plus failure-only `--evidence FILE.png` capture for flows and inline assertions ([docs/page-flow.md](docs/page-flow.md)).
+- **Opt-in browser MCP (`bykit mcp --browser`):** Exposes `bykit_page` for isolated `http(s)`-only headless sessions inside `bykit mcp`. Conflicts with `--batch-only`; `bykit setup` keeps writing the read-only entry and `bykit doctor` validates `--browser` arguments ([docs/browser-mcp.md](docs/browser-mcp.md)).
+- **Log diagnosis (`bykit diagnose`):** `bykit diagnose LOG --root DIR` connects failures in a saved log to short local source excerpts ([docs/diagnose.md](docs/diagnose.md)).
+- **Impact & affected checks:** `bykit impact PATH [SCOPE ...]` traces conservative transitive reverse dependencies and related tests, while `bykit impact --symbol NAME [SCOPE ...]` is a separate lexical mode for declarations, likely call sites, and references; `bykit check --affected` expands git-changed files through reverse dependencies and related tests, whereas `bykit check --changed` matches changed file paths directly against configured `paths` globs ([docs/impact.md](docs/impact.md)).
+- **Semantic diffs & baseline change reads:** `bykit diff --semantic` summarizes added, removed, and edited declarations across a Git diff; `bykit read FILE --changes` saves an opt-in line-hash baseline on the first `--changes` read (printing the whole file) and prints only changed line hunks on later `--changes` reads (`--changes-scope`, `--changes-reset`; [docs/code-changes.md](docs/code-changes.md)).
+- **Additional page inspection & session history:** `bykit page --session NAME --annotate FILE.png` (requires `--session`), `bykit page URL --extract CSS`, and `bykit page --session NAME --back` / `--forward` ([docs/page-tools.md](docs/page-tools.md)).
+- **Feature benchmarks:** Local experiments and methodology notes for unreleased features live in [docs/feature-benchmarks.md](docs/feature-benchmarks.md), separate from the published release benchmark matrix.
 
 </details>
 

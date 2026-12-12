@@ -1,6 +1,6 @@
 # bykit token benchmark
 
-See the [versioned results](results/README.md), [cross-platform benchmark tables](../docs/benchmark-tables.md) and [methodology](../docs/benchmarks.md).
+See the [versioned results](results/README.md), [cross-platform benchmark tables](../docs/benchmark-tables.md), [methodology](../docs/benchmarks.md) and [unreleased feature benchmarks](../docs/feature-benchmarks.md) (source-only experiments, separate from the published release dataset).
 
 ```
 python bench/run.py                       # fixtures only, prints markdown tables
@@ -9,8 +9,26 @@ python bench/perf_suite.py --bykit target/release/bykit.exe --fixtures-only --js
 python bench/run.py --corpus DIR --corpus-repo GIT_DIR   # optional real edits, read from outside the repo
 python bench/usage.py --roots DIR [DIR ...] [--since YYYY-MM-DD]   # bykit vs inline python/node per ISO week
 python bench/gen_fixtures.py              # regenerate bench/fixtures (synthetic only)
+python bench/compare_refs.py --bykit target/release/bykit.exe --before PATH_TO_PREVIOUS_BINARY --browser PATH_TO_CHROME --agent-browser PATH_TO_BINARY --playwright-cli PATH_TO_JS --out target/refs.json
+python bench/feature_suite.py --bykit target/release/bykit.exe --out target/feature-benchmarks.json
 ```
 
+- `feature_suite.py` benchmarks unreleased source-checkout features locally (CLI vs `--flow` vs `bykit mcp --browser` plus independent command probes for `context`, `diagnose`, `impact`, `diff --semantic`, `read --changes`, `check --affected`, `page --extract`, `page --session ... --annotate`, and `page --session ... --back`/`--forward`), separate from the published release dataset. See [unreleased feature benchmarks](../docs/feature-benchmarks.md).
+- `compare_refs.py` runs local experiments only (exercising unreleased source-checkout `page` session flags such as `--interactive`, `--changes`, and ref actions; not part of the published release dataset). Requires tiktoken. The previous
+  binary, agent-browser executable and Playwright CLI JS entry are optional.
+  Use `--site DIR` to pin a copy of the static site. By default this uses
+  `site/` if it has HTML files, otherwise `site/ui/dist/`. Each tool gets a warm, isolated
+  session in the same browser build. By default two warmups precede ten measured
+  runs, rotating tool order. Timings sum CLI calls and any required snapshot file
+  reads. Output and shell command tokens are counted separately with o200k_base.
+  Full snapshots and scoped controls are separate tasks. Three button clicks
+  must reach the expected titles and preserve distinct references to every task.
+  The changes case reconstructs the controls from one snapshot and three deltas.
+  The two-link trip checks both destinations using a fresh snapshot on each page.
+  The scoped trip reads the header and current heading. Playwright runs only full
+  scenarios, using its automatic post-click snapshots. If a destination is
+  missing, one extra read is counted in time, tokens and retries. No timing is published
+  when a required check fails.
 - Tokens: tiktoken `o200k_base` if installed, else chars/4 (labelled in the output).
 - For shareable CLI and MCP checks, `perf_suite.py --fixtures-only` skips personal session history
   and telemetry. It counts response tokens only. The MCP handshake includes the compact JSON

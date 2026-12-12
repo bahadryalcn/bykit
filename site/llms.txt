@@ -52,6 +52,16 @@ Bykit replaces the throwaway Python, Node.js and shell scripts that coding agent
 - `bykit capabilities --json`: Print the machine-readable capability manifest.
 - `bykit stats [--ui]`: Review local invocation statistics or open the local dashboard.
 
+## Unreleased features (source checkout only)
+
+Not included in the current released packages above; available only when built from source. Run `bykit --help` or `bykit CMD --help` to confirm what your build supports.
+
+- **Context (`bykit context`):** Deterministically ranked files, local snippets, and direct local dependencies for a task description (`-g`, `--max-files`, `--max-tokens`, `--tokens`, `--no-deps`; `docs/context.md`).
+- **Browser flows, refs & compact controls (`bykit page`):** Session `--interactive[=CSS]`, `--changes`, `--click-ref`/`--hover-ref`/`--fill-ref`/`--select-ref`, `--flow FILE.json`, `--wait-text`, `--expect`, and `--summary` (`docs/page-flow.md`), plus `bykit page --session NAME --annotate FILE.png`, `bykit page URL --extract CSS`, and `bykit page --session NAME --back` / `--forward` (`docs/page-tools.md`).
+- **Opt-in Browser MCP (`bykit mcp --browser`):** Exposes `bykit_page` for isolated `http(s)`-only headless sessions; conflicts with `--batch-only` (`docs/browser-mcp.md`).
+- **Impact, code changes & diagnosis:** `bykit impact PATH [SCOPE...]` (reverse deps) and `bykit impact --symbol NAME [SCOPE...]` (separate lexical symbol mode), plus `bykit check --affected` vs `--changed` (`docs/impact.md`); `bykit diff --semantic` (declaration-level diff) and `bykit read FILE --changes` (first `--changes` read saves baseline; later reads show changed hunks; `docs/code-changes.md`); `bykit diagnose LOG --root DIR` (`docs/diagnose.md`).
+- **Feature benchmarks:** Local experiments for unreleased features are documented separately from published release tables in `docs/feature-benchmarks.md`.
+
 ## Verified Benchmark Highlights (Windows 11 x64, tiktoken o200k_base)
 
 Bykit 0.4.22 printed 163 tokens including the command vs 108,044 for the direct command (99.85% fewer) on a synthetic 5,000-test log. The summary kept all three failures and totals. This is a different output and is excluded from rankings.

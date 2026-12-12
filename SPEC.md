@@ -160,6 +160,31 @@ and every edit or write always read the file. `BYKIT_NO_CACHE=1` (or `true`,
 Each `tools/call` adds one stats record named `mcp.<tool>` without the `bykit_`
 prefix (`mcp.read`, `mcp.batch`, ...), with exit 1 for an `isError` result.
 
+### Opt-in browser tool: `bykit mcp --browser` (unreleased, source checkout only)
+
+Not in released CLI packages; check `bykit mcp --help` on your binary before use.
+`bykit mcp --browser` adds one opt-in tool, `bykit_page`, backed by the same headless
+Chromium-family session engine as `bykit page --session` without spawning a CLI subprocess
+per call. Without `--browser` the MCP tool list stays strictly read-only. `--browser`
+conflicts with `--batch-only`.
+
+- Arguments: `session` (1–16 chars of `A-Za-z0-9_-`, default `default`, at most 4 open at
+  once), `url` (`http://` or `https://` only; omit to act on the current page), `actions`
+  (1–32 single-key action objects matching `page --flow` step names: `click`, `fill`,
+  `select`, `press`, `hover`, `real_click`, `click_role`, `click_ref`, `fill_ref`,
+  `select_ref`, `hover_ref`, `wait_for`, `wait_text`, `expect`), `output` (`changes`
+  default, `interactive`, `summary`, or `text`), `scope` (CSS selector for `changes`,
+  `interactive`, and `text`), `wait_for`, `wait_ms` (`0..=10000`), `console`, `timeout`
+  (`1..=60` s, default 20), and `close` (with only `session` and `timeout`).
+- Restrictions: `*_ref` steps cannot be combined with `url`; no script evaluation (`eval`),
+  `--axe`, `--evidence`, `--html`, network log, file uploads/downloads/screenshots, or
+  non-`http(s)` URLs. Output is capped at `--budget` characters and never paged.
+- Isolation & setup: sessions are stored under `mcp-<RANDOM>-<NAME>` and closed on stdin
+  EOF (or after the idle timeout if the server is killed). `bykit setup` continues writing
+  only the read-only `bykit` MCP entry; `bykit doctor` accepts `--browser` on that entry
+  and reports `invalid_args` if combined with `--batch-only` or repeated. See
+  `docs/browser-mcp.md`.
+
 ## Wave 1 commands
 
 ### `bykit edit`
@@ -526,7 +551,9 @@ prints `no lines matched query "TERMS"` and exits 0. A query without words, or b
 every match and retains only the best candidates. CLI stdin uses a replay buffer that
 spills to a temporary file above 8 MiB. File inputs are read twice. Lines longer than
 32 KiB are searched in chunks and shown as an excerpt around a match. `bykit_log` and batch
-`log` requests take the same `query` field.
+`log` requests take the same `query` field. In source checkouts (unreleased, not in
+released CLI packages), `bykit diagnose LOG --root DIR` connects failures in a saved log
+to short local source excerpts; see `docs/diagnose.md` and `bykit diagnose --help`.
 
 ### `bykit deps FILE [ROOT]`
 
@@ -731,6 +758,11 @@ HEAD, or a range past the end of the file). An untracked file has `0 commits`. `
 - `--around TEXT [--chars N]`: for minified or very long lines, each occurrence (first
   five) as `match i/n at line L, column C:` with N characters (default 300) on each
   side; `…` marks cut text.
+- Unreleased (source checkout only, not in released CLI packages): `bykit read FILE --changes`
+  prints the whole file and saves an opt-in line-hash baseline on the first `--changes` read,
+  then prints only changed line hunks on subsequent `--changes` reads (`--changes-scope NAME`,
+  `--changes-reset`); plain `bykit read` never touches this state. Check `bykit read --help`
+  and `docs/code-changes.md`.
 
 ### `bykit init [--skill]`
 In the current repository: write a starter `bykit.json` (detect package manager/check
@@ -984,7 +1016,10 @@ does not accept ranges, `--file`, `--base`, `--status` or `--conflicts`.
 
 `bykit diff --status [paths…]` shows branch and ahead/behind information, then
 staged, unstaged, conflict and untracked counts by folder. Rename and conflict
-paths are listed separately.
+paths are listed separately. In source checkouts (unreleased, not in released CLI
+packages), `bykit diff --semantic` reports declarations added, removed, or edited across
+Git's changes using outline rules plus a line diff; check `bykit diff --help` and
+`docs/code-changes.md`.
 
 Uses Git CLI (30-second deadline for each invocation; no external diff/textconv).
 By default the Git helper uses the system search path. Set the process environment
@@ -1416,7 +1451,10 @@ whose patterns match a changed file run; the others are reported as skipped. Whe
 changed file matches its paths)` or `NAME: skipped (no paths set)` line per skipped check,
 then the report of the checks that ran, as for several names (also for one). Nothing to run
 prints `checks: none to run` and exits 0. Outside a git work tree it exits 1 (`check
---changed needs git: …`).
+--changed needs git: …`). In source checkouts (unreleased, not in released CLI packages),
+`bykit check --affected` (conflicts with `--changed`) expands git-changed files through
+reverse dependencies and related tests before matching configured `paths` globs; check
+`bykit check --help` and `docs/impact.md`.
 
 Several names (`bykit check lint test`) run one after another, in the given order, each with
 its own log. All names are looked up first, so nothing has started when a name is refused
@@ -2049,7 +2087,7 @@ Same browser, discovery, transport and cleanup as `shot URL`; one `--size` and a
 `--network`, `Network.enable` does too.
 Order: emulate, navigate and wait for `load` (earlier console events dropped), each action in
 order (`--click`: polled until the first match exists, then `scrollIntoView`, focus and
-`click()`, then 50 ms for handlers), `--wait-for`, `--wait`. Output, one section after another:
+`click()`, then a render wait), `--wait-for`, `--wait`. Output, one section after another:
 - `TITLE · FINAL_URL · W×H` (`(no title)` when empty);
 - `--- dialogs: N ---`, only if a dialog opened (see "JavaScript dialogs");
 - `--- console: N ---` and one line per `Runtime.consoleAPICalled` (`type: args`),
@@ -2076,8 +2114,8 @@ order (`--click`: polled until the first match exists, then `scrollIntoView`, fo
 - `--- axe: N violations ---` (`--axe FILE`): runs the user's local `axe-core` script on the
   page and prints each violation's impact, rule id, node count, help text and first targets;
 - `--- text CSS ---` (or `body`) and its `innerText`, trailing whitespace trimmed.
-Without `--text`, `--html`, `--eval`, `--console`, `--a11y`, `--a11y-changes`, `--axe` and `--network`, `--text` is
-implied. Errors: not a URL, an invalid selector (also for `--a11y` and every action),
+Without `--text`, `--html`, `--eval`, `--console`, `--a11y`, `--a11y-changes`, `--interactive`, `--changes`, `--summary`, `--extract`, `--annotate`, `--axe` and `--network`, `--text` is
+implied (the `--interactive`, `--changes`, `--summary`, `--extract`, `--annotate`, `--hover-ref`, `--fill-ref`, `--select-ref`, `--flow`, `--wait-text`, `--expect`, `--back` and `--forward` flags are unreleased and available only in source checkouts, not in released CLI packages; check `bykit page --help`). Errors: not a URL, an invalid selector (also for `--a11y` and every action),
 `--text`/`--html`/`--a11y` matching nothing (exit 2); `--click CSS: no element matched within
 Ns`, other action errors, `page script failed: …`, cannot load URL, timed out (exit 1).
 `--wait-for` names its selector when time runs out, as for `shot URL`. For a page read
@@ -2092,10 +2130,60 @@ The first line is always the error, which `stats` uses.
 #### Page actions: `--click CSS`, `--click-role ROLE=NAME`, `--click-ref REF`, `--real-click CSS`, `--hover CSS`, `--fill CSS=TEXT`, `--select CSS=VALUE`, `--press KEY`, `--drag FROM TO` (all repeatable)
 
 With `--session`, `--a11y` labels interactive elements with references such as `[@e1]`.
-Pass `--click-ref '@e1'` to click the DOM element from the most recent snapshot in that
-session. Use the same tab, and omit the URL when clicking by reference. The reference
-expires on a new snapshot, navigation, or element removal. Refresh `--a11y` when that
-happens. Reference clicks run in command-line order alongside other actions.
+`--interactive[=CSS]` lists just the controls in the page or subtree, e.g.
+`@1 link Home` or `@2 button Save`. Field values are omitted. A toggle's role ends
+in `+` (pressed), `-` (released) or `~` (mixed). Ordinary buttons have no suffix.
+Use `--all` to get every row in one response. Narrow the scope if the tree is
+incomplete or contains more than 5,000 controls.
+
+`--changes` implies `--interactive`. Repeat the same `--interactive=CSS` for scoped
+updates. Rows start with `+ ` for additions, `~ ` for changes and `- ` for removals.
+Unchanged controls keep their numbers. A value-only edit may yield `(no changes)`.
+A missing baseline, different selector, tab or document yields `(full snapshot)`.
+These session modes conflict with `--a11y` and `--a11y-changes`, and with `--evidence`
+outside `--flow`.
+
+Pass `--click-ref '@e1'`, `--hover-ref '@2'`, `--fill-ref '@3=alice'` or
+`--select-ref '@4=Pro'` to act on the DOM element from the most recent snapshot.
+Use the same session and tab, and omit the URL. Both reference spellings work.
+Fill and select split at the first equals sign. Select prefers an option's value
+over a unique label. Hover uses real mouse input. Both hover and fill by reference
+bring the verified tab to the front so focus and pointer events reach it.
+A fresh full snapshot, navigation
+to a new document or removal invalidates old references. Take a new snapshot to recover.
+Use `--wait-for CSS` for asynchronous results. After clicks, hover, select and
+key presses, Bykit watches for a DOM change and a frame, with a 50 ms fallback.
+An explicit selector takes over after the final frame. Main-frame navigation
+waits for the new DOM within the command timeout.
+
+#### Page flows, assertions, summaries, and extra tools (unreleased, source checkout only)
+
+Not in released CLI packages; check `bykit page --help` before use.
+
+- `--flow FILE.json`: run 1 to 256 ordered actions from a JSON array (up to 1 MiB), each an
+  object with one action key and one string value (`click`, `real_click`, `hover`, `wait_for`,
+  `fill`, `select`, `click_role`, `press`, `click_ref`, `hover_ref`, `fill_ref`, `select_ref`,
+  `wait_text`, `expect`). Conflicts with inline action flags, `--expect`, `--wait-text`,
+  `--close`, `--tabs`, `--close-tab`. Reference steps require `--session` and no URL. A flow
+  cannot execute JavaScript, masks entered `fill`/`select` values in page output, caps flow
+  output at 32,768 characters before CLI paging, and stops at the first failed step without
+  replaying submitted actions.
+- `--wait-text TEXT` and `--expect CONDITION` (`text=TEXT`, `url=URL`, or `selector=CSS`):
+  repeatable inline actions executed in command-line order alongside other actions.
+- `--summary`: prints the page header, completed count, main heading or form purpose when
+  available, up to 8 visible fields (labels and states without values), 4 visible errors, and
+  6 important actions; explicit sections such as `--text`, `--a11y`, `--a11y-changes`, or
+  `--interactive --changes` still print.
+- `--evidence FILE.png` with `--flow` (or when an inline `--expect` or `--wait-text` fails):
+  requests a best-effort viewport PNG only on failure, skipped when the flow contains a fill,
+  select, or printable key, or when a password/masked field or embedded document is present.
+  See `docs/page-flow.md`.
+- Additional source-checkout `page` tools: `bykit page URL --extract CSS` (extract one
+  matched HTML `table`, `ul`, `ol`, or `dl` as structured JSON), `bykit page --session NAME
+  --annotate FILE.png` (save a viewport PNG labeled with session control refs; always requires
+  `--session`), and `bykit page --session NAME --back` / `--forward` (repeatable history
+  navigation in action order, no URL). See `docs/page-tools.md`.
+
 Actions run in the order they appear on the command line, mixed freely (`--fill '#q=bykit'
 --press Enter --click '#go'`), after navigation (or, in a session without URL, on the
 current page) and before `--wait-for` and `--wait`. Each action first waits, like
@@ -2172,7 +2260,7 @@ current page) and before `--wait-for` and `--wait`. Each action first waits, lik
   single character or one of `Enter`, `Tab`, `Escape`, `Backspace`, `Delete`, `Space`,
   `ArrowUp`, `ArrowDown`, `ArrowLeft`, `ArrowRight`, `Home`, `End`, `PageUp`, `PageDown`;
   anything else exits 2 listing the names. A single character is also sent as text
-  (`char` event) so it types. 50 ms for handlers after each press, as after a click.
+  (`char` event) so it types. The same render wait as after a click follows each press.
   If `keyDown` was sent, even if only in part or without a reply, one `keyUp` follows, also
   after the deadline. It is never sent twice. `char` is sent only if `keyDown` worked and its
   reply did not come while a dialog was open. Before the `keyUp`, bykit looks for open dialogs
@@ -2185,7 +2273,7 @@ current page) and before `--wait-for` and `--wait`. Each action first waits, lik
 - `--real-click CSS` and `--hover CSS` send real (trusted) mouse input to the first match.
   `--click` is still a scripted click. The tab is brought to the front. The element is
   scrolled into view, and the mouse moves to the middle of its visible part. A hover moves it
-  once and leaves it there. Both then wait 50 ms, as after a click.
+  once and leaves it there. Both then wait for rendering, as after a click.
   - Before the mouse moves, the element must be at the same place in two checks about 50 ms
     apart, and the topmost element at that point must be the element or something inside it.
     This looks into open shadow roots, each inside the one before, so it always ends. It
@@ -2502,6 +2590,9 @@ optional named tabs, kept running between calls so follow-up calls skip the laun
   left out when empty, so older files load and files without named tabs are unchanged.
   Versions without tab support ignore it; if one rewrites the file, the names are lost and
   those tabs are listed as `(unnamed)`.
+  The latest session snapshot also uses `a11y-refs.json` for document and element
+  identifiers. Compact snapshots store fingerprints of the selector and rendered
+  rows for subsequent comparisons, without storing the original strings.
   macOS uses microsecond creation times and records `precise_start: true`. If a
   pid from an older record still runs, bykit retains the record and reports
   `pid N has an older macOS start record; close the browser manually`. After the
@@ -2932,6 +3023,70 @@ Output, all paths relative to DIR:
 Manifests and entry points count only up to N directories below DIR. A missing DIR or one
 that is not a directory exits 2. Paged like other output (`--budget`, `--page`, `--all`,
 `--json`).
+
+## Unreleased commands and flags (source checkout only)
+
+The commands and flags below exist only in source checkouts and are not included in released
+CLI packages. Run `bykit --help` or `bykit CMD --help` on your binary before relying on
+them. See also `bykit mcp --browser` under `## MCP stdio` and the `bykit page` extensions above.
+
+### `bykit context <TASK> [PATH ...] [-g GLOB] [--max-files N] [--max-tokens N] [--tokens] [--no-deps]`
+
+Gathers compact, deterministically ranked code context for a non-empty task description in
+one call, honoring `.gitignore`/`.ignore` and skipping binary files and files larger than
+1 MiB. Ranks files using lexical signals, identifier splitting (`camelCase`, `PascalCase`,
+`snake_case`, qualified `Owner::member`/`Owner.member`), path hints, rare-term weighting,
+and Bykit's multi-language declaration scanner (not embeddings or LSP). Groups hits into
+compact local snippets with explicit `path:line` / `path:start-end` locations and, unless
+`--no-deps` is set, discovers direct local `imports` and in-scope `imported by` links for
+top-ranked files (JS/TS with `tsconfig.json`/`jsconfig.json` aliases, Rust, Python, Go,
+C/C++ local includes). `--max-files` is bounded `1..=200` (default 8; up to 200 with `--all`).
+`--tokens` and `--max-tokens` (`1..=100000`, conflicts with `--all`) use an offline local
+heuristic and are approximate. Standard `--budget`, `--page`, `--all`, and `--json` apply.
+See `docs/context.md`.
+
+### `bykit diagnose LOG [--root DIR]`
+
+Connects failures in a saved test or build log (`LOG`, a regular file) to short local source
+excerpts resolved against `--root DIR` (default `.`). Check `bykit diagnose --help` and
+`docs/diagnose.md`.
+
+### `bykit impact PATH [SCOPE ...]`, `bykit impact --symbol NAME [SCOPE ...]`, and `bykit check --affected`
+
+`bykit impact` has two separate modes:
+- Path mode (`bykit impact PATH [SCOPE ...] [--depth N] [--max-files N] [--imports] [-g GLOB]`):
+  traces conservative transitive reverse dependencies (static local imports/`mod`/`use`/`#include`
+  for JS/TS, Rust, Python, Go, and C/C++), Go same-package `*_test.go`, and conservative
+  name-matched tests.
+- Symbol mode (`bykit impact --symbol NAME [SCOPE ...] [-g GLOB] [--max-files N]`): a separate
+  lexical mode (not a modifier on path-based dependency tracing) that reports declarations,
+  likely call sites, and references for `NAME` within optional scope paths (not type-checked).
+
+`bykit check --affected` (conflicts with `--changed`) expands git-changed files through
+reverse dependencies and related tests before matching configured `paths` globs, whereas
+`bykit check --changed` matches changed file paths directly against configured `paths` globs.
+Check `bykit impact --help`, `bykit check --help`, and `docs/impact.md`.
+
+### `bykit diff --semantic` and `bykit read FILE --changes`
+
+`bykit diff --semantic` reports declarations added (`+`), removed (`-`), signature-changed
+(`~`), or body-edited (`*`) across Git's diff using Bykit's outline rules plus a line diff
+(conflicts with `--file`, `--conflicts`, `--status`, `--name-only`). `bykit read FILE --changes`
+requires an initial `--changes` baseline read (which prints the whole file and saves a local
+per-file, per-scope line-hash baseline), then prints only changed line hunks on subsequent
+`--changes` reads (optional `--changes-scope NAME` and `--changes-reset`; plain `bykit read`
+never reads or updates this state). Check `bykit diff --help`, `bykit read --help`, and
+`docs/code-changes.md`.
+
+### Additional `bykit page` tools (`--session NAME --annotate`, `--extract`, `--back` / `--forward`)
+
+`bykit page --session NAME --annotate FILE.png` always requires `--session` and saves a
+viewport PNG labeled with the session's compact control references (conflicts with `--a11y`,
+`--changes`, `--evidence`, `--flow`). `bykit page URL --extract CSS` (or with `--session NAME`)
+extracts one matched HTML `table`, `ul`, `ol`, or `dl` as structured JSON. `bykit page
+--session NAME --back` and `--forward` step through tab history in action order (repeatable;
+require `--session` and no URL; conflict with `--flow`). Check `bykit page --help` and
+`docs/page-tools.md`.
 
 ## Agent instruction block (written by `bykit init`, used by hosts)
 
