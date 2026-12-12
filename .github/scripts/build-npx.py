@@ -1,11 +1,11 @@
 """Package a checksum-verified Bykit MCPB for npx without npm install hooks."""
+import argparse
 import gzip
 import hashlib
 import io
 import json
 from pathlib import Path
 import re
-import sys
 import tarfile
 import zipfile
 
@@ -17,7 +17,7 @@ def add(archive, name, data, mode=0o644):
     archive.addfile(entry, io.BytesIO(data))
 
 
-def build(source):
+def build(source, npm=False):
     name = re.fullmatch(r"bykit-v(\d+\.\d+\.\d+(?:-[\w.-]+)?)\.mcpb", source.name)
     if not name:
         raise ValueError("Expected bykit-vX.Y.Z.mcpb")
@@ -26,15 +26,28 @@ def build(source):
     checksum = hashlib.sha256(raw).hexdigest() + "  " + source.name
     if checksum not in source.with_name("SHA256SUMS").read_text().splitlines():
         raise ValueError("Missing or incorrect release checksum")
-    target = source.with_name(f"bykit-mcp-{version}.tgz")
+    package = "bykit" if npm else "bykit-mcp"
+    target = source.with_name(f"{package}-{version}.tgz")
     manifest = {
-        "name": "bykit-mcp",
+        "name": package,
         "version": version,
         "license": "MIT",
         "private": True,
-        "bin": {"bykit-mcp": "start.cjs"},
+        "bin": {package: "start.cjs"},
         "repository": "github:bahadryalcn/bykit",
     }
+    if npm:
+        del manifest["private"]
+        manifest.update({
+            "description": "Native CLI and read-only MCP server for code search, Git diffs, logs and structured data.",
+            "homepage": "https://bykit.bycoda.codes/",
+            "repository": {"type": "git", "url": "git+https://github.com/bahadryalcn/bykit.git"},
+            "bugs": {"url": "https://github.com/bahadryalcn/bykit/issues"},
+            "keywords": ["cli", "mcp", "code-search", "developer-tools", "rust"],
+            "os": ["linux", "darwin", "win32"],
+            "cpu": ["x64", "arm64"],
+            "engines": {"node": ">=18"},
+        })
     with zipfile.ZipFile(io.BytesIO(raw)) as bundle:
         if json.loads(bundle.read("manifest.json"))["version"] != version:
             raise ValueError("MCPB version mismatch")
@@ -42,7 +55,12 @@ def build(source):
             with tarfile.open(fileobj=compressed, mode="w") as archive:
                 add(archive, "package.json", json.dumps(manifest).encode())
                 add(archive, "LICENSE", bundle.read("LICENSE"))
-                launcher = Path(__file__).with_name("bykit-mcp.cjs").read_text()
+                if npm:
+                    readme = Path(__file__).with_name("npm-readme.md").read_bytes()
+                    add(archive, "README.md", readme)
+                launcher = Path(__file__).with_name(
+                    "bykit-cli.cjs" if npm else "bykit-mcp.cjs"
+                ).read_text(encoding="utf-8")
                 add(archive, "start.cjs", launcher.encode(), 0o755)
                 for binary in ("bykit.exe", "darwin-arm64", "darwin-x64",
                                "linux-arm64", "linux-x64"):
@@ -52,4 +70,8 @@ def build(source):
 
 
 if __name__ == "__main__":
-    build(Path(sys.argv[1]))
+    parser = argparse.ArgumentParser()
+    parser.add_argument("source", type=Path)
+    parser.add_argument("--npm", action="store_true", help="Build the public CLI package")
+    args = parser.parse_args()
+    build(args.source, npm=args.npm)

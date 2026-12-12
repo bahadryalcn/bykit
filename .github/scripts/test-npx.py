@@ -1,14 +1,14 @@
 """Check an npx tarball or HTTPS URL from an unrelated, clean workspace."""
+import argparse
 import json
 import os
 from pathlib import Path
 import shutil
 import subprocess
-import sys
 import tempfile
 
 
-def smoke(package):
+def smoke(package, npm=False):
     if not package.startswith("https://"):
         package = Path(package).resolve().as_uri()
     requests = [
@@ -28,11 +28,32 @@ def smoke(package):
     with tempfile.TemporaryDirectory(prefix="bykit workspace ") as temp:
         root = Path(temp)
         (root / "fixture.txt").write_text("workspace-marker")
+        env = {**os.environ, "npm_config_cache": str(root / "cache")}
+        if npm:
+            prefix = root / "global"
+            subprocess.run(
+                [shutil.which("npm.cmd" if os.name == "nt" else "npm"),
+                 "install", "--global", "--prefix", str(prefix), "--ignore-scripts",
+                 "--no-audit", "--no-fund", package],
+                cwd=root, env=env, check=True, timeout=120,
+            )
+            binary = prefix / ("bykit.cmd" if os.name == "nt" else "bin/bykit")
+            version = subprocess.check_output([str(binary), "--version"], text=True, cwd=root)
+            assert version.startswith("bykit "), version
+            contents = subprocess.check_output(
+                [str(binary), "read", "fixture.txt"], text=True, cwd=root,
+            )
+            assert "workspace-marker" in contents
+            assert subprocess.run([str(binary), "--invalid-option"], cwd=root,
+                                  stderr=subprocess.PIPE).returncode != 0
+            command = [str(binary), "mcp"]
+        else:
+            command = [shutil.which("npx.cmd" if os.name == "nt" else "npx"), "-y", package]
         result = subprocess.run(
-            [shutil.which("npx.cmd" if os.name == "nt" else "npx"), "-y", package],
+            command,
             cwd=root, text=True, input="\n".join(messages) + "\n",
             stdout=subprocess.PIPE, check=True, timeout=120,
-            env={**os.environ, "npm_config_cache": str(root / "cache")},
+            env=env,
         )
         replies = [json.loads(line) for line in result.stdout.splitlines()]
         data = {reply["id"]: reply["result"] for reply in replies}
@@ -43,4 +64,8 @@ def smoke(package):
 
 
 if __name__ == "__main__":
-    smoke(sys.argv[1])
+    parser = argparse.ArgumentParser()
+    parser.add_argument("package")
+    parser.add_argument("--npm", action="store_true", help="Install and test the full CLI")
+    args = parser.parse_args()
+    smoke(args.package, npm=args.npm)

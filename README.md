@@ -80,6 +80,15 @@ The 60-file comparison checks paths and exact line counts. The patch comparison 
 
 ## Install
 
+With npm and Node.js 18 or newer, install the full CLI from the release archive:
+
+```sh
+npm install -g https://github.com/bahadryalcn/bykit/releases/download/v0.4.21/bykit-0.4.21.tgz
+bykit --version
+```
+
+This archive includes the CLI and `bykit mcp` for Windows x64, macOS x64 and ARM64, and Linux x64 and ARM64. Its SHA-256 is `d98f5873359afd98355dcb23a1840448bcce324b400db7566913cf89f1e8f84f`. It was added after the v0.4.21 checksums were generated.
+
 macOS and Linux:
 
 ```sh

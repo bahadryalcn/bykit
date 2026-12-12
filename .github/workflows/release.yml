@@ -112,6 +112,8 @@ jobs:
           sha256sum "bykit-$GITHUB_REF_NAME.mcpb" > SHA256SUMS
           python3 ../.github/scripts/build-npx.py "bykit-$GITHUB_REF_NAME.mcpb"
           python3 ../.github/scripts/test-npx.py "bykit-mcp-${GITHUB_REF_NAME#v}.tgz"
+          python3 ../.github/scripts/build-npx.py --npm "bykit-$GITHUB_REF_NAME.mcpb"
+          python3 ../.github/scripts/test-npx.py --npm "bykit-${GITHUB_REF_NAME#v}.tgz"
       - name: Generate checksums and publish
         working-directory: release-assets
         env:
