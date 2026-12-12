@@ -1,0 +1,26 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "bykit",
+  "version": "0.4.20",
+  "description": "Inspect local source code, Git changes, logs and structured data with eight read-only MCP tools.",
+  "author": { "name": "Bykit" },
+  "homepage": "https://bykit.bycoda.codes/",
+  "repository": "https://github.com/bahadryalcn/bykit",
+  "license": "MIT",
+  "extensions": {
+    "com.openai": {
+      "interface": {
+        "displayName": "Bykit",
+        "shortDescription": "Search code and inspect local project data",
+        "longDescription": "Read files, locate symbols, review Git changes and query SQLite, CSV or JSONL files. Batch independent checks in one call. Requires Node.js and a local desktop session.",
+        "developerName": "Bykit",
+        "category": "Developer Tools",
+        "capabilities": ["Read"],
+        "websiteURL": "https://bykit.bycoda.codes/",
+        "composerIcon": "./assets/icon.png",
+        "logo": "./assets/icon.png",
+        "defaultPrompt": ["Use Bykit to summarize the Git changes in my project."]
+      }
+    }
+  }
+}
