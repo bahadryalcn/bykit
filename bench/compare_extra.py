@@ -239,6 +239,10 @@ def bgrep_rows(ws, bykit, bgrep, rg, env, runs, suite, before=None, paired=None)
                 rows[0].update(previousMedianMs=round(statistics.median(old) * 1000, 2),
                                pairedDeltaMs=delta)
                 paired.append(dict(workload=title, scale=scale, identicalOutput=True,
+                                   beforeCpuMs=round(statistics.fmean(previous.cpus) * 1000, 2)
+                                   if len(previous.cpus) == runs else None,
+                                   beforePeakMb=round(statistics.median(previous.peaks) / 2**20, 1)
+                                   if len(previous.peaks) == runs else None,
                                    beforeMs=[round(t * 1000, 3) for t in old],
                                    afterMs=[round(t * 1000, 3) for t in new], pairedDeltaMs=delta))
             yield from rows

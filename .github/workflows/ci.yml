@@ -18,12 +18,12 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
-      - name: Check published benchmark tables
+      - name: Check benchmark comparisons and published tables
         if: runner.os == 'Linux'
-        run: python3 bench/test_publish_matrix.py
+        run: python3 -m unittest discover -s bench -p 'test_*.py'
       - name: Check benchmark figures in README.md and the website
         if: runner.os == 'Linux'
-        run: python3 bench/headlines.py --check && python3 bench/test_headlines.py
+        run: python3 bench/headlines.py --check
       - run: rustup component add clippy rustfmt
       - run: cargo fmt --check
       - run: cargo clippy --locked --all-targets -- -D warnings

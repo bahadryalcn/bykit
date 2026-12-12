@@ -17,9 +17,10 @@ from publish_matrix import record
 
 
 class Check(C.Report):
-    def __init__(self, old, suite):
+    def __init__(self, old, suite, *, pair_paths=False):
         super().__init__()
         self.old, self.suite = old, suite
+        self.pair_paths = pair_paths
         self.paired, self.rows = [], []
         self.failed = False
 
@@ -29,7 +30,7 @@ class Check(C.Report):
                    or a.name in ("bykit find --all", "rg -n", "python script", "python script (temp + fsync)",
                                  "node -e", "python -c", "jq")]
         self.new_only = False
-        if arms and arms[0].name == "bykit diff --name-only --all":
+        if not self.pair_paths and arms and arms[0].name == "bykit diff --name-only --all":
             # No equivalent in the old release. Validate against Git's fixture,
             # without inventing a before/after timing for a different command.
             self.new_only = True
@@ -51,8 +52,9 @@ class Check(C.Report):
                 expected.add(result[1:])
             return result
 
-        C.measure(arms, env, runs, warm, once=once, probed=probed)
+        C.measure(arms, env, runs, warm, once=once, probed=probed, mirrored=True)
         self.same = len(expected) == 1
+        self.runs = runs
         self.warm = warm + bool(probed)
 
     def table(self, title, arms, *args, **kwargs):
@@ -65,7 +67,8 @@ class Check(C.Report):
             self.rows.extend(record(self.suite, title, self.scale, r) for r in results)
             return results
         before, after = arms[:2]
-        ok = (self.same and any(not r["arm"].startswith("bykit") and r.get("eligible") for r in results)
+        ok = (self.same and all(len(a.times) == self.runs for a in (before, after))
+              and any(not r["arm"].startswith("bykit") and r.get("eligible") for r in results)
               and all(r.get("eligible") or (not r["arm"].startswith("bykit")
                                            and r.get("skipped", "").startswith("skipped:")) for r in results))
         self.failed |= not ok
@@ -95,6 +98,8 @@ def main():
     parser.add_argument("--suite", default="Local CLI build")
     parser.add_argument("--only", default="find,symbol,diff,replace")
     parser.add_argument("--new-modes", action="store_true", help="Also check diff --name-only and replace --quiet")
+    parser.add_argument("--pair-paths", action="store_true",
+                        help="Compare diff --name-only on both builds when both support it")
     options = parser.parse_args()
     selected = set(options.only.split(","))
     if not selected <= {"find", "symbol", "diff", "replace", "json", "missing", "sql"} or min(options.runs, options.edits) < 1:
@@ -104,7 +109,7 @@ def main():
     old, new = (str(p.resolve(strict=True)) for p in (options.old, options.new))
     C.RG = C.which("rg")
     env = C.R.make_env()
-    check = Check(old, options.suite)
+    check = Check(old, options.suite, pair_paths=options.pair_paths)
     hashes = {side: hashlib.sha256(Path(binary).read_bytes()).hexdigest()
               for side, binary in (("before", old), ("after", new))}
     versions = {"bykit": E.version([new, "--version"]) + " (local " + hashes["after"][:8] + ")",
@@ -124,7 +129,8 @@ def main():
             if "symbol" in selected:
                 C.task_symbol(*shared, options.runs, 2, scale, runner=check.run)
             if "diff" in selected:
-                C.task_diff(*shared, options.runs, 2, scale, runner=check.run, names=options.new_modes)
+                C.task_diff(*shared, options.runs, 2, scale, runner=check.run,
+                            names=options.new_modes or options.pair_paths)
             if "json" in selected:
                 C.task_json(*shared, options.runs, 2, runner=check.run)
             if "missing" in selected:
@@ -138,7 +144,7 @@ def main():
             E.remove_tree(ws)
     C.contracts.audit(check.rows)
     E.save_json(options.out, {"versions": versions, "sha256": hashes, "previousVersion": E.version([old, "--version"]),
-                             "process accounting": E.PROCESS_ACCOUNTING,
+                             "process accounting": E.PROCESS_ACCOUNTING, "pairedOrder": "mirrored rotation",
                              "paired": check.paired, "rows": check.rows})
     for p in check.paired:
         print(p["scale"], p["workload"], p.get("pairedDeltaMs", "CHECK FAILED"))

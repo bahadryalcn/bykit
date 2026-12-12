@@ -141,13 +141,26 @@ def run_once(arm, env):
     return total, "\n".join(o.rstrip("\n") for o in outs), rc
 
 
-def measure(arms, env, runs, warmup, once=None, probed=()):
+def round_order(arms, index, mirrored=False):
+    """Rotate the starting tool. In paired tests, also reverse every second round.
+
+    With A, B and Git, a plain rotation runs A before B twice as often as B
+    before A. Mirroring balances both orders in every two timed rounds.
+    """
+    if not arms:
+        return []
+    start = (index // 2 if mirrored else index) % len(arms)
+    order = arms[start:] + arms[:start]
+    return order[::-1] if mirrored and index % 2 else order
+
+
+def measure(arms, env, runs, warmup, once=None, probed=(), *, mirrored=False):
     """Interleaved runs. An arm that cannot start, or hangs, keeps its row with the reason.
     probed: arms E.missing_feature already ran once; every other arm gets one extra warmup for it."""
     once = once or run_once
     arms = [a for a in arms if not a.skip]
     for i in range(-1 if probed else 0, warmup + runs):
-        order = arms[i % len(arms):] + arms[:i % len(arms)] if arms else []  # rotate: no arm always first
+        order = round_order(arms, i - warmup if mirrored else i, mirrored)
         for a in order:
             if a.skip or (i < 0 and a in probed):
                 continue

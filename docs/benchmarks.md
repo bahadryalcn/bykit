@@ -142,6 +142,15 @@ so they cannot predict the speed or token cost of a particular project.
 
 ### Reproduce the Windows preview
 
+The original comparison used a rotating order. The current paired CLI runner
+also reverses every second timed round, so the old build runs first as often
+as the new one over each two rounds. This matters when a third command such
+as Git is present. Only the execution order changes. Warmups stay untimed.
+Use `--pair-paths` when **both** executables support `diff --name-only`. Without
+that flag, `--new-modes` checks the new paths command against Git only.
+The paired search report also retains the earlier build's mean CPU time
+and median peak memory when available. Compare those values within one run.
+
 ```powershell
 python bench/check_cli.py before.exe after.exe --new-modes --only find,symbol,diff,json,missing,sql,replace --suite "Windows candidate vs 0.4.21" --out bench/results/checked-candidate-windows.json
 python bench/compare_extra.py --bykit (Resolve-Path after.exe).Path --before before.exe --bgrep (Get-Command bgrep.exe).Source --suite "Windows preview · bgrep" --runs 32 --out bench/results/checked-candidate-bgrep.json
