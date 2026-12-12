@@ -285,3 +285,104 @@ fn incompatible_flags_are_rejected() {
     let error = repo.rejects(&["--base=-x"]);
     assert!(error.contains("cannot start with '-'"), "{error}");
 }
+
+/// A Rust file of about `bytes` bytes: `fn NAME(PARAM) {}` on its first line, then comments
+/// that differ from those of every other file.
+fn large_source(name: &str, param: &str, bytes: usize) -> String {
+    let mut text = format!("fn {name}({param}) {{}}\n");
+    let mut line = 0;
+    while text.len() < bytes {
+        text.push_str(&format!(
+            "// {name} filler line {line:08} ............................\n"
+        ));
+        line += 1;
+    }
+    text
+}
+
+#[test]
+fn stored_versions_past_one_batch_are_read_in_several_and_each_file_keeps_its_own() {
+    // 8 files of about 1.9 MiB, both sides stored (--staged): about 30 MiB, more than one
+    // `git cat-file --batch` group of 24 MiB holds. Every file must still be compared, with
+    // its own two versions.
+    let repo = Repo::new();
+    let size = 1_900_000;
+    let names: Vec<String> = (0..8).map(|n| format!("f{n}")).collect();
+    for name in &names {
+        repo.write(&format!("{name}.rs"), large_source(name, "a: u8", size));
+    }
+    repo.commit("one");
+    for name in &names {
+        repo.write(&format!("{name}.rs"), large_source(name, "a: u16", size));
+    }
+    repo.git(&["add", "-A"]);
+    let lines = repo.lines(&["--staged"]);
+    for name in &names {
+        let head = format!("{name}.rs +1 -1");
+        let at = lines
+            .iter()
+            .position(|line| *line == head)
+            .unwrap_or_else(|| panic!("missing {head:?} in {:#?}", &lines[..lines.len().min(40)]));
+        assert_eq!(lines[at + 1], format!("  ~ 1: fn {name}(a: u16) {{}}"));
+        assert_eq!(lines[at + 2], format!("      was: fn {name}(a: u8) {{}}"));
+    }
+    assert!(
+        lines[0].contains("8 changed files · 0 added, 0 removed, 8 signatures, 0 edited"),
+        "{}",
+        lines[0]
+    );
+    assert!(!lines[0].contains("not compared"), "{}", lines[0]);
+}
+
+#[test]
+fn files_with_the_same_stored_version_are_each_compared() {
+    // Equal content is one Git object, which is read once for both files.
+    let repo = Repo::new();
+    repo.write("a.rs", "fn same() {\n    1;\n}\n");
+    repo.write("b.rs", "fn same() {\n    1;\n}\n");
+    repo.commit("one");
+    repo.write("a.rs", "fn same() {\n    2;\n}\n");
+    repo.write("b.rs", "fn other() {\n    1;\n}\n");
+    repo.git(&["add", "-A"]);
+    for args in [&["--staged"][..], &[]] {
+        let lines = repo.lines(args);
+        assert_has(
+            &lines,
+            &[
+                "a.rs +1 -1",
+                "  * 1-3: fn same()",
+                "b.rs +1 -1",
+                "  + 1: fn other()",
+                "  - (was 1) fn same()",
+            ],
+        );
+    }
+}
+
+#[test]
+fn a_stored_version_past_the_file_limit_is_not_read() {
+    let repo = Repo::new();
+    repo.write(
+        "big.rs",
+        large_source("big", "a: u8", 2 * 1024 * 1024 + 100),
+    );
+    repo.write("small.rs", "fn small() {}\n");
+    repo.commit("one");
+    repo.write(
+        "big.rs",
+        large_source("big", "a: u16", 2 * 1024 * 1024 + 100),
+    );
+    repo.write("small.rs", "fn small(a: u8) {}\n");
+    repo.git(&["add", "-A"]);
+    let lines = repo.lines(&["--staged"]);
+    let big = lines
+        .iter()
+        .find(|line| line.starts_with("big.rs"))
+        .unwrap_or_else(|| panic!("{lines:#?}"));
+    assert!(
+        big.contains("too large (") && big.ends_with("limit 2 MiB), not compared"),
+        "{big}"
+    );
+    assert_has(&lines, &["small.rs +1 -1", "  ~ 1: fn small(a: u8) {}"]);
+    assert!(lines[0].contains("1 not compared"), "{}", lines[0]);
+}

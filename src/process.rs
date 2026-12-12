@@ -73,7 +73,12 @@ fn capture(
     log: &fs::File,
     started: &mut bool,
 ) -> Result<Exit> {
-    capture_streams(args, timeout, log, log, &[], true, Some((started, grace)))
+    let streams = Streams {
+        stdout: log,
+        stderr: log,
+        stdin: None,
+    };
+    capture_streams(args, timeout, streams, &[], true, Some((started, grace)))
 }
 
 /// Stops child processes from inheriting bykit's own stdin, stdout and stderr. Call it
@@ -106,14 +111,21 @@ pub fn keep_own_handles() {
     }
 }
 
+/// The files a command writes its output to, and the one it reads as its input (without one,
+/// its input is empty).
+struct Streams<'a> {
+    stdout: &'a std::fs::File,
+    stderr: &'a std::fs::File,
+    stdin: Option<&'a std::fs::File>,
+}
+
 /// `share_console` (Windows only): the command uses bykit's console when there is one,
 /// instead of a hidden console of its own.
 #[cfg_attr(not(windows), allow(unused_variables))]
 fn capture_streams(
     args: &[String],
     timeout: u64,
-    stdout: &std::fs::File,
-    stderr: &std::fs::File,
+    streams: Streams,
     variables: &[(&str, &str)],
     share_console: bool,
     run: Option<(&mut bool, Option<u64>)>,
@@ -129,9 +141,12 @@ fn capture_streams(
     command
         .args(&args[1..])
         .envs(variables.iter().copied())
-        .stdin(Stdio::null())
-        .stdout(stdout.try_clone()?)
-        .stderr(stderr.try_clone()?);
+        .stdin(match streams.stdin {
+            Some(file) => Stdio::from(file.try_clone()?),
+            None => Stdio::null(),
+        })
+        .stdout(streams.stdout.try_clone()?)
+        .stderr(streams.stderr.try_clone()?);
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
@@ -477,6 +492,22 @@ pub fn git(args: &[String]) -> Result<Captured> {
 /// with the standard output. For commands such as `git merge-base`, where 1 is an answer and
 /// every other failure is an error.
 pub fn git_exit(args: &[String], accept: &[i32]) -> Result<Captured> {
+    output_with(&git_command(args)?, 30, true, accept, None)
+}
+
+/// Like `git`, with `input` as the standard input instead of nothing: for the `--batch` modes
+/// of `git cat-file`, which read object names there. The input is written to a temporary
+/// file first, so neither side can block on a full pipe.
+pub(crate) fn git_with_input(args: &[String], input: &[u8]) -> Result<Captured> {
+    use std::io::Write;
+    let mut stdin = tempfile::tempfile()?;
+    stdin.write_all(input)?;
+    stdin.seek(SeekFrom::Start(0))?;
+    output_with(&git_command(args)?, 30, true, &[], Some(&stdin))
+}
+
+/// The command line that runs git with `args`, with the settings every read-only query uses.
+fn git_command(args: &[String]) -> Result<Vec<String>> {
     // Git for Windows can have a separate launcher ahead of the real executable.
     // Never infer its replacement: the launcher may configure helpers or filters.
     let mut program = String::from("git");
@@ -507,23 +538,32 @@ pub fn git_exit(args: &[String], accept: &[i32]) -> Result<Captured> {
         "core.fsmonitor=false".into(),
     ];
     command.extend_from_slice(args);
-    output_with(&command, 30, true, accept)
+    Ok(command)
 }
 
 /// Run a helper program to completion (killed after `timeout` seconds) and return its
 /// stdout, decoded lossily; a non-zero exit is an error carrying stderr.
 pub fn output(command: &[String], timeout: u64) -> Result<Captured> {
-    output_with(command, timeout, false, &[])
+    output_with(command, timeout, false, &[], None)
 }
 
-fn output_with(command: &[String], timeout: u64, git: bool, accept: &[i32]) -> Result<Captured> {
+fn output_with(
+    command: &[String],
+    timeout: u64,
+    git: bool,
+    accept: &[i32],
+    stdin: Option<&std::fs::File>,
+) -> Result<Captured> {
     let mut log = tempfile::tempfile()?;
     let mut errors = tempfile::tempfile()?;
     let exit = capture_streams(
         command,
         timeout,
-        &log,
-        &errors,
+        Streams {
+            stdout: &log,
+            stderr: &errors,
+            stdin,
+        },
         if git { &NO_PROMPTS } else { &[] },
         git,
         None,

@@ -30,6 +30,10 @@ use std::{
 pub(crate) const MAX_FILES: usize = 200;
 /// Largest side of a file that is compared.
 pub(crate) const MAX_BYTES: u64 = 2 * 1024 * 1024;
+/// Stored versions read by one `git cat-file --batch` hold about this many bytes at most:
+/// files are compared in groups of that size, so the contents in memory at one time stay
+/// bounded however many files changed.
+pub(crate) const CHUNK_BYTES: u64 = 24 * 1024 * 1024;
 /// Declarations shown for one file; a note counts the rest.
 const MAX_SHOWN: usize = 40;
 /// Longest signature shown.
@@ -101,6 +105,7 @@ fn entries(raw: &str) -> Vec<Entry> {
 }
 
 /// What one side of a file holds.
+#[derive(Clone)]
 enum Side {
     Absent,
     Text(String),
@@ -126,14 +131,50 @@ fn decode(bytes: Vec<u8>) -> Side {
     }
 }
 
-/// A side stored in Git.
-fn blob(mode: &str, id: &str) -> Side {
+/// Whether a side with this mode is file content that Git stores as a blob.
+fn stored_content(mode: &str) -> bool {
+    !matches!(mode, "000000" | "120000" | "160000")
+}
+
+/// The stored versions that `entry` needs, each once, old before new.
+fn stored_ids(entry: &Entry) -> Vec<&str> {
+    if entry.status == 'U' {
+        return Vec::new();
+    }
+    let mut ids: Vec<&str> = Vec::new();
+    for (mode, id) in [
+        (&entry.old_mode, &entry.old_id),
+        (&entry.new_mode, &entry.new_id),
+    ] {
+        if !zero(id) && stored_content(mode) && !ids.contains(&id.as_str()) {
+            ids.push(id);
+        }
+    }
+    ids
+}
+
+/// A side stored in Git: from `read` (this group's contents) or `known` (what the sizes
+/// already told), else read on its own.
+fn blob(
+    mode: &str,
+    id: &str,
+    read: &BTreeMap<String, Side>,
+    known: &BTreeMap<String, Side>,
+) -> Side {
     match mode {
         "000000" => return Side::Absent,
         "120000" => return Side::Symlink,
         "160000" => return Side::Submodule,
         _ => {}
     }
+    match read.get(id).or_else(|| known.get(id)) {
+        Some(side) => side.clone(),
+        None => blob_alone(id),
+    }
+}
+
+/// One stored version with two Git processes of its own: what is left when a batch fails.
+fn blob_alone(id: &str) -> Side {
     let size = match git_plain(&["cat-file", "-s", id]) {
         Ok(size) => size.trim().parse::<u64>().unwrap_or(u64::MAX),
         Err(error) => return Side::Unreadable(error.message),
@@ -146,6 +187,142 @@ fn blob(mode: &str, id: &str) -> Side {
         Ok(found) => decode(found.into_bytes()),
         Err(error) => Side::Unreadable(error.message),
     }
+}
+
+/// What `git cat-file --batch-check` says of the objects.
+#[derive(Default)]
+struct Sizes {
+    /// The blobs to read, by ID: at most `MAX_BYTES` each.
+    readable: BTreeMap<String, u64>,
+    /// The answer for each of the others: too large, missing, or not a blob.
+    known: BTreeMap<String, Side>,
+}
+
+/// Parses `git cat-file --batch-check` output for `ids`: one `ID TYPE SIZE` line, or
+/// `ID missing` (also `ambiguous`), for each. `None` if it is anything else, so that nothing
+/// is read on a wrong assumption.
+fn parse_sizes(ids: &[&str], text: &str) -> Option<Sizes> {
+    let mut sizes = Sizes::default();
+    let mut lines = text.lines();
+    for &id in ids {
+        let mut parts = lines.next()?.split(' ');
+        if parts.next() != Some(id) {
+            return None;
+        }
+        let kind = parts.next()?;
+        let size = parts.next().map(str::parse::<u64>);
+        match (kind, size) {
+            ("blob", Some(Ok(size))) if size > MAX_BYTES => {
+                sizes.known.insert(id.to_owned(), Side::TooLarge(size));
+            }
+            ("blob", Some(Ok(size))) => {
+                sizes.readable.insert(id.to_owned(), size);
+            }
+            (_, Some(Err(_))) => return None,
+            (kind, _) => {
+                let why = format!("object {kind}");
+                sizes.known.insert(id.to_owned(), Side::Unreadable(why));
+            }
+        }
+    }
+    lines.next().is_none().then_some(sizes)
+}
+
+/// The sizes of `ids` from one `git cat-file --batch-check`; empty when it fails, and each
+/// stored version is then read on its own.
+fn check_sizes(ids: &[&str]) -> Sizes {
+    if ids.is_empty() {
+        return Sizes::default();
+    }
+    let input: String = ids.iter().map(|id| format!("{id}\n")).collect();
+    let args = ["cat-file".to_owned(), "--batch-check".to_owned()];
+    process::git_with_input(&args, input.as_bytes())
+        .ok()
+        .and_then(|found| parse_sizes(ids, &found.text))
+        .unwrap_or_default()
+}
+
+/// Groups of consecutive files, as ranges of `bytes` (what each file's stored versions take),
+/// that hold at most `limit` bytes together. A file larger than that is a group of its own.
+fn groups(bytes: &[u64], limit: u64) -> Vec<std::ops::Range<usize>> {
+    let mut groups = Vec::new();
+    let (mut start, mut total) = (0, 0u64);
+    for (index, &size) in bytes.iter().enumerate() {
+        if index > start && total.saturating_add(size) > limit {
+            groups.push(start..index);
+            (start, total) = (index, 0);
+        }
+        total = total.saturating_add(size);
+    }
+    if start < bytes.len() {
+        groups.push(start..bytes.len());
+    }
+    groups
+}
+
+/// The contents in `git cat-file --batch` output for `wanted` (ID and size), in order: each is
+/// `ID blob SIZE`, a line break, SIZE bytes and a line break. `None` from the first one that
+/// does not fit that on, as the ones after it cannot be found then.
+fn split_batch(bytes: &[u8], wanted: &[(&str, u64)]) -> Vec<Option<Vec<u8>>> {
+    let mut at = 0;
+    let mut found = Vec::with_capacity(wanted.len());
+    let mut lost = false;
+    for &(id, size) in wanted {
+        let next = (!lost)
+            .then(|| next_blob(bytes, &mut at, id, size))
+            .flatten();
+        lost = next.is_none();
+        found.push(next);
+    }
+    found
+}
+
+fn next_blob(bytes: &[u8], at: &mut usize, id: &str, size: u64) -> Option<Vec<u8>> {
+    let rest = bytes.get(*at..)?;
+    let line = rest.iter().position(|&byte| byte == b'\n')?;
+    let header = std::str::from_utf8(&rest[..line]).ok()?;
+    let mut parts = header.split(' ');
+    let fits = parts.next() == Some(id)
+        && parts.next() == Some("blob")
+        && parts.next().and_then(|n| n.parse::<u64>().ok()) == Some(size)
+        && parts.next().is_none();
+    if !fits {
+        return None;
+    }
+    let start = line + 1;
+    let end = start.checked_add(usize::try_from(size).ok()?)?;
+    let content = rest.get(start..end)?;
+    if rest.get(end) != Some(&b'\n') {
+        return None;
+    }
+    *at += end + 1;
+    Some(content.to_vec())
+}
+
+/// The contents of `wanted` (ID and size, each once) from one `git cat-file --batch`, as
+/// stored, like `git cat-file blob`: no filters. One that the batch does not give is read on
+/// its own.
+fn read_batch(wanted: &[(&str, u64)]) -> BTreeMap<String, Side> {
+    if wanted.is_empty() {
+        return BTreeMap::new();
+    }
+    let input: String = wanted.iter().map(|(id, _)| format!("{id}\n")).collect();
+    let args = ["cat-file".to_owned(), "--batch".to_owned()];
+    let contents = match process::git_with_input(&args, input.as_bytes()) {
+        Ok(found) => split_batch(&found.into_bytes(), wanted),
+        Err(_) => vec![None; wanted.len()],
+    };
+    wanted
+        .iter()
+        .zip(contents)
+        .map(|(&(id, _), content)| {
+            let side = match content {
+                Some(bytes) => decode(bytes),
+                None => blob_alone(id),
+            };
+            (id.to_owned(), side)
+        })
+        .collect()
 }
 
 /// A side in the working tree, at `path` from the repository root.
@@ -580,30 +757,70 @@ pub fn run(
         }
         return Ok(Body::text(text.join("\n")));
     }
-    // Paths from the root, for the working tree.
-    let root = if worktree && entries.iter().any(|entry| zero(&entry.new_id)) {
-        let top = git_plain(&["rev-parse", "--show-toplevel"])?;
-        Some(PathBuf::from(top.trim_end_matches(['\r', '\n'])))
-    } else {
-        None
-    };
     let compared: Vec<&Entry> = entries.iter().take(MAX_FILES).collect();
-    let reports = crate::files::in_parallel(compared, |entry| {
-        if entry.status == 'U' {
-            return report(entry, Side::Absent, Side::Absent);
+    // Every stored version the files need, each once, in the order of the files.
+    let mut ids: Vec<&str> = Vec::new();
+    let mut seen = BTreeSet::new();
+    for entry in &compared {
+        for id in stored_ids(entry) {
+            if seen.insert(id) {
+                ids.push(id);
+            }
         }
-        let old = if zero(&entry.old_id) {
-            Side::Absent
-        } else {
-            blob(&entry.old_mode, &entry.old_id)
-        };
-        let new = match (&root, zero(&entry.new_id)) {
-            (_, false) => blob(&entry.new_mode, &entry.new_id),
-            (Some(root), true) => on_disk(root, &entry.new_mode, &entry.path),
-            (None, true) => Side::Absent,
-        };
-        report(entry, old, new)
+    }
+    // Their sizes, while the root is found: paths from the root, for the working tree.
+    let need_root = worktree && entries.iter().any(|entry| zero(&entry.new_id));
+    let (sizes, root) = std::thread::scope(|s| {
+        let sizes = s.spawn(|| check_sizes(&ids));
+        let root = need_root
+            .then(|| git_plain(&["rev-parse", "--show-toplevel"]))
+            .transpose();
+        (sizes.join().expect("git thread panicked"), root)
     });
+    let root = root?.map(|top| PathBuf::from(top.trim_end_matches(['\r', '\n'])));
+    // Files in groups of at most `CHUNK_BYTES` of stored versions: one `git cat-file --batch`
+    // each, and their contents are dropped before the next group is read.
+    let bytes: Vec<u64> = compared
+        .iter()
+        .map(|entry| {
+            stored_ids(entry)
+                .iter()
+                .filter_map(|id| sizes.readable.get(*id))
+                .sum()
+        })
+        .collect();
+    let mut reports = Vec::with_capacity(compared.len());
+    for group in groups(&bytes, CHUNK_BYTES) {
+        let group = &compared[group];
+        let mut wanted: Vec<(&str, u64)> = Vec::new();
+        for entry in group {
+            for id in stored_ids(entry) {
+                let Some(&size) = sizes.readable.get(id) else {
+                    continue;
+                };
+                if !wanted.iter().any(|(listed, _)| *listed == id) {
+                    wanted.push((id, size));
+                }
+            }
+        }
+        let read = read_batch(&wanted);
+        reports.extend(crate::files::in_parallel(group.to_vec(), |entry| {
+            if entry.status == 'U' {
+                return report(entry, Side::Absent, Side::Absent);
+            }
+            let old = if zero(&entry.old_id) {
+                Side::Absent
+            } else {
+                blob(&entry.old_mode, &entry.old_id, &read, &sizes.known)
+            };
+            let new = match (&root, zero(&entry.new_id)) {
+                (_, false) => blob(&entry.new_mode, &entry.new_id, &read, &sizes.known),
+                (Some(root), true) => on_disk(root, &entry.new_mode, &entry.path),
+                (None, true) => Side::Absent,
+            };
+            report(entry, old, new)
+        }));
+    }
     let mut totals = Totals::default();
     let mut skipped = 0;
     let mut heads = BTreeSet::new();
@@ -750,5 +967,80 @@ mod tests {
         assert!(
             matches!(decode(b"plain\r\ntext\r\n".to_vec()), Side::Text(text) if text == "plain\ntext\n")
         );
+    }
+
+    #[test]
+    fn sizes_come_from_one_line_per_object_or_not_at_all() {
+        let (a, b, c, d) = (
+            "a".repeat(40),
+            "b".repeat(40),
+            "c".repeat(40),
+            "d".repeat(40),
+        );
+        let ids = [a.as_str(), b.as_str(), c.as_str(), d.as_str()];
+        let big = MAX_BYTES + 1;
+        let text = format!("{a} blob 12\n{b} blob {big}\n{c} missing\n{d} tree 40\n");
+        let sizes = parse_sizes(&ids, &text).expect("well-formed");
+        assert_eq!(sizes.readable.get(a.as_str()), Some(&12));
+        assert_eq!(sizes.readable.len(), 1);
+        assert!(matches!(sizes.known.get(b.as_str()), Some(Side::TooLarge(size)) if *size == big));
+        assert!(
+            matches!(sizes.known.get(c.as_str()), Some(Side::Unreadable(why)) if why == "object missing")
+        );
+        assert!(
+            matches!(sizes.known.get(d.as_str()), Some(Side::Unreadable(why)) if why == "object tree")
+        );
+        // Another ID, a line too few or too many, or a size that is no number: nothing.
+        assert!(parse_sizes(&ids[..1], &format!("{b} blob 12\n")).is_none());
+        assert!(parse_sizes(&ids[..2], &format!("{a} blob 12\n")).is_none());
+        assert!(parse_sizes(&ids[..1], &format!("{a} blob 12\n{b} blob 1\n")).is_none());
+        assert!(parse_sizes(&ids[..1], &format!("{a} blob x\n")).is_none());
+    }
+
+    #[test]
+    fn files_are_grouped_by_the_bytes_of_their_stored_versions() {
+        assert!(groups(&[], 10).is_empty());
+        assert_eq!(groups(&[4, 4, 4, 4], 10), [0..2, 2..4]);
+        let one = groups(&[0, 0, 0], 10);
+        assert_eq!(one.len(), 1);
+        assert_eq!(one[0], 0..3);
+        // A file larger than a group is a group of its own; nothing is left out.
+        assert_eq!(groups(&[3, 12, 3, 7], 10), [0..1, 1..2, 2..4]);
+        assert_eq!(groups(&[10, 1], 10), [0..1, 1..2]);
+        let sizes = vec![MAX_BYTES * 2; MAX_FILES];
+        let found = groups(&sizes, CHUNK_BYTES);
+        assert!(found.len() > 1);
+        assert_eq!(
+            found.iter().map(|group| group.len()).sum::<usize>(),
+            MAX_FILES
+        );
+        for group in &found {
+            let bytes: u64 = sizes[group.clone()].iter().sum();
+            assert!(bytes <= CHUNK_BYTES, "{group:?}");
+        }
+    }
+
+    #[test]
+    fn a_batch_splits_by_its_headers_and_stops_at_the_first_surprise() {
+        let (a, b, c) = ("a".repeat(40), "b".repeat(40), "c".repeat(40));
+        let mut bytes = format!("{a} blob 3\nx\ny\n{b} blob 0\n\n").into_bytes();
+        bytes.extend_from_slice(format!("{c} blob 2\n\0\n\n").as_bytes());
+        let wanted = [(a.as_str(), 3), (b.as_str(), 0), (c.as_str(), 2)];
+        assert_eq!(
+            split_batch(&bytes, &wanted),
+            [
+                Some(b"x\ny".to_vec()),
+                Some(Vec::new()),
+                Some(b"\0\n".to_vec())
+            ]
+        );
+        // A size that does not match: that one and the rest are not trusted.
+        let wrong = [(a.as_str(), 3), (b.as_str(), 1), (c.as_str(), 2)];
+        assert_eq!(
+            split_batch(&bytes, &wrong),
+            [Some(b"x\ny".to_vec()), None, None]
+        );
+        // Output cut short.
+        assert_eq!(split_batch(&bytes[..10], &wanted[..1]), [None]);
     }
 }
