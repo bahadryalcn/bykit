@@ -342,7 +342,8 @@ function svgDailyTrend(days, height = 165) {
 }
 
 function render() {
-  const b = DATA.benchmarks || [];
+  const b = (DATA.benchmarks || []).map(row => row.equivalent && row.passed
+    ? row : { ...row, speedup: null, tokenSavedPct: null });
   const t = DATA.telemetry || {};
   const sa = DATA.sessionAudit || null;
   const cmp = DATA.comparison || null;
@@ -355,7 +356,6 @@ function render() {
   const mcpWarm = b.find((x) => x.name.includes("mcp warm cached"));
   const mcpBatch = b.find((x) => x.name.includes("mcp bykit_batch (12"));
   const mcpBatch32 = b.find((x) => x.name.includes("32-query max stress"));
-  const portBench = b.find((x) => x.name.includes("port listener"));
   const runBench = b.find((x) => x.name.includes("run noisy test"));
   const logStdinBench = b.find((x) => x.name.includes("log - stdin"));
   const hookBench = b.find((x) => x.name.includes("hook claude 9-rule"));
@@ -423,9 +423,9 @@ function render() {
         <div class="kpi-sub">${sa ? `${sa.hookReplayCaptured}/${sa.hookReplaySample} Bash (${sa.hookReplaySemicolonCaptured} ';' zinciri) · MCP: ${t.mcpCallsAllTime || 0}` : `run -${wave.runCompressionPct ?? 0}%`}</div>
       </div>
       <div class="card kpi">
-        <div class="kpi-label">En Hızlı Kazançlar</div>
+        <div class="kpi-label">Sıcak MCP okuması</div>
         <div class="kpi-val">${mcpWarm ? mcpWarm.p50Ms.toFixed(2) + "ms" : "—"}</div>
-        <div class="kpi-sub">MCP cache ${mcpWarm ? mcpWarm.speedup + "x" : ""} · 32x batch ${mcpBatch32 ? mcpBatch32.speedup + "x" : ""} · port ${portBench ? portBench.speedup + "x" : ""}</div>
+        <div class="kpi-sub">Medyan süre · sunucu başlatma hariç</div>
       </div>
     </div>
 
@@ -441,11 +441,11 @@ function render() {
       <div class="callout-grid">
         <div class="callout">
           <div class="callout-title">MCP Cache &amp; 32'li Batch</div>
-          <p>Sıcak MCP <code>bykit_read</code> <strong>${mcpWarm ? mcpWarm.p50Ms.toFixed(2) : "?"}ms</strong> (${mcpWarm ? mcpWarm.speedup : "?"}x), 12'li <code>bykit_batch</code> <strong>${mcpBatch ? mcpBatch.p50Ms.toFixed(1) : "?"}ms</strong> (${mcpBatch ? mcpBatch.speedup : "?"}x), 32'li stress batch <strong>${mcpBatch32 ? mcpBatch32.p50Ms.toFixed(1) : "?"}ms</strong> (${mcpBatch32 ? mcpBatch32.speedup : "?"}x). Canlı MCP çağrısı: <strong>${t.mcpCallsAllTime || 0}</strong>.</p>
+          <p>Sıcak MCP okuması ${mcpWarm ? fmtMs(mcpWarm.p50Ms) : "—"}, 12 sorgu ${mcpBatch ? fmtMs(mcpBatch.p50Ms) : "—"}, 32 okuma ${mcpBatch32 ? fmtMs(mcpBatch32.p50Ms) : "—"}. Oranlar yalnızca çıktısı doğrulanan çiftlerde gösterilir.</p>
         </div>
         <div class="callout">
           <div class="callout-title">Yeni 0.4.13–0.4.15 Özellikleri</div>
-          <p><code>log -</code> stdin 150 KB logda <strong>-${logStdinBench ? logStdinBench.tokenSavedPct : 99}%</strong> token (${logStdinBench ? fmtMs(logStdinBench.p50Ms) : ""}), 9 kurallı hook (<code>;</code> dahil) <strong>${hookBench ? fmtMs(hookBench.p50Ms) : "?"}</strong>, 8 agent <code>setup --global --binary</code> <strong>${setupBench ? fmtMs(setupBench.p50Ms) : "?"}</strong>.</p>
+          <p>150 KB günlük özeti ${logStdinBench ? fmtMs(logStdinBench.p50Ms) : "—"}, 9 kurallı hook ${hookBench ? fmtMs(hookBench.p50Ms) : "—"}, kurulum ${setupBench ? fmtMs(setupBench.p50Ms) : "—"}.</p>
         </div>
         <div class="callout">
           <div class="callout-title">Son 48s Gerçek Oturum Taraması</div>
@@ -456,7 +456,7 @@ function render() {
       <div class="card">
         <div class="section-h">
           <h2>Canlı ${esc(DATA.bykitVersion)} Benchmark — Token Tasarrufu (%)</h2>
-          <span>tiktoken o200k_base · 400 dosya, 2K JSON, 10K SQLite, 150KB log</span>
+          <span>Aynı sonucu veren çiftler · daha az token kullanılan koşular</span>
         </div>
         <div class="chart-box">
           ${svgHorizontalBars(topTokenBench, { height: 276, maxVal: 100, valueFmt: (d) => `-${d.value.toFixed(1)}% (${d.sub})` })}
@@ -466,7 +466,7 @@ function render() {
       <div class="card">
         <div class="section-h">
           <h2>Hızlanma Katsayısı (Baseline'a Göre p50)</h2>
-          <span>Yüksek = daha hızlı</span>
+          <span>Aynı sonucu veren çiftler · daha hızlı koşular</span>
         </div>
         <div class="chart-box">
           ${svgHorizontalBars(speedBench, { height: 230, valueFmt: (d) => `${d.value}x (${fmtMs(d.p50)})` })}
@@ -498,7 +498,7 @@ function render() {
       <div class="card">
         <div class="section-h">
           <h2>Tam ${b.length} İş Yükü Benchmark Matrisi (${esc(DATA.bykitVersion)})</h2>
-          <span>9 koşu + 2 warmup · BYKIT_STATS=off</span>
+          <span>Doğrulanmamış referanslar için oran gösterilmez.</span>
         </div>
         <div class="filter-row" id="cat-filters">
           ${categories.map((c, idx) => `<button class="chip ${idx === 0 ? "active" : ""}" data-cat="${esc(c)}">${esc(c)}</button>`).join("")}
@@ -717,7 +717,7 @@ function render() {
       const spdCell = x.speedup == null ? "—" : `${x.speedup}x`;
       return `
         <tr>
-          <td class="name">${esc(x.name)}</td>
+          <td class="name">${esc(x.name)}${x.baselineLabel ? `<small> · ${x.equivalent && x.passed ? "Eşleşti" : "Referans"} (${esc(x.baselineLabel)})</small>` : ""}</td>
           <td>${esc(x.category)}</td>
           <td class="num">${fmtMs(x.p50Ms)}</td>
           <td class="num">${fmtMs(x.p95Ms)}</td>

@@ -682,6 +682,9 @@ HEAD, or a range past the end of the file). An untracked file has `0 commits`. `
   bracket. Other line comments count only below one of these. A blank line outside a comment
   or any other code ends the search, also code on the same line as an attribute. Line numbers
   stay those of the file, and the outline shows the line of the declaration itself.
+  Add `--no-line-numbers` to omit per-line prefixes from `--symbol` output. Page
+  footers still show the original file line range. Omit the flag to see every
+  source offset. `--no-line-numbers` requires `--symbol`.
   In Python, a block ends at the next line with the same or less indentation, except inside
   brackets or a string or after a `\` at the end of a line, and except comments and closing
   brackets. Comments with that indentation at its end are not part of it. In languages with

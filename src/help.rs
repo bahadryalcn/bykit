@@ -55,6 +55,7 @@ fn card(command: &str) -> Option<&'static str> {
              \n\
              bykit read src/main.rs --outline\n\
              bykit read src/main.rs --symbol main\n\
+             bykit read src/main.rs --symbol main --no-line-numbers\n\
              bykit read src/main.rs:110-150 src/lib.rs:12-24\n\
              \n\
              Line ranges are 1-based and inclusive. Use --all for full text."

@@ -1,12 +1,37 @@
 # Benchmark results
 
+## Checked CLI runs on December 12
+
+- [Bykit 0.4.21 on Windows](log-0.4.21-windows.json) measures the full output and the failure summary of 5,000 synthetic tests. [Reproduction and validation](../../docs/benchmarks.md#test-log-summary--windows-0421).
+
+- Blood bgrep 0.1.7, ripgrep 16.0.0 and Bykit on [Windows](bgrep-0.1.7-windows.json) and [Ubuntu on WSL2](bgrep-0.1.7-linux.json) with [separate Linux peak memory](bgrep-0.1.7-linux-peak.json). [Reproduce the search benchmarks](../../docs/benchmarks.md#bgrep-ripgrep-and-bykit).
+
+- [Windows before and after](checked-local-windows.json) compares release builds from commit `0e04326` and the local sources. The candidate includes an optional unnumbered method. Its default behavior is checked against the original binary. Only the candidate and the independent reference enter the explorer.
+- [Windows RTK comparison](checked-rtk-windows.md) and [raw measurements](checked-rtk-windows.json) use Bykit 0.4.20 and RTK 1.3.0.
+- [Ubuntu on WSL2](checked-0.4.20-linux.json) compares Bykit 0.4.20, Git 2.53.0, RTK 1.3.0 and tokf 0.2.54. The matrix takes peak memory from the [separate GNU time run](checked-0.4.20-linux-peak.json).
+
+The [methodology](../../docs/benchmarks.md) covers output checks, excluded results and reproduction commands.
+
+## Checked CLI comparisons on Windows
+
+The [report](checked-0.4.20-windows.md) and [raw results](checked-0.4.20-windows.json)
+add 108 rows from the same 0.4.20 binary identified below. These measurements
+were collected separately on December 12. See [the output checks](../../docs/benchmarks.md)
+before comparing commands. The 0.4.3 results remain available as recorded.
+
+The [updated CLI and MCP run](checked-perf-0.4.20-windows.json) passed 34 fixture checks.
+Only three workloads passed the separate output equivalence check. The warm read uses
+20 calls per side. Each MCP batch had one warmup and four measured calls, compared
+with three groups of sequential CLI launches. Output counts include headers and footers.
+Reproduce with `python bench/perf_suite.py --bykit target/release/bykit.exe --fixtures-only --runs 5 --warmup 1 --json perf.json`.
+
 ## Bykit 0.4.20 Windows preview
 
 Measured 12 December 2026 on a shared Windows 11 x64 host. This local release build
 predates the optional batch-only mode and the latest doctor and stats changes.
 The binary SHA-256 was `7c095fde5288830c9b5c2ae2cfac94940865331ae9b3b422a974f25c13157db4`.
-Concurrent work can affect timings. These runs leave the published three-platform
-matrix intact.
+Concurrent work can affect timings. The original mixed batch checked for errors
+without comparing each individual response. Its timings are reference data.
 
 - [CLI and MCP performance checks](perf-0.4.20-windows.json) passed 34/34 synthetic
   fixtures with `perf_suite.py --fixtures-only`. The tool server used its default

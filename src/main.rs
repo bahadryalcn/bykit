@@ -724,6 +724,9 @@ struct ReadArgs {
     /// Only the declaration with this name
     #[arg(short = 's', long, value_name = "NAME", conflicts_with_all = ["at", "outline"])]
     symbol: Option<String>,
+    /// Omit source line numbers from --symbol output
+    #[arg(long, requires = "symbol", conflicts_with_all = ["lines", "start", "end", "at", "outline", "around", "tag"])]
+    no_line_numbers: bool,
     /// Only the declaration enclosing 1-based line LINE
     #[arg(long, value_name = "LINE", conflicts_with_all = ["lines", "symbol", "outline", "around"])]
     at: Option<usize>,
@@ -1689,6 +1692,7 @@ fn read_command(args: &ReadArgs, opts: &Opts) -> Result<Body> {
         end,
         tag,
         symbol,
+        no_line_numbers,
         at,
         outline,
         pattern,
@@ -1731,7 +1735,7 @@ fn read_command(args: &ReadArgs, opts: &Opts) -> Result<Body> {
             let chars = chars.unwrap_or(read::AROUND_CHARS);
             return read::around(path, needle, chars, rev.as_deref()).map(Body::text);
         }
-        let body = read::read(
+        let body = read::read_with_symbol_format(
             path,
             range.as_deref().or(lines.as_deref()),
             *tag,
@@ -1741,6 +1745,7 @@ fn read_command(args: &ReadArgs, opts: &Opts) -> Result<Body> {
             pattern.as_deref(),
             rev.as_deref(),
             opts,
+            !*no_line_numbers,
         )?;
         // The whole file as it is, unnumbered, is exact like --all.
         let raw = body.file_lines.is_none() && body.overview.is_none();
@@ -2060,6 +2065,9 @@ fn execute(cli: &Cli, start: Instant, invocation: &mut governance::Invocation) -
             if matches!(cli.command, Command::Ask { .. }) {
                 // stdout holds only the answer.
                 output::print(&c.warning, 1);
+            } else if body.unnumbered_start.is_some() {
+                body.summary = Some(c.warning);
+                body.summary_first = true;
             } else {
                 body.text = format!("{}\n{}", c.warning, body.text);
             }

@@ -394,6 +394,7 @@ img { display: block; max-inline-size: 100%; }
 .terminal-command, .terminal-example pre { font-size: clamp(0.73rem, 0.7rem + 0.16vw, 0.86rem); }
 .terminal-example pre { white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.78; }
 .terminal-example p { color: var(--muted); font-size: 0.84rem; }
+.log-saving { color: var(--green); }
 .terminal-dim { color: var(--muted); }
 .failure { color: var(--amber); }
 

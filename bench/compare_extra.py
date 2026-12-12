@@ -1,6 +1,8 @@
-"""Run the supplementary Playwright CLI or tokf benchmark arms."""
+"""Run supplementary CLI and browser benchmarks."""
 
 import argparse
+from collections import Counter
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -10,6 +12,7 @@ import shutil
 import statistics
 import sys
 
+import ab
 import benchenv as E
 import compare as C
 import compare_rivals as rivals
@@ -21,24 +24,38 @@ def arm(name, command, shown, cwd, **checks):
     return C.Arm(name, C.T(shown), [dict(cmd=command, cwd=cwd)], **checks)
 
 
-def measure(suite, workload, arms, env, runs, score, scale="single", warmup=1, expected_files=4):
+def measure(suite, workload, arms, env, runs, score, scale="single", warmup=1, expected_files=4,
+            validation=None, previous=None):
     facts = {a: [] for a in arms}
+    outputs = set()
 
     def once(a, env):
         result = C.run_once(a, env)
+        if previous and a in (previous, arms[0]):
+            outputs.add(result[1:])
         if score:
             facts[a].append(int(score(result[1])))
         return result
 
-    C.measure(arms, env, runs, warmup, once=once)
+    # Opposite positions balance which Bykit build runs first as the order rotates.
+    order = [*arms[:2], previous, *arms[2:]] if previous else arms
+    C.measure(order, env, runs, warmup, once=once)
+    if previous and (len(outputs) != 1 or any(
+            a.skip or len(a.valid) != runs + warmup or not all(a.valid) for a in (previous, arms[0]))):
+        raise ValueError(f"{workload} ({scale}): the Bykit builds did not return identical, correct results")
     for a in arms:
         result = {"arm": a.name}
         if a.skip:
             result["skipped"] = a.skip
         else:
             out = C.T(a.out)
-            correct = C.percent(min(facts[a]), 100) if score else f"{min(a.found)}/{expected_files} files"
-            result.update(written=a.written, output=out, total=a.written + out,
+            if validation:
+                correct = f"{sum(a.valid)}/{len(a.valid)} runs"
+            elif not score and any(a.exits):
+                correct = "failed: nonzero exit"
+            else:
+                correct = C.percent(min(facts[a]), 100) if score else f"{min(a.found)}/{expected_files} files"
+            result.update(written=a.written, output=out, total=a.written + out, validation=validation,
                           correct=correct, median=statistics.median(a.times),
                           p90=sorted(a.times)[max(0, round(0.9 * len(a.times)) - 1)],
                           cpu=statistics.fmean(a.cpus) if a.cpus else None,
@@ -120,14 +137,9 @@ def tokf_rows(ws, bykit, tokf, rtk, env, runs, suite):
     scale = C.SCALES["large"]
     C.gen_workspace(ws, scale)
     targets = C.change_files(ws, scale)
-    facts = [re.compile(re.escape(Path(path).name)) for path in targets]
-    workload = f"What changed? ({len(targets)} modified files)"
-    arms = [arm("bykit diff", [bykit, "diff"], "bykit diff", ws),
-            arm("git diff --stat", ["git", "diff", "--stat"], "git diff --stat", ws),
-            arm("tokf run git diff --stat", [tokf, "run", "git", "diff", "--stat"], "tokf run git diff --stat", ws)]
-    if rtk:
-        arms.append(arm("rtk git diff", [rtk, "git", "diff"], "rtk git diff", ws))
-    yield from measure(suite, workload, arms, env, runs, check_facts(facts), "large", 2)
+    for workload, check, arms, validate in C.diff_cases(ws, targets, bykit, rtk, tokf):
+        C.verify(arms, validate)
+        yield from measure(suite, workload, arms, env, runs, None, "large", 2, validation=check)
 
     tests = ws / "pyproj"
     names, failures = rivals.make_pytest(tests, 300)
@@ -139,6 +151,97 @@ def tokf_rows(ws, bykit, tokf, rtk, env, runs, suite):
             for name, command in commands]
     yield from measure(suite, "Real pytest suite (300 tests, 3 failing)", arms, env, runs,
                        check_facts(names + failures), warmup=2)
+
+
+def search_check(kind, expected):
+    """Check the synthetic source tree without using any competitor as the oracle."""
+    counts = Counter(path for path, _, _ in expected)
+    target = {"source-lines": expected, "matching-files": counts.keys(), "matching-counts": counts.items()}[kind]
+    target = sorted(target)
+
+    def validate(output):
+        lines = output.splitlines()
+        grouped = lines and re.fullmatch(r"(?:(\d+) match(?:es)? in )?(\d+) files?, ~[\d,]+ chars", lines[0])
+        if grouped:
+            matches = None if kind == "matching-files" else str(len(expected))
+            if grouped.groups() != (matches, str(len(counts))):
+                return False
+            lines.pop(0)
+        found, current, pending = [], None, False
+        for line in lines:
+            if kind == "matching-files":
+                found.append(C.norm_path(line))
+            elif kind == "matching-counts":
+                path, _, number = line.rpartition(":")
+                if not number.strip().isdigit():
+                    return False
+                found.append((C.norm_path(path), int(number)))
+            elif grouped:
+                if ":" not in line:
+                    if pending:
+                        return False
+                    current = C.norm_path(line)
+                    pending = True
+                    continue
+                num, sep, source = line.partition(": ")
+                if not current or not sep or not num.isdigit():
+                    return False
+                found.append((current, int(num), source))
+                pending = False
+            else:
+                path, _, tail = line.partition(":")
+                num, sep, source = tail.partition(":")
+                if not sep or not num.isdigit():
+                    return False
+                found.append((C.norm_path(path), int(num), source))
+        return not pending and sorted(found) == target
+    return validate
+
+
+def bgrep_rows(ws, bykit, bgrep, rg, env, runs, suite, before=None, paired=None):
+    for scale, spec in C.SCALES.items():
+        root = ws / scale
+        C.gen_workspace(root, spec)
+        pattern = r"export function C[0-9]*[37]\("
+        regex = re.compile(pattern)
+        literal, functions = [], []
+        for path in (root / "src").rglob("*.tsx"):
+            rel = path.relative_to(root).as_posix()
+            for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+                if "useTranslation" in line:
+                    literal.append((rel, number, line))
+                if regex.search(line):
+                    functions.append((rel, number, line))
+        for title, kind, needle, flags, flag, expected in [
+            ("Matching lines (literal)", "source-lines", "useTranslation", [], "-n", literal),
+            ("Matching lines (regex)", "source-lines", pattern, [], "-n", functions),
+            ("Matching files", "matching-files", "useTranslation", ["--files"], "-l", literal),
+            ("Matching line counts", "matching-counts", "useTranslation", ["--count"], "-c", literal),
+        ]:
+            validate = search_check(kind, expected)
+            arms = []
+            for label, exe, args in [
+                ("bykit", bykit, ["find", needle, ".", *flags, "--all"]),
+                ("rg", rg, [flag, needle, "."]),
+                ("bgrep", bgrep, [flag, needle, "."]),
+            ]:
+                shown = shlex.join([label, *args])
+                arms.append(arm(shown, [exe, *args], shown, root, validate=validate))
+            previous = None
+            if before:
+                previous = arm("previous", [before, "find", needle, ".", *flags, "--all"],
+                               arms[0].name, root, validate=validate)
+            rows = list(measure(suite, title, arms, env, runs, None, scale, 2,
+                                validation=kind, previous=previous))
+            if previous:
+                old, new = previous.times, arms[0].times
+                delta = [round(t * 1000, 3) for t in ab.paired_difference(old, new)]
+                rows[0].update(previousMedianMs=round(statistics.median(old) * 1000, 2),
+                               pairedDeltaMs=delta)
+                paired.append(dict(workload=title, scale=scale, identicalOutput=True,
+                                   beforeMs=[round(t * 1000, 3) for t in old],
+                                   afterMs=[round(t * 1000, 3) for t in new], pairedDeltaMs=delta))
+            yield from rows
 
 
 def small_tool_rows(ws, bykit, tools, env, runs):
@@ -163,7 +266,7 @@ def small_tool_rows(ws, bykit, tools, env, runs):
     member = f"method{scale['methods'] // 2}"
     lines = (ws / source).read_text(encoding="utf-8").splitlines()
     start = next(i for i, line in enumerate(lines) if f"async {member}(" in line)
-    facts = [line.strip() for line in lines[start:start + 31] if line.strip()]
+    body = lines[start:start + 30]
     rule = json.dumps({"id": "method-by-name", "language": "TypeScript",
                        "rule": {"kind": "method_definition", "has": {"field": "name", "regex": f"^{member}$"}}},
                       separators=(",", ":"))
@@ -171,7 +274,8 @@ def small_tool_rows(ws, bykit, tools, env, runs):
     arms = [arm("bykit read --symbol", [bykit, "read", source, "--symbol", "Engine." + member],
                 f"bykit read {source} --symbol Engine.{member}", ws),
             arm("ast-grep scan", [tools["ast-grep"], *scan], shlex.join(["ast-grep", *scan]), ws)]
-    yield from measure(suite, "Read one complete TypeScript method by name", arms, env, runs, check_facts(facts), "small", 2)
+    C.verify(arms, lambda out: C.contracts.exact_method(out, body))
+    yield from measure(suite, "Read one complete TypeScript method by name", arms, env, runs, None, "small", 2, validation="method")
 
     files = {path: path.read_bytes() for path in (ws / "src").rglob("*.tsx")}
     expected = {path: data.replace(b"useTranslation", b"useT") for path, data in files.items()}
@@ -200,32 +304,57 @@ def main():
     modes = parser.add_mutually_exclusive_group(required=True)
     modes.add_argument("--playwright-cli")
     modes.add_argument("--tokf")
+    modes.add_argument("--bgrep", type=Path, help="Blood bgrep executable")
+    parser.add_argument("--before", type=Path, help="Pair the --bgrep searches with this earlier Bykit build")
     modes.add_argument("--windows-tools", type=Path)
     parser.add_argument("--browser")
     parser.add_argument("--rtk")
-    parser.add_argument("--suite", default="tokf")
+    parser.add_argument("--suite")
     args = parser.parse_args()
+    if args.before and not args.bgrep:
+        parser.error("--before requires --bgrep")
     if args.runs < 1 or (args.playwright_cli and not args.browser):
         parser.error("Use at least one timed run and pass --browser with --playwright-cli")
     ws = Path(E.temp_dir("extra-rivals-"))
     env = R.make_env()
-    env["XDG_CONFIG_HOME"] = str(ws / "config")
-    env["XDG_DATA_HOME"] = str(ws / "data")
-    env["XDG_CACHE_HOME"] = str(ws / "cache")
+    # Tool history must not become untracked input to the next diff.
+    state_root = Path(env["XDG_STATE_HOME"])
+    env["XDG_CONFIG_HOME"] = str(state_root / "config")
+    env["XDG_DATA_HOME"] = str(state_root / "data")
+    env["XDG_CACHE_HOME"] = str(state_root / "cache")
     if args.rtk:
-        state = ws / "rtk-state"
+        state = state_root / "rtk-state"
         state.mkdir()
         env.update(RTK_DB_PATH=str(state / "rtk-history.db"), RTK_RECALL_DB=str(state / "rtk-recall.db"),
                    RTK_TEE_DIR=str(state), RTK_CONFIG_DIR=str(state), RTK_AUDIT_DIR=str(state),
                    RTK_TELEMETRY_DISABLED="1")
-    versions = {}
-    if args.playwright_cli:
+    versions = {"bykit": E.version([args.bykit, "--version"])}
+    if args.rtk:
+        versions["rtk"] = E.version([args.rtk, "--version"])
+    metadata = {}
+    if args.bgrep:
+        rg = C.which("rg")
+        if not rg:
+            parser.error("The bgrep comparison needs ripgrep")
+        bgrep = str(args.bgrep.resolve(strict=True))
+        bykit = str(Path(args.bykit).resolve(strict=True))
+        versions.update(bgrep=E.version([bgrep, "--version"]), rg=E.version([rg, "--version"]))
+        metadata["sha256"] = {key: hashlib.sha256(Path(exe).read_bytes()).hexdigest()
+                              for key, exe in (("bykit", bykit), ("bgrep", bgrep), ("rg", rg))}
+        env.pop("RIPGREP_CONFIG_PATH", None)
+        if args.before:
+            metadata["sha256"]["before"] = hashlib.sha256(args.before.read_bytes()).hexdigest()
+            metadata["paired"] = []
+        rows = bgrep_rows(ws, bykit, bgrep, rg, env, args.runs, args.suite or "bgrep",
+                          str(args.before.resolve()) if args.before else None, metadata.get("paired"))
+    elif args.playwright_cli:
         env["BYKIT_BROWSER"] = args.browser
         versions["playwright-cli"] = E.version([shutil.which("node"), args.playwright_cli, "--version"])
         rows = playwright_rows(ws, args.bykit, args.playwright_cli, args.browser, env, args.runs)
     elif args.tokf:
+        versions["git"] = E.version(["git", "--version"])
         versions["tokf"] = E.version([args.tokf, "--version"])
-        rows = tokf_rows(ws, args.bykit, args.tokf, args.rtk, env, args.runs, args.suite)
+        rows = tokf_rows(ws, args.bykit, args.tokf, args.rtk, env, args.runs, args.suite or "tokf")
     else:
         names = {"yq": "yq_windows_amd64.exe", "fd": "fd.exe", "sd": "sd.exe", "ast-grep": "ast-grep.exe"}
         tools = {name: str(next(args.windows_tools.rglob(filename))) for name, filename in names.items()}
@@ -233,7 +362,9 @@ def main():
             versions[name] = E.version([executable, "--version"])
         versions["fd + sd"] = f"{versions['fd']} · {versions['sd']}"
         rows = small_tool_rows(ws, args.bykit, tools, env, args.runs)
-    E.save_json(args.out, {"versions": versions, "process accounting": E.PROCESS_ACCOUNTING, "rows": list(rows)})
+    measured = list(rows)
+    C.contracts.audit(measured)
+    E.save_json(args.out, {"versions": versions, **metadata, "process accounting": E.PROCESS_ACCOUNTING, "rows": measured})
 
 
 if __name__ == "__main__":

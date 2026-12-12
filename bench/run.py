@@ -28,6 +28,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import tokens  # noqa: E402
 import arms_patch  # noqa: E402
+import contracts
 import benchenv as E  # noqa: E402
 
 T = tokens.count
@@ -299,7 +300,9 @@ def edit_report(tasks, bykit, env, title):
             continue
         w, rr = sum(x["w"] for x in rs), sum(x["r"] for x in rs)
         c = lambda v: sum(1 for x in rs if x["v"] == v)
-        delta = f"{(w + rr) / tot['python'] - 1:+.0%}" if tot["python"] else ""
+        matched = a != "native" and len(rs) == len(rows) and c("ok") == len(rows) and all(
+            r.get("python", {}).get("v") == "ok" for r in rows.values())
+        delta = f"{(w + rr) / tot['python'] - 1:+.0%}" if matched and tot["python"] else "—"
         print(f"| {ARM_LABEL[a]} | {w} | {rr} | {w + rr} | {delta} | {c('ok')}/{len(rs)} | {c('eol')} | {c('noop')} | {c('wrong')} |")
     print("\nPer task, written+result tokens (verdict: ok, eol, noop, wrong):\n")
     print("| task | " + " | ".join(ARM_LABEL[a] for a in ARMS) + " |")
@@ -322,7 +325,7 @@ def hits(output, pattern, paths):
         if ln.strip() in paths and not ln.startswith(" "):
             cur = ln.strip()
             continue
-        m = re.match(r"^\s+(\d+):", ln)
+        m = re.match(r"^\s*(\d+):", ln)
         if m and cur:
             found.add((cur, int(m.group(1))))
     return found
@@ -357,7 +360,11 @@ def read_report(bykit, env):
     paths = {p.relative_to(d).as_posix() for p in src.rglob("*") if p.is_file()}
     exp_hits = hits(grep_emulated(PAT, src), PAT, paths)
     q_sql = "SELECT id, title, status FROM sessions ORDER BY created_at DESC LIMIT 8"
-    top_ids = [str(r[0]) for r in sqlite3.connect(d / "app.db").execute(q_sql)]
+    database = sqlite3.connect(d / "app.db")
+    try:
+        top = database.execute(q_sql).fetchall()
+    finally:
+        database.close()
     pkg = json.loads((d / "package.json").read_text())["scripts"]
     en = json.loads((d / "locales/en.json").read_text(encoding="utf-8"))
     de = json.loads((d / "locales/de.json").read_text(encoding="utf-8"))
@@ -387,10 +394,14 @@ def read_report(bykit, env):
         return cmd_text, lambda: (0, fn())
 
     def cov_hits(out):
-        return len(hits(out, PAT, paths) & exp_hits) / len(exp_hits)
+        return hits(out, PAT, paths) == exp_hits
 
-    def cov_facts(facts):
-        return lambda out: sum(1 for f in facts if f in out) / len(facts)
+    def locale_presence(out):
+        lines = out.splitlines()
+        if lines and lines[0].startswith("2 keys × 3 files"):
+            lines = lines[1:]
+        actual = [re.sub(r'^"([^"]+)": ', r'\1 ', line) for line in lines]
+        return sorted(actual) == ["Copy link missing in fr.json", "Save all 3"]
 
     tasks = [
         ("find: all usages", cov_hits, [
@@ -398,31 +409,31 @@ def read_report(bykit, env):
             ("bykit find (page 1)", (f"bykit find {PAT} src", lambda: run([bykit, "find", PAT, "src"], d, env))),
             ("bykit find --all", (f"bykit find {PAT} src --all", lambda: run([bykit, "find", PAT, "src", "--all"], d, env))),
         ]),
-        ("json: package.json scripts", cov_facts([f'"{k}": "{v}"' for k, v in pkg.items()]), [
-            ("cat", emu("cat package.json", lambda: (d / "package.json").read_text())),
+        ("json: package.json scripts", lambda out: contracts.exact_scripts(out, pkg), [
+            ("python script", py("import json\nprint(json.dumps(json.load(open('package.json'))['scripts']))")),
             ("bykit json", ("bykit json package.json scripts", lambda: run([bykit, "json", "package.json", "scripts"], d, env))),
         ]),
-        ("locale: keys missing in de", cov_facts(missing), [
+        ("locale: keys missing in de", lambda out: sorted(out.splitlines()) == sorted(missing), [
             ("python script", py(py_missing)),
             ("bykit json --missing-in", ("bykit json locales/en.json --missing-in locales/de.json",
                                          lambda: run([bykit, "json", "locales/en.json", "--missing-in", "locales/de.json"], d, env))),
         ]),
-        ("locale: --has Save / Copy link", cov_facts(["Save", "Copy link", "fr.json"]), [
+        ("locale: --has Save / Copy link", locale_presence, [
             ("python script", py(py_has)),
             ("bykit json --has", ('bykit json locales --has "Save" --has "Copy link"',
                                   lambda: run([bykit, "json", "locales", "--has", "Save", "--has", "Copy link"], d, env))),
         ]),
-        ("sqlite: latest 8 sessions", cov_facts(top_ids), [
+        ("sqlite: latest 8 sessions", lambda out: contracts.session_rows(out, top), [
             ("python script", py(py_sql)),
             ("bykit sql", (f'bykit sql app.db "{q_sql}"', lambda: run([bykit, "sql", "app.db", q_sql], d, env))),
         ]),
-        ("sqlite: tables + row counts", cov_facts(["sessions", "400", "messages", "1200"]), [
+        ("sqlite: tables + row counts", lambda out: contracts.table_counts(out, {"sessions": 400, "messages": 1200}), [
             ("python script", py(py_tables)),
             ("bykit sql", ("bykit sql app.db", lambda: run([bykit, "sql", "app.db"], d, env))),
         ]),
     ]
     print("\n### Read tasks\n")
-    print(f"Tokens: {tokens.LABEL}. grep is emulated in Python (sorted `grep -rn`) for determinism. Coverage = share of required facts in the output.\n")
+    print(f"Tokens: {tokens.LABEL}. grep is emulated in Python (sorted `grep -rn`). Coverage checks the full requested result.\n")
     print("| task | arm | written | result | total | coverage |")
     print("|---|---|---:|---:|---:|---:|")
     rows = []
@@ -430,7 +441,7 @@ def read_report(bykit, env):
         for arm, (cmd, runner) in arms:
             rc, out = runner()
             w, r = T(cmd), T(out)
-            cv = cover(out)
+            cv = float(cover(out)) if rc == 0 else 0.0
             rows.append(dict(task=name, arm=arm, w=w, r=r, cov=cv, rc=rc))
             print(f"| {name} | {arm} | {w} | {r} | {w + r} | {cv:.0%} |")
     return rows

@@ -20,8 +20,8 @@ python bench/gen_fixtures.py              # regenerate bench/fixtures (synthetic
   may normalise line endings), raw patch (`arms_patch.py`: per change the cheaper of minimal whole-line hunks and an `@@ old`/`@@ new`/`@@ end` fragment, run through `bykit edit`).
   Results are compared byte-for-byte with a reference result; CRLF/LF-only differences are the
   "EOL damage" column. The python arm's CRLF task uses the common text-mode read pattern.
-- Read arms: grep (emulated, sorted), cat, python scripts vs `bykit find / json / sql`; coverage is the
-  share of required facts present in the output.
+- Read checks use exact path and line pairs, JSON objects, missing keys, ordered SQLite rows
+  and table counts. The locale presence probe checks the status of each key.
 - bykit runs use a temp `LOCALAPPDATA`/`XDG_STATE_HOME` and `BYKIT_STATS=off` (`make_env` in `run.py`,
   shared by `compare.py` and `compare_rivals.py`; `arms_patch.py` and `ab.py` set it too), so benchmark
   calls never reach the real stats log.
@@ -45,9 +45,14 @@ python bench/compare.py [--scale small|large|both] [--runs N] [--browser PATH | 
 python bench/compare_rivals.py [--rtk PATH/rtk] [--agent-browser PATH/agent-browser] [--browser PATH] \
     [--scale small|large|both] [--runs N] [--label TEXT] [--out FILE.md] [--json FILE.json]
 python bench/ab.py OLD NEW [--scenario NAME]... [--runs 30] [--warmup 3] [--label TEXT] [--out FILE.md] [--json FILE.json]
+python bench/check_cli.py OLD NEW [--only find,symbol,diff,replace] [--runs 21] [--edits 7] --out FILE.json
 python bench/gaps.py OLD NEW [--part find|shot]... [--label TEXT] [--out FILE.md] [--json FILE.json]
 ```
 
+- `check_cli.py` alternates two release builds with ripgrep, Python or Git. It checks default
+  output across builds, measures unnumbered method bodies separately, and checks each file
+  under `src` after every replace. Its JSON has a paired comparison and a matrix supplement.
+  See [the methodology](../docs/benchmarks.md) for timing and coverage details.
 - `compare.py`: bykit against `rg`, `grep`, `git grep`, `cat`, `sed`, `jq`, `sqlite3`, `git diff`,
   PowerShell/netstat (Windows) or `lsof` (Linux, macOS), `python -` / `node -e` scripts and a Python
   Playwright script (`pip install playwright`; nothing is downloaded). Also: YAML and TOML edits
@@ -107,12 +112,12 @@ python bench/gaps.py OLD NEW [--part find|shot]... [--label TEXT] [--out FILE.md
   "not implemented", "unexpected argument", "unrecognized subcommand" or "YAML and TOML are
   read-only" counts as a missing feature. That check runs the bykit arm once, so every other arm
   in that table gets one extra warmup too.
-- Every row has a correctness column (share of required facts, or byte-identical files). Token and
-  time ratios compare with the first bykit arm whose answer is complete (marked `base`). Where tools
-  word the same total differently, each wording counts (`3 failed` or `FAIL (3)`). The `tsc` total
-  is not scored, because `tsc` prints none when its output is piped. Names and numbers must
-  match as whole words, and 100 % means nothing is missing. Screenshot, `serve` and
-  `port --kill` cells cover every run, warmups too; old PNGs are deleted before each run.
+- A passed check describes only what was tested. `contracts.py` separates comparable
+  results from reference rows, including page limits, log summaries, full files and PNG counts.
+  Ratios require a preselected Bykit command and a matching output check. Failures never
+  trigger a switch to a cheaper baseline. Exact checks include warmups and timed runs.
+- Git workloads separately test relative paths, per-file additions and removals, and a
+  single complete patch. The paths-only task has no Bykit arm. See [the method](../docs/benchmarks.md).
 - Arms take turns in every table, and no arm always goes first. `port --kill` and `serve` also
   have 1 warmup. The generated repo sets `core.autocrlf=false`, so every git, also one started by a
   wrapper, sees the same content.
@@ -326,6 +331,9 @@ and then `scripts`, each below a sentence that says what it compares; keep both 
 order. Every other chart is in its own `<details>` block (keep the blank lines, GitHub needs them). `cmd /c`
 keeps the file in UTF-8; `>` in Windows PowerShell 5.1 writes UTF-16. `--link` changes the image path
 in the Markdown (default: the name of the `--out` folder).
+
+The SVG generator uses explicit eligibility recorded by the harness. Historical
+reports without this field are unranked. Use the matrix for the original figures.
 
 **`charts.py`** (standard library only) writes `summary`, `scripts`, `tokens`, `time`, `rivals-tokens`,
 `rivals-time` and `versions` as `NAME-PLATFORM-light.svg` and `-dark.svg`: 14 files per platform.

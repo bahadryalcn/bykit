@@ -91,6 +91,13 @@
     });
   }
 
+  function byteChange(raw, printed) {
+    if (!raw) return "—";
+    if (raw === printed) return "No change";
+    const magnitude = 100 * Math.abs(raw - printed) / raw;
+    return magnitude.toFixed(2) + (printed < raw ? "% smaller" : "% larger");
+  }
+
   function renderKpis(report) {
     const t = report.totals || {};
     const run = t.runOutput || { count: 0, rawBytes: 0, outChars: 0, kinds: {} };
@@ -108,12 +115,18 @@
     document.getElementById("kpi-truncated-sub").textContent =
       fmtInt(t.outChars) + " output chars printed";
 
-    if (run.count > 0) {
-      document.getElementById("kpi-run").textContent =
-        fmtBytes(run.rawBytes) + " \u2192 " + fmtCompact(run.outChars) + " ch";
+    const measured = Object.values(report.agents || {}).filter(a => a.measured);
+    const sum = key => measured.reduce((acc, a) => acc + a[key], 0);
+    const raw = sum("rawBytes");
+    const printed = sum("outBytes");
+    if (measured.length) {
+      document.getElementById("kpi-run").textContent = byteChange(raw, printed);
       document.getElementById("kpi-run-sub").textContent =
-        fmtInt(run.count) +
-        " run/check calls (raw log bytes vs printed chars; different units)";
+        fmtBytes(raw) + " logged · " + fmtBytes(printed) + " printed · " +
+        fmtInt(sum("measured")) + " measured";
+    } else if (run.count) {
+      document.getElementById("kpi-run").textContent = fmtBytes(run.rawBytes);
+      document.getElementById("kpi-run-sub").textContent = "Raw logs only · printed byte counts unavailable";
     } else {
       document.getElementById("kpi-run").textContent = "0 measured";
       document.getElementById("kpi-run-sub").textContent =
@@ -239,6 +252,7 @@
       const values = [
         agent, fmtInt(data.measured),
         ...[data.rawBytes, data.outBytes, data.savedBytes].map(value => data.measured ? fmtInt(value) : "—"),
+        byteChange(data.rawBytes, data.outBytes),
         fmtInt(outcomes.rewrite || 0), fmtInt(outcomes.redirect || 0), passes.join(" · ") || "—",
       ];
       const row = body.insertRow();

@@ -18,6 +18,7 @@ import datetime as dt
 import json
 import os
 import platform
+import re
 import shutil
 import socket
 import sqlite3
@@ -340,14 +341,8 @@ def bench_cli(
 
     base_chars = len(base_out)
     base_tokens = count_tokens(base_out) if base_out else 0
-    token_saved_pct = (
-        round((1.0 - out_tokens / base_tokens) * 100.0, 1) if base_tokens > 0 else None
-    )
-    speedup = (
-        round(pct(base_times, 50) / pct(times, 50), 2)
-        if base_times and pct(times, 50) > 0
-        else None
-    )
+    # A whole file, raw log or differently scoped command is useful context.
+    # These fixtures have no shared output check with the CLI under test.
 
     return {
         "name": name,
@@ -364,9 +359,25 @@ def bench_cli(
         "baselineP50Ms": round(pct(base_times, 50), 2) if base_times else None,
         "baselineChars": base_chars if base_out else None,
         "baselineTokens": base_tokens if base_tokens else None,
-        "tokenSavedPct": token_saved_pct,
-        "speedup": speedup,
+        "equivalent": False,
+        "tokenSavedPct": None,
+        "speedup": None,
     }
+
+
+def batch_matches(text, parts):
+    sections = re.split(r"(?m)^=== \[(\d+)\] .*? ===\r?\n", text)
+    if sections[0].strip() or len(sections) != 2 * len(parts) + 1:
+        return False
+    for i, part in enumerate(parts):
+        # Strip transport-only navigation and summary footers for content
+        # checks. Token counts still include them in both responses.
+        body = re.sub(r"\n\d+ (?:declarations?|match(?:es)? in \d+ files?)$", "",
+                      sections[2 * i + 2].rstrip())
+        cli = re.sub(r"\nlines \d+-\d+ of \d+(?: · [^\n]*)?$", "", part.rstrip())
+        if not body or sections[2 * i + 1] != str(i + 1) or body != cli:
+            return False
+    return True
 
 
 def bench_mcp_suite(bykit: str, ws: Path, env: dict[str, str], runs: int) -> list[dict[str, object]]:
@@ -454,7 +465,7 @@ def bench_mcp_suite(bykit: str, ws: Path, env: dict[str, str], runs: int) -> lis
         p, 2, "tools/call", {"name": "bykit_read", "arguments": {"path": "src/big_engine.ts", "lines": "100:180"}}
     )
     warm_times: list[float] = []
-    warm_ok = not r_cold.get("result", {}).get("isError", True)
+    warm_ok = not r_cold.get("result", {}).get("isError", False)
     warm_text = ""
     for i in range(20):
         r, ms = rpc(
@@ -466,7 +477,9 @@ def bench_mcp_suite(bykit: str, ws: Path, env: dict[str, str], runs: int) -> lis
         warm_times.append(ms)
         if r.get("result", {}).get("isError"):
             warm_ok = False
-        warm_text = r["result"]["content"][0]["text"]
+        current = r["result"]["content"][0]["text"]
+        warm_ok &= not i or current == warm_text
+        warm_text = current
 
     # Baseline: 20 sequential CLI reads
     cli_single_times: list[float] = []
@@ -530,7 +543,9 @@ def bench_mcp_suite(bykit: str, ws: Path, env: dict[str, str], runs: int) -> lis
             batch_times.append(ms)
         if r.get("result", {}).get("isError"):
             batch_ok = False
-        batch_text = r["result"]["content"][0]["text"]
+        current = r["result"]["content"][0]["text"]
+        batch_ok &= not i or current == batch_text
+        batch_text = current
     assert p.stdin
     p.stdin.close()
     p.wait(timeout=10)
@@ -560,6 +575,7 @@ def bench_mcp_suite(bykit: str, ws: Path, env: dict[str, str], runs: int) -> lis
             batch_ok &= code == 0 and bool(out.strip())
             parts.append(out)
         seq_totals.append((time.perf_counter() - t0) * 1000.0)
+        batch_ok &= batch_matches(batch_text, parts)
         seq_out_combined = "\n".join(parts)
 
     results.append(
@@ -599,7 +615,9 @@ def bench_mcp_suite(bykit: str, ws: Path, env: dict[str, str], runs: int) -> lis
             b32_times.append(ms)
         if r.get("result", {}).get("isError"):
             b32_ok = False
-        b32_text = r["result"]["content"][0]["text"]
+        current = r["result"]["content"][0]["text"]
+        b32_ok &= not i or current == b32_text
+        b32_text = current
     assert p.stdin
     p.stdin.close()
     p.wait(timeout=10)
@@ -610,10 +628,10 @@ def bench_mcp_suite(bykit: str, ws: Path, env: dict[str, str], runs: int) -> lis
         parts = []
         for req in batch32:
             code, out, _, _ = run_cmd([bykit, "read", req["path"], "--lines", "1:15"], ws, env)
-            lines = out.splitlines()[:15]
-            b32_ok &= code == 0 and len(lines) == 15 and "\n".join(lines) in b32_text
+            b32_ok &= code == 0 and len(out.splitlines()) >= 15
             parts.append(out)
         cli32_totals.append((time.perf_counter() - t0) * 1000.0)
+        b32_ok &= batch_matches(b32_text, parts)
     cli32_text = "\n".join(parts)
 
     results.append(
@@ -637,6 +655,10 @@ def bench_mcp_suite(bykit: str, ws: Path, env: dict[str, str], runs: int) -> lis
         }
     )
 
+    for row in results:
+        row["equivalent"] = row["passed"] and bool(row["baselineLabel"])
+        if not row["equivalent"]:
+            row["speedup"] = row["tokenSavedPct"] = None
     return results
 
 
@@ -1595,7 +1617,7 @@ def main() -> int:
         deltas = []
         for item in benchmarks:
             prev = old_by_name.get(item["name"])
-            if not prev:
+            if not prev or not prev.get("passed") or not item["passed"]:
                 continue
             p_old = float(prev.get("p50Ms") or 0.0)
             p_new = float(item.get("p50Ms") or 0.0)
@@ -1639,7 +1661,7 @@ def main() -> int:
         status = "PASS" if b["passed"] else "FAIL"
         extra = []
         if b["tokenSavedPct"] is not None:
-            extra.append(f"tokens -{b['tokenSavedPct']}%")
+            extra.append(f"token change {-b['tokenSavedPct']:+}%")
         if b["speedup"] is not None:
             extra.append(f"{b['speedup']}x speed")
         print(f"  [{status}] {b['name']:54s} p50={b['p50Ms']:7.2f}ms  p95={b['p95Ms']:7.2f}ms  tok={b['outTokens']:5d}  {' | '.join(extra)}")

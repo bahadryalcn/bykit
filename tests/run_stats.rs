@@ -283,6 +283,39 @@ fn check_and_reports_keep_measured_and_legacy_totals_apart() {
 }
 
 #[test]
+fn byte_change_excludes_unpaired_records_and_handles_expansion() {
+    let s = Sandbox::new();
+    fs::create_dir_all(s.log_path().parent().unwrap()).unwrap();
+    let records = [
+        ("codex", 1000, Some(15)),
+        ("codex", 4000, None),
+        ("claude", 10, Some(11)),
+        ("unknown", 0, Some(25)),
+    ]
+    .map(|(agent, raw, out)| {
+        json!({
+            "ts": 1, "cmd": "run", "cwdHash": "abc", "exit": 0, "agent": agent,
+            "outChars": 7, "truncatedChars": 0, "ms": 1, "rawBytes": raw,
+            "outBytes": out, "summaryKind": "generic"
+        })
+        .to_string()
+    })
+    .join("\n");
+    fs::write(s.log_path(), records).unwrap();
+    let result = s.cmd().arg("stats").assert().success();
+    let text = std::str::from_utf8(&result.get_output().stdout).unwrap();
+    assert!(
+        text.contains("985 net bytes saved (98.50% fewer bytes)"),
+        "{text}"
+    );
+    assert!(
+        text.contains("-1 net bytes saved (10.00% more bytes)"),
+        "{text}"
+    );
+    assert_eq!(text.matches('%').count(), 2, "{text}");
+}
+
+#[test]
 fn non_string_summary_kind_keeps_legacy_totals() {
     let s = Sandbox::new();
     fs::create_dir_all(s.log_path().parent().unwrap()).unwrap();

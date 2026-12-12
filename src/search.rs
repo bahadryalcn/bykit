@@ -5,13 +5,14 @@ use crate::{
     paging::Body,
     Result,
 };
-use globset::{Glob, GlobSetBuilder};
+use globset::{Glob, GlobSet, GlobSetBuilder};
 use grep_regex::{ErrorKind, RegexMatcherBuilder};
 use grep_searcher::{BinaryDetection, Searcher, SearcherBuilder, Sink, SinkContext, SinkMatch};
 use ignore::{types::TypesBuilder, WalkBuilder, WalkState};
 use regex::RegexBuilder;
 use std::{
     borrow::Cow,
+    cell::OnceCell,
     collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque},
     ffi::OsStr,
     path::{Path, PathBuf},
@@ -168,30 +169,159 @@ pub fn walk_globs_and_skip(paths: &[PathBuf], globs: &[String]) -> Result<(Vec<P
     Ok((files, skipped.into_inner().unwrap()))
 }
 
-/// A walk worker batches accepted paths before inserting them into the shared set.
-struct WalkPaths<'a> {
-    shared: &'a Mutex<BTreeSet<PathBuf>>,
-    local: Vec<PathBuf>,
+/// A worker merges its results once, avoiding a shared lock per file.
+struct WalkResults<'a, T> {
+    shared: &'a Mutex<Vec<T>>,
+    local: Vec<T>,
 }
 
-impl WalkPaths<'_> {
-    fn push(&mut self, path: PathBuf) {
-        self.local.push(path);
-        if self.local.len() == 256 {
-            self.flush();
-        }
-    }
-
-    fn flush(&mut self) {
-        if !self.local.is_empty() {
-            self.shared.lock().unwrap().extend(self.local.drain(..));
-        }
-    }
-}
-
-impl Drop for WalkPaths<'_> {
+impl<T> Drop for WalkResults<'_, T> {
     fn drop(&mut self) {
-        self.flush();
+        if !self.local.is_empty() {
+            self.shared.lock().unwrap().append(&mut self.local);
+        }
+    }
+}
+
+/// Prepared roots and path filters shared by two-pass walks and single-pass scans.
+struct WalkPlan {
+    roots: Vec<(PathBuf, bool)>,
+    filters: GlobSet,
+    excluded: GlobSet,
+    includes: GlobSet,
+    globbed: bool,
+    selected: Option<ignore::types::Types>,
+    existing_paths: Vec<PathBuf>,
+}
+
+impl WalkPlan {
+    // An index entry usually takes tens of bytes. Use its size only as a scheduling
+    // hint at the repository root. Always walk the filesystem, including untracked
+    // files. Subdirectories, worktrees and non-Git roots keep the normal limit.
+    fn search_workers(&self, scan_contents: bool) -> usize {
+        let limit = if scan_contents { 12 } else { 8 };
+        let [(root, true)] = self.roots.as_slice() else {
+            return limit;
+        };
+        if !cfg!(target_os = "linux") && !(cfg!(windows) && scan_contents) {
+            return limit;
+        }
+        let Ok(index) = root.join(".git/index").symlink_metadata() else {
+            return limit;
+        };
+        if !index.is_file() {
+            return limit;
+        }
+        // For short Linux walks worker startup and the walker's idle sleeps can
+        // cost more than the scan. Large Windows searches benefit from more I/O
+        // in flight. collect_walk still caps this at available parallelism.
+        match index.len() {
+            1_024..=32_768 if cfg!(target_os = "linux") => 1,
+            262_144.. if cfg!(windows) => 24,
+            _ => limit,
+        }
+    }
+
+    fn new(paths: &[PathBuf], globs: &[String], types: &[String]) -> Result<Self> {
+        // Globs and the names they are matched against are composed (NFC), so a typed glob also
+        // finds a name that is stored decomposed.
+        let glob =
+            |pattern: &str| Glob::new(&names::composed(pattern)).map_err(|e| input(e.to_string()));
+        let mut filters = GlobSetBuilder::new();
+        let mut excluded = GlobSetBuilder::new();
+        for pattern in globs {
+            if let Some(pattern) = pattern.strip_prefix('!') {
+                excluded.add(glob(pattern)?);
+            } else {
+                filters.add(glob(pattern)?);
+            }
+        }
+        let filters = filters.build().map_err(|e| input(e.to_string()))?;
+        let excluded = excluded.build().map_err(|e| input(e.to_string()))?;
+        let mut includes = GlobSetBuilder::new();
+        let mut roots = Vec::new();
+        let mut existing_paths = Vec::new();
+        for path in paths {
+            if let Ok(metadata) = path.metadata() {
+                roots.push((path.clone(), metadata.is_dir()));
+                existing_paths.push(path.clone());
+            } else if !is_missing(path) {
+                includes.add(glob(&path.to_string_lossy().replace('\\', "/"))?);
+            } else {
+                let place = crate::files::looked_in(path);
+                let name = display(path);
+                return Err(input(format!("{name}: path does not exist{place}")));
+            }
+        }
+        let includes = includes.build().map_err(|e| input(e.to_string()))?;
+        let globbed = !(filters.is_empty() && excluded.is_empty() && includes.is_empty());
+        if roots.is_empty() || !includes.is_empty() {
+            roots.push((PathBuf::from("."), true));
+        }
+        // Building default file types parses hundreds of globs; skip it when no `--type` was asked.
+        let selected = if types.is_empty() {
+            None
+        } else {
+            let mut type_builder = TypesBuilder::new();
+            type_builder.add_defaults();
+            for name in types {
+                type_builder.select(name);
+            }
+            Some(type_builder.build().map_err(|e| input(e.to_string()))?)
+        };
+        Ok(Self {
+            roots,
+            filters,
+            excluded,
+            includes,
+            globbed,
+            selected,
+            existing_paths,
+        })
+    }
+
+    fn builder(&self, root: &Path) -> WalkBuilder {
+        let mut builder = WalkBuilder::new(root);
+        // Dot directories such as .agents, .github and .claude hold real project files;
+        // only the Git directory itself is skipped. .gitignore still applies.
+        builder
+            .require_git(false)
+            .hidden(false)
+            .filter_entry(|entry| entry.file_name() != ".git");
+        if let Some(selected) = &self.selected {
+            builder.types(selected.clone());
+        }
+        builder
+    }
+
+    fn accepts(&self, path: &Path, relative: &Path) -> bool {
+        if !self.globbed {
+            return true;
+        }
+        let name = names::composed_path(relative);
+        if !self.excluded.is_empty()
+            && (self.excluded.is_match(&name)
+                || name
+                    .file_name()
+                    .is_some_and(|n| self.excluded.is_match(Path::new(n))))
+        {
+            return false;
+        }
+        if !self.filters.is_empty()
+            && !self.filters.is_match(&name)
+            && !name
+                .file_name()
+                .is_some_and(|n| self.filters.is_match(Path::new(n)))
+        {
+            return false;
+        }
+        if !self.includes.is_empty()
+            && !self.includes.is_match(&name)
+            && !self.existing_paths.iter().any(|p| path.starts_with(p))
+        {
+            return false;
+        }
+        true
     }
 }
 
@@ -205,111 +335,87 @@ fn walk_or_skip(
     skipped: Option<&Mutex<Skipped>>,
     below: Option<&Mutex<Skipped>>,
 ) -> Result<Vec<PathBuf>> {
-    // Globs and the names they are matched against are composed (NFC), so a typed glob also
-    // finds a name that is stored decomposed.
-    let glob =
-        |pattern: &str| Glob::new(&names::composed(pattern)).map_err(|e| input(e.to_string()));
-    let mut filters = GlobSetBuilder::new();
-    let mut excluded = GlobSetBuilder::new();
-    for pattern in globs {
-        if let Some(pattern) = pattern.strip_prefix('!') {
-            excluded.add(glob(pattern)?);
-        } else {
-            filters.add(glob(pattern)?);
-        }
-    }
-    let filters = filters.build().map_err(|e| input(e.to_string()))?;
-    let excluded = excluded.build().map_err(|e| input(e.to_string()))?;
-    let mut includes = GlobSetBuilder::new();
-    let mut roots = Vec::new();
-    for path in paths {
-        if let Ok(metadata) = path.metadata() {
-            roots.push((path.clone(), metadata.is_dir()));
-        } else if !is_missing(path) {
-            includes.add(glob(&path.to_string_lossy().replace('\\', "/"))?);
-        } else {
-            let place = crate::files::looked_in(path);
-            let name = display(path);
-            return Err(input(format!("{name}: path does not exist{place}")));
-        }
-    }
-    let includes = includes.build().map_err(|e| input(e.to_string()))?;
-    let globbed = !(filters.is_empty() && excluded.is_empty() && includes.is_empty());
-    if roots.is_empty() || !includes.is_empty() {
-        roots.push((PathBuf::from("."), true));
-    }
-    let mut type_builder = TypesBuilder::new();
-    type_builder.add_defaults();
-    for name in types {
-        type_builder.select(name);
-    }
-    let selected = type_builder.build().map_err(|e| input(e.to_string()))?;
-    let found = Mutex::new(BTreeSet::new());
+    let plan = WalkPlan::new(paths, globs, types)?;
+    walk_plan(&plan, skipped, below, 8)
+}
+
+fn walk_plan(
+    plan: &WalkPlan,
+    skipped: Option<&Mutex<Skipped>>,
+    below: Option<&Mutex<Skipped>>,
+    workers: usize,
+) -> Result<Vec<PathBuf>> {
+    let mut paths = collect_walk(plan, skipped, below, workers, || {
+        |path: &Path| Ok(Some(path.to_owned()))
+    })?;
+    paths.sort_unstable();
+    paths.dedup();
+    Ok(paths)
+}
+
+/// Both modes apply the same path filters, ignore rules and error policy. The worker
+/// either collects paths for an ordered scan or searches files as they are found.
+fn collect_walk<T: Send, F: FnMut(&Path) -> Result<Option<T>> + Send>(
+    plan: &WalkPlan,
+    skipped: Option<&Mutex<Skipped>>,
+    below: Option<&Mutex<Skipped>>,
+    limit: usize,
+    worker: impl Fn() -> F,
+) -> Result<Vec<T>> {
+    let found = Mutex::new(Vec::new());
     let error = Mutex::new(None);
-    for (root, directory) in roots {
-        let mut builder = WalkBuilder::new(root);
-        // Dot directories such as .agents, .github and .claude hold real project files;
-        // only the Git directory itself is skipped. .gitignore still applies.
-        builder
-            .types(selected.clone())
-            .require_git(false)
-            .hidden(false)
-            .filter_entry(|entry| entry.file_name() != ".git");
-        builder
-            .threads(if directory { 8 } else { 1 })
+    let threads = std::thread::available_parallelism()
+        .map_or(4, |n| n.get())
+        .min(limit);
+    let visit = |entry: std::result::Result<ignore::DirEntry, ignore::Error>, process: &mut F| {
+        let entry = match entry {
+            Ok(entry) => entry,
+            Err(e) if skipped.is_some_and(|s| s.lock().unwrap().add(&e)) => return Ok(None),
+            Err(e) => return Err(failed(e.to_string())),
+        };
+        if let (Some(below), Some(e)) = (below, entry.error()) {
+            below.lock().unwrap().add_rules(entry.path(), e);
+        }
+        if !entry.file_type().is_some_and(|t| t.is_file()) {
+            return Ok(None);
+        }
+        let path = entry.path();
+        let relative = path.strip_prefix(".").unwrap_or(path);
+        if plan.accepts(path, relative) {
+            process(relative)
+        } else {
+            Ok(None)
+        }
+    };
+    for (root, directory) in &plan.roots {
+        if !directory || limit == 1 {
+            let mut process = worker();
+            for entry in plan.builder(root).build() {
+                if let Some(item) = visit(entry, &mut process)? {
+                    found.lock().unwrap().push(item);
+                }
+            }
+            continue;
+        }
+        plan.builder(root)
+            .threads(threads)
             .build_parallel()
             .run(|| {
-                let mut found = WalkPaths {
+                let mut process = worker();
+                let mut results = WalkResults {
                     shared: &found,
                     local: Vec::new(),
                 };
-                let (error, excluded, filters, includes) = (&error, &excluded, &filters, &includes);
+                let (visit, error) = (&visit, &error);
                 Box::new(move |entry| {
-                    let entry = match entry {
-                        Ok(entry) => entry,
+                    match visit(entry, &mut process) {
+                        Ok(Some(item)) => results.local.push(item),
+                        Ok(None) => {}
                         Err(e) => {
-                            if skipped.is_some_and(|skipped| skipped.lock().unwrap().add(&e)) {
-                                return WalkState::Continue;
-                            }
-                            *error.lock().unwrap() = Some(failed(e.to_string()));
+                            *error.lock().unwrap() = Some(e);
                             return WalkState::Quit;
                         }
-                    };
-                    if let (Some(below), Some(e)) = (below, entry.error()) {
-                        below.lock().unwrap().add_rules(entry.path(), e);
                     }
-                    if !entry.file_type().is_some_and(|t| t.is_file()) {
-                        return WalkState::Continue;
-                    }
-                    let path = entry.path();
-                    let relative = path.strip_prefix(".").unwrap_or(path);
-                    let name = if globbed {
-                        names::composed_path(relative)
-                    } else {
-                        relative.into()
-                    };
-                    if excluded.is_match(&name)
-                        || name
-                            .file_name()
-                            .is_some_and(|n| excluded.is_match(Path::new(n)))
-                    {
-                        return WalkState::Continue;
-                    }
-                    if !filters.is_empty()
-                        && !filters.is_match(&name)
-                        && !name
-                            .file_name()
-                            .is_some_and(|n| filters.is_match(Path::new(n)))
-                    {
-                        return WalkState::Continue;
-                    }
-                    if !includes.is_empty()
-                        && !includes.is_match(&name)
-                        && !paths.iter().any(|p| p.exists() && path.starts_with(p))
-                    {
-                        return WalkState::Continue;
-                    }
-                    found.push(relative.to_path_buf());
                     WalkState::Continue
                 })
             });
@@ -317,7 +423,7 @@ fn walk_or_skip(
     if let Some(error) = error.into_inner().unwrap() {
         return Err(error);
     }
-    Ok(found.into_inner().unwrap().into_iter().collect())
+    Ok(found.into_inner().unwrap())
 }
 
 struct Hit<T> {
@@ -500,6 +606,21 @@ pub(crate) fn index_of(
 ) -> Box<dyn Fn(usize) -> String> {
     let root = tree(counted);
     Box::new(move |room| index(&root, &head, files, lines, room))
+}
+
+/// Like `index_of`, but builds the directory tree only if paging actually asks for an index
+/// (`--all` and single-page results never call the closure).
+fn lazy_index_of(
+    counted: Vec<(String, usize)>,
+    head: String,
+    files: bool,
+    lines: bool,
+) -> Box<dyn Fn(usize) -> String> {
+    let root = OnceCell::new();
+    Box::new(move |room| {
+        let root = root.get_or_init(|| tree(&counted));
+        index(root, &head, files, lines, room)
+    })
 }
 
 /// The index in at most `room` characters: `head`, where the matches are, and a blank line.
@@ -1110,17 +1231,18 @@ fn without_break(line: &[u8]) -> (&[u8], &[u8]) {
 
 impl Lines<'_> {
     fn is_match(&self, line: &[u8]) -> bool {
+        let exact = self.exact;
         let (text, with_cr) = without_break(line);
-        self.exact.is_match(text) || (self.names_cr && self.exact.is_match(with_cr))
+        exact.is_match(text) || (self.names_cr && exact.is_match(with_cr))
     }
 
     /// Where the first match starts and ends in the text shown for `line`.
     fn locate(&self, line: &[u8]) -> (usize, usize) {
+        let exact = self.exact;
         let (text, with_cr) = without_break(line);
-        let found = self
-            .exact
+        let found = exact
             .find(text)
-            .or_else(|| self.exact.find(with_cr))
+            .or_else(|| exact.find(with_cr))
             .map_or(0..0, |found| found.range());
         // Invalid UTF-8 is shown as `�`, which moves everything after it.
         let shown = |end: usize| String::from_utf8_lossy(&line[..end]).len();
@@ -1195,7 +1317,7 @@ impl Sink for Lines<'_> {
             }
         }
         // Only a long line has a window to place.
-        let at = if line.len() > self.query.chars {
+        let at = if text.trim_end_matches(['\r', '\n']).len() > self.query.chars {
             self.locate(line)
         } else {
             (0, 0)
@@ -1271,17 +1393,65 @@ struct SearchResults<T> {
     clipped: bool,
 }
 
+struct SearchConfig<'a> {
+    query: &'a Query<'a>,
+    exact: &'a regex::bytes::Regex,
+    decide: bool,
+    names_cr: bool,
+    clipped: &'a AtomicBool,
+}
+
+fn build_searcher(query: &Query) -> Searcher {
+    SearcherBuilder::new()
+        .line_number(!query.files && !query.count)
+        .before_context(query.before)
+        .after_context(query.after)
+        .binary_detection(BinaryDetection::quit(0))
+        .build()
+}
+
+fn search_one_file<T>(
+    searcher: &mut Searcher,
+    matcher: &grep_regex::RegexMatcher,
+    config: &SearchConfig<'_>,
+    skipped: &Mutex<Skipped>,
+    path: &Path,
+    hit_path: &(impl Fn(&Path) -> T + Sync),
+) -> Result<Option<Hit<T>>> {
+    let mut lines = Lines {
+        query: config.query,
+        exact: config.exact,
+        decide: config.decide,
+        names_cr: config.names_cr,
+        clipped: config.clipped,
+        matches: 0,
+        shown: Vec::new(),
+        last_shown: 0,
+        last_match: 0,
+        before: VecDeque::new(),
+    };
+    if let Err(e) = searcher.search_path(matcher, path, &mut lines) {
+        if config.query.strict {
+            return Err(failed(format!("{}: {e}", display(path))));
+        }
+        skipped.lock().unwrap().add_path(path, e);
+        return Ok(None);
+    }
+    Ok((lines.matches > 0).then(|| Hit {
+        path: hit_path(path),
+        matches: lines.matches,
+        lines: lines.shown,
+    }))
+}
+
 fn scan<T: Send>(
     query: &Query,
-    include: impl Fn(&Path) -> bool,
+    include: impl Fn(&Path) -> bool + Sync,
     hit_path: impl Fn(&Path) -> T + Sync,
 ) -> Result<SearchResults<T>> {
     let &Query {
         ignore_case,
         files,
-        count,
-        before,
-        after,
         strict,
         deadline,
         ..
@@ -1295,12 +1465,6 @@ fn scan<T: Send>(
     builder.case_insensitive(ignore_case);
     let mut matcher = builder
         .build(&pattern)
-        .map_err(|e| regex_error(&pattern, e))?;
-    // The same pattern for a single line: it places the visible window of a long line on its
-    // match, and decides about line ends (below).
-    let exact = regex::bytes::RegexBuilder::new(&pattern)
-        .case_insensitive(ignore_case)
-        .build()
         .map_err(|e| regex_error(&pattern, e))?;
     let flags = if ignore_case { "(?i)" } else { "" };
     if !strict && needs_line_break(&format!("{flags}{pattern}")) {
@@ -1316,6 +1480,10 @@ fn scan<T: Send>(
     // An escaped `$` is no anchor, and must not cost the faster search.
     let anchors = pattern.replace(r"\\", "").replace(r"\$", "");
     let decide = !query.literal && (anchors.contains('$') || anchors.contains(r"\z"));
+    let exact = regex::bytes::RegexBuilder::new(&pattern)
+        .case_insensitive(ignore_case)
+        .build()
+        .map_err(|e| regex_error(&pattern, e))?;
     if decide {
         matcher = RegexMatcherBuilder::new()
             .build("")
@@ -1338,12 +1506,59 @@ fn scan<T: Send>(
     if strict || roots.is_empty() {
         roots.append(&mut missing);
     }
-    let mut paths = walk_or_skip(
-        &roots,
-        query.globs,
-        query.types,
+    let plan = WalkPlan::new(&roots, query.globs, query.types)?;
+    let clipped = AtomicBool::new(false);
+    let config = SearchConfig {
+        query,
+        exact: &exact,
+        decide,
+        names_cr,
+        clipped: &clipped,
+    };
+    // Without a deadline, strict error ordering, or overlapping roots, search files directly
+    // during the walk so small and large repos alike avoid a second thread pool and sorting
+    // non-matching paths.
+    if deadline.is_none()
+        && !strict
+        && !(files && query.pattern.is_empty())
+        && plan.roots.len() == 1
+    {
+        let workers = plan.search_workers(true);
+        let mut hits = collect_walk(&plan, Some(&skipped), Some(&skipped), workers, || {
+            let mut engine = None;
+            let (matcher, include, config, skipped, hit_path) =
+                (&matcher, &include, &config, &skipped, &hit_path);
+            move |path: &Path| {
+                if !include(path) {
+                    return Ok(None);
+                }
+                let (matcher, searcher) =
+                    engine.get_or_insert_with(|| (matcher.clone(), build_searcher(query)));
+                Ok(
+                    search_one_file(searcher, matcher, config, skipped, path, hit_path)?
+                        .map(|hit| (path.to_owned(), hit)),
+                )
+            }
+        })?;
+        hits.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+        return Ok(SearchResults {
+            hits: hits.into_iter().map(|(_, hit)| hit).collect(),
+            missing,
+            skipped: skipped.into_inner().unwrap(),
+            timed_out: false,
+            clipped: clipped.into_inner(),
+        });
+    }
+    let workers = if strict {
+        8
+    } else {
+        plan.search_workers(false)
+    };
+    let mut paths = walk_plan(
+        &plan,
         (!strict).then_some(&skipped),
         Some(&skipped),
+        workers,
     )?;
     paths.retain(|path| include(path));
     // Pure file listing (`bykit find --files [DIR]` with omitted pattern): skip opening files.
@@ -1364,7 +1579,6 @@ fn scan<T: Send>(
             clipped: false,
         });
     }
-    let clipped = AtomicBool::new(false);
     let started = Instant::now();
     // Workers claim chunks of 8 files in path order, so results are a deterministic prefix.
     // The deadline is checked only when a new batch of 64 files would start; a started batch
@@ -1372,20 +1586,18 @@ fn scan<T: Send>(
     let chunks: Vec<&[PathBuf]> = paths.chunks(CHUNK).collect();
     let claims = Claims::default();
     let failure = AtomicBool::new(false);
-    let threads = std::thread::available_parallelism()
+    let max_threads = std::thread::available_parallelism()
         .map_or(4, |n| n.get())
-        .clamp(1, 16)
+        .clamp(1, 16);
+    let threads = paths
+        .len()
+        .div_ceil(48)
+        .clamp(1, max_threads)
         .min(chunks.len().max(1));
     let work = || {
         // Each worker gets its own regex search cache.
         let matcher = matcher.clone();
-        let exact = exact.clone();
-        let mut searcher = SearcherBuilder::new()
-            .line_number(!files && !count)
-            .before_context(before)
-            .after_context(after)
-            .binary_detection(BinaryDetection::quit(0))
-            .build();
+        let mut searcher = build_searcher(query);
         let mut done: Vec<(usize, Result<Vec<Hit<T>>>)> = Vec::new();
         loop {
             if failure.load(Ordering::Relaxed) {
@@ -1399,31 +1611,8 @@ fn scan<T: Send>(
             let chunk = chunks[index];
             let result = chunk
                 .iter()
-                .map(|path| -> Result<Option<Hit<T>>> {
-                    let mut lines = Lines {
-                        query,
-                        exact: &exact,
-                        decide,
-                        names_cr,
-                        clipped: &clipped,
-                        matches: 0,
-                        shown: Vec::new(),
-                        last_shown: 0,
-                        last_match: 0,
-                        before: VecDeque::new(),
-                    };
-                    if let Err(e) = searcher.search_path(&matcher, path, &mut lines) {
-                        if strict {
-                            return Err(failed(format!("{}: {e}", display(path))));
-                        }
-                        skipped.lock().unwrap().add_path(path, e);
-                        return Ok(None);
-                    }
-                    Ok((lines.matches > 0).then(|| Hit {
-                        path: hit_path(path),
-                        matches: lines.matches,
-                        lines: lines.shown,
-                    }))
+                .map(|path| {
+                    search_one_file(&mut searcher, &matcher, &config, &skipped, path, &hit_path)
                 })
                 .collect::<Result<Vec<_>>>()
                 .map(|hits| hits.into_iter().flatten().collect());
@@ -1437,11 +1626,12 @@ fn scan<T: Send>(
         work()
     } else {
         std::thread::scope(|scope| {
-            let handles: Vec<_> = (0..threads).map(|_| scope.spawn(work)).collect();
-            handles
-                .into_iter()
-                .flat_map(|h| h.join().unwrap())
-                .collect()
+            let handles: Vec<_> = (1..threads).map(|_| scope.spawn(work)).collect();
+            let mut results = work();
+            for handle in handles {
+                results.extend(handle.join().unwrap());
+            }
+            results
         })
     };
     results.sort_by_key(|r| r.0);
@@ -1462,7 +1652,7 @@ pub(crate) fn declaration_candidates(
     name: &str,
     paths: &[PathBuf],
     deadline: Option<Duration>,
-    include: impl Fn(&Path) -> bool,
+    include: impl Fn(&Path) -> bool + Sync,
 ) -> Result<(Vec<PathBuf>, Skipped, Vec<String>)> {
     let query = Query {
         pattern: name,
@@ -1536,16 +1726,23 @@ fn search_view(query: &Query, enclosing: bool) -> Result<Body> {
         deadline,
         ..
     } = query;
-    // Same text as files::display, with the working directory resolved once instead of per file.
-    let cwd = std::env::current_dir()
-        .and_then(std::fs::canonicalize)
-        .unwrap_or_default();
+    // Same text as files::display, skipping cwd canonicalization when all inputs are relative.
+    let cwd = query.paths.iter().any(|path| path.is_absolute()).then(|| {
+        std::env::current_dir()
+            .and_then(std::fs::canonicalize)
+            .unwrap_or_default()
+    });
     let name_of = |path: &Path| {
-        path.strip_prefix(&cwd)
-            .unwrap_or(path)
-            .display()
-            .to_string()
-            .replace(std::path::MAIN_SEPARATOR, "/")
+        let shown = cwd
+            .as_deref()
+            .and_then(|cwd| path.strip_prefix(cwd).ok())
+            .unwrap_or(path);
+        let name = shown.to_string_lossy();
+        if std::path::MAIN_SEPARATOR == '/' {
+            name.into_owned()
+        } else {
+            name.replace(std::path::MAIN_SEPARATOR, "/")
+        }
     };
     let SearchResults {
         mut hits,
@@ -1589,20 +1786,23 @@ fn search_view(query: &Query, enclosing: bool) -> Result<Body> {
     } else {
         hits.iter().map(|hit| hit.matches).sum()
     };
-    let counted: Vec<_> = hits
-        .iter()
-        .map(|hit| (hit.path.0.clone(), hit.matches))
-        .collect();
-    let mut text = Vec::new();
+    // --all never consults the page index or repeats headings at page boundaries.
+    let paged = deadline.is_some();
+    let mut counted = Vec::new();
+    let mut text =
+        Vec::with_capacity(hits.len() + hits.iter().map(|hit| hit.lines.len()).sum::<usize>());
     let mut heads = BTreeSet::new();
     let mut units = Vec::new();
     for hit in hits {
         let (name, path) = hit.path;
+        if paged && !strict {
+            counted.push((name.clone(), hit.matches));
+        }
         if count {
             text.push(format!("{name}: {}", hit.matches));
             continue;
         }
-        if !files {
+        if paged && !files {
             heads.insert(name.clone());
         }
         if let Some(path) = path {
@@ -1669,16 +1869,24 @@ fn search_view(query: &Query, enclosing: bool) -> Result<Body> {
     }
     units.iter_mut().for_each(|at| *at += prefix);
     let text = text.join("\n");
-    let head = format!(
-        "{summary}, {} with --all",
-        crate::paging::approx_chars(text.chars().count())
-    );
+    let index = (!counted.is_empty()).then(|| {
+        let chars = if text.is_ascii() {
+            text.len()
+        } else {
+            text.chars().count()
+        };
+        let head = format!(
+            "{summary}, {} with --all",
+            crate::paging::approx_chars(chars)
+        );
+        lazy_index_of(counted, head, files, !files && !count)
+    });
     Ok(Body {
         text,
         summary: Some(summary),
         total: Some(total),
         partial: (!partial.is_empty()).then(|| partial.join(" · ")),
-        index: (matched_files > 0).then(|| index_of(&counted, head, files, !files && !count)),
+        index,
         heads,
         units,
         ..Default::default()

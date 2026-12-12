@@ -69,10 +69,11 @@ def t_search(ws, info, bk, rtk, env, rep, runs, warm):
             note="searches what bykit and rg search"),
         Arm("rg -n (no wrapper)", T(f"rg -n {pat} ."), [dict(cmd=[C.RG, "-n", pat, "."], cwd=ws)], skip=C.need("rg")),
     ]
-    measure(arms, env, runs, warm)
     exp = info["exp_hits"]
+    C.verify(arms, lambda out: C.exact_hits(out, exp))
+    measure(arms, env, runs, warm)
     return rep.table(f"Search: every `{pat}` ({len(exp)} hits in {len({p for p, _ in exp})} files)", arms,
-                     lambda a: C.percent(len(C.hits_any(a.out) & exp), len(exp)))
+                     validation="hits")
 
 
 def t_outline(ws, info, bk, rtk, env, rep, runs, warm, sc):
@@ -99,31 +100,16 @@ def t_json(ws, info, bk, rtk, env, rep, runs, warm):
             note="RTK has no key query: it prints the whole file compacted"),
         Arm("rtk json --keys-only", T("rtk json package.json --keys-only"), [dict(cmd=[rtk, "json", "package.json", "--keys-only"], cwd=ws)]),
     ]
+    C.verify(arms, lambda out: C.contracts.exact_scripts(out, info["pkg"]["scripts"]))
     measure(arms, env, runs, warm)
-    return rep.table("Read `scripts` from package.json", arms, C.share(list(info["pkg"]["scripts"].values())))
+    return rep.table("Read `scripts` from package.json", arms, validation="scripts")
 
 
 def t_diff(ws, info, bk, rtk, env, rep, runs, warm, sc):
-    orig = C.change_files(ws, sc)
-    files = list(orig)
-    rels = [p.relative_to(ws).as_posix() for p in files]
-    arms = [
-        Arm("bykit diff", T("bykit diff"), [dict(cmd=[bk, "diff"], cwd=ws)]),
-        Arm("rtk git diff", T("rtk git diff"), [dict(cmd=[rtk, "git", "diff"], cwd=ws)]),
-        Arm("rtk git status", T("rtk git status"), [dict(cmd=[rtk, "git", "status"], cwd=ws)],
-            note="names the files but gives no line counts"),
-        Arm("git diff --stat (no wrapper)", T("git diff --stat"), [dict(cmd=["git", "diff", "--stat"], cwd=ws)]),
-    ]
-    measure(arms, env, runs, warm)
-    rows = rep.table(f"What changed? ({len(files)} modified files)", arms,
-                     lambda a: f"{C.percent(sum(r.split('/')[-1] in a.out for r in rels), len(rels))} files named")
-    for p, b in orig.items():
-        p.write_bytes(b)
-    return rows
+    return C.task_diff(ws, info, bk, env, rep, runs, warm, sc, rtk or "rtk", measure)
 
 
-def t_run_generic(ws, info, bk, rtk, env, rep, runs, warm, sc):
-    n = sc["lines"]
+def generic_fixture(ws, n):
     fails = [n // 4, n // 2, (3 * n) // 4]
     msgs = {fails[0]: f"  AssertionError: expected {fails[0]} to equal {fails[0] + 1}",
             fails[1]: "  TypeError: Cannot read properties of undefined (reading 'id')",
@@ -133,6 +119,13 @@ def t_run_generic(ws, info, bk, rtk, env, rep, runs, warm, sc):
         "        print(f'FAIL tests/unit/case_{i}.test.ts > handles input {i}')", "        print(M[i])",
         "    else:", "        print(f'  ok  tests/unit/case_{i}.test.ts > handles input {i} (3 ms)')",
         f"print('Tests  3 failed | {n - 3} passed ({n})')", "sys.exit(1)", ""]), encoding="utf-8")
+    return msgs
+
+
+def t_run_generic(ws, info, bk, rtk, env, rep, runs, warm, sc):
+    n = sc["lines"]
+    msgs = generic_fixture(ws, n)
+    fails = list(msgs)
     arms = [
         Arm("bykit run --", T("bykit run -- python fake_test.py"), [dict(cmd=[bk, "run", "--", PY, "fake_test.py"], cwd=ws)]),
         Arm("rtk test", T("rtk test python fake_test.py"), [dict(cmd=[rtk, "test", PY, "fake_test.py"], cwd=ws)]),

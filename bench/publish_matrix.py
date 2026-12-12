@@ -7,6 +7,7 @@ from pathlib import Path
 import re
 
 import benchenv as E
+from contracts import audit
 
 # Older non-Windows reports omit processes that detached from the measured process tree.
 DAEMON_ARMS = re.compile(r"^(?:agent-browser|playwright-cli)(?![\w-])|--session(?![\w-])")
@@ -24,6 +25,7 @@ TOOLS = {
     "fd": ("fd + sd", "fd + sd"),
     "ast-grep": ("ast-grep", "ast-grep"),
     "rg": ("ripgrep", "rg"),
+    "bgrep": ("bgrep", "bgrep"),
     "rg-sed": ("ripgrep + sed", None),
     "git": ("Git", "git"),
     "python": ("Python", "python"),
@@ -73,7 +75,7 @@ def row_scope(result):
     fraction = re.match(r"(?:freed )?(\d+)/(\d+)\b", label)
     if percent:
         coverage = float(percent[1])
-    elif fraction:
+    elif fraction and int(fraction[2]) > 0 and int(fraction[1]) <= int(fraction[2]):
         coverage = 100 * int(fraction[1]) / int(fraction[2])
     elif label in ("all files identical", "PID found", "200 OK"):
         coverage = 100
@@ -96,6 +98,7 @@ def record(suite, workload, scale, result, note=None):
         "p90Ms": milliseconds(result.get("p90")), "cpuMs": milliseconds(result.get("cpu")),
         "peakMb": round(result["peak_mb"], 1) if result.get("peak_mb") is not None else None, "coverage": coverage,
         "coverageLabel": label, "status": status, "note": note,
+        **{k: result[k] for k in ("validation", "samples") if result.get(k) is not None},
     }
 
 
@@ -191,20 +194,21 @@ def markdown(dataset):
     yield ""
     yield "[Method and command coverage](benchmarks.md) · [Website data (JSON)](../site/assets/benchmark-data.json)"
     yield ""
-    yield "Times are milliseconds. CPU ms is the user + kernel time of the whole process tree a call started; Peak MB is the largest peak memory of one of its processes (private commit on Windows, resident set on Linux and macOS). Token counts include the command and its output. Blank measurements mean the harness did not report that value. Compare arms within the same platform, workload, scale and suite."
+    yield "Compare only **Matched** rows with the same platform, suite, scale, workload and output. A 100% score can mean all selected facts appeared in a much larger response. These reference rows stay unranked. Tokens include command and output. CPU covers the process tree. Peak MB covers the largest process. A dash means no measurement."
     for (platform, suite, scale), group in groups.items():
         yield ""
         prefix = f"{PLATFORM_LABELS[platform]} · " if platform else ""
         yield f"## {prefix}{suite} · {scale.title()} fixtures"
         yield ""
-        yield "| Workload | Tool / variant | Command tokens | Output tokens | Total tokens | Median ms | P90 ms | CPU ms | Peak MB | Result |"
-        yield "| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |"
+        yield "| Workload | Tool / variant | Command tokens | Output tokens | Total tokens | Median ms | P90 ms | CPU ms | Peak MB | Result | Output | Comparison |"
+        yield "| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- | --- | --- |"
         for row in group:
             label = row["coverageLabel"] or row["status"].title()
             if row["status"] == "partial":
                 label = "Partial: " + label
             values = [row["workload"], row["variant"], row["writtenTokens"], row["outputTokens"],
-                      row["tokens"], row["medianMs"], row["p90Ms"], row.get("cpuMs"), row.get("peakMb"), label]
+                      row["tokens"], row["medianMs"], row["p90Ms"], row.get("cpuMs"), row.get("peakMb"), label,
+                      row.get("outputScope"), "Matched" if row.get("eligible") else "Reference"]
             yield "| " + " | ".join(map(cell, values)) + " |"
 
 
@@ -258,6 +262,9 @@ def main():
     for suite, json_file, md_file in options.report:
         platform, suite = split_platform(suite)
         measured, environment = from_report(suite, Path(json_file), Path(md_file))
+        for row in measured:
+            if environment.get(row["tool"]):
+                row["toolVersion"] = environment[row["tool"]]
         sampled = "process accounting" in environment
         rows.extend(tidy(row, platform, sampled) for row in measured)
         note_versions(platform, environment)
@@ -266,6 +273,10 @@ def main():
         supplemental = json.loads(Path(path).read_text(encoding="utf-8-sig"))
         note_versions(platform, supplemental["versions"])
         sampled = "process accounting" in supplemental
+        for row in supplemental["rows"]:
+            version = supplemental["versions"].get(TOOLS[row["tool"]][1])
+            if version:
+                row["toolVersion"] = version
         rows.extend(tidy(row, platform, sampled) for row in supplemental["rows"])
     peaks, replaced = {}, set()
     for suite, json_file, md_file in options.peak_from:
@@ -283,6 +294,7 @@ def main():
     for row in rows:
         if (row.get("platform"), row["suite"]) in replaced:
             row["peakMb"] = peaks.get((row.get("platform"), row["suite"], row["workload"], row["scale"], row["variant"]))
+    audit(rows)
     used = {row["tool"] for row in rows}
     first = next(iter(versions.values()), {})  # the first platform listed: its versions are the default
     tools = []

@@ -5,4 +5,5 @@ files and needs no Node runtime.
 
 PanelUI uses Preact compatibility mode. Component styles live in
 `../styles.css` and `../benchmarks.css`. The home page loads the bundle
-for its KPI meters. The benchmark page loads it when the overview opens.
+for its KPI meters. The benchmark page uses BarChart for matched tasks and
+RingChart for the overview. Native meters and tables work without the bundle.

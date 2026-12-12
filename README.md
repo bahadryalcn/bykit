@@ -45,11 +45,17 @@ bykit page --session app --click-ref '@e1' --evidence review.png
 | Inspect a browser or capture UI evidence | `page` reads text, accessibility, console and network output. `shot` captures sizes and themes and compares PNGs. | [agent-browser](https://agent-browser.dev/) for browser automation with agent-friendly refs, [Playwright CLI](https://playwright.dev/agent-cli/installation) for browser sessions and debugging workflows. |
 | See what changed in Git | `diff` gives a compact overview and a file-scoped patch. | [Git](https://git-scm.com/docs/git-diff) for the full diff and revision options. |
 
+### Token savings
+
+In a [Windows test log with 5,000 tests](bench/results/log-0.4.21-windows.json), Bykit 0.4.21 used <!--bench:log.reduction-->99.85%<!--/bench--> fewer tokens for a summary than for the full log. All three errors, test names, totals and the exit code were preserved. The full log remains on disk.
+
+Across <!--bench:matched.count-->133<!--/bench--> pairs with equivalent output, median token savings were <!--bench:matched.median-->15.5%<!--/bench-->. Summaries are excluded. Use `bykit stats --ui` to compare your own logged and printed bytes.
+
 ### Bykit 0.4.20 preview on Windows
 
-All 34 [CLI and MCP fixture checks](bench/results/perf-0.4.20-windows.json) passed on a shared Windows 11 x64 machine. A warm MCP server handled 12 mixed queries in **27.10 ms** versus **325.26 ms** for 12 separate CLI processes. The batch used 1,800 response tokens, 10.2% more than the CLI's 1,633. With 32 reads, batching used 5,254 tokens versus 5,478. These medians exclude MCP startup. [Build, method and coverage](bench/results/README.md)
+The [updated CLI and MCP run](bench/results/checked-perf-0.4.20-windows.json) passed 34 fixture checks on Windows. Three workloads also verified matching output. The mixed batch checked every response against its corresponding CLI result. [Method and sample sizes](bench/results/README.md)
 
-### Cross-platform matrix examples (0.4.3)
+### Matched CLI results (0.4.20)
 
 Each row compares the same workload on Windows 11 x64. Tokens include the command and captured output. Time is median wall-clock time. All rows below passed the fixture's result checks on both sides.
 
@@ -57,18 +63,16 @@ Each row compares the same workload on Windows 11 x64. Tokens include the comman
 
 | Workload | Comparison tool | Bykit tokens | Other tokens | Bykit time | Other time |
 | --- | --- | ---: | ---: | ---: | ---: |
-| Identify three failures in 5,000 log lines | Raw output | 161 | 108,044 | 55.69 ms | 36.30 ms |
-| Diagnose three failing Vitest files | Raw `vitest` | 161 | 724 | 749.69 ms | 726.40 ms |
-| List 205 declarations in 5,498 lines | RTK `read` | 4,073 | 72,301 | 19.19 ms | 30.10 ms |
-| Read one complete TypeScript method | `ast-grep scan` | 470 | 1,567 | 17.46 ms | 29.48 ms |
-| Trace successful and failed requests | Playwright CLI (4 calls) | 168 | 376 | 814.29 ms | 2,316.49 ms |
-| Update one nested TOML value | Python with tomlkit | 21 | 69 | 15.91 ms | 87.54 ms |
-| Capture four screenshots across two sizes and themes | agent-browser batch | 185 | 303 | 1,098.99 ms | 1,300.33 ms |
-| List eight changed files | `git diff --stat` | 92 | 144 | 63.24 ms | 44.72 ms |
+| Count added and removed lines in 60 files | Git | 696 | 824 | 70.53 ms | 60.27 ms |
+| Read one unified patch | Git | 242 | 234 | 38.78 ms | 28.67 ms |
+| Find 1,600 matches in 800 files | ripgrep | 28,357 | 41,737 | 52.07 ms | 51.94 ms |
+| Read one TypeScript method | Python | 526 | 485 | 18.85 ms | 39.15 ms |
+| Count rows in each SQLite table | SQLite CLI | 23 | 46 | 25.73 ms | 46.73 ms |
+| Rename text across 4,000 files | Python | 239 | 66 | 1,825.29 ms | 585.77 ms |
 
 <!--/bench-->
 
-The test wrapper trades some local time for smaller output. Plain Git is quicker for a small change summary. See p90 timing, CPU time, peak memory, result coverage and all <!--bench:rows-->693<!--/bench--> rows on Windows, macOS and Linux, including skipped and partial results. [Full comparison matrix](docs/benchmark-tables.md) · [Method and coverage](docs/benchmarks.md) · [Benchmark data (JSON)](site/assets/benchmark-data.json)
+The 60-file comparison checks paths and exact line counts. The patch comparison checks one entire unified diff. Reference rows, including raw logs and summaries, stay out of rankings. See p90 timing, CPU time, peak memory, result coverage and all <!--bench:rows-->942<!--/bench--> rows on Windows, macOS and Linux, including skipped and partial results. [Full comparison matrix](docs/benchmark-tables.md) · [Method and coverage](docs/benchmarks.md) · [Benchmark data (JSON)](site/assets/benchmark-data.json)
 
 <img src="site/assets/bykit-workflows.webp" width="620" alt="Three failures spread across a long terminal log and grouped together in Bykit’s summary.">
 

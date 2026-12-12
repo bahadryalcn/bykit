@@ -43,6 +43,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import tokens  # noqa: E402
+import contracts
 import arms_patch  # noqa: E402
 import benchenv as E  # noqa: E402
 import run as R  # noqa: E402  (edit-task arms and helpers from the token benchmark)
@@ -108,9 +109,10 @@ class Arm:
     before and check run untimed around every whole run, warmups too; check's results go to found,
     so a cell can say whether every run worked, not just the last one."""
 
-    def __init__(self, name, written, steps, note="", skip="", before=None, check=None):
+    def __init__(self, name, written, steps, note="", skip="", before=None, check=None, validate=None):
         self.name, self.written, self.steps, self.note, self.skip = name, written, steps, note, skip
         self.before, self.check, self.found = before, check, []
+        self.validate, self.valid, self.exits = validate, [], []
         self.times, self.cold, self.out, self.rc = [], None, "", 0
         self.cpus, self.peaks = [], []  # per timed run: CPU seconds of the process trees, largest peak bytes
 
@@ -132,6 +134,9 @@ def run_once(arm, env):
                 with E.untracked():
                     s["after"]()
         outs.append((r.stdout + r.stderr).decode("utf-8", "replace"))
+        if s.get("check"):
+            with E.untracked():
+                s["check"](arm.name)
         rc = rc or r.returncode
     return total, "\n".join(o.rstrip("\n") for o in outs), rc
 
@@ -168,10 +173,20 @@ def measure(arms, env, runs, warmup, once=None, probed=()):
                     a.cpus.append(cpu)
                     a.peaks.append(peak)
             a.out, a.rc = out, rc
+            a.exits.append(rc)
+            if a.validate:
+                # run_once strips the final LF. A Windows text stream can leave
+                # a trailing CR. Keep raw output unchanged for token counting.
+                a.valid.append(rc == 0 and a.validate(out.replace("\r\n", "\n").removesuffix("\r")))
             if a.check:
                 with E.untracked():
                     a.found.append(a.check())
     return arms
+
+
+def verify(arms, validate):
+    for arm in arms:
+        arm.validate = validate
 
 
 def percent(n, total):
@@ -315,19 +330,24 @@ def norm_path(s):
 
 def hits_any(output):
     """(path, line) pairs from `path:line:` (rg, grep, git grep) or bykit's grouped output."""
-    found, cur = set(), None
+    found, cur = [], None
     for ln in output.splitlines():
         a = ln.split(":", 2)
         if len(a) == 3 and a[1].isdigit():
-            found.add((norm_path(a[0]), int(a[1])))
+            found.append((norm_path(a[0]), int(a[1])))
             continue
         if ln and not ln.startswith(" ") and ":" not in ln:
             cur = norm_path(ln.strip())
             continue
         s = ln.strip()
         if cur and ":" in s and s.split(":", 1)[0].isdigit():
-            found.add((cur, int(s.split(":", 1)[0])))
+            found.append((cur, int(s.split(":", 1)[0])))
     return found
+
+
+def exact_hits(output, expected):
+    hits = hits_any(output)
+    return len(hits) == len(expected) and set(hits) == expected
 
 
 # ------------------------------------------------------------------ reporting
@@ -356,16 +376,25 @@ class Report:
     def save(self, path):
         E.save(path, "\n".join(self.lines) + "\n")
 
-    def table(self, title, arms, cov_fn=None, intro=""):
-        """One row per arm. The token and time ratios compare against the first bykit arm with
-        complete coverage (marked "base"), so a paged first answer is never the yardstick."""
+    def table(self, title, arms, cov_fn=None, intro="", validation=None):
+        """Only publish ratios for successful arms with the same checked output."""
         self.title(title, intro)
         self.p("| arm | written tok | output tok | total tok | vs base | correct | median ms | min ms | p90 ms | × base time | CPU ms | peak MB |")
         self.p("|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|")
         live = [a for a in arms if not a.skip]
-        covs = {id(a): (cov_fn(a) if cov_fn else "") for a in live}
-        bykits = [a for a in live if a.name.startswith("bykit")]
-        base = next((a for a in bykits if complete(covs[id(a)])), bykits[0] if bykits else None)
+        def coverage(a):
+            if validation:
+                return f"{sum(a.valid)}/{len(a.valid)} runs" if a.valid else "failed: no validation"
+            if any(a.exits) and contracts.scope(title, a.name)[2]:
+                return "failed: nonzero exit"
+            return cov_fn(a) if cov_fn else ""
+
+        covs = {id(a): coverage(a) for a in live}
+        def eligible(a):
+            return contracts.scope(title, a.name, validation)[2]
+        base = next((a for a in arms if a.name.startswith("bykit") and eligible(a)), None)
+        if base and (base.skip or not complete(covs[id(base)])):
+            base = None
         out_tok = lambda a: T(a.out) if a.out else getattr(a, "out_tok", 0)
         bt = base.written + out_tok(base) if base else 0
         bmed = statistics.median(base.times) if base and base.times else None
@@ -381,14 +410,16 @@ class Report:
             med = statistics.median(a.times) if a.times else None
             p90 = sorted(a.times)[max(0, int(round(0.9 * len(a.times))) - 1)] if a.times else None
             cov = covs[id(a)]
-            vs = "base" if a is base else (f"{tot / bt - 1:+.0%}" if bt else "")
-            xt = "—" if a is base or not med or not bmed else f"{med / bmed:.1f}×"
+            compare = base and eligible(a) and complete(cov)
+            vs = "base" if a is base else (f"{tot / bt - 1:+.0%}" if compare and bt else "—")
+            xt = "—" if not compare or a is base or not med or not bmed else f"{med / bmed:.1f}×"
             nm = a.name + (" ¹" if a.note else "")
             cpu = statistics.fmean(a.cpus) if a.cpus else None  # mean: Windows counts CPU in 15.6 ms ticks
             peak = statistics.median(a.peaks) / 2**20 if a.peaks else None
             self.p(f"| {nm} | {a.written:,} | {o:,} | {tot:,} | {vs} | {cov} | {ms(med)} | {ms(min(a.times) if a.times else None)} | {ms(p90)} | {xt} | {ms(cpu)} | {mb(peak)} |")
             rows.append(dict(arm=a.name, written=a.written, output=o, total=tot, correct=cov, median=med,
-                             min=min(a.times) if a.times else None, p90=p90, base=a is base, cpu=cpu, peak_mb=peak))
+                             min=min(a.times) if a.times else None, p90=p90, base=a is base, cpu=cpu, peak_mb=peak,
+                             validation=validation, eligible=eligible(a) and complete(cov), samples=len(a.times)))
         notes = [f"{a.name}: {a.note}" for a in live if a.note]
         if notes:
             self.p("\n¹ " + " · ".join(notes))
@@ -399,21 +430,21 @@ def complete(cov):
     """True when a correctness cell says nothing required is missing."""
     cov = str(cov).strip()
     if not cov:
+        return False
+    if cov in ("100%", "100% (no damage)", "all files identical", "PID found", "200 OK"):
         return True
-    if cov.startswith("100%") or cov.startswith("all files identical") or cov in ("PID found", "200 OK"):
-        return True
-    m = re.match(r"(?:freed )?(\d+)/(\d+)\b", cov)
-    return bool(m) and m.group(1) == m.group(2) and "damage" not in cov
+    m = re.fullmatch(r"(?:freed )?(\d+)/(\d+)(?: files| PNGs| runs)?", cov)
+    return bool(m) and m.group(1) == m.group(2) and int(m.group(1)) > 0
 
 
 # ------------------------------------------------------------------ tasks
-def task_find(ws, info, bk, env, rep, runs, warm):
+def task_find(ws, info, bk, env, rep, runs, warm, runner=measure):
     pat = "useTranslation"
     grep = which("grep")
     arms = [
         Arm("bykit find (page 1)", T(f"bykit find {pat} ."), [dict(cmd=[bk, "find", pat, "."], cwd=ws)]),
         Arm("bykit find --all", T(f"bykit find {pat} . --all"), [dict(cmd=[bk, "find", pat, ".", "--all"], cwd=ws)]),
-        Arm("rg -n", T(f"rg -n {pat}"), [dict(cmd=[RG, "-n", pat, "."], cwd=ws)], skip=need("rg")),
+        Arm("rg -n", T(f"rg -n {pat} ."), [dict(cmd=[RG, "-n", pat, "."], cwd=ws)], skip=need("rg")),
         Arm("git grep -n", T(f"git grep -n {pat}"), [dict(cmd=["git", "grep", "-n", pat], cwd=ws)]),
         Arm("grep -rn (excl. .git)", T(f"grep -rn {pat} . --exclude-dir=.git"),
             [dict(cmd=[grep, "-rn", pat, ".", "--exclude-dir=.git"], cwd=ws)], skip=need("grep"),
@@ -422,10 +453,11 @@ def task_find(ws, info, bk, env, rep, runs, warm):
             [dict(cmd=[grep, "-rn", pat, ".", "--exclude-dir=.git", "--exclude-dir=node_modules"], cwd=ws)],
             skip=need("grep"), note="searches what bykit, rg and git grep search"),
     ]
-    measure(arms, env, runs, warm)
     exp = info["exp_hits"]
+    verify(arms, lambda out: exact_hits(out, exp))
+    runner(arms, env, runs, warm)
     return rep.table(f"Search a repo: every `{pat}` ({len(exp)} hits in {len({p for p, _ in exp})} files)", arms,
-                     lambda a: percent(len(hits_any(a.out) & exp), len(exp)))
+                     validation="hits")
 
 
 def task_outline(ws, info, bk, env, rep, runs, warm, sc):
@@ -448,27 +480,31 @@ def task_outline(ws, info, bk, env, rep, runs, warm, sc):
                      share([word(n) for n in names]))
 
 
-def task_symbol(ws, info, bk, env, rep, runs, warm, sc):
+def task_symbol(ws, info, bk, env, rep, runs, warm, sc, runner=measure):
     f = "src/engine.ts"
     m = sc["methods"] // 2
     text = (ws / f).read_text().split("\n")
     start = next(i for i, l in enumerate(text, 1) if f"async method{m}(" in l)
-    grep, sed = which("grep"), which("sed")
+    sed = which("sed")
     py = (f"import re\nL=open('{f}',encoding='utf-8').read().split('\\n')\n"
-          f"i=next(i for i,l in enumerate(L) if 'method{m}(' in l)\nprint('\\n'.join(L[i:i+40]))")
+          f"i=next(i for i,l in enumerate(L) if 'method{m}(' in l)\nprint('\\n'.join(L[i:i+30]))")
     arms = [
         Arm("bykit read --symbol", T(f"bykit read {f} --symbol Engine.method{m}"),
             [dict(cmd=[bk, "read", f, "--symbol", f"Engine.method{m}"], cwd=ws)]),
-        Arm("grep -n + sed -n (2 calls)", T(f"grep -n 'method{m}(' {f}") + T(f"sed -n '{start},{start + 39}p' {f}"),
-            [dict(cmd=[grep, "-n", f"method{m}(", f], cwd=ws), dict(cmd=[sed, "-n", f"{start},{start + 39}p", f], cwd=ws)],
-            note="the agent guesses a 40-line window after seeing the grep line", skip=need("grep", "sed")),
+        Arm("sed -n method", T(f"sed -n '/async method{m}(/,/^  }}$/p' {f}"),
+            [dict(cmd=[sed, "-n", f"/async method{m}(/,/^  }}$/p", f], cwd=ws)], skip=need("sed")),
         Arm("python script", T("python - <<'EOF'\n" + py + "\nEOF"), [dict(cmd=[PY, "-"], stdin=py, cwd=ws)]),
     ]
-    measure(arms, env, runs, warm)
-    body = text[start - 1:start + 30]
-    wanted = [l.strip() for l in body if l.strip()]
-    return rep.table(f"Read one method (`Engine.method{m}`, 31 lines) of that file", arms,
-                     share(wanted))
+    plain_cmd = [bk, "read", f, "--symbol", f"Engine.method{m}", "--no-line-numbers"]
+    plain = Arm("bykit read --symbol --no-line-numbers", T(" ".join(["bykit", *plain_cmd[1:]])),
+                [dict(cmd=plain_cmd, cwd=ws)], skip=E.missing_feature(plain_cmd, env, ws))
+    arms.insert(1, plain)
+    body = text[start - 1:start + 29]
+    verify(arms, lambda out: contracts.exact_method(out, body))
+    plain.validate = lambda out: out == "\n".join(body)
+    # The feature probe already ran the unnumbered command once.
+    runner(arms, env, runs, max(0, warm - 1), probed=[plain])
+    return rep.table(f"Read one method (`Engine.method{m}`, {len(body)} lines) of that file", arms, validation="method")
 
 
 def task_json(ws, info, bk, env, rep, runs, warm):
@@ -476,13 +512,13 @@ def task_json(ws, info, bk, env, rep, runs, warm):
     js = "console.log(JSON.stringify(require('./package.json').scripts,null,2))"
     arms = [
         Arm("bykit json", T("bykit json package.json scripts"), [dict(cmd=[bk, "json", "package.json", "scripts"], cwd=ws)]),
-        Arm("cat", T("cat package.json"), [dict(cmd=[which("cat"), "package.json"], cwd=ws)], skip=need("cat")),
         Arm("jq", T("jq .scripts package.json"), [dict(cmd=[which("jq"), ".scripts", "package.json"], cwd=ws)], skip=need("jq")),
         Arm("python -c", T(f'python -c "{py}"'), [dict(cmd=[PY, "-c", py], cwd=ws)]),
         Arm("node -e", T(f'node -e "{js}"'), [dict(cmd=["node", "-e", js], cwd=ws)], skip=need("node")),
     ]
+    verify(arms, lambda out: contracts.exact_scripts(out, info["pkg"]["scripts"]))
     measure(arms, env, runs, warm)
-    return rep.table("Read `scripts` from package.json", arms, share(list(info["pkg"]["scripts"].values())))
+    return rep.table("Read `scripts` from package.json", arms, validation="scripts")
 
 
 def task_missing(ws, info, bk, env, rep, runs, warm):
@@ -496,10 +532,11 @@ def task_missing(ws, info, bk, env, rep, runs, warm):
         Arm("python script", T("python - <<'EOF'\n" + py + "\nEOF"), [dict(cmd=[PY, "-"], stdin=py, cwd=ws)]),
         Arm("node -e", T(f'node -e "{js}"'), [dict(cmd=["node", "-e", js], cwd=ws)], skip=need("node")),
     ]
-    measure(arms, env, runs, warm)
     miss = info["missing"]
+    verify(arms, lambda out: sorted(out.splitlines()) == miss)
+    measure(arms, env, runs, warm)
     return rep.table(f"Keys missing in de.json ({len(info['keys']):,} keys, {len(miss)} missing)", arms,
-                     share([word(k) for k in miss]))
+                     validation="keys")
 
 
 def task_set_each(ws, info, bk, env, rep, runs, warm):
@@ -534,16 +571,12 @@ def task_set_each(ws, info, bk, env, rep, runs, warm):
         Arm("python script", T("python - <<'EOF'\n" + py + "\nEOF"), [dict(cmd=[PY, "-"], stdin=py, cwd=ws, setup=reset)]),
         Arm("node -e", T(f'node -e "{js}"'), [dict(cmd=["node", "-e", js], cwd=ws, setup=reset)], skip=need("node")),
     ]
+    for a in arms:
+        a.check = lambda: sum((ws / "locales" / x).read_bytes() == exp[x] for x in vals)
     measure(arms, env, runs, warm)
-    verdict = {}
-    for a in (x for x in arms if not x.skip):  # one more untimed run each to capture the files it wrote
-        reset()
-        run_once(a, env)
-        got = {x: (ws / "locales" / x).read_bytes() for x in vals}
-        verdict[a.name] = sum(1 for x in vals if got[x] == exp[x])
     reset()
     return rep.table(f"Add one key to {len(vals)} locale files ({len(info['keys']):,} keys each)", arms,
-                     lambda a: f"{verdict[a.name]}/{len(vals)} files")
+                     lambda a: f"{min(a.found)}/{len(vals)} files")
 
 
 def task_sql(ws, info, bk, env, rep, runs, warm, sc):
@@ -551,15 +584,15 @@ def task_sql(ws, info, bk, env, rep, runs, warm, sc):
     s3 = which("sqlite3")
     py = f"import sqlite3\nc=sqlite3.connect('file:app.db?mode=ro',uri=True)\nfor r in c.execute({q!r}): print(r)"
     con = sqlite3.connect(ws / "app.db")
-    # title, then status, whatever separates them: a bare id could match inside another number
-    top = [re.compile(re.escape(title) + r"\W+" + status + r"\b") for _, title, status in con.execute(q)]
+    top = con.execute(q).fetchall()
     con.close()
     arms = [Arm("bykit sql", T(f'bykit sql app.db "{q}"'), [dict(cmd=[bk, "sql", "app.db", q], cwd=ws)])]
     arms.append(Arm("sqlite3 -readonly", T(f'sqlite3 -readonly app.db "{q}"'), [dict(cmd=[s3, "-readonly", "app.db", q], cwd=ws)],
                     skip=need("sqlite3")))
     arms.append(Arm("python script", T("python - <<'EOF'\n" + py + "\nEOF"), [dict(cmd=[PY, "-"], stdin=py, cwd=ws)]))
+    verify(arms, lambda out: contracts.session_rows(out, top))
     measure(arms, env, runs, warm)
-    rows = rep.table(f"SQLite: latest 8 sessions ({sc['rows']:,} rows)", arms, share(top))
+    rows = rep.table(f"SQLite: latest 8 sessions ({sc['rows']:,} rows)", arms, validation="sessions")
 
     pyt = ("import sqlite3\nc=sqlite3.connect('file:app.db?mode=ro',uri=True)\n"
            "for (n,) in c.execute(\"select name from sqlite_master where type='table'\").fetchall():\n"
@@ -570,10 +603,9 @@ def task_sql(ws, info, bk, env, rep, runs, warm, sc):
                     [dict(cmd=[s3, "-readonly", "app.db", ".tables"], cwd=ws), dict(cmd=[s3, "-readonly", "app.db", cq], cwd=ws)],
                     skip=need("sqlite3")))
     arms.append(Arm("python script", T("python - <<'EOF'\n" + pyt + "\nEOF"), [dict(cmd=[PY, "-"], stdin=pyt, cwd=ws)]))
+    verify(arms, lambda out: contracts.table_counts(out, {"sessions": sc["rows"], "messages": 3 * sc["rows"]}))
     measure(arms, env, runs, warm)
-    count = lambda n: (word(f"{n}"), word(f"{n:,}"))
-    rows += rep.table("SQLite: tables with row counts", arms,
-                      share(["sessions", "messages", count(sc["rows"]), count(3 * sc["rows"])]))
+    rows += rep.table("SQLite: tables with row counts", arms, validation="tables")
     return rows
 
 
@@ -614,7 +646,8 @@ def task_edit(bk, env, rep, runs, warm):
                 p.write_bytes(data)
 
         def check(name, d=d, before=before, exp=exp, tid=t["id"]):
-            verdict[name][tid] = R.classify(before, R.read_tree(d), exp)
+            if verdict[name].get(tid, "ok") == "ok":
+                verdict[name][tid] = R.classify(before, R.read_tree(d), exp)
 
         patch = arms_patch.render(t)
         plan, plan_cmd = R.bykit_plan(t)
@@ -632,11 +665,6 @@ def task_edit(bk, env, rep, runs, warm):
     arms = [Arm(k, written[k], v, note="throws on the CRLF task: its LF old text is not found, so nothing is written"
                 if k == "node script" else "", skip=need("node") if k == "node script" else "") for k, v in groups.items()]
     measure(arms, env, runs, warm)
-    for a in (x for x in arms if not x.skip):  # untimed verification pass
-        for s in a.steps:
-            s["setup"]()
-            subprocess.run(s["cmd"], cwd=s["cwd"], env=env, input=s["stdin"].encode(), capture_output=True)
-            s["check"](a.name)
     # native Edit tool: no process to time, tokens only (simulated, exact match)
     nat = Arm("native Edit tool (sim)", 0, [], note="runs inside the agent: no process, so no wall time; tokens simulated; the exact-match simulator misses the CRLF task, the real tool may normalise it")
     outs, ok = [], {}
@@ -666,16 +694,26 @@ def task_edit(bk, env, rep, runs, warm):
                      intro="Time is the sum of the 8 processes; resetting the files between runs is not timed.")
 
 
-def task_replace(ws, info, bk, env, rep, runs, warm, settle=0.0):
+def task_replace(ws, info, bk, env, rep, runs, warm, settle=0.0, runner=measure):
     src = ws / "src"
     files = sorted(p for p in src.rglob("*.tsx"))
     orig = {p: p.read_bytes() for p in files}
     exp = {p: b.replace(b"useTranslation", b"useT") for p, b in orig.items()}
     changed = sum(1 for p in files if orig[p] != exp[p])
+    # The command also traverses engine.ts. Check unmodified neighbors and stray files.
+    untouched = {p: p.read_bytes() for p in src.rglob("*") if p.is_file() and p not in orig}
+    orig.update(untouched)
+    exp.update(untouched)
+
+    def current_files():
+        return {Path(folder) / name for folder, _, names in os.walk(src) for name in names}
 
     def reset():
+        present = current_files()
+        for p in present - orig.keys():
+            p.unlink()
         for p, b in orig.items():
-            if p.read_bytes() != b:
+            if p not in present or p.read_bytes() != b:
                 p.write_bytes(b)
         time.sleep(settle)  # untimed: on Windows the AV scan of the restored files would land in the next run
 
@@ -701,16 +739,17 @@ def task_replace(ws, info, bk, env, rep, runs, warm, settle=0.0):
             [dict(cmd=[bash, "-c", pipe_rg_sep], cwd=ws, setup=reset, env=bash_env(env))],
             skip=only(WIN, "Windows") or need("bash", "rg", "sed", "xargs"), note="the working form of the arm above in Git Bash"),
     ]
-    measure(arms, env, runs, warm)
-    ver = {}
-    for a in (x for x in arms if not x.skip):
+    def check_tree():
+        return current_files() == exp.keys() and all(p.read_bytes() == b for p, b in exp.items())
+
+    for a in arms:
+        a.check = check_tree
+    try:
+        runner(arms, env, runs, warm)
+    finally:
         reset()
-        run_once(a, env)
-        got = {p: p.read_bytes() for p in files}
-        ver[a.name] = sum(1 for p in files if got[p] == exp[p]) == len(files)
-    reset()
     return rep.table(f"Rename `useTranslation` → `useT` across {len(files):,} files ({changed} change)", arms,
-                     lambda a: "all files identical" if ver[a.name] else "MISMATCH (no-op)",
+                     lambda a: "all files identical" if all(a.found) else "MISMATCH (unexpected file bytes)",
                      intro=(f"Only changed files are restored between runs, then {settle:.0f} s settle (untimed) so the "
                             "antivirus scan of the restore is not timed." if settle else ""))
 
@@ -724,21 +763,48 @@ def change_files(ws, sc):
     return orig
 
 
-def task_diff(ws, info, bk, env, rep, runs, warm, sc):
+def diff_cases(ws, orig, bk, rtk=None, tokf=None):
+    # Only tracked text files change in this fixture. Each replacement removes one
+    # line and adds one, and change_files appends one unique line per path.
+    counts = [(p.relative_to(ws).as_posix(), b.count(b"compute1(") + 1, b.count(b"compute1("))
+              for p, b in orig.items()]
+    paths = sorted(path for path, _, _ in counts)
+    path = paths[0]
+    patch = subprocess.check_output(["git", "diff", "--", path], cwd=ws).decode().rstrip("\n")
+
+    def commands(flags, bykit_args=None):
+        variants = []
+        if bykit_args:
+            variants.append(("bykit", bk, bykit_args))
+        variants.append(("git", "git", ["diff", *flags]))
+        if rtk:
+            variants.append(("rtk", rtk, ["git", "diff", *flags]))
+        if tokf:
+            variants.append(("tokf", tokf, ["run", "git", "diff", *flags]))
+        for label, exe, args in variants:
+            shown = " ".join([label, *args])
+            yield Arm(shown, T(shown), [dict(cmd=[exe, *args], cwd=ws)])
+
+    yield (f"Changed paths ({len(paths)} files)", "paths", list(commands(["--name-only"])),
+           lambda text: contracts.changed_paths(text, paths))
+    yield (f"Change counts ({len(paths)} files)", "counts", list(commands(["--numstat"], ["diff", "--all"])),
+           lambda text: contracts.change_counts(text, counts))
+    yield ("Unified patch (one changed file)", "patch",
+           list(commands(["--", path], ["diff", "--file", path, "--all"])),
+           lambda text: re.sub(r"^~[\d,]+ chars\n", "", text) == patch)
+
+
+def task_diff(ws, info, bk, env, rep, runs, warm, sc, rtk=None, runner=measure):
     orig = change_files(ws, sc)
-    files = list(orig)
-    rels = [p.relative_to(ws).as_posix() for p in files]
-    arms = [
-        Arm("bykit diff", T("bykit diff"), [dict(cmd=[bk, "diff"], cwd=ws)]),
-        Arm("git diff --stat", T("git diff --stat"), [dict(cmd=["git", "diff", "--stat"], cwd=ws)],
-            note="--stat shortens long paths with '…/', so a path may be partly hidden"),
-        Arm("git diff", T("git diff"), [dict(cmd=["git", "diff"], cwd=ws)]),
-    ]
-    measure(arms, env, runs, warm)
-    rows = rep.table(f"What changed? ({len(files)} modified files)", arms,
-                     lambda a: f"{percent(sum(r.split('/')[-1] in a.out for r in rels), len(rels))} files named")
-    for p, b in orig.items():
-        p.write_bytes(b)
+    rows = []
+    try:
+        for title, check, arms, validate in diff_cases(ws, orig, bk, rtk):
+            verify(arms, validate)
+            runner(arms, env, runs, warm)
+            rows += rep.table(title, arms, validation=check)
+    finally:
+        for p, b in orig.items():
+            p.write_bytes(b)
     return rows
 
 
@@ -920,13 +986,11 @@ def task_config(bk, env, rep, runs, warm):
                     skip=E.missing_feature(cmd, env, d))]
         arms += [Arm(n, T(py(body)), [dict(cmd=[PY, "-"], stdin=body, cwd=d, setup=reset)], skip=skip)
                  for n, body, skip in rivals]
+        for a in arms:
+            a.check = lambda: config_damage(kind, expected, path.read_bytes())
         measure(arms, env, runs, warm, probed=arms[:1])
-        cells = {}
-        for a in (x for x in arms if not x.skip):  # one more untimed run each to check the file it wrote
-            run_once(a, env)
-            cells[a.name] = config_damage(kind, expected, path.read_bytes())
         rows += rep.table(f"Change one nested value in a {kind.upper()} file (`server.port`; another `port` follows)", arms,
-                          lambda a: cells[a.name],
+                          lambda a: next((cell for cell in a.found if not complete(cell)), a.found[0]),
                           intro="Correct = the original file with only that value changed. The load-and-dump script is what "
                                 "agents usually write; the regex script keeps the text but only knows this file's layout.")
     E.remove_tree(d)
@@ -1317,7 +1381,7 @@ def main():
         rep.p(f"- not installed, so not measured: {', '.join(missing)}")
     rep.p(f"- tokens: {tokens.LABEL} (an approximation for Claude's tokenizer); time: median/min of {a.runs} runs after {a.warmup} warmups, arms interleaved; p90 = 90th percentile of the timed runs")
     rep.p("- written tok = what the agent types (command or script); output tok = stdout+stderr it reads back")
-    rep.p("- `vs base` / `× base time` compare with the first bykit arm whose answer is complete (marked base); > 1× means slower than it")
+    rep.p("- Ratios require the same checked output and a passing, preselected Bykit command. Fact coverage alone is unranked.")
     results = {"environment": info_env}
     if want("floor"):
         floor(bk, env, rep, a.runs, a.warmup)

@@ -1718,6 +1718,8 @@ fn stats_logs_private_fields_failures_and_saved_chars() {
     let s = Sandbox::new();
     s.write("secret-path", "private-content".repeat(100));
     s.cmd()
+        // Keep the optional agent field out of this exact schema check even under an agent.
+        .env("BYKIT_AGENT", "")
         .args(["read", "secret-path", "--budget", "150"])
         .assert()
         .success();

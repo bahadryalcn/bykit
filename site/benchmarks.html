@@ -3,18 +3,18 @@
   <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
-    <meta name="description" content="Compare Bykit (bundled by default in Bycoda) with RTK, tokf, ripgrep, Git, ast-grep, agent-browser, Playwright CLI and standard CLIs across 693 benchmark rows on Windows, macOS and Linux.">
+    <meta name="description" content="Compare Bykit (bundled by default in Bycoda) with RTK, tokf, ripgrep, Git, ast-grep, agent-browser, Playwright CLI and standard CLIs across 942 benchmark rows on Windows, macOS and Linux.">
     <meta name="robots" content="index, follow">
     <meta name="theme-color" content="#000000">
     <meta property="og:site_name" content="Bykit">
     <meta property="og:title" content="Tools and benchmarks | Bykit">
-    <meta property="og:description" content="693 benchmark rows on Windows, macOS (Apple Silicon) and Linux comparing Bykit with RTK, tokf, ast-grep, agent-browser, Playwright CLI and standard CLIs.">
+    <meta property="og:description" content="942 benchmark rows on Windows, macOS (Apple Silicon) and Linux comparing Bykit with RTK, tokf, ast-grep, agent-browser, Playwright CLI and standard CLIs.">
     <meta property="og:type" content="website">
     <meta property="og:url" content="https://bykit.bycoda.codes/benchmarks.html">
     <meta property="og:image" content="https://bykit.bycoda.codes/assets/bykit-workflows.webp">
     <meta name="twitter:card" content="summary_large_image">
     <meta name="twitter:title" content="Tools and benchmarks | Bykit">
-    <meta name="twitter:description" content="Compare Bykit with RTK, tokf, ast-grep, agent-browser and Playwright CLI across 693 benchmark rows on Windows, macOS and Linux.">
+    <meta name="twitter:description" content="Compare Bykit with RTK, tokf, ast-grep, agent-browser and Playwright CLI across 942 benchmark rows on Windows, macOS and Linux.">
     <meta name="twitter:image" content="https://bykit.bycoda.codes/assets/bykit-workflows.webp">
     <link rel="canonical" href="https://bykit.bycoda.codes/benchmarks.html">
     <link rel="alternate" type="text/plain" title="LLMs summary" href="https://bykit.bycoda.codes/llms.txt">
@@ -23,6 +23,7 @@
     <link rel="preload" href="assets/mona-sans.woff2" as="font" type="font/woff2" crossorigin>
     <link rel="stylesheet" href="styles.css">
     <link rel="stylesheet" href="benchmarks.css">
+    <script src="bench-charts.js" defer></script>
     <script src="benchmarks.js" defer></script>
     <title>Tools and benchmarks | Bykit</title>
     <script type="application/ld+json">
@@ -30,10 +31,10 @@
         "@context": "https://schema.org",
         "@type": "Dataset",
         "name": "Bykit benchmark matrix",
-        "description": "693 benchmark rows comparing Bykit with RTK, tokf, ast-grep, agent-browser, Playwright CLI, ripgrep, jq, yq, SQLite CLI, Git and scripting baselines on Windows 11 x64, macOS Apple Silicon (M5 Pro) and Linux (Debian in Docker on WSL2).",
+        "description": "942 benchmark rows comparing Bykit with RTK, tokf, ast-grep, agent-browser, Playwright CLI, ripgrep, jq, yq, SQLite CLI, Git and scripting baselines on Windows 11 x64, macOS Apple Silicon (M5 Pro) and Linux (Ubuntu and Debian on WSL2).",
         "url": "https://bykit.bycoda.codes/benchmarks.html",
         "license": "https://opensource.org/licenses/MIT",
-        "dateModified": "2026-12-06",
+        "dateModified": "2026-12-12",
         "distribution": [
           {
             "@type": "DataDownload",
@@ -64,13 +65,13 @@
       <section class="bench-intro content-width" aria-labelledby="bench-title">
         <div>
           <h1 id="bench-title">Compare tools</h1>
-          <p>Compare token usage, speed and accuracy on the same task. <a href="#preview-0420">See the 0.4.20 Windows preview</a>.</p>
+          <p>Median token savings across <!--bench:matched.count-->133<!--/bench--> matched pairs were <!--bench:matched.median-->15.5%<!--/bench-->. <a href="#logs" data-example="logs">Test log summaries</a> are measured separately. <a href="#preview-0420">MCP timings</a></p>
         </div>
         <aside class="bench-run" aria-label="Benchmark dataset">
           <dl id="run-metadata" hidden>
             <div><dt>Result rows</dt><dd id="run-rows"></dd></div>
             <div><dt>Tool groups</dt><dd id="run-tools"></dd></div>
-            <div><dt>Measured</dt><dd id="run-date"></dd></div>
+            <div><dt>Latest run</dt><dd id="run-date"></dd></div>
           </dl>
           <a href="https://github.com/bahadryalcn/bykit/blob/main/docs/benchmarks.md">Read the benchmark method <span aria-hidden="true">↗</span></a>
         </aside>
@@ -204,7 +205,7 @@
       <section class="bench-section content-width" id="measured" aria-labelledby="measured-title">
         <header class="bench-heading">
           <h2 id="measured-title">Choose a task</h2>
-          <p>Green marks the lowest value among complete results.</p>
+          <p>Green marks the lowest comparable value. Reference rows stay unranked.</p>
         </header>
         <noscript><p class="load-note">The interactive results use JavaScript. <a href="https://github.com/bahadryalcn/bykit/blob/main/docs/benchmark-tables.md">Open the full benchmark tables on GitHub.</a></p></noscript>
         <div id="benchmark-examples" hidden>
@@ -213,13 +214,48 @@
           <section class="example-panel" id="measured-case" aria-labelledby="example-title">
             <div class="example-header">
               <div>
+                <span id="task-scope"></span>
                 <h3 id="example-title" aria-live="polite"></h3>
                 <p id="example-context"></p>
               </div>
               <a class="example-matrix-link" id="example-matrix" href="#matrix">View all runs ↗</a>
             </div>
-            <div class="example-tools" id="example-tools"></div>
+            <div id="search-options" hidden>
+              <label>Search result
+                <select id="search-output">
+                  <option value="Matching lines (literal)">Text matches</option>
+                  <option value="Matching lines (regex)">Regex matches</option>
+                  <option value="Matching files">File names only</option>
+                  <option value="Matching line counts">Counts per file</option>
+                </select>
+              </label>
+              <label>Project
+                <select id="search-size">
+                  <option value="large">4,000 files</option>
+                  <option value="small">200 files</option>
+                </select>
+              </label>
+              <label>Platform
+                <select id="search-host">
+                  <option value="windows">Windows 11</option>
+                  <option value="linux">Ubuntu 26.04</option>
+                </select>
+              </label>
+            </div>
             <p class="example-takeaway" id="example-takeaway"></p>
+            <p id="task-build-change" hidden></p>
+            <div id="task-chart-controls" hidden>
+              <label for="task-metric">Compare by</label>
+              <select id="task-metric">
+                <option value="tokens">Total tokens</option>
+                <option value="medianMs">Median time</option>
+                <option value="p90Ms">P90 time</option>
+                <option value="cpuMs">CPU time</option>
+                <option value="peakMb">Peak memory</option>
+              </select>
+            </div>
+            <div id="task-chart" hidden></div>
+            <div class="example-tools" id="example-tools"></div>
           </section>
         </div>
       </section>
@@ -227,8 +263,8 @@
       <section class="bench-section content-width" id="matrix" aria-labelledby="matrix-title">
         <header class="bench-heading">
           <div>
-            <h2 id="matrix-title">Cross-platform results · 0.4.3</h2>
-            <p>Charts and tables for every measured row. Filter by platform, tool, workload, scale or status.</p>
+            <h2 id="matrix-title">All measurements</h2>
+            <p>Explore the 0.4.21 log summary, 0.4.20 comparisons, local search builds and the 0.4.3 archive. Each chart uses one run and one output check. Raw data includes failed and skipped commands.</p>
           </div>
           <div class="bench-links">
             <a href="https://github.com/bahadryalcn/bykit/blob/main/docs/benchmark-tables.md">Full tables on GitHub <span aria-hidden="true">↗</span></a>
@@ -240,7 +276,7 @@
             <button class="surface-button" type="button" data-platform="" aria-pressed="true">All platforms</button>
             <button class="surface-button" type="button" data-platform="windows" aria-pressed="false">Windows 11</button>
             <button class="surface-button" type="button" data-platform="macos" aria-pressed="false">macOS (Apple Silicon)</button>
-            <button class="surface-button" type="button" data-platform="linux" aria-pressed="false">Linux (Docker on WSL2)</button>
+            <button class="surface-button" type="button" data-platform="linux" aria-pressed="false">Linux (WSL2)</button>
           </div>
           <details class="comparison-panel" id="summary-charts">
             <summary>Platform overview and charts</summary>
@@ -249,7 +285,7 @@
               <header class="viz-head">
                 <div>
                   <h3 id="rings-title">How often Bykit used less</h3>
-                  <p>Each pair compares a rival command with the complete Bykit command that used the fewest tokens on the same workload. Ties count toward the total.</p>
+                  <p>Pairs share a platform, suite, fixture size and verified output. Each uses a fixed Bykit command chosen before comparing metrics. Ties count toward the total.</p>
                 </div>
                 <p class="viz-figure"><strong id="rings-value"></strong><span>median token savings per pair</span></p>
               </header>
@@ -295,7 +331,8 @@
             <label for="status-filter">Result
               <select id="status-filter">
                 <option value="">All statuses</option>
-                <option value="complete">Complete</option>
+                <option value="matched">Matched output</option>
+                <option value="reference">All unranked rows</option>
                 <option value="partial">Partial</option>
                 <option value="failed">Failed</option>
                 <option value="unavailable">Unavailable</option>
@@ -350,7 +387,7 @@
             </div>
             <p id="results-count" role="status"></p>
           </div>
-          <p class="compare-hint" id="compare-hint">Each cell says how Bykit did against the other tool. The line under it gives Bykit’s value first, then the other tool’s.</p>
+          <p class="compare-hint" id="compare-hint">Matched outputs only. Each cell lists Bykit first. Open Details to see what was checked.</p>
           <p class="bench-scroll-hint" id="table-instructions">Scroll the table to see every metric.</p>
           <div class="bench-scroll matrix-scroll" id="matrix-scroll" tabindex="0" role="region" aria-labelledby="all-results-title" aria-describedby="table-instructions matrix-note">
             <table class="bench-table compare-table" id="compare-table">
@@ -392,18 +429,18 @@
             <span id="page-number"></span>
             <button class="surface-button" id="next-page" type="button">Next</button>
           </nav>
-          <p class="comparison-note" id="matrix-note">Total tokens count the command and its captured output with <code>o200k_base</code>. Median and p90 are wall-clock times. CPU time is the mean user + kernel time of every process the call started, read from a Windows job object or from <code>wait4</code> on macOS and Linux. Peak memory is the median peak of the largest of those processes: private commit on Windows and resident set on macOS and Linux, so compare it within one platform. Background browser daemons count too: through the Windows job, and on macOS and Linux by sampling every process the call started, including ones that left its process tree. Coverage checks the expected result, such as retained failures, byte-identical edits or valid PNGs. Reported rows have no check, and a dash means no measurement.</p>
+          <p class="comparison-note" id="matrix-note">Total tokens count the command and its captured output with <code>o200k_base</code>. Median and p90 are wall-clock times. CPU time is the mean user + kernel time of every process the call started, read from a Windows job object or from <code>wait4</code> on macOS and Linux. Peak memory is the median peak of the largest of those processes: private commit on Windows and resident set on macOS and Linux, so compare it within one platform. Background browser daemons count too: through the Windows job, and on macOS and Linux by sampling every process the call started, including ones that left its process tree. Coverage measures the listed check. A 100% score can mean all expected names appeared in the output. Only matched results appear in rankings. A dash means no measurement.</p>
         </div>
       </section>
 
       <section class="bench-section content-width" id="preview-0420" aria-labelledby="preview-0420-title">
         <header class="bench-heading">
           <div>
-            <h2 id="preview-0420-title">0.4.20 Windows preview</h2>
-            <p>All 34 fixture checks passed on a shared Windows 11 x64 machine. Timings are medians. Token counts cover responses only, using o200k_base.</p>
+            <h2 id="preview-0420-title">Warm MCP vs CLI · 0.4.20</h2>
+            <p>34 Windows fixture checks passed. These three also matched the requested content in order. Times are medians. Tokens cover responses only, including headers and footers.</p>
           </div>
           <div class="bench-links">
-            <a href="https://github.com/bahadryalcn/bykit/blob/main/bench/results/perf-0.4.20-windows.json">CLI and MCP data ↗</a>
+            <a href="https://github.com/bahadryalcn/bykit/blob/main/bench/results/checked-perf-0.4.20-windows.json">CLI and MCP data ↗</a>
           </div>
         </header>
         <div class="bench-scroll" tabindex="0" role="region" aria-label="Warm MCP and CLI timings">
@@ -411,19 +448,19 @@
             <caption>Warm MCP server compared with separate Bykit CLI processes</caption>
             <thead><tr><th scope="col">Task</th><th scope="col">MCP time</th><th scope="col">CLI time</th><th scope="col">MCP tokens</th><th scope="col">CLI tokens</th></tr></thead>
             <tbody>
-              <tr><th scope="row">Read 81 cached lines</th><td>0.65 ms</td><td>16.08 ms</td><td>854</td><td>873</td></tr>
-              <tr><th scope="row">12 mixed queries</th><td>27.10 ms</td><td>325.26 ms</td><td>1,800</td><td>1,633</td></tr>
-              <tr><th scope="row">32 reads across 20 files</th><td>3.58 ms</td><td>712.64 ms</td><td>5,254</td><td>5,478</td></tr>
+              <tr><th scope="row">Read 81 cached lines</th><td>0.41 ms</td><td>12.37 ms</td><td>854</td><td>873</td></tr>
+              <tr><th scope="row">12 mixed queries</th><td>19.40 ms</td><td>181.38 ms</td><td>1,800</td><td>1,633</td></tr>
+              <tr><th scope="row">32 reads across 20 files</th><td>2.53 ms</td><td>541.96 ms</td><td>5,254</td><td>5,478</td></tr>
             </tbody>
           </table>
         </div>
-        <p>The mixed batch finished 12 times faster and used 10.2% more output tokens. Starting the eight-tool MCP server, listing tools and closing it took 10.70 ms separately.</p>
+        <p class="comparison-note">Warm reads used 20 calls per side. Batches used four measured MCP calls and three groups of sequential CLI launches. The warm measurements exclude 6.97 ms for MCP startup, tool discovery and shutdown on this shared Windows machine.</p>
       </section>
 
       <section class="bench-section content-width" id="agent-adoption" aria-labelledby="adoption-title">
         <header class="bench-heading">
           <h2 id="adoption-title">Live multi-provider agent benchmarks (Bykit 0.4.18 – 0.4.19)</h2>
-          <p>End-to-end coding-agent runs on an unbiased pre-release audit &amp; fix repo (18 JS modules, JSON/YAML/TOML configs, SQLite + CSV + JSONL data, a 500-line worker log, an uncommitted Git regression, and 5 failing tests — zero mention of Bykit in the repo or prompt).</p>
+          <p>End-to-end coding-agent runs on a pre-release audit &amp; fix repo (18 JS modules, JSON/YAML/TOML configs, SQLite + CSV + JSONL data, a 500-line worker log, an uncommitted Git regression, and 5 failing tests — zero mention of Bykit in the repo or prompt). Different models choose their own steps. These observations are separate from the CLI rankings.</p>
         </header>
 
         <div class="bench-scroll" tabindex="0" role="region" aria-label="Multi-provider Bykit adoption rates">
@@ -500,13 +537,13 @@
         </div>
 
         <header class="bench-heading billing-heading">
-          <h3>Apples-to-apples OFF vs ON A/B (API-billed tokens &amp; cost)</h3>
-          <p>Same task, same model, and same machine with Bykit completely uninstalled (OFF) vs Bykit 0.4.18 global setup (ON).</p>
+          <h3>Agent runs with Bykit off and on</h3>
+          <p>Each row covers the same task and model on one machine. Models may choose different commands and numbers of turns. Costs and token categories vary by provider.</p>
         </header>
 
         <div class="bench-scroll" tabindex="0" role="region" aria-label="OFF vs ON API token and cost A/B results">
           <table class="bench-table">
-            <caption class="sr-only">Apples-to-apples OFF vs ON API token and cost comparison</caption>
+            <caption class="sr-only">Observed OFF vs ON API token and cost comparison</caption>
             <thead>
               <tr>
                 <th scope="col">Model</th>

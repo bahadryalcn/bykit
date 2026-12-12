@@ -28,10 +28,10 @@ class HeadlineTests(unittest.TestCase):
     def test_an_edited_figure_is_rewritten_and_reported(self):
         values = H.figures(DATA)
         edits = [  # (page, a figure in its context): the last digit is changed by hand
-            ("README.md", "| {log.bykit.tokens} | {log.other.tokens} |"),
-            ("site/index.html", "{log.fewer-tokens}<!--/bench-->"),
-            ("site/index.html", "<small>{outline.bykit.time}, {outline.bykit.cpu} CPU"),
-            ("site/llms.txt", "{scripts.cpu-ratio}× less CPU time"),
+            ("README.md", "| {diff.bykit.tokens} | {diff.other.tokens} |"),
+            ("site/index.html", "{diff.fewer-tokens}<!--/bench-->"),
+            ("site/index.html", "<small>{method.bykit.time}, {method.bykit.cpu} CPU"),
+            ("site/llms.txt", "Git --numstat {diff.other.tokens} tokens"),
             ("site/llms.txt", "Benchmark explorer ({rows} rows"),
             ("site/benchmarks.html", "CLIs across {rows} benchmark rows"),
             ("site/benchmarks.html", '"dateModified": "{measured-at}"'),
@@ -59,21 +59,27 @@ class HeadlineTests(unittest.TestCase):
         with self.assertRaisesRegex(H.HeadlineError, "markers missing: startup"):
             H.render(text, "site/index.html", H.figures(DATA))
 
-    def test_a_claim_that_stops_holding_is_an_error(self):
+    def test_log_summary_cannot_enter_rankings(self):
+        data = copy.deepcopy(DATA)
+        row = next(r for r in data["rows"] if r.get("validation") == "test-summary")
+        row["eligible"] = True
+        with self.assertRaisesRegex(H.HeadlineError, "Log summaries"):
+            H.figures(data)
+
+    def test_coverage_alone_cannot_support_a_headline(self):
         data = copy.deepcopy(DATA)
         for row in data["rows"]:
-            if row.get("platform") == "windows" and row["variant"] == "git diff --stat" and row["scale"] == "small" \
-                    and row["suite"] == "Usual tools":
-                row["medianMs"] = 500
-        with self.assertRaisesRegex(H.HeadlineError, "plain Git is quicker"):
+            if row["variant"] == "git diff --numstat":
+                row["eligible"] = False
+        with self.assertRaisesRegex(H.HeadlineError, "no verified matching output"):
             H.figures(data)
 
     def test_an_incomplete_row_is_an_error(self):
         data = copy.deepcopy(DATA)
         for row in data["rows"]:
-            if row.get("platform") == "windows" and row["variant"] == "ast-grep scan":
+            if row["variant"] == "git diff --numstat":
                 row["status"] = "partial"
-        with self.assertRaisesRegex(H.HeadlineError, "ast-grep scan.*partial"):
+        with self.assertRaisesRegex(H.HeadlineError, "git diff --numstat.*partial"):
             H.figures(data)
 
     def test_numbers_round_like_the_website(self):

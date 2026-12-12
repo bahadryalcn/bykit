@@ -34,7 +34,7 @@
             "name": "Bykit",
             "applicationCategory": "DeveloperApplication",
             "operatingSystem": "Windows, macOS, Linux",
-            "softwareVersion": "0.4.19",
+            "softwareVersion": "0.4.21",
             "license": "https://opensource.org/licenses/MIT",
             "url": "https://bykit.bycoda.codes/",
             "downloadUrl": "https://github.com/bahadryalcn/bykit/releases/latest",
@@ -75,7 +75,7 @@
                 "name": "How does Bykit compare to RTK, tokf, agent-browser, Playwright CLI and ast-grep?",
                 "acceptedAnswer": {
                   "@type": "Answer",
-                  "text": "RTK and tokf filter command output, agent-browser and Playwright CLI drive browsers, and ast-grep runs structural queries. Bykit covers search, symbol lookup, exact patches, test and log diagnostics, config and SQLite/CSV/JSONL inspection and browser checks in one Rust binary. The 693 benchmark rows from Windows, macOS and Linux are at bykit.bycoda.codes/benchmarks.html."
+                  "text": "RTK and tokf filter command output, agent-browser and Playwright CLI drive browsers, and ast-grep runs structural queries. Bykit covers search, symbol lookup, exact patches, test and log diagnostics, config and SQLite/CSV/JSONL inspection and browser checks in one Rust binary. The 942 benchmark rows from Windows, macOS and Linux are at bykit.bycoda.codes/benchmarks.html."
                 }
               },
               {
@@ -91,7 +91,7 @@
                 "name": "How are Bykit's speed and token benchmarks measured?",
                 "acceptedAnswer": {
                   "@type": "Answer",
-                  "text": "Each workload runs many interleaved samples on Windows 11 x64, macOS (Apple M5 Pro) and Linux (Debian in Docker on WSL2). Tokens cover the command and its output, counted with tiktoken o200k_base, and CPU time and peak memory are reported where available. Only complete, checked answers count as wins; partial and skipped rows stay in the published JSON."
+                  "text": "Each workload runs many interleaved samples on Windows 11 x64, macOS (Apple M5 Pro) and Linux (Ubuntu and Debian on WSL2). Tokens cover the command and its output, counted with tiktoken o200k_base, and CPU time and peak memory are reported where available. Only complete, checked answers count as wins; partial and skipped rows stay in the published JSON."
                 }
               }
             ]
@@ -128,7 +128,7 @@
         <div class="hero-intro">
           <div class="kitt-hud">
             <span class="kitt-voicebox" aria-hidden="true"><i></i><i></i><i></i></span>
-            <a class="eyebrow shiny-pill" href="#bycoda"><span class="eyebrow-dot" aria-hidden="true"></span><strong>Bykit 0.4.19</strong> <span class="shiny-text">Bundled by default in Bycoda</span></a>
+            <a class="eyebrow shiny-pill" href="#bycoda"><span class="eyebrow-dot" aria-hidden="true"></span><strong>Bykit 0.4.21</strong> <span class="shiny-text">Bundled by default in Bycoda</span></a>
             <div class="kitt-modes" aria-label="Operating modes">
               <span class="kitt-mode kitt-mode-normal">Normal</span>
               <span class="kitt-mode kitt-mode-auto">Auto</span>
@@ -147,7 +147,7 @@
         <div class="terminal spotlight-card" data-demo data-spotlight aria-label="Bykit command examples">
           <div class="terminal-bar">
             <span class="terminal-name"><img class="terminal-icon" src="assets/bykit-icon.webp?v=2" width="16" height="16" alt="" aria-hidden="true"><span class="kitt-leds" aria-hidden="true"><span></span><span></span><span></span><span></span><span></span></span> See what the agent gets</span>
-            <span class="terminal-path" data-decrypt>Bykit 0.4.19</span>
+            <span class="terminal-path" data-decrypt>Bykit 0.4.21</span>
           </div>
           <div class="tabs" role="tablist" aria-label="Command examples" hidden>
             <button id="tab-test" type="button" role="tab" aria-controls="example-test" aria-selected="true">Diagnose a test</button>
@@ -159,7 +159,7 @@
               <section class="terminal-stream">
                 <h2>Direct output</h2>
                 <div class="terminal-command"><span aria-hidden="true">$</span> <code>python fake_test.py</code></div>
-                <p class="stream-metric"><strong><!--bench:log.other.tokens-->108,044<!--/bench--></strong> tokens <span><!--bench:log.other.time-->36.3 ms<!--/bench--></span></p>
+                <p class="stream-metric"><strong><!--bench:log.other.tokens-->108,044<!--/bench--></strong> tokens <span><!--bench:log.other.time-->32.3 ms<!--/bench--></span></p>
                 <pre aria-label="Shortened raw log"><code><span class="terminal-dim">ok   case_1248
 ok   case_1249</span>
 <span class="failure">FAIL</span> case_1250
@@ -171,7 +171,7 @@ ok   case_1252
               <section class="terminal-stream terminal-stream-bykit">
                 <h2>Bykit summary</h2>
                 <div class="terminal-command"><span aria-hidden="true">$</span> <code>bykit run -- python fake_test.py</code></div>
-                <p class="stream-metric"><strong><!--bench:log.bykit.tokens-->161<!--/bench--></strong> tokens <span><!--bench:log.bykit.time-->55.7 ms<!--/bench--></span></p>
+                <p class="stream-metric"><strong><!--bench:log.bykit.tokens-->162<!--/bench--></strong> tokens <span><!--bench:log.bykit.time-->44.6 ms<!--/bench--></span></p>
                 <pre aria-label="Shortened Bykit summary"><code><span class="failure">FAIL</span> case_1250
 AssertionError: expected…
 <span class="failure">FAIL</span> case_2500
@@ -181,7 +181,7 @@ Error: Test timed out…
 <span class="terminal-dim">log: [saved path] · exit: 1</span></code></pre>
               </section>
             </div>
-            <p>Shortened excerpts from a 5,000-line fixture. Both results include all three failures and the test totals.</p>
+            <p><strong class="log-saving"><!--bench:log.reduction-->99.85%<!--/bench--> fewer tokens</strong> for this 5,000-test log. The summary keeps all three failures and the totals. The full log stays on disk.</p>
           </div>
           <div class="terminal-example" id="example-read" data-example>
             <div class="terminal-command"><span aria-hidden="true">$</span> <code>bykit read src/features/alpha/AlphaPanel.tsx --outline</code></div>
@@ -195,31 +195,31 @@ Error: Test timed out…
             <div class="terminal-command"><span aria-hidden="true">$</span> <code>bykit shot http://localhost:3000 --out ui.png --size 1280x900,390x844 --theme light,dark</code></div>
             <p>Wait for the app, inspect accessibility and console output, and save four screenshots for review.</p>
           </div>
-          <div class="terminal-footer"><span>Windows benchmark, median tool time</span><a href="benchmarks.html#measured">See the measurements <span aria-hidden="true">↗</span></a></div>
+          <div class="terminal-footer"><span>Windows · Synthetic test log</span><a href="benchmarks.html#logs">See the measurement <span aria-hidden="true">↗</span></a></div>
         </div>
       </section>
 
       <section class="content-width" aria-label="Key benchmark highlights">
         <div class="kpi-strip">
           <div class="kpi-card spotlight-card" data-spotlight data-reveal>
-            <div data-metric="Token savings"></div>
-            <span class="kpi-value accent-green" data-countup><!--bench:log.fewer-tokens-->99.9%<!--/bench--></span>
-            <span class="kpi-label">Fewer tokens on a 5,000-line failing test log on Windows: <!--bench:log.bykit.tokens-->161<!--/bench--> instead of <!--bench:log.other.tokens-->108,044<!--/bench--></span>
+            <div data-metric="Change summary"></div>
+            <span class="kpi-value accent-green" data-countup><!--bench:diff.fewer-tokens-->16%<!--/bench--></span>
+            <span class="kpi-label">Fewer tokens than Git --numstat for identical paths and line counts across 60 files on Windows</span>
           </div>
           <div class="kpi-card spotlight-card" data-spotlight data-reveal>
             <div data-metric="CPU savings"></div>
-            <span class="kpi-value accent-green" data-countup><!--bench:scripts.less-cpu-->78%<!--/bench--></span>
-            <span class="kpi-label">Less CPU time than Python scripts on the median of <!--bench:scripts.pairs-->20<!--/bench--> Windows tasks, with <!--bench:scripts.less-memory-->84%<!--/bench--> less memory</span>
+            <span class="kpi-value accent-green" data-countup><!--bench:scripts.less-cpu-->71%<!--/bench--></span>
+            <span class="kpi-label">Less CPU time than Python scripts on the median of <!--bench:scripts.pairs-->15<!--/bench--> matched Windows pairs, with <!--bench:scripts.less-memory-->73%<!--/bench--> less memory</span>
           </div>
           <div class="kpi-card spotlight-card" data-spotlight data-reveal>
-            <div data-metric="Time savings"></div>
-            <span class="kpi-value accent-amber" data-countup><!--bench:trace.less-time-->65%<!--/bench--></span>
-            <span class="kpi-label">Less time than Playwright CLI to trace browser requests on Windows, with <!--bench:trace.fewer-tokens-->55%<!--/bench--> fewer tokens</span>
+            <div data-metric="SQLite"></div>
+            <span class="kpi-value accent-amber" data-countup><!--bench:sqlite.less-time-->45%<!--/bench--></span>
+            <span class="kpi-label">Less time to list tables and row counts than two SQLite CLI calls on Windows</span>
           </div>
           <div class="kpi-card spotlight-card" data-spotlight data-reveal>
-            <div data-metric="Installation"></div>
-            <span class="kpi-value">1 binary</span>
-            <span class="kpi-label">No runtime to install; a call starts in about <!--bench:startup-->11<!--/bench--> ms on Windows</span>
+            <div data-metric="Matched outputs"></div>
+            <span class="kpi-value accent-green"><!--bench:matched.median-->15.5%<!--/bench--></span>
+            <span class="kpi-label">Median token savings across <!--bench:matched.count-->133<!--/bench--> verified pairs on all platforms. Log summaries are excluded.</span>
           </div>
         </div>
       </section>
@@ -323,7 +323,7 @@ Error: Test timed out…
       <section class="evidence content-width" id="benchmarks" aria-labelledby="evidence-title">
         <div class="section-heading">
           <h2 id="evidence-title">Measured on the same task.</h2>
-          <p>Each row compares two complete, checked answers on Windows 11 x64. Tokens count the command and its output, time is the median wall clock, CPU is user + kernel time of every process the call started, and memory is the peak of the largest one.</p>
+          <p>Bykit 0.4.20 on Windows 11 x64. Both commands passed the same output check. Tokens count the command and its output, time is the median wall clock, CPU is user + kernel time of every process the call started, and memory is the peak of the largest one.</p>
         </div>
         <div class="table-scroll" tabindex="0" role="region" aria-label="Bykit compared with other tools">
           <table role="table">
@@ -333,21 +333,18 @@ Error: Test timed out…
             </thead>
             <tbody>
               <!--bench:site-examples-->
-              <tr role="row"><th scope="row" role="rowheader">Find 3 failures in 5,000 log lines</th><td role="cell">Raw output <small>108,044 tokens, 36.3 ms, 31 ms CPU, 5.8 MB</small></td><td role="cell"><span class="mobile-label" aria-hidden="true">Bykit</span>161 tokens <small>55.7 ms, 45 ms CPU, 5.8 MB</small></td><td role="cell"><span class="gain-pill">99.9% fewer tokens</span></td></tr>
-              <tr role="row"><th scope="row" role="rowheader">Diagnose 3 failing Vitest files</th><td role="cell">Raw <code>vitest</code> <small>724 tokens, 726 ms, 5.6 s CPU, 140 MB</small></td><td role="cell"><span class="mobile-label" aria-hidden="true">Bykit</span>161 tokens <small>750 ms, 5.8 s CPU, 140 MB</small></td><td role="cell"><span class="gain-pill">78% fewer tokens</span></td></tr>
-              <tr role="row"><th scope="row" role="rowheader">List 205 declarations in 5,498 lines</th><td role="cell">RTK <code>read</code> <small>72,301 tokens, 30.1 ms, 19 ms CPU, 2.5 MB</small></td><td role="cell"><span class="mobile-label" aria-hidden="true">Bykit</span>4,073 tokens <small>19.2 ms, 17 ms CPU, 5.0 MB</small></td><td role="cell"><span class="gain-pill">94% fewer tokens</span> <span class="gain-pill">36% less time</span></td></tr>
-              <tr role="row"><th scope="row" role="rowheader">Read one complete TypeScript method</th><td role="cell">ast-grep <code>scan</code> <small>1,567 tokens, 29.5 ms, 23 ms CPU, 4.7 MB</small></td><td role="cell"><span class="mobile-label" aria-hidden="true">Bykit</span>470 tokens <small>17.5 ms, 15 ms CPU, 4.7 MB</small></td><td role="cell"><span class="gain-pill">70% fewer tokens</span> <span class="gain-pill">41% less time</span></td></tr>
-              <tr role="row"><th scope="row" role="rowheader">Capture 2 themes × 2 widths (4 PNGs)</th><td role="cell">agent-browser batch <small>303 tokens, 1.30 s, 3.9 s CPU, 155 MB</small></td><td role="cell"><span class="mobile-label" aria-hidden="true">Bykit</span>185 tokens <small>1.10 s, 3.6 s CPU, 135 MB</small></td><td role="cell"><span class="gain-pill">39% fewer tokens</span> <span class="gain-pill">15% less time</span></td></tr>
-              <tr role="row"><th scope="row" role="rowheader">Trace successful &amp; failed requests</th><td role="cell">Playwright CLI (4 calls) <small>376 tokens, 2.32 s, 4.6 s CPU, 152 MB</small></td><td role="cell"><span class="mobile-label" aria-hidden="true">Bykit</span>168 tokens <small>814 ms, 3.3 s CPU, 126 MB</small></td><td role="cell"><span class="gain-pill">55% fewer tokens</span> <span class="gain-pill">65% less time</span></td></tr>
-              <tr role="row"><th scope="row" role="rowheader">Update one nested TOML value</th><td role="cell">Python <code>tomlkit</code> <small>69 tokens, 87.5 ms, 67 ms CPU, 9.3 MB</small></td><td role="cell"><span class="mobile-label" aria-hidden="true">Bykit</span>21 tokens <small>15.9 ms, 8 ms CPU, 1.0 MB</small></td><td role="cell"><span class="gain-pill">70% fewer tokens</span> <span class="gain-pill">82% less time</span></td></tr>
-              <tr role="row"><th scope="row" role="rowheader">SQLite tables with row counts</th><td role="cell"><code>sqlite3</code> (2 calls) <small>46 tokens, 49.1 ms, 38 ms CPU, 3.7 MB</small></td><td role="cell"><span class="mobile-label" aria-hidden="true">Bykit</span>23 tokens <small>26.3 ms, 23 ms CPU, 3.2 MB</small></td><td role="cell"><span class="gain-pill">50% fewer tokens</span> <span class="gain-pill">46% less time</span></td></tr>
-              <tr role="row"><th scope="row" role="rowheader">Find process listening on a port</th><td role="cell">PowerShell <small>90 tokens, 4.25 s, 662 ms CPU, 103 MB</small></td><td role="cell"><span class="mobile-label" aria-hidden="true">Bykit</span>17 tokens <small>28.6 ms, 20 ms CPU, 2.3 MB</small></td><td role="cell"><span class="gain-pill">81% fewer tokens</span> <span class="gain-pill">99% less time</span></td></tr>
-              <tr role="row"><th scope="row" role="rowheader">Rename text across 4,000 files</th><td role="cell">Python script <small>66 tokens, 3.56 s, 900 ms CPU, 7.8 MB</small></td><td role="cell"><span class="mobile-label" aria-hidden="true">Bykit</span>21 tokens <small>1.66 s, 2.3 s CPU, 9.0 MB</small></td><td role="cell"><span class="gain-pill">68% fewer tokens</span> <span class="gain-pill">53% less time</span></td></tr>
+              <tr role="row"><th scope="row" role="rowheader">Count added and removed lines in 60 files</th><td role="cell">Git <small>824 tokens, 60.3 ms, 92 ms CPU, 12.4 MB</small></td><td role="cell"><span class="mobile-label" aria-hidden="true">Bykit</span>696 tokens <small>70.5 ms, 150 ms CPU, 13.5 MB</small></td><td role="cell"><span class="gain-pill">Bykit · fewer tokens</span> <span class="gain-pill">Git · less time</span></td></tr>
+              <tr role="row"><th scope="row" role="rowheader">Read one unified patch</th><td role="cell">Git <small>234 tokens, 28.7 ms, 27 ms CPU, 5.7 MB</small></td><td role="cell"><span class="mobile-label" aria-hidden="true">Bykit</span>242 tokens <small>38.8 ms, 51 ms CPU, 5.7 MB</small></td><td role="cell"><span class="gain-pill">Git · fewer tokens</span> <span class="gain-pill">Git · less time</span></td></tr>
+              <tr role="row"><th scope="row" role="rowheader">Find 1,600 matches in 800 files</th><td role="cell">ripgrep <small>41,737 tokens, 51.9 ms, 391 ms CPU, 4.3 MB</small></td><td role="cell"><span class="mobile-label" aria-hidden="true">Bykit</span>28,357 tokens <small>52.1 ms, 379 ms CPU, 5.8 MB</small></td><td role="cell"><span class="gain-pill">Bykit · fewer tokens</span> <span class="gain-pill">ripgrep · less time</span></td></tr>
+              <tr role="row"><th scope="row" role="rowheader">Read one TypeScript method</th><td role="cell">Python <small>485 tokens, 39.2 ms, 40 ms CPU, 7.6 MB</small></td><td role="cell"><span class="mobile-label" aria-hidden="true">Bykit</span>526 tokens <small>18.9 ms, 16 ms CPU, 5.1 MB</small></td><td role="cell"><span class="gain-pill">Python · fewer tokens</span> <span class="gain-pill">Bykit · less time</span></td></tr>
+              <tr role="row"><th scope="row" role="rowheader">Count rows in each SQLite table</th><td role="cell">SQLite CLI <small>46 tokens, 46.7 ms, 38 ms CPU, 3.7 MB</small></td><td role="cell"><span class="mobile-label" aria-hidden="true">Bykit</span>23 tokens <small>25.7 ms, 20 ms CPU, 3.3 MB</small></td><td role="cell"><span class="gain-pill">Bykit · fewer tokens</span> <span class="gain-pill">Bykit · less time</span></td></tr>
+              <tr role="row"><th scope="row" role="rowheader">Rename text across 4,000 files</th><td role="cell">Python <small>66 tokens, 586 ms, 598 ms CPU, 7.6 MB</small></td><td role="cell"><span class="mobile-label" aria-hidden="true">Bykit</span>239 tokens <small>1.83 s, 2.0 s CPU, 10.3 MB</small></td><td role="cell"><span class="gain-pill">Python · fewer tokens</span> <span class="gain-pill">Python · less time</span></td></tr>
               <!--/bench-->
             </tbody>
           </table>
         </div>
-        <p class="comparison-note">The explorer adds macOS (Apple M5 Pro) and Linux (Debian in Docker on WSL2), p90 times, and the partial and skipped rows: <!--bench:rows-->693<!--/bench--> in all.</p>
+        <p class="comparison-note">The explorer includes <!--bench:rows-->942<!--/bench--> rows across Windows, macOS and Linux, including partial and skipped results. Windows startup took about <!--bench:startup-->11<!--/bench--> ms in the 0.4.3 archive.</p>
+        <p class="comparison-note">For your own measurements, run <code>bykit stats --ui</code>. It compares logged bytes with printed bytes. The paging estimate uses characters omitted from context.</p>
         <div class="actions">
           <a class="button button-primary" href="benchmarks.html">Open the benchmark explorer <span aria-hidden="true">↗</span></a>
           <a class="button" href="benchmarks.html#agent-adoption">Live agent A/B (0.4.19) <span aria-hidden="true">↗</span></a>
@@ -406,7 +403,7 @@ Error: Test timed out…
           </div>
           <div class="faq-item">
             <dt>How are the speed and token benchmarks measured?</dt>
-            <dd>Each workload runs many interleaved samples on Windows 11 x64, macOS (Apple M5 Pro) and Linux (Debian in Docker on WSL2). Tokens cover the command and its output, counted with <code>tiktoken</code> <code>o200k_base</code>; CPU time and peak memory are reported where available. Partial, failed and skipped results stay in <a href="assets/benchmark-data.json">benchmark-data.json</a>.</dd>
+            <dd>Each workload runs many interleaved samples on Windows 11 x64, macOS (Apple M5 Pro) and Linux (Ubuntu and Debian on WSL2). Tokens cover the command and its output, counted with <code>tiktoken</code> <code>o200k_base</code>; CPU time and peak memory are reported where available. Partial, failed and skipped results stay in <a href="assets/benchmark-data.json">benchmark-data.json</a>.</dd>
           </div>
         </dl>
       </section>

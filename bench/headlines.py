@@ -12,9 +12,8 @@ reaches a page in one of two ways:
 - Through a pattern, where a comment cannot go (HTML attributes, JSON-LD, llms.txt): PATTERNS
   names the file, a regular expression whose first group is the figure, and how often it occurs.
 
-Every figure names its platform: the headline comparisons are Windows rows. A row must be a
-complete, checked answer, and a claim the prose makes about the data (CLAIMS) must still hold,
-or the run stops with the reason instead of writing a number that is no longer true.
+The homepage ranks only pairs with the same verified output. The terminal
+illustration separately quotes the full log and filtered summary without a ratio.
 """
 
 import argparse
@@ -31,78 +30,42 @@ ROOT = Path(__file__).resolve().parent.parent
 DATA = "site/assets/benchmark-data.json"
 MARKER = re.compile(r"<!--bench:([\w.-]+)-->(.*?)<!--/bench-->", re.S)
 
-# name: (platform, suite, workload prefix, scale or None, Bykit variant, other variant)
-COMPARISONS = {
-    "log": ("windows", "Agent tools", "Generic test output, not a known runner (5,000 lines", "large",
-            "bykit run --", "raw output"),
-    "vitest": ("windows", "Agent tools", "Vitest: 30 test files, 3 failing", None,
-               "bykit run -- vitest", "raw vitest"),
-    "outline": ("windows", "Agent tools", "Understand a 5,498-line file (205 declarations)", None,
-                "bykit read --outline --all", "rtk read (default)"),
-    "method": ("windows", "Specialized CLI tools", "Read one complete TypeScript method by name", None,
-               "bykit read --symbol", "ast-grep scan"),
-    "shots": ("windows", "Agent tools", "Screenshot one element: 2 themes × 2 widths (4 PNGs)", None,
-              "bykit shot URL (1 call)", "agent-browser batch (1 call)"),
-    "trace": ("windows", "Playwright CLI", "Trace successful and failed requests", None,
-              "bykit page (1 call)", "playwright-cli (4 calls)"),
-    "toml": ("windows", "Usual tools", "Change one nested value in a TOML file", None,
-             "bykit json --set", "python tomlkit script"),
-    "sqlite": ("windows", "Usual tools", "SQLite: tables with row counts", "large",
-               "bykit sql (no query)", "sqlite3 .tables + count (2 calls)"),
-    "port": ("windows", "Usual tools", "Who is listening on a busy port?", None,
-             "bykit port", "PowerShell Get-NetTCPConnection"),
-    "rename": ("windows", "Usual tools", "Rename useTranslation → useT across 4,000 files", None,
-               "bykit replace --apply", "python script"),
-    "diff": ("windows", "Usual tools", "What changed? (8 modified files)", None, "bykit diff", "git diff --stat"),
-}
+CHECKED = "Checked CLI 0.4.20"
+# Key, task, workload prefix, scale, Bykit command, other command, tool label.
+EXAMPLES = [
+    ("diff", "Count added and removed lines in 60 files", "Change counts (60 files)", "large",
+     "bykit diff --all", "git diff --numstat", "Git"),
+    ("patch", "Read one unified patch", "Unified patch (one changed file)", "large",
+     "bykit diff --file src/features/badge0/Table107.tsx --all", "git diff -- src/features/badge0/Table107.tsx", "Git"),
+    ("search", "Find 1,600 matches in 800 files", "Search a repo: every useTranslation", "large",
+     "bykit find --all", "rg -n", "ripgrep"),
+    ("method", "Read one TypeScript method", "Read one method", "large",
+     "bykit read --symbol", "python script", "Python"),
+    ("sqlite", "Count rows in each SQLite table", "SQLite: tables with row counts", "large",
+     "bykit sql (no query)", "sqlite3 .tables + count (2 calls)", "SQLite CLI"),
+    ("rename", "Rename text across 4,000 files", "Rename useTranslation", "large",
+     "bykit replace --apply", "python script", "Python"),
+]
+COMPARISONS = {key: ("windows", CHECKED, workload, scale, ours, other)
+               for key, _, workload, scale, ours, other, _ in EXAMPLES}
 STARTUP = ("windows", "Usual tools", "Floor: process startup alone", None, "bykit --version")
-SCRIPTS = ("windows", "python")  # the median pair against Python scripts
-
-# Prose that states how two rows compare, checked on every run: (comparison, why, holds).
-CLAIMS = [
-    ("vitest", "README: the test wrapper trades some local time for smaller output",
-     lambda b, o: b["medianMs"] > o["medianMs"] and b["tokens"] < o["tokens"]),
-    ("diff", "README: plain Git is quicker for a small change summary", lambda b, o: o["medianMs"] < b["medianMs"]),
-]
-
-README_EXAMPLES = [  # (workload, comparison tool, comparison)
-    ("Identify three failures in 5,000 log lines", "Raw output", "log"),
-    ("Diagnose three failing Vitest files", "Raw `vitest`", "vitest"),
-    ("List 205 declarations in 5,498 lines", "RTK `read`", "outline"),
-    ("Read one complete TypeScript method", "`ast-grep scan`", "method"),
-    ("Trace successful and failed requests", "Playwright CLI (4 calls)", "trace"),
-    ("Update one nested TOML value", "Python with tomlkit", "toml"),
-    ("Capture four screenshots across two sizes and themes", "agent-browser batch", "shots"),
-    ("List eight changed files", "`git diff --stat`", "diff"),
-]
-
-SITE_EXAMPLES = [  # (task, compared tool, comparison, pills that are not figures)
-    ("Find 3 failures in 5,000 log lines", "Raw output", "log", []),
-    ("Diagnose 3 failing Vitest files", "Raw <code>vitest</code>", "vitest", []),
-    ("List 205 declarations in 5,498 lines", "RTK <code>read</code>", "outline", []),
-    ("Read one complete TypeScript method", "ast-grep <code>scan</code>", "method", []),
-    ("Capture 2 themes × 2 widths (4 PNGs)", "agent-browser batch", "shots", []),
-    ("Trace successful &amp; failed requests", "Playwright CLI (4 calls)", "trace", []),
-    ("Update one nested TOML value", "Python <code>tomlkit</code>", "toml", []),
-    ("SQLite tables with row counts", "<code>sqlite3</code> (2 calls)", "sqlite", []),
-    ("Find process listening on a port", "PowerShell", "port", []),
-    ("Rename text across 4,000 files", "Python script", "rename", []),
-]
-
+SCRIPTS = ("windows", "python")
+README_EXAMPLES = [(task, label, key) for key, task, *_, label in EXAMPLES]
 LLMS_HIGHLIGHTS = """\
 ## Verified Benchmark Highlights (Windows 11 x64, tiktoken o200k_base)
 
-Time is the median wall clock; CPU is user + kernel time of every process the call started; RAM is the peak of the largest of those processes.
+Bykit 0.4.21 printed {log.bykit.tokens} tokens including the command vs {log.other.tokens} for the direct command ({log.reduction} fewer) on a synthetic 5,000-test log. The summary kept all three failures and totals. This is a different output and is excluded from rankings.
 
-- **5,000-line generic test log (3 failures):** Bykit {log.bykit.tokens} tokens vs. raw output {log.other.tokens} tokens (−{log.fewer-tokens} tokens, {log.bykit.coverage} facts retained).
-- **3 failing Vitest files:** Bykit {vitest.bykit.tokens} tokens vs. raw `vitest` {vitest.other.tokens} tokens (−{vitest.fewer-tokens} tokens).
-- **205 declarations in a 5,498-line file:** Bykit {outline.bykit.tokens} tokens ({outline.bykit.time}) vs. RTK `read` {outline.other.tokens} tokens ({outline.other.time}).
-- **Read one TypeScript method:** Bykit {method.bykit.tokens} tokens ({method.bykit.time}, {method.bykit.cpu} CPU) vs. `ast-grep scan` {method.other.tokens} tokens ({method.other.time}, {method.other.cpu} CPU).
-- **Capture 4 PNGs (2 themes × 2 widths):** Bykit {shots.bykit.tokens} tokens ({shots.bykit.time}, {shots.bykit.memory}) vs. `agent-browser batch` {shots.other.tokens} tokens ({shots.other.time}, {shots.other.memory}).
-- **Trace browser network requests:** Bykit {trace.bykit.tokens} tokens ({trace.bykit.time}, {trace.bykit.cpu} CPU) vs. Playwright CLI (4 calls) {trace.other.tokens} tokens ({trace.other.time}, {trace.other.cpu} CPU).
-- **Update one nested TOML value:** Bykit {toml.bykit.tokens} tokens ({toml.bykit.time}, {toml.bykit.memory}) vs. Python `tomlkit` {toml.other.tokens} tokens ({toml.other.time}, {toml.other.memory}).
-- **Find process listening on a port (Windows):** Bykit {port.bykit.tokens} tokens ({port.bykit.time}, {port.bykit.memory}) vs. PowerShell {port.other.tokens} tokens ({port.other.time}, {port.other.memory}).
-- **Against Python scripts (median of {scripts.pairs} Windows tasks):** {scripts.cpu-ratio}× less CPU time and {scripts.memory-ratio}× less peak memory."""
+Across all platforms and versions, the median token saving was {matched.median} across {matched.count} verified pairs.
+
+Bykit 0.4.20. Seven timed runs after two warmups. Time is median wall clock. Token counts include command and output.
+
+- **Per-file additions and deletions across 60 paths:** Bykit {diff.bykit.tokens} tokens ({diff.bykit.time}), Git --numstat {diff.other.tokens} tokens ({diff.other.time}).
+- **One unified patch:** Bykit {patch.bykit.tokens} tokens ({patch.bykit.time}), Git {patch.other.tokens} tokens ({patch.other.time}).
+- **Read one TypeScript method:** Bykit {method.bykit.tokens} tokens ({method.bykit.time}), Python {method.other.tokens} tokens ({method.other.time}).
+- **Table names and counts:** Bykit {sqlite.bykit.tokens} tokens ({sqlite.bykit.time}), SQLite CLI {sqlite.other.tokens} tokens ({sqlite.other.time}).
+
+Full logs, excerpts, source files, partial output checks and timing-only runs are excluded from rankings."""
 
 # (file, pattern whose first group is the figure, figure, occurrences)
 PATTERNS = [
@@ -114,10 +77,11 @@ PATTERNS = [
 ]
 # Markers each file must keep, so that deleting one cannot leave a figure unchecked.
 REQUIRED_MARKERS = {
-    "README.md": {"readme-examples", "rows"},
-    "site/index.html": {"site-examples", "rows", "log.fewer-tokens", "log.bykit.tokens", "log.other.tokens",
+    "README.md": {"readme-examples", "rows", "log.reduction", "matched.count", "matched.median"},
+    "site/benchmarks.html": {"matched.count", "matched.median"},
+    "site/index.html": {"site-examples", "rows", "diff.fewer-tokens", "log.bykit.tokens", "log.other.tokens",
                         "log.bykit.time", "log.other.time", "scripts.less-cpu", "scripts.less-memory",
-                        "scripts.pairs", "trace.less-time", "trace.fewer-tokens", "startup"},
+                        "scripts.pairs", "sqlite.less-time", "startup", "log.reduction", "matched.count", "matched.median"},
 }
 FILES = ["README.md", "site/index.html", "site/benchmarks.html", "site/llms.txt", "docs/benchmarks.md"]
 
@@ -190,28 +154,48 @@ def pick(rows, platform, suite, workload, scale, variant, complete=True):
 
 
 def script_pairs(rows, platform, tool):
-    """The 'Tool by tool' overview of site/benchmarks.js for one platform and rival tool: per workload
-    and scale, the complete Bykit row with the fewest tokens against each complete row of that tool."""
+    """Use the preselected base for each verified Windows workload."""
     groups = {}
     for row in rows:
-        groups.setdefault((row.get("platform"), row["suite"], row["workload"], row["scale"]), []).append(row)
+        if row.get("platform") == platform and row["suite"] == CHECKED and row.get("eligible") and row["status"] == "complete":
+            groups.setdefault((row["workload"], row["scale"], row["outputScope"]), []).append(row)
     pairs = []
-    for (group_platform, *_), group in groups.items():
-        bykits = [r for r in group if r["tool"] == "bykit"]
-        if group_platform != platform or not bykits:
-            continue
-        complete = [r for r in bykits if r["status"] == "complete"]
-        base = min(complete or bykits, key=lambda r: r["tokens"] if r["tokens"] is not None else math.inf)
-        pairs += [(base, r) for r in group if r["tool"] == tool and base["status"] == r["status"] == "complete"]
+    for group in groups.values():
+        base = next((r for r in group if r.get("baseline")), None)
+        if base:
+            pairs.extend((base, r) for r in group if r["tool"] == tool)
     return pairs
 
 
 def figures(data):
     rows = data["rows"]
     values = {"rows": f"{len(rows):,}", "measured-at": data["measuredAt"]}
-    picked = {}
+    groups = {}
+    for row in rows:
+        if row.get("eligible") and row["status"] == "complete":
+            key = tuple(row[field] for field in ("platform", "suite", "workload", "scale", "outputScope"))
+            groups.setdefault(key, []).append(row)
+    savings = []
+    for group in groups.values():
+        base = next((r for r in group if r.get("baseline")), None)
+        if base and valid(base["tokens"]):
+            savings.extend(100 * (1 - base["tokens"] / r["tokens"]) for r in group
+                           if r["tool"] != "bykit" and valid(r["tokens"]) and r["tokens"] > 0)
+    values["matched.count"] = integer(len(savings))
+    values["matched.median"] = f"{fixed(statistics.median(savings), 1)}%"
+    log = {}
+    for side, variant in (("bykit", "bykit run --"), ("other", "raw output")):
+        row = pick(rows, "windows", "Log summary 0.4.21", "Generic test log", "large", variant)
+        if row.get("eligible") or row.get("validation") != "test-summary" or row.get("coverageLabel") != "9/9 runs":
+            raise HeadlineError("Log summaries need a separate, verified reference measurement")
+        log[side] = row["tokens"]
+        values[f"log.{side}.tokens"] = integer(row["tokens"])
+        values[f"log.{side}.time"] = short_time(row["medianMs"])
+    values["log.reduction"] = f"{fixed(100 * (1 - log['bykit'] / log['other']), 2)}%"
     for name, (platform, suite, workload, scale, bykit_variant, other_variant) in COMPARISONS.items():
-        pair = picked[name] = [pick(rows, platform, suite, workload, scale, v) for v in (bykit_variant, other_variant)]
+        pair = [pick(rows, platform, suite, workload, scale, v) for v in (bykit_variant, other_variant)]
+        if not pair[0].get("baseline") or not all(r.get("eligible") for r in pair) or pair[0]["outputScope"] != pair[1]["outputScope"]:
+            raise HeadlineError(f"{name}: no verified matching output")
         for side, row in zip(("bykit", "other"), pair):
             values[f"{name}.{side}.tokens"] = integer(row["tokens"])
             values[f"{name}.{side}.time"] = short_time(row["medianMs"])
@@ -223,13 +207,15 @@ def figures(data):
             if valid(row.get("coverage")):
                 values[f"{name}.{side}.coverage"] = f"{row['coverage']:g}%"
         values[f"{name}.fewer-tokens"] = saving(ratio(*pair, "tokens"))
+        for metric in ("tokens", "medianMs"):
+            values[f"{name}.{metric}-values"] = tuple(row[metric] for row in pair)
         values[f"{name}.less-time"] = saving(ratio(*pair, "medianMs"))
-    for name, why, holds in CLAIMS:
-        if not holds(*picked[name]):
-            raise HeadlineError(f"no longer true: {why}")
     *where, variant = STARTUP
     values["startup"] = integer(pick(rows, *where, variant, complete=False)["medianMs"])
-    pairs = script_pairs(rows, *SCRIPTS)
+    # Windows may round a short call to zero CPU ticks. Use one denominator
+    # for the two displayed medians, excluding undefined ratios from both.
+    pairs = [(a, b) for a, b in script_pairs(rows, *SCRIPTS)
+             if all(ratio(a, b, metric) is not None for metric in ("cpuMs", "peakMb"))]
     values["scripts.pairs"] = str(len(pairs))
     for metric, key in (("cpuMs", "cpu"), ("peakMb", "memory")):
         ratios = [r for r in (ratio(a, b, metric) for a, b in pairs) if r is not None]
@@ -270,12 +256,15 @@ PILL = '<span class="gain-pill">{}</span>'
 
 def site_examples(values):
     lines = []
-    for task, tool, name, notes in SITE_EXAMPLES:
-        pills = [fill(f"{{{name}.{key}}} {words}", values)
-                 for key, words in (("fewer-tokens", "fewer tokens"), ("less-time", "less time"))
-                 if values[f"{name}.{key}"] is not None] + notes
-        if not pills:
-            raise HeadlineError(f"{name}: Bykit no longer uses fewer tokens or less time; the row has no result")
+    for task, tool, name in README_EXAMPLES:
+        pills = []
+        for metric, label in (("tokens", "fewer tokens"), ("medianMs", "less time")):
+            b, o = values[f"{name}.{metric}-values"]
+            if b == o:
+                pills.append("Equal " + ("tokens" if metric == "tokens" else "time"))
+            else:
+                winner = "Bykit" if b < o else tool
+                pills.append(f"{winner} · {label}")
         side = lambda s: fill(f"{{{name}.{s}.time}}, {{{name}.{s}.cpu}} CPU, {{{name}.{s}.memory}}", values)
         lines.append(
             f'<tr role="row"><th scope="row" role="rowheader">{task}</th>'

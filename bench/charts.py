@@ -88,7 +88,7 @@ TASKS = {"compare": [
     (READ, "outline", "Understand a file: its declarations", (
         "bykit read --outline", "bykit read --outline --all", "cat", "grep -nE declarations", "rg -n declarations")),
     (READ, "symbol", "Read one method of that file", (
-        "bykit read --symbol", "grep -n + sed -n (2 calls)", "python script")),
+        "bykit read --symbol", "sed -n method", "python script")),
     (READ, "json", "Read scripts from package.json", ("bykit json", "cat", "jq", "python -c", "node -e")),
     (READ, "missing", "Keys missing in de.json", ("bykit json --missing-in", "python script", "node -e")),
     (READ, "sql", "SQLite: latest sessions", ("bykit sql", "sqlite3 -readonly", "python script")),
@@ -104,7 +104,8 @@ TASKS = {"compare": [
     (CHANGE, "replace", "Rename useTranslation → useT", (
         "bykit replace --apply", "python script", "grep -rl | xargs sed -i", "rg -l | xargs sed -i",
         "rg -l --path-separator // | xargs sed -i")),
-    (TEST, "diff", "What changed?", ("bykit diff", "git diff --stat", "git diff")),
+    (TEST, "diff", "Per-file line counts", ("bykit diff --all", "git diff --numstat")),
+    (TEST, "diff", "One unified patch", ("bykit diff --file", "git diff --")),
     (TEST, "run", "Failing test suite: different failures", _run),
     (TEST, "run_similar", "Failing test suite: same message", _run),
     (PROC, "port", "Who is listening on a port?", (
@@ -127,7 +128,8 @@ TASKS = {"compare": [
         "rtk read (default)")),
     (SEARCH, "json", "Read scripts from package.json", (
         "bykit json package.json scripts", "rtk json package.json", "rtk json --keys-only")),
-    (SEARCH, "diff", "What changed?", ("bykit diff", "rtk git diff", "rtk git status", "git diff --stat (no wrapper)")),
+    (SEARCH, "diff", "Per-file line counts", ("bykit diff --all", "git diff --numstat", "rtk git diff --numstat")),
+    (SEARCH, "diff", "One unified patch", ("bykit diff --file", "git diff --", "rtk git diff --")),
     (RUNNERS, "run", "Generic test output, not a known runner", (
         "bykit run --", "rtk test", "rtk err", "rtk summary", "raw output")),
     (RUNNERS, "runners", "Real pytest suite", ("bykit run -- pytest", "rtk pytest", "raw pytest")),
@@ -165,7 +167,7 @@ SUMMARY = (
     # rule 1: "Edit a file", 12,827 calls, first; compare_rivals.py has no edit task
     ("Edit files", "Edit files: the benchmark edit tasks", None),
     # rule 2: seeing changes; the only diff task
-    ("See what changed", "What changed?", "What changed?"),
+    ("Per-file line counts", "Per-file line counts", "Per-file line counts"),
     # rule 2: running tests; "different failures" comes before "same message" in the report
     ("Run failing tests", "Failing test suite: different failures", "Generic test output, not a known runner"),
     # rule 1: "Drive a browser", 2,102 calls, second; "probe a page" is named before "take screenshots"
@@ -274,7 +276,7 @@ def complete(cell):
     cell = cell.strip() if isinstance(cell, str) else ""
     if re.fullmatch(r"100%( \(no damage\)| files named)?|all files identical|PID found|200 OK", cell):
         return True
-    m = re.fullmatch(r"(?:freed )?(\d+)/(\d+)(?: files| PNGs)?", cell)
+    m = re.fullmatch(r"(?:freed )?(\d+)/(\d+)(?: files| PNGs| runs)?", cell)
     return bool(m) and m.group(1) == m.group(2) and int(m.group(1)) > 0
 
 
@@ -336,6 +338,9 @@ def read_task(heading, name, arms, rows, where, log):
             log.note(f"{where}: `{arm}`: {clip(why, 160)}")
             continue
         task["cells"][arm] = r.get("correct")
+        if not r.get("eligible"):
+            log.note(f"{where}: {arm} has no verified matching output. See the raw report.")
+            continue
         if not complete(r.get("correct")):
             cell = clip(r.get("correct") or "not checked", 60)
             task["bad"].append(arm)
@@ -387,6 +392,10 @@ def read_tasks(kind, data, source, log):
         if len(rows) + sum(isinstance(r, dict) and "call" in r for r in raw) != len(raw):
             log.note(f"{source}: section `{section}`: some rows have no arm name, so the whole section is left out")
             continue
+        if section == "diff":
+            # File lists have no Bykit command. Do not fold them into a summary.
+            rows = [dict(r, arm=re.sub(r" (--file|--) src/\S+( --all)?$", r" \1", r["arm"]))
+                    for r in rows if "--name-only" not in r["arm"]]
         for table in split_tables(rows) if len(wanted) > 1 else [rows] if rows else []:
             names = [r["arm"] for r in table]
             if names == ["all browser rows"]:
@@ -421,7 +430,7 @@ def read_tasks(kind, data, source, log):
         tasks.append(t)
     if kind == "rivals":
         warm = {r["call"]: r for r in sections.get("browser") or []
-                if isinstance(r, dict) and isinstance(r.get("call"), str)}
+                if isinstance(r, dict) and r.get("eligible") and isinstance(r.get("call"), str)}
         for name in dict.fromkeys((*WARM_CALLS, *warm)):
             if name not in warm:
                 missing.append(name)
@@ -456,7 +465,7 @@ def verdict(task, metric):
     """(word, bykit arm, best other arm). Words: lower, tie, higher, alone, none, skipped."""
     ours = [a for a in task["arms"] if a["tool"] == "bykit"]
     rest = [a for a in task["arms"] if a["tool"] != "bykit" and a[metric] is not None]
-    mine = next((a for a in ours if a["base"]), ours[0] if ours else None)
+    mine = next((a for a in ours if a["base"]), None)
     if mine and mine[metric] is None:  # not replaced by another bykit arm
         return "skipped", None, min(rest, key=lambda a: a[metric], default=None)
     best = min(rest, key=lambda a: a[metric], default=None)
@@ -1031,7 +1040,7 @@ def read_ab(data, source, log):
         ok = all(isinstance(x, dict) and all(number(x.get(k)) for k in keys)
                  and x["min"] <= x["q1"] <= x["median"] <= x["q3"] for x in sides)
         ok = ok and isinstance(d, dict) and all(number(d.get(k), -1e18) for k in ("median", "low", "high")) and d["low"] <= d["high"]
-        if r.get("match") is not True:
+        if r.get("match") is not True or not r.get("same_output", True):
             row["bad"] = "The two versions did not give the same output, so their times can't be compared."
             log.note(f"{source}: `{title}` has no marks: {clip(r.get('output') or 'no output check', 200)}")
         elif not ok:

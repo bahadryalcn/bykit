@@ -233,18 +233,25 @@ fn staged_list(specs: &[&str]) -> Result<String> {
     git_specs(&args, specs)
 }
 
-/// Whether a `staged_list` has more than conflicts.
-fn has_staged(list: &str) -> bool {
-    let mut statuses = list.split('\0').step_by(2);
-    statuses.any(|status| !matches!(status, "" | "U"))
+/// `None` when there are no staged changes besides conflicts. A change other than an
+/// addition proves there is a HEAD: before the first commit, the diff uses an empty tree.
+fn staged_head(list: &str) -> Option<bool> {
+    let mut statuses = list
+        .split_terminator('\0')
+        .step_by(2)
+        .filter(|status| *status != "U");
+    let first = statuses.next()?;
+    let needs_head = |status| matches!(status, "M" | "D" | "T");
+    Some(needs_head(first) || statuses.any(needs_head))
 }
 
 /// The line before an unstaged diff if `file` has staged changes, too.
-fn staged_note(file: &Path) -> String {
+fn staged_note(file: &Path, head_known: bool) -> String {
     // Before the first commit, there is nothing to compare with.
-    let all = match git_plain(&["rev-parse", "--verify", "--quiet", "HEAD"]) {
-        Ok(_) => ", --base HEAD: all changes since HEAD",
-        Err(_) => "",
+    let all = if head_known || git_plain(&["rev-parse", "--verify", "--quiet", "HEAD"]).is_ok() {
+        ", --base HEAD: all changes since HEAD"
+    } else {
+        ""
     };
     let path = display(file);
     format!("note: {path} also has staged changes (--staged: only those{all})\n")
@@ -475,29 +482,32 @@ fn row_diff(file: &Path, staged: bool, base: Option<&Base>) -> Option<String> {
 fn file_diff(file: &Path, staged: bool, base: Option<&Base>) -> Result<String> {
     let in_diff = staged || base.is_some();
     let here = format!(":(literal){}", file.to_string_lossy());
-    // With a repository here, both readings are the same, unless the caller chose another one.
-    let at_root = ROOT_VARIABLES
-        .iter()
-        .all(|name| std::env::var_os(name).is_none())
-        && repository_here();
-    let top = from_root(file)
-        .filter(|_| !at_root)
-        .map(|path| format!(":(top,literal){path}"));
     let args = patch_args(staged, base.map(|base| base.id.as_str()));
     let args = args.as_slice();
-    let specs: Vec<&str> = [here.as_str()].into_iter().chain(top.as_deref()).collect();
-    // Below the root, changes of the other file matter for every answer, and so does what is
-    // staged at either place, so all of this runs concurrently.
-    let (text, other, list) = std::thread::scope(|s| {
-        let list = (!in_diff).then(|| s.spawn(|| staged_list(&specs)));
-        let other = top
-            .as_deref()
-            .map(|top| s.spawn(move || git_one(args, top)));
-        let text = git_one(args, &here);
+    // The current-directory patch does not depend on repository discovery. Start Git before
+    // checking .git so those filesystem reads are off the patch's startup path.
+    let (text, other, list, at_root, top) = std::thread::scope(|s| {
+        let text = s.spawn(|| git_one(args, &here));
+        let root_path = from_root(file);
+        let at_root = (root_path.is_some() || base.is_some())
+            && ROOT_VARIABLES
+                .iter()
+                .all(|name| std::env::var_os(name).is_none())
+            && repository_here();
+        let top = root_path
+            .filter(|_| !at_root)
+            .map(|path| format!(":(top,literal){path}"));
+        let other = top.clone().map(|top| s.spawn(move || git_one(args, &top)));
+        let list = (!in_diff).then(|| {
+            let specs: Vec<&str> = [here.as_str()].into_iter().chain(top.as_deref()).collect();
+            staged_list(&specs)
+        });
         (
-            text,
+            text.join().expect("git thread panicked"),
             other.map(|thread| thread.join().expect("git thread panicked")),
-            list.map(|thread| thread.join().expect("git thread panicked")),
+            list,
+            at_root,
+            top,
         )
     });
     let text = text?;
@@ -515,13 +525,13 @@ fn file_diff(file: &Path, staged: bool, base: Option<&Base>) -> Result<String> {
     if !text.is_empty() {
         let other = other.and_then(|other| other.ok()).unwrap_or_default();
         let mut note = note_for(&text, &other);
-        let mut staged_too = matches!(&list, Some(Ok(list)) if has_staged(list));
-        if staged_too && top.is_some() {
+        let mut head_known = list.and_then(|list| staged_head(&list.ok()?));
+        if head_known.is_some() && top.is_some() {
             // It can be at the other place.
-            staged_too = staged_list(&[here.as_str()]).is_ok_and(|list| has_staged(&list));
+            head_known = staged_head(&staged_list(&[here.as_str()]).unwrap_or_default());
         }
-        if staged_too {
-            note.push_str(&staged_note(file));
+        if let Some(head_known) = head_known {
+            note.push_str(&staged_note(file, head_known));
         }
         let text = with_rename(text, || here_from_root(file, at_root), staged, base);
         return Ok(format!("{note}{text}"));
@@ -560,7 +570,7 @@ fn file_diff(file: &Path, staged: bool, base: Option<&Base>) -> Result<String> {
         // It was read from the root, so its whole name is known.
         let mut note = String::new();
         if top_note {
-            note = staged_note(file);
+            note = staged_note(file, false);
         }
         return Ok(note + &with_rename(other, || from_root(file), staged, base));
     }
@@ -830,7 +840,8 @@ fn base_list(paths: &[PathBuf], rev: &str, staged: bool) -> Result<Body> {
 /// `rev` is what the diff compares with; without it, the index is compared with HEAD.
 fn summary_args(staged: bool, rev: Option<&str>) -> Vec<String> {
     let mut args = patch_args(staged, None);
-    args.extend(["--raw", "--numstat", "-z"]);
+    // We never display the raw object IDs. Full IDs avoid Git resolving unique abbreviations.
+    args.extend(["--raw", "--no-abbrev", "--numstat", "-z"]);
     args.extend(rev);
     args.into_iter().map(String::from).collect()
 }

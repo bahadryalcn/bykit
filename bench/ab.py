@@ -360,6 +360,9 @@ def report(rep, results, notes):
         rep.p(row("new", r["new"]))
         for name, s in r.get("floor", {}).items():
             rep.p(row("floor: " + name.replace("|", "/"), s))
+        if not r["match"] or not r.get("same_output", True):
+            rep.p("\nReference timings only. Output equivalence was not established.")
+            continue
         d, old = r["difference"], r["old"]["median"]
         if d["low"] > 0 or d["high"] < 0:
             verdict = "slower" if d["median"] > 0 else "faster"

@@ -47,6 +47,38 @@ impl Sandbox {
 }
 
 const NONE: &[&str] = &[];
+
+#[test]
+fn index_size_never_changes_find_results_or_ignore_diagnostics() {
+    let s = Sandbox::new();
+    s.write(".git/config", "needle\n");
+    s.write(".gitignore", "*.tmp\n");
+    s.write("ignored.tmp", "needle\n");
+    s.write(".hidden/note", "needle\n");
+    s.write("src/untracked.rs", "  needle\nneedle\n");
+    s.write("src/.ignore", "[z-a].txt\n");
+    let cases: &[&[&str]] = &[
+        &["find", "needle", ".", "--all"],
+        &["find", "needle", "--count", "--all", "--json"],
+        &["find", "needle", "--files", "--all"],
+        &["find", "needle", "--budget", "200"],
+        &["find", "--files", ".", "--all"],
+    ];
+    let baseline: Vec<_> = cases.iter().map(|args| s.run(args)).collect();
+    let (code, text) = &baseline[0];
+    assert_eq!(*code, 0, "{text}");
+    assert!(text.contains(".hidden/note") && text.contains("src/untracked.rs"));
+    assert!(text.contains("broken ignore rule"));
+    assert!(!text.contains("ignored.tmp") && !text.contains(".git/config"));
+    // Index contents are deliberately invalid. Only the scheduling hint varies.
+    for size in [4096, 512 * 1024] {
+        s.write(".git/index", &"x".repeat(size));
+        for (args, expected) in cases.iter().zip(&baseline) {
+            assert_eq!(&s.run(args), expected, "index size {size}, {args:?}");
+        }
+    }
+}
+
 const RULE: &str = "error parsing glob '[z-a].txt': invalid range; 'z' > 'a'";
 
 fn note(place: &str) -> String {
@@ -201,4 +233,122 @@ fn word_boundaries_count_when_a_pattern_needs_a_line_break() {
         let none = (1, "no matches\n".into());
         assert_eq!(s.run(&["find", pattern]), none, "{pattern:?}");
     }
+}
+
+#[test]
+fn find_single_pass_matches_two_pass_across_modes_and_edge_cases() {
+    let s = Sandbox::new();
+    s.write(".gitignore", "ignored/\n*.log\n");
+    s.write("ignored/skip.ts", "useTranslation()\n");
+    s.write("noise.log", "useTranslation()\n");
+    // Multiple nested directories to exercise parallel ordering.
+    for (path, text) in [
+        ("src/b/two.ts", "head\nuseTranslation()\ntail\n"),
+        ("src/a/one.ts", "useTranslation()\nmid\nuseTranslation()\n"),
+        ("src/a/clean.ts", "nothing here\n"),
+        ("src/c/crlf.rs", "alpha\r\nuseTranslation\r\nbeta\r\n"),
+        (
+            "src/c/long.ts",
+            &format!("{}useTranslation{}\n", "x".repeat(120), "y".repeat(120)),
+        ),
+    ] {
+        s.write(path, text);
+    }
+    // Non-UTF-8 matching line (lossy display + long-line clipping).
+    let long_latin1 = [
+        &b"a".repeat(120)[..],
+        b"caf\xe9 useTranslation ",
+        &b"b".repeat(120)[..],
+        b"\n",
+    ]
+    .concat();
+    let latin1_path = s.root.path().join("src/d/latin1.txt");
+    fs::create_dir_all(latin1_path.parent().unwrap()).unwrap();
+    fs::write(&latin1_path, &long_latin1).unwrap();
+
+    // Strip the `--all` header line (`N matches in M files, ~X chars`) so bodies compare directly.
+    let strip_all_head = |out: &str| {
+        out.split_once('\n')
+            .map_or(out, |(_, rest)| rest)
+            .to_owned()
+    };
+    let strip_summary_tail = |out: &str| {
+        let mut lines: Vec<&str> = out.lines().collect();
+        if lines
+            .last()
+            .is_some_and(|l| !l.starts_with('(') && (l.ends_with("files") || l.ends_with("file")))
+        {
+            lines.pop();
+        }
+        format!("{}\n", lines.join("\n"))
+    };
+
+    for args in [
+        &["find", "useTranslation", "."][..],
+        &["find", "useTranslation", ".", "--files"][..],
+        &["find", "useTranslation", ".", "--count"][..],
+        &["find", "useTranslation", ".", "--max", "3"][..],
+        &["find", "useTranslation", ".", "-C", "1"][..],
+        &["find", "useTranslation$", "."][..],
+        &["find", "useTranslation", ".", "--chars", "60"][..],
+        &[
+            "find",
+            "useTranslation",
+            ".",
+            "--glob",
+            "*.ts",
+            "--glob",
+            "!*two*",
+        ][..],
+        &["find", "useTranslation", ".", "--type", "rust"][..],
+        &["find", "useTranslation", "src/**/*.ts"][..],
+    ] {
+        let two_pass_args = [args, &["--budget", "100000"]].concat();
+        let one_pass_args = [args, &["--all"]].concat();
+        let (c2, out2) = s.run(&two_pass_args);
+        let (c1, out1) = s.run(&one_pass_args);
+        assert_eq!((c2, c1), (0, 0), "{args:?}\ntwo: {out2}\none: {out1}");
+        assert_eq!(
+            strip_summary_tail(&out2),
+            strip_all_head(&out1),
+            "mismatch for {args:?}"
+        );
+    }
+
+    // Long-line clipping still centers around the match and reports clipping.
+    let (code, clipped) = s.run(&["find", "useTranslation", ".", "--chars", "60", "--all"]);
+    assert_eq!(code, 0, "{clipped}");
+    assert!(clipped.contains("src/c/long.ts"), "{clipped}");
+    assert!(clipped.contains("src/d/latin1.txt"), "{clipped}");
+    assert!(
+        clipped.contains("long lines clipped to 60 chars"),
+        "{clipped}"
+    );
+    assert!(clipped.contains("caf\u{fffd} useTranslation"), "{clipped}");
+
+    // Single-file search works (including an ignored file named explicitly).
+    for extra in [&[][..], &["--all"][..]] {
+        let args = [&["find", "useTranslation", "noise.log"], extra].concat();
+        let (code, out) = s.run(&args);
+        assert_eq!(code, 0, "{args:?}: {out}");
+        assert!(out.contains("noise.log\n1: useTranslation()\n"), "{out}");
+    }
+
+    // Overlapping roots deduplicate cleanly under both `--all` and paged mode.
+    for extra in [&[][..], &["--all"][..]] {
+        let args = [&["find", "useTranslation", ".", "src/a"], extra].concat();
+        let (code, out) = s.run(&args);
+        assert_eq!(code, 0, "{args:?}: {out}");
+        assert_eq!(out.matches("src/a/one.ts").count(), 1, "{args:?}: {out}");
+    }
+
+    // Unknown `--type` still fails even though empty `types` skips `TypesBuilder`.
+    let (code, out) = s.run(&["find", "useTranslation", ".", "--type", "not_a_real_type"]);
+    assert_eq!(code, 2, "{out}");
+
+    // Lazy directory index still renders when output spans multiple pages.
+    let (code, paged) = s.run(&["find", "useTranslation", ".", "--budget", "250"]);
+    assert_eq!(code, 0, "{paged}");
+    assert!(paged.contains("; where:\n"), "{paged}");
+    assert!(paged.contains("src/"), "{paged}");
 }

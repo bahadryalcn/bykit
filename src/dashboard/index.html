@@ -44,9 +44,9 @@
           <span id="kpi-truncated-sub" class="kpi-sub">Printed output chars</span>
         </article>
         <article class="card kpi">
-          <span class="kpi-label">Run &amp; Check Output</span>
+          <span class="kpi-label">Run &amp; check · output size</span>
           <strong id="kpi-run" class="kpi-value">—</strong>
-          <span id="kpi-run-sub" class="kpi-sub">Raw log bytes vs printed chars (different units)</span>
+          <span id="kpi-run-sub" class="kpi-sub">Measured log and printed bytes</span>
         </article>
         <article class="card kpi">
           <span class="kpi-label">Median Latency</span>
@@ -101,7 +101,7 @@
         <div class="panel-head">
           <div>
             <h2>Agent activity</h2>
-            <p class="muted">Net savings compare raw logs and printed bytes for measured run/check calls. Pass-throughs may be intentional.</p>
+            <p class="muted">Only run/check calls with both byte counts contribute to the change. Short logs can grow when Bykit adds a summary or log path.</p>
           </div>
         </div>
         <div class="table-wrap">
@@ -112,6 +112,7 @@
               <th class="num">Log bytes</th>
               <th class="num">Printed bytes</th>
               <th class="num">Net bytes saved</th>
+              <th class="num">Output size</th>
               <th class="num">Rewrites</th>
               <th class="num">Redirects</th>
               <th>Pass-throughs</th>
@@ -161,9 +162,8 @@
           <div>
             <h2>Paged-Out Context Estimator</h2>
             <p class="muted">
-              Client-side estimate only (stored in browser localStorage). Applies strictly to
-              <code>truncatedChars</code> (characters kept out of context by paging) — never subtracts
-              <code>rawBytes</code> from <code>outChars</code>.
+              This estimate uses only characters omitted by paging. Log reduction is measured
+              separately in bytes. Your settings stay in this browser.
             </p>
           </div>
         </div>

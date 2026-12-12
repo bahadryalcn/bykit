@@ -8,7 +8,7 @@ Bykit replaces the throwaway Python, Node.js and shell scripts that coding agent
 
 [Bycoda](https://bycoda.codes/en/) installs Bykit for its agents. The same binary runs on its own with Claude Code, OpenAI Codex, Cursor, OpenCode and any terminal coding agent.
 
-## Core Commands (Bykit 0.4.19)
+## Core Commands (Bykit 0.4.21)
 
 - `bykit map [DIR] [--depth N]`: Single-call compact repository overview (languages, manifests, entrypoints, folded directory tree).
 - `bykit deps FILE [ROOT]`: 1st-degree incoming and outgoing import graph for TypeScript/JavaScript (including `tsconfig.json` aliases and dynamic `import()`), Rust, Python, and Go.
@@ -32,28 +32,29 @@ Bykit replaces the throwaway Python, Node.js and shell scripts that coding agent
 
 ## Verified Benchmark Highlights (Windows 11 x64, tiktoken o200k_base)
 
-Time is the median wall clock; CPU is user + kernel time of every process the call started; RAM is the peak of the largest of those processes.
+Bykit 0.4.21 printed 162 tokens including the command vs 108,044 for the direct command (99.85% fewer) on a synthetic 5,000-test log. The summary kept all three failures and totals. This is a different output and is excluded from rankings.
 
-- **5,000-line generic test log (3 failures):** Bykit 161 tokens vs. raw output 108,044 tokens (−99.9% tokens, 100% facts retained).
-- **3 failing Vitest files:** Bykit 161 tokens vs. raw `vitest` 724 tokens (−78% tokens).
-- **205 declarations in a 5,498-line file:** Bykit 4,073 tokens (19.2 ms) vs. RTK `read` 72,301 tokens (30.1 ms).
-- **Read one TypeScript method:** Bykit 470 tokens (17.5 ms, 15 ms CPU) vs. `ast-grep scan` 1,567 tokens (29.5 ms, 23 ms CPU).
-- **Capture 4 PNGs (2 themes × 2 widths):** Bykit 185 tokens (1.10 s, 135 MB) vs. `agent-browser batch` 303 tokens (1.30 s, 155 MB).
-- **Trace browser network requests:** Bykit 168 tokens (814 ms, 3.3 s CPU) vs. Playwright CLI (4 calls) 376 tokens (2.32 s, 4.6 s CPU).
-- **Update one nested TOML value:** Bykit 21 tokens (15.9 ms, 1.0 MB) vs. Python `tomlkit` 69 tokens (87.5 ms, 9.3 MB).
-- **Find process listening on a port (Windows):** Bykit 17 tokens (28.6 ms, 2.3 MB) vs. PowerShell 90 tokens (4.25 s, 103 MB).
-- **Against Python scripts (median of 20 Windows tasks):** 4.6× less CPU time and 6.2× less peak memory.
+Across all platforms and versions, the median token saving was 15.5% across 133 verified pairs.
+
+Bykit 0.4.20. Seven timed runs after two warmups. Time is median wall clock. Token counts include command and output.
+
+- **Per-file additions and deletions across 60 paths:** Bykit 696 tokens (70.5 ms), Git --numstat 824 tokens (60.3 ms).
+- **One unified patch:** Bykit 242 tokens (38.8 ms), Git 234 tokens (28.7 ms).
+- **Read one TypeScript method:** Bykit 526 tokens (18.9 ms), Python 485 tokens (39.2 ms).
+- **Table names and counts:** Bykit 23 tokens (25.7 ms), SQLite CLI 46 tokens (46.7 ms).
+
+Full logs, excerpts, source files, partial output checks and timing-only runs are excluded from rankings.
 
 ## Live Multi-Provider Agent Benchmarks (Bykit 0.4.18 – 0.4.19)
 
-Measured on an unbiased pre-release audit & fix task (18 JS modules, JSON/YAML/TOML, SQLite/CSV/JSONL, 500-line log, uncommitted Git diff regression, 5 failing tests; zero mention of Bykit in repo or prompt):
+Measured on a pre-release audit & fix task (18 JS modules, JSON/YAML/TOML, SQLite/CSV/JSONL, 500-line log, uncommitted Git diff regression, 5 failing tests; zero mention of Bykit in repo or prompt):
 - Adoption share across eligible ops (0 shell `for/cat`/`sqlite3`/`python -c`/`awk` escapes, 100% test + audit pass): Antigravity Gemini 4 Neon **87.5%** (14/16), Codex GPT-6.1 Terra **87.0%** (20/23), Claude Code Haiku 5.5 **88.9%** (large monorepo) / **80.0%** (small repo), Claude Code Opus 5.5 **87.5%** (large monorepo) / **75.0%** (small repo), Antigravity Gemini 4 Hydrogen **75.0%** (12/16), Codex GPT-6.2 Sol **71.4%** (25/35).
-- Apples-to-apples OFF vs ON A/B (exact same task & model): Codex GPT-6.2 Sol **-21.8%** uncached input / **-11.4%** weighted input cost / **-3.2%** output; Codex GPT-6.1 Terra **-18.6%** uncached input / **-1.7%** weighted input; Claude Haiku 5.5 on the 120-file / 1.2 MB monorepo (45 KB test stdout, 10,000-line log) **-31.2%** cost / **-34.5%** wall time / **-36.9%** cache create / **-36.2%** cache read (15 vs 18 turns); Claude Opus 5.5 **-11.4%** cache read and **87.5%** Bykit share (only 1 raw Bash call) on the 120-file monorepo; live production telemetry compressed 301 `bykit run` logs from **5.04 MB → 193 KB (-96.2%)** with a **99.5% Page-1 hit rate**.
+- Observed OFF vs ON runs (same task and model, independently chosen steps): Codex GPT-6.2 Sol **-21.8%** uncached input / **-11.4%** weighted input cost / **-3.2%** output; Codex GPT-6.1 Terra **-18.6%** uncached input / **-1.7%** weighted input; Claude Haiku 5.5 on the 120-file / 1.2 MB monorepo (45 KB test stdout, 10,000-line log) **-31.2%** cost / **-34.5%** wall time / **-36.9%** cache create / **-36.2%** cache read (15 vs 18 turns); Claude Opus 5.5 **-11.4%** cache read and **87.5%** Bykit share (only 1 raw Bash call) on the 120-file monorepo; live production telemetry compressed 301 `bykit run` logs from **5.04 MB → 193 KB (-96.2%)** with a **99.5% Page-1 hit rate**.
 
 ## Links
 
 - Website: https://bykit.bycoda.codes/
-- Benchmark explorer (693 rows, Windows, macOS and Linux): https://bykit.bycoda.codes/benchmarks.html
+- Benchmark explorer (942 rows, Windows, macOS and Linux): https://bykit.bycoda.codes/benchmarks.html
 - Live agent A/B benchmarks: https://bykit.bycoda.codes/benchmarks.html#agent-adoption
 - Benchmark dataset (JSON): https://bykit.bycoda.codes/assets/benchmark-data.json
 - GitHub Repository: https://github.com/bahadryalcn/bykit

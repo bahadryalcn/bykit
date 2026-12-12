@@ -533,6 +533,9 @@ fn track_agent(agents: &mut BTreeMap<String, AgentTotals>, entry: &Entry) {
     if let Some(outcome) = &entry.hook_outcome {
         *total.outcomes.entry(outcome.clone()).or_default() += 1;
     }
+    if !matches!(entry.cmd.as_str(), "run" | "check") {
+        return;
+    }
     if let (Some(raw), Some(out)) = (entry.raw_bytes, entry.out_bytes) {
         total.measured += 1;
         total.raw_bytes += u128::from(raw);
@@ -723,6 +726,15 @@ pub fn summary(since: Option<&str>, json: bool) -> Result<String> {
                 line.push_str(&format!("\n  {agent}"));
                 if stats.measured > 0 {
                     line.push_str(&format!(" {} measured, {} raw bytes, {} printed bytes, {} net bytes saved", stats.measured, stats.raw_bytes, stats.out_bytes, stats.saved_bytes));
+                    if stats.raw_bytes > 0 {
+                        let change = 100.0 * stats.saved_bytes.unsigned_abs() as f64 / stats.raw_bytes as f64;
+                        let direction = match stats.saved_bytes.cmp(&0) {
+                            std::cmp::Ordering::Greater => "fewer bytes",
+                            std::cmp::Ordering::Less => "more bytes",
+                            std::cmp::Ordering::Equal => "change",
+                        };
+                        line.push_str(&format!(" ({change:.2}% {direction})"));
+                    }
                 }
                 for (outcome, count) in stats.outcomes {
                     line.push_str(&format!(" {outcome} {count}"));

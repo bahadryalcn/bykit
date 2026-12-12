@@ -603,6 +603,24 @@ pub fn read(
     rev: Option<&str>,
     opts: &Opts,
 ) -> Result<Body> {
+    read_with_symbol_format(
+        path, range, tag, symbol, at, outline, pattern, rev, opts, true,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn read_with_symbol_format(
+    path: &Path,
+    range: Option<&str>,
+    tag: bool,
+    symbol: Option<&str>,
+    at: Option<usize>,
+    outline: bool,
+    pattern: Option<&str>,
+    rev: Option<&str>,
+    opts: &Opts,
+    line_numbers: bool,
+) -> Result<Body> {
     let filter = pattern
         .map(Regex::new)
         .transpose()
@@ -756,11 +774,16 @@ pub fn read(
         }
         let (first, end) = block(&lines, &places, &declarations, hits[0].0, extension);
         return Ok(Body {
-            text: numbered(lines.iter().copied().take(end).skip(first), first),
+            text: if line_numbers {
+                numbered(lines[first..end].iter().copied(), first)
+            } else {
+                lines[first..end].join("\n")
+            },
             file_lines: Some(FileLines {
                 total: lines.len(),
                 note,
             }),
+            unnumbered_start: (!line_numbers).then_some(first + 1),
             ..Default::default()
         });
     }

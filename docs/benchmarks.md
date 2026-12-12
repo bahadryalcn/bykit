@@ -4,7 +4,25 @@
 
 [Full results](benchmark-tables.md) · [Benchmark data (JSON)](../site/assets/benchmark-data.json)
 
-Each row includes the tool variant, fixture scale, tokens, median time, p90 time, CPU time and peak memory where available. Coverage checks depend on the task, such as retained facts, byte-for-byte file edits, or valid screenshot files. Use complete results from the same workload and environment for direct comparisons. The matrix also retains partial, failed, and unavailable rows with their reported checks or reasons.
+**Matched** rows passed a shared output check with at least one other tool on the same platform, suite, workload and scale. Head-to-head comparisons use the first designated Bykit command in the fixture. A faster or smaller response never changes that choice. A failed baseline leaves the comparison empty.
+
+**Reference** rows retain the original measurements. Coverage describes the check that ran. A score of 100% can mean that all requested filenames appeared somewhere in a patch. It cannot establish that two commands supplied the same information. The JSON fields `outputScope`, `check`, `eligible` and `baseline` explain each decision. Failed, partial and unavailable rows remain visible in Raw data.
+
+### What counts as the same result
+
+| Task | Check required for comparison |
+| --- | --- |
+| Changed paths | Exactly the changed relative paths, with no extras or duplicates. Expand tokf's folder tree and ignore its replay hint only during validation. Bykit has no paths-only entry in this fixture. |
+| Change counts | Each full path paired with its own added and removed line counts. Bykit's grouped output and Git's `--numstat` are parsed separately. |
+| Unified patch | One tracked file with matching headers, hunks, context and edits. A character-count header is ignored only during verification. |
+| Search and source | Exact path and line pairs, or one full method in order. Previews, ignored dependencies and name-only outline checks stay separate. |
+| JSON and SQLite | The scripts object, sorted missing keys, ordered session records including IDs, or table names paired with counts. |
+| Writes | Expected file bytes including comments and line endings. The editor simulation stays unranked. |
+| Processes | The listener stops accepting connections. Polling intervals, startup log excerpts and PID substring checks are reference data. |
+| Logs, tests and browser | Selected facts, PNG counts and unchecked latency cannot establish the same response. These are reference data. |
+| MCP and CLI | Each batch item must match its own CLI output in order. Transport headings and navigation footers count toward tokens. Warm server timings exclude server startup. |
+
+The 693 archived rows retain their original scores and measurements. The original output is unavailable for stricter rechecks. Historical byte checks and port release checks still qualify where two tools passed. The additional Windows suite uses Bykit 0.4.20 on a shared machine with seven timed runs and two warmups, except for the large rename which has one warmup. A score of 9/9 includes the two warmups. Times exclude warmups. CPU and memory headlines use the same pairs with positive readings for both metrics. Zero CPU ticks on Windows cannot support a ratio.
 
 ## CPU time and memory
 
@@ -17,7 +35,7 @@ CPU time is the mean of the timed runs, because Windows counts CPU time in 15.6 
 
 ## Environments
 
-The Windows comparisons use the same installed Microsoft Edge executable for overlapping browser tests, including Playwright CLI 0.1.25. The supplementary Windows CLI cases use yq 4.54.3, fd 10.5.2 with the sd v1.1.0 release binary, and ast-grep 0.51.3. That sd binary reports `sd 1.0.0` through `--version`, which is the value recorded in the benchmark data. macOS runs on an Apple M5 Pro with Google Chrome. Linux runs in the `bench/Dockerfile.linux` image (Debian trixie, Chromium) inside the WSL2 VM of the Windows machine, never at the same time as the Windows runs; the tokf 0.2.54 comparison runs there too.
+The Windows comparisons use the same installed Microsoft Edge executable for overlapping browser tests, including Playwright CLI 0.1.25. The supplementary Windows CLI cases use yq 4.54.3, fd 10.5.2 with the sd v1.1.0 release binary, and ast-grep 0.51.3. That sd binary reports `sd 1.0.0` through `--version`, which is the value recorded in the benchmark data. macOS runs on an Apple M5 Pro with Google Chrome. The 0.4.3 Linux archive ran in the `bench/Dockerfile.linux` image (Debian trixie, Chromium) inside the WSL2 VM of the Windows machine, including the archived tokf 0.2.54 comparison. The 0.4.20 Linux checks use Ubuntu 26.04 on WSL2.
 
 The runs compare Bykit against directly comparable agent tools—[RTK 1.3.0](https://github.com/rtk-ai/rtk/releases/tag/v1.3.0), [agent-browser 0.45.0](https://github.com/vercel-labs/agent-browser/releases/tag/v0.45.0), and Playwright CLI 0.1.25—as well as standard CLIs and scripting baselines. Tokens include the command and captured stdout and stderr, counted with `tiktoken` `o200k_base`.
 
@@ -33,7 +51,7 @@ The harness checks for `hyperfine` during environment discovery. Its separate ti
 | --- | --- | --- |
 | `map`, `deps`, `find`, `read`, `symbol` | All search matches, source outline, single-file declaration, and line reads | ripgrep and grep for search, ast-grep for structural matches. RTK can compact search or display files. `map`, `deps`, `symbol`, paging, and other read modes are unmeasured in this matrix. |
 | `edit`, `replace`, `mv` | Exact patches and cross-file renames, checked against expected file bytes | Patch tools, sed, fd and sd, Python, and Node scripts. File moves with `mv`, including `--refs`, are unmeasured. |
-| `diff`, `history` | List changed files | Git diff, `git log`, and RTK. Targeted file diffs and `history` (`--lines`, `--blame`) are unmeasured. |
+| `diff`, `history` | List paths, count changes by path or inspect one unified patch | Git, RTK and tokf. History remains unmeasured. |
 | `json`, `sql`, `env` | Read package scripts, compare and update locale keys, change YAML and TOML values, query SQLite and count table rows | jq, yq, SQLite CLI, parser scripts, and RTK’s JSON view. SQLite schema, CSV/JSONL export, and secret-safe `.env` audits (`env`) are unmeasured. |
 | `run`, `check`, `log` | Summarize test logs and selected test, compiler, and lint commands | Raw runner output, RTK and tokf filters. Named `check` tasks and saved-log `log` scans are unmeasured in this matrix. |
 | `page`, `shot` | Click and inspect text or console output, inspect accessibility and network output, and capture four screenshot variants | agent-browser and Playwright CLI provide snapshots, browser actions, and screenshots. `--evidence`, `--click-ref`, and local PNG crop or comparison are unmeasured. |
@@ -62,10 +80,86 @@ For the specialized Windows tests, give `--windows-tools` a directory containing
 python bench/compare_extra.py --bykit "$BYKIT" --tokf "$(command -v tokf)" --rtk "$(command -v rtk)" --suite tokf --runs 10 --out tokf.json
 ```
 
-Use the reports to regenerate the GitHub table and the site data. Prefix a suite or supplement with `windows:`, `macos:` or `linux:` to tag its rows; list Windows first, since the first report's tool versions are kept. The environment label and date should describe your run.
+Reproduce the new Windows suite with a local release binary. Use the archived reports for the remaining rows. The original 0.4.3 commands and their coverage checks predate the new harness.
 
 ```powershell
-python bench/publish_matrix.py --report "windows:Usual tools" standard.json standard.md --report "windows:Agent tools" rivals.json rivals.md --supplement windows:playwright.json --supplement windows:windows-tools.json --report "macos:Usual tools" mac-standard.json mac-standard.md --report "macos:Agent tools" mac-rivals.json mac-rivals.md --report "linux:Usual tools" linux-standard.json linux-standard.md --report "linux:Agent tools" linux-rivals.json linux-rivals.md --supplement linux:tokf.json --measured-at 2026-12-06 --environment 'Windows 11 x64, macOS (Apple M5 Pro) and Linux (Docker on WSL2)' --out-json site/assets/benchmark-data.json --out-md docs/benchmark-tables.md
+python bench/compare.py --bykit target/release/bykit.exe --runs 7 --warmup 2 --only find,symbol,json,missing,sql,diff,edit,config,set_each,replace,outline,run,run_similar --label "Windows 11 x64, Bykit 0.4.20, shared machine, audited output checks" --out bench/results/checked-0.4.20-windows.md --json bench/results/checked-0.4.20-windows.json
+```
+
+For the Windows build comparison, compile commit `0e04326` and the working tree with `cargo build --locked --release`. Keep the first executable as `base.exe`. The [paired results](../bench/results/checked-local-windows.json) retain both SHA-256 digests, each timing and the median paired change in milliseconds with its 95% bootstrap interval. A negative change means less elapsed time. Intervals that include zero are inconclusive. Default output must stay identical across both builds. The optional unnumbered method is checked separately against the source text.
+
+```powershell
+python bench/check_cli.py base.exe target/release/bykit.exe --out bench/results/checked-local-windows.json
+```
+
+The unnumbered command's first warmup checks whether the flag exists. It does not enter its output-check count. On Windows, allow more than five minutes for the complete paired run. Each large write trial waits five seconds after restoring the inputs outside the timed interval.
+
+For the Windows RTK run, put Git for Windows' `usr/bin` on PATH for grep. Use the original 0.4.20 build for this report.
+
+```powershell
+python bench/compare_rivals.py --bykit (Resolve-Path base.exe).Path --rtk (Get-Command rtk.exe).Source --only search,outline,json,diff,run --scale both --runs 7 --warmup 2 --label "Windows 11 x64, Bykit 0.4.20 at 0e04326, RTK 1.3.0" --out bench/results/checked-rtk-windows.md --json bench/results/checked-rtk-windows.json
+```
+
+For Ubuntu, use the Linux x86-64 release of Bykit 0.4.20, RTK 1.3.0, tokf 0.2.54 and Git 2.53.0. Use the second run only for peak memory to exclude the Python parent's resident memory from the measurements.
+
+```sh
+python bench/compare_extra.py --bykit "$BYKIT" --rtk "$RTK" --tokf "$TOKF" --suite "Ubuntu CLI 0.4.20" --runs 7 --out bench/results/checked-0.4.20-linux.json
+BENCH_MAXRSS_WRAPPER=/usr/bin/time python bench/compare_extra.py --bykit "$BYKIT" --rtk "$RTK" --tokf "$TOKF" --suite "Ubuntu CLI 0.4.20" --runs 3 --out bench/results/checked-0.4.20-linux-peak.json
+```
+
+### bgrep, ripgrep and Bykit
+
+The [Windows run](../bench/results/bgrep-0.1.7-windows.json) and the [Ubuntu 26.04 run on WSL2](../bench/results/bgrep-0.1.7-linux.json) compare local release builds from immediately before and after the find optimization. Both platforms use Blood bgrep 0.1.7 and ripgrep 16.0.0. The [release checksums](https://blood-lang.org/releases/bgrep/v0.1.7/SHA256SUMS.txt) cover the archives. Each report records the SHA-256 of the executables.
+
+Each tool searches the project root, including the same ignored dependency fixture. The two projects contain 200 and 4,000 generated TSX files. A literal query finds 80 and 1,600 lines. A regex selects 40 and 800 function declarations. The harness checks paths, line numbers and exact source text for both queries. Separate tests check matching paths and per-file line counts. Order, path separators and output formatting are normalized for validation only. Token counts include the command and the original output. These tests cover shared search features, excluding PCRE extensions.
+
+Each row records the median of 32 interleaved runs after two warmups. The output check includes the warmups. The previous build runs opposite the candidate in a rotating four-command order. Both must return identical text and exit codes on every run. Only the candidate enters the tool rankings. The paired change is the median of within-round differences with a 95% bootstrap interval. Compare within a platform. Linux peak memory comes from the [separate memory run](../bench/results/bgrep-0.1.7-linux-peak.json).
+
+Set `BYKIT_BEFORE` to the earlier local binary. Build both binaries with `cargo build --release --locked` using the same toolchain. On Linux also set `BYKIT` and `BGREP` to the candidate and bgrep executables.
+
+```powershell
+python bench/compare_extra.py --bykit target/release/bykit.exe --before $env:BYKIT_BEFORE --bgrep (Get-Command bgrep.exe).Source --suite "bgrep · local build" --runs 32 --out bench/results/bgrep-0.1.7-windows.json
+```
+
+```sh
+python bench/compare_extra.py --bykit "$BYKIT" --before "$BYKIT_BEFORE" --bgrep "$BGREP" --suite "bgrep · Ubuntu local build" --runs 32 --out bench/results/bgrep-0.1.7-linux.json
+BENCH_MAXRSS_WRAPPER=/usr/bin/time python bench/compare_extra.py --bykit "$BYKIT" --bgrep "$BGREP" --suite "bgrep · Ubuntu local build" --runs 3 --out bench/results/bgrep-0.1.7-linux-peak.json
+```
+
+### Test log summary · Windows 0.4.21
+
+Run `python bench/check_log.py --bykit target/release/bykit.exe --out bench/results/log-0.4.21-windows.json` on Windows. The test checks each failure against its exact error, the totals and exit code on two warmups and seven measured runs. The report stores output token counts in run order. The table adds command tokens to the median measured output. The saved log path can vary by a few tokens. The full log and its summary are excluded from equivalent-output comparisons.
+
+### Rebuild the matrix
+
+Rebuild the published matrix from the checked-in reports without running any benchmark.
+
+```powershell
+python bench/publish_matrix.py `
+  --report "windows:Usual tools" bench/results/compare-0.4.3-windows.json bench/results/compare-0.4.3-windows.md `
+  --report "windows:Agent tools" bench/results/compare-rivals-0.4.3-windows.json bench/results/compare-rivals-0.4.3-windows.md `
+  --report "macos:Usual tools" bench/results/compare-0.4.3-macos.json bench/results/compare-0.4.3-macos.md `
+  --report "macos:Agent tools" bench/results/compare-rivals-0.4.3-macos.json bench/results/compare-rivals-0.4.3-macos.md `
+  --report "linux:Usual tools" bench/results/compare-0.4.3-linux-docker.json bench/results/compare-0.4.3-linux-docker.md `
+  --peak-from "linux:Usual tools" bench/results/compare-0.4.3-linux-docker-peak.json bench/results/compare-0.4.3-linux-docker-peak.md `
+  --report "linux:Agent tools" bench/results/compare-rivals-0.4.3-linux-docker.json bench/results/compare-rivals-0.4.3-linux-docker.md `
+  --peak-from "linux:Agent tools" bench/results/compare-rivals-0.4.3-linux-docker-peak.json bench/results/compare-rivals-0.4.3-linux-docker-peak.md `
+  --report "windows:Checked CLI 0.4.20" bench/results/checked-0.4.20-windows.json bench/results/checked-0.4.20-windows.md `
+  --report "windows:RTK CLI 0.4.20" bench/results/checked-rtk-windows.json bench/results/checked-rtk-windows.md `
+  --supplement windows:bench/results/extra-0.4.3/extra-tools-windows.json `
+  --supplement windows:bench/results/extra-0.4.3/extra-pwcli-windows.json `
+  --supplement macos:bench/results/extra-0.4.3/extra-pwcli-macos.json `
+  --supplement linux:bench/results/extra-0.4.3/extra-tokf-linux.json `
+  --peak-from linux:tokf bench/results/extra-0.4.3/extra-tokf-linux-peak.json - `
+  --supplement windows:bench/results/checked-local-windows.json `
+  --supplement linux:bench/results/checked-0.4.20-linux.json `
+  --peak-from "linux:Ubuntu CLI 0.4.20" bench/results/checked-0.4.20-linux-peak.json - `
+  --supplement windows:bench/results/bgrep-0.1.7-windows.json `
+  --supplement windows:bench/results/log-0.4.21-windows.json `
+  --supplement linux:bench/results/bgrep-0.1.7-linux.json `
+  --peak-from "linux:bgrep · Ubuntu local build" bench/results/bgrep-0.1.7-linux-peak.json - `
+  --measured-at 2026-12-12 --environment "Windows 11 x64 (0.4.21 log), Windows and Ubuntu on WSL2 (0.4.20 and local search builds on Dec 12), Windows, macOS and Linux (0.4.3 archive on Dec 6)" `
+  --out-json site/assets/benchmark-data.json --out-md docs/benchmark-tables.md
 ```
 
 Then rewrite the figures that README.md, the website and `llms.txt` quote from that data. CI runs it with `--check` and fails when a quoted figure differs from the data, or when the data no longer supports a claim the text makes.

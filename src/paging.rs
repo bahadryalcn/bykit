@@ -57,8 +57,10 @@ pub struct Body {
     pub heads: BTreeSet<String>,
     /// Sorted starting line indexes of declaration blocks. Ordinary text leaves this empty.
     pub units: Vec<usize>,
-    /// Set for numbered lines of one file: see `FileLines`.
+    /// Set for source lines of one file: see `FileLines`.
     pub file_lines: Option<FileLines>,
+    /// First source line when the body omits line numbers. Only for contiguous source.
+    pub unnumbered_start: Option<usize>,
     /// More fields of the `--json` object, such as the changed places of `edit`.
     pub fields: Option<serde_json::Map<String, Value>>,
 }
@@ -278,9 +280,18 @@ fn footer(page: usize, pages: usize, body: &Body, shown: Option<(usize, usize)>)
     parts.join(" · ")
 }
 
+// A final empty source line is significant for unnumbered symbol output.
+fn body_text(body: &Body) -> &str {
+    if body.unnumbered_start.is_some() {
+        &body.text
+    } else {
+        body.text.strip_suffix('\n').unwrap_or(&body.text)
+    }
+}
+
 fn lines_of(body: &Body) -> Vec<&str> {
-    let text = body.text.strip_suffix('\n').unwrap_or(&body.text);
-    if text.is_empty() {
+    let text = body_text(body);
+    if text.is_empty() && body.unnumbered_start.is_none() {
         Vec::new()
     } else {
         text.split('\n').collect()
@@ -430,25 +441,25 @@ pub fn approx_chars(chars: usize) -> String {
 }
 
 pub fn render(body: &Body, opts: &Opts) -> std::result::Result<Rendered, String> {
-    let lines = lines_of(body);
-    let total_raw =
-        lines.iter().map(|l| l.chars().count()).sum::<usize>() + lines.len().saturating_sub(1);
+    let text = body_text(body);
+    let total_raw = text.chars().count();
     let finish = |value: String, saved: usize| Rendered {
         chars: value.chars().count() + 1,
         text: value,
         saved,
     };
     if opts.all {
-        let mut text = lines.join("\n");
-        if let (Some(line), true) = (lead(body), opts.json) {
-            text = if text.is_empty() {
-                line.to_owned()
-            } else {
-                format!("{line}\n{text}")
-            };
-        }
         let value = if opts.json {
-            encode(&text, json!("all"), 1, body, 0, true)
+            let with_heading;
+            let text = match lead(body) {
+                Some(line) if text.is_empty() => line,
+                Some(line) => {
+                    with_heading = format!("{line}\n{text}");
+                    &with_heading
+                }
+                None => text,
+            };
+            encode(text, json!("all"), 1, body, 0, true)
         } else {
             let size = approx_chars(total_raw);
             match &body.summary {
@@ -460,6 +471,7 @@ pub fn render(body: &Body, opts: &Opts) -> std::result::Result<Rendered, String>
         };
         return Ok(finish(value, 0));
     }
+    let lines = lines_of(body);
     let Layout {
         pages,
         single,
@@ -502,7 +514,13 @@ pub fn render(body: &Body, opts: &Opts) -> std::result::Result<Rendered, String>
             format!("{line}\n{value}")
         };
     }
-    let shown_span = span(&pages[page - 1]);
+    let shown_span = match body.unnumbered_start {
+        Some(start) => {
+            let first = start + pages[..page - 1].iter().map(Vec::len).sum::<usize>();
+            Some((first, first + pages[page - 1].len() - 1))
+        }
+        None => span(&pages[page - 1]),
+    };
     if !single {
         value.push('\n');
         value.push_str(&footer(page, pages.len(), body, shown_span));

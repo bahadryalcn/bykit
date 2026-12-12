@@ -139,6 +139,62 @@ fn body(name: &str) -> String {
 }
 
 #[test]
+fn summary_and_mixed_patch_with_short_object_ids() {
+    let repo = Repo::new();
+    repo.git(&["config", "core.abbrev", "4"]);
+    repo.write("old.txt", body("rename"));
+    repo.write("café.txt", "original\n");
+    repo.commit();
+    repo.git(&["mv", "old.txt", "renamed.txt"]);
+    repo.append("café.txt", "staged\n");
+    repo.git(&["add", "café.txt"]);
+    repo.append("café.txt", "unstaged\n");
+    repo.write("new.txt", "untracked\n");
+
+    repo.check(
+        &[],
+        &[
+            "café.txt +2 -0",
+            "old.txt -> renamed.txt R +0 -0",
+            "untracked: 1",
+        ],
+    );
+    repo.check(
+        &["--file", "café.txt"],
+        &[
+            "note: café.txt also has staged changes (--staged: only those, --base HEAD: all changes since HEAD)",
+            "diff --git a/café.txt b/café.txt",
+            "--- a/café.txt",
+            "+++ b/café.txt",
+            "@@ -1,2 +1,3 @@",
+            " original",
+            " staged",
+            "+unstaged",
+        ],
+    );
+}
+
+#[test]
+fn mixed_patch_before_first_commit_has_no_base_hint() {
+    let repo = Repo::new();
+    repo.write("file.txt", "staged\n");
+    repo.git(&["add", "file.txt"]);
+    repo.append("file.txt", "unstaged\n");
+    repo.check(
+        &["--file", "file.txt"],
+        &[
+            "note: file.txt also has staged changes (--staged: only those)",
+            "diff --git a/file.txt b/file.txt",
+            "--- a/file.txt",
+            "+++ b/file.txt",
+            "@@ -1 +1,2 @@",
+            " staged",
+            "+unstaged",
+        ],
+    );
+}
+
+#[test]
 fn unstaged_staged_deleted_binary_and_untracked() {
     let repo = Repo::new();
     for name in ["tree.txt", "index.txt", "gone.txt", "removed.txt"] {

@@ -1,7 +1,7 @@
 const integer = new Intl.NumberFormat("en");
 const decimal = new Intl.NumberFormat("en", { maximumFractionDigits: 2 });
 const oneDecimal = new Intl.NumberFormat("en", { maximumFractionDigits: 1 });
-const platformLabels = { windows: "Windows 11", macos: "macOS (Apple M5 Pro)", linux: "Linux (Debian, Docker on WSL2)" };
+const platformLabels = { windows: "Windows 11", macos: "macOS (Apple M5 Pro)", linux: "Linux (WSL2)" };
 
 function rowPlatform(row) {
   if (row.platform) return row.platform;
@@ -41,7 +41,7 @@ const metricLabels = {
   coverage: { format: (value) => `${decimal.format(value)}%` },
 };
 const statusLabels = {
-  complete: "Complete",
+  complete: "Check passed",
   partial: "Partial",
   failed: "Failed",
   unavailable: "Unavailable",
@@ -90,84 +90,49 @@ function listWords(words) {
   return words.length < 2 ? words.join("") : `${words.slice(0, -1).join(", ")} and ${words.at(-1)}`;
 }
 const pageSize = 8;
+const checkedSuite = "Checked CLI 0.4.20";
+const ubuntuSuite = "Ubuntu CLI 0.4.20";
+const rtkSuite = "RTK CLI 0.4.20";
+const localSuite = "Local CLI build";
+const bgrepSuites = { windows: "bgrep · local build", linux: "bgrep · Ubuntu local build" };
 const examples = [
-  {
-    id: "logs",
-    label: "Diagnose failures",
-    workload: "Generic test output, not a known runner (5,000 lines, 3 different failures)",
-    suite: "Agent tools",
-    scale: "large",
-    variants: ["bykit run --", "raw output", "rtk test", "rtk err"],
-    title: "Find three failures in 5,000 lines",
-    check: "every expected failure fact",
-  },
-  {
-    id: "symbol",
-    label: "Read one method",
-    workload: "Read one complete TypeScript method by name",
-    suite: "Specialized CLI tools",
-    scale: "small",
-    variants: ["bykit read --symbol", "ast-grep scan"],
-    title: "Read a complete TypeScript method",
-    check: "the complete method",
-  },
-  {
-    id: "edit",
-    label: "Apply eight edits",
-    workload: "Edit files: the 8 benchmark edit tasks, run back to back (byte-identical result)",
-    suite: "Usual tools",
-    scale: "single",
-    title: "Check eight edits byte for byte",
-    check: "byte-identical edits",
-  },
-  {
-    id: "json",
-    label: "Read package scripts",
-    workload: "Read scripts from package.json",
-    suite: "Usual tools",
-    scale: "large",
-    variants: ["bykit json", "jq", "cat"],
-    title: "Extract just the package scripts",
-    check: "the expected scripts",
-  },
-  {
-    id: "browser",
-    label: "Capture four PNGs",
-    workload: "Screenshot one element: 2 themes × 2 widths (4 PNGs)",
-    suite: "Agent tools",
-    scale: "single",
-    title: "Capture two themes at two widths",
-    check: "four valid PNGs",
-  },
-  {
-    id: "playwright",
-    label: "Trace requests",
-    workload: "Trace successful and failed requests",
-    suite: "Playwright CLI",
-    scale: "single",
-    title: "Find successful and failed browser requests",
-    check: "the expected requests",
-  },
-  {
-    id: "diff",
-    label: "Review changed files",
-    workload: "What changed? (60 modified files)",
-    suite: "tokf",
-    platform: "linux",
-    scale: "large",
-    title: "Identify 60 changed files",
-    check: "all 60 changed files",
-  },
-  {
-    id: "port",
-    label: "Find a listener",
-    workload: "Who is listening on a busy port?",
-    suite: "Usual tools",
-    scale: "single",
-    title: "Find the process listening on Windows",
-    check: "the listening process",
-  },
-];
+  ["diff", "Line counts", "Change counts (60 files)", "Compare changes across 60 files", ubuntuSuite, "large", "linux"],
+  ["patch", "Patch", "Unified patch (one changed file)", "Review one complete patch", ubuntuSuite, "large", "linux"],
+  ["paths", "File list", "Changed paths (60 files)", "List changed paths only", ubuntuSuite, "large", "linux"],
+  ["local-counts", "Windows counts", "Change counts (60 files)", "Compare changes across 60 files", localSuite],
+  ["local-patch", "Windows patch", "Unified patch (one changed file)", "Review one complete patch", localSuite],
+  ["search", "Search", "Search a repo: every useTranslation (1600 hits in 800 files)", "Find 1,600 matches in 800 files", localSuite],
+  ["small", "Small repo", "Search a repo: every useTranslation (80 hits in 40 files)", "Find 80 matches in 40 files", localSuite, "small"],
+  ["rtk", "RTK search", "Search: every useTranslation (1600 hits in 800 files)", "Check full search results against RTK", rtkSuite],
+  ["bgrep", "bgrep", "Matching lines (literal)", "Bykit, ripgrep and bgrep", bgrepSuites.windows],
+  ["symbol", "Method", "Read one method (Engine.method85, 30 lines) of that file", "Read one complete method", localSuite],
+  ["json", "JSON", "Read scripts from package.json", "Extract the package scripts"],
+  ["sql", "SQLite", "SQLite: latest 8 sessions (200,000 rows)", "Read the latest eight sessions"],
+  ["edit", "Rename", "Rename useTranslation → useT across 4,000 files (800 change)", "Rename text across 4,000 files", localSuite],
+  ["logs", "Test log", "Generic test log (5,000 tests, 3 failures)", "Full test log and failure summary", "Log summary 0.4.21"],
+  ["browser", "Screenshots", "Screenshot one element: 2 themes × 2 widths (4 PNGs)", "Capture four screenshots", "Agent tools", "single"],
+  ["playwright", "Network", "Trace successful and failed requests", "Trace browser requests", "Playwright CLI", "single"],
+  ["port", "Port", "Who is listening on a busy port?", "Identify a listener", "Usual tools", "single"],
+  ["archive", "Original diff", "What changed? (60 modified files)", "Original diff run · 60 files", "tokf", "large", "linux"],
+].map(([id, label, workload, title, suite = checkedSuite, scale = "large", platform = "windows"]) =>
+  ({ id, label, workload, title, suite, scale, platform }));
+
+function matched(rows, metric) {
+  const passing = rows.filter(row => row.eligible && (!metric || validNumber(row[metric])));
+  if (new Set(passing.map(row => row.tool)).size < 2 || new Set(passing.map(row => row.outputScope)).size !== 1) return [];
+  return passing;
+}
+
+function resultLabel(row) {
+  if (row.eligible) return "Matched";
+  if (row.validation && row.status === "failed") return "Check failed";
+  return row.status === "complete" ? "Reference" : statusLabels[row.status] ?? "Unavailable";
+}
+
+function outputLabel(row) {
+  return row.validation && row.status === "failed"
+    ? `Expected ${row.outputScope.toLowerCase()}` : row.outputScope;
+}
 
 const explorer = document.querySelector("#benchmark-explorer");
 const loadMessage = document.querySelector("#load-message");
@@ -243,6 +208,10 @@ function groupBy(rows, key) {
 }
 
 const suitePriority = new Map([
+  [localSuite, -2],
+  [ubuntuSuite, -1],
+  [rtkSuite, -1],
+  [checkedSuite, -1],
   ["Agent tools", 0],
   ["Playwright CLI", 1],
   ["Specialized CLI tools", 2],
@@ -256,8 +225,7 @@ function sortByMetric(rows, key) {
   if (key === "workload") {
     const byGroup = groupBy(ordered, sameRunKey);
     const groupRank = (groupRows) => {
-      const hasComparableTokens = groupRows.some((r) => r.tool === "bykit" && r.status === "complete" && validNumber(r.tokens))
-        && groupRows.some((r) => r.tool !== "bykit" && validNumber(r.tokens));
+      const hasComparableTokens = matched(groupRows, "tokens").length > 1;
       const allReported = groupRows.every((r) => r.status === "reported");
       const tier = allReported ? 2 : hasComparableTokens ? 0 : 1;
       const suite = (suitePriority.get(groupRows[0].suite) ?? 9) + (platformPriority[rowPlatform(groupRows[0])] ?? 30);
@@ -299,20 +267,45 @@ function makeMeter(value, metric, maximum) {
   return meter;
 }
 
-function exampleTakeaway(rows) {
-  const complete = rows.filter((row) => row.status === "complete");
-  if (!complete.length) return "No command returned a complete result.";
-  if (complete.length === 1) return `Only ${complete[0].variant} returned a complete result.`;
+function showTaskChart(rows, toolLabel) {
+  const chart = document.querySelector("#task-chart");
+  const metric = document.querySelector("#task-metric").value;
+  const series = matched(rows, metric);
+  chart.hidden = !series.length;
+  document.querySelector("#task-chart-controls").hidden = !matched(rows).length;
+  if (!series.length) return;
+  const values = series.map(row => row[metric]);
+  const maximum = Math.max(1, ...values);
+  const labels = element("div", null, "plot-labels");
+  const numbers = element("div", null, "plot-values");
+  const plot = element("div", null, "plot-body");
+  const items = series.map(row => {
+    const name = row.variant === "bykit read --symbol --no-line-numbers" ? "Bykit · plain"
+      : row.variant === "bykit read --symbol" ? "Bykit · numbered"
+      : series.filter(r => r.tool === row.tool).length > 1 ? row.variant : toolLabel(row.tool);
+    labels.append(element("span", name));
+    numbers.append(element("span", metricValue(row[metric], metric)));
+    plot.append(makeMeter(row[metric], metric, maximum));
+    return { name, value: row[metric] };
+  });
+  chart.replaceChildren(labels, plot, numbers);
+  if (window.BenchCharts?.bars) window.BenchCharts.bars(plot, items, maximum, metricLabels[metric].unit);
+}
 
-  const summary = [`${complete.length} of ${rows.length} commands returned a complete result.`];
-  for (const [metric, label] of [["tokens", "Fewest tokens"], ["medianMs", "Shortest median time"]]) {
-    const measured = complete.filter((row) => validNumber(row[metric]));
-    if (measured.length < 2) continue;
-    const best = Math.min(...measured.map((row) => row[metric]));
-    const names = measured.filter((row) => row[metric] === best).map((row) => row.variant);
-    summary.push(`${label}: ${listWords(names)} (${metricValue(best, metric)}).`);
-  }
-  return summary.join(" ");
+function showBuildChange(rows) {
+  const summary = document.querySelector("#task-build-change");
+  const row = rows.find(item => item.eligible && item.baseline && item.pairedDeltaMs);
+  summary.hidden = !row;
+  if (!row) return;
+  const [change, low, high] = row.pairedDeltaMs;
+  const verdict = high < 0 ? "Faster" : low > 0 ? "Slower" : "No clear speed change";
+  const sign = value => (value > 0 ? "+" : "") + decimal.format(value);
+  summary.replaceChildren(
+    element("strong", verdict + (Object.values(bgrepSuites).includes(row.suite)
+      ? " vs previous local build" : " vs 0.4.20")),
+    ` · Median ${shortTime(row.previousMedianMs)} before, ${shortTime(row.medianMs)} now. `,
+    `Paired change ${sign(change)} ms (95% interval ${sign(low)} to ${sign(high)} ms).`
+  );
 }
 
 function renderExamples(data, openResults, toolLabel) {
@@ -324,58 +317,91 @@ function renderExamples(data, openResults, toolLabel) {
   const takeaway = document.querySelector("#example-takeaway");
   const matrixLink = document.querySelector("#example-matrix");
   const casesById = new Map(examples.map((example) => [example.id, example]));
+  const searchOptions = document.querySelector("#search-options");
   let activeExample;
 
   function renderExample(example) {
+    const search = example.id === "bgrep";
+    searchOptions.hidden = !search;
+    if (search) {
+      const platform = document.querySelector("#search-host").value;
+      example = { ...example, platform, suite: bgrepSuites[platform],
+        scale: document.querySelector("#search-size").value,
+        workload: document.querySelector("#search-output").value };
+    }
     activeExample = example;
     picker.value = example.id;
     for (const button of runChoices.children) {
       button.setAttribute("aria-pressed", String(button.dataset.example === example.id));
     }
     const platform = example.platform ?? "windows";
-    const candidates = data.rows.filter((row) => rowPlatform(row) === platform && row.suite === example.suite
+    const rows = data.rows.filter((row) => rowPlatform(row) === platform && row.suite === example.suite
       && row.workload === example.workload && row.scale === example.scale);
-    const rows = example.variants
-      ? example.variants.flatMap((variant) => candidates.filter((row) => row.variant === variant))
-      : candidates;
     title.textContent = example.title;
-    context.textContent = `Measured on ${platformLabels[platform]}, checked for ${example.check}.`;
+    const summary = example.id === "logs";
+    const current = summary || search || [checkedSuite, ubuntuSuite, rtkSuite, localSuite].includes(example.suite);
+    const version = summary ? "0.4.21 · 12 Dec 2026"
+      : search || example.suite === localSuite ? "local build · 12 Dec 2026"
+      : current ? "0.4.20 · 12 Dec 2026" : "0.4.3 · 6 Dec 2026";
+    const runs = rows.find(row => row.samples)?.samples;
+    const detail = current && runs ? `${runs} timed + ${example.id === "edit" ? 1 : 2} warmups` : example.suite;
+    const host = [ubuntuSuite, bgrepSuites.linux].includes(example.suite) ? "Ubuntu 26.04 (WSL2)" : platformLabels[platform];
+    const versions = search ? rows.filter(row => row.tool !== "bykit")
+      .map(row => row.toolVersion?.split(" (")[0]).filter(Boolean) : [];
+    context.textContent = [host, `Bykit ${version}`, ...versions, detail].join(" · ");
+    const comparable = matched(rows);
+    const scope = document.querySelector("#task-scope");
+    scope.textContent = comparable.length ? `${comparable.length} matched commands` : "Reference only";
+    scope.dataset.matched = String(Boolean(comparable.length));
+    showTaskChart(rows, toolLabel);
+    showBuildChange(rows);
     if (rows.length === 0) {
       toolGrid.replaceChildren();
       takeaway.textContent = "This example is unavailable in the current data. Open the matrix for the rest of the results.";
       return;
     }
-    takeaway.textContent = exampleTakeaway(rows);
+    const rawLog = rows.find(row => row.tool === "raw");
+    const shortLog = rows.find(row => row.tool === "bykit");
+    const message = summary && rawLog?.tokens && shortLog?.tokens && rows.every(r => r.status === "complete")
+      ? `The summary used ${decimal.format(100 * (1 - shortLog.tokens / rawLog.tokens))}% fewer tokens on this synthetic log. The full log stays on disk. These outputs differ and are excluded from rankings.`
+      : search ? "All three tools search the same project. Only complete results enter the chart."
+      : example.id === "paths" ? "Bykit’s summary includes line counts, so it does not enter the file-list test."
+      : example.id === "patch" ? "RTK omits the Git file headers. tokf returns counts only. Both stay visible for reference."
+      : example.id === "edit" ? "Bykit stages writes and reports changes. The Python script writes in place without a report."
+      : example.id === "symbol" ? "Plain output omits generated line numbers. Numbered output is the default."
+      : comparable.length
+      ? "Lower values are better. Only commands that passed the same check enter the chart."
+      : "No ranking. The checks do not establish equivalent results.";
+    takeaway.textContent = [comparable[0]?.check ?? rows[0].check, message].join(" ");
     const columns = [
-      ["tokens", "Tokens"], ["medianMs", "Median time"],
+      ["tokens", "Tokens"], ["medianMs", "Median time"], ["p90Ms", "P90"],
       ["cpuMs", "CPU time"], ["peakMb", "Peak memory"],
     ];
     const table = element("table", null, "task-table");
     table.setAttribute("aria-labelledby", "example-title");
     const head = table.createTHead().insertRow();
-    for (const label of ["Command", "Result", ...columns.map(([, label]) => label)]) {
+    for (const label of ["Command", "Output & check", ...columns.map(([, label]) => label)]) {
       const th = element("th", label);
       th.scope = "col";
       head.append(th);
     }
     const body = table.createTBody();
-    const complete = rows.filter(row => row.status === "complete");
     for (const row of rows) {
       const tr = body.insertRow();
       const name = element("th", toolLabel(row.tool));
       name.scope = "row";
       if (row.variant) name.append(element("code", row.variant));
       tr.append(name);
-      const status = element("span", statusLabels[row.status] ?? statusLabels.unavailable, "row-status");
-      status.dataset.status = row.status;
+      const status = element("span", outputLabel(row), "row-status");
+      status.dataset.status = row.eligible ? row.status : row.status === "complete" ? "reported" : row.status;
       tr.insertCell().append(status);
-      if (row.coverageLabel) status.after(" " + row.coverageLabel);
+      status.after(element("small", [resultLabel(row), row.coverageLabel].filter(Boolean).join(" · ")));
       for (const [metric, label] of columns) {
         const cell = tr.insertCell();
         cell.dataset.label = label;
         cell.textContent = metricValue(row[metric], metric);
-        const values = complete.map(item => item[metric]).filter(validNumber);
-        if (row.status === "complete" && values.length > 1 && row[metric] === Math.min(...values)) {
+        const peers = matched(rows, metric);
+        if (peers.includes(row) && row[metric] === Math.min(...peers.map(item => item[metric]))) {
           cell.className = "best-value";
           cell.append(element("span", " (best)", "sr-only"));
         }
@@ -394,6 +420,8 @@ function renderExamples(data, openResults, toolLabel) {
     runChoices.append(button);
   }
   picker.addEventListener("change", () => renderExample(casesById.get(picker.value)));
+  searchOptions.addEventListener("change", () => renderExample(casesById.get("bgrep")));
+  document.querySelector("#task-metric").addEventListener("change", () => renderExample(activeExample));
   for (const link of document.querySelectorAll("a[data-example]")) {
     const example = casesById.get(link.dataset.example);
     if (example) link.addEventListener("click", () => renderExample(example));
@@ -406,7 +434,10 @@ function renderExamples(data, openResults, toolLabel) {
     filters.sort.value = "workload";
     openResults(activeExample.platform ?? "windows");
   });
-  renderExample(examples[0]);
+  window.addEventListener("hashchange", () => {
+    if (location.hash === "#logs") renderExample(casesById.get("logs"));
+  });
+  renderExample(location.hash === "#logs" ? casesById.get("logs") : examples[0]);
   document.querySelector("#benchmark-examples").hidden = false;
 }
 
@@ -432,13 +463,10 @@ function createDataExplorer(data) {
   function buildAllPairs(rows) {
     const out = [];
     for (const [, groupRows] of groupBy(rows, sameRunKey)) {
-      const bykits = groupRows.filter((r) => r.tool === "bykit");
-      if (!bykits.length) continue;
-      const completeBykits = bykits.filter((r) => r.status === "complete");
-      const base = (completeBykits.length ? completeBykits : bykits)
-        .sort((a, b) => (a.tokens ?? Infinity) - (b.tokens ?? Infinity))[0];
+      const base = groupRows.find(row => row.baseline && row.eligible);
+      if (!base) continue;
       for (const rival of groupRows) {
-        if (rival.tool === "bykit") continue;
+        if (!rival.eligible || rival.outputScope !== base.outputScope || rival.tool === "bykit") continue;
         const tokSavePct = validNumber(base.tokens) && validNumber(rival.tokens) && rival.tokens > 0
           ? (1 - base.tokens / rival.tokens) * 100
           : null;
@@ -599,9 +627,7 @@ function createDataExplorer(data) {
   }
 
   function renderOverview(scopeRows) {
-    const completePairs = buildAllPairs(scopeRows).filter(
-      (p) => p.base.status === "complete" && p.rival.status === "complete",
-    );
+    const completePairs = buildAllPairs(scopeRows);
     const medTokSave = median(completePairs.map((p) => p.tokSavePct).filter((v) => v !== null));
     document.querySelector("#rings-value").textContent = medTokSave !== null ? `${oneDecimal.format(medTokSave)}%` : "No data";
 
@@ -647,7 +673,7 @@ function createDataExplorer(data) {
   }
 
   function chartLabel(row) {
-    return `${row.workload} (${(scaleLabels[row.scale] ?? row.scale).toLowerCase()}, ${platformLabels[rowPlatform(row)]})`;
+    return `${row.workload} · ${row.suite} · ${scaleLabels[row.scale] ?? row.scale} · ${platformShort[rowPlatform(row)]}`;
   }
 
   function makeBar(row, metric, maximum) {
@@ -661,8 +687,7 @@ function createDataExplorer(data) {
   function renderChart() {
     const metric = chartMetric.value;
     const candidates = groups.get(chartWorkload.value) ?? [];
-    const status = candidates.some((row) => row.status === "complete") ? "complete" : "reported";
-    const chartRows = sortByMetric(candidates.filter((row) => row.status === status && validNumber(row[metric])), metric);
+    const chartRows = sortByMetric(matched(candidates, metric), metric);
     const maximum = Math.max(1, ...chartRows.map((row) => row[metric]));
     chartBars.replaceChildren(...chartRows.map((row) => makeBar(row, metric, maximum)));
     chartBars.hidden = chartRows.length === 0;
@@ -672,8 +697,7 @@ function createDataExplorer(data) {
     chartEmpty.textContent = candidates.length === 0 ? "Choose filters with matching results."
       : "No comparable values for this metric. The result matrix shows the available measurements.";
     chartUnit.hidden = chartRows.length === 0;
-    const scope = status === "reported" ? "Reported without a correctness check. " : "";
-    chartUnit.textContent = `${scope}Bars start at zero and measure ${metricLabels[metric].unit}.`;
+    chartUnit.textContent = `Bars start at zero and measure ${metricLabels[metric].unit}. ${chartRows[0]?.check ?? ""}`;
   }
 
   function showChartGroups() {
@@ -686,8 +710,7 @@ function createDataExplorer(data) {
       chartWorkload.value = previous;
     } else {
       const groupEntries = [...groups];
-      const comparable = groupEntries.find(([, rows]) => new Set(rows.filter((row) => row.status === "complete").map((row) => row.tool)).size > 1)
-        ?? groupEntries.find(([, rows]) => rows.some((row) => ["complete", "reported"].includes(row.status) && validNumber(row[chartMetric.value])));
+      const comparable = groupEntries.find(([, rows]) => matched(rows, chartMetric.value).length);
       if (comparable) chartWorkload.value = comparable[0];
     }
     renderChart();
@@ -695,16 +718,14 @@ function createDataExplorer(data) {
 
   const bykitBaselines = new Map();
   for (const [key, groupRows] of groupBy(data.rows, sameRunKey)) {
-    const completeBykit = groupRows.filter((r) => r.tool === "bykit" && r.status === "complete");
-    const chosen = completeBykit.sort((a, b) => (a.tokens ?? Infinity) - (b.tokens ?? Infinity))[0]
-      ?? groupRows.find((r) => r.tool === "bykit");
+    const chosen = groupRows.find(row => row.baseline && row.eligible);
     if (chosen) bykitBaselines.set(key, chosen);
   }
 
   function makeDelta(row, metric) {
-    if (row.tool === "bykit") return null;
+    if (row.tool === "bykit" || !row.eligible) return null;
     const base = bykitBaselines.get(sameRunKey(row));
-    const result = base ? verdict(base[metric], row[metric], metric) : null;
+    const result = base?.outputScope === row.outputScope ? verdict(base[metric], row[metric], metric) : null;
     if (!result) return null;
     const text = result.tone === "same" ? "Same as Bykit" : `Bykit: ${result.text}`;
     return element("span", text, `delta-badge ${result.tone === "good" ? "delta-better" : "delta-neutral"}`);
@@ -726,7 +747,7 @@ function createDataExplorer(data) {
     nameCell.scope = "row";
     const source = tools.get(row.tool);
     const toolNameClass = row.tool === "bykit" ? "tool-name bykit-tool" : "tool-name";
-    const tool = withDetail("td", toolLabel(row.tool), [source?.versions?.[rowPlatform(row)] ?? source?.version, row.variant].filter(Boolean).join(", "), toolNameClass);
+    const tool = withDetail("td", toolLabel(row.tool), [row.toolVersion ?? source?.versions?.[rowPlatform(row)] ?? source?.version, row.variant].filter(Boolean).join(", "), toolNameClass);
     const outputDetail = validNumber(row.outputTokens) ? `${integer.format(row.outputTokens)} output` : "";
     const tokenCell = withDetail("td", metricValue(row.tokens, "tokens"), outputDetail);
     const tokenDelta = makeDelta(row, "tokens");
@@ -736,14 +757,15 @@ function createDataExplorer(data) {
     const medianDelta = makeDelta(row, "medianMs");
     if (medianDelta) medianCell.append(medianDelta);
 
-    const coverage = withDetail("td", metricValue(row.coverage, "coverage"), row.coverageLabel);
-    const status = element("span", statusLabels[row.status] ?? statusLabels.unavailable, "row-status");
-    status.dataset.status = row.status;
+    const score = metricValue(row.coverage, "coverage");
+    const coverage = withDetail("td", score, row.coverageLabel === score ? "" : row.coverageLabel);
+    const status = element("span", resultLabel(row), "row-status");
+    status.dataset.status = row.eligible ? "complete" : row.status === "complete" ? "reported" : row.status;
     const statusCell = document.createElement("td");
-    statusCell.append(status);
+    statusCell.append(status, element("small", outputLabel(row)));
 
     const samples = Array.isArray(row.samples) ? row.samples.length : row.samples;
-    const detailText = [row.note, validNumber(samples) ? `${integer.format(samples)} runs.` : "",
+    const detailText = [row.check, row.note, validNumber(samples) ? `${integer.format(samples)} runs.` : "",
       validNumber(row.writtenTokens) ? `${integer.format(row.writtenTokens)} command tokens.` : ""].filter(Boolean);
     if (detailText.length) {
       const detail = document.createElement("details");
@@ -771,22 +793,17 @@ function createDataExplorer(data) {
     const tr = document.createElement("tr");
 
     const task = withDetail("th", base.workload,
-      `${platformLabels[rowPlatform(base)]}, ${(scaleLabels[base.scale] ?? base.scale).toLowerCase()}`, "workload-name");
+      `${platformShort[rowPlatform(base)]} · ${base.suite} · ${scaleLabels[base.scale] ?? base.scale}`, "workload-name");
     task.scope = "row";
     if (base.variant) task.append(element("code", base.variant, "compare-command"));
 
     const other = document.createElement("td");
     other.append(element("strong", toolLabel(rival.tool), "compare-tool"));
     if (rival.variant) other.append(element("code", rival.variant, "compare-command"));
-    if (rival.status !== "complete") {
-      const status = element("span", `${statusLabels[rival.status] ?? "Unavailable"} result`, "row-status");
-      status.dataset.status = rival.status;
-      other.append(status);
-    }
     const notes = [
       validNumber(base.p90Ms) ? `Bykit p90 ${metricValue(base.p90Ms, "p90Ms")}.` : "",
       validNumber(rival.p90Ms) ? `${toolLabel(rival.tool)} p90 ${metricValue(rival.p90Ms, "p90Ms")}.` : "",
-      rival.note || base.note || "",
+      base.check, rival.note || base.note || "",
     ].filter(Boolean);
     if (notes.length) {
       const detail = document.createElement("details");
@@ -796,8 +813,7 @@ function createDataExplorer(data) {
 
     const headers = { tokens: "Tokens", medianMs: "Time", cpuMs: "CPU time", peakMb: "Peak memory" };
     const cells = ["tokens", "medianMs", "cpuMs", "peakMb"].map((metric) => {
-      const comparable = base.status === "complete" && rival.status === "complete";
-      const cell = verdictCell(comparable ? verdict(base[metric], rival[metric], metric) : null, headers[metric]);
+      const cell = verdictCell(verdict(base[metric], rival[metric], metric), headers[metric]);
       if (cell.dataset.tone === "none") cell.firstChild.textContent = "Not compared";
       cell.append(element("small", `${compareValue(base, metric)} vs. ${compareValue(rival, metric)}`));
       return cell;
@@ -857,6 +873,9 @@ function createDataExplorer(data) {
     }
     tableWrapper.hidden = count === 0;
     matrixEmpty.hidden = count > 0;
+    matrixEmpty.textContent = isCompare && matching.length
+      ? "No verified pair for these filters. Open Raw data to inspect the checks and individual results."
+      : "No results match these filters. Change a filter or select Reset.";
     const unit = isCompare ? (count === 1 ? "comparison" : "comparisons") : (count === 1 ? "result" : "results");
     const resultLabel = `${integer.format(count)} ${unit}`;
     resultsCount.textContent = count > pageSize ? `${integer.format(start + 1)}–${integer.format(end)} of ${resultLabel}` : resultLabel;
@@ -875,22 +894,8 @@ function createDataExplorer(data) {
 
   const overview = document.querySelector("#summary-charts");
   let renderedPlatform;
-  let chartRequested = false;
   function updateOverview() {
     if (!overview.open || renderedPlatform === activePlatform) return;
-    if (!chartRequested) {
-      chartRequested = true;
-      const script = document.createElement("script");
-      script.src = "bench-charts.js";
-      script.onload = () => {
-        renderedPlatform = undefined;
-        updateOverview();
-      };
-      script.onerror = () => {
-        document.querySelector("#ring-plot").textContent = "Chart unavailable. See the percentages alongside.";
-      };
-      document.head.append(script);
-    }
     renderOverview(data.rows.filter(row => !activePlatform || rowPlatform(row) === activePlatform));
     renderedPlatform = activePlatform;
     syncOverviewSelection();
@@ -909,7 +914,8 @@ function createDataExplorer(data) {
       (!filters.tool.value || row.tool === filters.tool.value) &&
       (!filters.workload.value || workloadKey(row) === filters.workload.value) &&
       (!filters.scale.value || row.scale === filters.scale.value) &&
-      (!filters.status.value || row.status === filters.status.value));
+      (!filters.status.value || (filters.status.value === "matched" ? row.eligible
+        : filters.status.value === "reference" ? !row.eligible : row.status === filters.status.value)));
     matching = sortByMetric(rawFiltered, filters.sort.value);
 
     const workloadAndScaleRows = platformRows.filter((row) =>
@@ -918,12 +924,11 @@ function createDataExplorer(data) {
     pairs = sortPairs(
       buildAllPairs(workloadAndScaleRows).filter((p) =>
         (!filters.tool.value || filters.tool.value === "bykit" || p.rival.tool === filters.tool.value) &&
-        (!filters.status.value || (filters.status.value === "complete"
-          ? p.base.status === "complete" && p.rival.status === "complete"
-          : p.rival.status === filters.status.value || p.base.status === filters.status.value))),
+        (!filters.status.value || filters.status.value === "matched")),
       filters.sort.value,
     );
 
+    if (!pairs.length && matching.length) viewMode = "raw";
     currentPage = 1;
     for (const btn of platformButtons) {
       btn.setAttribute("aria-pressed", String(btn.dataset.platform === activePlatform));

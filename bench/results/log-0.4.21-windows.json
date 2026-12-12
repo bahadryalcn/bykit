@@ -1,0 +1,72 @@
+{
+ "versions": {
+  "bykit": "bykit 0.4.21"
+ },
+ "sha256": "bf0d8858c989578d7cba8a95619da0330783d602aa312e56ad4f2a2333ec36e4",
+ "runs": {
+  "bykit run --": [
+   154,
+   154,
+   154,
+   154,
+   156,
+   152,
+   154,
+   154,
+   153
+  ],
+  "raw output": [
+   108040,
+   108040,
+   108040,
+   108040,
+   108040,
+   108040,
+   108040,
+   108040,
+   108040
+  ]
+ },
+ "rows": [
+  {
+   "suite": "Log summary 0.4.21",
+   "workload": "Generic test log (5,000 tests, 3 failures)",
+   "scale": "large",
+   "tool": "bykit",
+   "variant": "bykit run --",
+   "tokens": 162,
+   "writtenTokens": 8,
+   "outputTokens": 154,
+   "medianMs": 44.63,
+   "p90Ms": 53.06,
+   "cpuMs": null,
+   "peakMb": null,
+   "coverage": 100.0,
+   "coverageLabel": "9/9 runs",
+   "status": "complete",
+   "note": null,
+   "validation": "test-summary",
+   "samples": 7
+  },
+  {
+   "suite": "Log summary 0.4.21",
+   "workload": "Generic test log (5,000 tests, 3 failures)",
+   "scale": "large",
+   "tool": "raw",
+   "variant": "raw output",
+   "tokens": 108044,
+   "writtenTokens": 4,
+   "outputTokens": 108040,
+   "medianMs": 32.34,
+   "p90Ms": 35.36,
+   "cpuMs": null,
+   "peakMb": null,
+   "coverage": 100.0,
+   "coverageLabel": "9/9 runs",
+   "status": "complete",
+   "note": null,
+   "validation": "test-summary",
+   "samples": 7
+  }
+ ]
+}
