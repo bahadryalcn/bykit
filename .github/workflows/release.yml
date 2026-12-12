@@ -106,6 +106,12 @@ jobs:
           merge-multiple: true
       - name: Bundle the native MCP server for all platforms
         run: python3 .github/scripts/build-mcpb.py release-assets "$GITHUB_REF_NAME"
+      - name: Build and check the portable npx launcher
+        working-directory: release-assets
+        run: |
+          sha256sum "bykit-$GITHUB_REF_NAME.mcpb" > SHA256SUMS
+          python3 ../.github/scripts/build-npx.py "bykit-$GITHUB_REF_NAME.mcpb"
+          python3 ../.github/scripts/test-npx.py "bykit-mcp-${GITHUB_REF_NAME#v}.tgz"
       - name: Generate checksums and publish
         working-directory: release-assets
         env:

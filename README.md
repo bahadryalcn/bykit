@@ -118,6 +118,34 @@ With Bykit installed on your PATH, Claude Code can also load the skill, MCP serv
 
 For MCPB releases, download the `.mcpb` asset and check its SHA-256 against `SHA256SUMS` before opening it in a compatible client. It includes native binaries for Windows x64 and macOS and Linux on x64 and ARM64. The release workflow verifies the published bundle against `server.json` before submitting the metadata to the MCP Registry.
 
+For hosts with Node.js and npx, use this pinned MCP configuration without a separate Bykit installation.
+
+```json
+{
+  "mcpServers": {
+    "bykit": {
+      "command": "npx",
+      "args": ["-y", "https://github.com/bahadryalcn/bykit/releases/download/v0.4.21/bykit-mcp-0.4.21.tgz"]
+    }
+  }
+}
+```
+
+The launcher starts only the read-only MCP server in the host's working directory. A cloud host sees its own workspace. Connect the project there or run the host locally to inspect local files. The archive uses the same platforms as the MCPB and contains no install scripts. For another release, update both version numbers in the URL.
+
+The first npx archive was added to v0.4.21 after the tag. Its SHA-256 is
+`2663c24cdfe8dc641b64959232d28f3dcd62014cd1928ac1dcd9d27120b3a8df`.
+The [launcher](.github/scripts/bykit-mcp.cjs) runs the matching native binary
+from the original MCPB with the single argument `mcp`. The [builder](.github/scripts/build-npx.py)
+checks the MCPB against the release checksums before copying the binaries.
+To reproduce the archive from the repository root with Python 3.12:
+
+```sh
+gh release download v0.4.21 -p 'bykit-v0.4.21.mcpb' -p SHA256SUMS -D target/grok-0421
+python3 .github/scripts/build-npx.py target/grok-0421/bykit-v0.4.21.mcpb
+python3 .github/scripts/test-npx.py target/grok-0421/bykit-mcp-0.4.21.tgz
+```
+
 By default `bykit mcp` exposes eight read-only tools. Use `bykit mcp --batch-only` to expose only `bykit_batch` with all seven request types. In 0.4.20 the compact JSON results of `initialize` and `tools/list` together measured 1,450 tokens by default and 539 in batch-only mode (tiktoken o200k_base). Host formatting and deferred loading affect actual prompt cost. Reproduce with `python bench/mcp_startup.py bykit`.
 
 `bykit setup` configures MCP server registration, Bash hooks, and a short marked instruction block (`<!-- bykit:start --> ... <!-- bykit:end -->`) so agents actually discover and call `bykit_batch`, `bykit_json`, `bykit_sql`, `bykit_diff`, and `bykit run` automatically. Pre-existing files are backed up to Bykit's local state directory before any change, and every created or updated path is printed.
