@@ -15,7 +15,7 @@ In this [Windows example](bench/results/current/windows/log.json), the summary u
 Already using [Bycoda](https://bycoda.codes/en/)? Bykit comes bundled. Otherwise, [install it](#install) or try it once with Node.js 18+ in a project that uses `npm test`.
 
 ```sh
-npx -y bykit run -- npm test
+npx -y https://github.com/bahadryalcn/bykit/releases/download/v0.4.22/bykit-0.4.22.tgz run -- npm test
 ```
 
 Replace `npm test` with your usual command. Need the lines before a failure? Search the printed `log:` path with `bykit find`.
@@ -30,14 +30,14 @@ Replace `npm test` with your usual command. Need the lines before a failure? Sea
 
 ## Install
 
-Install the [npm package](https://www.npmjs.com/package/bykit) with Node.js 18 or newer:
+Install the current release archive with npm and Node.js 18 or newer.
 
 ```sh
-npm install -g bykit
+npm install -g https://github.com/bahadryalcn/bykit/releases/download/v0.4.22/bykit-0.4.22.tgz
 bykit --version
 ```
 
-For one-off use, run `npx -y bykit --help`. The package includes the CLI and `bykit mcp` for Windows x64, macOS x64 and ARM64, and Linux x64 and ARM64.
+For one-off use, see [Try it](#try-it). The package includes the CLI and `bykit mcp` for Windows x64, macOS x64 and ARM64, and Linux x64 and ARM64.
 
 <details>
 <summary>Install scripts, Homebrew and release checksum</summary>
