@@ -120,7 +120,8 @@ pub(super) fn section_with_refs(
         snapshot.begin(refs::document(tab)?)?;
     }
     let (groups, complete) = trees(tab, selector, "--a11y")?;
-    let plain = settled_values(tab, false, None)?;
+    let document = refs.as_deref().and_then(refs::Snapshot::document);
+    let plain = settled_values(tab, false, document)?;
     let (lines, total) = render(
         &groups,
         plain,
@@ -1027,6 +1028,64 @@ fn shows_mask<'a>(node: &'a Node, children: &dyn Fn(&'a Node) -> Vec<&'a Node>) 
 mod tests {
     use super::*;
     use crate::capture::tests::{all_calls, fake_tab, result};
+
+    #[test]
+    fn full_a11y_with_refs_reuses_the_start_frame_and_checks_it_after_rendering() {
+        for replaced in [false, true] {
+            let mut frame_reads = 0;
+            let (mut tab, calls) =
+                fake_tab(Duration::from_secs(5), OnDialog::Dismiss, move |call| {
+                    let answer = match call["method"].as_str().unwrap() {
+                        "Page.getFrameTree" => {
+                            frame_reads += 1;
+                            let loader = if replaced && frame_reads == 3 {
+                                "replacement"
+                            } else {
+                                "original"
+                            };
+                            json!({"frameTree": {"frame": {"id": "F", "loaderId": loader}}})
+                        }
+                        "Page.createIsolatedWorld" => {
+                            assert_eq!(call["params"]["frameId"], "F");
+                            json!({"executionContextId": 7})
+                        }
+                        "Runtime.evaluate" => {
+                            json!({"result": {"value": {"state": "found", "values": []}}})
+                        }
+                        "Accessibility.getFullAXTree" => json!({"nodes": [{
+                            "nodeId": "1", "backendDOMNodeId": 15,
+                            "role": {"value": "link"}, "name": {"value": "Next"}
+                        }]}),
+                        "Test.last" => json!({}),
+                        method => panic!("unexpected CDP call {method}"),
+                    };
+                    vec![result(call, answer)]
+                });
+            let mut snapshot = refs::Snapshot::default();
+            let output = section_with_refs(&mut tab, None, Some(&mut snapshot), None);
+            if replaced {
+                assert!(output.unwrap_err().message.contains("the page changed"));
+            } else {
+                assert!(output.unwrap().iter().any(|line| line.ends_with("[@e1]")));
+            }
+            let calls = all_calls(tab, calls);
+            let methods: Vec<_> = calls
+                .iter()
+                .map(|call| call["method"].as_str().unwrap())
+                .collect();
+            assert_eq!(
+                methods,
+                [
+                    "Page.getFrameTree",
+                    "Accessibility.getFullAXTree",
+                    "Page.createIsolatedWorld",
+                    "Runtime.evaluate",
+                    "Page.getFrameTree",
+                    "Page.getFrameTree",
+                ],
+            );
+        }
+    }
 
     #[test]
     fn scoped_interactive_reuses_the_start_frame_and_queries_the_selected_object() {

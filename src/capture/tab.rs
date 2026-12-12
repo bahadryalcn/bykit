@@ -534,14 +534,53 @@ impl Tab {
 
     /// Poll until `selector` matches; `flag` names the option in error messages.
     pub fn wait_for(&mut self, selector: &str, flag: &str) -> Result<()> {
+        self.wait_for_value(selector, flag, "true").map(drop)
+    }
+
+    /// Read a synchronous value in the document where the selector matched.
+    pub(crate) fn wait_for_value(
+        &mut self,
+        selector: &str,
+        flag: &str,
+        value: &str,
+    ) -> Result<Value> {
+        let result = self.wait_for_value_inner(selector, flag, value);
+        self.browser.navigation = None;
+        result
+    }
+
+    fn wait_for_value_inner(&mut self, selector: &str, flag: &str, value: &str) -> Result<Value> {
+        use page::settle::Navigation;
         let quoted = serde_json::to_string(selector)?;
+        let script = format!("document.querySelector({quoted}) ? ({value}) : false");
         let mut answered = false;
         // Content rendered just after DOMContentLoaded often misses only the
         // first probe. Back off to the usual polling rate for slower pages.
         let mut delay = Duration::from_millis(2);
         loop {
-            match self.eval(format!("!!document.querySelector({quoted})")) {
-                Ok(Value::Bool(true)) => return Ok(()),
+            if self
+                .browser
+                .navigation
+                .as_ref()
+                .is_some_and(Navigation::waiting)
+            {
+                self.wait_for_render(None, true)?;
+            }
+            let revision = self.browser.navigation.as_ref().map(Navigation::revision);
+            let reply = self.eval(script.clone());
+            // Lifecycle events can precede the reply to an evaluation from
+            // the old document. Let the navigation settle and probe again.
+            if self.browser.navigation.as_ref().is_some_and(|navigation| {
+                navigation.waiting() || Some(navigation.revision()) != revision
+            }) {
+                if Instant::now() >= self.deadline {
+                    return Err(self.not_found_in_time(selector, false));
+                }
+                answered = false;
+                continue;
+            }
+            match reply {
+                Ok(value) if value == true || value.is_array() => return Ok(value),
                 Ok(_) => answered = true,
                 Err(e) if e.reason.is_some() => return Err(e),
                 // The script ran, so this is an answer, also after the deadline.
@@ -592,14 +631,18 @@ impl Tab {
     /// Wait for a best-effort render signal. A busy renderer or a background tab
     /// must not spend the next action's timeout. Only an actual navigation may
     /// extend the wait, and only until the new DOM is ready.
-    pub(crate) fn wait_for_render(&mut self, signal: Option<Value>) -> Result<()> {
+    pub(crate) fn wait_for_render(
+        &mut self,
+        signal: Option<(&'static str, Value)>,
+        keep_navigation: bool,
+    ) -> Result<()> {
         let limit = from_now(Duration::from_millis(50)).min(self.deadline);
         // The old world's context id can be reused in a new renderer.
         let same_document = self.render_in_current_document();
         let browser = &mut self.browser;
         let id = match signal {
-            Some(params) if same_document && Instant::now() < limit => {
-                Some(browser.send(Some(&self.session), "Runtime.evaluate", params)?)
+            Some((method, params)) if same_document && Instant::now() < limit => {
+                Some(browser.send(Some(&self.session), method, params)?)
             }
             _ => None,
         };
@@ -622,7 +665,9 @@ impl Tab {
                 rendered |= Some(reply) == id;
             }
         }
-        browser.navigation = None;
+        if !keep_navigation {
+            browser.navigation = None;
+        }
         Ok(())
     }
 

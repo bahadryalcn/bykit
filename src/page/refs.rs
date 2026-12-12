@@ -63,10 +63,12 @@ pub(super) fn document(tab: &mut Tab) -> Result<Document> {
 }
 
 impl Snapshot {
+    pub(super) fn document(&self) -> Option<&Document> {
+        self.document.as_ref()
+    }
+
     pub(super) fn frame(&self) -> Option<&str> {
-        self.document
-            .as_ref()
-            .map(|document| document.frame.as_str())
+        self.document().map(|document| document.frame.as_str())
     }
 
     pub(crate) fn load(path: &Path) -> Result<Self> {
@@ -458,6 +460,7 @@ mod action_tests {
                 "Page.getFrameTree" => {
                     json!({"frameTree": {"frame": {"id": "F", "loaderId": loader}}})
                 }
+                "Runtime.evaluate" => json!({"result": {"objectId": "original-world"}}),
                 "Runtime.callFunctionOn" => reply.clone(),
                 _ => json!({}),
             };
@@ -486,17 +489,23 @@ mod action_tests {
                 .map(|c| c["method"].as_str().unwrap())
                 .collect();
             assert_eq!(
-                &methods[..3],
-                ["DOM.describeNode", "DOM.resolveNode", "Page.getFrameTree"]
+                &methods[..5],
+                [
+                    "Page.createIsolatedWorld",
+                    "Runtime.evaluate",
+                    "DOM.describeNode",
+                    "DOM.resolveNode",
+                    "Page.getFrameTree",
+                ]
             );
-            assert_eq!(calls[1]["params"]["backendNodeId"], 12);
+            assert_eq!(calls[3]["params"]["backendNodeId"], 12);
             if loader == "original" {
                 outcome.unwrap();
-                assert_eq!(&methods[3..], ["Runtime.callFunctionOn"]);
-                assert_eq!(calls[3]["params"]["objectId"], "exact");
+                assert_eq!(&methods[5..], ["Runtime.callFunctionOn"]);
+                assert_eq!(calls[5]["params"]["objectId"], "exact");
             } else {
                 assert!(outcome.unwrap_err().message.contains("page changed"));
-                assert_eq!(methods.len(), 3);
+                assert_eq!(methods.len(), 5);
             }
         }
     }

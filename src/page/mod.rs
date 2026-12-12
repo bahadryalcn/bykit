@@ -826,20 +826,13 @@ fn read_sections(
         .map_err(|e| e.in_phase("action"))?;
         progress.done += 1;
         if let Some(ready) = ready {
-            ready.after(tab).map_err(|e| e.in_phase("action"))?;
+            let keep_navigation = later.is_none() && options.wait_for.is_some();
+            ready
+                .after(tab, keep_navigation)
+                .map_err(|e| e.in_phase("action"))?;
         }
         progress.step = None;
     }
-    if let Some(selector) = options.wait_for {
-        tab.wait_for(selector, "--wait-for")
-            .map_err(|e| e.in_phase("selector"))?;
-    }
-    tab.pause(options.wait_ms).map_err(|e| e.in_phase("wait"))?;
-    let redact = |text: &str| flow::redact_field(redactor, text);
-    let summary = options.summary.then(|| summary::collect(tab)).transpose()?;
-    let inline_values = (options.summary && !is_flow && !options.actions.is_empty())
-        .then(|| flow::Redactor::new(options.actions));
-    let summary_values = redactor.or(inline_values.as_ref());
     let text_only = !options.summary
         && options.html.is_none()
         && options.extract.is_none()
@@ -852,14 +845,35 @@ fn read_sections(
         && options.axe.is_none()
         && !options.network;
     let body_only = text_only && options.text.is_none_or(|selector| selector.is_none());
+    let head_script = if body_only {
+        "[document.title, location.href, document.body ? document.body.innerText : null]"
+    } else {
+        "[document.title, location.href]"
+    };
+    let mut waited_head = None;
+    if let Some(selector) = options.wait_for {
+        if options.wait_ms == 0 && !options.summary {
+            waited_head = Some(
+                tab.wait_for_value(selector, "--wait-for", head_script)
+                    .map_err(|e| e.in_phase("selector"))?,
+            );
+        } else {
+            tab.wait_for(selector, "--wait-for")
+                .map_err(|e| e.in_phase("selector"))?;
+        }
+    }
+    tab.pause(options.wait_ms).map_err(|e| e.in_phase("wait"))?;
+    let redact = |text: &str| flow::redact_field(redactor, text);
+    let summary = options.summary.then(|| summary::collect(tab)).transpose()?;
+    let inline_values = (options.summary && !is_flow && !options.actions.is_empty())
+        .then(|| flow::Redactor::new(options.actions));
+    let summary_values = redactor.or(inline_values.as_ref());
     let head = if summary.is_some() {
         Value::Null
+    } else if let Some(head) = waited_head {
+        head
     } else {
-        tab.eval(if body_only {
-            "[document.title, location.href, document.body ? document.body.innerText : null]".into()
-        } else {
-            "[document.title, location.href]".into()
-        })?
+        tab.eval(head_script.into())?
     };
     let (width, height) = options.size;
     let (mut title, mut url) = (
