@@ -10,7 +10,7 @@
   "plugins": [
     {
       "name": "bykit",
-      "description": "Read-only MCP tools, the Bykit skill and PreToolUse hooks. Requires sh and the Bykit CLI on PATH.",
+      "description": "Read-only MCP tools, the Bykit skill and PreToolUse hooks. Requires Node.js and the Bykit CLI on PATH.",
       "version": "0.4.20",
       "source": "./plugins/bykit"
     }

@@ -1,9 +1,9 @@
 # Bykit for Claude Code
 
 This plugin connects Claude Code to Bykit on your computer. Both the
-[Bykit CLI](https://bykit.bycoda.codes/) and a POSIX shell (`sh`) must be on
-Claude Code's PATH. On Windows, Git for Windows supplies `sh.exe` in its
-`bin` folder. Use only one Bykit integration per project.
+[Bykit CLI](https://bykit.bycoda.codes/) and Node.js must be on Claude Code's
+PATH. The hook runs in the host's POSIX shell (Git Bash on Windows).
+Use only one Bykit integration per project.
 
 ```text
 /plugin install bykit --marketplace bahadryalcn/bykit

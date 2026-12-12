@@ -1,6 +1,6 @@
 {
   "name": "bykit",
-  "description": "Read-only code search, file inspection and structured data queries with local Bykit. Includes PreToolUse hooks. Requires sh and the Bykit CLI on PATH.",
+  "description": "Read-only code search, file inspection and structured data queries with local Bykit. Includes PreToolUse hooks. Requires Node.js and the Bykit CLI on PATH.",
   "version": "0.4.20",
   "author": { "name": "bahadryalcn" },
   "homepage": "https://bykit.bycoda.codes/",
