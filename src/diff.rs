@@ -1389,6 +1389,14 @@ fn list(paths: &[PathBuf], staged: bool) -> Result<Body> {
     Ok(summary(&changes, &others, None))
 }
 
+/// Match Git's index boundary and path quoting. Avoid counting lines or walking
+/// untracked files when only tracked names were requested.
+pub fn names(paths: &[PathBuf], staged: bool) -> Result<Body> {
+    let mut args = patch_args(staged, None);
+    args.push("--name-only");
+    git(args.into_iter().map(String::from).collect(), paths).map(Body::text)
+}
+
 /// `base` is the REV of `--base`: what changed since its merge base with HEAD, up to the
 /// working tree, or up to the index with `staged`. A list has the summary `N changed files`.
 pub fn run(

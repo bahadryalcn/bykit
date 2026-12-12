@@ -12,7 +12,7 @@
 
 | Task | Check required for comparison |
 | --- | --- |
-| Changed paths | Exactly the changed relative paths, with no extras or duplicates. Expand tokf's folder tree and ignore its replay hint only during validation. Bykit has no paths-only entry in this fixture. |
+| Changed paths | Exactly the changed relative paths, with no extras or duplicates. Expand tokf's folder tree and ignore its replay hint only during validation. The Windows preview includes Bykit `diff --name-only`. Earlier runs lack that command. |
 | Change counts | Each full path paired with its own added and removed line counts. Bykit's grouped output and Git's `--numstat` are parsed separately. |
 | Unified patch | One tracked file with matching headers, hunks, context and edits. A character-count header is ignored only during verification. |
 | Search and source | Exact path and line pairs, or one full method in order. Previews, ignored dependencies and name-only outline checks stay separate. |
@@ -94,6 +94,60 @@ python bench/check_cli.py base.exe target/release/bykit.exe --out bench/results/
 
 The unnumbered command's first warmup checks whether the flag exists. It does not enter its output-check count. On Windows, allow more than five minutes for the complete paired run. Each large write trial waits five seconds after restoring the inputs outside the timed interval.
 
+For the [Windows preview](../bench/results/checked-candidate-windows.json), build the
+`v0.4.21` baseline and the candidate in release mode. Use the same fixture generator for
+both. A benchmark compares a specific result on that fixture. Search checks the set of
+paths and hit lines. The separate bgrep suite also checks source text. Git and Bykit
+count the same changes because the fixture has only unstaged edits. The default Bykit
+summary also checks for conflicts and untracked files. A patch checks for staged changes.
+The new path-only command runs against Git directly and has no older Bykit equivalent.
+
+The replacement test verifies all resulting paths and bytes, including untouched neighbors,
+after each warmup and measured run. The default and `--quiet` modes share write checks and
+rollback. The original Python script writes in place without a report. A second script
+writes a temporary file, calls `fsync` and replaces each destination independently.
+Neither Python script implements batch rollback. Matching final bytes do
+not establish the same failure behavior. Optional modes never replace the default in the
+aggregate. The candidate is a local build, identified by SHA-256 in the report.
+The comparison labels treat a ratio below 1.04 between the larger and smaller value
+as similar. This display threshold does not change raw values or confidence intervals.
+
+### Windows preview findings
+
+The preview filter covers the CLI, bgrep and RTK runs. Each comparison uses one
+preselected Bykit baseline and one eligible alternative in the same run. A task can
+appear in multiple suites and have multiple alternatives. The counts describe pairs,
+so they cannot predict the speed or token cost of a particular project.
+
+- **Bulk replace.** On 800 changed files, median time fell from 985 to 775 ms.
+  The median of the seven paired differences was −142 ms (95% interval −210 to −23 ms).
+  The candidate's p90 was 1.52 s. The in-place script took 569 ms and the script
+  with per-file staging and sync took 2.46 s. Neither script kept rollback copies.
+  The Windows writer now reads metadata and content through one handle, prepares both
+  copies with the original hidden and system flags and preserves ordered commits.
+  It still rechecks each destination just before moving the file. The totals-only
+  option reduced command plus output from 239 to 23 tokens, with a median of 826 ms.
+- **Git.** The 60-file counts took 84 ms against Git's 63 ms and used 696 versus
+  824 tokens. The full patch took 42 versus 30 ms with similar token counts.
+  Direct Git remains faster here. The paths-only mode skips counting and the
+  untracked scan, so it has different semantics from the full summary.
+- **Search.** The [full-line check](../bench/results/checked-candidate-bgrep.json)
+  measured 45.87 ms for Bykit, 46.17 for ripgrep and 43.35 for bgrep on the large
+  literal search. Grouping by file saved about 32% of tokens. Bykit used more CPU
+  than both and more peak memory than ripgrep.
+- **Reading data.** Reading the scripts object took 8.98 ms versus 43.73 ms for
+  Node.js. Reading a method took about 19 ms with or without line numbers, versus
+  37 ms for a Python script that locates the method then prints exactly 30 lines.
+  The script relies on knowing the length. Bykit finds the declaration boundaries.
+
+### Reproduce the Windows preview
+
+```powershell
+python bench/check_cli.py before.exe after.exe --new-modes --only find,symbol,diff,json,missing,sql,replace --suite "Windows candidate vs 0.4.21" --out bench/results/checked-candidate-windows.json
+python bench/compare_extra.py --bykit (Resolve-Path after.exe).Path --before before.exe --bgrep (Get-Command bgrep.exe).Source --suite "Windows preview · bgrep" --runs 32 --out bench/results/checked-candidate-bgrep.json
+python bench/compare_rivals.py --new-modes --bykit (Resolve-Path after.exe).Path --rtk (Get-Command rtk.exe).Source --only search,outline,json,diff,run --scale both --runs 7 --warmup 2 --label "Windows 11 x64, local preview, RTK 1.3.0" --out bench/results/checked-candidate-rtk.md --json bench/results/checked-candidate-rtk.json
+```
+
 For the Windows RTK run, put Git for Windows' `usr/bin` on PATH for grep. Use the original 0.4.20 build for this report.
 
 ```powershell
@@ -146,19 +200,22 @@ python bench/publish_matrix.py `
   --peak-from "linux:Agent tools" bench/results/compare-rivals-0.4.3-linux-docker-peak.json bench/results/compare-rivals-0.4.3-linux-docker-peak.md `
   --report "windows:Checked CLI 0.4.20" bench/results/checked-0.4.20-windows.json bench/results/checked-0.4.20-windows.md `
   --report "windows:RTK CLI 0.4.20" bench/results/checked-rtk-windows.json bench/results/checked-rtk-windows.md `
+  --report "windows:Windows preview · RTK" bench/results/checked-candidate-rtk.json bench/results/checked-candidate-rtk.md `
   --supplement windows:bench/results/extra-0.4.3/extra-tools-windows.json `
   --supplement windows:bench/results/extra-0.4.3/extra-pwcli-windows.json `
   --supplement macos:bench/results/extra-0.4.3/extra-pwcli-macos.json `
   --supplement linux:bench/results/extra-0.4.3/extra-tokf-linux.json `
   --peak-from linux:tokf bench/results/extra-0.4.3/extra-tokf-linux-peak.json - `
   --supplement windows:bench/results/checked-local-windows.json `
+  --supplement windows:bench/results/checked-candidate-windows.json `
+  --supplement windows:bench/results/checked-candidate-bgrep.json `
   --supplement linux:bench/results/checked-0.4.20-linux.json `
   --peak-from "linux:Ubuntu CLI 0.4.20" bench/results/checked-0.4.20-linux-peak.json - `
   --supplement windows:bench/results/bgrep-0.1.7-windows.json `
   --supplement windows:bench/results/log-0.4.21-windows.json `
   --supplement linux:bench/results/bgrep-0.1.7-linux.json `
   --peak-from "linux:bgrep · Ubuntu local build" bench/results/bgrep-0.1.7-linux-peak.json - `
-  --measured-at 2026-12-12 --environment "Windows 11 x64 (0.4.21 log), Windows and Ubuntu on WSL2 (0.4.20 and local search builds on Dec 12), Windows, macOS and Linux (0.4.3 archive on Dec 6)" `
+  --measured-at 2026-12-12 --environment "Windows 11 x64 (0.4.21 log and local Windows preview), Windows and Ubuntu on WSL2 (0.4.20 and local search builds on Dec 12), Windows, macOS and Linux (0.4.3 archive on Dec 6)" `
   --out-json site/assets/benchmark-data.json --out-md docs/benchmark-tables.md
 ```
 

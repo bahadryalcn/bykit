@@ -139,6 +139,28 @@ fn body(name: &str) -> String {
 }
 
 #[test]
+fn name_only_compares_the_index_and_preserves_git_paths() {
+    let repo = Repo::new();
+    repo.write("staged.txt", "a\n");
+    repo.write("dir/café file.txt", "b\n");
+    repo.commit();
+    repo.write("staged.txt", "new\n");
+    repo.git(&["add", "staged.txt"]);
+    repo.write("dir/café file.txt", "other\n");
+    repo.write("untracked.txt", "other\n");
+    repo.check(&["--name-only"], &["dir/café file.txt"]);
+    repo.check(&["--name-only", "--staged"], &["staged.txt"]);
+    repo.check(&["--name-only", "staged.txt"], &["no changes"]);
+    repo.check(&["--name-only", "dir"], &["dir/café file.txt"]);
+    for args in [
+        vec!["--name-only", "--file", "staged.txt"],
+        vec!["--name-only", "HEAD..HEAD"],
+    ] {
+        assert_eq!(repo.command(&args).output().unwrap().status.code(), Some(2));
+    }
+}
+
+#[test]
 fn summary_and_mixed_patch_with_short_object_ids() {
     let repo = Repo::new();
     repo.git(&["config", "core.abbrev", "4"]);

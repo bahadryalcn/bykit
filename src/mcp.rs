@@ -181,6 +181,7 @@ impl Kind {
                         "symbol": {"type": "string"},
                         "at": {"type": "integer", "minimum": 1},
                         "outline": {"type": "boolean"},
+                        "line_numbers": {"type": "boolean"},
                         "name": {"type": "string"},
                         "body": {"type": "boolean"},
                         "query": {"type": "string"},
@@ -251,12 +252,13 @@ const TOOLS: &[Tool] = &[
     },
     Tool {
         name: "bykit_read",
-        description: "Read a file, 1-based line range (A:B), symbol, or declaration outline.",
+        description: "Read a file, 1-based line range (A:B), symbol, or declaration outline. Set line_numbers to show or hide source line numbers.",
         fields: &[
             ("path", Text),
             ("lines", Text),
             ("symbol", Text),
             ("outline", Bool),
+            ("line_numbers", Bool),
         ],
         required: &["path"],
     },
@@ -306,7 +308,7 @@ const TOOLS: &[Tool] = &[
             `cat`/`for`/`grep` loops; results come in request order, \
             each under `=== [i] cmd target ===`, and a failed item shows an `error:` line. Each \
             request is an object with `cmd` and that command's fields. \
-            read: path, one of lines (A:B), symbol, at (line), outline. \
+            read: path, optional line_numbers, one of lines (A:B), symbol, at (line), outline. \
             symbol: name, paths, body. \
             json: path, query, keys. \
             find: pattern, paths, fixed (literal), one of files, count. \
@@ -332,7 +334,7 @@ impl Tool {
             .collect();
         properties.insert(
             "page".into(),
-            json!({"type": "integer", "minimum": 1, "description": "Result page, starting at 1. Request the page named in the footer for more."}),
+            json!({"type": "integer", "minimum": 1, "description": "1-based page. See footer for next page."}),
         );
         json!({
             "name": self.name,
@@ -492,6 +494,7 @@ impl Tool {
                         page: None,
                         slack: 0,
                     },
+                    args.get("line_numbers").and_then(Value::as_bool),
                 )
             }
             "bykit_symbol" => read::symbol(

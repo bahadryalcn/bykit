@@ -24,10 +24,19 @@ class Check(C.Report):
         self.failed = False
 
     def run(self, arms, env, runs, warm, probed=()):
-        arms[:] = [a for a in arms if a.name.startswith(("bykit diff", "bykit read", "bykit replace", "git diff"))
-                   or a.name in ("bykit find --all", "rg -n", "python script")]
+        arms[:] = [a for a in arms if a.name.startswith(("bykit diff", "bykit read", "bykit replace", "git diff",
+                                                         "bykit json", "bykit sql", "sqlite3"))
+                   or a.name in ("bykit find --all", "rg -n", "python script", "python script (temp + fsync)",
+                                 "node -e", "python -c", "jq")]
+        self.new_only = False
+        if arms and arms[0].name == "bykit diff --name-only --all":
+            # No equivalent in the old release. Validate against Git's fixture,
+            # without inventing a before/after timing for a different command.
+            self.new_only = True
+            C.measure(arms, env, runs, warm)
+            return
         if not arms or not arms[0].name.startswith("bykit"):
-            arms.clear()  # Path listing has no Bykit equivalent.
+            arms.clear()  # Older releases have no path-only command.
             return
         candidate = arms[0]
         step, = candidate.steps
@@ -51,8 +60,14 @@ class Check(C.Report):
             return []
         results = super().table(title, arms, *args, **kwargs)
         title = title.replace("`", "")
+        if self.new_only:
+            self.failed |= not all(r.get("eligible") for r in results)
+            self.rows.extend(record(self.suite, title, self.scale, r) for r in results)
+            return results
         before, after = arms[:2]
-        ok = self.same and len(results) >= 3 and all(r.get("eligible") for r in results)
+        ok = (self.same and any(not r["arm"].startswith("bykit") and r.get("eligible") for r in results)
+              and all(r.get("eligible") or (not r["arm"].startswith("bykit")
+                                           and r.get("skipped", "").startswith("skipped:")) for r in results))
         self.failed |= not ok
         entry = dict(workload=title, scale=self.scale, warmups=self.warm,
                      identicalOutput=self.same, passed=ok, before=results[0],
@@ -79,10 +94,11 @@ def main():
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--suite", default="Local CLI build")
     parser.add_argument("--only", default="find,symbol,diff,replace")
+    parser.add_argument("--new-modes", action="store_true", help="Also check diff --name-only and replace --quiet")
     options = parser.parse_args()
     selected = set(options.only.split(","))
-    if not selected <= {"find", "symbol", "diff", "replace"} or min(options.runs, options.edits) < 1:
-        parser.error("Choose find,symbol,diff,replace and positive run counts")
+    if not selected <= {"find", "symbol", "diff", "replace", "json", "missing", "sql"} or min(options.runs, options.edits) < 1:
+        parser.error("Choose find,symbol,diff,replace,json,missing,sql and positive run counts")
     E.check_python()
     E.exit_on_signals()
     old, new = (str(p.resolve(strict=True)) for p in (options.old, options.new))
@@ -94,6 +110,9 @@ def main():
     versions = {"bykit": E.version([new, "--version"]) + " (local " + hashes["after"][:8] + ")",
                 "git": E.version(["git", "--version"]), "python": E.version([sys.executable, "--version"]),
                 "rg": E.version([C.RG, "--version"]) if C.RG else None}
+    for tool in ("sqlite3", "node", "jq"):
+        if binary := C.which(tool):
+            versions[tool] = E.version([binary, "--version"])
     for name, scale in C.SCALES.items():
         check.scale = name
         ws = Path(E.temp_dir("bykit-check-"))
@@ -105,14 +124,21 @@ def main():
             if "symbol" in selected:
                 C.task_symbol(*shared, options.runs, 2, scale, runner=check.run)
             if "diff" in selected:
-                C.task_diff(*shared, options.runs, 2, scale, runner=check.run)
+                C.task_diff(*shared, options.runs, 2, scale, runner=check.run, names=options.new_modes)
+            if "json" in selected:
+                C.task_json(*shared, options.runs, 2, runner=check.run)
+            if "missing" in selected:
+                C.task_missing(*shared, options.runs, 2, runner=check.run)
+            if "sql" in selected:
+                C.task_sql(*shared, options.runs, 2, scale, runner=check.run)
             if "replace" in selected:
                 settle = 5.0 if C.WIN and check.scale == "large" else 0.0
-                C.task_replace(*shared, options.edits, 1, settle=settle, runner=check.run)
+                C.task_replace(*shared, options.edits, 1, settle=settle, runner=check.run, quiet=options.new_modes)
         finally:
             E.remove_tree(ws)
     C.contracts.audit(check.rows)
-    E.save_json(options.out, {"versions": versions, "sha256": hashes, "process accounting": E.PROCESS_ACCOUNTING,
+    E.save_json(options.out, {"versions": versions, "sha256": hashes, "previousVersion": E.version([old, "--version"]),
+                             "process accounting": E.PROCESS_ACCOUNTING,
                              "paired": check.paired, "rows": check.rows})
     for p in check.paired:
         print(p["scale"], p["workload"], p.get("pairedDeltaMs", "CHECK FAILED"))

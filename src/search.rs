@@ -1935,6 +1935,7 @@ pub fn replace(
     max: usize,
     expect: Option<usize>,
     all: bool,
+    quiet: bool,
     invocation: &mut crate::governance::Invocation,
 ) -> Result<Body> {
     if pattern.is_empty() {
@@ -1982,7 +1983,8 @@ pub fn replace(
             };
             // Most files have no match: count on the borrowed text before building a Document.
             let text = text.strip_prefix('\u{feff}').unwrap_or(text);
-            let found = if text.contains("\r\n") {
+            // Normalizing CRLF cannot change a single-line literal match.
+            let found = if (regex || pattern.contains(['\n', '\r'])) && text.contains("\r\n") {
                 matcher.is_match(&text.replace("\r\n", "\n"))
             } else {
                 matcher.is_match(text)
@@ -2000,17 +2002,27 @@ pub fn replace(
         // them may add or remove line breaks.
         let (mut at, mut changed) = (Vec::new(), Vec::new());
         let mut shift = 0isize;
-        for found in matcher.captures_iter(&doc.text).take(APPLIED_LINES) {
+        let locations = if expect.is_some() || (apply && !quiet) {
+            APPLIED_LINES
+        } else {
+            0
+        };
+        for found in matcher.captures_iter(&doc.text).take(locations) {
             let hit = found.get(0).expect("the whole match");
+            let breaks = |text: &str| text.bytes().filter(|&b| b == b'\n').count();
+            let line = breaks(&doc.text[..hit.start()]) + 1;
+            if expect.is_some() {
+                at.push(line);
+            }
+            if !apply || quiet {
+                continue;
+            }
             let mut new = String::new();
             if regex {
                 found.expand(replacement, &mut new);
             } else {
                 new.push_str(replacement);
             }
-            let breaks = |text: &str| text.bytes().filter(|&b| b == b'\n').count();
-            let line = breaks(&doc.text[..hit.start()]) + 1;
-            at.push(line);
             changed.push(line.saturating_add_signed(shift));
             shift += breaks(&new) as isize - breaks(hit.as_str()) as isize;
         }
@@ -2082,6 +2094,14 @@ pub fn replace(
         matches += scanned.count;
         files += 1;
         unsure |= skipped.may_apply(path);
+        if let Some(doc) = scanned.doc {
+            documents.insert(path.clone(), doc);
+        }
+        let show = !quiet && (!apply || all || files <= APPLIED_SHOWN);
+        let diagnostic = expect.is_some() && files <= APPLIED_SHOWN;
+        if !show && !diagnostic {
+            continue;
+        }
         let name = path
             .strip_prefix(&cwd)
             .unwrap_or(path)
@@ -2089,10 +2109,15 @@ pub fn replace(
             .to_string()
             .replace(std::path::MAIN_SEPARATOR, "/");
         let count = scanned.count;
-        places.push(format!(
-            "{name}: {count} ({})",
-            line_list(&scanned.at, count)
-        ));
+        if diagnostic {
+            places.push(format!(
+                "{name}: {count} ({})",
+                line_list(&scanned.at, count)
+            ));
+        }
+        if !show {
+            continue;
+        }
         if apply {
             // An applied run lists one line per file, not the replaced text, and only the
             // first files unless --all: another page would run the replace again.
@@ -2104,14 +2129,9 @@ pub fn replace(
             previews.push(format!("{name} ({})", plural(count, "match")));
         }
         previews.extend(scanned.lines);
-        if let Some(doc) = scanned.doc {
-            documents.insert(path.clone(), doc);
-        }
     }
     if let Some(expected) = expect.filter(|&expected| expected != matches) {
-        let shown = places.len().min(APPLIED_SHOWN);
-        let more = places.len() - shown;
-        places.truncate(shown);
+        let more = files - places.len();
         if more > 0 {
             places.push(format!("and {}", plural(more, "more file")));
         }
@@ -2161,8 +2181,7 @@ pub fn replace(
         plural(files, "file"),
         if apply { " (applied)" } else { " (dry run)" }
     );
-    if apply && !all && files > APPLIED_SHOWN {
-        previews.truncate(APPLIED_SHOWN);
+    if apply && !quiet && !all && files > APPLIED_SHOWN {
         previews.push(format!(
             "and {} (bykit diff lists them)",
             plural(files - APPLIED_SHOWN, "more file")

@@ -73,6 +73,7 @@ fn bare_range(arg: &Path) -> Option<String> {
 
 /// One file of a `read` with several files or ranges: what it shows.
 /// Several files: each with its own range, else `--lines`, else `--outline`.
+#[allow(clippy::too_many_arguments)]
 pub fn read_many(
     specs: &[(PathBuf, Option<String>)],
     lines: Option<&str>,
@@ -81,6 +82,7 @@ pub fn read_many(
     pattern: Option<&str>,
     rev: Option<&str>,
     opts: &Opts,
+    numbers: Option<bool>,
 ) -> Result<Body> {
     let mut parts = Vec::new();
     let mut partial = Vec::new();
@@ -89,10 +91,13 @@ pub fn read_many(
         if let Some(range) = inline.as_deref().or(lines) {
             let (start, end) = line_range(range)?;
             let snapshot = rev.map(|rev| at_revision(path, rev)).transpose()?;
-            let text = read_range(path, range, tag, snapshot.as_ref())?.text;
+            let text =
+                read_range(path, range, tag, snapshot.as_ref(), numbers.unwrap_or(true))?.text;
             parts.push(format!("==> {shown}:{start}-{end} <==\n{text}"));
         } else if outline {
-            let body = read(path, None, false, None, None, true, pattern, rev, opts)?;
+            let body = read(
+                path, None, false, None, None, true, pattern, rev, opts, numbers,
+            )?;
             let text = if body.text.is_empty() {
                 "0 declarations".to_owned()
             } else {
@@ -106,8 +111,13 @@ pub fn read_many(
             )));
         }
     }
+    let mut text = parts.join("\n\n");
+    // A final blank source line needs its own terminator before paging.
+    if numbers == Some(false) && text.ends_with('\n') {
+        text.push('\n');
+    }
     Ok(Body {
-        text: parts.join("\n\n"),
+        text,
         partial: (!partial.is_empty()).then(|| partial.join(" · ")),
         ..Default::default()
     })

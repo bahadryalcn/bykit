@@ -105,8 +105,8 @@ def t_json(ws, info, bk, rtk, env, rep, runs, warm):
     return rep.table("Read `scripts` from package.json", arms, validation="scripts")
 
 
-def t_diff(ws, info, bk, rtk, env, rep, runs, warm, sc):
-    return C.task_diff(ws, info, bk, env, rep, runs, warm, sc, rtk or "rtk", measure)
+def t_diff(ws, info, bk, rtk, env, rep, runs, warm, sc, names=False):
+    return C.task_diff(ws, info, bk, env, rep, runs, warm, sc, rtk or "rtk", measure, names=names)
 
 
 def generic_fixture(ws, n):
@@ -598,6 +598,7 @@ def main():
     ap.add_argument("--scale", choices=["small", "large", "both"], default="both")
     ap.add_argument("--runs", type=int, default=15)
     ap.add_argument("--warmup", type=int, default=2)
+    ap.add_argument("--new-modes", action="store_true", help="Include Bykit diff --name-only")
     ap.add_argument("--browser-runs", type=int, default=5)
     ap.add_argument("--tests", type=int, default=300, help="tests in the generated pytest and cargo suites")
     ap.add_argument("--out", help="write the markdown report here")
@@ -649,7 +650,7 @@ def main():
         if want("json"):
             r["json"] = t_json(ws, info, bk, a.rtk, env, rep, a.runs, a.warmup)
         if want("diff"):
-            r["diff"] = t_diff(ws, info, bk, a.rtk, env, rep, a.runs, a.warmup, sc)
+            r["diff"] = t_diff(ws, info, bk, a.rtk, env, rep, a.runs, a.warmup, sc, names=a.new_modes)
         if want("run"):
             r["run"] = t_run_generic(ws, info, bk, a.rtk, env, rep, a.runs, a.warmup, sc)
         if s == scales[-1]:

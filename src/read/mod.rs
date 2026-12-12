@@ -101,7 +101,7 @@ fn merge_overloads(lines: &[&str], found: Vec<Decl>) -> Vec<Decl> {
 /// A declaration's line in an outline: `12: text`, one space more for each container around
 /// it. A `{` that opens the body or a `;` that ends the line is left out, as it says nothing
 /// an outline needs (in code; a Markdown heading is shown as written).
-fn outline_line(lines: &[&str], decl: &Decl, extension: &str) -> String {
+fn outline_line(lines: &[&str], decl: &Decl, extension: &str, numbers: bool) -> String {
     let text = lines[decl.line].trim_end();
     let text = if MARKDOWN.contains(&extension) {
         text
@@ -114,15 +114,17 @@ fn outline_line(lines: &[&str], decl: &Decl, extension: &str) -> String {
         0 => String::new(),
         n => format!("  (+{n} overload{})", if n == 1 { "" } else { "s" }),
     };
-    if decl.depth == 0 {
-        return format!("{}: {text}{overloads}", decl.line + 1);
+    let mut entry = " ".repeat(decl.depth);
+    if numbers {
+        write!(entry, "{}: ", decl.line + 1).expect("writing to a String cannot fail");
     }
-    let shown: String = text.trim().chars().take(110).collect();
-    format!(
-        "{}{}: {shown}{overloads}",
-        " ".repeat(decl.depth),
-        decl.line + 1
-    )
+    if decl.depth == 0 {
+        entry.push_str(text);
+    } else {
+        entry.extend(text.trim().chars().take(110));
+    }
+    entry.push_str(&overloads);
+    entry
 }
 
 /// A note about what the outline can leave out: members, or anything in other languages.
@@ -286,13 +288,16 @@ fn is_extension_block(line: &str, extension: &str) -> bool {
     }
 }
 
-fn numbered<'a>(lines: impl Iterator<Item = &'a str>, start: usize) -> String {
+fn source_lines<'a>(lines: impl Iterator<Item = &'a str>, start: usize, numbers: bool) -> String {
     let mut output = String::new();
     for (offset, line) in lines.enumerate() {
         if offset != 0 {
             output.push('\n');
         }
-        write!(output, "{}: {line}", start + offset + 1).expect("writing to a String cannot fail");
+        if numbers {
+            write!(output, "{}: ", start + offset + 1).expect("writing to a String cannot fail");
+        }
+        output.push_str(line);
     }
     output
 }
@@ -309,7 +314,7 @@ fn line_range(range: &str) -> Result<(usize, usize)> {
     Ok((start, end))
 }
 
-/// Each range `(A, B)` (1-based, inclusive) of a file, numbered, and the file's line count.
+/// Each range `(A, B)` (1-based, inclusive) of a file and the file's line count.
 /// A range is cut at the end of the file; one that starts after it is empty. With `tag`, each
 /// range starts with `tag: HEX` and must exist in full.
 fn read_ranges(
@@ -317,6 +322,7 @@ fn read_ranges(
     ranges: &[(usize, usize)],
     tag: bool,
     snapshot: Option<&Document>,
+    numbers: bool,
 ) -> Result<(Vec<String>, usize)> {
     if tag {
         let loaded;
@@ -336,7 +342,11 @@ fn read_ranges(
                     plural(total, "line")
                 ))
             })?;
-            let output = numbered(doc.text.lines().take(end).skip(start - 1), start - 1);
+            let output = source_lines(
+                doc.text.lines().take(end).skip(start - 1),
+                start - 1,
+                numbers,
+            );
             parts.push(format!("tag: {value}\n{output}"));
         }
         return Ok((parts, total));
@@ -361,7 +371,11 @@ fn read_ranges(
         let parts = ranges
             .iter()
             .map(|&(start, end)| {
-                numbered(lines.iter().copied().take(end).skip(start - 1), start - 1)
+                source_lines(
+                    lines.iter().copied().take(end).skip(start - 1),
+                    start - 1,
+                    numbers,
+                )
             })
             .collect();
         Ok((parts, lines.len()))
@@ -372,10 +386,16 @@ fn read_ranges(
     }
 }
 
-/// One line range as a page of numbered lines that ends with `lines A-B of N`.
-fn read_range(path: &Path, range: &str, tag: bool, snapshot: Option<&Document>) -> Result<Body> {
+/// One contiguous range with source offsets for the page footer.
+fn read_range(
+    path: &Path,
+    range: &str,
+    tag: bool,
+    snapshot: Option<&Document>,
+    numbers: bool,
+) -> Result<Body> {
     let (start, end) = line_range(range)?;
-    let (mut parts, total) = read_ranges(path, &[(start, end)], tag, snapshot)?;
+    let (mut parts, total) = read_ranges(path, &[(start, end)], tag, snapshot, numbers)?;
     if total == 0 {
         return Ok(Body::text("0 lines"));
     }
@@ -385,6 +405,7 @@ fn read_range(path: &Path, range: &str, tag: bool, snapshot: Option<&Document>) 
     Ok(Body {
         text: parts.remove(0),
         file_lines: Some(FileLines { total, note: None }),
+        unnumbered_start: (!numbers).then_some((start, usize::from(tag))),
         ..Default::default()
     })
 }
@@ -474,7 +495,13 @@ pub fn clip_body(mut body: Body, chars: Option<usize>, exact: bool, opts: &Opts)
 
 /// The text around each occurrence of `needle`: for minified files, where one line holds
 /// the whole program and line ranges are useless.
-pub fn around(path: &Path, needle: &str, chars: usize, rev: Option<&str>) -> Result<String> {
+pub fn around(
+    path: &Path,
+    needle: &str,
+    chars: usize,
+    rev: Option<&str>,
+    numbers: Option<bool>,
+) -> Result<String> {
     if needle.is_empty() {
         return Err(input("--around needs text to find"));
     }
@@ -505,8 +532,20 @@ pub fn around(path: &Path, needle: &str, chars: usize, rev: Option<&str>) -> Res
         } else {
             ""
         };
+        let location = if numbers == Some(false) {
+            String::new()
+        } else {
+            format!(" at line {line}, column {column}")
+        };
+        let excerpt = format!("{head}{before}{needle}{after}{tail}");
+        let excerpt = if numbers == Some(true) {
+            let first = line - before.matches('\n').count();
+            source_lines(excerpt.split_terminator('\n'), first - 1, true)
+        } else {
+            excerpt
+        };
         parts.push(format!(
-            "match {}/{} at line {line}, column {column}:\n{head}{before}{needle}{after}{tail}",
+            "match {}/{}{location}:\n{excerpt}",
             number + 1,
             starts.len()
         ));
@@ -602,25 +641,9 @@ pub fn read(
     pattern: Option<&str>,
     rev: Option<&str>,
     opts: &Opts,
+    numbers: Option<bool>,
 ) -> Result<Body> {
-    read_with_symbol_format(
-        path, range, tag, symbol, at, outline, pattern, rev, opts, true,
-    )
-}
-
-#[allow(clippy::too_many_arguments)]
-pub fn read_with_symbol_format(
-    path: &Path,
-    range: Option<&str>,
-    tag: bool,
-    symbol: Option<&str>,
-    at: Option<usize>,
-    outline: bool,
-    pattern: Option<&str>,
-    rev: Option<&str>,
-    opts: &Opts,
-    line_numbers: bool,
-) -> Result<Body> {
+    let line_numbers = numbers.unwrap_or(true);
     let filter = pattern
         .map(Regex::new)
         .transpose()
@@ -632,11 +655,11 @@ pub fn read_with_symbol_format(
                 crate::files::display(path)
             )));
         }
-        return outline_dir(path, filter.as_ref());
+        return outline_dir(path, filter.as_ref(), line_numbers);
     }
     let snapshot = rev.map(|rev| at_revision(path, rev)).transpose()?;
     if let Some(range) = range {
-        let mut body = read_range(path, range, tag, snapshot.as_ref())?;
+        let mut body = read_range(path, range, tag, snapshot.as_ref(), line_numbers)?;
         let (_, end) = line_range(range)?;
         let extension = source_extension(path);
         if let Some(file) = body.file_lines.as_mut().filter(|file| end < file.total) {
@@ -671,17 +694,26 @@ pub fn read_with_symbol_format(
     let extension = extension.as_str();
     if symbol.is_none() && at.is_none() && !outline {
         // Only the views below need the declarations.
-        if opts.all {
+        if opts.all && numbers.is_none() {
             return Ok(Body::text(text));
         }
-        // An explicit --page reads the whole file, numbered, page by page.
-        if opts.page.is_some() {
+        // Explicit formatting or a page selects source directly, without an overview.
+        if opts.page.is_some() || numbers.is_some() {
+            let total = text.lines().count();
+            let text = if line_numbers {
+                source_lines(text.lines(), 0, true)
+            } else {
+                // The pager adds the final newline. Keep all actual blank lines.
+                let mut text = text;
+                if text.ends_with('\n') {
+                    text.pop();
+                }
+                text
+            };
             return Ok(Body {
-                text: numbered(text.lines(), 0),
-                file_lines: Some(FileLines {
-                    total: text.lines().count(),
-                    note: None,
-                }),
+                text,
+                file_lines: Some(FileLines { total, note: None }),
+                unnumbered_start: (!line_numbers && total > 0).then_some((1, 0)),
                 ..Default::default()
             });
         }
@@ -774,16 +806,12 @@ pub fn read_with_symbol_format(
         }
         let (first, end) = block(&lines, &places, &declarations, hits[0].0, extension);
         return Ok(Body {
-            text: if line_numbers {
-                numbered(lines[first..end].iter().copied(), first)
-            } else {
-                lines[first..end].join("\n")
-            },
+            text: source_lines(lines[first..end].iter().copied(), first, line_numbers),
             file_lines: Some(FileLines {
                 total: lines.len(),
                 note,
             }),
-            unnumbered_start: (!line_numbers).then_some(first + 1),
+            unnumbered_start: (!line_numbers).then_some((first + 1, 0)),
             ..Default::default()
         });
     }
@@ -809,7 +837,8 @@ pub fn read_with_symbol_format(
                 ))
             })?;
         return Ok(Body {
-            text: numbered(lines.iter().copied().take(end).skip(first), first),
+            text: source_lines(lines[first..end].iter().copied(), first, line_numbers),
+            unnumbered_start: (!line_numbers).then_some((first + 1, 0)),
             file_lines: Some(FileLines {
                 total: lines.len(),
                 note: None,
@@ -817,11 +846,13 @@ pub fn read_with_symbol_format(
             ..Default::default()
         });
     }
-    let listing = declarations
-        .iter()
-        .map(|d| outline_line(&lines, d, extension))
-        .filter(|line| filter.as_ref().is_none_or(|re| re.is_match(line)))
-        .collect::<Vec<_>>();
+    let listing = outline_entries(
+        &lines,
+        &declarations,
+        extension,
+        filter.as_ref(),
+        line_numbers,
+    );
     let count = listing.len();
     // A page that starts among the members of a top-level declaration repeats it.
     let heads = listing
@@ -846,7 +877,7 @@ pub fn read_with_symbol_format(
             ..Default::default()
         });
     }
-    let whole = numbered(lines.iter().copied(), 0);
+    let whole = source_lines(lines.iter().copied(), 0, true);
     let outline_limit = opts.budget / 3;
     let outline_text: String = listing.chars().take(outline_limit).collect();
     let outline_hint = if listing.chars().count() > outline_limit {
@@ -999,8 +1030,8 @@ fn scan_symbols(paths: &[std::path::PathBuf], name: &str, body: bool) -> SymbolM
                         end,
                         qualified(declaration)
                     );
-                    let text =
-                        keep_body.then(|| numbered(lines[start..end].iter().copied(), start));
+                    let text = keep_body
+                        .then(|| source_lines(lines[start..end].iter().copied(), start, true));
                     (location, text)
                 })
                 .collect::<Vec<_>>())
@@ -1092,8 +1123,33 @@ pub fn symbol(
     })
 }
 
+fn outline_entries(
+    lines: &[&str],
+    found: &[Decl],
+    extension: &str,
+    filter: Option<&Regex>,
+    numbers: bool,
+) -> Vec<String> {
+    found
+        .iter()
+        .filter_map(|decl| {
+            // Match the same declarations regardless of how their locations are displayed.
+            if let Some(re) = filter {
+                let entry = outline_line(lines, decl, extension, true);
+                if !re.is_match(&entry) {
+                    return None;
+                }
+                if numbers {
+                    return Some(entry);
+                }
+            }
+            Some(outline_line(lines, decl, extension, numbers))
+        })
+        .collect()
+}
+
 /// Outlines of every readable text file under `dir`, optionally filtered by `filter`.
-fn outline_dir(dir: &Path, filter: Option<&Regex>) -> Result<Body> {
+fn outline_dir(dir: &Path, filter: Option<&Regex>, numbers: bool) -> Result<Body> {
     let (sources, mut skipped) = crate::search::walk_and_skip(&[dir.to_path_buf()])?;
     let mut out = Vec::new();
     let mut counted = Vec::new();
@@ -1119,11 +1175,7 @@ fn outline_dir(dir: &Path, filter: Option<&Regex>) -> Result<Body> {
         let lines: Vec<_> = text.lines().collect();
         let places = places(&lines, &extension);
         let found = declarations(&lines, &places, &extension);
-        let matched: Vec<String> = found
-            .iter()
-            .map(|d| outline_line(&lines, d, &extension))
-            .filter(|line| filter.is_none_or(|re| re.is_match(line)))
-            .collect();
+        let matched = outline_entries(&lines, &found, &extension, filter, numbers);
         if !matched.is_empty() {
             let name = crate::files::display(&source);
             heads.insert(name.clone());

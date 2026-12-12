@@ -12,7 +12,7 @@ fn outline(text: &str, extension: &str) -> String {
     let (_, declarations) = scan(&lines, extension);
     declarations
         .iter()
-        .map(|decl| outline_line(&lines, decl, extension) + "\n")
+        .map(|decl| outline_line(&lines, decl, extension, true) + "\n")
         .collect()
 }
 

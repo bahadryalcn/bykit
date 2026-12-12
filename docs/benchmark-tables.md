@@ -1,6 +1,6 @@
 # Bykit benchmark tables
 
-Windows 11 x64 (0.4.21 log), Windows and Ubuntu on WSL2 (0.4.20 and local search builds on Dec 12), Windows, macOS and Linux (0.4.3 archive on Dec 6) · 2026-12-12 · 942 rows
+Windows 11 x64 (0.4.21 log and local Windows preview), Windows and Ubuntu on WSL2 (0.4.20 and local search builds on Dec 12), Windows, macOS and Linux (0.4.3 archive on Dec 6) · 2026-12-12 · 1078 rows
 
 [Method and command coverage](benchmarks.md) · [Website data (JSON)](../site/assets/benchmark-data.json)
 
@@ -946,6 +946,72 @@ Compare only **Matched** rows with the same platform, suite, scale, workload and
 | Generic test output, not a known runner (5,000 lines, 3 different failures) | rtk summary | 7 | 131 | 138 | 464.36 | 707.0 | 495.54 | 5.8 | Partial: 57% | Filtered diagnostics | Reference |
 | Generic test output, not a known runner (5,000 lines, 3 different failures) | raw output | 4 | 108,040 | 108,044 | 50.58 | 74.04 | 49.11 | 5.8 | 100% | Full runner output | Reference |
 
+## Windows · Windows preview · RTK · Small fixtures
+
+| Workload | Tool / variant | Command tokens | Output tokens | Total tokens | Median ms | P90 ms | CPU ms | Peak MB | Result | Output | Comparison |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- | --- | --- |
+| Search: every useTranslation (80 hits in 40 files) | bykit find (page 1) | 6 | 1,389 | 1,395 | 18.41 | 20.8 | 31.25 | 2.0 | 9/9 runs | First page | Reference |
+| Search: every useTranslation (80 hits in 40 files) | bykit find --all | 8 | 1,402 | 1,410 | 17.22 | 19.51 | 33.48 | 3.3 | 9/9 runs | Search results | Matched |
+| Search: every useTranslation (80 hits in 40 files) | rtk rg -n | 8 | 2,026 | 2,034 | 39.33 | 43.66 | 60.27 | 3.0 | 9/9 runs | Search results | Matched |
+| Search: every useTranslation (80 hits in 40 files) | rtk grep -rn | 8 | 5,304 | 5,312 | 127.77 | 134.1 | 111.61 | 5.9 | 0/9 runs | Includes dependencies | Reference |
+| Search: every useTranslation (80 hits in 40 files) | rtk grep -rn (excl. node_modules) | 13 | 1,858 | 1,871 | 112.39 | 117.03 | 102.68 | 5.9 | 9/9 runs | Search results | Matched |
+| Search: every useTranslation (80 hits in 40 files) | rg -n (no wrapper) | 6 | 2,026 | 2,032 | 16.56 | 17.02 | 6.7 | 3.0 | 9/9 runs | Search results | Matched |
+| Understand a 976-line file (37 declarations) | bykit read --outline | 9 | 701 | 710 | 16.25 | 18.93 | 13.39 | 4.8 | 100% | Declaration outline | Reference |
+| Understand a 976-line file (37 declarations) | bykit read --outline --all | 11 | 710 | 721 | 15.43 | 16.03 | 13.39 | 4.7 | 100% | Declaration outline | Reference |
+| Understand a 976-line file (37 declarations) | rtk read -m 100 | 11 | 615 | 626 | 21.62 | 21.92 | 24.55 | 2.6 | Partial: 22% | Source preview | Reference |
+| Understand a 976-line file (37 declarations) | rtk read --level aggressive | 10 | 10,931 | 10,941 | 21.46 | 22.42 | 17.86 | 2.6 | 0% | Source preview | Reference |
+| Understand a 976-line file (37 declarations) | rtk read (default) | 7 | 12,154 | 12,161 | 20.5 | 23.4 | 17.86 | 2.4 | 100% | Source file | Reference |
+| Read scripts from package.json | bykit json package.json scripts | 6 | 59 | 65 | 8.26 | 8.8 | 2.23 | 1.1 | 9/9 runs | Scripts object | Reference |
+| Read scripts from package.json | rtk json package.json | 5 | 698 | 703 | 19.76 | 22.28 | 13.39 | 2.4 | 0/9 runs | Whole package | Reference |
+| Read scripts from package.json | rtk json --keys-only | 8 | 259 | 267 | 21.38 | 22.05 | 26.79 | 2.4 | 0/9 runs | Keys only | Reference |
+| Changed paths (8 files) | bykit diff --name-only --all | 8 | 83 | 91 | 40.89 | 44.65 | 40.18 | 2.1 | 9/9 runs | File list | Matched |
+| Changed paths (8 files) | git diff --name-only | 5 | 79 | 84 | 31.15 | 35.45 | 20.09 | 2.1 | 9/9 runs | File list | Matched |
+| Changed paths (8 files) | rtk git diff --name-only | 7 | 79 | 86 | 54.17 | 55.61 | 49.11 | 2.4 | 9/9 runs | File list | Matched |
+| Change counts (8 files) | bykit diff --all | 5 | 97 | 102 | 46.93 | 89.56 | 80.36 | 2.8 | 9/9 runs | Change summary | Matched |
+| Change counts (8 files) | git diff --numstat | 5 | 103 | 108 | 36.07 | 37.79 | 42.41 | 2.1 | 9/9 runs | Change summary | Matched |
+| Change counts (8 files) | rtk git diff --numstat | 7 | 103 | 110 | 58.78 | 62.14 | 49.11 | 2.4 | 9/9 runs | Change summary | Matched |
+| Unified patch (one changed file) | bykit diff --file src/features/badge0/Table107.tsx --all | 16 | 226 | 242 | 41.55 | 44.18 | 71.43 | 3.1 | 9/9 runs | Unified patch | Matched |
+| Unified patch (one changed file) | git diff -- src/features/badge0/Table107.tsx | 12 | 222 | 234 | 26.13 | 28.44 | 22.32 | 3.1 | 9/9 runs | Unified patch | Matched |
+| Unified patch (one changed file) | rtk git diff -- src/features/badge0/Table107.tsx | 14 | 209 | 223 | 120.24 | 126.11 | 102.68 | 3.1 | 0/9 runs | Unified patch | Reference |
+| Generic test output, not a known runner (300 lines, 3 different failures) | bykit run -- | 8 | 146 | 154 | 39.49 | 41.79 | 42.41 | 5.8 | 100% | Filtered diagnostics | Reference |
+| Generic test output, not a known runner (300 lines, 3 different failures) | rtk test | 7 | 118 | 125 | 54.52 | 57.31 | 55.8 | 5.8 | Partial: 14% | Filtered diagnostics | Reference |
+| Generic test output, not a known runner (300 lines, 3 different failures) | rtk err | 7 | 4,507 | 4,514 | 55.99 | 62.8 | 62.5 | 5.8 | Partial: 57% | Filtered diagnostics | Reference |
+| Generic test output, not a known runner (300 lines, 3 different failures) | rtk summary | 7 | 121 | 128 | 88.0 | 90.65 | 84.82 | 5.8 | Partial: 57% | Filtered diagnostics | Reference |
+| Generic test output, not a known runner (300 lines, 3 different failures) | raw output | 4 | 6,036 | 6,040 | 28.59 | 30.11 | 22.32 | 5.8 | 100% | Full runner output | Reference |
+
+## Windows · Windows preview · RTK · Large fixtures
+
+| Workload | Tool / variant | Command tokens | Output tokens | Total tokens | Median ms | P90 ms | CPU ms | Peak MB | Result | Output | Comparison |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- | --- | --- |
+| Search: every useTranslation (1600 hits in 800 files) | bykit find (page 1) | 6 | 1,166 | 1,172 | 48.15 | 51.41 | 294.64 | 5.9 | 0/9 runs | First page | Reference |
+| Search: every useTranslation (1600 hits in 800 files) | bykit find --all | 8 | 28,349 | 28,357 | 43.7 | 43.97 | 319.2 | 8.8 | 9/9 runs | Search results | Matched |
+| Search: every useTranslation (1600 hits in 800 files) | rtk rg -n | 8 | 5,054 | 5,062 | 74.88 | 82.06 | 361.61 | 4.0 | 0/9 runs | Search results | Reference |
+| Search: every useTranslation (1600 hits in 800 files) | rtk grep -rn | 8 | 5,309 | 5,317 | 939.27 | 945.03 | 910.71 | 8.8 | 0/9 runs | Includes dependencies | Reference |
+| Search: every useTranslation (1600 hits in 800 files) | rtk grep -rn (excl. node_modules) | 13 | 4,720 | 4,733 | 901.49 | 920.63 | 863.84 | 6.0 | 0/9 runs | Search results | Reference |
+| Search: every useTranslation (1600 hits in 800 files) | rg -n (no wrapper) | 6 | 41,732 | 41,738 | 44.95 | 48.7 | 261.16 | 4.9 | 9/9 runs | Search results | Matched |
+| Understand a 5,498-line file (205 declarations) | bykit read --outline | 9 | 4,053 | 4,062 | 17.57 | 20.72 | 15.62 | 5.1 | 100% | Declaration outline | Reference |
+| Understand a 5,498-line file (205 declarations) | bykit read --outline --all | 11 | 4,062 | 4,073 | 17.28 | 18.41 | 13.39 | 5.1 | 100% | Declaration outline | Reference |
+| Understand a 5,498-line file (205 declarations) | rtk read -m 100 | 11 | 311 | 322 | 21.85 | 23.08 | 15.62 | 3.2 | 0% | Source preview | Reference |
+| Understand a 5,498-line file (205 declarations) | rtk read --level aggressive | 10 | 65,471 | 65,481 | 22.08 | 22.64 | 17.86 | 3.3 | 0% | Source preview | Reference |
+| Understand a 5,498-line file (205 declarations) | rtk read (default) | 7 | 72,294 | 72,301 | 20.59 | 21.57 | 13.39 | 2.5 | 100% | Source file | Reference |
+| Read scripts from package.json | bykit json package.json scripts | 6 | 59 | 65 | 9.3 | 10.0 | 2.23 | 1.1 | 9/9 runs | Scripts object | Reference |
+| Read scripts from package.json | rtk json package.json | 5 | 698 | 703 | 21.97 | 22.69 | 11.16 | 2.4 | 0/9 runs | Whole package | Reference |
+| Read scripts from package.json | rtk json --keys-only | 8 | 259 | 267 | 22.21 | 23.3 | 15.62 | 2.4 | 0/9 runs | Keys only | Reference |
+| Changed paths (60 files) | bykit diff --name-only --all | 8 | 645 | 653 | 54.37 | 54.66 | 93.75 | 12.4 | 9/9 runs | File list | Matched |
+| Changed paths (60 files) | git diff --name-only | 5 | 639 | 644 | 42.37 | 47.19 | 82.59 | 12.4 | 9/9 runs | File list | Matched |
+| Changed paths (60 files) | rtk git diff --name-only | 7 | 639 | 646 | 67.0 | 70.83 | 116.07 | 12.4 | 9/9 runs | File list | Matched |
+| Change counts (60 files) | bykit diff --all | 5 | 691 | 696 | 67.3 | 71.85 | 122.77 | 13.1 | 9/9 runs | Change summary | Matched |
+| Change counts (60 files) | git diff --numstat | 5 | 819 | 824 | 51.54 | 54.68 | 87.05 | 12.5 | 9/9 runs | Change summary | Matched |
+| Change counts (60 files) | rtk git diff --numstat | 7 | 819 | 826 | 75.44 | 80.38 | 91.52 | 12.4 | 9/9 runs | Change summary | Matched |
+| Unified patch (one changed file) | bykit diff --file src/features/badge0/Table107.tsx --all | 16 | 226 | 242 | 39.45 | 83.0 | 71.43 | 5.7 | 9/9 runs | Unified patch | Matched |
+| Unified patch (one changed file) | git diff -- src/features/badge0/Table107.tsx | 12 | 222 | 234 | 26.87 | 29.79 | 15.62 | 5.7 | 9/9 runs | Unified patch | Matched |
+| Unified patch (one changed file) | rtk git diff -- src/features/badge0/Table107.tsx | 14 | 209 | 223 | 84.2 | 86.22 | 71.43 | 5.7 | 0/9 runs | Unified patch | Reference |
+| Generic test output, not a known runner (5,000 lines, 3 different failures) | bykit run -- | 8 | 154 | 162 | 42.22 | 44.49 | 42.41 | 5.8 | 100% | Filtered diagnostics | Reference |
+| Generic test output, not a known runner (5,000 lines, 3 different failures) | rtk test | 7 | 127 | 134 | 55.71 | 56.64 | 40.18 | 5.8 | Partial: 14% | Filtered diagnostics | Reference |
+| Generic test output, not a known runner (5,000 lines, 3 different failures) | rtk err | 7 | 82,504 | 82,511 | 61.89 | 62.44 | 62.5 | 5.8 | Partial: 57% | Filtered diagnostics | Reference |
+| Generic test output, not a known runner (5,000 lines, 3 different failures) | rtk summary | 7 | 131 | 138 | 369.4 | 389.86 | 359.38 | 5.8 | Partial: 57% | Filtered diagnostics | Reference |
+| Generic test output, not a known runner (5,000 lines, 3 different failures) | raw output | 4 | 108,040 | 108,044 | 29.03 | 29.94 | 31.25 | 5.8 | 100% | Full runner output | Reference |
+
 ## Windows · Specialized CLI tools · Single fixtures
 
 | Workload | Tool / variant | Command tokens | Output tokens | Total tokens | Median ms | P90 ms | CPU ms | Peak MB | Result | Output | Comparison |
@@ -1037,6 +1103,106 @@ Compare only **Matched** rows with the same platform, suite, scale, workload and
 | Unified patch (one changed file) | git diff -- src/features/badge0/Table107.tsx | 12 | 222 | 234 | 32.17 | 35.31 | 31.25 | 5.7 | 23/23 runs | Unified patch | Matched |
 | Rename useTranslation → useT across 4,000 files (800 change) | bykit replace --apply | 10 | 229 | 239 | 1834.11 | 2051.25 | 2354.91 | 10.1 | all files identical | File edits | Matched |
 | Rename useTranslation → useT across 4,000 files (800 change) | python script | 66 | 0 | 66 | 758.24 | 1040.25 | 758.93 | 7.7 | all files identical | File edits | Matched |
+
+## Windows · Windows candidate vs 0.4.21 · Small fixtures
+
+| Workload | Tool / variant | Command tokens | Output tokens | Total tokens | Median ms | P90 ms | CPU ms | Peak MB | Result | Output | Comparison |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- | --- | --- |
+| Search a repo: every useTranslation (80 hits in 40 files) | bykit find --all | 8 | 1,402 | 1,410 | 19.32 | 21.9 | 19.35 | 3.4 | 23/23 runs | Search results | Matched |
+| Search a repo: every useTranslation (80 hits in 40 files) | rg -n | 6 | 2,026 | 2,032 | 18.33 | 20.57 | 23.81 | 3.0 | 23/23 runs | Search results | Matched |
+| Read one method (Engine.method15, 30 lines) of that file | bykit read --symbol | 12 | 458 | 470 | 18.91 | 20.52 | 16.37 | 4.7 | 23/23 runs | Method body | Matched |
+| Read one method (Engine.method15, 30 lines) of that file | bykit read --symbol --no-line-numbers | 17 | 398 | 415 | 19.04 | 21.0 | 17.86 | 4.7 | 22/22 runs | Method body | Matched |
+| Read one method (Engine.method15, 30 lines) of that file | python script | 60 | 399 | 459 | 40.62 | 43.64 | 39.43 | 6.2 | 23/23 runs | Method body | Matched |
+| Changed paths (8 files) | bykit diff --name-only --all | 8 | 83 | 91 | 48.18 | 50.97 | 43.15 | 2.1 | 23/23 runs | File list | Matched |
+| Changed paths (8 files) | git diff --name-only | 5 | 79 | 84 | 36.49 | 42.35 | 31.99 | 2.1 | 23/23 runs | File list | Matched |
+| Change counts (8 files) | bykit diff --all | 5 | 97 | 102 | 50.5 | 56.85 | 81.1 | 2.8 | 23/23 runs | Change summary | Matched |
+| Change counts (8 files) | git diff --numstat | 5 | 103 | 108 | 38.79 | 49.42 | 36.46 | 2.1 | 23/23 runs | Change summary | Matched |
+| Unified patch (one changed file) | bykit diff --file src/features/badge0/Table107.tsx --all | 16 | 226 | 242 | 39.8 | 46.93 | 65.48 | 3.1 | 23/23 runs | Unified patch | Matched |
+| Unified patch (one changed file) | git diff -- src/features/badge0/Table107.tsx | 12 | 222 | 234 | 27.81 | 30.92 | 23.07 | 3.1 | 23/23 runs | Unified patch | Matched |
+| Read scripts from package.json | bykit json | 6 | 59 | 65 | 8.5 | 9.69 | 5.21 | 1.1 | 23/23 runs | Scripts object | Matched |
+| Read scripts from package.json | jq | — | — | — | — | — | — | — | skipped: jq not installed | Scripts object | Reference |
+| Read scripts from package.json | python -c | 25 | 60 | 85 | 37.06 | 41.63 | 34.23 | 6.1 | 23/23 runs | Scripts object | Matched |
+| Read scripts from package.json | node -e | 19 | 59 | 78 | 45.45 | 50.04 | 46.13 | 19.1 | 23/23 runs | Scripts object | Matched |
+| Keys missing in de.json (200 keys, 3 missing) | bykit json --missing-in | 12 | 14 | 26 | 9.26 | 10.63 | 9.67 | 1.1 | 23/23 runs | Missing keys | Matched |
+| Keys missing in de.json (200 keys, 3 missing) | python script | 60 | 15 | 75 | 37.11 | 40.55 | 33.48 | 7.2 | 23/23 runs | Missing keys | Matched |
+| Keys missing in de.json (200 keys, 3 missing) | node -e | 40 | 14 | 54 | 46.09 | 53.31 | 39.43 | 19.5 | 23/23 runs | Missing keys | Matched |
+| SQLite: latest 8 sessions (400 rows) | bykit sql | 23 | 104 | 127 | 9.73 | 11.18 | 5.21 | 1.1 | 23/23 runs | Session rows | Matched |
+| SQLite: latest 8 sessions (400 rows) | sqlite3 -readonly | 24 | 100 | 124 | 12.07 | 13.49 | 8.93 | 1.4 | 23/23 runs | Session rows | Matched |
+| SQLite: latest 8 sessions (400 rows) | python script | 55 | 125 | 180 | 36.07 | 43.63 | 33.48 | 6.1 | 23/23 runs | Session rows | Matched |
+| SQLite: tables with row counts | bykit sql (no query) | 5 | 17 | 22 | 9.51 | 10.47 | 5.95 | 1.1 | 23/23 runs | Table counts | Matched |
+| SQLite: tables with row counts | sqlite3 .tables + count (2 calls) | 32 | 13 | 45 | 23.42 | 26.68 | 13.39 | 1.4 | 23/23 runs | Table counts | Matched |
+| SQLite: tables with row counts | python script | 71 | 9 | 80 | 34.72 | 36.76 | 31.25 | 6.1 | 23/23 runs | Table counts | Matched |
+| Rename useTranslation → useT across 200 files (40 change) | bykit replace --apply | 10 | 218 | 228 | 98.75 | 112.74 | 209.82 | 3.1 | all files identical | File edits | Matched |
+| Rename useTranslation → useT across 200 files (40 change) | bykit replace --apply --quiet | 12 | 10 | 22 | 92.84 | 102.72 | 89.29 | 3.0 | all files identical | File edits | Matched |
+| Rename useTranslation → useT across 200 files (40 change) | python script | 66 | 0 | 66 | 75.56 | 80.03 | 82.59 | 7.4 | all files identical | File edits | Matched |
+| Rename useTranslation → useT across 200 files (40 change) | python script (temp + fsync) | 93 | 0 | 93 | 247.94 | 253.44 | 140.62 | 7.6 | all files identical | File edits | Matched |
+
+## Windows · Windows candidate vs 0.4.21 · Large fixtures
+
+| Workload | Tool / variant | Command tokens | Output tokens | Total tokens | Median ms | P90 ms | CPU ms | Peak MB | Result | Output | Comparison |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- | --- | --- |
+| Search a repo: every useTranslation (1600 hits in 800 files) | bykit find --all | 8 | 28,349 | 28,357 | 47.38 | 75.9 | 395.83 | 8.4 | 23/23 runs | Search results | Matched |
+| Search a repo: every useTranslation (1600 hits in 800 files) | rg -n | 6 | 41,732 | 41,738 | 47.52 | 74.47 | 326.64 | 4.1 | 23/23 runs | Search results | Matched |
+| Read one method (Engine.method85, 30 lines) of that file | bykit read --symbol | 12 | 514 | 526 | 19.14 | 20.91 | 15.62 | 5.1 | 23/23 runs | Method body | Matched |
+| Read one method (Engine.method85, 30 lines) of that file | bykit read --symbol --no-line-numbers | 17 | 424 | 441 | 19.22 | 21.61 | 15.62 | 5.1 | 22/22 runs | Method body | Matched |
+| Read one method (Engine.method85, 30 lines) of that file | python script | 60 | 425 | 485 | 36.56 | 39.75 | 37.2 | 7.6 | 23/23 runs | Method body | Matched |
+| Changed paths (60 files) | bykit diff --name-only --all | 8 | 645 | 653 | 52.61 | 58.89 | 84.08 | 12.4 | 23/23 runs | File list | Matched |
+| Changed paths (60 files) | git diff --name-only | 5 | 639 | 644 | 41.31 | 45.73 | 63.24 | 12.4 | 23/23 runs | File list | Matched |
+| Change counts (60 files) | bykit diff --all | 5 | 691 | 696 | 83.96 | 121.8 | 174.11 | 13.1 | 23/23 runs | Change summary | Matched |
+| Change counts (60 files) | git diff --numstat | 5 | 819 | 824 | 62.62 | 72.14 | 95.24 | 12.4 | 23/23 runs | Change summary | Matched |
+| Unified patch (one changed file) | bykit diff --file src/features/badge0/Table107.tsx --all | 16 | 226 | 242 | 42.24 | 85.51 | 65.48 | 5.7 | 23/23 runs | Unified patch | Matched |
+| Unified patch (one changed file) | git diff -- src/features/badge0/Table107.tsx | 12 | 222 | 234 | 30.02 | 73.76 | 25.3 | 5.7 | 23/23 runs | Unified patch | Matched |
+| Read scripts from package.json | bykit json | 6 | 59 | 65 | 8.98 | 13.55 | 10.42 | 1.1 | 23/23 runs | Scripts object | Matched |
+| Read scripts from package.json | jq | — | — | — | — | — | — | — | skipped: jq not installed | Scripts object | Reference |
+| Read scripts from package.json | python -c | 25 | 60 | 85 | 37.21 | 43.19 | 32.74 | 6.1 | 23/23 runs | Scripts object | Matched |
+| Read scripts from package.json | node -e | 19 | 59 | 78 | 43.73 | 47.56 | 37.95 | 19.1 | 23/23 runs | Scripts object | Matched |
+| Keys missing in de.json (3,000 keys, 31 missing) | bykit json --missing-in | 12 | 174 | 186 | 12.34 | 14.19 | 6.7 | 3.1 | 23/23 runs | Missing keys | Matched |
+| Keys missing in de.json (3,000 keys, 31 missing) | python script | 60 | 175 | 235 | 40.09 | 41.71 | 36.46 | 7.8 | 23/23 runs | Missing keys | Matched |
+| Keys missing in de.json (3,000 keys, 31 missing) | node -e | 40 | 174 | 214 | 48.06 | 51.84 | 46.88 | 20.7 | 23/23 runs | Missing keys | Matched |
+| SQLite: latest 8 sessions (200,000 rows) | bykit sql | 23 | 120 | 143 | 10.16 | 11.52 | 8.18 | 1.1 | 23/23 runs | Session rows | Matched |
+| SQLite: latest 8 sessions (200,000 rows) | sqlite3 -readonly | 24 | 116 | 140 | 12.76 | 14.5 | 11.9 | 1.5 | 23/23 runs | Session rows | Matched |
+| SQLite: latest 8 sessions (200,000 rows) | python script | 55 | 141 | 196 | 37.0 | 41.95 | 29.02 | 6.1 | 23/23 runs | Session rows | Matched |
+| SQLite: tables with row counts | bykit sql (no query) | 5 | 18 | 23 | 25.85 | 28.85 | 25.3 | 3.3 | 23/23 runs | Table counts | Matched |
+| SQLite: tables with row counts | sqlite3 .tables + count (2 calls) | 32 | 14 | 46 | 47.34 | 88.4 | 33.48 | 3.7 | 23/23 runs | Table counts | Matched |
+| SQLite: tables with row counts | python script | 71 | 10 | 81 | 52.1 | 56.63 | 51.34 | 8.4 | 23/23 runs | Table counts | Matched |
+| Rename useTranslation → useT across 4,000 files (800 change) | bykit replace --apply | 10 | 229 | 239 | 775.1 | 1517.98 | 1589.29 | 9.8 | all files identical | File edits | Matched |
+| Rename useTranslation → useT across 4,000 files (800 change) | bykit replace --apply --quiet | 12 | 11 | 23 | 826.29 | 1332.06 | 1886.16 | 10.4 | all files identical | File edits | Matched |
+| Rename useTranslation → useT across 4,000 files (800 change) | python script | 66 | 0 | 66 | 568.73 | 815.88 | 622.77 | 7.7 | all files identical | File edits | Matched |
+| Rename useTranslation → useT across 4,000 files (800 change) | python script (temp + fsync) | 93 | 0 | 93 | 2464.65 | 4419.28 | 1395.09 | 8.0 | all files identical | File edits | Matched |
+
+## Windows · Windows preview · bgrep · Small fixtures
+
+| Workload | Tool / variant | Command tokens | Output tokens | Total tokens | Median ms | P90 ms | CPU ms | Peak MB | Result | Output | Comparison |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- | --- | --- |
+| Matching lines (literal) | bykit find useTranslation . --all | 8 | 1,402 | 1,410 | 17.56 | 19.35 | 22.46 | 3.5 | 34/34 runs | Matching lines | Matched |
+| Matching lines (literal) | rg -n useTranslation . | 6 | 2,026 | 2,032 | 17.16 | 18.98 | 21.97 | 3.0 | 34/34 runs | Matching lines | Matched |
+| Matching lines (literal) | bgrep -n useTranslation . | 7 | 2,026 | 2,033 | 12.96 | 13.95 | 16.11 | 28.6 | 34/34 runs | Matching lines | Matched |
+| Matching lines (regex) | bykit find 'export function C[0-9]*[37]\(' . --all | 19 | 986 | 1,005 | 18.44 | 20.51 | 20.51 | 3.4 | 34/34 runs | Matching lines | Matched |
+| Matching lines (regex) | rg -n 'export function C[0-9]*[37]\(' . | 17 | 1,107 | 1,124 | 16.84 | 18.89 | 32.23 | 3.0 | 34/34 runs | Matching lines | Matched |
+| Matching lines (regex) | bgrep -n 'export function C[0-9]*[37]\(' . | 18 | 1,107 | 1,125 | 13.5 | 14.96 | 34.18 | 28.9 | 34/34 runs | Matching lines | Matched |
+| Matching files | bykit find useTranslation . --files --all | 10 | 397 | 407 | 17.62 | 20.23 | 22.46 | 3.3 | 34/34 runs | Matching files | Matched |
+| Matching files | rg -l useTranslation . | 6 | 512 | 518 | 16.76 | 18.16 | 32.23 | 3.0 | 34/34 runs | Matching files | Matched |
+| Matching files | bgrep -l useTranslation . | 7 | 512 | 519 | 13.12 | 14.14 | 25.88 | 28.6 | 34/34 runs | Matching files | Matched |
+| Matching line counts | bykit find useTranslation . --count --all | 10 | 521 | 531 | 18.56 | 20.7 | 24.41 | 3.4 | 34/34 runs | Matching line counts | Matched |
+| Matching line counts | rg -c useTranslation . | 6 | 592 | 598 | 18.17 | 20.26 | 25.39 | 3.0 | 34/34 runs | Matching line counts | Matched |
+| Matching line counts | bgrep -c useTranslation . | 7 | 592 | 599 | 14.1 | 15.52 | 28.81 | 28.6 | 34/34 runs | Matching line counts | Matched |
+
+## Windows · Windows preview · bgrep · Large fixtures
+
+| Workload | Tool / variant | Command tokens | Output tokens | Total tokens | Median ms | P90 ms | CPU ms | Peak MB | Result | Output | Comparison |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- | --- | --- |
+| Matching lines (literal) | bykit find useTranslation . --all | 8 | 28,349 | 28,357 | 45.87 | 89.99 | 338.38 | 8.1 | 34/34 runs | Matching lines | Matched |
+| Matching lines (literal) | rg -n useTranslation . | 6 | 41,732 | 41,738 | 46.17 | 49.1 | 304.69 | 4.2 | 34/34 runs | Matching lines | Matched |
+| Matching lines (literal) | bgrep -n useTranslation . | 7 | 41,732 | 41,739 | 43.35 | 48.25 | 326.17 | 29.3 | 34/34 runs | Matching lines | Matched |
+| Matching lines (regex) | bykit find 'export function C[0-9]*[37]\(' . --all | 19 | 20,679 | 20,698 | 47.41 | 50.05 | 344.73 | 8.4 | 34/34 runs | Matching lines | Matched |
+| Matching lines (regex) | rg -n 'export function C[0-9]*[37]\(' . | 17 | 23,333 | 23,350 | 46.85 | 49.7 | 296.39 | 4.2 | 34/34 runs | Matching lines | Matched |
+| Matching lines (regex) | bgrep -n 'export function C[0-9]*[37]\(' . | 18 | 23,333 | 23,351 | 44.98 | 93.12 | 332.03 | 29.4 | 34/34 runs | Matching lines | Matched |
+| Matching files | bykit find useTranslation . --files --all | 10 | 8,343 | 8,353 | 45.85 | 50.24 | 367.68 | 7.9 | 34/34 runs | Matching files | Matched |
+| Matching files | rg -l useTranslation . | 6 | 10,865 | 10,871 | 46.98 | 49.43 | 325.68 | 4.1 | 34/34 runs | Matching files | Matched |
+| Matching files | bgrep -l useTranslation . | 7 | 10,865 | 10,872 | 44.39 | 72.65 | 325.2 | 29.0 | 34/34 runs | Matching files | Matched |
+| Matching line counts | bykit find useTranslation . --count --all | 10 | 10,748 | 10,758 | 45.71 | 48.19 | 334.47 | 8.3 | 34/34 runs | Matching line counts | Matched |
+| Matching line counts | rg -c useTranslation . | 6 | 12,465 | 12,471 | 47.05 | 53.37 | 312.01 | 4.3 | 34/34 runs | Matching line counts | Matched |
+| Matching line counts | bgrep -c useTranslation . | 7 | 12,465 | 12,472 | 45.15 | 48.56 | 335.45 | 29.2 | 34/34 runs | Matching line counts | Matched |
 
 ## Linux · Ubuntu CLI 0.4.20 · Large fixtures
 

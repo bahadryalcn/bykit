@@ -411,6 +411,9 @@ Only http:// to 127.0.0.1, localhost or [::1] (any other host exits 2), so no se
         /// Write the changes
         #[arg(long)]
         apply: bool,
+        /// Report only totals after writing. Errors and warnings are still shown
+        #[arg(long, requires = "apply", conflicts_with = "all")]
+        quiet: bool,
         /// Write nothing if there are more matches than this
         #[arg(long, default_value_t = 2000)]
         max: usize,
@@ -611,6 +614,9 @@ struct DiffArgs {
     /// Show branch and worktree status counts by folder in one Git query
     #[arg(long, conflicts_with_all = ["file", "staged", "base", "conflicts"])]
     status: bool,
+    /// List only tracked paths with unstaged changes (with --staged, staged changes)
+    #[arg(long, conflicts_with_all = ["file", "base", "conflicts", "status"])]
+    name_only: bool,
 }
 
 #[derive(Args)]
@@ -724,8 +730,11 @@ struct ReadArgs {
     /// Only the declaration with this name
     #[arg(short = 's', long, value_name = "NAME", conflicts_with_all = ["at", "outline"])]
     symbol: Option<String>,
-    /// Omit source line numbers from --symbol output
-    #[arg(long, requires = "symbol", conflicts_with_all = ["lines", "start", "end", "at", "outline", "around", "tag"])]
+    /// Show source line numbers, including for whole files
+    #[arg(long)]
+    line_numbers: bool,
+    /// Omit source line numbers, including for ranges and declarations
+    #[arg(long, conflicts_with = "line_numbers")]
     no_line_numbers: bool,
     /// Only the declaration enclosing 1-based line LINE
     #[arg(long, value_name = "LINE", conflicts_with_all = ["lines", "symbol", "outline", "around"])]
@@ -1133,11 +1142,18 @@ fn run(
             base,
             conflicts,
             status,
+            name_only,
         }) => {
             if *status {
                 return diff::status(paths);
             }
             let (range, paths) = diff::split_range(paths);
+            if *name_only {
+                if range.is_some() {
+                    return Err(input("a diff range cannot be combined with --name-only"));
+                }
+                return diff::names(paths, *staged);
+            }
             if let Some(range) = range {
                 if *staged || base.is_some() || *conflicts {
                     return Err(input(
@@ -1440,6 +1456,7 @@ fn run(
             paths,
             regex,
             apply,
+            quiet,
             max,
             expect,
         } => {
@@ -1470,6 +1487,7 @@ fn run(
                 *max,
                 *expect,
                 cli.all,
+                *quiet,
                 invocation,
             )
         }
@@ -1692,6 +1710,7 @@ fn read_command(args: &ReadArgs, opts: &Opts) -> Result<Body> {
         end,
         tag,
         symbol,
+        line_numbers,
         no_line_numbers,
         at,
         outline,
@@ -1699,6 +1718,7 @@ fn read_command(args: &ReadArgs, opts: &Opts) -> Result<Body> {
         around,
         chars,
     } = args;
+    let numbers = (*line_numbers || *no_line_numbers).then_some(*line_numbers);
     // `--start A --end B` is `--lines A:B`; either one alone reads on to the end or from line 1.
     let spelled = match (start, end) {
         (None, None) => None,
@@ -1733,9 +1753,9 @@ fn read_command(args: &ReadArgs, opts: &Opts) -> Result<Body> {
     if let [(path, range)] = specs.as_slice() {
         if let Some(needle) = around {
             let chars = chars.unwrap_or(read::AROUND_CHARS);
-            return read::around(path, needle, chars, rev.as_deref()).map(Body::text);
+            return read::around(path, needle, chars, rev.as_deref(), numbers).map(Body::text);
         }
-        let body = read::read_with_symbol_format(
+        let body = read::read(
             path,
             range.as_deref().or(lines.as_deref()),
             *tag,
@@ -1745,7 +1765,7 @@ fn read_command(args: &ReadArgs, opts: &Opts) -> Result<Body> {
             pattern.as_deref(),
             rev.as_deref(),
             opts,
-            !*no_line_numbers,
+            numbers,
         )?;
         // The whole file as it is, unnumbered, is exact like --all.
         let raw = body.file_lines.is_none() && body.overview.is_none();
@@ -1767,6 +1787,7 @@ fn read_command(args: &ReadArgs, opts: &Opts) -> Result<Body> {
         pattern.as_deref(),
         rev.as_deref(),
         opts,
+        numbers,
     )?;
     Ok(read::clip_body(body, *chars, opts.all || *tag, opts))
 }
@@ -2039,22 +2060,24 @@ fn execute(cli: &Cli, start: Instant, invocation: &mut governance::Invocation) -
     let mut run_output = None;
     let result = loaded.and_then(|c| {
         let mut body = match run(cli, &c, &opts, &mut run_output, invocation) {
-            Ok(body) if body.text.is_empty() => match &cli.command {
-                Command::Find(_) => Body {
-                    text: "no matches".into(),
-                    ..body
-                },
-                Command::Json(JsonArgs {
-                    missing_in: Some(_),
-                    ..
-                }) => Body::text("0 missing"),
-                Command::Json(JsonArgs { keys: true, .. }) => Body::text("0 keys"),
-                Command::Diff(_) => Body::text("no changes"),
-                Command::Edit { .. } => Body::text("0 files"),
-                Command::Read(ReadArgs { outline: true, .. }) => Body::text("0 declarations"),
-                Command::Read(_) => Body::text("0 lines"),
-                _ => body,
-            },
+            Ok(body) if body.text.is_empty() && body.unnumbered_start.is_none() => {
+                match &cli.command {
+                    Command::Find(_) => Body {
+                        text: "no matches".into(),
+                        ..body
+                    },
+                    Command::Json(JsonArgs {
+                        missing_in: Some(_),
+                        ..
+                    }) => Body::text("0 missing"),
+                    Command::Json(JsonArgs { keys: true, .. }) => Body::text("0 keys"),
+                    Command::Diff(_) => Body::text("no changes"),
+                    Command::Edit { .. } => Body::text("0 files"),
+                    Command::Read(ReadArgs { outline: true, .. }) => Body::text("0 declarations"),
+                    Command::Read(_) => Body::text("0 lines"),
+                    _ => body,
+                }
+            }
             Ok(body) => body,
             Err(error) => {
                 failure_warning = c.warning;

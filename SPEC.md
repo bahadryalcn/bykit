@@ -366,9 +366,10 @@ Repository-wide literal (default) or `--regex` replacement, respecting `.gitigno
 Default is a dry run: print `N matches in M files (dry run)` (`1 match in 1 file (dry run)`)
 and the first matches per file within budget, each file headed `path (N matches)`
 (`path (1 match)`). `--apply` writes and prints the header `N matches in M files (applied)`.
-Up to 3 files, or with `--all`, one line per file follows in path order, `path: COUNT`, without the
-replaced text; with more files the header is all (`bykit diff` lists them). The output is
-short so that no second page is needed: `--page 2` would run the replace again. `--max N`
+The report lists up to ten files in path order, with counts and the first changed line numbers.
+Use `--all` for every file or `--quiet` for totals only. `--quiet` requires `--apply` and
+conflicts with `--all`. It preserves warnings, failed expectations, write checks and rollback.
+Avoid paging an applied command because it would run the replacement again. `--max N`
 refuses to apply above N matches (default 2000). Writing is all or nothing, as for `edit`.
 A broken ignore rule at or below one of the paths is skipped, and the other rules still
 apply. The line after the header (or after `0 matches`), also in the `output` of `--json`,
@@ -580,6 +581,15 @@ HEAD, or a range past the end of the file). An untracked file has `0 commits`. `
   declarations has an outline of about 15,000 characters.
 - default: whole file if within budget, otherwise the outline plus first lines; the
   footer gives the total page count (`outline + first lines · 7 pages · full text: --page 1`).
+- Use `--line-numbers` to show source line numbers or `--no-line-numbers` to hide them.
+  Choose at most one. With neither flag, short whole files and whole-file `--all` reads
+  stay plain. Ranges, declarations, outlines and explicit pages keep their numbers.
+  Either flag on a whole file selects source directly, skipping the automatic overview.
+  Page footers still report source positions. File headings, tags and source text stay
+  intact. Outline filters always match the numbered entries. For `--around`, explicit
+  numbering adds prefixes to the excerpt, while hiding numbers omits the match location.
+  MCP `bykit_read` and each `read` request in `bykit_batch` or `bykit batch` accept
+  `"line_numbers": true` or `"line_numbers": false`. Omit the field for default formatting.
 - `--at LINE`: the narrowest declaration block enclosing 1-based `LINE` (with its docs
   and attributes, numbered like `--symbol`). Out-of-bounds lines or lines outside any
   declaration exit 2.
@@ -682,9 +692,6 @@ HEAD, or a range past the end of the file). An untracked file has `0 commits`. `
   bracket. Other line comments count only below one of these. A blank line outside a comment
   or any other code ends the search, also code on the same line as an attribute. Line numbers
   stay those of the file, and the outline shows the line of the declaration itself.
-  Add `--no-line-numbers` to omit per-line prefixes from `--symbol` output. Page
-  footers still show the original file line range. Omit the flag to see every
-  source offset. `--no-line-numbers` requires `--symbol`.
   In Python, a block ends at the next line with the same or less indentation, except inside
   brackets or a string or after a `\` at the end of a line, and except comments and closing
   brackets. Comments with that indentation at its end are not part of it. In languages with
@@ -969,6 +976,11 @@ result. Stats' saved-character count covers output not shown on the requested pa
 ## Wave 2 commands
 
 ### `bykit diff [paths…] [--staged] [--base REV] [--file PATH]`
+
+`bykit diff --name-only [paths…]` prints the tracked paths changed against the index, like
+`git diff --name-only`. Add `--staged` to compare the index with HEAD. Both use a single
+Git query, omit untracked files and print `no changes` for an empty result. This mode
+does not accept ranges, `--file`, `--base`, `--status` or `--conflicts`.
 
 `bykit diff --status [paths…]` shows branch and ahead/behind information, then
 staged, unstaged, conflict and untracked counts by folder. Rename and conflict

@@ -50,30 +50,36 @@ bykit page --session app --click-ref '@e1' --evidence review.png
 
 In a [Windows test log with 5,000 tests](bench/results/log-0.4.21-windows.json), Bykit 0.4.21 used <!--bench:log.reduction-->99.85%<!--/bench--> fewer tokens for a summary than for the full log. All three errors, test names, totals and the exit code were preserved. The full log remains on disk.
 
-Across <!--bench:matched.count-->133<!--/bench--> pairs with equivalent output, median token savings were <!--bench:matched.median-->15.5%<!--/bench-->. Summaries are excluded. Use `bykit stats --ui` to compare your own logged and printed bytes.
+Across <!--bench:matched.count-->193<!--/bench--> pairs with equivalent output, median token savings were <!--bench:matched.median-->15.5%<!--/bench-->. Summaries are excluded. Use `bykit stats --ui` to compare your own logged and printed bytes.
 
-### Bykit 0.4.20 preview on Windows
+### Archived CLI and MCP checks on Windows (0.4.20)
 
 The [updated CLI and MCP run](bench/results/checked-perf-0.4.20-windows.json) passed 34 fixture checks on Windows. Three workloads also verified matching output. The mixed batch checked every response against its corresponding CLI result. [Method and sample sizes](bench/results/README.md)
 
-### Matched CLI results (0.4.20)
+### Matched CLI results (local preview)
 
-Each row compares the same workload on Windows 11 x64. Tokens include the command and captured output. Time is median wall-clock time. All rows below passed the fixture's result checks on both sides.
+The [Windows run](bench/results/checked-candidate-windows.json) compares the preview with 0.4.21 and other tools. For bulk edits, both Bykit modes flush writes, check for concurrent changes and keep rollback copies. Python writes in place or flushes a temporary file per destination. Neither script reports changes or rolls back earlier writes.
+
+Each row compares the same workload on Windows 11 x64. Tokens include the command and captured output. Times are medians of 21 trials, or 7 for writes. Both sides passed the same fixture check. Optional output modes are shown separately and do not replace defaults in the overall figures. The local preview includes unreleased flags.
 
 <!--bench:readme-examples-->
 
 | Workload | Comparison tool | Bykit tokens | Other tokens | Bykit time | Other time |
 | --- | --- | ---: | ---: | ---: | ---: |
-| Count added and removed lines in 60 files | Git | 696 | 824 | 70.53 ms | 60.27 ms |
-| Read one unified patch | Git | 242 | 234 | 38.78 ms | 28.67 ms |
-| Find 1,600 matches in 800 files | ripgrep | 28,357 | 41,737 | 52.07 ms | 51.94 ms |
-| Read one TypeScript method | Python | 526 | 485 | 18.85 ms | 39.15 ms |
-| Count rows in each SQLite table | SQLite CLI | 23 | 46 | 25.73 ms | 46.73 ms |
-| Rename text across 4,000 files | Python | 239 | 66 | 1,825.29 ms | 585.77 ms |
+| Find 1,600 matches in 800 files | ripgrep | 28,357 | 41,738 | 47.38 ms | 47.52 ms |
+| Read the scripts in package.json | Node.js | 65 | 78 | 8.98 ms | 43.73 ms |
+| Read a method with line numbers | Python | 526 | 485 | 19.14 ms | 36.56 ms |
+| Read a method with --no-line-numbers | Python | 441 | 485 | 19.22 ms | 36.56 ms |
+| Count rows in each SQLite table | SQLite CLI | 23 | 46 | 25.85 ms | 47.34 ms |
+| Count added and removed lines in 60 files | Git | 696 | 824 | 83.96 ms | 62.62 ms |
+| Read one unified patch | Git | 242 | 234 | 42.24 ms | 30.02 ms |
+| Replace text in 800 files with a report | Python in place | 239 | 66 | 775.10 ms | 568.73 ms |
+| Replace text in 800 files with a report | Python temp + fsync | 239 | 93 | 775.10 ms | 2,464.65 ms |
+| Replace text in 800 files with --quiet | Python in place | 23 | 66 | 826.29 ms | 568.73 ms |
 
 <!--/bench-->
 
-The 60-file comparison checks paths and exact line counts. The patch comparison checks one entire unified diff. Reference rows, including raw logs and summaries, stay out of rankings. See p90 timing, CPU time, peak memory, result coverage and all <!--bench:rows-->942<!--/bench--> rows on Windows, macOS and Linux, including skipped and partial results. [Full comparison matrix](docs/benchmark-tables.md) · [Method and coverage](docs/benchmarks.md) · [Benchmark data (JSON)](site/assets/benchmark-data.json)
+The 60-file comparison checks paths and exact line counts. The patch comparison checks one entire unified diff. Reference rows, including raw logs and summaries, stay out of rankings. See p90 timing, CPU time, peak memory, result coverage and all <!--bench:rows-->1,078<!--/bench--> rows on Windows, macOS and Linux, including skipped and partial results. [Full comparison matrix](docs/benchmark-tables.md) · [Method and coverage](docs/benchmarks.md) · [Benchmark data (JSON)](site/assets/benchmark-data.json)
 
 <img src="site/assets/bykit-workflows.webp" width="620" alt="Three failures spread across a long terminal log and grouped together in Bykit’s summary.">
 

@@ -63,6 +63,34 @@ impl Tree {
 }
 
 #[test]
+fn quiet_keeps_totals_and_checks_before_applying_every_file() {
+    let t = Tree::new();
+    let names = t.files(25);
+    let args = ["replace", "old", "new", ".", "--apply", "--quiet"];
+    t.cmd().args(&args[..4]).arg("--quiet").assert().code(2);
+    t.cmd().args(args).arg("--all").assert().code(2);
+    let mismatch = t
+        .cmd()
+        .args(args)
+        .args(["--expect", "1"])
+        .assert()
+        .failure();
+    let message = String::from_utf8_lossy(&mismatch.get_output().stderr);
+    assert!(
+        message.contains("nothing written") && message.contains("15 more files"),
+        "{message}"
+    );
+    t.cmd().args(args).args(["--max", "24"]).assert().failure();
+    assert!(names.iter().all(|path| t.read(path) == "use old\n"));
+    let result = t.cmd().args(args).arg("--json").assert().success();
+    let json: serde_json::Value = serde_json::from_slice(&result.get_output().stdout).unwrap();
+    assert_eq!(json["total"], 25);
+    assert_eq!(json["output"], "25 matches in 25 files (applied)");
+    assert!(names.iter().all(|path| t.read(path) == "use new\n"));
+    assert_eq!(t.stdout(&args), "0 matches\n");
+}
+
+#[test]
 fn an_applied_run_lists_the_first_files_and_counts_the_rest() {
     let t = Tree::new();
     let names = t.files(25);

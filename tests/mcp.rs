@@ -569,6 +569,45 @@ fn cwd_flag_binds_working_directory_and_rejects_invalid_paths() {
 }
 
 #[test]
+fn read_numbering_is_optional_per_tool_and_batch_item() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("test.py"), "def run():\n    pass\n").unwrap();
+    fs::write(dir.path().join("blank.txt"), "first\n\n").unwrap();
+    let mut server = Server::start(dir.path(), &[]);
+    assert_eq!(
+        server.text("bykit_read", json!({"path":"test.py","line_numbers":true})),
+        "1: def run():\n2:     pass"
+    );
+    assert_eq!(
+        server.text(
+            "bykit_read",
+            json!({"path":"test.py","lines":"2:2","line_numbers":false})
+        ),
+        "    pass"
+    );
+    assert_eq!(
+        server.text("bykit_read", json!({"path":"test.py","lines":"2:2"})),
+        "2:     pass"
+    );
+    let items = server.text(
+        "bykit_batch",
+        json!({"requests":[
+            {"cmd":"read","path":"test.py","line_numbers":true},
+            {"cmd":"read","path":"blank.txt","lines":"2:2","line_numbers":false},
+            {"cmd":"read","path":"test.py","symbol":"run","line_numbers":false}
+        ]}),
+    );
+    assert_eq!(
+        items.trim_end(),
+        concat!(
+            "=== [1] read test.py ===\n1: def run():\n2:     pass\n",
+            "=== [2] read blank.txt ===\n\n",
+            "=== [3] read test.py ===\ndef run():\n    pass"
+        )
+    );
+}
+
+#[test]
 fn batch_runs_sql_and_log_beside_reads_and_isolates_failures() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();

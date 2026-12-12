@@ -10,6 +10,50 @@ ROOT = Path(__file__).resolve().parent.parent
 
 
 class PublishedMatrixTests(unittest.TestCase):
+    def test_candidate_preserves_default_comparisons_and_checks_new_modes(self):
+        data = json.loads((ROOT / "bench/results/checked-candidate-windows.json").read_bytes())
+        self.assertNotEqual(data["sha256"]["before"], data["sha256"]["after"])
+        self.assertEqual(len(data["paired"]), 18)
+        for case in data["paired"]:
+            self.assertTrue(case["passed"] and case["identicalOutput"], case["workload"])
+            self.assertEqual(len(case["beforeMs"]), len(case["afterMs"]))
+        for scale in ("small", "large"):
+            rows = [row for row in data["rows"] if row["scale"] == scale]
+            names = [row for row in rows if row.get("validation") == "paths"]
+            self.assertEqual({r["tool"] for r in names if r["eligible"]}, {"git", "bykit"})
+            self.assertTrue(all("pairedDeltaMs" not in r for r in names))
+            writes = [r for r in rows if r["workload"].startswith("Rename ")]
+            self.assertEqual([r["variant"] for r in writes if r["baseline"]], ["bykit replace --apply"])
+            self.assertIn("bykit replace --apply --quiet", [r["variant"] for r in writes])
+            self.assertIn("python script", [r["variant"] for r in writes])
+            self.assertIn("python script (temp + fsync)", [r["variant"] for r in writes])
+            self.assertTrue(all(r["eligible"] and r["samples"] >= 7 and
+                                r["coverageLabel"] == "all files identical" for r in writes))
+
+    def test_preview_rtk_uses_the_same_paths_check_for_all_three_commands(self):
+        matrix = json.loads((ROOT / "site/assets/benchmark-data.json").read_bytes())
+        for scale in ("small", "large"):
+            paths = [r for r in matrix["rows"] if r["suite"] == "Windows preview · RTK" and
+                     r["scale"] == scale and r.get("validation") == "paths"]
+            self.assertEqual({r["tool"] for r in paths}, {"bykit", "git", "rtk"})
+            self.assertEqual([r["variant"] for r in paths if r["baseline"]], ["bykit diff --name-only --all"])
+            self.assertTrue(all(r["eligible"] and r["coverageLabel"] == "9/9 runs" for r in paths))
+
+    def test_preview_search_reuses_the_cli_builds_and_checks_every_run(self):
+        cli = json.loads((ROOT / "bench/results/checked-candidate-windows.json").read_bytes())
+        search = json.loads((ROOT / "bench/results/checked-candidate-bgrep.json").read_bytes())
+        self.assertEqual(search["sha256"]["bykit"], cli["sha256"]["after"])
+        self.assertEqual(search["sha256"]["before"], cli["sha256"]["before"])
+        self.assertEqual(len(search["paired"]), 8)
+        self.assertEqual(len(search["rows"]), 24)
+        for case in search["paired"]:
+            self.assertTrue(case["identicalOutput"])
+            group = [r for r in search["rows"] if r["workload"] == case["workload"]
+                     and r["scale"] == case["scale"]]
+            self.assertEqual({r["tool"] for r in group}, {"bykit", "rg", "bgrep"})
+            self.assertTrue(all(r["eligible"] and r["samples"] == 32 and
+                                r["coverageLabel"] == "34/34 runs" for r in group))
+
     def test_search_checks_require_the_correct_source_and_path_pairs(self):
         from compare_extra import search_check
         expected = [("src/a", 2, "  a: b"), ("src/a", 3, "second"), ("src/b", 1, "a")]

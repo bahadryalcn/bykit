@@ -34,14 +34,14 @@ Bykit replaces the throwaway Python, Node.js and shell scripts that coding agent
 
 Bykit 0.4.21 printed 162 tokens including the command vs 108,044 for the direct command (99.85% fewer) on a synthetic 5,000-test log. The summary kept all three failures and totals. This is a different output and is excluded from rankings.
 
-Across all platforms and versions, the median token saving was 15.5% across 133 verified pairs.
+Across all platforms and versions, the median token saving was 15.5% across 193 verified pairs.
 
-Bykit 0.4.20. Seven timed runs after two warmups. Time is median wall clock. Token counts include command and output.
+Local preview compared with other tools on Windows. Median wall time over 21 timed runs after two warmups. Tokens include command and output.
 
-- **Per-file additions and deletions across 60 paths:** Bykit 696 tokens (70.5 ms), Git --numstat 824 tokens (60.3 ms).
-- **One unified patch:** Bykit 242 tokens (38.8 ms), Git 234 tokens (28.7 ms).
-- **Read one TypeScript method:** Bykit 526 tokens (18.9 ms), Python 485 tokens (39.2 ms).
-- **Table names and counts:** Bykit 23 tokens (25.7 ms), SQLite CLI 46 tokens (46.7 ms).
+- **Per-file additions and deletions across 60 paths:** Bykit 696 tokens (84.0 ms), Git --numstat 824 tokens (62.6 ms).
+- **One unified patch:** Bykit 242 tokens (42.2 ms), Git 234 tokens (30.0 ms).
+- **Read one TypeScript method:** Bykit 526 tokens (19.1 ms), Python 485 tokens (36.6 ms).
+- **Table names and counts:** Bykit 23 tokens (25.9 ms), SQLite CLI 46 tokens (47.3 ms).
 
 Full logs, excerpts, source files, partial output checks and timing-only runs are excluded from rankings.
 
@@ -54,7 +54,7 @@ Measured on a pre-release audit & fix task (18 JS modules, JSON/YAML/TOML, SQLit
 ## Links
 
 - Website: https://bykit.bycoda.codes/
-- Benchmark explorer (942 rows, Windows, macOS and Linux): https://bykit.bycoda.codes/benchmarks.html
+- Benchmark explorer (1,078 rows, Windows, macOS and Linux): https://bykit.bycoda.codes/benchmarks.html
 - Live agent A/B benchmarks: https://bykit.bycoda.codes/benchmarks.html#agent-adoption
 - Benchmark dataset (JSON): https://bykit.bycoda.codes/assets/benchmark-data.json
 - GitHub Repository: https://github.com/bahadryalcn/bykit

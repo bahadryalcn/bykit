@@ -981,9 +981,7 @@ impl Undo {
                     .write(cfg!(windows))
                     .open(&backup);
                 let _ = file.and_then(|file| file.sync_all());
-                backup
-                    .persist(path)
-                    .map_err(|e| keep(e.path, &e.error.to_string()))
+                persist_existing(backup, path).map_err(|e| keep(e.path, &e.error.to_string()))
             }
             Self::Remove(file, id) => {
                 let ours = is_file(path, id) && fs::read(path).is_ok_and(|now| now == doc.bytes());
@@ -1062,6 +1060,72 @@ fn persist_new(
 /// Whether `exchange` can work here. Elsewhere the old text is copied before the rename.
 const EXCHANGES: bool = cfg!(any(target_os = "linux", target_vendor = "apple"));
 
+// On Windows TempPath::persist resets every attribute to NORMAL before moving
+// the file. Create replacements and rollback copies with their final attributes
+// instead, leaving only the checked move in the serial part of the commit.
+#[cfg(windows)]
+fn stage_windows(path: &Path, original: &[u8], bytes: &[u8]) -> Result<Staged> {
+    use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_ATTRIBUTE_HIDDEN, FILE_ATTRIBUTE_NOT_CONTENT_INDEXED, FILE_ATTRIBUTE_SYSTEM,
+    };
+    let changed = || input(format!("{}: changed during validation", display(path)));
+    let mut source = fs::File::open(path).map_err(|_| changed())?;
+    let meta = source.metadata().map_err(|_| changed())?;
+    if !meta.is_file() || meta.len() != original.len() as u64 {
+        return Err(changed());
+    }
+    let mut current = Vec::with_capacity(original.len());
+    source.read_to_end(&mut current).map_err(|_| changed())?;
+    if current != original {
+        return Err(changed());
+    }
+    drop(source);
+    // Preserve user-visible flags. Never inherit TEMPORARY or set READONLY on
+    // the scratch files. Windows still refuses to replace a read-only target.
+    let attrs = meta.file_attributes()
+        & (FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM | FILE_ATTRIBUTE_NOT_CONTENT_INDEXED);
+    let prepare = |content: &[u8], sync: bool| -> std::io::Result<TempPath> {
+        let mut file = tempfile::Builder::new().make_in(parent_folder(path), |name| {
+            fs::OpenOptions::new()
+                .create_new(true)
+                .read(true)
+                .write(true)
+                .attributes(attrs)
+                .open(name)
+        })?;
+        file.write_all(content)?;
+        if sync {
+            file.as_file().sync_all()?;
+        }
+        Ok(file.into_temp_path())
+    };
+    let error = |e| failed(format!("{}: cannot write: {e}", display(path)));
+    let backup = prepare(original, false).map_err(error)?;
+    let temp = prepare(bytes, true).map_err(error)?;
+    Ok(Staged::Replace(temp, Some(backup)))
+}
+
+#[cfg(windows)]
+fn persist_existing(
+    mut temp: TempPath,
+    path: &Path,
+) -> std::result::Result<(), tempfile::PathPersistError> {
+    if let Err(error) = crate::mv::move_windows(&temp, path, true) {
+        return Err(tempfile::PathPersistError { error, path: temp });
+    }
+    temp.disable_cleanup(true);
+    Ok(())
+}
+
+#[cfg(not(windows))]
+fn persist_existing(
+    temp: TempPath,
+    path: &Path,
+) -> std::result::Result<(), tempfile::PathPersistError> {
+    temp.persist(path)
+}
+
 /// A document staged for `write`.
 enum Staged {
     /// The new text of an existing file, and a copy of its old text where `exchange` does not
@@ -1076,6 +1140,10 @@ impl Staged {
         (path, doc): (&'a PathBuf, &'a Document),
         flush: Flush,
     ) -> Result<(&'a PathBuf, &'a Document, Self)> {
+        #[cfg(windows)]
+        if let Some(original) = &doc.original {
+            return Ok((path, doc, stage_windows(path, original, &doc.bytes())?));
+        }
         if fs::read(path).ok() != doc.original {
             return Err(input(format!(
                 "{}: changed during validation",
@@ -1138,7 +1206,7 @@ impl Staged {
                 stage_beside(path, original, Flush::None, true)?.into_temp_path()
             }
         };
-        temp.persist(path).map_err(|e| e.error)?;
+        persist_existing(temp, path).map_err(|e| e.error)?;
         Ok(Undo::Restore(backup))
     }
 }

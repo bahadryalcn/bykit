@@ -75,7 +75,7 @@
                 "name": "How does Bykit compare to RTK, tokf, agent-browser, Playwright CLI and ast-grep?",
                 "acceptedAnswer": {
                   "@type": "Answer",
-                  "text": "RTK and tokf filter command output, agent-browser and Playwright CLI drive browsers, and ast-grep runs structural queries. Bykit covers search, symbol lookup, exact patches, test and log diagnostics, config and SQLite/CSV/JSONL inspection and browser checks in one Rust binary. The 942 benchmark rows from Windows, macOS and Linux are at bykit.bycoda.codes/benchmarks.html."
+                  "text": "RTK and tokf filter command output, agent-browser and Playwright CLI drive browsers, and ast-grep runs structural queries. Bykit covers search, symbol lookup, exact patches, test and log diagnostics, config and SQLite/CSV/JSONL inspection and browser checks in one Rust binary. The 1,078 benchmark rows from Windows, macOS and Linux are at bykit.bycoda.codes/benchmarks.html."
                 }
               },
               {
@@ -208,8 +208,8 @@ Error: Test timed out…
           </div>
           <div class="kpi-card spotlight-card" data-spotlight data-reveal>
             <div data-metric="CPU savings"></div>
-            <span class="kpi-value accent-green" data-countup><!--bench:scripts.less-cpu-->71%<!--/bench--></span>
-            <span class="kpi-label">Less CPU time than Python scripts on the median of <!--bench:scripts.pairs-->15<!--/bench--> matched Windows pairs, with <!--bench:scripts.less-memory-->73%<!--/bench--> less memory</span>
+            <span class="kpi-value accent-green" data-countup><!--bench:scripts.less-cpu-->64%<!--/bench--></span>
+            <span class="kpi-label">Less CPU time than Python scripts on the median of <!--bench:scripts.pairs-->14<!--/bench--> matched Windows pairs, with <!--bench:scripts.less-memory-->60%<!--/bench--> less memory</span>
           </div>
           <div class="kpi-card spotlight-card" data-spotlight data-reveal>
             <div data-metric="SQLite"></div>
@@ -219,7 +219,7 @@ Error: Test timed out…
           <div class="kpi-card spotlight-card" data-spotlight data-reveal>
             <div data-metric="Matched outputs"></div>
             <span class="kpi-value accent-green"><!--bench:matched.median-->15.5%<!--/bench--></span>
-            <span class="kpi-label">Median token savings across <!--bench:matched.count-->133<!--/bench--> verified pairs on all platforms. Log summaries are excluded.</span>
+            <span class="kpi-label">Median token savings across <!--bench:matched.count-->193<!--/bench--> verified pairs on all platforms. Log summaries are excluded.</span>
           </div>
         </div>
       </section>
@@ -323,27 +323,41 @@ Error: Test timed out…
       <section class="evidence content-width" id="benchmarks" aria-labelledby="evidence-title">
         <div class="section-heading">
           <h2 id="evidence-title">Measured on the same task.</h2>
-          <p>Bykit 0.4.20 on Windows 11 x64. Both commands passed the same output check. Tokens count the command and its output, time is the median wall clock, CPU is user + kernel time of every process the call started, and memory is the peak of the largest one.</p>
+          <p>Windows 11 x64 · Local preview. Each comparison pairs the default Bykit command with one verified alternative. Differences under 4% count as similar.</p>
         </div>
+        <ul class="preview-totals" aria-label="How often the Bykit value was lower, similar or higher">
+          <!--bench:preview-overview-->
+          <li><strong>Tokens</strong><span><b>42 lower</b> · 10 similar · 8 higher</span></li>
+          <li><strong>Time</strong><span><b>26 lower</b> · 11 similar · 23 higher</span></li>
+          <li><strong>CPU time</strong><span><b>29 lower</b> · 4 similar · 27 higher</span></li>
+          <li><strong>Peak memory</strong><span><b>30 lower</b> · 9 similar · 21 higher</span></li>
+          <!--/bench-->
+        </ul>
+        <p class="comparison-note"><a href="benchmarks.html?run=preview#matrix">Explore the Windows preview</a> · Examples below also show optional modes. Tokens include command and output. Times are medians of 21 runs, or 7 for writes.</p>
         <div class="table-scroll" tabindex="0" role="region" aria-label="Bykit compared with other tools">
           <table role="table">
             <caption class="sr-only">Complete results comparing Bykit with rival agent tools and standard CLIs</caption>
             <thead>
-              <tr role="row"><th scope="col">Task</th><th scope="col">Compared tool</th><th scope="col">Bykit</th><th scope="col">Result</th></tr>
+              <tr role="row"><th scope="col">Task</th><th scope="col">Compared tool</th><th scope="col">Bykit</th><th scope="col">Bykit difference</th></tr>
             </thead>
             <tbody>
               <!--bench:site-examples-->
-              <tr role="row"><th scope="row" role="rowheader">Count added and removed lines in 60 files</th><td role="cell">Git <small>824 tokens, 60.3 ms, 92 ms CPU, 12.4 MB</small></td><td role="cell"><span class="mobile-label" aria-hidden="true">Bykit</span>696 tokens <small>70.5 ms, 150 ms CPU, 13.5 MB</small></td><td role="cell"><span class="gain-pill">Bykit · fewer tokens</span> <span class="gain-pill">Git · less time</span></td></tr>
-              <tr role="row"><th scope="row" role="rowheader">Read one unified patch</th><td role="cell">Git <small>234 tokens, 28.7 ms, 27 ms CPU, 5.7 MB</small></td><td role="cell"><span class="mobile-label" aria-hidden="true">Bykit</span>242 tokens <small>38.8 ms, 51 ms CPU, 5.7 MB</small></td><td role="cell"><span class="gain-pill">Git · fewer tokens</span> <span class="gain-pill">Git · less time</span></td></tr>
-              <tr role="row"><th scope="row" role="rowheader">Find 1,600 matches in 800 files</th><td role="cell">ripgrep <small>41,737 tokens, 51.9 ms, 391 ms CPU, 4.3 MB</small></td><td role="cell"><span class="mobile-label" aria-hidden="true">Bykit</span>28,357 tokens <small>52.1 ms, 379 ms CPU, 5.8 MB</small></td><td role="cell"><span class="gain-pill">Bykit · fewer tokens</span> <span class="gain-pill">ripgrep · less time</span></td></tr>
-              <tr role="row"><th scope="row" role="rowheader">Read one TypeScript method</th><td role="cell">Python <small>485 tokens, 39.2 ms, 40 ms CPU, 7.6 MB</small></td><td role="cell"><span class="mobile-label" aria-hidden="true">Bykit</span>526 tokens <small>18.9 ms, 16 ms CPU, 5.1 MB</small></td><td role="cell"><span class="gain-pill">Python · fewer tokens</span> <span class="gain-pill">Bykit · less time</span></td></tr>
-              <tr role="row"><th scope="row" role="rowheader">Count rows in each SQLite table</th><td role="cell">SQLite CLI <small>46 tokens, 46.7 ms, 38 ms CPU, 3.7 MB</small></td><td role="cell"><span class="mobile-label" aria-hidden="true">Bykit</span>23 tokens <small>25.7 ms, 20 ms CPU, 3.3 MB</small></td><td role="cell"><span class="gain-pill">Bykit · fewer tokens</span> <span class="gain-pill">Bykit · less time</span></td></tr>
-              <tr role="row"><th scope="row" role="rowheader">Rename text across 4,000 files</th><td role="cell">Python <small>66 tokens, 586 ms, 598 ms CPU, 7.6 MB</small></td><td role="cell"><span class="mobile-label" aria-hidden="true">Bykit</span>239 tokens <small>1.83 s, 2.0 s CPU, 10.3 MB</small></td><td role="cell"><span class="gain-pill">Python · fewer tokens</span> <span class="gain-pill">Python · less time</span></td></tr>
+              <tr role="row"><th scope="row" role="rowheader">Find 1,600 matches in 800 files</th><td role="cell">ripgrep <small>41,738 tokens, 47.5 ms, 327 ms CPU, 4.1 MB</small></td><td role="cell"><span class="mobile-label" aria-hidden="true">Bykit</span>28,357 tokens <small>47.4 ms, 396 ms CPU, 8.4 MB</small></td><td role="cell"><span class="gain-pill ">-32% tokens</span> <span class="gain-pill gain-pill-neutral">Similar time</span></td></tr>
+              <tr role="row"><th scope="row" role="rowheader">Read the scripts in package.json</th><td role="cell">Node.js <small>78 tokens, 43.7 ms, 38 ms CPU, 19.1 MB</small></td><td role="cell"><span class="mobile-label" aria-hidden="true">Bykit</span>65 tokens <small>9.0 ms, 10 ms CPU, 1.1 MB</small></td><td role="cell"><span class="gain-pill ">-17% tokens</span> <span class="gain-pill ">-79% time</span></td></tr>
+              <tr role="row"><th scope="row" role="rowheader">Read a method with line numbers</th><td role="cell">Python <small>485 tokens, 36.6 ms, 37 ms CPU, 7.6 MB</small></td><td role="cell"><span class="mobile-label" aria-hidden="true">Bykit</span>526 tokens <small>19.1 ms, 16 ms CPU, 5.1 MB</small></td><td role="cell"><span class="gain-pill gain-pill-neutral">+8% tokens</span> <span class="gain-pill ">-48% time</span></td></tr>
+              <tr role="row"><th scope="row" role="rowheader">Read a method with --no-line-numbers</th><td role="cell">Python <small>485 tokens, 36.6 ms, 37 ms CPU, 7.6 MB</small></td><td role="cell"><span class="mobile-label" aria-hidden="true">Bykit</span>441 tokens <small>19.2 ms, 16 ms CPU, 5.1 MB</small></td><td role="cell"><span class="gain-pill ">-9% tokens</span> <span class="gain-pill ">-47% time</span></td></tr>
+              <tr role="row"><th scope="row" role="rowheader">Count rows in each SQLite table</th><td role="cell">SQLite CLI <small>46 tokens, 47.3 ms, 33 ms CPU, 3.7 MB</small></td><td role="cell"><span class="mobile-label" aria-hidden="true">Bykit</span>23 tokens <small>25.9 ms, 25 ms CPU, 3.3 MB</small></td><td role="cell"><span class="gain-pill ">-50% tokens</span> <span class="gain-pill ">-45% time</span></td></tr>
+              <tr role="row"><th scope="row" role="rowheader">Count added and removed lines in 60 files</th><td role="cell">Git <small>824 tokens, 62.6 ms, 95 ms CPU, 12.4 MB</small></td><td role="cell"><span class="mobile-label" aria-hidden="true">Bykit</span>696 tokens <small>84.0 ms, 174 ms CPU, 13.1 MB</small></td><td role="cell"><span class="gain-pill ">-16% tokens</span> <span class="gain-pill gain-pill-neutral">+34% time</span></td></tr>
+              <tr role="row"><th scope="row" role="rowheader">Read one unified patch</th><td role="cell">Git <small>234 tokens, 30.0 ms, 25 ms CPU, 5.7 MB</small></td><td role="cell"><span class="mobile-label" aria-hidden="true">Bykit</span>242 tokens <small>42.2 ms, 65 ms CPU, 5.7 MB</small></td><td role="cell"><span class="gain-pill gain-pill-neutral">Similar tokens</span> <span class="gain-pill gain-pill-neutral">+41% time</span></td></tr>
+              <tr role="row"><th scope="row" role="rowheader">Replace text in 800 files with a report</th><td role="cell">Python in place <small>66 tokens, 569 ms, 623 ms CPU, 7.7 MB</small></td><td role="cell"><span class="mobile-label" aria-hidden="true">Bykit</span>239 tokens <small>775 ms, 1.6 s CPU, 9.8 MB</small></td><td role="cell"><span class="gain-pill gain-pill-neutral">+262% tokens</span> <span class="gain-pill gain-pill-neutral">+36% time</span></td></tr>
+              <tr role="row"><th scope="row" role="rowheader">Replace text in 800 files with a report</th><td role="cell">Python temp + fsync <small>93 tokens, 2.46 s, 1.4 s CPU, 8.0 MB</small></td><td role="cell"><span class="mobile-label" aria-hidden="true">Bykit</span>239 tokens <small>775 ms, 1.6 s CPU, 9.8 MB</small></td><td role="cell"><span class="gain-pill gain-pill-neutral">+157% tokens</span> <span class="gain-pill ">-69% time</span></td></tr>
+              <tr role="row"><th scope="row" role="rowheader">Replace text in 800 files with --quiet</th><td role="cell">Python in place <small>66 tokens, 569 ms, 623 ms CPU, 7.7 MB</small></td><td role="cell"><span class="mobile-label" aria-hidden="true">Bykit</span>23 tokens <small>826 ms, 1.9 s CPU, 10.4 MB</small></td><td role="cell"><span class="gain-pill ">-65% tokens</span> <span class="gain-pill gain-pill-neutral">+45% time</span></td></tr>
               <!--/bench-->
             </tbody>
           </table>
         </div>
-        <p class="comparison-note">The explorer includes <!--bench:rows-->942<!--/bench--> rows across Windows, macOS and Linux, including partial and skipped results. Windows startup took about <!--bench:startup-->11<!--/bench--> ms in the 0.4.3 archive.</p>
+        <p class="comparison-note">The explorer includes <!--bench:rows-->1,078<!--/bench--> rows across Windows, macOS and Linux, including partial and skipped results. Windows startup took about <!--bench:startup-->11<!--/bench--> ms in the 0.4.3 archive.</p>
+        <p class="comparison-note">Each replacement scans 4,000 files. Bykit checks for concurrent edits, flushes writes and keeps rollback copies. <code>--quiet</code> keeps just the totals. Python writes in place or flushes a temporary file before each replacement. Both scripts skip reporting and batch rollback.</p>
         <p class="comparison-note">For your own measurements, run <code>bykit stats --ui</code>. It compares logged bytes with printed bytes. The paging estimate uses characters omitted from context.</p>
         <div class="actions">
           <a class="button button-primary" href="benchmarks.html">Open the benchmark explorer <span aria-hidden="true">↗</span></a>

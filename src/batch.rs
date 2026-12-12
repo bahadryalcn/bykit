@@ -20,6 +20,7 @@ pub(crate) enum Request {
         lines: Option<String>,
         symbol: Option<String>,
         at: Option<usize>,
+        line_numbers: Option<bool>,
         #[serde(default)]
         outline: bool,
     },
@@ -155,6 +156,7 @@ impl Request {
                 lines,
                 symbol,
                 at,
+                line_numbers,
                 outline,
             } => {
                 let modes = [lines.is_some(), symbol.is_some(), at.is_some(), *outline];
@@ -180,6 +182,7 @@ impl Request {
                     None,
                     None,
                     &opts,
+                    *line_numbers,
                 )
             }
             Self::Symbol { name, paths, body } => {
@@ -255,6 +258,8 @@ pub(crate) struct Item {
     cmd: &'static str,
     target: String,
     text: String,
+    #[serde(skip)]
+    unnumbered_source: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     summary: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -264,22 +269,28 @@ pub(crate) struct Item {
 impl Item {
     fn run(index: usize, request: &Request, all: bool) -> Self {
         let (cmd, target) = request.label();
-        let (text, summary, error) = match request.execute(all) {
+        let (text, summary, error, unnumbered_source) = match request.execute(all) {
             Ok(body) => {
                 let error = body.partial.or_else(|| {
                     (matches!(request, Request::Find { .. } | Request::Symbol { .. })
                         && body.total == Some(0))
                     .then(|| "no matches".into())
                 });
-                (body.text, body.summary, error)
+                (
+                    body.text,
+                    body.summary,
+                    error,
+                    body.unnumbered_start.is_some(),
+                )
             }
-            Err(error) => (String::new(), None, Some(error.message)),
+            Err(error) => (String::new(), None, Some(error.message), false),
         };
         Self {
             index,
             cmd,
             target,
             text,
+            unnumbered_source,
             summary,
             error,
         }
@@ -288,7 +299,9 @@ impl Item {
     fn print(&self, out: &mut impl Write) -> io::Result<()> {
         let target = self.target.replace(['\r', '\n'], " ");
         writeln!(out, "=== [{}] {} {} ===", self.index, self.cmd, target)?;
-        if !self.text.is_empty() {
+        if self.unnumbered_source {
+            writeln!(out, "{}", self.text)?;
+        } else if !self.text.is_empty() {
             writeln!(out, "{}", self.text.trim_end_matches('\n'))?;
         }
         if let Some(summary) = &self.summary {

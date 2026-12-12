@@ -96,11 +96,12 @@ fn no_line_numbers_pages_report_original_file_offsets() {
 }
 
 #[test]
-fn no_line_numbers_requires_a_single_symbol_read() {
+fn numbering_flags_conflict_and_keep_existing_selection_rules() {
     let root = tempfile::tempdir().unwrap();
+    fs::write(root.path().join("sample.py"), "def run(): pass\n").unwrap();
     for args in [
-        vec!["--no-line-numbers"],
-        vec!["--lines", "1:2", "--no-line-numbers"],
+        vec!["--line-numbers", "--no-line-numbers"],
+        vec!["--tag", "--no-line-numbers"],
         vec!["--symbol", "run", "--outline", "--no-line-numbers"],
         vec!["second.py", "--symbol", "run", "--no-line-numbers"],
     ] {
@@ -117,4 +118,146 @@ fn no_line_numbers_requires_a_single_symbol_read() {
         ])
         .assert()
         .code(2);
+}
+
+#[test]
+fn file_and_range_numbering_preserve_blank_lines_and_real_prefixes() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    fs::write(root.join("sample.py"), "alpha\r\n1: café\r\n\r\n").unwrap();
+    for args in [vec![], vec!["--no-line-numbers"]] {
+        read(root)
+            .args(args)
+            .assert()
+            .success()
+            .stdout("alpha\n1: café\n\n");
+    }
+    read(root)
+        .arg("--line-numbers")
+        .assert()
+        .success()
+        .stdout("1: alpha\n2: 1: café\n3: \n");
+    for args in [
+        vec!["--lines", "2:3", "--no-line-numbers"],
+        vec!["--start", "2", "--no-line-numbers"],
+    ] {
+        read(root)
+            .args(args)
+            .assert()
+            .success()
+            .stdout("1: café\n\n");
+    }
+    read(root)
+        .args(["--lines", "3:3", "--no-line-numbers"])
+        .assert()
+        .success()
+        .stdout("\n");
+    read(root)
+        .args(["--lines", "2:2", "--line-numbers"])
+        .assert()
+        .success()
+        .stdout("2: 1: café\n");
+    let result = read(root)
+        .args(["--line-numbers", "--all", "--json"])
+        .assert()
+        .success();
+    let json: Value = serde_json::from_slice(&result.get_output().stdout).unwrap();
+    assert_eq!(json["output"], "1: alpha\n2: 1: café\n3: ");
+    cargo_bin_cmd!("bykit")
+        .current_dir(root)
+        .args([
+            "read",
+            "sample.py:1-1",
+            "sample.py:2-3",
+            "--no-line-numbers",
+        ])
+        .assert()
+        .success()
+        .stdout("==> sample.py:1-1 <==\nalpha\n\n==> sample.py:2-3 <==\n1: café\n\n");
+}
+
+#[test]
+fn explicit_formatting_for_declarations_and_match_context() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    fs::write(
+        root.join("sample.py"),
+        "class C:\n    def run(self):\n        pass\n",
+    )
+    .unwrap();
+    read(root)
+        .args(["--at", "3", "--no-line-numbers"])
+        .assert()
+        .success()
+        .stdout("    def run(self):\n        pass\n");
+    read(root)
+        .args(["--outline", "--no-line-numbers"])
+        .assert()
+        .success()
+        .stdout("class C:\n def run(self):\n");
+    cargo_bin_cmd!("bykit")
+        .current_dir(root)
+        .args([
+            "read",
+            ".",
+            "--outline",
+            "--match",
+            "^ 2: def",
+            "--no-line-numbers",
+        ])
+        .assert()
+        .success()
+        .stdout("sample.py\n def run(self):\n");
+    read(root)
+        .args(["--around", "pass", "--line-numbers"])
+        .assert()
+        .success()
+        .stdout(
+            "match 1/1 at line 3, column 9:\n1: class C:\n2:     def run(self):\n3:         pass\n",
+        );
+    read(root)
+        .args(["--around", "pass", "--no-line-numbers"])
+        .assert()
+        .success()
+        .stdout("match 1/1:\nclass C:\n    def run(self):\n        pass\n");
+}
+
+#[test]
+fn unnumbered_pages_count_only_source_lines_even_with_tag() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let lines = (1..=32)
+        .map(|n| format!("999: sample text on line {n}"))
+        .collect::<Vec<_>>();
+    fs::write(root.join("sample.py"), lines.join("\n")).unwrap();
+    for (args, first) in [(vec![], 1), (vec!["--lines", "4:32", "--tag"], 4)] {
+        let mut next = first;
+        for page in 1.. {
+            let result = read(root)
+                .args(&args)
+                .args(["--no-line-numbers", "--json", "--budget", "300", "--page"])
+                .arg(page.to_string())
+                .assert()
+                .success();
+            let json: Value = serde_json::from_slice(&result.get_output().stdout).unwrap();
+            let (text, footer) = json["output"].as_str().unwrap().rsplit_once('\n').unwrap();
+            let text = if first == 4 && page == 1 {
+                assert!(text.starts_with("tag: "));
+                text.split_once('\n').unwrap().1
+            } else {
+                text
+            };
+            let last = next + text.lines().count() - 1;
+            assert_eq!(text, lines[next - 1..last].join("\n"));
+            assert!(
+                footer.contains(&format!("lines {next}-{last} of 32")),
+                "{footer}"
+            );
+            next = last + 1;
+            if json["pages"] == page {
+                break;
+            }
+        }
+        assert_eq!(next, 33);
+    }
 }

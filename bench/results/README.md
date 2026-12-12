@@ -2,6 +2,8 @@
 
 ## Checked CLI runs on December 12
 
+- Local Windows preview against 0.4.21 and the same fixtures in other tools. [CLI timings and output checks](checked-candidate-windows.json), [search against bgrep and ripgrep](checked-candidate-bgrep.json), [RTK report](checked-candidate-rtk.md) and [RTK measurements](checked-candidate-rtk.json). The preview adds paths-only diffs and totals-only replacements. Optional modes are shown separately from defaults.
+
 - [Bykit 0.4.21 on Windows](log-0.4.21-windows.json) measures the full output and the failure summary of 5,000 synthetic tests. [Reproduction and validation](../../docs/benchmarks.md#test-log-summary--windows-0421).
 
 - Blood bgrep 0.1.7, ripgrep 16.0.0 and Bykit on [Windows](bgrep-0.1.7-windows.json) and [Ubuntu on WSL2](bgrep-0.1.7-linux.json) with [separate Linux peak memory](bgrep-0.1.7-linux-peak.json). [Reproduce the search benchmarks](../../docs/benchmarks.md#bgrep-ripgrep-and-bykit).

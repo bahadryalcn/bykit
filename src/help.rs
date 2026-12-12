@@ -54,6 +54,7 @@ fn card(command: &str) -> Option<&'static str> {
             "Read source without loading the whole file into context\n\
              \n\
              bykit read src/main.rs --outline\n\
+             bykit read src/main.rs --line-numbers\n\
              bykit read src/main.rs --symbol main\n\
              bykit read src/main.rs --symbol main --no-line-numbers\n\
              bykit read src/main.rs:110-150 src/lib.rs:12-24\n\
@@ -78,6 +79,7 @@ fn card(command: &str) -> Option<&'static str> {
              \n\
              bykit replace OLD NEW src\n\
              bykit replace OLD NEW src --apply\n\
+             bykit replace OLD NEW src --apply --quiet\n\
              \n\
              OLD is literal by default. Use --regex for a pattern and --apply to write."
         }
@@ -121,6 +123,7 @@ fn card(command: &str) -> Option<&'static str> {
              \n\
              bykit diff\n\
              bykit diff --file src/main.rs\n\
+             bykit diff --name-only\n\
              \n\
              Start with the summary. Use --file PATH to see the changes in one file."
         }

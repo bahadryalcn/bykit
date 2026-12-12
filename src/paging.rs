@@ -59,8 +59,8 @@ pub struct Body {
     pub units: Vec<usize>,
     /// Set for source lines of one file: see `FileLines`.
     pub file_lines: Option<FileLines>,
-    /// First source line when the body omits line numbers. Only for contiguous source.
-    pub unnumbered_start: Option<usize>,
+    /// (First source line, number of header lines) for contiguous unnumbered source.
+    pub unnumbered_start: Option<(usize, usize)>,
     /// More fields of the `--json` object, such as the changed places of `edit`.
     pub fields: Option<serde_json::Map<String, Value>>,
 }
@@ -280,7 +280,7 @@ fn footer(page: usize, pages: usize, body: &Body, shown: Option<(usize, usize)>)
     parts.join(" · ")
 }
 
-// A final empty source line is significant for unnumbered symbol output.
+// A final empty source line is significant for unnumbered output.
 fn body_text(body: &Body) -> &str {
     if body.unnumbered_start.is_some() {
         &body.text
@@ -515,9 +515,11 @@ pub fn render(body: &Body, opts: &Opts) -> std::result::Result<Rendered, String>
         };
     }
     let shown_span = match body.unnumbered_start {
-        Some(start) => {
-            let first = start + pages[..page - 1].iter().map(Vec::len).sum::<usize>();
-            Some((first, first + pages[page - 1].len() - 1))
+        Some((start, headers)) => {
+            let skipped = pages[..page - 1].iter().map(Vec::len).sum::<usize>();
+            let first = start + skipped.saturating_sub(headers);
+            let end = start + (skipped + pages[page - 1].len()).saturating_sub(headers);
+            (end > first).then(|| (first, end - 1))
         }
         None => span(&pages[page - 1]),
     };

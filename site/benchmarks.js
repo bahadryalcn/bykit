@@ -68,6 +68,12 @@ function gapLevel(ratio) {
   return 4;
 }
 
+// Use the same symmetric threshold as the per-pair verdict and the homepage.
+// This is a presentation tolerance, independent of the paired timing intervals.
+function clearlyLower(ratio) {
+  return ratio > 1 && gapLevel(ratio) > 0;
+}
+
 function verdictFromRatio(ratio, metric) {
   const words = metricWords[metric];
   const level = gapLevel(ratio);
@@ -92,23 +98,27 @@ function listWords(words) {
 const pageSize = 8;
 const checkedSuite = "Checked CLI 0.4.20";
 const ubuntuSuite = "Ubuntu CLI 0.4.20";
-const rtkSuite = "RTK CLI 0.4.20";
+const rtkSuite = "Windows preview · RTK";
 const localSuite = "Local CLI build";
-const bgrepSuites = { windows: "bgrep · local build", linux: "bgrep · Ubuntu local build" };
+const candidateSuite = "Windows candidate vs 0.4.21";
+const bgrepSuites = { windows: "Windows preview · bgrep", linux: "bgrep · Ubuntu local build" };
+const previewSuites = new Set([candidateSuite, rtkSuite, bgrepSuites.windows]);
 const examples = [
-  ["diff", "Line counts", "Change counts (60 files)", "Compare changes across 60 files", ubuntuSuite, "large", "linux"],
-  ["patch", "Patch", "Unified patch (one changed file)", "Review one complete patch", ubuntuSuite, "large", "linux"],
-  ["paths", "File list", "Changed paths (60 files)", "List changed paths only", ubuntuSuite, "large", "linux"],
-  ["local-counts", "Windows counts", "Change counts (60 files)", "Compare changes across 60 files", localSuite],
-  ["local-patch", "Windows patch", "Unified patch (one changed file)", "Review one complete patch", localSuite],
-  ["search", "Search", "Search a repo: every useTranslation (1600 hits in 800 files)", "Find 1,600 matches in 800 files", localSuite],
-  ["small", "Small repo", "Search a repo: every useTranslation (80 hits in 40 files)", "Find 80 matches in 40 files", localSuite, "small"],
+  ["search", "Search", "Search a repo: every useTranslation (1600 hits in 800 files)", "Find 1,600 matches in 800 files", candidateSuite],
+  ["symbol", "Method", "Read one method (Engine.method85, 30 lines) of that file", "Read one complete method", candidateSuite],
+  ["edit", "Rename", "Rename useTranslation → useT across 4,000 files (800 change)", "Replace text in 800 of 4,000 files", candidateSuite],
+  ["tables", "Table counts", "SQLite: tables with row counts", "Count rows in each SQLite table", candidateSuite],
+  ["json", "JSON", "Read scripts from package.json", "Extract the package scripts", candidateSuite],
+  ["sql", "SQLite", "SQLite: latest 8 sessions (200,000 rows)", "Read the latest eight sessions", candidateSuite],
+  ["small", "Small repo", "Search a repo: every useTranslation (80 hits in 40 files)", "Find 80 matches in 40 files", candidateSuite, "small"],
+  ["local-counts", "Windows counts", "Change counts (60 files)", "Compare changes across 60 files", candidateSuite],
+  ["local-patch", "Windows patch", "Unified patch (one changed file)", "Review one complete patch", candidateSuite],
+  ["local-paths", "Windows paths", "Changed paths (60 files)", "List changed paths only", rtkSuite],
+  ["diff", "Ubuntu counts", "Change counts (60 files)", "Compare changes across 60 files", ubuntuSuite, "large", "linux"],
+  ["patch", "Ubuntu patch", "Unified patch (one changed file)", "Review one complete patch", ubuntuSuite, "large", "linux"],
+  ["paths", "Ubuntu paths", "Changed paths (60 files)", "List changed paths only", ubuntuSuite, "large", "linux"],
   ["rtk", "RTK search", "Search: every useTranslation (1600 hits in 800 files)", "Check full search results against RTK", rtkSuite],
   ["bgrep", "bgrep", "Matching lines (literal)", "Bykit, ripgrep and bgrep", bgrepSuites.windows],
-  ["symbol", "Method", "Read one method (Engine.method85, 30 lines) of that file", "Read one complete method", localSuite],
-  ["json", "JSON", "Read scripts from package.json", "Extract the package scripts"],
-  ["sql", "SQLite", "SQLite: latest 8 sessions (200,000 rows)", "Read the latest eight sessions"],
-  ["edit", "Rename", "Rename useTranslation → useT across 4,000 files (800 change)", "Rename text across 4,000 files", localSuite],
   ["logs", "Test log", "Generic test log (5,000 tests, 3 failures)", "Full test log and failure summary", "Log summary 0.4.21"],
   ["browser", "Screenshots", "Screenshot one element: 2 themes × 2 widths (4 PNGs)", "Capture four screenshots", "Agent tools", "single"],
   ["playwright", "Network", "Trace successful and failed requests", "Trace browser requests", "Playwright CLI", "single"],
@@ -208,6 +218,7 @@ function groupBy(rows, key) {
 }
 
 const suitePriority = new Map([
+  [candidateSuite, -3],
   [localSuite, -2],
   [ubuntuSuite, -1],
   [rtkSuite, -1],
@@ -282,6 +293,10 @@ function showTaskChart(rows, toolLabel) {
   const items = series.map(row => {
     const name = row.variant === "bykit read --symbol --no-line-numbers" ? "Bykit · plain"
       : row.variant === "bykit read --symbol" ? "Bykit · numbered"
+      : row.variant === "bykit replace --apply --quiet" ? "Bykit · totals"
+      : row.variant === "bykit replace --apply" ? "Bykit · report"
+      : row.variant === "python script (temp + fsync)" ? "Python · fsync"
+      : row.variant === "python script" && series.some(r => r.variant === "python script (temp + fsync)") ? "Python · in place"
       : series.filter(r => r.tool === row.tool).length > 1 ? row.variant : toolLabel(row.tool);
     labels.append(element("span", name));
     numbers.append(element("span", metricValue(row[metric], metric)));
@@ -299,10 +314,11 @@ function showBuildChange(rows) {
   if (!row) return;
   const [change, low, high] = row.pairedDeltaMs;
   const verdict = high < 0 ? "Faster" : low > 0 ? "Slower" : "No clear speed change";
+  const previous = row.previousVersion?.replace(/^bykit /i, "") ??
+    (row.suite === bgrepSuites.windows ? "0.4.21" : row.suite === localSuite ? "0.4.20" : "previous local build");
   const sign = value => (value > 0 ? "+" : "") + decimal.format(value);
   summary.replaceChildren(
-    element("strong", verdict + (Object.values(bgrepSuites).includes(row.suite)
-      ? " vs previous local build" : " vs 0.4.20")),
+    element("strong", verdict + " vs " + previous),
     ` · Median ${shortTime(row.previousMedianMs)} before, ${shortTime(row.medianMs)} now. `,
     `Paired change ${sign(change)} ms (95% interval ${sign(low)} to ${sign(high)} ms).`
   );
@@ -339,12 +355,15 @@ function renderExamples(data, openResults, toolLabel) {
       && row.workload === example.workload && row.scale === example.scale);
     title.textContent = example.title;
     const summary = example.id === "logs";
-    const current = summary || search || [checkedSuite, ubuntuSuite, rtkSuite, localSuite].includes(example.suite);
+    const candidate = previewSuites.has(example.suite);
+    const build = rows.find(row => row.tool === "bykit")?.toolVersion?.match(/local ([0-9a-f]{8})/i)?.[1];
+    const current = summary || search || candidate || [checkedSuite, ubuntuSuite, rtkSuite, localSuite].includes(example.suite);
     const version = summary ? "0.4.21 · 12 Dec 2026"
+      : candidate ? `local preview${build ? " " + build : ""} · 12 Dec 2026`
       : search || example.suite === localSuite ? "local build · 12 Dec 2026"
       : current ? "0.4.20 · 12 Dec 2026" : "0.4.3 · 6 Dec 2026";
     const runs = rows.find(row => row.samples)?.samples;
-    const detail = current && runs ? `${runs} timed + ${example.id === "edit" ? 1 : 2} warmups` : example.suite;
+    const detail = current && runs ? `${runs} timed runs + ${example.id === "edit" ? "1 warmup" : "2 warmups"}` : example.suite;
     const host = [ubuntuSuite, bgrepSuites.linux].includes(example.suite) ? "Ubuntu 26.04 (WSL2)" : platformLabels[platform];
     const versions = search ? rows.filter(row => row.tool !== "bykit")
       .map(row => row.toolVersion?.split(" (")[0]).filter(Boolean) : [];
@@ -365,10 +384,15 @@ function renderExamples(data, openResults, toolLabel) {
     const message = summary && rawLog?.tokens && shortLog?.tokens && rows.every(r => r.status === "complete")
       ? `The summary used ${decimal.format(100 * (1 - shortLog.tokens / rawLog.tokens))}% fewer tokens on this synthetic log. The full log stays on disk. These outputs differ and are excluded from rankings.`
       : search ? "All three tools search the same project. Only complete results enter the chart."
-      : example.id === "paths" ? "Bykit’s summary includes line counts, so it does not enter the file-list test."
+      : example.id === "paths" ? "This older Ubuntu build had no paths-only mode. See Windows paths for the preview’s --name-only check."
       : example.id === "patch" ? "RTK omits the Git file headers. tokf returns counts only. Both stay visible for reference."
-      : example.id === "edit" ? "Bykit stages writes and reports changes. The Python script writes in place without a report."
-      : example.id === "symbol" ? "Plain output omits generated line numbers. Numbered output is the default."
+      : example.id === "edit" ? "Both Bykit modes check for concurrent edits, flush writes and keep rollback copies. The default lists ten files and --quiet prints totals. Python writes in place or flushes a temporary file before replacing each file. Neither script provides batch rollback or a report."
+      : example.id === "symbol" ? "Bykit locates the declaration by name. The Python script reads a fixed 30-line window. Use --no-line-numbers for plain source."
+      : example.id === "local-counts" ? "The fixture has unstaged edits only. Bykit also checks for conflicts and untracked files. Git compares the index and working tree."
+      : example.id === "local-patch" ? "Bykit checks for staged changes too. Git returns the unstaged patch directly."
+      : example.id === "local-paths" ? "Bykit, Git and RTK list only tracked, unstaged paths. No line counts or patches are requested."
+      : example.id === "search" || example.id === "small" ? "Bykit groups matches under each path. Ripgrep prints the path for every hit. See bgrep for the stricter full-line check."
+      : example.id === "tables" ? "The SQLite CLI uses two calls to list tables and count their rows. Bykit uses one."
       : comparable.length
       ? "Lower values are better. Only commands that passed the same check enter the chart."
       : "No ranking. The checks do not establish equivalent results.";
@@ -400,8 +424,13 @@ function renderExamples(data, openResults, toolLabel) {
         const cell = tr.insertCell();
         cell.dataset.label = label;
         cell.textContent = metricValue(row[metric], metric);
+        if (metric === "tokens" && validNumber(row.writtenTokens) && validNumber(row.outputTokens)) {
+          cell.append(element("small", integer.format(row.writtenTokens) + " in + " + integer.format(row.outputTokens) + " out"));
+        }
         const peers = matched(rows, metric);
-        if (peers.includes(row) && row[metric] === Math.min(...peers.map(item => item[metric]))) {
+        const minimum = Math.min(...peers.map(item => item[metric]));
+        if (peers.includes(row) && minimum > 0 && row[metric] === minimum &&
+            peers.every(other => other === row || clearlyLower(other[metric] / minimum))) {
           cell.className = "best-value";
           cell.append(element("span", " (best)", "sr-only"));
         }
@@ -432,7 +461,7 @@ function renderExamples(data, openResults, toolLabel) {
     filters.scale.value = activeExample.scale;
     filters.workload.value = workloadKey({ platform: "windows", ...activeExample });
     filters.sort.value = "workload";
-    openResults(activeExample.platform ?? "windows");
+    openResults(previewSuites.has(activeExample.suite) ? "preview" : activeExample.platform ?? "windows");
   });
   window.addEventListener("hashchange", () => {
     if (location.hash === "#logs") renderExample(casesById.get("logs"));
@@ -450,7 +479,12 @@ function createDataExplorer(data) {
   let groups = new Map();
   let currentPage = 1;
   let viewMode = "compare";
-  let activePlatform = "";
+  let activePlatform = new URLSearchParams(location.search).get("run") === "preview" ? "preview" : "";
+  function inScope(platform, suite) {
+    return activePlatform === "preview" ? platform === "windows" && previewSuites.has(suite)
+      : !activePlatform || platform === activePlatform;
+  }
+  const scopedRows = () => data.rows.filter(row => inScope(rowPlatform(row), row.suite));
   const platformButtons = [...document.querySelectorAll("[data-platform]")];
 
   function median(values) {
@@ -490,7 +524,7 @@ function createDataExplorer(data) {
     const result = {};
     for (const metric of winMetrics) {
       const measured = pairList.filter((p) => p[metric.key] !== null);
-      const wins = measured.filter((p) => p[metric.key] > 1).length;
+      const wins = measured.filter((p) => clearlyLower(p[metric.key])).length;
       result[metric.key] = { share: measured.length ? wins / measured.length : null, wins, total: measured.length };
     }
     return result;
@@ -605,10 +639,10 @@ function createDataExplorer(data) {
   function renderOutcomes(completePairs) {
     const dots = completePairs.filter((p) => p.tokRatio !== null && p.speedup !== null);
     const boxes = [
-      { kind: "best", label: "Faster and fewer tokens", test: (p) => p.speedup > 1 && p.tokRatio > 1 },
-      { kind: "mixed", label: "Fewer tokens only", test: (p) => p.speedup <= 1 && p.tokRatio > 1 },
-      { kind: "mixed", label: "Faster only", test: (p) => p.speedup > 1 && p.tokRatio <= 1 },
-      { kind: "behind", label: "No improvement on either", test: (p) => p.speedup <= 1 && p.tokRatio <= 1 },
+      { kind: "best", label: "Faster and fewer tokens", test: (p) => clearlyLower(p.speedup) && clearlyLower(p.tokRatio) },
+      { kind: "mixed", label: "Fewer tokens only", test: (p) => !clearlyLower(p.speedup) && clearlyLower(p.tokRatio) },
+      { kind: "mixed", label: "Faster only", test: (p) => clearlyLower(p.speedup) && !clearlyLower(p.tokRatio) },
+      { kind: "behind", label: "Tied or behind on both", test: (p) => !clearlyLower(p.speedup) && !clearlyLower(p.tokRatio) },
     ];
     document.querySelector("#outcome-grid").replaceChildren(...boxes.map((box) => {
       const matched = dots.filter(box.test);
@@ -667,6 +701,7 @@ function createDataExplorer(data) {
   for (const [, suiteRows] of groupBy(data.rows, (row) => JSON.stringify([rowPlatform(row), row.suite]))) {
     const optgroup = document.createElement("optgroup");
     optgroup.dataset.os = rowPlatform(suiteRows[0]);
+    optgroup.dataset.suite = suiteRows[0].suite;
     optgroup.label = `${platformLabels[rowPlatform(suiteRows[0])]}, ${suiteRows[0].suite}`;
     for (const [key, [row]] of groupBy(suiteRows, workloadKey)) optgroup.append(option(row.workload, key));
     filters.workload.append(optgroup);
@@ -727,7 +762,7 @@ function createDataExplorer(data) {
     const base = bykitBaselines.get(sameRunKey(row));
     const result = base?.outputScope === row.outputScope ? verdict(base[metric], row[metric], metric) : null;
     if (!result) return null;
-    const text = result.tone === "same" ? "Same as Bykit" : `Bykit: ${result.text}`;
+    const text = result.tone === "same" ? "Similar to Bykit" : `Bykit uses ${result.text}`;
     return element("span", text, `delta-badge ${result.tone === "good" ? "delta-better" : "delta-neutral"}`);
   }
 
@@ -896,7 +931,7 @@ function createDataExplorer(data) {
   let renderedPlatform;
   function updateOverview() {
     if (!overview.open || renderedPlatform === activePlatform) return;
-    renderOverview(data.rows.filter(row => !activePlatform || rowPlatform(row) === activePlatform));
+    renderOverview(scopedRows());
     renderedPlatform = activePlatform;
     syncOverviewSelection();
   }
@@ -904,12 +939,10 @@ function createDataExplorer(data) {
 
   function applyFilters() {
     for (const group of filters.workload.querySelectorAll("optgroup")) {
-      group.hidden = !!activePlatform && group.dataset.os !== activePlatform;
+      group.hidden = !inScope(group.dataset.os, group.dataset.suite);
       if (group.hidden && group.contains(filters.workload.selectedOptions[0])) filters.workload.value = "";
     }
-    const platformRows = activePlatform
-      ? data.rows.filter((row) => rowPlatform(row) === activePlatform)
-      : data.rows;
+    const platformRows = scopedRows();
     const rawFiltered = platformRows.filter((row) =>
       (!filters.tool.value || row.tool === filters.tool.value) &&
       (!filters.workload.value || workloadKey(row) === filters.workload.value) &&
@@ -978,6 +1011,7 @@ function createDataExplorer(data) {
     if (nextPage.disabled) previousPage.focus();
   });
 
+  if (activePlatform === "preview") overview.open = true;
   applyFilters();
   renderExamples(data, platform => {
     activePlatform = platform;

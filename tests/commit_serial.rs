@@ -11,6 +11,61 @@ use std::{
 use tempfile::tempdir;
 
 #[test]
+fn replacement_and_rollback_keep_windows_file_attributes() {
+    use std::{
+        io::Write,
+        os::windows::fs::{MetadataExt, OpenOptionsExt},
+    };
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_ATTRIBUTE_HIDDEN, FILE_ATTRIBUTE_SYSTEM, FILE_ATTRIBUTE_TEMPORARY,
+    };
+    let dir = tempdir().unwrap();
+    let first = dir.path().join("a.txt");
+    let attributes = FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM;
+    fs::OpenOptions::new()
+        .create_new(true)
+        .write(true)
+        .attributes(attributes)
+        .open(&first)
+        .unwrap()
+        .write_all(b"old\n")
+        .unwrap();
+    let check = |text: &str| {
+        assert_eq!(fs::read_to_string(&first).unwrap(), text);
+        let actual = fs::metadata(&first).unwrap().file_attributes();
+        assert_eq!(actual & (attributes | FILE_ATTRIBUTE_TEMPORARY), attributes);
+    };
+    check("old\n");
+    let second = dir.path().join("b.txt");
+    fs::write(&second, "old\n").unwrap();
+    let lock = fs::OpenOptions::new()
+        .read(true)
+        .share_mode(1)
+        .open(&second)
+        .unwrap();
+    let run = || {
+        cargo_bin_cmd!("bykit")
+            .current_dir(dir.path())
+            .env("BYKIT_STATS", "off")
+            .args([
+                "replace", "old", "new", "a.txt", "b.txt", "--apply", "--quiet",
+            ])
+            .assert()
+    };
+    let failure = run().failure();
+    let error = String::from_utf8_lossy(&failure.get_output().stderr);
+    assert!(
+        error.contains("b.txt") && error.contains("rollback errors: []"),
+        "{error}"
+    );
+    check("old\n");
+    drop(lock);
+    run().success().stdout("2 matches in 2 files (applied)\n");
+    check("new\n");
+    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 2);
+}
+
+#[test]
 fn a_middle_rename_failure_leaves_later_files_untouched() {
     let dir = tempdir().unwrap();
     let home = tempdir().unwrap();

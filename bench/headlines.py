@@ -30,22 +30,32 @@ ROOT = Path(__file__).resolve().parent.parent
 DATA = "site/assets/benchmark-data.json"
 MARKER = re.compile(r"<!--bench:([\w.-]+)-->(.*?)<!--/bench-->", re.S)
 
-CHECKED = "Checked CLI 0.4.20"
+CHECKED = "Windows candidate vs 0.4.21"
+PREVIEW = {CHECKED, "Windows preview · RTK", "Windows preview · bgrep"}
 # Key, task, workload prefix, scale, Bykit command, other command, tool label.
 EXAMPLES = [
+    ("search", "Find 1,600 matches in 800 files", "Search a repo: every useTranslation", "large",
+     "bykit find --all", "rg -n", "ripgrep"),
+    ("json", "Read the scripts in package.json", "Read scripts from package.json", "large",
+     "bykit json", "node -e", "Node.js"),
+    ("method", "Read a method with line numbers", "Read one method", "large",
+     "bykit read --symbol", "python script", "Python"),
+    ("plain", "Read a method with --no-line-numbers", "Read one method", "large",
+     "bykit read --symbol --no-line-numbers", "python script", "Python"),
+    ("sqlite", "Count rows in each SQLite table", "SQLite: tables with row counts", "large",
+     "bykit sql (no query)", "sqlite3 .tables + count (2 calls)", "SQLite CLI"),
     ("diff", "Count added and removed lines in 60 files", "Change counts (60 files)", "large",
      "bykit diff --all", "git diff --numstat", "Git"),
     ("patch", "Read one unified patch", "Unified patch (one changed file)", "large",
      "bykit diff --file src/features/badge0/Table107.tsx --all", "git diff -- src/features/badge0/Table107.tsx", "Git"),
-    ("search", "Find 1,600 matches in 800 files", "Search a repo: every useTranslation", "large",
-     "bykit find --all", "rg -n", "ripgrep"),
-    ("method", "Read one TypeScript method", "Read one method", "large",
-     "bykit read --symbol", "python script", "Python"),
-    ("sqlite", "Count rows in each SQLite table", "SQLite: tables with row counts", "large",
-     "bykit sql (no query)", "sqlite3 .tables + count (2 calls)", "SQLite CLI"),
-    ("rename", "Rename text across 4,000 files", "Rename useTranslation", "large",
-     "bykit replace --apply", "python script", "Python"),
+    ("rename", "Replace text in 800 files with a report", "Rename useTranslation", "large",
+     "bykit replace --apply", "python script", "Python in place"),
+    ("synced", "Replace text in 800 files with a report", "Rename useTranslation", "large",
+     "bykit replace --apply", "python script (temp + fsync)", "Python temp + fsync"),
+    ("quiet", "Replace text in 800 files with --quiet", "Rename useTranslation", "large",
+     "bykit replace --apply --quiet", "python script", "Python in place"),
 ]
+OPTIONAL = {"plain", "quiet"}
 COMPARISONS = {key: ("windows", CHECKED, workload, scale, ours, other)
                for key, _, workload, scale, ours, other, _ in EXAMPLES}
 STARTUP = ("windows", "Usual tools", "Floor: process startup alone", None, "bykit --version")
@@ -58,7 +68,7 @@ Bykit 0.4.21 printed {log.bykit.tokens} tokens including the command vs {log.oth
 
 Across all platforms and versions, the median token saving was {matched.median} across {matched.count} verified pairs.
 
-Bykit 0.4.20. Seven timed runs after two warmups. Time is median wall clock. Token counts include command and output.
+Local preview compared with other tools on Windows. Median wall time over 21 timed runs after two warmups. Tokens include command and output.
 
 - **Per-file additions and deletions across 60 paths:** Bykit {diff.bykit.tokens} tokens ({diff.bykit.time}), Git --numstat {diff.other.tokens} tokens ({diff.other.time}).
 - **One unified patch:** Bykit {patch.bykit.tokens} tokens ({patch.bykit.time}), Git {patch.other.tokens} tokens ({patch.other.time}).
@@ -79,7 +89,7 @@ PATTERNS = [
 REQUIRED_MARKERS = {
     "README.md": {"readme-examples", "rows", "log.reduction", "matched.count", "matched.median"},
     "site/benchmarks.html": {"matched.count", "matched.median"},
-    "site/index.html": {"site-examples", "rows", "diff.fewer-tokens", "log.bykit.tokens", "log.other.tokens",
+    "site/index.html": {"site-examples", "preview-overview", "rows", "diff.fewer-tokens", "log.bykit.tokens", "log.other.tokens",
                         "log.bykit.time", "log.other.time", "scripts.less-cpu", "scripts.less-memory",
                         "scripts.pairs", "sqlite.less-time", "startup", "log.reduction", "matched.count", "matched.median"},
 }
@@ -175,13 +185,16 @@ def figures(data):
         if row.get("eligible") and row["status"] == "complete":
             key = tuple(row[field] for field in ("platform", "suite", "workload", "scale", "outputScope"))
             groups.setdefault(key, []).append(row)
-    savings = []
+    savings, preview = [], []
     for group in groups.values():
         base = next((r for r in group if r.get("baseline")), None)
+        if base and base["platform"] == "windows" and base["suite"] in PREVIEW:
+            preview.extend((base, r) for r in group if r["tool"] != "bykit")
         if base and valid(base["tokens"]):
             savings.extend(100 * (1 - base["tokens"] / r["tokens"]) for r in group
                            if r["tool"] != "bykit" and valid(r["tokens"]) and r["tokens"] > 0)
     values["matched.count"] = integer(len(savings))
+    values["preview-overview"] = preview_overview(preview)
     values["matched.median"] = f"{fixed(statistics.median(savings), 1)}%"
     log = {}
     for side, variant in (("bykit", "bykit run --"), ("other", "raw output")):
@@ -194,7 +207,8 @@ def figures(data):
     values["log.reduction"] = f"{fixed(100 * (1 - log['bykit'] / log['other']), 2)}%"
     for name, (platform, suite, workload, scale, bykit_variant, other_variant) in COMPARISONS.items():
         pair = [pick(rows, platform, suite, workload, scale, v) for v in (bykit_variant, other_variant)]
-        if not pair[0].get("baseline") or not all(r.get("eligible") for r in pair) or pair[0]["outputScope"] != pair[1]["outputScope"]:
+        if ((name not in OPTIONAL and not pair[0].get("baseline")) or not all(r.get("eligible") for r in pair)
+                or pair[0]["outputScope"] != pair[1]["outputScope"]):
             raise HeadlineError(f"{name}: no verified matching output")
         for side, row in zip(("bykit", "other"), pair):
             values[f"{name}.{side}.tokens"] = integer(row["tokens"])
@@ -251,27 +265,41 @@ def readme_examples(values):
     return lines + [""]
 
 
-PILL = '<span class="gain-pill">{}</span>'
+PILL = '<span class="gain-pill {}">{}</span>'
+
+
+def preview_overview(pairs):
+    lines = []
+    for metric, label in (("tokens", "Tokens"), ("medianMs", "Time"),
+                          ("cpuMs", "CPU time"), ("peakMb", "Peak memory")):
+        measured = [v for a, b in pairs if (v := ratio(a, b, metric)) is not None]
+        if not measured:
+            raise HeadlineError(f"No Windows preview measurements for {metric}")
+        less = sum(r >= 1.04 for r in measured)
+        more = sum(1 / r >= 1.04 for r in measured)
+        similar = len(measured) - less - more
+        lines.append(f'<li><strong>{label}</strong><span><b>{less} lower</b> · {similar} similar · {more} higher</span></li>')
+    return lines
 
 
 def site_examples(values):
     lines = []
     for task, tool, name in README_EXAMPLES:
         pills = []
-        for metric, label in (("tokens", "fewer tokens"), ("medianMs", "less time")):
+        for metric, label in (("tokens", "tokens"), ("medianMs", "time")):
             b, o = values[f"{name}.{metric}-values"]
-            if b == o:
-                pills.append("Equal " + ("tokens" if metric == "tokens" else "time"))
+            if b == o or (o and b and gap_level(o / b) == 0):
+                pills.append(PILL.format("gain-pill-neutral", f"Similar {label}"))
             else:
-                winner = "Bykit" if b < o else tool
-                pills.append(f"{winner} · {label}")
+                delta = fixed(100 * (b / o - 1))
+                pills.append(PILL.format("" if b < o else "gain-pill-neutral", f"{delta:+}% {label}"))
         side = lambda s: fill(f"{{{name}.{s}.time}}, {{{name}.{s}.cpu}} CPU, {{{name}.{s}.memory}}", values)
         lines.append(
             f'<tr role="row"><th scope="row" role="rowheader">{task}</th>'
             f'<td role="cell">{tool} <small>{value(values, name + ".other.tokens")} tokens, {side("other")}</small></td>'
             f'<td role="cell"><span class="mobile-label" aria-hidden="true">Bykit</span>'
             f'{value(values, name + ".bykit.tokens")} tokens <small>{side("bykit")}</small></td>'
-            f'<td role="cell">{" ".join(PILL.format(pill) for pill in pills)}</td></tr>')
+            f'<td role="cell">{" ".join(pills)}</td></tr>')
     return lines
 
 

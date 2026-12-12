@@ -66,6 +66,18 @@ class HeadlineTests(unittest.TestCase):
         with self.assertRaisesRegex(H.HeadlineError, "Log summaries"):
             H.figures(data)
 
+    def test_optional_output_cannot_improve_default_headline(self):
+        data = copy.deepcopy(DATA)
+        before = H.figures(data)
+        for row in data["rows"]:
+            if row["variant"].endswith(("--quiet", "--no-line-numbers")):
+                self.assertFalse(row["baseline"])
+                row["tokens"] = 1
+        after = H.figures(data)
+        for key in ("matched.median", "matched.count", "preview-overview", "rename.bykit.tokens", "method.bykit.tokens"):
+            self.assertEqual(after[key], before[key])
+        self.assertEqual(after["quiet.bykit.tokens"], "1")
+
     def test_coverage_alone_cannot_support_a_headline(self):
         data = copy.deepcopy(DATA)
         for row in data["rows"]:

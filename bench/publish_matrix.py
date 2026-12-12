@@ -277,6 +277,8 @@ def main():
             version = supplemental["versions"].get(TOOLS[row["tool"]][1])
             if version:
                 row["toolVersion"] = version
+            if row.get("pairedDeltaMs") and supplemental.get("previousVersion"):
+                row["previousVersion"] = supplemental["previousVersion"]
         rows.extend(tidy(row, platform, sampled) for row in supplemental["rows"])
     peaks, replaced = {}, set()
     for suite, json_file, md_file in options.peak_from:

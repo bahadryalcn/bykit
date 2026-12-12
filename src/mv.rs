@@ -644,14 +644,22 @@ fn rename_in_two_steps(src: &Path, dst: &Path, file: bool) -> io::Result<()> {
 
 #[cfg(windows)]
 fn rename_new(src: &Path, dst: &Path) -> io::Result<()> {
+    move_windows(src, dst, false)
+}
+
+#[cfg(windows)]
+pub(crate) fn move_windows(src: &Path, dst: &Path, replace: bool) -> io::Result<()> {
     use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Storage::FileSystem::{MoveFileExW, MOVEFILE_REPLACE_EXISTING};
     let wide = |path: &Path| -> Vec<u16> { path.as_os_str().encode_wide().chain([0]).collect() };
     let (src, dst) = (wide(src), wide(dst));
-    // SAFETY: both strings end in NUL and outlive the call. Without flags the call neither
-    // replaces an existing target nor copies to another volume.
-    let done = unsafe {
-        windows_sys::Win32::Storage::FileSystem::MoveFileExW(src.as_ptr(), dst.as_ptr(), 0)
+    let flags = if replace {
+        MOVEFILE_REPLACE_EXISTING
+    } else {
+        0
     };
+    // SAFETY: both strings end in NUL and outlive the call. Never copy across volumes.
+    let done = unsafe { MoveFileExW(src.as_ptr(), dst.as_ptr(), flags) };
     if done == 0 {
         return Err(io::Error::last_os_error());
     }

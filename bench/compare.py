@@ -507,7 +507,7 @@ def task_symbol(ws, info, bk, env, rep, runs, warm, sc, runner=measure):
     return rep.table(f"Read one method (`Engine.method{m}`, {len(body)} lines) of that file", arms, validation="method")
 
 
-def task_json(ws, info, bk, env, rep, runs, warm):
+def task_json(ws, info, bk, env, rep, runs, warm, runner=measure):
     py = "import json;print(json.dumps(json.load(open('package.json'))['scripts'],indent=2))"
     js = "console.log(JSON.stringify(require('./package.json').scripts,null,2))"
     arms = [
@@ -517,11 +517,11 @@ def task_json(ws, info, bk, env, rep, runs, warm):
         Arm("node -e", T(f'node -e "{js}"'), [dict(cmd=["node", "-e", js], cwd=ws)], skip=need("node")),
     ]
     verify(arms, lambda out: contracts.exact_scripts(out, info["pkg"]["scripts"]))
-    measure(arms, env, runs, warm)
+    runner(arms, env, runs, warm)
     return rep.table("Read `scripts` from package.json", arms, validation="scripts")
 
 
-def task_missing(ws, info, bk, env, rep, runs, warm):
+def task_missing(ws, info, bk, env, rep, runs, warm, runner=measure):
     py = ("import json\nen=json.load(open('locales/en.json',encoding='utf-8'))\n"
           "de=json.load(open('locales/de.json',encoding='utf-8'))\nprint(*[k for k in en if k not in de],sep='\\n')")
     js = ("const en=require('./locales/en.json'),de=require('./locales/de.json');"
@@ -534,7 +534,7 @@ def task_missing(ws, info, bk, env, rep, runs, warm):
     ]
     miss = info["missing"]
     verify(arms, lambda out: sorted(out.splitlines()) == miss)
-    measure(arms, env, runs, warm)
+    runner(arms, env, runs, warm)
     return rep.table(f"Keys missing in de.json ({len(info['keys']):,} keys, {len(miss)} missing)", arms,
                      validation="keys")
 
@@ -579,7 +579,7 @@ def task_set_each(ws, info, bk, env, rep, runs, warm):
                      lambda a: f"{min(a.found)}/{len(vals)} files")
 
 
-def task_sql(ws, info, bk, env, rep, runs, warm, sc):
+def task_sql(ws, info, bk, env, rep, runs, warm, sc, runner=measure):
     q = "SELECT id, title, status FROM sessions ORDER BY created_at DESC LIMIT 8"
     s3 = which("sqlite3")
     py = f"import sqlite3\nc=sqlite3.connect('file:app.db?mode=ro',uri=True)\nfor r in c.execute({q!r}): print(r)"
@@ -591,7 +591,7 @@ def task_sql(ws, info, bk, env, rep, runs, warm, sc):
                     skip=need("sqlite3")))
     arms.append(Arm("python script", T("python - <<'EOF'\n" + py + "\nEOF"), [dict(cmd=[PY, "-"], stdin=py, cwd=ws)]))
     verify(arms, lambda out: contracts.session_rows(out, top))
-    measure(arms, env, runs, warm)
+    runner(arms, env, runs, warm)
     rows = rep.table(f"SQLite: latest 8 sessions ({sc['rows']:,} rows)", arms, validation="sessions")
 
     pyt = ("import sqlite3\nc=sqlite3.connect('file:app.db?mode=ro',uri=True)\n"
@@ -604,7 +604,7 @@ def task_sql(ws, info, bk, env, rep, runs, warm, sc):
                     skip=need("sqlite3")))
     arms.append(Arm("python script", T("python - <<'EOF'\n" + pyt + "\nEOF"), [dict(cmd=[PY, "-"], stdin=pyt, cwd=ws)]))
     verify(arms, lambda out: contracts.table_counts(out, {"sessions": sc["rows"], "messages": 3 * sc["rows"]}))
-    measure(arms, env, runs, warm)
+    runner(arms, env, runs, warm)
     rows += rep.table("SQLite: tables with row counts", arms, validation="tables")
     return rows
 
@@ -694,7 +694,7 @@ def task_edit(bk, env, rep, runs, warm):
                      intro="Time is the sum of the 8 processes; resetting the files between runs is not timed.")
 
 
-def task_replace(ws, info, bk, env, rep, runs, warm, settle=0.0, runner=measure):
+def task_replace(ws, info, bk, env, rep, runs, warm, settle=0.0, runner=measure, quiet=False):
     src = ws / "src"
     files = sorted(p for p in src.rglob("*.tsx"))
     orig = {p: p.read_bytes() for p in files}
@@ -739,6 +739,24 @@ def task_replace(ws, info, bk, env, rep, runs, warm, settle=0.0, runner=measure)
             [dict(cmd=[bash, "-c", pipe_rg_sep], cwd=ws, setup=reset, env=bash_env(env))],
             skip=only(WIN, "Windows") or need("bash", "rg", "sed", "xargs"), note="the working form of the arm above in Git Bash"),
     ]
+    if quiet:
+        args = [*arms[0].steps[0]["cmd"], "--quiet"]
+        arms.insert(1, Arm("bykit replace --apply --quiet", T(" ".join(["bykit", *args[1:]])),
+                           [dict(cmd=args, cwd=ws, setup=reset)]))
+        # Keep the original in-place script. This separate reference isolates
+        # per-file staging and flushing, without promising multi-file rollback.
+        synced = """import os, pathlib, tempfile
+for p in pathlib.Path('src').rglob('*.tsx'):
+    s = p.read_bytes()
+    if b'useTranslation' in s:
+        with tempfile.NamedTemporaryFile(dir=p.parent, delete=False) as f:
+            f.write(s.replace(b'useTranslation', b'useT'))
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(f.name, p)"""
+        arms.insert(3, Arm("python script (temp + fsync)", T("python - <<'EOF'\n" + synced + "\nEOF"),
+                           [dict(cmd=[PY, "-"], stdin=synced, cwd=ws, setup=reset)]))
+
     def check_tree():
         return current_files() == exp.keys() and all(p.read_bytes() == b for p, b in exp.items())
 
@@ -749,7 +767,7 @@ def task_replace(ws, info, bk, env, rep, runs, warm, settle=0.0, runner=measure)
     finally:
         reset()
     return rep.table(f"Rename `useTranslation` → `useT` across {len(files):,} files ({changed} change)", arms,
-                     lambda a: "all files identical" if all(a.found) else "MISMATCH (unexpected file bytes)",
+                     lambda a: "all files identical" if len(a.found) == runs + warm and all(a.found) else "MISMATCH (unexpected file bytes)",
                      intro=(f"Only changed files are restored between runs, then {settle:.0f} s settle (untimed) so the "
                             "antivirus scan of the restore is not timed." if settle else ""))
 
@@ -794,12 +812,18 @@ def diff_cases(ws, orig, bk, rtk=None, tokf=None):
            lambda text: re.sub(r"^~[\d,]+ chars\n", "", text) == patch)
 
 
-def task_diff(ws, info, bk, env, rep, runs, warm, sc, rtk=None, runner=measure):
+def task_diff(ws, info, bk, env, rep, runs, warm, sc, rtk=None, runner=measure, names=False):
     orig = change_files(ws, sc)
     rows = []
     try:
         for title, check, arms, validate in diff_cases(ws, orig, bk, rtk):
             verify(arms, validate)
+            if names and check == "paths":
+                args = ["diff", "--name-only", "--all"]
+                label = " ".join(["bykit", *args])
+                arms.insert(0, Arm(label, T(label), [dict(cmd=[bk, *args], cwd=ws)],
+                                   validate=lambda text, check_paths=validate:
+                                       check_paths(re.sub(r"^~[\d,]+ chars\n", "", text))))
             runner(arms, env, runs, warm)
             rows += rep.table(title, arms, validation=check)
     finally:
@@ -1346,6 +1370,7 @@ def main():
     ap.add_argument("--scale", choices=["small", "large", "both"], default="both")
     ap.add_argument("--runs", type=int, default=20)
     ap.add_argument("--warmup", type=int, default=3)
+    ap.add_argument("--new-modes", action="store_true", help="Include diff --name-only and replace --quiet")
     ap.add_argument("--skip-browser", action="store_true")
     ap.add_argument("--browser", help="Chromium-family browser for both browser arms (default: Edge for Playwright and "
                                       "bykit's own choice on Windows, the first one found elsewhere)")
@@ -1422,9 +1447,9 @@ def main():
         big = s == "large"
         if want("replace"):
             r["replace"] = task_replace(ws, info, bk, env, rep, min(a.runs, 8) if big else a.runs, 1 if big else a.warmup,
-                                        settle=5.0 if big and WIN else 0.0)
+                                        settle=5.0 if big and WIN else 0.0, quiet=a.new_modes)
         if want("diff"):
-            r["diff"] = task_diff(ws, info, bk, env, rep, a.runs, a.warmup, sc)
+            r["diff"] = task_diff(ws, info, bk, env, rep, a.runs, a.warmup, sc, names=a.new_modes)
         if want("run"):
             r["run"] = task_run(ws, info, bk, env, rep, a.runs, a.warmup, sc)
         if want("run_similar"):
