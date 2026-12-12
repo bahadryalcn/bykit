@@ -106,7 +106,7 @@ to disable local recording.
 The Cursor plugin provides the MCP server and skill. Both Cursor and Claude Code
 require the `bykit` executable on PATH.
 
-With Bykit installed on your PATH, Claude Code can also load the skill, MCP server and hooks from this checkout using `claude --plugin-dir .`. Choose one setup method to avoid duplicate hooks. For a checkout published to GitHub with the marketplace manifest, use:
+With Bykit installed on your PATH, Claude Code can also load the skill, MCP server and hooks from this checkout using `claude --plugin-dir .`. Choose one setup method to avoid duplicate hooks. The marketplace installs the [standalone plugin](plugins/bykit) and also needs Node.js on PATH for its launchers.
 
 ```text
 /plugin install bykit --marketplace bahadryalcn/bykit

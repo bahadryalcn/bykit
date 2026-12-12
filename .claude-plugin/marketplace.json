@@ -10,9 +10,9 @@
   "plugins": [
     {
       "name": "bykit",
-      "description": "Single-binary Rust CLI & read-only MCP server for coding agents (bykit_batch, bykit_sql, bykit_json, bykit_diff, bykit_log, bykit_symbol, bykit_find, bykit_read) plus PreToolUse hooks.",
+      "description": "Read-only MCP tools, the Bykit skill and PreToolUse hooks. Requires Node.js and the Bykit CLI on PATH.",
       "version": "0.4.20",
-      "source": "./"
+      "source": "./plugins/bykit"
     }
   ]
 }
