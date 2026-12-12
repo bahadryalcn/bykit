@@ -395,6 +395,16 @@ img { display: block; max-inline-size: 100%; }
 .terminal-example pre { white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.78; }
 .terminal-example p { color: var(--muted); font-size: 0.84rem; }
 .log-saving { color: var(--green); }
+.log-diagram { display: block; width: 100%; height: auto; }
+.output-detail { min-width: 0; }
+.output-detail summary {
+  padding-block: 0.75rem;
+  border-top: 1px solid var(--line);
+  color: var(--muted);
+  cursor: pointer;
+  font-size: 0.9rem;
+}
+.output-detail summary:hover, .output-detail[open] summary { color: var(--text); }
 .terminal-dim { color: var(--muted); }
 .failure { color: var(--amber); }
 
@@ -421,9 +431,14 @@ img { display: block; max-inline-size: 100%; }
   border-block-end: 1px solid var(--line);
   font-variant-numeric: tabular-nums;
 }
-.stream-metric strong { color: var(--text); font-size: clamp(1rem, 0.92rem + 0.45vw, 1.4rem); }
-.terminal-stream-bykit .stream-metric strong { color: var(--amber); }
-.stream-metric span { flex-basis: 100%; }
+.token-pair { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0.25rem 1.25rem; }
+.token-pair b { color: var(--text); font-size: clamp(1rem, 1.5vw, 1.35rem); }
+.token-pair span b { color: var(--green); }
+
+@media (width < 40rem) {
+  .hero { padding-block: 1.5rem; gap: 1.5rem; }
+  .hero-intro { gap: 0.9rem; }
+}
 
 .workflows, .evidence, .bycoda-section, .faq, .install {
   border-block-start: 1px solid var(--line);
@@ -469,6 +484,8 @@ img { display: block; max-inline-size: 100%; }
 .workflow h3 { font-size: 1.08rem; font-weight: 650; letter-spacing: -0.025em; }
 .workflow p { color: var(--muted); font-size: 0.9rem; }
 .workflow > code {
+  max-width: 100%;
+  white-space: normal;
   justify-self: start;
   padding: 0.28rem 0.62rem;
   border-radius: 999px;
@@ -962,41 +979,6 @@ a.button.star-border:hover .star-border-inner {
   0% { transform: scaleY(0.32); opacity: 0.72; }
   50% { transform: scaleY(1); opacity: 1; }
   100% { transform: scaleY(0.45); opacity: 0.85; }
-}
-
-/* K.I.T.T. Mode indicator pills: NORMAL / AUTO CRUISE / PURSUIT */
-.kitt-modes {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.35rem;
-  font-family: var(--mono);
-  font-size: 0.64rem;
-  font-weight: 700;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
-}
-.kitt-mode {
-  padding: 0.22rem 0.5rem;
-  border-radius: 0.32rem;
-  border: 1px solid var(--line);
-  background: rgba(255, 255, 255, 0.03);
-  color: var(--faint);
-}
-.kitt-mode-normal {
-  border-color: oklch(82% 0.13 80 / 0.35);
-  color: var(--amber);
-  background: oklch(82% 0.13 80 / 0.08);
-}
-.kitt-mode-auto {
-  border-color: oklch(80% 0.15 150 / 0.35);
-  color: var(--green);
-  background: oklch(80% 0.15 150 / 0.08);
-}
-.kitt-mode-pursuit {
-  border-color: rgba(255, 30, 45, 0.65);
-  color: #fff;
-  background: linear-gradient(180deg, rgba(255, 30, 45, 0.34), rgba(180, 12, 24, 0.28));
-  box-shadow: 0 0 14px rgba(255, 30, 45, 0.35), inset 0 1px 0 rgba(255, 160, 165, 0.3);
 }
 
 /* Segmented K.I.T.T. LED bar inside terminal header */

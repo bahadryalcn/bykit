@@ -3,18 +3,18 @@
   <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
-    <meta name="description" content="Bykit is a local Rust CLI for coding agents, bundled by default in Bycoda and standalone for Claude Code, Codex and Cursor. Search code, look up symbols, patch files, diagnose test logs and verify web UIs with fewer tokens.">
+    <meta name="description" content="Bykit is a local CLI for coding agents. Summarize failed tests, read one function at a time and check the fix in a browser. Full logs stay on disk.">
     <meta name="robots" content="index, follow">
     <meta name="theme-color" content="#000000">
     <meta property="og:site_name" content="Bykit">
-    <meta property="og:title" content="Bykit | Local CLI for coding agents, bundled in Bycoda">
-    <meta property="og:description" content="One local Rust CLI for code search, symbol reads, exact patches, test &amp; log diagnostics, SQLite/CSV/JSONL queries and headless browser checks. Bundled by default in Bycoda.">
+    <meta property="og:title" content="Bykit | Local CLI for coding agents">
+    <meta property="og:description" content="Bykit is a local CLI for coding agents. Summarize failed tests, read one function at a time and check the fix in a browser. Full logs stay on disk.">
     <meta property="og:type" content="website">
     <meta property="og:url" content="https://bykit.bycoda.codes/">
     <meta property="og:image" content="https://bykit.bycoda.codes/assets/bykit-workflows.webp">
     <meta name="twitter:card" content="summary_large_image">
     <meta name="twitter:title" content="Bykit | Local CLI for coding agents">
-    <meta name="twitter:description" content="Code search, symbol lookup, exact patches, saved log diagnostics and browser evidence in one Rust binary. Bundled by default in Bycoda.">
+    <meta name="twitter:description" content="Bykit is a local CLI for coding agents. Summarize failed tests, read one function at a time and check the fix in a browser. Full logs stay on disk.">
     <meta name="twitter:image" content="https://bykit.bycoda.codes/assets/bykit-workflows.webp">
     <link rel="canonical" href="https://bykit.bycoda.codes/">
     <link rel="alternate" type="text/plain" title="LLMs summary" href="https://bykit.bycoda.codes/llms.txt">
@@ -24,7 +24,7 @@
     <link rel="stylesheet" href="styles.css">
     <script src="bench-charts.js" defer></script>
     <script src="site.js" defer></script>
-    <title>Bykit | Local CLI for coding agents, bundled in Bycoda</title>
+    <title>Bykit | Local CLI for coding agents</title>
     <script type="application/ld+json">
       {
         "@context": "https://schema.org",
@@ -39,7 +39,7 @@
             "url": "https://bykit.bycoda.codes/",
             "downloadUrl": "https://github.com/bahadryalcn/bykit/releases/latest",
             "codeRepository": "https://github.com/bahadryalcn/bykit",
-            "description": "A local, single-binary Rust CLI for coding agents: code search, project symbol lookup, exact file patches, test and saved-log diagnostics, JSON/YAML/TOML and SQLite/CSV/JSONL inspection, and headless browser verification. Bundled by default in Bycoda.",
+            "description": "Bykit is a local CLI for coding agents. Summarize failed tests, read one function at a time and check the fix in a browser. Full logs stay on disk.",
             "offers": {
               "@type": "Offer",
               "price": "0",
@@ -59,39 +59,39 @@
                 "name": "What is Bykit?",
                 "acceptedAnswer": {
                   "@type": "Answer",
-                  "text": "Bykit is an MIT-licensed Rust CLI for coding agents, shipped as one binary. It replaces the throwaway Python, Node.js and shell scripts agents write with commands for code search, symbol lookup, exact multi-file edits, test and saved-log diagnostics, structured data queries and browser checks, each returning a short answer."
+                  "text": "Bykit is a local CLI for coding agents. It can extract test failures, read individual functions, apply exact patches and check a running app."
                 }
               },
               {
                 "@type": "Question",
-                "name": "How is Bykit used in Bycoda?",
+                "name": "Where does the full output go?",
                 "acceptedAnswer": {
                   "@type": "Answer",
-                  "text": "Bycoda (bycoda.codes) installs Bykit for every agent it runs, so there is nothing to set up. The same binary also works on its own with Claude Code, OpenAI Codex, Cursor, OpenCode or any terminal agent."
+                  "text": "Bykit saves the full test log on your machine. Use the printed log path to search for an error or read the surrounding lines."
                 }
               },
               {
                 "@type": "Question",
-                "name": "How does Bykit compare to RTK, tokf, agent-browser, Playwright CLI and ast-grep?",
+                "name": "How does Bykit compare to other tools?",
                 "acceptedAnswer": {
                   "@type": "Answer",
-                  "text": "RTK and tokf filter command output, agent-browser and Playwright CLI drive browsers, and ast-grep runs structural queries. Bykit covers search, symbol lookup, exact patches, test and log diagnostics, config and SQLite/CSV/JSONL inspection and browser checks in one Rust binary. The 1,078 benchmark rows from Windows, macOS and Linux are at bykit.bycoda.codes/benchmarks.html."
+                  "text": "RTK and tokf filter output. Playwright CLI and agent-browser control browsers. Bykit combines both tasks with code search and editing. See 1,078 benchmark rows in the explorer."
                 }
               },
               {
                 "@type": "Question",
-                "name": "Does Bykit require a background daemon, Node.js or telemetry?",
+                "name": "Does it need a background service?",
                 "acceptedAnswer": {
                   "@type": "Answer",
-                  "text": "No. Bykit runs no background service, sends no telemetry and downloads no browser. Browser commands use the Chrome, Edge or Chromium already installed, and usage statistics stay on your machine."
+                  "text": "No. Commands run on demand. Named browser sessions and detached jobs can stay open. Set BYKIT_STATS=off to disable local usage stats."
                 }
               },
               {
                 "@type": "Question",
-                "name": "How are Bykit's speed and token benchmarks measured?",
+                "name": "How are tokens counted?",
                 "acceptedAnswer": {
                   "@type": "Answer",
-                  "text": "Each workload runs many interleaved samples on Windows 11 x64, macOS (Apple M5 Pro) and Linux (Ubuntu and Debian on WSL2). Tokens cover the command and its output, counted with tiktoken o200k_base, and CPU time and peak memory are reported where available. Only complete, checked answers count as wins; partial and skipped rows stay in the published JSON."
+                  "text": "Counts include the command and its output, measured with tiktoken o200k_base. We report log summaries separately from tasks that return equivalent information."
                 }
               }
             ]
@@ -128,99 +128,74 @@
         <div class="hero-intro">
           <div class="kitt-hud">
             <span class="kitt-voicebox" aria-hidden="true"><i></i><i></i><i></i></span>
-            <a class="eyebrow shiny-pill" href="#bycoda"><span class="eyebrow-dot" aria-hidden="true"></span><strong>Bykit 0.4.21</strong> <span class="shiny-text">Bundled by default in Bycoda</span></a>
-            <div class="kitt-modes" aria-label="Operating modes">
-              <span class="kitt-mode kitt-mode-normal">Normal</span>
-              <span class="kitt-mode kitt-mode-auto">Auto</span>
-              <span class="kitt-mode kitt-mode-pursuit">Pursuit</span>
-            </div>
+            <a class="eyebrow shiny-pill" href="#bycoda"><span class="eyebrow-dot" aria-hidden="true"></span><strong>Bykit 0.4.21</strong> <span class="shiny-text">Included in Bycoda</span></a>
           </div>
-          <h1 id="hero-title" data-blur-text>From failing test<br><span>to verified fix.</span></h1>
-          <p data-reveal>Give your coding agent the error, the relevant code and the browser evidence in one local CLI, with full logs saved on disk.</p>
+          <h1 id="hero-title" data-blur-text>Show your agent<br><span>what failed.</span></h1>
+          <p data-reveal>Bykit saves tokens by giving your coding agent the errors from a long test log. The same local CLI can read a single function and check the fix in a browser.</p>
           <div class="actions" data-reveal>
             <a class="button button-primary star-border" href="#install" data-spark><span class="star-border-inner">Get Bykit</span></a>
             <a class="button" href="benchmarks.html" data-spark>Compare tools <span aria-hidden="true">↗</span></a>
           </div>
-          <small data-reveal>MIT licensed · Single Rust binary · Windows, macOS &amp; Linux</small>
+          <small data-reveal>Windows, macOS &amp; Linux · MIT license</small>
         </div>
 
         <div class="terminal spotlight-card" data-demo data-spotlight aria-label="Bykit command examples">
           <div class="terminal-bar">
-            <span class="terminal-name"><img class="terminal-icon" src="assets/bykit-icon.webp?v=2" width="16" height="16" alt="" aria-hidden="true"><span class="kitt-leds" aria-hidden="true"><span></span><span></span><span></span><span></span><span></span></span> See what the agent gets</span>
-            <span class="terminal-path" data-decrypt>Bykit 0.4.21</span>
+            <span class="terminal-name"><img class="terminal-icon" src="assets/bykit-icon.webp?v=2" width="16" height="16" alt="" aria-hidden="true"><span class="kitt-leds" aria-hidden="true"><span></span><span></span><span></span><span></span><span></span></span> What your agent sees</span>
+            <span class="terminal-path" data-decrypt>Local CLI</span>
           </div>
           <div class="tabs" role="tablist" aria-label="Command examples" hidden>
-            <button id="tab-test" type="button" role="tab" aria-controls="example-test" aria-selected="true">Diagnose a test</button>
-            <button id="tab-read" type="button" role="tab" aria-controls="example-read" aria-selected="false">Read code</button>
-            <button id="tab-browser" type="button" role="tab" aria-controls="example-browser" aria-selected="false">Check the UI</button>
+            <button id="tab-test" type="button" role="tab" aria-controls="example-test" aria-selected="true">Test log</button>
+            <button id="tab-read" type="button" role="tab" aria-controls="example-read" aria-selected="false">Source code</button>
+            <button id="tab-browser" type="button" role="tab" aria-controls="example-browser" aria-selected="false">Browser</button>
           </div>
           <div class="terminal-example" id="example-test" data-example>
-            <div class="terminal-streams" role="group" aria-label="Same test fixture through two commands">
-              <section class="terminal-stream">
-                <h2>Direct output</h2>
-                <div class="terminal-command"><span aria-hidden="true">$</span> <code>python fake_test.py</code></div>
-                <p class="stream-metric"><strong><!--bench:log.other.tokens-->108,044<!--/bench--></strong> tokens <span><!--bench:log.other.time-->32.3 ms<!--/bench--></span></p>
-                <pre aria-label="Shortened raw log"><code><span class="terminal-dim">ok   case_1248
+            <img class="log-diagram" src="assets/test-log.svg" width="720" height="252" alt="Bykit extracts the assertion, type error and timeout from a synthetic test run.">
+            <p class="token-pair">Full log <b><!--bench:log.other.tokens-->108,044<!--/bench--></b> <span>Summary <b><!--bench:log.bykit.tokens-->162<!--/bench--></b> tokens</span></p>
+            <p><strong class="log-saving"><!--bench:log.reduction-->99.85%<!--/bench--> fewer tokens</strong> in this synthetic Windows example.</p>
+            <details class="output-detail">
+              <summary>See commands and sample output</summary>
+              <div class="terminal-streams" role="group" aria-label="Same test fixture through two commands">
+                <section class="terminal-stream">
+                  <h2>Direct output</h2>
+                  <div class="terminal-command"><span aria-hidden="true">$</span> <code>python fake_test.py</code></div>
+                  <p class="stream-metric"><span><!--bench:log.other.time-->32.3 ms<!--/bench--></span></p>
+                  <pre aria-label="Shortened raw log"><code><span class="terminal-dim">ok   case_1248
 ok   case_1249</span>
 <span class="failure">FAIL</span> case_1250
 AssertionError: expected…
 <span class="terminal-dim">ok   case_1251
 ok   case_1252
 …</span></code></pre>
-              </section>
-              <section class="terminal-stream terminal-stream-bykit">
-                <h2>Bykit summary</h2>
-                <div class="terminal-command"><span aria-hidden="true">$</span> <code>bykit run -- python fake_test.py</code></div>
-                <p class="stream-metric"><strong><!--bench:log.bykit.tokens-->162<!--/bench--></strong> tokens <span><!--bench:log.bykit.time-->44.6 ms<!--/bench--></span></p>
-                <pre aria-label="Shortened Bykit summary"><code><span class="failure">FAIL</span> case_1250
+                </section>
+                <section class="terminal-stream terminal-stream-bykit">
+                  <h2>Bykit summary</h2>
+                  <div class="terminal-command"><span aria-hidden="true">$</span> <code>bykit run -- python fake_test.py</code></div>
+                  <p class="stream-metric"><span><!--bench:log.bykit.time-->44.6 ms<!--/bench--></span></p>
+                  <pre aria-label="Shortened Bykit summary"><code><span class="failure">FAIL</span> case_1250
 AssertionError: expected…
 <span class="failure">FAIL</span> case_2500
 TypeError: … 'id'
 <span class="failure">FAIL</span> case_3750
 Error: Test timed out…
 <span class="terminal-dim">log: [saved path] · exit: 1</span></code></pre>
-              </section>
-            </div>
-            <p><strong class="log-saving"><!--bench:log.reduction-->99.85%<!--/bench--> fewer tokens</strong> for this 5,000-test log. The summary keeps all three failures and the totals. The full log stays on disk.</p>
+                </section>
+              </div>
+            </details>
           </div>
           <div class="terminal-example" id="example-read" data-example>
             <div class="terminal-command"><span aria-hidden="true">$</span> <code>bykit read src/features/alpha/AlphaPanel.tsx --outline</code></div>
             <pre aria-label="Outline output"><code><span class="terminal-dim">4:</span> export function AlphaPanel() {</code></pre>
             <div class="terminal-command"><span aria-hidden="true">$</span> <code>bykit read src/features/alpha/AlphaPanel.tsx --symbol AlphaPanel</code></div>
-            <p>Read just the declaration and its body. Open the complete file or a line range when you need its surroundings.</p>
+            <p>Start with the file outline. Ask for AlphaPanel by name to read its body.</p>
           </div>
           <div class="terminal-example" id="example-browser" data-example>
             <div class="terminal-command"><span aria-hidden="true">$</span> <code>bykit wait 3000</code></div>
             <div class="terminal-command"><span aria-hidden="true">$</span> <code>bykit page --session qa http://localhost:3000 --a11y --console</code></div>
             <div class="terminal-command"><span aria-hidden="true">$</span> <code>bykit shot http://localhost:3000 --out ui.png --size 1280x900,390x844 --theme light,dark</code></div>
-            <p>Wait for the app, inspect accessibility and console output, and save four screenshots for review.</p>
+            <p>Check the console and accessibility tree. Save desktop and mobile screenshots in both themes.</p>
           </div>
-          <div class="terminal-footer"><span>Windows · Synthetic test log</span><a href="benchmarks.html#logs">See the measurement <span aria-hidden="true">↗</span></a></div>
-        </div>
-      </section>
-
-      <section class="content-width" aria-label="Key benchmark highlights">
-        <div class="kpi-strip">
-          <div class="kpi-card spotlight-card" data-spotlight data-reveal>
-            <div data-metric="Change summary"></div>
-            <span class="kpi-value accent-green" data-countup><!--bench:diff.fewer-tokens-->16%<!--/bench--></span>
-            <span class="kpi-label">Fewer tokens than Git --numstat for identical paths and line counts across 60 files on Windows</span>
-          </div>
-          <div class="kpi-card spotlight-card" data-spotlight data-reveal>
-            <div data-metric="CPU savings"></div>
-            <span class="kpi-value accent-green" data-countup><!--bench:scripts.less-cpu-->64%<!--/bench--></span>
-            <span class="kpi-label">Less CPU time than Python scripts on the median of <!--bench:scripts.pairs-->14<!--/bench--> matched Windows pairs, with <!--bench:scripts.less-memory-->60%<!--/bench--> less memory</span>
-          </div>
-          <div class="kpi-card spotlight-card" data-spotlight data-reveal>
-            <div data-metric="SQLite"></div>
-            <span class="kpi-value accent-amber" data-countup><!--bench:sqlite.less-time-->45%<!--/bench--></span>
-            <span class="kpi-label">Less time to list tables and row counts than two SQLite CLI calls on Windows</span>
-          </div>
-          <div class="kpi-card spotlight-card" data-spotlight data-reveal>
-            <div data-metric="Matched outputs"></div>
-            <span class="kpi-value accent-green"><!--bench:matched.median-->15.5%<!--/bench--></span>
-            <span class="kpi-label">Median token savings across <!--bench:matched.count-->193<!--/bench--> verified pairs on all platforms. Log summaries are excluded.</span>
-          </div>
+          <div class="terminal-footer"><span>Synthetic test log</span><a href="benchmarks.html#logs">See the measurement <span aria-hidden="true">↗</span></a></div>
         </div>
       </section>
 
@@ -265,170 +240,75 @@ Error: Test timed out…
 
       <section class="workflows content-width" id="workflows" aria-labelledby="workflows-title">
         <div class="section-heading" data-reveal>
-          <h2 id="workflows-title">From search to review.</h2>
-          <p>Use a command on its own, or let your agent combine them in one task.</p>
+          <h2 id="workflows-title">What can your agent do?</h2>
+
         </div>
         <div class="workflow-list">
           <article class="workflow spotlight-card" data-spotlight data-reveal>
             <div class="workflow-head">
               <span class="workflow-icon" aria-hidden="true"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg></span>
-              <h3>Find where to work</h3>
-              <p>Map an unfamiliar repo in one call, trace imports (including tsconfig aliases), search with ignore rules, or read symbols, references and multi-file line ranges across 15+ languages.</p>
+              <h3>Find a function’s callers</h3>
+              <p>See where registerRoutes is used, grouped by file.</p>
             </div>
-            <code>map · deps · find · read · symbol · refs</code>
+            <code>bykit refs registerRoutes src</code>
           </article>
           <article class="workflow spotlight-card" data-spotlight data-reveal>
             <div class="workflow-head">
               <span class="workflow-icon" aria-hidden="true"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg></span>
-              <h3>Change code precisely</h3>
-              <p>Apply exact patches across files, preview bulk replacements, review file-scoped diffs and check compact Git history or blame.</p>
+              <h3>Review one changed file</h3>
+              <p>Skip the rest of the diff and inspect the patch for routes.ts.</p>
             </div>
-            <code>edit · replace · diff · history</code>
+            <code>bykit diff --file src/routes.ts</code>
           </article>
           <article class="workflow spotlight-card" data-spotlight data-reveal>
             <div class="workflow-head">
               <span class="workflow-icon workflow-icon-amber" aria-hidden="true"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg></span>
-              <h3>See what failed</h3>
-              <p>Summarize tests and builds, filter with <code>--grep</code>/<code>--head</code>/<code>--tail</code>, run tracked background jobs with <code>--detach</code>, scan saved logs, and run changed-file project checks.</p>
+              <h3>Find the failed tests</h3>
+              <p>Get the errors and exit code. Open the saved log for more context.</p>
             </div>
-            <code>run · check · log</code>
+            <code>bykit run -- npm test</code>
           </article>
           <article class="workflow spotlight-card" data-spotlight data-reveal>
             <div class="workflow-head">
               <span class="workflow-icon workflow-icon-green" aria-hidden="true"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><ellipse cx="12" cy="5" rx="8" ry="3"/><path d="M4 5v6c0 1.66 3.58 3 8 3s8-1.34 8-3V5"/><path d="M4 11v6c0 1.66 3.58 3 8 3s8-1.34 8-3v-6"/></svg></span>
-              <h3>Inspect data &amp; secrets safely</h3>
-              <p>Read and edit JSON, YAML or TOML keys, query SQLite/CSV/JSONL read-only, and audit <code>.env</code> files without printing values.</p>
+              <h3>Spot missing settings</h3>
+              <p>Compare environment keys without printing their values.</p>
             </div>
-            <code>json · sql · env</code>
+            <code>bykit env .env --compare .env.example</code>
           </article>
           <article class="workflow spotlight-card" data-spotlight data-reveal>
             <div class="workflow-head">
               <span class="workflow-icon" aria-hidden="true"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="14" rx="2"/><path d="M3 9h18"/><path d="M8 20h8"/></svg></span>
-              <h3>Verify the running app &amp; API</h3>
-              <p>Wait for the dev server, probe local loopback HTTP APIs with automatic redaction, and capture browser evidence or theme PNGs in one call.</p>
+              <h3>Check a running app</h3>
+              <p>Inspect browser console errors on your local dev server.</p>
             </div>
-            <code>wait · http · page --evidence · shot</code>
+            <code>bykit page http://localhost:3000 --console</code>
           </article>
           <article class="workflow spotlight-card" data-spotlight data-reveal>
             <div class="workflow-head">
               <span class="workflow-icon workflow-icon-green" aria-hidden="true"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polygon points="12 2 2 7 12 12 22 7 12 2"/><polyline points="2 17 12 22 22 17"/><polyline points="2 12 12 17 22 12"/></svg></span>
-              <h3>Batch, MCP &amp; agent governance</h3>
-              <p>Run multi-query reads in one process, serve stdio MCP, install hooks for 6 coding agents, and inspect policy or host capabilities with <code>doctor</code>.</p>
+              <h3>Connect your agent</h3>
+              <p>Preview the MCP, hook and instruction files Bykit would change in this repo.</p>
             </div>
-            <code>batch · mcp · hook · doctor · capabilities</code>
+            <code>bykit setup --dry-run</code>
           </article>
         </div>
       </section>
 
-      <section class="evidence content-width" id="benchmarks" aria-labelledby="evidence-title">
-        <div class="section-heading">
-          <h2 id="evidence-title">Measured on the same task.</h2>
-          <p>Windows 11 x64 · Local preview. Each comparison pairs the default Bykit command with one verified alternative. Differences under 4% count as similar.</p>
-        </div>
-        <ul class="preview-totals" aria-label="How often the Bykit value was lower, similar or higher">
-          <!--bench:preview-overview-->
-          <li><strong>Tokens</strong><span><b>42 lower</b> · 10 similar · 8 higher</span></li>
-          <li><strong>Time</strong><span><b>26 lower</b> · 11 similar · 23 higher</span></li>
-          <li><strong>CPU time</strong><span><b>29 lower</b> · 4 similar · 27 higher</span></li>
-          <li><strong>Peak memory</strong><span><b>30 lower</b> · 9 similar · 21 higher</span></li>
-          <!--/bench-->
-        </ul>
-        <p class="comparison-note"><a href="benchmarks.html?run=preview#matrix">Explore the Windows preview</a> · Examples below also show optional modes. Tokens include command and output. Times are medians of 21 runs, or 7 for writes.</p>
-        <div class="table-scroll" tabindex="0" role="region" aria-label="Bykit compared with other tools">
-          <table role="table">
-            <caption class="sr-only">Complete results comparing Bykit with rival agent tools and standard CLIs</caption>
-            <thead>
-              <tr role="row"><th scope="col">Task</th><th scope="col">Compared tool</th><th scope="col">Bykit</th><th scope="col">Bykit difference</th></tr>
-            </thead>
-            <tbody>
-              <!--bench:site-examples-->
-              <tr role="row"><th scope="row" role="rowheader">Find 1,600 matches in 800 files</th><td role="cell">ripgrep <small>41,738 tokens, 47.5 ms, 327 ms CPU, 4.1 MB</small></td><td role="cell"><span class="mobile-label" aria-hidden="true">Bykit</span>28,357 tokens <small>47.4 ms, 396 ms CPU, 8.4 MB</small></td><td role="cell"><span class="gain-pill ">-32% tokens</span> <span class="gain-pill gain-pill-neutral">Similar time</span></td></tr>
-              <tr role="row"><th scope="row" role="rowheader">Read the scripts in package.json</th><td role="cell">Node.js <small>78 tokens, 43.7 ms, 38 ms CPU, 19.1 MB</small></td><td role="cell"><span class="mobile-label" aria-hidden="true">Bykit</span>65 tokens <small>9.0 ms, 10 ms CPU, 1.1 MB</small></td><td role="cell"><span class="gain-pill ">-17% tokens</span> <span class="gain-pill ">-79% time</span></td></tr>
-              <tr role="row"><th scope="row" role="rowheader">Read a method with line numbers</th><td role="cell">Python <small>485 tokens, 36.6 ms, 37 ms CPU, 7.6 MB</small></td><td role="cell"><span class="mobile-label" aria-hidden="true">Bykit</span>526 tokens <small>19.1 ms, 16 ms CPU, 5.1 MB</small></td><td role="cell"><span class="gain-pill gain-pill-neutral">+8% tokens</span> <span class="gain-pill ">-48% time</span></td></tr>
-              <tr role="row"><th scope="row" role="rowheader">Read a method with --no-line-numbers</th><td role="cell">Python <small>485 tokens, 36.6 ms, 37 ms CPU, 7.6 MB</small></td><td role="cell"><span class="mobile-label" aria-hidden="true">Bykit</span>441 tokens <small>19.2 ms, 16 ms CPU, 5.1 MB</small></td><td role="cell"><span class="gain-pill ">-9% tokens</span> <span class="gain-pill ">-47% time</span></td></tr>
-              <tr role="row"><th scope="row" role="rowheader">Count rows in each SQLite table</th><td role="cell">SQLite CLI <small>46 tokens, 47.3 ms, 33 ms CPU, 3.7 MB</small></td><td role="cell"><span class="mobile-label" aria-hidden="true">Bykit</span>23 tokens <small>25.9 ms, 25 ms CPU, 3.3 MB</small></td><td role="cell"><span class="gain-pill ">-50% tokens</span> <span class="gain-pill ">-45% time</span></td></tr>
-              <tr role="row"><th scope="row" role="rowheader">Count added and removed lines in 60 files</th><td role="cell">Git <small>824 tokens, 62.6 ms, 95 ms CPU, 12.4 MB</small></td><td role="cell"><span class="mobile-label" aria-hidden="true">Bykit</span>696 tokens <small>84.0 ms, 174 ms CPU, 13.1 MB</small></td><td role="cell"><span class="gain-pill ">-16% tokens</span> <span class="gain-pill gain-pill-neutral">+34% time</span></td></tr>
-              <tr role="row"><th scope="row" role="rowheader">Read one unified patch</th><td role="cell">Git <small>234 tokens, 30.0 ms, 25 ms CPU, 5.7 MB</small></td><td role="cell"><span class="mobile-label" aria-hidden="true">Bykit</span>242 tokens <small>42.2 ms, 65 ms CPU, 5.7 MB</small></td><td role="cell"><span class="gain-pill gain-pill-neutral">Similar tokens</span> <span class="gain-pill gain-pill-neutral">+41% time</span></td></tr>
-              <tr role="row"><th scope="row" role="rowheader">Replace text in 800 files with a report</th><td role="cell">Python in place <small>66 tokens, 569 ms, 623 ms CPU, 7.7 MB</small></td><td role="cell"><span class="mobile-label" aria-hidden="true">Bykit</span>239 tokens <small>775 ms, 1.6 s CPU, 9.8 MB</small></td><td role="cell"><span class="gain-pill gain-pill-neutral">+262% tokens</span> <span class="gain-pill gain-pill-neutral">+36% time</span></td></tr>
-              <tr role="row"><th scope="row" role="rowheader">Replace text in 800 files with a report</th><td role="cell">Python temp + fsync <small>93 tokens, 2.46 s, 1.4 s CPU, 8.0 MB</small></td><td role="cell"><span class="mobile-label" aria-hidden="true">Bykit</span>239 tokens <small>775 ms, 1.6 s CPU, 9.8 MB</small></td><td role="cell"><span class="gain-pill gain-pill-neutral">+157% tokens</span> <span class="gain-pill ">-69% time</span></td></tr>
-              <tr role="row"><th scope="row" role="rowheader">Replace text in 800 files with --quiet</th><td role="cell">Python in place <small>66 tokens, 569 ms, 623 ms CPU, 7.7 MB</small></td><td role="cell"><span class="mobile-label" aria-hidden="true">Bykit</span>23 tokens <small>826 ms, 1.9 s CPU, 10.4 MB</small></td><td role="cell"><span class="gain-pill ">-65% tokens</span> <span class="gain-pill gain-pill-neutral">+45% time</span></td></tr>
-              <!--/bench-->
-            </tbody>
-          </table>
-        </div>
-        <p class="comparison-note">The explorer includes <!--bench:rows-->1,078<!--/bench--> rows across Windows, macOS and Linux, including partial and skipped results. Windows startup took about <!--bench:startup-->11<!--/bench--> ms in the 0.4.3 archive.</p>
-        <p class="comparison-note">Each replacement scans 4,000 files. Bykit checks for concurrent edits, flushes writes and keeps rollback copies. <code>--quiet</code> keeps just the totals. Python writes in place or flushes a temporary file before each replacement. Both scripts skip reporting and batch rollback.</p>
-        <p class="comparison-note">For your own measurements, run <code>bykit stats --ui</code>. It compares logged bytes with printed bytes. The paging estimate uses characters omitted from context.</p>
-        <div class="actions">
-          <a class="button button-primary" href="benchmarks.html">Open the benchmark explorer <span aria-hidden="true">↗</span></a>
-          <a class="button" href="benchmarks.html#agent-adoption">Live agent A/B (0.4.19) <span aria-hidden="true">↗</span></a>
-          <a class="text-link" href="https://github.com/bahadryalcn/bykit/blob/main/docs/benchmarks.md">Benchmark method</a>
-        </div>
-      </section>
-
-      <section class="bycoda-section content-width" id="bycoda" aria-labelledby="bycoda-title">
-        <div class="bycoda-banner spotlight-card" data-spotlight data-reveal>
-          <div class="section-heading">
-            <h2 id="bycoda-title">Built in Bycoda.<br>Works anywhere.</h2>
-            <p>Bykit grew out of real coding-agent transcripts in <a href="https://bycoda.codes/en/">Bycoda</a>, and Bycoda installs it for every agent it runs. Outside Bycoda you use the same binary.</p>
-            <div class="actions">
-              <a class="button button-primary" href="https://bycoda.codes/en/" data-spark>Explore Bycoda <span aria-hidden="true">↗</span></a>
-              <a class="button" href="#install">Use standalone</a>
-            </div>
-          </div>
-          <div class="pill-grid">
-            <article class="info-card spotlight-card" data-spotlight>
-              <h3>Inside Bycoda</h3>
-              <p>The Bycoda app ships Bykit with a pinned SHA-256 checksum and updates it with new releases. Python and Node are not needed.</p>
-            </article>
-            <article class="info-card spotlight-card" data-spotlight>
-              <h3>With other agents</h3>
-              <p>Use it from Claude Code, OpenAI Codex, Cursor, OpenCode or your own shell. <code>bykit init --skill</code> adds the Agent Skill to a project.</p>
-            </article>
-            <article class="info-card spotlight-card" data-spotlight>
-              <h3>Local only</h3>
-              <p>No background service, cloud proxy, telemetry or browser download. Browser commands attach to the Chrome, Edge or Chromium you already have.</p>
-            </article>
-          </div>
-        </div>
-      </section>
-
-      <section class="faq content-width" id="faq" aria-labelledby="faq-title">
-        <div class="section-heading">
-          <h2 id="faq-title">Questions.</h2>
-          <p>How Bykit works, how it relates to Bycoda and how it differs from single-purpose tools.</p>
-        </div>
-        <dl class="faq-list">
-          <div class="faq-item">
-            <dt>What is Bykit?</dt>
-            <dd>Bykit is an MIT-licensed Rust CLI for coding agents, shipped as one binary. It replaces the throwaway Python, Node.js and shell scripts agents write with commands for code search, project symbol lookup, exact file patches, test and saved-log diagnostics, JSON/YAML/TOML and SQLite/CSV/JSONL queries, and headless browser checks. Edits check the text they replace before they write.</dd>
-          </div>
-          <div class="faq-item">
-            <dt>How is Bykit used in Bycoda?</dt>
-            <dd><a href="https://bycoda.codes/en/">Bycoda</a> installs Bykit for its agents, so they can run <code>bykit</code> with no setup. Elsewhere, install it with the install script, Homebrew or Cargo, or download the release binary.</dd>
-          </div>
-          <div class="faq-item">
-            <dt>How does Bykit compare to RTK, tokf, agent-browser, Playwright CLI and ast-grep?</dt>
-            <dd>RTK and tokf filter command output, agent-browser and Playwright CLI drive a browser, and ast-grep runs structural queries. Bykit covers the path from a failing test to a checked fix in one binary, keeps full logs on disk and preserves file encodings. The <a href="benchmarks.html">benchmark explorer</a> has every measured row.</dd>
-          </div>
-          <div class="faq-item">
-            <dt>Does Bykit require a background daemon, Node.js or telemetry?</dt>
-            <dd>No. Bykit runs no background service and sends no telemetry. Usage stats stay on your machine; <code>BYKIT_STATS=off</code> turns them off.</dd>
-          </div>
-          <div class="faq-item">
-            <dt>How are the speed and token benchmarks measured?</dt>
-            <dd>Each workload runs many interleaved samples on Windows 11 x64, macOS (Apple M5 Pro) and Linux (Ubuntu and Debian on WSL2). Tokens cover the command and its output, counted with <code>tiktoken</code> <code>o200k_base</code>; CPU time and peak memory are reported where available. Partial, failed and skipped results stay in <a href="assets/benchmark-data.json">benchmark-data.json</a>.</dd>
-          </div>
-        </dl>
-      </section>
-
       <section class="install content-width" id="install" aria-labelledby="install-title">
         <div class="section-heading">
-          <h2 id="install-title">Use it in your repo.</h2>
-          <p>Install the prebuilt binary with one command, with Homebrew or with Cargo. The install scripts verify release checksums and run <code>bykit setup --global</code> for detected agents (MCP, hooks, and a marked 3-line instruction block; set <code>BYKIT_NO_SETUP=1</code> to skip). For project-only setup, run <code>bykit setup</code> inside a repo.</p>
+          <h2 id="install-title">Install Bykit</h2>
+          <p>The shell and PowerShell scripts verify checksums and set up detected agents globally. For project-only setup, set <code>BYKIT_NO_SETUP=1</code> before installing, then run <code>bykit setup</code> in your repo.</p>
           <a class="button button-primary" href="https://github.com/bahadryalcn/bykit/releases/latest">Download a release <span aria-hidden="true">↓</span></a>
         </div>
         <div class="install-commands">
+          <div class="install-step">
+            <h3>npm (Node.js 18+)</h3>
+            <div class="command-box">
+              <code id="npm-command">npm install -g bykit</code>
+              <button class="button button-small button-copy" type="button" data-copy="npm-command" aria-label="Copy npm (Node.js 18+) install command" hidden>Copy</button>
+            </div>
+          </div>
           <div class="install-step">
             <h3>macOS and Linux</h3>
             <div class="command-box">
@@ -467,6 +347,137 @@ Error: Test timed out…
           <p class="sr-only" role="status" id="copy-status"></p>
         </div>
       </section>
+
+      <section class="bycoda-section content-width" id="bycoda" aria-labelledby="bycoda-title">
+        <div class="bycoda-banner spotlight-card" data-spotlight data-reveal>
+          <div class="section-heading">
+            <h2 id="bycoda-title">Already using Bycoda?</h2>
+            <p>Bykit comes preinstalled in <a href="https://bycoda.codes/en/">Bycoda</a>. Your agent can run it now.</p>
+            <div class="actions">
+              <a class="button button-primary" href="https://bycoda.codes/en/" data-spark>Explore Bycoda <span aria-hidden="true">↗</span></a>
+              <a class="button" href="#install">Use standalone</a>
+            </div>
+          </div>
+          <div class="pill-grid">
+            <article class="info-card spotlight-card" data-spotlight>
+              <h3>Inside Bycoda</h3>
+              <p>Bycoda checks the binary’s SHA-256 checksum and handles updates.</p>
+            </article>
+            <article class="info-card spotlight-card" data-spotlight>
+              <h3>With other agents</h3>
+              <p>For Claude Code, Codex, Cursor and other agents, install Bykit and run <code>bykit setup</code> in your repo.</p>
+            </article>
+            <article class="info-card spotlight-card" data-spotlight>
+              <h3>Local only</h3>
+              <p>Bykit sends no telemetry. Browser checks use your installed Chrome, Edge or Chromium.</p>
+            </article>
+          </div>
+        </div>
+      </section>
+
+      <section class="faq content-width" id="faq" aria-labelledby="faq-title">
+        <div class="section-heading">
+          <h2 id="faq-title">Common questions</h2>
+
+        </div>
+        <dl class="faq-list">
+          <div class="faq-item">
+            <dt>What is Bykit?</dt>
+            <dd>Bykit is a local CLI for coding agents. It can extract test failures, read individual functions, apply exact patches and check a running app.</dd>
+          </div>
+          <div class="faq-item">
+            <dt>Where does the full output go?</dt>
+            <dd>Bykit saves the full test log on your machine. Use the printed log path to search for an error or read the surrounding lines.</dd>
+          </div>
+          <div class="faq-item">
+            <dt>How does Bykit compare to other tools?</dt>
+            <dd>RTK and tokf filter output. Playwright CLI and agent-browser control browsers. Bykit combines both tasks with code search and editing. <a href="benchmarks.html">Compare tools</a>.</dd>
+          </div>
+          <div class="faq-item">
+            <dt>Does it need a background service?</dt>
+            <dd>No. Commands run on demand. Named browser sessions and detached jobs can stay open. Set BYKIT_STATS=off to disable local usage stats.</dd>
+          </div>
+          <div class="faq-item">
+            <dt>How are tokens counted?</dt>
+            <dd>Counts include the command and its output, measured with tiktoken o200k_base. We report log summaries separately from tasks that return equivalent information.</dd>
+          </div>
+        </dl>
+      </section>
+
+      <section class="evidence content-width" id="benchmarks" aria-labelledby="evidence-title">
+        <div class="section-heading">
+          <h2 id="evidence-title">How much does it save?</h2>
+          <p>60 tasks on Windows 11. Each compares Bykit with another tool that passed the same check. Differences under 4% count as similar.</p>
+        </div>
+        <ul class="preview-totals" aria-label="How often the Bykit value was lower, similar or higher">
+          <!--bench:preview-overview-->
+          <li><strong>Tokens</strong><span><b>42 lower</b> · 10 similar · 8 higher</span></li>
+          <li><strong>Time</strong><span><b>26 lower</b> · 11 similar · 23 higher</span></li>
+          <li><strong>CPU time</strong><span><b>29 lower</b> · 4 similar · 27 higher</span></li>
+          <li><strong>Peak memory</strong><span><b>30 lower</b> · 9 similar · 21 higher</span></li>
+          <!--/bench-->
+        </ul>
+        <details class="output-detail">
+          <summary>See example commands, trade-offs and timings</summary>
+          <p class="comparison-note"><a href="benchmarks.html?run=preview#matrix">Explore the Windows preview</a> · Examples below also show optional modes. Tokens include command and output. Times are medians of 21 runs, or 7 for writes.</p>
+          <div class="table-scroll" tabindex="0" role="region" aria-label="Bykit compared with other tools">
+            <table role="table">
+              <caption class="sr-only">Complete results comparing Bykit with rival agent tools and standard CLIs</caption>
+              <thead>
+                <tr role="row"><th scope="col">Task</th><th scope="col">Compared tool</th><th scope="col">Bykit</th><th scope="col">Bykit difference</th></tr>
+              </thead>
+              <tbody>
+                <!--bench:site-examples-->
+                <tr role="row"><th scope="row" role="rowheader">Find 1,600 matches in 800 files</th><td role="cell">ripgrep <small>41,738 tokens, 47.5 ms, 327 ms CPU, 4.1 MB</small></td><td role="cell"><span class="mobile-label" aria-hidden="true">Bykit</span>28,357 tokens <small>47.4 ms, 396 ms CPU, 8.4 MB</small></td><td role="cell"><span class="gain-pill ">-32% tokens</span> <span class="gain-pill gain-pill-neutral">Similar time</span></td></tr>
+                <tr role="row"><th scope="row" role="rowheader">Read the scripts in package.json</th><td role="cell">Node.js <small>78 tokens, 43.7 ms, 38 ms CPU, 19.1 MB</small></td><td role="cell"><span class="mobile-label" aria-hidden="true">Bykit</span>65 tokens <small>9.0 ms, 10 ms CPU, 1.1 MB</small></td><td role="cell"><span class="gain-pill ">-17% tokens</span> <span class="gain-pill ">-79% time</span></td></tr>
+                <tr role="row"><th scope="row" role="rowheader">Read a method with line numbers</th><td role="cell">Python <small>485 tokens, 36.6 ms, 37 ms CPU, 7.6 MB</small></td><td role="cell"><span class="mobile-label" aria-hidden="true">Bykit</span>526 tokens <small>19.1 ms, 16 ms CPU, 5.1 MB</small></td><td role="cell"><span class="gain-pill gain-pill-neutral">+8% tokens</span> <span class="gain-pill ">-48% time</span></td></tr>
+                <tr role="row"><th scope="row" role="rowheader">Read a method with --no-line-numbers</th><td role="cell">Python <small>485 tokens, 36.6 ms, 37 ms CPU, 7.6 MB</small></td><td role="cell"><span class="mobile-label" aria-hidden="true">Bykit</span>441 tokens <small>19.2 ms, 16 ms CPU, 5.1 MB</small></td><td role="cell"><span class="gain-pill ">-9% tokens</span> <span class="gain-pill ">-47% time</span></td></tr>
+                <tr role="row"><th scope="row" role="rowheader">Count rows in each SQLite table</th><td role="cell">SQLite CLI <small>46 tokens, 47.3 ms, 33 ms CPU, 3.7 MB</small></td><td role="cell"><span class="mobile-label" aria-hidden="true">Bykit</span>23 tokens <small>25.9 ms, 25 ms CPU, 3.3 MB</small></td><td role="cell"><span class="gain-pill ">-50% tokens</span> <span class="gain-pill ">-45% time</span></td></tr>
+                <tr role="row"><th scope="row" role="rowheader">Count added and removed lines in 60 files</th><td role="cell">Git <small>824 tokens, 62.6 ms, 95 ms CPU, 12.4 MB</small></td><td role="cell"><span class="mobile-label" aria-hidden="true">Bykit</span>696 tokens <small>84.0 ms, 174 ms CPU, 13.1 MB</small></td><td role="cell"><span class="gain-pill ">-16% tokens</span> <span class="gain-pill gain-pill-neutral">+34% time</span></td></tr>
+                <tr role="row"><th scope="row" role="rowheader">Read one unified patch</th><td role="cell">Git <small>234 tokens, 30.0 ms, 25 ms CPU, 5.7 MB</small></td><td role="cell"><span class="mobile-label" aria-hidden="true">Bykit</span>242 tokens <small>42.2 ms, 65 ms CPU, 5.7 MB</small></td><td role="cell"><span class="gain-pill gain-pill-neutral">Similar tokens</span> <span class="gain-pill gain-pill-neutral">+41% time</span></td></tr>
+                <tr role="row"><th scope="row" role="rowheader">Replace text in 800 files with a report</th><td role="cell">Python in place <small>66 tokens, 569 ms, 623 ms CPU, 7.7 MB</small></td><td role="cell"><span class="mobile-label" aria-hidden="true">Bykit</span>239 tokens <small>775 ms, 1.6 s CPU, 9.8 MB</small></td><td role="cell"><span class="gain-pill gain-pill-neutral">+262% tokens</span> <span class="gain-pill gain-pill-neutral">+36% time</span></td></tr>
+                <tr role="row"><th scope="row" role="rowheader">Replace text in 800 files with a report</th><td role="cell">Python temp + fsync <small>93 tokens, 2.46 s, 1.4 s CPU, 8.0 MB</small></td><td role="cell"><span class="mobile-label" aria-hidden="true">Bykit</span>239 tokens <small>775 ms, 1.6 s CPU, 9.8 MB</small></td><td role="cell"><span class="gain-pill gain-pill-neutral">+157% tokens</span> <span class="gain-pill ">-69% time</span></td></tr>
+                <tr role="row"><th scope="row" role="rowheader">Replace text in 800 files with --quiet</th><td role="cell">Python in place <small>66 tokens, 569 ms, 623 ms CPU, 7.7 MB</small></td><td role="cell"><span class="mobile-label" aria-hidden="true">Bykit</span>23 tokens <small>826 ms, 1.9 s CPU, 10.4 MB</small></td><td role="cell"><span class="gain-pill ">-65% tokens</span> <span class="gain-pill gain-pill-neutral">+45% time</span></td></tr>
+                <!--/bench-->
+              </tbody>
+            </table>
+          </div>
+          <p class="comparison-note">The explorer includes <!--bench:rows-->1,078<!--/bench--> rows across Windows, macOS and Linux, including partial and skipped results. Windows startup took about <!--bench:startup-->11<!--/bench--> ms in the 0.4.3 archive.</p>
+          <p class="comparison-note">Each replacement scans 4,000 files. Bykit checks for concurrent edits, flushes writes and keeps rollback copies. <code>--quiet</code> keeps just the totals. Python writes in place or flushes a temporary file before each replacement. Both scripts skip reporting and batch rollback.</p>
+          <p class="comparison-note">For your own measurements, run <code>bykit stats --ui</code>. It compares logged bytes with printed bytes. The paging estimate uses characters omitted from context.</p>
+        <section class="benchmark-stats" aria-label="Key benchmark highlights">
+          <div class="kpi-strip">
+            <div class="kpi-card spotlight-card" data-spotlight data-reveal>
+              <div data-metric="Change summary"></div>
+              <span class="kpi-value accent-green" data-countup><!--bench:diff.fewer-tokens-->16%<!--/bench--></span>
+              <span class="kpi-label">Fewer tokens than Git --numstat for identical paths and line counts across 60 files on Windows</span>
+            </div>
+            <div class="kpi-card spotlight-card" data-spotlight data-reveal>
+              <div data-metric="CPU savings"></div>
+              <span class="kpi-value accent-green" data-countup><!--bench:scripts.less-cpu-->64%<!--/bench--></span>
+              <span class="kpi-label">Less CPU time than Python scripts on the median of <!--bench:scripts.pairs-->14<!--/bench--> matched Windows pairs, with <!--bench:scripts.less-memory-->60%<!--/bench--> less memory</span>
+            </div>
+            <div class="kpi-card spotlight-card" data-spotlight data-reveal>
+              <div data-metric="SQLite"></div>
+              <span class="kpi-value accent-amber" data-countup><!--bench:sqlite.less-time-->45%<!--/bench--></span>
+              <span class="kpi-label">Less time to list tables and row counts than two SQLite CLI calls on Windows</span>
+            </div>
+            <div class="kpi-card spotlight-card" data-spotlight data-reveal>
+              <div data-metric="Matched outputs"></div>
+              <span class="kpi-value accent-green"><!--bench:matched.median-->15.5%<!--/bench--></span>
+              <span class="kpi-label">Median token savings across <!--bench:matched.count-->193<!--/bench--> verified pairs on all platforms. Log summaries are excluded.</span>
+            </div>
+          </div>
+        </section>
+
+        </details>
+        <div class="actions">
+          <a class="button button-primary" href="benchmarks.html">Open the benchmark explorer <span aria-hidden="true">↗</span></a>
+          <a class="button" href="benchmarks.html#agent-adoption">Live agent A/B (0.4.19) <span aria-hidden="true">↗</span></a>
+          <a class="text-link" href="https://github.com/bahadryalcn/bykit/blob/main/docs/benchmarks.md">Benchmark method</a>
+        </div>
+      </section>
+
     </main>
 
     <footer class="footer content-width">
