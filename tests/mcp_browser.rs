@@ -446,9 +446,37 @@ fn drives_an_isolated_session_in_process_and_closes_it() {
         client.ok(json!({"session": "other", "url": format!("{base}/form"), "output": "summary"}));
     assert!(other.contains("session other"), "{other}");
     assert!(other_dir.join("session.json").is_file());
+
+    // Unix only: a browser that dies while the server runs must be reaped by the server.
+    // A zombie keeps its pid, start time and process group, so it would look like a
+    // running browser that cannot be stopped. The next call starts a new one.
+    #[cfg(unix)]
+    {
+        let crashed = recorded_pid(&other_dir);
+        kill_browser_group(crashed);
+        assert!(
+            gone(crashed),
+            "browser {crashed} was not reaped by the server"
+        );
+        let restarted = client
+            .ok(json!({"session": "other", "url": format!("{base}/form"), "output": "summary"}));
+        assert!(restarted.contains("session other (new)"), "{restarted}");
+        assert_ne!(recorded_pid(&other_dir), crashed);
+    }
+
+    #[cfg(unix)]
+    let default_pid = recorded_pid(&default_dir);
     let closed = client.ok(json!({"close": true}));
     assert_eq!(closed, "session default closed");
     assert!(!default_dir.join("session.json").exists());
+    // Unix only: closed and reaped while the server keeps running.
+    #[cfg(unix)]
+    {
+        assert!(
+            gone(default_pid),
+            "browser {default_pid} was not reaped by the server"
+        );
+    }
 
     // Closing stdin ends the server, which closes the sessions it still has.
     assert!(client.finish(90), "the server did not end");
@@ -457,6 +485,53 @@ fn drives_an_isolated_session_in_process_and_closes_it() {
     // The command-line session was never touched.
     let tabs = cli.page(&["--tabs"]);
     assert!(tabs.contains("session default: 1 tab"), "{tabs}");
+}
+
+#[cfg(unix)]
+fn recorded_pid(dir: &Path) -> u32 {
+    let state: Value =
+        serde_json::from_slice(&fs::read(dir.join("session.json")).unwrap()).unwrap();
+    u32::try_from(state["pid"].as_u64().unwrap()).unwrap()
+}
+
+/// Stop a session browser as a crash would: its whole process group. Only a real pid that
+/// leads its own group is signalled, so the test can never reach another group.
+#[cfg(unix)]
+fn kill_browser_group(pid: u32) {
+    let raw = i32::try_from(pid).unwrap();
+    assert!(raw > 1, "recorded browser pid {pid}");
+    // SAFETY: getpgid(2) only queries the process.
+    let group = unsafe { libc::getpgid(raw) };
+    assert_eq!(
+        group,
+        raw,
+        "browser {pid} does not lead its own process group: {}",
+        std::io::Error::last_os_error()
+    );
+    // SAFETY: kill(2) only sends a signal, to the group the browser leads (checked above).
+    let sent = unsafe { libc::kill(-raw, libc::SIGKILL) };
+    assert_eq!(sent, 0, "{}", std::io::Error::last_os_error());
+}
+
+/// Whether `pid` is gone within 10 seconds. A zombie still answers signal 0, so only a
+/// reaped process counts.
+#[cfg(unix)]
+fn gone(pid: u32) -> bool {
+    let raw = i32::try_from(pid).unwrap();
+    assert!(raw > 1, "recorded browser pid {pid}");
+    let limit = Instant::now() + Duration::from_secs(10);
+    loop {
+        // SAFETY: signal 0 only checks that the process exists.
+        if unsafe { libc::kill(raw, 0) } != 0
+            && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH)
+        {
+            return true;
+        }
+        if Instant::now() >= limit {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
 }
 
 /// A `page --session` started on the command line; closed on drop.

@@ -1087,12 +1087,37 @@ pub fn watch(name: &str, pid: u32, started: u64) {
 }
 
 /// A process from `spawn_detached`, which outlives this value. Until it is dropped, the
-/// pid is not reused: on Windows because of the handle, on Unix because bykit never waits
-/// for the process.
+/// pid is not reused: on Windows because of the handle, on Unix because nobody waits for
+/// the process before that.
 struct Detached {
     pid: u32,
     #[cfg(windows)]
     handle: std::os::windows::io::OwnedHandle,
+    /// Waited for only once this value is dropped (see `Drop`).
+    #[cfg(unix)]
+    child: Option<std::process::Child>,
+}
+
+/// On Unix the process is bykit's child. A bykit that exits hands it to init, which
+/// reaps it; a bykit that keeps running (`bykit mcp --browser`) has to reap it itself.
+/// Otherwise an exited browser stays a zombie: it still has its pid and start time, so it
+/// looks like it is still running, and it keeps its process group, so closing the session
+/// fails with "process group could not be stopped". A thread waits for exactly this child,
+/// so no other child of bykit is reaped. The wait starts only after the drop, so code that
+/// signals `pid` while it holds this value never reaches a reused pid; later calls check
+/// the recorded start time, as they do for a browser that init reaped.
+#[cfg(unix)]
+impl Drop for Detached {
+    fn drop(&mut self) {
+        if let Some(mut child) = self.child.take() {
+            // Without a thread, the child is left to init once bykit exits, as before.
+            let _ = std::thread::Builder::new()
+                .name("bykit-reap".into())
+                .spawn(move || {
+                    let _ = child.wait();
+                });
+        }
+    }
 }
 
 impl Detached {
@@ -1206,8 +1231,12 @@ fn spawn_detached(program: &Path, args: &[String], cwd: &Path) -> Result<Detache
     let child = command
         .spawn()
         .map_err(|e| failed(format!("cannot start {}: {e}", program.display())))?;
-    // Not waited for: it outlives this process and is reaped by init.
-    Ok(Detached { pid: child.id() })
+    // It outlives this call; once the value is dropped, a thread reaps it if it exits
+    // while bykit still runs, else init does.
+    Ok(Detached {
+        pid: child.id(),
+        child: Some(child),
+    })
 }
 
 /// One argument quoted for the MSVC command-line parser (`CommandLineToArgvW` rules).
