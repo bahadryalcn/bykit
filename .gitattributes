@@ -4,3 +4,4 @@ tests/fixtures/** -text
 site/install.sh text eol=lf
 site/install.ps1 text eol=lf
 .github/scripts/*.sh text eol=lf
+plugins/bykit/scripts/*.sh text eol=lf

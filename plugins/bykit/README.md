@@ -2,7 +2,8 @@
 
 This plugin connects Claude Code to Bykit on your computer. Install Node.js
 and the [Bykit CLI](https://bykit.bycoda.codes/) before enabling it. Both
-executables must be available on PATH. Use only one Bykit integration per project.
+executables must be available on PATH. The hook uses a POSIX shell (Git Bash
+on Windows). Use only one Bykit integration per project.
 
 ```text
 /plugin install bykit --marketplace bahadryalcn/bykit
