@@ -169,7 +169,7 @@ class PublishedMatrixTests(unittest.TestCase):
 
     def test_mcp_release_quotes_only_checked_pairs(self):
         report = json.loads((ROOT / "bench/results/current/windows/perf.json").read_bytes())
-        page = (ROOT / "site/benchmarks.html").read_text(encoding="utf-8")
+        page = (ROOT / "site/ui/src/pages/benchmarks.astro").read_text(encoding="utf-8")
         verified = [row for row in report["benchmarks"] if row.get("equivalent")]
         self.assertEqual(len(verified), 3)
         for row in report["benchmarks"]:

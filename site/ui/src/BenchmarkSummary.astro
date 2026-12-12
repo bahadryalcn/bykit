@@ -1,0 +1,24 @@
+---
+import { Card } from 'panelui-web';
+import { readFileSync } from 'node:fs';
+const data = JSON.parse(readFileSync('public/assets/benchmark-data.json', 'utf8'));
+const rows = data.rows.filter(r => r.platform === 'windows' && r.suite === 'Usual tools'
+  && r.scale === 'large' && r.workload.includes('1600 hits in 800 files') && r.eligible);
+const tools = new Map(data.tools.map(t => [t.id, t.label]));
+---
+<Card id="static-results" className="example-panel">
+  <div class="example-header">
+    <h3>Search 800 files · Windows · Bykit {data.bykitVersion}</h3>
+    <a href="/assets/benchmark-data.json">All measurements (JSON)</a>
+  </div>
+  <table class="task-table">
+    <thead><tr><th>Command</th><th>Tokens</th><th>Median time</th></tr></thead>
+    <tbody>
+      {rows.map(row => <tr>
+        <th scope="row">{tools.get(row.tool)}<code>{row.variant}</code></th>
+        <td data-label="Tokens">{row.tokens.toLocaleString('en-US')}</td>
+        <td data-label="Median time">{row.medianMs} ms</td>
+      </tr>)}
+    </tbody>
+  </table>
+</Card>

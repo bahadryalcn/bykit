@@ -1,9 +1,15 @@
-The static pages load the checked-in `site/bench-charts.js`. Edit `charts.jsx`
-and rebuild from this directory with `npm ci` followed by `npm run build`.
-Commit the generated bundle alongside source changes. Docker serves static
-files and needs no Node runtime.
+# Bykit website
 
-PanelUI uses Preact compatibility mode. Component styles live in
-`../styles.css` and `../benchmarks.css`. The home page loads the bundle
-for its KPI meters. The benchmark page uses BarChart for matched tasks and
-RingChart for the overview. Native meters and tables work without the bundle.
+From this directory run `npm ci`, then `npm run build` and `npm test`.
+Use `npm run dev` for local Astro development. Restart dev after changing the
+shared assets, CSS, CLI spec, llms.txt or benchmark data in the parent directory.
+
+Astro builds static HTML with PanelUI Web components rendered at build time.
+Only the interactive benchmark charts use the Preact bundle. The Docker build
+copies the generated dist directory into nginx. Build from the repository root
+with `docker build -f site/Dockerfile .`.
+
+Run `python bench/release_data.py --check` at the repository root before release.
+The release script updates the Astro pages and the static benchmark dataset.
+Command names and groups live in src/commands.mjs. Their usage and descriptions
+come from the individual command entries in ../llms.txt.

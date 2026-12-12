@@ -1,19 +1,7 @@
 import { render } from "preact";
 import { useState } from "preact/hooks";
 import { createPortal } from "preact/compat";
-import { BarChart, Kpi, RingChart } from "panelui-web";
-
-// Read the published values before site.js starts the count-up animation.
-for (const slot of document.querySelectorAll(".kpi-strip [data-metric]")) {
-  const number = slot.nextElementSibling.textContent.trim();
-  render(
-    <Kpi>
-      <Kpi.Title>{slot.dataset.metric}</Kpi.Title>
-      {number.endsWith("%") && <Kpi.Progress aria-hidden="true" value={parseFloat(number)} />}
-    </Kpi>,
-    slot,
-  );
-}
+import { BarChart, RingChart } from "panelui-web";
 
 const percent = share => share == null ? "No data" : Math.round(share * 100) + "%";
 

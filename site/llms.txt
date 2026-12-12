@@ -2,6 +2,15 @@
 
 > Bykit is a local CLI for coding agents. Summarize failed tests, read one function at a time and check the fix in a browser. Full logs stay on disk. MIT licensed and bundled with Bycoda.
 
+## Start here
+
+- [Commands by task](https://bykit.bycoda.codes/commands.html)
+- [Machine-readable command index](https://bykit.bycoda.codes/commands.json)
+- [Full specification and examples](https://bykit.bycoda.codes/llms-full.txt)
+- [Agent skill](https://bykit.bycoda.codes/skill.md)
+- [Install Bykit](https://bykit.bycoda.codes/#install) using the release archive or platform scripts. Preview project integration with `bykit setup --dry-run`.
+- [Measurements and checks](https://bykit.bycoda.codes/assets/benchmark-data.json)
+
 ## Overview
 
 Bykit replaces the throwaway Python, Node.js and shell scripts that coding agents keep writing. It runs locally on Windows, macOS, and Linux without telemetry. Ordinary commands run on demand. Named browser sessions and detached jobs can keep processes running between calls. Browser commands use an installed Chrome, Edge or Chromium over CDP.
@@ -10,14 +19,20 @@ Bykit replaces the throwaway Python, Node.js and shell scripts that coding agent
 
 ## Core Commands (Bykit 0.4.22)
 
+- `bykit mv SRC DST [--refs]`: Move a file or directory and optionally list references to the old path.
+- `bykit ask [--file REQ.json]`: Send a JSON request to a configured helper and return its JSON answer.
 - `bykit map [DIR] [--depth N]`: Single-call compact repository overview (languages, manifests, entrypoints, folded directory tree).
 - `bykit deps FILE [ROOT]`: 1st-degree incoming and outgoing import graph for TypeScript/JavaScript (including `tsconfig.json` aliases and dynamic `import()`), Rust, Python, and Go.
 - `bykit find PATTERN PATHS [--max N]`: Ignore-aware regex search with paging, counts, match caps, and context lines.
 - `bykit read FILE[:A-B]... [--rev REV | --outline | --symbol NAME | --at LINE | --lines A:B]`: Multi-file line ranges, Git revision reads, source outlines and declarations across TS/JS, Rust, Python, Go, Java, C/C++, C#, Kotlin, Swift, SQL, and CSS/SCSS.
-- `bykit symbol NAME PATH [--body]` / `bykit refs NAME [PATH]`: Project-wide declaration lookup and grouped references in one call.
-- `bykit edit` / `bykit replace`: Exact, prevalidated multi-file patches (with closest-line hints on miss) and summary-first bulk replacements preserving encodings and line endings.
-- `bykit diff [A..B] [--file PATH] [--conflicts]` / `bykit history [PATH] [-S TEXT] [--lines A:B] [--blame]`: Compact diffs, merge-conflict hunks, repo-wide or file Git history, pickaxe search, and grouped blame.
-- `bykit run [--grep RE] [--head N | --tail N] [--detach --name N | --ps | --logs N | --stop N] -- CMD` / `bykit check [--changed]`: Failure summaries (keeping first error under `--head`/`--tail`), tracked background jobs, saved full logs, and changed-file project checks.
+- `bykit symbol NAME PATH [--body]`: Find declarations by name, optionally including their bodies.
+- `bykit refs NAME [PATH]`: Group declarations and references by file.
+- `bykit edit --file PATCH`: Validate exact multi-file changes before writing them.
+- `bykit replace PATTERN REPLACEMENT [PATHS] [--apply]`: Preview replacements. Use --apply to write changes.
+- `bykit diff [A..B] [--file PATH] [--conflicts]`: Summarize changes, inspect a patch or find merge conflicts.
+- `bykit history [PATH] [-S TEXT] [--lines A:B] [--blame]`: Search commits or show grouped blame for a line range.
+- `bykit run [--grep RE] [--head N | --tail N] -- CMD`: Show errors first, preserve the exit code and save the log. Use --detach for tracked background jobs.
+- `bykit check [--changed]`: Run project checks for changed files.
 - `bykit log PATH [--match REGEX]`: Fast diagnostic extraction from saved logs (byte-level ANSI stripping and SIMD prefiltering) with physical line numbers.
 - `bykit json FILE [QUERY] [--set | --delete | --expect | --set-each | --missing-in | --unused-in]`: Structured reads, comment-preserving YAML/TOML edits, optimistic `--expect` checks, and locale auditing.
 - `bykit sql FILE [QUERY]`: Read-only SQL over SQLite databases, `.csv`, `.jsonl`, and `.ndjson` files.
@@ -25,10 +40,17 @@ Bykit replaces the throwaway Python, Node.js and shell scripts that coding agent
 - `bykit http [METHOD] URL [--json-body JSON] [--header KEY:VALUE]`: Loopback-only (`127.0.0.1`/`localhost`/`[::1]`) HTTP API probe with automatic secret, header, and JWT redaction.
 - `bykit page URL [--a11y | --a11y-changes | --console | --network | --evidence PNG | --axe FILE]`: Live browser inspection, persistent sessions with `@e1` element refs, password/token redaction, and single-call verification evidence.
 - `bykit shot URL --out FILE [--size ...] [--theme ...]`: Multi-viewport and light/dark screenshots, PNG diffing, and cropping.
-- `bykit port PORT [--kill]` / `bykit serve DIR` / `bykit wait TARGET [--match RE | pid:N]`: Local dev-server, log-pattern, and process lifecycle helpers.
-- `bykit batch [--file PLAN.json]`: Single-process parallel multi-query read runner (`read`, `symbol`, `json`, `find`) for JSON arrays or JSONL with deterministic order.
+- `bykit port PORT [--kill]`: Identify the process listening on a port. The optional --kill stops it.
+- `bykit serve DIR`: Serve a directory on the local loopback interface.
+- `bykit wait TARGET [--match RE]`: Wait for a port, URL, file, log match or process.
+- `bykit batch [--file PLAN.json]`: Run read, symbol, json, find, sql, log and diff queries together and return results in request order.
 - `bykit mcp`: Zero-dependency stdio MCP server exposing Bykit's read/search/data/git/batch tools (`bykit_batch` + 64 MB stat-validated read cache) with flat JSON schemas.
-- `bykit setup [--global] [--binary PATH] [--agent A | --all] [--dry-run | --uninstall | --print | --no-hooks | --no-mcp | --no-instructions | --no-skill]` / `bykit init --skill` / `bykit hook install|uninstall|status [--agent claude|codex|gemini|opencode|grok|antigravity|all]` / `bykit doctor` / `bykit capabilities --json` / `bykit stats [--ui]`: One-step atomic global or project-only MCP + hook + marked agent instructions (`CLAUDE.md`/`AGENTS.md`/`GEMINI.md`) + skill setup, local loopback stats dashboard, host governance (`BYKIT_SESSION`, `BYKIT_EVENTS`, `BYKIT_READ_ONLY`, protected paths), and diagnostics.
+- `bykit setup [--global] [--dry-run | --uninstall]`: Connect agents through MCP, hooks and instructions. Preview changes with --dry-run.
+- `bykit init --skill`: Add starter configuration and the project skill.
+- `bykit hook install|uninstall|status`: Manage shell hooks for supported agents.
+- `bykit doctor`: Check the installation and active policy.
+- `bykit capabilities --json`: Print the machine-readable capability manifest.
+- `bykit stats [--ui]`: Review local invocation statistics or open the local dashboard.
 
 ## Verified Benchmark Highlights (Windows 11 x64, tiktoken o200k_base)
 

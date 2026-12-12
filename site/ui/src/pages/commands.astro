@@ -1,0 +1,58 @@
+---
+import Layout from '../Layout.astro';
+import { Badge, Card } from 'panelui-web';
+import { version, groups } from '../commands.mjs';
+const title = 'Bykit command reference | CLI and MCP tools';
+const description = 'Find Bykit commands for code search, exact edits, tests, Git, data and browser checks. Install the CLI or connect a coding agent over MCP.';
+const url = new URL('/commands.html', Astro.site);
+---
+<Layout page="commands">
+  <Fragment slot="head">
+    <title>{title}</title>
+    <link rel="canonical" href={url} />
+    <meta name="description" content={description} />
+    <meta property="og:title" content={title} />
+    <meta property="og:description" content={description} />
+    <meta property="og:url" content={url} />
+    <meta property="og:type" content="website" />
+    <meta property="og:image" content={new URL('/assets/bykit-workflows.webp', Astro.site)} />
+    <link rel="alternate" type="text/plain" href="/llms-full.txt" title="Full CLI specification">
+    <script type="application/ld+json" is:inline set:html={JSON.stringify({
+      '@context': 'https://schema.org', '@type': 'TechArticle', headline: title,
+      description, url, about: { '@type': 'SoftwareApplication', name: 'Bykit', softwareVersion: version }
+    })} />
+  </Fragment>
+  <div class="content-width guide">
+    <Badge className="version">Bykit {version}</Badge>
+    <h1>Command reference</h1>
+    <p>Run <code>bykit run -- npm test</code> to summarize a test log. For agent setup, preview changes with <code>bykit setup --dry-run</code>.</p>
+    <nav aria-label="Reference formats">
+      <a href="/#install">Install</a><a href="/commands.json">JSON index</a>
+      <a href="/llms-full.txt">Full specification</a><a href="/skill.md">Agent skill</a>
+    </nav>
+    <nav aria-label="Jump to command">{groups.map(group =>
+      <a href={'#' + group.commands[0].name}>{group.title}</a>)}</nav>
+    {groups.map(group => <section>
+      <h2>{group.title}</h2>
+      <Card className="reference-list">
+        {group.commands.map(command => <article id={command.name}>
+          <h3><a href={'#' + command.name}><code>{command.usage}</code></a></h3>
+          <p>{command.description}</p>
+        </article>)}
+      </Card>
+    </section>)}
+  </div>
+</Layout>
+<style is:global>
+  .guide { padding-block: 3rem; max-width: min(60rem, 90%); overflow-wrap: anywhere; }
+  .guide h1 { font-size: clamp(2rem, 5vw, 4rem); letter-spacing: -.05em; }
+  .guide h2 { margin: 2.5rem 0 1rem; }
+  .guide p { color: var(--muted); max-width: 76ch; }
+  .guide article { padding: 1.25rem; scroll-margin-top: 9rem; }
+  .guide article + article { border-top: 1px solid var(--line); }
+  .guide article:target { box-shadow: inset 3px 0 var(--amber); }
+  .guide h3 { margin-bottom: .35rem; font-size: .95rem; }
+  .guide .version, .guide a:hover { color: var(--amber); }
+  .guide nav { display: flex; flex-wrap: wrap; gap: .6rem 1.25rem; margin-block: 1rem; }
+  .guide .reference-list { border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface); }
+</style>

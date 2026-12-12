@@ -483,7 +483,7 @@ img { display: block; max-inline-size: 100%; }
 .workflow-head { display: grid; gap: 0.45rem; }
 .workflow h3 { font-size: 1.08rem; font-weight: 650; letter-spacing: -0.025em; }
 .workflow p { color: var(--muted); font-size: 0.9rem; }
-.workflow > code {
+.workflow code {
   max-width: 100%;
   white-space: normal;
   justify-self: start;

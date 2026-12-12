@@ -29,12 +29,12 @@ class HeadlineTests(unittest.TestCase):
         values = H.figures(DATA)
         edits = [  # (page, a figure in its context): the last digit is changed by hand
             ("README.md", "| {diff.bykit.tokens} | {diff.other.tokens} |"),
-            ("site/index.html", "{diff.fewer-tokens}<!--/bench-->"),
-            ("site/index.html", "<small>{method.bykit.time}, {method.bykit.cpu} CPU"),
+            ("site/ui/src/pages/index.astro", "{diff.fewer-tokens}<!--/bench-->"),
+            ("site/ui/src/pages/index.astro", "<small>{method.bykit.time}, {method.bykit.cpu} CPU"),
             ("site/llms.txt", "Git --numstat {diff.other.tokens} tokens"),
             ("site/llms.txt", "Benchmark explorer ({rows} rows"),
-            ("site/benchmarks.html", "CLIs across {rows} benchmark rows"),
-            ("site/benchmarks.html", '"dateModified": "{measured-at}"'),
+            ("site/ui/src/pages/benchmarks.astro", "CLIs across {rows} benchmark rows"),
+            ("site/ui/src/pages/benchmarks.astro", '"dateModified": "{measured-at}"'),
         ]
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -56,9 +56,9 @@ class HeadlineTests(unittest.TestCase):
 
     def test_a_removed_marker_is_an_error(self):
         startup = H.figures(DATA)["startup"]
-        text = page("site/index.html").replace(f"<!--bench:startup-->{startup}<!--/bench-->", startup)
+        text = page("site/ui/src/pages/index.astro").replace(f"<!--bench:startup-->{startup}<!--/bench-->", startup)
         with self.assertRaisesRegex(H.HeadlineError, "markers missing: startup"):
-            H.render(text, "site/index.html", H.figures(DATA))
+            H.render(text, "site/ui/src/pages/index.astro", H.figures(DATA))
 
     def test_log_summary_cannot_enter_rankings(self):
         data = copy.deepcopy(DATA)

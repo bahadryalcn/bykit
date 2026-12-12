@@ -1,11 +1,10 @@
-<!doctype html>
-<html lang="en">
-  <head>
-    <meta charset="utf-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1">
+---
+import Layout from "../Layout.astro";
+import { Button, Card, Kpi, KpiTitle } from "panelui-web";
+---
+<Layout page="index">
+  <Fragment slot="head">
     <meta name="description" content="Bykit is a local CLI for coding agents. Summarize failed tests, read one function at a time and check the fix in a browser. Full logs stay on disk.">
-    <meta name="robots" content="index, follow">
-    <meta name="theme-color" content="#000000">
     <meta property="og:site_name" content="Bykit">
     <meta property="og:title" content="Bykit | Local CLI for coding agents">
     <meta property="og:description" content="Bykit is a local CLI for coding agents. Summarize failed tests, read one function at a time and check the fix in a browser. Full logs stay on disk.">
@@ -18,14 +17,9 @@
     <meta name="twitter:image" content="https://bykit.bycoda.codes/assets/bykit-workflows.webp">
     <link rel="canonical" href="https://bykit.bycoda.codes/">
     <link rel="alternate" type="text/plain" title="LLMs summary" href="https://bykit.bycoda.codes/llms.txt">
-    <link rel="icon" href="assets/favicon.png?v=2" type="image/png">
-    <link rel="apple-touch-icon" href="assets/bykit-icon-512.png?v=2">
-    <link rel="preload" href="assets/mona-sans.woff2" as="font" type="font/woff2" crossorigin>
-    <link rel="stylesheet" href="styles.css">
-    <script src="bench-charts.js" defer></script>
-    <script src="site.js" defer></script>
+    <script is:inline src="site.js" defer></script>
     <title>Bykit | Local CLI for coding agents</title>
-    <script type="application/ld+json">
+    <script is:inline type="application/ld+json">
       {
         "@context": "https://schema.org",
         "@graph": [
@@ -38,6 +32,9 @@
             "license": "https://opensource.org/licenses/MIT",
             "url": "https://bykit.bycoda.codes/",
             "downloadUrl": "https://github.com/bahadryalcn/bykit/releases/latest",
+            "installUrl": "https://bykit.bycoda.codes/#install",
+            "softwareHelp": "https://bykit.bycoda.codes/commands.html",
+            "sameAs": ["https://github.com/bahadryalcn/bykit"],
             "codeRepository": "https://github.com/bahadryalcn/bykit",
             "description": "Bykit is a local CLI for coding agents. Summarize failed tests, read one function at a time and check the fix in a browser. Full logs stay on disk.",
             "offers": {
@@ -99,31 +96,7 @@
         ]
       }
     </script>
-  </head>
-  <body id="top" class="home">
-    <a class="skip-link" href="#main">Skip to content</a>
-    <div class="header-wrap">
-      <header class="header content-width">
-        <a class="wordmark" href="#top" aria-label="Bykit home"><img class="brand-icon" src="assets/bykit-icon.webp?v=2" width="30" height="30" alt="" aria-hidden="true">bykit</a>
-        <nav class="header-links" aria-label="Main navigation">
-          <a href="#workflows">What it does</a>
-          <a href="#bycoda">Bycoda</a>
-          <a href="benchmarks.html">Compare tools</a>
-          <a href="#faq">FAQ</a>
-          <a class="button button-small" href="#install">Install</a>
-        </nav>
-      </header>
-      <div class="kitt-scanner-rail" aria-hidden="true"><span class="kitt-scanner-beam"></span></div>
-    </div>
-
-    <main id="main" tabindex="-1">
-      <div class="aurora-stage" aria-hidden="true">
-        <div class="aurora-blob aurora-blob-a"></div>
-        <div class="aurora-blob aurora-blob-b"></div>
-        <div class="aurora-blob aurora-blob-c"></div>
-        <div class="aurora-grid"></div>
-      </div>
-
+  </Fragment>
       <section class="hero content-width" aria-labelledby="hero-title">
         <div class="hero-intro">
           <div class="kitt-hud">
@@ -185,7 +158,7 @@ Error: Test timed out…
           </div>
           <div class="terminal-example" id="example-read" data-example>
             <div class="terminal-command"><span aria-hidden="true">$</span> <code>bykit read src/features/alpha/AlphaPanel.tsx --outline</code></div>
-            <pre aria-label="Outline output"><code><span class="terminal-dim">4:</span> export function AlphaPanel() {</code></pre>
+            <pre aria-label="Outline output"><code><span class="terminal-dim">4:</span> export function AlphaPanel() &#123;</code></pre>
             <div class="terminal-command"><span aria-hidden="true">$</span> <code>bykit read src/features/alpha/AlphaPanel.tsx --symbol AlphaPanel</code></div>
             <p>Start with the file outline. Ask for AlphaPanel by name to read its body.</p>
           </div>
@@ -244,54 +217,54 @@ Error: Test timed out…
 
         </div>
         <div class="workflow-list">
-          <article class="workflow spotlight-card" data-spotlight data-reveal>
+          <Card className="workflow spotlight-card" data-spotlight="" data-reveal="">
             <div class="workflow-head">
               <span class="workflow-icon" aria-hidden="true"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg></span>
               <h3>Find a function’s callers</h3>
               <p>See where registerRoutes is used, grouped by file.</p>
             </div>
             <code>bykit refs registerRoutes src</code>
-          </article>
-          <article class="workflow spotlight-card" data-spotlight data-reveal>
+          </Card>
+          <Card className="workflow spotlight-card" data-spotlight="" data-reveal="">
             <div class="workflow-head">
               <span class="workflow-icon" aria-hidden="true"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg></span>
               <h3>Review one changed file</h3>
               <p>Skip the rest of the diff and inspect the patch for routes.ts.</p>
             </div>
             <code>bykit diff --file src/routes.ts</code>
-          </article>
-          <article class="workflow spotlight-card" data-spotlight data-reveal>
+          </Card>
+          <Card className="workflow spotlight-card" data-spotlight="" data-reveal="">
             <div class="workflow-head">
               <span class="workflow-icon workflow-icon-amber" aria-hidden="true"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg></span>
               <h3>Find the failed tests</h3>
               <p>Get the errors and exit code. Open the saved log for more context.</p>
             </div>
             <code>bykit run -- npm test</code>
-          </article>
-          <article class="workflow spotlight-card" data-spotlight data-reveal>
+          </Card>
+          <Card className="workflow spotlight-card" data-spotlight="" data-reveal="">
             <div class="workflow-head">
               <span class="workflow-icon workflow-icon-green" aria-hidden="true"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><ellipse cx="12" cy="5" rx="8" ry="3"/><path d="M4 5v6c0 1.66 3.58 3 8 3s8-1.34 8-3V5"/><path d="M4 11v6c0 1.66 3.58 3 8 3s8-1.34 8-3v-6"/></svg></span>
               <h3>Spot missing settings</h3>
               <p>Compare environment keys without printing their values.</p>
             </div>
             <code>bykit env .env --compare .env.example</code>
-          </article>
-          <article class="workflow spotlight-card" data-spotlight data-reveal>
+          </Card>
+          <Card className="workflow spotlight-card" data-spotlight="" data-reveal="">
             <div class="workflow-head">
               <span class="workflow-icon" aria-hidden="true"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="14" rx="2"/><path d="M3 9h18"/><path d="M8 20h8"/></svg></span>
               <h3>Check a running app</h3>
               <p>Inspect browser console errors on your local dev server.</p>
             </div>
             <code>bykit page http://localhost:3000 --console</code>
-          </article>
-          <article class="workflow spotlight-card" data-spotlight data-reveal>
+          </Card>
+          <Card className="workflow spotlight-card" data-spotlight="" data-reveal="">
             <div class="workflow-head">
               <span class="workflow-icon workflow-icon-green" aria-hidden="true"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polygon points="12 2 2 7 12 12 22 7 12 2"/><polyline points="2 17 12 22 22 17"/><polyline points="2 12 12 17 22 12"/></svg></span>
               <h3>Connect your agent</h3>
               <p>Preview the MCP, hook and instruction files Bykit would change in this repo.</p>
             </div>
             <code>bykit setup --dry-run</code>
-          </article>
+          </Card>
         </div>
       </section>
 
@@ -303,45 +276,45 @@ Error: Test timed out…
         </div>
         <div class="install-commands">
           <div class="install-step">
-            <h3>npm (Node.js 18+)</h3>
+            <h3>npm · GitHub release (Node.js 18+)</h3>
             <div class="command-box">
               <code id="npm-command">npm install -g https://github.com/bahadryalcn/bykit/releases/download/v0.4.22/bykit-0.4.22.tgz</code>
-              <button class="button button-small button-copy" type="button" data-copy="npm-command" aria-label="Copy npm (Node.js 18+) install command" hidden>Copy</button>
+              <Button className="button button-small button-copy" type="button" data-copy="npm-command" aria-label="Copy npm (Node.js 18+) install command" hidden>Copy</Button>
             </div>
           </div>
           <div class="install-step">
             <h3>macOS and Linux</h3>
             <div class="command-box">
               <code id="sh-command">curl -fsSL https://bykit.bycoda.codes/install.sh | sh</code>
-              <button class="button button-small button-copy" type="button" data-copy="sh-command" aria-label="Copy macOS and Linux install command" hidden>Copy</button>
+              <Button className="button button-small button-copy" type="button" data-copy="sh-command" aria-label="Copy macOS and Linux install command" hidden>Copy</Button>
             </div>
           </div>
           <div class="install-step">
             <h3>Windows (PowerShell)</h3>
             <div class="command-box">
               <code id="ps-command">irm https://bykit.bycoda.codes/install.ps1 | iex</code>
-              <button class="button button-small button-copy" type="button" data-copy="ps-command" aria-label="Copy Windows install command" hidden>Copy</button>
+              <Button className="button button-small button-copy" type="button" data-copy="ps-command" aria-label="Copy Windows install command" hidden>Copy</Button>
             </div>
           </div>
           <div class="install-step">
             <h3>Homebrew</h3>
             <div class="command-box">
               <code id="brew-command">brew install bahadryalcn/bykit/bykit</code>
-              <button class="button button-small button-copy" type="button" data-copy="brew-command" aria-label="Copy Homebrew install command" hidden>Copy</button>
+              <Button className="button button-small button-copy" type="button" data-copy="brew-command" aria-label="Copy Homebrew install command" hidden>Copy</Button>
             </div>
           </div>
           <div class="install-step">
             <h3>Install with Cargo</h3>
             <div class="command-box">
               <code id="cargo-command">cargo install --git https://github.com/bahadryalcn/bykit --locked</code>
-              <button class="button button-small button-copy" type="button" data-copy="cargo-command" aria-label="Copy Cargo install command" hidden>Copy</button>
+              <Button className="button button-small button-copy" type="button" data-copy="cargo-command" aria-label="Copy Cargo install command" hidden>Copy</Button>
             </div>
           </div>
           <div class="install-step">
             <h3>Set up a project (project-only)</h3>
             <div class="command-box">
               <code id="skill-command">bykit setup</code>
-              <button class="button button-small button-copy" type="button" data-copy="skill-command" aria-label="Copy project setup command" hidden>Copy</button>
+              <Button className="button button-small button-copy" type="button" data-copy="skill-command" aria-label="Copy project setup command" hidden>Copy</Button>
             </div>
           </div>
           <p class="sr-only" role="status" id="copy-status"></p>
@@ -359,18 +332,18 @@ Error: Test timed out…
             </div>
           </div>
           <div class="pill-grid">
-            <article class="info-card spotlight-card" data-spotlight>
+            <Card className="info-card spotlight-card" data-spotlight="">
               <h3>Inside Bycoda</h3>
               <p>Bycoda checks the binary’s SHA-256 checksum and handles updates.</p>
-            </article>
-            <article class="info-card spotlight-card" data-spotlight>
+            </Card>
+            <Card className="info-card spotlight-card" data-spotlight="">
               <h3>With other agents</h3>
               <p>For Claude Code, Codex, Cursor and other agents, install Bykit and run <code>bykit setup</code> in your repo.</p>
-            </article>
-            <article class="info-card spotlight-card" data-spotlight>
+            </Card>
+            <Card className="info-card spotlight-card" data-spotlight="">
               <h3>Local only</h3>
               <p>Bykit sends no telemetry. Browser checks use your installed Chrome, Edge or Chromium.</p>
-            </article>
+            </Card>
           </div>
         </div>
       </section>
@@ -448,22 +421,22 @@ Error: Test timed out…
         <section class="benchmark-stats" aria-label="Key benchmark highlights">
           <div class="kpi-strip">
             <div class="kpi-card spotlight-card" data-spotlight data-reveal>
-              <div data-metric="Change summary"></div>
+              <Kpi data-metric=""><KpiTitle>Change summary</KpiTitle></Kpi>
               <span class="kpi-value accent-green" data-countup><!--bench:diff.fewer-tokens-->16%<!--/bench--></span>
               <span class="kpi-label">Fewer tokens than Git --numstat for identical paths and line counts across 60 files on Windows</span>
             </div>
             <div class="kpi-card spotlight-card" data-spotlight data-reveal>
-              <div data-metric="CPU savings"></div>
+              <Kpi data-metric=""><KpiTitle>CPU savings</KpiTitle></Kpi>
               <span class="kpi-value accent-green" data-countup><!--bench:scripts.less-cpu-->63%<!--/bench--></span>
               <span class="kpi-label">Less CPU time than Python scripts on the median of <!--bench:scripts.pairs-->19<!--/bench--> matched Windows pairs, with <!--bench:scripts.less-memory-->73%<!--/bench--> less memory</span>
             </div>
             <div class="kpi-card spotlight-card" data-spotlight data-reveal>
-              <div data-metric="SQLite"></div>
+              <Kpi data-metric=""><KpiTitle>SQLite</KpiTitle></Kpi>
               <span class="kpi-value accent-amber" data-countup><!--bench:sqlite.less-time-->43%<!--/bench--></span>
               <span class="kpi-label">Less time to list tables and row counts than two SQLite CLI calls on Windows</span>
             </div>
             <div class="kpi-card spotlight-card" data-spotlight data-reveal>
-              <div data-metric="Matched outputs"></div>
+              <Kpi data-metric=""><KpiTitle>Matched outputs</KpiTitle></Kpi>
               <span class="kpi-value accent-green"><!--bench:matched.median-->13.1%<!--/bench--></span>
               <span class="kpi-label">Median token savings across <!--bench:matched.count-->249<!--/bench--> verified pairs on all platforms. Log summaries are excluded.</span>
             </div>
@@ -478,17 +451,4 @@ Error: Test timed out…
         </div>
       </section>
 
-    </main>
-
-    <footer class="footer content-width">
-      <a class="wordmark" href="#top" aria-label="Bykit home"><img class="brand-icon" src="assets/bykit-icon.webp?v=2" width="28" height="28" alt="" aria-hidden="true">bykit</a>
-      <div class="footer-links">
-        <a href="https://github.com/bahadryalcn/bykit">GitHub</a>
-        <a href="https://github.com/bahadryalcn/bykit/blob/main/SPEC.md">Command reference</a>
-        <a href="llms.txt">llms.txt</a>
-        <a href="https://github.com/bahadryalcn/bykit/blob/main/LICENSE">MIT license</a>
-        <a href="https://bycoda.codes/en/">Bycoda <span aria-hidden="true">↗</span></a>
-      </div>
-    </footer>
-  </body>
-</html>
+</Layout>

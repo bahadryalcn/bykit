@@ -2,3 +2,12 @@
 !site/
 !site/**
 site/ui/node_modules/
+site/ui/dist/
+site/ui/public/
+site/ui/.astro/
+!SPEC.md
+!skills/
+skills/*
+!skills/bykit/
+skills/bykit/*
+!skills/bykit/SKILL.md

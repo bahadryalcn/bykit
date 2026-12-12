@@ -131,7 +131,7 @@ def publish(check):
         for path in headlines.FILES:
             current = (ROOT / path).read_text(encoding="utf-8")
             files[path] = headlines.render(current, path, values)
-        for path in ("site/benchmarks.js", "site/site.js", "site/index.html", "site/benchmarks.html",
+        for path in ("site/benchmarks.js", "site/site.js", "site/ui/src/pages/index.astro", "site/ui/src/pages/benchmarks.astro",
                      "site/llms.txt", "site/install.sh", "site/install.ps1"):
             text = files.get(path) or (ROOT / path).read_text(encoding="utf-8")
             # A loopback address in a CLI example is not a package version.

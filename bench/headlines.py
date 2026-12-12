@@ -79,28 +79,28 @@ Full logs, excerpts, source files, partial output checks and timing-only runs ar
 # (file, pattern whose first group is the figure, figure, occurrences)
 PATTERNS = [
     ("README.md", r"(?:releases/download/v|release download v|bykit-v|bykit-(?:mcp-)?)(\d+\.\d+\.\d+)", "version", 10),
-    ("site/index.html", r"(?:releases/download/v|bykit-)(\d+\.\d+\.\d+)", "version", 2),
+    ("site/ui/src/pages/index.astro", r"(?:releases/download/v|bykit-)(\d+\.\d+\.\d+)", "version", 2),
     ("site/sitemap.xml", r"<lastmod>([^<]*)</lastmod>", "measured-at", 3),
-    ("site/index.html", r'"softwareVersion": "([^"]*)"', "version", 1),
-    ("site/index.html", r'<strong>Bykit ([\d.]+)</strong>', "version", 1),
-    ("site/benchmarks.html", r'name="bykit-version" content="([^"]*)"', "version", 1),
-    ("site/benchmarks.html", r'benchmarks\.js\?v=([\d.]+)', "version", 1),
+    ("site/ui/src/pages/index.astro", r'"softwareVersion": "([^"]*)"', "version", 1),
+    ("site/ui/src/pages/index.astro", r'<strong>Bykit ([\d.]+)</strong>', "version", 1),
+    ("site/ui/src/pages/benchmarks.astro", r'name="bykit-version" content="([^"]*)"', "version", 1),
+    ("site/ui/src/pages/benchmarks.astro", r'benchmarks\.js\?v=([\d.]+)', "version", 1),
     ("site/llms.txt", r"Core Commands \(Bykit ([\d.]+)\)", "version", 1),
-    ("site/index.html", r"(\d[\d,]*) benchmark rows", "rows", 1),
-    ("site/benchmarks.html", r"(\d[\d,]*) benchmark rows", "rows", 4),
-    ("site/benchmarks.html", r'"dateModified": "([^"]*)"', "measured-at", 1),
+    ("site/ui/src/pages/index.astro", r"(\d[\d,]*) benchmark rows", "rows", 1),
+    ("site/ui/src/pages/benchmarks.astro", r"(\d[\d,]*) benchmark rows", "rows", 4),
+    ("site/ui/src/pages/benchmarks.astro", r'"dateModified": "([^"]*)"', "measured-at", 1),
     ("site/llms.txt", r"Benchmark explorer \((\d[\d,]*) rows", "rows", 1),
     ("site/llms.txt", r"(?ms)^(## Verified Benchmark Highlights.*?)\n\n(?=## )", "llms-highlights", 1),
 ]
 # Markers each file must keep, so that deleting one cannot leave a figure unchecked.
 REQUIRED_MARKERS = {
     "README.md": {"readme-examples", "rows", "log.reduction", "matched.count", "matched.median"},
-    "site/benchmarks.html": {"version", "perf.rows", "perf.count", "matched.count", "matched.median"},
-    "site/index.html": {"windows.count", "site-examples", "preview-overview", "rows", "diff.fewer-tokens", "log.bykit.tokens", "log.other.tokens",
+    "site/ui/src/pages/benchmarks.astro": {"version", "perf.rows", "perf.count", "matched.count", "matched.median"},
+    "site/ui/src/pages/index.astro": {"windows.count", "site-examples", "preview-overview", "rows", "diff.fewer-tokens", "log.bykit.tokens", "log.other.tokens",
                         "log.bykit.time", "log.other.time", "scripts.less-cpu", "scripts.less-memory",
                         "scripts.pairs", "sqlite.less-time", "startup", "log.reduction", "matched.count", "matched.median"},
 }
-FILES = ["README.md", "site/index.html", "site/benchmarks.html", "site/llms.txt", "site/sitemap.xml", "docs/benchmarks.md"]
+FILES = ["README.md", "site/ui/src/pages/index.astro", "site/ui/src/pages/benchmarks.astro", "site/llms.txt", "site/sitemap.xml", "docs/benchmarks.md"]
 
 
 class HeadlineError(Exception):

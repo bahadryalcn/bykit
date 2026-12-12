@@ -1,0 +1,137 @@
+<section
+  class="bench-section content-width feature-benchmarks"
+  id="local-feature-benchmarks"
+  aria-labelledby="feature-benchmarks-title"
+>
+  <header class="bench-heading">
+    <div>
+      <h2 id="feature-benchmarks-title">Local feature benchmarks</h2>
+      <p>Open a report from your checkout. Your file stays in this tab.</p>
+    </div>
+  </header>
+  <details>
+    <summary>Run from a checkout</summary>
+    <p>Build Bykit in release mode, then run the suite against that executable.</p>
+    <pre><code>python bench/feature_suite.py --bykit target/release/bykit --out feature-benchmarks.json</code></pre>
+    <p>On Windows, use <code>target/release/bykit.exe</code>.</p>
+  </details>
+  <div class="feature-benchmarks-picker">
+    <label for="feature-benchmarks-file">Benchmark report</label>
+    <input type="file" id="feature-benchmarks-file" accept=".json,application/json" aria-describedby="feature-benchmarks-status">
+    <button type="button" id="feature-benchmarks-clear" hidden>Clear</button>
+  </div>
+  <p id="feature-benchmarks-status" role="status"></p>
+  <div id="feature-benchmarks-report" hidden></div>
+</section>
+
+<script>
+  import "./feature-benchmarks.js";
+</script>
+
+<style is:global>
+  .feature-benchmarks :is(.feature-benchmarks-picker, .feature-benchmarks-row) {
+    display: flex;
+    align-items: baseline;
+    gap: 0.5rem 1rem;
+    flex-wrap: wrap;
+  }
+
+  .feature-benchmarks-picker label,
+  .feature-benchmarks-row strong {
+    font-weight: 600;
+  }
+
+  .feature-benchmarks-picker input {
+    max-inline-size: 100%;
+    font: inherit;
+  }
+
+  .feature-benchmarks-picker input::file-selector-button,
+  .feature-benchmarks-picker button {
+    min-block-size: 2.5rem;
+    padding-inline: 0.75rem;
+    border: 1px solid var(--line, #555);
+    border-radius: 0.45rem;
+    background: var(--surface-raised);
+    color: var(--text);
+    font: inherit;
+    cursor: pointer;
+  }
+
+  .feature-benchmarks-picker input::file-selector-button {
+    margin-inline-end: 0.65rem;
+  }
+
+  .feature-benchmarks-picker :is(input, button):focus-visible {
+    outline: 2px solid var(--text);
+    outline-offset: 3px;
+  }
+
+  .feature-benchmarks [hidden] {
+    display: none;
+  }
+
+  .feature-benchmarks :is(#feature-benchmarks-status, .feature-benchmarks-note, small) {
+    color: var(--muted);
+  }
+
+  .feature-benchmarks :is(p, small, li) {
+    overflow-wrap: anywhere;
+  }
+
+  .feature-benchmarks h3 {
+    margin: 1.5rem 0 0.35rem;
+    font-size: 1.13rem;
+  }
+
+  .feature-benchmarks-list {
+    display: grid;
+    gap: 0.45rem;
+    padding: 0;
+    margin: 0.65rem 0 1rem;
+    list-style: none;
+  }
+
+  .feature-benchmarks-list > li {
+    min-inline-size: 0;
+    padding: 0.65rem 0.85rem;
+    background: var(--surface);
+    border: 1px solid var(--line, #383838);
+    border-radius: 0.55rem;
+  }
+
+  .feature-benchmarks-row {
+    justify-content: space-between;
+  }
+
+  .feature-benchmarks-time {
+    font-family: var(--mono);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .feature-benchmarks meter {
+    display: block;
+    inline-size: 100%;
+    block-size: 0.5rem;
+    margin-block: 0.5rem;
+    accent-color: var(--accent);
+  }
+
+  .feature-benchmarks details {
+    margin-block-start: 0.35rem;
+  }
+
+  .feature-benchmarks details ul {
+    margin-block: 0.35rem 0;
+    padding-inline-start: 1.2rem;
+  }
+
+  .feature-benchmarks pre {
+    overflow-x: auto;
+    padding-block: 0.35rem;
+  }
+
+  .feature-benchmarks-picker {
+    margin-block-start: 1rem;
+  }
+</style>

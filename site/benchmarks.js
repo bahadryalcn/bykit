@@ -100,7 +100,7 @@ const rtkSuite = "Agent tools";
 const examples = [
   ["search", "Search", "Search a repo: every useTranslation (1600 hits in 800 files)", "Find 1,600 matches in 800 files", usualSuite],
   ["symbol", "Method", "Read one method (Engine.method85, 30 lines) of that file", "Read one complete method", usualSuite],
-  ["edit", "Rename", "Rename useTranslation → useT across 4,000 files (800 change)", "Replace text in 800 of 4,000 files", usualSuite],
+  ["edit", "Rename", "Rename useTranslation â†’ useT across 4,000 files (800 change)", "Replace text in 800 of 4,000 files", usualSuite],
   ["tables", "Table counts", "SQLite: tables with row counts", "Count rows in each SQLite table", usualSuite],
   ["json", "JSON", "Read scripts from package.json", "Extract the package scripts", usualSuite],
   ["sql", "SQLite", "SQLite: latest 8 sessions (200,000 rows)", "Read the latest eight sessions", usualSuite],
@@ -114,7 +114,7 @@ const examples = [
   ["rtk", "RTK search", "Search: every useTranslation (1600 hits in 800 files)", "Check full search results against RTK", rtkSuite],
   ["bgrep", "bgrep", "Matching lines (literal)", "Bykit, ripgrep and bgrep", "bgrep"],
   ["logs", "Test log", "Generic test log (5,000 tests, 3 failures)", "Full test log and failure summary", "Log summary"],
-  ["browser", "Screenshots", "Screenshot one element: 2 themes × 2 widths (4 PNGs)", "Capture four screenshots", "Agent tools", "single"],
+  ["browser", "Screenshots", "Screenshot one element: 2 themes Ã— 2 widths (4 PNGs)", "Capture four screenshots", "Agent tools", "single"],
   ["playwright", "Network", "Trace successful and failed requests", "Trace browser requests", "Playwright CLI", "single"],
   ["port", "Port", "Who is listening on a busy port?", "Identify a listener", "Usual tools", "single"],
   ["mac-search", "macOS search", "Matching lines (literal)", "Compare full search results on macOS", "bgrep", "large", "macos"],
@@ -173,7 +173,7 @@ function validNumber(value) {
 }
 
 function metricValue(value, metric) {
-  return validNumber(value) ? metricLabels[metric].format(value) : "—";
+  return validNumber(value) ? metricLabels[metric].format(value) : "â€”";
 }
 
 function element(tag, text, className) {
@@ -251,7 +251,7 @@ function sortByMetric(rows, key) {
 
 function showRunMetadata(data) {
   const measured = new Date(data.measuredAt ?? "");
-  const date = Number.isNaN(measured.getTime()) ? "—" : new Intl.DateTimeFormat("en-GB", {
+  const date = Number.isNaN(measured.getTime()) ? "â€”" : new Intl.DateTimeFormat("en-GB", {
     dateStyle: "long", timeZone: "UTC",
   }).format(measured);
   document.querySelector("#run-rows").textContent = integer.format(data.rows.length);
@@ -268,12 +268,28 @@ function makeMeter(value, metric, maximum) {
   return meter;
 }
 
-function showTaskChart(rows, toolLabel) {
+// Native meters and tables stay usable while the optional PanelUI bundle loads.
+function enableCharts(onReady) {
+  const load = () => {
+    const script = document.createElement("script");
+    script.src = "/charts.js";
+    script.onload = onReady;
+    document.head.append(script);
+  };
+  if (!window.IntersectionObserver) return load();
+  const observer = new IntersectionObserver(entries => {
+    if (!entries.some(entry => entry.isIntersecting)) return;
+    observer.disconnect();
+    load();
+  });
+  observer.observe(document.querySelector("#task-chart"));
+  observer.observe(document.querySelector("#summary-charts"));
+}
+
+function showTaskChart(series, metric, toolLabel) {
   const chart = document.querySelector("#task-chart");
-  const metric = document.querySelector("#task-metric").value;
-  const series = matched(rows, metric);
   chart.hidden = !series.length;
-  document.querySelector("#task-chart-controls").hidden = !matched(rows).length;
+  chart.replaceChildren();
   if (!series.length) return;
   const values = series.map(row => row[metric]);
   const maximum = Math.max(1, ...values);
@@ -281,12 +297,12 @@ function showTaskChart(rows, toolLabel) {
   const numbers = element("div", null, "plot-values");
   const plot = element("div", null, "plot-body");
   const items = series.map(row => {
-    const name = row.variant === "bykit read --symbol --no-line-numbers" ? "Bykit · plain"
-      : row.variant === "bykit read --symbol" ? "Bykit · numbered"
-      : row.variant === "bykit replace --apply --quiet" ? "Bykit · totals"
-      : row.variant === "bykit replace --apply" ? "Bykit · report"
-      : row.variant === "python script (temp + fsync)" ? "Python · fsync"
-      : row.variant === "python script" && series.some(r => r.variant === "python script (temp + fsync)") ? "Python · in place"
+    const name = row.variant === "bykit read --symbol --no-line-numbers" ? "Bykit Â· plain"
+      : row.variant === "bykit read --symbol" ? "Bykit Â· numbered"
+      : row.variant === "bykit replace --apply --quiet" ? "Bykit Â· totals"
+      : row.variant === "bykit replace --apply" ? "Bykit Â· report"
+      : row.variant === "python script (temp + fsync)" ? "Python Â· fsync"
+      : row.variant === "python script" && series.some(r => r.variant === "python script (temp + fsync)") ? "Python Â· in place"
       : series.filter(r => r.tool === row.tool).length > 1 ? row.variant : toolLabel(row.tool);
     labels.append(element("span", name));
     numbers.append(element("span", metricValue(row[metric], metric)));
@@ -308,6 +324,7 @@ function renderExamples(data, openResults, toolLabel) {
   const casesById = new Map(examples.map((example) => [example.id, example]));
   const searchOptions = document.querySelector("#search-options");
   let activeExample;
+  let refreshChart;
 
   function renderExample(example) {
     const search = example.id === "bgrep";
@@ -328,18 +345,23 @@ function renderExamples(data, openResults, toolLabel) {
       && row.workload === example.workload && row.scale === example.scale);
     title.textContent = example.title;
     const summary = example.id === "logs";
-    const version = `${data.bykitVersion} · ${data.measuredAt}`;
+    const version = `${data.bykitVersion} Â· ${data.measuredAt}`;
     const runs = rows.find(row => row.samples)?.samples;
     const detail = runs ? `${runs} timed runs` : example.suite;
     const host = platformLabels[platform];
     const versions = search ? rows.filter(row => row.tool !== "bykit")
       .map(row => row.toolVersion?.split(" (")[0]).filter(Boolean) : [];
-    context.textContent = [host, `Bykit ${version}`, ...versions, detail].join(" · ");
+    context.textContent = [host, `Bykit ${version}`, ...versions, detail].join(" Â· ");
     const comparable = matched(rows);
+    const metric = document.querySelector("#task-metric").value;
+    const series = matched(rows, metric).sort((a, b) => a[metric] - b[metric]);
+    document.querySelector("#task-chart-controls").hidden = !comparable.length;
     const scope = document.querySelector("#task-scope");
-    scope.textContent = comparable.length ? `${comparable.length} matched commands` : "Reference only";
-    scope.dataset.matched = String(Boolean(comparable.length));
-    showTaskChart(rows, toolLabel);
+    scope.textContent = series.length ? `${series.length} matched commands Â· lowest first`
+      : comparable.length ? "No comparable results for this metric" : "Reference only";
+    scope.dataset.matched = String(Boolean(series.length));
+    refreshChart = () => showTaskChart(series, metric, toolLabel);
+    refreshChart();
     if (rows.length === 0) {
       toolGrid.replaceChildren();
       takeaway.textContent = "This example is unavailable in the current data. Open the matrix for the rest of the results.";
@@ -365,42 +387,62 @@ function renderExamples(data, openResults, toolLabel) {
       ["tokens", "Tokens"], ["medianMs", "Median time"], ["p90Ms", "P90"],
       ["cpuMs", "CPU time"], ["peakMb", "Peak memory"],
     ];
-    const table = element("table", null, "task-table");
-    table.setAttribute("aria-labelledby", "example-title");
-    const head = table.createTHead().insertRow();
-    for (const label of ["Command", "Output & check", ...columns.map(([, label]) => label)]) {
-      const th = element("th", label);
-      th.scope = "col";
-      head.append(th);
+    if (comparable.length) {
+      columns.unshift(...columns.splice(columns.findIndex(([key]) => key === metric), 1));
     }
-    const body = table.createTBody();
-    for (const row of rows) {
-      const tr = body.insertRow();
-      const name = element("th", toolLabel(row.tool));
-      name.scope = "row";
-      if (row.variant) name.append(element("code", row.variant));
-      tr.append(name);
-      const status = element("span", outputLabel(row), "row-status");
-      status.dataset.status = row.eligible ? row.status : row.status === "complete" ? "reported" : row.status;
-      tr.insertCell().append(status);
-      status.after(element("small", [resultLabel(row), row.coverageLabel].filter(Boolean).join(" · ")));
-      for (const [metric, label] of columns) {
-        const cell = tr.insertCell();
-        cell.dataset.label = label;
-        cell.textContent = metricValue(row[metric], metric);
-        if (metric === "tokens" && validNumber(row.writtenTokens) && validNumber(row.outputTokens)) {
-          cell.append(element("small", integer.format(row.writtenTokens) + " in + " + integer.format(row.outputTokens) + " out"));
-        }
-        const peers = matched(rows, metric);
-        const minimum = Math.min(...peers.map(item => item[metric]));
-        if (peers.includes(row) && minimum > 0 && row[metric] === minimum &&
-            peers.every(other => other === row || clearlyLower(other[metric] / minimum))) {
-          cell.className = "best-value";
-          cell.append(element("span", " (best)", "sr-only"));
+    function resultTable(entries, ranked) {
+      const table = element("table", null, "task-table");
+      if (ranked) table.classList.add("ranked");
+      table.setAttribute("aria-labelledby", "example-title");
+      const head = table.createTHead().insertRow();
+      for (const label of ["Command", "Output & check", ...columns.map(([, label]) => label)]) {
+        const th = element("th", label);
+        th.scope = "col";
+        head.append(th);
+      }
+      const body = table.createTBody();
+      if (ranked) head.cells[2].setAttribute("aria-sort", "ascending");
+      for (const row of entries) {
+        const tr = body.insertRow();
+        const name = element("th", toolLabel(row.tool));
+        name.scope = "row";
+        if (row.variant) name.append(element("code", row.variant));
+        tr.append(name);
+        const status = element("span", outputLabel(row), "row-status");
+        status.dataset.status = row.eligible ? row.status : row.status === "complete" ? "reported" : row.status;
+        tr.insertCell().append(status);
+        status.after(element("small", [resultLabel(row), row.coverageLabel].filter(Boolean).join(" Â· ")));
+        for (const [metric, label] of columns) {
+          const cell = tr.insertCell();
+          cell.dataset.label = label;
+          cell.textContent = metricValue(row[metric], metric);
+          if (metric === "tokens" && validNumber(row.writtenTokens) && validNumber(row.outputTokens)) {
+            cell.append(element("small", integer.format(row.writtenTokens) + " in + " + integer.format(row.outputTokens) + " out"));
+          }
+          const peers = ranked ? matched(entries, metric) : [];
+          const minimum = Math.min(...peers.map(item => item[metric]));
+          if (peers.includes(row) && minimum > 0 && row[metric] === minimum &&
+              peers.every(other => other === row || clearlyLower(other[metric] / minimum))) {
+            cell.className = "best-value";
+            cell.append(element("span", " (best)", "sr-only"));
+          }
         }
       }
+      return table;
     }
-    toolGrid.replaceChildren(table);
+    toolGrid.replaceChildren();
+    if (series.length) toolGrid.append(resultTable(series, true));
+    const excluded = rows.filter(row => !series.includes(row));
+    if (excluded.length) {
+      const table = resultTable(excluded, false);
+      if (!series.length) {
+        toolGrid.append(table);
+      } else {
+        const details = element("details", null, "excluded-results");
+        details.append(element("summary", `Excluded from this comparison (${excluded.length})`), table);
+        toolGrid.append(details);
+      }
+    }
   }
 
   for (const example of examples) {
@@ -431,7 +473,9 @@ function renderExamples(data, openResults, toolLabel) {
     if (location.hash === "#logs") renderExample(casesById.get("logs"));
   });
   renderExample(location.hash === "#logs" ? casesById.get("logs") : examples[0]);
+  document.querySelector("#static-results").hidden = true;
   document.querySelector("#benchmark-examples").hidden = false;
+  return () => refreshChart();
 }
 
 function createDataExplorer(data) {
@@ -644,7 +688,7 @@ function createDataExplorer(data) {
         { value: integer.format(completePairs.length), caption: "pairs" });
     } else {
       legend.replaceChildren(...items.map(item => element("li",
-        item.label + " · " + (item.share == null ? "No data" : Math.round(item.share * 100) + "%") + " · " + item.detail)));
+        item.label + " Â· " + (item.share == null ? "No data" : Math.round(item.share * 100) + "%") + " Â· " + item.detail)));
     }
 
     const byPlatform = groupBy(completePairs, (p) => rowPlatform(p.base));
@@ -672,7 +716,7 @@ function createDataExplorer(data) {
   }
 
   function chartLabel(row) {
-    return `${row.workload} · ${row.suite} · ${scaleLabels[row.scale] ?? row.scale} · ${platformShort[rowPlatform(row)]}`;
+    return `${row.workload} Â· ${row.suite} Â· ${scaleLabels[row.scale] ?? row.scale} Â· ${platformShort[rowPlatform(row)]}`;
   }
 
   function makeBar(row, metric, maximum) {
@@ -792,7 +836,7 @@ function createDataExplorer(data) {
     const tr = document.createElement("tr");
 
     const task = withDetail("th", base.workload,
-      `${platformShort[rowPlatform(base)]} · ${base.suite} · ${scaleLabels[base.scale] ?? base.scale}`, "workload-name");
+      `${platformShort[rowPlatform(base)]} Â· ${base.suite} Â· ${scaleLabels[base.scale] ?? base.scale}`, "workload-name");
     task.scope = "row";
     if (base.variant) task.append(element("code", base.variant, "compare-command"));
 
@@ -877,7 +921,7 @@ function createDataExplorer(data) {
       : "No results match these filters. Change a filter or select Reset.";
     const unit = isCompare ? (count === 1 ? "comparison" : "comparisons") : (count === 1 ? "result" : "results");
     const resultLabel = `${integer.format(count)} ${unit}`;
-    resultsCount.textContent = count > pageSize ? `${integer.format(start + 1)}–${integer.format(end)} of ${resultLabel}` : resultLabel;
+    resultsCount.textContent = count > pageSize ? `${integer.format(start + 1)}â€“${integer.format(end)} of ${resultLabel}` : resultLabel;
     pageNumber.textContent = `Page ${currentPage} of ${pages}`;
     pagination.hidden = pages < 2;
     previousPage.disabled = currentPage === 1;
@@ -977,11 +1021,16 @@ function createDataExplorer(data) {
 
   if (activePlatform) overview.open = true;
   applyFilters();
-  renderExamples(data, platform => {
+  const refreshChart = renderExamples(data, platform => {
     activePlatform = platform;
     viewMode = "raw";
     applyFilters();
   }, toolLabel);
+  enableCharts(() => {
+    refreshChart();
+    renderedPlatform = undefined;
+    updateOverview();
+  });
 }
 
 function bundledData() {
@@ -1012,7 +1061,7 @@ async function readBenchmarkData() {
 }
 
 async function loadData() {
-  loadMessage.textContent = "Loading benchmark results…";
+  loadMessage.textContent = "Loading benchmark resultsâ€¦";
   loadMessage.hidden = false;
   try {
     const data = await readBenchmarkData();

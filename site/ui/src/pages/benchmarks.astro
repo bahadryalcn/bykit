@@ -1,11 +1,12 @@
-<!doctype html>
-<html lang="en">
-  <head>
-    <meta charset="utf-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1">
+---
+import Layout from "../Layout.astro";
+import BenchmarkSummary from "../BenchmarkSummary.astro";
+import FeatureBenchmarks from "../components/FeatureBenchmarks.astro";
+import { version } from "../commands.mjs";
+---
+<Layout page="benchmarks" dataset={'/assets/benchmark-data.json?v=' + version}>
+  <Fragment slot="head">
     <meta name="description" content="Compare Bykit (bundled by default in Bycoda) with RTK, tokf, ripgrep, Git, ast-grep, agent-browser, Playwright CLI and standard CLIs across 827 benchmark rows on Windows, macOS and Linux.">
-    <meta name="robots" content="index, follow">
-    <meta name="theme-color" content="#000000">
     <meta property="og:site_name" content="Bykit">
     <meta property="og:title" content="Tools and benchmarks | Bykit">
     <meta property="og:description" content="827 benchmark rows on Windows, macOS (Apple Silicon) and Linux comparing Bykit with RTK, tokf, ast-grep, agent-browser, Playwright CLI and standard CLIs.">
@@ -18,16 +19,10 @@
     <meta name="twitter:image" content="https://bykit.bycoda.codes/assets/bykit-workflows.webp">
     <link rel="canonical" href="https://bykit.bycoda.codes/benchmarks.html">
     <link rel="alternate" type="text/plain" title="LLMs summary" href="https://bykit.bycoda.codes/llms.txt">
-    <link rel="icon" href="assets/favicon.png?v=2" type="image/png">
-    <link rel="apple-touch-icon" href="assets/bykit-icon-512.png?v=2">
-    <link rel="preload" href="assets/mona-sans.woff2" as="font" type="font/woff2" crossorigin>
-    <link rel="stylesheet" href="styles.css">
-    <link rel="stylesheet" href="benchmarks.css">
-    <script src="bench-charts.js" defer></script>
     <meta name="bykit-version" content="0.4.22">
-    <script src="benchmarks.js?v=0.4.22" defer></script>
+    <script is:inline src="benchmarks.js?v=0.4.22" defer></script>
     <title>Tools and benchmarks | Bykit</title>
-    <script type="application/ld+json">
+    <script is:inline type="application/ld+json">
       {
         "@context": "https://schema.org",
         "@type": "Dataset",
@@ -45,24 +40,7 @@
         ]
       }
     </script>
-  </head>
-  <body class="bench-page" id="top">
-    <a class="skip-link" href="#main">Skip to content</a>
-    <div class="header-wrap">
-      <header class="header content-width">
-        <a class="wordmark" href="index.html" aria-label="Bykit home"><img class="brand-icon" src="assets/bykit-icon.webp?v=2" width="30" height="30" alt="" aria-hidden="true">bykit</a>
-        <nav class="header-links" aria-label="Main navigation">
-          <a href="index.html#workflows">What it does</a>
-          <a href="index.html#bycoda">Bycoda</a>
-          <a href="benchmarks.html" aria-current="page">Compare tools</a>
-          <a href="index.html#faq">FAQ</a>
-          <a class="button button-small" href="index.html#install">Install</a>
-        </nav>
-      </header>
-      <div class="kitt-scanner-rail" aria-hidden="true"><span class="kitt-scanner-beam"></span></div>
-    </div>
-
-    <main id="main" tabindex="-1">
+  </Fragment>
       <section class="bench-intro content-width" aria-labelledby="bench-title">
         <div>
           <h1 id="bench-title">Compare tools by task</h1>
@@ -83,6 +61,7 @@
         <a href="#matrix">All results</a>
         <a href="#workflows">Features</a>
         <a href="#mcp">MCP vs CLI</a>
+        <a href="#local-feature-benchmarks">Local runs</a>
       </nav>
       <p class="load-note content-width" id="load-message" role="status" hidden></p>
       <section class="bench-section content-width" id="workflows" aria-labelledby="workflow-title">
@@ -209,6 +188,7 @@
           <p>Tokens include command and output. Green marks a verified lead when the next value is at least 4% higher.</p>
         </header>
         <noscript><p class="load-note">The interactive results use JavaScript. <a href="https://github.com/bahadryalcn/bykit/blob/main/docs/benchmark-tables.md">Open the full benchmark tables on GitHub.</a></p></noscript>
+        <BenchmarkSummary />
         <div id="benchmark-examples" hidden>
           <select id="task-picker" aria-labelledby="measured-title"></select>
           <div class="bench-pills" id="example-choices" role="group" aria-label="Measured tasks"></div>
@@ -459,17 +439,5 @@
         </div>
         <p class="comparison-note">Warm timings exclude MCP startup and tool discovery. The CLI starts a separate process for each query.</p>
       </section>
-    </main>
-
-    <footer class="footer content-width">
-      <a class="wordmark" href="index.html" aria-label="Bykit home"><img class="brand-icon" src="assets/bykit-icon.webp?v=2" width="28" height="28" alt="" aria-hidden="true">bykit</a>
-      <div class="footer-links">
-        <a href="https://github.com/bahadryalcn/bykit">GitHub</a>
-        <a href="https://github.com/bahadryalcn/bykit/blob/main/SPEC.md">Command reference</a>
-        <a href="llms.txt">llms.txt</a>
-        <a href="https://github.com/bahadryalcn/bykit/blob/main/LICENSE">MIT license</a>
-        <a href="https://bycoda.codes/en/">Bycoda <span aria-hidden="true">↗</span></a>
-      </div>
-    </footer>
-  </body>
-</html>
+      <FeatureBenchmarks />
+</Layout>
