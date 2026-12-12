@@ -352,3 +352,40 @@ fn find_single_pass_matches_two_pass_across_modes_and_edge_cases() {
     assert!(paged.contains("; where:\n"), "{paged}");
     assert!(paged.contains("src/"), "{paged}");
 }
+
+#[test]
+fn find_preserves_prefix_order_enclosing_and_escaped_dollar() {
+    let s = Sandbox::new();
+    s.write(".gitignore", "[z-a].txt\n");
+    s.write("src/lib.rs", "fn demo() {\n    let price = \"$10\";\n}\n");
+
+    // Both missing path and broken ignore rule: missing note precedes skipped note in `--all`.
+    let (code, out) = s.run(&["find", "demo", "missing_dir", "src", "--all"]);
+    assert_eq!(code, 2, "{out}");
+    let missing_at = out
+        .find("path does not exist, not searched: missing_dir")
+        .unwrap();
+    let skipped_at = out.find("(skipped 1 broken ignore rule").unwrap();
+    assert!(missing_at < skipped_at, "{out}");
+    assert!(out.contains("src/lib.rs\n1: fn demo()"), "{out}");
+
+    // Same query with zero hits keeps both notes and reports `no matches`.
+    let (code, out) = s.run(&["find", "absent_token", "missing_dir", "src", "--all"]);
+    assert_eq!(code, 2, "{out}");
+    assert!(out.contains("no matches"), "{out}");
+
+    // `--enclosing` keeps matching lines under both paged and `--all`.
+    for extra in [&[][..], &["--all"][..]] {
+        let args = [&["find", "price", "src", "--enclosing"], extra].concat();
+        let (code, out) = s.run(&args);
+        assert_eq!(code, 0, "{args:?}: {out}");
+        assert!(out.contains("fn demo()"), "{args:?}: {out}");
+        assert!(out.contains("let price"), "{args:?}: {out}");
+    }
+
+    // Escaped `\$` matches literally without false CRLF anchor fallback.
+    s.write("src/crlf.txt", "cost $10\r\nother\r\n");
+    let (code, out) = s.run(&["find", r"\$10", "src/crlf.txt", "--all"]);
+    assert_eq!(code, 0, "{out}");
+    assert!(out.contains("1: cost $10"), "{out}");
+}

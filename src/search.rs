@@ -213,11 +213,13 @@ impl WalkPlan {
             return limit;
         }
         // For short Linux walks worker startup and the walker's idle sleeps can
-        // cost more than the scan. Large Windows searches benefit from more I/O
-        // in flight. collect_walk still caps this at available parallelism.
+        // cost more than the scan. On Windows, 16 workers kept a 4,000-file
+        // search close to 24 in wall time with lower CPU and peak memory.
+        // Preserve the higher concurrency for very large indexes.
         match index.len() {
             1_024..=32_768 if cfg!(target_os = "linux") => 1,
-            262_144.. if cfg!(windows) => 24,
+            2_097_152.. if cfg!(windows) => 24,
+            262_144.. if cfg!(windows) => 16,
             _ => limit,
         }
     }
@@ -1478,8 +1480,10 @@ fn scan<T: Send>(
     // no longer matches it, and after the `\r` that ends a line `^$` matches. So a pattern
     // with an end anchor gets every line and `exact` tests it without its line break.
     // An escaped `$` is no anchor, and must not cost the faster search.
-    let anchors = pattern.replace(r"\\", "").replace(r"\$", "");
-    let decide = !query.literal && (anchors.contains('$') || anchors.contains(r"\z"));
+    let decide = !query.literal && (pattern.contains('$') || pattern.contains(r"\z")) && {
+        let anchors = pattern.replace(r"\\", "").replace(r"\$", "");
+        anchors.contains('$') || anchors.contains(r"\z")
+    };
     let exact = regex::bytes::RegexBuilder::new(&pattern)
         .case_insensitive(ignore_case)
         .build()
@@ -1525,15 +1529,14 @@ fn scan<T: Send>(
     {
         let workers = plan.search_workers(true);
         let mut hits = collect_walk(&plan, Some(&skipped), Some(&skipped), workers, || {
-            let mut engine = None;
+            let mut searcher = None;
             let (matcher, include, config, skipped, hit_path) =
                 (&matcher, &include, &config, &skipped, &hit_path);
             move |path: &Path| {
                 if !include(path) {
                     return Ok(None);
                 }
-                let (matcher, searcher) =
-                    engine.get_or_insert_with(|| (matcher.clone(), build_searcher(query)));
+                let searcher = searcher.get_or_insert_with(|| build_searcher(query));
                 Ok(
                     search_one_file(searcher, matcher, config, skipped, path, hit_path)?
                         .map(|hit| (path.to_owned(), hit)),
@@ -1789,41 +1792,24 @@ fn search_view(query: &Query, enclosing: bool) -> Result<Body> {
     // --all never consults the page index or repeats headings at page boundaries.
     let paged = deadline.is_some();
     let mut counted = Vec::new();
-    let mut text =
-        Vec::with_capacity(hits.len() + hits.iter().map(|hit| hit.lines.len()).sum::<usize>());
     let mut heads = BTreeSet::new();
     let mut units = Vec::new();
-    for hit in hits {
-        let (name, path) = hit.path;
-        if paged && !strict {
-            counted.push((name.clone(), hit.matches));
-        }
-        if count {
-            text.push(format!("{name}: {}", hit.matches));
-            continue;
-        }
-        if paged && !files {
-            heads.insert(name.clone());
-        }
-        if let Some(path) = path {
-            let shown =
-                crate::enclosing::show(&path, &name, hit.lines, query.before, query.after, chars);
-            text.push(name);
-            units.extend(shown.starts.into_iter().map(|at| at + text.len()));
-            text.extend(shown.lines);
-            if shown.context_only {
-                text.push("(declaration unavailable; showing matching lines and context)".into());
-            }
-            clipped |= shown.clipped;
-        } else {
-            text.push(name);
-            text.extend(hit.lines);
-        }
+    let mut partial = Vec::new();
+    if timed_out {
+        partial.push(stopped(deadline));
     }
-    if !units.is_empty() {
-        units.push(text.len());
+    let skipped_note = skipped.note();
+    if let Some(note) = &skipped_note {
+        partial.push(note.clone());
     }
-    let mut prefix = 0;
+    let missing_line = (!missing.is_empty()).then(|| {
+        let names: Vec<String> = missing.iter().map(|path| display(path)).collect();
+        let note = format!("{NOT_SEARCHED}{}", clip(&names.join(", ")));
+        let place = crate::files::looked_in(&missing[0]);
+        let line = format!("{note}{place}");
+        partial.push(note);
+        line
+    });
     let summary = if files {
         plural(matched_files, "file")
     } else {
@@ -1833,42 +1819,80 @@ fn search_view(query: &Query, enclosing: bool) -> Result<Body> {
             plural(matched_files, "file")
         )
     };
+    // Write each line once. Track its index separately for enclosing declaration pages.
+    use std::fmt::Write;
+    let capacity = hits
+        .iter()
+        .map(|hit| {
+            hit.path.0.len()
+                + 1
+                + hit.lines.iter().map(|line| line.len() + 1).sum::<usize>()
+                + if count { 8 } else { 0 }
+        })
+        .sum();
+    let mut text = String::with_capacity(capacity);
+    let mut lines = 0;
+    if let Some(line) = missing_line {
+        let _ = writeln!(text, "{line}");
+        lines += 1;
+    }
+    if let Some(note) = skipped_note.filter(|_| deadline.is_none()) {
+        // --all has no footer.
+        let _ = writeln!(text, "({note})");
+        lines += 1;
+    }
+    for hit in hits {
+        let (name, path) = hit.path;
+        if paged && !strict {
+            counted.push((name.clone(), hit.matches));
+        }
+        if count {
+            let _ = writeln!(text, "{name}: {}", hit.matches);
+            continue;
+        }
+        if paged && !files {
+            heads.insert(name.clone());
+        }
+        let _ = writeln!(text, "{name}");
+        lines += 1;
+        let (shown, context_only) = if let Some(path) = path {
+            let shown =
+                crate::enclosing::show(&path, &name, hit.lines, query.before, query.after, chars);
+            units.extend(shown.starts.into_iter().map(|at| at + lines));
+            clipped |= shown.clipped;
+            (shown.lines, shown.context_only)
+        } else {
+            (hit.lines, false)
+        };
+        lines += shown.len();
+        for line in shown {
+            text.push_str(&line);
+            text.push('\n');
+        }
+        if context_only {
+            text.push_str("(declaration unavailable; showing matching lines and context)\n");
+            lines += 1;
+        }
+    }
+    if !units.is_empty() {
+        units.push(lines);
+    }
     if let Some(max) = limit {
         let what = if files { "files" } else { "matches" };
-        text.push(format!("(--max {max}: first {max} of {found} {what})"));
+        let _ = writeln!(text, "(--max {max}: first {max} of {found} {what})");
     }
     if clipped {
-        text.push(format!(
+        let _ = writeln!(
+            text,
             "(long lines clipped to {} around the match; --chars N widens it)",
             plural(chars, "char")
-        ));
-    }
-    let mut partial = Vec::new();
-    if timed_out {
-        partial.push(stopped(deadline));
-    }
-    if let Some(note) = skipped.note() {
-        if deadline.is_none() {
-            // `--all` has no footer.
-            text.insert(0, format!("({note})"));
-            prefix += 1;
-        }
-        partial.push(note);
-    }
-    if !missing.is_empty() {
-        let names: Vec<String> = missing.iter().map(|path| display(path)).collect();
-        let note = format!("{NOT_SEARCHED}{}", clip(&names.join(", ")));
-        let place = crate::files::looked_in(&missing[0]);
-        text.insert(0, format!("{note}{place}"));
-        prefix += 1;
-        partial.push(note);
+        );
     }
     if matched_files == 0 && !partial.is_empty() && !strict {
-        // With text of its own, the result keeps what `partial` says.
-        text.push("no matches".into());
+        text.push_str("no matches\n");
     }
-    units.iter_mut().for_each(|at| *at += prefix);
-    let text = text.join("\n");
+    // Strip only the separator we added, preserving any trailing empty line.
+    text.pop();
     let index = (!counted.is_empty()).then(|| {
         let chars = if text.is_ascii() {
             text.len()
