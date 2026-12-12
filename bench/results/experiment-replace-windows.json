@@ -1,0 +1,217 @@
+{
+ "versions": {
+  "bykit": "bykit 0.4.21 (local 9ad66ce2)",
+  "git": "git version 2.56.1.windows.1",
+  "python": "Python 3.12.10",
+  "rg": "ripgrep 16.0.0 (rev 669cb4c755)",
+  "sqlite3": "3.44.4 2025-02-19 00:18:53 f1e31fd9961ac82535a5d0702b127d84de8ca21d4df1c51c73e078ea0ad4afa8 (32-bit)",
+  "node": "v24.22.1"
+ },
+ "sha256": {
+  "before": "e2a848422d089c9c09575954f73f7cdccce7ec8179bb8eee287833b37bc0fb79",
+  "after": "9ad66ce2093ff863ee056b95aef350240d092ef89535e55c4f531200362f530a"
+ },
+ "previousVersion": "bykit 0.4.21",
+ "process accounting": "job object",
+ "pairedOrder": "mirrored rotation",
+ "paired": [
+  {
+   "workload": "Rename useTranslation → useT across 200 files (40 change)",
+   "scale": "small",
+   "warmups": 1,
+   "identicalOutput": true,
+   "passed": true,
+   "before": {
+    "arm": "bykit replace --apply (before)",
+    "written": 10,
+    "output": 218,
+    "total": 228,
+    "correct": "all files identical",
+    "median": 0.10839039998245426,
+    "min": 0.09843029998592101,
+    "p90": 0.11191760000656359,
+    "base": true,
+    "cpu": 0.10714285714285714,
+    "peak_mb": 2.94921875,
+    "validation": null,
+    "eligible": true,
+    "samples": 7
+   },
+   "beforeMs": [
+    108.39,
+    109.524,
+    118.513,
+    111.918,
+    98.43,
+    102.222,
+    105.353
+   ],
+   "afterMs": [
+    112.141,
+    106.659,
+    104.253,
+    106.461,
+    103.068,
+    104.492,
+    102.137
+   ],
+   "pairedDeltaMs": [
+    -2.865,
+    -5.457,
+    3.751
+   ]
+  },
+  {
+   "workload": "Rename useTranslation → useT across 4,000 files (800 change)",
+   "scale": "large",
+   "warmups": 1,
+   "identicalOutput": true,
+   "passed": true,
+   "before": {
+    "arm": "bykit replace --apply (before)",
+    "written": 10,
+    "output": 229,
+    "total": 239,
+    "correct": "all files identical",
+    "median": 1.7987339000101201,
+    "min": 1.595929500006605,
+    "p90": 1.9325179999868851,
+    "base": true,
+    "cpu": 2.0736607142857144,
+    "peak_mb": 10.109375,
+    "validation": null,
+    "eligible": true,
+    "samples": 7
+   },
+   "beforeMs": [
+    1747.555,
+    1932.518,
+    1798.734,
+    1876.368,
+    2061.85,
+    1785.917,
+    1595.93
+   ],
+   "afterMs": [
+    1795.643,
+    1715.742,
+    1783.957,
+    1830.656,
+    1900.459,
+    2249.575,
+    1738.586
+   ],
+   "pairedDeltaMs": [
+    -14.777,
+    -161.391,
+    142.657
+   ]
+  }
+ ],
+ "rows": [
+  {
+   "suite": "Windows 9ef3c40 vs single-pass replace",
+   "workload": "Rename useTranslation → useT across 200 files (40 change)",
+   "scale": "small",
+   "tool": "bykit",
+   "variant": "bykit replace --apply",
+   "tokens": 228,
+   "writtenTokens": 10,
+   "outputTokens": 218,
+   "medianMs": 104.49,
+   "p90Ms": 106.66,
+   "cpuMs": 116.07,
+   "peakMb": 3.1,
+   "coverage": 100,
+   "coverageLabel": "all files identical",
+   "status": "complete",
+   "note": null,
+   "samples": 7,
+   "pairedDeltaMs": [
+    -2.865,
+    -5.457,
+    3.751
+   ],
+   "previousMedianMs": 108.39,
+   "outputScope": "File edits",
+   "check": "Resulting file bytes were checked against the expected edits.",
+   "eligible": true,
+   "baseline": true
+  },
+  {
+   "suite": "Windows 9ef3c40 vs single-pass replace",
+   "workload": "Rename useTranslation → useT across 200 files (40 change)",
+   "scale": "small",
+   "tool": "python",
+   "variant": "python script",
+   "tokens": 66,
+   "writtenTokens": 66,
+   "outputTokens": 0,
+   "medianMs": 82.24,
+   "p90Ms": 87.1,
+   "cpuMs": 82.59,
+   "peakMb": 7.5,
+   "coverage": 100,
+   "coverageLabel": "all files identical",
+   "status": "complete",
+   "note": null,
+   "samples": 7,
+   "outputScope": "File edits",
+   "check": "Resulting file bytes were checked against the expected edits.",
+   "eligible": true,
+   "baseline": false
+  },
+  {
+   "suite": "Windows 9ef3c40 vs single-pass replace",
+   "workload": "Rename useTranslation → useT across 4,000 files (800 change)",
+   "scale": "large",
+   "tool": "bykit",
+   "variant": "bykit replace --apply",
+   "tokens": 239,
+   "writtenTokens": 10,
+   "outputTokens": 229,
+   "medianMs": 1795.64,
+   "p90Ms": 1900.46,
+   "cpuMs": 2167.41,
+   "peakMb": 10.5,
+   "coverage": 100,
+   "coverageLabel": "all files identical",
+   "status": "complete",
+   "note": null,
+   "samples": 7,
+   "pairedDeltaMs": [
+    -14.777,
+    -161.391,
+    142.657
+   ],
+   "previousMedianMs": 1798.73,
+   "outputScope": "File edits",
+   "check": "Resulting file bytes were checked against the expected edits.",
+   "eligible": true,
+   "baseline": true
+  },
+  {
+   "suite": "Windows 9ef3c40 vs single-pass replace",
+   "workload": "Rename useTranslation → useT across 4,000 files (800 change)",
+   "scale": "large",
+   "tool": "python",
+   "variant": "python script",
+   "tokens": 66,
+   "writtenTokens": 66,
+   "outputTokens": 0,
+   "medianMs": 722.32,
+   "p90Ms": 971.97,
+   "cpuMs": 761.16,
+   "peakMb": 7.7,
+   "coverage": 100,
+   "coverageLabel": "all files identical",
+   "status": "complete",
+   "note": null,
+   "samples": 7,
+   "outputScope": "File edits",
+   "check": "Resulting file bytes were checked against the expected edits.",
+   "eligible": true,
+   "baseline": false
+  }
+ ]
+}

@@ -1,5 +1,42 @@
 # Benchmark results
 
+## Windows optimization experiments, December 12
+
+These measurements compare local release builds of `9ef3c40` and `5762ea9`.
+Both identify as 0.4.21. The JSON reports provide SHA-256 digests for each binary.
+The runs used the same generated projects, independent output checks and interleaved
+commands. They stay separate from the published matrix to avoid counting these
+workloads again. Compare times within a run because host load varied.
+
+- [Search](paired-search-windows.json) ran 32 timed rounds after two warmups.
+  All eight cases matched the baseline output and passed the same checks as
+  ripgrep and bgrep. On 4,000 files, median peak memory fell by 23–35% across
+  literal lines, regex lines, file lists and counts. Median time rose by 0.79–3.49 ms.
+  CPU varied by workload. The file list used 450 ms of CPU versus 413 ms before.
+  Small-project bgrep searches remained faster.
+- [Git](paired-git-windows.json) ran 24 timed rounds after two warmups.
+  The default path showed no clear speed change between builds in any of six cases.
+  With the same build, explicitly selecting the Git for Windows executable under
+  `ucrt64/bin` saved 13–20 ms per Bykit call by median paired difference.
+  In the 60-file paths test the medians were 61.41 and 48.10 ms for Bykit,
+  49.50 and 38.01 ms for Git. Both tools benefit. All 14 Windows diff equivalence
+  tests also passed with that executable, including clean filters. Other installations
+  can depend on their launcher. The default remains unchanged.
+- [Discarded replace experiment](experiment-replace-windows.json) used a separate
+  test build and seven timed rounds after one warmup. Counting matches during
+  rewriting preserved the output and all file contents. On 800 changed files,
+  the paired difference was −15 ms with a 95% bootstrap interval of −161 to +143 ms.
+  The change was removed. The ordered writes, content checks, flush and rollback
+  remain in place.
+
+Reproduce the retained changes with the two release binaries, bgrep and a local
+Git for Windows installation. Leave `BYKIT_GIT` unset in the parent shell.
+
+```powershell
+python bench/compare_extra.py --bykit (Resolve-Path after.exe).Path --before before.exe --bgrep (Get-Command bgrep.exe).Source --suite "Windows search vs 9ef3c40" --runs 32 --out search.json
+python bench/check_cli.py before.exe after.exe --only diff --pair-paths --direct-git "C:/Program Files/Git/ucrt64/bin/git.exe" --runs 24 --suite "Windows Git launcher comparison" --out git.json
+```
+
 ## Checked CLI runs on December 12
 
 - Local Windows preview against 0.4.21 and the same fixtures in other tools. [CLI timings and output checks](checked-candidate-windows.json), [search against bgrep and ripgrep](checked-candidate-bgrep.json), [RTK report](checked-candidate-rtk.md) and [RTK measurements](checked-candidate-rtk.json). The preview adds paths-only diffs and totals-only replacements. Optional modes are shown separately from defaults.
