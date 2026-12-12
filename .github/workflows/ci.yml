@@ -23,7 +23,7 @@ jobs:
         run: python3 -m unittest discover -s bench -p 'test_*.py'
       - name: Check benchmark figures in README.md and the website
         if: runner.os == 'Linux'
-        run: python3 bench/headlines.py --check
+        run: python3 bench/release_data.py --check
       - run: rustup component add clippy rustfmt
       - run: cargo fmt --check
       - run: cargo clippy --locked --all-targets -- -D warnings

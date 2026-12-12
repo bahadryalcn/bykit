@@ -252,6 +252,10 @@ def main():
     parser.add_argument("--out-json", type=Path, required=True)
     parser.add_argument("--out-md", type=Path, required=True)
     options = parser.parse_args()
+    write_dataset(options, build_dataset(options))
+
+
+def build_dataset(options):
     rows, versions = [], defaultdict(dict)  # platform (None = untagged) -> {version key: version}
 
     def note_versions(platform, found):
@@ -308,8 +312,11 @@ def main():
         if per_platform:
             tool["versions"] = per_platform
         tools.append(tool)
-    dataset = {"title": "Bykit benchmark matrix", "environment": options.environment,
-               "measuredAt": options.measured_at, "tools": tools, "rows": rows}
+    return {"title": "Bykit benchmark matrix", "environment": options.environment,
+            "measuredAt": options.measured_at, "tools": tools, "rows": rows}
+
+
+def write_dataset(options, dataset):
     E.save_json(options.out_json, dataset)
     if options.out_json.name == "benchmark-data.json":
         options.out_json.with_suffix(".js").write_text(offline_script(dataset), encoding="utf-8")

@@ -1,5 +1,9 @@
 # Benchmark results
 
+[Current release measurements](current/) · [Published tables](../../docs/benchmark-tables.md) · [Release procedure](../../docs/benchmarks.md)
+
+Only the current folder feeds the site. The notes and files below are historical development records.
+
 ## Windows optimization experiments, December 12
 
 These measurements compare local release builds of `9ef3c40` and `5762ea9`.

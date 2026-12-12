@@ -1,12 +1,11 @@
 const integer = new Intl.NumberFormat("en");
 const decimal = new Intl.NumberFormat("en", { maximumFractionDigits: 2 });
 const oneDecimal = new Intl.NumberFormat("en", { maximumFractionDigits: 1 });
-const platformLabels = { windows: "Windows 11", macos: "macOS (Apple M5 Pro)", linux: "Linux (WSL2)" };
+const platformLabels = { windows: "Windows 11", macos: "macOS (Apple silicon)", linux: "Linux (Ubuntu)" };
+const release = document.querySelector('meta[name="bykit-version"]').content;
 
 function rowPlatform(row) {
-  if (row.platform) return row.platform;
-  return row.suite.includes("WSL2") || row.suite.includes("Linux") ? "linux"
-    : row.suite.includes("macOS") ? "macos" : "windows";
+  return row.platform;
 }
 
 const featureTool = document.querySelector("#feature-tool");
@@ -96,35 +95,30 @@ function listWords(words) {
   return words.length < 2 ? words.join("") : `${words.slice(0, -1).join(", ")} and ${words.at(-1)}`;
 }
 const pageSize = 8;
-const checkedSuite = "Checked CLI 0.4.20";
-const ubuntuSuite = "Ubuntu CLI 0.4.20";
-const rtkSuite = "Windows preview · RTK";
-const localSuite = "Local CLI build";
-const candidateSuite = "Windows candidate vs 0.4.21";
-const bgrepSuites = { windows: "Windows preview · bgrep", linux: "bgrep · Ubuntu local build" };
-const previewSuites = new Set([candidateSuite, rtkSuite, bgrepSuites.windows]);
+const usualSuite = "Usual tools";
+const rtkSuite = "Agent tools";
 const examples = [
-  ["search", "Search", "Search a repo: every useTranslation (1600 hits in 800 files)", "Find 1,600 matches in 800 files", candidateSuite],
-  ["symbol", "Method", "Read one method (Engine.method85, 30 lines) of that file", "Read one complete method", candidateSuite],
-  ["edit", "Rename", "Rename useTranslation → useT across 4,000 files (800 change)", "Replace text in 800 of 4,000 files", candidateSuite],
-  ["tables", "Table counts", "SQLite: tables with row counts", "Count rows in each SQLite table", candidateSuite],
-  ["json", "JSON", "Read scripts from package.json", "Extract the package scripts", candidateSuite],
-  ["sql", "SQLite", "SQLite: latest 8 sessions (200,000 rows)", "Read the latest eight sessions", candidateSuite],
-  ["small", "Small repo", "Search a repo: every useTranslation (80 hits in 40 files)", "Find 80 matches in 40 files", candidateSuite, "small"],
-  ["local-counts", "Windows counts", "Change counts (60 files)", "Compare changes across 60 files", candidateSuite],
-  ["local-patch", "Windows patch", "Unified patch (one changed file)", "Review one complete patch", candidateSuite],
+  ["search", "Search", "Search a repo: every useTranslation (1600 hits in 800 files)", "Find 1,600 matches in 800 files", usualSuite],
+  ["symbol", "Method", "Read one method (Engine.method85, 30 lines) of that file", "Read one complete method", usualSuite],
+  ["edit", "Rename", "Rename useTranslation → useT across 4,000 files (800 change)", "Replace text in 800 of 4,000 files", usualSuite],
+  ["tables", "Table counts", "SQLite: tables with row counts", "Count rows in each SQLite table", usualSuite],
+  ["json", "JSON", "Read scripts from package.json", "Extract the package scripts", usualSuite],
+  ["sql", "SQLite", "SQLite: latest 8 sessions (200,000 rows)", "Read the latest eight sessions", usualSuite],
+  ["small", "Small repo", "Search a repo: every useTranslation (80 hits in 40 files)", "Find 80 matches in 40 files", usualSuite, "small"],
+  ["local-counts", "Windows counts", "Change counts (60 files)", "Compare changes across 60 files", usualSuite],
+  ["local-patch", "Windows patch", "Unified patch (one changed file)", "Review one complete patch", usualSuite],
   ["local-paths", "Windows paths", "Changed paths (60 files)", "List changed paths only", rtkSuite],
-  ["diff", "Ubuntu counts", "Change counts (60 files)", "Compare changes across 60 files", ubuntuSuite, "large", "linux"],
-  ["patch", "Ubuntu patch", "Unified patch (one changed file)", "Review one complete patch", ubuntuSuite, "large", "linux"],
-  ["paths", "Ubuntu paths", "Changed paths (60 files)", "List changed paths only", ubuntuSuite, "large", "linux"],
+  ["diff", "Ubuntu counts", "Change counts (60 files)", "Compare changes across 60 files", "tokf", "large", "linux"],
+  ["patch", "Ubuntu patch", "Unified patch (one changed file)", "Review one complete patch", "tokf", "large", "linux"],
+  ["paths", "Ubuntu paths", "Changed paths (60 files)", "List changed paths only", "tokf", "large", "linux"],
   ["rtk", "RTK search", "Search: every useTranslation (1600 hits in 800 files)", "Check full search results against RTK", rtkSuite],
-  ["bgrep", "bgrep", "Matching lines (literal)", "Bykit, ripgrep and bgrep", bgrepSuites.windows],
-  ["logs", "Test log", "Generic test log (5,000 tests, 3 failures)", "Full test log and failure summary", "Log summary 0.4.21"],
+  ["bgrep", "bgrep", "Matching lines (literal)", "Bykit, ripgrep and bgrep", "bgrep"],
+  ["logs", "Test log", "Generic test log (5,000 tests, 3 failures)", "Full test log and failure summary", "Log summary"],
   ["browser", "Screenshots", "Screenshot one element: 2 themes × 2 widths (4 PNGs)", "Capture four screenshots", "Agent tools", "single"],
   ["playwright", "Network", "Trace successful and failed requests", "Trace browser requests", "Playwright CLI", "single"],
   ["port", "Port", "Who is listening on a busy port?", "Identify a listener", "Usual tools", "single"],
-  ["archive", "Original diff", "What changed? (60 modified files)", "Original diff run · 60 files", "tokf", "large", "linux"],
-].map(([id, label, workload, title, suite = checkedSuite, scale = "large", platform = "windows"]) =>
+  ["mac-search", "macOS search", "Matching lines (literal)", "Compare full search results on macOS", "bgrep", "large", "macos"],
+].map(([id, label, workload, title, suite = usualSuite, scale = "large", platform = "windows"]) =>
   ({ id, label, workload, title, suite, scale, platform }));
 
 function matched(rows, metric) {
@@ -218,11 +212,7 @@ function groupBy(rows, key) {
 }
 
 const suitePriority = new Map([
-  [candidateSuite, -3],
-  [localSuite, -2],
-  [ubuntuSuite, -1],
-  [rtkSuite, -1],
-  [checkedSuite, -1],
+  [usualSuite, -1],
   ["Agent tools", 0],
   ["Playwright CLI", 1],
   ["Specialized CLI tools", 2],
@@ -307,23 +297,6 @@ function showTaskChart(rows, toolLabel) {
   if (window.BenchCharts?.bars) window.BenchCharts.bars(plot, items, maximum, metricLabels[metric].unit);
 }
 
-function showBuildChange(rows) {
-  const summary = document.querySelector("#task-build-change");
-  const row = rows.find(item => item.eligible && item.baseline && item.pairedDeltaMs);
-  summary.hidden = !row;
-  if (!row) return;
-  const [change, low, high] = row.pairedDeltaMs;
-  const verdict = high < 0 ? "Faster" : low > 0 ? "Slower" : "No clear speed change";
-  const previous = row.previousVersion?.replace(/^bykit /i, "") ??
-    (row.suite === bgrepSuites.windows ? "0.4.21" : row.suite === localSuite ? "0.4.20" : "previous local build");
-  const sign = value => (value > 0 ? "+" : "") + decimal.format(value);
-  summary.replaceChildren(
-    element("strong", verdict + " vs " + previous),
-    ` · Median ${shortTime(row.previousMedianMs)} before, ${shortTime(row.medianMs)} now. `,
-    `Paired change ${sign(change)} ms (95% interval ${sign(low)} to ${sign(high)} ms).`
-  );
-}
-
 function renderExamples(data, openResults, toolLabel) {
   const runChoices = document.querySelector("#example-choices");
   const picker = document.querySelector("#task-picker");
@@ -341,7 +314,7 @@ function renderExamples(data, openResults, toolLabel) {
     searchOptions.hidden = !search;
     if (search) {
       const platform = document.querySelector("#search-host").value;
-      example = { ...example, platform, suite: bgrepSuites[platform],
+      example = { ...example, platform, suite: "bgrep",
         scale: document.querySelector("#search-size").value,
         workload: document.querySelector("#search-output").value };
     }
@@ -355,16 +328,10 @@ function renderExamples(data, openResults, toolLabel) {
       && row.workload === example.workload && row.scale === example.scale);
     title.textContent = example.title;
     const summary = example.id === "logs";
-    const candidate = previewSuites.has(example.suite);
-    const build = rows.find(row => row.tool === "bykit")?.toolVersion?.match(/local ([0-9a-f]{8})/i)?.[1];
-    const current = summary || search || candidate || [checkedSuite, ubuntuSuite, rtkSuite, localSuite].includes(example.suite);
-    const version = summary ? "0.4.21 · 12 Dec 2026"
-      : candidate ? `local preview${build ? " " + build : ""} · 12 Dec 2026`
-      : search || example.suite === localSuite ? "local build · 12 Dec 2026"
-      : current ? "0.4.20 · 12 Dec 2026" : "0.4.3 · 6 Dec 2026";
+    const version = `${data.bykitVersion} · ${data.measuredAt}`;
     const runs = rows.find(row => row.samples)?.samples;
-    const detail = current && runs ? `${runs} timed runs + ${example.id === "edit" ? "1 warmup" : "2 warmups"}` : example.suite;
-    const host = [ubuntuSuite, bgrepSuites.linux].includes(example.suite) ? "Ubuntu 26.04 (WSL2)" : platformLabels[platform];
+    const detail = runs ? `${runs} timed runs` : example.suite;
+    const host = platformLabels[platform];
     const versions = search ? rows.filter(row => row.tool !== "bykit")
       .map(row => row.toolVersion?.split(" (")[0]).filter(Boolean) : [];
     context.textContent = [host, `Bykit ${version}`, ...versions, detail].join(" · ");
@@ -373,7 +340,6 @@ function renderExamples(data, openResults, toolLabel) {
     scope.textContent = comparable.length ? `${comparable.length} matched commands` : "Reference only";
     scope.dataset.matched = String(Boolean(comparable.length));
     showTaskChart(rows, toolLabel);
-    showBuildChange(rows);
     if (rows.length === 0) {
       toolGrid.replaceChildren();
       takeaway.textContent = "This example is unavailable in the current data. Open the matrix for the rest of the results.";
@@ -384,13 +350,11 @@ function renderExamples(data, openResults, toolLabel) {
     const message = summary && rawLog?.tokens && shortLog?.tokens && rows.every(r => r.status === "complete")
       ? `The summary used ${decimal.format(100 * (1 - shortLog.tokens / rawLog.tokens))}% fewer tokens on this synthetic log. The full log stays on disk. These outputs differ and are excluded from rankings.`
       : search ? "All three tools search the same project. Only complete results enter the chart."
-      : example.id === "paths" ? "This older Ubuntu build had no paths-only mode. See Windows paths for the preview’s --name-only check."
-      : example.id === "patch" ? "RTK omits the Git file headers. tokf returns counts only. Both stay visible for reference."
       : example.id === "edit" ? "Both Bykit modes check for concurrent edits, flush writes and keep rollback copies. The default lists ten files and --quiet prints totals. Python writes in place or flushes a temporary file before replacing each file. Neither script provides batch rollback or a report."
       : example.id === "symbol" ? "Bykit locates the declaration by name. The Python script reads a fixed 30-line window. Use --no-line-numbers for plain source."
-      : example.id === "local-counts" ? "The fixture has unstaged edits only. Bykit also checks for conflicts and untracked files. Git compares the index and working tree."
-      : example.id === "local-patch" ? "Bykit checks for staged changes too. Git returns the unstaged patch directly."
-      : example.id === "local-paths" ? "Bykit, Git and RTK list only tracked, unstaged paths. No line counts or patches are requested."
+      : ["local-counts", "diff"].includes(example.id) ? "The fixture has unstaged edits only. Bykit also checks for conflicts and untracked files. Git compares the index and working tree."
+      : ["local-patch", "patch"].includes(example.id) ? "Bykit checks for staged changes too. Git returns the unstaged patch directly."
+      : ["local-paths", "paths"].includes(example.id) ? "Each tool lists only tracked, unstaged paths. No line counts or patches are requested."
       : example.id === "search" || example.id === "small" ? "Bykit groups matches under each path. Ripgrep prints the path for every hit. See bgrep for the stricter full-line check."
       : example.id === "tables" ? "The SQLite CLI uses two calls to list tables and count their rows. Bykit uses one."
       : comparable.length
@@ -461,7 +425,7 @@ function renderExamples(data, openResults, toolLabel) {
     filters.scale.value = activeExample.scale;
     filters.workload.value = workloadKey({ platform: "windows", ...activeExample });
     filters.sort.value = "workload";
-    openResults(previewSuites.has(activeExample.suite) ? "preview" : activeExample.platform ?? "windows");
+    openResults(activeExample.platform);
   });
   window.addEventListener("hashchange", () => {
     if (location.hash === "#logs") renderExample(casesById.get("logs"));
@@ -479,10 +443,10 @@ function createDataExplorer(data) {
   let groups = new Map();
   let currentPage = 1;
   let viewMode = "compare";
-  let activePlatform = new URLSearchParams(location.search).get("run") === "preview" ? "preview" : "";
-  function inScope(platform, suite) {
-    return activePlatform === "preview" ? platform === "windows" && previewSuites.has(suite)
-      : !activePlatform || platform === activePlatform;
+  const requestedPlatform = new URLSearchParams(location.search).get("run");
+  let activePlatform = Object.hasOwn(platformLabels, requestedPlatform) ? requestedPlatform : "";
+  function inScope(platform) {
+    return !activePlatform || platform === activePlatform;
   }
   const scopedRows = () => data.rows.filter(row => inScope(rowPlatform(row), row.suite));
   const platformButtons = [...document.querySelectorAll("[data-platform]")];
@@ -1011,7 +975,7 @@ function createDataExplorer(data) {
     if (nextPage.disabled) previousPage.focus();
   });
 
-  if (activePlatform === "preview") overview.open = true;
+  if (activePlatform) overview.open = true;
   applyFilters();
   renderExamples(data, platform => {
     activePlatform = platform;
@@ -1023,7 +987,7 @@ function createDataExplorer(data) {
 function bundledData() {
   return new Promise((resolve, reject) => {
     const script = document.createElement("script");
-    script.src = "assets/benchmark-data.js";
+    script.src = `assets/benchmark-data.js?v=${release}`;
     script.onload = () => {
       resolve(window.bykitBenchmarkData);
       delete window.bykitBenchmarkData;
@@ -1036,7 +1000,7 @@ function bundledData() {
 async function readBenchmarkData() {
   if (location.protocol === "file:") return bundledData();
   try {
-    const response = await fetch("assets/benchmark-data.json", { signal: AbortSignal.timeout(5000) });
+    const response = await fetch(`assets/benchmark-data.json?v=${release}`, { signal: AbortSignal.timeout(5000) });
     if (!response.ok) throw new Error(`Benchmark data returned ${response.status}`);
     const data = await response.json();
     if (!Array.isArray(data?.rows) || !Array.isArray(data?.tools)) throw new Error("Invalid benchmark result format");
@@ -1052,7 +1016,9 @@ async function loadData() {
   loadMessage.hidden = false;
   try {
     const data = await readBenchmarkData();
-    if (!Array.isArray(data.rows) || !Array.isArray(data.tools)) throw new Error("Invalid benchmark result format");
+    if (data.bykitVersion !== release || !Array.isArray(data.rows) || !Array.isArray(data.tools)) {
+      throw new Error("Benchmark data does not match this release");
+    }
     showRunMetadata(data);
     createDataExplorer(data);
     explorer.hidden = false;

@@ -55,7 +55,8 @@ class HeadlineTests(unittest.TestCase):
                     self.assertEqual((root / path).read_text(encoding="utf-8"), original)
 
     def test_a_removed_marker_is_an_error(self):
-        text = page("site/index.html").replace("<!--bench:startup-->11<!--/bench-->", "11")
+        startup = H.figures(DATA)["startup"]
+        text = page("site/index.html").replace(f"<!--bench:startup-->{startup}<!--/bench-->", startup)
         with self.assertRaisesRegex(H.HeadlineError, "markers missing: startup"):
             H.render(text, "site/index.html", H.figures(DATA))
 

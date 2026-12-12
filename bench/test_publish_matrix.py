@@ -30,10 +30,10 @@ class PublishedMatrixTests(unittest.TestCase):
             self.assertTrue(all(r["eligible"] and r["samples"] >= 7 and
                                 r["coverageLabel"] == "all files identical" for r in writes))
 
-    def test_preview_rtk_uses_the_same_paths_check_for_all_three_commands(self):
+    def test_release_rtk_uses_the_same_paths_check_for_all_three_commands(self):
         matrix = json.loads((ROOT / "site/assets/benchmark-data.json").read_bytes())
         for scale in ("small", "large"):
-            paths = [r for r in matrix["rows"] if r["suite"] == "Windows preview · RTK" and
+            paths = [r for r in matrix["rows"] if r["suite"] == "Agent tools" and r["platform"] == "windows" and
                      r["scale"] == scale and r.get("validation") == "paths"]
             self.assertEqual({r["tool"] for r in paths}, {"bykit", "git", "rtk"})
             self.assertEqual([r["variant"] for r in paths if r["baseline"]], ["bykit diff --name-only --all"])
@@ -76,23 +76,21 @@ class PublishedMatrixTests(unittest.TestCase):
 
     def test_bgrep_matrix_separates_platforms_scales_and_search_modes(self):
         rows = json.loads((ROOT / "site/assets/benchmark-data.json").read_bytes())["rows"]
-        for platform in ("windows", "linux"):
+        for platform in ("windows", "linux", "macos"):
             for scale in ("small", "large"):
-                subset = [r for r in rows if r["suite"].startswith("bgrep · ") and
+                subset = [r for r in rows if r["suite"] == "bgrep" and
                           r["platform"] == platform and r["scale"] == scale]
                 self.assertEqual(len(subset), 12)
                 self.assertEqual(len({r["workload"] for r in subset}), 4)
                 for task in {r["workload"] for r in subset}:
                     tools = [r for r in subset if r["workload"] == task]
                     self.assertEqual({r["tool"] for r in tools}, {"bykit", "rg", "bgrep"})
-                    self.assertTrue(all(r["samples"] == 32 and r["coverageLabel"] == "34/34 runs"
+                    self.assertTrue(all(r["samples"] == 15 and r["coverageLabel"] == "17/17 runs"
                                         and r["eligible"] for r in tools))
-                    paired, = [r for r in tools if "pairedDeltaMs" in r]
-                    self.assertEqual(paired["tool"], "bykit")
-                    self.assertGreater(paired["previousMedianMs"], 0)
-                    low, high = paired["pairedDeltaMs"][1:]
-                    self.assertLessEqual(low, paired["pairedDeltaMs"][0])
-                    self.assertLessEqual(paired["pairedDeltaMs"][0], high)
+                    self.assertFalse(any("pairedDeltaMs" in r for r in tools))
+
+    def test_archived_bgrep_experiments_have_paired_samples(self):
+        for platform in ("windows", "linux"):
             report = json.loads((ROOT / f"bench/results/bgrep-0.1.7-{platform}.json").read_bytes())
             self.assertNotEqual(report["sha256"]["before"], report["sha256"]["bykit"])
             self.assertEqual(len(report["paired"]), 8)
@@ -100,6 +98,31 @@ class PublishedMatrixTests(unittest.TestCase):
                 self.assertTrue(case["identicalOutput"])
                 self.assertEqual(len(case["beforeMs"]), 32)
                 self.assertEqual(len(case["afterMs"]), 32)
+
+    def test_release_only_uses_this_package_version(self):
+        import release_data as release
+        version = release.cargo_version()
+        data = json.loads((ROOT / "site/assets/benchmark-data.json").read_bytes())
+        self.assertEqual(data["bykitVersion"], version)
+        self.assertEqual({row["platform"] for row in data["rows"]}, set(release.EXTRAS))
+        self.assertEqual({row["toolVersion"] for row in data["rows"] if row["tool"] == "bykit"},
+                         {"bykit " + version})
+        for wrong in ("bykit 0.0.1", None, "bykit " + version + " (local)", "bykit " + version + "0"):
+            with self.assertRaisesRegex(ValueError, "Rerun this benchmark"):
+                release.require_version("report", wrong, version)
+
+    def test_partial_and_mixed_release_reports_are_rejected(self):
+        import release_data as release
+        version = release.cargo_version()
+        folder = release.CURRENT / "windows"
+        path = folder / "usual.md"
+        report = json.loads((folder / "usual.json").read_bytes())
+        release.validate_report("usual", report, path, version)
+        with self.assertRaisesRegex(ValueError, "mismatched release"):
+            release.validate_report("usual", report, path, "0.0.0")
+        del report["large"]["replace"]
+        with self.assertRaisesRegex(ValueError, "incomplete large"):
+            release.validate_report("usual", report, path, version)
 
     def test_local_comparison_has_one_baseline_per_case_and_checked_default_output(self):
         result = json.loads((ROOT / "bench/results/checked-local-windows.json").read_bytes())
@@ -119,11 +142,10 @@ class PublishedMatrixTests(unittest.TestCase):
 
     def test_linux_rivals_are_ranked_only_for_the_result_they_returned(self):
         rows = json.loads((ROOT / "site/assets/benchmark-data.json").read_bytes())["rows"]
-        linux = [r for r in rows if r["suite"] == "Ubuntu CLI 0.4.20"]
+        linux = [r for r in rows if r["suite"] == "tokf" and r["platform"] == "linux"]
         for check, tools in (("counts", {"bykit", "git", "tokf", "rtk"}), ("patch", {"git", "bykit"}),
-                             ("paths", {"git", "tokf", "rtk"})):
+                             ("paths", {"bykit", "git", "tokf", "rtk"})):
             self.assertEqual({r["tool"] for r in linux if r.get("validation") == check and r["eligible"]}, tools)
-        self.assertTrue(all(r["toolVersion"] == "bykit 0.4.20" for r in linux if r["tool"] == "bykit"))
 
     def test_hits_reject_duplicate_paths_and_line_numbers(self):
         from compare import exact_hits
@@ -145,8 +167,8 @@ class PublishedMatrixTests(unittest.TestCase):
         self.assertEqual(arms["Per-file line counts"], ["bykit diff --all", "git diff --numstat"])
         self.assertEqual(arms["One unified patch"], ["bykit diff --file", "git diff --"])
 
-    def test_mcp_preview_quotes_only_checked_pairs(self):
-        report = json.loads((ROOT / "bench/results/checked-perf-0.4.20-windows.json").read_bytes())
+    def test_mcp_release_quotes_only_checked_pairs(self):
+        report = json.loads((ROOT / "bench/results/current/windows/perf.json").read_bytes())
         page = (ROOT / "site/benchmarks.html").read_text(encoding="utf-8")
         verified = [row for row in report["benchmarks"] if row.get("equivalent")]
         self.assertEqual(len(verified), 3)

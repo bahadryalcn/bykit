@@ -30,8 +30,7 @@ ROOT = Path(__file__).resolve().parent.parent
 DATA = "site/assets/benchmark-data.json"
 MARKER = re.compile(r"<!--bench:([\w.-]+)-->(.*?)<!--/bench-->", re.S)
 
-CHECKED = "Windows candidate vs 0.4.21"
-PREVIEW = {CHECKED, "Windows preview · RTK", "Windows preview · bgrep"}
+CHECKED = "Usual tools"
 # Key, task, workload prefix, scale, Bykit command, other command, tool label.
 EXAMPLES = [
     ("search", "Find 1,600 matches in 800 files", "Search a repo: every useTranslation", "large",
@@ -64,11 +63,11 @@ README_EXAMPLES = [(task, label, key) for key, task, *_, label in EXAMPLES]
 LLMS_HIGHLIGHTS = """\
 ## Verified Benchmark Highlights (Windows 11 x64, tiktoken o200k_base)
 
-Bykit 0.4.21 printed {log.bykit.tokens} tokens including the command vs {log.other.tokens} for the direct command ({log.reduction} fewer) on a synthetic 5,000-test log. The summary kept all three failures and totals. This is a different output and is excluded from rankings.
+Bykit {version} printed {log.bykit.tokens} tokens including the command vs {log.other.tokens} for the direct command ({log.reduction} fewer) on a synthetic 5,000-test log. The summary kept all three failures and totals. This is a different output and is excluded from rankings.
 
-Across all platforms and versions, the median token saving was {matched.median} across {matched.count} verified pairs.
+Across all platforms, the median token saving was {matched.median} across {matched.count} verified pairs.
 
-Local preview compared with other tools on Windows. Median wall time over 21 timed runs after two warmups. Tokens include command and output.
+Windows release build compared with other tools. Median wall time over seven timed runs. Tokens include command and output.
 
 - **Per-file additions and deletions across 60 paths:** Bykit {diff.bykit.tokens} tokens ({diff.bykit.time}), Git --numstat {diff.other.tokens} tokens ({diff.other.time}).
 - **One unified patch:** Bykit {patch.bykit.tokens} tokens ({patch.bykit.time}), Git {patch.other.tokens} tokens ({patch.other.time}).
@@ -79,6 +78,13 @@ Full logs, excerpts, source files, partial output checks and timing-only runs ar
 
 # (file, pattern whose first group is the figure, figure, occurrences)
 PATTERNS = [
+    ("README.md", r"(?:releases/download/v|release download v|bykit-v|bykit-mcp-)(\d+\.\d+\.\d+)", "version", 6),
+    ("site/sitemap.xml", r"<lastmod>([^<]*)</lastmod>", "measured-at", 3),
+    ("site/index.html", r'"softwareVersion": "([^"]*)"', "version", 1),
+    ("site/index.html", r'<strong>Bykit ([\d.]+)</strong>', "version", 1),
+    ("site/benchmarks.html", r'name="bykit-version" content="([^"]*)"', "version", 1),
+    ("site/benchmarks.html", r'benchmarks\.js\?v=([\d.]+)', "version", 1),
+    ("site/llms.txt", r"Core Commands \(Bykit ([\d.]+)\)", "version", 1),
     ("site/index.html", r"(\d[\d,]*) benchmark rows", "rows", 1),
     ("site/benchmarks.html", r"(\d[\d,]*) benchmark rows", "rows", 4),
     ("site/benchmarks.html", r'"dateModified": "([^"]*)"', "measured-at", 1),
@@ -88,12 +94,12 @@ PATTERNS = [
 # Markers each file must keep, so that deleting one cannot leave a figure unchecked.
 REQUIRED_MARKERS = {
     "README.md": {"readme-examples", "rows", "log.reduction", "matched.count", "matched.median"},
-    "site/benchmarks.html": {"matched.count", "matched.median"},
-    "site/index.html": {"site-examples", "preview-overview", "rows", "diff.fewer-tokens", "log.bykit.tokens", "log.other.tokens",
+    "site/benchmarks.html": {"version", "perf.rows", "perf.count", "matched.count", "matched.median"},
+    "site/index.html": {"windows.count", "site-examples", "preview-overview", "rows", "diff.fewer-tokens", "log.bykit.tokens", "log.other.tokens",
                         "log.bykit.time", "log.other.time", "scripts.less-cpu", "scripts.less-memory",
                         "scripts.pairs", "sqlite.less-time", "startup", "log.reduction", "matched.count", "matched.median"},
 }
-FILES = ["README.md", "site/index.html", "site/benchmarks.html", "site/llms.txt", "docs/benchmarks.md"]
+FILES = ["README.md", "site/index.html", "site/benchmarks.html", "site/llms.txt", "site/sitemap.xml", "docs/benchmarks.md"]
 
 
 class HeadlineError(Exception):
@@ -179,7 +185,13 @@ def script_pairs(rows, platform, tool):
 
 def figures(data):
     rows = data["rows"]
-    values = {"rows": f"{len(rows):,}", "measured-at": data["measuredAt"]}
+    values = {"version": data["bykitVersion"], "rows": f"{len(rows):,}", "measured-at": data["measuredAt"]}
+    values["perf.count"] = integer(data["perf"]["passed"])
+    values["perf.rows"] = [
+        f'<tr><th scope="row">{item["task"]}</th><td>{item["p50Ms"]:.2f} ms</td>'
+        f'<td>{item["baselineP50Ms"]:.2f} ms</td><td>{item["outTokens"]:,}</td>'
+        f'<td>{item["baselineTokens"]:,}</td></tr>' for item in data["perf"]["pairs"]
+    ]
     groups = {}
     for row in rows:
         if row.get("eligible") and row["status"] == "complete":
@@ -188,17 +200,18 @@ def figures(data):
     savings, preview = [], []
     for group in groups.values():
         base = next((r for r in group if r.get("baseline")), None)
-        if base and base["platform"] == "windows" and base["suite"] in PREVIEW:
+        if base and base["platform"] == "windows":
             preview.extend((base, r) for r in group if r["tool"] != "bykit")
         if base and valid(base["tokens"]):
             savings.extend(100 * (1 - base["tokens"] / r["tokens"]) for r in group
                            if r["tool"] != "bykit" and valid(r["tokens"]) and r["tokens"] > 0)
     values["matched.count"] = integer(len(savings))
+    values["windows.count"] = integer(len(preview))
     values["preview-overview"] = preview_overview(preview)
     values["matched.median"] = f"{fixed(statistics.median(savings), 1)}%"
     log = {}
     for side, variant in (("bykit", "bykit run --"), ("other", "raw output")):
-        row = pick(rows, "windows", "Log summary 0.4.21", "Generic test log", "large", variant)
+        row = pick(rows, "windows", "Log summary", "Generic test log", "large", variant)
         if row.get("eligible") or row.get("validation") != "test-summary" or row.get("coverageLabel") != "9/9 runs":
             raise HeadlineError("Log summaries need a separate, verified reference measurement")
         log[side] = row["tokens"]

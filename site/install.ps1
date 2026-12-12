@@ -2,7 +2,7 @@
 #
 #   irm https://bykit.bycoda.codes/install.ps1 | iex
 #
-# $env:BYKIT_VERSION      a version such as 0.4.4 (default: the latest release)
+# $env:BYKIT_VERSION      optional release version (defaults to the latest release)
 # $env:BYKIT_INSTALL_DIR  where to put bykit.exe (default: the folder of the bykit already on
 #                         PATH, otherwise %LOCALAPPDATA%\Programs\bykit)
 # $env:BYKIT_NO_SETUP     set to 1 to skip automatic global agent setup (`bykit setup --global`)
