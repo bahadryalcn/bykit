@@ -1,6 +1,7 @@
+from types import SimpleNamespace
 import unittest
 
-from compare_refs import args_for, buttons, check_selection, link
+from compare_refs import LINKS, STEPS, Session, args_for, buttons, check_selection, link
 
 
 class ReferenceChecks(unittest.TestCase):
@@ -37,6 +38,37 @@ class ReferenceChecks(unittest.TestCase):
             args = " ".join(args_for(tool, "links-focus", "8", "#install-title"))
             for part in ["@8", "header", "#install-title"]:
                 self.assertIn(part, args)
+
+    def test_interactive_baseline_matches_candidate_commands_in_scoped_modes(self):
+        cases = [("focus", "", ""), ("focus", "12", ""), ("links-focus", "", "")]
+        cases.extend(("links-focus", "12", ready) for _, ready, _ in LINKS)
+        cases.extend(("links-focus", "", ready) for _, ready, _ in LINKS)
+        for mode, ref, ready in cases:
+            with self.subTest(mode=mode, ref=ref, ready=ready):
+                candidate = args_for("bykit", mode, ref, ready, before_interactive=True)
+                baseline = args_for("before", mode, ref, ready, before_interactive=True)
+                self.assertEqual(baseline, candidate)
+                scope = "header" if mode == "links-focus" else "#example-choices"
+                self.assertIn(f"--interactive={scope}", baseline)
+                self.assertIn(f"--a11y={scope}", args_for("before", mode, ref, ready))
+
+    def test_interactive_baseline_also_requires_initial_selection(self):
+        names = [label for label, _ in STEPS]
+        snapshot = "\n".join(f"@{index} button- {label}" for index, label in enumerate(names, 1))
+        snapshot += "\n" + STEPS[-1][1]
+        for tool in ("bykit", "before"):
+            session = SimpleNamespace(tool=tool, before_interactive=True, display="bykit",
+                                      encode=list, call=lambda _args: (snapshot, 1.0))
+            with self.subTest(tool=tool), self.assertRaisesRegex(ValueError, "missing state for Search"):
+                Session.measure(session, "focus", names)
+
+    def test_full_snapshots_and_changes_keep_their_existing_scope(self):
+        for mode in ("full", "links"):
+            for tool in ("before", "bykit"):
+                self.assertEqual(args_for(tool, mode), args_for(tool, mode, before_interactive=True))
+                self.assertIn("--a11y", args_for(tool, mode, before_interactive=True))
+        self.assertIn("--changes", args_for("bykit", "changes", "12"))
+        self.assertNotIn("--changes", args_for("before", "changes", "12", before_interactive=True))
 
 
 if __name__ == "__main__":

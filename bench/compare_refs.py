@@ -84,7 +84,15 @@ def check_selection(output, refs, label, old=None):
                 raise ValueError(f"missing state for {name}")
 
 
-def args_for(tool, mode, ref="", ready=""):
+def uses_compact_refs(tool, mode, before_interactive):
+    if mode == "changes":
+        return tool == "bykit"
+    return mode in ("focus", "links-focus") and (
+        tool == "bykit" or (tool == "before" and before_interactive)
+    )
+
+
+def args_for(tool, mode, ref="", ready="", *, before_interactive=False):
     focus = mode in ("focus", "changes", "links-focus")
     scope, heading = "#example-choices", "#example-title"
     if mode == "links-focus":
@@ -103,9 +111,9 @@ def args_for(tool, mode, ref="", ready=""):
     if ready:
         args += ["--wait-for", ready]
     if focus:
-        flag = "--a11y" if tool == "before" else "--interactive"
+        flag = "--interactive" if uses_compact_refs(tool, mode, before_interactive) else "--a11y"
         args += [flag + "=" + scope, "--text", heading]
-        if ref and mode == "changes":
+        if ref and mode == "changes" and tool == "bykit":
             args.append("--changes")
     else:
         args += ["--a11y"]
@@ -113,9 +121,10 @@ def args_for(tool, mode, ref="", ready=""):
 
 
 class Session:
-    def __init__(self, tool, path, browser, url, encode):
+    def __init__(self, tool, path, browser, url, encode, *, before_interactive=False):
         self.tool = tool
         self.encode = encode
+        self.before_interactive = before_interactive
         self.cwd = Path(E.temp_dir("refs-", browser=True))
         self.env = make_env()
         self.env["BYKIT_BROWSER"] = str(browser)
@@ -160,7 +169,7 @@ class Session:
 
         def step(ref="", ready=""):
             nonlocal ms, written, output
-            args = args_for(self.tool, mode, ref, ready)
+            args = args_for(self.tool, mode, ref, ready, before_interactive=self.before_interactive)
             text, elapsed = self.call(args)
             ms += elapsed
             written += len(self.encode(self.display + " " + shlex.join(args)))
@@ -189,7 +198,7 @@ class Session:
             if STEPS[-1][1] not in text:
                 raise ValueError("wrong initial task")
             refs = buttons(text, names)
-            compact = self.tool == "bykit" and mode in ("focus", "changes")
+            compact = uses_compact_refs(self.tool, mode, self.before_interactive)
             active = STEPS[-1][0]
             if compact:
                 check_selection(text, refs, active)
@@ -211,6 +220,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for flag in ("bykit", "before", "browser", "agent-browser", "playwright-cli", "out"):
         parser.add_argument("--" + flag, type=Path, required=flag in ("bykit", "browser", "out"))
+    parser.add_argument("--before-interactive", action="store_true",
+                        help="Use compact refs in scoped tasks when --before supports --interactive")
     parser.add_argument("--runs", type=int, default=10)
     parser.add_argument("--site", type=Path, default=SITE if (SITE / "index.html").is_file()
                         else SITE / "ui" / "dist")
@@ -218,6 +229,8 @@ def main():
     args = parser.parse_args()
     if args.runs < 1 or args.warmup < 0:
         parser.error("need at least one run and nonnegative warmup")
+    if args.before_interactive and args.before is None:
+        parser.error("--before-interactive requires --before")
     tools = {"bykit": args.bykit, "before": args.before, "agent-browser": args.agent_browser,
              "playwright": args.playwright_cli}
     paths = {k: p.resolve(strict=True) for k, p in tools.items() if p}
@@ -227,7 +240,8 @@ def main():
     site = args.site.resolve(strict=True)
     names = labels(site)
     encode = tiktoken.get_encoding("o200k_base").encode_ordinary
-    report = dict(runs=args.runs, warmup=args.warmup, buttons=names, tokenizer="o200k_base",
+    report = dict(runs=args.runs, warmup=args.warmup, before_interactive=args.before_interactive,
+                  buttons=names, tokenizer="o200k_base",
                   sha256={k: hashlib.sha256(p.read_bytes()).hexdigest()
                           for k, p in {**paths, "browser": browser}.items()},
                   samples={}, medians={})
@@ -237,7 +251,8 @@ def main():
     sessions = {}
     try:
         for tool, path in paths.items():
-            session = Session(tool, path, browser, base + "benchmarks.html", encode)
+            session = Session(tool, path, browser, base + "benchmarks.html", encode,
+                              before_interactive=args.before_interactive)
             sessions[tool] = session
             session.call(session.open)
         for mode in ("full", "focus", "changes", "links", "links-focus"):

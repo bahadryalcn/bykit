@@ -16,6 +16,11 @@ python bench/feature_suite.py --bykit target/release/bykit.exe --out target/feat
 - `feature_suite.py` benchmarks unreleased source-checkout features locally (CLI vs `--flow` vs `bykit mcp --browser` plus independent command probes for `context`, `diagnose`, `impact`, `diff --semantic`, `read --changes`, `check --affected`, `page --extract`, `page --session ... --annotate`, and `page --session ... --back`/`--forward`), separate from the published release dataset. See [unreleased feature benchmarks](../docs/feature-benchmarks.md).
 - `compare_refs.py` runs local experiments only (exercising unreleased source-checkout `page` session flags such as `--interactive`, `--changes`, and ref actions; not part of the published release dataset). Requires tiktoken. The previous
   binary, agent-browser executable and Playwright CLI JS entry are optional.
+  If the `--before` binary supports compact refs, add `--before-interactive` for an
+  A/B run with the same scoped `--interactive` calls in `focus` and `links-focus`
+  and the same selected-button checks in `focus`. The report records
+  `before_interactive`. The default baseline uses `--a11y`, and `changes` runs only
+  on the candidate.
   Use `--site DIR` to pin a copy of the static site. By default this uses
   `site/` if it has HTML files, otherwise `site/ui/dist/`. Each tool gets a warm, isolated
   session in the same browser build. By default two warmups precede ten measured

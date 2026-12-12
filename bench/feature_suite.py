@@ -114,6 +114,13 @@ def browser_orders(blocks):
 
 
 class SiteHandler(BaseHTTPRequestHandler):
+    def handle(self):
+        try:
+            super().handle()
+        except (ConnectionResetError, BrokenPipeError):
+            # Chromium can close a speculative connection without sending a request.
+            pass
+
     def do_GET(self):
         body = {"/": INDEX, "/receipt": RECEIPT}.get(self.path)
         if body is None:
