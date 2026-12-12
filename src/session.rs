@@ -321,15 +321,16 @@ impl Starting {
         let _ = fs::remove_file(profile.join("DevToolsActivePort"));
         let args = capture::browser_args(&profile);
         let browser = self.browser.insert(spawn_detached(&program, &args, dir)?);
-        let (pid, started) = (browser.pid, browser.started(&program)?);
+        let pid = browser.pid;
+        let started = browser
+            .start_time(&program)?
+            .ok_or_else(exited_before_ready)?;
         let endpoint = loop {
             if let Some(endpoint) = capture::read_endpoint(&profile) {
                 break endpoint;
             }
             if port::process_started(pid) != Some(started) {
-                return Err(failed(
-                    "browser exited before it was ready; is another instance holding the session profile?",
-                ));
+                return Err(exited_before_ready());
             }
             if Instant::now() >= deadline {
                 return Err(
@@ -1121,22 +1122,40 @@ impl Drop for Detached {
 }
 
 impl Detached {
-    /// The creation time, as `port::process_started` gives it.
-    fn started(&self, program: &Path) -> Result<u64> {
+    /// The creation time, as `port::process_started` gives it. `None` when the process
+    /// has already exited, which only Unix can tell here: on Windows the open handle still
+    /// gives the creation time, and an unreadable one is an error.
+    fn start_time(&self, program: &Path) -> Result<Option<u64>> {
         #[cfg(windows)]
         {
             use std::os::windows::io::AsRawHandle;
-            port::creation_time(self.handle.as_raw_handle()).ok_or_else(|| {
-                failed(format!(
-                    "cannot read the start time of {}",
-                    program.display()
-                ))
-            })
+            port::creation_time(self.handle.as_raw_handle())
+                .map(Some)
+                .ok_or_else(|| {
+                    failed(format!(
+                        "cannot read the start time of {}",
+                        program.display()
+                    ))
+                })
         }
         #[cfg(unix)]
-        port::process_started(self.pid)
+        {
+            let _ = program;
+            Ok(port::process_started(self.pid))
+        }
+    }
+
+    /// `start_time` of a process that must still run, such as the session watcher.
+    fn started(&self, program: &Path) -> Result<u64> {
+        self.start_time(program)?
             .ok_or_else(|| failed(format!("{} exited at once", program.display())))
     }
+}
+
+/// A session browser that exited before it wrote its DevTools port, whether that is seen
+/// before or after its start time could be read.
+fn exited_before_ready() -> Error {
+    failed("browser exited before it was ready; is another instance holding the session profile?")
 }
 
 /// Start `program` outside bykit's process group, job and console, with null stdio and no
@@ -1270,6 +1289,17 @@ fn quote_arg(arg: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_early_browser_exit_has_one_message() {
+        // tests/capture.rs expects this for a fake browser that exits at once, on every
+        // platform, however early the exit is seen.
+        let error = exited_before_ready();
+        assert_eq!(error.code, 1);
+        assert!(error
+            .message
+            .starts_with("browser exited before it was ready; "));
+    }
 
     #[test]
     fn names_are_checked() {
