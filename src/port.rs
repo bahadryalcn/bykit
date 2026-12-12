@@ -439,7 +439,7 @@ fn kill_tree_with(
         ))
     })?;
     let mut tree = vec![(root, held)];
-    match terminate_tree(&mut tree, Vec::new(), table) {
+    match terminate_tree(&mut tree, &mut Vec::new(), table) {
         Tree::Killed => return Ok(()),
         Tree::Survivors(alive) => {
             let pids: Vec<u32> = alive.into_iter().map(|(pid, _)| pid).collect();
@@ -479,10 +479,32 @@ fn kill_held(
 #[cfg(windows)]
 fn stop_held_tree(
     mut tree: Vec<(u32, Held)>,
-    unverified: Vec<UnverifiedChild>,
+    mut unverified: Vec<UnverifiedChild>,
     table: &mut dyn FnMut() -> Option<(u64, ProcessTable)>,
 ) -> std::result::Result<(), String> {
-    match terminate_tree(&mut tree, unverified, table) {
+    let mut outcome = terminate_tree(&mut tree, &mut unverified, table);
+    if let Tree::Fallback(reason) = &mut outcome {
+        let start = Instant::now();
+        for (pid, held) in tree.iter().rev() {
+            if held.exited(Instant::now()) {
+                continue;
+            }
+            let stop = held.terminate();
+            let wait = held.wait(exit_limit(start, &stop));
+            if let Some(issue) = exit_issue(*pid, stop, wait) {
+                if !reason.starts_with(&issue) {
+                    reason.push_str("; ");
+                    reason.push_str(&issue);
+                }
+            }
+        }
+        // Late exits retire the old wait errors only after another ancestry check.
+        // Keep the original handles and any unverified children for this pass.
+        if tree.iter().all(|(_, held)| held.exited(Instant::now())) {
+            outcome = terminate_tree(&mut tree, &mut unverified, table);
+        }
+    }
+    match outcome {
         Tree::Killed => Ok(()),
         Tree::Survivors(alive) => {
             let mut reason = alive
@@ -499,23 +521,7 @@ fn stop_held_tree(
             }
             Err(reason)
         }
-        Tree::Fallback(mut reason) => {
-            let start = Instant::now();
-            for (pid, held) in tree.iter().rev() {
-                if held.exited(Instant::now()) {
-                    continue;
-                }
-                let stop = held.terminate();
-                let wait = held.wait(exit_limit(start, &stop));
-                if let Some(issue) = exit_issue(*pid, stop, wait) {
-                    if !reason.starts_with(&issue) {
-                        reason.push_str("; ");
-                        reason.push_str(&issue);
-                    }
-                }
-            }
-            Err(reason)
-        }
+        Tree::Fallback(reason) => Err(reason),
     }
 }
 
@@ -743,29 +749,38 @@ impl Drop for Held {
 #[cfg(windows)]
 fn terminate_tree(
     tree: &mut Vec<(u32, Held)>,
-    mut unverified: Vec<UnverifiedChild>,
+    unverified: &mut Vec<UnverifiedChild>,
     table: &mut dyn FnMut() -> Option<(u64, ProcessTable)>,
 ) -> Tree {
     let root = tree[0].0;
     let mut alive: Vec<(usize, String)> = Vec::new();
     let mut done = 0;
+    let mut late_exit_limit = None;
     for _ in 0..MAX_LOOKS {
         let Some((taken, table)) = table() else {
             return Tree::Fallback(format!(
                 "pid {root} descendants could not be checked: process snapshot unavailable"
             ));
         };
-        find_children(tree, &mut unverified, taken, &table);
+        find_children(tree, unverified, taken, &table);
         if done == tree.len() {
             // A late exit needs another look: the child could have started a helper
             // between this snapshot and that exit.
-            let pending = alive.len();
-            alive.retain(|(index, _)| !tree[*index].1.exited(Instant::now()));
-            if alive.len() < pending {
-                continue;
+            if !alive.is_empty() {
+                let pending = alive.len();
+                // Access denied can come from TerminateProcess racing with an exit.
+                // Give pending handles one shared follow-up window.
+                let limit = *late_exit_limit.get_or_insert_with(|| Instant::now() + EXIT_GRACE);
+                alive.retain(|(index, _)| !tree[*index].1.exited(limit));
+                if alive.len() < pending {
+                    continue;
+                }
+                if let Some((_, issue)) = alive.iter().find(|(index, _)| *index == 0) {
+                    return Tree::Fallback(format!("{issue}, descendants could not be confirmed"));
+                }
             }
-            resolve_unverified_children(&mut unverified, protected_creation_times);
-            let mut survivors: Vec<_> = unverified
+            resolve_unverified_children(unverified, protected_creation_times);
+            let mut survivors: Vec<_> = std::mem::take(unverified)
                 .into_iter()
                 .map(|child| (child.pid, child.reason))
                 .chain(
@@ -794,9 +809,6 @@ fn terminate_tree(
         {
             let wait = held.wait(exit_limit(start, &stop));
             if let Some(issue) = exit_issue(*pid, stop, wait) {
-                if *pid == root {
-                    return Tree::Fallback(format!("{issue}, descendants could not be confirmed"));
-                }
                 alive.push((done + offset, issue));
             }
         }
@@ -2343,7 +2355,7 @@ mod tests {
         };
         let mut tree = vec![(root, Held::open(root).unwrap())];
         assert_eq!(
-            terminate_tree(&mut tree, Vec::new(), &mut table),
+            terminate_tree(&mut tree, &mut Vec::new(), &mut table),
             Tree::Killed
         );
         assert!(looks >= 3, "{looks}");
@@ -2359,7 +2371,7 @@ mod tests {
         let root = family.root.id();
         let mut tree = vec![(root, Held::open(root).unwrap())];
         assert_eq!(
-            terminate_tree(&mut tree, Vec::new(), &mut table),
+            terminate_tree(&mut tree, &mut Vec::new(), &mut table),
             Tree::Fallback(format!(
                 "pid {root} descendants could not be checked: process snapshot unavailable"
             ))
@@ -2438,12 +2450,66 @@ mod tests {
             Some((0, Vec::new()))
         };
         assert_eq!(
-            terminate_tree(&mut tree, Vec::new(), &mut table),
+            terminate_tree(&mut tree, &mut Vec::new(), &mut table),
             Tree::Killed
         );
         assert_eq!(looks, 3);
         root.wait().unwrap();
         child.wait().unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_late_root_exit_still_checks_for_descendants() {
+        use windows_sys::Win32::Foundation::ERROR_ACCESS_DENIED;
+        let mut root = wait_for_eof();
+        let mut child = wait_for_eof();
+        let root_pid = root.id();
+        let child_pid = child.id();
+        let held = Held::open_with(root_pid, Some(ERROR_ACCESS_DENIED)).unwrap();
+        let check_root = Held::open(root_pid).unwrap();
+        let check_child = Held::open(child_pid).unwrap();
+        let taken = check_child.created.unwrap() + 1;
+        let mut looks = 0;
+        let mut table = || {
+            looks += 1;
+            if looks == 2 {
+                drop(root.stdin.take());
+                assert!(check_root.exited(Instant::now() + EXIT_GRACE));
+            }
+            let children = if looks >= 3 {
+                vec![(child_pid, root_pid, String::new())]
+            } else {
+                Vec::new()
+            };
+            Some((taken, children))
+        };
+        assert_eq!(kill_held(root_pid, held, &mut table), Ok(()));
+        assert!(looks >= 4, "{looks}");
+        assert!(check_child.exited(Instant::now()));
+        root.wait().unwrap();
+        child.wait().unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn fallback_confirms_the_tree_when_the_snapshot_recovers() {
+        let mut root = wait_for_eof();
+        let pid = root.id();
+        let held = Held::open(pid).unwrap();
+        let check = Held::open(pid).unwrap();
+        let mut looks = 0;
+        let mut table = || {
+            looks += 1;
+            if looks == 1 {
+                return None;
+            }
+            assert!(check.exited(Instant::now()));
+            Some((0, Vec::new()))
+        };
+        assert_eq!(kill_held(pid, held, &mut table), Ok(()));
+        assert!(looks >= 2, "{looks}");
+        root.wait().unwrap();
     }
 
     /// A child that may not be stopped: its access list is empty.

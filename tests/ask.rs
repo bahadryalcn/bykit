@@ -657,6 +657,7 @@ fn stats_hold_nothing_of_the_request_or_answer() {
     let file = s.scratch("secret-file.json");
     fs::write(&file, REQUEST).unwrap();
     let mut cmd = s.cmd(&["--file", file.to_str().unwrap()]);
+    cmd.env("BYKIT_AGENT", "");
     cmd.env("BYKIT_STATS", "on");
     let output = pipe(cmd, b"");
     assert!(output.status.success(), "{}", text(&output));
