@@ -619,7 +619,23 @@ struct Batch {
     /// also reports an error in writing them.
     #[cfg(target_os = "linux")]
     filesystems: Vec<(PathBuf, fs::File)>,
+    /// Windows, more than one replaced file: the markers of the local NTFS volumes, by NT
+    /// volume name. `None` flushes each file fully.
+    #[cfg(windows)]
+    volumes: Option<Volumes>,
 }
+
+/// The marker of each volume of a Windows batch, by NT volume name.
+#[cfg(windows)]
+type Volumes = Mutex<BTreeMap<Vec<u16>, Marker>>;
+
+/// A new, empty file on one local NTFS volume, created and checked to be on that volume
+/// before the first file there is handed to the drive without a full flush. It stays open
+/// until `Batch::finish` flushes it, so the flush reaches that volume and no other, whatever
+/// happens to the path. Dropping it removes it; `None` if it could not be made, and then each
+/// file of that volume is flushed fully.
+#[cfg(windows)]
+type Marker = Option<(NamedTempFile, PathBuf)>;
 
 impl Batch {
     #[cfg(target_vendor = "apple")]
@@ -650,7 +666,17 @@ impl Batch {
         Self { each, filesystems }
     }
 
-    #[cfg(not(any(target_vendor = "apple", target_os = "linux")))]
+    /// New files are still flushed one by one; only the new text of replaced files is batched.
+    #[cfg(windows)]
+    fn new(documents: &BTreeMap<PathBuf, Document>) -> Self {
+        let replaced = documents.values().filter(|doc| doc.original.is_some());
+        Self {
+            each: Flush::Full,
+            volumes: (replaced.count() > 1).then(Default::default),
+        }
+    }
+
+    #[cfg(not(any(target_vendor = "apple", target_os = "linux", windows)))]
     fn new(_documents: &BTreeMap<PathBuf, Document>) -> Self {
         Self { each: Flush::Full }
     }
@@ -694,8 +720,231 @@ impl Batch {
         Ok(())
     }
 
-    #[cfg(not(any(target_vendor = "apple", target_os = "linux")))]
+    /// Makes what `write_out_windows` handed to each drive durable: a full flush of any file
+    /// makes NTFS write its whole log and then empty the drive's cache, so one per volume
+    /// does. As in Git's `batch` fsync method on Windows, that file is a new one of this call;
+    /// it gets one byte first, so it always has something to flush. The markers stay until
+    /// the batch is dropped, which removes them, also after a failure.
+    #[cfg(windows)]
     fn finish<'a>(&self, _staged: impl Iterator<Item = (&'a Path, &'a Path)>) -> Result<()> {
+        let Some(volumes) = &self.volumes else {
+            return Ok(());
+        };
+        let mut volumes = volumes.lock().unwrap_or_else(|e| e.into_inner());
+        for (marker, path) in volumes.values_mut().flatten() {
+            let flushed = marker
+                .write_all(&[0])
+                .and_then(|()| marker.as_file().sync_all());
+            flushed.map_err(|e| failed(format!("{}: cannot write: {e}", display(path))))?;
+        }
+        Ok(())
+    }
+
+    #[cfg(not(any(target_vendor = "apple", target_os = "linux", windows)))]
+    fn finish<'a>(&self, _staged: impl Iterator<Item = (&'a Path, &'a Path)>) -> Result<()> {
+        Ok(())
+    }
+
+    /// Puts the new text of a replaced file on its drive before `finish`. On a local NTFS
+    /// volume of a batch that has its marker, this only hands data and metadata to the drive;
+    /// anywhere else, or if that fails, the file is flushed fully.
+    #[cfg(windows)]
+    fn write_out_windows(&self, file: &fs::File, temp: &Path, path: &Path) -> std::io::Result<()> {
+        if self.has_marker(file, temp, path) && windows_flush::hand_to_drive(file).is_ok() {
+            return Ok(());
+        }
+        file.sync_all()
+    }
+
+    /// Whether `finish` will flush the volume of `file`, which is at `temp`. The first file of
+    /// a volume makes its marker beside itself, and only keeps it if the open marker is on
+    /// that same volume. So no file is handed over before its volume is sure to be flushed.
+    #[cfg(windows)]
+    fn has_marker(&self, file: &fs::File, temp: &Path, path: &Path) -> bool {
+        let Some(volumes) = &self.volumes else {
+            return false;
+        };
+        let Some(volume) = windows_flush::local_ntfs_volume(file) else {
+            return false;
+        };
+        let mut volumes = volumes.lock().unwrap_or_else(|e| e.into_inner());
+        let marker = volumes.entry(volume).or_insert_with_key(|volume| {
+            let made = temporary(parent_folder(temp), true).ok()?;
+            let same = windows_flush::local_ntfs_volume(made.as_file()).as_ref() == Some(volume);
+            // A marker elsewhere is removed here, and its volume is flushed file by file.
+            same.then(|| (made, path.to_path_buf()))
+        });
+        marker.is_some()
+    }
+}
+
+/// The NTFS calls behind `Batch::write_out_windows`. They are declared here because the
+/// bindings in `windows-sys` need a feature this crate does not enable.
+#[cfg(windows)]
+mod windows_flush {
+    use std::{ffi::c_void, fs, os::windows::io::AsRawHandle};
+    use windows_sys::Win32::Storage::FileSystem::{
+        GetFinalPathNameByHandleW, GetVolumeInformationByHandleW, FILE_NAME_OPENED, VOLUME_NAME_NT,
+    };
+
+    /// `IO_STATUS_BLOCK`: a status or pointer, then a pointer-sized count. Only the system
+    /// writes it; the returned status says the same.
+    #[repr(C)]
+    #[allow(dead_code)]
+    struct IoStatusBlock {
+        status: usize,
+        information: usize,
+    }
+
+    /// `FILE_FS_DEVICE_INFORMATION`.
+    #[repr(C)]
+    struct DeviceInformation {
+        device_type: u32,
+        characteristics: u32,
+    }
+
+    /// Writes the file's data and metadata, but does not empty the drive's cache. Only NTFS
+    /// has it.
+    const FLUSH_FLAGS_NO_SYNC: u32 = 2;
+    const FILE_FS_DEVICE_INFORMATION: i32 = 4;
+    const FILE_DEVICE_DISK: u32 = 7;
+    const FILE_REMOVABLE_MEDIA: u32 = 0x1;
+    const FILE_REMOTE_DEVICE: u32 = 0x10;
+    const FILE_REMOTE_DEVICE_VSMB: u32 = 0x8_0000;
+
+    #[cfg_attr(
+        target_arch = "x86",
+        link(
+            name = "ntdll.dll",
+            kind = "raw-dylib",
+            modifiers = "+verbatim",
+            import_name_type = "undecorated"
+        )
+    )]
+    #[cfg_attr(
+        not(target_arch = "x86"),
+        link(name = "ntdll.dll", kind = "raw-dylib", modifiers = "+verbatim")
+    )]
+    extern "system" {
+        fn NtFlushBuffersFileEx(
+            file: *mut c_void,
+            flags: u32,
+            parameters: *const c_void,
+            size: u32,
+            status: *mut IoStatusBlock,
+        ) -> i32;
+        fn NtQueryVolumeInformationFile(
+            file: *mut c_void,
+            status: *mut IoStatusBlock,
+            information: *mut c_void,
+            length: u32,
+            class: i32,
+        ) -> i32;
+    }
+
+    /// The NT name of the volume of `file`, such as `\Device\HarddiskVolume3`, if that is an
+    /// NTFS volume on a fixed local disk. The name tells volumes apart also where two have the
+    /// same serial number.
+    pub(super) fn local_ntfs_volume(file: &fs::File) -> Option<Vec<u16>> {
+        let handle = file.as_raw_handle();
+        let mut status = IoStatusBlock {
+            status: 0,
+            information: 0,
+        };
+        let mut device = DeviceInformation {
+            device_type: 0,
+            characteristics: 0,
+        };
+        // SAFETY: the handle is open, and the buffers are as large as the lengths passed.
+        let queried = unsafe {
+            NtQueryVolumeInformationFile(
+                handle,
+                &mut status,
+                (&mut device as *mut DeviceInformation).cast(),
+                std::mem::size_of::<DeviceInformation>() as u32,
+                FILE_FS_DEVICE_INFORMATION,
+            )
+        };
+        let elsewhere = FILE_REMOVABLE_MEDIA | FILE_REMOTE_DEVICE | FILE_REMOTE_DEVICE_VSMB;
+        if queried < 0
+            || device.device_type != FILE_DEVICE_DISK
+            || device.characteristics & elsewhere != 0
+        {
+            return None;
+        }
+        let mut system = [0u16; 16];
+        // SAFETY: the handle is open; null buffers of length 0 are not written.
+        let named = unsafe {
+            GetVolumeInformationByHandleW(
+                handle,
+                std::ptr::null_mut(),
+                0,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                system.as_mut_ptr(),
+                system.len() as u32,
+            )
+        };
+        let length = system.iter().position(|&c| c == 0).unwrap_or(system.len());
+        if named == 0 || String::from_utf16_lossy(&system[..length]) != "NTFS" {
+            return None;
+        }
+        let mut name = vec![0u16; 1024];
+        loop {
+            // SAFETY: the handle is open and the buffer holds `name.len()` characters.
+            let written = unsafe {
+                GetFinalPathNameByHandleW(
+                    handle,
+                    name.as_mut_ptr(),
+                    name.len() as u32,
+                    FILE_NAME_OPENED | VOLUME_NAME_NT,
+                )
+            } as usize;
+            if written == 0 {
+                return None;
+            }
+            // Too small: `written` is the size it needs, with the final NUL.
+            if written >= name.len() {
+                name.resize(written + 1, 0);
+                continue;
+            }
+            name.truncate(written);
+            break;
+        }
+        // `\Device\<volume>\<path>`: the volume is the first two parts.
+        let separator = u16::from(b'\\');
+        let end = name
+            .iter()
+            .enumerate()
+            .filter(|&(_, &c)| c == separator)
+            .nth(2)
+            .map(|(at, _)| at)?;
+        name.truncate(end);
+        Some(name)
+    }
+
+    /// Hands the file's data and metadata to the drive without emptying the drive's cache.
+    pub(super) fn hand_to_drive(file: &fs::File) -> std::io::Result<()> {
+        let mut status = IoStatusBlock {
+            status: 0,
+            information: 0,
+        };
+        // SAFETY: the handle is open and may write; no parameters are passed.
+        let done = unsafe {
+            NtFlushBuffersFileEx(
+                file.as_raw_handle(),
+                FLUSH_FLAGS_NO_SYNC,
+                std::ptr::null(),
+                0,
+                &mut status,
+            )
+        };
+        if done < 0 {
+            return Err(std::io::Error::other(format!(
+                "NtFlushBuffersFileEx failed: {done:#x}"
+            )));
+        }
         Ok(())
     }
 }
@@ -1064,7 +1313,7 @@ const EXCHANGES: bool = cfg!(any(target_os = "linux", target_vendor = "apple"));
 // the file. Create replacements and rollback copies with their final attributes
 // instead, leaving only the checked move in the serial part of the commit.
 #[cfg(windows)]
-fn stage_windows(path: &Path, original: &[u8], bytes: &[u8]) -> Result<Staged> {
+fn stage_windows(path: &Path, original: &[u8], bytes: &[u8], batch: &Batch) -> Result<Staged> {
     use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
     use windows_sys::Win32::Storage::FileSystem::{
         FILE_ATTRIBUTE_HIDDEN, FILE_ATTRIBUTE_NOT_CONTENT_INDEXED, FILE_ATTRIBUTE_SYSTEM,
@@ -1096,7 +1345,7 @@ fn stage_windows(path: &Path, original: &[u8], bytes: &[u8]) -> Result<Staged> {
         })?;
         file.write_all(content)?;
         if sync {
-            file.as_file().sync_all()?;
+            batch.write_out_windows(file.as_file(), file.path(), path)?;
         }
         Ok(file.into_temp_path())
     };
@@ -1138,11 +1387,16 @@ enum Staged {
 impl Staged {
     fn new<'a>(
         (path, doc): (&'a PathBuf, &'a Document),
-        flush: Flush,
+        batch: &Batch,
     ) -> Result<(&'a PathBuf, &'a Document, Self)> {
+        let flush = batch.each;
         #[cfg(windows)]
         if let Some(original) = &doc.original {
-            return Ok((path, doc, stage_windows(path, original, &doc.bytes())?));
+            return Ok((
+                path,
+                doc,
+                stage_windows(path, original, &doc.bytes(), batch)?,
+            ));
         }
         if fs::read(path).ok() != doc.original {
             return Err(input(format!(
@@ -1218,7 +1472,7 @@ fn write(documents: &BTreeMap<PathBuf, Document>, folders: &Folders) -> Result<(
     // so a crash never leaves a short file under the real name.
     let batch = Batch::new(documents);
     let staged = in_parallel_up_to(WRITERS, documents.iter().collect(), |document| {
-        Staged::new(document, batch.each)
+        Staged::new(document, &batch)
     })
     .into_iter()
     .collect::<Result<Vec<_>>>()?;
@@ -3069,5 +3323,167 @@ Writeback: 0 kB
             );
             assert_eq!(fs::read_dir(root.join("other")).unwrap().count(), 0);
         }
+    }
+
+    /// The names in `folder`, sorted.
+    #[cfg(windows)]
+    fn names(folder: &Path) -> Vec<String> {
+        let mut names: Vec<String> = fs::read_dir(folder)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        names
+    }
+
+    /// Replaced documents `name` in `folder` that say `old {name}` and will say `new {name}`.
+    #[cfg(windows)]
+    fn replaced(folder: &Path, names: &[&str]) -> BTreeMap<PathBuf, Document> {
+        names
+            .iter()
+            .map(|name| {
+                let path = folder.join(name);
+                fs::write(&path, format!("old {name}\n")).unwrap();
+                let mut doc = Document::from_bytes(&path, fs::read(&path).unwrap()).unwrap();
+                doc.text = format!("new {name}\n");
+                (path, doc)
+            })
+            .collect()
+    }
+
+    /// A new temporary folder, and the NT name of its volume if that is a local NTFS volume
+    /// on a fixed disk, where a batch is flushed once per volume. Anywhere else, such as on
+    /// ReFS or a removable drive, each file is flushed on its own.
+    #[cfg(windows)]
+    fn windows_folder() -> (tempfile::TempDir, Option<String>) {
+        let dir = tempfile::tempdir().unwrap();
+        let probe = NamedTempFile::new_in(dir.path()).unwrap();
+        let volume = windows_flush::local_ntfs_volume(probe.as_file());
+        let volume = volume.map(|volume| String::from_utf16_lossy(&volume));
+        if let Some(volume) = &volume {
+            assert!(volume.starts_with(r"\Device\"), "{volume}");
+            assert_eq!(volume.matches('\\').count(), 2, "{volume}");
+        }
+        drop(probe);
+        (dir, volume)
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_windows_batch_flushes_each_volume_through_a_marker_it_removes() {
+        let (dir, volume) = windows_folder();
+        let documents = replaced(dir.path(), &["a.txt", "b.txt"]);
+        let batch = Batch::new(&documents);
+        assert!(batch.volumes.is_some());
+        let mut staged = Vec::new();
+        for (path, doc) in &documents {
+            let mut temp = NamedTempFile::new_in(dir.path()).unwrap();
+            temp.write_all(&doc.bytes()).unwrap();
+            // Where batches are supported, the file is handed over for real, not flushed
+            // fully because the call failed.
+            if volume.is_some() {
+                assert!(batch.has_marker(temp.as_file(), temp.path(), path));
+                windows_flush::hand_to_drive(temp.as_file()).unwrap();
+            } else {
+                assert!(!batch.has_marker(temp.as_file(), temp.path(), path));
+            }
+            batch
+                .write_out_windows(temp.as_file(), temp.path(), path)
+                .unwrap();
+            staged.push(temp);
+        }
+        let markers: Vec<PathBuf> = {
+            let volumes = batch.volumes.as_ref().unwrap().lock().unwrap();
+            volumes
+                .values()
+                .map(|marker| marker.as_ref().expect("a marker").0.path().to_path_buf())
+                .collect()
+        };
+        if volume.is_none() {
+            // Each file was flushed on its own, so there is nothing to flush at the end.
+            assert!(markers.is_empty(), "{markers:?}");
+            batch.finish(std::iter::empty()).unwrap();
+            drop(batch);
+            drop(staged);
+            assert_eq!(names(dir.path()), ["a.txt", "b.txt"]);
+            return;
+        }
+        assert_eq!(markers.len(), 1, "both files are on one volume");
+        let marker = &markers[0];
+        assert_eq!(marker.parent(), Some(dir.path()));
+        assert!(marker.is_file());
+        batch.finish(std::iter::empty()).unwrap();
+        // Flushed with one byte, and still there until the batch is dropped.
+        assert_eq!(fs::read(marker).unwrap(), [0]);
+        drop(batch);
+        assert!(!marker.exists());
+        drop(staged);
+        assert_eq!(names(dir.path()), ["a.txt", "b.txt"]);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_single_windows_replace_is_flushed_on_its_own_without_a_marker() {
+        let (dir, _) = windows_folder();
+        let documents = replaced(dir.path(), &["a.txt"]);
+        let batch = Batch::new(&documents);
+        assert!(batch.volumes.is_none());
+        let temp = NamedTempFile::new_in(dir.path()).unwrap();
+        let (path, _) = documents.iter().next().unwrap();
+        batch
+            .write_out_windows(temp.as_file(), temp.path(), path)
+            .unwrap();
+        batch.finish(std::iter::empty()).unwrap();
+        drop(temp);
+        assert_eq!(names(dir.path()), ["a.txt"]);
+        commit(&documents).unwrap();
+        assert_eq!(fs::read_to_string(path).unwrap(), "new a.txt\n");
+        assert_eq!(names(dir.path()), ["a.txt"]);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_windows_batch_leaves_only_the_new_texts() {
+        let (dir, _) = windows_folder();
+        let names_in = ["a.txt", "b.txt", "c.txt", "d.txt"];
+        let documents = replaced(dir.path(), &names_in);
+        commit(&documents).unwrap();
+        for name in names_in {
+            let text = fs::read_to_string(dir.path().join(name)).unwrap();
+            assert_eq!(text, format!("new {name}\n"));
+        }
+        assert_eq!(names(dir.path()), names_in);
+    }
+
+    /// Windows refuses to replace a read-only file, so the batch fails at `c.txt` after it
+    /// replaced `a.txt` and `b.txt`. Those get their old text back, and neither a staged
+    /// file, nor an old text, nor the marker stays.
+    #[cfg(windows)]
+    #[test]
+    #[allow(clippy::permissions_set_readonly_false)]
+    fn a_failed_windows_batch_rolls_back_and_leaves_no_marker() {
+        let (dir, _) = windows_folder();
+        let names_in = ["a.txt", "b.txt", "c.txt", "d.txt"];
+        let documents = replaced(dir.path(), &names_in);
+        let locked = dir.path().join("c.txt");
+        let set_readonly = |readonly: bool| {
+            let mut permissions = fs::metadata(&locked).unwrap().permissions();
+            permissions.set_readonly(readonly);
+            fs::set_permissions(&locked, permissions).unwrap();
+        };
+        set_readonly(true);
+        let error = commit(&documents).unwrap_err();
+        set_readonly(false);
+        assert!(error.message.contains("c.txt"), "{}", error.message);
+        assert!(
+            error.message.ends_with("rollback errors: []"),
+            "{}",
+            error.message
+        );
+        for name in names_in {
+            let text = fs::read_to_string(dir.path().join(name)).unwrap();
+            assert_eq!(text, format!("old {name}\n"), "{name}");
+        }
+        assert_eq!(names(dir.path()), names_in);
     }
 }
