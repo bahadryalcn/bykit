@@ -2,7 +2,7 @@
   "name": "bykit",
   "displayName": "Bykit",
   "description": "Single-binary Rust CLI & read-only MCP server for coding agents: parallel cached batch reads/searches/symbols/JSON/YAML/TOML/SQLite/CSV/JSONL/logs/diffs, test failure summaries, and PreToolUse hooks.",
-  "version": "0.4.21",
+  "version": "0.4.22",
   "icon": ".claude-plugin/icon.png",
   "author": {
     "name": "bahadryalcn",
