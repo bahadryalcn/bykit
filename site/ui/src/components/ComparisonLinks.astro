@@ -1,0 +1,9 @@
+---
+import { comparisons } from '../comparisons.mjs';
+---
+<nav class="content-width" aria-label="Tool comparisons">
+  {comparisons.map(({ slug, label }) => <a class="text-link" href={'/' + slug + '.html'}>Bykit vs {label}</a>)}
+</nav>
+<style>
+  nav { display: flex; flex-wrap: wrap; gap: .8rem 2rem; padding-block: 1.5rem; }
+</style>

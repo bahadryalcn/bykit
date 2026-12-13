@@ -15,7 +15,7 @@ In this [Windows example](bench/results/current/windows/log.json), the summary u
 Already using [Bycoda](https://bycoda.codes/en/)? Bykit comes bundled. Otherwise, [install it](#install) or try it once with Node.js 18+ in a project that uses `npm test`.
 
 ```sh
-npx -y https://github.com/bahadryalcn/bykit/releases/download/v0.4.23/bykit-0.4.23.tgz run -- npm test
+npx -y bykit run -- npm test
 ```
 
 Replace `npm test` with your usual command. Need the lines before a failure? Search the printed `log:` path with `bykit find`.
@@ -30,10 +30,10 @@ Replace `npm test` with your usual command. Need the lines before a failure? Sea
 
 ## Install
 
-Install the current release archive with npm and Node.js 18 or newer.
+Install [Bykit from npm](https://www.npmjs.com/package/bykit) with Node.js 18 or newer.
 
 ```sh
-npm install -g https://github.com/bahadryalcn/bykit/releases/download/v0.4.23/bykit-0.4.23.tgz
+npm install -g bykit
 bykit --version
 ```
 
@@ -41,6 +41,12 @@ For one-off use, see [Try it](#try-it). The package includes the CLI and `bykit 
 
 <details>
 <summary>Install scripts, Homebrew and release checksum</summary>
+
+To install the exact GitHub release directly, use:
+
+```sh
+npm install -g https://github.com/bahadryalcn/bykit/releases/download/v0.4.23/bykit-0.4.23.tgz
+```
 
 macOS and Linux:
 
@@ -244,6 +250,8 @@ Use `--wait-for CSS` when a result depends on a later network response, or `--fl
 ## Compare tools
 
 Across <!--bench:matched.count-->249<!--/bench--> pairs with equivalent output, median token savings were <!--bench:matched.median-->13.1%<!--/bench-->. Summaries are excluded. Use `bykit stats --ui` to compare your own logged and printed bytes.
+
+See measured examples for [Bykit vs RTK](https://bykit.bycoda.codes/bykit-vs-rtk.html), [ripgrep](https://bykit.bycoda.codes/bykit-vs-ripgrep.html) and [git diff](https://bykit.bycoda.codes/bykit-vs-git-diff.html).
 
 <details>
 <summary>Which tool fits which task?</summary>

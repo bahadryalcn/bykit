@@ -1,7 +1,7 @@
+import { comparisons } from './comparisons.mjs';
 import { sessions, version } from './commands.mjs';
 
 const release = 'https://github.com/bahadryalcn/bykit';
-const archive = release + '/releases/download/v' + version + '/bykit-' + version + '.tgz';
 const flow = [
   { click: 'header a[href="/commands.html"]' },
   { wait_text: 'Command reference' },
@@ -11,10 +11,10 @@ const config = args => JSON.stringify({ mcpServers: { bykit: { command: 'bykit',
 const ms = (rows, task) => rows.find(row => row.name === task).ms + ' ms';
 const install = {
   id: 'install', title: 'How do I install Bykit for a coding agent?',
-  intro: 'Bykit runs locally on Windows, macOS and Linux. The CLI is free under the MIT license. With Node.js 18 or newer, install the release archive and check which commands your agent can use.',
-  code: 'npm install -g ' + archive + '\nbykit --version\nbykit capabilities --json',
-  note: 'The version should read bykit ' + version + '. In Bycoda, check the bundled binary first. Run bykit setup --dry-run to preview changes to your project before enabling an integration.',
-  links: [['Native installers and Homebrew', '/#install'], ['Release files and checksums', release + '/releases/tag/v' + version]],
+  intro: 'Bykit runs locally on Windows, macOS and Linux. The CLI is free under the MIT license. With Node.js 18 or newer, install from npm and check which commands your agent can use.',
+  code: 'npm install -g bykit\nbykit --version\nbykit capabilities --json',
+  note: 'To try it without a global install, run npx -y bykit map --depth 2 in your project. In Bycoda, check the bundled binary first. Run bykit setup --dry-run to preview integration changes.',
+  links: [['npm package', 'https://www.npmjs.com/package/bykit'], ['Native installers and Homebrew', '/#install'], ['Release files and checksums', release + '/releases/tag/v' + version]],
 };
 
 export const guides = [
@@ -98,4 +98,5 @@ export const guides = [
       install,
     ],
   },
+  ...comparisons.map(guide => ({ ...guide, sections: [...guide.sections, install] })),
 ];

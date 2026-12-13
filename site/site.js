@@ -68,6 +68,13 @@ if (navigator.clipboard?.writeText) {
         await navigator.clipboard.writeText(command.textContent.trim());
         button.textContent = "Copied ✓";
         if (status) status.textContent = "Command copied.";
+        const method = /^(npm|sh|ps|brew|cargo|skill)-command$/.exec(command.id)?.[1];
+        if (method) {
+          // Never send clipboard contents or let analytics change copy feedback.
+          Promise.resolve().then(() => window.umami?.track?.(
+            method === "skill" ? "setup_copy" : "install_copy", { method }
+          )).catch(() => {});
+        }
       } catch {
         button.textContent = "Try again";
         if (status) status.textContent = "Clipboard unavailable. Select the command to copy it.";

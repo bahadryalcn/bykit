@@ -17,7 +17,7 @@ const root = 'https://github.com/bahadryalcn/bykit/blob/v' + bykitVersion;
       <h2 id="session-title">What changes when a session stays open?</h2>
       <p>Bykit {bykitVersion} on Windows x64. These timings compare ways of using Bykit and stay separate from the tool rankings.</p>
     </div>
-    <div class="bench-links"><a href={root + '/bench/results/current/windows/sessions.json'}>Samples ↗</a></div>
+    <div class="bench-links"><a data-umami-event="github_click" href={root + '/bench/results/current/windows/sessions.json'}>Samples ↗</a></div>
   </header>
   <div class="session-grid">
     <Card className="session-panel">
@@ -32,7 +32,7 @@ const root = 'https://github.com/bahadryalcn/bykit/blob/v' + bykitVersion;
         </div>)}
       </div>
       <p>Median of 12 runs per method. Each starts in an open tab. Browser launch, navigation reset and MCP startup are excluded. CLI also returns intermediate results.</p>
-      <a href={root + '/docs/page-flow.md'}>Write a browser flow ↗</a>
+      <a data-umami-event="github_click" href={root + '/docs/page-flow.md'}>Write a browser flow ↗</a>
     </Card>
     <Card className="session-panel">
       <h3>One process or a new one each time?</h3>
@@ -54,13 +54,13 @@ const root = 'https://github.com/bahadryalcn/bykit/blob/v' + bykitVersion;
           <p>{mode === 'first' ? '10 paired runs, including worker startup.' : '20 paired runs with one worker already running.'} Each column shows its median.</p>
         </div>)}
       </fieldset>
-      <a href={root + '/experiments/daemon/README.md'}>Use the PowerShell client ↗</a>
+      <a data-umami-event="github_click" href={root + '/experiments/daemon/README.md'}>Use the PowerShell client ↗</a>
     </Card>
   </div>
   <details class="session-probes">
     <summary>Individual command times · {sessions.probes.length} tasks</summary>
     <p>Median of five verified runs per task. Each command does different work.
-      <a href={root + '/docs/feature-benchmarks.md'}>See fixtures and setup ↗</a></p>
+      <a data-umami-event="github_click" href={root + '/docs/feature-benchmarks.md'}>See fixtures and setup ↗</a></p>
     <dl>{sessions.probes.map(row => <div><dt><code>bykit {row.name}</code></dt><dd>{row.ms} ms</dd></div>)}</dl>
   </details>
 </section>

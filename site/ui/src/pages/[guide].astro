@@ -43,19 +43,30 @@ const pageTitle = title.includes('Bykit') ? title : title + ' | Bykit';
     <nav aria-label="On this page">
       <ol>{sections.map(section => <li><a href={'#' + section.id}>{section.title}</a></li>)}</ol>
     </nav>
-    {sections.map(({ id, title, intro, code, run, note, request, links }) =>
+    {sections.map(({ id, title, intro, metrics, code, run, note, request, links }) =>
       <section id={id}>
         <h2>{title}</h2>
         <p>{intro}</p>
+        {metrics && <table aria-label={title}>
+          <thead><tr><th scope="col">Command variant</th><th scope="col">Tokens</th><th scope="col">Median (ms)</th></tr></thead>
+          <tbody>{metrics.map(([name, tokens, ms]) => <tr><th scope="row">{name}</th><td>{tokens}</td><td>{ms}</td></tr>)}</tbody>
+        </table>}
         {code && <pre><code>{code}</code></pre>}
         {run && <pre><code>{run}</code></pre>}
         {note && <p>{note}</p>}
         {request && <pre><code>{request}</code></pre>}
-        <div class="sources">{links.map(([label, href]) => <a href={href}>{label}</a>)}</div>
+        <div class="sources">{links.map(([label, href]) => <a href={href} data-umami-event={
+          href.startsWith('https://github.com/bahadryalcn/bykit/') ? 'github_click' :
+          href === 'https://www.npmjs.com/package/bykit' ? 'npm_click' : undefined
+        }>{label}</a>)}</div>
       </section>)}
   </article>
 </Layout>
 <style>
+  table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+  th, td { padding: .75rem .35rem; border-bottom: 1px solid #333; text-align: right; }
+  th:first-child { text-align: left; width: 54%; }
+  tbody th { font: .88rem/1.5 monospace; }
   .tutorial { max-width: 49rem; padding-block: clamp(2rem, 6vw, 5rem); overflow-wrap: anywhere; }
   h1 { margin: 1rem 0; line-height: 1.04; letter-spacing: -.055em; font-size: clamp(2.15rem, 5vw, 3.9rem); }
   h2 { line-height: 1.2; letter-spacing: -.035em; font-size: clamp(1.4rem, 3vw, 2rem); }

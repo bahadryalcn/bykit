@@ -1,5 +1,6 @@
 ---
 import Layout from "../Layout.astro";
+import ComparisonLinks from "../components/ComparisonLinks.astro";
 import QuickCompare from "../components/QuickCompare.astro";
 import BenchmarkSummary from "../BenchmarkSummary.astro";
 import FeatureBenchmarks from "../components/FeatureBenchmarks.astro";
@@ -55,11 +56,12 @@ import { version } from "../commands.mjs";
             <div><dt>Tool groups</dt><dd id="run-tools"></dd></div>
             <div><dt>Latest run</dt><dd id="run-date"></dd></div>
           </dl>
-          <a href="https://github.com/bahadryalcn/bykit/blob/main/docs/benchmarks.md">Read the benchmark method <span aria-hidden="true">↗</span></a>
+          <a data-umami-event="github_click" href="https://github.com/bahadryalcn/bykit/blob/main/docs/benchmarks.md">Read the benchmark method <span aria-hidden="true">↗</span></a>
         </aside>
       </section>
 
       <QuickCompare explorer />
+      <ComparisonLinks />
 
       <nav class="bench-nav content-width" aria-label="Benchmark views">
         <a href="#measured">By task</a>
@@ -93,7 +95,7 @@ import { version } from "../commands.mjs";
             <thead>
               <tr>
                 <th scope="col">Workflow</th>
-                <th scope="col"><a href="https://github.com/bahadryalcn/bykit/blob/main/SPEC.md">Bykit</a></th>
+                <th scope="col"><a data-umami-event="github_click" href="https://github.com/bahadryalcn/bykit/blob/main/SPEC.md">Bykit</a></th>
                 <th scope="col"><a href="https://github.com/rtk-ai/rtk">RTK</a></th>
                 <th scope="col"><a href="https://tokf.net/docs/writing-filters/">tokf</a></th>
                 <th scope="col"><a href="https://ast-grep.github.io/">ast-grep</a></th>
@@ -193,7 +195,7 @@ import { version } from "../commands.mjs";
           <h2 id="measured-title">Compare by task</h2>
           <p>Tokens include command and output. Green marks a verified lead when the next value is at least 4% higher.</p>
         </header>
-        <noscript><p class="load-note">The interactive results use JavaScript. <a href="https://github.com/bahadryalcn/bykit/blob/main/docs/benchmark-tables.md">Open the full benchmark tables on GitHub.</a></p></noscript>
+        <noscript><p class="load-note">The interactive results use JavaScript. <a data-umami-event="github_click" href="https://github.com/bahadryalcn/bykit/blob/main/docs/benchmark-tables.md">Open the full benchmark tables on GitHub.</a></p></noscript>
         <BenchmarkSummary />
         <div id="benchmark-examples" hidden>
           <select id="task-picker" aria-labelledby="measured-title"></select>
@@ -254,7 +256,7 @@ import { version } from "../commands.mjs";
             <p>All results use Bykit <!--bench:version-->0.4.23<!--/bench-->. Filter by platform and task. Raw data includes incomplete checks and skipped commands.</p>
           </div>
           <div class="bench-links">
-            <a href="https://github.com/bahadryalcn/bykit/blob/main/docs/benchmark-tables.md">Full tables on GitHub <span aria-hidden="true">↗</span></a>
+            <a data-umami-event="github_click" href="https://github.com/bahadryalcn/bykit/blob/main/docs/benchmark-tables.md">Full tables on GitHub <span aria-hidden="true">↗</span></a>
             <a href="assets/benchmark-data.json" download>Download JSON <span aria-hidden="true">↓</span></a>
           </div>
         </header>
@@ -427,7 +429,7 @@ import { version } from "../commands.mjs";
             <p><!--bench:perf.count-->34<!--/bench--> Windows fixture checks passed. These three also matched the requested content in order. Times are medians. Tokens cover responses only, including headers and footers.</p>
           </div>
           <div class="bench-links">
-            <a href="https://github.com/bahadryalcn/bykit/blob/main/bench/results/current/windows/perf.json">CLI and MCP data ↗</a>
+            <a data-umami-event="github_click" href="https://github.com/bahadryalcn/bykit/blob/main/bench/results/current/windows/perf.json">CLI and MCP data ↗</a>
           </div>
         </header>
         <div class="bench-scroll" tabindex="0" role="region" aria-label="Warm MCP and CLI timings">

@@ -78,8 +78,7 @@ Full logs, excerpts, source files, partial output checks and timing-only runs ar
 
 # (file, pattern whose first group is the figure, figure, occurrences)
 PATTERNS = [
-    ("README.md", r"(?:releases/download/v|release download v|bykit-v|bykit-(?:mcp-)?)(\d+\.\d+\.\d+)", "version", 10),
-    ("site/ui/src/pages/index.astro", r"(?:releases/download/v|bykit-)(\d+\.\d+\.\d+)", "version", 2),
+    ("README.md", r"(?:releases/download/v|release download v|bykit-v|bykit-(?:mcp-)?)(\d+\.\d+\.\d+)", "version", 8),
     ("site/sitemap.xml", r"<lastmod>([^<]*)</lastmod>", "measured-at", 3),
     ("site/ui/src/pages/index.astro", r'"softwareVersion": "([^"]*)"', "version", 1),
     ("site/ui/src/pages/index.astro", r'<strong>Bykit ([\d.]+)</strong>', "version", 1),

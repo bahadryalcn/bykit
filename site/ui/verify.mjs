@@ -12,6 +12,10 @@ const origin = 'https://bykit.bycoda.codes';
 const pages = ['index.html', 'benchmarks.html', 'commands.html', ...guides.map(g => g.slug + '.html')];
 for (const name of pages) {
   const html = read(name);
+  for (const anchor of html.match(/<a\s[^>]+>/g) ?? []) {
+    if (anchor.includes('href="https://github.com/bahadryalcn/bykit')) assert.match(anchor, /data-umami-event="github_click"/);
+    if (anchor.includes('href="https://www.npmjs.com/package/bykit"')) assert.match(anchor, /data-umami-event="npm_click"/);
+  }
   const canonical = origin + '/' + (name === 'index.html' ? '' : name);
   assert.ok(urls.includes('<loc>' + canonical + '</loc>'));
   assert.ok(html.includes('rel="canonical" href="' + canonical + '"'));
@@ -83,6 +87,10 @@ for (const [i, guide] of guides.entries()) {
   assert.doesNotMatch(html, /<script src=/);
   for (const [j, section] of guide.sections.entries()) {
     assert.equal(entry.topics[j].url, entry.url + '#' + section.id);
+    for (const row of section.metrics ?? []) {
+      assert.ok(md.includes('| ' + row.join(' | ') + ' |'));
+      for (const cell of row) assert.ok(html.includes('>' + cell + '<'));
+    }
     assert.ok(html.includes('id="' + section.id + '"') && md.includes('## ' + section.title));
     for (const sample of [section.code, section.run, section.request].filter(Boolean)) {
       assert.ok(htmlSamples.includes(sample), section.id);
@@ -98,6 +106,22 @@ for (const [page, name] of [['index', 'overview'], ['commands', 'commands'], ['b
 assert.equal(read('overview.md'), read('llms.txt'));
 assert.equal(read('commands.md').match(/commands\.html#/g)?.length, read('llms.txt').match(/^- `bykit \w+/gm)?.length);
 assert.ok(read('benchmarks.md').includes('benchmark-data.json'));
+
+// Review the editorial conclusions when updated fixtures change the winner.
+const outcomes = {
+  'local-paths': [7, -1], small: [-1, 1], search: [-1, 1],
+  'local-counts': [-1, 1], 'local-patch': [1, 1],
+};
+for (const { sections } of guides) {
+  for (const { id, metrics } of sections.filter(section => section.metrics)) {
+    const [a, b] = metrics.map(row => row.slice(1).map(value => Number(value.replaceAll(',', ''))));
+    const tokens = a[0] - b[0];
+    assert.deepEqual([id === 'local-paths' ? tokens : Math.sign(tokens), Math.sign(a[1] - b[1])],
+      outcomes[id], 'Review comparison copy for ' + id);
+  }
+}
+const rtkSearch = exampleRows(data, examples.find(e => e.id === 'rtk')).filter(row => row.tool === 'rtk');
+assert.deepEqual(rtkSearch.map(row => row.status), ['failed', 'failed', 'failed']);
 
 for (const file of ['index.html', 'commands.html', 'benchmarks.html', 'skill.md', 'llms.txt', 'llms-full.txt']) {
   assert.doesNotMatch(read(file), /unreleased|not in released CLI packages/i, file);

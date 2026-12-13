@@ -6,11 +6,14 @@
 
 - [Code search and test failure diagnosis](https://bykit.bycoda.codes/coding-agents.md) ([HTML](https://bykit.bycoda.codes/coding-agents.html)) with a working example from the Bykit source tree.
 - [Browser testing with CLI and MCP](https://bykit.bycoda.codes/browser-testing.md) ([HTML](https://bykit.bycoda.codes/browser-testing.html)) with reference clicks, a JSON flow and an assertion.
+- [Bykit vs RTK](https://bykit.bycoda.codes/bykit-vs-rtk.md) ([HTML](https://bykit.bycoda.codes/bykit-vs-rtk.html))
+- [Bykit vs ripgrep](https://bykit.bycoda.codes/bykit-vs-ripgrep.md) ([HTML](https://bykit.bycoda.codes/bykit-vs-ripgrep.html))
+- [Bykit vs Git diff](https://bykit.bycoda.codes/bykit-vs-git-diff.md) ([HTML](https://bykit.bycoda.codes/bykit-vs-git-diff.html))
 - [Commands by task](https://bykit.bycoda.codes/commands.html)
 - [Machine-readable command index](https://bykit.bycoda.codes/commands.json)
 - [Full specification and examples](https://bykit.bycoda.codes/llms-full.txt)
 - [Agent skill](https://bykit.bycoda.codes/skill.md)
-- [Install Bykit](https://bykit.bycoda.codes/#install) using the release archive or platform scripts. Preview project integration with `bykit setup --dry-run`.
+- [Install Bykit](https://bykit.bycoda.codes/#install) using `npm install -g bykit` (Node.js 18+), the release archive or platform scripts. Preview project integration with `bykit setup --dry-run`.
 - [Measurements and checks](https://bykit.bycoda.codes/assets/benchmark-data.json)
 - [Browser, worker and individual command timings](https://bykit.bycoda.codes/benchmarks.html#sessions) with test conditions and samples.
 
