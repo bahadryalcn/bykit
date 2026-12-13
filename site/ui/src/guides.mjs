@@ -93,7 +93,7 @@ export const guides = [
         id: 'measurements', title: 'How fast is a warm browser session?',
         intro: 'In a local invoice test on Windows x64, Bykit ' + version + ' ran three clicks with six checks. Median time across 12 runs per method was ' + ms(sessions.browser, 'CLI') + ' for three CLI calls, ' + ms(sessions.browser, 'Flow') + ' for one flow and ' + ms(sessions.browser, 'Browser MCP') + ' for one Browser MCP call.',
         note: 'Each run started in an open tab. Browser launch, navigation reset and MCP startup were excluded. The CLI also returned intermediate results. For cross-browser testing, keep a runner that covers every browser you support.',
-        links: [['Browser timings and samples', '/benchmarks.html#sessions'], ['How the test works', release + '/blob/v' + version + '/docs/feature-benchmarks.md']],
+        links: [['Browser timings and samples', '/benchmarks.html#sessions'], ['How the test works', release + '/blob/v' + version + '/docs/feature-benchmarks.md'], ['Desktop capture and annotation with byshoot', 'https://byshoot.bycoda.codes/en/']],
       },
       install,
     ],

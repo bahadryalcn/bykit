@@ -94,3 +94,4 @@ Full logs, excerpts, source files, partial output checks and timing-only runs ar
 - Install with Homebrew: `brew install bahadryalcn/bykit/bykit`
 - Releases: https://github.com/bahadryalcn/bykit/releases/latest
 - Bycoda (ships Bykit by default): https://bycoda.codes/en/
+- [byshoot](https://byshoot.bycoda.codes/en/) captures and annotates desktop windows outside the Chromium tab.

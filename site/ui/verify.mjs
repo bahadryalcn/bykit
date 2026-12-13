@@ -61,6 +61,14 @@ for (const [i, guide] of guides.entries()) {
     if (section.request) JSON.parse(section.request);
   }
 }
+for (const [page, name] of [['index', 'overview'], ['commands', 'commands'], ['benchmarks', 'benchmarks']]) {
+  assert.ok(read(page + '.html').includes('href="/' + name + '.md"'));
+  assert.ok(read(name + '.md').startsWith('# '));
+}
+assert.equal(read('overview.md'), read('llms.txt'));
+assert.equal(read('commands.md').match(/commands\.html#/g)?.length, read('llms.txt').match(/^- `bykit \w+/gm)?.length);
+assert.ok(read('benchmarks.md').includes('benchmark-data.json'));
+
 for (const file of ['index.html', 'commands.html', 'benchmarks.html', 'skill.md', 'llms.txt', 'llms-full.txt']) {
   assert.doesNotMatch(read(file), /unreleased|not in released CLI packages/i, file);
 }

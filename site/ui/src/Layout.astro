@@ -16,6 +16,7 @@ const prefix = home ? "" : "/";
     <link rel="preload" href="/assets/mona-sans.woff2" as="font" type="font/woff2" crossorigin>
     <link rel="stylesheet" href="/styles.css">
     <link rel="help" href="/commands.html">
+    {(home || bench || page === "commands") && <link rel="alternate" type="text/markdown" href={home ? "/overview.md" : "/" + page + ".md"} />}
     <link rel="alternate" type="text/plain" title="Bykit overview and command examples" href="/llms.txt">
     <link rel={page === "commands" ? "alternate" : "help"} type="application/json" title="Bykit command index" href="/commands.json">
     {bench && <link rel="stylesheet" href="/benchmarks.css">}
