@@ -1,16 +1,21 @@
 import assert from 'node:assert/strict';
 import { existsSync, readFileSync } from 'node:fs';
-import { examples } from '../benchmark-examples.mjs';
+import { examples, exampleRows, explainExample } from '../benchmark-examples.mjs';
+import { guides } from './src/guides.mjs';
 
 const read = name => readFileSync('dist/' + name, 'utf8');
+const decode = text => text.replaceAll('&quot;', '"').replaceAll('&#39;', "'")
+  .replaceAll('&lt;', '<').replaceAll('&gt;', '>').replaceAll('&amp;', '&');
 const urls = read('sitemap.xml');
 const origin = 'https://bykit.bycoda.codes';
-for (const name of ['index.html', 'benchmarks.html', 'commands.html']) {
+const pages = ['index.html', 'benchmarks.html', 'commands.html', ...guides.map(g => g.slug + '.html')];
+for (const name of pages) {
   const html = read(name);
   const canonical = origin + '/' + (name === 'index.html' ? '' : name);
   assert.ok(urls.includes('<loc>' + canonical + '</loc>'));
   assert.ok(html.includes('rel="canonical" href="' + canonical + '"'));
   assert.equal(html.match(/<h1\b/g)?.length, 1);
+  assert.doesNotMatch(html, /noindex|nosnippet/i);
   const schema = html.match(/<script type="application\/ld\+json">([\s\S]*?)<\/script>/);
   assert.equal(JSON.parse(schema[1])['@context'], 'https://schema.org');
   for (const [, link] of html.matchAll(/(?:href|src)="([^"]+)"/g)) {
@@ -18,16 +23,44 @@ for (const name of ['index.html', 'benchmarks.html', 'commands.html']) {
     if (url.origin !== origin) continue;
     const target = url.pathname === '/' ? 'index.html' : url.pathname.slice(1);
     assert.ok(existsSync('dist/' + target), name + ' missing ' + link);
+    if (url.hash && target.endsWith('.html')) {
+      assert.ok(read(target).includes('id="' + url.hash.slice(1) + '"'), name + ' broken anchor ' + link);
+    }
   }
 }
 const index = JSON.parse(read('commands.json'));
 const data = JSON.parse(read('assets/benchmark-data.json'));
 for (const example of examples) {
-  const rows = data.rows.filter(row => ['workload', 'platform', 'suite', 'scale']
-    .every(key => row[key] === example[key]));
+  const rows = exampleRows(data, example);
   assert.ok(rows.length, 'No release data for ' + example.id + ': ' + example.workload);
+  const summary = read('benchmarks.html');
+  assert.ok(summary.includes('id="' + example.id + '"') && summary.includes(example.title), example.id);
+  assert.ok(explainExample(example, rows).length > 0);
 }
 assert.equal(index.version, data.bykitVersion);
+assert.deepEqual(index.guides.map(g => g.url), guides.map(g => origin + '/' + g.slug + '.html'));
+for (const [i, guide] of guides.entries()) {
+  const html = read(guide.slug + '.html');
+  const md = read(guide.slug + '.md');
+  const entry = index.guides[i];
+  const htmlSamples = Array.from(html.matchAll(/<pre\b[^>]*><code\b[^>]*>([\s\S]*?)<\/code><\/pre>/g), m => decode(m[1]));
+  const mdSamples = Array.from(md.matchAll(/^```(?:sh|json)\n([\s\S]*?)\n```$/gm), m => m[1]);
+  assert.deepEqual(htmlSamples, mdSamples, guide.slug + ' examples differ');
+  assert.ok(read('index.html').includes('href="/' + guide.slug + '.html"'));
+  assert.ok(read('llms.txt').includes(entry.markdown) && read('llms.txt').includes(entry.url));
+  assert.ok(html.includes('type="text/markdown"') && html.includes('href="/' + guide.slug + '.md"'));
+  assert.ok(md.includes('Bykit ' + index.version) && md.includes(guide.lead));
+  assert.doesNotMatch(html, /<script src=/);
+  for (const [j, section] of guide.sections.entries()) {
+    assert.equal(entry.topics[j].url, entry.url + '#' + section.id);
+    assert.ok(html.includes('id="' + section.id + '"') && md.includes('## ' + section.title));
+    for (const sample of [section.code, section.run, section.request].filter(Boolean)) {
+      assert.ok(htmlSamples.includes(sample), section.id);
+    }
+    if (section.lang === 'json') JSON.parse(section.code);
+    if (section.request) JSON.parse(section.request);
+  }
+}
 for (const file of ['index.html', 'commands.html', 'benchmarks.html', 'skill.md', 'llms.txt', 'llms-full.txt']) {
   assert.doesNotMatch(read(file), /unreleased|not in released CLI packages/i, file);
 }
@@ -58,4 +91,5 @@ assert.ok(read('benchmarks.html').includes('bykit find --all'));
 assert.ok(read('llms-full.txt').includes('## MCP stdio'));
 assert.ok(read('robots.txt').includes(origin + '/sitemap.xml'));
 assert.ok(read('charts.js').length > 0);
-console.log('Verified HTML, JSON-LD, site links and ' + commands.length + ' CLI commands.');
+console.log('Verified ' + pages.length + ' HTML pages, JSON-LD, links, ' + guides.length +
+  ' Markdown guides, ' + examples.length + ' benchmark tasks and ' + commands.length + ' CLI commands.');

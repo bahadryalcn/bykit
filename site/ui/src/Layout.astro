@@ -9,14 +9,15 @@ const prefix = home ? "" : "/";
   <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
-    <meta name="robots" content="index, follow, max-image-preview:large">
+    <meta name="robots" content="index, follow, max-image-preview:large, max-snippet:-1">
     <meta name="theme-color" content="#000000">
     <link rel="icon" href="/assets/favicon.png" type="image/png">
     <link rel="apple-touch-icon" href="/assets/bykit-icon-512.png">
     <link rel="preload" href="/assets/mona-sans.woff2" as="font" type="font/woff2" crossorigin>
     <link rel="stylesheet" href="/styles.css">
     <link rel="help" href="/commands.html">
-    <link rel="alternate" type="application/json" title="Bykit command index" href="/commands.json">
+    <link rel="alternate" type="text/plain" title="Bykit overview and command examples" href="/llms.txt">
+    <link rel={page === "commands" ? "alternate" : "help"} type="application/json" title="Bykit command index" href="/commands.json">
     {bench && <link rel="stylesheet" href="/benchmarks.css">}
     {bench && <link rel="preload" as="fetch" crossorigin href={Astro.props.dataset} />}
     <slot name="head" />
@@ -38,10 +39,12 @@ const prefix = home ? "" : "/";
     </div>
     <main id="main" tabindex="-1"><slot /></main>
     <footer class="footer content-width">
-      <a class="wordmark" href="#top" aria-label="Bykit home"><img class="brand-icon" src="/assets/bykit-icon.webp?v=2" width="28" height="28" alt="" aria-hidden="true">bykit</a>
+      <a class="wordmark" href="/" aria-label="Bykit home"><img class="brand-icon" src="/assets/bykit-icon.webp?v=2" width="28" height="28" alt="" aria-hidden="true">bykit</a>
       <div class="footer-links">
         <a href="https://github.com/bahadryalcn/bykit">GitHub</a>
         <a href="/commands.html">Command reference</a>
+        <a href="/coding-agents.html">Coding guide</a>
+        <a href="/browser-testing.html">Browser tests</a>
         <a href="/llms.txt">llms.txt</a>
         <a href="https://github.com/bahadryalcn/bykit/blob/main/LICENSE">MIT license</a>
         <a href="https://bycoda.codes/en/">Bycoda <span aria-hidden="true">↗</span></a>

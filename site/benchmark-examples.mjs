@@ -23,3 +23,62 @@ export const examples = [
   ["mac-search", "macOS search", "Matching lines (literal)", "Compare full search results on macOS", "bgrep", "large", "macos"],
 ].map(([id, label, workload, title, suite = usualSuite, scale = "large", platform = "windows"]) =>
   ({ id, label, workload, title, suite, scale, platform }));
+
+// Shared by the HTML tables and the interactive explorer.
+export const platformLabels = { windows: "Windows 11", macos: "macOS (Apple silicon)", linux: "Linux (Ubuntu)" };
+const percent = new Intl.NumberFormat("en", { maximumFractionDigits: 2 });
+const statusLabels = {
+  complete: "Check passed",
+  partial: "Partial",
+  failed: "Failed",
+  unavailable: "Unavailable",
+  reported: "Reported",
+};
+
+export function validNumber(value) {
+  return typeof value === "number" && Number.isFinite(value) && value >= 0;
+}
+
+export function matched(rows, metric) {
+  const passing = rows.filter(row => row.eligible && (!metric || validNumber(row[metric])));
+  if (new Set(passing.map(row => row.tool)).size < 2 || new Set(passing.map(row => row.outputScope)).size !== 1) return [];
+  return passing;
+}
+
+export function resultLabel(row) {
+  if (row.eligible) return "Matched";
+  if (row.validation && row.status === "failed") return "Check failed";
+  return row.status === "complete" ? "Reference" : statusLabels[row.status] ?? "Unavailable";
+}
+
+export function outputLabel(row) {
+  return row.validation && row.status === "failed"
+    ? `Expected ${row.outputScope.toLowerCase()}` : row.outputScope;
+}
+
+export function exampleRows(data, example) {
+  return data.rows.filter(row => row.platform === example.platform && row.suite === example.suite
+    && row.workload === example.workload && row.scale === example.scale);
+}
+
+export function explainExample(example, rows) {
+  const comparable = matched(rows);
+  const search = example.id === "bgrep";
+  const summary = example.id === "logs";
+  const rawLog = rows.find(row => row.tool === "raw");
+  const shortLog = rows.find(row => row.tool === "bykit");
+  const message = summary && rawLog?.tokens && shortLog?.tokens && rows.every(r => r.status === "complete")
+    ? `The summary used ${percent.format(100 * (1 - shortLog.tokens / rawLog.tokens))}% fewer tokens on this synthetic log. The full log stays on disk. These outputs differ and are excluded from rankings.`
+    : search ? "All three tools search the same project. Only complete results enter the chart."
+    : example.id === "edit" ? "Both Bykit modes check for concurrent edits, flush writes and keep rollback copies. The default lists ten files and --quiet prints totals. Python writes in place or flushes a temporary file before replacing each file. Neither script provides batch rollback or a report."
+    : example.id === "symbol" ? "Bykit locates the declaration by name. The Python script reads a fixed 30-line window. Use --no-line-numbers for plain source."
+    : ["local-counts", "diff"].includes(example.id) ? "The fixture has unstaged edits only. Bykit also checks for conflicts and untracked files. Git compares the index and working tree."
+    : ["local-patch", "patch"].includes(example.id) ? "Bykit checks for staged changes too. Git returns the unstaged patch directly."
+    : ["local-paths", "paths"].includes(example.id) ? "Each tool lists only tracked, unstaged paths. No line counts or patches are requested."
+    : example.id === "search" || example.id === "small" ? "Bykit groups matches under each path. Ripgrep prints the path for every hit. See bgrep for the stricter full-line check."
+    : example.id === "tables" ? "The SQLite CLI uses two calls to list tables and count their rows. Bykit uses one."
+    : comparable.length
+    ? "Lower values are better. Only commands that passed the same check enter the chart."
+    : "No ranking. The checks do not establish equivalent results.";
+  return [comparable[0]?.check ?? rows[0].check, message].join(" ");
+}

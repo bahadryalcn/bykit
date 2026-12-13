@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs';
 const data = JSON.parse(readFileSync('public/assets/benchmark-data.json', 'utf8'));
 const guide = readFileSync('public/llms.txt', 'utf8');
 export const version = data.bykitVersion;
+export const sessions = data.sessions;
 export const groups = [
   ['Explore code', 'context map deps find read symbol refs'],
   ['Change and review', 'impact edit replace mv diff history'],

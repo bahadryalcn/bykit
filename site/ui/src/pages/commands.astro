@@ -19,7 +19,7 @@ const url = new URL('/commands.html', Astro.site);
     <link rel="alternate" type="text/plain" href="/llms-full.txt" title="Full CLI specification">
     <script type="application/ld+json" is:inline set:html={JSON.stringify({
       '@context': 'https://schema.org', '@type': 'TechArticle', headline: title,
-      description, url, about: { '@type': 'SoftwareApplication', name: 'Bykit', softwareVersion: version }
+      description, url, about: { '@id': new URL('/#software', Astro.site), '@type': 'SoftwareApplication', name: 'Bykit', softwareVersion: version }
     })} />
   </Fragment>
   <div class="content-width guide">
@@ -27,6 +27,8 @@ const url = new URL('/commands.html', Astro.site);
     <h1>Command reference</h1>
     <p>Run <code>bykit run -- npm test</code> to summarize a test log. For agent setup, preview changes with <code>bykit setup --dry-run</code>.</p>
     <nav aria-label="Reference formats">
+      <a href="/coding-agents.html">Code search and test failures</a>
+      <a href="/browser-testing.html">Browser automation and MCP</a>
       <a href="/#install">Install</a><a href="/commands.json">JSON index</a>
       <a href="/llms-full.txt">Full specification</a><a href="/skill.md">Agent skill</a>
     </nav>

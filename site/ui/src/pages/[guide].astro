@@ -1,0 +1,71 @@
+---
+import Layout from '../Layout.astro';
+import { guides } from '../guides.mjs';
+import { version } from '../commands.mjs';
+
+export function getStaticPaths() {
+  return guides.map(guide => ({ params: { guide: guide.slug }, props: { guide } }));
+}
+const { guide } = Astro.props;
+const { slug, title, description, lead, sections } = guide;
+const url = new URL('/' + slug + '.html', Astro.site);
+const markdown = '/' + slug + '.md';
+const pageTitle = title.includes('Bykit') ? title : title + ' | Bykit';
+---
+<Layout page={slug}>
+  <Fragment slot="head">
+    <title>{pageTitle}</title>
+    <meta name="description" content={description} />
+    <link rel="canonical" href={url} />
+    <link rel="alternate" type="text/markdown" title={title} href={markdown} />
+    <meta property="og:title" content={pageTitle} />
+    <meta property="og:description" content={description} />
+    <meta property="og:type" content="article" />
+    <meta property="og:url" content={url} />
+    <meta property="og:image" content={new URL('/assets/bykit-workflows.webp', Astro.site)} />
+    <script type="application/ld+json" is:inline set:html={JSON.stringify({
+      '@context': 'https://schema.org', '@type': 'TechArticle', headline: title, description,
+      url, inLanguage: 'en', isAccessibleForFree: true,
+      about: { '@type': 'SoftwareApplication', '@id': new URL('/#software', Astro.site), name: 'Bykit', softwareVersion: version },
+      hasPart: sections.map(({ id, title }) => ({ '@type': 'WebPageElement', name: title, url: url.href + '#' + id })),
+    })} />
+  </Fragment>
+  <article class="content-width tutorial">
+    <header>
+      <nav aria-label="Guide formats">
+        <a href="/commands.html">Bykit {version}</a>
+        <a href={markdown}>Markdown</a>
+        <a href="/commands.json">Command index (JSON)</a>
+      </nav>
+      <h1>{title}</h1>
+      <p>{lead}</p>
+    </header>
+    <nav aria-label="On this page">
+      <ol>{sections.map(section => <li><a href={'#' + section.id}>{section.title}</a></li>)}</ol>
+    </nav>
+    {sections.map(({ id, title, intro, code, run, note, request, links }) =>
+      <section id={id}>
+        <h2>{title}</h2>
+        <p>{intro}</p>
+        {code && <pre><code>{code}</code></pre>}
+        {run && <pre><code>{run}</code></pre>}
+        {note && <p>{note}</p>}
+        {request && <pre><code>{request}</code></pre>}
+        <div class="sources">{links.map(([label, href]) => <a href={href}>{label}</a>)}</div>
+      </section>)}
+  </article>
+</Layout>
+<style>
+  .tutorial { max-width: 49rem; padding-block: clamp(2rem, 6vw, 5rem); overflow-wrap: anywhere; }
+  h1 { margin: 1rem 0; line-height: 1.04; letter-spacing: -.055em; font-size: clamp(2.15rem, 5vw, 3.9rem); }
+  h2 { line-height: 1.2; letter-spacing: -.035em; font-size: clamp(1.4rem, 3vw, 2rem); }
+  p { color: var(--muted); max-width: 74ch; line-height: 1.7; }
+  header p { font-size: 1.15rem; }
+  header nav, .sources { display: flex; flex-wrap: wrap; gap: .5rem 1.3rem; font-size: .91rem; }
+  a { color: var(--amber); }
+  a:hover { color: var(--text); }
+  ol { padding-inline-start: 1.5rem; line-height: 1.95; margin-block: 1.6rem 2.4rem; }
+  section { padding-block: 2.2rem; border-top: 1px solid var(--line); display: grid; gap: 1rem; grid-template-columns: minmax(0,1fr); }
+  section:target h2 { color: var(--amber); }
+  pre { background: var(--surface); color: var(--green); border: 1px solid var(--line); padding: 1rem; white-space: pre-wrap; line-height: 1.75; font-size: .9rem; border-radius: var(--radius); }
+</style>

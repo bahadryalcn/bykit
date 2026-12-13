@@ -1,19 +1,29 @@
 # Bykit
 
-> Bykit is a local CLI for coding agents. Summarize failed tests, read one function at a time and check the fix in a browser. Full logs stay on disk. MIT licensed and bundled with Bycoda.
+> Bykit is a free, MIT-licensed CLI and Model Context Protocol (MCP) server for coding agents. It runs locally on Windows, macOS and Linux. Summarize failed tests, read one function at a time and check the fix in a browser. Full logs stay on disk.
 
 ## Start here
 
+- [Code search and test failure diagnosis](https://bykit.bycoda.codes/coding-agents.md) ([HTML](https://bykit.bycoda.codes/coding-agents.html)) with a working example from the Bykit source tree.
+- [Browser testing with CLI and MCP](https://bykit.bycoda.codes/browser-testing.md) ([HTML](https://bykit.bycoda.codes/browser-testing.html)) with reference clicks, a JSON flow and an assertion.
 - [Commands by task](https://bykit.bycoda.codes/commands.html)
 - [Machine-readable command index](https://bykit.bycoda.codes/commands.json)
 - [Full specification and examples](https://bykit.bycoda.codes/llms-full.txt)
 - [Agent skill](https://bykit.bycoda.codes/skill.md)
 - [Install Bykit](https://bykit.bycoda.codes/#install) using the release archive or platform scripts. Preview project integration with `bykit setup --dry-run`.
 - [Measurements and checks](https://bykit.bycoda.codes/assets/benchmark-data.json)
+- [Browser, worker and individual command timings](https://bykit.bycoda.codes/benchmarks.html#sessions) with test conditions and samples.
+
+## Choosing a command
+
+1. To check an installation, run `bykit --version`, then `bykit capabilities --json`. The installed binary may differ from the website. Use `bykit COMMAND --help` for its exact flags.
+2. For a failed test, use `bykit run -- npm test` in a project with that script. Pass the printed log path to `bykit diagnose LOG --root .`. For a task without a stack trace, start with `bykit context "TASK" --max-tokens 800`.
+3. For repeated read-only queries, configure `bykit mcp` over stdio. Use `bykit_batch` to group independent requests. For a repeatable browser check, use `bykit page URL --flow FILE --summary`. Only enable `bykit mcp --browser` for a trusted client that needs browser actions.
+4. For a complete patch, inspect the Git diff. For a declaration-level overview, use `bykit diff --semantic`. Impact and symbol results are heuristic. Check types with your project's compiler or language server.
 
 ## Overview
 
-Bykit replaces the throwaway Python, Node.js and shell scripts that coding agents keep writing. It runs locally on Windows, macOS, and Linux without telemetry. Ordinary commands run on demand. Stdio workers, named browser sessions and detached jobs can keep processes running between calls. Browser commands use an installed Chrome, Edge or Chromium over CDP.
+Bykit sends no telemetry. Ordinary commands run on demand. Stdio workers, named browser sessions and detached jobs can keep processes running between calls. Browser commands use an installed Chrome, Edge or Chromium over CDP. Browser navigation and HTTP requests contact the selected destinations.
 
 [Bycoda](https://bycoda.codes/en/) installs Bykit for its agents. The same binary runs on its own with Claude Code, OpenAI Codex, Cursor, OpenCode and any terminal coding agent.
 

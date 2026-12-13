@@ -17,7 +17,6 @@ import { Button, Card, Kpi, KpiTitle } from "panelui-web";
     <meta name="twitter:description" content="Bykit is a local CLI for coding agents. Summarize failed tests, read one function at a time and check the fix in a browser. Full logs stay on disk.">
     <meta name="twitter:image" content="https://bykit.bycoda.codes/assets/bykit-workflows.webp">
     <link rel="canonical" href="https://bykit.bycoda.codes/">
-    <link rel="alternate" type="text/plain" title="LLMs summary" href="https://bykit.bycoda.codes/llms.txt">
     <script is:inline src="site.js" defer></script>
     <title>Bykit | Local CLI for coding agents</title>
     <script is:inline type="application/ld+json">
@@ -26,6 +25,7 @@ import { Button, Card, Kpi, KpiTitle } from "panelui-web";
         "@graph": [
           {
             "@type": "SoftwareApplication",
+            "@id": "https://bykit.bycoda.codes/#software",
             "name": "Bykit",
             "applicationCategory": "DeveloperApplication",
             "operatingSystem": "Windows, macOS, Linux",
@@ -34,9 +34,13 @@ import { Button, Card, Kpi, KpiTitle } from "panelui-web";
             "url": "https://bykit.bycoda.codes/",
             "downloadUrl": "https://github.com/bahadryalcn/bykit/releases/latest",
             "installUrl": "https://bykit.bycoda.codes/#install",
-            "softwareHelp": "https://bykit.bycoda.codes/commands.html",
+            "softwareHelp": [
+              {"@type": "TechArticle", "url": "https://bykit.bycoda.codes/commands.html"},
+              {"@type": "TechArticle", "url": "https://bykit.bycoda.codes/coding-agents.html"},
+              {"@type": "TechArticle", "url": "https://bykit.bycoda.codes/browser-testing.html"}
+            ],
             "sameAs": ["https://github.com/bahadryalcn/bykit"],
-            "codeRepository": "https://github.com/bahadryalcn/bykit",
+            "isAccessibleForFree": true,
             "description": "Bykit is a local CLI for coding agents. Summarize failed tests, read one function at a time and check the fix in a browser. Full logs stay on disk.",
             "offers": {
               "@type": "Offer",
@@ -105,7 +109,7 @@ import { Button, Card, Kpi, KpiTitle } from "panelui-web";
             <a class="eyebrow shiny-pill" href="#bycoda"><span class="eyebrow-dot" aria-hidden="true"></span><strong>Bykit 0.4.23</strong> <span class="shiny-text">Included in Bycoda</span></a>
           </div>
           <h1 id="hero-title" data-blur-text>Show your agent<br><span>what failed.</span></h1>
-          <p data-reveal>Bykit turns long test logs into failures your coding agent can act on. Find the source, see which tests a change affects and check the fix in a browser.</p>
+          <p data-reveal>Bykit is a free, open-source CLI and MCP server for coding agents. Find failures in long test logs, read the relevant code and check the fix in a browser.</p>
           <div class="actions" data-reveal>
             <a class="button button-primary star-border" href="#install" data-spark><span class="star-border-inner">Get Bykit</span></a>
             <a class="button" href="benchmarks.html" data-spark>Compare tools <span aria-hidden="true">↗</span></a>
@@ -214,7 +218,7 @@ Error: Test timed out…
       <section class="workflows content-width" id="workflows" aria-labelledby="workflows-title">
         <div class="section-heading" data-reveal>
           <h2 id="workflows-title">What can your agent do?</h2>
-
+          <p>Try a working example. <a href="/coding-agents.html">Trace a failure through source code</a> or <a href="/browser-testing.html">test a page with browser references and MCP</a>.</p>
         </div>
         <div class="workflow-list">
           <Card className="workflow spotlight-card" data-spotlight="" data-reveal="">

@@ -19,7 +19,7 @@ import { version } from "../commands.mjs";
     <meta name="twitter:description" content="Compare Bykit with RTK, tokf, ast-grep, agent-browser and Playwright CLI across 827 benchmark rows on Windows, macOS and Linux.">
     <meta name="twitter:image" content="https://bykit.bycoda.codes/assets/bykit-workflows.webp">
     <link rel="canonical" href="https://bykit.bycoda.codes/benchmarks.html">
-    <link rel="alternate" type="text/plain" title="LLMs summary" href="https://bykit.bycoda.codes/llms.txt">
+    <link rel="alternate" type="application/json" title="Bykit benchmark measurements" href="/assets/benchmark-data.json">
     <meta name="bykit-version" content="0.4.23">
     <script is:inline src="benchmarks.js?v=0.4.23" defer></script>
     <title>Tools and benchmarks | Bykit</title>
@@ -27,6 +27,7 @@ import { version } from "../commands.mjs";
       {
         "@context": "https://schema.org",
         "@type": "Dataset",
+        "about": { "@id": "https://bykit.bycoda.codes/#software" },
         "name": "Bykit benchmark matrix",
         "description": "827 benchmark rows comparing Bykit with RTK, tokf, ast-grep, agent-browser, Playwright CLI, ripgrep, jq, yq, SQLite CLI, Git and scripting baselines on Windows 11 x64, macOS (Apple silicon) and Linux (Ubuntu).",
         "url": "https://bykit.bycoda.codes/benchmarks.html",

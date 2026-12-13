@@ -1,24 +1,38 @@
 ---
-import { Card } from 'panelui-web';
 import { readFileSync } from 'node:fs';
+import { examples, exampleRows, explainExample, outputLabel, platformLabels, resultLabel } from '../../benchmark-examples.mjs';
+
 const data = JSON.parse(readFileSync('public/assets/benchmark-data.json', 'utf8'));
-const rows = data.rows.filter(r => r.platform === 'windows' && r.suite === 'Usual tools'
-  && r.scale === 'large' && r.workload.includes('1600 hits in 800 files') && r.eligible);
 const tools = new Map(data.tools.map(t => [t.id, t.label]));
+const tasks = examples.map(example => ({ example, rows: exampleRows(data, example) }));
 ---
-<Card id="static-results" className="example-panel">
-  <div class="example-header">
-    <h3>Search 800 files · Windows · Bykit {data.bykitVersion}</h3>
-    <a href="/assets/benchmark-data.json">All measurements (JSON)</a>
-  </div>
-  <table class="task-table">
-    <thead><tr><th>Command</th><th>Tokens</th><th>Median time</th></tr></thead>
-    <tbody>
-      {rows.map(row => <tr>
-        <th scope="row">{tools.get(row.tool)}<code>{row.variant}</code></th>
-        <td data-label="Tokens">{row.tokens.toLocaleString('en-US')}</td>
-        <td data-label="Median time">{row.medianMs} ms</td>
-      </tr>)}
-    </tbody>
-  </table>
-</Card>
+<div id="static-results">
+  <p>Bykit {data.bykitVersion} · {data.measuredAt} · <a href="/assets/benchmark-data.json">All measurements (JSON)</a></p>
+  {tasks.map(({ example, rows }, index) => (
+    <details open={index === 0}>
+      <summary>{example.title} · {platformLabels[example.platform]}</summary>
+      <div id={example.id}>
+        <p>{explainExample(example, rows)}</p>
+        <table class="task-table">
+          <caption class="sr-only">{example.workload} · {platformLabels[example.platform]}</caption>
+          <thead><tr><th scope="col">Command</th><th scope="col">Output and check</th><th scope="col">Tokens</th><th scope="col">Median time</th></tr></thead>
+          <tbody>
+            {rows.map(row => <tr>
+              <th scope="row">{tools.get(row.tool)}<code>{row.variant}</code></th>
+              <td>{outputLabel(row)}<small>{resultLabel(row)}</small></td>
+              <td data-label="Tokens">{row.tokens?.toLocaleString('en-US') ?? '—'}</td>
+              <td data-label="Median time">{row.medianMs == null ? '—' : row.medianMs + ' ms'}</td>
+            </tr>)}
+          </tbody>
+        </table>
+      </div>
+    </details>
+  ))}
+</div>
+<style>
+  #static-results { margin-block: 1rem; }
+  details { border-bottom: 1px solid var(--line); }
+  summary { font-weight: 600; padding-block: 1rem; cursor: pointer; }
+  p { color: var(--muted); margin-block-end: 1rem; }
+  table { margin-bottom: 1.5rem; }
+</style>

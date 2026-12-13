@@ -1,9 +1,9 @@
-import { examples, usualSuite } from "./benchmark-examples.mjs";
+import { examples, usualSuite, platformLabels, matched, resultLabel, outputLabel,
+  validNumber, exampleRows, explainExample } from "./benchmark-examples.mjs";
 
 const integer = new Intl.NumberFormat("en");
 const decimal = new Intl.NumberFormat("en", { maximumFractionDigits: 2 });
 const oneDecimal = new Intl.NumberFormat("en", { maximumFractionDigits: 1 });
-const platformLabels = { windows: "Windows 11", macos: "macOS (Apple silicon)", linux: "Linux (Ubuntu)" };
 const release = document.querySelector('meta[name="bykit-version"]').content;
 
 function rowPlatform(row) {
@@ -40,13 +40,6 @@ const metricLabels = {
   cpuMs: { unit: "milliseconds of CPU time (all processes the call started)", format: shortTime },
   peakMb: { unit: "megabytes of peak memory (largest process)", format: (value) => `${oneDecimal.format(value)} MB` },
   coverage: { format: (value) => `${decimal.format(value)}%` },
-};
-const statusLabels = {
-  complete: "Check passed",
-  partial: "Partial",
-  failed: "Failed",
-  unavailable: "Unavailable",
-  reported: "Reported",
 };
 const scaleLabels = { small: "Small", large: "Large", single: "Fixed size" };
 
@@ -98,22 +91,6 @@ function listWords(words) {
 }
 const pageSize = 8;
 
-function matched(rows, metric) {
-  const passing = rows.filter(row => row.eligible && (!metric || validNumber(row[metric])));
-  if (new Set(passing.map(row => row.tool)).size < 2 || new Set(passing.map(row => row.outputScope)).size !== 1) return [];
-  return passing;
-}
-
-function resultLabel(row) {
-  if (row.eligible) return "Matched";
-  if (row.validation && row.status === "failed") return "Check failed";
-  return row.status === "complete" ? "Reference" : statusLabels[row.status] ?? "Unavailable";
-}
-
-function outputLabel(row) {
-  return row.validation && row.status === "failed"
-    ? `Expected ${row.outputScope.toLowerCase()}` : row.outputScope;
-}
 
 const explorer = document.querySelector("#benchmark-explorer");
 const loadMessage = document.querySelector("#load-message");
@@ -145,9 +122,6 @@ const previousPage = document.querySelector("#previous-page");
 const nextPage = document.querySelector("#next-page");
 const pageNumber = document.querySelector("#page-number");
 
-function validNumber(value) {
-  return typeof value === "number" && Number.isFinite(value) && value >= 0;
-}
 
 function metricValue(value, metric) {
   return validNumber(value) ? metricLabels[metric].format(value) : "—";
@@ -318,10 +292,8 @@ function renderExamples(data, openResults, toolLabel) {
       button.setAttribute("aria-pressed", String(button.dataset.example === example.id));
     }
     const platform = example.platform ?? "windows";
-    const rows = data.rows.filter((row) => rowPlatform(row) === platform && row.suite === example.suite
-      && row.workload === example.workload && row.scale === example.scale);
+    const rows = exampleRows(data, example);
     title.textContent = example.title;
-    const summary = example.id === "logs";
     const version = `${data.bykitVersion} · ${data.measuredAt}`;
     const runs = rows.find(row => row.samples)?.samples;
     const detail = runs ? `${runs} timed runs` : example.suite;
@@ -344,22 +316,7 @@ function renderExamples(data, openResults, toolLabel) {
       takeaway.textContent = "This example is unavailable in the current data. Open the matrix for the rest of the results.";
       return;
     }
-    const rawLog = rows.find(row => row.tool === "raw");
-    const shortLog = rows.find(row => row.tool === "bykit");
-    const message = summary && rawLog?.tokens && shortLog?.tokens && rows.every(r => r.status === "complete")
-      ? `The summary used ${decimal.format(100 * (1 - shortLog.tokens / rawLog.tokens))}% fewer tokens on this synthetic log. The full log stays on disk. These outputs differ and are excluded from rankings.`
-      : search ? "All three tools search the same project. Only complete results enter the chart."
-      : example.id === "edit" ? "Both Bykit modes check for concurrent edits, flush writes and keep rollback copies. The default lists ten files and --quiet prints totals. Python writes in place or flushes a temporary file before replacing each file. Neither script provides batch rollback or a report."
-      : example.id === "symbol" ? "Bykit locates the declaration by name. The Python script reads a fixed 30-line window. Use --no-line-numbers for plain source."
-      : ["local-counts", "diff"].includes(example.id) ? "The fixture has unstaged edits only. Bykit also checks for conflicts and untracked files. Git compares the index and working tree."
-      : ["local-patch", "patch"].includes(example.id) ? "Bykit checks for staged changes too. Git returns the unstaged patch directly."
-      : ["local-paths", "paths"].includes(example.id) ? "Each tool lists only tracked, unstaged paths. No line counts or patches are requested."
-      : example.id === "search" || example.id === "small" ? "Bykit groups matches under each path. Ripgrep prints the path for every hit. See bgrep for the stricter full-line check."
-      : example.id === "tables" ? "The SQLite CLI uses two calls to list tables and count their rows. Bykit uses one."
-      : comparable.length
-      ? "Lower values are better. Only commands that passed the same check enter the chart."
-      : "No ranking. The checks do not establish equivalent results.";
-    takeaway.textContent = [comparable[0]?.check ?? rows[0].check, message].join(" ");
+    takeaway.textContent = explainExample(example, rows);
     const columns = [
       ["tokens", "Tokens"], ["medianMs", "Median time"], ["p90Ms", "P90"],
       ["cpuMs", "CPU time"], ["peakMb", "Peak memory"],
