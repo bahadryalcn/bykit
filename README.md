@@ -45,7 +45,7 @@ For one-off use, see [Try it](#try-it). The package includes the CLI and `bykit 
 To install the exact GitHub release directly, use:
 
 ```sh
-npm install -g https://github.com/bahadryalcn/bykit/releases/download/v0.4.23/bykit-0.4.23.tgz
+npm install -g https://github.com/bahadryalcn/bykit/releases/download/v0.4.24/bykit-0.4.24.tgz
 ```
 
 macOS and Linux:
@@ -150,7 +150,7 @@ For hosts with Node.js and npx, use this pinned MCP configuration without a sepa
   "mcpServers": {
     "bykit": {
       "command": "npx",
-      "args": ["-y", "https://github.com/bahadryalcn/bykit/releases/download/v0.4.23/bykit-mcp-0.4.23.tgz"]
+      "args": ["-y", "https://github.com/bahadryalcn/bykit/releases/download/v0.4.24/bykit-mcp-0.4.24.tgz"]
     }
   }
 }
@@ -164,9 +164,9 @@ checks the MCPB against the release checksums before copying the binaries.
 To reproduce the archive from the repository root with Python 3.12:
 
 ```sh
-gh release download v0.4.23 -p 'bykit-v0.4.23.mcpb' -p SHA256SUMS -D target/grok-release
-python3 .github/scripts/build-npx.py target/grok-release/bykit-v0.4.23.mcpb
-python3 .github/scripts/test-npx.py target/grok-release/bykit-mcp-0.4.23.tgz
+gh release download v0.4.24 -p 'bykit-v0.4.24.mcpb' -p SHA256SUMS -D target/grok-release
+python3 .github/scripts/build-npx.py target/grok-release/bykit-v0.4.24.mcpb
+python3 .github/scripts/test-npx.py target/grok-release/bykit-mcp-0.4.24.tgz
 ```
 
 By default `bykit mcp` exposes eight read-only tools. Use `bykit mcp --batch-only` to expose only `bykit_batch` with all seven request types. Opt into `bykit mcp --browser` to expose `bykit_page` for isolated headless `http(s)` sessions (see [docs/browser-mcp.md](docs/browser-mcp.md)). Measure startup with `python bench/mcp_startup.py bykit`.
@@ -302,16 +302,16 @@ Each row compares the same workload on Windows 11 x64. Tokens include the comman
 
 | Workload | Comparison tool | Bykit tokens | Other tokens | Bykit time | Other time |
 | --- | --- | ---: | ---: | ---: | ---: |
-| Find 1,600 matches in 800 files | ripgrep | 28,357 | 41,738 | 182.82 ms | 118.84 ms |
-| Read the scripts in package.json | Node.js | 65 | 78 | 13.69 ms | 67.00 ms |
-| Read a method with line numbers | Python | 526 | 485 | 80.72 ms | 62.99 ms |
-| Read a method with --no-line-numbers | Python | 441 | 485 | 33.89 ms | 62.99 ms |
-| Count rows in each SQLite table | SQLite CLI | 23 | 46 | 29.47 ms | 53.42 ms |
-| Count added and removed lines in 60 files | Git | 696 | 824 | 90.88 ms | 69.04 ms |
-| Read one unified patch | Git | 242 | 234 | 53.80 ms | 37.31 ms |
-| Replace text in 800 files with a report | Python in place | 239 | 66 | 1,240.46 ms | 677.92 ms |
-| Replace text in 800 files with a report | Python temp + fsync | 239 | 93 | 1,240.46 ms | 4,189.92 ms |
-| Replace text in 800 files with --quiet | Python in place | 23 | 66 | 1,138.76 ms | 677.92 ms |
+| Find 1,600 matches in 800 files | ripgrep | 28,357 | 41,738 | 59.24 ms | 60.30 ms |
+| Read the scripts in package.json | Node.js | 65 | 78 | 18.40 ms | 60.57 ms |
+| Read a method with line numbers | Python | 526 | 485 | 26.52 ms | 48.35 ms |
+| Read a method with --no-line-numbers | Python | 441 | 485 | 28.04 ms | 48.35 ms |
+| Count rows in each SQLite table | SQLite CLI | 23 | 46 | 38.07 ms | 73.03 ms |
+| Count added and removed lines in 60 files | Git | 696 | 824 | 126.42 ms | 71.60 ms |
+| Read one unified patch | Git | 242 | 234 | 61.51 ms | 42.79 ms |
+| Replace text in 800 files with a report | Python in place | 239 | 66 | 900.94 ms | 592.01 ms |
+| Replace text in 800 files with a report | Python temp + fsync | 239 | 93 | 900.94 ms | 4,099.85 ms |
+| Replace text in 800 files with --quiet | Python in place | 23 | 66 | 930.08 ms | 592.01 ms |
 
 <!--/bench-->
 
