@@ -26,6 +26,7 @@ Compact, paged CLI for coding agents. Quick card: `bykit CMD -h`. Full flags: `b
 
 ## Unreleased (source checkout only)
 Not in released CLI packages; check `bykit --help` or `bykit CMD --help` on your binary before use.
+- **Repeated reads** — `bykit daemon --stdio` handles one JSON line at a time. Use the PowerShell client for automatic process recycling (`experiments/daemon/README.md`).
 - **Context & impact:** `bykit context 'TASK' [PATH...] [-g GLOB] [--max-files N] [--max-tokens N] [--tokens] [--no-deps]` (`docs/context.md`) · `bykit impact PATH [SCOPE...]` (reverse deps) · `bykit impact --symbol NAME [SCOPE...]` (separate lexical symbol mode) · `bykit check --affected` (dependency-impacted checks vs `--changed` path globs; `docs/impact.md`)
 - **Changes & diagnosis:** `bykit diff --semantic` (declaration-level diff) · `bykit read FILE --changes` (first `--changes` read saves baseline; later reads print changed hunks; optional `--changes-scope`/`--changes-reset`; `docs/code-changes.md`) · `bykit diagnose LOG --root DIR` (`docs/diagnose.md`)
 - **Browser flows & tools:** `bykit page --session S`: `--interactive[=CSS]`, `--changes`, `--click-ref`/`--hover-ref`/`--fill-ref`/`--select-ref`, `--flow FILE.json`, `--wait-text TEXT`, `--expect CONDITION`, `--summary` (`docs/page-flow.md`), plus `bykit page --session S --annotate FILE.png`, `bykit page URL --extract CSS`, `bykit page --session S --back` / `--forward` (`docs/page-tools.md`)

@@ -3030,6 +3030,34 @@ The commands and flags below exist only in source checkouts and are not included
 CLI packages. Run `bykit --help` or `bykit CMD --help` on your binary before relying on
 them. See also `bykit mcp --browser` under `## MCP stdio` and the `bykit page` extensions above.
 
+### `bykit daemon --stdio [--idle-seconds N] [--memory-mib N]`
+
+Source builds include the `daemon` feature by default. Use `--no-default-features`
+to omit it. A worker runs only when requested. It opens no listener and serves
+one client in its starting directory with its inherited environment.
+
+Send one UTF-8 JSON object per line, up to 64 KiB before the newline.
+Wait for the full response line before sending the next request.
+
+```json
+{"args":["read","README.md","--lines","1:5"]}
+```
+
+The first argument must be `read`, `find`, `symbol`, `json` or `diff`.
+Use the ordinary CLI for writes, stdin data and stateful `read --changes`.
+Each request reads files afresh. CLI governance and statistics settings apply.
+Each reply carries the CLI exit `code`, `stdout` and `stderr`. Protocol errors
+and unsupported variants return code 2 and `"rejected":true`.
+
+The worker exits on EOF or after 600 idle seconds (range 1–3600). On Windows,
+Linux and macOS it samples resident memory after releasing the response data.
+If the sample exceeds 32 MiB (range 1–65536), it ends the reply with
+`"recycle":true`, flushes it and exits successfully. Deliver that reply exactly
+once. Start a fresh process for the next request. A request can temporarily
+use more memory. A failed or unavailable sample skips this check.
+
+The [PowerShell client](experiments/daemon/README.md) manages this lifecycle.
+
 ### `bykit context <TASK> [PATH ...] [-g GLOB] [--max-files N] [--max-tokens N] [--tokens] [--no-deps]`
 
 Gathers compact, deterministically ranked code context for a non-empty task description in

@@ -230,6 +230,8 @@ Use `--wait-for CSS` when a result depends on a later network response, or `--fl
 
 These commands and flags exist only in source builds and are not included in the released CLI packages above. Run `bykit --help` or `bykit CMD --help` to confirm what your binary supports before using them.
 
+- **Persistent reads** — `bykit daemon --stdio` handles repeated `read`, `find`, `symbol`, `json` and `diff` requests in one process. The [PowerShell client](experiments/daemon/README.md) starts it on demand and replaces it between requests if resident memory exceeds 32 MiB. It exits after 10 idle minutes.
+
 - **Task context (`bykit context`):** `bykit context 'TASK' [PATH ...] [-g GLOB] [--max-files N] [--max-tokens N] [--tokens] [--no-deps]` gathers deterministically ranked files, local snippets, and direct local imports/importers for a task description ([docs/context.md](docs/context.md)).
 - **Browser flows, summaries & compact controls:** `bykit page --session NAME` adds `--interactive[=CSS]`, `--changes`, `--click-ref` / `--hover-ref` / `--fill-ref` / `--select-ref`, repeatable `--wait-text` and `--expect`, JSON action files via `--flow FILE.json`, and `--summary`, plus failure-only `--evidence FILE.png` capture for flows and inline assertions ([docs/page-flow.md](docs/page-flow.md)).
 - **Opt-in browser MCP (`bykit mcp --browser`):** Exposes `bykit_page` for isolated `http(s)`-only headless sessions inside `bykit mcp`. Conflicts with `--batch-only`; `bykit setup` keeps writing the read-only entry and `bykit doctor` validates `--browser` arguments ([docs/browser-mcp.md](docs/browser-mcp.md)).

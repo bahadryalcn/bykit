@@ -5,6 +5,8 @@ mod capture;
 mod checks;
 mod config;
 mod context;
+#[cfg(feature = "daemon")]
+mod daemon;
 mod dashboard;
 mod data;
 mod data_toml;
@@ -133,6 +135,18 @@ Which command:
 
 Output is short and paged (do not pipe to head/tail/grep; use --page N). Examples: bykit COMMAND --help";
 
+fn command_guide() -> &'static str {
+    #[cfg(feature = "daemon")]
+    {
+        static WITH_DAEMON: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+            format!("{GUIDE}\n\nPersistent read-only requests: bykit daemon --stdio (see bykit daemon --help)")
+        });
+        &WITH_DAEMON
+    }
+    #[cfg(not(feature = "daemon"))]
+    GUIDE
+}
+
 const EDIT_HELP: &str = r#"Apply edits from stdin or --file: a raw patch (no escaping) or, if the input starts with `{`, a JSON plan.
 
   bykit edit <<'EOF'
@@ -189,7 +203,7 @@ with the closest line. Line endings, BOM and encoding are kept.
 #[command(
     version,
     about = "Compact, safe file work for coding agents",
-    after_help = GUIDE
+    after_help = command_guide()
 )]
 struct Cli {
     /// Page size in characters
@@ -1964,6 +1978,10 @@ fn chosen_view(command: &Command) -> bool {
 }
 
 fn main() -> std::process::ExitCode {
+    #[cfg(feature = "daemon")]
+    if let Some(code) = daemon::entry() {
+        return code;
+    }
     #[cfg(unix)]
     if let Some(code) = jobs::worker_entry() {
         return code;
@@ -1988,52 +2006,60 @@ fn parse_cli(
     match Cli::read(std::env::args_os()) {
         Ok(cli) => Ok(cli),
         Err(error) => {
-            let code = if error.use_stderr() { 2 } else { 0 };
             let args: Vec<String> = std::env::args_os()
                 .map(|arg| arg.to_string_lossy().into_owned())
                 .collect();
-            let command = parse_error_command(&args, error.kind());
-            invocation.identify(&command, false);
-            let json = args.iter().any(|arg| arg == "--json");
-            // Help and version use neither the page size nor the stats setting of the config.
-            let config = error.use_stderr().then(|| {
-                config::load().unwrap_or(config::Config {
-                    budget: 4000,
-                    stats_enabled: true,
-                    ..Default::default()
-                })
-            });
-            let budget = args
-                .iter()
-                .position(|arg| arg == "--budget")
-                .and_then(|i| args.get(i + 1))
-                .and_then(|s| s.parse().ok())
-                .or_else(|| {
-                    args.iter()
-                        .find_map(|arg| arg.strip_prefix("--budget=").and_then(|s| s.parse().ok()))
-                })
-                // Examples come last in the help, so it is only cut on request.
-                .unwrap_or(config.as_ref().map_or(usize::MAX, |config| config.budget));
-            let rendered =
-                paging::render_plain(&help::render(&error, &command, &args), budget, json);
-            output::print(&rendered.text, code);
-            if let Some(config) = config {
-                stats::log(
-                    &command,
-                    code,
-                    rendered.chars,
-                    rendered.saved,
-                    start.elapsed(),
-                    config.stats_enabled,
-                    None,
-                    Some(parse_error_reason(error.kind())),
-                    None,
-                    None,
-                );
-            }
-            Err(code)
+            Err(render_parse_error(error, &args, start, invocation))
         }
     }
+}
+
+fn render_parse_error(
+    error: clap::Error,
+    args: &[String],
+    start: Instant,
+    invocation: &mut governance::Invocation,
+) -> i32 {
+    let code = if error.use_stderr() { 2 } else { 0 };
+    let command = parse_error_command(args, error.kind());
+    invocation.identify(&command, false);
+    let json = args.iter().any(|arg| arg == "--json");
+    // Help and version use neither the page size nor the stats setting of the config.
+    let config = error.use_stderr().then(|| {
+        config::load().unwrap_or(config::Config {
+            budget: 4000,
+            stats_enabled: true,
+            ..Default::default()
+        })
+    });
+    let budget = args
+        .iter()
+        .position(|arg| arg == "--budget")
+        .and_then(|i| args.get(i + 1))
+        .and_then(|s| s.parse().ok())
+        .or_else(|| {
+            args.iter()
+                .find_map(|arg| arg.strip_prefix("--budget=").and_then(|s| s.parse().ok()))
+        })
+        // Examples come last in the help, so it is only cut on request.
+        .unwrap_or(config.as_ref().map_or(usize::MAX, |config| config.budget));
+    let rendered = paging::render_plain(&help::render(&error, &command, args), budget, json);
+    output::print(&rendered.text, code);
+    if let Some(config) = config {
+        stats::log(
+            &command,
+            code,
+            rendered.chars,
+            rendered.saved,
+            start.elapsed(),
+            config.stats_enabled,
+            None,
+            Some(parse_error_reason(error.kind())),
+            None,
+            None,
+        );
+    }
+    code
 }
 
 #[inline(never)]

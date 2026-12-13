@@ -158,7 +158,33 @@ pub fn print_command(rendered: &Rendered, code: i32) {
     }
 }
 
+#[cfg(feature = "daemon")]
+thread_local! {
+    static CAPTURE: std::cell::RefCell<Option<(String, String)>> = const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(feature = "daemon")]
+pub(crate) fn capture(run: impl FnOnce() -> i32) -> (i32, String, String) {
+    CAPTURE.with(|slot| *slot.borrow_mut() = Some((String::new(), String::new())));
+    let code = run();
+    let (stdout, stderr) = CAPTURE.with(|slot| slot.borrow_mut().take().unwrap());
+    (code, stdout, stderr)
+}
+
 pub fn print(text: &str, code: i32) {
+    #[cfg(feature = "daemon")]
+    if CAPTURE.with(|slot| {
+        let mut slot = slot.borrow_mut();
+        let Some((stdout, stderr)) = slot.as_mut() else {
+            return false;
+        };
+        let stream = if code == 0 { stdout } else { stderr };
+        stream.push_str(text);
+        stream.push('\n');
+        true
+    }) {
+        return;
+    }
     // A closed pipe must not panic or prevent best-effort statistics.
     if code == 0 {
         let _ = writeln!(std::io::stdout().lock(), "{text}");
