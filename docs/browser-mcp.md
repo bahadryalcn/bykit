@@ -154,7 +154,7 @@ before you repeat them.
   `file:`, `data:`, `javascript:` or other non-web URLs, also not in navigation steps.
 - The URL in the header line loses its login, query values and fragment. Errors pass
   through the `--network` redaction, and the flow output leaves out entered values. Page text and console messages are shown as the page has them.
-- A result is at most the server's `--budget` characters (default 4000). It is never
+- Results have no default character cap. Set `--budget` or configure `budget` to limit them. Output is never
   paged, because a second page would run the actions again. A longer result keeps whole
   lines and ends with `(+N more lines; narrow with scope or output)`.
 - One tab per session, viewport 1280×900, the browser's default theme, dialogs dismissed.

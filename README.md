@@ -173,9 +173,29 @@ By default `bykit mcp` exposes eight read-only tools. Use `bykit mcp --batch-onl
 
 </details>
 
+MCP has no default character cap. Use `bykit mcp --budget 4000` to opt into
+paging or set `budget` in your config. Clients can still limit tool output.
+For a large source file, an unscoped read can return a declaration outline.
+Use `full: true` on the read to get the source. A repeated item in one batch
+can refer back to its first result. Reuse a result locally for additional slices.
+For a known function, use `bykit_symbol` with `body: true` or a `symbol` request
+in `bykit_batch`. When rechecking a batch whose result is still in context,
+set `changes_only: true` at the top level to shorten unchanged results within
+60 seconds on the same connection. The stats dashboard reports MCP clients,
+batch item outcomes and repeats.
+
 Use `bykit stats --since 7d` or `bykit stats --ui` for hook outcomes and measured
 output savings by agent. A pass-through can be intentional. Set `BYKIT_STATS=off`
 to disable local recording.
+
+Session auditing is off by default. On an opted-in test computer, choose
+**Check sessions** in the local dashboard to compare the current version’s
+last 24 hours with local Codex history. The dashboard separates full and partial
+text matches in recorded tool output from unverified results. A transcript cannot
+show what the model paid attention to. Expand **Matched Codex turns** to see how
+many batches each turn used, including follow-up pages. Exclude a folder to check
+how a large build affected the total. Output reduction compares saved log bytes
+with printed bytes. It does not establish a token bill.
 
 ## What you can do
 

@@ -13,6 +13,7 @@ use std::{
 #[derive(Default)]
 pub struct Config {
     pub budget: usize,
+    pub explicit_budget: bool,
     pub stats_enabled: bool,
     pub format: Option<Format>,
     pub warning: String,
@@ -248,6 +249,7 @@ fn load_from(user: Option<PathBuf>, project: Option<PathBuf>) -> Result<Config> 
     // points into the current directory, maybe a checkout, so its `ask` is not trusted.
     let trusted = user.clone().filter(|path| path.is_absolute());
     let mut value = json!({"budget": 4000, "stats": {"enabled": true}});
+    let mut explicit_budget = false;
     let mut warnings = Vec::new();
     let (mut ask, mut ask_ignored) = (None, false);
     let project_dir = project
@@ -278,6 +280,7 @@ fn load_from(user: Option<PathBuf>, project: Option<PathBuf>) -> Result<Config> 
                 ask_ignored = true;
             }
         }
+        explicit_budget |= map.contains_key("budget");
         unknown(&next, "", &mut warnings);
         merge(&mut value, next);
     }
@@ -311,6 +314,7 @@ fn load_from(user: Option<PathBuf>, project: Option<PathBuf>) -> Result<Config> 
         );
     }
     Ok(Config {
+        explicit_budget,
         budget,
         stats_enabled,
         format,

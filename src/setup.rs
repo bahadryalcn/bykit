@@ -123,6 +123,8 @@ const INSTRUCTIONS_START: &str = "<!-- bykit:start -->";
 const INSTRUCTIONS_END: &str = "<!-- bykit:end -->";
 const INSTRUCTIONS_BODY: &str = "\
 - If MCP tools are deferred, search for `bykit_batch` with `ToolSearch` on the first file, search, diff or data lookup.
+- Known function: `{\"cmd\":\"symbol\",\"name\":\"parse_since\",\"paths\":[\"src\"],\"body\":true}`. Use `read` with `at` for a declaration around a line. Large source files may return an outline (`full:true` for all source).
+- For more slices of one response, reuse the result locally (Codex: store/load). For fresh rechecks within 60s, set top-level `changes_only:true` when you have the prior output.
 - Required over raw shell scripts: one `bykit_batch` call runs `read`/`find`/`symbol`/`json`/`sql` (SQLite/CSV/JSONL, `SELECT ... FROM data`)/`log`/`diff` requests in parallel, instead of `for`/`cat`/`grep` loops, `git diff`, `sqlite3`, `python -c` or `awk`.
 - Batch even a single lookup: `{\"cmd\":\"diff\",\"cwd\":\"repo\"}`, `{\"cmd\":\"json\",\"path\":\"a.toml\",\"query\":\"x.y\"}`, `{\"cmd\":\"log\",\"paths\":[\"app.log\"],\"match\":\"ERROR\"}`.
 - For test/build commands, run `bykit run -- <cmd>`; never pipe test output into `head`/`tail`/`grep`.";

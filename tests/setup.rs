@@ -1322,6 +1322,8 @@ fn global_instructions_install_upgrade_preserve_foreign_and_uninstall() {
     );
 
     let claude_md = env.read_home(".claude/CLAUDE.md");
+    assert!(claude_md.contains(r#""cmd":"symbol""#));
+    assert!(claude_md.contains("changes_only:true"));
     assert!(claude_md.contains("<!-- bykit:start -->"), "{claude_md}");
     assert!(claude_md.contains("bykit_batch"), "{claude_md}");
     assert!(

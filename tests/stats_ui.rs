@@ -25,6 +25,7 @@ impl Dashboard {
         let mut child = Command::new(assert_cmd::cargo::cargo_bin!("bykit"))
             .current_dir(state_dir)
             .env("BYKIT_STATS", "off")
+            .env("CODEX_HOME", state_dir.join(".codex"))
             .env("LOCALAPPDATA", state_dir)
             .env("XDG_STATE_HOME", state_dir)
             .env("APPDATA", state_dir)
@@ -102,6 +103,130 @@ fn assert_security_headers(headers: &str) {
             headers.contains(header),
             "missing header {header:?} in:\n{headers}"
         );
+    }
+}
+
+#[test]
+fn audit_matches_only_unique_current_calls_and_refreshes_appended_sessions() {
+    let root = tempdir().unwrap();
+    let sessions = root.path().join(".codex/sessions/2026/12/13");
+    let state = root.path().join("bykit");
+    fs::create_dir_all(&sessions).unwrap();
+    fs::create_dir_all(&state).unwrap();
+    let cwd = root.path().join("private-parent").join("app");
+    let hash = cwd
+        .to_str()
+        .unwrap()
+        .bytes()
+        .fold(0xcbf29ce484222325u64, |h, b| {
+            (h ^ u64::from(b)).wrapping_mul(0x100000001b3)
+        });
+    let ts = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs()
+        - 30;
+    let version = env!("CARGO_PKG_VERSION");
+    let batch = |page, v: &str| {
+        json!({"ts":ts,"cmd":"mcp.batch","cwdHash":format!("{hash:016x}"),
+        "exit":0,"ms":1,"outChars":2,"truncatedChars":42,"page":page,"v":v})
+    };
+    let mut run = batch(1, version);
+    run["cmd"] = json!("run");
+    run["rawBytes"] = json!(500);
+    run["outBytes"] = json!(100);
+    run["agent"] = json!("codex");
+    let rows = [
+        batch(1, version),
+        batch(2, version),
+        batch(3, version),
+        batch(3, "old"),
+        run,
+    ];
+    fs::write(
+        state.join("stats.jsonl"),
+        rows.iter()
+            .map(Value::to_string)
+            .collect::<Vec<_>>()
+            .join("\n"),
+    )
+    .unwrap();
+    let path = sessions.join("rollout.jsonl");
+    let meta = json!({"type":"session_meta","payload":{"cwd":cwd}});
+    let wrapper =
+        json!({"type":"response_item","payload":{"type":"custom_tool_call","call_id":"outer"}});
+    let output = json!({"type":"response_item","payload":{"type":"custom_tool_call_output","call_id":"outer","output":[{"type":"input_text","text":"é!"}]}});
+    let event = |page| {
+        json!({"type":"event_msg","payload":{"type":"item_completed","turn_id":"turn-00000001",
+        "completed_at_ms":ts*1000,"item":{"id":format!("call-{page}"),"type":"McpToolCall","tool":"bykit_batch",
+        "arguments":{"page":page,"secret":"test-private-input"},"result":{"content":[{"text":"é!"}]}}}})
+    };
+    fs::write(
+        &path,
+        format!(
+            "{meta}\n{wrapper}\n{}\n{output}\n{}\n{}",
+            event(1),
+            event(3),
+            event(2)
+        ),
+    )
+    .unwrap();
+    let server = Dashboard::start(root.path(), &[]);
+    let host = server.host();
+    let denied =
+        server.request(format!("GET /api/audit HTTP/1.1\r\nHost: {host}\r\n\r\n").as_bytes());
+    assert!(denied.starts_with("HTTP/1.1 403"));
+    let check = || {
+        let req = format!(
+            "GET /api/audit HTTP/1.1\r\nHost: {host}\r\nX-Bykit-Token: {}\r\n\r\n",
+            server.token
+        );
+        let resp = server.request(req.as_bytes());
+        let (headers, body) = split_http(&resp);
+        assert_security_headers(headers);
+        assert!(!body.contains("private") && !body.contains("é!"));
+        serde_json::from_str::<Value>(body).unwrap()
+    };
+    let disabled = server.request(
+        format!(
+            "GET /api/audit HTTP/1.1\r\nHost: {host}\r\nX-Bykit-Token: {}\r\n\r\n",
+            server.token
+        )
+        .as_bytes(),
+    );
+    assert!(disabled.starts_with("HTTP/1.1 403"));
+    let audit = || {
+        let mut command = cargo_bin_cmd!("bykit");
+        command
+            .env("LOCALAPPDATA", root.path())
+            .env("XDG_STATE_HOME", root.path())
+            .env("CODEX_HOME", root.path().join(".codex"))
+            .args(["stats", "--audit", "--json"]);
+        command
+    };
+    audit().assert().code(2);
+    fs::write(state.join("session-audit.sha256"), "a".repeat(64)).unwrap();
+    let first = check();
+    let cli = audit().assert().success();
+    let cli_report: Value = serde_json::from_slice(&cli.get_output().stdout).unwrap();
+    assert_eq!(cli_report["projects"], first["projects"]);
+    let row = &first["projects"][0];
+    assert_eq!(row["folder"], "app");
+    assert_eq!(row["totals"]["matched"], 1);
+    assert_eq!(row["totals"]["transcriptFull"], 1);
+    assert_eq!(row["totals"]["transcriptPartial"], 0);
+    assert_eq!(row["totals"]["laterPages"], 2);
+    assert_eq!(row["totals"]["batches"], 3);
+    assert_eq!(row["totals"]["raw"], 500);
+    assert_eq!(row["totals"]["printed"], 100);
+    assert_eq!(row["totals"]["agents"]["codex"], 1);
+    let mut file = fs::OpenOptions::new().append(true).open(path).unwrap();
+    writeln!(file).unwrap();
+    for _ in 0..2 {
+        let report = check();
+        assert_eq!(report["turns"][0]["count"], 2);
+        assert_eq!(report["turns"][0]["later"], 1);
+        assert_eq!(report["projects"][0]["totals"]["matched"], 2);
     }
 }
 
@@ -247,7 +372,9 @@ fn serves_static_assets_and_seeded_api_stats_with_security_headers() {
         }),
         json!({
             "ts": three_days_ago,
-            "cmd": "read",
+            "cmd": "mcp.batch",
+            "agent": "codex",
+            "batch": {"ok": 2, "noMatches": 1, "errors": 1, "partial": 1},
             "cwdHash": "0123456789abcdef",
             "exit": 0,
             "outChars": 3000,
@@ -323,6 +450,12 @@ fn serves_static_assets_and_seeded_api_stats_with_security_headers() {
 
     let report: Value = serde_json::from_str(api_body).unwrap();
     assert_eq!(report["totals"]["calls"], 4);
+    let codex = &report["agents"]["codex"];
+    assert_eq!(codex["mcpCalls"], 1);
+    assert_eq!(codex["batch"]["ok"], 2);
+    assert_eq!(codex["batch"]["noMatches"], 1);
+    assert_eq!(codex["batch"]["errors"], 1);
+    assert_eq!(codex["batch"]["partial"], 1);
     assert_eq!(report["totals"]["failures"], 1);
     assert_eq!(report["totals"]["outChars"], 1200 + 120 + 450 + 3000);
     assert_eq!(report["totals"]["truncatedChars"], 8800 + 5000);
@@ -361,6 +494,7 @@ fn serves_static_assets_and_seeded_api_stats_with_security_headers() {
     let (_, filtered_body) = split_http(&filtered_resp);
     let filtered: Value = serde_json::from_str(filtered_body).unwrap();
     assert_eq!(filtered["totals"]["calls"], 3);
+    assert!(filtered["agents"].get("codex").is_none());
     assert_eq!(filtered["totals"]["truncatedChars"], 8800);
     assert_eq!(filtered["daily"].as_array().unwrap().len(), 1);
 

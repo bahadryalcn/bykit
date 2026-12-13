@@ -289,6 +289,7 @@ impl Server {
     fn start(dir: &Path, envs: &[(&str, &str)]) -> Self {
         let mut command = Command::new(env!("CARGO_BIN_EXE_bykit"));
         command
+            .env_remove("BYKIT_AGENT")
             .arg("mcp")
             .current_dir(dir)
             .env("BYKIT_STATS", "off")
@@ -336,6 +337,163 @@ impl Server {
 fn set_age(path: &Path, age: Duration) {
     let file = fs::File::options().write(true).open(path).unwrap();
     file.set_modified(SystemTime::now() - age).unwrap();
+}
+
+#[test]
+fn full_mcp_results_and_explicit_paging_keep_later_items_visible() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().to_str().unwrap();
+    let envs = [("APPDATA", home), ("XDG_CONFIG_HOME", home), ("HOME", home)];
+    fs::write(
+        dir.path().join("large.txt"),
+        "abcé\n".repeat(3000) + "END_FILE\n",
+    )
+    .unwrap();
+    fs::write(dir.path().join("last.txt"), "END_BATCH\n").unwrap();
+    let mut server = Server::start(dir.path(), &envs);
+    let args =
+        json!({"requests":[{"cmd":"read","path":"large.txt"},{"cmd":"read","path":"last.txt"}]});
+    let full = server.text("bykit_batch", args.clone());
+    assert!(full.contains("END_FILE") && full.contains("END_BATCH"));
+    assert!(server
+        .text("bykit_read", json!({"path":"large.txt"}))
+        .contains("END_FILE"));
+    assert_eq!(
+        server.call("bykit_read", json!({"path":"large.txt","page":2}))["isError"],
+        true
+    );
+    server.stop();
+    fs::write(dir.path().join("bykit.json"), r#"{"budget":4000}"#).unwrap();
+    let mut server = Server::start(dir.path(), &envs);
+    let page = server.text("bykit_batch", args);
+    assert!(
+        page.chars().count() <= 4000
+            && page.contains("[2] read ok")
+            && page.contains("next: --page 2")
+    );
+    server.stop();
+}
+
+#[test]
+fn unscoped_source_reads_offer_symbols_and_preserve_explicit_full_reads() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().to_str().unwrap();
+    let mut server = Server::start(
+        dir.path(),
+        &[("APPDATA", home), ("XDG_CONFIG_HOME", home), ("HOME", home)],
+    );
+    let source = format!(
+        "fn first() {{\n{}}}\nfn last() {{\n    // witness\n}}\n",
+        "    // padding\n".repeat(1800)
+    );
+    fs::write(dir.path().join("sample.rs"), &source).unwrap();
+    let preview = server.text("bykit_read", json!({"path":"sample.rs"}));
+    assert!(
+        preview.contains("full:true")
+            && preview.contains("fn last")
+            && !preview.contains("padding")
+    );
+    assert_eq!(
+        server.text("bykit_read", json!({"path":"sample.rs","full":true})),
+        source
+    );
+    let read = json!({"cmd":"read","path":"sample.rs"});
+    let all = json!({"cmd":"read","path":"sample.rs","full":true});
+    let batch = server.text(
+        "bykit_batch",
+        json!({"requests":[read,all,all,{"cmd":"read","path":"sample.rs","symbol":"last"}]}),
+    );
+    for _ in 0..2 {
+        let recheck = server.text(
+            "bykit_batch",
+            json!({"requests":[read],"changes_only":true}),
+        );
+        assert!(recheck.contains("Source outline"));
+    }
+    assert!(batch.contains(&preview));
+    assert_eq!(batch.matches("padding").count(), 1800);
+    assert!(batch.contains("Identical output to [2]"));
+    assert_eq!(batch.matches("witness").count(), 2);
+    assert_eq!(
+        server.call(
+            "bykit_read",
+            json!({"path":"sample.rs","full":true,"lines":"1:3"})
+        )["isError"],
+        true
+    );
+    server.stop();
+}
+
+#[test]
+fn batch_rechecks_and_item_metrics_are_connection_local() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().to_str().unwrap();
+    let envs = [
+        ("BYKIT_STATS", "on"),
+        ("LOCALAPPDATA", home),
+        ("XDG_STATE_HOME", home),
+        ("APPDATA", home),
+        ("XDG_CONFIG_HOME", home),
+        ("HOME", home),
+    ];
+    let file = dir.path().join("sample.txt");
+    fs::write(&file, "error: source line\n".repeat(12)).unwrap();
+    let mut server = Server::start(dir.path(), &envs);
+    let init = json!({"jsonrpc":"2.0","id":0,"method":"initialize","params":{"clientInfo":{"name":"codex-mcp-client","version":"private-value"}}});
+    writeln!(server.input, "{init}").unwrap();
+    let mut reply = String::new();
+    server.output.read_line(&mut reply).unwrap();
+    let mut args = json!({"requests":[{"cmd":"read","path":"sample.txt"}]});
+    let first = server.text("bykit_batch", args.clone());
+    assert_eq!(server.text("bykit_batch", args.clone()), first);
+    args["changes_only"] = json!(true);
+    assert!(server
+        .text("bykit_batch", args.clone())
+        .starts_with("Unchanged"));
+    fs::write(&file, "modified\n".repeat(30)).unwrap();
+    assert!(server
+        .text("bykit_batch", args.clone())
+        .contains("modified"));
+    let mixed = server.text(
+        "bykit_batch",
+        json!({"requests":[
+        {"cmd":"find","pattern":"absent","paths":["sample.txt"]},
+        {"cmd":"read","path":"missing.txt"},
+        {"cmd":"read","path":"sample.txt"}]}),
+    );
+    assert!(
+        !mixed.contains("error: no matches")
+            && mixed.contains("error:")
+            && mixed.contains("modified")
+    );
+    assert_eq!(
+        server.call(
+            "bykit_batch",
+            json!({"requests":[{"cmd":"read","path":"sample.txt","limit":5}]})
+        )["isError"],
+        true
+    );
+    server.stop();
+    let raw = fs::read_to_string(dir.path().join("bykit/stats.jsonl")).unwrap();
+    assert!(
+        !raw.contains("sample.txt") && !raw.contains("private-value") && !raw.contains("modified")
+    );
+    let entries: Vec<Value> = raw
+        .lines()
+        .map(|s| serde_json::from_str(s).unwrap())
+        .collect();
+    assert_eq!(entries[0]["agent"], "codex");
+    assert_eq!(entries[0]["batch"]["ok"], 1);
+    assert_eq!(entries[1]["batch"]["unchanged"], 1);
+    assert_eq!(entries[2]["batch"]["suppressed"], 1);
+    assert_eq!(entries[3]["batch"]["changed"], 1);
+    assert_eq!(entries[4]["batch"]["errors"], 1);
+    assert_eq!(entries[4]["batch"]["noMatches"], 1);
+    assert_eq!(entries[4]["batch"]["ok"], 1);
+    assert_eq!(entries[5]["reason"], "schema");
+    let mut fresh = Server::start(dir.path(), &envs);
+    assert!(fresh.text("bykit_batch", args).contains("modified"));
+    fresh.stop();
 }
 
 #[test]

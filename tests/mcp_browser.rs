@@ -351,6 +351,22 @@ fn page_tool_is_opt_in_and_wrong_input_starts_nothing() {
 }
 
 #[test]
+fn browser_returns_the_last_control_without_an_explicit_budget() {
+    if !browser_available() {
+        return;
+    }
+    let _serial = SERIAL
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let state = tempdir().unwrap();
+    let base = serve_fixtures();
+    let mut client = Client::start(state.path(), &["--browser"]);
+    let many = client.ok(json!({"url": format!("{base}/many"), "output": "interactive"}));
+    assert!(many.chars().count() > 4000 && many.contains("Button number 1499"));
+    assert!(client.finish(90));
+}
+
+#[test]
 fn drives_an_isolated_session_in_process_and_closes_it() {
     if !browser_available() {
         return;
@@ -364,7 +380,7 @@ fn drives_an_isolated_session_in_process_and_closes_it() {
     // A command-line session with the default name must survive the MCP server.
     let cli = CliSession::start(state.path(), "default", &format!("{base}/cli"));
 
-    let mut client = Client::start(state.path(), &["--browser"]);
+    let mut client = Client::start(state.path(), &["--browser", "--budget", "4000"]);
     // First call: full snapshot of the controls inside the scope, with @refs.
     let first =
         client.ok(json!({"url": format!("{base}/form?token=TOPSECRET#frag"), "scope": "main"}));

@@ -256,7 +256,7 @@ enum Command {
         #[arg(long, value_name = "PLAN.json")]
         file: Option<PathBuf>,
     },
-    /// Serve read-only Bykit tools over MCP stdio
+    /// Serve read-only tools over MCP stdio (full results unless a budget is set)
     Mcp {
         /// Expose only bykit_batch, with all seven read-only request types
         #[arg(long)]
@@ -615,6 +615,9 @@ directories down. Dense directories show counts instead of file names.
     },
     /// Summarize local invocation statistics or launch the local web dashboard
     Stats {
+        /// Print the opt-in local session audit as JSON
+        #[arg(long, requires = "json", conflicts_with_all = ["ui", "since", "port", "no_open", "seconds", "page"])]
+        audit: bool,
         /// Only the time since then, such as 7d
         #[arg(long)]
         since: Option<String>,
@@ -1844,6 +1847,7 @@ fn run(
             port,
             no_open,
             seconds,
+            ..
         } => {
             if port.is_some() || *no_open || seconds.is_some() {
                 return Err(input("--port, --no-open and --for require --ui"));
@@ -2113,7 +2117,13 @@ fn execute(cli: &Cli, start: Instant, invocation: &mut governance::Invocation) -
         let loaded = config::load().ok();
         let budget = cli
             .budget
-            .unwrap_or_else(|| loaded.as_ref().map_or(4000, |config| config.budget));
+            .or_else(|| {
+                loaded
+                    .as_ref()
+                    .filter(|config| config.explicit_budget)
+                    .map(|config| config.budget)
+            })
+            .unwrap_or(usize::MAX);
         let stats = loaded.is_none_or(|config| config.stats_enabled);
         if let Err(error) = mcp::serve(budget, stats, *batch_only, *browser) {
             eprintln!("bykit mcp: {error}");
@@ -2170,12 +2180,29 @@ fn execute(cli: &Cli, start: Instant, invocation: &mut governance::Invocation) -
             };
         }
     }
+    if let Command::Stats { audit: true, .. } = &cli.command {
+        if !stats::audit::enabled() {
+            output::print("error: local session audit is disabled", 2);
+            return 2;
+        }
+        return match stats::audit::Cache::default().report() {
+            Ok(report) => {
+                output::print(&report.to_string(), 0);
+                0
+            }
+            Err(_) => {
+                output::print("error: could not read local statistics", 1);
+                1
+            }
+        };
+    }
     if let Command::Stats {
         since,
         ui: true,
         port,
         no_open,
         seconds,
+        ..
     } = &cli.command
     {
         let err = if cli.json {

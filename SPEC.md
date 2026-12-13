@@ -127,9 +127,10 @@ UTF-8 JSON-RPC 2.0 message. The server supports `initialize`,
 `tools/list` publishes input schemas for `bykit_find`, `bykit_read`,
 `bykit_symbol`, `bykit_json`, `bykit_sql`, `bykit_diff`, `bykit_log`, and
 `bykit_batch`. These tools provide read-only operations (`readOnlyHint`). Tool
-results carry one text content item and an `isError` flag. The text uses the
-configured budget (4,000 characters by default, overridable with `--budget`).
-Long multiline results use the CLI's page boundaries and footer. Pass the next
+results carry one text content item and an `isError` flag. MCP has no default
+response character budget. Tool-specific scan, line and file limits still apply.
+Set `--budget` or configure `budget` explicitly to page long multiline results
+using the CLI's page boundaries and footer. Pass the next
 page as `"page": N` in the same tool arguments. A single long line can still end
 in `…`. Relative paths resolve from the server's working directory.
 
@@ -139,11 +140,28 @@ uses `anyOf`, `oneOf`, `allOf`, `not`, `$ref`, `$defs`, `if`/`then`/`else`,
 `const`, `patternProperties` or `nullable`.
 
 `bykit_batch` takes `requests`, an array of 1 to 32 objects with the fields of
-a `bykit batch` plan line: `cmd` (`read`, `symbol`, `json`, `find`, `sql` or `log`) and that
-command's fields. The result is the plain-text output of `bykit batch`, paged
-like other tools. An invalid list (empty, more than 32 requests, an unknown
+a `bykit batch` plan line: `cmd` (`read`, `symbol`, `json`, `find`, `sql`, `diff` or `log`) and that
+command's fields. A paged batch starts with an item index when space allows.
+An invalid list (empty, more than 32 requests, an unknown
 command or field) is an `isError: true` result and runs nothing; a failing item
 of a valid list is its own `error:` line and leaves `isError` false.
+An empty search is a normal result. For a known definition, request
+`{"cmd":"symbol","name":"parse_since","paths":["src"],"body":true}`.
+
+Without an explicit budget, unscoped MCP reads of supported code files over
+16,000 characters can return an outline if there are at least two declarations
+and the preview uses less than half the original bytes. Pass `full:true` on
+the read for the entire file. Line ranges, line-number options, explicit outlines
+and symbol selections keep their requested view. Within one unpaged batch,
+identical successful outputs over 128 bytes with the same command, target and
+format can reference the first item. Separate calls can supply different
+slices to the client, so they remain independent by default.
+
+Optional top-level `changes_only: true` shortens an identical complete batch
+result if the notice is shorter. The server runs the query again and compares
+up to 128 recent request and output fingerprints on this connection for 60 seconds.
+It excludes incomplete or failed batches and automatic outlines. Omit the option
+to receive the current result again.
 
 The server keeps the bytes of files read through read-only text paths (`read`,
 `symbol`, `diff` and enclosing-context lookups, including batch requests) in
@@ -159,6 +177,11 @@ and every edit or write always read the file. `BYKIT_NO_CACHE=1` (or `true`,
 
 Each `tools/call` adds one stats record named `mcp.<tool>` without the `bykit_`
 prefix (`mcp.read`, `mcp.batch`, ...), with exit 1 for an `isError` result.
+Client attribution uses an explicit `BYKIT_AGENT`, a recognized `clientInfo.name`
+or environment hints, in that order. Client names are self-reported. Stats keep
+only known labels and counts, never the raw client info or fingerprints.
+Batch item counts distinguish success, no matches, partial scans and errors.
+Repeated executions, including page requests, count toward item totals.
 
 ### Opt-in browser tool: `bykit mcp --browser`
 `bykit mcp --browser` adds one opt-in tool, `bykit_page`, backed by the same headless
@@ -176,7 +199,7 @@ conflicts with `--batch-only`.
   (`1..=60` s, default 20), and `close` (with only `session` and `timeout`).
 - Restrictions: `*_ref` steps cannot be combined with `url`; no script evaluation (`eval`),
   `--axe`, `--evidence`, `--html`, network log, file uploads/downloads/screenshots, or
-  non-`http(s)` URLs. Output is capped at `--budget` characters and never paged.
+  non-`http(s)` URLs. Output is never paged. An explicit budget caps the response.
 - Isolation & setup: sessions are stored under `mcp-<RANDOM>-<NAME>` and closed on stdin
   EOF (or after the idle timeout if the server is killed). `bykit setup` continues writing
   only the read-only `bykit` MCP entry; `bykit doctor` accepts `--browser` on that entry
@@ -953,13 +976,41 @@ With `--ui`, `bykit stats` starts a read-only local HTTP dashboard bound strictl
 requests with an exact loopback `Host` (`127.0.0.1:<PORT>` or `localhost:<PORT>`) are accepted;
 `/api/stats` additionally requires the token in `X-Bykit-Token` (compared in constant time) and
 accepts an optional `?since=24h|7d|30d|all` filter. All responses carry strict CSP and isolation
-headers with zero inline scripts or external assets. The dashboard displays only honest measured
-metrics (including `truncatedChars` labeled as characters kept out of context by paging, and
-`rawBytes` alongside `outChars` for `run`/`check` without subtracting them), plus an optional
+headers with zero inline scripts or external assets. The dashboard displays measured
+metrics including `truncatedChars` for paging and `rawBytes` and `outBytes` for measured runs, plus an optional
 client-side `localStorage` estimator for paged-out context. `--no-open` suppresses opening the
 system browser (which only happens on a terminal); `--for SECONDS` stops the server after the given
 duration, and the server otherwise stops after 15 minutes of inactivity or on Ctrl-C. `--port`,
 `--no-open` and `--for` require `--ui`; `--ui` cannot be combined with `--json` or `--page`.
+
+Session auditing is disabled unless the local Bykit state directory contains a
+regular `session-audit.sha256` file holding a 64-digit hexadecimal digest. The
+Bycoda desktop test integration checks this digest against the local audit helper
+before running `bykit stats --audit --json`. Removing the file disables both
+the command and the dashboard scan. Standard statistics are independent.
+The optional **Check sessions** action uses the same token and loopback checks for
+`/api/audit`. It covers the running version's last 24 hours independently of the
+chart range. It compares measured `run` output sizes across agents and looks for
+`mcp.batch` records in recent Codex JSONL files under `CODEX_HOME` (default
+`~/.codex`), in `sessions` and `archived_sessions`. A match requires one stats
+record across versions and one distinct Codex call ID with the same working
+directory hash, completion second, response character count and page number.
+This is corroboration by metadata. Missing matches can reflect other clients,
+clock boundaries, incomplete history or ambiguous records.
+
+For a matched batch, the audit also checks the recorded output of its enclosing
+Codex custom tool call using the wrapper call ID. An exact text block or the
+entire response embedded verbatim (at least 32 bytes) counts as full.
+A matching interior block, prefix or suffix of at least 96 bytes is evidence
+of a partial match. Other cases stay unverified. The text comparison runs
+in memory during the scan. These counts measure recorded text overlap and
+cannot establish attention, provider receipt or billed usage.
+
+The dashboard caches session offsets and matching metadata in memory until exit.
+Each check reads at most 1 GiB of session data and skips lines over 8 MiB.
+The response includes folder basenames, short hash and turn identifiers, times
+and aggregate counts. Prompts, arguments, full paths and tool results stay out
+of the response. No session scan runs on CLI or MCP calls.
 
 ### Bounded search execution
 

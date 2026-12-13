@@ -1049,6 +1049,30 @@ fn source_extension(path: &std::path::Path) -> String {
         .to_ascii_lowercase()
 }
 
+/// Only unscoped MCP reads of code. Leave specific ranges, prose, data and CLI reads alone.
+pub(crate) fn focus_source(path: &Path, text: &mut String) {
+    if text.len() <= RANGE_BUDGET || text.chars().nth(RANGE_BUDGET).is_none() {
+        return;
+    }
+    let extension = source_extension(path);
+    if !outlined(&extension) || matches!(extension.as_str(), "md" | "mdx" | "markdown") {
+        return;
+    }
+    let lines: Vec<_> = text.lines().collect();
+    let found = declarations(&lines, &places(&lines, &extension), &extension);
+    if found.len() < 2 {
+        return;
+    }
+    let outline = outline_entries(&lines, &found, &extension, None, true).join("\n");
+    let preview = format!(
+        "Source outline ({} lines). Use symbol with a name, lines A:B, or full:true for the file.\n{outline}",
+        lines.len()
+    );
+    if preview.len() < text.len() / 2 {
+        *text = preview;
+    }
+}
+
 fn scan_symbols(paths: &[std::path::PathBuf], name: &str, body: bool) -> SymbolMatches {
     let mut matches = SymbolMatches::default();
     for path in paths {

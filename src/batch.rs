@@ -22,6 +22,8 @@ pub(crate) enum Request {
         at: Option<usize>,
         line_numbers: Option<bool>,
         #[serde(default)]
+        full: bool,
+        #[serde(default)]
         outline: bool,
     },
     Symbol {
@@ -157,8 +159,12 @@ impl Request {
                 symbol,
                 at,
                 line_numbers,
+                full,
                 outline,
             } => {
+                if *full && (lines.is_some() || symbol.is_some() || at.is_some() || *outline) {
+                    return Err(crate::input("full conflicts with a focused read"));
+                }
                 let modes = [lines.is_some(), symbol.is_some(), at.is_some(), *outline];
                 if modes.into_iter().filter(|selected| *selected).count() > 1 {
                     return Err(crate::input(
@@ -254,6 +260,8 @@ impl Request {
 
 #[derive(Serialize)]
 pub(crate) struct Item {
+    #[serde(skip)]
+    status: Status,
     index: usize,
     cmd: &'static str,
     target: String,
@@ -266,16 +274,30 @@ pub(crate) struct Item {
     error: Option<String>,
 }
 
+enum Status {
+    Ok,
+    Empty,
+    Partial,
+    Error,
+}
+
 impl Item {
     fn run(index: usize, request: &Request, all: bool) -> Self {
         let (cmd, target) = request.label();
+        let mut status = Status::Ok;
         let (text, summary, error, unnumbered_source) = match request.execute(all) {
             Ok(body) => {
-                let error = body.partial.or_else(|| {
-                    (matches!(request, Request::Find { .. } | Request::Symbol { .. })
-                        && body.total == Some(0))
-                    .then(|| "no matches".into())
-                });
+                let error = if body.partial.is_some() {
+                    status = Status::Partial;
+                    body.partial
+                } else if matches!(request, Request::Find { .. } | Request::Symbol { .. })
+                    && body.total == Some(0)
+                {
+                    status = Status::Empty;
+                    Some("no matches".into())
+                } else {
+                    None
+                };
                 (
                     body.text,
                     body.summary,
@@ -283,9 +305,13 @@ impl Item {
                     body.unnumbered_start.is_some(),
                 )
             }
-            Err(error) => (String::new(), None, Some(error.message), false),
+            Err(error) => {
+                status = Status::Error;
+                (String::new(), None, Some(error.message), false)
+            }
         };
         Self {
+            status,
             index,
             cmd,
             target,
@@ -353,13 +379,105 @@ fn print_all(items: &[Item], out: &mut impl Write) -> io::Result<()> {
     items.iter().try_for_each(|item| item.print(out))
 }
 
-/// The plain-text result of a validated plan, as `bykit batch` prints it. Item errors are
-/// `error:` lines of their item, not a failure of the whole call.
-pub(crate) fn execute_to_body(requests: &[Request], all: bool) -> Body {
-    let items = run_plan(requests, all, files::READERS);
+/// Preserve item outcomes before rendering. Source lines can themselves say "error:".
+pub(crate) fn execute_to_body(
+    requests: &[Request],
+    metrics: &mut crate::stats::BatchMetrics,
+    compact: bool,
+) -> Body {
+    let mut items = run_plan(requests, false, files::READERS);
+    let mut labels = Vec::new();
+    for (item, request) in items.iter_mut().zip(requests) {
+        if matches!(
+            request,
+            Request::Symbol { .. }
+                | Request::Read {
+                    symbol: Some(_),
+                    ..
+                }
+        ) {
+            metrics.symbol_items += 1;
+        }
+        if compact {
+            if let Request::Read {
+                path,
+                lines: None,
+                symbol: None,
+                at: None,
+                outline: false,
+                line_numbers: None,
+                full: false,
+            } = request
+            {
+                let before = item.text.len();
+                read::focus_source(path, &mut item.text);
+                metrics.auto_outlines += usize::from(item.text.len() < before);
+            }
+        }
+        let label = match item.status {
+            Status::Ok => {
+                metrics.ok += 1;
+                "ok"
+            }
+            Status::Empty => {
+                metrics.no_matches += 1;
+                item.error = None;
+                item.summary.get_or_insert_with(|| "no matches".into());
+                "empty"
+            }
+            Status::Partial => {
+                metrics.partial += 1;
+                "partial"
+            }
+            Status::Error => {
+                metrics.errors += 1;
+                "error"
+            }
+        };
+        labels.push(format!("[{}] {} {label}", item.index, item.cmd));
+    }
+    // The referenced text is in this very response. Never rely on a different
+    // client, a prior turn or an earlier page still being in the context window.
     let mut out = Vec::new();
-    print_all(&items, &mut out).expect("writing to memory");
-    Body::text(String::from_utf8(out).expect("items are UTF-8"))
+    let mut seen = std::collections::HashMap::new();
+    for item in &items {
+        if compact && items.len() > 1 && matches!(item.status, Status::Ok) && item.text.len() > 128
+        {
+            let key = (
+                item.cmd,
+                &item.target,
+                &item.text,
+                &item.summary,
+                item.unnumbered_source,
+            );
+            let first = *seen.entry(key).or_insert(item.index);
+            if first != item.index {
+                writeln!(
+                    out,
+                    "=== [{}] {} {} ===\nIdentical output to [{first}] above.",
+                    item.index,
+                    item.cmd,
+                    item.target.replace(['\r', '\n'], " ")
+                )
+                .unwrap();
+                metrics.duplicates += 1;
+                continue;
+            }
+        }
+        item.print(&mut out).expect("writing to memory");
+    }
+    let mut body = Body::text(String::from_utf8(out).expect("items are UTF-8"));
+    if items.len() > 1 {
+        body.index = Some(Box::new(move |cap| {
+            let index = labels.join(" · ");
+            if index.chars().count() <= cap {
+                index
+            } else {
+                format!("{} items", labels.len())
+            }
+        }));
+    }
+    body
 }
 
 /// What one `bykit batch` call printed, for its stats record.

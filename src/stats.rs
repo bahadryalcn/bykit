@@ -8,6 +8,8 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
+pub(crate) mod audit;
+
 pub(crate) fn state_dir() -> Option<PathBuf> {
     if cfg!(windows) {
         std::env::var_os("LOCALAPPDATA").map(PathBuf::from)
@@ -55,6 +57,8 @@ struct Entry {
     out_bytes: Option<usize>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     agent: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    batch: Option<BatchMetrics>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     hook_outcome: Option<String>,
     #[serde(
@@ -268,6 +272,19 @@ pub fn reason(cmd: &str, message: &str) -> Option<&'static str> {
         .find(|line| !line.trim().is_empty())
         .unwrap_or(message);
     if cmd != "edit" {
+        if cmd.starts_with("mcp.")
+            && [
+                "invalid batch plan:",
+                "Invalid argument:",
+                "Unknown argument:",
+                "Missing argument:",
+                "Expected an arguments object",
+            ]
+            .iter()
+            .any(|prefix| first.starts_with(prefix))
+        {
+            return Some("schema");
+        }
         // `invalid --click "#a["`: a CSS selector the browser rejected.
         if first.starts_with("invalid --") && first.contains(" \"") {
             return Some("path_syntax");
@@ -345,12 +362,28 @@ fn opted_out() -> bool {
     })
 }
 
+#[derive(Default, Clone, Copy, Deserialize, Serialize)]
+#[serde(default, rename_all = "camelCase")]
+pub(crate) struct BatchMetrics {
+    pub ok: usize,
+    pub no_matches: usize,
+    pub partial: usize,
+    pub errors: usize,
+    pub unchanged: usize,
+    pub changed: usize,
+    pub suppressed: usize,
+    pub duplicates: usize,
+    pub symbol_items: usize,
+    pub auto_outlines: usize,
+}
+
 pub enum Measurement {
+    Mcp(Option<&'static str>, Option<BatchMetrics>),
     Run(RunOutput, usize),
     Hook(&'static str, &'static str),
 }
 
-fn known_agent(value: &str) -> Option<&'static str> {
+pub(crate) fn known_agent(value: &str) -> Option<&'static str> {
     [
         "claude",
         "codex",
@@ -437,7 +470,17 @@ pub fn log(
         let hash = cwd.bytes().fold(0xcbf29ce484222325u64, |h, b| {
             (h ^ u64::from(b)).wrapping_mul(0x100000001b3)
         });
+        let mut batch = None;
         let (run_output, out_bytes, agent, hook_outcome) = match measurement {
+            Some(Measurement::Mcp(client, counts)) => {
+                batch = counts;
+                let agent = if std::env::var_os("BYKIT_AGENT").is_some() {
+                    agent_from_env()
+                } else {
+                    client.or_else(agent_from_env)
+                };
+                (None, None, agent, None)
+            }
             Some(Measurement::Run(run, bytes)) => (Some(run), Some(bytes), agent_from_env(), None),
             Some(Measurement::Hook(agent, outcome)) => {
                 (None, None, known_agent(agent), Some(outcome.to_owned()))
@@ -445,6 +488,7 @@ pub fn log(
             None => (None, None, agent_from_env(), None),
         };
         let entry = Entry {
+            batch,
             out_bytes,
             agent: agent.map(str::to_owned),
             hook_outcome,
@@ -514,6 +558,9 @@ struct RunTotals {
 #[derive(Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct AgentTotals {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    batch: Option<BatchMetrics>,
+    mcp_calls: usize,
     calls: usize,
     measured: usize,
     raw_bytes: u128,
@@ -530,6 +577,22 @@ fn track_agent(agents: &mut BTreeMap<String, AgentTotals>, entry: &Entry) {
         .unwrap_or("unknown");
     let total = agents.entry(name.into()).or_default();
     total.calls += 1;
+    if entry.cmd.starts_with("mcp.") {
+        total.mcp_calls += 1;
+    }
+    if let Some(b) = entry.batch {
+        let t = total.batch.get_or_insert_with(BatchMetrics::default);
+        t.ok += b.ok;
+        t.no_matches += b.no_matches;
+        t.partial += b.partial;
+        t.errors += b.errors;
+        t.unchanged += b.unchanged;
+        t.changed += b.changed;
+        t.suppressed += b.suppressed;
+        t.duplicates += b.duplicates;
+        t.symbol_items += b.symbol_items;
+        t.auto_outlines += b.auto_outlines;
+    }
     if let Some(outcome) = &entry.hook_outcome {
         *total.outcomes.entry(outcome.clone()).or_default() += 1;
     }
@@ -625,7 +688,11 @@ pub fn summary(since: Option<&str>, json: bool) -> Result<String> {
     read_entries(since, |entry| {
         let is_run = matches!(entry.cmd.as_str(), "run" | "check");
         let total = totals.entry(entry.cmd.clone()).or_default();
-        if entry.agent.is_some() || is_run || entry.hook_outcome.is_some() {
+        if entry.agent.is_some()
+            || is_run
+            || entry.hook_outcome.is_some()
+            || entry.cmd.starts_with("mcp.")
+        {
             track_agent(&mut total.agents, &entry);
         }
         total.count += 1;
@@ -722,8 +789,20 @@ pub fn summary(since: Option<&str>, json: bool) -> Result<String> {
                 ));
             }
             for (agent, stats) in t.agents {
-                if stats.measured == 0 && stats.outcomes.is_empty() { continue; }
+                if stats.measured == 0 && stats.outcomes.is_empty() && stats.mcp_calls == 0 { continue; }
                 line.push_str(&format!("\n  {agent}"));
+                if stats.mcp_calls > 0 {
+                    line.push_str(&format!(" {} MCP calls", stats.mcp_calls));
+                }
+                if let Some(b) = stats.batch {
+                    if b.symbol_items + b.auto_outlines > 0 {
+                        line.push_str(&format!(", {} symbol requests, {} automatic outlines", b.symbol_items, b.auto_outlines));
+                    }
+                    if b.duplicates > 0 {
+                        line.push_str(&format!(", {} duplicate items shortened", b.duplicates));
+                    }
+                    line.push_str(&format!(", items: {} ok, {} no matches, {} partial, {} errors; repeat calls: {} unchanged, {} changed, {} shortened", b.ok, b.no_matches, b.partial, b.errors, b.unchanged, b.changed, b.suppressed));
+                }
                 if stats.measured > 0 {
                     line.push_str(&format!(" {} measured, {} raw bytes, {} printed bytes, {} net bytes saved", stats.measured, stats.raw_bytes, stats.out_bytes, stats.saved_bytes));
                     if stats.raw_bytes > 0 {

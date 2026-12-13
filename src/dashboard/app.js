@@ -241,9 +241,21 @@
   }
 
   function renderAgents(report) {
+    const mcp = document.getElementById("mcp-body");
+    mcp.textContent = "";
     const body = document.getElementById("agents-body");
     body.textContent = "";
     for (const [agent, data] of Object.entries(report.agents || {})) {
+      if (data.mcpCalls) {
+        const row = mcp.insertRow();
+        row.insertCell().textContent = agent;
+        const keys = ["ok", "noMatches", "partial", "errors", "unchanged", "changed", "suppressed", "duplicates", "symbolItems", "autoOutlines"];
+        for (const value of [data.mcpCalls, ...keys.map(key => data.batch?.[key])]) {
+          const cell = row.insertCell();
+          cell.className = "num";
+          cell.textContent = value == null ? "—" : fmtInt(value);
+        }
+      }
       const outcomes = data.outcomes || {};
       if (!data.measured && !Object.keys(outcomes).length) continue;
       const passes = Object.entries(outcomes)
@@ -262,6 +274,7 @@
         cell.textContent = value;
       });
     }
+    document.getElementById("mcp-panel").classList.toggle("hidden", !mcp.rows.length);
     document.getElementById("agents-panel").classList.toggle("hidden", !body.rows.length);
   }
 
@@ -506,6 +519,7 @@
       }
       const data = await res.json();
       lastReport = data;
+      document.getElementById("audit-panel").hidden = data.auditEnabled !== true;
       activeSince = data.since || "all";
       setError("");
       setActiveRangeButton(data.since);
@@ -527,7 +541,92 @@
     }
   }
 
+  function reduction(raw, printed) {
+    if (!raw) return printed ? "+" + fmtBytes(printed) : "—";
+    const change = 100 * (raw - printed) / raw;
+    return change.toFixed(1) + "%";
+  }
+
+  async function checkSessions() {
+    const button = document.getElementById("audit-btn");
+    const status = document.getElementById("audit-status");
+    const results = document.getElementById("audit-results");
+    results.classList.add("hidden");
+    button.disabled = true;
+    status.textContent = "Checking local session records…";
+    try {
+      const response = await fetch("/api/audit", {
+        headers: { "X-Bykit-Token": token }, cache: "no-store",
+      });
+      if (!response.ok) throw new Error("HTTP " + response.status);
+      const data = await response.json();
+      const exclude = document.getElementById("audit-exclude");
+      const previous = exclude.value;
+      exclude.replaceChildren(new Option("Include all folders", ""));
+      for (const { folder, hash } of data.projects) {
+        exclude.add(new Option(folder ? folder + " · " + hash : hash, hash));
+      }
+      if (data.projects.some(p => p.hash === previous)) exclude.value = previous;
+      exclude.onchange = () => renderAudit({
+        ...data,
+        projects: data.projects.filter(p => p.hash !== exclude.value),
+        turns: data.turns.filter(t => t.hash !== exclude.value),
+      });
+      exclude.onchange();
+      results.classList.toggle("hidden", !data.projects.length);
+    } catch (error) {
+      status.textContent = "Session check failed. " + error.message;
+    } finally {
+      button.disabled = false;
+    }
+  }
+
+  function renderAudit(data) {
+      const status = document.getElementById("audit-status");
+      const body = document.getElementById("audit-rows");
+      body.replaceChildren();
+      const total = { batches: 0, matched: 0, transcriptFull: 0, transcriptPartial: 0, raw: 0, printed: 0, measured: 0, runs: 0 };
+      data.projects.sort((a, b) => b.totals.batches - a.totals.batches || b.totals.runs - a.totals.runs);
+      for (const { folder, hash, totals: t } of data.projects) {
+        for (const field of Object.keys(total)) total[field] += t[field];
+        const row = body.insertRow();
+        row.insertCell().textContent = folder ? folder + " · " + hash : hash;
+        for (const value of [fmtInt(t.batches), fmtInt(t.matched), fmtInt(t.transcriptFull),
+          fmtInt(t.transcriptPartial), fmtInt(t.matched - t.transcriptFull - t.transcriptPartial), fmtInt(t.laterPages),
+          Object.entries(t.agents).map(([agent, count]) => agent + " " + fmtInt(count)).join(", ") || "—",
+          fmtInt(t.measured) + " / " + fmtInt(t.runs), t.measured ? fmtBytes(t.raw) : "—",
+          t.measured ? fmtBytes(t.printed) : "—", reduction(t.raw, t.printed)]) {
+          const cell = row.insertCell();
+          cell.className = "num";
+          cell.textContent = value;
+        }
+      }
+      status.textContent = "Bykit " + data.version + " · " + new Date(data.generatedAt * 1000).toLocaleString() +
+        " · " + (data.files ? fmtInt(data.files) + " session files" : "No recent Codex files found") +
+        (data.partial ? " · Incomplete scan. Some records could not be read." : "");
+      if (!data.projects.length && !document.getElementById("audit-exclude").value) {
+        status.textContent += " · No run or MCP batch calls recorded.";
+        return;
+      }
+      const turns = document.getElementById("audit-turns");
+      turns.replaceChildren();
+      document.getElementById("audit-detail").hidden = !data.turns.length;
+      for (const turn of data.turns.sort((a, b) => b.last - a.last)) {
+        const row = turns.insertRow();
+        for (const value of [new Date(turn.last * 1000).toLocaleString(), turn.folder,
+          turn.id, fmtInt(turn.count), fmtInt(turn.later)]) row.insertCell().textContent = value;
+      }
+      document.getElementById("audit-summary").textContent =
+        fmtInt(total.matched) + " of " + fmtInt(total.batches) + " batches matched across " +
+        fmtInt(data.turns.length) + " Codex turns · " + fmtInt(total.batches - total.matched) + " unmatched · " +
+        fmtInt(total.transcriptFull) + " full · " + fmtInt(total.transcriptPartial) + " partial · " +
+        fmtInt(total.matched - total.transcriptFull - total.transcriptPartial) + " unverified · " +
+        (total.measured ? fmtInt(total.measured) + " measured runs · " + fmtBytes(total.raw) + " raw · " +
+          fmtBytes(total.printed) + " printed · " + reduction(total.raw, total.printed) + " reduction" : "No measured runs");
+  }
+
   function wireEvents() {
+    document.getElementById("audit-btn").addEventListener("click", checkSessions);
     document.querySelectorAll(".range-btn").forEach((btn) => {
       btn.addEventListener("click", () => {
         const since = btn.dataset.since;

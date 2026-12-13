@@ -46,6 +46,7 @@ impl Drop for ConnectionSlot {
 }
 
 struct State {
+    audit: std::sync::Mutex<stats::audit::Cache>,
     port: u16,
     token: String,
     default_since: Option<String>,
@@ -139,6 +140,7 @@ pub fn run(since: Option<&str>, port: u16, no_open: bool, seconds: Option<u64>) 
     let served = Arc::new(AtomicUsize::new(0));
     let active = Arc::new(AtomicUsize::new(0));
     let state = Arc::new(State {
+        audit: Default::default(),
         port: bound_port,
         token: session_token,
         default_since: since.map(str::to_owned),
@@ -280,13 +282,20 @@ fn route_request(head: &[u8], state: &State) -> (Response, bool) {
         "/" | "/index.html" => Response::static_asset("text/html; charset=utf-8", INDEX_HTML),
         "/app.js" => Response::static_asset("text/javascript; charset=utf-8", APP_JS),
         "/app.css" => Response::static_asset("text/css; charset=utf-8", APP_CSS),
-        "/api/stats" => handle_api_stats(auth_token, query, state),
+        "/api/stats" | "/api/audit" => {
+            handle_api_stats(auth_token, query, state, path == "/api/audit")
+        }
         _ => Response::plain("404 Not Found"),
     };
     (response, head_only)
 }
 
-fn handle_api_stats(auth_token: Option<&str>, query: Option<&str>, state: &State) -> Response {
+fn handle_api_stats(
+    auth_token: Option<&str>,
+    query: Option<&str>,
+    state: &State,
+    audit: bool,
+) -> Response {
     let Some(provided) = auth_token else {
         return Response::plain("403 Forbidden");
     };
@@ -294,6 +303,18 @@ fn handle_api_stats(auth_token: Option<&str>, query: Option<&str>, state: &State
         return Response::plain("403 Forbidden");
     }
 
+    if audit {
+        if !stats::audit::enabled() {
+            return Response::plain("403 Forbidden");
+        }
+        let Ok(mut cache) = state.audit.try_lock() else {
+            return Response::plain("503 Service Unavailable");
+        };
+        return match cache.report() {
+            Ok(value) => Response::json("200 OK", &value),
+            Err(_) => Response::plain("500 Internal Server Error"),
+        };
+    }
     let since = match parse_since_query(query, state.default_since.as_deref()) {
         Ok(value) => value,
         Err(message) => {
@@ -302,7 +323,10 @@ fn handle_api_stats(auth_token: Option<&str>, query: Option<&str>, state: &State
     };
 
     match stats::report(since.as_deref()) {
-        Ok(value) => Response::json("200 OK", &value),
+        Ok(mut value) => {
+            value["auditEnabled"] = serde_json::json!(stats::audit::enabled());
+            Response::json("200 OK", &value)
+        }
         Err(err) => {
             let status = if err.code == 2 {
                 "400 Bad Request"

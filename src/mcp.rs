@@ -3,6 +3,8 @@ use crate::{
 };
 use serde_json::{json, Map, Value};
 use std::{
+    collections::VecDeque,
+    hash::{BuildHasher, RandomState},
     io::{self, BufRead, Write},
     path::{Path, PathBuf},
     time::Instant,
@@ -14,7 +16,7 @@ mod browser;
 
 use browser::Sessions;
 
-const INSTRUCTIONS: &str = "Use bykit_batch for cached parallel read/find/symbol/json/sql/log/diff instead of shell loops; sql queries SQLite/CSV/JSONL (SELECT ... FROM data). Single read-only tools: bykit_read, bykit_find, bykit_symbol, bykit_json, bykit_sql, bykit_log, bykit_diff.";
+const INSTRUCTIONS: &str = "Known function? bykit_symbol or bykit_batch {cmd:symbol,name,body:true}. Reuse results for slices. Recheck with changes_only:true. Scope bykit_read/bykit_find. bykit_json bykit_log bykit_diff bykit_sql (SQLite/CSV/JSONL: SELECT ... FROM data).";
 
 /// Most requests one `bykit_batch` call runs.
 const MAX_BATCH: usize = 32;
@@ -76,10 +78,13 @@ fn serve_stream(
     batch_only: bool,
     mut sessions: Option<&mut Sessions>,
 ) -> io::Result<()> {
+    let mut connection = Connection::default();
     let mut line = Vec::new();
     while reader.read_until(b'\n', &mut line)? != 0 {
         let browser = sessions.as_deref_mut();
-        if let Some(response) = handle_request(&line, budget, stats, batch_only, browser) {
+        if let Some(response) =
+            handle_request(&line, budget, stats, batch_only, browser, &mut connection)
+        {
             serde_json::to_writer(&mut writer, &response)?;
             writer.write_all(b"\n")?;
             writer.flush()?;
@@ -95,7 +100,51 @@ fn rpc_error(id: &Value, code: i32, message: &str) -> Value {
 
 #[cfg(test)]
 fn handle(line: &[u8], budget: usize, stats: bool) -> Option<Value> {
-    handle_request(line, budget, stats, false, None)
+    handle_request(line, budget, stats, false, None, &mut Connection::default())
+}
+
+#[derive(Default)]
+struct Connection {
+    client: Option<&'static str>,
+    hashes: RandomState,
+    recent: VecDeque<(Instant, u64, u64)>,
+}
+
+fn client_name(name: &str) -> Option<&'static str> {
+    match name.trim().to_ascii_lowercase().as_str() {
+        "codex-mcp-client" | "codex_cli_rs" | "codex-cli" | "codex_app_server" => Some("codex"),
+        "claude-code" | "claude code" | "claude-ai" | "claude-desktop" => Some("claude"),
+        "gemini-cli" => Some("gemini"),
+        "cursor-vscode" => Some("cursor"),
+        other => stats::known_agent(other),
+    }
+}
+
+impl Connection {
+    // Compare fresh results. Keep only connection-local fingerprints, never files or arguments.
+    fn observe(&mut self, requests: &Value, text: &str, metrics: &mut stats::BatchMetrics) {
+        let now = Instant::now();
+        let key = self.hashes.hash_one(requests);
+        let output = self.hashes.hash_one(text);
+        self.recent.retain(|&(at, k, v)| {
+            if now.duration_since(at).as_secs() >= 60 {
+                return false;
+            }
+            if k != key {
+                return true;
+            }
+            if v == output {
+                metrics.unchanged = 1;
+            } else {
+                metrics.changed = 1;
+            }
+            false
+        });
+        if self.recent.len() >= 128 {
+            self.recent.pop_front();
+        }
+        self.recent.push_back((now, key, output));
+    }
 }
 
 /// `sessions` is set only with `--browser`, and only then is `bykit_page` listed.
@@ -105,6 +154,7 @@ fn handle_request(
     stats: bool,
     batch_only: bool,
     sessions: Option<&mut Sessions>,
+    connection: &mut Connection,
 ) -> Option<Value> {
     let Ok(request) = serde_json::from_slice::<Value>(line) else {
         return Some(rpc_error(&Value::Null, -32700, "Parse error"));
@@ -131,6 +181,10 @@ fn handle_request(
         .filter(|tool| !batch_only || tool.name == "bykit_batch");
     let result = match method? {
         "initialize" => {
+            connection.client = request["params"]["clientInfo"]["name"]
+                .as_str()
+                .and_then(client_name);
+            connection.recent.clear();
             let version = request["params"]["protocolVersion"]
                 .as_str()
                 .filter(|version| PROTOCOL_VERSIONS.contains(version))
@@ -140,7 +194,7 @@ fn handle_request(
                 "capabilities": {"tools": {}},
                 "serverInfo": {"name": "bykit", "version": env!("CARGO_PKG_VERSION")},
                 "instructions": if batch_only {
-                    "Use bykit_batch for 1-32 cached parallel read-only requests. Each needs cmd: read, find, symbol, json, sql, log or diff.".to_owned()
+                    "Use bykit_batch for cached parallel read, find, symbol, json, sql, log or diff. Known function? Use {cmd:symbol,name,body:true}. Reuse results for slices. Recheck with changes_only:true.".to_owned()
                 } else if browser {
                     format!("{INSTRUCTIONS}{BROWSER_INSTRUCTIONS}")
                 } else { INSTRUCTIONS.to_owned() }
@@ -157,7 +211,7 @@ fn handle_request(
             };
             let start = Instant::now();
             let arguments = request["params"].get("arguments");
-            let (result, call) = tool.call(arguments, budget, sessions);
+            let (result, call) = tool.call(arguments, budget, sessions, connection);
             let page = arguments
                 .and_then(|args| args.get("page"))
                 .and_then(Value::as_u64)
@@ -172,7 +226,7 @@ fn handle_request(
                 Some(page.into()),
                 call.reason,
                 None,
-                None,
+                Some(stats::Measurement::Mcp(connection.client, call.batch)),
             );
             result
         }
@@ -219,6 +273,7 @@ impl Kind {
                         "symbol": {"type": "string"},
                         "at": {"type": "integer", "minimum": 1},
                         "outline": {"type": "boolean"},
+                        "full": {"type":"boolean"},
                         "line_numbers": {"type": "boolean"},
                         "name": {"type": "string"},
                         "body": {"type": "boolean"},
@@ -279,6 +334,7 @@ impl Kind {
 
 /// What a `tools/call` returned, for its stats record.
 struct Call {
+    batch: Option<stats::BatchMetrics>,
     chars: usize,
     saved: usize,
     /// Set when the result is an error.
@@ -335,19 +391,20 @@ const TOOLS: &[Tool] = &[
     },
     Tool {
         name: "bykit_read",
-        description: "Read a file, 1-based line range (A:B), symbol, or declaration outline. Set line_numbers to show or hide source line numbers.",
+        description: "Read lines A:B, symbol or outline. Large code may return an outline. Set full:true for all source.",
         fields: &[
             ("path", Text),
             ("lines", Text),
             ("symbol", Text),
             ("outline", Bool),
+            ("full", Bool),
             ("line_numbers", Bool),
         ],
         required: &["path"],
     },
     Tool {
         name: "bykit_symbol",
-        description: "Find named declarations across paths (default current directory).",
+        description: "Find a declaration by name. body:true reads its definition.",
         fields: &[("name", Text), ("paths", Strings), ("body", Bool)],
         required: &["name"],
     },
@@ -387,18 +444,16 @@ const TOOLS: &[Tool] = &[
     },
     Tool {
         name: "bykit_batch",
-        description: "Run 1-32 read-only requests in one cached parallel call, replacing multi-file shell \
-            `cat`/`for`/`grep` loops; results come in request order, \
-            each under `=== [i] cmd target ===`, and a failed item shows an `error:` line. Each \
-            request is an object with `cmd` and that command's fields. \
-            read: path, optional line_numbers, one of lines (A:B), symbol, at (line), outline. \
-            symbol: name, paths, body. \
+        description: "Run 1-32 cached parallel read-only requests in order. Each needs cmd. Item failures show error:. \
+            read: path, optional line_numbers, one of lines (A:B), symbol, at (line), outline, full:true (large code defaults to outline). \
+            symbol: name, paths, body:true for a known function. \
+            Set top-level changes_only:true to shorten unchanged full repeats within 60s. \
             json: path, query, keys. \
             find: pattern, paths, fixed (literal), one of files, count. \
             sql: database (or path; SQLite, or .csv/.jsonl as table `data`), query, schema. \
             log: paths (or path), one of match (regex), query (keywords). \
             diff: cwd (repository folder), paths, file (unified diff), staged, base (REV).",
-        fields: &[("requests", Requests)],
+        fields: &[("requests", Requests), ("changes_only", Bool)],
         required: &["requests"],
     },
 ];
@@ -449,8 +504,10 @@ impl Tool {
         arguments: Option<&Value>,
         budget: usize,
         sessions: Option<&mut Sessions>,
+        connection: &mut Connection,
     ) -> (Value, Call) {
         let mut saved = 0;
+        let mut batch = None;
         let empty = Map::new();
         let result = match arguments {
             Some(value) => value
@@ -471,8 +528,12 @@ impl Tool {
                 ),
                 None => None,
             };
-            let body = self.run(args, budget, sessions)?;
+            if budget == usize::MAX && page.is_some_and(|n| n > 1) {
+                return Err(input("Only page 1 is available without a budget"));
+            }
+            let body = self.run(args, budget, sessions, &mut batch)?;
             if self.pages()
+                && budget != usize::MAX
                 && (page.is_some()
                     || (body.text.contains('\n')
                         && body.text.chars().take(budget.saturating_add(1)).count() > budget))
@@ -498,6 +559,9 @@ impl Tool {
                     Some(note) => format!("({note})\n{}", body.text),
                     None => body.text,
                 };
+                if text.len() <= budget {
+                    return Ok(text);
+                }
                 let whole = text.chars().count();
                 let text = clip(text, budget);
                 saved = whole.saturating_sub(text.chars().count());
@@ -505,13 +569,35 @@ impl Tool {
             }
         });
         let (text, reason) = match result {
-            Ok(text) => (text, None),
+            Ok(mut text) => {
+                if let Some(metrics) = &mut batch {
+                    let args = arguments.expect("validated batch");
+                    if saved == 0
+                        && metrics.errors == 0
+                        && metrics.partial == 0
+                        && metrics.auto_outlines == 0
+                        && args["page"].as_u64().unwrap_or(1) == 1
+                    {
+                        connection.observe(&args["requests"], &text, metrics);
+                        const NOTE: &str = "Unchanged since the previous identical batch. Omit changes_only for full output.";
+                        if metrics.unchanged != 0
+                            && args["changes_only"] == true
+                            && text.chars().count() > NOTE.len()
+                        {
+                            text = NOTE.to_owned();
+                            metrics.suppressed = 1;
+                        }
+                    }
+                }
+                (text, None)
+            }
             Err(error) => {
                 let reason = crate::failure_reason(&format!("mcp.{}", self.short_name()), &error);
                 (clip(error.message, budget), Some(reason.unwrap_or("other")))
             }
         };
         let call = Call {
+            batch,
             chars: text.chars().count(),
             saved,
             reason,
@@ -526,6 +612,7 @@ impl Tool {
         args: &Map<String, Value>,
         budget: usize,
         sessions: Option<&mut Sessions>,
+        batch: &mut Option<stats::BatchMetrics>,
     ) -> crate::Result<Body> {
         for name in self.required {
             if !args.contains_key(*name) {
@@ -577,6 +664,9 @@ impl Tool {
                 let lines = string("lines");
                 let symbol = string("symbol");
                 let outline = flag("outline");
+                if flag("full") && (lines.is_some() || symbol.is_some() || outline) {
+                    return Err(input("full conflicts with a focused read"));
+                }
                 if usize::from(lines.is_some())
                     + usize::from(symbol.is_some())
                     + usize::from(outline)
@@ -584,8 +674,9 @@ impl Tool {
                 {
                     return Err(input("Choose one of lines, symbol, or outline"));
                 }
-                read::read(
-                    path("path").expect("required path"),
+                let file = path("path").expect("required path");
+                let mut result = read::read(
+                    file,
                     lines,
                     false,
                     symbol,
@@ -601,7 +692,17 @@ impl Tool {
                         slack: 0,
                     },
                     args.get("line_numbers").and_then(Value::as_bool),
-                )
+                )?;
+                if budget == usize::MAX
+                    && lines.is_none()
+                    && symbol.is_none()
+                    && !outline
+                    && !flag("full")
+                    && !args.contains_key("line_numbers")
+                {
+                    read::focus_source(file, &mut result.text);
+                }
+                Ok(result)
             }
             "bykit_symbol" => read::symbol(
                 &paths(),
@@ -642,7 +743,11 @@ impl Tool {
                 }
                 let requests = batch::parse_value(&args["requests"])
                     .map_err(|error| input(format!("invalid batch plan: {error}")))?;
-                Ok(batch::execute_to_body(&requests, false))
+                Ok(batch::execute_to_body(
+                    &requests,
+                    batch.insert(stats::BatchMetrics::default()),
+                    budget == usize::MAX,
+                ))
             }
             "bykit_page" => match sessions {
                 Some(sessions) => browser::run(args, sessions, budget).map(Body::text),
@@ -943,7 +1048,15 @@ mod tests {
         assert_eq!(refused["error"]["code"], -32602);
 
         let mut sessions = Sessions::with_prefix("mcpunit-".into());
-        let listed = handle_request(list, 4000, false, false, Some(&mut sessions)).unwrap();
+        let listed = handle_request(
+            list,
+            4000,
+            false,
+            false,
+            Some(&mut sessions),
+            &mut Connection::default(),
+        )
+        .unwrap();
         let tools = listed["result"]["tools"].as_array().unwrap();
         assert_eq!(names(&listed).len(), TOOLS.len() + 1);
         let page = tools
@@ -965,8 +1078,15 @@ mod tests {
         assert_eq!(&tools[..TOOLS.len()], plain_tools.as_slice());
 
         let init = br#"{"jsonrpc":"2.0","id":3,"method":"initialize","params":{}}"#;
-        let instructions = handle_request(init, 4000, false, false, Some(&mut sessions)).unwrap()
-            ["result"]["instructions"]
+        let instructions = handle_request(
+            init,
+            4000,
+            false,
+            false,
+            Some(&mut sessions),
+            &mut Connection::default(),
+        )
+        .unwrap()["result"]["instructions"]
             .as_str()
             .unwrap()
             .to_owned();
@@ -1012,6 +1132,7 @@ mod tests {
                 false,
                 false,
                 Some(&mut sessions),
+                &mut Connection::default(),
             )
             .unwrap();
             let result = &response["result"];

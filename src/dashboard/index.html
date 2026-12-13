@@ -55,6 +55,44 @@
         </article>
       </section>
 
+      <section class="card panel" aria-labelledby="audit-title" id="audit-panel" hidden>
+        <div class="panel-head">
+          <div>
+            <h2 id="audit-title">Local usage check · Last 24 hours</h2>
+            <p class="muted">Current version only. Compare local stats with Codex session files on this computer.</p>
+          </div>
+          <button type="button" id="audit-btn" class="action-btn">Check sessions</button>
+        </div>
+        <p id="audit-status" class="muted" role="status">Runs on demand. Only folder names and aggregate counts appear here.</p>
+        <div id="audit-results" class="hidden">
+          <label class="field">Exclude a folder
+            <select id="audit-exclude"></select>
+          </label>
+          <p id="audit-summary"></p>
+          <div class="table-wrap">
+            <table>
+              <thead><tr>
+                <th>Folder</th><th class="num">MCP batches</th><th class="num">Codex matches</th>
+                <th class="num">Full text</th><th class="num">Partial text</th><th class="num">Unverified</th>
+                <th class="num">Later pages</th><th>Run agents</th><th class="num">Measured runs</th>
+                <th class="num">Raw</th><th class="num">Printed</th><th class="num">Reduction</th>
+              </tr></thead>
+              <tbody id="audit-rows"></tbody>
+            </table>
+          </div>
+          <p class="muted">Matches require a unique folder, second, page and response length. Full and partial counts compare the MCP text with the recorded Codex tool output. Unverified means no reliable text match. These counts cannot establish model attention or billed tokens. Later pages count as calls.</p>
+          <details id="audit-detail">
+            <summary>Matched Codex turns</summary>
+            <div class="table-wrap">
+              <table>
+                <thead><tr><th>Latest match</th><th>Folder</th><th>Turn suffix</th><th>Matched batches</th><th>Later pages</th></tr></thead>
+                <tbody id="audit-turns"></tbody>
+              </table>
+            </div>
+          </details>
+        </div>
+      </section>
+
       <section class="card panel">
         <div class="panel-head">
           <div>
@@ -93,6 +131,24 @@
               </tr>
             </thead>
             <tbody id="commands-body"></tbody>
+          </table>
+        </div>
+      </section>
+
+      <section class="card panel hidden" id="mcp-panel">
+        <div class="panel-head"><div>
+          <h2>MCP activity</h2>
+          <p class="muted">Calls include all MCP tools. Item counts cover batch executions with outcome data, including page requests. Repeats compare complete batch results within 60 seconds on one connection.</p>
+        </div></div>
+        <div class="table-wrap">
+          <table>
+            <thead><tr>
+              <th>Client</th><th class="num">Calls</th><th class="num">OK items</th>
+              <th class="num">No matches</th><th class="num">Partial</th><th class="num">Item errors</th>
+              <th class="num">Unchanged</th><th class="num">Changed</th><th class="num">Shortened</th><th class="num">Duplicate items shortened</th>
+              <th class="num">Symbol requests</th><th class="num">Auto outlines</th>
+            </tr></thead>
+            <tbody id="mcp-body"></tbody>
           </table>
         </div>
       </section>
