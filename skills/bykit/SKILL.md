@@ -11,7 +11,7 @@ Compact, paged CLI for coding agents. Quick card: `bykit CMD -h`. Full flags: `b
 - Use `bykit run -- <command>` for test/build output compression: `npm test`, `pnpm test`, `yarn test`, `vitest run`, `playwright test`, `cargo test`, `pytest`, or your build command. Known formats get compact summaries; unknown output uses generic error selection. Real exit code and full saved log remain available.
 - Use `map`, `find`, `symbol`, `refs`, `json`, `sql` and `diff` for focused structural reads and searches.
 - When the harness has native Edit/Write/checkpoint tools, keep using them. `bykit edit` is optional regardless of file count.
-- `bykit mcp` stays read-only by default (source checkouts add opt-in `bykit mcp --browser` for `bykit_page`). Shell-first harnesses can use CLI commands directly.
+- `bykit mcp` stays read-only by default (opt in with `bykit mcp --browser` for `bykit_page`). Shell-first harnesses can use CLI commands directly.
 
 ## Commands
 - **Map & search:** `bykit map [--depth 2]` · `bykit find PAT [PATH] [-F] [-C 3] [-g '*.ts'] [--files|--count|--max N]`
@@ -24,8 +24,7 @@ Compact, paged CLI for coding agents. Quick card: `bykit CMD -h`. Full flags: `b
 - **Web & local:** `bykit page URL [--console|--a11y|--session S]` · `bykit shot URL --out a.png` · `bykit http [METHOD] :5173/path [--json-body '{}']` · `bykit serve DIR` · `bykit wait 5173|URL|FILE|pid:N` · `bykit port 5173 [--kill]`
 - **Batch & MCP:** `bykit batch --file plan.json --json` (`read`, `symbol`, `json`, `find`, `sql`, `log`) · `bykit mcp`
 
-## Unreleased (source checkout only)
-Not in released CLI packages; check `bykit --help` or `bykit CMD --help` on your binary before use.
+## Task workflows
 - **Repeated reads** — `bykit daemon --stdio` handles one JSON line at a time. Use the PowerShell client for automatic process recycling (`experiments/daemon/README.md`).
 - **Context & impact:** `bykit context 'TASK' [PATH...] [-g GLOB] [--max-files N] [--max-tokens N] [--tokens] [--no-deps]` (`docs/context.md`) · `bykit impact PATH [SCOPE...]` (reverse deps) · `bykit impact --symbol NAME [SCOPE...]` (separate lexical symbol mode) · `bykit check --affected` (dependency-impacted checks vs `--changed` path globs; `docs/impact.md`)
 - **Changes & diagnosis:** `bykit diff --semantic` (declaration-level diff) · `bykit read FILE --changes` (first `--changes` read saves baseline; later reads print changed hunks; optional `--changes-scope`/`--changes-reset`; `docs/code-changes.md`) · `bykit diagnose LOG --root DIR` (`docs/diagnose.md`)

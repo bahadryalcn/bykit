@@ -22,7 +22,7 @@
 | Logs, tests and browser | Selected facts, PNG counts and unchecked latency cannot establish the same response. These are reference data. |
 | MCP and CLI | Each batch item must match its own CLI output in order. Transport headings and navigation footers count toward tokens. Warm server timings exclude server startup. |
 
-The source for this page is [Bykit <!--bench:version-->0.4.22<!--/bench-->](../bench/results/current/). The Windows, Linux and macOS runs use the same release version. Compare tools within a single host. Hardware, file systems and background work vary. CLI timings use seven interleaved trials after two warmups, with one warmup for the large write. The full-line bgrep suite uses 15 timed trials. Browser and test runner counts vary by case.
+The source for this page is [Bykit <!--bench:version-->0.4.23<!--/bench-->](../bench/results/current/). The Windows, Linux and macOS runs use the same release version. Compare tools within a single host. Hardware, file systems and background work vary. CLI timings use seven interleaved trials after two warmups, with one warmup for the large write. The full-line bgrep suite uses 15 timed trials. Browser and test runner counts vary by case.
 
 The log example checks that all three failures, the totals and the exit code survive in nine trials. Its token reduction describes a summary of a synthetic 5,000-test log. The full log and the summary serve different purposes and do not enter the matched median. The matrix includes every partial or skipped command from the current reports. Historical agent sessions are excluded.
 
@@ -54,7 +54,8 @@ The harness checks for `hyperfine` during environment discovery. Its separate ti
 | `run`, `check`, `log` | Summarize test logs and selected test, compiler, and lint commands | Raw runner output, RTK and tokf filters. Named `check` tasks and saved-log `log` scans are unmeasured in this matrix. |
 | `page`, `shot` | Click and inspect text or console output, inspect accessibility and network output, and capture four screenshot variants | agent-browser and Playwright CLI provide snapshots, browser actions, and screenshots. `--evidence`, `--click-ref`, and local PNG crop or comparison are unmeasured. |
 | `port`, `serve`, `wait`, `http` | Inspect and stop a listener, serve files to the first HTTP response, poll for HTTP readiness | Platform process tools, static servers, and curl or Python polling. Loopback `http` probes and other wait targets are unmeasured. |
-| `batch`, `mcp` | Multi-query batch reads and stdio MCP server are unmeasured | `batch` runs multiple read-only queries in one process; `mcp` exposes core tools over stdio MCP. |
+| `batch`, `mcp`, `daemon` | Warm MCP reads, browser actions and fresh vs persistent read-only queries | The [session fixtures](feature-benchmarks.md) compare different ways to use Bykit, outside the cross-tool rankings. |
+| `context`, `impact`, `diagnose` | Find a declaration, a dependent test or the local source of a failing frame | Standalone timings include output verification. There is no competitor ranking for these commands. |
 | `init`, `hook`, `stats` | Setup and usage-statistics workflows are unmeasured | Bykit has `init --skill`, an opt-in `hook install` for Claude Code, and local `stats`. RTK and tokf have filter integrations and savings tracking. Playwright CLI offers skill installation. |
 | `ask`, `help` | The configured decision command and help output are unmeasured | `ask` sends typed requests to your configured program. `help` lists available options. |
 

@@ -33,3 +33,4 @@ Invoke-Benchmark compare_extra @('--bykit', $exe, '--bgrep', $Bgrep, '--suite', 
 Invoke-Benchmark perf_suite @('--bykit', $exe, '--fixtures-only', '--json', "$out/perf.json")
 Invoke-Benchmark compare_extra @('--bykit', $exe, '--windows-tools', $WindowsTools, '--runs', '7', '--out', "$out/special.json")
 Invoke-Benchmark compare_extra @('--bykit', $exe, '--playwright-cli', $PlaywrightCli, '--browser', $Browser, '--runs', '5', '--out', "$out/playwright.json")
+Invoke-Benchmark session_results @('--bykit', $exe, '--browser', $Browser, '--out', "$out/sessions.json")

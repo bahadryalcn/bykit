@@ -3,12 +3,12 @@ const data = JSON.parse(readFileSync('public/assets/benchmark-data.json', 'utf8'
 const guide = readFileSync('public/llms.txt', 'utf8');
 export const version = data.bykitVersion;
 export const groups = [
-  ['Explore code', 'map deps find read symbol refs'],
-  ['Change and review', 'edit replace mv diff history'],
-  ['Diagnose failures', 'run check log'],
+  ['Explore code', 'context map deps find read symbol refs'],
+  ['Change and review', 'impact edit replace mv diff history'],
+  ['Diagnose failures', 'run diagnose check log'],
   ['Inspect data', 'json sql env'],
   ['Test a local app', 'http page shot port serve wait'],
-  ['Connect an agent', 'batch mcp setup init hook doctor capabilities stats ask'],
+  ['Connect an agent', 'batch mcp daemon setup init hook doctor capabilities stats ask'],
 ].map(([title, names]) => ({ title, commands: names.split(' ').map(name => {
   const pattern = new RegExp('`bykit ' + name + '\\b([^`]+)?`');
   const line = guide.split('\n').find(s => s.startsWith('- `bykit ') && pattern.test(s));

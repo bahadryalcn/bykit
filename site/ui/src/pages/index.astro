@@ -1,5 +1,6 @@
 ---
 import Layout from "../Layout.astro";
+import { version } from "../commands.mjs";
 import { Button, Card, Kpi, KpiTitle } from "panelui-web";
 ---
 <Layout page="index">
@@ -28,7 +29,7 @@ import { Button, Card, Kpi, KpiTitle } from "panelui-web";
             "name": "Bykit",
             "applicationCategory": "DeveloperApplication",
             "operatingSystem": "Windows, macOS, Linux",
-            "softwareVersion": "0.4.22",
+            "softwareVersion": "0.4.23",
             "license": "https://opensource.org/licenses/MIT",
             "url": "https://bykit.bycoda.codes/",
             "downloadUrl": "https://github.com/bahadryalcn/bykit/releases/latest",
@@ -80,7 +81,7 @@ import { Button, Card, Kpi, KpiTitle } from "panelui-web";
                 "name": "Does it need a background service?",
                 "acceptedAnswer": {
                   "@type": "Answer",
-                  "text": "No. Commands run on demand. Named browser sessions and detached jobs can stay open. Set BYKIT_STATS=off to disable local usage stats."
+                  "text": "No. Commands run on demand. Named browser sessions, detached jobs and optional stdio workers can stay open. The read worker exits after ten idle minutes by default."
                 }
               },
               {
@@ -101,10 +102,10 @@ import { Button, Card, Kpi, KpiTitle } from "panelui-web";
         <div class="hero-intro">
           <div class="kitt-hud">
             <span class="kitt-voicebox" aria-hidden="true"><i></i><i></i><i></i></span>
-            <a class="eyebrow shiny-pill" href="#bycoda"><span class="eyebrow-dot" aria-hidden="true"></span><strong>Bykit 0.4.22</strong> <span class="shiny-text">Included in Bycoda</span></a>
+            <a class="eyebrow shiny-pill" href="#bycoda"><span class="eyebrow-dot" aria-hidden="true"></span><strong>Bykit 0.4.23</strong> <span class="shiny-text">Included in Bycoda</span></a>
           </div>
           <h1 id="hero-title" data-blur-text>Show your agent<br><span>what failed.</span></h1>
-          <p data-reveal>Bykit saves tokens by giving your coding agent the errors from a long test log. The same local CLI can read a single function and check the fix in a browser.</p>
+          <p data-reveal>Bykit turns long test logs into failures your coding agent can act on. Find the source, see which tests a change affects and check the fix in a browser.</p>
           <div class="actions" data-reveal>
             <a class="button button-primary star-border" href="#install" data-spark><span class="star-border-inner">Get Bykit</span></a>
             <a class="button" href="benchmarks.html" data-spark>Compare tools <span aria-hidden="true">↗</span></a>
@@ -124,7 +125,7 @@ import { Button, Card, Kpi, KpiTitle } from "panelui-web";
           </div>
           <div class="terminal-example" id="example-test" data-example>
             <img class="log-diagram" src="assets/test-log.svg" width="720" height="252" alt="Bykit extracts the assertion, type error and timeout from a synthetic test run.">
-            <p class="token-pair">Full log <b><!--bench:log.other.tokens-->108,044<!--/bench--></b> <span>Summary <b><!--bench:log.bykit.tokens-->163<!--/bench--></b> tokens</span></p>
+            <p class="token-pair">Full log <b><!--bench:log.other.tokens-->108,044<!--/bench--></b> <span>Summary <b><!--bench:log.bykit.tokens-->162<!--/bench--></b> tokens</span></p>
             <p><strong class="log-saving"><!--bench:log.reduction-->99.85%<!--/bench--> fewer tokens</strong> in this synthetic Windows example.</p>
             <details class="output-detail">
               <summary>See commands and sample output</summary>
@@ -132,7 +133,7 @@ import { Button, Card, Kpi, KpiTitle } from "panelui-web";
                 <section class="terminal-stream">
                   <h2>Direct output</h2>
                   <div class="terminal-command"><span aria-hidden="true">$</span> <code>python fake_test.py</code></div>
-                  <p class="stream-metric"><span><!--bench:log.other.time-->30.2 ms<!--/bench--></span></p>
+                  <p class="stream-metric"><span><!--bench:log.other.time-->41.6 ms<!--/bench--></span></p>
                   <pre aria-label="Shortened raw log"><code><span class="terminal-dim">ok   case_1248
 ok   case_1249</span>
 <span class="failure">FAIL</span> case_1250
@@ -144,7 +145,7 @@ ok   case_1252
                 <section class="terminal-stream terminal-stream-bykit">
                   <h2>Bykit summary</h2>
                   <div class="terminal-command"><span aria-hidden="true">$</span> <code>bykit run -- python fake_test.py</code></div>
-                  <p class="stream-metric"><span><!--bench:log.bykit.time-->44.9 ms<!--/bench--></span></p>
+                  <p class="stream-metric"><span><!--bench:log.bykit.time-->64.0 ms<!--/bench--></span></p>
                   <pre aria-label="Shortened Bykit summary"><code><span class="failure">FAIL</span> case_1250
 AssertionError: expected…
 <span class="failure">FAIL</span> case_2500
@@ -163,10 +164,9 @@ Error: Test timed out…
             <p>Start with the file outline. Ask for AlphaPanel by name to read its body.</p>
           </div>
           <div class="terminal-example" id="example-browser" data-example>
-            <div class="terminal-command"><span aria-hidden="true">$</span> <code>bykit wait 3000</code></div>
-            <div class="terminal-command"><span aria-hidden="true">$</span> <code>bykit page --session qa http://localhost:3000 --a11y --console</code></div>
-            <div class="terminal-command"><span aria-hidden="true">$</span> <code>bykit shot http://localhost:3000 --out ui.png --size 1280x900,390x844 --theme light,dark</code></div>
-            <p>Check the console and accessibility tree. Save desktop and mobile screenshots in both themes.</p>
+            <div class="terminal-command"><span aria-hidden="true">$</span> <code>bykit page --session qa http://localhost:3000 --interactive</code></div>
+            <div class="terminal-command"><span aria-hidden="true">$</span> <code>bykit page --session qa --click-ref '@1' --wait-text "Saved" --changes</code></div>
+            <p>Pick a control from the first response. Click it in the same tab and read only what changed.</p>
           </div>
           <div class="terminal-footer"><span>Synthetic test log</span><a href="benchmarks.html#logs">See the measurement <span aria-hidden="true">↗</span></a></div>
         </div>
@@ -220,52 +220,54 @@ Error: Test timed out…
           <Card className="workflow spotlight-card" data-spotlight="" data-reveal="">
             <div class="workflow-head">
               <span class="workflow-icon" aria-hidden="true"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg></span>
-              <h3>Find a function’s callers</h3>
-              <p>See where registerRoutes is used, grouped by file.</p>
+              <h3>Find the code for a task</h3>
+              <p>Get relevant snippets and imports within an estimated token budget.</p>
             </div>
-            <code>bykit refs registerRoutes src</code>
+            <code>bykit context "fix invoice totals" --max-tokens 800</code>
           </Card>
           <Card className="workflow spotlight-card" data-spotlight="" data-reveal="">
             <div class="workflow-head">
               <span class="workflow-icon" aria-hidden="true"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg></span>
-              <h3>Review one changed file</h3>
-              <p>Skip the rest of the diff and inspect the patch for routes.ts.</p>
+              <h3>Review changed functions</h3>
+              <p>See which declarations were added, removed or edited before opening a patch.</p>
             </div>
-            <code>bykit diff --file src/routes.ts</code>
+            <code>bykit diff --semantic</code>
           </Card>
           <Card className="workflow spotlight-card" data-spotlight="" data-reveal="">
             <div class="workflow-head">
               <span class="workflow-icon workflow-icon-amber" aria-hidden="true"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg></span>
-              <h3>Find the failed tests</h3>
-              <p>Get the errors and exit code. Open the saved log for more context.</p>
+              <h3>Trace a test failure</h3>
+              <p>Match a failing test’s location to the surrounding lines in your checkout.</p>
             </div>
-            <code>bykit run -- npm test</code>
+            <code>bykit diagnose test.log --root .</code>
           </Card>
           <Card className="workflow spotlight-card" data-spotlight="" data-reveal="">
             <div class="workflow-head">
               <span class="workflow-icon workflow-icon-green" aria-hidden="true"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><ellipse cx="12" cy="5" rx="8" ry="3"/><path d="M4 5v6c0 1.66 3.58 3 8 3s8-1.34 8-3V5"/><path d="M4 11v6c0 1.66 3.58 3 8 3s8-1.34 8-3v-6"/></svg></span>
-              <h3>Spot missing settings</h3>
-              <p>Compare environment keys without printing their values.</p>
+              <h3>Check what a change affects</h3>
+              <p>Include dependent files and related tests when selecting project checks.</p>
             </div>
-            <code>bykit env .env --compare .env.example</code>
+            <code>bykit check --affected</code>
           </Card>
           <Card className="workflow spotlight-card" data-spotlight="" data-reveal="">
             <div class="workflow-head">
               <span class="workflow-icon" aria-hidden="true"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="14" rx="2"/><path d="M3 9h18"/><path d="M8 20h8"/></svg></span>
-              <h3>Check a running app</h3>
-              <p>Inspect browser console errors on your local dev server.</p>
+              <h3>Replay a browser check</h3>
+              <p>Run clicks, waits and assertions in order. Stop at the first failed step.</p>
             </div>
-            <code>bykit page http://localhost:3000 --console</code>
+            <code>bykit page http://localhost:3000 --flow checkout.json --summary</code>
           </Card>
           <Card className="workflow spotlight-card" data-spotlight="" data-reveal="">
             <div class="workflow-head">
               <span class="workflow-icon workflow-icon-green" aria-hidden="true"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polygon points="12 2 2 7 12 12 22 7 12 2"/><polyline points="2 17 12 22 22 17"/><polyline points="2 12 12 17 22 12"/></svg></span>
-              <h3>Connect your agent</h3>
-              <p>Preview the MCP, hook and instruction files Bykit would change in this repo.</p>
+              <h3>Reuse a process for reads</h3>
+              <p>Send repeated queries over stdio. Each read picks up the latest file contents.</p>
             </div>
-            <code>bykit setup --dry-run</code>
+            <code>bykit daemon --stdio</code>
           </Card>
         </div>
+        <div class="actions"><a class="button" href="commands.html">All commands</a>
+          <a class="button" href="benchmarks.html#sessions">Browser and worker timings <span aria-hidden="true">↗</span></a></div>
       </section>
 
       <section class="install content-width" id="install" aria-labelledby="install-title">
@@ -278,7 +280,7 @@ Error: Test timed out…
           <div class="install-step">
             <h3>npm · GitHub release (Node.js 18+)</h3>
             <div class="command-box">
-              <code id="npm-command">npm install -g https://github.com/bahadryalcn/bykit/releases/download/v0.4.22/bykit-0.4.22.tgz</code>
+              <code id="npm-command">npm install -g https://github.com/bahadryalcn/bykit/releases/download/v0.4.23/bykit-0.4.23.tgz</code>
               <Button className="button button-small button-copy" type="button" data-copy="npm-command" aria-label="Copy npm (Node.js 18+) install command" hidden>Copy</Button>
             </div>
           </div>
@@ -295,6 +297,7 @@ Error: Test timed out…
               <code id="ps-command">irm https://bykit.bycoda.codes/install.ps1 | iex</code>
               <Button className="button button-small button-copy" type="button" data-copy="ps-command" aria-label="Copy Windows install command" hidden>Copy</Button>
             </div>
+            <p>For repeated reads in PowerShell 7.2+, the <a href={'https://github.com/bahadryalcn/bykit/releases/download/v' + version + '/bykit-v' + version + '-x86_64-pc-windows-msvc.zip'}>Windows ZIP</a> includes the optional <a href={'https://github.com/bahadryalcn/bykit/blob/v' + version + '/experiments/daemon/README.md'}>BykitDaemon module</a>.</p>
           </div>
           <div class="install-step">
             <h3>Homebrew</h3>
@@ -368,7 +371,7 @@ Error: Test timed out…
           </div>
           <div class="faq-item">
             <dt>Does it need a background service?</dt>
-            <dd>No. Commands run on demand. Named browser sessions and detached jobs can stay open. Set BYKIT_STATS=off to disable local usage stats.</dd>
+            <dd>No. Commands run on demand. Named browser sessions, detached jobs and optional stdio workers can stay open. The read worker exits after ten idle minutes by default.</dd>
           </div>
           <div class="faq-item">
             <dt>How are tokens counted?</dt>
@@ -385,9 +388,9 @@ Error: Test timed out…
         <ul class="preview-totals" aria-label="How often the Bykit value was lower, similar or higher">
           <!--bench:preview-overview-->
           <li><strong>Tokens</strong><span><b>55 lower</b> · 12 similar · 15 higher</span></li>
-          <li><strong>Time</strong><span><b>45 lower</b> · 6 similar · 31 higher</span></li>
-          <li><strong>CPU time</strong><span><b>46 lower</b> · 3 similar · 33 higher</span></li>
-          <li><strong>Peak memory</strong><span><b>48 lower</b> · 12 similar · 22 higher</span></li>
+          <li><strong>Time</strong><span><b>45 lower</b> · 11 similar · 26 higher</span></li>
+          <li><strong>CPU time</strong><span><b>47 lower</b> · 7 similar · 28 higher</span></li>
+          <li><strong>Peak memory</strong><span><b>49 lower</b> · 10 similar · 23 higher</span></li>
           <!--/bench-->
         </ul>
         <details class="output-detail">
@@ -401,21 +404,21 @@ Error: Test timed out…
               </thead>
               <tbody>
                 <!--bench:site-examples-->
-                <tr role="row"><th scope="row" role="rowheader">Find 1,600 matches in 800 files</th><td role="cell">ripgrep <small>41,738 tokens, 47.4 ms, 348 ms CPU, 4.2 MB</small></td><td role="cell"><span class="mobile-label" aria-hidden="true">Bykit</span>28,357 tokens <small>52.6 ms, 393 ms CPU, 5.9 MB</small></td><td role="cell"><span class="gain-pill ">-32% tokens</span> <span class="gain-pill gain-pill-neutral">+11% time</span></td></tr>
-                <tr role="row"><th scope="row" role="rowheader">Read the scripts in package.json</th><td role="cell">Node.js <small>78 tokens, 46.7 ms, 42 ms CPU, 19.1 MB</small></td><td role="cell"><span class="mobile-label" aria-hidden="true">Bykit</span>65 tokens <small>10.3 ms, 4 ms CPU, 1.1 MB</small></td><td role="cell"><span class="gain-pill ">-17% tokens</span> <span class="gain-pill ">-78% time</span></td></tr>
-                <tr role="row"><th scope="row" role="rowheader">Read a method with line numbers</th><td role="cell">Python <small>485 tokens, 40.3 ms, 36 ms CPU, 7.6 MB</small></td><td role="cell"><span class="mobile-label" aria-hidden="true">Bykit</span>526 tokens <small>19.4 ms, 18 ms CPU, 5.1 MB</small></td><td role="cell"><span class="gain-pill gain-pill-neutral">+8% tokens</span> <span class="gain-pill ">-52% time</span></td></tr>
-                <tr role="row"><th scope="row" role="rowheader">Read a method with --no-line-numbers</th><td role="cell">Python <small>485 tokens, 40.3 ms, 36 ms CPU, 7.6 MB</small></td><td role="cell"><span class="mobile-label" aria-hidden="true">Bykit</span>441 tokens <small>19.2 ms, 22 ms CPU, 5.1 MB</small></td><td role="cell"><span class="gain-pill ">-9% tokens</span> <span class="gain-pill ">-52% time</span></td></tr>
-                <tr role="row"><th scope="row" role="rowheader">Count rows in each SQLite table</th><td role="cell">SQLite CLI <small>46 tokens, 47.2 ms, 49 ms CPU, 3.7 MB</small></td><td role="cell"><span class="mobile-label" aria-hidden="true">Bykit</span>23 tokens <small>26.8 ms, 20 ms CPU, 3.3 MB</small></td><td role="cell"><span class="gain-pill ">-50% tokens</span> <span class="gain-pill ">-43% time</span></td></tr>
-                <tr role="row"><th scope="row" role="rowheader">Count added and removed lines in 60 files</th><td role="cell">Git <small>824 tokens, 71.5 ms, 85 ms CPU, 12.4 MB</small></td><td role="cell"><span class="mobile-label" aria-hidden="true">Bykit</span>696 tokens <small>86.8 ms, 201 ms CPU, 13.1 MB</small></td><td role="cell"><span class="gain-pill ">-16% tokens</span> <span class="gain-pill gain-pill-neutral">+21% time</span></td></tr>
-                <tr role="row"><th scope="row" role="rowheader">Read one unified patch</th><td role="cell">Git <small>234 tokens, 32.4 ms, 22 ms CPU, 5.7 MB</small></td><td role="cell"><span class="mobile-label" aria-hidden="true">Bykit</span>242 tokens <small>47.9 ms, 69 ms CPU, 5.7 MB</small></td><td role="cell"><span class="gain-pill gain-pill-neutral">Similar tokens</span> <span class="gain-pill gain-pill-neutral">+48% time</span></td></tr>
-                <tr role="row"><th scope="row" role="rowheader">Replace text in 800 files with a report</th><td role="cell">Python in place <small>66 tokens, 599 ms, 578 ms CPU, 7.7 MB</small></td><td role="cell"><span class="mobile-label" aria-hidden="true">Bykit</span>239 tokens <small>1.88 s, 1.9 s CPU, 10.4 MB</small></td><td role="cell"><span class="gain-pill gain-pill-neutral">+262% tokens</span> <span class="gain-pill gain-pill-neutral">+213% time</span></td></tr>
-                <tr role="row"><th scope="row" role="rowheader">Replace text in 800 files with a report</th><td role="cell">Python temp + fsync <small>93 tokens, 4.25 s, 1.6 s CPU, 8.0 MB</small></td><td role="cell"><span class="mobile-label" aria-hidden="true">Bykit</span>239 tokens <small>1.88 s, 1.9 s CPU, 10.4 MB</small></td><td role="cell"><span class="gain-pill gain-pill-neutral">+157% tokens</span> <span class="gain-pill ">-56% time</span></td></tr>
-                <tr role="row"><th scope="row" role="rowheader">Replace text in 800 files with --quiet</th><td role="cell">Python in place <small>66 tokens, 599 ms, 578 ms CPU, 7.7 MB</small></td><td role="cell"><span class="mobile-label" aria-hidden="true">Bykit</span>23 tokens <small>1.70 s, 1.8 s CPU, 10.4 MB</small></td><td role="cell"><span class="gain-pill ">-65% tokens</span> <span class="gain-pill gain-pill-neutral">+184% time</span></td></tr>
+                <tr role="row"><th scope="row" role="rowheader">Find 1,600 matches in 800 files</th><td role="cell">ripgrep <small>41,738 tokens, 119 ms, 388 ms CPU, 3.6 MB</small></td><td role="cell"><span class="mobile-label" aria-hidden="true">Bykit</span>28,357 tokens <small>183 ms, 402 ms CPU, 5.3 MB</small></td><td role="cell"><span class="gain-pill ">-32% tokens</span> <span class="gain-pill gain-pill-neutral">+54% time</span></td></tr>
+                <tr role="row"><th scope="row" role="rowheader">Read the scripts in package.json</th><td role="cell">Node.js <small>78 tokens, 67.0 ms, 60 ms CPU, 19.1 MB</small></td><td role="cell"><span class="mobile-label" aria-hidden="true">Bykit</span>65 tokens <small>13.7 ms, 4 ms CPU, 1.1 MB</small></td><td role="cell"><span class="gain-pill ">-17% tokens</span> <span class="gain-pill ">-80% time</span></td></tr>
+                <tr role="row"><th scope="row" role="rowheader">Read a method with line numbers</th><td role="cell">Python <small>485 tokens, 63.0 ms, 56 ms CPU, 7.7 MB</small></td><td role="cell"><span class="mobile-label" aria-hidden="true">Bykit</span>526 tokens <small>80.7 ms, 18 ms CPU, 5.1 MB</small></td><td role="cell"><span class="gain-pill gain-pill-neutral">+8% tokens</span> <span class="gain-pill gain-pill-neutral">+28% time</span></td></tr>
+                <tr role="row"><th scope="row" role="rowheader">Read a method with --no-line-numbers</th><td role="cell">Python <small>485 tokens, 63.0 ms, 56 ms CPU, 7.7 MB</small></td><td role="cell"><span class="mobile-label" aria-hidden="true">Bykit</span>441 tokens <small>33.9 ms, 22 ms CPU, 5.1 MB</small></td><td role="cell"><span class="gain-pill ">-9% tokens</span> <span class="gain-pill ">-46% time</span></td></tr>
+                <tr role="row"><th scope="row" role="rowheader">Count rows in each SQLite table</th><td role="cell">SQLite CLI <small>46 tokens, 53.4 ms, 40 ms CPU, 3.7 MB</small></td><td role="cell"><span class="mobile-label" aria-hidden="true">Bykit</span>23 tokens <small>29.5 ms, 31 ms CPU, 3.3 MB</small></td><td role="cell"><span class="gain-pill ">-50% tokens</span> <span class="gain-pill ">-45% time</span></td></tr>
+                <tr role="row"><th scope="row" role="rowheader">Count added and removed lines in 60 files</th><td role="cell">Git <small>824 tokens, 69.0 ms, 100 ms CPU, 12.4 MB</small></td><td role="cell"><span class="mobile-label" aria-hidden="true">Bykit</span>696 tokens <small>90.9 ms, 232 ms CPU, 13.1 MB</small></td><td role="cell"><span class="gain-pill ">-16% tokens</span> <span class="gain-pill gain-pill-neutral">+32% time</span></td></tr>
+                <tr role="row"><th scope="row" role="rowheader">Read one unified patch</th><td role="cell">Git <small>234 tokens, 37.3 ms, 31 ms CPU, 5.7 MB</small></td><td role="cell"><span class="mobile-label" aria-hidden="true">Bykit</span>242 tokens <small>53.8 ms, 76 ms CPU, 5.7 MB</small></td><td role="cell"><span class="gain-pill gain-pill-neutral">Similar tokens</span> <span class="gain-pill gain-pill-neutral">+44% time</span></td></tr>
+                <tr role="row"><th scope="row" role="rowheader">Replace text in 800 files with a report</th><td role="cell">Python in place <small>66 tokens, 678 ms, 679 ms CPU, 7.8 MB</small></td><td role="cell"><span class="mobile-label" aria-hidden="true">Bykit</span>239 tokens <small>1.24 s, 2.1 s CPU, 10.6 MB</small></td><td role="cell"><span class="gain-pill gain-pill-neutral">+262% tokens</span> <span class="gain-pill gain-pill-neutral">+83% time</span></td></tr>
+                <tr role="row"><th scope="row" role="rowheader">Replace text in 800 files with a report</th><td role="cell">Python temp + fsync <small>93 tokens, 4.19 s, 1.8 s CPU, 8.0 MB</small></td><td role="cell"><span class="mobile-label" aria-hidden="true">Bykit</span>239 tokens <small>1.24 s, 2.1 s CPU, 10.6 MB</small></td><td role="cell"><span class="gain-pill gain-pill-neutral">+157% tokens</span> <span class="gain-pill ">-70% time</span></td></tr>
+                <tr role="row"><th scope="row" role="rowheader">Replace text in 800 files with --quiet</th><td role="cell">Python in place <small>66 tokens, 678 ms, 679 ms CPU, 7.8 MB</small></td><td role="cell"><span class="mobile-label" aria-hidden="true">Bykit</span>23 tokens <small>1.14 s, 2.1 s CPU, 10.2 MB</small></td><td role="cell"><span class="gain-pill ">-65% tokens</span> <span class="gain-pill gain-pill-neutral">+68% time</span></td></tr>
                 <!--/bench-->
               </tbody>
             </table>
           </div>
-          <p class="comparison-note">The explorer includes <!--bench:rows-->827<!--/bench--> rows across Windows, macOS and Linux, including partial and skipped results. Windows startup took about <!--bench:startup-->10<!--/bench--> ms.</p>
+          <p class="comparison-note">The explorer includes <!--bench:rows-->827<!--/bench--> rows across Windows, macOS and Linux, including partial and skipped results. Windows startup took about <!--bench:startup-->11<!--/bench--> ms.</p>
           <p class="comparison-note">Each replacement scans 4,000 files. Bykit checks for concurrent edits, flushes writes and keeps rollback copies. <code>--quiet</code> keeps just the totals. Python writes in place or flushes a temporary file before each replacement. Both scripts skip reporting and batch rollback.</p>
           <p class="comparison-note">For your own measurements, run <code>bykit stats --ui</code>. It compares logged bytes with printed bytes. The paging estimate uses characters omitted from context.</p>
         <section class="benchmark-stats" aria-label="Key benchmark highlights">
@@ -427,12 +430,12 @@ Error: Test timed out…
             </div>
             <div class="kpi-card spotlight-card" data-spotlight data-reveal>
               <Kpi data-metric=""><KpiTitle>CPU savings</KpiTitle></Kpi>
-              <span class="kpi-value accent-green" data-countup><!--bench:scripts.less-cpu-->63%<!--/bench--></span>
+              <span class="kpi-value accent-green" data-countup><!--bench:scripts.less-cpu-->65%<!--/bench--></span>
               <span class="kpi-label">Less CPU time than Python scripts on the median of <!--bench:scripts.pairs-->19<!--/bench--> matched Windows pairs, with <!--bench:scripts.less-memory-->73%<!--/bench--> less memory</span>
             </div>
             <div class="kpi-card spotlight-card" data-spotlight data-reveal>
               <Kpi data-metric=""><KpiTitle>SQLite</KpiTitle></Kpi>
-              <span class="kpi-value accent-amber" data-countup><!--bench:sqlite.less-time-->43%<!--/bench--></span>
+              <span class="kpi-value accent-amber" data-countup><!--bench:sqlite.less-time-->45%<!--/bench--></span>
               <span class="kpi-label">Less time to list tables and row counts than two SQLite CLI calls on Windows</span>
             </div>
             <div class="kpi-card spotlight-card" data-spotlight data-reveal>

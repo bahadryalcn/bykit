@@ -1,0 +1,92 @@
+---
+import { Card } from 'panelui-web';
+import { readFileSync } from 'node:fs';
+
+const { sessions, bykitVersion } = JSON.parse(readFileSync('public/assets/benchmark-data.json', 'utf8'));
+const longest = Math.max(...sessions.browser.map(row => row.ms));
+const labels = {
+  read_lines: 'Line range', read_symbol: 'One method', read_multi: 'Several files',
+  json_query: 'JSON value', find_pattern: 'Text search', symbol_decl: 'Declaration',
+  diff_summary: 'Git summary', diff_file: 'Single patch'
+};
+const root = 'https://github.com/bahadryalcn/bykit/blob/v' + bykitVersion;
+---
+<section class="bench-section content-width" id="sessions" aria-labelledby="session-title">
+  <header class="bench-heading">
+    <div>
+      <h2 id="session-title">What changes when a session stays open?</h2>
+      <p>Bykit {bykitVersion} on Windows x64. These timings compare ways of using Bykit and stay separate from the tool rankings.</p>
+    </div>
+    <div class="bench-links"><a href={root + '/bench/results/current/windows/sessions.json'}>Samples ↗</a></div>
+  </header>
+  <div class="session-grid">
+    <Card className="session-panel">
+      <h3>Three clicks, six checks</h3>
+      <p>Move an invoice through three states in a local browser. Each click must update the heading and select the expected control.</p>
+      <div class="session-chart">
+        {sessions.browser.map(row => <div class="session-row">
+          <strong>{row.name}</strong><small>{row.name === 'CLI' ? '3 calls' : '1 call'}</small><b>{row.ms} ms</b>
+          <svg class="session-track" aria-hidden="true" width="100%" height="10">
+            <rect width={(100 * row.ms / longest) + '%'} height="10" rx="5" />
+          </svg>
+        </div>)}
+      </div>
+      <p>Median of 12 runs per method. Each starts in an open tab. Browser launch, navigation reset and MCP startup are excluded. CLI also returns intermediate results.</p>
+      <a href={root + '/docs/page-flow.md'}>Write a browser flow ↗</a>
+    </Card>
+    <Card className="session-panel">
+      <h3>One process or a new one each time?</h3>
+      <p>Same requests, identical output and exit codes. The worker reads files afresh. Timings use direct stdio and exclude PowerShell routing.</p>
+      <fieldset>
+        <legend class="sr-only">Worker startup</legend>
+        <input id="repeat" name="phase" type="radio" checked /><label for="repeat">Repeated calls</label>
+        <input id="first" name="phase" type="radio" /><label for="first">First call</label>
+        {['repeat', 'first'].map(mode => <div class={'phase phase-' + mode}>
+          <table>
+            <caption class="sr-only">{mode === 'first' ? 'Worker startup included' : 'Worker already running'}</caption>
+            <thead><tr><th scope="col">Task</th><th scope="col">CLI</th><th scope="col">Worker</th></tr></thead>
+            <tbody>{sessions.worker.map(row => <tr>
+              <th scope="row">{labels[row.name]}</th>
+              <td>{mode === 'first' ? row.coldCli : row.warmCli} ms</td>
+              <td>{mode === 'first' ? row.first : row.warm} ms</td>
+            </tr>)}</tbody>
+          </table>
+          <p>{mode === 'first' ? '10 paired runs, including worker startup.' : '20 paired runs with one worker already running.'} Each column shows its median.</p>
+        </div>)}
+      </fieldset>
+      <a href={root + '/experiments/daemon/README.md'}>Use the PowerShell client ↗</a>
+    </Card>
+  </div>
+  <details class="session-probes">
+    <summary>Individual command times · {sessions.probes.length} tasks</summary>
+    <p>Median of five verified runs per task. Each command does different work.
+      <a href={root + '/docs/feature-benchmarks.md'}>See fixtures and setup ↗</a></p>
+    <dl>{sessions.probes.map(row => <div><dt><code>bykit {row.name}</code></dt><dd>{row.ms} ms</dd></div>)}</dl>
+  </details>
+</section>
+<style is:global>
+  .session-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,25rem),1fr)); gap:1rem; }
+  .session-panel, .session-probes { min-width:0; border:1px solid var(--line); border-radius:var(--radius); padding:clamp(.85rem,2vw,1.45rem); background:var(--surface); font-variant-numeric:tabular-nums; }
+  .session-panel h3 { font-size:1.16rem; letter-spacing:-.025em; }
+  .session-panel p, .session-probes p { color:var(--muted); margin:.7rem 0 1rem; font-size:.9rem; line-height:1.5; }
+  .session-panel a, .session-probes a { font-size:.88rem; color:var(--amber); }
+  .session-chart { display:grid; gap:1.55rem; padding:1.5rem 0; }
+  .session-row { display:grid; grid-template-columns:auto 1fr auto; gap:.5rem; align-items:baseline; }
+  .session-row small { color:var(--muted); }
+  .session-track { grid-column:1/-1; background:var(--surface-raised); border-radius:1rem; fill:var(--amber); }
+  .session-panel fieldset { padding:0; border:0; min-inline-size:0; margin:0; }
+  .session-panel input { position:absolute; inline-size:1px; block-size:1px; opacity:0; }
+  .session-panel label { display:inline-block; cursor:pointer; color:var(--muted); font-size:.85rem; padding:.4rem .6rem; border-radius:.45rem; }
+  .session-panel input:checked + label { background:var(--surface-raised); color:var(--text); }
+  .session-panel input:focus-visible + label { outline:2px solid var(--amber); }
+  #repeat:checked ~ .phase-first, #first:checked ~ .phase-repeat { display:none; }
+  .session-panel table { width:100%; margin-top:.7rem; border-collapse:collapse; font-size:clamp(.77rem,1.3vw,.9rem); }
+  .session-panel :is(th,td) { text-align:right; padding:.5rem 0; border-bottom:1px solid var(--line); white-space:nowrap; }
+  .session-panel th:first-child { text-align:left; }
+  .session-panel tbody th { font-weight:450; }
+  .session-panel thead { color:var(--muted); }
+  .session-probes { margin-top:1rem; }
+  .session-probes summary { cursor:pointer; font-weight:600; }
+  .session-probes dl div { display:flex; justify-content:space-between; padding:.55rem 0; border-top:1px solid var(--line); font-size:.88rem; gap:.7rem; }
+  .session-probes dd { white-space:nowrap; margin:0; }
+</style>

@@ -1,11 +1,28 @@
 # BykitDaemon PowerShell module (PowerShell 7.2+, Windows)
 
-This is an opt-in module you build from source. `BykitDaemon.psm1` keeps one hidden
+The Windows release ZIP includes this optional module. `BykitDaemon.psm1` keeps one hidden
 `bykit daemon --stdio` worker per PowerShell session, so repeated read-only lookups skip
 process start-up. It changes no profile, alias or global setting. Import it only where
 you want it.
 
-## Build
+## Use the Windows ZIP
+
+Extract the verified archive and run these commands from the folder containing
+`bykit.exe`. The module and binary stay together in the extracted folder.
+
+```powershell
+$env:BYKIT_DAEMON_BIN = (Resolve-Path ./bykit.exe).Path
+Import-Module ./BykitDaemon/BykitDaemon.psm1
+Invoke-BykitFast read README.md --lines 1:5
+Get-BykitDaemonStatus
+```
+
+For automatic routing, use the alias in the section below with the extracted
+`BykitDaemon/bykit.ps1` path. Use the same release on PATH for commands that
+require the regular CLI. For a permanent module install, copy the two scripts
+from the ZIP's `BykitDaemon` folder and put the executable in its `bin` subfolder.
+
+## Build from source
 
 ```powershell
 cargo build --release --target-dir target/daemon
@@ -13,8 +30,8 @@ cargo build --release --target-dir target/daemon
 
 The `daemon` Cargo feature is on by default, so every build contains the `bykit daemon`
 command. To leave it out, build with `--no-default-features`; this module then cannot
-start a worker. Use stays opt-in: nothing starts a worker unless you import this module
-and call `Invoke-BykitFast`.
+start a worker. The first eligible call to `Invoke-BykitFast` or the optional alias
+starts the worker.
 
 ## Install for your user
 

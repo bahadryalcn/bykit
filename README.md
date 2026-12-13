@@ -15,7 +15,7 @@ In this [Windows example](bench/results/current/windows/log.json), the summary u
 Already using [Bycoda](https://bycoda.codes/en/)? Bykit comes bundled. Otherwise, [install it](#install) or try it once with Node.js 18+ in a project that uses `npm test`.
 
 ```sh
-npx -y https://github.com/bahadryalcn/bykit/releases/download/v0.4.22/bykit-0.4.22.tgz run -- npm test
+npx -y https://github.com/bahadryalcn/bykit/releases/download/v0.4.23/bykit-0.4.23.tgz run -- npm test
 ```
 
 Replace `npm test` with your usual command. Need the lines before a failure? Search the printed `log:` path with `bykit find`.
@@ -33,7 +33,7 @@ Replace `npm test` with your usual command. Need the lines before a failure? Sea
 Install the current release archive with npm and Node.js 18 or newer.
 
 ```sh
-npm install -g https://github.com/bahadryalcn/bykit/releases/download/v0.4.22/bykit-0.4.22.tgz
+npm install -g https://github.com/bahadryalcn/bykit/releases/download/v0.4.23/bykit-0.4.23.tgz
 bykit --version
 ```
 
@@ -144,7 +144,7 @@ For hosts with Node.js and npx, use this pinned MCP configuration without a sepa
   "mcpServers": {
     "bykit": {
       "command": "npx",
-      "args": ["-y", "https://github.com/bahadryalcn/bykit/releases/download/v0.4.22/bykit-mcp-0.4.22.tgz"]
+      "args": ["-y", "https://github.com/bahadryalcn/bykit/releases/download/v0.4.23/bykit-mcp-0.4.23.tgz"]
     }
   }
 }
@@ -158,12 +158,12 @@ checks the MCPB against the release checksums before copying the binaries.
 To reproduce the archive from the repository root with Python 3.12:
 
 ```sh
-gh release download v0.4.22 -p 'bykit-v0.4.22.mcpb' -p SHA256SUMS -D target/grok-release
-python3 .github/scripts/build-npx.py target/grok-release/bykit-v0.4.22.mcpb
-python3 .github/scripts/test-npx.py target/grok-release/bykit-mcp-0.4.22.tgz
+gh release download v0.4.23 -p 'bykit-v0.4.23.mcpb' -p SHA256SUMS -D target/grok-release
+python3 .github/scripts/build-npx.py target/grok-release/bykit-v0.4.23.mcpb
+python3 .github/scripts/test-npx.py target/grok-release/bykit-mcp-0.4.23.tgz
 ```
 
-By default `bykit mcp` exposes eight read-only tools. Use `bykit mcp --batch-only` to expose only `bykit_batch` with all seven request types. Source builds also add opt-in `bykit mcp --browser` to expose `bykit_page` for isolated headless `http(s)` sessions (unreleased, not in published release packages; see [docs/browser-mcp.md](docs/browser-mcp.md)). Measure startup with `python bench/mcp_startup.py bykit`.
+By default `bykit mcp` exposes eight read-only tools. Use `bykit mcp --batch-only` to expose only `bykit_batch` with all seven request types. Opt into `bykit mcp --browser` to expose `bykit_page` for isolated headless `http(s)` sessions (see [docs/browser-mcp.md](docs/browser-mcp.md)). Measure startup with `python bench/mcp_startup.py bykit`.
 
 </details>
 
@@ -213,7 +213,7 @@ bykit page --session app http://127.0.0.1:5173 --a11y
 bykit page --session app --click-ref '@e1' --evidence review.png
 ```
 
-In a source checkout (unreleased, not in published release packages; check `bykit page --help`), you can request just the form controls and act on them by reference. Substitute the references from the first call.
+Request just the form controls and act on them by reference. Substitute the references from the first call.
 
 ```sh
 bykit page --session app --interactive=form
@@ -226,9 +226,7 @@ Use `--wait-for CSS` when a result depends on a later network response, or `--fl
 </details>
 
 <details>
-<summary>Unreleased features (source checkout only)</summary>
-
-These commands and flags exist only in source builds and are not included in the released CLI packages above. Run `bykit --help` or `bykit CMD --help` to confirm what your binary supports before using them.
+<summary>Task context, browser flows and persistent reads</summary>
 
 - **Persistent reads** — `bykit daemon --stdio` handles repeated `read`, `find`, `symbol`, `json` and `diff` requests in one process. The [PowerShell client](experiments/daemon/README.md) starts it on demand and replaces it between requests if resident memory exceeds 32 MiB. It exits after 10 idle minutes.
 
@@ -239,7 +237,7 @@ These commands and flags exist only in source builds and are not included in the
 - **Impact & affected checks:** `bykit impact PATH [SCOPE ...]` traces conservative transitive reverse dependencies and related tests, while `bykit impact --symbol NAME [SCOPE ...]` is a separate lexical mode for declarations, likely call sites, and references; `bykit check --affected` expands git-changed files through reverse dependencies and related tests, whereas `bykit check --changed` matches changed file paths directly against configured `paths` globs ([docs/impact.md](docs/impact.md)).
 - **Semantic diffs & baseline change reads:** `bykit diff --semantic` summarizes added, removed, and edited declarations across a Git diff; `bykit read FILE --changes` saves an opt-in line-hash baseline on the first `--changes` read (printing the whole file) and prints only changed line hunks on later `--changes` reads (`--changes-scope`, `--changes-reset`; [docs/code-changes.md](docs/code-changes.md)).
 - **Additional page inspection & session history:** `bykit page --session NAME --annotate FILE.png` (requires `--session`), `bykit page URL --extract CSS`, and `bykit page --session NAME --back` / `--forward` ([docs/page-tools.md](docs/page-tools.md)).
-- **Feature benchmarks:** Local experiments and methodology notes for unreleased features live in [docs/feature-benchmarks.md](docs/feature-benchmarks.md), separate from the published release benchmark matrix.
+- **Session benchmarks** — [Compare browser actions and worker startup](https://bykit.bycoda.codes/benchmarks.html#sessions) or [reproduce the fixtures](docs/feature-benchmarks.md).
 
 </details>
 
@@ -276,16 +274,16 @@ Each row compares the same workload on Windows 11 x64. Tokens include the comman
 
 | Workload | Comparison tool | Bykit tokens | Other tokens | Bykit time | Other time |
 | --- | --- | ---: | ---: | ---: | ---: |
-| Find 1,600 matches in 800 files | ripgrep | 28,357 | 41,738 | 52.62 ms | 47.41 ms |
-| Read the scripts in package.json | Node.js | 65 | 78 | 10.31 ms | 46.72 ms |
-| Read a method with line numbers | Python | 526 | 485 | 19.43 ms | 40.25 ms |
-| Read a method with --no-line-numbers | Python | 441 | 485 | 19.18 ms | 40.25 ms |
-| Count rows in each SQLite table | SQLite CLI | 23 | 46 | 26.75 ms | 47.24 ms |
-| Count added and removed lines in 60 files | Git | 696 | 824 | 86.82 ms | 71.52 ms |
-| Read one unified patch | Git | 242 | 234 | 47.86 ms | 32.40 ms |
-| Replace text in 800 files with a report | Python in place | 239 | 66 | 1,875.01 ms | 598.71 ms |
-| Replace text in 800 files with a report | Python temp + fsync | 239 | 93 | 1,875.01 ms | 4,254.54 ms |
-| Replace text in 800 files with --quiet | Python in place | 23 | 66 | 1,698.27 ms | 598.71 ms |
+| Find 1,600 matches in 800 files | ripgrep | 28,357 | 41,738 | 182.82 ms | 118.84 ms |
+| Read the scripts in package.json | Node.js | 65 | 78 | 13.69 ms | 67.00 ms |
+| Read a method with line numbers | Python | 526 | 485 | 80.72 ms | 62.99 ms |
+| Read a method with --no-line-numbers | Python | 441 | 485 | 33.89 ms | 62.99 ms |
+| Count rows in each SQLite table | SQLite CLI | 23 | 46 | 29.47 ms | 53.42 ms |
+| Count added and removed lines in 60 files | Git | 696 | 824 | 90.88 ms | 69.04 ms |
+| Read one unified patch | Git | 242 | 234 | 53.80 ms | 37.31 ms |
+| Replace text in 800 files with a report | Python in place | 239 | 66 | 1,240.46 ms | 677.92 ms |
+| Replace text in 800 files with a report | Python temp + fsync | 239 | 93 | 1,240.46 ms | 4,189.92 ms |
+| Replace text in 800 files with --quiet | Python in place | 23 | 66 | 1,138.76 ms | 677.92 ms |
 
 <!--/bench-->
 

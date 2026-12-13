@@ -1,3 +1,5 @@
+import { examples, usualSuite } from "./benchmark-examples.mjs";
+
 const integer = new Intl.NumberFormat("en");
 const decimal = new Intl.NumberFormat("en", { maximumFractionDigits: 2 });
 const oneDecimal = new Intl.NumberFormat("en", { maximumFractionDigits: 1 });
@@ -95,31 +97,6 @@ function listWords(words) {
   return words.length < 2 ? words.join("") : `${words.slice(0, -1).join(", ")} and ${words.at(-1)}`;
 }
 const pageSize = 8;
-const usualSuite = "Usual tools";
-const rtkSuite = "Agent tools";
-const examples = [
-  ["search", "Search", "Search a repo: every useTranslation (1600 hits in 800 files)", "Find 1,600 matches in 800 files", usualSuite],
-  ["symbol", "Method", "Read one method (Engine.method85, 30 lines) of that file", "Read one complete method", usualSuite],
-  ["edit", "Rename", "Rename useTranslation â†’ useT across 4,000 files (800 change)", "Replace text in 800 of 4,000 files", usualSuite],
-  ["tables", "Table counts", "SQLite: tables with row counts", "Count rows in each SQLite table", usualSuite],
-  ["json", "JSON", "Read scripts from package.json", "Extract the package scripts", usualSuite],
-  ["sql", "SQLite", "SQLite: latest 8 sessions (200,000 rows)", "Read the latest eight sessions", usualSuite],
-  ["small", "Small repo", "Search a repo: every useTranslation (80 hits in 40 files)", "Find 80 matches in 40 files", usualSuite, "small"],
-  ["local-counts", "Windows counts", "Change counts (60 files)", "Compare changes across 60 files", usualSuite],
-  ["local-patch", "Windows patch", "Unified patch (one changed file)", "Review one complete patch", usualSuite],
-  ["local-paths", "Windows paths", "Changed paths (60 files)", "List changed paths only", rtkSuite],
-  ["diff", "Ubuntu counts", "Change counts (60 files)", "Compare changes across 60 files", "tokf", "large", "linux"],
-  ["patch", "Ubuntu patch", "Unified patch (one changed file)", "Review one complete patch", "tokf", "large", "linux"],
-  ["paths", "Ubuntu paths", "Changed paths (60 files)", "List changed paths only", "tokf", "large", "linux"],
-  ["rtk", "RTK search", "Search: every useTranslation (1600 hits in 800 files)", "Check full search results against RTK", rtkSuite],
-  ["bgrep", "bgrep", "Matching lines (literal)", "Bykit, ripgrep and bgrep", "bgrep"],
-  ["logs", "Test log", "Generic test log (5,000 tests, 3 failures)", "Full test log and failure summary", "Log summary"],
-  ["browser", "Screenshots", "Screenshot one element: 2 themes Ã— 2 widths (4 PNGs)", "Capture four screenshots", "Agent tools", "single"],
-  ["playwright", "Network", "Trace successful and failed requests", "Trace browser requests", "Playwright CLI", "single"],
-  ["port", "Port", "Who is listening on a busy port?", "Identify a listener", "Usual tools", "single"],
-  ["mac-search", "macOS search", "Matching lines (literal)", "Compare full search results on macOS", "bgrep", "large", "macos"],
-].map(([id, label, workload, title, suite = usualSuite, scale = "large", platform = "windows"]) =>
-  ({ id, label, workload, title, suite, scale, platform }));
 
 function matched(rows, metric) {
   const passing = rows.filter(row => row.eligible && (!metric || validNumber(row[metric])));
@@ -173,7 +150,7 @@ function validNumber(value) {
 }
 
 function metricValue(value, metric) {
-  return validNumber(value) ? metricLabels[metric].format(value) : "â€”";
+  return validNumber(value) ? metricLabels[metric].format(value) : "—";
 }
 
 function element(tag, text, className) {
@@ -251,7 +228,7 @@ function sortByMetric(rows, key) {
 
 function showRunMetadata(data) {
   const measured = new Date(data.measuredAt ?? "");
-  const date = Number.isNaN(measured.getTime()) ? "â€”" : new Intl.DateTimeFormat("en-GB", {
+  const date = Number.isNaN(measured.getTime()) ? "—" : new Intl.DateTimeFormat("en-GB", {
     dateStyle: "long", timeZone: "UTC",
   }).format(measured);
   document.querySelector("#run-rows").textContent = integer.format(data.rows.length);
@@ -297,12 +274,12 @@ function showTaskChart(series, metric, toolLabel) {
   const numbers = element("div", null, "plot-values");
   const plot = element("div", null, "plot-body");
   const items = series.map(row => {
-    const name = row.variant === "bykit read --symbol --no-line-numbers" ? "Bykit Â· plain"
-      : row.variant === "bykit read --symbol" ? "Bykit Â· numbered"
-      : row.variant === "bykit replace --apply --quiet" ? "Bykit Â· totals"
-      : row.variant === "bykit replace --apply" ? "Bykit Â· report"
-      : row.variant === "python script (temp + fsync)" ? "Python Â· fsync"
-      : row.variant === "python script" && series.some(r => r.variant === "python script (temp + fsync)") ? "Python Â· in place"
+    const name = row.variant === "bykit read --symbol --no-line-numbers" ? "Bykit · plain"
+      : row.variant === "bykit read --symbol" ? "Bykit · numbered"
+      : row.variant === "bykit replace --apply --quiet" ? "Bykit · totals"
+      : row.variant === "bykit replace --apply" ? "Bykit · report"
+      : row.variant === "python script (temp + fsync)" ? "Python · fsync"
+      : row.variant === "python script" && series.some(r => r.variant === "python script (temp + fsync)") ? "Python · in place"
       : series.filter(r => r.tool === row.tool).length > 1 ? row.variant : toolLabel(row.tool);
     labels.append(element("span", name));
     numbers.append(element("span", metricValue(row[metric], metric)));
@@ -345,19 +322,19 @@ function renderExamples(data, openResults, toolLabel) {
       && row.workload === example.workload && row.scale === example.scale);
     title.textContent = example.title;
     const summary = example.id === "logs";
-    const version = `${data.bykitVersion} Â· ${data.measuredAt}`;
+    const version = `${data.bykitVersion} · ${data.measuredAt}`;
     const runs = rows.find(row => row.samples)?.samples;
     const detail = runs ? `${runs} timed runs` : example.suite;
     const host = platformLabels[platform];
     const versions = search ? rows.filter(row => row.tool !== "bykit")
       .map(row => row.toolVersion?.split(" (")[0]).filter(Boolean) : [];
-    context.textContent = [host, `Bykit ${version}`, ...versions, detail].join(" Â· ");
+    context.textContent = [host, `Bykit ${version}`, ...versions, detail].join(" · ");
     const comparable = matched(rows);
     const metric = document.querySelector("#task-metric").value;
     const series = matched(rows, metric).sort((a, b) => a[metric] - b[metric]);
     document.querySelector("#task-chart-controls").hidden = !comparable.length;
     const scope = document.querySelector("#task-scope");
-    scope.textContent = series.length ? `${series.length} matched commands Â· lowest first`
+    scope.textContent = series.length ? `${series.length} matched commands · lowest first`
       : comparable.length ? "No comparable results for this metric" : "Reference only";
     scope.dataset.matched = String(Boolean(series.length));
     refreshChart = () => showTaskChart(series, metric, toolLabel);
@@ -411,7 +388,7 @@ function renderExamples(data, openResults, toolLabel) {
         const status = element("span", outputLabel(row), "row-status");
         status.dataset.status = row.eligible ? row.status : row.status === "complete" ? "reported" : row.status;
         tr.insertCell().append(status);
-        status.after(element("small", [resultLabel(row), row.coverageLabel].filter(Boolean).join(" Â· ")));
+        status.after(element("small", [resultLabel(row), row.coverageLabel].filter(Boolean).join(" · ")));
         for (const [metric, label] of columns) {
           const cell = tr.insertCell();
           cell.dataset.label = label;
@@ -469,10 +446,12 @@ function renderExamples(data, openResults, toolLabel) {
     filters.sort.value = "workload";
     openResults(activeExample.platform);
   });
+  const linkedExample = () => casesById.get(location.hash.slice(1));
   window.addEventListener("hashchange", () => {
-    if (location.hash === "#logs") renderExample(casesById.get("logs"));
+    const linked = linkedExample();
+    if (linked) renderExample(linked);
   });
-  renderExample(location.hash === "#logs" ? casesById.get("logs") : examples[0]);
+  renderExample(linkedExample() ?? examples[0]);
   document.querySelector("#static-results").hidden = true;
   document.querySelector("#benchmark-examples").hidden = false;
   return () => refreshChart();
@@ -688,7 +667,7 @@ function createDataExplorer(data) {
         { value: integer.format(completePairs.length), caption: "pairs" });
     } else {
       legend.replaceChildren(...items.map(item => element("li",
-        item.label + " Â· " + (item.share == null ? "No data" : Math.round(item.share * 100) + "%") + " Â· " + item.detail)));
+        item.label + " · " + (item.share == null ? "No data" : Math.round(item.share * 100) + "%") + " · " + item.detail)));
     }
 
     const byPlatform = groupBy(completePairs, (p) => rowPlatform(p.base));
@@ -716,7 +695,7 @@ function createDataExplorer(data) {
   }
 
   function chartLabel(row) {
-    return `${row.workload} Â· ${row.suite} Â· ${scaleLabels[row.scale] ?? row.scale} Â· ${platformShort[rowPlatform(row)]}`;
+    return `${row.workload} · ${row.suite} · ${scaleLabels[row.scale] ?? row.scale} · ${platformShort[rowPlatform(row)]}`;
   }
 
   function makeBar(row, metric, maximum) {
@@ -836,7 +815,7 @@ function createDataExplorer(data) {
     const tr = document.createElement("tr");
 
     const task = withDetail("th", base.workload,
-      `${platformShort[rowPlatform(base)]} Â· ${base.suite} Â· ${scaleLabels[base.scale] ?? base.scale}`, "workload-name");
+      `${platformShort[rowPlatform(base)]} · ${base.suite} · ${scaleLabels[base.scale] ?? base.scale}`, "workload-name");
     task.scope = "row";
     if (base.variant) task.append(element("code", base.variant, "compare-command"));
 
@@ -921,7 +900,7 @@ function createDataExplorer(data) {
       : "No results match these filters. Change a filter or select Reset.";
     const unit = isCompare ? (count === 1 ? "comparison" : "comparisons") : (count === 1 ? "result" : "results");
     const resultLabel = `${integer.format(count)} ${unit}`;
-    resultsCount.textContent = count > pageSize ? `${integer.format(start + 1)}â€“${integer.format(end)} of ${resultLabel}` : resultLabel;
+    resultsCount.textContent = count > pageSize ? `${integer.format(start + 1)}–${integer.format(end)} of ${resultLabel}` : resultLabel;
     pageNumber.textContent = `Page ${currentPage} of ${pages}`;
     pagination.hidden = pages < 2;
     previousPage.disabled = currentPage === 1;
@@ -1061,7 +1040,7 @@ async function readBenchmarkData() {
 }
 
 async function loadData() {
-  loadMessage.textContent = "Loading benchmark resultsâ€¦";
+  loadMessage.textContent = "Loading benchmark results…";
   loadMessage.hidden = false;
   try {
     const data = await readBenchmarkData();

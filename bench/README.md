@@ -1,6 +1,6 @@
 # bykit token benchmark
 
-See the [versioned results](results/README.md), [cross-platform benchmark tables](../docs/benchmark-tables.md), [methodology](../docs/benchmarks.md) and [unreleased feature benchmarks](../docs/feature-benchmarks.md) (source-only experiments, separate from the published release dataset).
+See the [versioned results](results/README.md), [cross-platform benchmark tables](../docs/benchmark-tables.md), [methodology](../docs/benchmarks.md) and [workflow benchmarks](../docs/feature-benchmarks.md).
 
 ```
 python bench/run.py                       # fixtures only, prints markdown tables
@@ -13,8 +13,8 @@ python bench/compare_refs.py --bykit target/release/bykit.exe --before PATH_TO_P
 python bench/feature_suite.py --bykit target/release/bykit.exe --out target/feature-benchmarks.json
 ```
 
-- `feature_suite.py` benchmarks unreleased source-checkout features locally (CLI vs `--flow` vs `bykit mcp --browser` plus independent command probes for `context`, `diagnose`, `impact`, `diff --semantic`, `read --changes`, `check --affected`, `page --extract`, `page --session ... --annotate`, and `page --session ... --back`/`--forward`), separate from the published release dataset. See [unreleased feature benchmarks](../docs/feature-benchmarks.md).
-- `compare_refs.py` runs local experiments only (exercising unreleased source-checkout `page` session flags such as `--interactive`, `--changes`, and ref actions; not part of the published release dataset). Requires tiktoken. The previous
+- `feature_suite.py` measures task workflows (CLI vs `--flow` vs `bykit mcp --browser` plus independent command probes for `context`, `diagnose`, `impact`, `diff --semantic`, `read --changes`, `check --affected`, `page --extract`, `page --session ... --annotate`, and `page --session ... --back`/`--forward`). See [session measurements](../docs/feature-benchmarks.md).
+- `compare_refs.py` runs local experiments only (exercising `page` session flags such as `--interactive`, `--changes`, and ref actions; not part of the published release dataset). Requires tiktoken. The previous
   binary, agent-browser executable and Playwright CLI JS entry are optional.
   If the `--before` binary supports compact refs, add `--before-interactive` for an
   A/B run with the same scoped `--interactive` calls in `focus` and `links-focus`

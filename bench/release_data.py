@@ -9,6 +9,7 @@ from types import SimpleNamespace
 
 import headlines
 import publish_matrix as matrix
+import session_results
 
 ROOT = Path(__file__).resolve().parents[1]
 CURRENT = ROOT / "bench/results/current"
@@ -76,7 +77,8 @@ def dataset(folder, version):
     measured = date.fromisoformat(perf["generatedAt"][:10]).isoformat()
     options = SimpleNamespace(report=[], supplement=[], peak_from=[], measured_at=measured,
                               environment=f"Bykit {version} · Windows x64 locally, Linux x64 and macOS arm64 on GitHub Actions")
-    expected = {perf_path}
+    sessions = folder / "windows/sessions.json"
+    expected = {perf_path, sessions}
     for platform, extras in EXTRAS.items():
         for name in [*REPORTS, *extras]:
             for peak in ([False, True] if platform == "linux" else [False]):
@@ -105,7 +107,9 @@ def dataset(folder, version):
     if unexpected:
         raise ValueError(f"Unexpected files in current results: {unexpected}")
     data = matrix.build_dataset(options)
-    data.update(bykitVersion=version, perf=perf_summary(perf))
+    sha = json.loads((folder / "windows/bgrep.json").read_bytes())["sha256"]["bykit"]
+    data.update(bykitVersion=version, perf=perf_summary(perf),
+                sessions=session_results.summarize(json.loads(sessions.read_bytes()), f"bykit {version}", sha))
     for row in data["rows"]:
         if row["tool"] == "bykit":
             require_version(row["suite"], row.get("toolVersion"), version)

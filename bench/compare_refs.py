@@ -32,7 +32,7 @@ def labels(site):
     source = (site / "benchmarks.js").read_text(encoding="utf8")
     if "const examples = [" not in source:
         # The generated site bundles and minifies this module.
-        source = (SITE / "benchmarks.js").read_text(encoding="utf8")
+        source = (SITE / "benchmark-examples.mjs").read_text(encoding="utf8")
     examples = source.split("const examples = [", 1)[1].split("].map(", 1)[0]
     names = re.findall(r'^  \["[^"]+", "([^"]+)", "', examples, re.M)
     if len(set(names)) != len(names) or not {s[0] for s in STEPS} <= set(names):

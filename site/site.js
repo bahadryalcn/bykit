@@ -5,8 +5,16 @@ if (demo) {
   const tabList = demo.querySelector('[role="tablist"]');
   const tabs = [...tabList.querySelectorAll('[role="tab"]')];
   const panels = tabs.map((tab) => document.getElementById(tab.getAttribute("aria-controls")));
+  const exampleLinks = [
+    ["Synthetic test log", "benchmarks.html#logs"],
+    ["Source code", "benchmarks.html#symbol"],
+    ["Browser sessions", "benchmarks.html#sessions"],
+  ];
 
   function activateTab(index) {
+    const [label, destination] = exampleLinks[index];
+    demo.querySelector(".terminal-footer > span").textContent = label;
+    demo.querySelector(".terminal-footer a").href = destination;
     tabs.forEach((tab, position) => {
       const active = position === index;
       tab.setAttribute("aria-selected", String(active));

@@ -1,4 +1,20 @@
-# Local feature benchmarks
+# Browser sessions, persistent reads and task benchmarks
+
+The [Sessions view](https://bykit.bycoda.codes/benchmarks.html#sessions) uses
+[Windows release samples](../bench/results/current/windows/sessions.json).
+`bench/refresh-windows.ps1` runs `session_results.py` on the same binary as the
+search suite. It checks the version and binary digest and exports only named
+timing samples. These comparisons stay outside the cross-tool token rankings.
+
+- The browser task uses two blocks of six runs. Each standalone probe runs five times.
+- The stdio fixture compares starting a new CLI process with starting a worker for
+  one request (10 pairs), then compares new CLI processes with a running worker
+  (20 pairs per task). The two phases have independent CLI measurements. The
+  runner alternates order and compares stdout, stderr and exit codes byte for byte.
+  It checks rewrites, deletion, rejection and forced recycling outside the timings.
+  These numbers exclude the PowerShell client and its module import.
+
+## Run locally
 
 Run from the repository root with Python 3.9+, Git, and a Chromium-family browser. Use a release build for timing. The report identifies the executable by version and SHA-256, including when a development build shares its version with the published release.
 

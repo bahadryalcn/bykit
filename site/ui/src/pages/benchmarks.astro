@@ -2,6 +2,7 @@
 import Layout from "../Layout.astro";
 import BenchmarkSummary from "../BenchmarkSummary.astro";
 import FeatureBenchmarks from "../components/FeatureBenchmarks.astro";
+import SessionResults from "../components/SessionResults.astro";
 import { version } from "../commands.mjs";
 ---
 <Layout page="benchmarks" dataset={'/assets/benchmark-data.json?v=' + version}>
@@ -19,8 +20,8 @@ import { version } from "../commands.mjs";
     <meta name="twitter:image" content="https://bykit.bycoda.codes/assets/bykit-workflows.webp">
     <link rel="canonical" href="https://bykit.bycoda.codes/benchmarks.html">
     <link rel="alternate" type="text/plain" title="LLMs summary" href="https://bykit.bycoda.codes/llms.txt">
-    <meta name="bykit-version" content="0.4.22">
-    <script is:inline src="benchmarks.js?v=0.4.22" defer></script>
+    <meta name="bykit-version" content="0.4.23">
+    <script is:inline src="benchmarks.js?v=0.4.23" defer></script>
     <title>Tools and benchmarks | Bykit</title>
     <script is:inline type="application/ld+json">
       {
@@ -30,7 +31,7 @@ import { version } from "../commands.mjs";
         "description": "827 benchmark rows comparing Bykit with RTK, tokf, ast-grep, agent-browser, Playwright CLI, ripgrep, jq, yq, SQLite CLI, Git and scripting baselines on Windows 11 x64, macOS (Apple silicon) and Linux (Ubuntu).",
         "url": "https://bykit.bycoda.codes/benchmarks.html",
         "license": "https://opensource.org/licenses/MIT",
-        "dateModified": "2026-12-12",
+        "dateModified": "2026-12-13",
         "distribution": [
           {
             "@type": "DataDownload",
@@ -44,7 +45,7 @@ import { version } from "../commands.mjs";
       <section class="bench-intro content-width" aria-labelledby="bench-title">
         <div>
           <h1 id="bench-title">Compare tools by task</h1>
-          <p>Bykit <!--bench:version-->0.4.22<!--/bench--> used a median of <!--bench:matched.median-->13.1%<!--/bench--> fewer tokens across <!--bench:matched.count-->249<!--/bench--> pairs with equivalent results. Explore <a href="#logs" data-example="logs">log summaries</a> separately or check <a href="#mcp">MCP timings</a>.</p>
+          <p>Bykit <!--bench:version-->0.4.23<!--/bench--> used a median of <!--bench:matched.median-->13.1%<!--/bench--> fewer tokens across <!--bench:matched.count-->249<!--/bench--> pairs with equivalent results. Explore <a href="#logs" data-example="logs">log summaries</a> separately or check <a href="#mcp">MCP timings</a>.</p>
         </div>
         <aside class="bench-run" aria-label="Benchmark dataset">
           <dl id="run-metadata" hidden>
@@ -59,6 +60,7 @@ import { version } from "../commands.mjs";
       <nav class="bench-nav content-width" aria-label="Benchmark views">
         <a href="#measured">By task</a>
         <a href="#matrix">All results</a>
+        <a href="#sessions">Sessions</a>
         <a href="#workflows">Features</a>
         <a href="#mcp">MCP vs CLI</a>
         <a href="#local-feature-benchmarks">Local runs</a>
@@ -99,7 +101,7 @@ import { version } from "../commands.mjs";
             <tbody>
               <tr>
                 <th scope="row"><a href="#measured" data-example="symbol">Find code</a></th>
-                <td>Search, outline, project <code>symbol</code> lookup and line reads</td>
+                <td>Task context, imports, references and source reads</td>
                 <td>Compact search and file output</td>
                 <td>Command output filters</td>
                 <td>Search by syntax pattern</td>
@@ -119,7 +121,7 @@ import { version } from "../commands.mjs";
               </tr>
               <tr>
                 <th scope="row"><a href="#measured" data-example="local-counts">Review a diff</a></th>
-                <td>File summary, targeted patch and paths only</td>
+                <td>Changed declarations, summaries, paths and targeted patches</td>
                 <td>Compact Git diff output</td>
                 <td>Git command filters</td>
                 <td><span class="cell-empty" aria-label="Outside scope">-</span></td>
@@ -139,7 +141,7 @@ import { version } from "../commands.mjs";
               </tr>
               <tr>
                 <th scope="row"><a href="#measured" data-example="logs">Diagnose tests</a></th>
-                <td>Failure summary, saved <code>log</code> diagnostics and exit code</td>
+                <td>Failure summaries, source excerpts and checks for affected tests</td>
                 <td>Filters for known runners</td>
                 <td>Project-specific filter rules</td>
                 <td><span class="cell-empty" aria-label="Outside scope">-</span></td>
@@ -149,7 +151,7 @@ import { version } from "../commands.mjs";
               </tr>
               <tr>
                 <th scope="row"><a href="#measured" data-example="browser">Verify the UI</a></th>
-                <td>Sessions, console, network, multi-size PNGs and single-call <code>--evidence</code></td>
+                <td>Sessions, element refs, flows, assertions, browser MCP and screenshots</td>
                 <td><span class="cell-empty" aria-label="Outside scope">-</span></td>
                 <td><span class="cell-empty" aria-label="Outside scope">-</span></td>
                 <td><span class="cell-empty" aria-label="Outside scope">-</span></td>
@@ -169,7 +171,7 @@ import { version } from "../commands.mjs";
               </tr>
               <tr>
                 <th scope="row">Set up an agent</th>
-                <td>Project skill, opt-in Claude hook and local stats</td>
+                <td>Project skill, shell hooks, stdio worker and local stats</td>
                 <td>Shell integrations and savings tracking</td>
                 <td>Rewrite configuration and usage tracking</td>
                 <td><span class="cell-empty" aria-label="Outside scope">-</span></td>
@@ -245,7 +247,7 @@ import { version } from "../commands.mjs";
         <header class="bench-heading">
           <div>
             <h2 id="matrix-title">All measurements</h2>
-            <p>All results use Bykit <!--bench:version-->0.4.22<!--/bench-->. Filter by platform and task. Raw data includes incomplete checks and skipped commands.</p>
+            <p>All results use Bykit <!--bench:version-->0.4.23<!--/bench-->. Filter by platform and task. Raw data includes incomplete checks and skipped commands.</p>
           </div>
           <div class="bench-links">
             <a href="https://github.com/bahadryalcn/bykit/blob/main/docs/benchmark-tables.md">Full tables on GitHub <span aria-hidden="true">↗</span></a>
@@ -417,7 +419,7 @@ import { version } from "../commands.mjs";
       <section class="bench-section content-width" id="mcp" aria-labelledby="mcp-title">
         <header class="bench-heading">
           <div>
-            <h2 id="mcp-title">Warm MCP vs CLI · <!--bench:version-->0.4.22<!--/bench--></h2>
+            <h2 id="mcp-title">Warm MCP vs CLI · <!--bench:version-->0.4.23<!--/bench--></h2>
             <p><!--bench:perf.count-->34<!--/bench--> Windows fixture checks passed. These three also matched the requested content in order. Times are medians. Tokens cover responses only, including headers and footers.</p>
           </div>
           <div class="bench-links">
@@ -430,14 +432,15 @@ import { version } from "../commands.mjs";
             <thead><tr><th scope="col">Task</th><th scope="col">MCP time</th><th scope="col">CLI time</th><th scope="col">MCP tokens</th><th scope="col">CLI tokens</th></tr></thead>
             <tbody>
               <!--bench:perf.rows-->
-              <tr><th scope="row">Read 81 cached lines</th><td>0.37 ms</td><td>13.24 ms</td><td>854</td><td>873</td></tr>
-              <tr><th scope="row">12 mixed queries</th><td>22.52 ms</td><td>184.62 ms</td><td>1,800</td><td>1,633</td></tr>
-              <tr><th scope="row">32 reads across 20 files</th><td>2.26 ms</td><td>578.41 ms</td><td>5,254</td><td>5,478</td></tr>
+              <tr><th scope="row">Read 81 cached lines</th><td>0.58 ms</td><td>16.30 ms</td><td>854</td><td>873</td></tr>
+              <tr><th scope="row">12 mixed queries</th><td>23.99 ms</td><td>225.57 ms</td><td>1,800</td><td>1,633</td></tr>
+              <tr><th scope="row">32 reads across 20 files</th><td>2.86 ms</td><td>692.79 ms</td><td>5,254</td><td>5,478</td></tr>
               <!--/bench-->
             </tbody>
           </table>
         </div>
         <p class="comparison-note">Warm timings exclude MCP startup and tool discovery. The CLI starts a separate process for each query.</p>
       </section>
+      <SessionResults />
       <FeatureBenchmarks />
 </Layout>

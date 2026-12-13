@@ -160,9 +160,7 @@ and every edit or write always read the file. `BYKIT_NO_CACHE=1` (or `true`,
 Each `tools/call` adds one stats record named `mcp.<tool>` without the `bykit_`
 prefix (`mcp.read`, `mcp.batch`, ...), with exit 1 for an `isError` result.
 
-### Opt-in browser tool: `bykit mcp --browser` (unreleased, source checkout only)
-
-Not in released CLI packages; check `bykit mcp --help` on your binary before use.
+### Opt-in browser tool: `bykit mcp --browser`
 `bykit mcp --browser` adds one opt-in tool, `bykit_page`, backed by the same headless
 Chromium-family session engine as `bykit page --session` without spawning a CLI subprocess
 per call. Without `--browser` the MCP tool list stays strictly read-only. `--browser`
@@ -551,8 +549,7 @@ prints `no lines matched query "TERMS"` and exits 0. A query without words, or b
 every match and retains only the best candidates. CLI stdin uses a replay buffer that
 spills to a temporary file above 8 MiB. File inputs are read twice. Lines longer than
 32 KiB are searched in chunks and shown as an excerpt around a match. `bykit_log` and batch
-`log` requests take the same `query` field. In source checkouts (unreleased, not in
-released CLI packages), `bykit diagnose LOG --root DIR` connects failures in a saved log
+`log` requests take the same `query` field. `bykit diagnose LOG --root DIR` connects failures in a saved log
 to short local source excerpts; see `docs/diagnose.md` and `bykit diagnose --help`.
 
 ### `bykit deps FILE [ROOT]`
@@ -758,7 +755,7 @@ HEAD, or a range past the end of the file). An untracked file has `0 commits`. `
 - `--around TEXT [--chars N]`: for minified or very long lines, each occurrence (first
   five) as `match i/n at line L, column C:` with N characters (default 300) on each
   side; `…` marks cut text.
-- Unreleased (source checkout only, not in released CLI packages): `bykit read FILE --changes`
+- `bykit read FILE --changes`
   prints the whole file and saves an opt-in line-hash baseline on the first `--changes` read,
   then prints only changed line hunks on subsequent `--changes` reads (`--changes-scope NAME`,
   `--changes-reset`); plain `bykit read` never touches this state. Check `bykit read --help`
@@ -1016,8 +1013,7 @@ does not accept ranges, `--file`, `--base`, `--status` or `--conflicts`.
 
 `bykit diff --status [paths…]` shows branch and ahead/behind information, then
 staged, unstaged, conflict and untracked counts by folder. Rename and conflict
-paths are listed separately. In source checkouts (unreleased, not in released CLI
-packages), `bykit diff --semantic` reports declarations added, removed, or edited across
+paths are listed separately. `bykit diff --semantic` reports declarations added, removed, or edited across
 Git's changes using outline rules plus a line diff; check `bykit diff --help` and
 `docs/code-changes.md`.
 
@@ -1451,7 +1447,7 @@ whose patterns match a changed file run; the others are reported as skipped. Whe
 changed file matches its paths)` or `NAME: skipped (no paths set)` line per skipped check,
 then the report of the checks that ran, as for several names (also for one). Nothing to run
 prints `checks: none to run` and exits 0. Outside a git work tree it exits 1 (`check
---changed needs git: …`). In source checkouts (unreleased, not in released CLI packages),
+--changed needs git: …`).
 `bykit check --affected` (conflicts with `--changed`) expands git-changed files through
 reverse dependencies and related tests before matching configured `paths` globs; check
 `bykit check --help` and `docs/impact.md`.
@@ -2115,7 +2111,7 @@ order (`--click`: polled until the first match exists, then `scrollIntoView`, fo
   page and prints each violation's impact, rule id, node count, help text and first targets;
 - `--- text CSS ---` (or `body`) and its `innerText`, trailing whitespace trimmed.
 Without `--text`, `--html`, `--eval`, `--console`, `--a11y`, `--a11y-changes`, `--interactive`, `--changes`, `--summary`, `--extract`, `--annotate`, `--axe` and `--network`, `--text` is
-implied (the `--interactive`, `--changes`, `--summary`, `--extract`, `--annotate`, `--hover-ref`, `--fill-ref`, `--select-ref`, `--flow`, `--wait-text`, `--expect`, `--back` and `--forward` flags are unreleased and available only in source checkouts, not in released CLI packages; check `bykit page --help`). Errors: not a URL, an invalid selector (also for `--a11y` and every action),
+implied. Errors: not a URL, an invalid selector (also for `--a11y` and every action),
 `--text`/`--html`/`--a11y` matching nothing (exit 2); `--click CSS: no element matched within
 Ns`, other action errors, `page script failed: …`, cannot load URL, timed out (exit 1).
 `--wait-for` names its selector when time runs out, as for `shot URL`. For a page read
@@ -2156,9 +2152,7 @@ key presses, Bykit watches for a DOM change and a frame, with a 50 ms fallback.
 An explicit selector takes over after the final frame. Main-frame navigation
 waits for the new DOM within the command timeout.
 
-#### Page flows, assertions, summaries, and extra tools (unreleased, source checkout only)
-
-Not in released CLI packages; check `bykit page --help` before use.
+#### Page flows, assertions, summaries, and extra tools
 
 - `--flow FILE.json`: run 1 to 256 ordered actions from a JSON array (up to 1 MiB), each an
   object with one action key and one string value (`click`, `real_click`, `hover`, `wait_for`,
@@ -3024,15 +3018,11 @@ Manifests and entry points count only up to N directories below DIR. A missing D
 that is not a directory exits 2. Paged like other output (`--budget`, `--page`, `--all`,
 `--json`).
 
-## Unreleased commands and flags (source checkout only)
-
-The commands and flags below exist only in source checkouts and are not included in released
-CLI packages. Run `bykit --help` or `bykit CMD --help` on your binary before relying on
-them. See also `bykit mcp --browser` under `## MCP stdio` and the `bykit page` extensions above.
+## Task workflows and persistent reads
 
 ### `bykit daemon --stdio [--idle-seconds N] [--memory-mib N]`
 
-Source builds include the `daemon` feature by default. Use `--no-default-features`
+Release binaries include the `daemon` feature by default. Build with `--no-default-features`
 to omit it. A worker runs only when requested. It opens no listener and serves
 one client in its starting directory with its inherited environment.
 
