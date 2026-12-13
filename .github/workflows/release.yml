@@ -1,16 +1,22 @@
 name: Release
 
-# A tag publishes a release. Started by hand, it only builds, to try the builds before a tag.
+# Manual runs build only unless explicitly asked to sync npm from the latest release.
 on:
   push:
     tags: ['v*']
   workflow_dispatch:
+    inputs:
+      sync_npm:
+        description: Publish the latest stable GitHub release to npm without rebuilding
+        type: boolean
+        default: false
 
 permissions:
   contents: write
 
 jobs:
   build:
+    if: github.event_name != 'workflow_dispatch' || !inputs.sync_npm
     strategy:
       fail-fast: false
       matrix:
@@ -129,6 +135,47 @@ jobs:
         run: |
           sha256sum bykit-* server.json > SHA256SUMS
           gh release create "$TAG" --verify-tag --generate-notes bykit-* server.json SHA256SUMS
+
+  # npm trusts only bahadryalcn/bykit's release.yml. No long-lived token.
+  npm:
+    needs: publish
+    if: >-
+      !cancelled() && github.repository == 'bahadryalcn/bykit' &&
+      ((github.event_name == 'push' && needs.publish.result == 'success') ||
+       (github.event_name == 'workflow_dispatch' && inputs.sync_npm && github.ref == 'refs/heads/main'))
+    runs-on: ubuntu-latest
+    concurrency: bykit-npm-latest
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - name: Verify and publish the stable CLI archive
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          REQUESTED_TAG: ${{ github.event_name == 'push' && github.ref_name || '' }}
+        run: |
+          set -euo pipefail
+          TAG=$(gh api "repos/$GH_REPO/releases/latest" --jq .tag_name)
+          [[ -z "$REQUESTED_TAG" || "$REQUESTED_TAG" == "$TAG" ]] || exit 0
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || exit 0
+          version="${TAG#v}"
+          current=$(npm view bykit version)
+          if [[ "$(printf '%s\n' "$current" "$version" | sort -V | tail -1)" == "$current" ]]; then
+            echo "npm already has $current, skipping $version"
+            exit 0
+          fi
+          archive="bykit-$version.tgz"
+          gh release download "$TAG" -p "$archive" -p SHA256SUMS
+          awk -v file="$archive" '$2 == file {print}' SHA256SUMS | sha256sum --check
+          tar -xOf "$archive" package/package.json |
+            jq -e --arg v "$version" '.name == "bykit" and .version == $v and .bin.bykit == "start.cjs"'
+          npm install --global npm@11.19.1 --ignore-scripts
+          npm publish "./$archive" --access public --tag latest --ignore-scripts
 
   registry:
     needs: publish
