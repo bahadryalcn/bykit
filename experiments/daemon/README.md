@@ -29,6 +29,7 @@ $dest = [System.IO.Path]::Combine($modules, 'BykitDaemon')
 if (Test-Path -LiteralPath $dest) { throw "$dest already exists; remove or rename it first" }
 New-Item -ItemType Directory -Path ([System.IO.Path]::Combine($dest, 'bin')) | Out-Null
 Copy-Item -LiteralPath experiments/daemon/BykitDaemon.psm1 -Destination $dest
+Copy-Item -LiteralPath experiments/daemon/bykit.ps1 -Destination $dest
 Copy-Item -LiteralPath target/daemon/release/bykit.exe -Destination ([System.IO.Path]::Combine($dest, 'bin'))
 ```
 
@@ -38,8 +39,9 @@ Then load it in any session where you want it:
 Import-Module BykitDaemon
 ```
 
-To update, run `Remove-Module BykitDaemon` in open sessions, delete the folder and install
-again. To uninstall, delete the folder.
+To update, stop the worker with `Remove-Module BykitDaemon` in sessions using it
+and replace the three installed files. To uninstall, remove the optional profile
+alias below before removing the module directory.
 
 To use it from the repository without installing:
 
@@ -78,12 +80,51 @@ Stop-BykitDaemon              # stop the worker now
 Remove-Module BykitDaemon     # also stops it
 ```
 
-Arguments are passed through as strings, unchanged. Stdout lines go to the pipeline,
-stderr is written to the console's stderr, and `$LASTEXITCODE` is set as with plain `bykit`.
+## Automatic routing (opt-in)
+
+`Import-Module` never shadows `bykit`. To send plain `bykit` calls through the module,
+point an alias at the absolute path of the installed `bykit.ps1` in your own profile. The
+module does not need to be imported first; the script loads its sibling `BykitDaemon.psm1`
+by absolute path on first use (and keeps it loaded, so the worker lives on).
+
+```powershell
+Set-Alias -Name bykit -Value "$([Environment]::GetFolderPath('MyDocuments'))\PowerShell\Modules\BykitDaemon\bykit.ps1"
+```
+
+The script propagates the native exit code to `$?` and `$LASTEXITCODE`. This keeps
+`bykit run -- cmd && next` from running `next` after a failure.
+`bykit.ps1` passes its raw `$args`, its `$MyInvocation` and any piped input to the module's
+`Invoke-BykitAuto` as explicit parameters, then ends with `exit $LASTEXITCODE`.
+
+Safe reads (the requests `Invoke-BykitFast` accepts) go to the worker, with the same status,
+recycling and fallback. Other requests go once to the real `bykit.exe`
+found with `Get-Command bykit.exe -CommandType Application`. That covers `read --changes`,
+`json` edits, piped input, options before the command (such as `--json read ...`), `run`,
+writes, and anything else. Output, errors and `$LASTEXITCODE` come straight from the exe,
+and nothing is retried. `BYKIT_NO_DAEMON=1` sends everything to the exe. To bypass the
+alias for one call, write `bykit.exe`.
+
+When a worker request fails (nonzero exit), its stderr lines are written as error records
+shaped like native stderr, so `2>&1` and `2>` capture them. Stderr from a request that
+succeeds goes straight to the console instead, because any error record would turn `$?`
+false.
+
+PowerShell removes a bare `--` before a script sees its arguments. The module finds where
+it stood by parsing the invocation text, without running anything, and puts it back. So
+`bykit run -- cargo test`, `bykit run --timeout $seconds -- pwsh -c x` and
+`bykit diff -- path` keep it. A quoted `'--'` is passed as is. Every argument counts as one
+position, except splatting (`@args`) and `-name:value`. If one side of the `--` is free of
+those, the position is still known (`bykit run -- @rest` works). If both sides have them,
+the call stops with exit 2 and asks you to quote it as `'--'`, which always works.
+
+PowerShell passes pipeline input to the script as objects and the script forwards
+it as text. Use `bykit.exe` directly for binary pipelines or native-only quoting.
+Each PowerShell session has its own worker. Starting a new shell for every command
+does not reuse the worker.
 
 ## Behaviour
 
-- Starts the worker on the first `Invoke-BykitFast` call, in the current folder, as
+- Starts the worker on the first eligible `bykit` or `Invoke-BykitFast` call, in the current folder, as
   `bykit daemon --stdio --idle-seconds 600 --memory-mib N`.
 - Protocol: one JSON line per request on stdin (`{"args":["read","file"]}`), one reply
   line on stdout (`{"code":0,"stdout":"...","stderr":""}`). There is one request in flight
@@ -146,6 +187,12 @@ pwsh -NoProfile -File experiments/daemon/smoke.ps1 -Bin C:\path\bykit.exe -Memor
 
 It exits 1 if a check fails.
 
+Use `pwsh -NoProfile -File experiments/daemon/automatic.ps1` to verify the
+repository's automatic routing against a debug build. After enabling the profile
+alias, `pwsh -File experiments/daemon/automatic.ps1 -Installed` exercises the
+installed commands in a temporary folder, including stdin, writes, error streams,
+conditional execution, opt-out and memory recycling.
+
 ## Benchmark
 
 Run `python bench/daemon_ab.py --runs 20 --out temp/daemon-ab.json` for a direct
@@ -185,11 +232,19 @@ pwsh -NoProfile -File experiments/daemon/benchmark.ps1 -Rounds 24 -OutFile daemo
 
 ## Limitations
 
-- Windows and PowerShell 7.2 or later only. No browser commands; use the CLI or MCP server for those.
-- Global options before the command (for example `--json read ...`) are not accepted.
+- Windows and PowerShell 7.2 or later only.
+- The `bykit` alias sends browser commands and calls with global options before the command
+  (for example `--json read ...`) to `bykit.exe`. The worker-only `Invoke-BykitFast` rejects them.
 - Stdout is returned in full after the request finishes; nothing streams.
 - No request timeout. Ctrl+C stops waiting and recycles the worker.
 - The memory guard checks memory after a request, not during it. It is not a hard cap.
 - Each environment or config check runs on every call (a hash plus a few file stats).
 - The worker's own stderr is drained and discarded.
 - Installed copies do not update themselves. Reinstall after each source build.
+- With the `bykit` alias, PowerShell still binds the arguments first, as it does for any
+  script. On PowerShell older than 7.4, a bare `--` is only restored when the call is on a
+  single line. Arrays become separate arguments and `$null` is dropped, as for native
+  commands. Piped input is collected first and reaches the exe as PowerShell text lines,
+  not raw bytes. The stop-parsing token `--%` is not supported. With
+  `$PSNativeCommandUseErrorActionPreference = $true`, a failing exe call can throw inside the
+  module. Use `bykit.exe` when exact native behaviour matters.

@@ -47,7 +47,8 @@ function Get-BykitMemoryLimit {
 }
 
 function Resolve-BykitCliBin {
-    $cmd = Get-Command bykit -CommandType Application -ErrorAction Ignore | Select-Object -First 1
+    # Applications only: never an alias or function named bykit, so no recursion.
+    $cmd = Get-Command bykit.exe -CommandType Application -ErrorAction Ignore | Select-Object -First 1
     if ($cmd) { return $cmd.Source }
     Resolve-BykitDaemonBin
 }
@@ -196,27 +197,44 @@ function Get-ReplyField($Reply, [string] $Name) {
     if ($prop) { $prop.Value } else { $null }
 }
 
-function Write-BykitReply($Reply) {
+# Writes stderr text. With -Record, each line becomes an error record shaped like native
+# stderr, so `2>&1` and `2>` capture it; otherwise it goes straight to the console.
+function Write-BykitStderr([string] $Text, [switch] $Record) {
+    if ($Text.Length -eq 0) { return }
+    if (-not $Record) { [Console]::Error.Write($Text); return }
+    $lines = $Text -split "`n"
+    if ($lines[-1] -eq '') { $lines = $lines[0..($lines.Count - 2)] }
+    foreach ($line in $lines) {
+        $errorRecord = [System.Management.Automation.ErrorRecord]::new(
+            [System.Management.Automation.RemoteException]::new($line.TrimEnd("`r")),
+            'NativeCommandErrorMessage', [System.Management.Automation.ErrorCategory]::NotSpecified, $null)
+        Write-Error -ErrorRecord $errorRecord -ErrorAction Continue
+    }
+}
+
+# -Auto: stderr of a failed request becomes error records (redirectable). Stderr of a
+# successful request stays on the console, because any error record would make $? false.
+function Write-BykitReply($Reply, [switch] $Auto) {
     $out = [string](Get-ReplyField $Reply 'stdout')
     if ($out.Length -gt 0) {
         $lines = $out -split "`n"
         if ($lines[-1] -eq '') { $lines = $lines[0..($lines.Count - 2)] }
         foreach ($line in $lines) { $line.TrimEnd("`r") }
     }
-    $err = [string](Get-ReplyField $Reply 'stderr')
-    if ($err.Length -gt 0) { [Console]::Error.Write($err) }
     $code = Get-ReplyField $Reply 'code'
-    $global:LASTEXITCODE = if ($null -eq $code) { 1 } else { [int]$code }
+    $code = if ($null -eq $code) { 1 } else { [int]$code }
+    Write-BykitStderr ([string](Get-ReplyField $Reply 'stderr')) -Record:($Auto -and $code -ne 0)
+    $global:LASTEXITCODE = $code
 }
 
-function Invoke-BykitCli([string[]] $Tokens) {
+function Invoke-BykitCli([string[]] $Tokens, $InputItems, [switch] $Piped, [switch] $Auto) {
     $bin = Resolve-BykitCliBin
     if (-not $bin) {
-        [Console]::Error.WriteLine('Invoke-BykitFast: no bykit binary found (PATH or BYKIT_DAEMON_BIN).')
+        Write-BykitStderr "bykit: no bykit.exe found (PATH or BYKIT_DAEMON_BIN).`n" -Record:$Auto
         $global:LASTEXITCODE = 127
         return
     }
-    & $bin @Tokens
+    if ($Piped) { $InputItems | & $bin @Tokens } else { & $bin @Tokens }
 }
 
 # Sends one request; returns the parsed reply, or $null if the worker died.
@@ -254,20 +272,26 @@ function Invoke-BykitFast {
         $global:LASTEXITCODE = 2
         return
     }
+    Invoke-BykitSafe $tokens
+}
 
+# Runs a request that already passed Test-BykitFastArgs. With -Auto, an invalid memory
+# limit sends the request to the CLI instead of failing.
+function Invoke-BykitSafe([string[]] $tokens, [switch] $Auto) {
     if ($env:BYKIT_NO_DAEMON -eq '1') {
         Stop-BykitDaemon
-        return Invoke-BykitCli $tokens
+        return Invoke-BykitCli $tokens -Auto:$Auto
     }
     $memoryMiB = Get-BykitMemoryLimit
     if ($null -eq $memoryMiB) {
+        if ($Auto) { return Invoke-BykitCli $tokens -Auto }
         # Checked before any start; the value itself is not echoed.
         [Console]::Error.WriteLine('BYKIT_DAEMON_MEMORY_MIB must be a whole number from 1 to 65536 (digits only).')
         $global:LASTEXITCODE = 2
         return
     }
     $loc = Get-Location
-    if ($loc.Provider.Name -ne 'FileSystem') { return Invoke-BykitCli $tokens }
+    if ($loc.Provider.Name -ne 'FileSystem') { return Invoke-BykitCli $tokens -Auto:$Auto }
     $cwd = $loc.ProviderPath
     $fingerprint = Get-BykitFingerprint $cwd
 
@@ -282,13 +306,13 @@ function Invoke-BykitFast {
     if (-not $w) {
         $bin = Resolve-BykitDaemonBin
         $cooling = $script:LastStartFailure -and ((Get-Date) - $script:LastStartFailure).TotalSeconds -lt 30
-        if (-not $bin -or $cooling) { return Invoke-BykitCli $tokens }
+        if (-not $bin -or $cooling) { return Invoke-BykitCli $tokens -Auto:$Auto }
         try {
             $w = Start-BykitWorker $bin $cwd $fingerprint $memoryMiB
             $script:LastStartFailure = $null
         } catch {
             $script:LastStartFailure = Get-Date
-            return Invoke-BykitCli $tokens
+            return Invoke-BykitCli $tokens -Auto:$Auto
         }
     }
 
@@ -296,7 +320,7 @@ function Invoke-BykitFast {
     if ($null -eq $reply) {
         # Worker crashed or is unusable: the request is read-only, run it once via the CLI.
         Stop-BykitDaemon
-        return Invoke-BykitCli $tokens
+        return Invoke-BykitCli $tokens -Auto:$Auto
     }
     if ((Get-ReplyField $reply 'recycle') -eq $true) {
         # The request is complete: the worker passed its memory limit after replying and is
@@ -306,10 +330,110 @@ function Invoke-BykitFast {
         if ($script:Worker -eq $w) { Stop-BykitDaemon }
     }
     # rejected:true replies are shown as-is and never retried.
-    Write-BykitReply $reply
+    Write-BykitReply $reply -Auto:$Auto
+}
+
+# PowerShell drops a bare `--` before a script or function sees $args (native commands keep
+# it). This finds where it stood by parsing the invocation text, never running it. It returns
+# the index in $args, -1 when there was none, or -2 when it cannot be placed safely.
+# Every argument element is one $args entry, except splatting (@x) and -name:value; the side
+# of the `--` without those is counted, so `run --timeout $s -- cmd @rest` still works.
+function Get-BykitDashDashIndex($Invocation, [int] $ArgCount) {
+    $sources = [System.Collections.Generic.List[object]]::new()
+    $statement = $Invocation.PSObject.Properties['Statement']   # PowerShell 7.4+
+    if ($statement -and $statement.Value) { $sources.Add(@([string]$statement.Value, -1)) }
+    if ($Invocation.Line) { $sources.Add(@([string]$Invocation.Line, ($Invocation.OffsetInLine - 1))) }
+    $sawDash = $false
+    foreach ($source in $sources) {
+        $text, $offset = $source
+        # Cheap check first: no standalone `--` word, no parsing (`--lines` etc. never match).
+        if ($text -notmatch '(?:^|\s)--(?:\s|$|;|\|)') { continue }
+        $parsed = $null; $parseErrors = $null
+        $ast = [System.Management.Automation.Language.Parser]::ParseInput($text, [ref]$parsed, [ref]$parseErrors)
+        $dashes = @($parsed | Where-Object { $_.Kind -eq [System.Management.Automation.Language.TokenKind]::MinusMinus })
+        if ($dashes.Count -eq 0) { continue }   # quoted '--' only: already in $args
+        $sawDash = $true
+        $commands = @($ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.CommandAst] }, $true))
+        if ($offset -ge 0) {
+            $commands = @($commands |
+                Where-Object { $_.Extent.StartOffset -le $offset -and $offset -lt $_.Extent.EndOffset } |
+                Sort-Object { $_.Extent.EndOffset - $_.Extent.StartOffset } | Select-Object -First 1)
+        } else {
+            $commands = @($commands | Where-Object { $_.GetCommandName() -eq $Invocation.InvocationName })
+        }
+        if ($commands.Count -ne 1 -or $commands[0].GetCommandName() -ne $Invocation.InvocationName) { continue }
+        $cmd = $commands[0]
+        $elements = @($cmd.CommandElements | Select-Object -Skip 1)
+        # First `--` of this command that is not nested inside another argument.
+        $marker = $null
+        foreach ($d in ($dashes | Sort-Object { $_.Extent.StartOffset })) {
+            if ($d.Extent.StartOffset -lt $cmd.Extent.StartOffset -or $d.Extent.EndOffset -gt $cmd.Extent.EndOffset) { continue }
+            $nested = @($elements | Where-Object {
+                    $_.Extent.StartOffset -lt $d.Extent.StartOffset -and $d.Extent.EndOffset -le $_.Extent.EndOffset })
+            if ($nested.Count -eq 0) { $marker = $d; break }
+        }
+        if (-not $marker) { return -1 }
+        $before = @($elements | Where-Object { $_.Extent.EndOffset -le $marker.Extent.StartOffset })
+        $after = @($elements | Where-Object { $_.Extent.StartOffset -ge $marker.Extent.EndOffset })
+        if (Test-BykitCountable $before) { return $before.Count }
+        if (Test-BykitCountable $after) {
+            $index = $ArgCount - $after.Count
+            if ($index -ge 0) { return $index }
+        }
+        return -2
+    }
+    if ($sawDash) { -2 } else { -1 }
+}
+
+# True when each element is exactly one $args entry.
+function Test-BykitCountable($Elements) {
+    foreach ($e in $Elements) {
+        if ($e -is [System.Management.Automation.Language.VariableExpressionAst] -and $e.Splatted) { return $false }
+        if ($e -is [System.Management.Automation.Language.CommandParameterAst] -and $null -ne $e.Argument) { return $false }
+    }
+    $true
+}
+
+# Shared entry for bykit.ps1 (the opt-in `bykit` alias target). Safe reads go to the worker
+# like Invoke-BykitFast; every other request, including piped input, runs once through the
+# real bykit.exe with its output, errors and exit code untouched. Arguments arrive as the
+# caller's raw $args array, never splatted, so nothing is lost on the way in.
+function Invoke-BykitAuto {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)] [System.Management.Automation.InvocationInfo] $Invocation,
+        [AllowNull()] [AllowEmptyCollection()] [object[]] $Arguments = @(),
+        [AllowNull()] [AllowEmptyCollection()] [object[]] $InputItems = @(),
+        [switch] $ExpectingInput
+    )
+    $raw = [System.Collections.Generic.List[object]]::new()
+    if ($null -ne $Arguments) { foreach ($a in $Arguments) { $raw.Add($a) } }
+    $index = Get-BykitDashDashIndex $Invocation $raw.Count
+    if ($index -eq -2 -or $index -gt $raw.Count) {
+        Write-BykitStderr "bykit: could not place a bare '--' here; quote it as '--'.`n" -Record
+        $global:LASTEXITCODE = 2
+        return
+    }
+    if ($index -ge 0) { $raw.Insert($index, '--') }
+
+    # Like native argument passing: arrays become separate arguments, $null is dropped.
+    $list = [System.Collections.Generic.List[string]]::new()
+    foreach ($a in $raw) {
+        if ($null -eq $a) { continue }
+        if ($a -is [System.Collections.IList]) {
+            foreach ($item in $a) { if ($null -ne $item) { $list.Add([string]$item) } }
+        } else {
+            $list.Add([string]$a)
+        }
+    }
+    $tokens = $list.ToArray()
+
+    if ($ExpectingInput) { return Invoke-BykitCli $tokens -InputItems $InputItems -Piped -Auto }
+    if ($null -eq (Test-BykitFastArgs $tokens)) { return Invoke-BykitSafe $tokens -Auto }
+    Invoke-BykitCli $tokens -Auto
 }
 
 # Module removal stops the worker; on host exit the worker sees EOF on stdin and exits.
 $ExecutionContext.SessionState.Module.OnRemove = { Stop-BykitDaemon }
 
-Export-ModuleMember -Function Invoke-BykitFast, Stop-BykitDaemon, Get-BykitDaemonStatus
+Export-ModuleMember -Function Invoke-BykitFast, Invoke-BykitAuto, Stop-BykitDaemon, Get-BykitDaemonStatus
