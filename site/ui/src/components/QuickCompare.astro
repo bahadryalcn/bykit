@@ -1,0 +1,90 @@
+---
+import './quick-compare.css';
+import { readFileSync } from 'node:fs';
+import { examples, exampleRows, matched } from '../../../benchmark-examples.mjs';
+import { comparisons } from '../quick-compare.mjs';
+
+const { explorer = false } = Astro.props;
+const data = JSON.parse(readFileSync('public/assets/benchmark-data.json', 'utf8'));
+const tools = new Map(data.tools.map(t => [t.id, t.label]));
+const groups = comparisons.map(([label, items]) => ({
+  label,
+  pairs: items.map(([id, tool, task]) => {
+    const example = examples.find(item => item.id === id);
+    const rows = matched(exampleRows(data, example));
+    const base = rows.find(row => row.baseline && row.tool === 'bykit');
+    const other = rows.find(row => row.tool === tool);
+    if (example.platform !== 'windows' || !base || !other) throw new Error('No verified Windows pair for ' + id + '/' + tool);
+    return { id, task, tool: tools.get(tool), base, other, title: id === 'bgrep' ? 'Find literal matches' : example.title };
+  }),
+}));
+const metrics = [['tokens','Tokens'], ['medianMs','Time']];
+const format = (n, key) => n.toLocaleString('en-US', { maximumFractionDigits: 2 }) + (key === 'tokens' ? '' : ' ms');
+function gap(a, b, key) {
+  if (!(a > 0 && b > 0)) throw new Error('Missing comparison measurement');
+  const ratio = a / b;
+  if (Math.max(ratio, 1 / ratio) < 1.04) return ['even', a === b ? 'Equal' : 'Similar'];
+  const time = key === 'medianMs';
+  return ratio < 1
+    ? ['lower', Math.round(100 * (1 - ratio)) + (time ? '% less' : '% fewer')]
+    : ['higher', Math.round(100 * (ratio - 1)) + '% more'];
+}
+---
+<section class="quick content-width" id="compare" aria-labelledby="quick-title">
+  <div class="quick-tools">
+    <h2 id="quick-title">{explorer ? 'Windows 11' : 'Benchmarks'}</h2>
+    <fieldset class="quick-cases">
+      <legend class="sr-only">Task group</legend>
+      {groups.map(({ label }, i) => <label><input type="radio" name="task-group" value={label} checked={i === 0} /><span>{label}</span></label>)}
+    </fieldset>
+    <fieldset class="quick-metrics">
+      <legend class="sr-only">Compare by</legend>
+      {metrics.map(([key, label], i) => <label><input type="radio" name="measure" value={key} checked={i === 0} /><span>{label}</span></label>)}
+    </fieldset>
+  </div>
+  {groups.map(({ label, pairs }) => (
+    <div class="quick-results" data-group={label}>
+      {metrics.map(([key, metric]) => (
+        <table data-measure={key}>
+          <caption class="sr-only">{label} · {metric} · Windows 11. Each row compares two commands that passed the same check.</caption>
+          <thead><tr>
+            <th scope="col">Task</th>
+            <th scope="col" class="rival">Compared with</th>
+            <th scope="col" class="scale"><span class="bykit-key">Bykit</span><span class="other-key">Other tool</span></th>
+            <th scope="col">Bykit</th>
+            <th scope="col">Other<span class="wide"> tool</span></th>
+            <th scope="col"><span class="wide">Bykit </span>difference</th>
+          </tr></thead>
+          <tbody>
+            {pairs.map(({ id, task, title, tool, base, other }) => {
+              const a = base[key], b = other[key], max = Math.max(a,b);
+              const [tone, difference] = gap(a, b, key);
+              return <tr data-case={id}>
+                <th scope="row">
+                  <a href={(explorer ? '' : '/benchmarks.html' + (key === 'medianMs' ? '?metric=medianMs' : '')) + '#' + id} title={title}>
+                    <span class="wide">{title}</span><span class="compact-task">{task}</span><span class="jump" aria-hidden="true">↗</span>
+                  </a>
+                  <span class="small-rival">{tool}</span>
+                </th>
+                <td class="rival">{tool}</td>
+                <td class="scale">
+                  <svg width="100%" height="16" aria-hidden="true">
+                    <rect y="0" height="7" width={a / max * 100 + '%'} fill="var(--kitt-red-bright)" />
+                    <rect y="10" height="5" width={b / max * 100 + '%'} fill="#82858c" />
+                  </svg>
+                </td>
+                <td title={base.variant}>{format(a,key)}</td>
+                <td title={other.variant}>{format(b,key)}</td>
+                <td data-tone={tone}>{difference}</td>
+              </tr>;
+            })}
+          </tbody>
+        </table>
+      ))}
+    </div>
+  ))}
+  <div class="quick-foot">
+    <p>{!explorer && 'Windows 11 · '}<span class="for-tokens">Command + output tokens</span><span class="for-time">Median time</span> · Lower is better<span class="wide"> · Bars scaled per row</span></p>
+    <a href={explorer ? '#matrix' : '/benchmarks.html'}>{explorer ? 'All results' : 'All benchmarks'} <span aria-hidden="true">↗</span></a>
+  </div>
+</section>

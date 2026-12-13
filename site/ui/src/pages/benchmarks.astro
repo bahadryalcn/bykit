@@ -1,5 +1,6 @@
 ---
 import Layout from "../Layout.astro";
+import QuickCompare from "../components/QuickCompare.astro";
 import BenchmarkSummary from "../BenchmarkSummary.astro";
 import FeatureBenchmarks from "../components/FeatureBenchmarks.astro";
 import SessionResults from "../components/SessionResults.astro";
@@ -46,7 +47,7 @@ import { version } from "../commands.mjs";
       <section class="bench-intro content-width" aria-labelledby="bench-title">
         <div>
           <h1 id="bench-title">Compare tools by task</h1>
-          <p>Bykit <!--bench:version-->0.4.23<!--/bench--> used a median of <!--bench:matched.median-->13.1%<!--/bench--> fewer tokens across <!--bench:matched.count-->249<!--/bench--> pairs with equivalent results. Explore <a href="#logs" data-example="logs">log summaries</a> separately or check <a href="#mcp">MCP timings</a>.</p>
+          <p>Bykit <!--bench:version-->0.4.23<!--/bench--> used <!--bench:matched.median-->13.1%<!--/bench--> fewer tokens at the median across <!--bench:matched.count-->249<!--/bench--> verified pairs.<span class="bench-more"> Explore <a href="#logs" data-example="logs">log summaries</a> separately or check <a href="#mcp">MCP timings</a>.</span></p>
         </div>
         <aside class="bench-run" aria-label="Benchmark dataset">
           <dl id="run-metadata" hidden>
@@ -57,6 +58,8 @@ import { version } from "../commands.mjs";
           <a href="https://github.com/bahadryalcn/bykit/blob/main/docs/benchmarks.md">Read the benchmark method <span aria-hidden="true">↗</span></a>
         </aside>
       </section>
+
+      <QuickCompare explorer />
 
       <nav class="bench-nav content-width" aria-label="Benchmark views">
         <a href="#measured">By task</a>

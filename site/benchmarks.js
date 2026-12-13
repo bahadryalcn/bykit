@@ -404,13 +404,37 @@ function renderExamples(data, openResults, toolLabel) {
     openResults(activeExample.platform);
   });
   const linkedExample = () => casesById.get(location.hash.slice(1));
-  window.addEventListener("hashchange", () => {
+  const taskMetric = document.querySelector("#task-metric");
+  const panel = document.querySelector("#measured-case");
+  const focusExample = () => {
     const linked = linkedExample();
-    if (linked) renderExample(linked);
-  });
-  renderExample(linkedExample() ?? examples[0]);
+    if (!linked) return;
+    renderExample(linked);
+    requestAnimationFrame(() => panel.scrollIntoView({ block: "start" }));
+  };
+  window.addEventListener("hashchange", focusExample);
+  for (const link of document.querySelectorAll(".quick tbody a")) {
+    link.addEventListener("click", event => {
+      if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+      taskMetric.value = link.closest("table").dataset.measure;
+      // The quick table always links to the large Windows literal search.
+      if (link.hash === "#bgrep") {
+        for (const select of searchOptions.querySelectorAll("select")) select.selectedIndex = 0;
+      }
+      if (location.hash === link.hash) {
+        event.preventDefault();
+        focusExample();
+      }
+    });
+  }
+  if (new URLSearchParams(location.search).get("metric") === "medianMs") {
+    taskMetric.value = "medianMs";
+    document.querySelector('.quick input[value="medianMs"]').checked = true;
+  }
   document.querySelector("#static-results").hidden = true;
   document.querySelector("#benchmark-examples").hidden = false;
+  if (linkedExample()) focusExample();
+  else renderExample(examples[0]);
   return () => refreshChart();
 }
 
@@ -1027,7 +1051,9 @@ function showView(event) {
     if (link.hash === "#" + current.id) link.setAttribute("aria-current", "page");
     else link.removeAttribute("aria-current");
   }
-  if (event && (target === current || !location.hash)) {
+  if (target === current) {
+    document.querySelector(".bench-nav").scrollIntoView({ block: "start" });
+  } else if (event && !location.hash) {
     window.scrollTo({ top: 0, behavior: "instant" });
   }
 }

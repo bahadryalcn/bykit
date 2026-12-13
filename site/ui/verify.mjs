@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { existsSync, readFileSync } from 'node:fs';
 import { examples, exampleRows, explainExample } from '../benchmark-examples.mjs';
 import { guides } from './src/guides.mjs';
+import { comparisons } from './src/quick-compare.mjs';
 
 const read = name => readFileSync('dist/' + name, 'utf8');
 const decode = text => text.replaceAll('&quot;', '"').replaceAll('&#39;', "'")
@@ -30,6 +31,35 @@ for (const name of pages) {
 }
 const index = JSON.parse(read('commands.json'));
 const data = JSON.parse(read('assets/benchmark-data.json'));
+// The first screen must be complete without fetching the explorer data or running scripts.
+for (const file of ['index.html', 'benchmarks.html']) {
+  const html = read(file);
+  const opening = html.indexOf('id="compare"');
+  assert.ok(opening > 0 && opening < html.indexOf(file === 'index.html' ? 'id="examples"' : 'class="bench-nav'));
+  for (const [label, items] of comparisons) {
+    const group = html.split('data-group="' + label + '"')[1]?.split('</div>')[0];
+    assert.ok(group, file + ' missing ' + label);
+    for (const key of ['tokens', 'medianMs']) {
+      const table = group.split('data-measure="' + key + '"')[1]?.split('</table>')[0];
+      assert.ok(table, file + ' missing ' + key);
+      const rows = table.split('<tr data-case=').slice(1);
+      assert.equal(rows.length, items.length);
+      for (const [i, [id, rival]] of items.entries()) {
+        const sample = exampleRows(data, examples.find(example => example.id === id));
+        const base = sample.find(row => row.baseline);
+        const other = sample.find(row => row.tool === rival);
+        assert.ok(base.eligible && other.eligible && base.outputScope === other.outputScope);
+        assert.equal(base.tool, 'bykit');
+        const row = rows[i].split('</tr>')[0];
+        assert.ok(row.includes('#' + id + '"'));
+        for (const item of [base, other]) {
+          const n = item[key].toLocaleString('en-US', { maximumFractionDigits: 2 });
+          assert.ok(row.includes('>' + n + (key === 'tokens' ? '' : ' ms') + '</td>'), file + ' ' + id + ' ' + key);
+        }
+      }
+    }
+  }
+}
 for (const example of examples) {
   const rows = exampleRows(data, example);
   assert.ok(rows.length, 'No release data for ' + example.id + ': ' + example.workload);

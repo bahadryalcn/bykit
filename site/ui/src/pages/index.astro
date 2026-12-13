@@ -1,5 +1,6 @@
 ---
 import Layout from "../Layout.astro";
+import QuickCompare from "../components/QuickCompare.astro";
 import { version } from "../commands.mjs";
 import { Button, Card, Kpi, KpiTitle } from "panelui-web";
 ---
@@ -102,19 +103,29 @@ import { Button, Card, Kpi, KpiTitle } from "panelui-web";
       }
     </script>
   </Fragment>
-      <section class="hero content-width" aria-labelledby="hero-title">
-        <div class="hero-intro">
+      <section class="opening content-width" aria-labelledby="hero-title">
+        <div>
           <div class="kitt-hud">
             <span class="kitt-voicebox" aria-hidden="true"><i></i><i></i><i></i></span>
             <a class="eyebrow shiny-pill" href="#bycoda"><span class="eyebrow-dot" aria-hidden="true"></span><strong>Bykit 0.4.23</strong> <span class="shiny-text">Included in Bycoda</span></a>
           </div>
-          <h1 id="hero-title" data-blur-text>Show your agent<br><span>what failed.</span></h1>
-          <p data-reveal>Bykit is a free, open-source CLI and MCP server for coding agents. Find failures in long test logs, read the relevant code and check the fix in a browser.</p>
-          <div class="actions" data-reveal>
-            <a class="button button-primary star-border" href="#install" data-spark><span class="star-border-inner">Get Bykit</span></a>
-            <a class="button" href="benchmarks.html" data-spark>Compare tools <span aria-hidden="true">↗</span></a>
-          </div>
-          <small data-reveal>Windows, macOS &amp; Linux · MIT license</small>
+          <h1 id="hero-title">Fewer tokens <span>for coding agents.</span></h1>
+          <p>Bykit is a local CLI and MCP server for code search, test failures and browser checks.</p>
+        </div>
+        <div class="actions">
+          <a class="button button-primary" href="#install">Get Bykit</a>
+          <a class="button" href="#examples">See examples <span aria-hidden="true">↓</span></a>
+        </div>
+      </section>
+
+      <QuickCompare />
+
+      <section class="hero content-width" id="examples" aria-labelledby="examples-title">
+        <div class="hero-intro">
+          <h2 id="examples-title">Show your agent<br><span>what failed.</span></h2>
+          <p>A test run prints thousands of lines. Bykit sends the failures and totals to your agent, and saves the full log on disk.</p>
+          <a class="text-link" href="/coding-agents.html">Follow a failing test into the code <span aria-hidden="true">↗</span></a>
+          <small>Windows, macOS &amp; Linux · MIT license</small>
         </div>
 
         <div class="terminal spotlight-card" data-demo data-spotlight aria-label="Bykit command examples">

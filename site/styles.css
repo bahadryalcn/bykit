@@ -319,14 +319,14 @@ img { display: block; max-inline-size: 100%; }
 
 .hero-intro { display: grid; justify-items: start; gap: 1.25rem; }
 
-.hero h1 {
+.hero h2 {
   font-size: clamp(2.5rem, 1.4rem + 3.6vw, 4.55rem);
   font-weight: 675;
   line-height: 1;
   letter-spacing: -0.068em;
 }
 
-.hero h1 > span { color: var(--muted); }
+.hero h2 > span { color: var(--muted); }
 .hero-intro p { max-inline-size: 36ch; font-size: clamp(1rem, 0.9rem + 0.4vw, 1.2rem); }
 .hero-intro small { color: var(--muted); font-size: 0.84rem; }
 
@@ -525,12 +525,12 @@ img { display: block; max-inline-size: 100%; }
   border-radius: var(--radius);
 }
 
-.home table { border-collapse: collapse; inline-size: 100%; min-inline-size: 38rem; font-size: 0.9rem; }
-.home table th, .home table td { padding: 0.82rem clamp(0.72rem, 2vw, 1.3rem); text-align: start; vertical-align: top; }
-.home table thead { background: var(--surface-raised); }
-.home table tbody tr { border-block-start: 1px solid var(--line); }
-.home table tbody th { font-weight: 610; }
-.home table small { display: block; color: var(--muted); font-size: 0.78rem; }
+.evidence table { border-collapse: collapse; inline-size: 100%; min-inline-size: 38rem; font-size: 0.9rem; }
+.evidence table th, .evidence table td { padding: 0.82rem clamp(0.72rem, 2vw, 1.3rem); text-align: start; vertical-align: top; }
+.evidence table thead { background: var(--surface-raised); }
+.evidence table tbody tr { border-block-start: 1px solid var(--line); }
+.evidence table tbody th { font-weight: 610; }
+.evidence table small { display: block; color: var(--muted); font-size: 0.78rem; }
 .mobile-label { display: none; }
 .comparison-subhead { margin-block: 1.8rem 0.25rem; font-size: 1.05rem; font-weight: 640; letter-spacing: -0.02em; }
 .comparison-note { margin-block: 0.75rem 1.3rem; color: var(--muted); font-size: 0.84rem; }
@@ -605,20 +605,20 @@ img { display: block; max-inline-size: 100%; }
   .kpi-card [data-metric] { grid-column: 1 / -1; }
   .kpi-card .kpi-value { align-self: center; }
   .kpi-card [data-metric] > div { margin-bottom: .2rem; }
-  .home table { display: block; min-inline-size: 0; }
-  .home table thead {
+  .evidence table { display: block; min-inline-size: 0; }
+  .evidence table thead {
     position: absolute;
     inline-size: 1px;
     block-size: 1px;
     overflow: clip;
     clip-path: inset(50%);
   }
-  .home table tbody { display: block; }
-  .home table tbody tr { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); padding: 0.9rem; gap: 0.45rem 0.7rem; }
-  .home table tbody tr:first-child { border-block-start: 0; }
-  .home table tbody :is(th, td) { padding: 0; }
-  .home table tbody :is(th, td:last-child) { grid-column: 1 / -1; }
-  .home table tbody td:last-child { color: var(--muted); }
+  .evidence table tbody { display: block; }
+  .evidence table tbody tr { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); padding: 0.9rem; gap: 0.45rem 0.7rem; }
+  .evidence table tbody tr:first-child { border-block-start: 0; }
+  .evidence table tbody :is(th, td) { padding: 0; }
+  .evidence table tbody :is(th, td:last-child) { grid-column: 1 / -1; }
+  .evidence table tbody td:last-child { color: var(--muted); }
   .mobile-label { display: block; color: var(--text); font-weight: 620; }
 }
 
