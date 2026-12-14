@@ -22,7 +22,7 @@ pub use refresh::LaunchSpec;
 use refresh::RelayError;
 use refresh::{HandoffPlan, HandoffState, UpgradeWatcher};
 
-const INSTRUCTIONS: &str = "bykit_batch: parallel cached reads; skip bulk full:true (prefer bykit_symbol body:true or bykit_read lines/outline). Recheck same requests with changes_only:true. bykit_find files:true lists paths (*/*glob*). bykit_json bykit_log bykit_diff bykit_sql (CSV/JSONL: FROM data).";
+const INSTRUCTIONS: &str = "For one lookup use the matching loaded tool: bykit_read, bykit_find, bykit_symbol, bykit_json, bykit_diff, bykit_log or bykit_sql (CSV/JSONL: FROM data). If only bykit_batch is loaded, send one item without extra search. Group 2+ independent lookups in one bykit_batch.";
 
 /// Most requests one `bykit_batch` call runs.
 const MAX_BATCH: usize = 32;
@@ -872,7 +872,7 @@ fn handle_message(
                 "capabilities": {"tools": {}},
                 "serverInfo": {"name": "bykit", "version": env!("CARGO_PKG_VERSION")},
                 "instructions": if batch_only {
-                    "Use bykit_batch for cached parallel read, find, symbol, json, sql, log or diff. Prefer {cmd:symbol,name,body:true} or lines over bulk full:true. Recheck same requests with top-level changes_only:true.".to_owned()
+                    "Only bykit_batch is exposed. Send 1-32 independent read, find, symbol, json, sql, log or diff requests together. Wait for results before dependent calls. Use changes_only:true only for identical repeats within 60s.".to_owned()
                 } else if browser {
                     format!("{INSTRUCTIONS}{BROWSER_INSTRUCTIONS}")
                 } else { INSTRUCTIONS.to_owned() }
@@ -933,7 +933,7 @@ enum Kind {
     Bool,
     Strings,
     Integer(usize, usize),
-    /// The request list of `bykit_batch`; `batch::parse_value` checks each item.
+    /// The request list of `bykit_batch`. `batch::parse_mcp_value` checks each item.
     Requests,
     /// The steps of `bykit_page`: objects with one string each; `page::actions_from_flow`
     /// checks them.
@@ -976,6 +976,9 @@ impl Kind {
                         "pattern": {"type": "string"},
                         "glob": {"type": "array", "items": {"type": "string"}},
                         "fixed": {"type": "boolean"},
+                        "literal": {"type": "boolean"},
+                        "ignore_case": {"type": "boolean"},
+                        "context": {"type": "integer", "minimum": 0, "maximum": 20},
                         "files": {"type": "boolean"},
                         "count": {"type": "boolean"},
                         "page": {"type": "integer", "minimum": 1},
@@ -1074,10 +1077,11 @@ const BROWSER: Tool = Tool {
 const TOOLS: &[Tool] = &[
     Tool {
         name: "bykit_find",
-        description: "Regex or literal search. files:true lists paths (*/*glob*); large lists page (page/glob/full:true).",
+        description: "Regex or literal search, or count matches. files:true lists paths (*glob*). Page large lists or set full:true.",
         fields: &[
             ("pattern", Text),
             ("files", Bool),
+            ("count", Bool),
             ("full", Bool),
             ("paths", Strings),
             ("glob", Strings),
@@ -1089,10 +1093,11 @@ const TOOLS: &[Tool] = &[
     },
     Tool {
         name: "bykit_read",
-        description: "Read lines A:B, symbol or outline. Omit full:true first (large code outlines); full:true reads all.",
+        description: "Read one file by lines A:B, symbol, at (line) or outline. Large code auto-outlines unless full:true. Group independent reads in bykit_batch.",
         fields: &[
             ("path", Text),
             ("lines", Text),
+            ("at", Integer(1, u32::MAX as usize)),
             ("symbol", Text),
             ("outline", Bool),
             ("full", Bool),
@@ -1138,11 +1143,11 @@ const TOOLS: &[Tool] = &[
     },
     Tool {
         name: "bykit_batch",
-        description: "Run 1-32 parallel requests. Each needs cmd. \
-            read: path, line_numbers, one of lines (A:B), symbol, at, outline, full:true (omit full first; large code outlines). \
+        description: "Group independent lookups in one call (1-32). Each needs cmd. \
+            read: path, line_numbers, one of lines (A:B), symbol, at, outline, full:true for whole files (large code may outline). \
             symbol: name, paths, body:true. \
-            json: path, query, keys. \
-            find: pattern, paths, glob, fixed, files (page, full) or count (*/*glob* + files lists paths; large lists page). \
+            json: file or path, query, keys. \
+            find: pattern, paths, glob, literal (or fixed), ignore_case, context, files (page, full) or count. \
             sql: database (or path; CSV/JSONL as `data`), query, schema. \
             log: paths (or path), match or query. \
             diff: cwd, paths, file, staged, base.",
@@ -1177,10 +1182,7 @@ impl Tool {
             })
             .collect();
         if self.pages() {
-            properties.insert(
-                "page".into(),
-                json!({"type": "integer", "minimum": 1, "description": "1-based page. See footer for next page."}),
-            );
+            properties.insert("page".into(), json!({"type": "integer", "minimum": 1}));
         }
         let annotations = if self.pages() {
             json!({"readOnlyHint": true})
@@ -1316,6 +1318,17 @@ impl Tool {
         (value, call)
     }
 
+    /// Backward-compatible `(alias, canonical)` pairs accepted on direct MCP tools.
+    fn aliases(&self) -> &'static [(&'static str, &'static str)] {
+        match self.name {
+            "bykit_find" => &[("fixed", "literal")],
+            "bykit_json" => &[("path", "file")],
+            "bykit_sql" => &[("path", "database")],
+            "bykit_log" => &[("path", "paths")],
+            _ => &[],
+        }
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn run(
         &self,
@@ -1328,19 +1341,68 @@ impl Tool {
         ends: &mut Vec<usize>,
         saved: &mut usize,
     ) -> crate::Result<Body> {
-        for name in self.required {
-            if !args.contains_key(*name) {
-                return Err(input(format!("Missing argument: {name}")));
-            }
-        }
+        let aliases = self.aliases();
+        let mut has_alias = false;
         for (name, value) in args {
             if name == "page" && self.pages() {
                 continue;
             }
-            match self.fields.iter().find(|(field, _)| *field == name) {
-                Some((_, kind)) if kind.accepts(value) => {}
-                Some(_) => return Err(input(format!("Invalid argument: {name}"))),
-                None => return Err(input(format!("Unknown argument: {name}"))),
+            if let Some((_, kind)) = self.fields.iter().find(|(field, _)| *field == name) {
+                if !kind.accepts(value) {
+                    return Err(input(format!("Invalid argument: {name}")));
+                }
+            } else if let Some((_, canonical)) = aliases.iter().find(|(alias, _)| *alias == name) {
+                has_alias = true;
+                if *canonical == "paths" {
+                    if !value.is_string() {
+                        return Err(input(format!("Invalid argument: {name}")));
+                    }
+                    continue;
+                }
+                let (_, kind) = self
+                    .fields
+                    .iter()
+                    .find(|(field, _)| *field == *canonical)
+                    .expect("alias target must exist in fields");
+                if !kind.accepts(value) {
+                    return Err(input(format!("Invalid argument: {name}")));
+                }
+            } else {
+                return Err(input(format!("Unknown argument: {name}")));
+            }
+        }
+        let args = if has_alias {
+            let mut normalized = args.clone();
+            for &(alias, canonical) in aliases {
+                if let Some(alias_val) = normalized.remove(alias) {
+                    if canonical == "paths" {
+                        // Match batch log's single path followed by any additional paths.
+                        let paths = normalized.entry("paths").or_insert_with(|| json!([]));
+                        paths
+                            .as_array_mut()
+                            .expect("validated paths")
+                            .insert(0, alias_val);
+                        continue;
+                    }
+                    if let Some(canon_val) = normalized.get(canonical) {
+                        if *canon_val != alias_val {
+                            return Err(input(format!(
+                                "Invalid argument: conflicting {canonical} and {alias} values"
+                            )));
+                        }
+                    } else {
+                        normalized.insert(canonical.to_owned(), alias_val);
+                    }
+                }
+            }
+            std::borrow::Cow::Owned(normalized)
+        } else {
+            std::borrow::Cow::Borrowed(args)
+        };
+        let args: &Map<String, Value> = &args;
+        for name in self.required {
+            if !args.contains_key(*name) {
+                return Err(input(format!("Missing argument: {name}")));
             }
         }
         let string = |key| args.get(key).and_then(Value::as_str);
@@ -1375,6 +1437,10 @@ impl Tool {
         match self.name {
             "bykit_find" => {
                 let files = flag("files");
+                let count = flag("count");
+                if files && count {
+                    return Err(input("find files and count are mutually exclusive"));
+                }
                 let full = flag("full");
                 if budget == usize::MAX && !files && page.is_some_and(|n| n > 1) {
                     return Err(input("Only page 1 is available without a budget"));
@@ -1391,7 +1457,7 @@ impl Tool {
                         ignore_case: flag("ignore_case"),
                         literal: flag("literal"),
                         files,
-                        count: false,
+                        count,
                         chars: search::LINE_CHARS,
                         before: context,
                         after: context,
@@ -1405,21 +1471,50 @@ impl Tool {
                     false,
                 )?;
                 *saved += result.saved;
-                Ok(result.body)
+                let mut body = result.body;
+                if body.total == Some(0) {
+                    if body.partial.as_deref().is_some_and(|note| {
+                        note.starts_with("skipped ") && !note.contains(search::NOT_SEARCHED)
+                    }) {
+                        // Preserve the warning. An unreadable entry need not make
+                        // every unsuccessful search of its parent directory fail.
+                        return Ok(body);
+                    }
+                    if let Some(note) = body.partial.take() {
+                        let message = if body.text.is_empty() {
+                            format!("({note})\nno matches")
+                        } else if body.text.contains(note.as_str()) {
+                            body.text
+                        } else {
+                            format!("({note})\n{}", body.text)
+                        };
+                        let reason = if note.contains(search::NOT_SEARCHED) {
+                            "io"
+                        } else {
+                            "partial"
+                        };
+                        return Err(crate::failed(message).with_reason(reason));
+                    }
+                    if body.text.is_empty() {
+                        body.text = match body.summary.as_deref() {
+                            Some(summary) => format!("no matches ({summary})"),
+                            None => "no matches".into(),
+                        };
+                    }
+                }
+                Ok(body)
             }
             "bykit_read" => {
                 let lines = string("lines");
                 let symbol = string("symbol");
+                let at = args.get("at").and_then(Value::as_u64).map(|n| n as usize);
                 let outline = flag("outline");
-                if flag("full") && (lines.is_some() || symbol.is_some() || outline) {
+                let modes = [lines.is_some(), symbol.is_some(), at.is_some(), outline];
+                if flag("full") && modes.contains(&true) {
                     return Err(input("full conflicts with a focused read"));
                 }
-                if usize::from(lines.is_some())
-                    + usize::from(symbol.is_some())
-                    + usize::from(outline)
-                    > 1
-                {
-                    return Err(input("Choose one of lines, symbol, or outline"));
+                if modes.into_iter().filter(|selected| *selected).count() > 1 {
+                    return Err(input("Choose one of lines, symbol, at, or outline"));
                 }
                 let file = path("path").expect("required path");
                 let mut result = read::read(
@@ -1427,7 +1522,7 @@ impl Tool {
                     lines,
                     false,
                     symbol,
-                    None,
+                    at,
                     outline,
                     None,
                     None,
@@ -1443,6 +1538,7 @@ impl Tool {
                 if budget == usize::MAX
                     && lines.is_none()
                     && symbol.is_none()
+                    && at.is_none()
                     && !outline
                     && !flag("full")
                     && !args.contains_key("line_numbers")
@@ -1498,18 +1594,34 @@ impl Tool {
                         "Invalid argument: requests (expected 1 to {MAX_BATCH} requests, got {count})"
                     )));
                 }
-                let mut requests = batch::parse_value(&args["requests"])
+                let mut steps = batch::parse_mcp_value(&args["requests"])
                     .map_err(|error| input(format!("invalid batch plan: {error}")))?;
+                if steps
+                    .iter()
+                    .all(|step| matches!(step, batch::Step::Invalid { .. }))
+                {
+                    let errors = steps
+                        .iter()
+                        .enumerate()
+                        .filter_map(|(index, step)| match step {
+                            batch::Step::Invalid { error, .. } => {
+                                Some(format!("request {}: {error}", index + 1))
+                            }
+                            _ => None,
+                        })
+                        .collect::<Vec<_>>();
+                    return Err(input(format!("invalid batch plan: {}", errors.join("; "))));
+                }
                 if budget == usize::MAX {
                     if let Some(p) = page.filter(|&p| p > 1) {
-                        if !batch::apply_top_level_page(&mut requests, p)? {
+                        if !batch::apply_top_level_page(&mut steps, p)? {
                             return Err(input("Only page 1 is available without a budget"));
                         }
                     }
                 }
                 let hint = connection.missing_path_hint();
                 Ok(batch::execute_to_body(
-                    &requests,
+                    &steps,
                     batch.insert(stats::BatchMetrics::default()),
                     budget == usize::MAX,
                     ends,

@@ -158,15 +158,30 @@ object lists its `properties` with `additionalProperties: false`, and no schema
 uses `anyOf`, `oneOf`, `allOf`, `not`, `$ref`, `$defs`, `if`/`then`/`else`,
 `const`, `patternProperties` or `nullable`.
 
+Use the matching loaded tool for one lookup. If only `bykit_batch` is loaded,
+send a single item without another discovery round. Group independent lookups
+in one batch when two or more are ready. Wait for prerequisite results before
+choosing dependent queries. A focused `bykit_read` accepts a one-based `at`
+line. Direct and batch searches accept `count` (mutually exclusive with
+`files`), `ignore_case`, `context` (0–20) and `literal` (alias `fixed`).
+JSON queries accept `file` or `path`, SQL accepts `database` or `path` and logs
+accept a single `path` before any additional `paths`. Matching aliases are accepted together.
+Conflicting values return an argument error for that operation. Independent
+items in the same MCP batch still run.
+
 `bykit_batch` takes `requests`, an array of 1 to 32 objects with the fields of
 a `bykit batch` plan line: `cmd` (`read`, `symbol`, `json`, `find`, `sql`, `diff` or `log`) and that
 command's fields. A paged batch starts with an item index when space allows.
-An invalid list (empty, more than 32 requests, an unknown
-command or field) is an `isError: true` result and runs nothing; an empty list
+An invalid list (empty, more than 32 requests, an unknown command, a field outside
+the shared schema, or no parseable items) returns `isError: true` and runs nothing.
+A known field used on the wrong command fails only that item if any item parses. An empty list
 reports actionable recovery guidance (including clarifying `changes_only: true`);
 a failing item of a valid list is its own `error:` line and leaves `isError` false.
-An empty search is a normal result. For a known definition, request
-`{"cmd":"symbol","name":"parse_since","paths":["src"],"body":true}`.
+An empty search returns a visible zero count and succeeds. Skipped unreadable
+entries or broken ignore rules retain a warning. Missing roots and deadlines
+remain errors on direct searches with no results. For a known
+definition, use `bykit_symbol` with
+`{"name":"parse_since","paths":["src"],"body":true}`.
 In `bykit_find` or a batch `find`, `"files":true,"pattern":"*"` (or `**`/`**/*`) lists
 paths, including empty files. When `"files":true` and not in literal/fixed mode,
 invalid-regex filename globs such as `*sample*`, `*relation*`, `*relationship*`, or
@@ -181,9 +196,10 @@ complete lossless retrieval, or pass `"full":true` for the full unpaged list.
 
 Without an explicit budget, unscoped MCP reads of supported code files over
 16,000 characters can return an outline if there are at least two declarations
-and the preview uses less than half the original bytes. For multi-item batches
-whose combined results exceed 12,000 characters, that per-file outline threshold
-drops to 4,000 characters for unscoped code reads. These thresholds never
+and the preview uses less than half the original bytes. The per-file threshold
+drops to 4,000 characters for unscoped code reads when two results together
+exceed 16,000 characters or three or more results together exceed 12,000.
+These thresholds never
 truncate explicit views. Pass `full:true` on the read for the entire file. Line
 ranges, line-number options, explicit outlines and symbol selections keep their
 requested view. Within one unpaged batch, identical successful outputs over 128
@@ -905,12 +921,17 @@ printed and `--json` reports `"page": 1`:
 
 | Agent | Project file | Registration |
 |---|---|---|
-| Claude Code | `.claude/settings.local.json` | `hooks.PreToolUse` matcher `Bash\|PowerShell\|Grep`, `bykit hook claude`. Strict mode redirects supported `Grep` file-list searches to `bykit_batch`. Filename globs stay native. Setup upgrades earlier matchers in place. |
+| Claude Code | `.claude/settings.local.json` | `hooks.PreToolUse` matcher `Bash\|PowerShell\|Grep`, `bykit hook claude`. Strict mode redirects supported `Grep` file-list searches to `bykit_find`. Filename globs stay native. Setup upgrades earlier matchers in place. |
 | Codex | `.codex/hooks.json` | `hooks.PreToolUse` matcher `Bash`, `bykit hook codex` |
 | Gemini CLI | `.gemini/settings.json` | `hooks.BeforeTool` matcher `run_shell_command`, `bykit hook gemini` |
 | OpenCode | `.opencode/plugins/bykit.js` | plugin on `tool.execute.before` that calls `bykit hook opencode` |
 | Grok | `.grok/settings.json` | `hooks.PreToolUse` matcher `Bash`, `bykit hook grok` |
-| Antigravity | `.antigravity/hooks.json` | `hooks.PreToolUse` matcher `Bash`, `bykit hook antigravity` |
+| Antigravity | `.agents/hooks.json` | named `bykit` group with `SessionStart` and `PreToolUse` matcher `run_command`, `bykit hook antigravity` |
+
+Antigravity receives a short `injectSteps` reminder at session start. For supported
+`run_command` calls, the hook returns only `overwrite.CommandLine`. It preserves native
+reads and edits and skips daemon commands, sandbox bypasses and unknown arguments.
+Setup preserves disabled groups and removes only Bykit's old `Bash` hook when migrating.
 
 Install adds Bykit's entry once; a second install changes nothing. Uninstall removes only that
 entry, drops the `hooks` containers it leaves empty, and preserves every other key and hook.
@@ -975,7 +996,7 @@ MCP, hook, and marked instruction targets:
 | OpenCode | `opencode.json` · `AGENTS.md` | `~/.config/opencode/opencode.json` · `~/.config/opencode/plugins/bykit.js` · `~/.config/opencode/AGENTS.md` |
 | Cursor | `.cursor/mcp.json` · `AGENTS.md` | `~/.cursor/mcp.json` |
 | Grok | `.grok/config.toml` · `AGENTS.md` | `~/.grok/config.toml` (TOML MCP + hook) · `~/.grok/AGENTS.md` |
-| Antigravity | `.agents/mcp_config.json` · `AGENTS.md` | `~/.gemini/config/mcp_config.json` (or legacy `~/.gemini/antigravity/mcp_config.json`) · `~/.antigravity/hooks.json` · `~/.gemini/GEMINI.md` |
+| Antigravity | `.agents/mcp_config.json` · `.agents/hooks.json` · `AGENTS.md` | `~/.gemini/config/mcp_config.json` · `~/.gemini/config/hooks.json` · `~/.gemini/GEMINI.md` (legacy-only homes keep `~/.gemini/antigravity/mcp_config.json` and `~/.antigravity/hooks.json`) |
 | Windsurf | `--print` only | `~/.codeium/windsurf/mcp_config.json` |
 | Hermes | `AGENTS.md` (`--print` for MCP) | `~/.hermes/config.yaml` (`mcp_servers.bykit`) |
 | Pi (`pi`) | `AGENTS.md` | `~/.pi/agent/AGENTS.md` |
@@ -1091,15 +1112,21 @@ the command and the dashboard scan. Standard statistics are independent.
 The optional **Check sessions** action uses the same token and loopback checks for
 `/api/audit`. It covers the running version's last 24 hours independently of the
 chart range. It compares measured `run` output sizes across agents and looks for
-`mcp.batch` records in recent Codex JSONL files under `CODEX_HOME` (default
+records of all eight read-only MCP tools in recent Codex JSONL files under `CODEX_HOME` (default
 `~/.codex`), in `sessions` and `archived_sessions`. A match requires one stats
 record across versions and one distinct Codex call ID with the same working
-directory hash, completion second, response character count and page number.
+directory hash, tool name, completion second, response character count and page number.
 This is corroboration by metadata. Missing matches can reflect other clients,
 clock boundaries, incomplete history or ambiguous records.
 
-For a matched batch, the audit also checks the recorded output of its enclosing
-Codex custom tool call using the wrapper call ID. An exact text block or the
+Each project's `totals.mcp` counts all eight tools, including one call per batch.
+`totals.direct` counts the seven dedicated tools and `totals.tools` groups calls
+by tool name. Each group reports `calls`, `laterPages`, `matched`, `transcriptFull`
+and `transcriptPartial`. The original flat fields retain their batch-only meaning.
+Turn records include `mcpCount`, `directCount` and per-tool counts.
+
+For a matched MCP call, the audit checks the direct function output by call ID
+or its enclosing Codex custom tool output by wrapper ID. An exact text block or the
 entire response embedded verbatim (at least 32 bytes) counts as full.
 A matching interior block, prefix or suffix of at least 96 bytes is evidence
 of a partial match. Other cases stay unverified. The text comparison runs

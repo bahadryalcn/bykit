@@ -126,7 +126,7 @@
             $prevEap = $ErrorActionPreference
             $ErrorActionPreference = 'Continue'
             try {
-                $setupOut = & $destination setup --global 2>&1
+                $setupOut = & $destination setup --global --binary (Resolve-Path -LiteralPath $destination).ProviderPath 2>&1
                 $setupExit = $LASTEXITCODE
             } catch {
                 $setupOut = $null

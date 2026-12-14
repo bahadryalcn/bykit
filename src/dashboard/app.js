@@ -582,23 +582,84 @@
     }
   }
 
+  function mcpCounts(t) {
+    return t.mcp || {
+      calls: t.batches || 0,
+      laterPages: t.laterPages || 0,
+      matched: t.matched || 0,
+      transcriptFull: t.transcriptFull || 0,
+      transcriptPartial: t.transcriptPartial || 0,
+    };
+  }
+
+  function directCounts(t) {
+    return t.direct || {
+      calls: 0,
+      laterPages: 0,
+      matched: 0,
+      transcriptFull: 0,
+      transcriptPartial: 0,
+    };
+  }
+
+  function shortToolName(name) {
+    return name.startsWith("bykit_") ? name.slice(6) : name;
+  }
+
   function renderAudit(data) {
       const status = document.getElementById("audit-status");
       const body = document.getElementById("audit-rows");
       body.replaceChildren();
-      const total = { batches: 0, matched: 0, transcriptFull: 0, transcriptPartial: 0, raw: 0, printed: 0, measured: 0, runs: 0 };
-      data.projects.sort((a, b) => b.totals.batches - a.totals.batches || b.totals.runs - a.totals.runs);
+      const total = {
+        calls: 0, batches: 0, batchMatched: 0, directCalls: 0, directMatched: 0,
+        matched: 0, transcriptFull: 0, transcriptPartial: 0,
+        raw: 0, printed: 0, measured: 0, runs: 0,
+      };
+      const byTool = new Map();
+      data.projects.sort((a, b) => mcpCounts(b.totals).calls - mcpCounts(a.totals).calls || b.totals.runs - a.totals.runs);
       for (const { folder, hash, totals: t } of data.projects) {
-        for (const field of Object.keys(total)) total[field] += t[field];
+        const m = mcpCounts(t);
+        const d = directCounts(t);
+        total.calls += m.calls;
+        total.batches += t.batches;
+        total.batchMatched += t.matched;
+        total.directCalls += d.calls;
+        total.directMatched += d.matched;
+        total.matched += m.matched;
+        total.transcriptFull += m.transcriptFull;
+        total.transcriptPartial += m.transcriptPartial;
+        total.raw += t.raw;
+        total.printed += t.printed;
+        total.measured += t.measured;
+        total.runs += t.runs;
+        for (const [tool, counts] of Object.entries(t.tools || {})) {
+          const acc = byTool.get(tool) || { calls: 0, laterPages: 0, matched: 0, transcriptFull: 0, transcriptPartial: 0 };
+          acc.calls += counts.calls;
+          acc.laterPages += counts.laterPages;
+          acc.matched += counts.matched;
+          acc.transcriptFull += counts.transcriptFull;
+          acc.transcriptPartial += counts.transcriptPartial;
+          byTool.set(tool, acc);
+        }
         const row = body.insertRow();
         row.insertCell().textContent = folder ? folder + " · " + hash : hash;
-        for (const value of [fmtInt(t.batches), fmtInt(t.matched), fmtInt(t.transcriptFull),
-          fmtInt(t.transcriptPartial), fmtInt(t.matched - t.transcriptFull - t.transcriptPartial), fmtInt(t.laterPages),
-          Object.entries(t.agents).map(([agent, count]) => agent + " " + fmtInt(count)).join(", ") || "—",
-          fmtInt(t.measured) + " / " + fmtInt(t.runs), t.measured ? fmtBytes(t.raw) : "—",
-          t.measured ? fmtBytes(t.printed) : "—", reduction(t.raw, t.printed)]) {
+        const cells = [
+          [fmtInt(m.calls), true],
+          [fmtInt(t.batches) + " / " + fmtInt(d.calls), true],
+          [fmtInt(m.matched), true],
+          [fmtInt(m.transcriptFull), true],
+          [fmtInt(m.transcriptPartial), true],
+          [fmtInt(m.matched - m.transcriptFull - m.transcriptPartial), true],
+          [fmtInt(m.laterPages), true],
+          [Object.entries(t.agents).map(([agent, count]) => agent + " " + fmtInt(count)).join(", ") || "—", false],
+          [fmtInt(t.measured) + " / " + fmtInt(t.runs), true],
+          [t.measured ? fmtBytes(t.raw) : "—", true],
+          [t.measured ? fmtBytes(t.printed) : "—", true],
+          [reduction(t.raw, t.printed), true],
+        ];
+        for (const [value, numeric] of cells) {
           const cell = row.insertCell();
-          cell.className = "num";
+          if (numeric) cell.className = "num";
           cell.textContent = value;
         }
       }
@@ -606,20 +667,62 @@
         " · " + (data.files ? fmtInt(data.files) + " session files" : "No recent Codex files found") +
         (data.partial ? " · Incomplete scan. Some records could not be read." : "");
       if (!data.projects.length && !document.getElementById("audit-exclude").value) {
-        status.textContent += " · No run or MCP batch calls recorded.";
+        status.textContent += " · No run or read-only MCP calls recorded.";
         return;
+      }
+      const toolBody = document.getElementById("audit-tool-rows");
+      toolBody.replaceChildren();
+      const toolEntries = Array.from(byTool.entries())
+        .sort((a, b) => b[1].calls - a[1].calls || a[0].localeCompare(b[0]));
+      document.getElementById("audit-tools").hidden = !toolEntries.length;
+      for (const [tool, counts] of toolEntries) {
+        const row = toolBody.insertRow();
+        row.insertCell().textContent = tool;
+        for (const value of [
+          fmtInt(counts.calls),
+          fmtInt(counts.matched),
+          fmtInt(counts.transcriptFull),
+          fmtInt(counts.transcriptPartial),
+          fmtInt(counts.matched - counts.transcriptFull - counts.transcriptPartial),
+          fmtInt(counts.laterPages),
+        ]) {
+          const cell = row.insertCell();
+          cell.className = "num";
+          cell.textContent = value;
+        }
       }
       const turns = document.getElementById("audit-turns");
       turns.replaceChildren();
       document.getElementById("audit-detail").hidden = !data.turns.length;
       for (const turn of data.turns.sort((a, b) => b.last - a.last)) {
         const row = turns.insertRow();
-        for (const value of [new Date(turn.last * 1000).toLocaleString(), turn.folder,
-          turn.id, fmtInt(turn.count), fmtInt(turn.later)]) row.insertCell().textContent = value;
+        const turnCount = turn.mcpCount !== undefined ? turn.mcpCount : turn.count;
+        const turnLater = turn.mcpLater !== undefined ? turn.mcpLater : turn.later;
+        const turnDirect = turn.directCount !== undefined ? turn.directCount : 0;
+        const turnTools = Object.entries(turn.tools || {})
+          .map(([tool, count]) => shortToolName(tool) + " " + fmtInt(count))
+          .join(", ") || "—";
+        const turnCells = [
+          [new Date(turn.last * 1000).toLocaleString(), false],
+          [turn.folder || "—", false],
+          [turn.id, false],
+          [fmtInt(turnCount), true],
+          [fmtInt(turn.count) + " / " + fmtInt(turnDirect), true],
+          [turnTools, false],
+          [fmtInt(turnLater), true],
+        ];
+        for (const [value, numeric] of turnCells) {
+          const cell = row.insertCell();
+          if (numeric) cell.className = "num";
+          cell.textContent = value;
+        }
       }
       document.getElementById("audit-summary").textContent =
-        fmtInt(total.matched) + " of " + fmtInt(total.batches) + " batches matched across " +
-        fmtInt(data.turns.length) + " Codex turns · " + fmtInt(total.batches - total.matched) + " unmatched · " +
+        fmtInt(total.matched) + " of " + fmtInt(total.calls) + " MCP calls matched across " +
+        fmtInt(data.turns.length) + " Codex turns (" +
+        fmtInt(total.batchMatched) + "/" + fmtInt(total.batches) + " batches · " +
+        fmtInt(total.directMatched) + "/" + fmtInt(total.directCalls) + " direct) · " +
+        fmtInt(total.calls - total.matched) + " unmatched · " +
         fmtInt(total.transcriptFull) + " full · " + fmtInt(total.transcriptPartial) + " partial · " +
         fmtInt(total.matched - total.transcriptFull - total.transcriptPartial) + " unverified · " +
         (total.measured ? fmtInt(total.measured) + " measured runs · " + fmtBytes(total.raw) + " raw · " +

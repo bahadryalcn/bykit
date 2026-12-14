@@ -22,9 +22,9 @@ const JSON_AGENTS: [(&str, &str, &str, &str); 5] = [
     ("grok", ".grok/settings.json", "PreToolUse", "Bash"),
     (
         "antigravity",
-        ".antigravity/hooks.json",
+        ".agents/hooks.json",
         "PreToolUse",
-        "Bash",
+        "run_command",
     ),
 ];
 const PLUGIN: &str = ".opencode/plugins/bykit.js";
@@ -299,9 +299,18 @@ fn every_json_agent_installs_idempotently_and_uninstalls_only_its_entry() {
             assert_eq!(parsed["nested"], settings["nested"], "{agent}");
             assert_eq!(parsed["hooks"]["Other"], settings["hooks"]["Other"]);
             let list = parsed["hooks"][event].as_array().unwrap();
-            assert_eq!(list.len(), 2, "{agent}");
+            if agent == "antigravity" {
+                assert_eq!(list.len(), 1);
+                assert_eq!(parsed["bykit"][event][0], bykit_group(agent, matcher));
+                assert_eq!(
+                    parsed["bykit"]["SessionStart"][0]["command"],
+                    "bykit hook antigravity"
+                );
+            } else {
+                assert_eq!(list.len(), 2, "{agent}");
+                assert_eq!(list[1], bykit_group(agent, matcher));
+            }
             assert_eq!(list[0], settings["hooks"][event][0]);
-            assert_eq!(list[1], bykit_group(agent, matcher));
 
             let again = project.hook(&args);
             assert!(again.contains("already installed"), "{agent}: {again}");
@@ -328,7 +337,11 @@ fn install_creates_missing_settings_and_uninstall_prunes_empty_containers() {
     for (agent, path, event, matcher) in JSON_AGENTS {
         assert_eq!(
             project.json(path),
-            json!({"hooks": {event: [bykit_group(agent, matcher)]}}),
+            if agent == "antigravity" {
+                json!({"bykit": {event: [bykit_group(agent, matcher)], "SessionStart": [{"type":"command","command":"bykit hook antigravity"}]}})
+            } else {
+                json!({"hooks": {event: [bykit_group(agent, matcher)]}})
+            },
             "{agent}"
         );
     }
@@ -412,7 +425,7 @@ fn status_lists_all_agents_and_respects_filters() {
             "gemini: not installed (.gemini/settings.json)",
             "opencode: installed (.opencode/plugins/bykit.js)",
             "grok: installed (.grok/settings.json)",
-            "antigravity: not installed (.antigravity/hooks.json)",
+            "antigravity: not installed (.agents/hooks.json)",
         ]
     );
     assert_eq!(
@@ -523,6 +536,87 @@ fn handle(project: &Project, agent: &str, event: Value) -> String {
 }
 
 #[test]
+fn antigravity_project_migrates_only_its_legacy_bash_handler() {
+    let project = Project::new();
+    let old = ".antigravity/hooks.json";
+    let new = ".agents/hooks.json";
+    let mut settings = user_settings("PreToolUse");
+    settings["hooks"]["PreToolUse"]
+        .as_array_mut()
+        .unwrap()
+        .push(bykit_group("antigravity", "Bash"));
+    project.write(old, &settings.to_string());
+    project.write(new, r#"{"other":{"enabled":false}}"#);
+    project.hook(&["install", "--antigravity"]);
+    assert_eq!(
+        serde_json::from_str::<Value>(&project.read(old)).unwrap(),
+        user_settings("PreToolUse")
+    );
+    let installed: Value = serde_json::from_str(&project.read(new)).unwrap();
+    assert_eq!(
+        installed["bykit"]["PreToolUse"][0]["matcher"],
+        "run_command"
+    );
+    project.hook(&["uninstall", "--antigravity"]);
+    assert_eq!(
+        serde_json::from_str::<Value>(&project.read(new)).unwrap(),
+        json!({"other":{"enabled":false}})
+    );
+}
+
+#[test]
+fn antigravity_native_protocol_preserves_permissions_and_read_before_edit() {
+    let project = Project::new();
+    project.write("sample.txt", "hello\n");
+    let start = handle(
+        &project,
+        "antigravity",
+        json!({"hookEventName":"SessionStart","cwd":project.path()}),
+    );
+    let reply: Value = serde_json::from_str(&start).unwrap();
+    let hint = reply["injectSteps"][0]["systemMessage"]["systemMessage"]
+        .as_str()
+        .unwrap();
+    assert!(hint.contains("bykit_read"));
+    assert!(hint.contains("2+ independent lookups in one bykit_batch"));
+    assert!(hint.contains("--batch-only"));
+    assert!(hint.contains("without extra tool search"));
+    assert!(hint.contains("matching tool and bykit_batch together"));
+    assert!(hint.contains("known paths"));
+    assert!(hint.contains("dependent calls"));
+    assert!(hint.contains("auto-outline"));
+    assert!(hint.contains("Keep native reads required for edits"));
+    let event = json!({"hookEventName":"PreToolUse","cwd":project.path(),
+        "toolCall":{"name":"run_command","args":{"CommandLine":"cat sample.txt","WaitMsBeforeAsync":5000,"IsDaemon":false}}});
+    let reply: Value =
+        serde_json::from_str(&handle(&project, "antigravity", event.clone())).unwrap();
+    assert_eq!(
+        reply,
+        json!({"overwrite":{"CommandLine":"bykit read -- sample.txt"}})
+    );
+    for (key, value) in [
+        ("IsDaemon", json!(true)),
+        ("BypassSandbox", json!(true)),
+        ("Cwd", json!("/other")),
+        ("CommandLine", json!("cat sample.txt; ls")),
+        ("CommandLine", json!("bykit read -- sample.txt")),
+        ("CommandLine", json!("cargo test && echo a && echo b")),
+    ] {
+        let mut other = event.clone();
+        other["toolCall"]["args"][key] = value;
+        assert_eq!(handle(&project, "antigravity", other), "");
+    }
+    for name in ["read_file", "edit_file", "call_mcp_tool"] {
+        let mut other = event.clone();
+        other["toolCall"]["name"] = json!(name);
+        assert_eq!(handle(&project, "antigravity", other), "");
+    }
+    let mut plan = event;
+    plan["permissionMode"] = json!("plan");
+    assert_eq!(handle(&project, "antigravity", plan), "");
+}
+
+#[test]
 fn handlers_speak_each_agent_protocol() {
     let project = Project::new();
     project.write("sample.txt", "hello\n");
@@ -599,7 +693,11 @@ fn handlers_leave_restricted_or_conflicting_scope_untouched() {
         .chain([("opencode", "", "bash")])
     {
         // Claude's matcher lists several tools; the shell tool is `Bash`.
-        let tool = if agent == "claude" { "Bash" } else { tool };
+        let tool = if matches!(agent, "claude" | "antigravity") {
+            "Bash"
+        } else {
+            tool
+        };
         let event = json!({
             "hook_event_name": event_name,
             "tool_name": tool,
@@ -2570,8 +2668,8 @@ fn claude_redirects_only_supported_grep_searches() {
                 "hookEventName": "PreToolUse",
                 "permissionDecision": "deny",
                 "permissionDecisionReason": format!(
-                    "bykit: Use bykit_batch with this request: {}. If deferred, search for bykit_batch. (Set BYKIT_HOOK_STRICT=0 to bypass.)",
-                    json!({"requests": [{"cmd": "find", "pattern": "needle", "files": true, "paths": ["src"]}]})
+                    "bykit: Use bykit_find with {}. If only bykit_batch is loaded, call it with cmd=\"find\" and these args in requests (no extra search). If neither is loaded, search for bykit_find and bykit_batch together in one ToolSearch. (Set BYKIT_HOOK_STRICT=0 to bypass.)",
+                    json!({"pattern": "needle", "files": true, "paths": ["src"]})
                 ),
             }}),
             "{tool}"

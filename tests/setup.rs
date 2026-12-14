@@ -778,7 +778,7 @@ fn global_dry_run_writes_nothing_and_creates_no_backups() {
         "{out}"
     );
     assert!(
-        out.contains("would create ~/.antigravity/hooks.json"),
+        out.contains("would create ~/.gemini/config/hooks.json"),
         "{out}"
     );
     assert!(
@@ -998,7 +998,7 @@ fn global_all_installs_idempotently_and_uninstalls_preserving_foreign_state_with
         std_mcp
     );
     assert_eq!(
-        env.json_home(".antigravity/hooks.json")["hooks"]["PreToolUse"][0]["hooks"][0]["command"],
+        env.json_home(".gemini/config/hooks.json")["bykit"]["PreToolUse"][0]["hooks"][0]["command"],
         "bykit hook antigravity"
     );
     assert_eq!(
@@ -1126,8 +1126,7 @@ fn global_all_installs_idempotently_and_uninstalls_preserving_foreign_state_with
     assert_eq!(ag_mcp_after["custom"], true);
     assert!(ag_mcp_after.get("mcpServers").is_none());
     // User's hooks.json is pruned to {}, never deleted.
-    assert!(env.exists_home(".antigravity/hooks.json"));
-    assert_eq!(env.json_home(".antigravity/hooks.json"), json!({}));
+    assert_eq!(env.json_home(".gemini/config/hooks.json"), json!({}));
 
     let ws_after = env.json_home(".codeium/windsurf/mcp_config.json");
     assert!(ws_after["mcpServers"].get("bykit").is_none());
@@ -1325,22 +1324,37 @@ fn global_instructions_install_upgrade_preserve_foreign_and_uninstall() {
     assert!(claude_md.contains(r#""cmd":"symbol""#));
     assert!(claude_md.contains("changes_only:true"));
     assert!(claude_md.contains("bykit run --detach --name NAME"));
-    assert!(claude_md.contains("Reserve `full:true`"));
+    assert!(claude_md.contains("reserve `full:true`"));
+    assert!(claude_md.contains("auto-outline"));
+    assert!(claude_md.contains("`lines`, `symbol`, `at`"));
+    assert!(claude_md.contains("--batch-only"));
+    assert!(claude_md.contains("without an extra `ToolSearch`"));
+    assert!(claude_md.contains("per-item `page` is for `find` only"));
+    assert!(!claude_md.contains("adds `cmd` to the tool arguments"));
     assert!(claude_md.contains(r#""pattern":"*","files":true"#));
     assert!(claude_md.contains("<!-- bykit:start -->"), "{claude_md}");
     assert!(claude_md.contains("bykit_batch"), "{claude_md}");
-    assert!(
-        claude_md.contains("search for `bykit_batch`"),
-        "{claude_md}"
-    );
+    assert!(claude_md.contains("search for the matching name and `bykit_batch` together"));
+    assert!(claude_md.contains("2+ independent lookups"));
+    assert!(claude_md.contains("already known"));
+    assert!(claude_md.contains("Wait for prerequisites before dependent calls"));
+    assert!(claude_md.contains("search first, then group"));
+    assert!(claude_md.contains("Keep native reads required for edits"));
+    assert!(!claude_md.contains("Batch even a single lookup"));
     assert!(!claude_md.contains("mcp__"), "{claude_md}");
     for domain in [
-        "`read`", "`find`", "`symbol`", "`json`", "`sql`", "`log`", "`diff`",
+        "`bykit_read`",
+        "`bykit_find`",
+        "`bykit_symbol`",
+        "`bykit_json`",
+        "`bykit_sql`",
+        "`bykit_log`",
+        "`bykit_diff`",
     ] {
         assert!(claude_md.contains(domain), "{domain}: {claude_md}");
     }
     assert!(
-        claude_md.contains("Required over raw shell scripts"),
+        claude_md.contains("Prefer Bykit over shell scripts"),
         "{claude_md}"
     );
     assert!(claude_md.contains("SELECT ... FROM data"), "{claude_md}");
@@ -1485,6 +1499,45 @@ fn project_no_instructions_leaves_markdown_untouched() {
     let out = project.setup(&["--agent", "claude", "--no-instructions", "--no-skill"]);
     assert!(out.contains(".mcp.json"), "{out}");
     assert!(!project.exists("CLAUDE.md"));
+}
+
+#[test]
+fn antigravity_cli_global_migrates_only_owned_hooks_and_keeps_disabled_state() {
+    let env = GlobalEnv::new();
+    env.mkdir_home(".gemini/antigravity-cli");
+    env.write_home(".antigravity/hooks.json", r#"{"hooks":{"PreToolUse":[{"matcher":"Bash","hooks":[{"type":"command","command":"bykit hook antigravity"},{"type":"command","command":"keep"}]}]}}"#);
+    env.setup(&["--global"]);
+    assert!(!env.exists_home(".gemini/settings.json"));
+    let path = ".gemini/config/hooks.json";
+    let mut hooks = env.json_home(path);
+    assert_eq!(hooks["bykit"]["PreToolUse"][0]["matcher"], "run_command");
+    assert_eq!(
+        hooks["bykit"]["SessionStart"][0]["command"],
+        "bykit hook antigravity"
+    );
+    assert_eq!(
+        env.json_home(".antigravity/hooks.json")["hooks"]["PreToolUse"][0]["hooks"],
+        json!([{"type":"command","command":"keep"}])
+    );
+    assert!(env
+        .read_home(".gemini/GEMINI.md")
+        .contains("For one lookup"));
+    hooks["bykit"]["enabled"] = json!(false);
+    hooks["my-hook"] = json!({"enabled":false});
+    env.write_home(path, &hooks.to_string());
+    env.setup(&["--global"]);
+    assert_eq!(env.json_home(path), hooks);
+    env.setup(&["--global", "--binary", "/opt/Bykit CLI/bykit"]);
+    let updated = env.json_home(path);
+    assert_eq!(updated["bykit"]["enabled"], false);
+    for command in [
+        &updated["bykit"]["SessionStart"][0]["command"],
+        &updated["bykit"]["PreToolUse"][0]["hooks"][0]["command"],
+    ] {
+        assert_eq!(command, "\"/opt/Bykit CLI/bykit\" hook antigravity --self");
+    }
+    env.setup(&["--global", "--uninstall"]);
+    assert_eq!(env.json_home(path), json!({"my-hook":{"enabled":false}}));
 }
 
 #[test]

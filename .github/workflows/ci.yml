@@ -81,6 +81,7 @@ jobs:
           tag=$(sed -n 's/.*bykit-\(v[0-9][0-9.]*\)-.*/\1/p' SHA256SUMS | head -n 1)
           sh .github/scripts/homebrew-formula.sh "$tag" SHA256SUMS > bykit.rb
           ruby -c bykit.rb
+          ruby .github/scripts/test-homebrew.rb bykit.rb
           grep -q "/download/$tag/bykit-$tag-aarch64-apple-darwin.tar.gz" bykit.rb
       - name: install.sh
         if: runner.os != 'Windows'

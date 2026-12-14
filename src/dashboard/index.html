@@ -59,7 +59,7 @@
         <div class="panel-head">
           <div>
             <h2 id="audit-title">Local usage check · Last 24 hours</h2>
-            <p class="muted">Current version only. Compare local stats with Codex session files on this computer.</p>
+            <p class="muted">Current version only. Compare local stats for all 8 read-only MCP tools and measured runs with Codex session files on this computer.</p>
           </div>
           <button type="button" id="audit-btn" class="action-btn">Check sessions</button>
         </div>
@@ -72,20 +72,34 @@
           <div class="table-wrap">
             <table>
               <thead><tr>
-                <th>Folder</th><th class="num">MCP batches</th><th class="num">Codex matches</th>
-                <th class="num">Full text</th><th class="num">Partial text</th><th class="num">Unverified</th>
+                <th>Folder</th><th class="num">MCP calls</th><th class="num">Batch / Direct</th>
+                <th class="num">Codex matches</th><th class="num">Full text</th>
+                <th class="num">Partial text</th><th class="num">Unverified</th>
                 <th class="num">Later pages</th><th>Run agents</th><th class="num">Measured runs</th>
                 <th class="num">Raw</th><th class="num">Printed</th><th class="num">Reduction</th>
               </tr></thead>
               <tbody id="audit-rows"></tbody>
             </table>
           </div>
-          <p class="muted">Matches require a unique folder, second, page and response length. Full and partial counts compare the MCP text with the recorded Codex tool output. Unverified means no reliable text match. These counts cannot establish model attention or billed tokens. Later pages count as calls.</p>
+          <p class="muted">Covers all 8 read-only MCP tools (each batch counts once). Matches require a unique folder, tool, second, page and response length. Full and partial counts compare the MCP text with the recorded Codex tool output. Unverified means no reliable text match. These counts cannot establish model attention or billed tokens. Later pages count as calls.</p>
+          <details id="audit-tools">
+            <summary>By MCP tool</summary>
+            <div class="table-wrap">
+              <table>
+                <thead><tr>
+                  <th>Tool</th><th class="num">Calls</th><th class="num">Codex matches</th>
+                  <th class="num">Full text</th><th class="num">Partial text</th>
+                  <th class="num">Unverified</th><th class="num">Later pages</th>
+                </tr></thead>
+                <tbody id="audit-tool-rows"></tbody>
+              </table>
+            </div>
+          </details>
           <details id="audit-detail">
             <summary>Matched Codex turns</summary>
             <div class="table-wrap">
               <table>
-                <thead><tr><th>Latest match</th><th>Folder</th><th>Turn suffix</th><th>Matched batches</th><th>Later pages</th></tr></thead>
+                <thead><tr><th>Latest match</th><th>Folder</th><th>Turn suffix</th><th class="num">Matched MCP</th><th class="num">Batch / Direct</th><th>Tools</th><th class="num">Later pages</th></tr></thead>
                 <tbody id="audit-turns"></tbody>
               </table>
             </div>

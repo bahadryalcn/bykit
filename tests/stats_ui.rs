@@ -226,8 +226,572 @@ fn audit_matches_only_unique_current_calls_and_refreshes_appended_sessions() {
         let report = check();
         assert_eq!(report["turns"][0]["count"], 2);
         assert_eq!(report["turns"][0]["later"], 1);
+        assert_eq!(report["turns"][0]["mcpCount"], 2);
+        assert_eq!(report["turns"][0]["mcpLater"], 1);
+        assert_eq!(report["turns"][0]["directCount"], 0);
         assert_eq!(report["projects"][0]["totals"]["matched"], 2);
+        assert_eq!(report["projects"][0]["totals"]["mcp"]["matched"], 2);
+        assert_eq!(report["projects"][0]["totals"]["direct"]["calls"], 0);
     }
+}
+
+#[test]
+fn audit_covers_all_eight_read_only_mcp_tools_with_ambiguity_and_run_constraints() {
+    let root = tempdir().unwrap();
+    let sessions = root.path().join(".codex/sessions/2026/12/14");
+    let archived = root.path().join(".codex/archived_sessions");
+    let state = root.path().join("bykit");
+    fs::create_dir_all(&sessions).unwrap();
+    fs::create_dir_all(&archived).unwrap();
+    fs::create_dir_all(&state).unwrap();
+
+    let fnv_hash = |p: &Path| {
+        let h = p
+            .to_str()
+            .unwrap()
+            .bytes()
+            .fold(0xcbf29ce484222325u64, |acc, b| {
+                (acc ^ u64::from(b)).wrapping_mul(0x100000001b3)
+            });
+        format!("{h:016x}")
+    };
+
+    let app_cwd = root.path().join("private-parent").join("app");
+    let direct_cwd = root.path().join("private-parent").join("direct-only");
+    let app_hash = fnv_hash(&app_cwd);
+    let direct_hash = fnv_hash(&direct_cwd);
+
+    let ts = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs()
+        - 60;
+    let version = env!("CARGO_PKG_VERSION");
+
+    let batch_text = "batch-result-body-with-32-chars!";
+    let read_text = "same-len-payload-aaaa-1234567890";
+    let find_text = "same-len-payload-bbbb-0987654321";
+    assert_eq!(read_text.chars().count(), find_text.chars().count());
+    let partial_middle = "interior-segment-".repeat(8);
+    let json_text = format!("head-line\n{partial_middle}\ntail-line");
+    let log_text = "ERROR: sample diagnostic entry 01";
+    let symbol_text = "fn ambiguous_symbol() -> usize {}";
+    let sql_text = "id|name\n1|alpha-beta-gamma-delta";
+    let diff_text = "src/main.rs +4 -1 modified lines";
+    let page_text = "browser page output ignored here";
+    let direct_only_text = "direct-only-read-body-32-chars!!";
+
+    let mcp_entry = |hash: &str, cmd: &str, at: u64, page: u64, chars: usize, v: &str| {
+        json!({
+            "ts": at,
+            "cmd": cmd,
+            "cwdHash": hash,
+            "exit": 0,
+            "ms": 2,
+            "outChars": chars,
+            "truncatedChars": 0,
+            "page": page,
+            "v": v
+        })
+    };
+
+    let mut batch_row = mcp_entry(
+        &app_hash,
+        "mcp.batch",
+        ts,
+        1,
+        batch_text.chars().count(),
+        version,
+    );
+    batch_row["batch"] = json!({"ok": 3, "noMatches": 0, "errors": 0, "partial": 0});
+
+    let rows = vec![
+        // 1. Batch with 3 items (counts once)
+        batch_row,
+        // 2-3. Same (dir, ts, chars, page), different tools -> both uniquely match via tool identity
+        mcp_entry(
+            &app_hash,
+            "mcp.read",
+            ts,
+            1,
+            read_text.chars().count(),
+            version,
+        ),
+        mcp_entry(
+            &app_hash,
+            "mcp.find",
+            ts,
+            1,
+            find_text.chars().count(),
+            version,
+        ),
+        // 4. Direct later page with partial transcript coverage
+        mcp_entry(
+            &app_hash,
+            "mcp.json",
+            ts + 1,
+            2,
+            json_text.chars().count(),
+            version,
+        ),
+        // 5. Direct tool inside custom_tool_call wrapper with unverified output
+        mcp_entry(
+            &app_hash,
+            "mcp.log",
+            ts + 2,
+            1,
+            log_text.chars().count(),
+            version,
+        ),
+        // 6-7. Duplicate (dir, tool, ts, chars, page) -> ambiguous, neither matches
+        mcp_entry(
+            &app_hash,
+            "mcp.symbol",
+            ts + 3,
+            1,
+            symbol_text.chars().count(),
+            version,
+        ),
+        mcp_entry(
+            &app_hash,
+            "mcp.symbol",
+            ts + 3,
+            1,
+            symbol_text.chars().count(),
+            version,
+        ),
+        // 8-9. Current + old version collision -> ambiguous across versions, not matched
+        mcp_entry(
+            &app_hash,
+            "mcp.sql",
+            ts + 4,
+            1,
+            sql_text.chars().count(),
+            version,
+        ),
+        mcp_entry(
+            &app_hash,
+            "mcp.sql",
+            ts + 4,
+            1,
+            sql_text.chars().count(),
+            "0.4.24",
+        ),
+        // 10. Single stats entry vs two distinct Codex call IDs -> ambiguous, not matched
+        mcp_entry(
+            &app_hash,
+            "mcp.diff",
+            ts + 5,
+            1,
+            diff_text.chars().count(),
+            version,
+        ),
+        // 11-13. Non-read-only MCP tool and non-run CLI commands -> excluded
+        mcp_entry(
+            &app_hash,
+            "mcp.page",
+            ts + 6,
+            1,
+            page_text.chars().count(),
+            version,
+        ),
+        mcp_entry(
+            &app_hash,
+            "read",
+            ts + 6,
+            1,
+            read_text.chars().count(),
+            version,
+        ),
+        json!({
+            "ts": ts + 6, "cmd": "check", "cwdHash": app_hash, "exit": 0, "ms": 5,
+            "outChars": 50, "truncatedChars": 0, "rawBytes": 900, "outBytes": 100,
+            "agent": "codex", "v": version
+        }),
+        // 14-16. Run constraints: measured current, unmeasured current (unknown agent), old version
+        json!({
+            "ts": ts + 7, "cmd": "run", "cwdHash": app_hash, "exit": 0, "ms": 10,
+            "outChars": 250, "truncatedChars": 0, "rawBytes": 1000, "outBytes": 250,
+            "agent": "codex", "v": version
+        }),
+        json!({
+            "ts": ts + 7, "cmd": "run", "cwdHash": app_hash, "exit": 0, "ms": 10,
+            "outChars": 120, "truncatedChars": 0, "rawBytes": 400,
+            "agent": "mystery-agent", "v": version
+        }),
+        json!({
+            "ts": ts + 7, "cmd": "run", "cwdHash": app_hash, "exit": 0, "ms": 10,
+            "outChars": 50, "truncatedChars": 0, "rawBytes": 5000, "outBytes": 50,
+            "agent": "codex", "v": "0.4.24"
+        }),
+        // Direct-only project (0 batches, 1 direct later-page read)
+        mcp_entry(
+            &direct_hash,
+            "mcp.read",
+            ts + 10,
+            2,
+            direct_only_text.chars().count(),
+            version,
+        ),
+    ];
+    fs::write(
+        state.join("stats.jsonl"),
+        rows.iter()
+            .map(Value::to_string)
+            .collect::<Vec<_>>()
+            .join("\n")
+            + "\n",
+    )
+    .unwrap();
+
+    let mcp_item = |turn: &str, at: u64, id: &str, tool: &str, page: u64, text: &str| {
+        json!({
+            "type": "event_msg",
+            "payload": {
+                "type": "item_completed",
+                "turn_id": turn,
+                "completed_at_ms": at * 1000,
+                "item": {
+                    "id": id,
+                    "type": "McpToolCall",
+                    "tool": tool,
+                    "arguments": {"page": page, "secret": "never-leak-this-secret"},
+                    "result": {"content": [{"text": text}]}
+                }
+            }
+        })
+    };
+
+    let app_log_lines = vec![
+        json!({"type": "session_meta", "payload": {"cwd": app_cwd}}),
+        // Wrapped batch (Full)
+        json!({"type": "response_item", "payload": {"type": "custom_tool_call", "call_id": "outer-batch"}}),
+        mcp_item(
+            "turn-app-0001",
+            ts,
+            "call-batch-1",
+            "bykit_batch",
+            1,
+            batch_text,
+        ),
+        json!({"type": "response_item", "payload": {"type": "custom_tool_call_output", "call_id": "outer-batch", "output": [{"type": "input_text", "text": batch_text}]}}),
+        // Parallel direct read + find with identical (ts, chars, page)
+        json!({"type": "response_item", "payload": {"type": "function_call", "name": "mcp__bykit__bykit_read", "call_id": "call-read-1", "arguments": "{}"}}),
+        json!({"type": "response_item", "payload": {"type": "function_call", "name": "mcp__bykit__bykit_find", "call_id": "call-find-1", "arguments": "{}"}}),
+        mcp_item(
+            "turn-app-0001",
+            ts,
+            "call-read-1",
+            "bykit_read",
+            1,
+            read_text,
+        ),
+        mcp_item(
+            "turn-app-0001",
+            ts,
+            "call-find-1",
+            "bykit_find",
+            1,
+            find_text,
+        ),
+        json!({"type": "response_item", "payload": {"type": "function_call_output", "call_id": "call-find-1", "output": [{"type": "input_text", "text": find_text}]}}),
+        json!({"type": "response_item", "payload": {"type": "function_call_output", "call_id": "call-read-1", "output": read_text}}),
+        // Direct json later page (Partial)
+        json!({"type": "response_item", "payload": {"type": "function_call", "name": "mcp__bykit__bykit_json", "call_id": "call-json-p2", "arguments": "{\"page\":2}"}}),
+        mcp_item(
+            "turn-app-0001",
+            ts + 1,
+            "call-json-p2",
+            "bykit_json",
+            2,
+            &json_text,
+        ),
+        json!({"type": "response_item", "payload": {"type": "function_call_output", "call_id": "call-json-p2", "output": [{"text": partial_middle}]}}),
+        // Direct log inside custom_tool_call wrapper with unrelated output (Unverified)
+        json!({"type": "response_item", "payload": {"type": "custom_tool_call", "call_id": "outer-log"}}),
+        mcp_item(
+            "turn-app-0001",
+            ts + 2,
+            "call-log-1",
+            "bykit_log",
+            1,
+            log_text,
+        ),
+        json!({"type": "response_item", "payload": {"type": "custom_tool_call_output", "call_id": "outer-log", "output": "ok"}}),
+        // Ambiguous symbol (1 Codex event vs 2 stats entries)
+        mcp_item(
+            "turn-app-0001",
+            ts + 3,
+            "call-sym-1",
+            "bykit_symbol",
+            1,
+            symbol_text,
+        ),
+        // Ambiguous sql across versions (1 Codex event vs current + old stats)
+        mcp_item(
+            "turn-app-0001",
+            ts + 4,
+            "call-sql-1",
+            "bykit_sql",
+            1,
+            sql_text,
+        ),
+        // Ambiguous diff on Codex side (2 distinct Codex call IDs vs 1 stats entry)
+        mcp_item(
+            "turn-app-0001",
+            ts + 5,
+            "call-diff-a",
+            "bykit_diff",
+            1,
+            diff_text,
+        ),
+        mcp_item(
+            "turn-app-0001",
+            ts + 5,
+            "call-diff-b",
+            "bykit_diff",
+            1,
+            diff_text,
+        ),
+        // Non-read-only browser tool (must be ignored)
+        mcp_item(
+            "turn-app-0001",
+            ts + 6,
+            "call-page-1",
+            "bykit_page",
+            1,
+            page_text,
+        ),
+    ];
+    fs::write(
+        sessions.join("app.jsonl"),
+        app_log_lines
+            .iter()
+            .map(Value::to_string)
+            .collect::<Vec<_>>()
+            .join("\n")
+            + "\n",
+    )
+    .unwrap();
+
+    // Forked/archived copy repeating the exact same batch call ID -> must not double count
+    let archived_copy = [
+        json!({"type": "session_meta", "payload": {"cwd": app_cwd}}),
+        mcp_item(
+            "turn-app-0001",
+            ts,
+            "call-batch-1",
+            "bykit_batch",
+            1,
+            batch_text,
+        ),
+    ];
+    fs::write(
+        archived.join("app-copy.jsonl"),
+        archived_copy
+            .iter()
+            .map(Value::to_string)
+            .collect::<Vec<_>>()
+            .join("\n")
+            + "\n",
+    )
+    .unwrap();
+
+    // Direct-only project session
+    let direct_log = [
+        json!({"type": "session_meta", "payload": {"cwd": direct_cwd}}),
+        json!({"type": "response_item", "payload": {"type": "function_call", "name": "mcp__bykit__bykit_read", "call_id": "call-dir-1", "arguments": "{\"page\":2}"}}),
+        mcp_item(
+            "turn-dir-0002",
+            ts + 10,
+            "call-dir-1",
+            "bykit_read",
+            2,
+            direct_only_text,
+        ),
+        json!({"type": "response_item", "payload": {"type": "function_call_output", "call_id": "call-dir-1", "output": direct_only_text}}),
+    ];
+    fs::write(
+        sessions.join("direct.jsonl"),
+        direct_log
+            .iter()
+            .map(Value::to_string)
+            .collect::<Vec<_>>()
+            .join("\n")
+            + "\n",
+    )
+    .unwrap();
+
+    fs::write(state.join("session-audit.sha256"), "b".repeat(64)).unwrap();
+
+    let server = Dashboard::start(root.path(), &[]);
+    let host = server.host();
+    let req = format!(
+        "GET /api/audit HTTP/1.1\r\nHost: {host}\r\nX-Bykit-Token: {}\r\n\r\n",
+        server.token
+    );
+    let resp = server.request(req.as_bytes());
+    let (headers, body) = split_http(&resp);
+    assert!(headers.starts_with("HTTP/1.1 200 OK\r\n"));
+    assert_security_headers(headers);
+    // Privacy: no full paths, secrets, or tool contents leak
+    for forbidden in [
+        "private-parent",
+        "never-leak-this-secret",
+        batch_text,
+        read_text,
+        find_text,
+        &partial_middle,
+        log_text,
+        direct_only_text,
+    ] {
+        assert!(!body.contains(forbidden), "leaked {forbidden:?} in audit");
+    }
+    let report: Value = serde_json::from_str(body).unwrap();
+
+    // Repeated /api/audit calls are idempotent (no double count)
+    let resp2 = server.request(req.as_bytes());
+    let (_, body2) = split_http(&resp2);
+    let report2: Value = serde_json::from_str(body2).unwrap();
+    assert_eq!(report2["projects"], report["projects"]);
+    assert_eq!(report2["turns"], report["turns"]);
+
+    // CLI and HTTP /api/audit agree
+    let cli = cargo_bin_cmd!("bykit")
+        .env("LOCALAPPDATA", root.path())
+        .env("XDG_STATE_HOME", root.path())
+        .env("CODEX_HOME", root.path().join(".codex"))
+        .args(["stats", "--audit", "--json"])
+        .assert()
+        .success();
+    let cli_report: Value = serde_json::from_slice(&cli.get_output().stdout).unwrap();
+    assert_eq!(cli_report["projects"], report["projects"]);
+    assert_eq!(cli_report["turns"], report["turns"]);
+
+    // Verify Bycoda backward-compatibility invariants across every project row
+    let projects = report["projects"].as_array().unwrap();
+    assert_eq!(projects.len(), 2);
+    for project in projects {
+        let t = &project["totals"];
+        let batches = t["batches"].as_u64().unwrap();
+        let matched = t["matched"].as_u64().unwrap();
+        let full = t["transcriptFull"].as_u64().unwrap();
+        let partial = t["transcriptPartial"].as_u64().unwrap();
+        assert!(matched <= batches, "matched > batches breaks Bycoda: {t}");
+        assert!(
+            full + partial <= matched,
+            "coverage > matched breaks Bycoda: {t}"
+        );
+        assert_eq!(
+            t["mcp"]["calls"].as_u64().unwrap(),
+            batches + t["direct"]["calls"].as_u64().unwrap()
+        );
+        assert_eq!(
+            t["mcp"]["matched"].as_u64().unwrap(),
+            matched + t["direct"]["matched"].as_u64().unwrap()
+        );
+        assert_eq!(
+            t["mcp"]["transcriptFull"].as_u64().unwrap(),
+            full + t["direct"]["transcriptFull"].as_u64().unwrap()
+        );
+        assert_eq!(
+            t["mcp"]["transcriptPartial"].as_u64().unwrap(),
+            partial + t["direct"]["transcriptPartial"].as_u64().unwrap()
+        );
+    }
+
+    let app = projects.iter().find(|p| p["folder"] == "app").unwrap();
+    let t = &app["totals"];
+    // Legacy batch-only counters
+    assert_eq!(t["batches"], 1);
+    assert_eq!(t["laterPages"], 0);
+    assert_eq!(t["matched"], 1);
+    assert_eq!(t["transcriptFull"], 1);
+    assert_eq!(t["transcriptPartial"], 0);
+    // Additive total MCP counters
+    assert_eq!(t["mcp"]["calls"], 9);
+    assert_eq!(t["mcp"]["laterPages"], 1);
+    assert_eq!(t["mcp"]["matched"], 5);
+    assert_eq!(t["mcp"]["transcriptFull"], 3);
+    assert_eq!(t["mcp"]["transcriptPartial"], 1);
+    // Additive direct counters
+    assert_eq!(t["direct"]["calls"], 8);
+    assert_eq!(t["direct"]["laterPages"], 1);
+    assert_eq!(t["direct"]["matched"], 4);
+    assert_eq!(t["direct"]["transcriptFull"], 2);
+    assert_eq!(t["direct"]["transcriptPartial"], 1);
+    // Per-tool breakdown covers all 8 read-only MCP tools and excludes bykit_page
+    let tools = t["tools"].as_object().unwrap();
+    assert_eq!(tools.len(), 8);
+    assert!(!tools.contains_key("bykit_page"));
+    assert_eq!(tools["bykit_batch"]["matched"], 1);
+    assert_eq!(tools["bykit_batch"]["transcriptFull"], 1);
+    assert_eq!(tools["bykit_read"]["matched"], 1);
+    assert_eq!(tools["bykit_read"]["transcriptFull"], 1);
+    assert_eq!(tools["bykit_find"]["matched"], 1);
+    assert_eq!(tools["bykit_find"]["transcriptFull"], 1);
+    assert_eq!(tools["bykit_json"]["laterPages"], 1);
+    assert_eq!(tools["bykit_json"]["matched"], 1);
+    assert_eq!(tools["bykit_json"]["transcriptPartial"], 1);
+    assert_eq!(tools["bykit_log"]["matched"], 1);
+    assert_eq!(tools["bykit_log"]["transcriptFull"], 0);
+    assert_eq!(tools["bykit_log"]["transcriptPartial"], 0);
+    assert_eq!(tools["bykit_symbol"]["calls"], 2);
+    assert_eq!(tools["bykit_symbol"]["matched"], 0);
+    assert_eq!(tools["bykit_sql"]["calls"], 1);
+    assert_eq!(tools["bykit_sql"]["matched"], 0);
+    assert_eq!(tools["bykit_diff"]["calls"], 1);
+    assert_eq!(tools["bykit_diff"]["matched"], 0);
+    // Run constraints
+    assert_eq!(t["runs"], 2);
+    assert_eq!(t["measured"], 1);
+    assert_eq!(t["raw"], 1000);
+    assert_eq!(t["printed"], 250);
+    assert_eq!(t["agents"]["codex"], 1);
+    assert_eq!(t["agents"]["unknown"], 1);
+
+    // Direct-only project
+    let dir_only = projects
+        .iter()
+        .find(|p| p["folder"] == "direct-only")
+        .unwrap();
+    let dt = &dir_only["totals"];
+    assert_eq!(dt["batches"], 0);
+    assert_eq!(dt["matched"], 0);
+    assert_eq!(dt["transcriptFull"], 0);
+    assert_eq!(dt["transcriptPartial"], 0);
+    assert_eq!(dt["direct"]["calls"], 1);
+    assert_eq!(dt["direct"]["laterPages"], 1);
+    assert_eq!(dt["direct"]["matched"], 1);
+    assert_eq!(dt["direct"]["transcriptFull"], 1);
+    assert_eq!(dt["mcp"]["calls"], 1);
+    assert_eq!(dt["mcp"]["matched"], 1);
+    assert_eq!(dt["tools"]["bykit_read"]["matched"], 1);
+
+    // Turns preserve legacy batch-only count/later and add total/direct/per-tool counts
+    let turns = report["turns"].as_array().unwrap();
+    assert_eq!(turns.len(), 2);
+    let app_turn = turns.iter().find(|x| x["folder"] == "app").unwrap();
+    assert_eq!(app_turn["count"], 1);
+    assert_eq!(app_turn["later"], 0);
+    assert_eq!(app_turn["mcpCount"], 5);
+    assert_eq!(app_turn["mcpLater"], 1);
+    assert_eq!(app_turn["directCount"], 4);
+    assert_eq!(app_turn["directLater"], 1);
+    assert_eq!(app_turn["tools"]["bykit_batch"], 1);
+    assert_eq!(app_turn["tools"]["bykit_read"], 1);
+    assert_eq!(app_turn["tools"]["bykit_find"], 1);
+    assert_eq!(app_turn["tools"]["bykit_json"], 1);
+    assert_eq!(app_turn["tools"]["bykit_log"], 1);
+
+    let dir_turn = turns.iter().find(|x| x["folder"] == "direct-only").unwrap();
+    assert_eq!(dir_turn["count"], 0);
+    assert_eq!(dir_turn["later"], 0);
+    assert_eq!(dir_turn["mcpCount"], 1);
+    assert_eq!(dir_turn["mcpLater"], 1);
+    assert_eq!(dir_turn["directCount"], 1);
+    assert_eq!(dir_turn["directLater"], 1);
+    assert_eq!(dir_turn["tools"]["bykit_read"], 1);
 }
 
 #[test]

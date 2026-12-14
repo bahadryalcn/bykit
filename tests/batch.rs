@@ -305,3 +305,57 @@ fn diff_requests_run_in_their_cwd_without_moving_other_requests() {
         assert!(items[ok].get("error").is_none(), "{}", items[ok]);
     }
 }
+
+#[test]
+fn cli_batch_canonicalizes_matching_aliases_and_rejects_conflicts() {
+    let dir = tempdir().unwrap();
+    let root = dir.path();
+    fs::write(root.join("data.json"), r#"{"name":"example"}"#).unwrap();
+    fs::write(
+        root.join("sample.rs"),
+        "const s = \"a.b\";\nconst t = \"axb\";\n",
+    )
+    .unwrap();
+    fs::write(root.join("items.csv"), "qty\n7\n").unwrap();
+
+    let ok_plan = json!([
+        {"cmd":"json","file":"data.json","path":"data.json","query":"name"},
+        {"cmd":"find","pattern":"a.b","paths":["sample.rs"],"literal":true,"fixed":true},
+        {"cmd":"sql","database":"items.csv","path":"items.csv","query":"SELECT qty FROM data"}
+    ]);
+    let assertion = batch(root)
+        .arg("--json")
+        .write_stdin(ok_plan.to_string())
+        .assert()
+        .success();
+    let items: Vec<Value> = serde_json::from_slice(&assertion.get_output().stdout).unwrap();
+    assert_eq!(items.len(), 3);
+    assert_eq!(items[0]["text"], "\"example\"");
+    assert!(items[1]["text"].as_str().unwrap().contains("a.b"));
+    assert!(!items[1]["text"].as_str().unwrap().contains("axb"));
+    assert!(items[2]["text"].as_str().unwrap().contains("7"));
+
+    for (bad, needle) in [
+        (
+            r#"{"cmd":"json","file":"data.json","path":"other.json"}"#,
+            "conflicting file and path",
+        ),
+        (
+            r#"{"cmd":"find","pattern":"a.b","literal":true,"fixed":false}"#,
+            "conflicting literal and fixed",
+        ),
+        (
+            r#"{"cmd":"sql","database":"items.csv","path":"other.csv"}"#,
+            "conflicting database and path",
+        ),
+    ] {
+        let plan = format!("{{\"cmd\":\"read\",\"path\":\"data.json\"}}\n{bad}");
+        let assertion = batch(root).write_stdin(plan).assert().code(2);
+        assert!(assertion.get_output().stdout.is_empty(), "{bad}");
+        let stderr = String::from_utf8_lossy(&assertion.get_output().stderr);
+        assert!(
+            stderr.contains("line 2") && stderr.contains(needle),
+            "{stderr}"
+        );
+    }
+}

@@ -111,7 +111,7 @@ pub struct Targets {
     /// Grok (.grok/settings.json)
     #[arg(long)]
     grok: bool,
-    /// Antigravity (.antigravity/hooks.json)
+    /// Antigravity (.agents/hooks.json)
     #[arg(long)]
     antigravity: bool,
     /// Every supported agent
@@ -218,8 +218,11 @@ fn spec(agent: Agent) -> Spec {
         Agent::Antigravity => Spec {
             name: "antigravity",
             label: "Antigravity",
-            path: ".antigravity/hooks.json",
-            kind: pre_bash,
+            path: ".agents/hooks.json",
+            kind: Kind::Json {
+                event: "PreToolUse",
+                matcher: "run_command",
+            },
         },
         Agent::All => unreachable!("`all` is expanded before use"),
     }
@@ -258,6 +261,62 @@ export const BykitHook = async ({ directory }) => ({
 });
 "#;
 
+// Antigravity's native hooks.json is a map of named definitions. Keep the
+// session reminder and command matcher together so they can be disabled as one.
+fn antigravity_hooks(command: &str) -> Value {
+    let handler = json!({"type": "command", "command": command});
+    json!({
+        "SessionStart": [handler],
+        "PreToolUse": [{"matcher":"run_command", "hooks":[handler]}]
+    })
+}
+
+pub(crate) fn plan_antigravity_hooks(
+    text: &mut String,
+    command: &str,
+    install: bool,
+) -> Result<bool> {
+    let mut settings: Value = if text.trim().is_empty() {
+        json!({})
+    } else {
+        serde_json::from_str(text).map_err(|e| input(format!("Antigravity hooks.json: {e}")))?
+    };
+    let groups = settings
+        .as_object_mut()
+        .ok_or_else(|| input("expected Antigravity hooks object"))?;
+    let mut desired = antigravity_hooks(command);
+    if let Some(existing) = groups.get("bykit") {
+        let previous = existing["SessionStart"][0]["command"]
+            .as_str()
+            .unwrap_or_default();
+        let mut owned = antigravity_hooks(previous);
+        if let Some(enabled) = existing.get("enabled") {
+            owned["enabled"] = enabled.clone();
+            desired["enabled"] = enabled.clone();
+        }
+        if !crate::setup::is_bykit_hook_command(previous, "antigravity") || existing != &owned {
+            if install {
+                return Err(input(
+                    "Antigravity hooks.json contains a custom bykit definition",
+                ));
+            }
+            return Ok(false);
+        }
+        if install && existing == &desired {
+            return Ok(false);
+        }
+    } else if !install {
+        return Ok(false);
+    }
+    if install {
+        groups.insert("bykit".into(), desired);
+    } else {
+        groups.shift_remove("bykit");
+    }
+    *text = format!("{}\n", serde_json::to_string_pretty(&settings)?);
+    Ok(true)
+}
+
 fn group(spec: &Spec) -> Option<Value> {
     match spec.kind {
         Kind::Json { matcher, .. } => Some(json!({
@@ -274,6 +333,11 @@ pub fn print(agent: Agent) -> Result<String> {
         return Err(input("hook print requires one agent, not all"));
     }
     let spec = spec(agent);
+    if agent == Agent::Antigravity {
+        return Ok(serde_json::to_string_pretty(&json!({
+            "bykit": antigravity_hooks("bykit hook antigravity")
+        }))?);
+    }
     match spec.kind {
         Kind::Json { event, .. } => Ok(serde_json::to_string_pretty(
             &json!({"hooks": {event: [group(&spec).expect("JSON hook")]}}),
@@ -319,6 +383,10 @@ pub fn configure(
     let mut removals = Vec::new();
     let mut lines = Vec::new();
     for (spec, path) in specs.iter().zip(&paths) {
+        if spec.name == "antigravity" && root.join(".antigravity/hooks.json").is_file() {
+            invocation.check_paths([root.join(".antigravity/hooks.json").as_path()])?;
+            remove_legacy_antigravity(&root, &mut writes)?;
+        }
         let line = match plan(&root, spec, path, install)? {
             Change::Same => {
                 if install {
@@ -392,6 +460,25 @@ pub(crate) fn path_for(root: &Path, agent: Agent) -> PathBuf {
     root.join(spec(agent).path)
 }
 
+fn remove_legacy_antigravity(root: &Path, writes: &mut BTreeMap<PathBuf, Document>) -> Result<()> {
+    let legacy = Spec {
+        path: ".antigravity/hooks.json",
+        kind: Kind::Json {
+            event: "PreToolUse",
+            matcher: "Bash",
+        },
+        ..spec(Agent::Antigravity)
+    };
+    let path = root.join(legacy.path);
+    if !path.is_file() {
+        return Ok(());
+    }
+    if let Change::Write(doc) = plan(root, &legacy, &path, false)? {
+        writes.insert(path, doc);
+    }
+    Ok(())
+}
+
 /// Plan one agent's hook change into an in-memory map of pending documents, reusing any
 /// already-planned `Document` at the same path (e.g. `.gemini/settings.json` shared with MCP).
 pub(crate) fn plan_into(
@@ -403,6 +490,9 @@ pub(crate) fn plan_into(
 ) -> Result<bool> {
     let spec = spec(agent);
     let path = root.join(spec.path);
+    if agent == Agent::Antigravity {
+        remove_legacy_antigravity(root, writes)?;
+    }
     if !install && !writes.contains_key(&path) && !path.exists() {
         return Ok(false);
     }
@@ -443,6 +533,9 @@ fn apply_json_hook(
     text: &mut String,
     install: bool,
 ) -> Result<bool> {
+    if spec.path == ".agents/hooks.json" {
+        return plan_antigravity_hooks(text, "bykit hook antigravity", install);
+    }
     let mut settings: Value = if text.trim().is_empty() {
         json!({})
     } else {
@@ -594,6 +687,29 @@ fn hook_health(root: &Path, spec: &Spec) -> Result<(bool, &'static str)> {
     let (matches, stale) = match spec.kind {
         Kind::Json { event, matcher } => {
             let settings: Value = serde_json::from_str(&text).map_err(|e| input(e.to_string()))?;
+            if spec.name == "antigravity" {
+                let Some(definition) = settings.get("bykit") else {
+                    return Ok((false, "missing"));
+                };
+                let mut expected = antigravity_hooks("bykit hook antigravity");
+                if let Some(enabled) = definition.get("enabled") {
+                    expected["enabled"] = enabled.clone();
+                }
+                if definition != &expected {
+                    return Ok((false, "outdated"));
+                }
+                if definition["enabled"] == false || hook_disabled() {
+                    return Ok((true, "disabled"));
+                }
+                return Ok((
+                    true,
+                    if bykit_on_path() {
+                        "configured"
+                    } else {
+                        "binary_missing"
+                    },
+                ));
+            }
             if !settings.is_object() || settings.get("hooks").is_some_and(|v| !v.is_object()) {
                 return Err(input("expected hook settings object"));
             }
@@ -739,7 +855,10 @@ pub fn handle(agent: Agent, self_exe: bool) -> Result<()> {
         .ok()
         .filter(|read| (*read as u64) <= MAX_INPUT)
         .and_then(|_| serde_json::from_slice(&bytes).ok())
-        .and_then(|event| {
+        .and_then(|event: Value| {
+            if agent == Agent::Antigravity && event.get("hookEventName").is_some() {
+                return antigravity_reply(&event, self_exe, started);
+            }
             let (response, outcome) = if let Some(reply) = rewrite_reply(agent, &event, self_exe) {
                 (Some(reply), "rewrite")
             } else if let Some(reply) = strict_reply(agent, &event) {
@@ -791,8 +910,12 @@ fn passthrough(agent: Agent, event: &Value) -> Option<&'static str> {
     // root. This is telemetry only. Never use it to authorize a rewrite.
     let powershell = event["tool_name"] == "PowerShell"
         || (cfg!(windows) && matches!(agent, Agent::Codex | Agent::Antigravity));
+    Some(classify_command(command, powershell))
+}
+
+fn classify_command(command: &str, powershell: bool) -> &'static str {
     let command = parse_cd_prefix(command, powershell).map_or(command, |(_, _, rest)| rest);
-    Some(match head_word(command) {
+    match head_word(command) {
         "cat" | "head" | "tail" | "sed" | "Get-Content" => "pass_read",
         "grep" | "rg" => "pass_search",
         "git" if command.split_whitespace().nth(1) == Some("diff") => "pass_diff",
@@ -804,7 +927,53 @@ fn passthrough(agent: Agent, event: &Value) -> Option<&'static str> {
         "pytest" | "vitest" | "jest" => "pass_test",
         "bykit" => "already_bykit",
         _ => "pass_other",
-    })
+    }
+}
+
+/// Antigravity merges `overwrite` into the existing arguments. Never approve a
+/// call, change the tool name, or replace a native read required before editing.
+fn antigravity_reply(event: &Value, self_exe: bool, started: std::time::Instant) -> Option<Value> {
+    let cwd = checked_cwd(event)?;
+    if event["hookEventName"] == "SessionStart" {
+        let hint = "For one lookup use the matching already-available Bykit tool (bykit_read, bykit_find, bykit_symbol, bykit_json, bykit_sql, bykit_log or bykit_diff); if only bykit_batch is loaded or exposed (--batch-only), use a 1-item batch without extra tool search. If both are deferred, discover the matching tool and bykit_batch together in one search. Group 2+ independent lookups in one bykit_batch (including known paths); wait for prerequisites before dependent calls. Pass lines, symbol, at, outline:true, or full:true when whole to avoid auto-outline retries. Keep native reads required for edits. Use bykit run -- <command> for tests and builds.";
+        return Some(json!({"injectSteps":[{"systemMessage":{"systemMessage":hint}}]}));
+    }
+    if event["hookEventName"] != "PreToolUse" || event["toolCall"]["name"] != "run_command" {
+        return None;
+    }
+    let args = &event["toolCall"]["args"];
+    if restricted_scope(args)
+        || args.as_object()?.keys().any(|key| {
+            !matches!(
+                key.as_str(),
+                "CommandLine"
+                    | "WaitMsBeforeAsync"
+                    | "IsDaemon"
+                    | "BypassSandbox"
+                    | "NotificationTimeoutSeconds"
+                    | "toolSummary"
+            )
+        })
+        || ["IsDaemon", "BypassSandbox"]
+            .iter()
+            .any(|key| args.get(key).is_some_and(|v| v != false))
+    {
+        return None;
+    }
+    let raw = args["CommandLine"].as_str()?;
+    let (response, outcome) =
+        if let Some(command) = rewrite(raw, cwd, cfg!(windows), None, self_exe) {
+            (
+                Some(json!({"overwrite":{"CommandLine":command}})),
+                "rewrite",
+            )
+        } else if let Some(reason) = strict_enabled().then(|| strict_redirect(raw)).flatten() {
+            (Some(json!({"decision":"deny","reason":reason})), "redirect")
+        } else {
+            (None, classify_command(raw, cfg!(windows)))
+        };
+    crate::stats::hook("antigravity", outcome, started.elapsed(), cwd);
+    response
 }
 
 /// Hosts that adopted Claude Code's protocol also name the shell tool `bash` or `shell`.
@@ -936,16 +1105,15 @@ fn claude_grep_redirect(input: &Value) -> Option<String> {
         return None;
     }
     regex::Regex::new(pattern).ok()?;
-    let mut request = json!({"cmd": "find", "pattern": pattern, "files": true});
+    let mut request = json!({"pattern": pattern, "files": true});
     if let Some(path) = input.get("path") {
         let path = path
             .as_str()
             .filter(|path| !path.is_empty() && !path.starts_with('-'))?;
         request["paths"] = json!([path]);
     }
-    let arguments = json!({"requests": [request]});
     Some(format!(
-        "bykit: Use bykit_batch with this request: {arguments}. If deferred, search for bykit_batch. (Set BYKIT_HOOK_STRICT=0 to bypass.)"
+        "bykit: Use bykit_find with {request}. If only bykit_batch is loaded, call it with cmd=\"find\" and these args in requests (no extra search). If neither is loaded, search for bykit_find and bykit_batch together in one ToolSearch. (Set BYKIT_HOOK_STRICT=0 to bypass.)"
     ))
 }
 const STRICT_SQL: &str = "bykit: Avoid ad-hoc sqlite3/python scripts for SQLite/CSV/JSONL queries. Use bykit_sql (for CSV/JSONL: SELECT ... FROM data) or `bykit sql` instead. (Set BYKIT_HOOK_STRICT=0 to bypass.)";

@@ -34,6 +34,7 @@ pub(crate) enum Request {
         body: bool,
     },
     Json {
+        #[serde(alias = "file")]
         path: PathBuf,
         query: Option<String>,
         #[serde(default)]
@@ -45,8 +46,12 @@ pub(crate) enum Request {
         paths: Vec<PathBuf>,
         #[serde(default)]
         glob: Vec<String>,
-        #[serde(default)]
+        #[serde(default, alias = "literal")]
         fixed: bool,
+        #[serde(default)]
+        ignore_case: bool,
+        #[serde(default)]
+        context: usize,
         #[serde(default)]
         files: bool,
         #[serde(default)]
@@ -81,21 +86,285 @@ pub(crate) enum Request {
     },
 }
 
+pub(crate) enum Step {
+    Valid(Request),
+    Invalid {
+        cmd: &'static str,
+        target: String,
+        error: String,
+    },
+}
+
+fn allowed_fields(cmd: &str) -> Option<(&'static str, &'static [&'static str])> {
+    match cmd {
+        "read" => Some((
+            "read",
+            &[
+                "path",
+                "lines",
+                "symbol",
+                "at",
+                "line_numbers",
+                "full",
+                "outline",
+            ],
+        )),
+        "symbol" => Some(("symbol", &["name", "paths", "body"])),
+        "json" => Some(("json", &["path", "file", "query", "keys"])),
+        "find" => Some((
+            "find",
+            &[
+                "pattern",
+                "paths",
+                "glob",
+                "fixed",
+                "literal",
+                "ignore_case",
+                "context",
+                "files",
+                "count",
+                "page",
+                "full",
+            ],
+        )),
+        "sql" => Some(("sql", &["database", "path", "query", "schema"])),
+        "log" => Some(("log", &["path", "paths", "match", "query"])),
+        "diff" => Some(("diff", &["cwd", "paths", "file", "staged", "base"])),
+        _ => None,
+    }
+}
+
+fn validate_item_envelope(item: &serde_json::Value) -> std::result::Result<&'static str, String> {
+    let Some(obj) = item.as_object() else {
+        return Err(match Request::deserialize(item) {
+            Err(error) => error.to_string(),
+            Ok(_) => "expected a request object".to_owned(),
+        });
+    };
+    let Some(cmd_val) = obj.get("cmd") else {
+        return Err("missing field `cmd`".to_owned());
+    };
+    let Some(cmd_str) = cmd_val.as_str() else {
+        let probe = serde_json::json!({ "cmd": cmd_val });
+        return Err(match Request::deserialize(probe) {
+            Err(error) => error.to_string(),
+            Ok(_) => "invalid type for `cmd`, expected a string".to_owned(),
+        });
+    };
+    let Some((canonical_cmd, allowed)) = allowed_fields(cmd_str) else {
+        let probe = serde_json::json!({ "cmd": cmd_str });
+        return Err(match Request::deserialize(probe) {
+            Err(error) => error.to_string(),
+            Ok(_) => format!("unknown variant `{cmd_str}`"),
+        });
+    };
+    for key in obj.keys() {
+        // The flat MCP schema accepts the union of all command fields. A
+        // misplaced field is an item error, an unknown field invalidates the plan.
+        if key != "cmd"
+            && !allowed.contains(&key.as_str())
+            && !["read", "symbol", "json", "find", "sql", "log", "diff"]
+                .iter()
+                .filter_map(|name| allowed_fields(name))
+                .any(|(_, fields)| fields.contains(&key.as_str()))
+        {
+            let probe = serde_json::json!({ "cmd": canonical_cmd, key: 0 });
+            return Err(match Request::deserialize(probe) {
+                Err(error) => error.to_string(),
+                Ok(_) => format!("unknown field `{key}`"),
+            });
+        }
+    }
+    Ok(canonical_cmd)
+}
+
+fn canonicalize_alias(
+    map: &mut serde_json::Map<String, serde_json::Value>,
+    canonical: &str,
+    alias: &str,
+    expected_type: &str,
+    valid_type: impl Fn(&serde_json::Value) -> bool,
+) -> std::result::Result<(), String> {
+    if !map.contains_key(canonical) || !map.contains_key(alias) {
+        return Ok(());
+    }
+    if !valid_type(&map[canonical]) {
+        return Err(format!(
+            "Invalid argument: {canonical} (expected {expected_type})"
+        ));
+    }
+    if !valid_type(&map[alias]) {
+        return Err(format!(
+            "Invalid argument: {alias} (expected {expected_type})"
+        ));
+    }
+    if map[canonical] != map[alias] {
+        return Err(format!(
+            "Invalid argument: conflicting {canonical} and {alias} values"
+        ));
+    }
+    map.remove(alias);
+    Ok(())
+}
+
+fn canonicalize_item_aliases(
+    cmd: &str,
+    map: &mut serde_json::Map<String, serde_json::Value>,
+) -> std::result::Result<(), String> {
+    match cmd {
+        "json" => canonicalize_alias(
+            map,
+            "file",
+            "path",
+            "a string",
+            serde_json::Value::is_string,
+        ),
+        "find" => canonicalize_alias(
+            map,
+            "literal",
+            "fixed",
+            "a boolean",
+            serde_json::Value::is_boolean,
+        ),
+        "sql" => canonicalize_alias(
+            map,
+            "database",
+            "path",
+            "a string",
+            serde_json::Value::is_string,
+        ),
+        _ => Ok(()),
+    }
+}
+
+fn best_effort_target(cmd: &str, obj: &serde_json::Map<String, serde_json::Value>) -> String {
+    let str_field = |k: &str| obj.get(k).and_then(serde_json::Value::as_str);
+    let str_list = |k: &str| {
+        obj.get(k)
+            .and_then(serde_json::Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(serde_json::Value::as_str)
+    };
+    let path_display = |s: &str| crate::files::display(Path::new(s));
+    match cmd {
+        "read" => str_field("path").map(path_display).unwrap_or_default(),
+        "symbol" => str_field("name").unwrap_or_default().to_owned(),
+        "json" => str_field("file")
+            .or_else(|| str_field("path"))
+            .map(path_display)
+            .unwrap_or_default(),
+        "find" => str_field("pattern").unwrap_or_default().to_owned(),
+        "sql" => str_field("database")
+            .or_else(|| str_field("path"))
+            .map(path_display)
+            .unwrap_or_default(),
+        "log" => str_field("path")
+            .into_iter()
+            .chain(str_list("paths"))
+            .map(path_display)
+            .collect::<Vec<_>>()
+            .join(" "),
+        "diff" => {
+            let target = str_field("cwd")
+                .into_iter()
+                .chain(str_field("file"))
+                .chain(str_list("paths"))
+                .map(path_display)
+                .collect::<Vec<_>>()
+                .join(" ");
+            if target.is_empty() {
+                ".".into()
+            } else {
+                target
+            }
+        }
+        _ => String::new(),
+    }
+}
+
+fn parse_mcp_item(item: &serde_json::Value) -> std::result::Result<Step, String> {
+    // Normal plans need neither a cloned map nor a second field validation.
+    if let Ok(request) = Request::deserialize(item) {
+        return Ok(Step::Valid(request));
+    }
+    let cmd = validate_item_envelope(item)?;
+    let obj = item.as_object().expect("validated object");
+    let mut map = obj.clone();
+    if let Err(error) = canonicalize_item_aliases(cmd, &mut map) {
+        return Ok(Step::Invalid {
+            cmd,
+            target: best_effort_target(cmd, obj),
+            error,
+        });
+    }
+    match Request::deserialize(serde_json::Value::Object(map)) {
+        Ok(request) => Ok(Step::Valid(request)),
+        Err(error) => Ok(Step::Invalid {
+            cmd,
+            target: best_effort_target(cmd, obj),
+            error: error.to_string(),
+        }),
+    }
+}
+
+// CLI input is raw JSON. Preserve rejection of repeated keys before resolving
+// distinct aliases, since decoding directly into Value would silently overwrite them.
+struct PlanItem(Request);
+
+impl<'de> Deserialize<'de> for PlanItem {
+    fn deserialize<D: serde::Deserializer<'de>>(
+        deserializer: D,
+    ) -> std::result::Result<Self, D::Error> {
+        struct Fields;
+        impl<'de> serde::de::Visitor<'de> for Fields {
+            type Value = PlanItem;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("a batch request object")
+            }
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                mut fields: A,
+            ) -> std::result::Result<PlanItem, A::Error> {
+                use serde::de::Error;
+                let mut map = serde_json::Map::new();
+                while let Some(key) = fields.next_key::<String>()? {
+                    if map.contains_key(&key) {
+                        return Err(A::Error::custom(format!("duplicate field `{key}`")));
+                    }
+                    map.insert(key, fields.next_value()?);
+                }
+                let mut item = serde_json::Value::Object(map);
+                let cmd = validate_item_envelope(&item).map_err(A::Error::custom)?;
+                canonicalize_item_aliases(cmd, item.as_object_mut().unwrap())
+                    .map_err(A::Error::custom)?;
+                Request::deserialize(item)
+                    .map(PlanItem)
+                    .map_err(A::Error::custom)
+            }
+        }
+        deserializer.deserialize_map(Fields)
+    }
+}
+
 fn parse(plan: &str) -> std::result::Result<Vec<Request>, String> {
     let plan = plan.strip_prefix('\u{feff}').unwrap_or(plan);
     if plan.trim_start().starts_with('[') {
-        return serde_json::from_str(plan).map_err(|error| error.to_string());
+        let items: Vec<PlanItem> = serde_json::from_str(plan).map_err(|error| error.to_string())?;
+        return Ok(items.into_iter().map(|item| item.0).collect());
     }
     plan.lines()
         .enumerate()
         .filter(|(_, line)| !line.trim().is_empty())
         .map(|(index, line)| {
-            serde_json::from_str(line).map_err(|error| format!("line {}: {error}", index + 1))
+            serde_json::from_str::<PlanItem>(line)
+                .map(|item| item.0)
+                .map_err(|error| format!("line {}: {error}", index + 1))
         })
         .collect()
 }
 
-/// The requests of an already parsed JSON array, as the `bykit_batch` MCP tool receives them.
+#[cfg(test)]
 pub(crate) fn parse_value(value: &serde_json::Value) -> std::result::Result<Vec<Request>, String> {
     let items = value
         .as_array()
@@ -104,7 +373,25 @@ pub(crate) fn parse_value(value: &serde_json::Value) -> std::result::Result<Vec<
         .iter()
         .enumerate()
         .map(|(index, item)| {
-            Request::deserialize(item).map_err(|error| format!("request {}: {error}", index + 1))
+            PlanItem::deserialize(item)
+                .map(|item| item.0)
+                .map_err(|error| format!("request {}: {error}", index + 1))
+        })
+        .collect()
+}
+
+/// Parses an MCP `bykit_batch` request array. Envelope errors, unknown commands, and unknown
+/// fields fail the whole plan before anything runs; conflicting aliases and other invalid
+/// arguments of known commands are isolated per item so valid siblings still run.
+pub(crate) fn parse_mcp_value(value: &serde_json::Value) -> std::result::Result<Vec<Step>, String> {
+    let items = value
+        .as_array()
+        .ok_or_else(|| "expected an array of requests".to_owned())?;
+    items
+        .iter()
+        .enumerate()
+        .map(|(index, item)| {
+            parse_mcp_item(item).map_err(|error| format!("request {}: {error}", index + 1))
         })
         .collect()
 }
@@ -249,6 +536,8 @@ impl Request {
                 paths,
                 glob,
                 fixed,
+                ignore_case,
+                context,
                 files,
                 count,
                 page,
@@ -257,19 +546,22 @@ impl Request {
                 if *files && *count {
                     return Err(crate::input("find files and count are mutually exclusive"));
                 }
+                if *context > 20 {
+                    return Err(crate::input("find context must be between 0 and 20"));
+                }
                 let result = search::mcp_search(
                     &search::Query {
                         pattern,
                         paths,
                         globs: glob,
                         types: &[],
-                        ignore_case: false,
+                        ignore_case: *ignore_case,
                         literal: *fixed,
                         files: *files,
                         count: *count,
                         chars: search::LINE_CHARS,
-                        before: 0,
-                        after: 0,
+                        before: *context,
+                        after: *context,
                         strict: false,
                         deadline: (!all).then(scan_deadline),
                         max: None,
@@ -407,7 +699,11 @@ impl Item {
 
     fn print(&self, out: &mut impl Write) -> io::Result<()> {
         let target = self.target.replace(['\r', '\n'], " ");
-        writeln!(out, "=== [{}] {} {} ===", self.index, self.cmd, target)?;
+        if target.is_empty() {
+            writeln!(out, "=== [{}] {} ===", self.index, self.cmd)?;
+        } else {
+            writeln!(out, "=== [{}] {} {} ===", self.index, self.cmd, target)?;
+        }
         if self.unnumbered_source {
             writeln!(out, "{}", self.text)?;
         } else if !self.text.is_empty() {
@@ -473,22 +769,78 @@ fn run_plan_with_find_paging(
     items.into_iter().map(|(_, item)| item).collect()
 }
 
+fn run_steps_with_find_paging(
+    steps: &[Step],
+    all: bool,
+    workers: usize,
+    compact_find: bool,
+    relative_block: Option<&str>,
+) -> Vec<Item> {
+    let run = |(index, step): (usize, &Step)| {
+        let item = match step {
+            Step::Valid(request) => {
+                Item::run(index + 1, request, all, compact_find, relative_block)
+            }
+            Step::Invalid { cmd, target, error } => Item {
+                status: Status::Error,
+                index: index + 1,
+                cmd,
+                target: target.clone(),
+                text: String::new(),
+                unnumbered_source: false,
+                saved: 0,
+                summary: None,
+                error: Some(error.clone()),
+            },
+        };
+        (index, item)
+    };
+    if workers <= 1 {
+        return steps
+            .iter()
+            .enumerate()
+            .map(run)
+            .map(|(_, item)| item)
+            .collect();
+    }
+    let (exclusive, shared): (Vec<_>, Vec<_>) = steps
+        .iter()
+        .enumerate()
+        .partition(|(_, step)| matches!(step, Step::Valid(request) if request.exclusive()));
+    let (heavy, light): (Vec<_>, Vec<_>) = shared
+        .into_iter()
+        .partition(|(_, step)| matches!(step, Step::Valid(request) if request.heavy()));
+    let mut items = std::thread::scope(|scope| {
+        let heavy = (!heavy.is_empty()).then(|| {
+            scope.spawn(|| files::in_parallel_up_to(workers.min(HEAVY_WORKERS), heavy, run))
+        });
+        let mut items = files::in_parallel_up_to(workers, light, run);
+        if let Some(heavy) = heavy {
+            items.extend(heavy.join().unwrap());
+        }
+        items
+    });
+    items.extend(exclusive.into_iter().map(run));
+    items.sort_unstable_by_key(|(index, _)| *index);
+    items.into_iter().map(|(_, item)| item).collect()
+}
+
 fn print_all(items: &[Item], out: &mut impl Write) -> io::Result<()> {
     items.iter().try_for_each(|item| item.print(out))
 }
 
 /// Applies a top-level MCP `page` when a budgetless `bykit_batch` wraps a single paged file list.
-pub(crate) fn apply_top_level_page(requests: &mut [Request], page: usize) -> Result<bool> {
+pub(crate) fn apply_top_level_page(steps: &mut [Step], page: usize) -> Result<bool> {
     if page <= 1 {
         return Ok(false);
     }
-    if requests.len() == 1 {
-        if let Request::Find {
+    if steps.len() == 1 {
+        if let Step::Valid(Request::Find {
             files: true,
             page: item_page,
             full,
             ..
-        } = &mut requests[0]
+        }) = &mut steps[0]
         {
             if *full {
                 return Err(crate::input("full conflicts with page"));
@@ -500,10 +852,10 @@ pub(crate) fn apply_top_level_page(requests: &mut [Request], page: usize) -> Res
             return Ok(true);
         }
     }
-    if requests.len() > 1
-        && requests
+    if steps.len() > 1
+        && steps
             .iter()
-            .any(|req| matches!(req, Request::Find { files: true, .. }))
+            .any(|step| matches!(step, Step::Valid(Request::Find { files: true, .. })))
     {
         return Err(crate::input(
             "Only page 1 is available without a budget (for a paged find item, set page on that request)",
@@ -514,7 +866,7 @@ pub(crate) fn apply_top_level_page(requests: &mut [Request], page: usize) -> Res
 
 /// Preserve item outcomes before rendering. Source lines can themselves say "error:".
 pub(crate) fn execute_to_body(
-    requests: &[Request],
+    steps: &[Step],
     metrics: &mut crate::stats::BatchMetrics,
     compact: bool,
     ends: &mut Vec<usize>,
@@ -523,9 +875,14 @@ pub(crate) fn execute_to_body(
     relative_block: Option<&str>,
 ) -> Body {
     let mut items =
-        run_plan_with_find_paging(requests, false, files::READERS, compact, relative_block);
-    // Several medium files can overflow a client's tool-result window even
-    // when none is individually large. Never clip or change an explicit view.
+        run_steps_with_find_paging(steps, false, files::READERS, compact, relative_block);
+    // A pair of lookups that fits in one ordinary source read should not need
+    // a second round trip for the bodies. Keep larger fan-outs compact.
+    let bulk_limit = if items.len() == 2 {
+        read::RANGE_BUDGET
+    } else {
+        12_000
+    };
     let bulk = compact
         && items.len() > 1
         && items
@@ -533,14 +890,14 @@ pub(crate) fn execute_to_body(
             .filter(|item| matches!(item.status, Status::Ok))
             .map(|item| item.text.chars().count())
             .sum::<usize>()
-            > 12_000;
+            > bulk_limit;
     let threshold = if bulk {
         read::RANGE_BUDGET / 4
     } else {
         read::RANGE_BUDGET
     };
     let mut labels = Vec::new();
-    for (item, request) in items.iter_mut().zip(requests) {
+    for (item, step) in items.iter_mut().zip(steps) {
         *saved += item.saved;
         if let Some(hint) = diagnostic_hint {
             if let Some(err) = &mut item.error {
@@ -549,21 +906,23 @@ pub(crate) fn execute_to_body(
                 }
             }
         }
-        if matches!(
-            request,
-            Request::Symbol { .. }
-                | Request::Read {
-                    symbol: Some(_),
-                    ..
+        if let Step::Valid(request) = step {
+            if matches!(
+                request,
+                Request::Symbol { .. }
+                    | Request::Read {
+                        symbol: Some(_),
+                        ..
+                    }
+            ) {
+                metrics.symbol_items += 1;
+            }
+            if compact && matches!(item.status, Status::Ok) {
+                if let Some(path) = request.unscoped_read() {
+                    let before = item.text.len();
+                    read::focus_source(path, &mut item.text, threshold);
+                    metrics.auto_outlines += usize::from(item.text.len() < before);
                 }
-        ) {
-            metrics.symbol_items += 1;
-        }
-        if compact && matches!(item.status, Status::Ok) {
-            if let Some(path) = request.unscoped_read() {
-                let before = item.text.len();
-                read::focus_source(path, &mut item.text, threshold);
-                metrics.auto_outlines += usize::from(item.text.len() < before);
             }
         }
         let label = match item.status {
@@ -827,5 +1186,134 @@ mod tests {
         .err()
         .unwrap();
         assert!(error.message.contains("mutually exclusive"));
+    }
+
+    #[test]
+    fn allowed_fields_match_request_variants() {
+        let probe_cmds = Request::deserialize(serde_json::json!({"cmd": "__probe__"}))
+            .err()
+            .unwrap()
+            .to_string();
+        let cmds: Vec<String> = probe_cmds
+            .split("expected one of ")
+            .nth(1)
+            .unwrap()
+            .split('`')
+            .skip(1)
+            .step_by(2)
+            .map(str::to_owned)
+            .collect();
+        for cmd in cmds {
+            let (canon, allowed) = allowed_fields(&cmd).unwrap();
+            assert_eq!(canon, cmd);
+            let probe_fields =
+                Request::deserialize(serde_json::json!({"cmd": cmd, "__probe__": 0}))
+                    .err()
+                    .unwrap()
+                    .to_string();
+            let serde_fields: std::collections::BTreeSet<String> = probe_fields
+                .split("expected one of ")
+                .nth(1)
+                .unwrap()
+                .split('`')
+                .skip(1)
+                .step_by(2)
+                .map(str::to_owned)
+                .collect();
+            let listed: std::collections::BTreeSet<String> =
+                allowed.iter().map(|s| (*s).to_owned()).collect();
+            assert_eq!(listed, serde_fields, "cmd={cmd}");
+        }
+    }
+
+    #[test]
+    fn canonicalizes_matching_aliases_and_rejects_conflicts() {
+        for plan in [
+            r#"[{"cmd":"edit","cmd":"read","path":"a"}]"#,
+            r#"{"cmd":"read","path":"a","path":"b"}"#,
+        ] {
+            let error = parse(plan).err().unwrap();
+            assert!(error.contains("duplicate field"), "{error}");
+        }
+        let ok = parse_value(&serde_json::json!([
+            {"cmd": "json", "file": "a.json", "path": "a.json"},
+            {"cmd": "find", "pattern": "x", "literal": true, "fixed": true},
+            {"cmd": "sql", "database": "a.db", "path": "a.db"}
+        ]))
+        .unwrap();
+        assert!(matches!(
+            &ok[..],
+            [
+                Request::Json { path, .. },
+                Request::Find { fixed: true, .. },
+                Request::Sql { database, .. }
+            ] if path == Path::new("a.json") && database == Path::new("a.db")
+        ));
+
+        for (bad, needle) in [
+            (
+                serde_json::json!([{"cmd": "json", "file": "a.json", "path": "b.json"}]),
+                "conflicting file and path",
+            ),
+            (
+                serde_json::json!([{"cmd": "find", "pattern": "x", "literal": true, "fixed": false}]),
+                "conflicting literal and fixed",
+            ),
+            (
+                serde_json::json!([{"cmd": "sql", "database": "a.db", "path": "b.db"}]),
+                "conflicting database and path",
+            ),
+        ] {
+            let err = parse_value(&bad).err().unwrap();
+            assert!(err.contains(needle), "{err}");
+        }
+    }
+
+    #[test]
+    fn mcp_parse_isolates_bad_args_and_alias_conflicts_while_rejecting_unknowns() {
+        let steps = parse_mcp_value(&serde_json::json!([
+            {"cmd": "read", "path": "ok.rs"},
+            {"cmd": "json", "file": "a.json", "path": "b.json"},
+            {"cmd": "find", "pattern": "x", "literal": true, "fixed": false},
+            {"cmd": "find", "pattern": "y", "context": -1},
+            {"cmd": "read", "path": "ok.rs", "at": "bad"},
+            {"cmd": "sql", "query": "SELECT 1"},
+            {"cmd": "json", "file": "a.json", "path": "a.json"}
+        ]))
+        .unwrap();
+        assert_eq!(steps.len(), 7);
+        assert!(matches!(steps[0], Step::Valid(Request::Read { .. })));
+        assert!(matches!(steps[1], Step::Invalid { cmd: "json", .. }));
+        assert!(matches!(steps[2], Step::Invalid { cmd: "find", .. }));
+        assert!(matches!(steps[3], Step::Invalid { cmd: "find", .. }));
+        assert!(matches!(steps[4], Step::Invalid { cmd: "read", .. }));
+        assert!(matches!(steps[5], Step::Invalid { cmd: "sql", .. }));
+        assert!(matches!(steps[6], Step::Valid(Request::Json { .. })));
+
+        // Unknown fields, unknown commands, and invalid envelopes still fail the whole plan.
+        for (bad, needle) in [
+            (
+                serde_json::json!([
+                    {"cmd": "read", "path": "ok.rs"},
+                    {"cmd": "json", "file": "a.json", "path": "b.json", "extra": 1}
+                ]),
+                "request 2: unknown field `extra`",
+            ),
+            (
+                serde_json::json!([
+                    {"cmd": "read", "path": "ok.rs"},
+                    {"cmd": "edit", "path": "ok.rs"}
+                ]),
+                "request 2: unknown variant `edit`",
+            ),
+            (
+                serde_json::json!([{"path": "ok.rs"}]),
+                "request 1: missing field `cmd`",
+            ),
+            (serde_json::json!([123]), "request 1:"),
+        ] {
+            let err = parse_mcp_value(&bad).err().unwrap();
+            assert!(err.contains(needle), "{err}");
+        }
     }
 }

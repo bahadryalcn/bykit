@@ -12,7 +12,7 @@ const ms = (rows, task) => rows.find(row => row.name === task).ms + ' ms';
 const install = {
   id: 'install', title: 'How do I install Bykit for a coding agent?',
   intro: 'Bykit runs locally on Windows, macOS and Linux. The CLI is free under the MIT license. With Node.js 18 or newer, install from npm and check which commands your agent can use.',
-  code: 'npm install -g bykit\nbykit --version\nbykit capabilities --json',
+  code: 'npm install -g bykit --allow-scripts=bykit\nbykit --version\nbykit capabilities --json',
   note: 'To try it without a global install, run npx -y bykit map --depth 2 in your project. In Bycoda, check the bundled binary first. Run bykit setup --dry-run to preview integration changes.',
   links: [['npm package', 'https://www.npmjs.com/package/bykit'], ['Native installers and Homebrew', '/#install'], ['Release files and checksums', release + '/releases/tag/v' + version]],
 };

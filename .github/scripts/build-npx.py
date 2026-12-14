@@ -1,4 +1,4 @@
-"""Package a checksum-verified Bykit MCPB for npx without npm install hooks."""
+"""Package a verified MCPB as a script-free MCP launcher or the global CLI."""
 import argparse
 import gzip
 import hashlib
@@ -47,6 +47,7 @@ def build(source, npm=False):
             "os": ["linux", "darwin", "win32"],
             "cpu": ["x64", "arm64"],
             "engines": {"node": ">=18"},
+            "scripts": {"postinstall": "node start.cjs --npm-postinstall"},
         })
     with zipfile.ZipFile(io.BytesIO(raw)) as bundle:
         if json.loads(bundle.read("manifest.json"))["version"] != version:
@@ -65,7 +66,10 @@ def build(source, npm=False):
                 for binary in ("bykit.exe", "darwin-arm64", "darwin-x64",
                                "linux-arm64", "linux-x64"):
                     path = "server/" + binary
-                    add(archive, path, bundle.read(path), 0o755)
+                    # Keep an actual bykit executable name for hook migration and
+                    # MCP clients whose PATH does not include node or npm.
+                    dest = path + "/bykit" if npm and binary != "bykit.exe" else path
+                    add(archive, dest, bundle.read(path), 0o755)
     print(hashlib.sha256(target.read_bytes()).hexdigest(), target)
 
 

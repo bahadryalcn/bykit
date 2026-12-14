@@ -8,6 +8,9 @@ description: Compact CLI for code search, symbol/range reads, exact patches, tes
 Compact, paged CLI for coding agents. Quick card: `bykit CMD -h`. Full flags: `bykit CMD --help`.
 
 ## Start here
+- For one lookup use the matching already-available Bykit tool (`bykit_read`, `bykit_find`, `bykit_symbol`, `bykit_json`, `bykit_sql`, `bykit_log` or `bykit_diff`). If only `bykit_batch` is loaded or exposed (including `--batch-only`), use a 1-item batch without an extra `ToolSearch` for a dedicated tool. If both are deferred, discover the matching tool and `bykit_batch` together in one search.
+- Group 2+ independent lookups (including already-known paths) in one `bykit_batch`. Wait for prerequisite results before dependent calls (if a search determines which files to read, search first and then group the relevant reads). Batch items set `cmd` plus that command's fields (per-item `page` is for `find` only; top-level `page` pages the batch).
+- Pass explicit `lines`, `symbol`, `at` (or `outline:true`), or `full:true` when a file is needed whole, to avoid a retry after auto-outline on large source files. Keep native reads required for edits. If MCP is unavailable, use the CLI or native tools.
 - Use `bykit run -- <command>` for test/build output compression: `npm test`, `pnpm test`, `yarn test`, `vitest run`, `playwright test`, `cargo test`, `pytest`, or your build command. Known formats get compact summaries; unknown output uses generic error selection. Real exit code and full saved log remain available.
 - Use `map`, `find`, `symbol`, `refs`, `json`, `sql` and `diff` for focused structural reads and searches.
 - When the harness has native Edit/Write/checkpoint tools, keep using them. `bykit edit` is optional regardless of file count.

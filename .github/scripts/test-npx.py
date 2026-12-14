@@ -8,6 +8,43 @@ import subprocess
 import tempfile
 
 
+def check_setup(package, root, env):
+    """Exercise the actual npm lifecycle without touching the runner's agents."""
+    client = shutil.which("npm.cmd" if os.name == "nt" else "npm")
+    home = root / "agent home"
+    (home / ".claude").mkdir(parents=True)
+    rules = home / ".claude/CLAUDE.md"
+    rules.write_text("Existing rules\n")
+    settings = home / ".claude/settings.json"
+    settings.write_text('{"unrelated":true}')
+    env = {**env, "HOME": str(home), "USERPROFILE": str(home),
+           "LOCALAPPDATA": str(home / "local"), "APPDATA": str(home / "roaming"),
+           "XDG_STATE_HOME": str(home / "state"), "XDG_CONFIG_HOME": str(home / "config"),
+           "BYKIT_STATS": "off", "BYKIT_NO_SETUP": "0"}
+    for variant in ("local", "disabled", "ignored", "global"):
+        prefix = root / ("test " + variant)
+        prefix.mkdir()
+        args = [client, "install", "--prefix", str(prefix), "--no-audit", "--no-fund",
+                "--foreground-scripts", "--ignore-scripts" if variant == "ignored" else "--ignore-scripts=false"]
+        if variant != "local":
+            # npm matches a release archive by its URL, a registry package by name.
+            args.extend(["--global", "--allow-scripts=" + package])
+        subprocess.run([*args, package], cwd=prefix, check=True, timeout=120,
+                       env={**env, "BYKIT_NO_SETUP": "1" if variant == "disabled" else "0"})
+        if variant != "global":
+            assert rules.read_text() == "Existing rules\n" and not (home / ".claude.json").exists()
+            assert json.loads(settings.read_text()) == {"unrelated": True}
+    assert rules.read_text().startswith("Existing rules") and rules.read_text().count("bykit:start") == 1
+    server = json.loads((home / ".claude.json").read_text())["mcpServers"]["bykit"]
+    assert Path(server["command"]).is_file() and server["args"] == ["mcp"]
+    config = json.loads(settings.read_text())
+    assert config["unrelated"] and "hook claude" in config["hooks"]["PreToolUse"][0]["hooks"][0]["command"]
+    subprocess.run([server["command"], "setup", "--global", "--uninstall"], cwd=home,
+                   check=True, env=env, timeout=30)
+    assert "bykit:start" not in rules.read_text()
+    assert json.loads(settings.read_text()) == {"unrelated": True}
+
+
 def smoke(package, npm=False):
     if not package.startswith("https://"):
         package = Path(package).resolve().as_uri()
@@ -30,6 +67,7 @@ def smoke(package, npm=False):
         (root / "fixture.txt").write_text("workspace-marker")
         env = {**os.environ, "npm_config_cache": str(root / "cache")}
         if npm:
+            check_setup(package, root, env)
             prefix = root / "global"
             subprocess.run(
                 [shutil.which("npm.cmd" if os.name == "nt" else "npm"),

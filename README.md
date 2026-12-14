@@ -33,9 +33,17 @@ Replace `npm test` with your usual command. Need the lines before a failure? Sea
 Install [Bykit from npm](https://www.npmjs.com/package/bykit) with Node.js 18 or newer.
 
 ```sh
-npm install -g bykit
+npm install -g bykit --allow-scripts=bykit
 bykit --version
 ```
+
+When npm permits install scripts, a direct global install configures detected agents. Start a new agent session to load the MCP tools, supported hooks and instructions. If scripts were blocked or you added an agent later, run `bykit setup --global`. Local dependencies and `npx` skip setup.
+
+For CLI only, set `BYKIT_NO_SETUP=1` before installation or use `npm install -g --ignore-scripts bykit`. To remove agent settings, run `bykit setup --global --uninstall` before removing Bykit.
+
+Global setup records the installed executable path. If changing Node versions moves
+your global packages, install Bykit under the new version, run `bykit setup --global`
+and reconnect your agents.
 
 For one-off use, see [Try it](#try-it). The package includes the CLI and `bykit mcp` for Windows x64, macOS x64 and ARM64, and Linux x64 and ARM64.
 
@@ -45,7 +53,7 @@ For one-off use, see [Try it](#try-it). The package includes the CLI and `bykit 
 To install the exact GitHub release directly, use:
 
 ```sh
-npm install -g https://github.com/bahadryalcn/bykit/releases/download/v0.4.26/bykit-0.4.26.tgz
+npm install -g https://github.com/bahadryalcn/bykit/releases/download/v0.4.27/bykit-0.4.27.tgz
 ```
 
 macOS and Linux:
@@ -63,8 +71,10 @@ irm https://bykit.bycoda.codes/install.ps1 | iex
 Homebrew (macOS and Linux):
 
 ```sh
-brew install bahadryalcn/bykit/bykit
+brew install bahadryalcn/bykit/bykit && bykit --version
 ```
+
+Homebrew runs setup on the first interactive CLI use, such as the version check above. Set `BYKIT_NO_SETUP=1` in your shell to skip it. MCP, hooks, CI and piped commands skip automatic setup.
 
 The scripts download the release archive for your system, check it against `SHA256SUMS`, replace any `bykit` already on your `PATH` (or install to `~/.local/bin` / `%LOCALAPPDATA%\Programs\bykit`), and run `bykit setup --global` for coding agents already detected on your machine. Set `BYKIT_NO_SETUP=1` to install the binary only, `BYKIT_VERSION` for another version, or `BYKIT_INSTALL_DIR` for another folder. Run the command again to update. Browser commands use installed Chrome, Edge, or Chromium.
 
@@ -97,9 +107,9 @@ Run `bykit setup --dry-run` inside a repo to preview changes. Run `bykit setup` 
 <details>
 <summary>Project and global setup, backups and uninstall</summary>
 
-`bykit setup` configures MCP server registration, Bash hooks, and a short marked instruction block (`<!-- bykit:start --> ... <!-- bykit:end -->`) so agents actually discover and call `bykit_batch`, `bykit_json`, `bykit_sql`, `bykit_diff`, and `bykit run` automatically. Pre-existing files are backed up to Bykit's local state directory before any change, and every created or updated path is printed.
+`bykit setup` registers MCP tools, installs supported hooks and adds a marked instruction block (`<!-- bykit:start --> ... <!-- bykit:end -->`). It backs up existing files to the local Bykit state directory and prints the paths it creates or updates. The agent chooses which tool to call.
 
-**Global setup** (all projects, run automatically by the install scripts unless `BYKIT_NO_SETUP=1`):
+**Global setup** applies across projects. The shell and PowerShell installers run it automatically unless `BYKIT_NO_SETUP=1`. For Cargo and standalone binaries, run it once.
 
 ```sh
 bykit setup --global                  # auto-detect installed agents under ~
@@ -108,8 +118,8 @@ bykit setup --global --uninstall      # cleanly remove MCP, hooks, and the marke
 ```
 
 Global files touched per detected agent (existing user content is preserved):
-- **MCP & hooks:** `~/.claude.json` + `~/.claude/settings.json` (Claude Code), `~/.codex/config.toml` + `~/.codex/hooks.json` (Codex), `~/.gemini/settings.json` (Gemini CLI), `~/.config/opencode/opencode.json` + `~/.config/opencode/plugins/bykit.js` (OpenCode), `~/.grok/config.toml` (Grok, TOML MCP + hooks), `~/.gemini/config/mcp_config.json` + `~/.antigravity/hooks.json` (Antigravity 2.0), `~/.hermes/config.yaml` (Hermes), plus Cursor (`~/.cursor/mcp.json`) and Windsurf (`~/.codeium/windsurf/mcp_config.json`).
-- **Marked 3-line instruction block (`<!-- bykit:start -->`):** `~/.claude/CLAUDE.md` (Claude Code), `~/.codex/AGENTS.md` (Codex), `~/.gemini/GEMINI.md` (Gemini CLI / Antigravity), `~/.config/opencode/AGENTS.md` (OpenCode), `~/.grok/AGENTS.md` (Grok), `~/.pi/agent/AGENTS.md` (Pi), and `~/.omp/agent/AGENTS.md` (Oh My Pi).
+- **MCP & hooks:** `~/.claude.json` + `~/.claude/settings.json` (Claude Code), `~/.codex/config.toml` + `~/.codex/hooks.json` (Codex), `~/.gemini/settings.json` (Gemini CLI), `~/.config/opencode/opencode.json` + `~/.config/opencode/plugins/bykit.js` (OpenCode), `~/.grok/config.toml` (Grok, TOML MCP + hooks), `~/.gemini/config/mcp_config.json` + `~/.gemini/config/hooks.json` (Antigravity 2.0), `~/.hermes/config.yaml` (Hermes), plus Cursor (`~/.cursor/mcp.json`) and Windsurf (`~/.codeium/windsurf/mcp_config.json`).
+- **Marked instruction block (`<!-- bykit:start -->`):** `~/.claude/CLAUDE.md` (Claude Code), `~/.codex/AGENTS.md` (Codex), `~/.gemini/GEMINI.md` (Gemini CLI / Antigravity), `~/.config/opencode/AGENTS.md` (OpenCode), `~/.grok/AGENTS.md` (Grok), `~/.pi/agent/AGENTS.md` (Pi), and `~/.omp/agent/AGENTS.md` (Oh My Pi).
 
 **Project-only setup** (keep your home directory untouched and opt in per repo):
 
@@ -150,7 +160,7 @@ For hosts with Node.js and npx, use this pinned MCP configuration without a sepa
   "mcpServers": {
     "bykit": {
       "command": "npx",
-      "args": ["-y", "https://github.com/bahadryalcn/bykit/releases/download/v0.4.26/bykit-mcp-0.4.26.tgz"]
+      "args": ["-y", "https://github.com/bahadryalcn/bykit/releases/download/v0.4.27/bykit-mcp-0.4.27.tgz"]
     }
   }
 }
@@ -164,21 +174,48 @@ checks the MCPB against the release checksums before copying the binaries.
 To reproduce the archive from the repository root with Python 3.12:
 
 ```sh
-gh release download v0.4.26 -p 'bykit-v0.4.26.mcpb' -p SHA256SUMS -D target/grok-release
-python3 .github/scripts/build-npx.py target/grok-release/bykit-v0.4.26.mcpb
-python3 .github/scripts/test-npx.py target/grok-release/bykit-mcp-0.4.26.tgz
+gh release download v0.4.27 -p 'bykit-v0.4.27.mcpb' -p SHA256SUMS -D target/grok-release
+python3 .github/scripts/build-npx.py target/grok-release/bykit-v0.4.27.mcpb
+python3 .github/scripts/test-npx.py target/grok-release/bykit-mcp-0.4.27.tgz
 ```
 
 By default `bykit mcp` exposes eight read-only tools. Use `bykit mcp --batch-only` to expose only `bykit_batch` with all seven request types. Opt into `bykit mcp --browser` to expose `bykit_page` for isolated headless `http(s)` sessions (see [docs/browser-mcp.md](docs/browser-mcp.md)). Measure startup with `python bench/mcp_startup.py bykit`.
 
 </details>
 
+For one lookup, use the matching tool if it is already available. For example,
+`bykit_read` accepts `{"path":"src/main.rs","at":40}` and `bykit_find` accepts
+`count:true`. If only `bykit_batch` is loaded, send one item and skip the
+extra tool discovery step.
+
+Group independent lookups in one `bykit_batch` to reduce round trips. For
+example, request the two sections you need in a single call.
+
+```json
+{"requests":[{"cmd":"read","path":"src/main.rs","lines":"1:20"},{"cmd":"read","path":"src/mcp.rs","lines":"1:20"}]}
+```
+
+If a search determines which files to read, search first and group the reads
+once you know their paths. For an entire file set `full:true` on that read.
+Check each item for errors, even when the batch succeeds. Retry only the
+affected items. To continue a paged batch, put `page` on the batch itself.
+Only a `find` item can page its file list independently.
+
+Run `python bench/mcp_routing.py target/release/bykit` after a release build
+to compare single calls and batches on the same files. On Windows append `.exe`.
+The benchmark measures local MCP latency and counts tokens in tool calls and
+results. A batch can finish sooner while using more tokens for item headings.
+An outline and a full file answer different questions. Compare token counts
+only for equivalent results. The benchmark excludes model time, provider
+prompts and billing.
+
 MCP has no default general character cap. Use `bykit mcp --budget 4000` to opt into
 paging or set `budget` in your config. Clients can still limit tool output.
 For a large source file, an unscoped read can return a declaration outline.
-Use `full: true` on an individual read to get the source. Multi-item batches
-over 12,000 characters outline medium unscoped code files automatically without
-altering explicit `full: true` or line ranges. List files with
+Two results that fit within 16,000 characters keep the same source bodies
+as individual reads. Above that size, or above 12,000 characters for three
+or more items, medium files can also return outlines. Explicit `full:true`
+and line ranges always keep the requested view. List files with
 `{"cmd":"find","pattern":"*","files":true,"glob":["*.ts"]}` or filename globs
 such as `"*relation*"` with `"files":true`; large file lists page
 deterministically (with directory breakdown, `page`, and `full:true`) without
@@ -213,10 +250,11 @@ to disable local recording.
 
 Session auditing is off by default. On an opted-in test computer, choose
 **Check sessions** in the local dashboard to compare the current version’s
-last 24 hours with local Codex history. The dashboard separates full and partial
+last 24 hours of direct and batched MCP calls with local Codex history.
+Each batch counts once, regardless of item count. The dashboard separates full and partial
 text matches in recorded tool output from unverified results. A transcript cannot
 show what the model paid attention to. Expand **Matched Codex turns** to see how
-many batches each turn used, including follow-up pages. Exclude a folder to check
+many direct calls and batches each turn used, including follow-up pages. Exclude a folder to check
 how a large build affected the total. Output reduction compares saved log bytes
 with printed bytes. It does not establish a token bill.
 

@@ -31,7 +31,7 @@ import { Button, Card, Kpi, KpiTitle } from "panelui-web";
             "name": "Bykit",
             "applicationCategory": "DeveloperApplication",
             "operatingSystem": "Windows, macOS, Linux",
-            "softwareVersion": "0.4.26",
+            "softwareVersion": "0.4.27",
             "license": "https://opensource.org/licenses/MIT",
             "url": "https://bykit.bycoda.codes/",
             "downloadUrl": "https://github.com/bahadryalcn/bykit/releases/latest",
@@ -108,7 +108,7 @@ import { Button, Card, Kpi, KpiTitle } from "panelui-web";
         <div>
           <div class="kitt-hud">
             <span class="kitt-voicebox" aria-hidden="true"><i></i><i></i><i></i></span>
-            <a class="eyebrow shiny-pill" href="#bycoda"><span class="eyebrow-dot" aria-hidden="true"></span><strong>Bykit 0.4.26</strong> <span class="shiny-text">Included in Bycoda</span></a>
+            <a class="eyebrow shiny-pill" href="#bycoda"><span class="eyebrow-dot" aria-hidden="true"></span><strong>Bykit 0.4.27</strong> <span class="shiny-text">Included in Bycoda</span></a>
           </div>
           <h1 id="hero-title">Fewer tokens <span>for coding agents.</span></h1>
           <p>Bykit is a local CLI and MCP server for code search, test failures and browser checks.</p>
@@ -290,14 +290,14 @@ Error: Test timed out…
       <section class="install content-width" id="install" aria-labelledby="install-title">
         <div class="section-heading">
           <h2 id="install-title">Install Bykit</h2>
-          <p>The shell and PowerShell scripts verify checksums and set up detected agents globally. For project-only setup, set <code>BYKIT_NO_SETUP=1</code> before installing, then run <code>bykit setup</code> in your repo.</p>
+          <p>The shell installers and global npm installs with scripts enabled configure detected agents. Homebrew does this on first interactive use. Start a new agent session after setup. Set <code>BYKIT_NO_SETUP=1</code> to skip automatic setup.</p>
           <a class="button button-primary" data-umami-event="github_click" href="https://github.com/bahadryalcn/bykit/releases/latest">Download a release <span aria-hidden="true">↓</span></a>
         </div>
         <div class="install-commands">
           <div class="install-step">
             <h3><a data-umami-event="npm_click" href="https://www.npmjs.com/package/bykit">npm</a> (Node.js 18+)</h3>
             <div class="command-box">
-              <code id="npm-command">npm install -g bykit</code>
+              <code id="npm-command">npm install -g bykit --allow-scripts=bykit</code>
               <Button className="button button-small button-copy" type="button" data-copy="npm-command" aria-label="Copy npm (Node.js 18+) install command" hidden>Copy</Button>
             </div>
           </div>
@@ -319,14 +319,14 @@ Error: Test timed out…
           <div class="install-step">
             <h3>Homebrew</h3>
             <div class="command-box">
-              <code id="brew-command">brew install bahadryalcn/bykit/bykit</code>
+              <code id="brew-command">brew install bahadryalcn/bykit/bykit &amp;&amp; bykit --version</code>
               <Button className="button button-small button-copy" type="button" data-copy="brew-command" aria-label="Copy Homebrew install command" hidden>Copy</Button>
             </div>
           </div>
           <div class="install-step">
             <h3>Install with Cargo</h3>
             <div class="command-box">
-              <code id="cargo-command">cargo install --git https://github.com/bahadryalcn/bykit --locked</code>
+              <code id="cargo-command">cargo install --git https://github.com/bahadryalcn/bykit --locked &amp;&amp; bykit setup --global</code>
               <Button className="button button-small button-copy" type="button" data-copy="cargo-command" aria-label="Copy Cargo install command" hidden>Copy</Button>
             </div>
           </div>
@@ -358,7 +358,7 @@ Error: Test timed out…
             </Card>
             <Card className="info-card spotlight-card" data-spotlight="">
               <h3>With other agents</h3>
-              <p>For Claude Code, Codex, Cursor and other agents, install Bykit and run <code>bykit setup</code> in your repo.</p>
+              <p>If install scripts were blocked or you added an agent later, run <code>bykit setup --global</code> and start a new session.</p>
             </Card>
             <Card className="info-card spotlight-card" data-spotlight="">
               <h3>Local only</h3>

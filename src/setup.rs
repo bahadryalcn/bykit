@@ -122,12 +122,12 @@ const OPENCODE_PLUGIN_MARKER: &str = "// bykit hook plugin";
 const INSTRUCTIONS_START: &str = "<!-- bykit:start -->";
 const INSTRUCTIONS_END: &str = "<!-- bykit:end -->";
 const INSTRUCTIONS_BODY: &str = "\
-- If MCP tools are deferred, search for `bykit_batch` with `ToolSearch` on the first file, search, diff or data lookup.
-- Known function: `{\"cmd\":\"symbol\",\"name\":\"parse_since\",\"paths\":[\"src\"],\"body\":true}`. Use `read` with `at`, `lines` or `outline:true` first. Start broad reads without `full` or `line_numbers` so large code auto-outlines instead of spilling to disk. Reserve `full:true` for a single file you truly need whole.
-- List paths with `{\"cmd\":\"find\",\"pattern\":\"*\",\"files\":true,\"glob\":[\"*.ts\"]}` (or `*name*` with `files:true`). Large file lists page automatically; narrow with `paths`/`glob`, follow `page`, or pass `full:true`.
-- Reuse existing results locally (Codex: store/load). Omit `changes_only` on normal calls; set top-level `changes_only:true` only when resending the same non-empty `requests` within 60s (never with empty `requests:[]`).
-- Required over raw shell scripts: one `bykit_batch` call runs `read`/`find`/`symbol`/`json`/`sql` (SQLite/CSV/JSONL, `SELECT ... FROM data`)/`log`/`diff` requests in parallel, instead of `for`/`cat`/`grep` loops, `git diff`, `sqlite3`, `python -c` or `awk`.
-- Batch even a single lookup: `{\"cmd\":\"diff\",\"cwd\":\"repo\"}`, `{\"cmd\":\"json\",\"path\":\"a.toml\",\"query\":\"x.y\"}`, `{\"cmd\":\"log\",\"paths\":[\"app.log\"],\"match\":\"ERROR\"}`.
+- For one lookup use the matching loaded tool. Choose `bykit_read`, `bykit_find`, `bykit_symbol`, `bykit_json`, `bykit_sql` (SQLite or CSV/JSONL via `SELECT ... FROM data`), `bykit_log` or `bykit_diff`. If only `bykit_batch` is loaded (--batch-only included), send one item without an extra `ToolSearch`.
+- Group 2+ independent lookups in one `bykit_batch`, including reads of paths already known. Wait for prerequisites before dependent calls. If paths depend on matches, search first, then group the reads.
+- Example `requests` array: [{\"cmd\":\"read\",\"path\":\"README.md\",\"lines\":\"1:20\"},{\"cmd\":\"symbol\",\"name\":\"parse_since\",\"paths\":[\"src\"],\"body\":true}]. Top-level `page` pages the batch (per-item `page` is for `find` only).
+- If neither tool is loaded, search for the matching name and `bykit_batch` together in one `ToolSearch` when available. Prefer Bykit over shell scripts. Keep native reads required for edits. Without MCP use CLI or native tools.
+- Large reads auto-outline. Scope with `lines`, `symbol`, `at` or `outline:true`, reserve `full:true` for whole files. List files with {\"pattern\":\"*\",\"files\":true,\"glob\":[\"*.ts\"]} and follow `page`.
+- Reuse existing results locally. Set top-level `changes_only:true` only when resending the same non-empty batch within 60s.
 - For test/build commands, run `bykit run -- <cmd>`; never pipe test output into `head`/`tail`/`grep`. Give slow builds an explicit `--timeout 1200`. For persistent servers (Expo, Vite, dev:native), use `bykit run --detach --name NAME -- <cmd>`, then `bykit wait PORT` when applicable and `bykit run --stop NAME` when done.";
 
 impl Agent {
@@ -225,6 +225,7 @@ impl Agent {
                 // Keep targeting ~/.gemini/antigravity/mcp_config.json only for legacy 1.x homes
                 // that have ~/.gemini/antigravity without ~/.gemini/config.
                 let path = if home.join(".gemini/config").is_dir()
+                    || home.join(".gemini/antigravity-cli").is_dir()
                     || !home.join(".gemini/antigravity").is_dir()
                 {
                     ".gemini/config/mcp_config.json"
@@ -248,7 +249,7 @@ impl Agent {
         }
     }
 
-    fn global_hook_target(self) -> Option<GlobalHookTarget> {
+    fn global_hook_target(self, home: &Path) -> Option<GlobalHookTarget> {
         match self {
             Self::Claude => Some(GlobalHookTarget {
                 path: ".claude/settings.json",
@@ -282,6 +283,18 @@ impl Agent {
                 path: ".grok/config.toml",
                 kind: GlobalHookKind::TomlPreToolUse { agent: "grok" },
             }),
+            Self::Antigravity
+                if self.global_mcp_target(home)?.path == ".gemini/config/mcp_config.json" =>
+            {
+                Some(GlobalHookTarget {
+                    path: ".gemini/config/hooks.json",
+                    kind: GlobalHookKind::Json {
+                        event: "PreToolUse",
+                        matcher: "run_command",
+                        agent: "antigravity",
+                    },
+                })
+            }
             Self::Antigravity => Some(GlobalHookTarget {
                 path: ".antigravity/hooks.json",
                 kind: GlobalHookKind::Json {
@@ -427,7 +440,10 @@ fn detect_agents(root: &Path) -> Vec<Agent> {
     if root.join(".grok").is_dir() {
         found.push(Agent::Grok);
     }
-    if root.join(".antigravity").is_dir() || root.join(".agents/mcp_config.json").is_file() {
+    if root.join(".antigravity").is_dir()
+        || root.join(".agents/mcp_config.json").is_file()
+        || root.join(".agents/hooks.json").is_file()
+    {
         found.push(Agent::Antigravity);
     }
     if root.join(".hermes").is_dir() {
@@ -455,10 +471,15 @@ fn has_gemini_dir(home: &Path) -> bool {
         .collect();
     // Treat `.gemini` as Gemini CLI unless it only exists to hold Antigravity's subdirs
     // (plus the shared `GEMINI.md` written for Antigravity).
-    let has_antigravity = names.iter().any(|n| n == "antigravity" || n == "config");
+    let has_antigravity = names
+        .iter()
+        .any(|n| n == "antigravity" || n == "config" || n == "antigravity-cli");
     names.is_empty()
         || names.iter().any(|name| {
-            name != "antigravity" && name != "config" && !(has_antigravity && name == "GEMINI.md")
+            name != "antigravity"
+                && name != "antigravity-cli"
+                && name != "config"
+                && !(has_antigravity && name == "GEMINI.md")
         })
 }
 
@@ -483,6 +504,7 @@ fn detect_global_agents(home: &Path) -> Vec<Agent> {
         found.push(Agent::Grok);
     }
     if home.join(".gemini/config").is_dir()
+        || home.join(".gemini/antigravity-cli").is_dir()
         || home.join(".gemini/antigravity").is_dir()
         || home.join(".antigravity").is_dir()
     {
@@ -548,7 +570,7 @@ pub fn run(args: &Args, invocation: &mut crate::governance::Invocation) -> Resul
     for &agent in &agents {
         if !args.no_hooks {
             if args.global {
-                if let Some(target) = agent.global_hook_target() {
+                if let Some(target) = agent.global_hook_target(&root) {
                     candidate_paths.insert(root.join(target.path));
                 }
             } else if let Some(ha) = agent.hook_agent() {
@@ -564,6 +586,12 @@ pub fn run(args: &Args, invocation: &mut crate::governance::Invocation) -> Resul
             if let Some(target) = target {
                 candidate_paths.insert(root.join(target.path));
             }
+        }
+        if agent == Agent::Antigravity
+            && !args.no_hooks
+            && root.join(".antigravity/hooks.json").is_file()
+        {
+            candidate_paths.insert(root.join(".antigravity/hooks.json"));
         }
         if args.global {
             if agent == Agent::Grok && root.join(".grok/settings.json").is_file() {
@@ -608,7 +636,7 @@ pub fn run(args: &Args, invocation: &mut crate::governance::Invocation) -> Resul
             let mut staged_notes = Vec::new();
             let outcome = (|| -> Result<()> {
                 if !args.no_hooks {
-                    if let Some(target) = agent.global_hook_target() {
+                    if let Some(target) = agent.global_hook_target(&root) {
                         plan_global_hook(
                             &root,
                             target,
@@ -683,7 +711,7 @@ pub fn run(args: &Args, invocation: &mut crate::governance::Invocation) -> Resul
         if !args.no_hooks {
             for &agent in &agents {
                 if args.global {
-                    if let Some(target) = agent.global_hook_target() {
+                    if let Some(target) = agent.global_hook_target(&root) {
                         plan_global_hook(
                             &root,
                             target,
@@ -1125,7 +1153,7 @@ fn plan_global_hook(
     }
 }
 
-fn is_bykit_hook_command(cmd: &str, agent: &str) -> bool {
+pub(crate) fn is_bykit_hook_command(cmd: &str, agent: &str) -> bool {
     let trimmed = cmd.trim();
     let without_self = trimmed.strip_suffix(" --self").unwrap_or(trimmed);
     let suffix = format!(" hook {agent}");
@@ -1389,6 +1417,25 @@ fn plan_legacy_global_cleanup(
             Ok(())
         }
         Agent::Antigravity => {
+            if clean_hooks
+                && home.join(".antigravity/hooks.json").is_file()
+                && agent
+                    .global_hook_target(home)
+                    .is_some_and(|target| target.path == ".gemini/config/hooks.json")
+            {
+                let legacy = home.join(".antigravity/hooks.json");
+                guard_regular_in_root(home, &legacy, true)?;
+                plan_global_json_hook(
+                    &legacy,
+                    "~/.antigravity/hooks.json",
+                    "PreToolUse",
+                    "Bash",
+                    "antigravity",
+                    "bykit hook antigravity",
+                    false,
+                    writes,
+                )?;
+            }
             // When Antigravity 2.0 (~/.gemini/config) is active or on uninstall, remove any
             // legacy mcpServers.bykit entry left in ~/.gemini/antigravity/mcp_config.json.
             if !clean_mcp {
@@ -1466,6 +1513,13 @@ fn plan_global_json_hook(
     } else {
         Document::new("{}".into())
     };
+    if agent == "antigravity" && matcher == "run_command" {
+        let changed = hook::plan_antigravity_hooks(&mut doc.text, command, install)?;
+        if changed || had_entry {
+            writes.insert(path.to_path_buf(), doc);
+        }
+        return Ok(changed);
+    }
     let mut settings: Value = if doc.text.trim().is_empty() {
         json!({})
     } else {

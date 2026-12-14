@@ -218,9 +218,9 @@ button:hover {
   color: var(--muted);
 }
 
-#audit-detail { margin-top: 14px; }
-#audit-detail summary { cursor: pointer; font-weight: 600; }
-#audit-detail .table-wrap, #audit-results > .table-wrap { max-height: 320px; margin-block: 10px; }
+#audit-tools, #audit-detail { margin-top: 14px; }
+#audit-tools summary, #audit-detail summary { cursor: pointer; font-weight: 600; }
+#audit-tools .table-wrap, #audit-detail .table-wrap, #audit-results > .table-wrap { max-height: 320px; margin-block: 10px; }
 
 .panel {
   padding: 16px;

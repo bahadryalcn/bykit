@@ -37,6 +37,7 @@ fn batch_only_lists_and_accepts_only_batch() {
         .unwrap();
     let instructions = replies[0]["result"]["instructions"].as_str().unwrap();
     assert!(instructions.contains("bykit_batch") && !instructions.contains("bykit_read"));
+    assert!(instructions.contains("1-32 independent"));
     let tools = replies[1]["result"]["tools"].as_array().unwrap();
     assert_eq!(tools.len(), 1);
     assert_eq!(tools[0]["name"], "bykit_batch");
@@ -339,6 +340,160 @@ impl Server {
         let status = self.child.wait_with_output().unwrap();
         assert!(status.status.success(), "{status:?}");
     }
+}
+
+#[test]
+fn focused_tools_and_independent_batch_items_accept_the_same_arguments() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(
+        dir.path().join("sample.rs"),
+        "fn sample() {\n    // A.B\n}\n",
+    )
+    .unwrap();
+    fs::write(dir.path().join("meta.json"), r#"{"name":"fixture"}"#).unwrap();
+    fs::write(dir.path().join("sample.csv"), "name\nsample\n").unwrap();
+    fs::write(dir.path().join("sample.log"), "ERROR sample failure\n").unwrap();
+    let git = Command::new("git")
+        .args(["init", "--quiet"])
+        .current_dir(dir.path())
+        .output()
+        .unwrap();
+    assert!(git.status.success(), "{git:?}");
+    let mut server = Server::start(dir.path(), &[]);
+    let mut requests = Vec::new();
+    let mut results = Vec::new();
+    for (cmd, mut args, expected) in [
+        ("read", json!({"path":"sample.rs","at":2}), "fn sample"),
+        (
+            "find",
+            json!({"pattern":"A.B","paths":["sample.rs"],"count":true}),
+            "sample.rs: 1",
+        ),
+        (
+            "find",
+            json!({"pattern":"a.b","paths":["sample.rs"],"ignore_case":true,"literal":true,"context":1}),
+            "fn sample",
+        ),
+        (
+            "json",
+            json!({"file":"meta.json","query":"name"}),
+            "fixture",
+        ),
+        (
+            "symbol",
+            json!({"name":"sample","paths":["sample.rs"],"body":true}),
+            "fn sample",
+        ),
+        (
+            "sql",
+            json!({"database":"sample.csv","query":"select name from data"}),
+            "sample",
+        ),
+        (
+            "log",
+            json!({"paths":["sample.log"],"match":"ERROR"}),
+            "ERROR sample failure",
+        ),
+        ("diff", json!({"cwd":"."}), "untracked: 4"),
+    ] {
+        let result = server.text(&format!("bykit_{cmd}"), args.clone());
+        assert!(result.contains(expected), "{cmd}: {result}");
+        if args["count"] == true {
+            assert_eq!(result.trim(), expected);
+        }
+        results.push(result);
+        args["cmd"] = json!(cmd);
+        requests.push(args);
+    }
+    let combined = server.text("bykit_batch", json!({"requests":requests}));
+    for result in results {
+        assert!(
+            combined.contains(result.trim()),
+            "{combined} missing {result}"
+        );
+    }
+    for (cmd, args, canonical) in [
+        (
+            "sql",
+            json!({"path":"sample.csv","schema":true}),
+            json!({"database":"sample.csv","schema":true}),
+        ),
+        (
+            "log",
+            json!({"path":"sample.log","match":"ERROR"}),
+            json!({"paths":["sample.log"],"match":"ERROR"}),
+        ),
+        (
+            "json",
+            json!({"path":"meta.json","keys":true}),
+            json!({"file":"meta.json","keys":true}),
+        ),
+        (
+            "find",
+            json!({"pattern":"*.rs","files":true}),
+            json!({"pattern":"*","glob":["*.rs"],"files":true}),
+        ),
+        (
+            "read",
+            json!({"path":"sample.rs","outline":true}),
+            json!({"path":"sample.rs","outline":true}),
+        ),
+    ] {
+        let tool = format!("bykit_{cmd}");
+        let direct = server.text(&tool, args.clone());
+        assert!(!direct.trim().is_empty(), "{cmd}");
+        assert_eq!(direct, server.text(&tool, canonical));
+        let mut item = args;
+        item["cmd"] = json!(cmd);
+        let batch = server.text("bykit_batch", json!({"requests":[item]}));
+        assert!(
+            batch.contains(direct.trim()),
+            "{cmd}: {batch} missing {direct}"
+        );
+    }
+    let misplaced = server.text(
+        "bykit_batch",
+        json!({"requests":[
+            {"cmd":"read","path":"sample.rs","lines":"1:2"},
+            {"cmd":"symbol","name":"sample","path":"sample.rs"}
+        ]}),
+    );
+    assert!(
+        misplaced.contains("fn sample") && misplaced.contains("unknown field `path`"),
+        "{misplaced}"
+    );
+    for item in [
+        json!({"cmd":"read"}),
+        json!({"cmd":"symbol","name":"sample","path":"sample.rs"}),
+    ] {
+        let invalid = server.call("bykit_batch", json!({"requests":[item]}));
+        assert_eq!(invalid["isError"], true, "{invalid}");
+    }
+    for (tool, args) in [
+        (
+            "bykit_read",
+            json!({"path":"sample.rs","at":2,"lines":"1:2"}),
+        ),
+        ("bykit_read", json!({"path":"sample.rs","at":2,"full":true})),
+        ("bykit_read", json!({"path":"sample.rs","at":0})),
+        (
+            "bykit_find",
+            json!({"pattern":"x","files":true,"count":true}),
+        ),
+        ("bykit_find", json!({"pattern":"x","context":21})),
+    ] {
+        let result = server.call(tool, args);
+        assert_eq!(result["isError"], true, "{tool}: {result}");
+    }
+    let partial = server.text(
+        "bykit_batch",
+        json!({"requests":[
+            {"cmd":"find","pattern":"x","context":21},
+            {"cmd":"json","file":"meta.json","query":"name"}
+        ]}),
+    );
+    assert!(partial.contains("error: find context") && partial.contains("fixture"));
+    server.stop();
 }
 
 fn set_age(path: &Path, age: Duration) {
@@ -745,6 +900,22 @@ fn initialize_includes_short_instructions_highlighting_batch() {
             instructions.chars().count()
         );
         assert!(instructions.contains("bykit_batch"), "{instructions}");
+        assert!(
+            instructions.contains("one lookup use the matching loaded tool"),
+            "{instructions}"
+        );
+        assert!(
+            instructions.contains("only bykit_batch is loaded"),
+            "{instructions}"
+        );
+        assert!(
+            instructions.contains("one item without extra search"),
+            "{instructions}"
+        );
+        assert!(
+            instructions.contains("2+ independent lookups in one bykit_batch"),
+            "{instructions}"
+        );
         for tool in [
             "bykit_symbol",
             "bykit_json",
@@ -1734,6 +1905,32 @@ fn mcp_working_directory_respects_cwd_priority_roots_worktrees_and_safe_diagnost
         "{batch_err}"
     );
     unbound.stop();
+}
+
+#[test]
+fn paired_reads_that_fit_one_source_read_preserve_both_bodies() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut server = Server::start(dir.path(), &[]);
+    let mut requests = Vec::new();
+    let mut direct = Vec::new();
+    for index in 0..2 {
+        let path = format!("pair_{index}.rs");
+        let source = format!(
+            "fn first_{index}() {{\n{}}}\nfn second_{index}() {{\n    // body_{index}\n}}\n",
+            "    let _x = 1;\n".repeat(400)
+        );
+        fs::write(dir.path().join(&path), source).unwrap();
+        direct.push(server.text("bykit_read", json!({"path":path})));
+        requests.push(json!({"cmd":"read","path":path}));
+    }
+    let size = direct.iter().map(String::len).sum::<usize>();
+    assert!((12_001..=16_000).contains(&size), "{size}");
+    let paired = server.text("bykit_batch", json!({"requests":requests}));
+    for (index, text) in direct.iter().enumerate() {
+        assert!(text.contains(&format!("body_{index}")));
+        assert!(paired.contains(text.trim_end()));
+    }
+    server.stop();
 }
 
 #[test]
@@ -3026,4 +3223,461 @@ fn mcp_roots_transitions_cache_invalidation_and_handoff_safety() {
         ho_stats.contains("\"cmd\":\"mcp.refresh\"") && ho_stats.contains("\"exit\":0"),
         "expected verified refresh after roots settled: {ho_stats}"
     );
+}
+
+#[test]
+fn direct_bykit_find_reports_zero_matches_without_false_success_on_errors_or_partial_scans() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    fs::write(root.join("sample.rs"), "fn alpha() {\n    // hello\n}\n").unwrap();
+
+    let mut server = Server::start(root, &[]);
+
+    // Clean zero matches: plain, count:true, files:true (content), and files:true (glob)
+    for (args, expected_summary) in [
+        (
+            json!({"pattern": "definitely_absent_needle", "paths": ["sample.rs"]}),
+            "0 matches in 0 files",
+        ),
+        (
+            json!({"pattern": "definitely_absent_needle", "paths": ["sample.rs"], "count": true}),
+            "0 matches in 0 files",
+        ),
+        (
+            json!({"pattern": "definitely_absent_needle", "paths": ["sample.rs"], "files": true}),
+            "0 files",
+        ),
+        (
+            json!({"pattern": "*does_not_exist*", "files": true}),
+            "0 files",
+        ),
+    ] {
+        let res = server.call("bykit_find", args.clone());
+        assert_eq!(res["isError"], false, "{args}: {res}");
+        let text = res["content"][0]["text"].as_str().unwrap();
+        assert!(
+            text.contains("no matches") && text.contains(expected_summary),
+            "{args}: {text:?}"
+        );
+    }
+
+    fs::create_dir(root.join("warn")).unwrap();
+    fs::write(root.join("warn/.ignore"), "[z-a].txt\n").unwrap();
+    fs::write(root.join("warn/ok.txt"), "hello\n").unwrap();
+    let warning = server.text("bykit_find", json!({"pattern":"absent","paths":["warn"]}));
+    assert!(
+        warning.contains("broken ignore rule") && warning.contains("no matches"),
+        "{warning}"
+    );
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        fs::create_dir(root.join("busy")).unwrap();
+        fs::write(root.join("busy/locked.txt"), "locked").unwrap();
+        fs::write(root.join("busy/other.txt"), "ok").unwrap();
+        let _lock = fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(root.join("busy/locked.txt"))
+            .unwrap();
+        let text = server.text(
+            "bykit_find",
+            json!({"pattern":"no_such_word","paths":["busy"]}),
+        );
+        assert!(
+            text.contains("unreadable") && text.contains("no matches"),
+            "{text}"
+        );
+    }
+
+    // Errors must stay isError:true and never produce a false no-match success.
+    for args in [
+        json!({"pattern": "[", "paths": ["sample.rs"]}),
+        json!({"pattern": "alpha", "paths": ["missing_only.rs"]}),
+        json!({"pattern": "alpha", "files": true, "count": true}),
+        json!({"pattern": "alpha", "full": true}),
+    ] {
+        let res = server.call("bykit_find", args.clone());
+        assert_eq!(res["isError"], true, "{args}: {res}");
+        let text = res["content"][0]["text"].as_str().unwrap();
+        assert!(!text.starts_with("no matches"), "{args}: {text:?}");
+    }
+
+    // Partial scans with zero results (existing + missing path) MUST NOT report false success.
+    for args in [
+        json!({"pattern": "definitely_absent_needle", "paths": ["sample.rs", "missing.rs"]}),
+        json!({"pattern": "definitely_absent_needle", "paths": ["sample.rs", "missing.rs"], "files": true}),
+        json!({"pattern": "definitely_absent_needle", "paths": ["sample.rs", "missing.rs"], "count": true}),
+    ] {
+        let res = server.call("bykit_find", args.clone());
+        assert_eq!(res["isError"], true, "{args}: {res}");
+        let text = res["content"][0]["text"].as_str().unwrap();
+        assert!(
+            text.contains("not searched")
+                && text.contains("missing.rs")
+                && text.contains("no matches"),
+            "{args}: {text:?}"
+        );
+    }
+
+    // Partial scan WITH real matches preserves hits alongside the partial warning.
+    let partial_hit = server.call(
+        "bykit_find",
+        json!({"pattern": "alpha", "paths": ["sample.rs", "missing.rs"]}),
+    );
+    assert_eq!(partial_hit["isError"], false, "{partial_hit}");
+    let hit_text = partial_hit["content"][0]["text"].as_str().unwrap();
+    assert!(
+        hit_text.contains("fn alpha") && hit_text.contains("missing.rs"),
+        "{hit_text}"
+    );
+    server.stop();
+
+    // Budgeted stdio server also emits an explicit no-match line on zero results.
+    let mut child = Command::new(env!("CARGO_BIN_EXE_bykit"))
+        .args(["mcp", "--budget", "4000"])
+        .current_dir(root)
+        .env("BYKIT_STATS", "off")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut budgeted = Server {
+        input: child.stdin.take().unwrap(),
+        output: BufReader::new(child.stdout.take().unwrap()),
+        child,
+        id: 0,
+    };
+    let zero_budgeted = budgeted.call(
+        "bykit_find",
+        json!({"pattern": "definitely_absent_needle", "paths": ["sample.rs"], "count": true}),
+    );
+    assert_eq!(zero_budgeted["isError"], false, "{zero_budgeted}");
+    let text = zero_budgeted["content"][0]["text"].as_str().unwrap();
+    assert!(
+        text.contains("no matches") && text.contains("0 matches in 0 files"),
+        "{text:?}"
+    );
+    budgeted.stop();
+}
+
+#[test]
+fn direct_backward_aliases_canonicalize_detect_conflicts_and_enforce_safe_cwd() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    fs::write(
+        root.join("sample.rs"),
+        "const x = \"a.b\";\nconst y = \"axb\";\n",
+    )
+    .unwrap();
+    fs::write(root.join("meta.json"), r#"{"name":"fixture"}"#).unwrap();
+    fs::write(root.join("other.json"), r#"{"name":"other"}"#).unwrap();
+
+    let mut server = Server::start(root, &[]);
+
+    // bykit_find: `fixed` alias works as `literal`, canonical `literal` works, same-value pair canonicalizes.
+    for args in [
+        json!({"pattern": "a.b", "paths": ["sample.rs"], "fixed": true}),
+        json!({"pattern": "a.b", "paths": ["sample.rs"], "literal": true}),
+        json!({"pattern": "a.b", "paths": ["sample.rs"], "fixed": true, "literal": true}),
+    ] {
+        let text = server.text("bykit_find", args.clone());
+        assert!(
+            text.contains("a.b") && !text.contains("axb"),
+            "{args}: {text}"
+        );
+    }
+    let both_false = server.text(
+        "bykit_find",
+        json!({"pattern": "a.b", "paths": ["sample.rs"], "fixed": false, "literal": false}),
+    );
+    assert!(
+        both_false.contains("a.b") && both_false.contains("axb"),
+        "{both_false}"
+    );
+
+    // bykit_find: conflicting values, wrong alias type, unknown field.
+    for (args, needle) in [
+        (
+            json!({"pattern": "a.b", "fixed": true, "literal": false}),
+            "conflicting literal and fixed",
+        ),
+        (
+            json!({"pattern": "a.b", "fixed": "yes"}),
+            "Invalid argument: fixed",
+        ),
+        (
+            json!({"pattern": "a.b", "bogus": true}),
+            "Unknown argument: bogus",
+        ),
+    ] {
+        let res = server.call("bykit_find", args.clone());
+        assert_eq!(res["isError"], true, "{args}: {res}");
+        let msg = res["content"][0]["text"].as_str().unwrap();
+        assert!(msg.contains(needle), "{args}: {msg}");
+    }
+
+    // bykit_json: `path` alias works as `file`, canonical `file` works, same-value pair canonicalizes.
+    for args in [
+        json!({"path": "meta.json", "query": "name"}),
+        json!({"file": "meta.json", "query": "name"}),
+        json!({"file": "meta.json", "path": "meta.json", "query": "name"}),
+    ] {
+        let text = server.text("bykit_json", args.clone());
+        assert_eq!(text.trim(), "\"fixture\"", "{args}: {text}");
+    }
+
+    // bykit_json: conflicting values, wrong alias type, unknown field, missing required.
+    for (args, needle) in [
+        (
+            json!({"file": "meta.json", "path": "other.json"}),
+            "conflicting file and path",
+        ),
+        (json!({"path": 123}), "Invalid argument: path"),
+        (
+            json!({"path": "meta.json", "extra": true}),
+            "Unknown argument: extra",
+        ),
+        (json!({}), "Missing argument: file"),
+    ] {
+        let res = server.call("bykit_json", args.clone());
+        assert_eq!(res["isError"], true, "{args}: {res}");
+        let msg = res["content"][0]["text"].as_str().unwrap();
+        assert!(msg.contains(needle), "{args}: {msg}");
+    }
+    server.stop();
+
+    // Safe CWD check: when workspace roots are empty, relative `bykit_json` via `path` alias is
+    // blocked while an explicit absolute `path` still succeeds.
+    let mut child = Command::new(env!("CARGO_BIN_EXE_bykit"))
+        .arg("mcp")
+        .current_dir(root)
+        .env("BYKIT_STATS", "off")
+        .env_remove("BYKIT_CWD")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut input = child.stdin.take().unwrap();
+    let mut output = BufReader::new(child.stdout.take().unwrap());
+    let read_line = |out: &mut BufReader<ChildStdout>| -> Value {
+        let mut line = String::new();
+        assert_ne!(out.read_line(&mut line).unwrap(), 0);
+        serde_json::from_str(&line).unwrap()
+    };
+    writeln!(
+        input,
+        "{}",
+        json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": {"protocolVersion": "2025-11-25", "capabilities": {"roots": {"listChanged": true}}}
+        })
+    )
+    .unwrap();
+    let _ = read_line(&mut output);
+    writeln!(
+        input,
+        "{}",
+        json!({"jsonrpc": "2.0", "method": "notifications/initialized"})
+    )
+    .unwrap();
+    let roots_req = read_line(&mut output);
+    writeln!(
+        input,
+        "{}",
+        json!({"jsonrpc": "2.0", "id": roots_req["id"], "result": {"roots": []}})
+    )
+    .unwrap();
+    writeln!(
+        input,
+        "{}",
+        json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tools/call",
+            "params": {"name": "bykit_json", "arguments": {"path": "meta.json", "query": "name"}}
+        })
+    )
+    .unwrap();
+    let rel = read_line(&mut output);
+    assert_eq!(rel["result"]["isError"], true, "{rel}");
+    assert!(
+        rel["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("0 workspace roots"),
+        "{rel}"
+    );
+    let abs_meta = root.join("meta.json").to_string_lossy().into_owned();
+    writeln!(
+        input,
+        "{}",
+        json!({
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "tools/call",
+            "params": {"name": "bykit_json", "arguments": {"path": abs_meta, "query": "name"}}
+        })
+    )
+    .unwrap();
+    let abs = read_line(&mut output);
+    assert_eq!(abs["result"]["isError"], false, "{abs}");
+    assert_eq!(
+        abs["result"]["content"][0]["text"].as_str().unwrap().trim(),
+        "\"fixture\""
+    );
+    drop(input);
+    assert!(child.wait().unwrap().success());
+}
+
+#[test]
+fn batch_isolates_alias_conflicts_and_bad_args_preserving_siblings_order_page_and_changes_only() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let home = root.to_str().unwrap();
+    let envs = [("APPDATA", home), ("XDG_CONFIG_HOME", home), ("HOME", home)];
+    fs::write(
+        root.join("alpha.txt"),
+        "alpha line with enough text to pass changes_only threshold\n".repeat(4),
+    )
+    .unwrap();
+    fs::write(
+        root.join("sample.rs"),
+        "const a = \"x.y\";\nconst b = \"xzy\";\n",
+    )
+    .unwrap();
+    fs::write(root.join("meta.json"), r#"{"name":"fixture"}"#).unwrap();
+    fs::write(root.join("other.json"), r#"{"name":"other"}"#).unwrap();
+    fs::write(root.join("items.csv"), "name,qty\nwidget,3\n").unwrap();
+
+    let mut server = Server::start(root, &envs);
+
+    // 1. Matching same-value aliases canonicalize cleanly and work with changes_only:true.
+    let canonical_args = json!({"requests": [
+        {"cmd": "read", "path": "alpha.txt"},
+        {"cmd": "json", "file": "meta.json", "path": "meta.json", "query": "name"},
+        {"cmd": "find", "pattern": "x.y", "paths": ["sample.rs"], "literal": true, "fixed": true},
+        {"cmd": "sql", "database": "items.csv", "path": "items.csv", "query": "SELECT qty FROM data"}
+    ]});
+    let first = server.text("bykit_batch", canonical_args.clone());
+    assert!(
+        first.contains("alpha line")
+            && first.contains("fixture")
+            && first.contains("x.y")
+            && !first.contains("xzy")
+            && first.contains("qty\n3"),
+        "{first}"
+    );
+    let mut repeat = canonical_args;
+    repeat["changes_only"] = json!(true);
+    let unchanged = server.text("bykit_batch", repeat);
+    assert!(
+        unchanged.starts_with("Unchanged since the previous identical batch"),
+        "{unchanged}"
+    );
+
+    // 2. Conflicting aliases and invalid arguments of KNOWN commands are isolated per item:
+    //    siblings survive, order is preserved, and errors are NEVER cached.
+    let mixed_args = json!({"requests": [
+        {"cmd": "read", "path": "alpha.txt"},
+        {"cmd": "json", "file": "meta.json", "path": "other.json", "query": "name"},
+        {"cmd": "find", "pattern": "x.y", "literal": true, "fixed": false},
+        {"cmd": "sql", "database": "items.csv", "path": "meta.json"},
+        {"cmd": "read", "path": "alpha.txt", "at": "not-an-int"},
+        {"cmd": "find", "pattern": "x.y", "context": -1},
+        {"cmd": "read"},
+        {"cmd": "json", "file": "meta.json", "query": "name"}
+    ]});
+    let mixed = server.text("bykit_batch", mixed_args.clone());
+    let mut prev = 0;
+    for marker in [
+        "=== [1] read alpha.txt ===",
+        "alpha line",
+        "=== [2] json meta.json ===\nerror: Invalid argument: conflicting file and path values",
+        "=== [3] find x.y ===\nerror: Invalid argument: conflicting literal and fixed values",
+        "=== [4] sql items.csv ===\nerror: Invalid argument: conflicting database and path values",
+        "=== [5] read alpha.txt ===\nerror: ",
+        "=== [6] find x.y ===\nerror: ",
+        "=== [7] read ===\nerror: ",
+        "=== [8] json meta.json ===\n\"fixture\"",
+    ] {
+        let at = mixed
+            .find(marker)
+            .unwrap_or_else(|| panic!("missing {marker:?} in:\n{mixed}"));
+        assert!(at >= prev, "out of order at {marker:?}:\n{mixed}");
+        prev = at;
+    }
+
+    // Re-sending the same failing batch with changes_only:true MUST NOT suppress or cache errors.
+    let mut mixed_repeat = mixed_args;
+    mixed_repeat["changes_only"] = json!(true);
+    let mixed_again = server.text("bykit_batch", mixed_repeat);
+    assert!(
+        !mixed_again.starts_with("Unchanged")
+            && mixed_again.contains("=== [2] json meta.json ===\nerror:")
+            && mixed_again.contains("=== [8] json meta.json ===\n\"fixture\""),
+        "{mixed_again}"
+    );
+
+    // 3. Envelope errors, unknown commands, and unknown fields still reject the ENTIRE batch.
+    for (requests, needle) in [
+        (json!([123]), "request 1:"),
+        (json!([{"path": "alpha.txt"}]), "missing field `cmd`"),
+        (
+            json!([{"cmd": "read", "path": "alpha.txt"}, {"cmd": "edit", "path": "alpha.txt"}]),
+            "unknown variant `edit`",
+        ),
+        (
+            json!([
+                {"cmd": "read", "path": "alpha.txt"},
+                {"cmd": "json", "file": "meta.json", "path": "other.json", "write": true}
+            ]),
+            "request 2: unknown field `write`",
+        ),
+    ] {
+        let res = server.call("bykit_batch", json!({"requests": requests}));
+        assert_eq!(res["isError"], true, "{requests}: {res}");
+        let msg = res["content"][0]["text"].as_str().unwrap();
+        assert!(msg.contains(needle) && !msg.contains("==="), "{msg}");
+    }
+
+    // 4. Paging stays accurate alongside canonicalization and isolated sibling errors.
+    let many = root.join("many");
+    fs::create_dir_all(&many).unwrap();
+    for i in 0..220 {
+        fs::write(many.join(format!("item_{i:03}.txt")), "hit\n").unwrap();
+    }
+    let top_paged = server.text(
+        "bykit_batch",
+        json!({
+            "page": 2,
+            "requests": [{"cmd": "find", "pattern": "hit", "paths": ["many"], "files": true, "fixed": true, "literal": true}]
+        }),
+    );
+    assert!(
+        top_paged.contains("page 2/") && top_paged.contains("item_200.txt"),
+        "{top_paged}"
+    );
+    let sibling_paged = server.text(
+        "bykit_batch",
+        json!({
+            "requests": [
+                {"cmd": "json", "file": "meta.json", "path": "other.json"},
+                {"cmd": "find", "pattern": "*", "paths": ["many"], "files": true, "page": 2}
+            ]
+        }),
+    );
+    assert!(
+        sibling_paged.contains(
+            "=== [1] json meta.json ===\nerror: Invalid argument: conflicting file and path values"
+        ) && sibling_paged.contains("=== [2] find * ===")
+            && sibling_paged.contains("page 2/")
+            && sibling_paged.contains("item_200.txt"),
+        "{sibling_paged}"
+    );
+    server.stop();
 }

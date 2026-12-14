@@ -151,14 +151,9 @@ main() {
 
     if [ "${BYKIT_NO_SETUP:-}" != "1" ]; then
         setup_ok=0
-        case ":$PATH:" in
-            *":$dir:"*)
-                if setup_out=$("$dir/bykit" setup --global 2>&1); then setup_ok=1; fi
-                ;;
-            *)
-                if setup_out=$("$dir/bykit" setup --global --binary "$dir/bykit" 2>&1); then setup_ok=1; fi
-                ;;
-        esac
+        # Desktop agents may not inherit the terminal's PATH.
+        bin_dir=$(CDPATH='' cd "$dir" && pwd)
+        if setup_out=$("$dir/bykit" setup --global --binary "$bin_dir/bykit" 2>&1); then setup_ok=1; fi
         if [ "$setup_ok" -eq 1 ]; then
             if [ -n "$setup_out" ]; then
                 printf 'Configured detected coding agents globally (MCP, hooks, and marked bykit instruction block):\n%s\n' "$setup_out"
