@@ -22,8 +22,8 @@ import { version } from "../commands.mjs";
     <meta name="twitter:image" content="https://bykit.bycoda.codes/assets/bykit-workflows.webp">
     <link rel="canonical" href="https://bykit.bycoda.codes/benchmarks.html">
     <link rel="alternate" type="application/json" title="Bykit benchmark measurements" href="/assets/benchmark-data.json">
-    <meta name="bykit-version" content="0.4.25">
-    <script is:inline src="benchmarks.js?v=0.4.25" defer></script>
+    <meta name="bykit-version" content="0.4.26">
+    <script is:inline src="benchmarks.js?v=0.4.26" defer></script>
     <title>Tools and benchmarks | Bykit</title>
     <script is:inline type="application/ld+json">
       {
@@ -48,7 +48,7 @@ import { version } from "../commands.mjs";
       <section class="bench-intro content-width" aria-labelledby="bench-title">
         <div>
           <h1 id="bench-title">Compare tools by task</h1>
-          <p>Bykit <!--bench:version-->0.4.25<!--/bench--> used <!--bench:matched.median-->13.1%<!--/bench--> fewer tokens at the median across <!--bench:matched.count-->249<!--/bench--> verified pairs.<span class="bench-more"> Explore <a href="#logs" data-example="logs">log summaries</a> separately or check <a href="#mcp">MCP timings</a>.</span></p>
+          <p>Bykit <!--bench:version-->0.4.26<!--/bench--> used <!--bench:matched.median-->13.1%<!--/bench--> fewer tokens at the median across <!--bench:matched.count-->249<!--/bench--> verified pairs.<span class="bench-more"> Explore <a href="#logs" data-example="logs">log summaries</a> separately or check <a href="#mcp">MCP timings</a>.</span></p>
         </div>
         <aside class="bench-run" aria-label="Benchmark dataset">
           <dl id="run-metadata" hidden>
@@ -253,7 +253,7 @@ import { version } from "../commands.mjs";
         <header class="bench-heading">
           <div>
             <h2 id="matrix-title">All measurements</h2>
-            <p>All results use Bykit <!--bench:version-->0.4.25<!--/bench-->. Filter by platform and task. Raw data includes incomplete checks and skipped commands.</p>
+            <p>All results use Bykit <!--bench:version-->0.4.26<!--/bench-->. Filter by platform and task. Raw data includes incomplete checks and skipped commands.</p>
           </div>
           <div class="bench-links">
             <a data-umami-event="github_click" href="https://github.com/bahadryalcn/bykit/blob/main/docs/benchmark-tables.md">Full tables on GitHub <span aria-hidden="true">↗</span></a>
@@ -425,7 +425,7 @@ import { version } from "../commands.mjs";
       <section class="bench-section content-width" id="mcp" aria-labelledby="mcp-title">
         <header class="bench-heading">
           <div>
-            <h2 id="mcp-title">Warm MCP vs CLI · <!--bench:version-->0.4.25<!--/bench--></h2>
+            <h2 id="mcp-title">Warm MCP vs CLI · <!--bench:version-->0.4.26<!--/bench--></h2>
             <p><!--bench:perf.count-->34<!--/bench--> Windows fixture checks passed. These three also matched the requested content in order. Times are medians. Tokens cover responses only, including headers and footers.</p>
           </div>
           <div class="bench-links">
@@ -438,9 +438,9 @@ import { version } from "../commands.mjs";
             <thead><tr><th scope="col">Task</th><th scope="col">MCP time</th><th scope="col">CLI time</th><th scope="col">MCP tokens</th><th scope="col">CLI tokens</th></tr></thead>
             <tbody>
               <!--bench:perf.rows-->
-              <tr><th scope="row">Read 81 cached lines</th><td>0.44 ms</td><td>22.98 ms</td><td>854</td><td>873</td></tr>
-              <tr><th scope="row">12 mixed queries</th><td>21.58 ms</td><td>288.44 ms</td><td>1,800</td><td>1,633</td></tr>
-              <tr><th scope="row">32 reads across 20 files</th><td>4.16 ms</td><td>968.23 ms</td><td>5,254</td><td>5,478</td></tr>
+              <tr><th scope="row">Read 81 cached lines</th><td>0.50 ms</td><td>22.02 ms</td><td>854</td><td>873</td></tr>
+              <tr><th scope="row">12 mixed queries</th><td>24.78 ms</td><td>288.34 ms</td><td>1,800</td><td>1,633</td></tr>
+              <tr><th scope="row">32 reads across 20 files</th><td>2.84 ms</td><td>909.81 ms</td><td>5,254</td><td>5,478</td></tr>
               <!--/bench-->
             </tbody>
           </table>

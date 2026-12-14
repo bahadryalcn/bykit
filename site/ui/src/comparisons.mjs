@@ -41,7 +41,7 @@ export const comparisons = [
   {
     slug: 'bykit-vs-ripgrep', label: 'ripgrep', title: 'Bykit vs ripgrep for full code search',
     description: 'Compare bykit find --all and rg -n on 80 and 1,600 matches. Both passed the hit check. See command tokens, output cost and median runtime.',
-    lead: 'Bykit used fewer tokens for the same matches on both Windows fixtures. ripgrep finished sooner on the smaller search. On the larger search, Bykit finished about 3% sooner at the median.',
+    lead: 'Bykit used fewer tokens for the same matches on both Windows fixtures. ripgrep finished sooner on the smaller search. On the larger search, median times differed by about 1% in Bykit’s favor.',
     sections: [
       task('small', 'rg', '80 matches in 40 files', 'For a local search you read in a terminal, start with rg -n. If a coding agent reads every hit, the repeated paths and line numbers also count against its context window.'),
       task('search', 'rg', '1,600 matches in 800 files', 'Both commands located every expected useTranslation hit. Bykit groups matches by file. Use --all for an exhaustive list. The default preview has a different output limit and is excluded here.'),
