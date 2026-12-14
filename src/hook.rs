@@ -787,6 +787,11 @@ fn passthrough(agent: Agent, event: &Value) -> Option<&'static str> {
         }
         _ => return None,
     };
+    // Classify the actual invocation even when cd leaves the allowed rewrite
+    // root. This is telemetry only. Never use it to authorize a rewrite.
+    let powershell = event["tool_name"] == "PowerShell"
+        || (cfg!(windows) && matches!(agent, Agent::Codex | Agent::Antigravity));
+    let command = parse_cd_prefix(command, powershell).map_or(command, |(_, _, rest)| rest);
     Some(match head_word(command) {
         "cat" | "head" | "tail" | "sed" | "Get-Content" => "pass_read",
         "grep" | "rg" => "pass_search",
@@ -2971,7 +2976,14 @@ fn rewrite_readonly_single(
         ["git", "show", ..] => rewrite_git_show(&parsed, cwd, from_cd, None),
         ["git", "log", ..] | ["git", "--no-pager", "log", ..] => rewrite_git_log(&parsed, cwd),
         ["cat", path] if file(path) => Some(format!("bykit read -- {}", parsed[1].1)),
-        ["head", "-n", count, _] => range(3, 1, positive(count)?),
+        ["cat", paths @ ..] if (2..=8).contains(&paths.len()) && paths.iter().all(|p| file(p)) => {
+            let files = parsed[1..].iter().map(|word| word.1).collect::<Vec<_>>();
+            Some(format!("bykit read --all -- {}", files.join(" ")))
+        }
+        ["head", _, _] | ["head", "-n", _, _] => {
+            let last = words.len() - 1;
+            range(last, 1, parse_head_count(&words[..last])?)
+        }
         ["sed", "-n", address, _] => {
             let (first, last) = address.strip_suffix('p')?.split_once(',')?;
             range(3, positive(first)?, positive(last)?)

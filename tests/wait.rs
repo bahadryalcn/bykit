@@ -23,6 +23,7 @@ impl Sandbox {
         let output = std::process::Command::new(env!("CARGO_BIN_EXE_bykit"))
             .current_dir(self.root.path())
             .env("APPDATA", self.home.path())
+            .env_remove("BYKIT_STATS")
             .env("LOCALAPPDATA", self.home.path())
             .env("XDG_CONFIG_HOME", self.home.path())
             .env("XDG_STATE_HOME", self.home.path())

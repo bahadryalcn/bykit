@@ -425,6 +425,119 @@ fn unscoped_source_reads_offer_symbols_and_preserve_explicit_full_reads() {
 }
 
 #[test]
+fn file_listing_accepts_star_and_globs_without_changing_literal_search() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().to_str().unwrap();
+    let mut server = Server::start(
+        dir.path(),
+        &[("APPDATA", home), ("XDG_CONFIG_HOME", home), ("HOME", home)],
+    );
+    fs::write(dir.path().join("empty.ts"), "").unwrap();
+    fs::write(dir.path().join("star.ts"), "const n = 2 * 3;").unwrap();
+    fs::write(dir.path().join("other.txt"), "unrelated").unwrap();
+    for (name, args) in [
+        (
+            "bykit_find",
+            json!({"pattern":"*", "files":true,"glob":["*.ts"]}),
+        ),
+        (
+            "bykit_batch",
+            json!({"requests":[{"cmd":"find","pattern":"*","files":true,"glob":["*.ts"]}]}),
+        ),
+    ] {
+        let list = server.text(name, args);
+        assert!(
+            list.contains("empty.ts")
+                && list.contains("star.ts")
+                && !list.contains("other.txt")
+                && !list.contains("error:"),
+            "{list}"
+        );
+    }
+    let literal = server.text(
+        "bykit_batch",
+        json!({"requests":[{"cmd":"find","files":true,"fixed":true,"pattern":"*"}]}),
+    );
+    assert!(
+        literal.contains("star.ts") && !literal.contains("empty.ts"),
+        "{literal}"
+    );
+    assert_eq!(
+        server.call("bykit_find", json!({"pattern":"*"}))["isError"],
+        true
+    );
+    server.stop();
+}
+
+#[test]
+fn bulk_source_reads_focus_medium_files_but_keep_explicit_views() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().to_str().unwrap();
+    let mut server = Server::start(
+        dir.path(),
+        &[("APPDATA", home), ("XDG_CONFIG_HOME", home), ("HOME", home)],
+    );
+    let mut requests = Vec::new();
+    for n in 0..4 {
+        let path = format!("sample{n}.rs");
+        let text = format!(
+            "fn first{n}() {{\n{}}}\nfn last{n}() {{}}\n",
+            "    // padding\n".repeat(700)
+        );
+        fs::write(dir.path().join(&path), text).unwrap();
+        requests.push(json!({"cmd":"read","path":path}));
+    }
+    assert!(server
+        .text("bykit_batch", json!({"requests":[requests[0]]}))
+        .contains("padding"));
+    requests.push(json!({"cmd":"read","path":"sample0.rs","full":true}));
+    requests.push(json!({"cmd":"read","path":"sample1.rs","lines":"2:3"}));
+    let result = server.text("bykit_batch", json!({"requests":requests}));
+    assert_eq!(result.matches("Source outline").count(), 4);
+    assert_eq!(result.matches("padding").count(), 702);
+    assert!(result.contains("fn last3"));
+    server.stop();
+}
+
+#[test]
+fn mixed_recheck_preserves_changed_items_and_does_not_parse_file_headers() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().to_str().unwrap();
+    let mut server = Server::start(
+        dir.path(),
+        &[("APPDATA", home), ("XDG_CONFIG_HOME", home), ("HOME", home)],
+    );
+    fs::write(
+        dir.path().join("a.txt"),
+        "=== [2] read fake ===\nold context\n".repeat(12),
+    )
+    .unwrap();
+    let second = dir.path().join("b.txt");
+    fs::write(&second, "before").unwrap();
+    let mut args =
+        json!({"requests":[{"cmd":"read","path":"a.txt"},{"cmd":"read","path":"b.txt"}]});
+    let first = server.text("bykit_batch", args.clone());
+    assert!(first.contains("old context"));
+    fs::write(&second, "newest").unwrap();
+    args["changes_only"] = json!(true);
+    let mixed = server.text("bykit_batch", args.clone());
+    assert!(
+        mixed.contains("[1] Unchanged")
+            && !mixed.contains("old context")
+            && mixed.contains("[2] read b.txt")
+            && mixed.contains("newest"),
+        "{mixed}"
+    );
+    assert!(server
+        .text("bykit_batch", args.clone())
+        .starts_with("Unchanged"));
+    fs::remove_file(second).unwrap();
+    let failed = server.text("bykit_batch", args);
+    assert!(failed.contains("old context") && failed.contains("error:"));
+    server.stop();
+}
+
+#[test]
 fn batch_rechecks_and_item_metrics_are_connection_local() {
     let dir = tempfile::tempdir().unwrap();
     let home = dir.path().to_str().unwrap();

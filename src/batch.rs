@@ -44,6 +44,8 @@ pub(crate) enum Request {
         #[serde(default)]
         paths: Vec<PathBuf>,
         #[serde(default)]
+        glob: Vec<String>,
+        #[serde(default)]
         fixed: bool,
         #[serde(default)]
         files: bool,
@@ -105,6 +107,23 @@ pub(crate) fn parse_value(value: &serde_json::Value) -> std::result::Result<Vec<
 }
 
 impl Request {
+    fn unscoped_read(&self) -> Option<&Path> {
+        if let Self::Read {
+            path,
+            full: false,
+            lines: None,
+            symbol: None,
+            at: None,
+            outline: false,
+            line_numbers: None,
+        } = self
+        {
+            Some(path)
+        } else {
+            None
+        }
+    }
+
     fn heavy(&self) -> bool {
         matches!(self, Self::Symbol { .. } | Self::Find { .. })
     }
@@ -200,6 +219,7 @@ impl Request {
             Self::Find {
                 pattern,
                 paths,
+                glob,
                 fixed,
                 files,
                 count,
@@ -208,9 +228,9 @@ impl Request {
                     return Err(crate::input("find files and count are mutually exclusive"));
                 }
                 search::search(&search::Query {
-                    pattern,
+                    pattern: search::mcp_pattern(pattern, *files, *fixed),
                     paths,
-                    globs: &[],
+                    globs: glob,
                     types: &[],
                     ignore_case: false,
                     literal: *fixed,
@@ -384,8 +404,27 @@ pub(crate) fn execute_to_body(
     requests: &[Request],
     metrics: &mut crate::stats::BatchMetrics,
     compact: bool,
+    ends: &mut Vec<usize>,
 ) -> Body {
     let mut items = run_plan(requests, false, files::READERS);
+    // Several medium files can overflow a client's tool-result window even
+    // when none is individually large. Never clip or change an explicit view.
+    let bulk = compact
+        && items.len() > 1
+        && items
+            .iter()
+            .zip(requests)
+            .filter(|(item, req)| {
+                matches!(item.status, Status::Ok) && req.unscoped_read().is_some()
+            })
+            .map(|(item, _)| item.text.chars().count())
+            .sum::<usize>()
+            > 2 * read::RANGE_BUDGET;
+    let threshold = if bulk {
+        read::RANGE_BUDGET / 2
+    } else {
+        read::RANGE_BUDGET
+    };
     let mut labels = Vec::new();
     for (item, request) in items.iter_mut().zip(requests) {
         if matches!(
@@ -398,19 +437,10 @@ pub(crate) fn execute_to_body(
         ) {
             metrics.symbol_items += 1;
         }
-        if compact {
-            if let Request::Read {
-                path,
-                lines: None,
-                symbol: None,
-                at: None,
-                outline: false,
-                line_numbers: None,
-                full: false,
-            } = request
-            {
+        if compact && matches!(item.status, Status::Ok) {
+            if let Some(path) = request.unscoped_read() {
                 let before = item.text.len();
-                read::focus_source(path, &mut item.text);
+                read::focus_source(path, &mut item.text, threshold);
                 metrics.auto_outlines += usize::from(item.text.len() < before);
             }
         }
@@ -461,10 +491,12 @@ pub(crate) fn execute_to_body(
                 )
                 .unwrap();
                 metrics.duplicates += 1;
+                ends.push(out.len());
                 continue;
             }
         }
         item.print(&mut out).expect("writing to memory");
+        ends.push(out.len());
     }
     let mut body = Body::text(String::from_utf8(out).expect("items are UTF-8"));
     if items.len() > 1 {

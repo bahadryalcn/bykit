@@ -72,7 +72,7 @@ fn bare_range(arg: &Path) -> Option<String> {
 }
 
 /// One file of a `read` with several files or ranges: what it shows.
-/// Several files: each with its own range, else `--lines`, else `--outline`.
+/// Several files: each with its own range, else `--lines`, `--outline` or explicit `--all`.
 #[allow(clippy::too_many_arguments)]
 pub fn read_many(
     specs: &[(PathBuf, Option<String>)],
@@ -94,11 +94,11 @@ pub fn read_many(
             let text =
                 read_range(path, range, tag, snapshot.as_ref(), numbers.unwrap_or(true))?.text;
             parts.push(format!("==> {shown}:{start}-{end} <==\n{text}"));
-        } else if outline {
+        } else if outline || opts.all {
             let body = read(
-                path, None, false, None, None, true, pattern, rev, opts, numbers,
+                path, None, false, None, None, outline, pattern, rev, opts, numbers,
             )?;
-            let text = if body.text.is_empty() {
+            let text = if outline && body.text.is_empty() {
                 "0 declarations".to_owned()
             } else {
                 body.text
@@ -107,7 +107,7 @@ pub fn read_many(
             partial.extend(body.partial);
         } else {
             return Err(input(format!(
-                "{shown}: with several files, give each a line range (FILE:A-B), or use --lines A:B or --outline"
+                "{shown}: with several files, give each a line range (FILE:A-B), or use --lines A:B, --outline or --all"
             )));
         }
     }

@@ -374,6 +374,7 @@ fn stats_record_why_edits_failed() {
     let edit = |plan: &str| {
         cargo_bin_cmd!("bykit")
             .current_dir(root)
+            .env_remove("BYKIT_STATS")
             .env("LOCALAPPDATA", root.join("state"))
             .env("XDG_STATE_HOME", root.join("state"))
             .args(["edit"])

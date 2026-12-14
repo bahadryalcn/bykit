@@ -755,8 +755,8 @@ struct HttpArgs {
 
 #[derive(Args)]
 struct ReadArgs {
-    /// File or directory; FILE:A-B (or FILE:A:B) reads only those lines. Several files: each
-    /// needs a range, --lines or --outline
+    /// File or directory. FILE:A-B (or FILE:A:B) reads only those lines. For several files,
+    /// give each a range or use --lines, --outline or --all
     #[arg(required = true, value_name = "FILE[:A-B]")]
     paths: Vec<PathBuf>,
     /// Read the file at a Git revision

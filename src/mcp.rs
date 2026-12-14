@@ -16,7 +16,7 @@ mod browser;
 
 use browser::Sessions;
 
-const INSTRUCTIONS: &str = "Known function? bykit_symbol or bykit_batch {cmd:symbol,name,body:true}. Reuse results for slices. Recheck with changes_only:true. Scope bykit_read/bykit_find. bykit_json bykit_log bykit_diff bykit_sql (SQLite/CSV/JSONL: SELECT ... FROM data).";
+const INSTRUCTIONS: &str = "bykit_batch: parallel cached reads. Prefer bykit_symbol body:true or bykit_read lines over bulk full:true. Recheck with changes_only:true. bykit_find files:true pattern:* lists paths. bykit_json bykit_log bykit_diff bykit_sql (SQLite/CSV/JSONL: SELECT ... FROM data).";
 
 /// Most requests one `bykit_batch` call runs.
 const MAX_BATCH: usize = 32;
@@ -107,7 +107,7 @@ fn handle(line: &[u8], budget: usize, stats: bool) -> Option<Value> {
 struct Connection {
     client: Option<&'static str>,
     hashes: RandomState,
-    recent: VecDeque<(Instant, u64, u64)>,
+    recent: VecDeque<(Instant, u64, Vec<u64>)>,
 }
 
 fn client_name(name: &str) -> Option<&'static str> {
@@ -116,30 +116,75 @@ fn client_name(name: &str) -> Option<&'static str> {
         "claude-code" | "claude code" | "claude-ai" | "claude-desktop" => Some("claude"),
         "gemini-cli" => Some("gemini"),
         "cursor-vscode" => Some("cursor"),
+        "agy" | "antigravity-ide" | "antigravity-cli" => Some("antigravity"),
+        "opencode-cli" => Some("opencode"),
         other => stats::known_agent(other),
     }
 }
 
 impl Connection {
     // Compare fresh results. Keep only connection-local fingerprints, never files or arguments.
-    fn observe(&mut self, requests: &Value, text: &str, metrics: &mut stats::BatchMetrics) {
+    fn observe(
+        &mut self,
+        args: &Value,
+        text: &mut String,
+        ends: &[usize],
+        metrics: &mut stats::BatchMetrics,
+    ) {
         let now = Instant::now();
-        let key = self.hashes.hash_one(requests);
-        let output = self.hashes.hash_one(text);
-        self.recent.retain(|&(at, k, v)| {
-            if now.duration_since(at).as_secs() >= 60 {
-                return false;
+        let key = self.hashes.hash_one(&args["requests"]);
+        // Use renderer boundaries, never delimiters found in untrusted file text.
+        // An explicitly budgeted response can have additional paging metadata.
+        let whole = [text.len()];
+        let ends = if ends.last() == Some(&text.len()) {
+            ends
+        } else {
+            &whole
+        };
+        let ranges = || {
+            std::iter::once(0)
+                .chain(ends.iter().copied())
+                .zip(ends.iter().copied())
+        };
+        let output: Vec<_> = ranges()
+            .map(|(start, end)| self.hashes.hash_one(&text[start..end]))
+            .collect();
+        self.recent
+            .retain(|(at, _, _)| now.duration_since(*at).as_secs() < 60);
+        if let Some(pos) = self.recent.iter().position(|(_, k, _)| *k == key) {
+            let (_, _, previous) = self.recent.remove(pos).unwrap();
+            let same = previous == output;
+            metrics.unchanged = usize::from(same);
+            metrics.changed = usize::from(!same);
+            if args["changes_only"] == true {
+                const NOTE: &str = "Unchanged since the previous identical batch. Omit changes_only for full output.";
+                if same && text.chars().count() > NOTE.len() {
+                    *text = NOTE.to_owned();
+                    metrics.suppressed = 1;
+                } else if !same
+                    && metrics.duplicates == 0
+                    && previous.len() == output.len()
+                    && previous.iter().zip(&output).any(|(a, b)| a == b)
+                {
+                    let mut reduced = String::new();
+                    for (i, (start, end)) in ranges().enumerate() {
+                        let item = &text[start..end];
+                        if previous[i] == output[i] && item.chars().nth(128).is_some() {
+                            reduced.push_str(&format!(
+                                "=== [{}] Unchanged (omit changes_only for full output) ===\n",
+                                i + 1
+                            ));
+                            metrics.suppressed = 1;
+                        } else {
+                            reduced.push_str(item);
+                        }
+                    }
+                    if metrics.suppressed != 0 {
+                        *text = reduced;
+                    }
+                }
             }
-            if k != key {
-                return true;
-            }
-            if v == output {
-                metrics.unchanged = 1;
-            } else {
-                metrics.changed = 1;
-            }
-            false
-        });
+        }
         if self.recent.len() >= 128 {
             self.recent.pop_front();
         }
@@ -194,7 +239,7 @@ fn handle_request(
                 "capabilities": {"tools": {}},
                 "serverInfo": {"name": "bykit", "version": env!("CARGO_PKG_VERSION")},
                 "instructions": if batch_only {
-                    "Use bykit_batch for cached parallel read, find, symbol, json, sql, log or diff. Known function? Use {cmd:symbol,name,body:true}. Reuse results for slices. Recheck with changes_only:true.".to_owned()
+                    "Use bykit_batch for cached parallel read, find, symbol, json, sql, log or diff. Prefer {cmd:symbol,name,body:true} or lines over bulk full:true. Recheck prior batches with top-level changes_only:true.".to_owned()
                 } else if browser {
                     format!("{INSTRUCTIONS}{BROWSER_INSTRUCTIONS}")
                 } else { INSTRUCTIONS.to_owned() }
@@ -280,6 +325,7 @@ impl Kind {
                         "query": {"type": "string"},
                         "keys": {"type": "boolean"},
                         "pattern": {"type": "string"},
+                        "glob": {"type": "array", "items": {"type": "string"}},
                         "fixed": {"type": "boolean"},
                         "files": {"type": "boolean"},
                         "count": {"type": "boolean"},
@@ -378,9 +424,10 @@ const BROWSER: Tool = Tool {
 const TOOLS: &[Tool] = &[
     Tool {
         name: "bykit_find",
-        description: "Search paths (default current directory) for a regex or literal text.",
+        description: "Regex or literal search. files:true with pattern:* lists paths.",
         fields: &[
             ("pattern", Text),
+            ("files", Bool),
             ("paths", Strings),
             ("glob", Strings),
             ("ignore_case", Bool),
@@ -444,12 +491,12 @@ const TOOLS: &[Tool] = &[
     },
     Tool {
         name: "bykit_batch",
-        description: "Run 1-32 cached parallel read-only requests in order. Each needs cmd. Item failures show error:. \
-            read: path, optional line_numbers, one of lines (A:B), symbol, at (line), outline, full:true (large code defaults to outline). \
+        description: "Run 1-32 parallel requests in order. Each needs cmd. \
+            read: path, optional line_numbers, one of lines (A:B), symbol, at (line), outline, full:true (avoid bulk full reads). \
             symbol: name, paths, body:true for a known function. \
-            Set top-level changes_only:true to shorten unchanged full repeats within 60s. \
+            Recheck with top-level changes_only:true within 60s. \
             json: path, query, keys. \
-            find: pattern, paths, fixed (literal), one of files, count. \
+            find: pattern, paths, glob, fixed (literal), files or count (* + files lists paths). \
             sql: database (or path; SQLite, or .csv/.jsonl as table `data`), query, schema. \
             log: paths (or path), one of match (regex), query (keywords). \
             diff: cwd (repository folder), paths, file (unified diff), staged, base (REV).",
@@ -508,6 +555,7 @@ impl Tool {
     ) -> (Value, Call) {
         let mut saved = 0;
         let mut batch = None;
+        let mut ends = Vec::new();
         let empty = Map::new();
         let result = match arguments {
             Some(value) => value
@@ -531,7 +579,7 @@ impl Tool {
             if budget == usize::MAX && page.is_some_and(|n| n > 1) {
                 return Err(input("Only page 1 is available without a budget"));
             }
-            let body = self.run(args, budget, sessions, &mut batch)?;
+            let body = self.run(args, budget, sessions, &mut batch, &mut ends)?;
             if self.pages()
                 && budget != usize::MAX
                 && (page.is_some()
@@ -578,15 +626,7 @@ impl Tool {
                         && metrics.auto_outlines == 0
                         && args["page"].as_u64().unwrap_or(1) == 1
                     {
-                        connection.observe(&args["requests"], &text, metrics);
-                        const NOTE: &str = "Unchanged since the previous identical batch. Omit changes_only for full output.";
-                        if metrics.unchanged != 0
-                            && args["changes_only"] == true
-                            && text.chars().count() > NOTE.len()
-                        {
-                            text = NOTE.to_owned();
-                            metrics.suppressed = 1;
-                        }
+                        connection.observe(args, &mut text, &ends, metrics);
                     }
                 }
                 (text, None)
@@ -613,6 +653,7 @@ impl Tool {
         budget: usize,
         sessions: Option<&mut Sessions>,
         batch: &mut Option<stats::BatchMetrics>,
+        ends: &mut Vec<usize>,
     ) -> crate::Result<Body> {
         for name in self.required {
             if !args.contains_key(*name) {
@@ -644,13 +685,17 @@ impl Tool {
             "bykit_find" => {
                 let context = args.get("context").and_then(Value::as_u64).unwrap_or(0) as usize;
                 search::search(&search::Query {
-                    pattern: string("pattern").unwrap_or_default(),
+                    pattern: search::mcp_pattern(
+                        string("pattern").unwrap_or_default(),
+                        flag("files"),
+                        flag("literal"),
+                    ),
                     paths: &paths(),
                     globs: &strings("glob").map(str::to_owned).collect::<Vec<_>>(),
                     types: &[],
                     ignore_case: flag("ignore_case"),
                     literal: flag("literal"),
-                    files: false,
+                    files: flag("files"),
                     count: false,
                     chars: search::LINE_CHARS,
                     before: context,
@@ -700,7 +745,7 @@ impl Tool {
                     && !flag("full")
                     && !args.contains_key("line_numbers")
                 {
-                    read::focus_source(file, &mut result.text);
+                    read::focus_source(file, &mut result.text, read::RANGE_BUDGET);
                 }
                 Ok(result)
             }
@@ -747,6 +792,7 @@ impl Tool {
                     &requests,
                     batch.insert(stats::BatchMetrics::default()),
                     budget == usize::MAX,
+                    ends,
                 ))
             }
             "bykit_page" => match sessions {

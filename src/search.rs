@@ -1712,6 +1712,16 @@ fn regex_error(pattern: &str, error: impl std::fmt::Display) -> crate::Error {
     }
 }
 
+// A bare star is not a regex. In MCP file-list mode, use the existing
+// path-only walk (including empty files). Literal stars still search content.
+pub(crate) fn mcp_pattern(pattern: &str, files: bool, literal: bool) -> &str {
+    if files && !literal && pattern == "*" {
+        ""
+    } else {
+        pattern
+    }
+}
+
 pub fn search(query: &Query) -> Result<Body> {
     search_view(query, false)
 }

@@ -846,11 +846,44 @@ fn all_agents_prints_no_size_line() {
 }
 
 #[test]
+fn rewritten_cat_actually_reads_all_files_in_order_including_empty_files() {
+    let project = Project::new();
+    project.write("first.ts", &"alpha\n".repeat(1500));
+    project.write("empty.ts", "");
+    project.write("last.ts", "omega\n");
+    let reply = handle(
+        &project,
+        "claude",
+        json!({
+            "hook_event_name": "PreToolUse", "tool_name": "Bash", "cwd": project.path(),
+            "tool_input": {"command": "cat first.ts empty.ts last.ts"}
+        }),
+    );
+    let reply: Value = serde_json::from_str(&reply).unwrap();
+    let command = reply["hookSpecificOutput"]["updatedInput"]["command"]
+        .as_str()
+        .unwrap();
+    let args = command.strip_prefix("bykit ").unwrap().split_whitespace();
+    let out = project.bykit().args(args).assert().success();
+    let text = String::from_utf8_lossy(&out.get_output().stdout);
+    assert_eq!(text.matches("alpha").count(), 1500);
+    assert!(text.find("alpha").unwrap() < text.find("empty.ts").unwrap());
+    assert!(text.find("empty.ts").unwrap() < text.find("omega").unwrap());
+    assert!(!text.contains("0 declarations"));
+    project
+        .bykit()
+        .args(["read", "first.ts", "last.ts"])
+        .assert()
+        .code(2);
+}
+
+#[test]
 fn cd_prefix_rewrites_safe_literal_dirs_and_rejects_escapes_and_compounds() {
     let project = Project::new();
     let lines: String = (1..=45).map(|n| format!("line {n}\n")).collect();
     project.write("file.ts", &lines);
     project.write("sub/inner.ts", "alpha\nbeta\ngamma\n");
+    project.write("sub/other file.ts", "beta\n");
     project.write("sub~1/short.ts", "short name\n");
     project.write("sub dir/spaced.ts", "hello\nworld\n");
     project.write("src/app.rs", "fn main() {}\n");
@@ -890,6 +923,21 @@ fn cd_prefix_rewrites_safe_literal_dirs_and_rejects_escapes_and_compounds() {
 
     for (command, expected, timeout) in [
         ("cd . && pnpm test", "cd . && bykit run -- pnpm test", 5_000),
+        (
+            "cd sub && cat inner.ts 'other file.ts'",
+            "cd sub && bykit read --all -- inner.ts 'other file.ts'",
+            5000,
+        ),
+        (
+            "cd sub && head -2 inner.ts",
+            "cd sub && bykit read --all --lines 1:2 -- inner.ts",
+            5000,
+        ),
+        (
+            "cd sub && head -n2 inner.ts",
+            "cd sub && bykit read --all --lines 1:2 -- inner.ts",
+            5000,
+        ),
         (
             "cd sub && cat inner.ts",
             "cd sub && bykit read -- inner.ts",
@@ -993,6 +1041,13 @@ fn cd_prefix_rewrites_safe_literal_dirs_and_rejects_escapes_and_compounds() {
         "cd missing && pnpm test".into(),
         "cd file.ts && pnpm test".into(),
         "cd sub && cat file.ts".into(),
+        "cd sub && cat inner.ts ../file.ts".into(),
+        "cd sub && cat inner.ts missing.ts".into(),
+        "cd sub && cat inner.ts -".into(),
+        "cd sub && cat inner.ts inner.ts | head -2".into(),
+        "cd sub && cat inner.ts inner.ts > out".into(),
+        "cd sub && cat inner.ts inner.ts && echo ok".into(),
+        "cd sub && head -0 inner.ts".into(),
         "cd - && pnpm test".into(),
         "cd ~ && pnpm test".into(),
         "cd ~/sub && pnpm test".into(),

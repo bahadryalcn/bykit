@@ -1050,8 +1050,8 @@ fn source_extension(path: &std::path::Path) -> String {
 }
 
 /// Only unscoped MCP reads of code. Leave specific ranges, prose, data and CLI reads alone.
-pub(crate) fn focus_source(path: &Path, text: &mut String) {
-    if text.len() <= RANGE_BUDGET || text.chars().nth(RANGE_BUDGET).is_none() {
+pub(crate) fn focus_source(path: &Path, text: &mut String, threshold: usize) {
+    if text.len() <= threshold || text.chars().nth(threshold).is_none() {
         return;
     }
     let extension = source_extension(path);

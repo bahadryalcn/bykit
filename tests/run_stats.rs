@@ -210,6 +210,9 @@ fn hook_outcomes_hide_commands_and_respect_opt_out() {
     invoke("cargo test", "1");
     invoke("cat private-arg; echo something", "1");
     invoke("sqlite3 private-arg.db \".tables\"", "1");
+    invoke("cd other && bykit run -- cargo test", "1");
+    invoke("cd 'missing dir' && cat private-arg", "1");
+    invoke("cd other && rg private-arg .", "1");
     let log = s.stats_log();
     assert!(!log.contains("private-arg"));
     assert!(!log.contains("cargo test"));
@@ -218,7 +221,7 @@ fn hook_outcomes_hide_commands_and_respect_opt_out() {
     let totals: Value = serde_json::from_str(envelope["output"].as_str().unwrap()).unwrap();
     assert_eq!(
         totals["hook"]["agents"]["claude"]["outcomes"],
-        json!({"rewrite":1,"pass_read":1,"redirect":1})
+        json!({"rewrite":1,"pass_read":2,"redirect":1,"pass_search":1,"already_bykit":1})
     );
 }
 

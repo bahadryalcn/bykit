@@ -191,6 +191,7 @@ impl Sandbox {
     fn cmd(&self) -> Command {
         let mut cmd = cargo_bin_cmd!("bykit");
         cmd.current_dir(self.path())
+            .env_remove("BYKIT_STATS")
             .env("APPDATA", self.home.path())
             .env("LOCALAPPDATA", self.home.path())
             .env("XDG_CONFIG_HOME", self.home.path())

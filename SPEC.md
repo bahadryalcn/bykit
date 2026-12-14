@@ -147,10 +147,15 @@ command or field) is an `isError: true` result and runs nothing; a failing item
 of a valid list is its own `error:` line and leaves `isError` false.
 An empty search is a normal result. For a known definition, request
 `{"cmd":"symbol","name":"parse_since","paths":["src"],"body":true}`.
+In `bykit_find` or a batch `find`, `"files":true,"pattern":"*"` lists paths,
+including empty files. Filter paths with `"glob":["*.ts"]`. Literal mode
+(`literal` on the tool, `fixed` in a batch) still searches for a real asterisk.
 
 Without an explicit budget, unscoped MCP reads of supported code files over
 16,000 characters can return an outline if there are at least two declarations
-and the preview uses less than half the original bytes. Pass `full:true` on
+and the preview uses less than half the original bytes. For batches with over
+32,000 characters of unscoped reads, that threshold drops to 8,000 characters
+per file. These thresholds never truncate the output. Pass `full:true` on
 the read for the entire file. Line ranges, line-number options, explicit outlines
 and symbol selections keep their requested view. Within one unpaged batch,
 identical successful outputs over 128 bytes with the same command, target and
@@ -160,6 +165,8 @@ slices to the client, so they remain independent by default.
 Optional top-level `changes_only: true` shortens an identical complete batch
 result if the notice is shorter. The server runs the query again and compares
 up to 128 recent request and output fingerprints on this connection for 60 seconds.
+If only some results changed, unchanged items over 128 characters can be replaced
+by a numbered notice. Batches with internal duplicate references stay together.
 It excludes incomplete or failed batches and automatic outlines. Omit the option
 to receive the current result again.
 
@@ -620,7 +627,8 @@ HEAD, or a range past the end of the file). An untracked file has `0 commits`. `
   (for one file) `--outline`, it exits 2.
 - Several files: `bykit read a.ts:40-90 b.ts:10-30` prints one `==> PATH:A-B <==` section
   per file, separated by a blank line. A file without its own range uses `--lines`, else
-  `--outline` (`==> PATH <==`); with neither it exits 2. `--symbol`, `--at` and `--around`
+  `--outline` or explicit `--all` (`==> PATH <==`). Without any of these it exits 2.
+  `--symbol`, `--at` and `--around`
   take one file. `--tag` needs a range for every file.
 - With a line range (`--lines` or inline) or `--outline` and no `--budget`, the page size is
   at least 16,000 characters, so the chosen range or outline is not cut at the default
@@ -826,7 +834,10 @@ Both commands honor `BYKIT_READ_ONLY`, protected paths and the events log.
 Bykit must be on the agent's PATH.
 
 The hook rewrites literal `npm test`, `cat FILE`, `grep [-F] WORD FILE`,
-`head -n N FILE` and `sed -n 'A,Bp' FILE` into compact Bykit commands. On Windows,
+`head -n N FILE` (also `-N` and `-nN`) and `sed -n 'A,Bp' FILE` into compact Bykit commands.
+For two to eight verified text files, `cat` becomes `bykit read --all -- FILE...`.
+Hook statistics classify the invocation after a literal `cd DIR &&` even if the
+directory is outside the permitted rewrite root. On Windows,
 Codex and Antigravity also recognize literal `Get-Content FILE -TotalCount N` (including
 `-Path` and `-LiteralPath` forms). File reads use bounded text checks before rewriting.
 A plain `curl [-s] [-S] URL` GET (including `-sS`, `--silent`, or `--show-error`)
@@ -1546,7 +1557,11 @@ text above is the `output` field of the usual
 `{"output": …, "page": 1, "pages": 1, "truncatedChars": N}`;
 `truncatedChars` is 0 unless the lines themselves do not fit the budget.
 
-The deadline defaults to 300 seconds. `--timeout` takes a positive integer in seconds.
+The foreground deadline defaults to 300 seconds. Cargo build, test, check and
+clippy and JavaScript package-manager builds (`npm run build`, `pnpm build`,
+`yarn build`, `bun run build`) default to 900 seconds. An explicit `--timeout`
+takes precedence and must be a positive integer in seconds. For servers that
+keep running use `bykit run --detach --name dev -- pnpm exec expo start`.
 At the deadline, Unix sends SIGKILL to the command's process group by default.
 `--grace SECONDS` (1–60, Unix only) sends SIGTERM, then gives the group that long
 before sending SIGKILL to the remaining group. It always waits that long, even if the

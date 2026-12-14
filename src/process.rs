@@ -1968,7 +1968,7 @@ fn command_footer(path: Option<&Path>, exit: &Exit, timeout: u64) -> String {
             } else {
                 "(processes may still be running)"
             };
-            format!(" (deadline exceeded)\ntimed out after {timeout}s {outcome}; raise with --timeout N, or start long-running servers in the background and use bykit wait PORT")
+            format!(" (deadline exceeded)\ntimed out after {timeout}s {outcome}; for slow builds use --timeout N. For servers use bykit run --detach --name NAME -- <cmd> then bykit wait PORT")
         } else if let Some(signal) = exit.interrupted {
             let left = if exit.stopped_tree {
                 ""

@@ -1,7 +1,7 @@
 {
   "name": "bykit",
   "description": "Search code, inspect diffs and query structured data with a read-only MCP server and the Bykit skill. Requires bykit on PATH.",
-  "version": "0.4.24",
+  "version": "0.4.25",
   "author": {
     "name": "bahadryalcn"
   },

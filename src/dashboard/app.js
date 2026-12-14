@@ -265,7 +265,8 @@
         agent, fmtInt(data.measured),
         ...[data.rawBytes, data.outBytes, data.savedBytes].map(value => data.measured ? fmtInt(value) : "—"),
         byteChange(data.rawBytes, data.outBytes),
-        fmtInt(outcomes.rewrite || 0), fmtInt(outcomes.redirect || 0), passes.join(" · ") || "—",
+        fmtInt(outcomes.rewrite || 0), fmtInt(outcomes.redirect || 0),
+        fmtInt(outcomes.already_bykit || 0), passes.join(" · ") || "—",
       ];
       const row = body.insertRow();
       values.forEach((value, index) => {
