@@ -122,13 +122,32 @@ reported only by `ask` (exit 2, stats reason `config`); other commands are unaff
 Configure an MCP client to launch `bykit` with arguments `["mcp"]` and the
 project as its working directory. Each stdin or stdout line carries one
 UTF-8 JSON-RPC 2.0 message. The server supports `initialize`,
-`notifications/initialized`, `ping`, `tools/list`, and `tools/call`.
+`notifications/initialized`, `notifications/roots/list_changed`, `ping`,
+`tools/list`, and `tools/call`, and requests `roots/list` when the client
+advertises `capabilities.roots` and no explicit working directory was locked.
+
+Working directory resolution follows strict precedence:
+1. `--cwd PATH` (highest priority; locked for the server lifetime and canonicalized across handoffs).
+2. `BYKIT_CWD` environment variable when `--cwd` is omitted (validated at startup; locked and canonicalized across handoffs).
+3. MCP session roots (`roots/list`, `notifications/roots/list_changed`, or `initialize`
+   `workspaceFolders`/`rootUri`/`rootPath`) **only** when every reported entry is valid
+   and resolves to the same existing local directory.
+4. Process launch directory (preserved for clients that do not advertise `capabilities.roots`).
+
+When a roots-capable client transitions away from a single valid root—to multiple roots,
+a partially invalid root list, an empty list (`[]`), all-invalid roots, a pending or
+failed `roots/list`, or a deleted root directory—the server never leaves its working
+directory stuck on the prior root and clears its file read cache and `changes_only`
+fingerprints. Relative queries stop immediately with an explicit diagnostic naming the
+root state, while explicit absolute paths continue to work. For unbound launch-directory
+sessions (clients without MCP roots), missing relative paths report `; looked in <dir>`
+plus `--cwd` guidance.
 
 `tools/list` publishes input schemas for `bykit_find`, `bykit_read`,
 `bykit_symbol`, `bykit_json`, `bykit_sql`, `bykit_diff`, `bykit_log`, and
 `bykit_batch`. These tools provide read-only operations (`readOnlyHint`). Tool
 results carry one text content item and an `isError` flag. MCP has no default
-response character budget. Tool-specific scan, line and file limits still apply.
+general character budget. Tool-specific scan, line and file limits still apply.
 Set `--budget` or configure `budget` explicitly to page long multiline results
 using the CLI's page boundaries and footer. Pass the next
 page as `"page": N` in the same tool arguments. A single long line can still end
@@ -143,24 +162,34 @@ uses `anyOf`, `oneOf`, `allOf`, `not`, `$ref`, `$defs`, `if`/`then`/`else`,
 a `bykit batch` plan line: `cmd` (`read`, `symbol`, `json`, `find`, `sql`, `diff` or `log`) and that
 command's fields. A paged batch starts with an item index when space allows.
 An invalid list (empty, more than 32 requests, an unknown
-command or field) is an `isError: true` result and runs nothing; a failing item
-of a valid list is its own `error:` line and leaves `isError` false.
+command or field) is an `isError: true` result and runs nothing; an empty list
+reports actionable recovery guidance (including clarifying `changes_only: true`);
+a failing item of a valid list is its own `error:` line and leaves `isError` false.
 An empty search is a normal result. For a known definition, request
 `{"cmd":"symbol","name":"parse_since","paths":["src"],"body":true}`.
-In `bykit_find` or a batch `find`, `"files":true,"pattern":"*"` lists paths,
-including empty files. Filter paths with `"glob":["*.ts"]`. Literal mode
-(`literal` on the tool, `fixed` in a batch) still searches for a real asterisk.
+In `bykit_find` or a batch `find`, `"files":true,"pattern":"*"` (or `**`/`**/*`) lists
+paths, including empty files. When `"files":true` and not in literal/fixed mode,
+invalid-regex filename globs such as `*sample*`, `*relation*`, `*relationship*`, or
+`*.ts` are automatically treated as path globs (intersected with any explicit `"glob"`
+filters while preserving `.gitignore`, path roots, valid regexes, and literal/fixed
+searches). Large `files:true` listings (>200 paths or >8,000 characters) automatically
+paginate deterministically without a general 4,000-char cap: page 1 shows a directory
+breakdown, the first contiguous slice, item counts, filter hints, and next-page
+instructions without hiding later items in a multi-item batch. Use `page` (on
+`bykit_find`, on the batch `find` item, or top-level on a single-item batch) for
+complete lossless retrieval, or pass `"full":true` for the full unpaged list.
 
 Without an explicit budget, unscoped MCP reads of supported code files over
 16,000 characters can return an outline if there are at least two declarations
-and the preview uses less than half the original bytes. For batches with over
-32,000 characters of unscoped reads, that threshold drops to 8,000 characters
-per file. These thresholds never truncate the output. Pass `full:true` on
-the read for the entire file. Line ranges, line-number options, explicit outlines
-and symbol selections keep their requested view. Within one unpaged batch,
-identical successful outputs over 128 bytes with the same command, target and
-format can reference the first item. Separate calls can supply different
-slices to the client, so they remain independent by default.
+and the preview uses less than half the original bytes. For multi-item batches
+whose combined results exceed 12,000 characters, that per-file outline threshold
+drops to 4,000 characters for unscoped code reads. These thresholds never
+truncate explicit views. Pass `full:true` on the read for the entire file. Line
+ranges, line-number options, explicit outlines and symbol selections keep their
+requested view. Within one unpaged batch, identical successful outputs over 128
+bytes with the same command, target and format can reference the first item.
+Separate calls can supply different slices to the client, so they remain
+independent by default.
 
 Optional top-level `changes_only: true` shortens an identical complete batch
 result if the notice is shorter. The server runs the query again and compares
@@ -169,6 +198,66 @@ If only some results changed, unchanged items over 128 characters can be replace
 by a numbered notice. Batches with internal duplicate references stay together.
 It excludes incomplete or failed batches and automatic outlines. Omit the option
 to receive the current result again.
+
+### Safe binary-upgrade refresh
+
+Long-lived `bykit mcp` processes watch only their own kernel executable path
+(`current_exe()`, never scanning or killing other processes, and never trusting relative
+`argv0` or `PATH` lookups):
+
+- **Default installations (passive detection only):** When no trusted refresh manifest
+  is configured, a changed binary on disk is **never** probed or executed. The server
+  logs a one-time passive warning on `stderr` (and records `mcp.refresh` with reason
+  `untrusted_change` when stats are enabled) and keeps serving uninterrupted on the
+  current process until the user reconnects or restarts the MCP client.
+- **Opt-in trusted automatic refresh:** Pass `--refresh-manifest <ABS_PATH>` (or set
+  `BYKIT_MCP_REFRESH_MANIFEST=<ABS_PATH>`) pointing to a JSON manifest maintained by a
+  trusted installer/updater (`{"sha256":"<64-hex>","binary":"<abs-path>"}` or
+  `{"targets":[...]}`).
+  - Trust boundaries enforced **before** spawning any process (including the probe):
+    - The manifest must be an absolute non-symlink file outside the candidate binary's
+      directory tree (an untrusted sibling file next to the binary is never accepted as
+      a trust root), outside any Git repository, and outside active workspace roots.
+    - The candidate binary must be an absolute non-symlink executable outside Git
+      repositories and active workspace roots, with safe owner/write permissions on Unix
+      and `.exe` on Windows. Launching `bykit` via a relative path `argv0` (such as
+      `./bykit`) disables automatic refresh.
+    - The candidate is opened without following symlinks (`O_NOFOLLOW` on Unix;
+      `FILE_FLAG_OPEN_REPARSE_POINT` + `FILE_SHARE_READ` lock on Windows) and hashed
+      with FIPS 180-4 SHA-256 directly from that handle, compared in constant time
+      against the trusted manifest.
+    - The exact SHA-256-verified bytes are what get probed and handed off (Windows holds
+      the `FILE_SHARE_READ` handle lock across probe and child spawn; Linux executes
+      `/proc/self/fd/<fd>`; macOS/BSD stages verified bytes into a private `0o700` dir
+      as an `O_CREAT|O_EXCL` `0o500` file owned by `euid`).
+  - Only after SHA-256 authorization succeeds does the server run an isolated
+    short-timeout `bykit mcp` `initialize` probe, and only between requests when no
+    `--browser` sessions are open and no `roots/list` reply is pending:
+    - **macOS / Linux (Unix):** replaces the process image in place with `exec()` while
+      idle or after flushing a response with an empty read buffer, keeping the same PID
+      and stdio descriptors.
+    - **Windows:** hands off over a bounded transparent stdio relay (up to 3 consecutive
+      upgrades), forwarding any pending request line and buffered stdin bytes and
+      falling back to the current process without dropping bytes if spawn fails.
+
+Rejected or failed candidates are cached by `(binary, manifest)` snapshot and never
+retried until the binary or manifest changes again; the existing process keeps serving
+uninterrupted. Set `BYKIT_NO_AUTO_REFRESH=1` to disable both automatic refresh and
+passive change detection.
+
+**Honest upgrade & client limits:**
+- Default installations without `--refresh-manifest` / `BYKIT_MCP_REFRESH_MANIFEST`
+  only warn passively on `stderr`; picking up the upgraded binary requires reconnecting
+  or restarting the MCP client (or opting into a trusted manifest).
+- Already-running servers from older versions (`<= 0.4.25`) do not contain this
+  watcher in memory and require one manual reconnect/restart to move onto a
+  refresh-capable version.
+- Clients that cache `tools/list` at `initialize` time immediately get the new
+  binary's behavior on existing tools after a trusted handoff, but still need a
+  reconnect to pick up newly added tools or schema changes.
+- Servers launched from a version-pinned snapshot bundle (such as an `npx` cache
+  or MCPB archive) do not change on disk until that bundle itself is updated or a
+  trusted manifest points to a new versioned absolute binary path.
 
 The server keeps the bytes of files read through read-only text paths (`read`,
 `symbol`, `diff` and enclosing-context lookups, including batch requests) in

@@ -2974,3 +2974,85 @@ fn curl_get_rewrites_only_quiet_loopback_requests() {
         );
     }
 }
+
+#[test]
+fn claude_hook_rewrites_common_safe_commands_and_leaves_compound_untouched() {
+    let project = Project::new();
+    project.write("note.txt", "line1\nline2\nline3\n");
+    project.write("sub/mod.rs", "fn needle() {}\n");
+
+    let run = |command: &str| {
+        handle(
+            &project,
+            "claude",
+            json!({
+                "hook_event_name": "PreToolUse",
+                "cwd": project.path(),
+                "tool_name": "Bash",
+                "tool_input": {"command": command}
+            }),
+        )
+    };
+
+    for (command, expected) in [
+        (
+            "cargo test --locked --no-fail-fast",
+            "bykit run -- cargo test --locked --no-fail-fast",
+        ),
+        (
+            "cargo test --test mcp -- --exact",
+            "bykit run -- cargo test --test mcp -- --exact",
+        ),
+        (
+            "cargo test -p bykit --lib",
+            "bykit run -- cargo test -p bykit --lib",
+        ),
+        ("go test ./...", "bykit run -- go test ./..."),
+        (
+            "go test -v -run TestAuth ./pkg/...",
+            "bykit run -- go test -v -run TestAuth ./pkg/...",
+        ),
+        ("jest src/a.test.ts", "bykit run -- jest src/a.test.ts"),
+        ("npm run test", "bykit run -- npm run test"),
+        (
+            "cargo clippy --workspace --all-targets --locked -- -D warnings",
+            "bykit run -- cargo clippy --workspace --all-targets --locked -- -D warnings",
+        ),
+        ("rg -in needle sub", "bykit find -i -n -e needle -- sub"),
+        ("rg -C3 needle sub", "bykit find -C 3 -e needle -- sub"),
+        (
+            "rg --glob='*.rs' needle sub",
+            "bykit find --glob '*.rs' -e needle -- sub",
+        ),
+        (
+            "sed -n '2p' note.txt",
+            "bykit read --all --lines 2:2 -- note.txt",
+        ),
+    ] {
+        let out = run(command);
+        assert!(!out.is_empty(), "expected rewrite for: {command}");
+        let reply: Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(
+            reply["hookSpecificOutput"]["updatedInput"]["command"], expected,
+            "{command}"
+        );
+    }
+
+    // Never rewrite compound `;`, `for`, heredocs, multi `&&`, or risky/interactive flags.
+    for command in [
+        "cargo test --locked; echo done",
+        "for f in *.rs; do cat $f; done",
+        "cat <<'EOF'\nhello\nEOF",
+        "cd sub && cargo test --locked && echo done",
+        "cargo test --locked || echo failed",
+        "cargo test --locked > out.log",
+        "jest --watch",
+        "jest --watchAll",
+        "jest -u",
+        "go test ./... | jq .",
+        "rm -rf sub",
+    ] {
+        let out = run(command);
+        assert!(out.is_empty(), "must not rewrite: {command}: {out}");
+    }
+}

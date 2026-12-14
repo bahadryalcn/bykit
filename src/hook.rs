@@ -1400,7 +1400,7 @@ fn unquote_word(word: &str) -> &str {
 
 /// Only flags with matching find semantics; reject stdin, unknown flags and conflicts.
 fn rewrite_rg(parsed: &[Word<'_>], max: Option<usize>) -> Option<String> {
-    let mut flags = Vec::new();
+    let mut flags: Vec<String> = Vec::new();
     let mut seen = std::collections::HashSet::new();
     let mut pattern = None;
     let mut paths = Vec::new();
@@ -1410,52 +1410,160 @@ fn rewrite_rg(parsed: &[Word<'_>], max: Option<usize>) -> Option<String> {
         let (word, original) = parsed[index];
         if !positional && word == "--" {
             positional = true;
-        } else if !positional && word.starts_with('-') {
-            let key = match word {
-                "-n" | "--line-number" => "n",
-                "-i" | "--ignore-case" => "i",
-                "-F" | "--fixed-strings" => "F",
-                "-l" | "--files-with-matches" => "l",
-                "-c" | "--count" => "c",
-                "-C" | "--context" => "C",
-                "-A" | "--after-context" => "A",
-                "-B" | "--before-context" => "B",
-                _ => "",
-            };
-            if !key.is_empty() && !seen.insert(key) {
-                return None;
-            }
-            match word {
-                "-n" | "--line-number" | "-i" | "--ignore-case" | "-F" | "--fixed-strings" => {
-                    flags.push(original)
+        } else if !positional && word.starts_with("--") {
+            if let Some((flag, val)) = word.split_once('=') {
+                if !original.starts_with("--") {
+                    return None;
                 }
-                "-l" | "--files-with-matches" => {
-                    files = true;
-                    flags.push("--files");
-                }
-                "-c" | "--count" => {
-                    count = true;
-                    flags.push("--count");
-                }
-                "-g" | "--glob" | "-t" | "--type" | "-C" | "--context" | "-A"
-                | "--after-context" | "-B" | "--before-context" => {
-                    index += 1;
-                    let (value, spelling) = *parsed.get(index)?;
-                    if matches!(
-                        word,
-                        "-C" | "--context" | "-A" | "--after-context" | "-B" | "--before-context"
-                    ) {
-                        context = true;
-                        if value.parse::<u8>().ok()? > 20 {
+                let (_, val_orig) = original.split_once('=')?;
+                let val_lit = unquote_word(val_orig);
+                match flag {
+                    "--glob" | "--type" => {
+                        if val_lit.is_empty() || val_lit.starts_with('-') {
                             return None;
                         }
-                    } else if value.starts_with('-') {
-                        return None;
+                        flags.push(flag.to_owned());
+                        flags.push(val_orig.to_owned());
                     }
-                    flags.extend([original, spelling]);
+                    "--context" | "--after-context" | "--before-context" => {
+                        let key = match flag {
+                            "--context" => "C",
+                            "--after-context" => "A",
+                            "--before-context" => "B",
+                            _ => unreachable!(),
+                        };
+                        if !seen.insert(key) {
+                            return None;
+                        }
+                        context = true;
+                        let n = context_count(val)?;
+                        flags.push(flag.to_owned());
+                        flags.push(n.to_owned());
+                    }
+                    _ => return None,
                 }
-                _ => return None,
+            } else {
+                let key = match word {
+                    "--line-number" => "n",
+                    "--ignore-case" => "i",
+                    "--fixed-strings" => "F",
+                    "--files-with-matches" => "l",
+                    "--count" => "c",
+                    "--context" => "C",
+                    "--after-context" => "A",
+                    "--before-context" => "B",
+                    _ => "",
+                };
+                if !key.is_empty() && !seen.insert(key) {
+                    return None;
+                }
+                match word {
+                    "--line-number" | "--ignore-case" | "--fixed-strings" => {
+                        flags.push(original.to_owned());
+                    }
+                    "--files-with-matches" => {
+                        files = true;
+                        flags.push("--files".to_owned());
+                    }
+                    "--count" => {
+                        count = true;
+                        flags.push("--count".to_owned());
+                    }
+                    "--glob" | "--type" | "--context" | "--after-context" | "--before-context" => {
+                        index += 1;
+                        let (value, spelling) = *parsed.get(index)?;
+                        if matches!(word, "--context" | "--after-context" | "--before-context") {
+                            context = true;
+                            if value.parse::<u8>().ok()? > 20 {
+                                return None;
+                            }
+                        } else if value.starts_with('-') {
+                            return None;
+                        }
+                        flags.push(original.to_owned());
+                        flags.push(spelling.to_owned());
+                    }
+                    _ => return None,
+                }
             }
+        } else if !positional && word.starts_with('-') && word.len() > 1 {
+            if original != word {
+                return None;
+            }
+            let short = &word[1..];
+            for (offset, ch) in short.char_indices() {
+                match ch {
+                    'n' | 'i' | 'F' => {
+                        let key = match ch {
+                            'n' => "n",
+                            'i' => "i",
+                            'F' => "F",
+                            _ => unreachable!(),
+                        };
+                        if !seen.insert(key) {
+                            return None;
+                        }
+                        flags.push(format!("-{ch}"));
+                    }
+                    'l' => {
+                        if !seen.insert("l") {
+                            return None;
+                        }
+                        files = true;
+                        flags.push("--files".to_owned());
+                    }
+                    'c' => {
+                        if !seen.insert("c") {
+                            return None;
+                        }
+                        count = true;
+                        flags.push("--count".to_owned());
+                    }
+                    'g' | 't' => {
+                        let rest = &short[offset + ch.len_utf8()..];
+                        if !rest.is_empty() {
+                            return None;
+                        }
+                        index += 1;
+                        let (value, spelling) = *parsed.get(index)?;
+                        if value.starts_with('-') {
+                            return None;
+                        }
+                        flags.push(format!("-{ch}"));
+                        flags.push(spelling.to_owned());
+                        break;
+                    }
+                    'C' | 'A' | 'B' => {
+                        let key = match ch {
+                            'C' => "C",
+                            'A' => "A",
+                            'B' => "B",
+                            _ => unreachable!(),
+                        };
+                        if !seen.insert(key) {
+                            return None;
+                        }
+                        context = true;
+                        let rest = &short[offset + ch.len_utf8()..];
+                        let spelling = if rest.is_empty() {
+                            index += 1;
+                            let (value, spelling) = *parsed.get(index)?;
+                            if value.parse::<u8>().ok()? > 20 {
+                                return None;
+                            }
+                            spelling
+                        } else {
+                            context_count(rest)?
+                        };
+                        flags.push(format!("-{ch}"));
+                        flags.push(spelling.to_owned());
+                        break;
+                    }
+                    _ => return None,
+                }
+            }
+        } else if !positional && word == "-" {
+            return None;
         } else if pattern.is_none() {
             pattern = Some(original);
         } else {
@@ -1470,8 +1578,8 @@ fn rewrite_rg(parsed: &[Word<'_>], max: Option<usize>) -> Option<String> {
         return None;
     }
     let limit_str = max.map(|n| n.to_string());
-    let mut args = vec!["bykit find"];
-    args.extend(flags);
+    let mut args: Vec<&str> = vec!["bykit find"];
+    args.extend(flags.iter().map(String::as_str));
     if let Some(ref limit) = limit_str {
         args.extend(["--max", limit.as_str()]);
     }
@@ -1767,8 +1875,24 @@ fn forbidden_test_flag(word: &str) -> bool {
     let flag = word.split_once('=').map_or(word, |(name, _)| name);
     matches!(
         flag,
-        "--watch" | "-w" | "--ui" | "--debug" | "--headed" | "--inspect" | "--inspect-brk"
+        "--watch"
+            | "--watchAll"
+            | "-w"
+            | "--ui"
+            | "--debug"
+            | "--headed"
+            | "--inspect"
+            | "--inspect-brk"
+            | "--updateSnapshot"
+            | "-u"
     )
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TestRunner {
+    Generic,
+    Cargo,
+    Go,
 }
 
 /// A one-shot test run: a known runner, optionally through `npx`, `pnpm exec`, `yarn` or
@@ -1776,12 +1900,13 @@ fn forbidden_test_flag(word: &str) -> bool {
 /// Interactive or unknown flags stay unrewritten because some (`--watch`, `-w`, `--ui`,
 /// `--debug`, `--headed`, `--inspect`, `--inspect-brk`) wait for a person.
 fn test_run(words: &[&str]) -> bool {
-    let (is_cargo, runner) = match words {
-        ["npm" | "pnpm" | "yarn", "test", rest @ ..] => (false, rest),
+    let (kind, runner) = match words {
+        ["npm" | "pnpm" | "yarn", "test", rest @ ..]
+        | ["npm" | "pnpm" | "yarn", "run", "test", rest @ ..] => (TestRunner::Generic, rest),
         ["pnpm", "--filter", pkg, "test", rest @ ..]
             if !pkg.is_empty() && !pkg.starts_with('-') =>
         {
-            (false, rest)
+            (TestRunner::Generic, rest)
         }
         ["pnpm", filter, "test", rest @ ..]
             if filter.strip_prefix("--filter=").is_some_and(|pkg| {
@@ -1789,20 +1914,24 @@ fn test_run(words: &[&str]) -> bool {
                 !pkg.is_empty() && !pkg.starts_with('-')
             }) =>
         {
-            (false, rest)
+            (TestRunner::Generic, rest)
         }
-        ["cargo", "test", rest @ ..] => (true, rest),
+        ["cargo", "test", rest @ ..] => (TestRunner::Cargo, rest),
+        ["go", "test", rest @ ..] => (TestRunner::Go, rest),
         ["npx" | "yarn", "vitest", "run", rest @ ..]
         | ["pnpm", "exec", "vitest", "run", rest @ ..]
-        | ["vitest", "run", rest @ ..] => (false, rest),
+        | ["vitest", "run", rest @ ..] => (TestRunner::Generic, rest),
+        ["npx" | "yarn", "jest", rest @ ..]
+        | ["pnpm", "exec", "jest", rest @ ..]
+        | ["jest", rest @ ..] => (TestRunner::Generic, rest),
         ["npx" | "yarn", "vp", "test", "run", rest @ ..]
         | ["pnpm", "exec", "vp", "test", "run", rest @ ..]
-        | ["vp", "test", "run", rest @ ..] => (false, rest),
+        | ["vp", "test", "run", rest @ ..] => (TestRunner::Generic, rest),
         ["npx" | "yarn", "playwright", "test", rest @ ..]
         | ["pnpm", "exec", "playwright", "test", rest @ ..]
-        | ["playwright", "test", rest @ ..] => (false, rest),
+        | ["playwright", "test", rest @ ..] => (TestRunner::Generic, rest),
         ["python" | "python3" | "py", "-m", "pytest", rest @ ..] | ["pytest", rest @ ..] => {
-            (false, rest)
+            (TestRunner::Generic, rest)
         }
         _ => return false,
     };
@@ -1812,7 +1941,7 @@ fn test_run(words: &[&str]) -> bool {
     while index < runner.len() {
         let word = runner[index];
         if word == "--" {
-            if after_double_dash {
+            if after_double_dash || kind == TestRunner::Go {
                 return false;
             }
             after_double_dash = true;
@@ -1828,16 +1957,47 @@ fn test_run(words: &[&str]) -> bool {
         }
         if let Some((flag, value)) = word.split_once('=') {
             let val = unquote_word(value);
-            if matches!(
-                flag,
-                "--config" | "--testNamePattern" | "--filter" | "--reporter"
-            ) && !val.is_empty()
-                && !val.starts_with('-')
-            {
+            let ok = match kind {
+                TestRunner::Go => {
+                    matches!(flag, "-run" | "-count" | "-timeout")
+                        && !val.is_empty()
+                        && !val.starts_with('-')
+                }
+                TestRunner::Cargo if !after_double_dash => {
+                    matches!(flag, "--test" | "--package" | "--filter")
+                        && !val.is_empty()
+                        && !val.starts_with('-')
+                }
+                TestRunner::Cargo => flag == "--test-threads" && positive_digits(val).is_some(),
+                TestRunner::Generic => {
+                    matches!(
+                        flag,
+                        "--config" | "--testNamePattern" | "--filter" | "--reporter"
+                    ) && !val.is_empty()
+                        && !val.starts_with('-')
+                }
+            };
+            if ok {
                 index += 1;
                 continue;
             }
             return false;
+        }
+        if kind == TestRunner::Go {
+            match word {
+                "-v" | "-short" | "-race" => index += 1,
+                "-run" | "-count" | "-timeout" => {
+                    let Some(value) = runner.get(index + 1) else {
+                        return false;
+                    };
+                    if value.is_empty() || value.starts_with('-') {
+                        return false;
+                    }
+                    index += 2;
+                }
+                _ => return false,
+            }
+            continue;
         }
         match word {
             "--config" | "-c" | "-t" | "--testNamePattern" | "--filter" | "--reporter" | "-k" => {
@@ -1849,10 +2009,42 @@ fn test_run(words: &[&str]) -> bool {
                 }
                 index += 2;
             }
+            "--test" | "-p" | "--package" if kind == TestRunner::Cargo && !after_double_dash => {
+                let Some(value) = runner.get(index + 1) else {
+                    return false;
+                };
+                if value.is_empty() || value.starts_with('-') {
+                    return false;
+                }
+                index += 2;
+            }
+            "--test-threads" if kind == TestRunner::Cargo && after_double_dash => {
+                let Some(value) = runner.get(index + 1) else {
+                    return false;
+                };
+                if positive_digits(value).is_none() {
+                    return false;
+                }
+                index += 2;
+            }
+            "--locked"
+            | "--no-fail-fast"
+            | "--all-targets"
+            | "--lib"
+            | "--bins"
+            | "--tests"
+            | "--doc"
+            | "--workspace"
+            | "--all-features"
+            | "--no-default-features"
+                if kind == TestRunner::Cargo && !after_double_dash =>
+            {
+                index += 1;
+            }
             "--run" | "--no-color" => {
                 index += 1;
             }
-            "--nocapture" if is_cargo && after_double_dash => {
+            "--nocapture" | "--exact" if kind == TestRunner::Cargo && after_double_dash => {
                 index += 1;
             }
             flag if flag.len() >= 2
@@ -2023,10 +2215,26 @@ fn lint_or_typecheck_run(words: &[&str]) -> bool {
                 saw_check = true;
                 index += 1;
             }
-            "--all-targets" | "--locked"
+            "--all-targets"
+            | "--locked"
+            | "--workspace"
+            | "--lib"
+            | "--bins"
+            | "--tests"
+            | "--all-features"
+            | "--no-default-features"
                 if matches!(kind, LintKind::CargoClippy | LintKind::CargoCheck) =>
             {
                 index += 1;
+            }
+            "--package" if matches!(kind, LintKind::CargoClippy | LintKind::CargoCheck) => {
+                let Some(value) = rest.get(index + 1) else {
+                    return false;
+                };
+                if value.is_empty() || value.starts_with('-') {
+                    return false;
+                }
+                index += 2;
             }
             "--quiet" | "-q" | "--no-color" => {
                 index += 1;
@@ -2521,10 +2729,15 @@ fn parse_git_show_pipe_sink(right: &str, powershell: bool) -> Option<(usize, usi
             Some((1, count))
         }
         ["sed", "-n", address] if parsed[1].0 == parsed[1].1 => {
-            let (first, last) = address.strip_suffix('p')?.split_once(',')?;
-            let first = positive_digits(first)?;
-            let last = positive_digits(last)?;
-            (first <= last).then_some((first, last))
+            let body = address.strip_suffix('p')?;
+            if let Some((first, last)) = body.split_once(',') {
+                let first = positive_digits(first)?;
+                let last = positive_digits(last)?;
+                (first <= last).then_some((first, last))
+            } else {
+                let line = positive_digits(body)?;
+                Some((line, line))
+            }
         }
         _ => None,
     }
@@ -2985,8 +3198,13 @@ fn rewrite_readonly_single(
             range(last, 1, parse_head_count(&words[..last])?)
         }
         ["sed", "-n", address, _] => {
-            let (first, last) = address.strip_suffix('p')?.split_once(',')?;
-            range(3, positive(first)?, positive(last)?)
+            let body = address.strip_suffix('p')?;
+            if let Some((first, last)) = body.split_once(',') {
+                range(3, positive(first)?, positive(last)?)
+            } else {
+                let line = positive(body)?;
+                range(3, line, line)
+            }
         }
         [name, option, _, flag, count]
             if cmdlet

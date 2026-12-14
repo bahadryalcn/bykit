@@ -2434,8 +2434,14 @@ pub(crate) fn log_evidence_cli(
 fn log_files(paths: &[PathBuf]) -> Result<std::collections::BTreeSet<PathBuf>> {
     let mut files = std::collections::BTreeSet::new();
     for path in paths {
-        let metadata = std::fs::metadata(path)
-            .map_err(|e| failed(format!("{}: {e}", crate::files::display(path))))?;
+        let metadata = std::fs::metadata(path).map_err(|e| {
+            let place = if e.kind() == std::io::ErrorKind::NotFound {
+                crate::files::looked_in(path)
+            } else {
+                String::new()
+            };
+            failed(format!("{}: {e}{place}", crate::files::display(path)))
+        })?;
         if metadata.is_file() {
             files.insert(path.clone());
         } else if metadata.is_dir() {

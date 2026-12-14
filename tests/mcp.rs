@@ -321,6 +321,13 @@ impl Server {
         response["result"].clone()
     }
 
+    fn send(&mut self, message: Value) -> Value {
+        writeln!(self.input, "{message}").unwrap();
+        let mut line = String::new();
+        assert_ne!(self.output.read_line(&mut line).unwrap(), 0);
+        serde_json::from_str(&line).unwrap()
+    }
+
     fn text(&mut self, name: &str, arguments: Value) -> String {
         let result = self.call(name, arguments);
         assert_eq!(result["isError"], false, "{result}");
@@ -1082,4 +1089,1941 @@ fn log_query_ranks_lines_in_bykit_log_and_batch() {
     );
     assert!(text.contains("app.log:31: WARN charge failed"), "{text}");
     server.stop();
+}
+
+fn dir_to_file_uri(dir: &Path) -> String {
+    let canonical = fs::canonicalize(dir).unwrap();
+    let raw = canonical.to_string_lossy();
+    let stripped = raw.strip_prefix(r"\\?\").unwrap_or(&raw);
+    let normalized = stripped.replace('\\', "/");
+    if normalized.starts_with('/') {
+        format!("file://{normalized}")
+    } else {
+        format!("file:///{normalized}")
+    }
+}
+
+#[test]
+fn large_file_listings_paginate_deterministically_and_keep_batch_siblings_visible() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let home = root.to_str().unwrap();
+    let envs = [("APPDATA", home), ("XDG_CONFIG_HOME", home), ("HOME", home)];
+    let mut expected = Vec::new();
+    for bucket in 0..6 {
+        let sub = root.join(format!(".artifacts/scratch/bucket_{bucket:02}"));
+        fs::create_dir_all(&sub).unwrap();
+        for item in 0..100 {
+            let name = format!("snapshot_payload_record_{bucket:02}_{item:03}.json");
+            fs::write(sub.join(&name), "").unwrap();
+            expected.push(format!(".artifacts/scratch/bucket_{bucket:02}/{name}"));
+        }
+    }
+    fs::write(root.join("sentinel.txt"), "SENTINEL_VISIBLE\n").unwrap();
+    expected.push("sentinel.txt".into());
+    expected.sort();
+
+    let mut server = Server::start(root, &envs);
+
+    // 1. Standalone bykit_find paginates deterministically with directory breakdown + full recovery.
+    let page1 = server.text("bykit_find", json!({"pattern": "*", "files": true}));
+    assert!(page1.chars().count() <= 8_200, "page1 len {}", page1.len());
+    assert!(page1.contains(".artifacts/scratch/"), "{page1}");
+    assert!(page1.contains("page 1/"), "{page1}");
+    assert!(page1.contains("next: page 2"), "{page1}");
+    assert!(page1.contains("full:true"), "{page1}");
+
+    let total_pages: usize = page1
+        .lines()
+        .last()
+        .unwrap()
+        .split("page 1/")
+        .nth(1)
+        .unwrap()
+        .split_whitespace()
+        .next()
+        .unwrap()
+        .parse()
+        .unwrap();
+    assert!(total_pages >= 4, "expected >=4 pages, got {total_pages}");
+
+    let mut recovered = Vec::new();
+    for p in 1..=total_pages {
+        let page = server.text(
+            "bykit_find",
+            json!({"pattern": "*", "files": true, "page": p}),
+        );
+        let lines: Vec<&str> = page.lines().collect();
+        let footer = *lines.last().unwrap();
+        assert!(
+            footer.starts_with(&format!("page {p}/{total_pages}")),
+            "{footer}"
+        );
+        let start_idx = if p == 1 {
+            lines
+                .iter()
+                .position(|l| l.is_empty())
+                .map(|i| i + 1)
+                .unwrap_or(0)
+        } else {
+            0
+        };
+        for &line in &lines[start_idx..lines.len() - 1] {
+            recovered.push(line.to_owned());
+        }
+    }
+    assert_eq!(recovered.len(), expected.len());
+    assert_eq!(recovered, expected);
+
+    // Explicit full:true returns every path verbatim.
+    let full = server.text(
+        "bykit_find",
+        json!({"pattern": "*", "files": true, "full": true}),
+    );
+    let full_lines: Vec<String> = full.lines().map(str::to_owned).collect();
+    assert_eq!(full_lines, expected);
+
+    // Out-of-range page and full+page conflict return clean tool errors.
+    assert_eq!(
+        server.call(
+            "bykit_find",
+            json!({"pattern": "*", "files": true, "page": total_pages + 1})
+        )["isError"],
+        true
+    );
+    assert_eq!(
+        server.call(
+            "bykit_find",
+            json!({"pattern": "*", "files": true, "full": true, "page": 2})
+        )["isError"],
+        true
+    );
+
+    // 2. Multi-item batch paginates the file list WITHOUT hiding later batch items.
+    let batch = server.text(
+        "bykit_batch",
+        json!({"requests": [
+            {"cmd": "find", "pattern": "*", "files": true},
+            {"cmd": "read", "path": "sentinel.txt"}
+        ]}),
+    );
+    assert!(batch.contains("=== [1] find * ==="), "{batch}");
+    assert!(
+        batch.contains("next: set page:2 on this find request"),
+        "{batch}"
+    );
+    assert!(
+        batch.contains("=== [2] read sentinel.txt ===\nSENTINEL_VISIBLE"),
+        "later item hidden: {batch}"
+    );
+
+    // Per-item page on batch find recovers every path deterministically.
+    let mut batch_recovered = Vec::new();
+    for p in 1..=total_pages {
+        let text = server.text(
+            "bykit_batch",
+            json!({"requests": [{"cmd": "find", "pattern": "*", "files": true, "page": p}]}),
+        );
+        let lines: Vec<&str> = text.lines().collect();
+        let start_idx = if p == 1 {
+            lines
+                .iter()
+                .position(|l| l.is_empty())
+                .map(|i| i + 1)
+                .unwrap_or(1)
+        } else {
+            1
+        };
+        for &line in &lines[start_idx..lines.len() - 1] {
+            batch_recovered.push(line.to_owned());
+        }
+    }
+    assert_eq!(batch_recovered, expected);
+
+    // Top-level page works for a single-item batch file listing too.
+    let single_batch_p2 = server.text(
+        "bykit_batch",
+        json!({"requests": [{"cmd": "find", "pattern": "*", "files": true}], "page": 2}),
+    );
+    assert!(single_batch_p2.contains("page 2/"), "{single_batch_p2}");
+
+    // Batch find with explicit full:true returns all paths.
+    let batch_full = server.text(
+        "bykit_batch",
+        json!({"requests": [{"cmd": "find", "pattern": "*", "files": true, "full": true}]}),
+    );
+    assert!(
+        batch_full.contains("snapshot_payload_record_05_099.json")
+            && batch_full.contains("601 files"),
+        "{batch_full}"
+    );
+    server.stop();
+}
+
+#[test]
+fn files_true_auto_recognizes_globs_without_breaking_regex_literal_globs_or_ignore() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let home = root.to_str().unwrap();
+    let envs = [("APPDATA", home), ("XDG_CONFIG_HOME", home), ("HOME", home)];
+    fs::create_dir_all(root.join("apps/web")).unwrap();
+    fs::write(root.join(".gitignore"), "apps/web/ignored_sample.ts\n").unwrap();
+    fs::write(
+        root.join("apps/web/sample_view.ts"),
+        "export const a = 1;\n",
+    )
+    .unwrap();
+    fs::write(root.join("apps/web/empty_sample.ts"), "").unwrap();
+    fs::write(root.join("apps/web/ignored_sample.ts"), "ignored\n").unwrap();
+    fs::write(
+        root.join("apps/web/user-relation.ts"),
+        "export const r = 1;\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("apps/web/user-relationship.tsx"),
+        "export const rs = 1;\n",
+    )
+    .unwrap();
+    fs::write(root.join("apps/web/relation.md"), "# relation docs\n").unwrap();
+    fs::write(
+        root.join("apps/web/star_content.ts"),
+        "const s = 'a *sample* b';\n",
+    )
+    .unwrap();
+    fs::write(root.join("apps/web/unrelated.ts"), "export const u = 1;\n").unwrap();
+
+    let mut server = Server::start(root, &envs);
+
+    // Standalone and batch auto-glob matching for *sample*, *relation*, *relationship*.
+    for (pattern, must_have, must_not) in [
+        (
+            "*sample*",
+            &["sample_view.ts", "empty_sample.ts"][..],
+            &["ignored_sample.ts", "unrelated.ts", "star_content.ts"][..],
+        ),
+        (
+            "*relation*",
+            &["user-relation.ts", "user-relationship.tsx", "relation.md"][..],
+            &["sample_view.ts", "unrelated.ts"][..],
+        ),
+        (
+            "*relationship*",
+            &["user-relationship.tsx"][..],
+            &["user-relation.ts", "relation.md"][..],
+        ),
+    ] {
+        let single = server.text(
+            "bykit_find",
+            json!({"pattern": pattern, "files": true, "paths": ["apps/web"]}),
+        );
+        let batch = server.text(
+            "bykit_batch",
+            json!({"requests": [{"cmd": "find", "pattern": pattern, "files": true, "paths": ["apps/web"]}]}),
+        );
+        for out in [&single, &batch] {
+            for hit in must_have {
+                assert!(out.contains(hit), "{pattern} missing {hit}: {out}");
+            }
+            for miss in must_not {
+                assert!(!out.contains(miss), "{pattern} unexpected {miss}: {out}");
+            }
+        }
+    }
+
+    // Combined with existing glob array (intersection AND, plus !exclusions).
+    let intersected = server.text(
+        "bykit_find",
+        json!({"pattern": "*sample*", "files": true, "glob": ["*.ts", "!*empty*"]}),
+    );
+    assert!(
+        intersected.contains("sample_view.ts")
+            && !intersected.contains("empty_sample.ts")
+            && !intersected.contains("unrelated.ts")
+            && !intersected.contains("ignored_sample.ts"),
+        "{intersected}"
+    );
+    let batch_intersected = server.text(
+        "bykit_batch",
+        json!({"requests": [{"cmd": "find", "pattern": "*relation*", "files": true, "glob": ["*.ts"]}]}),
+    );
+    assert!(
+        batch_intersected.contains("user-relation.ts")
+            && !batch_intersected.contains("relation.md")
+            && !batch_intersected.contains("user-relationship.tsx")
+            && !batch_intersected.contains("unrelated.ts"),
+        "{batch_intersected}"
+    );
+
+    // Valid regex content search with files:true still searches file contents.
+    let regex_search = server.text(
+        "bykit_find",
+        json!({"pattern": "a .* b", "files": true, "paths": ["apps/web"]}),
+    );
+    assert!(
+        regex_search.contains("star_content.ts") && !regex_search.contains("sample_view.ts"),
+        "{regex_search}"
+    );
+
+    // Literal / fixed star still searches file contents (not filenames).
+    let lit_single = server.text(
+        "bykit_find",
+        json!({"pattern": "*sample*", "files": true, "literal": true, "paths": ["apps/web"]}),
+    );
+    let lit_batch = server.text(
+        "bykit_batch",
+        json!({"requests": [{"cmd": "find", "pattern": "*sample*", "files": true, "fixed": true, "paths": ["apps/web"]}]}),
+    );
+    for out in [&lit_single, &lit_batch] {
+        assert!(
+            out.contains("star_content.ts")
+                && !out.contains("sample_view.ts")
+                && !out.contains("empty_sample.ts"),
+            "{out}"
+        );
+    }
+
+    // Broken regex (lookaround / invalid quantifier / unclosed group) still returns a regex error, not a glob.
+    for broken in ["(?!foo)bar", "*+b", "(*foo)"] {
+        let err = server.call("bykit_find", json!({"pattern": broken, "files": true}));
+        assert_eq!(err["isError"], true, "{broken}: {err}");
+    }
+    // Without files:true, *sample* is still a regex error.
+    assert_eq!(
+        server.call("bykit_find", json!({"pattern": "*sample*"}))["isError"],
+        true
+    );
+
+    // Absolute directory containing "sample" in its parent path does not falsely match unrelated files.
+    let abs_sample_dir = root.join("my_sample_workspace");
+    fs::create_dir_all(&abs_sample_dir).unwrap();
+    fs::write(abs_sample_dir.join("other.ts"), "x\n").unwrap();
+    fs::write(abs_sample_dir.join("real_sample.ts"), "x\n").unwrap();
+    let abs_out = server.text(
+        "bykit_find",
+        json!({"pattern": "*sample*", "files": true, "paths": [abs_sample_dir]}),
+    );
+    assert!(
+        abs_out.contains("real_sample.ts") && !abs_out.contains("other.ts"),
+        "{abs_out}"
+    );
+    server.stop();
+}
+
+#[test]
+fn mcp_working_directory_respects_cwd_priority_roots_worktrees_and_safe_diagnostics() {
+    let base = tempfile::tempdir().unwrap();
+    let launch_dir = base.path().join("launch_home");
+    let clinic_main = base.path().join("clinic_main");
+    let clinic_wt = base.path().join("clinic_worktree");
+    fs::create_dir_all(&launch_dir).unwrap();
+    fs::create_dir_all(clinic_main.join("apps/web")).unwrap();
+    fs::create_dir_all(clinic_wt.join("apps/web")).unwrap();
+    fs::write(clinic_main.join("apps/web/page.tsx"), "main checkout\n").unwrap();
+    fs::write(clinic_wt.join("apps/web/page.tsx"), "worktree checkout\n").unwrap();
+
+    // 1. Launched from launch_dir, client advertises roots -> binds clinic_main, then switches to worktree.
+    let mut child = Command::new(env!("CARGO_BIN_EXE_bykit"))
+        .arg("mcp")
+        .current_dir(&launch_dir)
+        .env("BYKIT_STATS", "off")
+        .env_remove("BYKIT_CWD")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut input = child.stdin.take().unwrap();
+    let mut output = BufReader::new(child.stdout.take().unwrap());
+    let read_msg = |output: &mut BufReader<ChildStdout>| -> Value {
+        let mut line = String::new();
+        assert_ne!(output.read_line(&mut line).unwrap(), 0);
+        serde_json::from_str(&line).unwrap()
+    };
+
+    writeln!(
+        input,
+        "{}",
+        json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": {
+                "protocolVersion": "2025-11-25",
+                "capabilities": {"roots": {"listChanged": true}},
+                "clientInfo": {"name": "antigravity-ide", "version": "2"}
+            }
+        })
+    )
+    .unwrap();
+    let init_reply = read_msg(&mut output);
+    assert_eq!(init_reply["id"], 1);
+
+    writeln!(
+        input,
+        "{}",
+        json!({"jsonrpc": "2.0", "method": "notifications/initialized"})
+    )
+    .unwrap();
+    let roots_req = read_msg(&mut output);
+    assert_eq!(roots_req["method"], "roots/list");
+    writeln!(
+        input,
+        "{}",
+        json!({
+            "jsonrpc": "2.0",
+            "id": roots_req["id"],
+            "result": {"roots": [{"uri": dir_to_file_uri(&clinic_main), "name": "clinic"}]}
+        })
+    )
+    .unwrap();
+
+    writeln!(
+        input,
+        "{}",
+        json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tools/call",
+            "params": {"name": "bykit_batch", "arguments": {"requests": [{"cmd": "read", "path": "apps/web/page.tsx"}]}}
+        })
+    )
+    .unwrap();
+    let main_reply = read_msg(&mut output);
+    assert_eq!(main_reply["result"]["isError"], false, "{main_reply}");
+    assert!(
+        main_reply["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("main checkout"),
+        "{main_reply}"
+    );
+
+    // Switch to worktree via notifications/roots/list_changed.
+    writeln!(
+        input,
+        "{}",
+        json!({"jsonrpc": "2.0", "method": "notifications/roots/list_changed"})
+    )
+    .unwrap();
+    let roots_req2 = read_msg(&mut output);
+    assert_eq!(roots_req2["method"], "roots/list");
+    writeln!(
+        input,
+        "{}",
+        json!({
+            "jsonrpc": "2.0",
+            "id": roots_req2["id"],
+            "result": {"roots": [{"uri": dir_to_file_uri(&clinic_wt), "name": "clinic-wt"}]}
+        })
+    )
+    .unwrap();
+
+    writeln!(
+        input,
+        "{}",
+        json!({
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "tools/call",
+            "params": {"name": "bykit_read", "arguments": {"path": "apps/web/page.tsx"}}
+        })
+    )
+    .unwrap();
+    let wt_reply = read_msg(&mut output);
+    assert_eq!(wt_reply["result"]["isError"], false, "{wt_reply}");
+    assert!(
+        wt_reply["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("worktree checkout"),
+        "{wt_reply}"
+    );
+    drop(input);
+    assert!(child.wait().unwrap().success());
+
+    // 2. --cwd takes strict priority over BYKIT_CWD and MCP roots.
+    let mut child = Command::new(env!("CARGO_BIN_EXE_bykit"))
+        .args(["mcp", "--cwd"])
+        .arg(&clinic_main)
+        .current_dir(&launch_dir)
+        .env("BYKIT_STATS", "off")
+        .env("BYKIT_CWD", &clinic_wt)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut input = child.stdin.take().unwrap();
+    writeln!(
+        input,
+        "{}",
+        json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": {
+                "protocolVersion": "2025-11-25",
+                "capabilities": {"roots": {"listChanged": true}},
+                "rootUri": dir_to_file_uri(&clinic_wt)
+            }
+        })
+    )
+    .unwrap();
+    writeln!(
+        input,
+        "{}",
+        json!({"jsonrpc": "2.0", "method": "notifications/initialized"})
+    )
+    .unwrap();
+    writeln!(
+        input,
+        "{}",
+        json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tools/call",
+            "params": {"name": "bykit_read", "arguments": {"path": "apps/web/page.tsx"}}
+        })
+    )
+    .unwrap();
+    drop(input);
+    let out = child.wait_with_output().unwrap();
+    assert!(out.status.success());
+    let replies: Vec<Value> = String::from_utf8(out.stdout)
+        .unwrap()
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    // Server did NOT send roots/list because --cwd locked it.
+    assert_eq!(replies.len(), 2, "{replies:?}");
+    assert!(
+        replies[1]["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("main checkout"),
+        "{replies:?}"
+    );
+
+    // 3. BYKIT_CWD works when --cwd is omitted; invalid BYKIT_CWD fails cleanly on stderr.
+    let mut env_server = Server::start(&launch_dir, &[("BYKIT_CWD", clinic_wt.to_str().unwrap())]);
+    assert!(env_server
+        .text("bykit_read", json!({"path": "apps/web/page.tsx"}))
+        .contains("worktree checkout"));
+    env_server.stop();
+
+    let bad_env = Command::new(env!("CARGO_BIN_EXE_bykit"))
+        .arg("mcp")
+        .current_dir(&launch_dir)
+        .env("BYKIT_STATS", "off")
+        .env("BYKIT_CWD", base.path().join("missing_dir"))
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert!(!bad_env.status.success());
+    assert!(bad_env.stdout.is_empty());
+    assert!(
+        String::from_utf8_lossy(&bad_env.stderr).contains("BYKIT_CWD"),
+        "{bad_env:?}"
+    );
+
+    // 4. Ambiguous multi-root workspace NEVER guesses; returns safe diagnostic and allows absolute paths.
+    let mut child = Command::new(env!("CARGO_BIN_EXE_bykit"))
+        .arg("mcp")
+        .current_dir(&launch_dir)
+        .env("BYKIT_STATS", "off")
+        .env_remove("BYKIT_CWD")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut input = child.stdin.take().unwrap();
+    let mut output = BufReader::new(child.stdout.take().unwrap());
+    writeln!(
+        input,
+        "{}",
+        json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": {"capabilities": {"roots": {}}}
+        })
+    )
+    .unwrap();
+    let _ = read_msg(&mut output);
+    writeln!(
+        input,
+        "{}",
+        json!({"jsonrpc": "2.0", "method": "notifications/initialized"})
+    )
+    .unwrap();
+    let roots_req = read_msg(&mut output);
+    writeln!(
+        input,
+        "{}",
+        json!({
+            "jsonrpc": "2.0",
+            "id": roots_req["id"],
+            "result": {"roots": [
+                {"uri": dir_to_file_uri(&clinic_main)},
+                {"uri": dir_to_file_uri(&clinic_wt)}
+            ]}
+        })
+    )
+    .unwrap();
+    writeln!(
+        input,
+        "{}",
+        json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tools/call",
+            "params": {"name": "bykit_read", "arguments": {"path": "apps/web/page.tsx"}}
+        })
+    )
+    .unwrap();
+    let ambig = read_msg(&mut output);
+    assert_eq!(ambig["result"]["isError"], true, "{ambig}");
+    let ambig_text = ambig["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(
+        ambig_text.contains("cannot resolve relative path")
+            && ambig_text.contains("2 workspace roots"),
+        "{ambig_text}"
+    );
+    writeln!(
+        input,
+        "{}",
+        json!({
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "tools/call",
+            "params": {"name": "bykit_read", "arguments": {"path": clinic_main.join("apps/web/page.tsx")}}
+        })
+    )
+    .unwrap();
+    let abs_ok = read_msg(&mut output);
+    assert_eq!(abs_ok["result"]["isError"], false, "{abs_ok}");
+    assert!(abs_ok["result"]["content"][0]["text"]
+        .as_str()
+        .unwrap()
+        .contains("main checkout"));
+    drop(input);
+    assert!(child.wait().unwrap().success());
+
+    // 5. Unbound launch dir reports safe `; looked in` + cwd guidance across tools and batch.
+    let mut unbound = Server::start(&launch_dir, &[]);
+    for (tool, args) in [
+        ("bykit_read", json!({"path": "apps/web/page.tsx"})),
+        ("bykit_json", json!({"file": "apps/web/package.json"})),
+        ("bykit_sql", json!({"database": "apps/web/data.csv"})),
+        ("bykit_log", json!({"paths": ["apps/web/app.log"]})),
+    ] {
+        let res = unbound.call(tool, args);
+        assert_eq!(res["isError"], true, "{tool}: {res}");
+        let msg = res["content"][0]["text"].as_str().unwrap();
+        assert!(
+            msg.contains("; looked in ") && msg.contains("--cwd"),
+            "{tool}: {msg}"
+        );
+    }
+    let batch_err = unbound.text(
+        "bykit_batch",
+        json!({"requests": [{"cmd": "read", "path": "apps/web/page.tsx"}]}),
+    );
+    assert!(
+        batch_err.contains("; looked in ") && batch_err.contains("--cwd"),
+        "{batch_err}"
+    );
+    unbound.stop();
+}
+
+#[test]
+fn batch_compactness_and_empty_changes_only_recovery() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let home = root.to_str().unwrap();
+    let envs = [("APPDATA", home), ("XDG_CONFIG_HOME", home), ("HOME", home)];
+
+    // 4 medium code files (~5,000 chars each = ~20,000 chars total): previously exceeded client
+    // inline windows without triggering the old 32k bulk threshold.
+    let mut full_reqs = Vec::new();
+    let mut unscoped_reqs = Vec::new();
+    for n in 0..4 {
+        let path = format!("service_{n}.rs");
+        let body = format!(
+            "pub fn init_{n}() {{\n{}}}\npub fn handle_{n}() {{\n    // marker_{n}\n}}\n",
+            "    let _pad = 1;\n".repeat(280)
+        );
+        fs::write(root.join(&path), &body).unwrap();
+        full_reqs.push(json!({"cmd": "read", "path": &path, "full": true}));
+        unscoped_reqs.push(json!({"cmd": "read", "path": &path}));
+    }
+    let mut server = Server::start(root, &envs);
+    let full_batch = server.text("bykit_batch", json!({"requests": full_reqs}));
+    let compact_batch = server.text("bykit_batch", json!({"requests": unscoped_reqs}));
+    assert!(full_batch.len() > 19_000, "full len {}", full_batch.len());
+    assert!(
+        compact_batch.len() < full_batch.len() / 5,
+        "compact {} vs full {}",
+        compact_batch.len(),
+        full_batch.len()
+    );
+    assert_eq!(compact_batch.matches("Source outline").count(), 4);
+
+    // Explicit full:true and explicit line range stay verbatim inside a large mixed batch.
+    let mixed = server.text(
+        "bykit_batch",
+        json!({"requests": [
+            {"cmd": "read", "path": "service_0.rs"},
+            {"cmd": "read", "path": "service_3.rs"},
+            {"cmd": "read", "path": "service_1.rs", "full": true},
+            {"cmd": "read", "path": "service_2.rs", "lines": "282:285"}
+        ]}),
+    );
+    assert_eq!(mixed.matches("Source outline").count(), 2, "{mixed}");
+    assert_eq!(mixed.matches("let _pad = 1;").count(), 280);
+    assert!(mixed.contains("marker_2"), "{mixed}");
+
+    // Empty requests + changes_only:true gives actionable recovery guidance.
+    let empty_changes = server.call("bykit_batch", json!({"requests": [], "changes_only": true}));
+    assert_eq!(empty_changes["isError"], true);
+    let msg = empty_changes["content"][0]["text"].as_str().unwrap();
+    assert!(
+        msg.contains("changes_only:true") && msg.contains("diff") && msg.contains("non-empty"),
+        "{msg}"
+    );
+    let empty_plain = server.call("bykit_batch", json!({"requests": []}));
+    assert_eq!(empty_plain["isError"], true);
+    let msg2 = empty_plain["content"][0]["text"].as_str().unwrap();
+    assert!(msg2.contains("Pass at least one request"), "{msg2}");
+    server.stop();
+}
+
+fn sha256_file_hex(path: &Path) -> String {
+    const H0: [u32; 8] = [
+        0x6a09_e667,
+        0xbb67_ae85,
+        0x3c6e_f372,
+        0xa54f_f53a,
+        0x510e_527f,
+        0x9b05_688c,
+        0x1f83_d9ab,
+        0x5be0_cd19,
+    ];
+    const K: [u32; 64] = [
+        0x428a_2f98,
+        0x7137_4491,
+        0xb5c0_fbcf,
+        0xe9b5_dba5,
+        0x3956_c25b,
+        0x59f1_11f1,
+        0x923f_82a4,
+        0xab1c_5ed5,
+        0xd807_aa98,
+        0x1283_5b01,
+        0x2431_85be,
+        0x550c_7dc3,
+        0x72be_5d74,
+        0x80de_b1fe,
+        0x9bdc_06a7,
+        0xc19b_f174,
+        0xe49b_69c1,
+        0xefbe_4786,
+        0x0fc1_9dc6,
+        0x240c_a1cc,
+        0x2de9_2c6f,
+        0x4a74_84aa,
+        0x5cb0_a9dc,
+        0x76f9_88da,
+        0x983e_5152,
+        0xa831_c66d,
+        0xb003_27c8,
+        0xbf59_7fc7,
+        0xc6e0_0bf3,
+        0xd5a7_9147,
+        0x06ca_6351,
+        0x1429_2967,
+        0x27b7_0a85,
+        0x2e1b_2138,
+        0x4d2c_6dfc,
+        0x5338_0d13,
+        0x650a_7354,
+        0x766a_0abb,
+        0x81c2_c92e,
+        0x9272_2c85,
+        0xa2bf_e8a1,
+        0xa81a_664b,
+        0xc24b_8b70,
+        0xc76c_51a3,
+        0xd192_e819,
+        0xd699_0624,
+        0xf40e_3585,
+        0x106a_a070,
+        0x19a4_c116,
+        0x1e37_6c08,
+        0x2748_774c,
+        0x34b0_bcb5,
+        0x391c_0cb3,
+        0x4ed8_aa4a,
+        0x5b9c_ca4f,
+        0x682e_6ff3,
+        0x748f_82ee,
+        0x78a5_636f,
+        0x84c8_7814,
+        0x8cc7_0208,
+        0x90be_fffa,
+        0xa450_6ceb,
+        0xbef9_a3f7,
+        0xc671_78f2,
+    ];
+    let mut data = fs::read(path).unwrap();
+    let bit_len = (data.len() as u64) * 8;
+    data.push(0x80);
+    while (data.len() % 64) != 56 {
+        data.push(0);
+    }
+    data.extend_from_slice(&bit_len.to_be_bytes());
+    let mut state = H0;
+    for chunk in data.as_chunks::<64>().0 {
+        let mut w = [0u32; 64];
+        for (slot, &word) in w[..16].iter_mut().zip(chunk.as_chunks::<4>().0) {
+            *slot = u32::from_be_bytes(word);
+        }
+        for i in 16..64 {
+            let s0 = w[i - 15].rotate_right(7) ^ w[i - 15].rotate_right(18) ^ (w[i - 15] >> 3);
+            let s1 = w[i - 2].rotate_right(17) ^ w[i - 2].rotate_right(19) ^ (w[i - 2] >> 10);
+            w[i] = w[i - 16]
+                .wrapping_add(s0)
+                .wrapping_add(w[i - 7])
+                .wrapping_add(s1);
+        }
+        let [mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut h] = state;
+        for i in 0..64 {
+            let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
+            let ch = (e & f) ^ ((!e) & g);
+            let t1 = h
+                .wrapping_add(s1)
+                .wrapping_add(ch)
+                .wrapping_add(K[i])
+                .wrapping_add(w[i]);
+            let s0 = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
+            let maj = (a & b) ^ (a & c) ^ (b & c);
+            let t2 = s0.wrapping_add(maj);
+            h = g;
+            g = f;
+            f = e;
+            e = d.wrapping_add(t1);
+            d = c;
+            c = b;
+            b = a;
+            a = t1.wrapping_add(t2);
+        }
+        for (s, v) in state.iter_mut().zip([a, b, c, d, e, f, g, h]) {
+            *s = s.wrapping_add(v);
+        }
+    }
+    let mut out = String::with_capacity(64);
+    for word in state {
+        out.push_str(&format!("{word:08x}"));
+    }
+    out
+}
+
+fn strip_win_verbatim(path: std::path::PathBuf) -> std::path::PathBuf {
+    #[cfg(windows)]
+    {
+        let raw = path.to_string_lossy();
+        if let Some(stripped) = raw.strip_prefix(r"\\?\") {
+            return std::path::PathBuf::from(stripped);
+        }
+    }
+    path
+}
+
+fn replace_installed_binary(
+    bin_dir: &Path,
+    installed: &Path,
+    source: Option<&Path>,
+    corrupt_bytes: Option<&[u8]>,
+    age_secs: u64,
+) {
+    #[cfg(windows)]
+    {
+        let backup = bin_dir.join(format!("bykit.old.{age_secs}.exe"));
+        let _ = fs::remove_file(&backup);
+        fs::rename(installed, &backup).unwrap();
+        if let Some(src) = source {
+            fs::copy(src, installed).unwrap();
+        } else if let Some(bytes) = corrupt_bytes {
+            fs::write(installed, bytes).unwrap();
+        }
+        set_age(installed, Duration::from_secs(age_secs));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let staged = bin_dir.join(format!("bykit.next.{age_secs}"));
+        if let Some(src) = source {
+            fs::copy(src, &staged).unwrap();
+        } else if let Some(bytes) = corrupt_bytes {
+            fs::write(&staged, bytes).unwrap();
+            fs::set_permissions(&staged, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        set_age(&staged, Duration::from_secs(age_secs));
+        fs::rename(&staged, installed).unwrap();
+    }
+}
+
+fn write_manifest(path: &Path, binary: &Path, sha256: &str, age_secs: u64) {
+    fs::write(
+        path,
+        json!({
+            "version": "0.4.26",
+            "binary": binary,
+            "sha256": sha256
+        })
+        .to_string(),
+    )
+    .unwrap();
+    set_age(path, Duration::from_secs(age_secs));
+}
+
+#[test]
+fn mcp_binary_upgrade_requires_trusted_sha256_and_preserves_session_buffer_and_browser() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = strip_win_verbatim(fs::canonicalize(dir.path()).unwrap());
+    let bin_dir = root.join("bin");
+    let trust_dir = root.join("trust");
+    let work_dir = root.join("work");
+    let other_dir = root.join("other");
+    let state_default = root.join("state_default");
+    let state_trusted = root.join("state_trusted");
+    let state_browser = root.join("state_browser");
+    for d in [
+        &bin_dir,
+        &trust_dir,
+        &work_dir,
+        &other_dir,
+        &state_default,
+        &state_trusted,
+        &state_browser,
+    ] {
+        fs::create_dir_all(d).unwrap();
+    }
+    fs::write(work_dir.join("note.txt"), "hello refresh\n").unwrap();
+    fs::write(other_dir.join("other.txt"), "sibling untouched\n").unwrap();
+
+    let exe_name = if cfg!(windows) { "bykit.exe" } else { "bykit" };
+    let installed = bin_dir.join(exe_name);
+    let src_bin = Path::new(env!("CARGO_BIN_EXE_bykit"));
+    fs::copy(src_bin, &installed).unwrap();
+    set_age(&installed, Duration::from_secs(600));
+    let valid_sha = sha256_file_hex(&installed);
+
+    // Independent sibling server must never be killed or disturbed.
+    let mut sibling = Server::start(&other_dir, &[("BYKIT_STATS", "off")]);
+    assert!(sibling
+        .text("bykit_read", json!({"path": "other.txt"}))
+        .contains("sibling untouched"));
+
+    // 1. Default install (NO trusted manifest): valid binary swap NEVER probes or executes;
+    //    emits passive stderr warning, logs `untrusted_change`, and stays alive.
+    let mut cmd = Command::new(&installed);
+    let s_def = state_default.to_str().unwrap();
+    cmd.arg("mcp")
+        .current_dir(&work_dir)
+        .env("BYKIT_STATS", "on")
+        .env("BYKIT_MCP_REFRESH_CHECK_MS", "0")
+        .env_remove("BYKIT_AGENT")
+        .env_remove("BYKIT_NO_AUTO_REFRESH")
+        .env_remove("BYKIT_MCP_REFRESH_MANIFEST")
+        .env("LOCALAPPDATA", s_def)
+        .env("XDG_STATE_HOME", s_def)
+        .env("APPDATA", s_def)
+        .env("XDG_CONFIG_HOME", s_def)
+        .env("HOME", s_def)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut child = cmd.spawn().unwrap();
+    let mut default_stderr = child.stderr.take().unwrap();
+    let mut default_srv = Server {
+        input: child.stdin.take().unwrap(),
+        output: BufReader::new(child.stdout.take().unwrap()),
+        child,
+        id: 0,
+    };
+    assert!(default_srv
+        .text("bykit_read", json!({"path": "note.txt"}))
+        .contains("hello refresh"));
+    replace_installed_binary(&bin_dir, &installed, Some(src_bin), None, 550);
+    assert!(default_srv
+        .text("bykit_read", json!({"path": "note.txt"}))
+        .contains("hello refresh"));
+    assert!(default_srv
+        .text("bykit_read", json!({"path": "note.txt"}))
+        .contains("hello refresh"));
+    default_srv.stop();
+    let mut stderr_text = String::new();
+    std::io::Read::read_to_string(&mut default_stderr, &mut stderr_text).unwrap();
+    assert!(
+        stderr_text.contains("no trusted refresh manifest configured"),
+        "expected passive warning on stderr: {stderr_text}"
+    );
+    let def_stats = fs::read_to_string(state_default.join("bykit/stats.jsonl")).unwrap();
+    let def_refreshes: Vec<Value> = def_stats
+        .lines()
+        .map(|l| serde_json::from_str::<Value>(l).unwrap())
+        .filter(|r| r["cmd"] == "mcp.refresh")
+        .collect();
+    assert_eq!(def_refreshes.len(), 1, "{def_refreshes:?}");
+    assert_eq!(def_refreshes[0]["exit"], 1);
+    assert_eq!(def_refreshes[0]["reason"], "untrusted_change");
+
+    // 2. Opt-in trusted manifest (outside workspace & binary dir):
+    //    - Wrong SHA-256 -> `hash_mismatch`, NEVER spawns candidate, stays alive.
+    //    - Matching SHA-256 -> verified handoff (`exit: 0`) + pipelined buffered requests survive!
+    //    - Corrupt bytes with matching SHA-256 -> probe runs ONLY after SHA match and fails (`probe_failed`),
+    //      stays alive and caches the failed fingerprint.
+    let manifest = trust_dir.join("refresh-manifest.json");
+    write_manifest(&manifest, &installed, &"0".repeat(64), 540);
+
+    let s_tr = state_trusted.to_str().unwrap();
+    let mut cmd = Command::new(&installed);
+    cmd.args(["mcp", "--refresh-manifest"])
+        .arg(&manifest)
+        .current_dir(&work_dir)
+        .env("BYKIT_STATS", "on")
+        .env("BYKIT_MCP_REFRESH_CHECK_MS", "0")
+        .env_remove("BYKIT_AGENT")
+        .env_remove("BYKIT_NO_AUTO_REFRESH")
+        .env_remove("BYKIT_MCP_REFRESH_MANIFEST")
+        .env("LOCALAPPDATA", s_tr)
+        .env("XDG_STATE_HOME", s_tr)
+        .env("APPDATA", s_tr)
+        .env("XDG_CONFIG_HOME", s_tr)
+        .env("HOME", s_tr)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    let mut child = cmd.spawn().unwrap();
+    let mut server = Server {
+        input: child.stdin.take().unwrap(),
+        output: BufReader::new(child.stdout.take().unwrap()),
+        child,
+        id: 0,
+    };
+
+    assert!(server
+        .text("bykit_read", json!({"path": "note.txt"}))
+        .contains("hello refresh"));
+
+    // 2a. Valid binary replaced on disk, but manifest has wrong SHA-256 -> hash_mismatch, no handoff.
+    replace_installed_binary(&bin_dir, &installed, Some(src_bin), None, 480);
+    assert!(server
+        .text("bykit_read", json!({"path": "note.txt"}))
+        .contains("hello refresh"));
+    assert!(server
+        .text("bykit_read", json!({"path": "note.txt"}))
+        .contains("hello refresh"));
+
+    // 2b. Trusted manifest updated with exact SHA-256 + binary replaced -> verified handoff.
+    //     Send TWO pipelined JSON-RPC requests in ONE write to verify pending_line + read buffer!
+    write_manifest(&manifest, &installed, &valid_sha, 420);
+    replace_installed_binary(&bin_dir, &installed, Some(src_bin), None, 410);
+    let r1 = json!({
+        "jsonrpc": "2.0",
+        "id": 901,
+        "method": "tools/call",
+        "params": {"name": "bykit_read", "arguments": {"path": "note.txt"}}
+    });
+    let r2 = json!({
+        "jsonrpc": "2.0",
+        "id": 902,
+        "method": "ping"
+    });
+    let pipelined = format!("{r1}\n{r2}\n");
+    server.input.write_all(pipelined.as_bytes()).unwrap();
+    server.input.flush().unwrap();
+    let mut l1 = String::new();
+    let mut l2 = String::new();
+    assert_ne!(server.output.read_line(&mut l1).unwrap(), 0);
+    assert_ne!(server.output.read_line(&mut l2).unwrap(), 0);
+    let resp1: Value = serde_json::from_str(&l1).unwrap();
+    let resp2: Value = serde_json::from_str(&l2).unwrap();
+    assert_eq!(resp1["id"], 901, "{resp1}");
+    assert!(
+        resp1["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("hello refresh"),
+        "{resp1}"
+    );
+    assert_eq!(resp2["id"], 902, "{resp2}");
+    assert_eq!(resp2["result"], json!({}));
+
+    // Follow-up calls keep working with ZERO restart loop.
+    assert!(server
+        .text("bykit_read", json!({"path": "note.txt"}))
+        .contains("hello refresh"));
+
+    // 2c. Corrupt binary whose SHA-256 matches the manifest -> passes SHA, fails probe, stays alive!
+    let corrupt_bytes = b"corrupt binary payload for probe failure check";
+    replace_installed_binary(&bin_dir, &installed, None, Some(corrupt_bytes), 300);
+    let corrupt_sha = sha256_file_hex(&installed);
+    write_manifest(&manifest, &installed, &corrupt_sha, 290);
+    assert!(server
+        .text("bykit_read", json!({"path": "note.txt"}))
+        .contains("hello refresh"));
+    assert!(server
+        .text("bykit_read", json!({"path": "note.txt"}))
+        .contains("hello refresh"));
+
+    server.stop();
+
+    // Sibling server stayed completely unaffected.
+    assert!(sibling
+        .text("bykit_read", json!({"path": "other.txt"}))
+        .contains("sibling untouched"));
+    sibling.stop();
+
+    let raw = fs::read_to_string(state_trusted.join("bykit/stats.jsonl")).unwrap();
+    let refreshes: Vec<Value> = raw
+        .lines()
+        .map(|l| serde_json::from_str::<Value>(l).unwrap())
+        .filter(|r| r["cmd"] == "mcp.refresh")
+        .collect();
+    assert_eq!(
+        refreshes
+            .iter()
+            .filter(|r| r["exit"] == 1 && r["reason"] == "hash_mismatch")
+            .count(),
+        1,
+        "expected 1 hash_mismatch: {refreshes:?}"
+    );
+    assert_eq!(
+        refreshes.iter().filter(|r| r["exit"] == 0).count(),
+        1,
+        "expected 1 verified refresh: {refreshes:?}"
+    );
+    assert_eq!(
+        refreshes
+            .iter()
+            .filter(|r| r["exit"] == 1 && r["reason"] == "probe_failed")
+            .count(),
+        1,
+        "expected 1 cached probe_failed: {refreshes:?}"
+    );
+
+    // 3. `--browser` health across verified refresh: `bykit_page` remains listed and functional.
+    replace_installed_binary(&bin_dir, &installed, Some(src_bin), None, 250);
+    write_manifest(&manifest, &installed, &valid_sha, 240);
+    let s_br = state_browser.to_str().unwrap();
+    let mut cmd = Command::new(&installed);
+    cmd.args(["mcp", "--browser", "--refresh-manifest"])
+        .arg(&manifest)
+        .current_dir(&work_dir)
+        .env("BYKIT_STATS", "on")
+        .env("BYKIT_MCP_REFRESH_CHECK_MS", "0")
+        .env_remove("BYKIT_NO_AUTO_REFRESH")
+        .env_remove("BYKIT_MCP_REFRESH_MANIFEST")
+        .env("LOCALAPPDATA", s_br)
+        .env("XDG_STATE_HOME", s_br)
+        .env("APPDATA", s_br)
+        .env("XDG_CONFIG_HOME", s_br)
+        .env("HOME", s_br)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    let mut child = cmd.spawn().unwrap();
+    let mut br_srv = Server {
+        input: child.stdin.take().unwrap(),
+        output: BufReader::new(child.stdout.take().unwrap()),
+        child,
+        id: 0,
+    };
+    let list_before = br_srv.send(json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}));
+    let names_before: Vec<&str> = list_before["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names_before.len(), 9, "{names_before:?}");
+    assert!(names_before.contains(&"bykit_page"));
+
+    // Verified binary upgrade while no browser sessions are open.
+    replace_installed_binary(&bin_dir, &installed, Some(src_bin), None, 180);
+    let list_after = br_srv.send(json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list"}));
+    let names_after: Vec<&str> = list_after["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names_after.len(), 9, "{names_after:?}");
+    assert!(names_after.contains(&"bykit_page"));
+    let page_check = br_srv.call("bykit_page", json!({"url": "file:///etc/hosts"}));
+    assert_eq!(page_check["isError"], true);
+    assert!(page_check["content"][0]["text"]
+        .as_str()
+        .unwrap()
+        .contains("http(s)"));
+    br_srv.stop();
+    let br_stats = fs::read_to_string(state_browser.join("bykit/stats.jsonl")).unwrap();
+    assert!(
+        br_stats.contains("\"cmd\":\"mcp.refresh\"") && br_stats.contains("\"exit\":0"),
+        "expected verified refresh with --browser: {br_stats}"
+    );
+
+    // 4. BYKIT_NO_AUTO_REFRESH=1 disables both refresh and passive watching completely.
+    let state2_dir = root.join("state_disabled");
+    fs::create_dir_all(&state2_dir).unwrap();
+    let state2 = state2_dir.to_str().unwrap();
+    replace_installed_binary(&bin_dir, &installed, Some(src_bin), None, 150);
+    let mut cmd = Command::new(&installed);
+    cmd.args(["mcp", "--refresh-manifest"])
+        .arg(&manifest)
+        .current_dir(&work_dir)
+        .env("BYKIT_STATS", "on")
+        .env("BYKIT_NO_AUTO_REFRESH", "1")
+        .env("BYKIT_MCP_REFRESH_CHECK_MS", "0")
+        .env("LOCALAPPDATA", state2)
+        .env("XDG_STATE_HOME", state2)
+        .env("APPDATA", state2)
+        .env("XDG_CONFIG_HOME", state2)
+        .env("HOME", state2)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut child = cmd.spawn().unwrap();
+    let mut disabled_stderr = child.stderr.take().unwrap();
+    let mut disabled_srv = Server {
+        input: child.stdin.take().unwrap(),
+        output: BufReader::new(child.stdout.take().unwrap()),
+        child,
+        id: 0,
+    };
+    assert!(disabled_srv
+        .text("bykit_read", json!({"path": "note.txt"}))
+        .contains("hello refresh"));
+    replace_installed_binary(&bin_dir, &installed, Some(src_bin), None, 120);
+    assert!(disabled_srv
+        .text("bykit_read", json!({"path": "note.txt"}))
+        .contains("hello refresh"));
+    disabled_srv.stop();
+    let mut disabled_err_text = String::new();
+    std::io::Read::read_to_string(&mut disabled_stderr, &mut disabled_err_text).unwrap();
+    assert!(disabled_err_text.is_empty(), "{disabled_err_text}");
+    let raw2 = fs::read_to_string(state2_dir.join("bykit/stats.jsonl")).unwrap();
+    assert!(
+        !raw2.contains("mcp.refresh"),
+        "expected no refresh when disabled: {raw2}"
+    );
+}
+
+#[test]
+fn mcp_roots_transitions_cache_invalidation_and_handoff_safety() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = strip_win_verbatim(fs::canonicalize(dir.path()).unwrap());
+    let launch_dir = root.join("launch_dir");
+    let proj_a = root.join("proj_a");
+    let proj_b = root.join("proj_b");
+    let ephemeral_wt = root.join("ephemeral_wt");
+    let bin_dir = root.join("bin");
+    let trust_dir = root.join("trust");
+    for d in [
+        &launch_dir,
+        &proj_a.join("apps/web"),
+        &proj_b.join("apps/web"),
+        &ephemeral_wt.join("apps/web"),
+        &bin_dir,
+        &trust_dir,
+    ] {
+        fs::create_dir_all(d).unwrap();
+    }
+    // Age files past cache's RACY window so `cache.rs` caches them.
+    let shared_text = "identical shared payload line for changes_only verification\n".repeat(12);
+    for (p, content) in [
+        (launch_dir.join("apps/web/page.tsx"), "from launch dir\n"),
+        (proj_a.join("apps/web/page.tsx"), "from project A\n"),
+        (proj_b.join("apps/web/page.tsx"), "from project B\n"),
+        (ephemeral_wt.join("apps/web/page.tsx"), "from ephemeral\n"),
+        (proj_a.join("shared.txt"), shared_text.as_str()),
+        (proj_b.join("shared.txt"), shared_text.as_str()),
+    ] {
+        if let Some(parent) = p.parent() {
+            fs::create_dir_all(parent).unwrap();
+        }
+        fs::write(&p, content).unwrap();
+        set_age(&p, Duration::from_secs(3600));
+    }
+
+    let read_msg = |output: &mut BufReader<ChildStdout>| -> Value {
+        let mut line = String::new();
+        assert_ne!(output.read_line(&mut line).unwrap(), 0);
+        serde_json::from_str(&line).unwrap()
+    };
+
+    // --- Part 1-4: Single root -> multi-root / partial-invalid / empty / pending / failed /
+    //     cache isolation / deleted root ---
+    let mut child = Command::new(env!("CARGO_BIN_EXE_bykit"))
+        .arg("mcp")
+        .current_dir(&launch_dir)
+        .env("BYKIT_STATS", "off")
+        .env_remove("BYKIT_CWD")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut input = child.stdin.take().unwrap();
+    let mut output = BufReader::new(child.stdout.take().unwrap());
+
+    writeln!(
+        input,
+        "{}",
+        json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": {"protocolVersion": "2025-11-25", "capabilities": {"roots": {"listChanged": true}}}
+        })
+    )
+    .unwrap();
+    let _ = read_msg(&mut output);
+
+    // Bind single root `proj_a`.
+    writeln!(
+        input,
+        "{}",
+        json!({"jsonrpc": "2.0", "method": "notifications/initialized"})
+    )
+    .unwrap();
+    let r_req = read_msg(&mut output);
+    assert_eq!(r_req["method"], "roots/list");
+
+    // While `roots/list` is PENDING: relative query MUST be blocked; absolute path MUST succeed.
+    writeln!(
+        input,
+        "{}",
+        json!({
+            "jsonrpc": "2.0",
+            "id": 10,
+            "method": "tools/call",
+            "params": {"name": "bykit_read", "arguments": {"path": "apps/web/page.tsx"}}
+        })
+    )
+    .unwrap();
+    let pending_rel = read_msg(&mut output);
+    assert_eq!(pending_rel["result"]["isError"], true, "{pending_rel}");
+    assert!(
+        pending_rel["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("pending"),
+        "{pending_rel}"
+    );
+    writeln!(
+        input,
+        "{}",
+        json!({
+            "jsonrpc": "2.0",
+            "id": 11,
+            "method": "tools/call",
+            "params": {"name": "bykit_read", "arguments": {"path": proj_b.join("apps/web/page.tsx")}}
+        })
+    )
+    .unwrap();
+    let pending_abs = read_msg(&mut output);
+    assert_eq!(pending_abs["result"]["isError"], false, "{pending_abs}");
+    assert!(pending_abs["result"]["content"][0]["text"]
+        .as_str()
+        .unwrap()
+        .contains("from project B"));
+
+    // Reply with single root `proj_a`.
+    writeln!(
+        input,
+        "{}",
+        json!({
+            "jsonrpc": "2.0",
+            "id": r_req["id"],
+            "result": {"roots": [{"uri": dir_to_file_uri(&proj_a)}]}
+        })
+    )
+    .unwrap();
+    writeln!(
+        input,
+        "{}",
+        json!({
+            "jsonrpc": "2.0",
+            "id": 12,
+            "method": "tools/call",
+            "params": {"name": "bykit_read", "arguments": {"path": "apps/web/page.tsx"}}
+        })
+    )
+    .unwrap();
+    let a_read = read_msg(&mut output);
+    assert_eq!(a_read["result"]["isError"], false, "{a_read}");
+    assert!(a_read["result"]["content"][0]["text"]
+        .as_str()
+        .unwrap()
+        .contains("from project A"));
+
+    // Populate `Connection.recent` & file cache with `proj_a/shared.txt`.
+    writeln!(
+        input,
+        "{}",
+        json!({
+            "jsonrpc": "2.0",
+            "id": 13,
+            "method": "tools/call",
+            "params": {
+                "name": "bykit_batch",
+                "arguments": {"requests": [{"cmd": "read", "path": "shared.txt"}]}
+            }
+        })
+    )
+    .unwrap();
+    let a_shared = read_msg(&mut output);
+    assert!(a_shared["result"]["content"][0]["text"]
+        .as_str()
+        .unwrap()
+        .contains("identical shared payload"));
+
+    // Switch single root -> `proj_b`: same relative filename MUST NOT return stale `proj_a` or
+    // `Unchanged since the previous identical batch` for `changes_only: true`.
+    writeln!(
+        input,
+        "{}",
+        json!({"jsonrpc": "2.0", "method": "notifications/roots/list_changed"})
+    )
+    .unwrap();
+    let r_req2 = read_msg(&mut output);
+    writeln!(
+        input,
+        "{}",
+        json!({
+            "jsonrpc": "2.0",
+            "id": r_req2["id"],
+            "result": {"roots": [{"uri": dir_to_file_uri(&proj_b)}]}
+        })
+    )
+    .unwrap();
+    writeln!(
+        input,
+        "{}",
+        json!({
+            "jsonrpc": "2.0",
+            "id": 14,
+            "method": "tools/call",
+            "params": {"name": "bykit_read", "arguments": {"path": "apps/web/page.tsx"}}
+        })
+    )
+    .unwrap();
+    let b_read = read_msg(&mut output);
+    assert!(
+        b_read["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("from project B"),
+        "{b_read}"
+    );
+    writeln!(
+        input,
+        "{}",
+        json!({
+            "jsonrpc": "2.0",
+            "id": 15,
+            "method": "tools/call",
+            "params": {
+                "name": "bykit_batch",
+                "arguments": {
+                    "requests": [{"cmd": "read", "path": "shared.txt"}],
+                    "changes_only": true
+                }
+            }
+        })
+    )
+    .unwrap();
+    let b_shared = read_msg(&mut output);
+    let b_shared_text = b_shared["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(
+        b_shared_text.contains("identical shared payload") && !b_shared_text.contains("Unchanged"),
+        "stale changes_only across root switch: {b_shared_text}"
+    );
+
+    // Transition single root `proj_b` -> MULTI-ROOT `[proj_a, proj_b]`:
+    // MUST NOT stay stuck in `proj_b`! Relative read/find/diff/batch fail clearly; absolute passes.
+    writeln!(
+        input,
+        "{}",
+        json!({"jsonrpc": "2.0", "method": "notifications/roots/list_changed"})
+    )
+    .unwrap();
+    let r_req3 = read_msg(&mut output);
+    writeln!(
+        input,
+        "{}",
+        json!({
+            "jsonrpc": "2.0",
+            "id": r_req3["id"],
+            "result": {"roots": [
+                {"uri": dir_to_file_uri(&proj_a)},
+                {"uri": dir_to_file_uri(&proj_b)}
+            ]}
+        })
+    )
+    .unwrap();
+    for (id, name, args) in [
+        (16, "bykit_read", json!({"path": "apps/web/page.tsx"})),
+        (
+            17,
+            "bykit_find",
+            json!({"pattern": "from project", "files": true}),
+        ),
+        (18, "bykit_diff", json!({})),
+    ] {
+        writeln!(
+            input,
+            "{}",
+            json!({"jsonrpc": "2.0", "id": id, "method": "tools/call", "params": {"name": name, "arguments": args}})
+        )
+        .unwrap();
+        let res = read_msg(&mut output);
+        assert_eq!(res["result"]["isError"], true, "{name}: {res}");
+        let msg = res["result"]["content"][0]["text"].as_str().unwrap();
+        assert!(
+            msg.contains("2 workspace roots") && !msg.contains("from project B"),
+            "{name}: {msg}"
+        );
+    }
+    // Mixed batch: absolute item succeeds, relative item fails with clear diagnostic.
+    writeln!(
+        input,
+        "{}",
+        json!({
+            "jsonrpc": "2.0",
+            "id": 19,
+            "method": "tools/call",
+            "params": {
+                "name": "bykit_batch",
+                "arguments": {"requests": [
+                    {"cmd": "read", "path": proj_a.join("apps/web/page.tsx")},
+                    {"cmd": "read", "path": "apps/web/page.tsx"}
+                ]}
+            }
+        })
+    )
+    .unwrap();
+    let mixed_batch = read_msg(&mut output);
+    let mixed_text = mixed_batch["result"]["content"][0]["text"]
+        .as_str()
+        .unwrap();
+    assert!(mixed_text.contains("from project A"), "{mixed_text}");
+    assert!(
+        mixed_text.contains("=== [2] read apps/web/page.tsx ===\nerror:")
+            && mixed_text.contains("2 workspace roots"),
+        "{mixed_text}"
+    );
+
+    // Transition -> PARTIAL-INVALID MULTI-ROOT `[proj_a, missing]`: NEVER collapses to `proj_a`!
+    writeln!(
+        input,
+        "{}",
+        json!({"jsonrpc": "2.0", "method": "notifications/roots/list_changed"})
+    )
+    .unwrap();
+    let r_req4 = read_msg(&mut output);
+    writeln!(
+        input,
+        "{}",
+        json!({
+            "jsonrpc": "2.0",
+            "id": r_req4["id"],
+            "result": {"roots": [
+                {"uri": dir_to_file_uri(&proj_a)},
+                {"uri": "file:///definitely_missing_bykit_root_xyz"}
+            ]}
+        })
+    )
+    .unwrap();
+    writeln!(
+        input,
+        "{}",
+        json!({
+            "jsonrpc": "2.0",
+            "id": 20,
+            "method": "tools/call",
+            "params": {"name": "bykit_read", "arguments": {"path": "apps/web/page.tsx"}}
+        })
+    )
+    .unwrap();
+    let partial_res = read_msg(&mut output);
+    assert_eq!(partial_res["result"]["isError"], true, "{partial_res}");
+    assert!(
+        partial_res["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("1 valid, 1 invalid"),
+        "{partial_res}"
+    );
+
+    // Transition -> EMPTY ROOTS `[]`: blocks relative query (never reads `proj_a` or `launch_dir`).
+    writeln!(
+        input,
+        "{}",
+        json!({"jsonrpc": "2.0", "method": "notifications/roots/list_changed"})
+    )
+    .unwrap();
+    let r_req5 = read_msg(&mut output);
+    writeln!(
+        input,
+        "{}",
+        json!({"jsonrpc": "2.0", "id": r_req5["id"], "result": {"roots": []}})
+    )
+    .unwrap();
+    writeln!(
+        input,
+        "{}",
+        json!({
+            "jsonrpc": "2.0",
+            "id": 21,
+            "method": "tools/call",
+            "params": {"name": "bykit_read", "arguments": {"path": "apps/web/page.tsx"}}
+        })
+    )
+    .unwrap();
+    let empty_res = read_msg(&mut output);
+    assert_eq!(empty_res["result"]["isError"], true, "{empty_res}");
+    assert!(
+        empty_res["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("0 workspace roots"),
+        "{empty_res}"
+    );
+
+    // Transition -> `roots/list` ERROR response: blocks relative query, allows absolute path.
+    writeln!(
+        input,
+        "{}",
+        json!({"jsonrpc": "2.0", "method": "notifications/roots/list_changed"})
+    )
+    .unwrap();
+    let r_req6 = read_msg(&mut output);
+    writeln!(
+        input,
+        "{}",
+        json!({
+            "jsonrpc": "2.0",
+            "id": r_req6["id"],
+            "error": {"code": -32601, "message": "roots failed"}
+        })
+    )
+    .unwrap();
+    writeln!(
+        input,
+        "{}",
+        json!({
+            "jsonrpc": "2.0",
+            "id": 22,
+            "method": "tools/call",
+            "params": {"name": "bykit_read", "arguments": {"path": "apps/web/page.tsx"}}
+        })
+    )
+    .unwrap();
+    let failed_res = read_msg(&mut output);
+    assert_eq!(failed_res["result"]["isError"], true, "{failed_res}");
+    assert!(
+        failed_res["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("roots/list failed"),
+        "{failed_res}"
+    );
+
+    // Transition -> DELETED ROOT: bind `ephemeral_wt`, delete it on disk (works even on Windows
+    // because idle cwd stays on `launch_dir`), then verify relative query fails cleanly.
+    writeln!(
+        input,
+        "{}",
+        json!({"jsonrpc": "2.0", "method": "notifications/roots/list_changed"})
+    )
+    .unwrap();
+    let r_req7 = read_msg(&mut output);
+    writeln!(
+        input,
+        "{}",
+        json!({
+            "jsonrpc": "2.0",
+            "id": r_req7["id"],
+            "result": {"roots": [{"uri": dir_to_file_uri(&ephemeral_wt)}]}
+        })
+    )
+    .unwrap();
+    writeln!(
+        input,
+        "{}",
+        json!({
+            "jsonrpc": "2.0",
+            "id": 23,
+            "method": "tools/call",
+            "params": {"name": "bykit_read", "arguments": {"path": "apps/web/page.tsx"}}
+        })
+    )
+    .unwrap();
+    let eph_ok = read_msg(&mut output);
+    assert!(eph_ok["result"]["content"][0]["text"]
+        .as_str()
+        .unwrap()
+        .contains("from ephemeral"));
+
+    fs::remove_dir_all(&ephemeral_wt).unwrap();
+    writeln!(
+        input,
+        "{}",
+        json!({
+            "jsonrpc": "2.0",
+            "id": 24,
+            "method": "tools/call",
+            "params": {"name": "bykit_read", "arguments": {"path": "apps/web/page.tsx"}}
+        })
+    )
+    .unwrap();
+    let deleted_rel = read_msg(&mut output);
+    assert_eq!(deleted_rel["result"]["isError"], true, "{deleted_rel}");
+    assert!(
+        deleted_rel["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("no longer exists"),
+        "{deleted_rel}"
+    );
+    writeln!(
+        input,
+        "{}",
+        json!({
+            "jsonrpc": "2.0",
+            "id": 25,
+            "method": "tools/call",
+            "params": {"name": "bykit_read", "arguments": {"path": proj_a.join("apps/web/page.tsx")}}
+        })
+    )
+    .unwrap();
+    let deleted_abs = read_msg(&mut output);
+    assert_eq!(deleted_abs["result"]["isError"], false, "{deleted_abs}");
+    assert!(deleted_abs["result"]["content"][0]["text"]
+        .as_str()
+        .unwrap()
+        .contains("from project A"));
+
+    drop(input);
+    assert!(child.wait().unwrap().success());
+
+    // --- Part 5: Handoff safety with relative `--cwd`, relative `BYKIT_CWD`, bound roots,
+    //     and pending `roots/list` ---
+    let exe_name = if cfg!(windows) { "bykit.exe" } else { "bykit" };
+    let installed = bin_dir.join(exe_name);
+    let src_bin = Path::new(env!("CARGO_BIN_EXE_bykit"));
+    fs::copy(src_bin, &installed).unwrap();
+    set_age(&installed, Duration::from_secs(600));
+    let valid_sha = sha256_file_hex(&installed);
+    let manifest = trust_dir.join("handoff-manifest.json");
+    write_manifest(&manifest, &installed, &valid_sha, 590);
+
+    // 5a. Relative `--cwd ./sub` does NOT double-apply across verified handoff.
+    let sub_root = launch_dir.join("sub");
+    fs::create_dir_all(&sub_root).unwrap();
+    fs::write(sub_root.join("marker.txt"), "relative flag cwd ok\n").unwrap();
+    let mut child = Command::new(&installed)
+        .args(["mcp", "--cwd", "sub", "--refresh-manifest"])
+        .arg(&manifest)
+        .current_dir(&launch_dir)
+        .env("BYKIT_STATS", "off")
+        .env("BYKIT_MCP_REFRESH_CHECK_MS", "0")
+        .env_remove("BYKIT_CWD")
+        .env_remove("BYKIT_NO_AUTO_REFRESH")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut srv = Server {
+        input: child.stdin.take().unwrap(),
+        output: BufReader::new(child.stdout.take().unwrap()),
+        child,
+        id: 0,
+    };
+    assert!(srv
+        .text("bykit_read", json!({"path": "marker.txt"}))
+        .contains("relative flag cwd ok"));
+    replace_installed_binary(&bin_dir, &installed, Some(src_bin), None, 500);
+    assert!(srv
+        .text("bykit_read", json!({"path": "marker.txt"}))
+        .contains("relative flag cwd ok"));
+    srv.stop();
+
+    // 5b. Relative `BYKIT_CWD=sub` does NOT double-apply across verified handoff.
+    replace_installed_binary(&bin_dir, &installed, Some(src_bin), None, 450);
+    let mut child = Command::new(&installed)
+        .args(["mcp", "--refresh-manifest"])
+        .arg(&manifest)
+        .current_dir(&launch_dir)
+        .env("BYKIT_STATS", "off")
+        .env("BYKIT_CWD", "sub")
+        .env("BYKIT_MCP_REFRESH_CHECK_MS", "0")
+        .env_remove("BYKIT_NO_AUTO_REFRESH")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut srv = Server {
+        input: child.stdin.take().unwrap(),
+        output: BufReader::new(child.stdout.take().unwrap()),
+        child,
+        id: 0,
+    };
+    assert!(srv
+        .text("bykit_read", json!({"path": "marker.txt"}))
+        .contains("relative flag cwd ok"));
+    replace_installed_binary(&bin_dir, &installed, Some(src_bin), None, 400);
+    assert!(srv
+        .text("bykit_read", json!({"path": "marker.txt"}))
+        .contains("relative flag cwd ok"));
+    srv.stop();
+
+    // 5c. Pending `roots/list` + binary upgrade on disk -> handoff waits for roots reply,
+    //     preserves the new root `proj_b`, and post-handoff multi-root transition blocks cleanly!
+    replace_installed_binary(&bin_dir, &installed, Some(src_bin), None, 350);
+    let state_ho = root.join("state_handoff_roots");
+    fs::create_dir_all(&state_ho).unwrap();
+    let s_ho = state_ho.to_str().unwrap();
+    let mut child = Command::new(&installed)
+        .args(["mcp", "--refresh-manifest"])
+        .arg(&manifest)
+        .current_dir(&launch_dir)
+        .env("BYKIT_STATS", "on")
+        .env("BYKIT_MCP_REFRESH_CHECK_MS", "0")
+        .env("LOCALAPPDATA", s_ho)
+        .env("XDG_STATE_HOME", s_ho)
+        .env("APPDATA", s_ho)
+        .env("XDG_CONFIG_HOME", s_ho)
+        .env("HOME", s_ho)
+        .env_remove("BYKIT_CWD")
+        .env_remove("BYKIT_NO_AUTO_REFRESH")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut input = child.stdin.take().unwrap();
+    let mut output = BufReader::new(child.stdout.take().unwrap());
+    writeln!(
+        input,
+        "{}",
+        json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": {"protocolVersion": "2025-11-25", "capabilities": {"roots": {"listChanged": true}}}
+        })
+    )
+    .unwrap();
+    let _ = read_msg(&mut output);
+    writeln!(
+        input,
+        "{}",
+        json!({"jsonrpc": "2.0", "method": "notifications/initialized"})
+    )
+    .unwrap();
+    let req_ho = read_msg(&mut output);
+    assert_eq!(req_ho["method"], "roots/list");
+
+    // Upgrade binary on disk WHILE `roots/list` is pending!
+    replace_installed_binary(&bin_dir, &installed, Some(src_bin), None, 200);
+
+    // Send `roots/list` reply binding `proj_b`: must be processed safely without dropping!
+    writeln!(
+        input,
+        "{}",
+        json!({
+            "jsonrpc": "2.0",
+            "id": req_ho["id"],
+            "result": {"roots": [{"uri": dir_to_file_uri(&proj_b)}]}
+        })
+    )
+    .unwrap();
+    // Next request triggers verified handoff (now that roots settled) and must read `proj_b`.
+    writeln!(
+        input,
+        "{}",
+        json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tools/call",
+            "params": {"name": "bykit_read", "arguments": {"path": "apps/web/page.tsx"}}
+        })
+    )
+    .unwrap();
+    let post_ho = read_msg(&mut output);
+    assert_eq!(post_ho["result"]["isError"], false, "{post_ho}");
+    assert!(
+        post_ho["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("from project B"),
+        "{post_ho}"
+    );
+
+    // After handoff, switching to multi-root MUST still block relative reads!
+    writeln!(
+        input,
+        "{}",
+        json!({"jsonrpc": "2.0", "method": "notifications/roots/list_changed"})
+    )
+    .unwrap();
+    let req_ho2 = read_msg(&mut output);
+    assert_eq!(req_ho2["method"], "roots/list");
+    writeln!(
+        input,
+        "{}",
+        json!({
+            "jsonrpc": "2.0",
+            "id": req_ho2["id"],
+            "result": {"roots": [
+                {"uri": dir_to_file_uri(&proj_a)},
+                {"uri": dir_to_file_uri(&proj_b)}
+            ]}
+        })
+    )
+    .unwrap();
+    writeln!(
+        input,
+        "{}",
+        json!({
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "tools/call",
+            "params": {"name": "bykit_read", "arguments": {"path": "apps/web/page.tsx"}}
+        })
+    )
+    .unwrap();
+    let post_ho_ambig = read_msg(&mut output);
+    assert_eq!(post_ho_ambig["result"]["isError"], true, "{post_ho_ambig}");
+    assert!(
+        post_ho_ambig["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("2 workspace roots"),
+        "{post_ho_ambig}"
+    );
+    drop(input);
+    assert!(child.wait().unwrap().success());
+
+    let ho_stats = fs::read_to_string(state_ho.join("bykit/stats.jsonl")).unwrap();
+    assert!(
+        ho_stats.contains("\"cmd\":\"mcp.refresh\"") && ho_stats.contains("\"exit\":0"),
+        "expected verified refresh after roots settled: {ho_stats}"
+    );
 }

@@ -1,11 +1,12 @@
 use crate::{
     batch, cache, data, diff, input, paging::Body, paging::Opts, process, read, search, sql, stats,
 };
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use std::{
-    collections::VecDeque,
+    collections::{BTreeSet, VecDeque},
     hash::{BuildHasher, RandomState},
-    io::{self, BufRead, Write},
+    io::{self, BufRead, BufReader, Read, Write},
     path::{Path, PathBuf},
     time::Instant,
 };
@@ -13,10 +14,15 @@ use std::{
 const PROTOCOL_VERSIONS: &[&str] = &["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
 
 mod browser;
+mod refresh;
 
 use browser::Sessions;
+pub use refresh::LaunchSpec;
+#[cfg(windows)]
+use refresh::RelayError;
+use refresh::{HandoffPlan, HandoffState, UpgradeWatcher};
 
-const INSTRUCTIONS: &str = "bykit_batch: parallel cached reads. Prefer bykit_symbol body:true or bykit_read lines over bulk full:true. Recheck with changes_only:true. bykit_find files:true pattern:* lists paths. bykit_json bykit_log bykit_diff bykit_sql (SQLite/CSV/JSONL: SELECT ... FROM data).";
+const INSTRUCTIONS: &str = "bykit_batch: parallel cached reads; skip bulk full:true (prefer bykit_symbol body:true or bykit_read lines/outline). Recheck same requests with changes_only:true. bykit_find files:true lists paths (*/*glob*). bykit_json bykit_log bykit_diff bykit_sql (CSV/JSONL: FROM data).";
 
 /// Most requests one `bykit_batch` call runs.
 const MAX_BATCH: usize = 32;
@@ -26,25 +32,49 @@ const BROWSER_INSTRUCTIONS: &str = " bykit_page drives an isolated headless brow
 
 /// Validates `dir` as an existing directory and binds the process working directory to it.
 pub fn bind_cwd(dir: &Path) -> crate::Result<()> {
+    bind_cwd_label(dir, "--cwd")
+}
+
+/// Validates `dir` as an existing directory with a custom source label (`--cwd` or `BYKIT_CWD`).
+pub fn bind_cwd_label(dir: &Path, label: &str) -> crate::Result<()> {
     let meta = std::fs::metadata(dir).map_err(|error| {
         if error.kind() == io::ErrorKind::NotFound {
-            input(format!("--cwd {}: directory not found", dir.display()))
+            input(format!("{label} {}: directory not found", dir.display()))
         } else {
-            input(format!("--cwd {}: {error}", dir.display()))
+            input(format!("{label} {}: {error}", dir.display()))
         }
     })?;
     if !meta.is_dir() {
-        return Err(input(format!("--cwd {}: not a directory", dir.display())));
+        return Err(input(format!("{label} {}: not a directory", dir.display())));
     }
     std::env::set_current_dir(dir)
-        .map_err(|error| input(format!("--cwd {}: {error}", dir.display())))
+        .map_err(|error| input(format!("{label} {}: {error}", dir.display())))
 }
 
 /// Serves until stdin closes. `stats` is the config's stats setting: each `tools/call` logs
 /// one record named `mcp.<tool>`. The server keeps unchanged files in memory between calls
 /// (see `cache`) unless `BYKIT_NO_CACHE` is set. `browser` adds `bykit_page`; the browser
 /// sessions it opens are closed when this returns, however it ends.
+#[cfg(test)]
 pub fn serve(budget: usize, stats: bool, batch_only: bool, browser: bool) -> io::Result<()> {
+    serve_with_launch(
+        budget,
+        stats,
+        batch_only,
+        browser,
+        false,
+        LaunchSpec::default(),
+    )
+}
+
+pub fn serve_with_launch(
+    budget: usize,
+    stats: bool,
+    batch_only: bool,
+    browser: bool,
+    cwd_locked: bool,
+    launch: LaunchSpec,
+) -> io::Result<()> {
     if batch_only && browser {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -52,46 +82,240 @@ pub fn serve(budget: usize, stats: bool, batch_only: bool, browser: bool) -> io:
         ));
     }
     cache::enable();
+    let handoff = HandoffState::take_from_env();
+    let mut connection =
+        Connection::from_handoff(cwd_locked, launch.initial_cwd.clone(), handoff.as_ref());
+    let mut watcher = UpgradeWatcher::new(launch, handoff.as_ref());
     let mut sessions = browser.then(Sessions::new);
-    let result = match serve_stream(
-        io::stdin().lock(),
-        io::stdout().lock(),
-        budget,
-        stats,
-        batch_only,
-        sessions.as_mut(),
-    ) {
-        Err(error) if error.kind() == io::ErrorKind::BrokenPipe => Ok(()),
-        result => result,
-    };
+    let mut result = Ok(());
+    #[cfg(unix)]
+    loop {
+        let stdout = io::stdout();
+        match serve_stream(
+            BufReader::new(io::stdin()),
+            stdout.lock(),
+            budget,
+            stats,
+            batch_only,
+            sessions.as_mut(),
+            &mut connection,
+            Some(&mut watcher),
+        ) {
+            Ok(StreamOutcome::Eof) => break,
+            Ok(StreamOutcome::Handoff(plan)) => {
+                let _err = refresh::exec_in_place(&plan);
+                watcher.mark_failed(plan.snapshot);
+            }
+            Err(error) if error.kind() == io::ErrorKind::BrokenPipe => break,
+            Err(error) => {
+                result = Err(error);
+                break;
+            }
+        }
+    }
+    #[cfg(windows)]
+    {
+        let mut pending_prefix = Vec::new();
+        loop {
+            let stdout = io::stdout();
+            let reader = BufReader::new(
+                io::Cursor::new(std::mem::take(&mut pending_prefix)).chain(io::stdin()),
+            );
+            match serve_stream(
+                reader,
+                stdout.lock(),
+                budget,
+                stats,
+                batch_only,
+                sessions.as_mut(),
+                &mut connection,
+                Some(&mut watcher),
+            ) {
+                Ok(StreamOutcome::Eof) => break,
+                Ok(StreamOutcome::Handoff(plan)) => match refresh::relay_handoff(*plan) {
+                    Ok(()) => break,
+                    Err(RelayError::SpawnFailed(failed, _err)) => {
+                        watcher.mark_failed(failed.snapshot);
+                        pending_prefix = failed.pending_line;
+                        pending_prefix.extend_from_slice(&failed.buffered);
+                    }
+                    Err(RelayError::Io(error)) if error.kind() == io::ErrorKind::BrokenPipe => {
+                        break;
+                    }
+                    Err(RelayError::Io(error)) => {
+                        result = Err(error);
+                        break;
+                    }
+                },
+                Err(error) if error.kind() == io::ErrorKind::BrokenPipe => break,
+                Err(error) => {
+                    result = Err(error);
+                    break;
+                }
+            }
+        }
+    }
     if let Some(sessions) = sessions.as_mut() {
         sessions.close_all();
     }
     result
 }
 
-fn serve_stream(
-    mut reader: impl BufRead,
+enum StreamOutcome {
+    Eof,
+    Handoff(Box<HandoffPlan>),
+}
+
+enum MessageAction {
+    None,
+    Reply(Value),
+    RequestRoots,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn serve_stream<R: Read>(
+    mut reader: BufReader<R>,
     mut writer: impl Write,
     budget: usize,
     stats: bool,
     batch_only: bool,
     mut sessions: Option<&mut Sessions>,
-) -> io::Result<()> {
-    let mut connection = Connection::default();
+    connection: &mut Connection,
+    mut watcher: Option<&mut UpgradeWatcher>,
+) -> io::Result<StreamOutcome> {
     let mut line = Vec::new();
-    while reader.read_until(b'\n', &mut line)? != 0 {
+    loop {
+        let can_handoff = connection.pending_roots_id.is_none()
+            && sessions.as_deref().is_none_or(Sessions::is_empty);
+        #[cfg(unix)]
+        if reader.buffer().is_empty() && can_handoff {
+            if let Some(w) = watcher.as_deref_mut().filter(|w| w.enabled()) {
+                loop {
+                    if refresh::wait_stdin_readable(w.interval())? {
+                        break;
+                    }
+                    let roots = connection.workspace_roots_for_refresh();
+                    if let Some((verified, snapshot)) = w.check_verified(
+                        stats,
+                        connection.client,
+                        connection.launch_dir.as_deref(),
+                        &roots,
+                    ) {
+                        let plan = HandoffPlan {
+                            verified,
+                            snapshot,
+                            args: w.args().to_vec(),
+                            state: w.next_state(
+                                connection.client,
+                                connection.cwd_locked,
+                                connection.roots_supported,
+                                connection.launch_dir.as_deref(),
+                                connection.root_state.clone(),
+                                connection.roots_seq,
+                            ),
+                            explicit_cwd_flag: w.explicit_cwd_flag(),
+                            locked_cwd: w.locked_cwd().map(Path::to_path_buf),
+                            launch_dir: connection.launch_dir.clone(),
+                        };
+                        return Ok(StreamOutcome::Handoff(Box::new(plan)));
+                    }
+                }
+            }
+        }
+
+        if reader.read_until(b'\n', &mut line)? == 0 {
+            break;
+        }
+
+        #[cfg(windows)]
+        if can_handoff {
+            if let Some(w) = watcher.as_deref_mut().filter(|w| w.enabled()) {
+                let roots = connection.workspace_roots_for_refresh();
+                if let Some((verified, snapshot)) = w.check_verified(
+                    stats,
+                    connection.client,
+                    connection.launch_dir.as_deref(),
+                    &roots,
+                ) {
+                    let buffered = reader.buffer().to_vec();
+                    reader.consume(buffered.len());
+                    let plan = HandoffPlan {
+                        verified,
+                        snapshot,
+                        args: w.args().to_vec(),
+                        state: w.next_state(
+                            connection.client,
+                            connection.cwd_locked,
+                            connection.roots_supported,
+                            connection.launch_dir.as_deref(),
+                            connection.root_state.clone(),
+                            connection.roots_seq,
+                        ),
+                        explicit_cwd_flag: w.explicit_cwd_flag(),
+                        locked_cwd: w.locked_cwd().map(Path::to_path_buf),
+                        launch_dir: connection.launch_dir.clone(),
+                        pending_line: std::mem::take(&mut line),
+                        buffered,
+                    };
+                    return Ok(StreamOutcome::Handoff(Box::new(plan)));
+                }
+            }
+        }
+
         let browser = sessions.as_deref_mut();
-        if let Some(response) =
-            handle_request(&line, budget, stats, batch_only, browser, &mut connection)
-        {
-            serde_json::to_writer(&mut writer, &response)?;
-            writer.write_all(b"\n")?;
-            writer.flush()?;
+        match handle_message(&line, budget, stats, batch_only, browser, connection) {
+            MessageAction::Reply(response) => {
+                serde_json::to_writer(&mut writer, &response)?;
+                writer.write_all(b"\n")?;
+                writer.flush()?;
+            }
+            MessageAction::RequestRoots => {
+                let id = connection.next_roots_request_id();
+                let req = json!({"jsonrpc": "2.0", "id": id, "method": "roots/list"});
+                serde_json::to_writer(&mut writer, &req)?;
+                writer.write_all(b"\n")?;
+                writer.flush()?;
+            }
+            MessageAction::None => {}
         }
         line.clear();
+
+        #[cfg(unix)]
+        {
+            let can_handoff_after = connection.pending_roots_id.is_none()
+                && sessions.as_deref().is_none_or(Sessions::is_empty);
+            if reader.buffer().is_empty() && can_handoff_after {
+                if let Some(w) = watcher.as_deref_mut().filter(|w| w.enabled()) {
+                    let roots = connection.workspace_roots_for_refresh();
+                    if let Some((verified, snapshot)) = w.check_verified(
+                        stats,
+                        connection.client,
+                        connection.launch_dir.as_deref(),
+                        &roots,
+                    ) {
+                        let plan = HandoffPlan {
+                            verified,
+                            snapshot,
+                            args: w.args().to_vec(),
+                            state: w.next_state(
+                                connection.client,
+                                connection.cwd_locked,
+                                connection.roots_supported,
+                                connection.launch_dir.as_deref(),
+                                connection.root_state.clone(),
+                                connection.roots_seq,
+                            ),
+                            explicit_cwd_flag: w.explicit_cwd_flag(),
+                            locked_cwd: w.locked_cwd().map(Path::to_path_buf),
+                            launch_dir: connection.launch_dir.clone(),
+                        };
+                        return Ok(StreamOutcome::Handoff(Box::new(plan)));
+                    }
+                }
+            }
+        }
     }
-    Ok(())
+    Ok(StreamOutcome::Eof)
 }
 
 fn rpc_error(id: &Value, code: i32, message: &str) -> Value {
@@ -103,11 +327,369 @@ fn handle(line: &[u8], budget: usize, stats: bool) -> Option<Value> {
     handle_request(line, budget, stats, false, None, &mut Connection::default())
 }
 
+#[cfg(test)]
+fn handle_request(
+    line: &[u8],
+    budget: usize,
+    stats: bool,
+    batch_only: bool,
+    sessions: Option<&mut Sessions>,
+    connection: &mut Connection,
+) -> Option<Value> {
+    match handle_message(line, budget, stats, batch_only, sessions, connection) {
+        MessageAction::Reply(value) => Some(value),
+        MessageAction::None | MessageAction::RequestRoots => None,
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+enum RootState {
+    /// No `--cwd`/`BYKIT_CWD` and client does not use MCP roots: use launch directory.
+    #[default]
+    LaunchDir,
+    /// Explicitly locked via `--cwd` or `BYKIT_CWD`.
+    Locked,
+    /// Waiting for client's `roots/list` reply after `initialized` or `roots/list_changed`.
+    PendingRoots,
+    /// Client reported exactly one valid local directory (and zero invalid entries).
+    BoundFromRoots(PathBuf),
+    /// Client reported multiple roots (or >=1 valid + >=1 invalid roots): never guess.
+    AmbiguousRoots {
+        total: usize,
+        valid: usize,
+        invalid: usize,
+    },
+    /// Client reported an empty root list (`[]`).
+    EmptyRoots,
+    /// Client reported only invalid/non-local/missing roots.
+    InvalidRoots(usize),
+    /// Client returned an error or malformed response to `roots/list`.
+    RootsFailed,
+    /// Previously bound root directory no longer exists on disk.
+    DeletedRoot(PathBuf),
+}
+
+fn current_dir_canonical() -> Option<PathBuf> {
+    std::env::current_dir()
+        .ok()
+        .map(|dir| std::fs::canonicalize(&dir).unwrap_or(dir))
+        .map(refresh::strip_verbatim)
+}
+
+/// Temporarily switches the process working directory to an active MCP root for the duration
+/// of one `tools/call` (plus its `stats::log`) and restores `launch_dir` on drop.
+/// Keeping the idle process on `launch_dir` prevents stale-cwd leaks across root transitions
+/// and avoids holding Windows directory handles open on user worktrees between requests.
+struct CwdGuard {
+    restore: PathBuf,
+}
+
+impl CwdGuard {
+    fn enter(target: &Path, launch_dir: Option<&Path>) -> io::Result<Self> {
+        let restore = launch_dir
+            .map(Path::to_path_buf)
+            .or_else(|| std::env::current_dir().ok())
+            .unwrap_or_else(|| target.to_path_buf());
+        std::env::set_current_dir(target)?;
+        Ok(Self { restore })
+    }
+}
+
+impl Drop for CwdGuard {
+    fn drop(&mut self) {
+        let _ = std::env::set_current_dir(&self.restore);
+    }
+}
+
 #[derive(Default)]
 struct Connection {
     client: Option<&'static str>,
+    cwd_locked: bool,
+    roots_supported: bool,
+    launch_dir: Option<PathBuf>,
+    root_state: RootState,
+    roots_seq: u64,
+    pending_roots_id: Option<String>,
     hashes: RandomState,
     recent: VecDeque<(Instant, u64, Vec<u64>)>,
+}
+
+impl Connection {
+    fn from_handoff(
+        cwd_locked: bool,
+        launch_dir: Option<PathBuf>,
+        handoff: Option<&HandoffState>,
+    ) -> Self {
+        let locked = cwd_locked || handoff.is_some_and(|h| h.cwd_locked);
+        let effective_launch = handoff
+            .and_then(|h| h.launch_dir.clone())
+            .or(launch_dir)
+            .or_else(current_dir_canonical);
+        let root_state = if locked {
+            RootState::Locked
+        } else if let Some(h) = handoff {
+            match &h.root_state {
+                RootState::BoundFromRoots(dir) if !dir.is_dir() => {
+                    RootState::DeletedRoot(dir.clone())
+                }
+                RootState::PendingRoots => RootState::RootsFailed,
+                other => other.clone(),
+            }
+        } else {
+            RootState::LaunchDir
+        };
+        Self {
+            client: handoff
+                .and_then(|h| h.client.as_deref())
+                .and_then(client_name),
+            cwd_locked: locked,
+            roots_supported: handoff.is_some_and(|h| h.roots_supported),
+            launch_dir: effective_launch,
+            root_state,
+            roots_seq: handoff.map_or(0, |h| h.roots_seq),
+            ..Self::default()
+        }
+    }
+
+    fn workspace_roots_for_refresh(&self) -> Vec<PathBuf> {
+        match &self.root_state {
+            RootState::BoundFromRoots(dir) => vec![dir.clone()],
+            _ => Vec::new(),
+        }
+    }
+
+    fn clear_root_caches(&mut self) {
+        self.recent.clear();
+        cache::clear();
+    }
+
+    fn next_roots_request_id(&mut self) -> String {
+        self.roots_seq += 1;
+        let id = format!("bykit-roots-{}", self.roots_seq);
+        self.pending_roots_id = Some(id.clone());
+        id
+    }
+
+    fn mark_roots_pending(&mut self) {
+        if self.cwd_locked {
+            return;
+        }
+        self.root_state = RootState::PendingRoots;
+        self.clear_root_caches();
+    }
+
+    fn mark_roots_failed(&mut self) {
+        if self.cwd_locked {
+            return;
+        }
+        self.root_state = RootState::RootsFailed;
+        self.clear_root_caches();
+    }
+
+    fn verify_active_root(&mut self) {
+        if let RootState::BoundFromRoots(dir) = &self.root_state {
+            if !std::fs::metadata(dir).is_ok_and(|meta| meta.is_dir()) {
+                let missing = dir.clone();
+                self.root_state = RootState::DeletedRoot(missing);
+                self.clear_root_caches();
+            }
+        }
+    }
+
+    fn root_cache_key(&self) -> Option<PathBuf> {
+        match &self.root_state {
+            RootState::BoundFromRoots(dir) => Some(dir.clone()),
+            RootState::Locked | RootState::LaunchDir => std::env::current_dir().ok(),
+            _ => None,
+        }
+    }
+
+    fn relative_query_error(&self) -> Option<String> {
+        match &self.root_state {
+            RootState::LaunchDir | RootState::Locked | RootState::BoundFromRoots(_) => None,
+            RootState::PendingRoots => Some(
+                "cannot resolve relative path: workspace roots update is pending (waiting for roots/list response); pass absolute paths or retry once roots settle"
+                    .to_owned(),
+            ),
+            RootState::EmptyRoots => Some(
+                "cannot resolve relative path: client reported 0 workspace roots; pass absolute paths or launch with --cwd"
+                    .to_owned(),
+            ),
+            RootState::InvalidRoots(count) => Some(format!(
+                "cannot resolve relative path: client reported {count} invalid or unavailable workspace root(s); pass absolute paths or launch with --cwd"
+            )),
+            RootState::AmbiguousRoots {
+                total,
+                valid,
+                invalid,
+            } => {
+                if *invalid == 0 {
+                    Some(format!(
+                        "cannot resolve relative path: client reported {total} workspace roots; pass absolute paths or launch with --cwd"
+                    ))
+                } else {
+                    Some(format!(
+                        "cannot resolve relative path: client reported {total} workspace roots ({valid} valid, {invalid} invalid/unavailable); pass absolute paths or launch with --cwd"
+                    ))
+                }
+            }
+            RootState::RootsFailed => Some(
+                "cannot resolve relative path: client roots/list failed; pass absolute paths or launch with --cwd"
+                    .to_owned(),
+            ),
+            RootState::DeletedRoot(dir) => Some(format!(
+                "cannot resolve relative path: bound workspace root no longer exists ({}); pass absolute paths or update workspace roots",
+                crate::files::display(dir)
+            )),
+        }
+    }
+
+    fn missing_path_hint(&self) -> Option<String> {
+        match self.root_state {
+            RootState::LaunchDir => Some(
+                " (MCP server cwd; pass absolute paths or launch with --cwd <project>)".to_owned(),
+            ),
+            _ => None,
+        }
+    }
+
+    fn apply_root_entries(&mut self, total: usize, valid_dirs: Vec<PathBuf>, invalid: usize) {
+        if self.cwd_locked {
+            return;
+        }
+        self.clear_root_caches();
+        let mut unique = BTreeSet::new();
+        let mut extra_invalid = 0usize;
+        for dir in valid_dirs {
+            if let Ok(canon) = std::fs::canonicalize(&dir) {
+                if canon.is_dir() {
+                    unique.insert(refresh::strip_verbatim(canon));
+                    continue;
+                }
+            }
+            extra_invalid += 1;
+        }
+        let invalid = invalid + extra_invalid;
+        if total == 0 {
+            self.root_state = RootState::EmptyRoots;
+        } else if invalid == 0 && unique.len() == 1 {
+            let target = unique.into_iter().next().expect("one root");
+            self.root_state = RootState::BoundFromRoots(target);
+        } else if unique.is_empty() {
+            self.root_state = RootState::InvalidRoots(invalid.max(total));
+        } else {
+            // Never guess between multiple roots or partially invalid multi-root lists.
+            self.root_state = RootState::AmbiguousRoots {
+                total: unique.len() + invalid,
+                valid: unique.len(),
+                invalid,
+            };
+        }
+    }
+
+    fn apply_initialize_roots(&mut self, params: &Value) {
+        if self.cwd_locked {
+            return;
+        }
+        if let Some(folders) = params.get("workspaceFolders").and_then(Value::as_array) {
+            let mut valid = Vec::new();
+            let mut invalid = 0usize;
+            for folder in folders {
+                match folder["uri"].as_str().and_then(file_uri_to_dir) {
+                    Some(dir) => valid.push(dir),
+                    None => invalid += 1,
+                }
+            }
+            self.apply_root_entries(folders.len(), valid, invalid);
+        } else if let Some(uri_val) = params.get("rootUri").filter(|v| !v.is_null()) {
+            match uri_val.as_str().and_then(file_uri_to_dir) {
+                Some(dir) => self.apply_root_entries(1, vec![dir], 0),
+                None => self.apply_root_entries(1, Vec::new(), 1),
+            }
+        } else if let Some(path_val) = params.get("rootPath").filter(|v| !v.is_null()) {
+            let dir = path_val
+                .as_str()
+                .map(Path::new)
+                .filter(|p| p.is_absolute() && p.is_dir())
+                .map(Path::to_path_buf);
+            match dir {
+                Some(dir) => self.apply_root_entries(1, vec![dir], 0),
+                None => self.apply_root_entries(1, Vec::new(), 1),
+            }
+        } else {
+            self.root_state = RootState::LaunchDir;
+            self.clear_root_caches();
+        }
+    }
+}
+
+fn percent_decode(input: &str) -> Option<String> {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' {
+            let hi = *bytes.get(i + 1)?;
+            let lo = *bytes.get(i + 2)?;
+            let hex = |b: u8| match b {
+                b'0'..=b'9' => Some(b - b'0'),
+                b'a'..=b'f' => Some(b - b'a' + 10),
+                b'A'..=b'F' => Some(b - b'A' + 10),
+                _ => None,
+            };
+            let byte = (hex(hi)? << 4) | hex(lo)?;
+            if byte == 0 {
+                return None;
+            }
+            out.push(byte);
+            i += 3;
+        } else {
+            if bytes[i] == 0 {
+                return None;
+            }
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    let text = String::from_utf8(out).ok()?;
+    (!text.chars().any(char::is_control)).then_some(text)
+}
+
+fn file_uri_to_dir(uri: &str) -> Option<PathBuf> {
+    let rest = uri.strip_prefix("file://").or_else(|| {
+        (uri.len() >= 7 && uri[..7].eq_ignore_ascii_case("file://")).then(|| &uri[7..])
+    })?;
+    let raw_path = if rest.starts_with('/') {
+        rest
+    } else if rest.len() >= 10
+        && rest[..9].eq_ignore_ascii_case("localhost")
+        && rest.as_bytes()[9] == b'/'
+    {
+        &rest[9..]
+    } else {
+        return None;
+    };
+    if raw_path.contains(['?', '#']) {
+        return None;
+    }
+    let decoded = percent_decode(raw_path)?;
+    #[cfg(windows)]
+    let normalized = {
+        let bytes = decoded.as_bytes();
+        if bytes.len() >= 3
+            && bytes[0] == b'/'
+            && bytes[1].is_ascii_alphabetic()
+            && bytes[2] == b':'
+        {
+            &decoded[1..]
+        } else {
+            decoded.as_str()
+        }
+    };
+    #[cfg(not(windows))]
+    let normalized = decoded.as_str();
+    let path = PathBuf::from(normalized);
+    (path.is_absolute() && path.is_dir()).then_some(path)
 }
 
 fn client_name(name: &str) -> Option<&'static str> {
@@ -132,7 +714,9 @@ impl Connection {
         metrics: &mut stats::BatchMetrics,
     ) {
         let now = Instant::now();
-        let key = self.hashes.hash_one(&args["requests"]);
+        let key = self
+            .hashes
+            .hash_one((self.root_cache_key(), &args["requests"]));
         // Use renderer boundaries, never delimiters found in untrusted file text.
         // An explicitly budgeted response can have additional paging metadata.
         let whole = [text.len()];
@@ -193,30 +777,72 @@ impl Connection {
 }
 
 /// `sessions` is set only with `--browser`, and only then is `bykit_page` listed.
-fn handle_request(
+fn handle_message(
     line: &[u8],
     budget: usize,
     stats: bool,
     batch_only: bool,
     sessions: Option<&mut Sessions>,
     connection: &mut Connection,
-) -> Option<Value> {
+) -> MessageAction {
     let Ok(request) = serde_json::from_slice::<Value>(line) else {
-        return Some(rpc_error(&Value::Null, -32700, "Parse error"));
+        return MessageAction::Reply(rpc_error(&Value::Null, -32700, "Parse error"));
     };
     let id = request.get("id");
     let method = request["method"].as_str();
-    if request["jsonrpc"] != "2.0"
-        || method.is_none()
-        || id.is_some_and(|id| !(id.is_string() || id.is_i64() || id.is_u64()))
-    {
-        return Some(rpc_error(&Value::Null, -32600, "Invalid Request"));
+    if request["jsonrpc"] != "2.0" {
+        return MessageAction::Reply(rpc_error(&Value::Null, -32600, "Invalid Request"));
     }
-    // Notifications have no response. This server has no client-side state to update.
-    let id = id?;
+    // Handle client responses to server-initiated `roots/list` requests cleanly.
+    if method.is_none()
+        && id.is_some()
+        && (request.get("result").is_some() || request.get("error").is_some())
+    {
+        if let (Some(expected), Some(got)) = (
+            connection.pending_roots_id.as_deref(),
+            id.and_then(Value::as_str),
+        ) {
+            if expected == got {
+                connection.pending_roots_id = None;
+                if request.get("error").is_some() {
+                    connection.mark_roots_failed();
+                } else if let Some(roots) = request["result"]["roots"].as_array() {
+                    let mut valid = Vec::new();
+                    let mut invalid = 0usize;
+                    for root in roots {
+                        match root["uri"].as_str().and_then(file_uri_to_dir) {
+                            Some(dir) => valid.push(dir),
+                            None => invalid += 1,
+                        }
+                    }
+                    connection.apply_root_entries(roots.len(), valid, invalid);
+                } else {
+                    connection.mark_roots_failed();
+                }
+            }
+        }
+        return MessageAction::None;
+    }
+    if method.is_none() || id.is_some_and(|id| !(id.is_string() || id.is_i64() || id.is_u64())) {
+        return MessageAction::Reply(rpc_error(&Value::Null, -32600, "Invalid Request"));
+    }
+    // Notifications have no response, except triggering `roots/list` when the client supports roots.
+    let Some(id) = id else {
+        if !connection.cwd_locked
+            && connection.roots_supported
+            && matches!(
+                method,
+                Some("notifications/initialized" | "notifications/roots/list_changed")
+            )
+        {
+            connection.mark_roots_pending();
+            return MessageAction::RequestRoots;
+        }
+        return MessageAction::None;
+    };
     let params = request.get("params");
     if params.is_some_and(|params| !params.is_object()) {
-        return Some(rpc_error(id, -32602, "Expected an object for params"));
+        return MessageAction::Reply(rpc_error(id, -32602, "Expected an object for params"));
     }
 
     let browser = sessions.is_some();
@@ -224,12 +850,19 @@ fn handle_request(
         .iter()
         .chain(std::iter::once(&BROWSER).filter(|_| browser))
         .filter(|tool| !batch_only || tool.name == "bykit_batch");
-    let result = match method? {
+    let result = match method.expect("validated method") {
         "initialize" => {
             connection.client = request["params"]["clientInfo"]["name"]
                 .as_str()
                 .and_then(client_name);
-            connection.recent.clear();
+            connection.roots_supported = request["params"]["capabilities"]["roots"].is_object();
+            connection.pending_roots_id = None;
+            if let Some(params) = params {
+                connection.apply_initialize_roots(params);
+            } else if !connection.cwd_locked {
+                connection.root_state = RootState::LaunchDir;
+            }
+            connection.clear_root_caches();
             let version = request["params"]["protocolVersion"]
                 .as_str()
                 .filter(|version| PROTOCOL_VERSIONS.contains(version))
@@ -239,7 +872,7 @@ fn handle_request(
                 "capabilities": {"tools": {}},
                 "serverInfo": {"name": "bykit", "version": env!("CARGO_PKG_VERSION")},
                 "instructions": if batch_only {
-                    "Use bykit_batch for cached parallel read, find, symbol, json, sql, log or diff. Prefer {cmd:symbol,name,body:true} or lines over bulk full:true. Recheck prior batches with top-level changes_only:true.".to_owned()
+                    "Use bykit_batch for cached parallel read, find, symbol, json, sql, log or diff. Prefer {cmd:symbol,name,body:true} or lines over bulk full:true. Recheck same requests with top-level changes_only:true.".to_owned()
                 } else if browser {
                     format!("{INSTRUCTIONS}{BROWSER_INSTRUCTIONS}")
                 } else { INSTRUCTIONS.to_owned() }
@@ -249,10 +882,24 @@ fn handle_request(
         "tools/list" => json!({"tools": tools.map(Tool::describe).collect::<Vec<_>>()}),
         "tools/call" => {
             let Some(name) = request["params"]["name"].as_str() else {
-                return Some(rpc_error(id, -32602, "Expected a tool name"));
+                return MessageAction::Reply(rpc_error(id, -32602, "Expected a tool name"));
             };
             let Some(tool) = tools.find(|tool| tool.name == name) else {
-                return Some(rpc_error(id, -32602, "Unknown tool"));
+                return MessageAction::Reply(rpc_error(id, -32602, "Unknown tool"));
+            };
+            connection.verify_active_root();
+            let _cwd_guard = if let RootState::BoundFromRoots(root) = connection.root_state.clone()
+            {
+                match CwdGuard::enter(&root, connection.launch_dir.as_deref()) {
+                    Ok(guard) => Some(guard),
+                    Err(_) => {
+                        connection.root_state = RootState::DeletedRoot(root);
+                        connection.clear_root_caches();
+                        None
+                    }
+                }
+            } else {
+                None
             };
             let start = Instant::now();
             let arguments = request["params"].get("arguments");
@@ -275,9 +922,9 @@ fn handle_request(
             );
             result
         }
-        _ => return Some(rpc_error(id, -32601, "Method not found")),
+        _ => return MessageAction::Reply(rpc_error(id, -32601, "Method not found")),
     };
-    Some(json!({"jsonrpc": "2.0", "id": id, "result": result}))
+    MessageAction::Reply(json!({"jsonrpc": "2.0", "id": id, "result": result}))
 }
 
 #[derive(Clone, Copy)]
@@ -306,6 +953,8 @@ impl Kind {
             // several MCP clients reject. The fields are those of `batch::Request`.
             Self::Requests => json!({
                 "type": "array",
+                "minItems": 1,
+                "maxItems": MAX_BATCH,
                 "items": {
                     "type": "object",
                     "additionalProperties": false,
@@ -329,6 +978,7 @@ impl Kind {
                         "fixed": {"type": "boolean"},
                         "files": {"type": "boolean"},
                         "count": {"type": "boolean"},
+                        "page": {"type": "integer", "minimum": 1},
                         "database": {"type": "string"},
                         "schema": {"type": "boolean"},
                         "match": {"type": "string"},
@@ -424,10 +1074,11 @@ const BROWSER: Tool = Tool {
 const TOOLS: &[Tool] = &[
     Tool {
         name: "bykit_find",
-        description: "Regex or literal search. files:true with pattern:* lists paths.",
+        description: "Regex or literal search. files:true lists paths (*/*glob*); large lists page (page/glob/full:true).",
         fields: &[
             ("pattern", Text),
             ("files", Bool),
+            ("full", Bool),
             ("paths", Strings),
             ("glob", Strings),
             ("ignore_case", Bool),
@@ -438,7 +1089,7 @@ const TOOLS: &[Tool] = &[
     },
     Tool {
         name: "bykit_read",
-        description: "Read lines A:B, symbol or outline. Large code may return an outline. Set full:true for all source.",
+        description: "Read lines A:B, symbol or outline. Omit full:true first (large code outlines); full:true reads all.",
         fields: &[
             ("path", Text),
             ("lines", Text),
@@ -463,16 +1114,13 @@ const TOOLS: &[Tool] = &[
     },
     Tool {
         name: "bykit_sql",
-        description: "Query a SQLite database, `.csv`, or `.jsonl` file read-only (for CSV/JSONL, query \
-            table `data`, e.g. `SELECT ... FROM data`), list tables, or inspect schema. Use instead \
-            of sqlite3, python, or awk.",
+        description: "Read-only SQL on SQLite, .csv or .jsonl (table `data`: SELECT ... FROM data), tables, or schema.",
         fields: &[("database", Text), ("query", Text), ("schema", Bool)],
         required: &["database"],
     },
     Tool {
         name: "bykit_diff",
-        description: "Summarize Git changes or show a unified diff for one file. Use instead of `git diff` \
-            for inspecting changes; cwd runs it in another repository.",
+        description: "Summarize Git changes or unified diff for one file; cwd targets another repo.",
         fields: &[
             ("cwd", Text),
             ("paths", Strings),
@@ -484,22 +1132,20 @@ const TOOLS: &[Tool] = &[
     },
     Tool {
         name: "bykit_log",
-        description: "Extract diagnostic lines from log files or directories, optionally by regex \
-            match, or rank lines by query keywords (rare first) with context.",
+        description: "Extract log diagnostics from files/dirs by regex match or ranked query keywords.",
         fields: &[("paths", Strings), ("match", Text), ("query", Text)],
         required: &["paths"],
     },
     Tool {
         name: "bykit_batch",
-        description: "Run 1-32 parallel requests in order. Each needs cmd. \
-            read: path, optional line_numbers, one of lines (A:B), symbol, at (line), outline, full:true (avoid bulk full reads). \
-            symbol: name, paths, body:true for a known function. \
-            Recheck with top-level changes_only:true within 60s. \
+        description: "Run 1-32 parallel requests. Each needs cmd. \
+            read: path, line_numbers, one of lines (A:B), symbol, at, outline, full:true (omit full first; large code outlines). \
+            symbol: name, paths, body:true. \
             json: path, query, keys. \
-            find: pattern, paths, glob, fixed (literal), files or count (* + files lists paths). \
-            sql: database (or path; SQLite, or .csv/.jsonl as table `data`), query, schema. \
-            log: paths (or path), one of match (regex), query (keywords). \
-            diff: cwd (repository folder), paths, file (unified diff), staged, base (REV).",
+            find: pattern, paths, glob, fixed, files (page, full) or count (*/*glob* + files lists paths; large lists page). \
+            sql: database (or path; CSV/JSONL as `data`), query, schema. \
+            log: paths (or path), match or query. \
+            diff: cwd, paths, file, staged, base.",
         fields: &[("requests", Requests), ("changes_only", Bool)],
         required: &["requests"],
     },
@@ -520,7 +1166,15 @@ impl Tool {
         let mut properties: Map<_, _> = self
             .fields
             .iter()
-            .map(|(name, kind)| (name.to_string(), kind.schema()))
+            .map(|(name, kind)| {
+                let mut schema = kind.schema();
+                if self.name == "bykit_batch" && *name == "changes_only" {
+                    schema["description"] = json!(
+                        "Optional. True only when resending the same non-empty requests within 60s."
+                    );
+                }
+                (name.to_string(), schema)
+            })
             .collect();
         if self.pages() {
             properties.insert(
@@ -554,6 +1208,7 @@ impl Tool {
         connection: &mut Connection,
     ) -> (Value, Call) {
         let mut saved = 0;
+        let mut outer_paged = false;
         let mut batch = None;
         let mut ends = Vec::new();
         let empty = Map::new();
@@ -576,10 +1231,14 @@ impl Tool {
                 ),
                 None => None,
             };
-            if budget == usize::MAX && page.is_some_and(|n| n > 1) {
+            let internal_find_page =
+                budget == usize::MAX && matches!(self.name, "bykit_find" | "bykit_batch");
+            if budget == usize::MAX && !internal_find_page && page.is_some_and(|n| n > 1) {
                 return Err(input("Only page 1 is available without a budget"));
             }
-            let body = self.run(args, budget, sessions, &mut batch, &mut ends)?;
+            let body = self.run(
+                args, budget, page, sessions, connection, &mut batch, &mut ends, &mut saved,
+            )?;
             if self.pages()
                 && budget != usize::MAX
                 && (page.is_some()
@@ -600,7 +1259,8 @@ impl Tool {
                 if rendered.text.chars().take(budget.saturating_add(1)).count() > budget {
                     return Err(input("Raise --budget to fit a result page"));
                 }
-                saved = rendered.saved;
+                saved += rendered.saved;
+                outer_paged = rendered.saved > 0;
                 Ok(rendered.text)
             } else {
                 let text = match body.partial {
@@ -612,7 +1272,9 @@ impl Tool {
                 }
                 let whole = text.chars().count();
                 let text = clip(text, budget);
-                saved = whole.saturating_sub(text.chars().count());
+                let clipped = whole.saturating_sub(text.chars().count());
+                saved += clipped;
+                outer_paged = clipped > 0;
                 Ok(text)
             }
         });
@@ -620,7 +1282,7 @@ impl Tool {
             Ok(mut text) => {
                 if let Some(metrics) = &mut batch {
                     let args = arguments.expect("validated batch");
-                    if saved == 0
+                    if !outer_paged
                         && metrics.errors == 0
                         && metrics.partial == 0
                         && metrics.auto_outlines == 0
@@ -631,7 +1293,14 @@ impl Tool {
                 }
                 (text, None)
             }
-            Err(error) => {
+            Err(mut error) => {
+                if error.message.contains("; looked in ") {
+                    if let Some(hint) = connection.missing_path_hint() {
+                        if !error.message.contains(&hint) {
+                            error.message.push_str(&hint);
+                        }
+                    }
+                }
                 let reason = crate::failure_reason(&format!("mcp.{}", self.short_name()), &error);
                 (clip(error.message, budget), Some(reason.unwrap_or("other")))
             }
@@ -647,13 +1316,17 @@ impl Tool {
         (value, call)
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn run(
         &self,
         args: &Map<String, Value>,
         budget: usize,
+        page: Option<usize>,
         sessions: Option<&mut Sessions>,
+        connection: &Connection,
         batch: &mut Option<stats::BatchMetrics>,
         ends: &mut Vec<usize>,
+        saved: &mut usize,
     ) -> crate::Result<Body> {
         for name in self.required {
             if !args.contains_key(*name) {
@@ -681,29 +1354,58 @@ impl Tool {
         };
         let paths = || strings("paths").map(PathBuf::from).collect::<Vec<_>>();
         let path = |key| string(key).map(Path::new);
+        let relative_block = connection.relative_query_error();
+        if let Some(ref block_msg) = relative_block {
+            let uses_relative = match self.name {
+                "bykit_read" => !path("path").expect("required path").is_absolute(),
+                "bykit_json" => !path("file").expect("required file").is_absolute(),
+                "bykit_sql" => !path("database").expect("required database").is_absolute(),
+                "bykit_log" | "bykit_find" | "bykit_symbol" => {
+                    let ps = paths();
+                    ps.is_empty() || ps.iter().any(|p| !p.is_absolute())
+                }
+                "bykit_diff" => !path("cwd").is_some_and(Path::is_absolute),
+                "bykit_batch" | "bykit_page" => false,
+                _ => false,
+            };
+            if uses_relative {
+                return Err(input(block_msg.clone()));
+            }
+        }
         match self.name {
             "bykit_find" => {
+                let files = flag("files");
+                let full = flag("full");
+                if budget == usize::MAX && !files && page.is_some_and(|n| n > 1) {
+                    return Err(input("Only page 1 is available without a budget"));
+                }
                 let context = args.get("context").and_then(Value::as_u64).unwrap_or(0) as usize;
-                search::search(&search::Query {
-                    pattern: search::mcp_pattern(
-                        string("pattern").unwrap_or_default(),
-                        flag("files"),
-                        flag("literal"),
-                    ),
-                    paths: &paths(),
-                    globs: &strings("glob").map(str::to_owned).collect::<Vec<_>>(),
-                    types: &[],
-                    ignore_case: flag("ignore_case"),
-                    literal: flag("literal"),
-                    files: flag("files"),
-                    count: false,
-                    chars: search::LINE_CHARS,
-                    before: context,
-                    after: context,
-                    strict: false,
-                    deadline: Some(crate::scan_deadline()),
-                    max: None,
-                })
+                let auto_paginate = budget == usize::MAX;
+                let find_page = if auto_paginate { page } else { None };
+                let result = search::mcp_search(
+                    &search::Query {
+                        pattern: string("pattern").unwrap_or_default(),
+                        paths: &paths(),
+                        globs: &strings("glob").map(str::to_owned).collect::<Vec<_>>(),
+                        types: &[],
+                        ignore_case: flag("ignore_case"),
+                        literal: flag("literal"),
+                        files,
+                        count: false,
+                        chars: search::LINE_CHARS,
+                        before: context,
+                        after: context,
+                        strict: false,
+                        deadline: Some(crate::scan_deadline()),
+                        max: None,
+                    },
+                    find_page,
+                    full,
+                    auto_paginate,
+                    false,
+                )?;
+                *saved += result.saved;
+                Ok(result.body)
             }
             "bykit_read" => {
                 let lines = string("lines");
@@ -781,18 +1483,39 @@ impl Tool {
             "bykit_log" => process::log_evidence(&paths(), string("match"), string("query"), false),
             "bykit_batch" => {
                 let count = args["requests"].as_array().map_or(0, Vec::len);
-                if !(1..=MAX_BATCH).contains(&count) {
+                if count == 0 {
+                    let guidance = if flag("changes_only") {
+                        "changes_only:true does not list workspace changes; resend the same non-empty requests within 60s, or use [{\"cmd\":\"diff\"}] for Git changes."
+                    } else {
+                        "Pass at least one request object, e.g. [{\"cmd\":\"read\",\"path\":\"...\"}] or [{\"cmd\":\"diff\"}]."
+                    };
+                    return Err(input(format!(
+                        "Invalid argument: requests (expected 1 to {MAX_BATCH} requests, got 0). {guidance}"
+                    )));
+                }
+                if count > MAX_BATCH {
                     return Err(input(format!(
                         "Invalid argument: requests (expected 1 to {MAX_BATCH} requests, got {count})"
                     )));
                 }
-                let requests = batch::parse_value(&args["requests"])
+                let mut requests = batch::parse_value(&args["requests"])
                     .map_err(|error| input(format!("invalid batch plan: {error}")))?;
+                if budget == usize::MAX {
+                    if let Some(p) = page.filter(|&p| p > 1) {
+                        if !batch::apply_top_level_page(&mut requests, p)? {
+                            return Err(input("Only page 1 is available without a budget"));
+                        }
+                    }
+                }
+                let hint = connection.missing_path_hint();
                 Ok(batch::execute_to_body(
                     &requests,
                     batch.insert(stats::BatchMetrics::default()),
                     budget == usize::MAX,
                     ends,
+                    saved,
+                    hint.as_deref(),
+                    relative_block.as_deref(),
                 ))
             }
             "bykit_page" => match sessions {
@@ -1199,5 +1922,87 @@ mod tests {
         assert_eq!(clip("é🙂a".into(), 2), "é…");
         assert_eq!(clip("é🙂".into(), 2), "é🙂");
         assert_eq!(clip("é".into(), 0), "");
+    }
+
+    #[test]
+    fn browser_open_session_and_pending_roots_defer_handoff() {
+        let mut sessions = Sessions::with_prefix("mcpunit-".into());
+        assert!(sessions.is_empty());
+        sessions.mark_open_for_test("tab1");
+        assert!(!sessions.is_empty());
+
+        let mut conn = Connection::default();
+        let req = b"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\"}\n";
+        let mut out = Vec::new();
+        let outcome = serve_stream(
+            BufReader::new(&req[..]),
+            &mut out,
+            4000,
+            false,
+            false,
+            Some(&mut sessions),
+            &mut conn,
+            None,
+        )
+        .unwrap();
+        assert!(matches!(outcome, StreamOutcome::Eof));
+        let reply: Value = serde_json::from_slice(&out).unwrap();
+        assert_eq!(reply["id"], 1);
+
+        sessions.clear_open_for_test();
+        assert!(sessions.is_empty());
+    }
+
+    #[test]
+    fn root_transitions_reject_relative_queries_and_never_collapse_partial_invalid() {
+        let dir = tempfile::tempdir().unwrap();
+        let a = dir.path().join("a");
+        let b = dir.path().join("b");
+        std::fs::create_dir_all(&a).unwrap();
+        std::fs::create_dir_all(&b).unwrap();
+
+        let mut conn = Connection {
+            launch_dir: Some(dir.path().to_path_buf()),
+            roots_supported: true,
+            ..Connection::default()
+        };
+
+        // Single valid root binds cleanly.
+        conn.apply_root_entries(1, vec![a.clone()], 0);
+        assert!(matches!(conn.root_state, RootState::BoundFromRoots(_)));
+        assert!(conn.relative_query_error().is_none());
+
+        // Single valid + 1 invalid NEVER collapses to the valid root.
+        conn.apply_root_entries(2, vec![a.clone()], 1);
+        assert_eq!(
+            conn.root_state,
+            RootState::AmbiguousRoots {
+                total: 2,
+                valid: 1,
+                invalid: 1
+            }
+        );
+        let msg = conn.relative_query_error().unwrap();
+        assert!(msg.contains("1 valid, 1 invalid"), "{msg}");
+
+        // Empty root list blocks relative queries instead of falling back.
+        conn.apply_root_entries(0, Vec::new(), 0);
+        assert_eq!(conn.root_state, RootState::EmptyRoots);
+        assert!(conn
+            .relative_query_error()
+            .unwrap()
+            .contains("0 workspace roots"));
+
+        // Pending and failed states both block relative queries.
+        conn.mark_roots_pending();
+        assert_eq!(conn.root_state, RootState::PendingRoots);
+        assert!(conn.relative_query_error().unwrap().contains("pending"));
+
+        conn.mark_roots_failed();
+        assert_eq!(conn.root_state, RootState::RootsFailed);
+        assert!(conn
+            .relative_query_error()
+            .unwrap()
+            .contains("roots/list failed"));
     }
 }

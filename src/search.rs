@@ -5,7 +5,7 @@ use crate::{
     paging::Body,
     Result,
 };
-use globset::{Glob, GlobSet, GlobSetBuilder};
+use globset::{Glob, GlobBuilder, GlobMatcher, GlobSet, GlobSetBuilder};
 use grep_regex::{ErrorKind, RegexMatcherBuilder};
 use grep_searcher::{BinaryDetection, Searcher, SearcherBuilder, Sink, SinkContext, SinkMatch};
 use ignore::{types::TypesBuilder, WalkBuilder, WalkState};
@@ -1712,14 +1712,330 @@ fn regex_error(pattern: &str, error: impl std::fmt::Display) -> crate::Error {
     }
 }
 
-// A bare star is not a regex. In MCP file-list mode, use the existing
-// path-only walk (including empty files). Literal stars still search content.
-pub(crate) fn mcp_pattern(pattern: &str, files: bool, literal: bool) -> &str {
-    if files && !literal && pattern == "*" {
-        ""
-    } else {
-        pattern
+/// Default per-page limits for smart MCP file-list (`files: true`) pagination.
+pub(crate) const FILE_LIST_PAGE_CHARS: usize = 8_000;
+pub(crate) const FILE_LIST_PAGE_LINES: usize = 200;
+
+/// Result of an MCP `find` query, including smart file-list pagination stats.
+pub(crate) struct McpSearch {
+    pub body: Body,
+    pub saved: usize,
+}
+
+enum McpPattern {
+    Content,
+    AllFiles,
+    FileGlob(GlobMatcher),
+}
+
+fn classify_mcp_pattern(
+    pattern: &str,
+    files: bool,
+    literal: bool,
+    ignore_case: bool,
+) -> McpPattern {
+    if !files || literal || pattern.is_empty() {
+        return McpPattern::Content;
     }
+    if matches!(pattern, "*" | "**" | "**/*") {
+        return McpPattern::AllFiles;
+    }
+    if pattern.starts_with('!') {
+        return McpPattern::Content;
+    }
+    // Preserve every valid regex as a content search.
+    if RegexMatcherBuilder::new()
+        .case_insensitive(ignore_case)
+        .build(pattern)
+        .is_ok()
+    {
+        return McpPattern::Content;
+    }
+    // Auto-recognize filename/path globs such as `*sample*`, `*relation*`, `*.ts`, `**/*.tsx`,
+    // without swallowing broken regexes such as `(?!foo)bar` or `a*+b`.
+    let has_glob_wildcard = pattern.contains('*') || pattern.starts_with('?');
+    let has_regex_syntax = pattern
+        .chars()
+        .any(|c| c.is_control() || matches!(c, '\\' | '+' | '|' | '^' | '$' | '(' | ')'));
+    if !has_glob_wildcard || has_regex_syntax {
+        return McpPattern::Content;
+    }
+    match GlobBuilder::new(&names::composed(pattern))
+        .case_insensitive(ignore_case)
+        .build()
+    {
+        Ok(glob) => McpPattern::FileGlob(glob.compile_matcher()),
+        Err(_) => McpPattern::Content,
+    }
+}
+
+fn matches_file_glob(matcher: &GlobMatcher, path: &Path, abs_dirs: &[PathBuf]) -> bool {
+    let rel = abs_dirs
+        .iter()
+        .find_map(|dir| path.strip_prefix(dir).ok())
+        .unwrap_or(path);
+    let target = if rel.is_absolute() {
+        rel.file_name().map(Path::new).unwrap_or(rel)
+    } else {
+        rel
+    };
+    let composed = names::composed_path(target);
+    matcher.is_match(&composed)
+        || composed
+            .file_name()
+            .is_some_and(|name| matcher.is_match(Path::new(name)))
+}
+
+fn file_list_pages(
+    hits: &[Hit<(String, Option<PathBuf>)>],
+    first_char_cap: usize,
+    later_char_cap: usize,
+) -> Vec<(usize, usize)> {
+    let mut pages = Vec::new();
+    let mut i = 0;
+    while i < hits.len() {
+        let cap = if pages.is_empty() {
+            first_char_cap
+        } else {
+            later_char_cap
+        };
+        let start = i;
+        let mut used_chars = 0usize;
+        let mut used_lines = 0usize;
+        while i < hits.len() {
+            let line_chars = hits[i].path.0.chars().count();
+            let extra = usize::from(used_lines > 0);
+            if used_lines > 0
+                && (used_lines >= FILE_LIST_PAGE_LINES || used_chars + extra + line_chars > cap)
+            {
+                break;
+            }
+            used_chars += extra + line_chars;
+            used_lines += 1;
+            i += 1;
+        }
+        pages.push((start, i));
+    }
+    pages
+}
+
+pub(crate) fn mcp_search(
+    query: &Query,
+    page: Option<usize>,
+    full: bool,
+    auto_paginate: bool,
+    batch_item: bool,
+) -> Result<McpSearch> {
+    if page == Some(0) {
+        return Err(input(
+            "Invalid argument: page (expected a positive integer)",
+        ));
+    }
+    if full {
+        if page.is_some() {
+            return Err(input("full conflicts with page"));
+        }
+        if !query.files {
+            return Err(input("full is only supported with files:true"));
+        }
+    } else if !query.files && batch_item && page.is_some() {
+        return Err(input("find page requires files:true"));
+    }
+
+    let mode = classify_mcp_pattern(query.pattern, query.files, query.literal, query.ignore_case);
+    let effective_query = Query {
+        pattern: match mode {
+            McpPattern::Content => query.pattern,
+            McpPattern::AllFiles | McpPattern::FileGlob(_) => "",
+        },
+        ..*query
+    };
+    let abs_dirs: Vec<PathBuf> = match mode {
+        McpPattern::FileGlob(_) => effective_query
+            .paths
+            .iter()
+            .filter(|p| p.is_absolute() && p.is_dir())
+            .cloned()
+            .collect(),
+        _ => Vec::new(),
+    };
+    let include = |path: &Path| match &mode {
+        McpPattern::FileGlob(matcher) => matches_file_glob(matcher, path, &abs_dirs),
+        McpPattern::Content | McpPattern::AllFiles => true,
+    };
+
+    if !effective_query.files {
+        let body = search_view_filtered(&effective_query, false, include)?;
+        return Ok(McpSearch { body, saved: 0 });
+    }
+
+    if !auto_paginate && page.is_none() {
+        let body = search_view_filtered(&effective_query, false, include)?;
+        return Ok(McpSearch { body, saved: 0 });
+    }
+
+    let cwd = effective_query
+        .paths
+        .iter()
+        .any(|path| path.is_absolute())
+        .then(|| {
+            std::env::current_dir()
+                .and_then(std::fs::canonicalize)
+                .unwrap_or_default()
+        });
+    let name_of = |path: &Path| {
+        let shown = cwd
+            .as_deref()
+            .and_then(|cwd| path.strip_prefix(cwd).ok())
+            .unwrap_or(path);
+        let name = shown.to_string_lossy();
+        if std::path::MAIN_SEPARATOR == '/' {
+            name.into_owned()
+        } else {
+            name.replace(std::path::MAIN_SEPARATOR, "/")
+        }
+    };
+    let SearchResults {
+        mut hits,
+        missing,
+        skipped,
+        timed_out,
+        ..
+    } = scan(&effective_query, include, |path| (name_of(path), None))?;
+    if let Some(max) = effective_query.max.filter(|&max| hits.len() > max) {
+        hits.truncate(max);
+    }
+    let total = hits.len();
+    let summary = plural(total, "file");
+    let mut partial = Vec::new();
+    if timed_out {
+        partial.push(stopped(effective_query.deadline));
+    }
+    let skipped_note = skipped.note();
+    if let Some(note) = &skipped_note {
+        partial.push(note.clone());
+    }
+    let missing_line = (!missing.is_empty()).then(|| {
+        let names: Vec<String> = missing.iter().map(|path| display(path)).collect();
+        let note = format!("{NOT_SEARCHED}{}", clip(&names.join(", ")));
+        let place = crate::files::looked_in(&missing[0]);
+        let line = format!("{note}{place}");
+        partial.push(note);
+        line
+    });
+    let partial_joined = (!partial.is_empty()).then(|| partial.join(" · "));
+
+    let total_path_chars: usize =
+        hits.iter().map(|h| h.path.0.chars().count()).sum::<usize>() + total.saturating_sub(1);
+
+    let needs_paging =
+        !full && (total > FILE_LIST_PAGE_LINES || total_path_chars > FILE_LIST_PAGE_CHARS);
+
+    if total == 0 || !needs_paging {
+        if let Some(p) = page.filter(|&p| p > 1) {
+            return Err(input(format!("page {p} out of range (1 page)")));
+        }
+        use std::fmt::Write;
+        let mut text = String::with_capacity(total_path_chars + total);
+        if let Some(line) = &missing_line {
+            let _ = writeln!(text, "{line}");
+        }
+        for hit in &hits {
+            let _ = writeln!(text, "{}", hit.path.0);
+        }
+        if total == 0 && partial_joined.is_some() {
+            text.push_str("no matches\n");
+        }
+        text.pop();
+        return Ok(McpSearch {
+            body: Body {
+                text,
+                summary: Some(summary),
+                total: Some(total),
+                partial: partial_joined,
+                ..Default::default()
+            },
+            saved: 0,
+        });
+    }
+
+    let counted: Vec<(String, usize)> = hits.iter().map(|h| (h.path.0.clone(), 1)).collect();
+    let head = format!(
+        "{summary} ({})",
+        crate::paging::approx_chars(total_path_chars)
+    );
+    let root_tree = tree(&counted);
+    let index_text = index(&root_tree, &head, true, false, FILE_LIST_PAGE_CHARS / 3);
+    let missing_chars = missing_line
+        .as_ref()
+        .map_or(0, |line| line.chars().count() + 1);
+    let index_chars = index_text.chars().count() + 1;
+    let footer_reserve = 180 + partial_joined.as_ref().map_or(0, |p| p.chars().count() + 4);
+    let first_cap = FILE_LIST_PAGE_CHARS
+        .saturating_sub(index_chars + missing_chars + footer_reserve)
+        .max(500);
+    let later_cap = FILE_LIST_PAGE_CHARS.saturating_sub(footer_reserve).max(500);
+    let pages = file_list_pages(&hits, first_cap, later_cap);
+    let page_num = page.unwrap_or(1);
+    if page_num > pages.len() {
+        return Err(input(format!(
+            "page {page_num} out of range ({} page{})",
+            pages.len(),
+            if pages.len() == 1 { "" } else { "s" }
+        )));
+    }
+    let (start, end) = pages[page_num - 1];
+    let mut text = String::with_capacity(FILE_LIST_PAGE_CHARS);
+    if page_num == 1 {
+        if let Some(line) = &missing_line {
+            text.push_str(line);
+            text.push('\n');
+        }
+        text.push_str(&index_text);
+        text.push('\n');
+    }
+    let mut shown_chars = 0usize;
+    for (offset, hit) in hits[start..end].iter().enumerate() {
+        if offset > 0 {
+            text.push('\n');
+            shown_chars += 1;
+        }
+        text.push_str(&hit.path.0);
+        shown_chars += hit.path.0.chars().count();
+    }
+    let mut footer_parts = vec![
+        format!("page {page_num}/{}", pages.len()),
+        format!("items {}-{} of {summary}", start + 1, end),
+    ];
+    if let Some(note) = &partial_joined {
+        footer_parts.push(note.clone());
+    }
+    if page_num < pages.len() {
+        if batch_item {
+            footer_parts.push(format!(
+                "next: set page:{} on this find request",
+                page_num + 1
+            ));
+        } else {
+            footer_parts.push(format!("next: page {}", page_num + 1));
+        }
+    }
+    if page_num == 1 {
+        footer_parts.push("narrow with paths/glob or pass full:true".into());
+    }
+    text.push('\n');
+    text.push_str(&footer_parts.join(" · "));
+
+    Ok(McpSearch {
+        body: Body {
+            text,
+            summary: None,
+            total: Some(total),
+            partial: partial_joined,
+            ..Default::default()
+        },
+        saved: total_path_chars.saturating_sub(shown_chars),
+    })
 }
 
 pub fn search(query: &Query) -> Result<Body> {
@@ -1731,6 +2047,14 @@ pub fn search_enclosing(query: &Query) -> Result<Body> {
 }
 
 fn search_view(query: &Query, enclosing: bool) -> Result<Body> {
+    search_view_filtered(query, enclosing, |_| true)
+}
+
+fn search_view_filtered(
+    query: &Query,
+    enclosing: bool,
+    include: impl Fn(&Path) -> bool + Sync,
+) -> Result<Body> {
     let &Query {
         files,
         count,
@@ -1763,11 +2087,9 @@ fn search_view(query: &Query, enclosing: bool) -> Result<Body> {
         skipped,
         timed_out,
         mut clipped,
-    } = scan(
-        query,
-        |_| true,
-        |path| (name_of(path), enclosing.then(|| path.to_path_buf())),
-    )?;
+    } = scan(query, include, |path| {
+        (name_of(path), enclosing.then(|| path.to_path_buf()))
+    })?;
     let found = if files {
         hits.len()
     } else {
@@ -2456,5 +2778,71 @@ mod claim_tests {
         let all: Vec<_> = std::iter::from_fn(|| claims.claim(11, || false)).collect();
         assert_eq!(all.len(), 11);
         assert!(!claims.stopped());
+    }
+
+    #[test]
+    fn file_list_pagination_handles_69215_paths_losslessly() {
+        // Synthetic reproduction of the 69,215-path (~8.98M chars) .artifacts/scratch listing.
+        const TOTAL: usize = 69_215;
+        let hits: Vec<Hit<(String, Option<PathBuf>)>> = (0..TOTAL)
+            .map(|i| {
+                let bucket = i / 1_000;
+                let sub = (i / 50) % 20;
+                let name = if i < 69_000 {
+                    format!(
+                        ".artifacts/scratch/run-2026-12-14-session-{bucket:03}/workspace-chunk-{sub:02}/generated-artifact-snapshot-record-{i:06}-payload-output-data.json"
+                    )
+                } else {
+                    format!("src/module_{:02}/component_{i:06}.ts", i % 10)
+                };
+                Hit {
+                    path: (name, None),
+                    matches: 1,
+                    lines: Vec::new(),
+                }
+            })
+            .collect();
+        let total_chars: usize =
+            hits.iter().map(|h| h.path.0.chars().count()).sum::<usize>() + TOTAL.saturating_sub(1);
+        assert!(total_chars > 8_500_000, "raw chars: {total_chars}");
+
+        let counted: Vec<(String, usize)> = hits.iter().map(|h| (h.path.0.clone(), 1)).collect();
+        let head = format!(
+            "{} ({})",
+            plural(TOTAL, "file"),
+            crate::paging::approx_chars(total_chars)
+        );
+        let root_tree = tree(&counted);
+        let index_text = index(&root_tree, &head, true, false, FILE_LIST_PAGE_CHARS / 3);
+        let first_cap = FILE_LIST_PAGE_CHARS
+            .saturating_sub(index_text.chars().count() + 1 + 180)
+            .max(500);
+        let later_cap = FILE_LIST_PAGE_CHARS.saturating_sub(180).max(500);
+        let pages = file_list_pages(&hits, first_cap, later_cap);
+
+        assert!(pages.len() > 100);
+        let (first_start, first_end) = pages[0];
+        assert_eq!(first_start, 0);
+        assert!(first_end > 0 && first_end <= FILE_LIST_PAGE_LINES);
+        let page1_paths_chars: usize = hits[first_start..first_end]
+            .iter()
+            .map(|h| h.path.0.chars().count() + 1)
+            .sum();
+        let page1_total_chars = index_text.chars().count() + 1 + page1_paths_chars + 120;
+        assert!(
+            page1_total_chars <= FILE_LIST_PAGE_CHARS + 128,
+            "page 1 too big: {page1_total_chars}"
+        );
+        assert!(index_text.contains(".artifacts/scratch/"), "{index_text}");
+
+        // Lossless, contiguous, duplicate-free complete recovery across all pages.
+        let mut cursor = 0usize;
+        for &(start, end) in &pages {
+            assert_eq!(start, cursor, "gap or overlap at page boundary");
+            assert!(end > start);
+            assert!(end - start <= FILE_LIST_PAGE_LINES);
+            cursor = end;
+        }
+        assert_eq!(cursor, TOTAL);
     }
 }

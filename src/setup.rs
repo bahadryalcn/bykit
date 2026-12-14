@@ -123,9 +123,9 @@ const INSTRUCTIONS_START: &str = "<!-- bykit:start -->";
 const INSTRUCTIONS_END: &str = "<!-- bykit:end -->";
 const INSTRUCTIONS_BODY: &str = "\
 - If MCP tools are deferred, search for `bykit_batch` with `ToolSearch` on the first file, search, diff or data lookup.
-- Known function: `{\"cmd\":\"symbol\",\"name\":\"parse_since\",\"paths\":[\"src\"],\"body\":true}`. Use `read` with `at` or `lines` for a slice. Start broad reads without `full` or `line_numbers`. Reserve `full:true` for individual files you need in full.
-- List paths with `{\"cmd\":\"find\",\"pattern\":\"*\",\"files\":true,\"glob\":[\"*.ts\"]}`. Omit glob for all files.
-- Reuse existing results locally (Codex: store/load). To recheck within 60s, resend the same list with top-level `changes_only:true` if you still have the prior output. Only changed items need fresh text.
+- Known function: `{\"cmd\":\"symbol\",\"name\":\"parse_since\",\"paths\":[\"src\"],\"body\":true}`. Use `read` with `at`, `lines` or `outline:true` first. Start broad reads without `full` or `line_numbers` so large code auto-outlines instead of spilling to disk. Reserve `full:true` for a single file you truly need whole.
+- List paths with `{\"cmd\":\"find\",\"pattern\":\"*\",\"files\":true,\"glob\":[\"*.ts\"]}` (or `*name*` with `files:true`). Large file lists page automatically; narrow with `paths`/`glob`, follow `page`, or pass `full:true`.
+- Reuse existing results locally (Codex: store/load). Omit `changes_only` on normal calls; set top-level `changes_only:true` only when resending the same non-empty `requests` within 60s (never with empty `requests:[]`).
 - Required over raw shell scripts: one `bykit_batch` call runs `read`/`find`/`symbol`/`json`/`sql` (SQLite/CSV/JSONL, `SELECT ... FROM data`)/`log`/`diff` requests in parallel, instead of `for`/`cat`/`grep` loops, `git diff`, `sqlite3`, `python -c` or `awk`.
 - Batch even a single lookup: `{\"cmd\":\"diff\",\"cwd\":\"repo\"}`, `{\"cmd\":\"json\",\"path\":\"a.toml\",\"query\":\"x.y\"}`, `{\"cmd\":\"log\",\"paths\":[\"app.log\"],\"match\":\"ERROR\"}`.
 - For test/build commands, run `bykit run -- <cmd>`; never pipe test output into `head`/`tail`/`grep`. Give slow builds an explicit `--timeout 1200`. For persistent servers (Expo, Vite, dev:native), use `bykit run --detach --name NAME -- <cmd>`, then `bykit wait PORT` when applicable and `bykit run --stop NAME` when done.";

@@ -97,6 +97,7 @@ fn check(root: &Path, format: McpFormat, entry: &Value, probe: &OnceLock<bool>) 
     let mut batch = false;
     let mut browser = false;
     let mut cwd = false;
+    let mut refresh_manifest = false;
     while let Some((flag, rest)) = flags.split_first() {
         flags = rest;
         match flag.as_str() {
@@ -115,6 +116,19 @@ fn check(root: &Path, format: McpFormat, entry: &Value, probe: &OnceLock<bool>) 
                 }
                 flags = rest;
                 cwd = true;
+            }
+            Some("--refresh-manifest") if !refresh_manifest => {
+                let Some((path, rest)) = flags.split_first() else {
+                    return "invalid_args";
+                };
+                if !path
+                    .as_str()
+                    .is_some_and(|p| !p.is_empty() && Path::new(p).is_absolute())
+                {
+                    return "invalid_args";
+                }
+                flags = rest;
+                refresh_manifest = true;
             }
             _ => return "invalid_args",
         }

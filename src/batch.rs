@@ -51,6 +51,9 @@ pub(crate) enum Request {
         files: bool,
         #[serde(default)]
         count: bool,
+        page: Option<usize>,
+        #[serde(default)]
+        full: bool,
     },
     Sql {
         #[serde(alias = "path")]
@@ -170,7 +173,30 @@ impl Request {
         }
     }
 
-    fn execute(&self, all: bool) -> Result<Body> {
+    /// True when this request depends on the process working directory (omitted paths/cwd or
+    /// any relative path). Explicit absolute targets return `false`.
+    pub(crate) fn uses_relative_path(&self) -> bool {
+        match self {
+            Self::Read { path, .. } | Self::Json { path, .. } => !path.is_absolute(),
+            Self::Sql { database, .. } => !database.is_absolute(),
+            Self::Find { paths, .. } | Self::Symbol { paths, .. } => {
+                paths.is_empty() || paths.iter().any(|p| !p.is_absolute())
+            }
+            Self::Log { path, paths, .. } => {
+                let mut any = false;
+                for p in path.iter().chain(paths) {
+                    any = true;
+                    if !p.is_absolute() {
+                        return true;
+                    }
+                }
+                !any
+            }
+            Self::Diff { cwd, .. } => !cwd.as_deref().is_some_and(Path::is_absolute),
+        }
+    }
+
+    fn execute(&self, all: bool, compact_find: bool) -> Result<(Body, usize)> {
         match self {
             Self::Read {
                 path,
@@ -209,12 +235,14 @@ impl Request {
                     &opts,
                     *line_numbers,
                 )
+                .map(|body| (body, 0))
             }
             Self::Symbol { name, paths, body } => {
-                read::symbol(paths, name, *body, (!all).then(scan_deadline))
+                read::symbol(paths, name, *body, (!all).then(scan_deadline)).map(|body| (body, 0))
             }
             Self::Json { path, query, keys } => {
-                data::run(path, query.as_deref(), *keys, &[], &[], &[], None).map(Body::text)
+                data::run(path, query.as_deref(), *keys, &[], &[], &[], None)
+                    .map(|text| (Body::text(text), 0))
             }
             Self::Find {
                 pattern,
@@ -223,32 +251,41 @@ impl Request {
                 fixed,
                 files,
                 count,
+                page,
+                full,
             } => {
                 if *files && *count {
                     return Err(crate::input("find files and count are mutually exclusive"));
                 }
-                search::search(&search::Query {
-                    pattern: search::mcp_pattern(pattern, *files, *fixed),
-                    paths,
-                    globs: glob,
-                    types: &[],
-                    ignore_case: false,
-                    literal: *fixed,
-                    files: *files,
-                    count: *count,
-                    chars: search::LINE_CHARS,
-                    before: 0,
-                    after: 0,
-                    strict: false,
-                    deadline: (!all).then(scan_deadline),
-                    max: None,
-                })
+                let result = search::mcp_search(
+                    &search::Query {
+                        pattern,
+                        paths,
+                        globs: glob,
+                        types: &[],
+                        ignore_case: false,
+                        literal: *fixed,
+                        files: *files,
+                        count: *count,
+                        chars: search::LINE_CHARS,
+                        before: 0,
+                        after: 0,
+                        strict: false,
+                        deadline: (!all).then(scan_deadline),
+                        max: None,
+                    },
+                    *page,
+                    *full,
+                    compact_find,
+                    true,
+                )?;
+                Ok((result.body, result.saved))
             }
             Self::Sql {
                 database,
                 query,
                 schema,
-            } => sql::run(database, query.as_deref(), *schema).map(Body::text),
+            } => sql::run(database, query.as_deref(), *schema).map(|text| (Body::text(text), 0)),
             Self::Log {
                 path,
                 paths,
@@ -260,6 +297,7 @@ impl Request {
                     return Err(crate::input("log needs path or paths"));
                 }
                 process::log_evidence(&paths, pattern.as_deref(), query.as_deref(), false)
+                    .map(|body| (body, 0))
             }
             Self::Diff {
                 cwd,
@@ -273,7 +311,8 @@ impl Request {
                 file.as_deref(),
                 *staged,
                 base.as_deref(),
-            ),
+            )
+            .map(|body| (body, 0)),
         }
     }
 }
@@ -288,6 +327,8 @@ pub(crate) struct Item {
     text: String,
     #[serde(skip)]
     unnumbered_source: bool,
+    #[serde(skip)]
+    saved: usize,
     #[serde(skip_serializing_if = "Option::is_none")]
     summary: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -302,34 +343,55 @@ enum Status {
 }
 
 impl Item {
-    fn run(index: usize, request: &Request, all: bool) -> Self {
+    fn run(
+        index: usize,
+        request: &Request,
+        all: bool,
+        compact_find: bool,
+        relative_block: Option<&str>,
+    ) -> Self {
         let (cmd, target) = request.label();
+        if let Some(reason) = relative_block.filter(|_| request.uses_relative_path()) {
+            return Self {
+                status: Status::Error,
+                index,
+                cmd,
+                target,
+                text: String::new(),
+                unnumbered_source: false,
+                saved: 0,
+                summary: None,
+                error: Some(reason.to_owned()),
+            };
+        }
         let mut status = Status::Ok;
-        let (text, summary, error, unnumbered_source) = match request.execute(all) {
-            Ok(body) => {
-                let error = if body.partial.is_some() {
-                    status = Status::Partial;
-                    body.partial
-                } else if matches!(request, Request::Find { .. } | Request::Symbol { .. })
-                    && body.total == Some(0)
-                {
-                    status = Status::Empty;
-                    Some("no matches".into())
-                } else {
-                    None
-                };
-                (
-                    body.text,
-                    body.summary,
-                    error,
-                    body.unnumbered_start.is_some(),
-                )
-            }
-            Err(error) => {
-                status = Status::Error;
-                (String::new(), None, Some(error.message), false)
-            }
-        };
+        let (text, summary, error, unnumbered_source, saved) =
+            match request.execute(all, compact_find) {
+                Ok((body, saved)) => {
+                    let error = if body.partial.is_some() {
+                        status = Status::Partial;
+                        body.partial
+                    } else if matches!(request, Request::Find { .. } | Request::Symbol { .. })
+                        && body.total == Some(0)
+                    {
+                        status = Status::Empty;
+                        Some("no matches".into())
+                    } else {
+                        None
+                    };
+                    (
+                        body.text,
+                        body.summary,
+                        error,
+                        body.unnumbered_start.is_some(),
+                        saved,
+                    )
+                }
+                Err(error) => {
+                    status = Status::Error;
+                    (String::new(), None, Some(error.message), false, 0)
+                }
+            };
         Self {
             status,
             index,
@@ -337,6 +399,7 @@ impl Item {
             target,
             text,
             unnumbered_source,
+            saved,
             summary,
             error,
         }
@@ -365,7 +428,22 @@ impl Item {
 /// since each one already scans on several threads. A `diff` with a `cwd` moves the working
 /// directory, so those run one at a time after the rest. One worker runs the plan in order.
 pub(crate) fn run_plan(requests: &[Request], all: bool, workers: usize) -> Vec<Item> {
-    let run = |(index, request): (usize, &Request)| (index, Item::run(index + 1, request, all));
+    run_plan_with_find_paging(requests, all, workers, false, None)
+}
+
+fn run_plan_with_find_paging(
+    requests: &[Request],
+    all: bool,
+    workers: usize,
+    compact_find: bool,
+    relative_block: Option<&str>,
+) -> Vec<Item> {
+    let run = |(index, request): (usize, &Request)| {
+        (
+            index,
+            Item::run(index + 1, request, all, compact_find, relative_block),
+        )
+    };
     if workers <= 1 {
         return requests
             .iter()
@@ -399,34 +477,78 @@ fn print_all(items: &[Item], out: &mut impl Write) -> io::Result<()> {
     items.iter().try_for_each(|item| item.print(out))
 }
 
+/// Applies a top-level MCP `page` when a budgetless `bykit_batch` wraps a single paged file list.
+pub(crate) fn apply_top_level_page(requests: &mut [Request], page: usize) -> Result<bool> {
+    if page <= 1 {
+        return Ok(false);
+    }
+    if requests.len() == 1 {
+        if let Request::Find {
+            files: true,
+            page: item_page,
+            full,
+            ..
+        } = &mut requests[0]
+        {
+            if *full {
+                return Err(crate::input("full conflicts with page"));
+            }
+            if item_page.is_some() {
+                return Err(crate::input("page is already set on the find request"));
+            }
+            *item_page = Some(page);
+            return Ok(true);
+        }
+    }
+    if requests.len() > 1
+        && requests
+            .iter()
+            .any(|req| matches!(req, Request::Find { files: true, .. }))
+    {
+        return Err(crate::input(
+            "Only page 1 is available without a budget (for a paged find item, set page on that request)",
+        ));
+    }
+    Ok(false)
+}
+
 /// Preserve item outcomes before rendering. Source lines can themselves say "error:".
 pub(crate) fn execute_to_body(
     requests: &[Request],
     metrics: &mut crate::stats::BatchMetrics,
     compact: bool,
     ends: &mut Vec<usize>,
+    saved: &mut usize,
+    diagnostic_hint: Option<&str>,
+    relative_block: Option<&str>,
 ) -> Body {
-    let mut items = run_plan(requests, false, files::READERS);
+    let mut items =
+        run_plan_with_find_paging(requests, false, files::READERS, compact, relative_block);
     // Several medium files can overflow a client's tool-result window even
     // when none is individually large. Never clip or change an explicit view.
     let bulk = compact
         && items.len() > 1
         && items
             .iter()
-            .zip(requests)
-            .filter(|(item, req)| {
-                matches!(item.status, Status::Ok) && req.unscoped_read().is_some()
-            })
-            .map(|(item, _)| item.text.chars().count())
+            .filter(|item| matches!(item.status, Status::Ok))
+            .map(|item| item.text.chars().count())
             .sum::<usize>()
-            > 2 * read::RANGE_BUDGET;
+            > 12_000;
     let threshold = if bulk {
-        read::RANGE_BUDGET / 2
+        read::RANGE_BUDGET / 4
     } else {
         read::RANGE_BUDGET
     };
     let mut labels = Vec::new();
     for (item, request) in items.iter_mut().zip(requests) {
+        *saved += item.saved;
+        if let Some(hint) = diagnostic_hint {
+            if let Some(err) = &mut item.error {
+                if err.contains("; looked in ") && !err.contains(hint) {
+                    err.push_str(hint);
+                }
+            }
+        }
         if matches!(
             request,
             Request::Symbol { .. }
@@ -682,7 +804,7 @@ mod tests {
             pattern: None,
             query: None,
         }
-        .execute(true)
+        .execute(true, false)
         .err()
         .unwrap();
         assert!(error.message.contains("path or paths"));
@@ -701,7 +823,7 @@ mod tests {
             pattern: Some("x".into()),
             query: Some("y".into()),
         }
-        .execute(true)
+        .execute(true, false)
         .err()
         .unwrap();
         assert!(error.message.contains("mutually exclusive"));

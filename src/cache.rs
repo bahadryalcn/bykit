@@ -38,6 +38,17 @@ pub fn enable() {
     }
 }
 
+/// Drops all cached entries (used when MCP workspace roots change, unbind, or become invalid).
+pub fn clear() {
+    if let Some(cache) = CACHE.get() {
+        let mut guard = cache
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        guard.entries.clear();
+        guard.size = 0;
+    }
+}
+
 pub(crate) fn is_disabled() -> bool {
     opted_out(std::env::var("BYKIT_NO_CACHE").ok().as_deref())
 }
@@ -173,7 +184,11 @@ impl Lru {
 
 /// The mutex is never held during file system calls.
 fn read_in(cache: &Mutex<Lru>, path: &Path, now: SystemTime) -> io::Result<Bytes> {
-    let key = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
+    let key = match std::path::absolute(path) {
+        Ok(abs) => abs,
+        Err(_) if !path.is_absolute() => return fs::read(path).map(Bytes::Owned),
+        Err(_) => path.to_path_buf(),
+    };
     let current = fs::metadata(path).ok().as_ref().and_then(Stamp::of);
     match current {
         Some(stamp) if !stamp.racy(now) => {

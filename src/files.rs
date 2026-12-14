@@ -251,7 +251,14 @@ struct DecodedText<'a> {
 }
 
 fn read_bytes(path: &Path) -> Result<Vec<u8>> {
-    fs::read(path).map_err(|e| failed(format!("{}: {e}", display(path))))
+    fs::read(path).map_err(|e| {
+        let place = if e.kind() == ErrorKind::NotFound {
+            looked_in(path)
+        } else {
+            String::new()
+        };
+        failed(format!("{}: {e}{place}", display(path)))
+    })
 }
 
 /// A file's bytes: read for this call, or shared with the `bykit mcp` read cache.
@@ -272,7 +279,14 @@ impl std::ops::Deref for Bytes {
 
 /// `read_bytes` for reads that never write the file back; see `cache`.
 fn read_shared(path: &Path) -> Result<Bytes> {
-    crate::cache::read(path).map_err(|e| failed(format!("{}: {e}", display(path))))
+    crate::cache::read(path).map_err(|e| {
+        let place = if e.kind() == ErrorKind::NotFound {
+            looked_in(path)
+        } else {
+            String::new()
+        };
+        failed(format!("{}: {e}{place}", display(path)))
+    })
 }
 
 fn decode_text<'a>(path: &Path, bytes: &'a [u8]) -> Result<DecodedText<'a>> {
@@ -1789,7 +1803,7 @@ pub fn edit(
         let unread = edit.create.is_none() && !edit.delete && !edit.path.exists();
         if let Err(mut error) = apply(edit, &mut documents, &mut deletions) {
             // Code 1: the file could not be read.
-            if unread && error.code == 1 {
+            if unread && error.code == 1 && !error.message.contains("; looked in ") {
                 error.message += &place;
             }
             errors.push((label, error));

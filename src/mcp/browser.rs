@@ -86,6 +86,20 @@ impl Sessions {
         format!("{}{name}", self.prefix)
     }
 
+    pub fn is_empty(&self) -> bool {
+        self.open.is_empty()
+    }
+
+    #[cfg(test)]
+    pub(super) fn mark_open_for_test(&mut self, name: &str) {
+        self.open.insert(name.to_owned());
+    }
+
+    #[cfg(test)]
+    pub(super) fn clear_open_for_test(&mut self) {
+        self.open.clear();
+    }
+
     /// Close every session this server opened. Failures are dropped: the watcher of a
     /// session still closes it after the idle limit.
     pub fn close_all(&mut self) {

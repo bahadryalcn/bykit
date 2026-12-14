@@ -45,7 +45,7 @@ For one-off use, see [Try it](#try-it). The package includes the CLI and `bykit 
 To install the exact GitHub release directly, use:
 
 ```sh
-npm install -g https://github.com/bahadryalcn/bykit/releases/download/v0.4.25/bykit-0.4.25.tgz
+npm install -g https://github.com/bahadryalcn/bykit/releases/download/v0.4.26/bykit-0.4.26.tgz
 ```
 
 macOS and Linux:
@@ -150,7 +150,7 @@ For hosts with Node.js and npx, use this pinned MCP configuration without a sepa
   "mcpServers": {
     "bykit": {
       "command": "npx",
-      "args": ["-y", "https://github.com/bahadryalcn/bykit/releases/download/v0.4.25/bykit-mcp-0.4.25.tgz"]
+      "args": ["-y", "https://github.com/bahadryalcn/bykit/releases/download/v0.4.26/bykit-mcp-0.4.26.tgz"]
     }
   }
 }
@@ -164,27 +164,46 @@ checks the MCPB against the release checksums before copying the binaries.
 To reproduce the archive from the repository root with Python 3.12:
 
 ```sh
-gh release download v0.4.25 -p 'bykit-v0.4.25.mcpb' -p SHA256SUMS -D target/grok-release
-python3 .github/scripts/build-npx.py target/grok-release/bykit-v0.4.25.mcpb
-python3 .github/scripts/test-npx.py target/grok-release/bykit-mcp-0.4.25.tgz
+gh release download v0.4.26 -p 'bykit-v0.4.26.mcpb' -p SHA256SUMS -D target/grok-release
+python3 .github/scripts/build-npx.py target/grok-release/bykit-v0.4.26.mcpb
+python3 .github/scripts/test-npx.py target/grok-release/bykit-mcp-0.4.26.tgz
 ```
 
 By default `bykit mcp` exposes eight read-only tools. Use `bykit mcp --batch-only` to expose only `bykit_batch` with all seven request types. Opt into `bykit mcp --browser` to expose `bykit_page` for isolated headless `http(s)` sessions (see [docs/browser-mcp.md](docs/browser-mcp.md)). Measure startup with `python bench/mcp_startup.py bykit`.
 
 </details>
 
-MCP has no default character cap. Use `bykit mcp --budget 4000` to opt into
+MCP has no default general character cap. Use `bykit mcp --budget 4000` to opt into
 paging or set `budget` in your config. Clients can still limit tool output.
 For a large source file, an unscoped read can return a declaration outline.
-Use `full: true` on an individual read to get the source. Large batches can
-outline medium code files too. List files with
-`{"cmd":"find","pattern":"*","files":true,"glob":["*.ts"]}`.
+Use `full: true` on an individual read to get the source. Multi-item batches
+over 12,000 characters outline medium unscoped code files automatically without
+altering explicit `full: true` or line ranges. List files with
+`{"cmd":"find","pattern":"*","files":true,"glob":["*.ts"]}` or filename globs
+such as `"*relation*"` with `"files":true`; large file lists page
+deterministically (with directory breakdown, `page`, and `full:true`) without
+hiding later batch items.
 A repeated item in one batch
 can refer back to its first result. Reuse a result locally for additional slices.
 For a known function, use `bykit_symbol` with `body: true` or a `symbol` request
-in `bykit_batch`. When rechecking a batch whose result is still in context,
-set `changes_only: true` at the top level to shorten unchanged results within
-60 seconds on the same connection. A mixed recheck keeps changed items visible.
+in `bykit_batch`. When rechecking the same non-empty batch whose result is still
+in context, set `changes_only: true` at the top level to shorten unchanged results
+within 60 seconds on the same connection. A mixed recheck keeps changed items visible.
+Working directories follow `--cwd` > `BYKIT_CWD` > single valid MCP workspace root
+(`roots/list`) > launch directory (for clients without MCP roots). Multi-root,
+partially invalid, empty, pending, failed, or deleted roots never fall back to a
+previous root: relative queries stop with a clear diagnostic while explicit
+absolute paths stay allowed.
+In default installations, long-lived `bykit mcp` sessions watch their own binary
+path passively—never executing an unauthenticated replacement—emit a one-time
+warning on `stderr`, and stay alive until you reconnect the MCP client. To opt
+into automatic in-session refresh, pass `--refresh-manifest <ABS_PATH>` (or set
+`BYKIT_MCP_REFRESH_MANIFEST=<ABS_PATH>`) pointing to a trusted SHA-256 manifest
+outside the binary directory and workspace: the server verifies SHA-256 before
+running an isolated `initialize` probe and hands off between requests (in-place
+`exec()` on macOS/Linux; bounded stdio relay on Windows; set
+`BYKIT_NO_AUTO_REFRESH=1` to disable watching altogether). Older processes
+(`<= 0.4.25`) and default installs still need a reconnect to pick up upgrades.
 The stats dashboard reports MCP clients,
 batch item outcomes and repeats.
 

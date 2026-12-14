@@ -267,6 +267,9 @@ enum Command {
         /// Working directory for the MCP server (default: current directory)
         #[arg(long, value_name = "PATH")]
         cwd: Option<PathBuf>,
+        /// Opt-in absolute path to a trusted JSON refresh manifest for authenticated binary updates
+        #[arg(long, value_name = "PATH")]
+        refresh_manifest: Option<PathBuf>,
     },
     /// Check the installation and active governance policy
     Doctor,
@@ -2106,14 +2109,32 @@ fn execute(cli: &Cli, start: Instant, invocation: &mut governance::Invocation) -
         cwd,
         batch_only,
         browser,
+        refresh_manifest,
     } = &cli.command
     {
-        if let Some(dir) = cwd {
+        let mut launch = mcp::LaunchSpec::capture(
+            cli.budget,
+            *batch_only,
+            *browser,
+            refresh_manifest.as_deref(),
+        );
+        let cwd_locked = if let Some(dir) = cwd {
             if let Err(error) = mcp::bind_cwd(dir) {
                 eprintln!("bykit mcp: {}", error.message);
                 return error.code;
             }
-        }
+            launch.set_bound_cwd(true);
+            true
+        } else if let Some(dir) = std::env::var_os("BYKIT_CWD").filter(|v| !v.is_empty()) {
+            if let Err(error) = mcp::bind_cwd_label(std::path::Path::new(&dir), "BYKIT_CWD") {
+                eprintln!("bykit mcp: {}", error.message);
+                return error.code;
+            }
+            launch.set_bound_cwd(false);
+            true
+        } else {
+            false
+        };
         let loaded = config::load().ok();
         let budget = cli
             .budget
@@ -2125,7 +2146,9 @@ fn execute(cli: &Cli, start: Instant, invocation: &mut governance::Invocation) -
             })
             .unwrap_or(usize::MAX);
         let stats = loaded.is_none_or(|config| config.stats_enabled);
-        if let Err(error) = mcp::serve(budget, stats, *batch_only, *browser) {
+        if let Err(error) =
+            mcp::serve_with_launch(budget, stats, *batch_only, *browser, cwd_locked, launch)
+        {
             eprintln!("bykit mcp: {error}");
             return 1;
         }

@@ -134,7 +134,15 @@ impl ResultSize {
 impl Database {
     fn open(path: &Path) -> Result<Self> {
         if !path.is_file() {
-            return Err(input(format!("{}: no such database", path.display())));
+            let place = if !path.exists() {
+                crate::files::looked_in(path)
+            } else {
+                String::new()
+            };
+            return Err(input(format!(
+                "{}: no such database{place}",
+                path.display()
+            )));
         }
         let ext = path
             .extension()
