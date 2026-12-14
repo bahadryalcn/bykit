@@ -1,6 +1,6 @@
 # bykit vs the usual tools: speed and tokens
 
-- environment: os: macOS 26.7.3; machine: arm64; logical CPUs: 3; bykit: bykit 0.4.24; commit: 7d43b0f; rg: ripgrep 16.0.0 (rev 669cb4c755); git: git version 2.56.1; python: 3.12.10; node: v24.23.0; process accounting: wait4 and sampled descendants; sqlite3: 3.53.4 2026-07-24 19:02:57 bf7c7f30031888f4e796e429ab3978879485813aaca6f641c7b33e4e09459bcc (64-bit); grep: grep (BSD grep, GNU compatible) 2.6.0-FreeBSD; bykit's browser: Google Chrome Google Chrome 158.0.8127.108; Playwright's browser: Google Chrome Google Chrome 158.0.8127.108
+- environment: os: macOS 26.7.3; machine: arm64; logical CPUs: 3; bykit: bykit 0.4.25; commit: 65d469f; rg: ripgrep 16.0.0 (rev 669cb4c755); git: git version 2.56.1; python: 3.12.10; node: v24.23.0; process accounting: wait4 and sampled descendants; sqlite3: 3.53.4 2026-07-24 19:02:57 bf7c7f30031888f4e796e429ab3978879485813aaca6f641c7b33e4e09459bcc (64-bit); grep: grep (BSD grep, GNU compatible) 2.6.0-FreeBSD; bykit's browser: Google Chrome Google Chrome 158.0.8127.108; Playwright's browser: Google Chrome Google Chrome 158.0.8127.108
 - not installed, so not measured: fd, sd, ast-grep, hyperfine
 - tokens: tiktoken o200k_base (an approximation for Claude's tokenizer); time: median/min of 7 runs after 2 warmups, arms interleaved; p90 = 90th percentile of the timed runs
 - written tok = what the agent types (command or script); output tok = stdout+stderr it reads back
@@ -12,12 +12,12 @@
 
 | process | median ms | min ms |
 |---|---:|---:|
-| bykit --version | 8.0 | 6.1 |
-| rg --version | 7.5 | 4.5 |
-| git --version | 13.1 | 8.4 |
-| python -c pass | 29.3 | 24.3 |
-| node -e 0 | 55.3 | 51.9 |
-| bash -c : | 5.9 | 5.3 |
+| bykit --version | 7.6 | 6.5 |
+| rg --version | 8.9 | 7.0 |
+| git --version | 15.5 | 10.2 |
+| python -c pass | 32.9 | 26.4 |
+| node -e 0 | 67.4 | 50.1 |
+| bash -c : | 7.5 | 4.9 |
 | powershell -NoProfile -c 0 | skipped: Windows only | — |
 
 ## Edit
@@ -31,10 +31,10 @@ Time is the sum of the 8 processes; resetting the files between runs is not time
 
 | arm | written tok | output tok | total tok | vs base | correct | median ms | min ms | p90 ms | × base time | CPU ms | peak MB |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| bykit edit (raw patch) | 575 | 714 | 1,289 | base | 8/8 | 72.8 | 60.8 | 84.1 | — | 41.4 | 4.2 |
-| bykit edit (JSON plan) | 848 | 714 | 1,562 | +21% | 8/8 | 65.7 | 58.9 | 74.3 | 0.9× | 40.8 | 4.3 |
-| python heredoc | 1,007 | 1 | 1,008 | — | 7/8 (1 EOL damage) | 203 | 186 | 225 | — | 170 | 13.1 |
-| node script ¹ | 1,330 | 238 | 1,568 | — | failed: nonzero exit | 425 | 397 | 449 | — | 378 | 42.1 |
+| bykit edit (raw patch) | 575 | 714 | 1,289 | base | 8/8 | 87.3 | 80.7 | 102 | — | 51.9 | 4.1 |
+| bykit edit (JSON plan) | 848 | 714 | 1,562 | +21% | 8/8 | 83.1 | 77.0 | 89.0 | 1.0× | 52.6 | 4.2 |
+| python heredoc | 1,007 | 1 | 1,008 | — | 7/8 (1 EOL damage) | 251 | 218 | 264 | — | 214 | 13.0 |
+| node script ¹ | 1,330 | 238 | 1,568 | — | failed: nonzero exit | 524 | 502 | 539 | — | 487 | 42.2 |
 | native Edit tool (sim) ¹ | 839 | 132 | 971 | — | 7/8 | — | — | — | — | — | — |
 
 ¹ node script: throws on the CRLF task: its LF old text is not found, so nothing is written · native Edit tool (sim): runs inside the agent: no process, so no wall time; tokens simulated; the exact-match simulator misses the CRLF task, the real tool may normalise it
@@ -47,9 +47,9 @@ Correct = the original file with only that value changed. The load-and-dump scri
 
 | arm | written tok | output tok | total tok | vs base | correct | median ms | min ms | p90 ms | × base time | CPU ms | peak MB |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| bykit json --set | 12 | 19 | 31 | base | 100% (no damage) | 8.1 | 7.6 | 10.1 | — | 5.1 | 4.8 |
-| python PyYAML script | 57 | 0 | 57 | — | values ok; damage: 7/7 comments lost, 14/26 other lines changed | 46.4 | 41.4 | 48.2 | — | 41.7 | 15.6 |
-| python regex script | 89 | 0 | 89 | +187% | 100% (no damage) | 29.5 | 27.8 | 29.8 | 3.6× | 26.3 | 14.0 |
+| bykit json --set | 12 | 19 | 31 | base | 100% (no damage) | 12.2 | 8.8 | 16.1 | — | 7.5 | 4.6 |
+| python PyYAML script | 57 | 0 | 57 | — | values ok; damage: 7/7 comments lost, 14/26 other lines changed | 65.7 | 59.1 | 78.8 | — | 60.2 | 15.7 |
+| python regex script | 89 | 0 | 89 | +187% | 100% (no damage) | 42.3 | 33.1 | 49.4 | 3.5× | 35.6 | 14.2 |
 
 #### Change one nested value in a TOML file (`server.port`; another `port` follows)
 
@@ -59,10 +59,10 @@ Correct = the original file with only that value changed. The load-and-dump scri
 
 | arm | written tok | output tok | total tok | vs base | correct | median ms | min ms | p90 ms | × base time | CPU ms | peak MB |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| bykit json --set | 13 | 20 | 33 | base | 100% (no damage) | 8.5 | 7.5 | 9.1 | — | 5.2 | 4.7 |
-| python tomllib + tomli_w script | 51 | 0 | 51 | — | values ok; damage: 7/7 comments lost, 13/22 other lines changed | 39.0 | 36.5 | 40.8 | — | 34.8 | 15.5 |
-| python tomlkit script | 69 | 0 | 69 | +109% | 100% (no damage) | 52.4 | 50.2 | 54.4 | 6.2× | 48.8 | 17.9 |
-| python regex script | 91 | 0 | 91 | +176% | 100% (no damage) | 29.1 | 27.4 | 29.9 | 3.4× | 25.9 | 14.0 |
+| bykit json --set | 13 | 20 | 33 | base | 100% (no damage) | 11.8 | 9.5 | 13.0 | — | 6.7 | 4.5 |
+| python tomllib + tomli_w script | 51 | 0 | 51 | — | values ok; damage: 7/7 comments lost, 13/22 other lines changed | 56.7 | 45.6 | 58.5 | — | 49.5 | 15.5 |
+| python tomlkit script | 69 | 0 | 69 | +109% | 100% (no damage) | 73.7 | 61.8 | 86.0 | 6.3× | 67.6 | 17.7 |
+| python regex script | 91 | 0 | 91 | +176% | 100% (no damage) | 39.6 | 34.1 | 46.8 | 3.4× | 36.0 | 13.9 |
 
 ## Scale: small
 
@@ -74,12 +74,12 @@ Correct = the original file with only that value changed. The load-and-dump scri
 
 | arm | written tok | output tok | total tok | vs base | correct | median ms | min ms | p90 ms | × base time | CPU ms | peak MB |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| bykit find (page 1) | 6 | 1,389 | 1,395 | — | 9/9 runs | 20.8 | 18.2 | 21.7 | — | 10.4 | 6.1 |
-| bykit find --all | 8 | 1,402 | 1,410 | base | 9/9 runs | 19.9 | 12.5 | 20.1 | — | 9.3 | 5.8 |
-| rg -n | 6 | 1,858 | 1,864 | +32% | 9/9 runs | 18.1 | 14.2 | 24.3 | 0.9× | 8.6 | 4.7 |
-| git grep -n | 6 | 1,778 | 1,784 | +27% | 9/9 runs | 26.5 | 23.3 | 27.7 | 1.3× | 13.5 | 8.0 |
-| grep -rn (excl. .git) ¹ | 11 | 11,858 | 11,869 | — | 0/9 runs | 15.0 | 14.0 | 15.8 | — | 10.9 | 1.6 |
-| grep -rn (excl. .git, node_modules) ¹ | 16 | 1,858 | 1,874 | +33% | 9/9 runs | 14.5 | 13.4 | 18.1 | 0.7× | 10.6 | 1.6 |
+| bykit find (page 1) | 6 | 1,389 | 1,395 | — | 9/9 runs | 20.3 | 14.6 | 22.0 | — | 12.5 | 6.1 |
+| bykit find --all | 8 | 1,402 | 1,410 | base | 9/9 runs | 19.3 | 18.0 | 22.8 | — | 11.4 | 5.8 |
+| rg -n | 6 | 1,858 | 1,864 | +32% | 9/9 runs | 20.1 | 17.3 | 23.9 | 1.0× | 11.5 | 4.8 |
+| git grep -n | 6 | 1,778 | 1,784 | +27% | 9/9 runs | 26.7 | 14.0 | 30.8 | 1.4× | 16.6 | 8.0 |
+| grep -rn (excl. .git) ¹ | 11 | 11,858 | 11,869 | — | 0/9 runs | 18.0 | 15.5 | 24.3 | — | 14.2 | 1.6 |
+| grep -rn (excl. .git, node_modules) ¹ | 16 | 1,858 | 1,874 | +33% | 9/9 runs | 21.3 | 14.3 | 31.9 | 1.1× | 15.7 | 1.6 |
 
 ¹ grep -rn (excl. .git): grep does not read .gitignore, so it also prints the node_modules hits · grep -rn (excl. .git, node_modules): searches what bykit, rg and git grep search
 
@@ -89,11 +89,11 @@ Correct = the original file with only that value changed. The load-and-dump scri
 
 | arm | written tok | output tok | total tok | vs base | correct | median ms | min ms | p90 ms | × base time | CPU ms | peak MB |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| bykit read --outline ¹ | 9 | 701 | 710 | — | 100% | 15.1 | 13.3 | 19.1 | — | 11.3 | 8.3 |
-| bykit read --outline --all | 11 | 710 | 721 | — | 100% | 15.6 | 14.0 | 16.9 | — | 11.2 | 8.4 |
-| cat | 5 | 12,154 | 12,159 | — | 100% | 7.0 | 6.4 | 7.1 | — | 2.8 | 1.4 |
-| grep -nE declarations | 23 | 672 | 695 | — | 100% | 8.5 | 7.2 | 8.9 | — | 4.4 | 1.5 |
-| rg -n declarations | 22 | 672 | 694 | — | 100% | 9.4 | 8.7 | 9.9 | — | 5.4 | 4.8 |
+| bykit read --outline ¹ | 9 | 701 | 710 | — | 100% | 16.5 | 13.0 | 17.0 | — | 12.4 | 8.2 |
+| bykit read --outline --all | 11 | 710 | 721 | — | 100% | 16.4 | 13.2 | 18.3 | — | 13.7 | 8.1 |
+| cat | 5 | 12,154 | 12,159 | — | 100% | 6.8 | 4.5 | 9.7 | — | 5.5 | 1.4 |
+| grep -nE declarations | 23 | 672 | 695 | — | 100% | 7.9 | 6.2 | 10.5 | — | 5.6 | 1.5 |
+| rg -n declarations | 22 | 672 | 694 | — | 100% | 10.7 | 7.4 | 12.1 | — | 7.4 | 4.8 |
 
 ¹ bykit read --outline: first page only when the outline overflows the budget
 
@@ -103,10 +103,10 @@ Correct = the original file with only that value changed. The load-and-dump scri
 
 | arm | written tok | output tok | total tok | vs base | correct | median ms | min ms | p90 ms | × base time | CPU ms | peak MB |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| bykit read --symbol | 12 | 458 | 470 | base | 9/9 runs | 12.0 | 11.3 | 12.6 | — | 10.1 | 8.3 |
-| bykit read --symbol --no-line-numbers | 17 | 398 | 415 | -12% | 8/8 runs | 13.7 | 11.3 | 14.2 | 1.1× | 10.0 | 8.3 |
-| sed -n method | 19 | 398 | 417 | -11% | 9/9 runs | 5.9 | 5.0 | 8.7 | 0.5× | 3.5 | 1.5 |
-| python script | 60 | 398 | 458 | -3% | 9/9 runs | 28.3 | 26.1 | 30.8 | 2.4× | 24.7 | 14.1 |
+| bykit read --symbol | 12 | 458 | 470 | base | 9/9 runs | 16.0 | 13.3 | 20.8 | — | 14.0 | 8.2 |
+| bykit read --symbol --no-line-numbers | 17 | 398 | 415 | -12% | 8/8 runs | 14.4 | 12.7 | 16.2 | 0.9× | 12.0 | 8.1 |
+| sed -n method | 19 | 398 | 417 | -11% | 9/9 runs | 9.0 | 7.6 | 12.2 | 0.6× | 5.4 | 1.5 |
+| python script | 60 | 398 | 458 | -3% | 9/9 runs | 35.6 | 30.2 | 37.4 | 2.2× | 32.2 | 14.0 |
 
 #### Read `scripts` from package.json
 
@@ -114,10 +114,10 @@ Correct = the original file with only that value changed. The load-and-dump scri
 
 | arm | written tok | output tok | total tok | vs base | correct | median ms | min ms | p90 ms | × base time | CPU ms | peak MB |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| bykit json | 6 | 59 | 65 | base | 9/9 runs | 5.8 | 5.3 | 6.5 | — | 4.0 | 3.9 |
-| jq | 5 | 59 | 64 | -2% | 9/9 runs | 6.0 | 5.4 | 6.7 | 1.0× | 4.5 | 2.6 |
-| python -c | 25 | 59 | 84 | +29% | 9/9 runs | 30.3 | 27.5 | 32.4 | 5.3× | 26.6 | 14.2 |
-| node -e | 19 | 59 | 78 | +20% | 9/9 runs | 45.2 | 42.9 | 49.7 | 7.9× | 46.9 | 43.1 |
+| bykit json | 6 | 59 | 65 | base | 9/9 runs | 9.7 | 7.5 | 11.9 | — | 6.2 | 3.8 |
+| jq | 5 | 59 | 64 | -2% | 9/9 runs | 9.7 | 7.8 | 10.1 | 1.0× | 6.6 | 2.6 |
+| python -c | 25 | 59 | 84 | +29% | 9/9 runs | 41.5 | 33.1 | 45.2 | 4.3× | 35.6 | 14.3 |
+| node -e | 19 | 59 | 78 | +20% | 9/9 runs | 62.8 | 47.6 | 72.6 | 6.5× | 58.9 | 43.2 |
 
 #### Keys missing in de.json (200 keys, 3 missing)
 
@@ -125,9 +125,9 @@ Correct = the original file with only that value changed. The load-and-dump scri
 
 | arm | written tok | output tok | total tok | vs base | correct | median ms | min ms | p90 ms | × base time | CPU ms | peak MB |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| bykit json --missing-in | 12 | 14 | 26 | base | 9/9 runs | 8.3 | 6.8 | 8.7 | — | 4.4 | 3.9 |
-| python script | 60 | 14 | 74 | +185% | 9/9 runs | 30.6 | 27.9 | 33.8 | 3.7× | 26.3 | 14.4 |
-| node -e | 40 | 14 | 54 | +108% | 9/9 runs | 56.6 | 49.3 | 57.9 | 6.8× | 48.5 | 43.2 |
+| bykit json --missing-in | 12 | 14 | 26 | base | 9/9 runs | 9.5 | 7.4 | 10.1 | — | 6.3 | 3.9 |
+| python script | 60 | 14 | 74 | +185% | 9/9 runs | 40.2 | 38.1 | 46.9 | 4.2× | 37.9 | 14.3 |
+| node -e | 40 | 14 | 54 | +108% | 9/9 runs | 62.6 | 57.3 | 79.4 | 6.6× | 60.0 | 43.4 |
 
 #### Add one key to 8 locale files (200 keys each)
 
@@ -135,9 +135,9 @@ Correct = the original file with only that value changed. The load-and-dump scri
 
 | arm | written tok | output tok | total tok | vs base | correct | median ms | min ms | p90 ms | × base time | CPU ms | peak MB |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| bykit json --set-each | 121 | 8 | 129 | base | 8/8 files | 12.4 | 10.7 | 15.8 | — | 9.5 | 5.0 |
-| python script | 158 | 0 | 158 | +22% | 8/8 files | 36.0 | 34.0 | 39.5 | 2.9× | 33.3 | 14.5 |
-| node -e | 149 | 0 | 149 | +16% | 8/8 files | 50.5 | 46.3 | 53.3 | 4.1× | 46.6 | 41.0 |
+| bykit json --set-each | 121 | 8 | 129 | base | 8/8 files | 16.3 | 15.3 | 19.5 | — | 13.5 | 4.9 |
+| python script | 158 | 0 | 158 | +22% | 8/8 files | 47.7 | 34.8 | 75.2 | 2.9× | 38.5 | 14.5 |
+| node -e | 149 | 0 | 149 | +16% | 8/8 files | 62.9 | 59.1 | 64.9 | 3.8× | 54.9 | 41.1 |
 
 #### SQLite: latest 8 sessions (400 rows)
 
@@ -145,9 +145,9 @@ Correct = the original file with only that value changed. The load-and-dump scri
 
 | arm | written tok | output tok | total tok | vs base | correct | median ms | min ms | p90 ms | × base time | CPU ms | peak MB |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| bykit sql | 23 | 104 | 127 | base | 9/9 runs | 9.5 | 8.6 | 10.0 | — | 5.4 | 4.6 |
-| sqlite3 -readonly | 24 | 99 | 123 | -3% | 9/9 runs | 23.8 | 17.2 | 27.7 | 2.5× | 14.1 | 8.4 |
-| python script | 55 | 124 | 179 | +41% | 9/9 runs | 36.1 | 30.2 | 45.2 | 3.8× | 28.2 | 14.9 |
+| bykit sql | 23 | 104 | 127 | base | 9/9 runs | 7.8 | 6.2 | 10.5 | — | 5.2 | 4.5 |
+| sqlite3 -readonly | 24 | 99 | 123 | -3% | 9/9 runs | 20.4 | 14.2 | 23.4 | 2.6× | 16.6 | 8.4 |
+| python script | 55 | 124 | 179 | +41% | 9/9 runs | 40.5 | 31.8 | 45.6 | 5.2× | 33.6 | 14.8 |
 
 #### SQLite: tables with row counts
 
@@ -155,9 +155,9 @@ Correct = the original file with only that value changed. The load-and-dump scri
 
 | arm | written tok | output tok | total tok | vs base | correct | median ms | min ms | p90 ms | × base time | CPU ms | peak MB |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| bykit sql (no query) | 5 | 17 | 22 | base | 9/9 runs | 9.0 | 8.1 | 12.0 | — | 5.5 | 4.7 |
-| sqlite3 .tables + count (2 calls) | 32 | 12 | 44 | +100% | 9/9 runs | 35.3 | 32.4 | 40.5 | 3.9× | 25.1 | 8.4 |
-| python script | 71 | 8 | 79 | +259% | 9/9 runs | 38.9 | 33.1 | 39.4 | 4.3× | 29.8 | 14.8 |
+| bykit sql (no query) | 5 | 17 | 22 | base | 9/9 runs | 7.4 | 5.8 | 9.3 | — | 5.3 | 4.6 |
+| sqlite3 .tables + count (2 calls) | 32 | 12 | 44 | +100% | 9/9 runs | 35.2 | 29.3 | 40.5 | 4.8× | 27.6 | 8.4 |
+| python script | 71 | 8 | 79 | +259% | 9/9 runs | 32.8 | 28.7 | 38.4 | 4.5× | 30.6 | 14.8 |
 
 #### Rename `useTranslation` → `useT` across 200 files (40 change)
 
@@ -165,12 +165,12 @@ Correct = the original file with only that value changed. The load-and-dump scri
 
 | arm | written tok | output tok | total tok | vs base | correct | median ms | min ms | p90 ms | × base time | CPU ms | peak MB |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| bykit replace --apply | 10 | 218 | 228 | base | all files identical | 29.0 | 23.6 | 35.7 | — | 20.8 | 6.6 |
-| bykit replace --apply --quiet | 12 | 10 | 22 | -90% | all files identical | 30.2 | 22.2 | 32.8 | 1.0× | 22.4 | 6.5 |
-| python script | 66 | 0 | 66 | -71% | all files identical | 45.7 | 38.7 | 51.4 | 1.6× | 40.2 | 15.2 |
-| python script (temp + fsync) | 93 | 0 | 93 | -59% | all files identical | 66.0 | 56.2 | 83.2 | 2.3× | 53.9 | 16.3 |
-| grep -rl | xargs sed -i ¹ | 21 | 0 | 21 | -91% | all files identical | 29.1 | 23.8 | 55.8 | 1.0× | 26.8 | 1.9 |
-| rg -l | xargs sed -i | 21 | 0 | 21 | -91% | all files identical | 61.3 | 30.7 | 67.2 | 2.1× | 28.5 | 4.8 |
+| bykit replace --apply | 10 | 218 | 228 | base | all files identical | 38.6 | 28.5 | 48.7 | — | 33.6 | 6.5 |
+| bykit replace --apply --quiet | 12 | 10 | 22 | -90% | all files identical | 44.1 | 30.6 | 47.2 | 1.1× | 35.0 | 6.4 |
+| python script | 66 | 0 | 66 | -71% | all files identical | 63.8 | 47.6 | 71.0 | 1.7× | 56.1 | 15.0 |
+| python script (temp + fsync) | 93 | 0 | 93 | -59% | all files identical | 91.0 | 70.3 | 93.4 | 2.4× | 79.4 | 16.2 |
+| grep -rl | xargs sed -i ¹ | 21 | 0 | 21 | -91% | all files identical | 39.5 | 28.3 | 42.4 | 1.0× | 36.1 | 1.9 |
+| rg -l | xargs sed -i | 21 | 0 | 21 | -91% | all files identical | 51.6 | 34.8 | 57.9 | 1.3× | 39.3 | 4.8 |
 | rg -l --path-separator // | xargs sed -i | — | — | — | — | skipped: Windows only | — | — | — | — | — | — |
 
 ¹ grep -rl | xargs sed -i: a bash pipeline: includes bash startup (see the floor table); sed prints nothing, so the agent sees no count
@@ -181,8 +181,8 @@ Correct = the original file with only that value changed. The load-and-dump scri
 
 | arm | written tok | output tok | total tok | vs base | correct | median ms | min ms | p90 ms | × base time | CPU ms | peak MB |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| bykit diff --name-only --all | 8 | 83 | 91 | base | 9/9 runs | 37.4 | 22.5 | 42.5 | — | 18.2 | 7.9 |
-| git diff --name-only | 5 | 79 | 84 | -8% | 9/9 runs | 26.9 | 23.5 | 31.6 | 0.7× | 13.5 | 7.9 |
+| bykit diff --name-only --all | 8 | 83 | 91 | base | 9/9 runs | 32.6 | 27.6 | 37.7 | — | 20.1 | 7.9 |
+| git diff --name-only | 5 | 79 | 84 | -8% | 9/9 runs | 14.8 | 12.0 | 17.3 | 0.5× | 12.5 | 8.0 |
 
 #### Change counts (8 files)
 
@@ -190,8 +190,8 @@ Correct = the original file with only that value changed. The load-and-dump scri
 
 | arm | written tok | output tok | total tok | vs base | correct | median ms | min ms | p90 ms | × base time | CPU ms | peak MB |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| bykit diff --all | 5 | 97 | 102 | base | 9/9 runs | 35.4 | 25.1 | 66.3 | — | 35.5 | 8.2 |
-| git diff --numstat | 5 | 103 | 108 | +6% | 9/9 runs | 22.0 | 17.4 | 33.0 | 0.6× | 17.2 | 8.1 |
+| bykit diff --all | 5 | 97 | 102 | base | 9/9 runs | 31.0 | 24.0 | 39.6 | — | 33.4 | 8.2 |
+| git diff --numstat | 5 | 103 | 108 | +6% | 9/9 runs | 16.4 | 15.4 | 21.9 | 0.5× | 15.1 | 8.1 |
 
 #### Unified patch (one changed file)
 
@@ -199,8 +199,8 @@ Correct = the original file with only that value changed. The load-and-dump scri
 
 | arm | written tok | output tok | total tok | vs base | correct | median ms | min ms | p90 ms | × base time | CPU ms | peak MB |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| bykit diff --file src/features/badge0/Table107.tsx --all | 16 | 226 | 242 | base | 9/9 runs | 43.4 | 30.0 | 48.5 | — | 40.4 | 8.0 |
-| git diff -- src/features/badge0/Table107.tsx | 12 | 222 | 234 | -3% | 9/9 runs | 20.7 | 17.3 | 23.9 | 0.5× | 16.4 | 7.9 |
+| bykit diff --file src/features/badge0/Table107.tsx --all | 16 | 226 | 242 | base | 9/9 runs | 27.1 | 20.6 | 29.0 | — | 27.4 | 8.0 |
+| git diff -- src/features/badge0/Table107.tsx | 12 | 222 | 234 | -3% | 9/9 runs | 15.4 | 12.4 | 17.2 | 0.6× | 12.0 | 8.0 |
 
 #### Run a failing test suite (300 output lines, 3 different failures)
 
@@ -208,10 +208,10 @@ Correct = the original file with only that value changed. The load-and-dump scri
 
 | arm | written tok | output tok | total tok | vs base | correct | median ms | min ms | p90 ms | × base time | CPU ms | peak MB |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| bykit run -- | 8 | 156 | 164 | — | 100% | 35.7 | 30.2 | 40.4 | — | 30.6 | 12.8 |
-| raw output | 4 | 6,035 | 6,039 | — | 100% | 27.1 | 26.4 | 29.1 | — | 24.7 | 12.8 |
-| | tail -40 ¹ | 12 | 792 | 804 | — | 14% | 29.9 | 28.1 | 39.7 | — | 35.1 | 12.8 |
-| | grep -E 'FAIL|Error' ¹ | 17 | 83 | 100 | — | 86% | 33.4 | 26.1 | 44.0 | — | 32.7 | 12.9 |
+| bykit run -- | 8 | 156 | 164 | — | 100% | 43.9 | 39.6 | 47.2 | — | 34.9 | 12.9 |
+| raw output | 4 | 6,035 | 6,039 | — | 100% | 28.4 | 26.0 | 32.7 | — | 24.1 | 12.9 |
+| | tail -40 ¹ | 12 | 792 | 804 | — | 14% | 37.2 | 31.8 | 40.4 | — | 35.0 | 12.8 |
+| | grep -E 'FAIL|Error' ¹ | 17 | 83 | 100 | — | 86% | 34.4 | 28.2 | 36.8 | — | 32.7 | 12.9 |
 
 ¹ | tail -40: bash pipeline (includes bash startup) · | grep -E 'FAIL|Error': the agent must already know what to grep for, and loses the summary line
 
@@ -221,16 +221,16 @@ Correct = the original file with only that value changed. The load-and-dump scri
 
 | arm | written tok | output tok | total tok | vs base | correct | median ms | min ms | p90 ms | × base time | CPU ms | peak MB |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| bykit run -- | 8 | 153 | 161 | — | 100% | 41.1 | 37.0 | 54.3 | — | 33.6 | 12.9 |
-| raw output | 4 | 6,033 | 6,037 | — | 100% | 32.9 | 29.8 | 40.9 | — | 29.2 | 12.9 |
-| | tail -40 ¹ | 12 | 792 | 804 | — | 14% | 36.5 | 29.1 | 40.5 | — | 31.0 | 12.8 |
-| | grep -E 'FAIL|Error' ¹ | 17 | 80 | 97 | — | 86% | 35.2 | 26.9 | 44.3 | — | 35.0 | 12.8 |
+| bykit run -- | 8 | 153 | 161 | — | 100% | 45.0 | 34.4 | 47.8 | — | 33.6 | 12.8 |
+| raw output | 4 | 6,033 | 6,037 | — | 100% | 30.0 | 26.5 | 34.2 | — | 26.2 | 12.9 |
+| | tail -40 ¹ | 12 | 792 | 804 | — | 14% | 36.1 | 27.2 | 50.5 | — | 32.8 | 12.8 |
+| | grep -E 'FAIL|Error' ¹ | 17 | 80 | 97 | — | 86% | 36.4 | 31.4 | 38.9 | — | 33.9 | 12.8 |
 
 ¹ | tail -40: bash pipeline (includes bash startup) · | grep -E 'FAIL|Error': the agent must already know what to grep for, and loses the summary line
 
 ## Scale: large
 
-4,000 source files, a 170-method class file, 8 locales × 3,000 keys, 200,000 + 600,000 SQLite rows (generated in 4.6s).
+4,000 source files, a 170-method class file, 8 locales × 3,000 keys, 200,000 + 600,000 SQLite rows (generated in 5.0s).
 
 #### Search a repo: every `useTranslation` (1600 hits in 800 files)
 
@@ -238,12 +238,12 @@ Correct = the original file with only that value changed. The load-and-dump scri
 
 | arm | written tok | output tok | total tok | vs base | correct | median ms | min ms | p90 ms | × base time | CPU ms | peak MB |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| bykit find (page 1) | 6 | 1,166 | 1,172 | — | 0/9 runs | 59.8 | 56.7 | 70.9 | — | 109 | 7.9 |
-| bykit find --all | 8 | 28,349 | 28,357 | base | 9/9 runs | 56.9 | 40.7 | 60.9 | — | 103 | 6.5 |
-| rg -n | 6 | 38,270 | 38,276 | +35% | 9/9 runs | 49.1 | 36.5 | 60.3 | 0.9× | 87.4 | 5.0 |
-| git grep -n | 6 | 36,670 | 36,676 | +29% | 9/9 runs | 55.6 | 44.6 | 81.6 | 1.0× | 116 | 39.0 |
-| grep -rn (excl. .git) ¹ | 11 | 238,270 | 238,281 | — | 0/9 runs | 690 | 593 | 757 | — | 694 | 1.7 |
-| grep -rn (excl. .git, node_modules) ¹ | 16 | 38,270 | 38,286 | +35% | 9/9 runs | 658 | 630 | 694 | 11.6× | 667 | 1.7 |
+| bykit find (page 1) | 6 | 1,166 | 1,172 | — | 0/9 runs | 69.2 | 58.7 | 73.4 | — | 122 | 8.0 |
+| bykit find --all | 8 | 28,349 | 28,357 | base | 9/9 runs | 64.1 | 57.2 | 67.8 | — | 116 | 6.5 |
+| rg -n | 6 | 38,270 | 38,276 | +35% | 9/9 runs | 58.4 | 47.6 | 66.9 | 0.9× | 108 | 5.0 |
+| git grep -n | 6 | 36,670 | 36,676 | +29% | 9/9 runs | 64.2 | 53.8 | 78.9 | 1.0× | 122 | 39.0 |
+| grep -rn (excl. .git) ¹ | 11 | 238,270 | 238,281 | — | 0/9 runs | 705 | 666 | 746 | — | 711 | 1.7 |
+| grep -rn (excl. .git, node_modules) ¹ | 16 | 38,270 | 38,286 | +35% | 9/9 runs | 733 | 679 | 778 | 11.4× | 740 | 1.7 |
 
 ¹ grep -rn (excl. .git): grep does not read .gitignore, so it also prints the node_modules hits · grep -rn (excl. .git, node_modules): searches what bykit, rg and git grep search
 
@@ -253,11 +253,11 @@ Correct = the original file with only that value changed. The load-and-dump scri
 
 | arm | written tok | output tok | total tok | vs base | correct | median ms | min ms | p90 ms | × base time | CPU ms | peak MB |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| bykit read --outline ¹ | 9 | 4,053 | 4,062 | — | 100% | 16.3 | 13.8 | 17.6 | — | 14.1 | 8.8 |
-| bykit read --outline --all | 11 | 4,062 | 4,073 | — | 100% | 15.9 | 13.5 | 17.1 | — | 14.1 | 8.7 |
-| cat | 5 | 72,294 | 72,299 | — | 100% | 4.3 | 3.8 | 6.5 | — | 2.9 | 1.4 |
-| grep -nE declarations | 23 | 3,940 | 3,963 | — | 100% | 8.4 | 7.6 | 10.7 | — | 7.5 | 1.5 |
-| rg -n declarations | 22 | 3,940 | 3,962 | — | 100% | 7.1 | 5.4 | 8.5 | — | 5.1 | 4.8 |
+| bykit read --outline ¹ | 9 | 4,053 | 4,062 | — | 100% | 19.6 | 16.1 | 26.3 | — | 17.7 | 8.6 |
+| bykit read --outline --all | 11 | 4,062 | 4,073 | — | 100% | 18.4 | 14.8 | 21.0 | — | 15.5 | 8.5 |
+| cat | 5 | 72,294 | 72,299 | — | 100% | 4.9 | 4.5 | 5.7 | — | 3.1 | 1.4 |
+| grep -nE declarations | 23 | 3,940 | 3,963 | — | 100% | 11.2 | 10.2 | 15.3 | — | 9.4 | 1.5 |
+| rg -n declarations | 22 | 3,940 | 3,962 | — | 100% | 9.2 | 6.9 | 10.4 | — | 7.0 | 4.8 |
 
 ¹ bykit read --outline: first page only when the outline overflows the budget
 
@@ -267,10 +267,10 @@ Correct = the original file with only that value changed. The load-and-dump scri
 
 | arm | written tok | output tok | total tok | vs base | correct | median ms | min ms | p90 ms | × base time | CPU ms | peak MB |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| bykit read --symbol | 12 | 514 | 526 | base | 9/9 runs | 13.5 | 13.0 | 14.2 | — | 12.3 | 8.7 |
-| bykit read --symbol --no-line-numbers | 17 | 424 | 441 | -16% | 8/8 runs | 13.3 | 12.8 | 14.7 | 1.0× | 11.8 | 8.7 |
-| sed -n method | 19 | 424 | 443 | -16% | 9/9 runs | 7.2 | 6.7 | 7.9 | 0.5× | 5.6 | 1.5 |
-| python script | 60 | 424 | 484 | -8% | 9/9 runs | 26.1 | 23.1 | 28.8 | 1.9× | 24.9 | 14.7 |
+| bykit read --symbol | 12 | 514 | 526 | base | 9/9 runs | 22.3 | 17.1 | 26.0 | — | 19.6 | 8.4 |
+| bykit read --symbol --no-line-numbers | 17 | 424 | 441 | -16% | 8/8 runs | 23.1 | 17.9 | 24.5 | 1.0× | 19.7 | 8.4 |
+| sed -n method | 19 | 424 | 443 | -16% | 9/9 runs | 11.7 | 8.4 | 14.8 | 0.5× | 7.9 | 1.5 |
+| python script | 60 | 424 | 484 | -8% | 9/9 runs | 43.3 | 37.9 | 49.6 | 1.9× | 39.6 | 14.8 |
 
 #### Read `scripts` from package.json
 
@@ -278,10 +278,10 @@ Correct = the original file with only that value changed. The load-and-dump scri
 
 | arm | written tok | output tok | total tok | vs base | correct | median ms | min ms | p90 ms | × base time | CPU ms | peak MB |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| bykit json | 6 | 59 | 65 | base | 9/9 runs | 5.2 | 5.0 | 5.9 | — | 3.8 | 3.9 |
-| jq | 5 | 59 | 64 | -2% | 9/9 runs | 5.6 | 5.0 | 6.0 | 1.1× | 4.1 | 2.6 |
-| python -c | 25 | 59 | 84 | +29% | 9/9 runs | 24.7 | 23.0 | 26.1 | 4.7× | 22.7 | 14.0 |
-| node -e | 19 | 59 | 78 | +20% | 9/9 runs | 40.1 | 39.5 | 41.5 | 7.7× | 39.8 | 43.1 |
+| bykit json | 6 | 59 | 65 | base | 9/9 runs | 7.9 | 6.0 | 11.6 | — | 5.4 | 3.7 |
+| jq | 5 | 59 | 64 | -2% | 9/9 runs | 9.3 | 8.5 | 12.0 | 1.2× | 6.7 | 2.6 |
+| python -c | 25 | 59 | 84 | +29% | 9/9 runs | 39.8 | 31.4 | 42.2 | 5.1× | 32.9 | 14.3 |
+| node -e | 19 | 59 | 78 | +20% | 9/9 runs | 80.5 | 59.0 | 84.4 | 10.2× | 63.3 | 43.2 |
 
 #### Keys missing in de.json (3,000 keys, 31 missing)
 
@@ -289,9 +289,9 @@ Correct = the original file with only that value changed. The load-and-dump scri
 
 | arm | written tok | output tok | total tok | vs base | correct | median ms | min ms | p90 ms | × base time | CPU ms | peak MB |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| bykit json --missing-in | 12 | 174 | 186 | base | 9/9 runs | 7.1 | 6.9 | 7.4 | — | 5.5 | 6.1 |
-| python script | 60 | 174 | 234 | +26% | 9/9 runs | 25.6 | 24.4 | 26.0 | 3.6× | 22.6 | 15.7 |
-| node -e | 40 | 174 | 214 | +15% | 9/9 runs | 41.5 | 39.8 | 42.1 | 5.9× | 40.4 | 44.3 |
+| bykit json --missing-in | 12 | 174 | 186 | base | 9/9 runs | 11.2 | 8.8 | 14.7 | — | 8.1 | 6.1 |
+| python script | 60 | 174 | 234 | +26% | 9/9 runs | 44.7 | 35.4 | 53.4 | 4.0× | 40.1 | 15.7 |
+| node -e | 40 | 174 | 214 | +15% | 9/9 runs | 63.6 | 54.3 | 74.6 | 5.7× | 62.4 | 44.5 |
 
 #### Add one key to 8 locale files (3,000 keys each)
 
@@ -299,9 +299,9 @@ Correct = the original file with only that value changed. The load-and-dump scri
 
 | arm | written tok | output tok | total tok | vs base | correct | median ms | min ms | p90 ms | × base time | CPU ms | peak MB |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| bykit json --set-each | 121 | 8 | 129 | base | 8/8 files | 16.6 | 14.9 | 18.6 | — | 15.3 | 8.8 |
-| python script | 158 | 0 | 158 | +22% | 8/8 files | 41.1 | 35.3 | 44.2 | 2.5× | 37.8 | 15.6 |
-| node -e | 149 | 0 | 149 | +16% | 8/8 files | 49.5 | 47.5 | 55.4 | 3.0× | 49.7 | 45.6 |
+| bykit json --set-each | 121 | 8 | 129 | base | 8/8 files | 20.6 | 18.6 | 21.6 | — | 18.4 | 8.8 |
+| python script | 158 | 0 | 158 | +22% | 8/8 files | 57.5 | 54.1 | 69.5 | 2.8× | 57.1 | 16.8 |
+| node -e | 149 | 0 | 149 | +16% | 8/8 files | 68.7 | 60.2 | 85.9 | 3.3× | 70.4 | 45.7 |
 
 #### SQLite: latest 8 sessions (200,000 rows)
 
@@ -309,9 +309,9 @@ Correct = the original file with only that value changed. The load-and-dump scri
 
 | arm | written tok | output tok | total tok | vs base | correct | median ms | min ms | p90 ms | × base time | CPU ms | peak MB |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| bykit sql | 23 | 120 | 143 | base | 9/9 runs | 6.1 | 5.9 | 7.2 | — | 4.3 | 4.6 |
-| sqlite3 -readonly | 24 | 115 | 139 | -3% | 9/9 runs | 13.9 | 11.6 | 15.5 | 2.3× | 10.9 | 8.4 |
-| python script | 55 | 140 | 195 | +36% | 9/9 runs | 26.1 | 24.4 | 26.7 | 4.3× | 23.2 | 14.7 |
+| bykit sql | 23 | 120 | 143 | base | 9/9 runs | 6.9 | 5.7 | 10.1 | — | 5.4 | 4.5 |
+| sqlite3 -readonly | 24 | 115 | 139 | -3% | 9/9 runs | 17.4 | 14.9 | 18.0 | 2.5× | 13.7 | 8.4 |
+| python script | 55 | 140 | 195 | +36% | 9/9 runs | 30.8 | 26.7 | 34.0 | 4.5× | 27.7 | 14.7 |
 
 #### SQLite: tables with row counts
 
@@ -319,9 +319,9 @@ Correct = the original file with only that value changed. The load-and-dump scri
 
 | arm | written tok | output tok | total tok | vs base | correct | median ms | min ms | p90 ms | × base time | CPU ms | peak MB |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| bykit sql (no query) | 5 | 18 | 23 | base | 9/9 runs | 9.5 | 8.9 | 9.6 | — | 7.7 | 7.0 |
-| sqlite3 .tables + count (2 calls) | 32 | 13 | 45 | +96% | 9/9 runs | 33.3 | 30.4 | 33.5 | 3.5× | 27.7 | 8.4 |
-| python script | 71 | 9 | 80 | +248% | 9/9 runs | 26.3 | 24.4 | 27.1 | 2.8× | 23.8 | 16.7 |
+| bykit sql (no query) | 5 | 18 | 23 | base | 9/9 runs | 14.6 | 10.4 | 19.5 | — | 12.8 | 6.9 |
+| sqlite3 .tables + count (2 calls) | 32 | 13 | 45 | +96% | 9/9 runs | 43.4 | 37.0 | 46.7 | 3.0× | 37.4 | 8.4 |
+| python script | 71 | 9 | 80 | +248% | 9/9 runs | 37.8 | 29.4 | 44.8 | 2.6× | 33.3 | 16.4 |
 
 #### Rename `useTranslation` → `useT` across 4,000 files (800 change)
 
@@ -329,12 +329,12 @@ Correct = the original file with only that value changed. The load-and-dump scri
 
 | arm | written tok | output tok | total tok | vs base | correct | median ms | min ms | p90 ms | × base time | CPU ms | peak MB |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| bykit replace --apply | 10 | 229 | 239 | base | all files identical | 423 | 310 | 449 | — | 526 | 12.7 |
-| bykit replace --apply --quiet | 12 | 11 | 23 | -90% | all files identical | 346 | 215 | 389 | 0.8× | 478 | 12.8 |
-| python script | 66 | 0 | 66 | -72% | all files identical | 266 | 193 | 301 | 0.6× | 251 | 15.2 |
-| python script (temp + fsync) | 93 | 0 | 93 | -61% | all files identical | 518 | 295 | 771 | 1.2× | 458 | 16.3 |
-| grep -rl | xargs sed -i ¹ | 21 | 0 | 21 | -91% | all files identical | 371 | 289 | 467 | 0.9× | 367 | 1.9 |
-| rg -l | xargs sed -i | 21 | 0 | 21 | -91% | all files identical | 356 | 289 | 388 | 0.8× | 415 | 5.1 |
+| bykit replace --apply | 10 | 229 | 239 | base | all files identical | 306 | 247 | 309 | — | 390 | 12.5 |
+| bykit replace --apply --quiet | 12 | 11 | 23 | -90% | all files identical | 305 | 284 | 330 | 1.0× | 421 | 12.8 |
+| python script | 66 | 0 | 66 | -72% | all files identical | 220 | 201 | 235 | 0.7× | 216 | 15.3 |
+| python script (temp + fsync) | 93 | 0 | 93 | -61% | all files identical | 455 | 421 | 500 | 1.5× | 381 | 16.4 |
+| grep -rl | xargs sed -i ¹ | 21 | 0 | 21 | -91% | all files identical | 304 | 269 | 321 | 1.0× | 293 | 1.9 |
+| rg -l | xargs sed -i | 21 | 0 | 21 | -91% | all files identical | 262 | 228 | 268 | 0.9× | 301 | 5.0 |
 | rg -l --path-separator // | xargs sed -i | — | — | — | — | skipped: Windows only | — | — | — | — | — | — |
 
 ¹ grep -rl | xargs sed -i: a bash pipeline: includes bash startup (see the floor table); sed prints nothing, so the agent sees no count
@@ -345,8 +345,8 @@ Correct = the original file with only that value changed. The load-and-dump scri
 
 | arm | written tok | output tok | total tok | vs base | correct | median ms | min ms | p90 ms | × base time | CPU ms | peak MB |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| bykit diff --name-only --all | 8 | 645 | 653 | base | 9/9 runs | 56.1 | 45.2 | 59.1 | — | 52.2 | 8.6 |
-| git diff --name-only | 5 | 639 | 644 | -1% | 9/9 runs | 38.1 | 34.2 | 48.8 | 0.7× | 45.7 | 8.7 |
+| bykit diff --name-only --all | 8 | 645 | 653 | base | 9/9 runs | 54.2 | 38.8 | 56.5 | — | 50.9 | 8.6 |
+| git diff --name-only | 5 | 639 | 644 | -1% | 9/9 runs | 34.0 | 29.4 | 44.3 | 0.6× | 45.6 | 8.7 |
 
 #### Change counts (60 files)
 
@@ -354,8 +354,8 @@ Correct = the original file with only that value changed. The load-and-dump scri
 
 | arm | written tok | output tok | total tok | vs base | correct | median ms | min ms | p90 ms | × base time | CPU ms | peak MB |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| bykit diff --all | 5 | 691 | 696 | base | 9/9 runs | 74.6 | 52.1 | 87.3 | — | 96.4 | 9.0 |
-| git diff --numstat | 5 | 819 | 824 | +18% | 9/9 runs | 47.6 | 32.1 | 77.6 | 0.6× | 50.6 | 8.8 |
+| bykit diff --all | 5 | 691 | 696 | base | 9/9 runs | 59.9 | 56.2 | 71.4 | — | 90.5 | 9.0 |
+| git diff --numstat | 5 | 819 | 824 | +18% | 9/9 runs | 40.6 | 35.8 | 43.4 | 0.7× | 48.1 | 8.8 |
 
 #### Unified patch (one changed file)
 
@@ -363,8 +363,8 @@ Correct = the original file with only that value changed. The load-and-dump scri
 
 | arm | written tok | output tok | total tok | vs base | correct | median ms | min ms | p90 ms | × base time | CPU ms | peak MB |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| bykit diff --file src/features/badge0/Table107.tsx --all | 16 | 226 | 242 | base | 9/9 runs | 28.7 | 20.7 | 30.4 | — | 28.2 | 8.8 |
-| git diff -- src/features/badge0/Table107.tsx | 12 | 222 | 234 | -3% | 9/9 runs | 16.3 | 11.0 | 18.9 | 0.6× | 13.2 | 8.6 |
+| bykit diff --file src/features/badge0/Table107.tsx --all | 16 | 226 | 242 | base | 9/9 runs | 41.9 | 18.7 | 75.8 | — | 31.5 | 8.8 |
+| git diff -- src/features/badge0/Table107.tsx | 12 | 222 | 234 | -3% | 9/9 runs | 15.9 | 12.3 | 37.1 | 0.4× | 14.5 | 8.6 |
 
 #### Run a failing test suite (5,000 output lines, 3 different failures)
 
@@ -372,10 +372,10 @@ Correct = the original file with only that value changed. The load-and-dump scri
 
 | arm | written tok | output tok | total tok | vs base | correct | median ms | min ms | p90 ms | × base time | CPU ms | peak MB |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| bykit run -- | 8 | 165 | 173 | — | 100% | 61.8 | 47.3 | 64.7 | — | 45.4 | 12.9 |
-| raw output | 4 | 108,039 | 108,043 | — | 100% | 43.8 | 32.2 | 54.3 | — | 37.9 | 12.8 |
-| | tail -40 ¹ | 12 | 872 | 884 | — | 14% | 44.0 | 40.8 | 46.7 | — | 49.2 | 12.9 |
-| | grep -E 'FAIL|Error' ¹ | 17 | 91 | 108 | — | 86% | 47.2 | 34.1 | 49.9 | — | 47.1 | 12.9 |
+| bykit run -- | 8 | 165 | 173 | — | 100% | 41.8 | 38.1 | 53.5 | — | 37.0 | 12.8 |
+| raw output | 4 | 108,039 | 108,043 | — | 100% | 36.3 | 27.9 | 38.9 | — | 28.7 | 12.8 |
+| | tail -40 ¹ | 12 | 872 | 884 | — | 14% | 40.1 | 32.8 | 62.0 | — | 45.4 | 12.8 |
+| | grep -E 'FAIL|Error' ¹ | 17 | 91 | 108 | — | 86% | 41.7 | 35.5 | 50.1 | — | 44.3 | 12.9 |
 
 ¹ | tail -40: bash pipeline (includes bash startup) · | grep -E 'FAIL|Error': the agent must already know what to grep for, and loses the summary line
 
@@ -385,26 +385,26 @@ Correct = the original file with only that value changed. The load-and-dump scri
 
 | arm | written tok | output tok | total tok | vs base | correct | median ms | min ms | p90 ms | × base time | CPU ms | peak MB |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| bykit run -- | 8 | 167 | 175 | — | 100% | 47.3 | 43.0 | 51.8 | — | 36.8 | 12.8 |
-| raw output | 4 | 108,041 | 108,045 | — | 100% | 26.7 | 26.0 | 30.0 | — | 24.1 | 12.8 |
-| | tail -40 ¹ | 12 | 872 | 884 | — | 14% | 36.8 | 31.0 | 46.4 | — | 43.7 | 12.7 |
-| | grep -E 'FAIL|Error' ¹ | 17 | 92 | 109 | — | 86% | 39.5 | 27.4 | 42.3 | — | 42.2 | 12.8 |
+| bykit run -- | 8 | 167 | 175 | — | 100% | 39.5 | 33.2 | 49.9 | — | 34.5 | 12.9 |
+| raw output | 4 | 108,041 | 108,045 | — | 100% | 31.3 | 24.8 | 31.6 | — | 25.9 | 12.8 |
+| | tail -40 ¹ | 12 | 872 | 884 | — | 14% | 41.9 | 31.1 | 46.0 | — | 40.6 | 12.9 |
+| | grep -E 'FAIL|Error' ¹ | 17 | 92 | 109 | — | 86% | 35.1 | 27.6 | 38.4 | — | 37.0 | 12.8 |
 
 ¹ | tail -40: bash pipeline (includes bash startup) · | grep -E 'FAIL|Error': the agent must already know what to grep for, and loses the summary line
 
 ## Processes and browser (scale-independent)
 
 
-#### Who is listening on port 49203?
+#### Who is listening on port 49206?
 
 **macos arm64, GitHub-hosted runner**
 
 | arm | written tok | output tok | total tok | vs base | correct | median ms | min ms | p90 ms | × base time | CPU ms | peak MB |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| bykit port | 6 | 69 | 75 | — | PID found | 7.9 | 6.9 | 8.8 | — | 5.7 | 3.5 |
+| bykit port | 6 | 69 | 75 | — | PID found | 7.7 | 6.5 | 8.6 | — | 5.4 | 3.5 |
 | PowerShell Get-NetTCPConnection | — | — | — | — | skipped: Windows only | — | — | — | — | — | — |
 | netstat -ano | findstr | — | — | — | — | skipped: Windows only | — | — | — | — | — | — |
-| lsof -i | 17 | 63 | 80 | — | PID found | 25.0 | 19.1 | 28.0 | — | 21.3 | 1.8 |
+| lsof -i | 17 | 65 | 82 | — | PID found | 25.4 | 17.7 | 31.1 | — | 20.6 | 1.8 |
 
 #### Free a port: kill the listener until the port accepts no connection
 
@@ -414,9 +414,9 @@ Correct = the original file with only that value changed. The load-and-dump scri
 
 | arm | written tok | output tok | total tok | vs base | correct | median ms | min ms | p90 ms | × base time | CPU ms | peak MB |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| bykit port --kill | 8 | 18 | 26 | base | freed 8/8 | 75.0 | 24.1 | 103 | — | 8.8 | 3.6 |
+| bykit port --kill | 8 | 18 | 26 | base | freed 8/8 | 44.7 | 11.8 | 95.6 | — | 10.3 | 3.6 |
 | PowerShell Stop-Process | — | — | — | — | skipped: Windows only | — | — | — | — | — | — |
-| lsof -t | xargs kill | 18 | 0 | 18 | -31% | freed 8/8 | 35.9 | 29.2 | 37.4 | 0.5× | 33.5 | 1.9 |
+| lsof -t | xargs kill | 18 | 0 | 18 | -31% | freed 8/8 | 48.6 | 28.6 | 66.0 | 1.1× | 41.8 | 1.9 |
 
 #### Serve a fixture directory: start → first HTTP 200
 
@@ -426,9 +426,9 @@ Correct = the original file with only that value changed. The load-and-dump scri
 
 | arm | written tok | output tok | total tok | vs base | correct | median ms | min ms | p90 ms | × base time | CPU ms | peak MB |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| bykit serve | 9 | 54 | 63 | — | 200 OK | 12.1 | 6.4 | 20.5 | — | 9.0 | 3.6 |
-| python -m http.server | 11 | 0 | 11 | — | FAILED in 8 of 8 runs | 20,008 | 20,007 | 20,021 | — | 79.3 | 22.7 |
-| node inline server | 227 | 13 | 240 | — | 200 OK | 109 | 55.7 | 111 | — | 83.8 | 45.5 |
+| bykit serve | 9 | 52 | 61 | — | 200 OK | 9.8 | 6.6 | 12.7 | — | 6.8 | 3.5 |
+| python -m http.server | 11 | 0 | 11 | — | FAILED in 8 of 8 runs | 20,015 | 20,006 | 20,018 | — | 71.9 | 22.6 |
+| node inline server | 227 | 13 | 240 | — | 200 OK | 96.0 | 59.6 | 122 | — | 79.6 | 45.6 |
 
 #### Wait until a server answers
 
@@ -438,11 +438,11 @@ Correct = the original file with only that value changed. The load-and-dump scri
 
 | arm | written tok | output tok | total tok | vs base | correct | median ms | min ms | p90 ms | × base time | CPU ms | peak MB |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| bykit wait URL | 16 | 24 | 40 | — | 200 OK | 937 | 861 | 959 | — | 7.5 | 3.8 |
-| curl loop (0.5 s) ¹ | 31 | 0 | 31 | — | 200 OK | 1,310 | 1,169 | 1,355 | — | 58.5 | 7.9 |
-| curl loop (0.1 s) ¹ | 31 | 0 | 31 | — | 200 OK | 869 | 851 | 992 | — | 102 | 7.9 |
-| python polling script (0.2 s) ¹ | 56 | 0 | 56 | — | 200 OK | 978 | 857 | 1,025 | — | 98.2 | 25.1 |
-| python polling script (0.1 s) ¹ | 56 | 0 | 56 | — | 200 OK | 999 | 889 | 1,073 | — | 98.6 | 25.1 |
+| bykit wait URL | 16 | 24 | 40 | — | 200 OK | 905 | 869 | 935 | — | 9.2 | 3.6 |
+| curl loop (0.5 s) ¹ | 31 | 0 | 31 | — | 200 OK | 1,251 | 1,102 | 1,319 | — | 59.1 | 7.8 |
+| curl loop (0.1 s) ¹ | 31 | 0 | 31 | — | 200 OK | 984 | 859 | 1,030 | — | 111 | 7.8 |
+| python polling script (0.2 s) ¹ | 56 | 0 | 56 | — | 200 OK | 1,006 | 926 | 1,072 | — | 109 | 25.2 |
+| python polling script (0.1 s) ¹ | 56 | 0 | 56 | — | 200 OK | 975 | 871 | 995 | — | 104 | 25.5 |
 
 ¹ curl loop (0.5 s): no time limit: it never ends if the server does not start · curl loop (0.1 s): no time limit: it never ends if the server does not start · python polling script (0.2 s): no time limit either · python polling script (0.1 s): no time limit either
 
@@ -454,8 +454,8 @@ Correct = the original file with only that value changed. The load-and-dump scri
 
 | arm | written tok | output tok | total tok | vs base | correct | median ms | min ms | p90 ms | × base time | CPU ms | peak MB |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| bykit shot URL | 42 | 158 | 200 | — | 4/4 PNGs | 2,612 | 2,048 | 2,774 | — | 2,732 | 192.5 |
-| Python Playwright script ¹ | 139 | 4 | 143 | — | 4/4 PNGs | 4,435 | 3,476 | 4,705 | — | 4,726 | 184.6 |
+| bykit shot URL | 42 | 156 | 198 | — | 4/4 PNGs | 2,201 | 2,026 | 2,623 | — | 2,299 | 194.0 |
+| Python Playwright script ¹ | 139 | 4 | 143 | — | 4/4 PNGs | 3,798 | 3,564 | 3,920 | — | 4,281 | 186.6 |
 
 ¹ Python Playwright script: same browser binary as bykit, nothing downloaded; written tokens count a bare launch()
 
@@ -465,7 +465,7 @@ Correct = the original file with only that value changed. The load-and-dump scri
 
 | arm | written tok | output tok | total tok | vs base | correct | median ms | min ms | p90 ms | × base time | CPU ms | peak MB |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| bykit page --click --text --console | 25 | 65 | 90 | — | 100% | 1,474 | 1,266 | 1,676 | — | 2,150 | 192.0 |
-| Python Playwright script ¹ | 143 | 43 | 186 | — | 100% | 2,084 | 1,482 | 2,129 | — | 2,233 | 180.3 |
+| bykit page --click --text --console | 25 | 65 | 90 | — | 100% | 1,125 | 1,045 | 1,199 | — | 1,682 | 190.3 |
+| Python Playwright script ¹ | 143 | 43 | 186 | — | 100% | 1,796 | 1,422 | 2,274 | — | 2,009 | 182.3 |
 
 ¹ Python Playwright script: same browser binary as bykit, nothing downloaded; written tokens count a bare launch()

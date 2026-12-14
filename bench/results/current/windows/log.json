@@ -1,18 +1,18 @@
 {
  "versions": {
-  "bykit": "bykit 0.4.24"
+  "bykit": "bykit 0.4.25"
  },
- "sha256": "e3fac19ffd779969283c09e4f416405f165e9227c966e7b3f3329aa3790c3377",
+ "sha256": "950559530cb133b3b206b47379f3b5d00b5e1eeb184e0c0105b8f34d7f11c29e",
  "runs": {
   "bykit run --": [
    154,
+   154,
+   152,
+   154,
+   152,
    153,
-   155,
-   155,
-   154,
+   152,
    153,
-   154,
-   154,
    153
   ],
   "raw output": [
@@ -34,11 +34,11 @@
    "scale": "large",
    "tool": "bykit",
    "variant": "bykit run --",
-   "tokens": 162,
+   "tokens": 161,
    "writtenTokens": 8,
-   "outputTokens": 154,
-   "medianMs": 71.57,
-   "p90Ms": 181.1,
+   "outputTokens": 153,
+   "medianMs": 69.16,
+   "p90Ms": 160.49,
    "cpuMs": null,
    "peakMb": null,
    "coverage": 100.0,
@@ -57,8 +57,8 @@
    "tokens": 108044,
    "writtenTokens": 4,
    "outputTokens": 108040,
-   "medianMs": 45.95,
-   "p90Ms": 54.39,
+   "medianMs": 39.93,
+   "p90Ms": 45.48,
    "cpuMs": null,
    "peakMb": null,
    "coverage": 100.0,

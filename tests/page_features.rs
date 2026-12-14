@@ -805,8 +805,10 @@ fn drag_errors_leave_the_page_usable() {
         ("#alert", "#zone", 1, "--drag #alert #zone: the page opened a dialog (alert); it was dismissed and the mouse released"),
         ("#alert-down", "#zone", 1, "--drag #alert-down #zone: the page opened a dialog (confirm); it was dismissed and the mouse released"),
     ] {
+        // Keep browser startup and navigation outside the drag's own deadline.
+        guard.ok(&[&url, "--timeout", "60"]);
         let start = Instant::now();
-        let (found, text) = guard.session(&[&url, "--drag", from, to, "--timeout", "8"]);
+        let (found, text) = guard.session(&["--drag", from, to, "--timeout", "8"]);
         assert_eq!(found, code, "{text}");
         assert!(text.contains(message), "{text}");
         if !message.contains("within 8s") {
