@@ -475,6 +475,7 @@ impl Sha256 {
     }
 }
 
+#[cfg(any(windows, target_os = "linux"))]
 fn sha256_reader(mut reader: impl Read) -> io::Result<[u8; 32]> {
     let mut hasher = Sha256::new();
     let mut buf = [0u8; 32 * 1024];
@@ -719,26 +720,35 @@ fn open_verified_non_symlink(
 }
 
 #[cfg(all(unix, not(target_os = "linux")))]
-fn cleanup_old_staged_binaries() {
+fn resume_staged_launch(launch: &mut LaunchSpec) {
+    // Only the process that completed exec owns this file. A probe or a
+    // concurrent server must never unlink another process's pending image.
+    let Some(image) = launch.binary.as_ref() else {
+        return;
+    };
     let Ok(dir) = crate::process::state_directory("verified-refresh") else {
         return;
     };
-    let Ok(entries) = fs::read_dir(&dir) else {
+    let Ok(dir) = fs::canonicalize(dir) else {
         return;
     };
-    for entry in entries.flatten() {
-        let path = entry.path();
-        let is_ours = path
+    let prefix = format!("bykit-staged-{}-", std::process::id());
+    if image.parent() != Some(dir.as_path())
+        || !image
             .file_name()
             .and_then(|n| n.to_str())
-            .is_some_and(|n| n.starts_with("bykit-staged-"));
-        if !is_ours {
-            continue;
-        }
-        if fs::symlink_metadata(&path).is_ok_and(|m| m.is_file() && !m.file_type().is_symlink()) {
-            let _ = fs::remove_file(&path);
-        }
+            .is_some_and(|n| n.starts_with(&prefix))
+    {
+        return;
     }
+    // exec_in_place supplies the installed path as arg0. It is only a
+    // watch target. Every subsequent execution still requires authorization.
+    let installed = env::args_os()
+        .next()
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute());
+    let _ = fs::remove_file(image);
+    launch.binary = installed;
 }
 
 /// A candidate binary whose cryptographic SHA-256 digest and trust boundaries have ALREADY
@@ -1074,7 +1084,13 @@ pub(super) struct UpgradeWatcher {
 impl UpgradeWatcher {
     pub(super) fn new(launch: LaunchSpec, handoff: Option<&HandoffState>) -> Self {
         #[cfg(all(unix, not(target_os = "linux")))]
-        cleanup_old_staged_binaries();
+        let launch = {
+            let mut launch = launch;
+            if handoff.is_some() && launch.refresh_manifest.is_some() {
+                resume_staged_launch(&mut launch);
+            }
+            launch
+        };
 
         let reexecs = handoff.map_or(0, |h| h.reexecs);
         let depth = handoff.map_or(0, |h| h.depth);
@@ -1175,6 +1191,14 @@ impl UpgradeWatcher {
         ) {
             Ok(verified) => {
                 if probe_verified(&verified) {
+                    // The installer may replace the binary while we hash or probe
+                    // it. Do not exec a superseded inode or cache the new snapshot.
+                    #[cfg(unix)]
+                    if current != self.current_snapshot() {
+                        #[cfg(not(target_os = "linux"))]
+                        verified.cleanup_staged_on_failure();
+                        return None;
+                    }
                     stats::log(
                         "mcp.refresh",
                         0,
