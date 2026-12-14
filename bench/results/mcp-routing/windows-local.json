@@ -1,0 +1,553 @@
+{
+  "tokenizer": "tiktoken o200k_base",
+  "version": "0.4.27",
+  "binary_sha256": "854e199338d77ac09c539422045eda2cc6e8014d11ed9f8ff384935e3bbdc57c",
+  "platform": "win32",
+  "rounds": 105,
+  "misplaced_field_preserves_siblings": true,
+  "metadata_tokens": 1362,
+  "metadata": {
+    "full": {
+      "tools": 8,
+      "bytes": 5455,
+      "tokens": 1362
+    },
+    "batch_only": {
+      "tools": 1,
+      "bytes": 2256,
+      "tokens": 585
+    },
+    "batch_only_savings_tokens": 777,
+    "batch_only_savings_bytes": 3199
+  },
+  "cache": {
+    "bykit_file_cache": "enabled",
+    "connection": "single_warm_stdio",
+    "warmed_before_timing": true,
+    "env_bykit_no_cache": null
+  },
+  "scope": {
+    "measured": [
+      "serialized initialize and tools/list metadata (full vs --batch-only)",
+      "compact tool call names/arguments and returned tool text tokens",
+      "local warm single-connection stdio MCP latency (median_ms and p95_ms)"
+    ],
+    "excluded": [
+      "model inference latency and reasoning tokens",
+      "host system prompts, chat history, and client-specific wrappers",
+      "JSON-RPC transport envelopes and provider-specific billing",
+      "cold server startup (measured separately by bench/mcp_startup.py)"
+    ],
+    "timings_local_only": true,
+    "timings_note": "Warm timings are local-only on one persistent stdio MCP server warmed before timed rounds; do not extrapolate as end-to-end agent latency."
+  },
+  "samples": {
+    "scoped_lines": "1:20",
+    "larger_read_count": 10,
+    "scoped_files": [
+      "src/main.rs",
+      "src/batch.rs",
+      "src/setup.rs",
+      "src/hook.rs",
+      "src/mcp.rs",
+      "src/ask.rs",
+      "src/cache.rs",
+      "src/checks.rs",
+      "src/config.rs",
+      "src/daemon.rs"
+    ],
+    "unscoped_files": [
+      {
+        "path": "src/cache.rs",
+        "chars": 12401,
+        "lines": 378
+      },
+      {
+        "path": "src/daemon.rs",
+        "chars": 10131,
+        "lines": 294
+      }
+    ],
+    "additional_groups": {
+      "fitting_pair": [
+        "src/daemon.rs",
+        "src/signals.rs"
+      ],
+      "bulk_three": [
+        "src/cache.rs",
+        "src/daemon.rs",
+        "src/doctor.rs"
+      ]
+    },
+    "mixed_find": {
+      "path": "src/hook.rs",
+      "pattern": "fn claude_grep_redirect"
+    },
+    "json": {
+      "file": "Cargo.toml",
+      "query": "package.name"
+    },
+    "missing_file": "src/__bykit_routing_bench_missing_file__.rs"
+  },
+  "equivalent": false,
+  "non_equivalent_comparisons": [
+    "unscoped_batch",
+    "bulk_three_batch"
+  ],
+  "cases": {
+    "one_read": {
+      "calls": 1,
+      "sent": 21,
+      "received": 110,
+      "tokens": 131,
+      "median_ms": 1.563,
+      "p95_ms": 2.267
+    },
+    "one_batch": {
+      "calls": 1,
+      "sent": 30,
+      "received": 120,
+      "tokens": 150,
+      "median_ms": 1.673,
+      "p95_ms": 2.402
+    },
+    "two_reads": {
+      "calls": 2,
+      "sent": 43,
+      "received": 291,
+      "tokens": 334,
+      "median_ms": 2.591,
+      "p95_ms": 3.428
+    },
+    "one_batch_of_two": {
+      "calls": 1,
+      "sent": 47,
+      "received": 312,
+      "tokens": 359,
+      "median_ms": 2.024,
+      "p95_ms": 3.146
+    },
+    "five_reads": {
+      "calls": 5,
+      "sent": 108,
+      "received": 908,
+      "tokens": 1016,
+      "median_ms": 7.559,
+      "p95_ms": 10.369
+    },
+    "five_single_batches": {
+      "calls": 5,
+      "sent": 153,
+      "received": 962,
+      "tokens": 1115,
+      "median_ms": 8.318,
+      "p95_ms": 10.717
+    },
+    "one_batch_of_five": {
+      "calls": 1,
+      "sent": 97,
+      "received": 962,
+      "tokens": 1059,
+      "median_ms": 3.103,
+      "p95_ms": 4.347
+    },
+    "larger_reads": {
+      "calls": 10,
+      "sent": 216,
+      "received": 1878,
+      "tokens": 2094,
+      "median_ms": 11.561,
+      "p95_ms": 14.147
+    },
+    "one_batch_of_larger": {
+      "calls": 1,
+      "sent": 180,
+      "received": 1985,
+      "tokens": 2165,
+      "median_ms": 4.085,
+      "p95_ms": 5.703
+    },
+    "mixed_direct": {
+      "calls": 3,
+      "sent": 67,
+      "received": 138,
+      "tokens": 205,
+      "median_ms": 2.94,
+      "p95_ms": 4.36
+    },
+    "mixed_batch": {
+      "calls": 1,
+      "sent": 66,
+      "received": 178,
+      "tokens": 244,
+      "median_ms": 2.07,
+      "p95_ms": 2.922
+    },
+    "non_match_direct": {
+      "calls": 1,
+      "sent": 33,
+      "received": 10,
+      "tokens": 43,
+      "median_ms": 0.614,
+      "p95_ms": 0.956
+    },
+    "non_match_batch": {
+      "calls": 1,
+      "sent": 41,
+      "received": 28,
+      "tokens": 69,
+      "median_ms": 0.849,
+      "p95_ms": 1.336
+    },
+    "error_direct": {
+      "calls": 1,
+      "sent": 24,
+      "received": 57,
+      "tokens": 81,
+      "median_ms": 0.319,
+      "p95_ms": 0.489
+    },
+    "error_batch": {
+      "calls": 1,
+      "sent": 33,
+      "received": 78,
+      "tokens": 111,
+      "median_ms": 0.353,
+      "p95_ms": 0.579
+    },
+    "partial_error_direct": {
+      "calls": 3,
+      "sent": 67,
+      "received": 348,
+      "tokens": 415,
+      "median_ms": 2.897,
+      "p95_ms": 4.28
+    },
+    "partial_error_batch": {
+      "calls": 1,
+      "sent": 66,
+      "received": 390,
+      "tokens": 456,
+      "median_ms": 2.128,
+      "p95_ms": 3.277
+    },
+    "unscoped_direct": {
+      "calls": 2,
+      "sent": 31,
+      "received": 5644,
+      "tokens": 5675,
+      "median_ms": 0.566,
+      "p95_ms": 0.995
+    },
+    "unscoped_batch": {
+      "calls": 1,
+      "sent": 35,
+      "received": 756,
+      "tokens": 791,
+      "median_ms": 0.84,
+      "p95_ms": 1.275
+    },
+    "full_direct": {
+      "calls": 2,
+      "sent": 39,
+      "received": 5644,
+      "tokens": 5683,
+      "median_ms": 0.54,
+      "p95_ms": 0.821
+    },
+    "full_batch": {
+      "calls": 1,
+      "sent": 42,
+      "received": 5665,
+      "tokens": 5707,
+      "median_ms": 0.711,
+      "p95_ms": 1.241
+    },
+    "fitting_pair_direct": {
+      "calls": 2,
+      "sent": 32,
+      "received": 3903,
+      "tokens": 3935,
+      "median_ms": 0.504,
+      "p95_ms": 0.716
+    },
+    "fitting_pair_batch": {
+      "calls": 1,
+      "sent": 36,
+      "received": 3925,
+      "tokens": 3961,
+      "median_ms": 0.651,
+      "p95_ms": 0.982
+    },
+    "bulk_three_direct": {
+      "calls": 3,
+      "sent": 47,
+      "received": 7787,
+      "tokens": 7834,
+      "median_ms": 0.781,
+      "p95_ms": 1.167
+    },
+    "bulk_three_batch": {
+      "calls": 1,
+      "sent": 46,
+      "received": 939,
+      "tokens": 985,
+      "median_ms": 0.992,
+      "p95_ms": 1.485
+    }
+  },
+  "comparisons": {
+    "one_batch": {
+      "direct_case": "one_read",
+      "batch_case": "one_batch",
+      "kind": "scoped_reads",
+      "items": 1,
+      "expected_equivalent": true,
+      "equivalent": true,
+      "comparable": true,
+      "outline_difference": false,
+      "direct_outlined": 0,
+      "batch_outlined": 0,
+      "direct_tokens": 131,
+      "batch_tokens": 150,
+      "token_delta": 19,
+      "token_savings": -19,
+      "token_savings_pct": -14.5,
+      "format_differences": []
+    },
+    "one_batch_of_two": {
+      "direct_case": "two_reads",
+      "batch_case": "one_batch_of_two",
+      "kind": "scoped_reads",
+      "items": 2,
+      "expected_equivalent": true,
+      "equivalent": true,
+      "comparable": true,
+      "outline_difference": false,
+      "direct_outlined": 0,
+      "batch_outlined": 0,
+      "direct_tokens": 334,
+      "batch_tokens": 359,
+      "token_delta": 25,
+      "token_savings": -25,
+      "token_savings_pct": -7.49,
+      "format_differences": []
+    },
+    "five_single_batches": {
+      "direct_case": "five_reads",
+      "batch_case": "five_single_batches",
+      "kind": "scoped_reads",
+      "items": 5,
+      "expected_equivalent": true,
+      "equivalent": true,
+      "comparable": true,
+      "outline_difference": false,
+      "direct_outlined": 0,
+      "batch_outlined": 0,
+      "direct_tokens": 1016,
+      "batch_tokens": 1115,
+      "token_delta": 99,
+      "token_savings": -99,
+      "token_savings_pct": -9.74,
+      "format_differences": []
+    },
+    "one_batch_of_five": {
+      "direct_case": "five_reads",
+      "batch_case": "one_batch_of_five",
+      "kind": "scoped_reads",
+      "items": 5,
+      "expected_equivalent": true,
+      "equivalent": true,
+      "comparable": true,
+      "outline_difference": false,
+      "direct_outlined": 0,
+      "batch_outlined": 0,
+      "direct_tokens": 1016,
+      "batch_tokens": 1059,
+      "token_delta": 43,
+      "token_savings": -43,
+      "token_savings_pct": -4.23,
+      "format_differences": []
+    },
+    "one_batch_of_larger": {
+      "direct_case": "larger_reads",
+      "batch_case": "one_batch_of_larger",
+      "kind": "scoped_reads",
+      "items": 10,
+      "expected_equivalent": true,
+      "equivalent": true,
+      "comparable": true,
+      "outline_difference": false,
+      "direct_outlined": 0,
+      "batch_outlined": 0,
+      "direct_tokens": 2094,
+      "batch_tokens": 2165,
+      "token_delta": 71,
+      "token_savings": -71,
+      "token_savings_pct": -3.39,
+      "format_differences": []
+    },
+    "mixed_batch": {
+      "direct_case": "mixed_direct",
+      "batch_case": "mixed_batch",
+      "kind": "mixed",
+      "items": 3,
+      "expected_equivalent": true,
+      "equivalent": true,
+      "comparable": true,
+      "outline_difference": false,
+      "direct_outlined": 0,
+      "batch_outlined": 0,
+      "direct_tokens": 205,
+      "batch_tokens": 244,
+      "token_delta": 39,
+      "token_savings": -39,
+      "token_savings_pct": -19.02,
+      "format_differences": [
+        "find_summary_format"
+      ]
+    },
+    "non_match_batch": {
+      "direct_case": "non_match_direct",
+      "batch_case": "non_match_batch",
+      "kind": "non_match",
+      "items": 1,
+      "expected_equivalent": true,
+      "equivalent": true,
+      "comparable": true,
+      "outline_difference": false,
+      "direct_outlined": 0,
+      "batch_outlined": 0,
+      "direct_tokens": 43,
+      "batch_tokens": 69,
+      "token_delta": 26,
+      "token_savings": -26,
+      "token_savings_pct": -60.47,
+      "format_differences": [
+        "find_summary_format"
+      ]
+    },
+    "error_batch": {
+      "direct_case": "error_direct",
+      "batch_case": "error_batch",
+      "kind": "error",
+      "items": 1,
+      "expected_equivalent": true,
+      "equivalent": true,
+      "comparable": true,
+      "outline_difference": false,
+      "direct_outlined": 0,
+      "batch_outlined": 0,
+      "direct_tokens": 81,
+      "batch_tokens": 111,
+      "token_delta": 30,
+      "token_savings": -30,
+      "token_savings_pct": -37.04,
+      "format_differences": [
+        "batch_inline_error_vs_mcp_is_error"
+      ],
+      "direct_mcp_is_error": true,
+      "batch_mcp_is_error": false,
+      "direct_errors": 1,
+      "batch_errors": 1
+    },
+    "partial_error_batch": {
+      "direct_case": "partial_error_direct",
+      "batch_case": "partial_error_batch",
+      "kind": "partial_error",
+      "items": 3,
+      "expected_equivalent": true,
+      "equivalent": true,
+      "comparable": true,
+      "outline_difference": false,
+      "direct_outlined": 0,
+      "batch_outlined": 0,
+      "direct_tokens": 415,
+      "batch_tokens": 456,
+      "token_delta": 41,
+      "token_savings": -41,
+      "token_savings_pct": -9.88,
+      "format_differences": [
+        "batch_inline_error_vs_mcp_is_error"
+      ],
+      "direct_mcp_is_error": true,
+      "batch_mcp_is_error": false,
+      "direct_errors": 1,
+      "batch_errors": 1
+    },
+    "unscoped_batch": {
+      "direct_case": "unscoped_direct",
+      "batch_case": "unscoped_batch",
+      "kind": "unscoped_reads",
+      "items": 2,
+      "expected_equivalent": false,
+      "equivalent": false,
+      "comparable": false,
+      "outline_difference": true,
+      "direct_outlined": 0,
+      "batch_outlined": 2,
+      "direct_tokens": 5675,
+      "batch_tokens": 791,
+      "token_delta": null,
+      "token_savings": null,
+      "token_savings_pct": null,
+      "format_differences": [],
+      "note": "Non-equivalent: direct outlined 0/2 vs batch outlined 2/2; shorter output is not counted as savings."
+    },
+    "full_batch": {
+      "direct_case": "full_direct",
+      "batch_case": "full_batch",
+      "kind": "full_reads",
+      "items": 2,
+      "expected_equivalent": true,
+      "equivalent": true,
+      "comparable": true,
+      "outline_difference": false,
+      "direct_outlined": 0,
+      "batch_outlined": 0,
+      "direct_tokens": 5683,
+      "batch_tokens": 5707,
+      "token_delta": 24,
+      "token_savings": -24,
+      "token_savings_pct": -0.42,
+      "format_differences": []
+    },
+    "fitting_pair_batch": {
+      "direct_case": "fitting_pair_direct",
+      "batch_case": "fitting_pair_batch",
+      "kind": "fitting_pair",
+      "items": 2,
+      "expected_equivalent": false,
+      "equivalent": true,
+      "comparable": true,
+      "outline_difference": false,
+      "direct_outlined": 0,
+      "batch_outlined": 0,
+      "direct_tokens": 3935,
+      "batch_tokens": 3961,
+      "token_delta": 26,
+      "token_savings": -26,
+      "token_savings_pct": -0.66,
+      "format_differences": []
+    },
+    "bulk_three_batch": {
+      "direct_case": "bulk_three_direct",
+      "batch_case": "bulk_three_batch",
+      "kind": "bulk_three",
+      "items": 3,
+      "expected_equivalent": false,
+      "equivalent": false,
+      "comparable": false,
+      "outline_difference": true,
+      "direct_outlined": 0,
+      "batch_outlined": 3,
+      "direct_tokens": 7834,
+      "batch_tokens": 985,
+      "token_delta": null,
+      "token_savings": null,
+      "token_savings_pct": null,
+      "format_differences": [],
+      "note": "Non-equivalent: direct outlined 0/3 vs batch outlined 3/3; shorter output is not counted as savings."
+    }
+  }
+}

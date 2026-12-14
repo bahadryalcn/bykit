@@ -363,16 +363,16 @@ Each row compares the same workload on Windows 11 x64. Tokens include the comman
 
 | Workload | Comparison tool | Bykit tokens | Other tokens | Bykit time | Other time |
 | --- | --- | ---: | ---: | ---: | ---: |
-| Find 1,600 matches in 800 files | ripgrep | 28,357 | 41,738 | 53.93 ms | 54.61 ms |
-| Read the scripts in package.json | Node.js | 65 | 78 | 17.06 ms | 58.30 ms |
-| Read a method with line numbers | Python | 526 | 485 | 27.43 ms | 46.29 ms |
-| Read a method with --no-line-numbers | Python | 441 | 485 | 27.12 ms | 46.29 ms |
-| Count rows in each SQLite table | SQLite CLI | 23 | 46 | 34.94 ms | 67.72 ms |
-| Count added and removed lines in 60 files | Git | 696 | 824 | 90.29 ms | 64.81 ms |
-| Read one unified patch | Git | 242 | 234 | 59.15 ms | 41.25 ms |
-| Replace text in 800 files with a report | Python in place | 239 | 66 | 1,010.43 ms | 590.38 ms |
-| Replace text in 800 files with a report | Python temp + fsync | 239 | 93 | 1,010.43 ms | 4,248.39 ms |
-| Replace text in 800 files with --quiet | Python in place | 23 | 66 | 985.13 ms | 590.38 ms |
+| Find 1,600 matches in 800 files | ripgrep | 28,357 | 41,738 | 63.26 ms | 61.84 ms |
+| Read the scripts in package.json | Node.js | 65 | 78 | 19.18 ms | 67.27 ms |
+| Read a method with line numbers | Python | 526 | 485 | 30.13 ms | 49.09 ms |
+| Read a method with --no-line-numbers | Python | 441 | 485 | 28.26 ms | 49.09 ms |
+| Count rows in each SQLite table | SQLite CLI | 23 | 46 | 35.37 ms | 70.44 ms |
+| Count added and removed lines in 60 files | Git | 696 | 824 | 116.80 ms | 83.56 ms |
+| Read one unified patch | Git | 242 | 234 | 77.42 ms | 55.36 ms |
+| Replace text in 800 files with a report | Python in place | 239 | 66 | 1,271.74 ms | 652.77 ms |
+| Replace text in 800 files with a report | Python temp + fsync | 239 | 93 | 1,271.74 ms | 4,468.02 ms |
+| Replace text in 800 files with --quiet | Python in place | 23 | 66 | 1,194.49 ms | 652.77 ms |
 
 <!--/bench-->
 
