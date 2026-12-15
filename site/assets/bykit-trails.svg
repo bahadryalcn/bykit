@@ -1,0 +1,40 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1600 320" preserveAspectRatio="none" fill="none">
+  <title>Bykit · Light trails</title>
+  <defs>
+    <linearGradient id="ribbon" gradientUnits="userSpaceOnUse" x1="480" x2="1620">
+      <stop stop-color="#ed1228" stop-opacity="0"/>
+      <stop offset=".33" stop-color="#ee142b" stop-opacity=".4"/>
+      <stop offset=".57" stop-color="#ff263b" stop-opacity=".96"/>
+      <stop offset=".69" stop-color="#ff8789"/>
+      <stop offset=".8" stop-color="#ff1529"/>
+      <stop offset=".96" stop-color="#ff4037"/>
+      <stop offset="1" stop-color="#ff9883"/>
+    </linearGradient>
+    <linearGradient id="inside" x1="0" x2="1">
+      <stop stop-color="#ffa49e" stop-opacity="0"/>
+      <stop offset=".63" stop-color="#ffb7b6"/>
+      <stop offset="1" stop-color="#ff412d"/>
+    </linearGradient>
+    <radialGradient id="wash">
+      <stop stop-color="#ff142e" stop-opacity=".35"/>
+      <stop offset="1" stop-color="#ec001c" stop-opacity="0"/>
+    </radialGradient>
+    <path id="bend" d="M390 313C808 318 751 188 1150 186S1420 176 1660 55"/>
+  </defs>
+  <ellipse cx="1490" cy="141" rx="338" ry="77" fill="url(#wash)" transform="rotate(-19 1490 141)"/>
+  <g id="reflections" stroke="url(#ribbon)">
+    <use href="#bend" stroke-width="36" opacity=".04"/>
+    <use href="#bend" stroke-width="17" opacity=".08"/>
+    <use href="#bend" stroke-width="7" opacity=".2"/>
+    <use href="#bend" stroke-width="2"/>
+  </g>
+  <g id="trailing-lines" stroke="url(#ribbon)">
+    <path d="M360 308C750 308 780 191 1130 187S1400 171 1640 39" opacity=".72"/>
+    <path d="M360 292C744 292 758 187 1130 184S1364 140 1650 14" opacity=".32"/>
+    <path d="M468 326C860 303 795 193 1174 190S1450 200 1650 115" opacity=".5"/>
+    <path d="M480 268C790 270 851 188 1160 181S1404 115 1600 9" opacity=".2" stroke-dasharray="9 8 1 6"/>
+  </g>
+  <path id="right-flank" fill="url(#ribbon)" d="M1134 189C1400 189 1440 188 1620 95V101C1446 189 1395 190 1134 189Z"/>
+  <path id="hot-edge" fill="url(#inside)" d="M1300 187C1475 178 1481 155 1620 96V98C1481 155 1475 178 1300 187Z"/>
+  <path id="left-flank" fill="url(#ribbon)" d="M380 320C782 341 790 189 1150 188C811 190 786 340 460 336Z"/>
+</svg>

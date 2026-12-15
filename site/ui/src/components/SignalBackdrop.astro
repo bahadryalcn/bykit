@@ -1,0 +1,95 @@
+<div class="signal-backdrop" aria-hidden="true">
+  <img class="night" src="/assets/bykit-night.webp" width="1493" height="640" alt="" />
+  <img class="road" src="/assets/bykit-road.svg" width="1600" height="320" alt="" />
+  <img class="trails" src="/assets/bykit-trails.svg" width="1600" height="320" alt="" />
+  <img class="scanner" src="/assets/bykit-scanner.svg" width="1600" height="320" alt="" />
+</div>
+
+<style>
+  .signal-backdrop {
+    position: absolute;
+    z-index: -1;
+    pointer-events: none;
+    overflow: clip;
+    inset-block: 0;
+    left: 50%;
+    transform: translateX(-50%);
+    width: 100vw;
+    mask-image: linear-gradient(transparent, black 8%, black 87%, transparent);
+  }
+  .signal-backdrop img {
+    position: absolute;
+    right: 0;
+    width: 100%;
+    max-inline-size: none;
+    height: 100%;
+    transform-origin: 73.4% 57%;
+  }
+  .signal-backdrop :is(.road, .trails) {
+    height: 74%;
+    bottom: 0;
+    mask-image: linear-gradient(90deg, transparent 29%, #0002 49%, black 73%);
+  }
+  .night {
+    object-fit: cover;
+    object-position: 84% 41%;
+    opacity: .9;
+    mask-image: linear-gradient(90deg, transparent 20%, #0003 50%, black 76%);
+  }
+  .road { opacity: .09; }
+  .trails { opacity: .08; }
+  .scanner { opacity: .85; }
+  /* Keep light off the dataset details and the narrow stacked layout. */
+  :global(.bench-intro) .signal-backdrop { opacity: .48; }
+  :global(.bench-intro) .night { opacity: .55; }
+  :global(.bench-intro) .signal-backdrop :is(.road, .trails) {
+    mask-image: linear-gradient(90deg, transparent 36%, black 59%, #0004 71%, #0004 88%, black);
+  }
+  @media (max-width: 56rem) {
+    .signal-backdrop img { width: 56rem; right: -7rem; }
+    .signal-backdrop .night {
+      width: 100%;
+      height: 74%;
+      right: 0;
+      bottom: 0;
+      object-position: right center;
+    }
+    .signal-backdrop { opacity: .73; }
+    .scanner { opacity: .65; }
+  }
+  @media (max-width: 38rem) {
+    .signal-backdrop img { width: 42rem; right: -6rem; }
+    .signal-backdrop { mask-image: linear-gradient(90deg, transparent, #0004 55%, black); }
+    .scanner { top: -9%; }
+    .signal-backdrop .night { height: 58%; }
+  }
+  @media (prefers-reduced-motion: no-preference) {
+    .signal-backdrop img {
+      transition: transform 780ms var(--ease-out), opacity 540ms ease;
+    }
+    :global(main:has(.quick-cases input[value="Search"]:checked)) .scanner {
+      transform: translateX(-12%);
+    }
+    :global(main:has(.quick-cases input[value="Search"]:checked)) .night {
+      transform: scale(1.1);
+    }
+    :global(main:has(.quick-cases :is(input[value="Git"], input[value="Data"]):checked)) .night {
+      opacity: .08;
+    }
+    :global(main:has(.quick-cases input[value="Git"]:checked)) .road {
+      transform: scale(1.24);
+      opacity: 1;
+    }
+    :global(main:has(.quick-cases input[value="Git"]:checked)) .scanner {
+      transform: translateX(6%);
+      opacity: .36;
+    }
+    :global(main:has(.quick-cases input[value="Data"]:checked)) .trails {
+      transform: scale(1.14, 1.52);
+      opacity: .94;
+    }
+    :global(main:has(.quick-cases input[value="Data"]:checked)) .scanner {
+      transform: translateX(-5%);
+    }
+  }
+</style>

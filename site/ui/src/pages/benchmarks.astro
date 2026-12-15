@@ -2,6 +2,7 @@
 import Layout from "../Layout.astro";
 import ComparisonLinks from "../components/ComparisonLinks.astro";
 import QuickCompare from "../components/QuickCompare.astro";
+import SignalBackdrop from "../components/SignalBackdrop.astro";
 import BenchmarkSummary from "../BenchmarkSummary.astro";
 import FeatureBenchmarks from "../components/FeatureBenchmarks.astro";
 import SessionResults from "../components/SessionResults.astro";
@@ -46,6 +47,7 @@ import { version } from "../commands.mjs";
     </script>
   </Fragment>
       <section class="bench-intro content-width" aria-labelledby="bench-title">
+        <SignalBackdrop />
         <div>
           <h1 id="bench-title">Compare tools by task</h1>
           <p>Bykit <!--bench:version-->0.4.28<!--/bench--> used <!--bench:matched.median-->15.9%<!--/bench--> fewer tokens at the median across <!--bench:matched.count-->220<!--/bench--> verified pairs.<span class="bench-more"> Explore <a href="#logs" data-example="logs">log summaries</a> separately or check <a href="#mcp">MCP timings</a>.</span></p>

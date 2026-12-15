@@ -2,6 +2,7 @@
 import Layout from "../Layout.astro";
 import ComparisonLinks from "../components/ComparisonLinks.astro";
 import QuickCompare from "../components/QuickCompare.astro";
+import SignalBackdrop from "../components/SignalBackdrop.astro";
 import { version } from "../commands.mjs";
 import { Button, Card, Kpi, KpiTitle } from "panelui-web";
 ---
@@ -105,6 +106,7 @@ import { Button, Card, Kpi, KpiTitle } from "panelui-web";
     </script>
   </Fragment>
       <section class="opening content-width" aria-labelledby="hero-title">
+        <SignalBackdrop />
         <div>
           <div class="kitt-hud">
             <span class="kitt-voicebox" aria-hidden="true"><i></i><i></i><i></i></span>

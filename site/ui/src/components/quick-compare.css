@@ -1,3 +1,7 @@
+.opening, .bench-page .bench-intro {
+  position: relative;
+  isolation: isolate;
+}
 .opening {
   display: flex;
   align-items: center;

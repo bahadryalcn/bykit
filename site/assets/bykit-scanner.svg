@@ -1,0 +1,47 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1600 320" preserveAspectRatio="none" fill="none">
+  <title>Bykit · Scanner</title>
+  <defs>
+    <radialGradient id="halo">
+      <stop stop-color="#ff2137" stop-opacity=".9"/>
+      <stop offset=".23" stop-color="#ff112a" stop-opacity=".44"/>
+      <stop offset=".6" stop-color="#d40721" stop-opacity=".12"/>
+      <stop offset="1" stop-color="#b40015" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="beam">
+      <stop stop-color="#fb1429" stop-opacity="0"/>
+      <stop offset=".3" stop-color="#ff1429" stop-opacity=".4"/>
+      <stop offset=".54" stop-color="#ff2136"/>
+      <stop offset=".62" stop-color="#fffbec"/>
+      <stop offset=".72" stop-color="#ff2333"/>
+      <stop offset="1" stop-color="#fe3026" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="glass" x2="0" y2="1">
+      <stop stop-color="#fd0f23"/>
+      <stop offset=".34" stop-color="#ff675b"/>
+      <stop offset=".47" stop-color="#fff1d5"/>
+      <stop offset=".61" stop-color="#ff534c"/>
+      <stop offset="1" stop-color="#ed0015"/>
+    </linearGradient>
+    <path id="cell" d="M0 0h21l-3 10H-3Z"/>
+  </defs>
+  <g id="optics">
+    <ellipse cx="1274" cy="63" rx="370" ry="63" fill="url(#halo)" opacity=".65"/>
+    <ellipse cx="1274" cy="63" rx="168" ry="23" fill="url(#halo)"/>
+    <rect x="746" y="62" width="854" height="1.5" fill="url(#beam)"/>
+    <path d="M932 52h160l10-10h326l8 8h154M886 75h202l11 10h295l11-10h188" stroke="url(#beam)" opacity=".33"/>
+    <path d="M1112 36h304m-324 56h302" stroke="url(#beam)" stroke-width="4" stroke-dasharray="1 7" opacity=".45"/>
+  </g>
+  <g id="lamps" transform="translate(1136 58)" fill="url(#glass)">
+    <use href="#cell" opacity=".1"/>
+    <use href="#cell" x="26" opacity=".17"/>
+    <use href="#cell" x="52" opacity=".28"/>
+    <use href="#cell" x="78" opacity=".48"/>
+    <use href="#cell" x="104" opacity=".8"/>
+    <use href="#cell" x="130"/>
+    <use href="#cell" x="156" opacity=".87"/>
+    <use href="#cell" x="182" opacity=".53"/>
+    <use href="#cell" x="208" opacity=".3"/>
+    <use href="#cell" x="234" opacity=".18"/>
+    <use href="#cell" x="260" opacity=".1"/>
+  </g>
+</svg>

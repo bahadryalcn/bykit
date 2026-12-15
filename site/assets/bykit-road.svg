@@ -1,0 +1,37 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1600 320" preserveAspectRatio="none" fill="none">
+  <title>Bykit · Night road</title>
+  <defs>
+    <radialGradient id="horizon">
+      <stop stop-color="#fa2a33" stop-opacity=".4"/>
+      <stop offset=".35" stop-color="#c10b20" stop-opacity=".2"/>
+      <stop offset="1" stop-color="#700408" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="depth" x2="0" y2="1">
+      <stop stop-color="#ff414e" stop-opacity="0"/>
+      <stop offset=".13" stop-color="#ff3648" stop-opacity=".46"/>
+      <stop offset=".7" stop-color="#d73147" stop-opacity=".32"/>
+      <stop offset="1" stop-color="#ba1e32" stop-opacity=".08"/>
+    </linearGradient>
+    <linearGradient id="cross" x1="0" x2="1">
+      <stop offset=".24" stop-color="#f52f41" stop-opacity="0"/>
+      <stop offset=".66" stop-color="#ed223d" stop-opacity=".55"/>
+      <stop offset="1" stop-color="#ff3a4b" stop-opacity=".22"/>
+    </linearGradient>
+    <linearGradient id="rail" x2="0" y2="1">
+      <stop stop-color="#ff1737" stop-opacity="0"/>
+      <stop offset=".55" stop-color="#ff4256" stop-opacity=".8"/>
+      <stop offset="1" stop-color="#a6071f" stop-opacity=".25"/>
+    </linearGradient>
+  </defs>
+  <ellipse cx="1190" cy="186" rx="690" ry="118" fill="url(#horizon)"/>
+  <g id="road-bed">
+    <path fill="#060308" fill-opacity=".75" d="M1174 181 687 320h910l-423-139Z"/>
+    <path stroke="url(#depth)" d="M1174 181 0 292m1174-111L64 320m1110-139L276 320m898-139L452 320m722-139L586 320m588-139L686 320m488-139L814 320m360-139L942 320m232-139L1060 320m114-139L1174 320m0-139L1288 320m-114-139L1403 320m-229-139L1503 320m-329-139L1597 320m-423-139L1600 289m-426-108L1600 268m-426-87L1600 249m-426-68L1600 231m-426-50L1600 216"/>
+    <path stroke="url(#cross)" stroke-width=".85" d="M0 187h1600M0 190h1600M0 194h1600M0 200h1600M0 208h1600M0 220h1600M0 237h1600M0 261h1600M0 295h1600"/>
+  </g>
+  <g id="lane-markers" fill="url(#rail)">
+    <path d="M1174 181 664 320h11l499-139Zm0 0 433 139h12l-445-139Z"/>
+    <path d="m1141 201-9 6h3l8-6Zm-20 13-20 13h4l18-13Zm-40 26-37 24h7l34-24Zm-68 44-55 36h11l51-36Z"/>
+    <path d="m1207 201 9 6h-3l-8-6Zm20 13 20 13h-4l-18-13Zm40 26 37 24h-7l-34-24Zm68 44 55 36h-11l-51-36Z"/>
+  </g>
+</svg>
