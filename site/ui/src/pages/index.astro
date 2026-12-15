@@ -3,6 +3,7 @@ import Layout from "../Layout.astro";
 import ComparisonLinks from "../components/ComparisonLinks.astro";
 import QuickCompare from "../components/QuickCompare.astro";
 import SignalBackdrop from "../components/SignalBackdrop.astro";
+import OutputFlow from "../components/OutputFlow.astro";
 import { version } from "../commands.mjs";
 import { Button, Card, Kpi, KpiTitle } from "panelui-web";
 ---
@@ -121,6 +122,12 @@ import { Button, Card, Kpi, KpiTitle } from "panelui-web";
       <QuickCompare />
       <ComparisonLinks />
 
+      <div class="journey" aria-hidden="true">
+        <div class="journey-stage">
+          <canvas class="highway"></canvas>
+          <OutputFlow />
+        </div>
+      </div>
       <section class="hero content-width" id="examples" aria-labelledby="examples-title">
         <div class="hero-intro">
           <h2 id="examples-title">Show your agent<br><span>what failed.</span></h2>

@@ -1,0 +1,128 @@
+.journey .highway { display: none; }
+
+/* The static layout is the resting state. No wheel or touch interception. */
+@media (prefers-reduced-motion: no-preference) {
+  .journey.is-driving {
+    --stage: clamp(17rem, 68svh, 46rem);
+    --pin: max(4rem, 50svh - var(--stage) / 2 + 2rem);
+    position: relative;
+    block-size: calc(var(--stage) + clamp(32rem, 90svh, 70rem));
+  }
+  .is-driving .journey-stage {
+    display: grid;
+    place-items: center;
+    position: sticky;
+    inset-block-start: var(--pin);
+    block-size: var(--stage);
+    overflow: clip;
+    isolation: isolate;
+    pointer-events: none;
+  }
+  .is-driving .journey-stage .highway {
+    display: block;
+    position: absolute;
+    inset: 0;
+    inline-size: 100%;
+    block-size: 100%;
+    mask-image: linear-gradient(transparent, black 16% 80%, transparent);
+  }
+  .journey.is-driving .output-flow {
+    position: relative;
+    margin-block-start: 0;
+    opacity: var(--flow, 0);
+    scale: var(--flow-scale, 1);
+  }
+  .journey.is-driving .output-flow .pulse {
+    animation: none;
+    opacity: 1;
+    transform: translateX(var(--pulse-x, -34%));
+  }
+  .journey.is-driving .output-flow img { animation: none; }
+  @supports (animation-timeline: view()) and (animation-range: cover 0% cover 25%) {
+    .header-wrap::after {
+      content: "";
+      position: absolute;
+      inset-inline: 0;
+      inset-block-end: -1px;
+      block-size: 2px;
+      background: linear-gradient(90deg, var(--kitt-red) 0%, var(--kitt-red-bright) 94%, white);
+      box-shadow: 0 0 .65rem var(--kitt-red-glow);
+      pointer-events: none;
+      animation: reading-line linear both;
+      animation-timeline: scroll(root);
+    }
+
+    /* Use separate transform properties so task changes still control transform. */
+    .signal-backdrop .night { animation: pass-bend linear both; }
+    .signal-backdrop .scanner { animation: scan-road linear both; }
+    .signal-backdrop .road { animation: approach-grid linear both; }
+    .signal-backdrop .trails { animation: pass-lights linear both; }
+    .signal-backdrop :is(.night, .scanner, .road, .trails) {
+      animation-timeline: scroll(root);
+      animation-range: 0px 30rem;
+    }
+    .bench-intro .signal-backdrop img { animation-range-end: 16rem; }
+
+    /* Keep the numbers and links in place while the paired bars enter together. */
+    .quick tbody tr { view-timeline-name: --pair; }
+    .quick .scale svg {
+      transform-origin: 0 50%;
+      animation: compare-bars linear both;
+      animation-timeline: --pair;
+      animation-range: cover 0% cover 16%;
+    }
+
+    .hero-intro, .section-heading > h2, .bench-heading h2,
+    .docs main section > h2, .home [data-reveal], .home .terminal {
+      animation: rise-into-view linear both;
+      animation-timeline: view();
+      animation-range: cover 0% cover 21%;
+    }
+    .home .terminal {
+      animation-name: open-terminal;
+      animation-range-end: cover 32%;
+      transform-origin: 50% 0;
+    }
+    .home .workflow:nth-child(3n + 2) { animation-range-end: cover 25%; }
+    .home .workflow:nth-child(3n) { animation-range-end: cover 29%; }
+    .home :is(.hero-intro, .terminal, [data-reveal]):focus-within { animation: none; }
+  }
+  @supports not ((animation-timeline: view()) and (animation-range: cover 0% cover 25%)) {
+    .home .entered:not(.output-flow, :focus-within) {
+      animation: rise-into-view 280ms var(--ease-out);
+    }
+  }
+}
+
+@keyframes reading-line {
+  from { transform: translateX(-100%); }
+  to { transform: translateX(0); }
+}
+@keyframes pass-bend {
+  from { scale: 1; translate: 0 0; }
+  to { scale: 1.48; translate: -6% 14%; }
+}
+@keyframes scan-road {
+  from { translate: 0 0; }
+  to { translate: -46% 45%; }
+}
+@keyframes approach-grid {
+  from { scale: 1; }
+  to { scale: 1.75; }
+}
+@keyframes pass-lights {
+  from { translate: 0 0; }
+  to { translate: -23% 15%; }
+}
+@keyframes compare-bars {
+  from { transform: scaleX(.24); opacity: .35; }
+  to { transform: scaleX(1); opacity: 1; }
+}
+@keyframes rise-into-view {
+  from { transform: translateY(2rem); opacity: .36; }
+  to { transform: translateY(0); opacity: 1; }
+}
+@keyframes open-terminal {
+  from { transform: perspective(65rem) translateY(2rem) rotateX(-13deg) scale(.94); opacity: .54; }
+  to { transform: perspective(65rem) translateY(0) rotateX(0deg) scale(1); opacity: 1; }
+}

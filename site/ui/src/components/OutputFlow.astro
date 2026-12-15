@@ -1,0 +1,88 @@
+---
+// The log example below narrows a stream of test output to three failures.
+const lanes = Array.from({ length: 17 }, (_, i) => {
+  const y = (i - 8) * 9;
+  return `M0 ${80 + y} H180 C405 ${80 + y} 360 ${80 + y / 6} 550 ${80 + y / 6} H600`;
+});
+const results = [-1, 0, 1].map(i =>
+  `M600 ${80 + i * 9} H660 C840 ${80 + i * 9} 800 ${80 + i * 39} 1020 ${80 + i * 39} H1200`
+);
+---
+<div class="output-flow content-width" aria-hidden="true">
+  <svg viewBox="0 0 1200 160" preserveAspectRatio="none" fill="none">
+    <defs>
+      <g id="input-lanes">
+        {lanes.map(d => <path d={d} vector-effect="non-scaling-stroke" />)}
+      </g>
+      <g id="result-lanes">
+        {results.map(d => <path d={d} vector-effect="non-scaling-stroke" />)}
+      </g>
+      <mask id="flow-mask" maskUnits="userSpaceOnUse" x="0" y="0" width="1200" height="160">
+        <use href="#input-lanes" stroke="white" stroke-width="1.5" />
+        <use href="#result-lanes" stroke="white" stroke-width="2.5" />
+      </mask>
+      <linearGradient id="trace">
+        <stop stop-color="currentColor" stop-opacity="0"/>
+        <stop offset=".76" stop-color="currentColor"/>
+        <stop offset=".94" stop-color="white"/>
+        <stop offset="1" stop-color="currentColor" stop-opacity="0"/>
+      </linearGradient>
+    </defs>
+    <use href="#input-lanes" stroke="currentColor" opacity=".25"/>
+    <use href="#result-lanes" stroke="currentColor" stroke-width="1.5" opacity=".65"/>
+    <g mask="url(#flow-mask)">
+      <rect class="pulse" width="400" height="160" fill="url(#trace)" />
+    </g>
+  </svg>
+  <img src="/assets/bykit-icon.webp" width="56" height="56" alt="" />
+</div>
+
+<style>
+  .output-flow {
+    display: grid;
+    place-items: center;
+    margin-block-start: clamp(1rem, .5rem + 2vw, 2.5rem);
+    color: var(--kitt-red-bright);
+  }
+  svg, img { grid-area: 1 / 1; }
+  svg {
+    inline-size: 100%;
+    block-size: clamp(6rem, 4.5rem + 6vw, 10rem);
+    mask-image: linear-gradient(90deg, transparent, black 18% 82%, transparent);
+  }
+  img {
+    position: relative;
+    inline-size: clamp(2.75rem, 2rem + 2vw, 4rem);
+    block-size: auto;
+    border-radius: 24%;
+    background: var(--background);
+    box-shadow: 0 0 0 .4rem var(--background), 0 0 2.5rem var(--kitt-red-glow);
+  }
+  .pulse { opacity: 0; transform-box: view-box; }
+  @media (prefers-reduced-motion: no-preference) {
+    @supports (animation-timeline: view()) and (animation-range: cover 0% cover 90%) {
+      .output-flow { view-timeline-name: --log-flow; }
+      .pulse {
+        opacity: 1;
+        animation: trace-output linear both;
+      }
+      img { animation: collect-output linear both; }
+      .pulse, img {
+        animation-timeline: --log-flow;
+        animation-range: cover 6% cover 88%;
+      }
+    }
+    @supports not ((animation-timeline: view()) and (animation-range: cover 0% cover 25%)) {
+      .entered .pulse { opacity: 1; animation: trace-output 950ms linear both; }
+      .entered img { animation: collect-output 950ms linear both; }
+    }
+  }
+  @keyframes trace-output {
+    from { transform: translateX(-34%); }
+    to { transform: translateX(101%); }
+  }
+  @keyframes collect-output {
+    0%, 35%, 63%, 100% { transform: scale(1); }
+    43% { transform: scale(1.18); }
+  }
+</style>

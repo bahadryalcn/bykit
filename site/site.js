@@ -1,9 +1,26 @@
+import "./highway.js";
+
 const mobileNav = document.querySelector("#mobile-nav");
 mobileNav?.addEventListener("click", event => {
   if (event.target.closest("a")) mobileNav.hidePopover?.();
 });
 
 const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+
+// Give browsers without scroll timelines a single entrance on first sight.
+if (!reducedMotion && "IntersectionObserver" in window &&
+    !CSS.supports("(animation-timeline: view()) and (animation-range: cover 0% cover 25%)")) {
+  const observer = new IntersectionObserver(entries => {
+    for (const { target, isIntersecting } of entries) {
+      if (!isIntersecting) continue;
+      observer.unobserve(target);
+      target.classList.add("entered");
+    }
+  });
+  for (const element of document.querySelectorAll(".output-flow, .hero-intro, .terminal, .section-heading > h2, [data-reveal]")) {
+    observer.observe(element);
+  }
+}
 /* ===== Terminal Tabs (accessible) ===== */
 const demo = document.querySelector("[data-demo]");
 if (demo) {

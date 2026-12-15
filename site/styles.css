@@ -3,6 +3,8 @@
 /* waive 38iii: two-tone hero headline is the deliberate Bycoda brand hierarchy */
 /* waive 47b: interactive terminal diff is the real measured product output, not decorative chrome */
 
+@import "./scroll.css";
+
 @font-face {
   font-family: "Mona Sans";
   src: url("assets/mona-sans.woff2") format("woff2");
