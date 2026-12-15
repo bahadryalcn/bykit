@@ -41,17 +41,14 @@ const results = [-1, 0, 1].map(i =>
   .output-flow {
     display: grid;
     place-items: center;
-    position: absolute;
-    top: calc(100% - var(--scene-height) / 2);
-    translate: 0 -50%;
-    opacity: var(--flow, 0);
-    scale: var(--flow-scale, 1);
+    padding-block: 1rem;
+    pointer-events: none;
     color: var(--kitt-red-bright);
   }
   svg, img { grid-area: 1 / 1; }
   svg {
     inline-size: 100%;
-    block-size: clamp(6rem, 4.5rem + 6vw, 10rem);
+    block-size: clamp(5rem, 10vw, 9rem);
     mask-image: linear-gradient(90deg, transparent, black 18% 82%, transparent);
   }
   img {
@@ -66,7 +63,10 @@ const results = [-1, 0, 1].map(i =>
     transform-box: view-box;
     transform: translateX(var(--pulse-x, -34%));
   }
-  @media (width <= 56rem) {
-    img { display: none; }
+  @media (prefers-reduced-motion: no-preference) {
+    :global(.is-driving) .output-flow {
+      opacity: var(--flow, 0);
+      scale: calc(.78 + .22 * var(--flow, 0));
+    }
   }
 </style>

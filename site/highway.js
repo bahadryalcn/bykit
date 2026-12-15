@@ -78,7 +78,7 @@ function renderer(ctx) {
     for (let i = 0; i < 90; i++) {
       const p = particles[i];
       const x = center + (p.x - .5) * width * 1.35;
-      const h = horizon * (.012 + (city ? .23 : .045) * p.y ** 3);
+      const h = horizon * (.012 + mix(.045, .23, city) * p.y ** 3);
       const w = 3 + p.light * horizon * .043;
       ctx.fillStyle = "#0b080d";
       ctx.fillRect(x, horizon - h, w, h + 1);
@@ -92,11 +92,14 @@ function renderer(ctx) {
     }
   }
 
-  function highway(width, height, distance, city) {
+  function highway(width, height, distance) {
+    // Anchor arches to the road so they approach from the horizon one by one.
+    const cityStart = 270;
+    const city = smooth(cityStart - 125, cityStart, distance);
     const horizon = height * .435;
     const focal = Math.min(width * .86, height * 1.04);
     const eye = 1.42;
-    const curve = city ? .00072 : .00235;
+    const curve = mix(.00235, .00072, city);
     const bend = Math.sin(distance / 38) * curve;
     // Perspective in metres. The camera follows the tangent to the bend.
     const point = z => {
@@ -161,6 +164,7 @@ function renderer(ctx) {
     // Far to near so every portal occludes the one behind it.
     const spacing = 9;
     for (let n = Math.floor((far + distance) / spacing); n * spacing - distance > .1; n--) {
+      const portal = n * spacing >= cityStart;
       const z = n * spacing - distance;
       const { x, y, k } = point(z);
       const dash = point(Math.max(near, z - 3.7));
@@ -181,7 +185,7 @@ function renderer(ctx) {
         light(red, edge, y - k * .84, k * 1.6, k * 1.35);
         line(edge, y - k * .7, edge, y - k, Math.max(1, k * .065), "#ffc3a9");
         light(red, edge, y, k * .46, k * .1);
-        if (!city && n % 3 === 0) {
+        if (!portal && n % 3 === 0) {
           const top = y - k * 5.5;
           line(edge, y, edge, top, Math.max(1, k * .09), "#100e15");
           line(edge, top, edge - sign * k * 1.2, top - .4 * k, k * .085, "#17121b");
@@ -189,7 +193,7 @@ function renderer(ctx) {
           line(edge - sign * k * .95, top - .32 * k, edge - sign * k * 1.4, top - .46 * k, k * .07, "#fff7e0");
         }
       }
-      if (city && z > near) {
+      if (portal && z > near) {
         const roof = y - 5.85 * k;
         ctx.beginPath();
         for (const side of [-1, 1]) {
@@ -211,11 +215,10 @@ function renderer(ctx) {
     ctx.globalAlpha = 1;
   }
 
-  function tunnel(width, height, t, opacity) {
+  function tunnel(width, height, y, t) {
     const radius = Math.hypot(width, height) * .54;
     const x = width / 2;
-    const y = height / 2;
-    ctx.globalAlpha = opacity;
+    ctx.globalAlpha = t;
     light(red, x, y, radius * .62, radius * .38);
     for (const p of particles) {
       const theta = p.x * Math.PI * 2 + t * .32;
@@ -224,25 +227,23 @@ function renderer(ctx) {
       const length = r * (.05 + p.light * .35);
       const vx = Math.cos(theta);
       const vy = Math.sin(theta);
-      ctx.globalAlpha = opacity * d * smooth(1, .84, d) * Math.abs(vy);
+      ctx.globalAlpha = t * d * smooth(1, .84, d) * Math.abs(vy);
       line(x + r * vx, y + r * vy, x + (r + length) * vx, y + (r + length) * vy,
         .55 + d, p.light > .86 ? "#ffceb5" : "#eb2936");
     }
     ctx.globalAlpha = 1;
   }
 
-  return (width, height, t) => {
+  return (width, height, distance, flow, logoY) => {
     ctx.fillStyle = "#060608";
     ctx.fillRect(0, 0, width, height);
-    const flow = smooth(.31, .445, t) * (1 - smooth(.56, .685, t));
-    if (flow < 1) highway(width, height, 8 + t * 254, t > .5);
+    if (flow < 1) highway(width, height, distance);
     if (flow > 0) {
       ctx.globalAlpha = flow;
       ctx.fillStyle = "#060608";
       ctx.fillRect(0, 0, width, height);
-      tunnel(width, height, (t - .31) / .375, flow);
+      tunnel(width, height, logoY, flow);
     }
-    return flow;
   };
 }
 
@@ -252,8 +253,8 @@ function drive(element) {
   if (!ctx) return;
   const draw = renderer(ctx);
   const stage = canvas.parentElement;
+  const logo = element.querySelector(".output-flow");
   let frame = 0;
-  let last = -1;
 
   function update() {
     frame = 0;
@@ -265,23 +266,22 @@ function drive(element) {
     const ratio = Math.min(devicePixelRatio, 2, Math.sqrt(1_500_000 / (width * height)));
     const w = Math.round(width * ratio);
     const h = Math.round(height * ratio);
-    // Follow the content, including expanded examples, without reserving scroll space.
-    const viewport = stage.clientHeight;
-    const progress = (viewport - box.top) / (viewport + box.height);
-    const visibility = smooth(0, viewport * .48, window.scrollY) *
-      smooth(0, viewport * .65, box.bottom);
+    // Opening an FAQ or the full results moves the finish, not the camera.
+    const root = document.documentElement;
+    const remaining = root.scrollHeight - root.clientHeight - window.scrollY;
+    const flow = smooth(logo.offsetHeight, 1, remaining);
+    const logoY = flow ? box.bottom - logo.offsetHeight / 2 - canvas.getBoundingClientRect().top : 0;
+    const visibility = smooth(0, stage.clientHeight * .48, window.scrollY);
+    logo.style.setProperty("--flow", flow);
+    logo.style.setProperty("--pulse-x", `${mix(-34, 52, flow)}%`);
     stage.style.setProperty("--visibility", visibility);
     if (!visibility) return;
     if (w !== canvas.width || h !== canvas.height) {
       canvas.width = w;
       canvas.height = h;
       ctx.setTransform(w / width, 0, 0, h / height, 0, 0);
-    } else if (progress === last) return;
-    last = progress;
-    const flow = draw(width, height, progress);
-    stage.style.setProperty("--flow", flow);
-    stage.style.setProperty("--flow-scale", .8 + .2 * flow);
-    stage.style.setProperty("--pulse-x", `${mix(-34, 101, (progress - .37) / .26)}%`);
+    }
+    draw(width, height, 8 + window.scrollY * .085, flow, logoY);
   }
 
   function requestFrame() {
@@ -310,7 +310,6 @@ function drive(element) {
       window.removeEventListener("resize", requestFrame);
       cancelAnimationFrame(frame);
       frame = 0;
-      last = -1;
       canvas.width = canvas.height = 0;
     }
   }

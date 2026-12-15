@@ -1,5 +1,6 @@
-/* Only the comparison, examples and setup determine the scroll distance. */
+/* The road follows the page content. The logo occupies the closing margin. */
 .journey-track { display: none; }
+.journey .evidence { padding-block-end: 0; }
 
 @media (prefers-reduced-motion: no-preference) {
   .header-wrap::before {
@@ -24,7 +25,7 @@
     inset: 0;
     z-index: -1;
     pointer-events: none;
-    mask-image: linear-gradient(transparent, black 12rem calc(100% - 14rem), transparent);
+    mask-image: linear-gradient(transparent, black 12rem);
   }
   .is-driving .journey-stage {
     --scene-height: 64%;
@@ -49,11 +50,12 @@
     inset: 0;
     background: linear-gradient(90deg, transparent, #060608ac 12% 38%, #06060855 48% 52%, #060608ac 62% 88%, transparent);
   }
-  .is-driving :is(.quick, .hero-intro, .section-heading, .install-commands, .workflow) {
+  .is-driving :is(.quick, .hero-intro, .section-heading, .install-commands, .workflow, .faq, .evidence) {
     --muted: oklch(79% 0 0);
     text-shadow: 0 1px 3px var(--background), 0 0 10px var(--background);
   }
   .is-driving .button { text-shadow: none; }
+  .is-driving .evidence .table-scroll { background: var(--surface); }
   @media (width <= 56rem) {
     .is-driving .journey-stage { --scene-height: 58%; }
     .is-driving .journey-stage::after { background: #060608a8; }
