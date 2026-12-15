@@ -669,6 +669,17 @@ pub(super) fn places(lines: &[&str], extension: &str) -> Vec<Place> {
         };
         while let Some(next) = scan.next_code(bytes, at) {
             let rest = &bytes[next..];
+            // Identifiers cannot affect bracket or quote state, except for
+            // Rust raw strings (including the r in br#"..."#).
+            let plain = |b: u8| is_word(b) && !(scan.rust && b == b'r');
+            if plain(rest[0]) {
+                let len = 1 + rest[1..].iter().take_while(|&&b| plain(b)).count();
+                if scan.script {
+                    scan.code.extend_from_slice(&rest[..len]);
+                }
+                at = next + len;
+                continue;
+            }
             let value = match rest[0] {
                 b'/' if scan.script => value_next(&scan.code),
                 b'<' if jsx && may_open_tag(rest) => value_next(&scan.code),
@@ -703,7 +714,13 @@ pub(super) fn places(lines: &[&str], extension: &str) -> Vec<Place> {
             };
             at = next + length;
         }
-        scan.space();
+        // Only JS/TS needs preceding code here, to disambiguate / and <.
+        // A semicolon starts a fresh expression, just like an empty prefix.
+        if !scan.script || scan.code.trim_ascii_end().ends_with(b";") {
+            scan.code.clear();
+        } else {
+            scan.space();
+        }
     }
     if !fits || scan.place() != Place::Code {
         found.truncate(certain);
@@ -717,8 +734,11 @@ pub(super) fn places(lines: &[&str], extension: &str) -> Vec<Place> {
 /// not certain.
 pub(super) fn after_attributes(text: &str, extension: &str) -> usize {
     let mark = if extension == "rs" { "#[" } else { "@" };
+    if !text.starts_with(mark) {
+        return 0;
+    }
     let mut scan = Scan::new(extension);
-    if !(scan.rust || scan.script) || !text.starts_with(mark) {
+    if !(scan.rust || scan.script) {
         return 0;
     }
     let mut at = 0;

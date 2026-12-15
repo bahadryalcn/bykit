@@ -1,13 +1,19 @@
+mod fast;
+
 use crate::{
     failed,
-    files::{clip, commit, display, in_parallel, Document},
+    files::{clip, commit_replacements, display, in_parallel, Document, Replacement},
     input, names,
     paging::Body,
     Result,
 };
+use fast::{
+    char_len, display_path_string, push_display_path, push_formatted_line, push_usize,
+    PreparedSearch, WorkerState,
+};
 use globset::{Glob, GlobBuilder, GlobMatcher, GlobSet, GlobSetBuilder};
 use grep_regex::{ErrorKind, RegexMatcherBuilder};
-use grep_searcher::{BinaryDetection, Searcher, SearcherBuilder, Sink, SinkContext, SinkMatch};
+use grep_searcher::{Searcher, Sink, SinkContext, SinkMatch};
 use ignore::{types::TypesBuilder, WalkBuilder, WalkState};
 use regex::RegexBuilder;
 use std::{
@@ -186,9 +192,9 @@ impl<T> Drop for WalkResults<'_, T> {
 /// Prepared roots and path filters shared by two-pass walks and single-pass scans.
 struct WalkPlan {
     roots: Vec<(PathBuf, bool)>,
-    filters: GlobSet,
-    excluded: GlobSet,
-    includes: GlobSet,
+    filters: Option<GlobSet>,
+    excluded: Option<GlobSet>,
+    includes: Option<GlobSet>,
     globbed: bool,
     selected: Option<ignore::types::Types>,
     existing_paths: Vec<PathBuf>,
@@ -203,7 +209,7 @@ impl WalkPlan {
         let [(root, true)] = self.roots.as_slice() else {
             return limit;
         };
-        if !cfg!(target_os = "linux") && !(cfg!(windows) && scan_contents) {
+        if !cfg!(target_os = "linux") && !cfg!(windows) {
             return limit;
         }
         let Ok(index) = root.join(".git/index").symlink_metadata() else {
@@ -212,14 +218,15 @@ impl WalkPlan {
         if !index.is_file() {
             return limit;
         }
-        // For short Linux walks worker startup and the walker's idle sleeps can
-        // cost more than the scan. On Windows, 16 workers kept a 4,000-file
-        // search close to 24 in wall time with lower CPU and peak memory.
-        // Preserve the higher concurrency for very large indexes.
+        // For short walks worker startup and the walker's idle sleeps can cost more
+        // than the scan. On Windows, small repos need only a few workers and medium
+        // repos cap at 12 (matching rg) to avoid thread/memory overhead; very large
+        // indexes keep higher concurrency.
         match index.len() {
             1_024..=32_768 if cfg!(target_os = "linux") => 1,
-            2_097_152.. if cfg!(windows) => 24,
-            262_144.. if cfg!(windows) => 16,
+            1_024..=32_768 if cfg!(windows) => 4,
+            2_097_152.. if cfg!(windows) && scan_contents => 16,
+            262_144.. if cfg!(windows) && scan_contents => 12,
             _ => limit,
         }
     }
@@ -229,18 +236,26 @@ impl WalkPlan {
         // finds a name that is stored decomposed.
         let glob =
             |pattern: &str| Glob::new(&names::composed(pattern)).map_err(|e| input(e.to_string()));
-        let mut filters = GlobSetBuilder::new();
-        let mut excluded = GlobSetBuilder::new();
+        let mut filters_builder = None;
+        let mut excluded_builder = None;
         for pattern in globs {
             if let Some(pattern) = pattern.strip_prefix('!') {
-                excluded.add(glob(pattern)?);
+                excluded_builder
+                    .get_or_insert_with(GlobSetBuilder::new)
+                    .add(glob(pattern)?);
             } else {
-                filters.add(glob(pattern)?);
+                filters_builder
+                    .get_or_insert_with(GlobSetBuilder::new)
+                    .add(glob(pattern)?);
             }
         }
-        let filters = filters.build().map_err(|e| input(e.to_string()))?;
-        let excluded = excluded.build().map_err(|e| input(e.to_string()))?;
-        let mut includes = GlobSetBuilder::new();
+        let filters = filters_builder
+            .map(|b| b.build().map_err(|e| input(e.to_string())))
+            .transpose()?;
+        let excluded = excluded_builder
+            .map(|b| b.build().map_err(|e| input(e.to_string())))
+            .transpose()?;
+        let mut includes_builder = None;
         let mut roots = Vec::new();
         let mut existing_paths = Vec::new();
         for path in paths {
@@ -248,16 +263,20 @@ impl WalkPlan {
                 roots.push((path.clone(), metadata.is_dir()));
                 existing_paths.push(path.clone());
             } else if !is_missing(path) {
-                includes.add(glob(&path.to_string_lossy().replace('\\', "/"))?);
+                includes_builder
+                    .get_or_insert_with(GlobSetBuilder::new)
+                    .add(glob(&path.to_string_lossy().replace('\\', "/"))?);
             } else {
                 let place = crate::files::looked_in(path);
                 let name = display(path);
                 return Err(input(format!("{name}: path does not exist{place}")));
             }
         }
-        let includes = includes.build().map_err(|e| input(e.to_string()))?;
-        let globbed = !(filters.is_empty() && excluded.is_empty() && includes.is_empty());
-        if roots.is_empty() || !includes.is_empty() {
+        let includes = includes_builder
+            .map(|b| b.build().map_err(|e| input(e.to_string())))
+            .transpose()?;
+        let globbed = filters.is_some() || excluded.is_some() || includes.is_some();
+        if roots.is_empty() || includes.is_some() {
             roots.push((PathBuf::from("."), true));
         }
         // Building default file types parses hundreds of globs; skip it when no `--type` was asked.
@@ -301,27 +320,29 @@ impl WalkPlan {
             return true;
         }
         let name = names::composed_path(relative);
-        if !self.excluded.is_empty()
-            && (self.excluded.is_match(&name)
+        if let Some(excluded) = &self.excluded {
+            if excluded.is_match(&name)
                 || name
                     .file_name()
-                    .is_some_and(|n| self.excluded.is_match(Path::new(n))))
-        {
-            return false;
+                    .is_some_and(|n| excluded.is_match(Path::new(n)))
+            {
+                return false;
+            }
         }
-        if !self.filters.is_empty()
-            && !self.filters.is_match(&name)
-            && !name
-                .file_name()
-                .is_some_and(|n| self.filters.is_match(Path::new(n)))
-        {
-            return false;
+        if let Some(filters) = &self.filters {
+            if !filters.is_match(&name)
+                && !name
+                    .file_name()
+                    .is_some_and(|n| filters.is_match(Path::new(n)))
+            {
+                return false;
+            }
         }
-        if !self.includes.is_empty()
-            && !self.includes.is_match(&name)
-            && !self.existing_paths.iter().any(|p| path.starts_with(p))
-        {
-            return false;
+        if let Some(includes) = &self.includes {
+            if !includes.is_match(&name) && !self.existing_paths.iter().any(|p| path.starts_with(p))
+            {
+                return false;
+            }
         }
         true
     }
@@ -364,11 +385,25 @@ fn collect_walk<T: Send, F: FnMut(&Path) -> Result<Option<T>> + Send>(
     limit: usize,
     worker: impl Fn() -> F,
 ) -> Result<Vec<T>> {
+    collect_walk_with_len(plan, skipped, below, limit, || {
+        let mut process = worker();
+        move |path: &Path, _size_hint: Option<u64>| process(path)
+    })
+}
+
+fn collect_walk_with_len<T: Send, F: FnMut(&Path, Option<u64>) -> Result<Option<T>> + Send>(
+    plan: &WalkPlan,
+    skipped: Option<&Mutex<Skipped>>,
+    below: Option<&Mutex<Skipped>>,
+    limit: usize,
+    worker: impl Fn() -> F,
+) -> Result<Vec<T>> {
     let found = Mutex::new(Vec::new());
     let error = Mutex::new(None);
     let threads = std::thread::available_parallelism()
         .map_or(4, |n| n.get())
-        .min(limit);
+        .min(limit)
+        .max(1);
     let visit = |entry: std::result::Result<ignore::DirEntry, ignore::Error>, process: &mut F| {
         let entry = match entry {
             Ok(entry) => entry,
@@ -384,18 +419,26 @@ fn collect_walk<T: Send, F: FnMut(&Path) -> Result<Option<T>> + Send>(
         let path = entry.path();
         let relative = path.strip_prefix(".").unwrap_or(path);
         if plan.accepts(path, relative) {
-            process(relative)
+            #[cfg(windows)]
+            let size_hint = entry.metadata().ok().map(|m| m.len());
+            #[cfg(not(windows))]
+            let size_hint = None;
+            process(relative, size_hint)
         } else {
             Ok(None)
         }
     };
     for (root, directory) in &plan.roots {
-        if !directory || limit == 1 {
+        if !directory || threads == 1 {
             let mut process = worker();
+            let mut local = Vec::new();
             for entry in plan.builder(root).build() {
                 if let Some(item) = visit(entry, &mut process)? {
-                    found.lock().unwrap().push(item);
+                    local.push(item);
                 }
+            }
+            if !local.is_empty() {
+                found.lock().unwrap().append(&mut local);
             }
             continue;
         }
@@ -428,24 +471,22 @@ fn collect_walk<T: Send, F: FnMut(&Path) -> Result<Option<T>> + Send>(
     Ok(found.into_inner().unwrap())
 }
 
-struct Hit<T> {
-    path: T,
+struct Hit {
+    path: PathBuf,
     matches: usize,
-    lines: Vec<String>,
-}
-
-/// A matching file or a directory of them, for the index of a long result.
-enum Node {
-    File(usize),
-    Dir(Dir),
+    /// Packed shown lines (each terminated with `\n`); empty for `--files` / `--count`.
+    shown: String,
 }
 
 #[derive(Default)]
 struct Dir {
     matches: usize,
     files: usize,
-    /// By name, so the index lists them in path order.
-    children: BTreeMap<String, Node>,
+    direct_matches: usize,
+    direct_files: usize,
+    dirs: BTreeMap<String, Dir>,
+    /// Only line results can expand a directory into individual files.
+    names: BTreeMap<String, usize>,
 }
 
 /// One line of the index: a file, a directory, or the files directly in a directory
@@ -457,27 +498,30 @@ enum Entry<'a> {
 }
 
 /// The tree of matching files, from `(path, matches)` pairs.
-fn tree(hits: &[(String, usize)]) -> Dir {
+fn tree(hits: &[(String, usize)], lines: bool) -> Dir {
+    tree_from(
+        hits.iter().map(|(path, matches)| (path.as_str(), *matches)),
+        lines,
+    )
+}
+
+fn tree_from<'a>(hits: impl IntoIterator<Item = (&'a str, usize)>, lines: bool) -> Dir {
     let mut root = Dir::default();
     for (path, matches) in hits {
         let mut dir = &mut root;
-        let mut parts = path.split('/').peekable();
-        while let Some(part) = parts.next() {
+        let mut path = path;
+        while let Some((part, rest)) = path.split_once('/') {
             dir.matches += matches;
             dir.files += 1;
-            if parts.peek().is_none() {
-                dir.children.insert(part.to_owned(), Node::File(*matches));
-                break;
-            }
-            let child = dir
-                .children
-                .entry(part.to_owned())
-                .or_insert_with(|| Node::Dir(Dir::default()));
-            let Node::Dir(child) = child else {
-                // A file and a directory of the same name cannot both exist.
-                break;
-            };
-            dir = child;
+            dir = dir.dirs.entry(part.to_owned()).or_default();
+            path = rest;
+        }
+        dir.matches += matches;
+        dir.files += 1;
+        dir.direct_matches += matches;
+        dir.direct_files += 1;
+        if lines {
+            dir.names.insert(path.to_owned(), matches);
         }
     }
     root
@@ -502,15 +546,14 @@ impl<'a> Entry<'a> {
 
     /// Matches (or files) and files directly in `dir`.
     fn here(dir: &Dir, files: bool) -> (usize, usize) {
-        let (matches, count) = dir
-            .children
-            .values()
-            .filter_map(|node| match node {
-                Node::File(matches) => Some((*matches, 1)),
-                Node::Dir(_) => None,
-            })
-            .fold((0, 0), |(m, c), (matches, one)| (m + matches, c + one));
-        (if files { count } else { matches }, count)
+        (
+            if files {
+                dir.direct_files
+            } else {
+                dir.direct_matches
+            },
+            dir.direct_files,
+        )
     }
 
     fn line(&self, files: bool) -> String {
@@ -529,11 +572,7 @@ impl<'a> Entry<'a> {
         };
         // Left closed, a directory says how far its matches spread.
         if let Entry::Dir(_, dir) = self {
-            let dirs = dir
-                .children
-                .values()
-                .filter(|n| matches!(n, Node::Dir(_)))
-                .count();
+            let dirs = dir.dirs.len();
             if dirs > 1 {
                 line.push_str(&format!(", {dirs} subdirectories"));
             }
@@ -543,28 +582,33 @@ impl<'a> Entry<'a> {
 
     /// The entries that replace this one, or `None` when it cannot be opened further. Files
     /// are entries of their own only when the result lists matches (not `--files`/`--count`).
-    fn open(&self, lines: bool) -> Option<Vec<Entry<'a>>> {
+    fn open(&self, lines: bool, room: usize) -> Option<Vec<Entry<'a>>> {
         let (path, dir, only_files) = match self {
             Entry::File(..) => return None,
             Entry::Dir(path, dir) => (path, *dir, false),
             Entry::Here(path, dir) => (path, *dir, true),
         };
-        let has_dirs = dir.children.values().any(|n| matches!(n, Node::Dir(_)));
-        let mut opened = Vec::new();
-        let mut here = false;
-        for (name, node) in &dir.children {
-            match node {
-                Node::Dir(child) if !only_files => {
-                    opened.push(collapse(format!("{path}{name}/"), child, lines));
-                }
-                Node::File(matches) if lines && (only_files || !has_dirs) => {
-                    opened.push(Entry::File(format!("{path}{name}"), *matches));
-                }
-                Node::File(_) => here = true,
-                Node::Dir(_) => {}
+        if only_files || dir.dirs.is_empty() {
+            // Even an empty name needs ": 1\n". Don't materialize thousands of
+            // strings for an expansion that cannot possibly fit the page.
+            if dir.names.len() > room / 4 {
+                return None;
             }
+            return (lines && dir.names.len() > 1).then(|| {
+                dir.names
+                    .iter()
+                    .map(|(name, &matches)| Entry::File(format!("{path}{name}"), matches))
+                    .collect()
+            });
         }
-        if here && !only_files {
+        if dir.dirs.len() > room / 4 {
+            return None;
+        }
+        let mut opened = Vec::with_capacity(dir.dirs.len() + 1);
+        for (name, child) in &dir.dirs {
+            opened.push(collapse(format!("{path}{name}/"), child, lines));
+        }
+        if dir.direct_files > 0 {
             opened.push(Entry::Here(path.clone(), dir));
         }
         (opened.len() > 1).then_some(opened)
@@ -574,16 +618,16 @@ impl<'a> Entry<'a> {
 /// A directory with a single child stands for it: `src/` with only `features/` in it is
 /// shown as `src/features/`.
 fn collapse(mut path: String, mut dir: &Dir, lines: bool) -> Entry<'_> {
-    while dir.children.len() == 1 {
-        let (name, node) = dir.children.iter().next().expect("one child");
-        match node {
-            Node::Dir(child) => {
-                path = format!("{path}{name}/");
-                dir = child;
-            }
-            Node::File(matches) if lines => return Entry::File(format!("{path}{name}"), *matches),
-            Node::File(_) => break,
-        }
+    while dir.direct_files == 0 && dir.dirs.len() == 1 {
+        let (name, child) = dir.dirs.first_key_value().expect("one directory");
+        path.push_str(name);
+        path.push('/');
+        dir = child;
+    }
+    if lines && dir.dirs.is_empty() && dir.names.len() == 1 {
+        let (name, &matches) = dir.names.first_key_value().expect("one file");
+        path.push_str(name);
+        return Entry::File(path, matches);
     }
     Entry::Dir(path, dir)
 }
@@ -606,7 +650,7 @@ pub(crate) fn index_of(
     files: bool,
     lines: bool,
 ) -> Box<dyn Fn(usize) -> String> {
-    let root = tree(counted);
+    let root = tree(counted, lines);
     Box::new(move |room| index(&root, &head, files, lines, room))
 }
 
@@ -620,7 +664,7 @@ fn lazy_index_of(
 ) -> Box<dyn Fn(usize) -> String> {
     let root = OnceCell::new();
     Box::new(move |room| {
-        let root = root.get_or_init(|| tree(&counted));
+        let root = root.get_or_init(|| tree(&counted, lines));
         index(root, &head, files, lines, room)
     })
 }
@@ -644,8 +688,9 @@ fn index(root: &Dir, head: &str, files: bool, lines: bool, room: usize) -> Strin
         .filter(|&at| entries[at].1)
         .max_by_key(|&at| (entries[at].0.size(files), std::cmp::Reverse(at)))
     {
-        if let Some(opened) = entries[at].0.open(lines) {
-            let grown = used - cost(&entries[at].0) + opened.iter().map(cost).sum::<usize>();
+        let kept = used - cost(&entries[at].0);
+        if let Some(opened) = entries[at].0.open(lines, room - kept) {
+            let grown = kept + opened.iter().map(cost).sum::<usize>();
             if grown <= room {
                 used = grown;
                 entries.splice(at..=at, opened.into_iter().map(|entry| (entry, true)));
@@ -665,7 +710,22 @@ pub const LINE_CHARS: usize = 200;
 /// A line clipped to `width` characters. A long line (minified code) is shown as a window
 /// that starts a little before the match, with `…` and the column where it was cut.
 pub fn clip_around(text: &str, start: usize, end: usize, width: usize) -> String {
-    if text.chars().count() <= width {
+    if text.len() <= width {
+        return text.to_owned();
+    }
+    if text.is_ascii() {
+        let match_column = start.min(text.len());
+        if match_column + (end.saturating_sub(match_column)).min(width / 2) <= width {
+            return format!("{}…", &text[..width]);
+        }
+        // Context before the match: a third of the window, so most of it follows the match.
+        let from = match_column.saturating_sub(width / 3);
+        let end_col = (from + width).min(text.len());
+        let more = if from + width < text.len() { "…" } else { "" };
+        return format!("(col {}) …{}{more}", from + 1, &text[from..end_col]);
+    }
+    let total_chars = text.chars().count();
+    if total_chars <= width {
         return text.to_owned();
     }
     let start = (0..=start.min(text.len()))
@@ -679,7 +739,7 @@ pub fn clip_around(text: &str, start: usize, end: usize, width: usize) -> String
     // Context before the match: a third of the window, so most of it follows the match.
     let from = match_column.saturating_sub(width / 3);
     let window: String = text.chars().skip(from).take(width).collect();
-    let more = if from + width < text.chars().count() {
+    let more = if from + width < total_chars {
         "…"
     } else {
         ""
@@ -1180,44 +1240,54 @@ fn shown_line(line: &str) -> Option<(u64, char)> {
 
 /// Keeps the first `keep` matches of a file's shown lines, with the context after the last
 /// one; the context before the first dropped match goes with it.
-fn keep_matches(lines: &mut Vec<String>, keep: usize, after: usize) {
-    let mut seen = 0;
-    let mut last = 0;
+fn keep_matches_str(lines: &mut String, keep: usize, after: usize) {
+    let mut seen = 0usize;
+    let mut last = 0u64;
     let mut cut = lines.len();
-    for (index, line) in lines.iter().enumerate() {
-        let Some((number, mark)) = shown_line(line) else {
-            continue;
-        };
-        if mark == ':' {
-            if seen == keep {
-                cut = index;
-                break;
+    let mut offset = 0usize;
+    for line in lines.split_inclusive('\n') {
+        let trimmed = line.strip_suffix('\n').unwrap_or(line);
+        if let Some((number, mark)) = shown_line(trimmed) {
+            if mark == ':' {
+                if seen == keep {
+                    cut = offset;
+                    break;
+                }
+                seen += 1;
+                last = number;
             }
-            seen += 1;
-            last = number;
         }
+        offset += line.len();
     }
     lines.truncate(cut);
-    while lines.last().is_some_and(|line| match shown_line(line) {
-        Some((number, '-')) => number > last + after as u64,
-        Some(_) => false,
-        None => true,
-    }) {
-        lines.pop();
+    while !lines.is_empty() {
+        let body = lines.strip_suffix('\n').unwrap_or(lines);
+        let line_start = body.rfind('\n').map_or(0, |i| i + 1);
+        let tail = &body[line_start..];
+        let drop_tail = match shown_line(tail) {
+            Some((number, '-')) => number > last + after as u64,
+            Some(_) => false,
+            None => true,
+        };
+        if drop_tail {
+            lines.truncate(line_start);
+        } else {
+            break;
+        }
     }
 }
 
 /// The shown lines of one file, with the lines around each match.
 struct Lines<'a> {
     query: &'a Query<'a>,
-    exact: &'a regex::bytes::Regex,
+    prepared: &'a PreparedSearch<'a>,
     /// Every line comes here as a match, and `exact` decides.
     decide: bool,
     /// The pattern names `\r`, so it may also match the one of a CRLF line break.
     names_cr: bool,
     clipped: &'a AtomicBool,
     matches: usize,
-    shown: Vec<String>,
+    shown: String,
     /// Number of the last shown line and of the last match (0: none yet).
     last_shown: u64,
     last_match: u64,
@@ -1233,19 +1303,20 @@ fn without_break(line: &[u8]) -> (&[u8], &[u8]) {
 
 impl Lines<'_> {
     fn is_match(&self, line: &[u8]) -> bool {
-        let exact = self.exact;
+        let Some(exact) = self.prepared.exact_regex() else {
+            return false;
+        };
         let (text, with_cr) = without_break(line);
         exact.is_match(text) || (self.names_cr && exact.is_match(with_cr))
     }
 
     /// Where the first match starts and ends in the text shown for `line`.
     fn locate(&self, line: &[u8]) -> (usize, usize) {
-        let exact = self.exact;
         let (text, with_cr) = without_break(line);
-        let found = exact
-            .find(text)
-            .or_else(|| exact.find(with_cr))
-            .map_or(0..0, |found| found.range());
+        let found = self.prepared.locate_in_line(text, with_cr);
+        if std::str::from_utf8(line).is_ok() {
+            return (found.start, found.end);
+        }
         // Invalid UTF-8 is shown as `�`, which moves everything after it.
         let shown = |end: usize| String::from_utf8_lossy(&line[..end]).len();
         (shown(found.start), shown(found.end))
@@ -1254,23 +1325,19 @@ impl Lines<'_> {
     fn show(&mut self, number: u64, mark: char, text: &str, at: (usize, usize)) {
         let context = self.query.before + self.query.after > 0;
         if context && self.last_shown > 0 && number > self.last_shown + 1 {
-            self.shown.push("--".into());
+            self.shown.push_str("--\n");
         }
         self.last_shown = number;
-        let chars = self.query.chars;
         let text = text.trim_end_matches(['\r', '\n']);
-        // A line of at most `chars` bytes fits whole: nothing to count or clip.
-        if text.len() <= chars {
-            self.shown.push(format!("{number}{mark} {text}"));
-            return;
-        }
-        if text.chars().count() > chars {
-            self.clipped.store(true, Ordering::Relaxed);
-        }
-        self.shown.push(format!(
-            "{number}{mark} {}",
-            clip_around(text, at.0, at.1, chars)
-        ));
+        push_formatted_line(
+            &mut self.shown,
+            number,
+            mark,
+            text,
+            at,
+            self.query.chars,
+            self.clipped,
+        );
     }
 
     /// A line that does not match: shown after a match, else kept for the next one.
@@ -1307,6 +1374,14 @@ impl Sink for Lines<'_> {
                 std::str::from_utf8(line).map_err(std::io::Error::other)?;
             }
             return Ok(!self.query.files);
+        }
+        if self.query.max.is_some_and(|limit| self.matches > limit)
+            && self.query.before == 0
+            && self.query.after == 0
+            && !self.query.strict
+        {
+            self.prepared.note_omitted_line(line);
+            return Ok(true);
         }
         let text = match std::str::from_utf8(line) {
             Ok(text) => Cow::Borrowed(text),
@@ -1387,116 +1462,85 @@ pub fn stopped(deadline: Option<Duration>) -> String {
     )
 }
 
-struct SearchResults<T> {
-    hits: Vec<Hit<T>>,
+struct SearchResults {
+    hits: Vec<Hit>,
     missing: Vec<PathBuf>,
     skipped: Skipped,
     timed_out: bool,
     clipped: bool,
 }
 
-struct SearchConfig<'a> {
-    query: &'a Query<'a>,
-    exact: &'a regex::bytes::Regex,
-    decide: bool,
-    names_cr: bool,
-    clipped: &'a AtomicBool,
-}
-
-fn build_searcher(query: &Query) -> Searcher {
-    SearcherBuilder::new()
-        .line_number(!query.files && !query.count)
-        .before_context(query.before)
-        .after_context(query.after)
-        .binary_detection(BinaryDetection::quit(0))
-        .build()
-}
-
-fn search_one_file<T>(
-    searcher: &mut Searcher,
-    matcher: &grep_regex::RegexMatcher,
-    config: &SearchConfig<'_>,
-    skipped: &Mutex<Skipped>,
-    path: &Path,
-    hit_path: &(impl Fn(&Path) -> T + Sync),
-) -> Result<Option<Hit<T>>> {
-    let mut lines = Lines {
-        query: config.query,
-        exact: config.exact,
-        decide: config.decide,
-        names_cr: config.names_cr,
-        clipped: config.clipped,
-        matches: 0,
-        shown: Vec::new(),
-        last_shown: 0,
-        last_match: 0,
-        before: VecDeque::new(),
-    };
-    if let Err(e) = searcher.search_path(matcher, path, &mut lines) {
-        if config.query.strict {
-            return Err(failed(format!("{}: {e}", display(path))));
-        }
-        skipped.lock().unwrap().add_path(path, e);
-        return Ok(None);
+/// Explicit file roots bypass ignore rules in the walker. For one batch of
+/// regular files we can use the same ordering without building a walker per
+/// path. The first batch always runs to completion, even with a deadline.
+fn explicit_files<'a>(query: &'a Query<'_>) -> Option<Vec<(&'a Path, u64)>> {
+    if query.paths.is_empty()
+        || query.paths.len() > CHUNK * BATCH_CHUNKS
+        || !query.globs.is_empty()
+        || !query.types.is_empty()
+    {
+        return None;
     }
-    Ok((lines.matches > 0).then(|| Hit {
-        path: hit_path(path),
-        matches: lines.matches,
-        lines: lines.shown,
-    }))
+    let mut files = Vec::with_capacity(query.paths.len());
+    for path in query.paths {
+        if path.file_name().is_none() || path == Path::new("-") {
+            return None;
+        }
+        // Leave links, directories, missing paths and special files to the
+        // walker. Do not start reading until every root has been checked.
+        let meta = path.symlink_metadata().ok()?;
+        if !meta.is_file() {
+            return None;
+        }
+        files.push((path.strip_prefix(".").unwrap_or(path), meta.len()));
+    }
+    files.sort_unstable_by_key(|&(path, _)| path);
+    files.dedup_by_key(|(path, _)| *path);
+    Some(files)
 }
 
-fn scan<T: Send>(
-    query: &Query,
-    include: impl Fn(&Path) -> bool + Sync,
-    hit_path: impl Fn(&Path) -> T + Sync,
-) -> Result<SearchResults<T>> {
+fn scan(query: &Query, include: impl Fn(&Path) -> bool + Sync) -> Result<SearchResults> {
     let &Query {
-        ignore_case,
         files,
         strict,
         deadline,
         ..
     } = query;
-    let pattern = if query.literal {
-        regex::escape(query.pattern)
+    let pure_file_list = files && query.pattern.is_empty();
+    let clipped = AtomicBool::new(false);
+    let prepared = if pure_file_list {
+        None
     } else {
-        query.pattern.to_owned()
+        Some(PreparedSearch::new(query, &clipped)?)
     };
-    let mut builder = RegexMatcherBuilder::new();
-    builder.case_insensitive(ignore_case);
-    let mut matcher = builder
-        .build(&pattern)
-        .map_err(|e| regex_error(&pattern, e))?;
-    let flags = if ignore_case { "(?i)" } else { "" };
-    if !strict && needs_line_break(&format!("{flags}{pattern}")) {
-        return Err(input(
-            "the pattern needs a line break, but find searches one line at a time; \
-             use $ for the end of a line",
-        ));
-    }
-    // The searcher keeps the `\r` of a CRLF line, so `foo$` would not match there. The CRLF
-    // mode of the matcher is no help: it also takes a `\r` inside a line for a line end, `.`
-    // no longer matches it, and after the `\r` that ends a line `^$` matches. So a pattern
-    // with an end anchor gets every line and `exact` tests it without its line break.
-    // An escaped `$` is no anchor, and must not cost the faster search.
-    let decide = !query.literal && (pattern.contains('$') || pattern.contains(r"\z")) && {
-        let anchors = pattern.replace(r"\\", "").replace(r"\$", "");
-        anchors.contains('$') || anchors.contains(r"\z")
-    };
-    let exact = regex::bytes::RegexBuilder::new(&pattern)
-        .case_insensitive(ignore_case)
-        .build()
-        .map_err(|e| regex_error(&pattern, e))?;
-    if decide {
-        matcher = RegexMatcherBuilder::new()
-            .build("")
-            .map_err(|e| input(e.to_string()))?;
-    }
-    let names_cr = [r"\r", "\r", r"\x0d", r"\x0D"]
-        .iter()
-        .any(|cr| pattern.contains(cr));
     let skipped = Mutex::new(Skipped::default());
+    if let Some(entries) = explicit_files(query) {
+        let mut state = WorkerState::default();
+        let mut hits = Vec::new();
+        for (path, len) in entries {
+            if !include(path) {
+                continue;
+            }
+            if let Some(search) = &prepared {
+                if let Some(hit) = state.search_file(search, &skipped, path, Some(len))? {
+                    hits.push(hit);
+                }
+            } else {
+                hits.push(Hit {
+                    path: path.to_path_buf(),
+                    matches: 1,
+                    shown: String::new(),
+                });
+            }
+        }
+        return Ok(SearchResults {
+            hits,
+            missing: Vec::new(),
+            skipped: skipped.into_inner().unwrap(),
+            timed_out: false,
+            clipped: clipped.into_inner(),
+        });
+    }
     // One wrong path must not cost the results of the others. With no other path, the walk
     // below refuses it.
     let (mut roots, mut missing) = (Vec::new(), Vec::new());
@@ -1511,69 +1555,38 @@ fn scan<T: Send>(
         roots.append(&mut missing);
     }
     let plan = WalkPlan::new(&roots, query.globs, query.types)?;
-    let clipped = AtomicBool::new(false);
-    let config = SearchConfig {
-        query,
-        exact: &exact,
-        decide,
-        names_cr,
-        clipped: &clipped,
-    };
-    // Without a deadline, strict error ordering, or overlapping roots, search files directly
-    // during the walk so small and large repos alike avoid a second thread pool and sorting
-    // non-matching paths.
-    if deadline.is_none()
-        && !strict
-        && !(files && query.pattern.is_empty())
-        && plan.roots.len() == 1
-    {
-        let workers = plan.search_workers(true);
-        let mut hits = collect_walk(&plan, Some(&skipped), Some(&skipped), workers, || {
-            let mut searcher = None;
-            let (matcher, include, config, skipped, hit_path) =
-                (&matcher, &include, &config, &skipped, &hit_path);
-            move |path: &Path| {
-                if !include(path) {
-                    return Ok(None);
+
+    // Pure file listing (`bykit find --files [DIR]` with omitted pattern): skip opening files
+    // and avoid compiling any regex engine.
+    if pure_file_list {
+        let workers = if strict {
+            8
+        } else {
+            plan.search_workers(false)
+        };
+        let mut hits = collect_walk_with_len(
+            &plan,
+            (!strict).then_some(&skipped),
+            Some(&skipped),
+            workers,
+            || {
+                let include = &include;
+                move |path: &Path, _size_hint: Option<u64>| {
+                    if !include(path) {
+                        return Ok(None);
+                    }
+                    Ok(Some(Hit {
+                        path: path.to_path_buf(),
+                        matches: 1,
+                        shown: String::new(),
+                    }))
                 }
-                let searcher = searcher.get_or_insert_with(|| build_searcher(query));
-                Ok(
-                    search_one_file(searcher, matcher, config, skipped, path, hit_path)?
-                        .map(|hit| (path.to_owned(), hit)),
-                )
-            }
-        })?;
-        hits.sort_unstable_by(|a, b| a.0.cmp(&b.0));
-        return Ok(SearchResults {
-            hits: hits.into_iter().map(|(_, hit)| hit).collect(),
-            missing,
-            skipped: skipped.into_inner().unwrap(),
-            timed_out: false,
-            clipped: clipped.into_inner(),
-        });
-    }
-    let workers = if strict {
-        8
-    } else {
-        plan.search_workers(false)
-    };
-    let mut paths = walk_plan(
-        &plan,
-        (!strict).then_some(&skipped),
-        Some(&skipped),
-        workers,
-    )?;
-    paths.retain(|path| include(path));
-    // Pure file listing (`bykit find --files [DIR]` with omitted pattern): skip opening files.
-    if files && query.pattern.is_empty() {
-        let hits = paths
-            .into_iter()
-            .map(|path| Hit {
-                path: hit_path(&path),
-                lines: Vec::new(),
-                matches: 1,
-            })
-            .collect();
+            },
+        )?;
+        hits.sort_unstable_by(|a, b| a.path.cmp(&b.path));
+        if plan.roots.len() > 1 {
+            hits.dedup_by(|a, b| a.path == b.path);
+        }
         return Ok(SearchResults {
             hits,
             missing,
@@ -1582,28 +1595,80 @@ fn scan<T: Send>(
             clipped: false,
         });
     }
+
+    let prepared = prepared.expect("prepared search");
+
+    // Without a deadline, strict error ordering, or overlapping roots, search files directly
+    // during the walk so small and large repos alike avoid a second thread pool and sorting
+    // non-matching paths.
+    if deadline.is_none() && !strict && plan.roots.len() == 1 {
+        let workers = plan.search_workers(true);
+        let mut hits =
+            collect_walk_with_len(&plan, Some(&skipped), Some(&skipped), workers, || {
+                let mut state = WorkerState::default();
+                let (prepared, include, skipped) = (&prepared, &include, &skipped);
+                move |path: &Path, size_hint: Option<u64>| {
+                    if !include(path) {
+                        return Ok(None);
+                    }
+                    state.search_file(prepared, skipped, path, size_hint)
+                }
+            })?;
+        hits.sort_unstable_by(|a, b| a.path.cmp(&b.path));
+        return Ok(SearchResults {
+            hits,
+            missing,
+            skipped: skipped.into_inner().unwrap(),
+            timed_out: false,
+            clipped: clipped.into_inner(),
+        });
+    }
+
+    let workers = if strict {
+        8
+    } else {
+        plan.search_workers(false)
+    };
+    let mut entries: Vec<(PathBuf, Option<u64>)> = collect_walk_with_len(
+        &plan,
+        (!strict).then_some(&skipped),
+        Some(&skipped),
+        workers,
+        || {
+            let include = &include;
+            move |path: &Path, size_hint: Option<u64>| {
+                if !include(path) {
+                    return Ok(None);
+                }
+                Ok(Some((path.to_path_buf(), size_hint)))
+            }
+        },
+    )?;
+    entries.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+    if plan.roots.len() > 1 {
+        entries.dedup_by(|a, b| a.0 == b.0);
+    }
+
     let started = Instant::now();
     // Workers claim chunks of 8 files in path order, so results are a deterministic prefix.
     // The deadline is checked only when a new batch of 64 files would start; a started batch
     // always finishes and the first batch is always searched.
-    let chunks: Vec<&[PathBuf]> = paths.chunks(CHUNK).collect();
+    let chunks: Vec<&[(PathBuf, Option<u64>)]> = entries.chunks(CHUNK).collect();
     let claims = Claims::default();
     let failure = AtomicBool::new(false);
     let max_threads = std::thread::available_parallelism()
         .map_or(4, |n| n.get())
-        .clamp(1, 16);
-    let threads = paths
+        .clamp(1, 12);
+    let threads = entries
         .len()
-        .div_ceil(48)
+        .div_ceil(96)
         .clamp(1, max_threads)
         .min(chunks.len().max(1));
     let work = || {
-        // Each worker gets its own regex search cache.
-        let matcher = matcher.clone();
-        let mut searcher = build_searcher(query);
-        let mut done: Vec<(usize, Result<Vec<Hit<T>>>)> = Vec::new();
+        let mut state = WorkerState::default();
+        let mut done: Vec<(usize, Result<Vec<Hit>>)> = Vec::new();
         loop {
-            if failure.load(Ordering::Relaxed) {
+            if failure.load(std::sync::atomic::Ordering::Relaxed) {
                 break done;
             }
             let Some(index) = claims.claim(chunks.len(), || {
@@ -1612,20 +1677,29 @@ fn scan<T: Send>(
                 break done;
             };
             let chunk = chunks[index];
-            let result = chunk
-                .iter()
-                .map(|path| {
-                    search_one_file(&mut searcher, &matcher, &config, &skipped, path, &hit_path)
-                })
-                .collect::<Result<Vec<_>>>()
-                .map(|hits| hits.into_iter().flatten().collect());
-            if result.is_err() {
-                failure.store(true, Ordering::Relaxed);
+            let mut chunk_hits = Vec::new();
+            let mut err = None;
+            for (path, size_hint) in chunk {
+                match state.search_file(&prepared, &skipped, path, *size_hint) {
+                    Ok(Some(hit)) => chunk_hits.push(hit),
+                    Ok(None) => {}
+                    Err(e) => {
+                        err = Some(e);
+                        break;
+                    }
+                }
             }
+            let result = match err {
+                Some(e) => {
+                    failure.store(true, std::sync::atomic::Ordering::Relaxed);
+                    Err(e)
+                }
+                None => Ok(chunk_hits),
+            };
             done.push((index, result));
         }
     };
-    let mut results: Vec<(usize, Result<Vec<Hit<T>>>)> = if threads <= 1 {
+    let mut results: Vec<(usize, Result<Vec<Hit>>)> = if threads <= 1 {
         work()
     } else {
         std::thread::scope(|scope| {
@@ -1638,7 +1712,7 @@ fn scan<T: Send>(
         })
     };
     results.sort_by_key(|r| r.0);
-    let mut hits: Vec<Hit<T>> = Vec::new();
+    let mut hits: Vec<Hit> = Vec::new();
     for (_, result) in results {
         hits.extend(result?);
     }
@@ -1679,7 +1753,7 @@ pub(crate) fn declaration_candidates(
         skipped,
         timed_out,
         ..
-    } = scan(&query, include, Path::to_path_buf)?;
+    } = scan(&query, include)?;
     let mut partial = Vec::new();
     if timed_out {
         partial.push(stopped(deadline));
@@ -1743,11 +1817,13 @@ fn classify_mcp_pattern(
     if pattern.starts_with('!') {
         return McpPattern::Content;
     }
-    // Preserve every valid regex as a content search.
-    if RegexMatcherBuilder::new()
-        .case_insensitive(ignore_case)
-        .build(pattern)
-        .is_ok()
+    // Preserve every valid regex as a content search. Leading `*` or `?` is never a valid
+    // Rust regex (missing repetition target), so skip regex compilation for common globs.
+    if !pattern.starts_with(['*', '?'])
+        && RegexMatcherBuilder::new()
+            .case_insensitive(ignore_case)
+            .build(pattern)
+            .is_ok()
     {
         return McpPattern::Content;
     }
@@ -1787,13 +1863,13 @@ fn matches_file_glob(matcher: &GlobMatcher, path: &Path, abs_dirs: &[PathBuf]) -
 }
 
 fn file_list_pages(
-    hits: &[Hit<(String, Option<PathBuf>)>],
+    paths: &[(String, usize)],
     first_char_cap: usize,
     later_char_cap: usize,
 ) -> Vec<(usize, usize)> {
     let mut pages = Vec::new();
     let mut i = 0;
-    while i < hits.len() {
+    while i < paths.len() {
         let cap = if pages.is_empty() {
             first_char_cap
         } else {
@@ -1802,8 +1878,8 @@ fn file_list_pages(
         let start = i;
         let mut used_chars = 0usize;
         let mut used_lines = 0usize;
-        while i < hits.len() {
-            let line_chars = hits[i].path.0.chars().count();
+        while i < paths.len() {
+            let line_chars = paths[i].1;
             let extra = usize::from(used_lines > 0);
             if used_lines > 0
                 && (used_lines >= FILE_LIST_PAGE_LINES || used_chars + extra + line_chars > cap)
@@ -1883,25 +1959,13 @@ pub(crate) fn mcp_search(
                 .and_then(std::fs::canonicalize)
                 .unwrap_or_default()
         });
-    let name_of = |path: &Path| {
-        let shown = cwd
-            .as_deref()
-            .and_then(|cwd| path.strip_prefix(cwd).ok())
-            .unwrap_or(path);
-        let name = shown.to_string_lossy();
-        if std::path::MAIN_SEPARATOR == '/' {
-            name.into_owned()
-        } else {
-            name.replace(std::path::MAIN_SEPARATOR, "/")
-        }
-    };
     let SearchResults {
         mut hits,
         missing,
         skipped,
         timed_out,
         ..
-    } = scan(&effective_query, include, |path| (name_of(path), None))?;
+    } = scan(&effective_query, include)?;
     if let Some(max) = effective_query.max.filter(|&max| hits.len() > max) {
         hits.truncate(max);
     }
@@ -1925,8 +1989,17 @@ pub(crate) fn mcp_search(
     });
     let partial_joined = (!partial.is_empty()).then(|| partial.join(" · "));
 
-    let total_path_chars: usize =
-        hits.iter().map(|h| h.path.0.chars().count()).sum::<usize>() + total.saturating_sub(1);
+    let mut path_chars_sum = 0usize;
+    let paths: Vec<(String, usize)> = hits
+        .into_iter()
+        .map(|h| {
+            let name = display_path_string(&h.path, cwd.as_deref());
+            let chars = char_len(&name);
+            path_chars_sum += chars;
+            (name, chars)
+        })
+        .collect();
+    let total_path_chars = path_chars_sum + total.saturating_sub(1);
 
     let needs_paging =
         !full && (total > FILE_LIST_PAGE_LINES || total_path_chars > FILE_LIST_PAGE_CHARS);
@@ -1935,13 +2008,16 @@ pub(crate) fn mcp_search(
         if let Some(p) = page.filter(|&p| p > 1) {
             return Err(input(format!("page {p} out of range (1 page)")));
         }
-        use std::fmt::Write;
-        let mut text = String::with_capacity(total_path_chars + total);
+        let mut text = String::with_capacity(
+            total_path_chars + total + missing_line.as_ref().map_or(0, |l| l.len() + 1) + 16,
+        );
         if let Some(line) = &missing_line {
-            let _ = writeln!(text, "{line}");
+            text.push_str(line);
+            text.push('\n');
         }
-        for hit in &hits {
-            let _ = writeln!(text, "{}", hit.path.0);
+        for (name, _) in &paths {
+            text.push_str(name);
+            text.push('\n');
         }
         if total == 0 && partial_joined.is_some() {
             text.push_str("no matches\n");
@@ -1959,23 +2035,20 @@ pub(crate) fn mcp_search(
         });
     }
 
-    let counted: Vec<(String, usize)> = hits.iter().map(|h| (h.path.0.clone(), 1)).collect();
     let head = format!(
         "{summary} ({})",
         crate::paging::approx_chars(total_path_chars)
     );
-    let root_tree = tree(&counted);
+    let root_tree = tree_from(paths.iter().map(|(name, _)| (name.as_str(), 1)), false);
     let index_text = index(&root_tree, &head, true, false, FILE_LIST_PAGE_CHARS / 3);
-    let missing_chars = missing_line
-        .as_ref()
-        .map_or(0, |line| line.chars().count() + 1);
-    let index_chars = index_text.chars().count() + 1;
-    let footer_reserve = 180 + partial_joined.as_ref().map_or(0, |p| p.chars().count() + 4);
+    let missing_chars = missing_line.as_ref().map_or(0, |line| char_len(line) + 1);
+    let index_chars = char_len(&index_text) + 1;
+    let footer_reserve = 180 + partial_joined.as_ref().map_or(0, |p| char_len(p) + 4);
     let first_cap = FILE_LIST_PAGE_CHARS
         .saturating_sub(index_chars + missing_chars + footer_reserve)
         .max(500);
     let later_cap = FILE_LIST_PAGE_CHARS.saturating_sub(footer_reserve).max(500);
-    let pages = file_list_pages(&hits, first_cap, later_cap);
+    let pages = file_list_pages(&paths, first_cap, later_cap);
     let page_num = page.unwrap_or(1);
     if page_num > pages.len() {
         return Err(input(format!(
@@ -1995,13 +2068,13 @@ pub(crate) fn mcp_search(
         text.push('\n');
     }
     let mut shown_chars = 0usize;
-    for (offset, hit) in hits[start..end].iter().enumerate() {
+    for (offset, (name, name_chars)) in paths[start..end].iter().enumerate() {
         if offset > 0 {
             text.push('\n');
             shown_chars += 1;
         }
-        text.push_str(&hit.path.0);
-        shown_chars += hit.path.0.chars().count();
+        text.push_str(name);
+        shown_chars += *name_chars;
     }
     let mut footer_parts = vec![
         format!("page {page_num}/{}", pages.len()),
@@ -2069,27 +2142,13 @@ fn search_view_filtered(
             .and_then(std::fs::canonicalize)
             .unwrap_or_default()
     });
-    let name_of = |path: &Path| {
-        let shown = cwd
-            .as_deref()
-            .and_then(|cwd| path.strip_prefix(cwd).ok())
-            .unwrap_or(path);
-        let name = shown.to_string_lossy();
-        if std::path::MAIN_SEPARATOR == '/' {
-            name.into_owned()
-        } else {
-            name.replace(std::path::MAIN_SEPARATOR, "/")
-        }
-    };
     let SearchResults {
         mut hits,
         missing,
         skipped,
         timed_out,
         mut clipped,
-    } = scan(query, include, |path| {
-        (name_of(path), enclosing.then(|| path.to_path_buf()))
-    })?;
+    } = scan(query, include)?;
     let found = if files {
         hits.len()
     } else {
@@ -2107,7 +2166,7 @@ fn search_view_filtered(
                     return false;
                 }
                 if hit.matches > left {
-                    keep_matches(&mut hit.lines, left, query.after);
+                    keep_matches_str(&mut hit.shown, left, query.after);
                     hit.matches = left;
                 }
                 left -= hit.matches;
@@ -2155,55 +2214,64 @@ fn search_view_filtered(
     use std::fmt::Write;
     let capacity = hits
         .iter()
-        .map(|hit| {
-            hit.path.0.len()
-                + 1
-                + hit.lines.iter().map(|line| line.len() + 1).sum::<usize>()
-                + if count { 8 } else { 0 }
-        })
+        .map(|hit| hit.path.as_os_str().len() + 1 + hit.shown.len() + if count { 8 } else { 0 })
         .sum();
     let mut text = String::with_capacity(capacity);
     let mut lines = 0;
     if let Some(line) = missing_line {
-        let _ = writeln!(text, "{line}");
+        text.push_str(&line);
+        text.push('\n');
         lines += 1;
     }
     if let Some(note) = skipped_note.filter(|_| deadline.is_none()) {
         // --all has no footer.
-        let _ = writeln!(text, "({note})");
+        text.push('(');
+        text.push_str(&note);
+        text.push_str(")\n");
         lines += 1;
     }
     for hit in hits {
-        let (name, path) = hit.path;
+        let name_start = text.len();
+        push_display_path(&mut text, &hit.path, cwd.as_deref());
+        let name_end = text.len();
+        let name = &text[name_start..name_end];
         if paged && !strict {
-            counted.push((name.clone(), hit.matches));
+            counted.push((name.to_owned(), hit.matches));
         }
         if count {
-            let _ = writeln!(text, "{name}: {}", hit.matches);
+            text.push_str(": ");
+            push_usize(&mut text, hit.matches);
+            text.push('\n');
             continue;
         }
         if paged && !files {
-            heads.insert(name.clone());
+            heads.insert(name.to_owned());
         }
-        let _ = writeln!(text, "{name}");
+        text.push('\n');
         lines += 1;
-        let (shown, context_only) = if let Some(path) = path {
-            let shown =
-                crate::enclosing::show(&path, &name, hit.lines, query.before, query.after, chars);
+        if enclosing {
+            let hit_lines: Vec<String> = hit.shown.lines().map(str::to_owned).collect();
+            let shown = crate::enclosing::show(
+                &hit.path,
+                &text[name_start..name_end],
+                hit_lines,
+                query.before,
+                query.after,
+                chars,
+            );
             units.extend(shown.starts.into_iter().map(|at| at + lines));
             clipped |= shown.clipped;
-            (shown.lines, shown.context_only)
-        } else {
-            (hit.lines, false)
-        };
-        lines += shown.len();
-        for line in shown {
-            text.push_str(&line);
-            text.push('\n');
-        }
-        if context_only {
-            text.push_str("(declaration unavailable; showing matching lines and context)\n");
-            lines += 1;
+            lines += shown.lines.len();
+            for line in shown.lines {
+                text.push_str(&line);
+                text.push('\n');
+            }
+            if shown.context_only {
+                text.push_str("(declaration unavailable; showing matching lines and context)\n");
+                lines += 1;
+            }
+        } else if !hit.shown.is_empty() {
+            text.push_str(&hit.shown);
         }
     }
     if !units.is_empty() {
@@ -2226,11 +2294,7 @@ fn search_view_filtered(
     // Strip only the separator we added, preserving any trailing empty line.
     text.pop();
     let index = (!counted.is_empty()).then(|| {
-        let chars = if text.is_ascii() {
-            text.len()
-        } else {
-            text.chars().count()
-        };
+        let chars = char_len(&text);
         let head = format!(
             "{summary}, {} with --all",
             crate::paging::approx_chars(chars)
@@ -2249,11 +2313,24 @@ fn search_view_filtered(
     })
 }
 
-/// An applied run lists its first files without --all, each with its count and the lines
-/// of its first changes. The header has the totals, and `bykit diff` lists every file.
-const APPLIED_SHOWN: usize = 10;
-/// Lines named for each file of an applied run.
+/// An applied run without --all or --quiet lists files only up to this many: all of them,
+/// or none. The header always has the totals, and `--all` or `bykit diff` lists every file.
+const APPLIED_SHOWN: usize = 3;
+/// Files named in an `--expect` mismatch diagnostic before summarizing the rest.
+const EXPECT_SHOWN: usize = 10;
+/// Lines named for each listed file of an applied run or `--expect` diagnostic.
 const APPLIED_LINES: usize = 3;
+/// Parallel walk+scan workers for `replace`: tuned per OS to overlap file I/O without
+/// oversubscribing small runs or contending in the kernel.
+const REPLACE_WORKERS: usize = if cfg!(target_vendor = "apple") {
+    4
+} else if cfg!(windows) {
+    12
+} else {
+    8
+};
+/// Maximum capacity retained by a worker's reusable file-read buffer.
+const REPLACE_BUF_MAX: usize = 256 * 1024;
 
 /// `line 4`, `lines 4 and 9`, or `first at lines 4, 9 and 12` when `lines`, the lines of the
 /// first matches, are not all `count` of them.
@@ -2268,9 +2345,345 @@ fn line_list(lines: &[usize], count: usize) -> String {
     }
 }
 
+enum ReplaceMatcher {
+    Literal {
+        finder: Box<memchr::memmem::Finder<'static>>,
+        /// Whether the literal contains `\r` or `\n`, so CRLF normalization can affect matches.
+        multiline: bool,
+    },
+    Regex {
+        re: regex::Regex,
+        /// Whether `replacement` contains `$` and requires capture expansion.
+        expands: bool,
+    },
+}
+
+impl ReplaceMatcher {
+    fn new(pattern: &str, replacement: &str, regex: bool) -> Result<Self> {
+        if regex {
+            let re = RegexBuilder::new(pattern)
+                .multi_line(true)
+                .build()
+                .map_err(|e| input(e.to_string()))?;
+            Ok(Self::Regex {
+                re,
+                expands: replacement.contains('$'),
+            })
+        } else {
+            Ok(Self::Literal {
+                finder: Box::new(memchr::memmem::Finder::new(pattern).into_owned()),
+                multiline: pattern.contains(['\n', '\r']),
+            })
+        }
+    }
+
+    fn is_match_str(&self, text: &str) -> bool {
+        match self {
+            Self::Literal { finder, .. } => finder.find(text.as_bytes()).is_some(),
+            Self::Regex { re, .. } => re.is_match(text),
+        }
+    }
+}
+
+#[inline]
+fn count_newlines(text: &str) -> usize {
+    memchr::memchr_iter(b'\n', text.as_bytes()).count()
+}
+
+fn read_into(path: &Path, buf: &mut Vec<u8>) -> std::io::Result<()> {
+    use std::io::Read;
+    if buf.capacity() > REPLACE_BUF_MAX {
+        *buf = Vec::new();
+    }
+    buf.clear();
+    if buf.capacity() == 0 {
+        buf.reserve(16 * 1024);
+    }
+    std::fs::File::open(path)?.read_to_end(buf)?;
+    Ok(())
+}
+
+/// Counts matches and captures up to 3 preview lines (and match lines for `--expect`) in one pass.
+fn scan_dry_run(text: &str, matcher: &ReplaceMatcher, expect: bool) -> Option<Scanned<'static>> {
+    let mut count = 0usize;
+    let mut lines = Vec::new();
+    let mut at = Vec::new();
+    let mut line = 1usize;
+    let mut line_pos = 0usize;
+    let mut on_hit = |m_start: usize, m_end: usize| {
+        count += 1;
+        if count <= 3 {
+            line += count_newlines(&text[line_pos..m_start]);
+            line_pos = m_start;
+            if expect {
+                at.push(line);
+            }
+            let start = text[..m_start].rfind('\n').map_or(0, |n| n + 1);
+            let end = text[m_start..]
+                .find('\n')
+                .map_or(text.len(), |n| m_start + n);
+            lines.push(format!(
+                "  {line}: {}",
+                clip_around(
+                    &text[start..end],
+                    m_start - start,
+                    m_end.min(end) - start,
+                    LINE_CHARS
+                )
+            ));
+        }
+    };
+    match matcher {
+        ReplaceMatcher::Literal { finder, .. } => {
+            for start in finder.find_iter(text.as_bytes()) {
+                on_hit(start, start + finder.needle().len());
+            }
+        }
+        ReplaceMatcher::Regex { re, .. } => {
+            for hit in re.find_iter(text) {
+                on_hit(hit.start(), hit.end());
+            }
+        }
+    }
+    (count > 0).then_some(Scanned {
+        doc: None,
+        count,
+        lines,
+        at,
+        changed: Vec::new(),
+    })
+}
+
+/// Counts matches, records first changed/original line numbers when needed, and applies
+/// replacements to `doc` in a single pass. Returns `None` if there were no matches.
+fn apply_to_doc(
+    doc: &mut Document,
+    matcher: &ReplaceMatcher,
+    replacement: &str,
+    need_at: bool,
+    need_changed: bool,
+    limit: usize,
+) -> Option<(usize, Vec<usize>, Vec<usize>)> {
+    let mut count = 0usize;
+    let mut at = Vec::new();
+    let mut changed = Vec::new();
+    let mut line = 1usize;
+    let mut line_pos = 0usize;
+    let mut shift = 0isize;
+    let mixed = doc.mixed();
+    let replacement = if mixed && replacement.contains("\r\n") {
+        Cow::Owned(replacement.replace("\r\n", "\n"))
+    } else {
+        Cow::Borrowed(replacement)
+    };
+    let text = &doc.text;
+    let mut edits = Vec::new();
+    let mut out = String::new();
+    let mut last_end = 0;
+    // Mixed line endings need original byte ranges for Document::splice. Otherwise
+    // expand captures directly into the output, with no allocation per match.
+    let mut record = |range: std::ops::Range<usize>, captures: Option<regex::Captures<'_>>| {
+        let start = range.start;
+        let end = range.end;
+        count += 1;
+        // A rejected plan still needs exact totals and --expect diagnostics.
+        if count <= APPLIED_LINES && (need_at || need_changed) {
+            line += count_newlines(&text[line_pos..start]);
+            line_pos = start;
+            if need_at {
+                at.push(line);
+            }
+        }
+        if count > limit {
+            return;
+        }
+        let inserted = if mixed {
+            let value = if let Some(caps) = captures {
+                let mut expanded = String::new();
+                caps.expand(&replacement, &mut expanded);
+                Cow::Owned(expanded)
+            } else {
+                Cow::Borrowed(replacement.as_ref())
+            };
+            edits.push((range, value));
+            edits.last().unwrap().1.as_ref()
+        } else {
+            if count == 1 {
+                out.reserve(text.len());
+            }
+            out.push_str(&text[last_end..start]);
+            let before = out.len();
+            if let Some(caps) = captures {
+                caps.expand(&replacement, &mut out);
+            } else {
+                out.push_str(&replacement);
+            }
+            last_end = end;
+            &out[before..]
+        };
+        if count <= APPLIED_LINES && need_changed {
+            changed.push(line.saturating_add_signed(shift));
+            shift += count_newlines(inserted) as isize - count_newlines(&text[start..end]) as isize;
+        }
+    };
+    match matcher {
+        ReplaceMatcher::Literal { finder, .. } => {
+            for start in finder.find_iter(text.as_bytes()) {
+                record(start..start + finder.needle().len(), None);
+            }
+        }
+        ReplaceMatcher::Regex { re, expands: false } => {
+            for hit in re.find_iter(text) {
+                record(hit.range(), None);
+            }
+        }
+        ReplaceMatcher::Regex { re, expands: true } => {
+            for caps in re.captures_iter(text) {
+                record(caps.get(0).expect("the whole match").range(), Some(caps));
+            }
+        }
+    }
+    if count == 0 {
+        return None;
+    }
+    if count > limit {
+        return Some((count, at, Vec::new()));
+    }
+    if mixed {
+        doc.splice(&edits);
+    } else {
+        // A longer replacement can put the last append just over capacity.
+        // Keep only the bytes we need while the entire plan awaits validation.
+        out.reserve_exact(text.len() - last_end);
+        out.push_str(&text[last_end..]);
+        doc.text = out;
+    }
+    Some((count, at, changed))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn scan_bytes<'a>(
+    path: &Path,
+    buf: &[u8],
+    matcher: &'a ReplaceMatcher,
+    replacement: &'a str,
+    apply: bool,
+    expect: bool,
+    need_changed: impl FnOnce() -> bool,
+    limit: usize,
+) -> Result<Option<Scanned<'a>>> {
+    let utf16 = buf.starts_with(&[0xff, 0xfe]) || buf.starts_with(&[0xfe, 0xff]);
+    if !utf16 {
+        // For a single-line literal, non-matching files can be rejected directly on raw bytes
+        // before NUL scanning, UTF-8 validation or Document allocation.
+        if let ReplaceMatcher::Literal {
+            finder,
+            multiline: false,
+        } = matcher
+        {
+            if finder.find(buf).is_none() {
+                return Ok(None);
+            }
+        }
+        if memchr::memchr(0, buf).is_some() {
+            return Ok(None);
+        }
+        let Ok(raw) = std::str::from_utf8(buf) else {
+            return Ok(None);
+        };
+        let raw = raw.strip_prefix('\u{feff}').unwrap_or(raw);
+        if !apply {
+            let text: Cow<'_, str> = if raw.contains("\r\n") {
+                Cow::Owned(raw.replace("\r\n", "\n"))
+            } else {
+                Cow::Borrowed(raw)
+            };
+            return Ok(scan_dry_run(&text, matcher, expect));
+        }
+        let found = match matcher {
+            ReplaceMatcher::Literal {
+                finder,
+                multiline: false,
+            } => {
+                // A single-line edit leaves LF and CRLF bytes untouched. Bare CR
+                // and inserted line breaks still need Document's ending rules.
+                if !replacement.contains(['\r', '\n'])
+                    && memchr::memchr_iter(b'\r', buf).all(|i| buf.get(i + 1) == Some(&b'\n'))
+                {
+                    let bom = buf.len() - raw.len();
+                    let mut starts = finder.find_iter(raw.as_bytes());
+                    let Some(first) = starts.next() else {
+                        return Ok(None);
+                    };
+                    let mut count = 0;
+                    let mut at = Vec::new();
+                    let mut changed = Vec::new();
+                    let want_lines = need_changed();
+                    let (mut line, mut last) = (1, 0);
+                    for start in std::iter::once(first).chain(starts) {
+                        count += 1;
+                        if count <= APPLIED_LINES && (expect || want_lines) {
+                            line += count_newlines(&raw[last..start]);
+                            last = start;
+                            if expect {
+                                at.push(line);
+                            }
+                            if want_lines {
+                                changed.push(line);
+                            }
+                        }
+                    }
+                    return Ok(Some(Scanned {
+                        doc: (count <= limit).then(|| Replacement::Literal {
+                            original: buf.to_vec(),
+                            first: first + bom,
+                            count,
+                            finder,
+                            insert: replacement,
+                        }),
+                        count,
+                        lines: Vec::new(),
+                        at,
+                        changed,
+                    }));
+                }
+                !buf.starts_with(&[0xef, 0xbb, 0xbf]) || finder.find(raw.as_bytes()).is_some()
+            }
+            _ => {
+                if raw.contains("\r\n") {
+                    matcher.is_match_str(&raw.replace("\r\n", "\n"))
+                } else {
+                    matcher.is_match_str(raw)
+                }
+            }
+        };
+        if !found {
+            return Ok(None);
+        }
+    }
+    let mut doc = Document::from_bytes(path, buf.to_vec())?;
+    if !apply {
+        return Ok(scan_dry_run(&doc.text, matcher, expect));
+    }
+    let want_changed = need_changed();
+    let Some((count, at, changed)) =
+        apply_to_doc(&mut doc, matcher, replacement, expect, want_changed, limit)
+    else {
+        return Ok(None);
+    };
+    Ok(Some(Scanned {
+        doc: (count <= limit).then_some(Replacement::Ready(doc)),
+        count,
+        lines: Vec::new(),
+        at,
+        changed,
+    }))
+}
+
 #[cfg(test)]
 mod line_list_tests {
-    use super::line_list;
+    use super::{apply_to_doc, line_list, ReplaceMatcher};
+    use crate::files::Document;
 
     #[test]
     fn names_each_line_once_and_says_when_there_are_more_matches() {
@@ -2278,6 +2691,26 @@ mod line_list_tests {
         assert_eq!(line_list(&[2, 3, 3], 3), "lines 2 and 3");
         assert_eq!(line_list(&[4, 9, 12], 8), "first at lines 4, 9 and 12");
         assert_eq!(line_list(&[7, 7, 7], 5), "first at line 7");
+    }
+
+    #[test]
+    fn single_pass_apply_tracks_line_shifts_for_literal_and_regex() {
+        let mut doc = Document::new("a\nfoo\nb\nfoo\nfoo\nfoo\n".into());
+        let matcher = ReplaceMatcher::new("foo", "x\ny", false).unwrap();
+        let (count, at, changed) = apply_to_doc(&mut doc, &matcher, "x\ny", true, true, 4).unwrap();
+        assert_eq!(count, 4);
+        assert_eq!(at, vec![2, 4, 5]);
+        assert_eq!(changed, vec![2, 5, 7]);
+        assert_eq!(doc.text, "a\nx\ny\nb\nx\ny\nx\ny\nx\ny\n");
+
+        let mut doc = Document::new("v1\nv2\nv3\n".into());
+        let matcher = ReplaceMatcher::new(r"v(\d+)", "n$1\n+", true).unwrap();
+        let (count, at, changed) =
+            apply_to_doc(&mut doc, &matcher, "n$1\n+", true, true, 3).unwrap();
+        assert_eq!(count, 3);
+        assert_eq!(at, vec![1, 2, 3]);
+        assert_eq!(changed, vec![1, 3, 5]);
+        assert_eq!(doc.text, "n1\n+\nn2\n+\nn3\n+\n");
     }
 }
 
@@ -2297,15 +2730,7 @@ pub fn replace(
     if pattern.is_empty() {
         return Err(input("pattern must not be empty"));
     }
-    let pattern = if regex {
-        pattern.to_owned()
-    } else {
-        regex::escape(pattern)
-    };
-    let matcher = RegexBuilder::new(&pattern)
-        .multi_line(true)
-        .build()
-        .map_err(|e| input(e.to_string()))?;
+    let matcher = ReplaceMatcher::new(pattern, replacement, regex)?;
     let mut documents = BTreeMap::new();
     let mut previews = Vec::new();
     let mut matches = 0;
@@ -2320,171 +2745,141 @@ pub fn replace(
                 .map(PathBuf::as_path),
         )?;
     }
-    let (paths, skipped) = canonical_files(paths)?;
+    let matched_files = std::sync::atomic::AtomicUsize::new(0);
+    let planned = std::sync::atomic::AtomicUsize::new(0);
+    let limit = max.min(expect.unwrap_or(max));
+    let scan_one = |path: &Path, buf: &mut Vec<u8>| -> Result<Option<Scanned>> {
+        read_into(path, buf)?;
+        let scanned = scan_bytes(
+            path,
+            buf,
+            &matcher,
+            replacement,
+            apply,
+            expect.is_some(),
+            || !quiet && (all || matched_files.load(Ordering::Relaxed) < APPLIED_SHOWN),
+            limit.saturating_sub(planned.load(Ordering::Relaxed)),
+        )?;
+        if let Some(hit) = &scanned {
+            matched_files.fetch_add(1, Ordering::Relaxed);
+            if apply {
+                planned.fetch_add(hit.count, Ordering::Relaxed);
+            }
+        }
+        Ok(scanned)
+    };
+    let plan = WalkPlan::new(paths, &[], &[])?;
+    let (scanned_files, skipped): (Vec<(PathBuf, Result<Scanned>)>, Skipped) =
+        if let [(_, is_dir)] = plan.roots.as_slice() {
+            let is_dir = *is_dir;
+            let below = Mutex::new(Skipped::default());
+            let raw = collect_walk(&plan, None, Some(&below), REPLACE_WORKERS, || {
+                let mut buf = Vec::new();
+                move |path: &Path| match scan_one(path, &mut buf) {
+                    Ok(Some(scanned)) => Ok(Some((path.to_path_buf(), Ok(scanned)))),
+                    Ok(None) => Ok(None),
+                    Err(e) => Ok(Some((path.to_path_buf(), Err(e)))),
+                }
+            })?;
+            let skipped = below.into_inner().unwrap();
+            let mut dirs: HashMap<PathBuf, PathBuf> = HashMap::new();
+            let mut items = Vec::with_capacity(raw.len());
+            for (path, result) in raw {
+                let full = if is_dir {
+                    match (path.parent(), path.file_name()) {
+                        (Some(parent), Some(name)) => {
+                            let parent = if parent.as_os_str().is_empty() {
+                                Path::new(".")
+                            } else {
+                                parent
+                            };
+                            if !dirs.contains_key(parent) {
+                                dirs.insert(parent.to_path_buf(), std::fs::canonicalize(parent)?);
+                            }
+                            dirs[parent].join(name)
+                        }
+                        _ => std::fs::canonicalize(&path)?,
+                    }
+                } else {
+                    std::fs::canonicalize(&path)?
+                };
+                items.push((full, result));
+            }
+            items.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+            (items, skipped)
+        } else {
+            let (paths, skipped) = canonical_files(paths)?;
+            let paths: Vec<PathBuf> = paths.into_iter().collect();
+            let results = in_parallel(paths.iter().collect(), |p| {
+                let mut buf = Vec::new();
+                scan_one(p, &mut buf)
+            });
+            let items = paths
+                .into_iter()
+                .zip(results)
+                .filter_map(|(path, res)| match res {
+                    Ok(Some(scanned)) => Some((path, Ok(scanned))),
+                    Ok(None) => None,
+                    Err(e) => Some((path, Err(e))),
+                })
+                .collect();
+            (items, skipped)
+        };
     // Whether a broken ignore rule may apply to a file with a match.
     let mut unsure = false;
-    // Same text as files::display, with the working directory resolved once instead of per file.
-    let cwd = std::env::current_dir()
-        .and_then(std::fs::canonicalize)
-        .unwrap_or_default();
-    let scan = |path: &Path| -> Result<Option<Scanned>> {
-        let bytes = std::fs::read(path)?;
-        let utf16 = bytes.starts_with(&[0xff, 0xfe]) || bytes.starts_with(&[0xfe, 0xff]);
-        if !utf16 {
-            if bytes.contains(&0) {
-                return Ok(None);
-            }
-            let Ok(text) = std::str::from_utf8(&bytes) else {
-                return Ok(None);
-            };
-            // Most files have no match: count on the borrowed text before building a Document.
-            let text = text.strip_prefix('\u{feff}').unwrap_or(text);
-            // Normalizing CRLF cannot change a single-line literal match.
-            let found = if (regex || pattern.contains(['\n', '\r'])) && text.contains("\r\n") {
-                matcher.is_match(&text.replace("\r\n", "\n"))
-            } else {
-                matcher.is_match(text)
-            };
-            if !found {
-                return Ok(None);
-            }
-        }
-        let mut doc = Document::from_bytes(path, bytes)?;
-        let count = matcher.find_iter(&doc.text).count();
-        if count == 0 {
-            return Ok(None);
-        }
-        // Where the first changes are in the text as it will be: each replacement before
-        // them may add or remove line breaks.
-        let (mut at, mut changed) = (Vec::new(), Vec::new());
-        let mut shift = 0isize;
-        let locations = if expect.is_some() || (apply && !quiet) {
-            APPLIED_LINES
-        } else {
-            0
-        };
-        for found in matcher.captures_iter(&doc.text).take(locations) {
-            let hit = found.get(0).expect("the whole match");
-            let breaks = |text: &str| text.bytes().filter(|&b| b == b'\n').count();
-            let line = breaks(&doc.text[..hit.start()]) + 1;
-            if expect.is_some() {
-                at.push(line);
-            }
-            if !apply || quiet {
-                continue;
-            }
-            let mut new = String::new();
-            if regex {
-                found.expand(replacement, &mut new);
-            } else {
-                new.push_str(replacement);
-            }
-            changed.push(line.saturating_add_signed(shift));
-            shift += breaks(&new) as isize - breaks(hit.as_str()) as isize;
-        }
-        let mut lines = Vec::new();
-        for hit in matcher.find_iter(&doc.text).take(if apply { 0 } else { 3 }) {
-            let line = doc.text[..hit.start()]
-                .bytes()
-                .filter(|&b| b == b'\n')
-                .count()
-                + 1;
-            let start = doc.text[..hit.start()].rfind('\n').map_or(0, |n| n + 1);
-            let end = doc.text[hit.start()..]
-                .find('\n')
-                .map_or(doc.text.len(), |n| hit.start() + n);
-            lines.push(format!(
-                "  {line}: {}",
-                clip_around(
-                    &doc.text[start..end],
-                    hit.start() - start,
-                    hit.end().min(end) - start,
-                    LINE_CHARS
-                )
-            ));
-        }
-        // A dry run only reports, so the replaced text is built only when it will be written.
-        let doc = apply.then(|| {
-            if doc.mixed() {
-                let new = replacement.replace("\r\n", "\n");
-                let edits: Vec<_> = matcher
-                    .captures_iter(&doc.text)
-                    .map(|found| {
-                        let mut text = String::new();
-                        if regex {
-                            found.expand(&new, &mut text);
-                        } else {
-                            text.push_str(&new);
-                        }
-                        (found.get(0).expect("the whole match").range(), text)
-                    })
-                    .collect();
-                doc.splice(&edits);
-                return doc;
-            }
-            doc.text = if regex {
-                matcher.replace_all(&doc.text, replacement).into_owned()
-            } else {
-                matcher
-                    .replace_all(&doc.text, regex::NoExpand(replacement))
-                    .into_owned()
-            };
-            doc
-        });
-        Ok(Some(Scanned {
-            doc,
-            count,
-            lines,
-            at,
-            changed,
-        }))
-    };
-    // Results come back in path order, so output and the first reported error match a serial scan.
-    for (path, scanned) in paths
-        .iter()
-        .zip(in_parallel(paths.iter().collect(), |p| scan(p)))
-    {
-        let Some(scanned) = scanned? else {
-            continue;
-        };
+    let over_limit = planned.into_inner() > limit;
+    let mut rejected_paths = Vec::new();
+    // Same text as files::display, resolved at most once and only when file lines are formatted.
+    let cwd: OnceCell<PathBuf> = OnceCell::new();
+    // Results are in sorted canonical path order, so output and the first reported error match a serial scan.
+    for (path, scanned) in scanned_files {
+        let scanned = scanned?;
         matches += scanned.count;
         files += 1;
-        unsure |= skipped.may_apply(path);
-        if let Some(doc) = scanned.doc {
-            documents.insert(path.clone(), doc);
-        }
+        unsure |= skipped.may_apply(&path);
         let show = !quiet && (!apply || all || files <= APPLIED_SHOWN);
-        let diagnostic = expect.is_some() && files <= APPLIED_SHOWN;
-        if !show && !diagnostic {
-            continue;
-        }
-        let name = path
-            .strip_prefix(&cwd)
-            .unwrap_or(path)
-            .display()
-            .to_string()
-            .replace(std::path::MAIN_SEPARATOR, "/");
-        let count = scanned.count;
-        if diagnostic {
-            places.push(format!(
-                "{name}: {count} ({})",
-                line_list(&scanned.at, count)
-            ));
-        }
-        if !show {
-            continue;
+        let diagnostic = expect.is_some() && files <= EXPECT_SHOWN;
+        if show || diagnostic {
+            let cwd = cwd.get_or_init(|| {
+                std::env::current_dir()
+                    .and_then(std::fs::canonicalize)
+                    .unwrap_or_default()
+            });
+            let name = path
+                .strip_prefix(cwd)
+                .unwrap_or(&path)
+                .display()
+                .to_string()
+                .replace(std::path::MAIN_SEPARATOR, "/");
+            let count = scanned.count;
+            if diagnostic {
+                places.push(format!(
+                    "{name}: {count} ({})",
+                    line_list(&scanned.at, count)
+                ));
+            }
+            if show {
+                if apply {
+                    // An applied run lists one line per file, not the replaced text, and only
+                    // for small edits (<= APPLIED_SHOWN) unless --all: another page would run
+                    // the replace again.
+                    previews.push(format!(
+                        "{name}: {count} ({})",
+                        line_list(&scanned.changed, count)
+                    ));
+                } else {
+                    previews.push(format!("{name} ({})", plural(count, "match")));
+                }
+                previews.extend(scanned.lines);
+            }
         }
         if apply {
-            // An applied run lists one line per file, not the replaced text, and only the
-            // first files unless --all: another page would run the replace again.
-            previews.push(format!(
-                "{name}: {count} ({})",
-                line_list(&scanned.changed, count)
-            ));
-        } else {
-            previews.push(format!("{name} ({})", plural(count, "match")));
+            if over_limit {
+                rejected_paths.push(path);
+            } else {
+                documents.insert(path, scanned.doc.expect("validated replacement"));
+            }
         }
-        previews.extend(scanned.lines);
     }
     if let Some(expected) = expect.filter(|&expected| expected != matches) {
         let more = files - places.len();
@@ -2508,20 +2903,21 @@ pub fn replace(
         });
     }
     if apply {
-        // `canonical_files` resolved them.
-        invocation.check_resolved_paths(documents.keys().map(PathBuf::as_path))?;
+        // Every path in `documents` has been canonicalized.
         if matches > max {
+            invocation.check_resolved_paths(rejected_paths.iter().map(PathBuf::as_path))?;
             return Err(input(format!(
                 "{} exceeds --max {max}; nothing written",
                 plural(matches, "match")
             )));
         }
+        invocation.check_resolved_paths(documents.keys().map(PathBuf::as_path))?;
         if let (true, Some(note)) = (unsure, skipped.note()) {
             return Err(failed(format!(
                 "{note}; it may apply to files with matches, so nothing was written"
             )));
         }
-        commit(&documents)?;
+        commit_replacements(&documents)?;
     }
     let note = skipped.note().map(|note| {
         let refused = if unsure { "; --apply refuses" } else { "" };
@@ -2538,10 +2934,7 @@ pub fn replace(
         if apply { " (applied)" } else { " (dry run)" }
     );
     if apply && !quiet && !all && files > APPLIED_SHOWN {
-        previews.push(format!(
-            "and {} (bykit diff lists them)",
-            plural(files - APPLIED_SHOWN, "more file")
-        ));
+        previews.clear();
     }
     // The totals head every page, so no reader needs `| tail` to see them.
     Ok(Body {
@@ -2557,9 +2950,9 @@ pub fn replace(
     })
 }
 
-struct Scanned {
+struct Scanned<'a> {
     /// The replaced document, kept only for an applied run.
-    doc: Option<Document>,
+    doc: Option<Replacement<'a>>,
     count: usize,
     lines: Vec<String>,
     /// The lines of the first matches, and of their replacements in the replaced text.
@@ -2781,10 +3174,38 @@ mod claim_tests {
     }
 
     #[test]
+    fn directory_indexes_keep_local_counts_without_per_file_names() {
+        let paths = [("z", 3), ("a", 4), ("src/lib/f.rs", 8), ("src/mod.rs", 2)];
+        let summary = tree_from(paths, false);
+        assert!(summary.names.is_empty());
+        assert!(summary.dirs["src"].names.is_empty());
+        assert_eq!((summary.direct_files, summary.direct_matches), (2, 7));
+        let detailed = tree_from(paths, true);
+        for room in [8, 27, 55, 85, 300] {
+            for files in [true, false] {
+                assert_eq!(
+                    index(&summary, "head", files, false, room),
+                    index(&detailed, "head", files, false, room)
+                );
+            }
+        }
+        let lines = index(&detailed, "head", false, true, 300);
+        assert!(
+            lines.contains("src/lib/f.rs: 8\nsrc/*: 2 in 1 file\na: 4\nz: 3"),
+            "{lines}"
+        );
+        let counts = index(&summary, "head", false, false, 300);
+        assert!(
+            counts.contains("src/lib/: 8 in 1 file\nsrc/*: 2 in 1 file\n./*: 7 in 2 files"),
+            "{counts}"
+        );
+    }
+
+    #[test]
     fn file_list_pagination_handles_69215_paths_losslessly() {
         // Synthetic reproduction of the 69,215-path (~8.98M chars) .artifacts/scratch listing.
         const TOTAL: usize = 69_215;
-        let hits: Vec<Hit<(String, Option<PathBuf>)>> = (0..TOTAL)
+        let paths: Vec<(String, usize)> = (0..TOTAL)
             .map(|i| {
                 let bucket = i / 1_000;
                 let sub = (i / 50) % 20;
@@ -2795,40 +3216,36 @@ mod claim_tests {
                 } else {
                     format!("src/module_{:02}/component_{i:06}.ts", i % 10)
                 };
-                Hit {
-                    path: (name, None),
-                    matches: 1,
-                    lines: Vec::new(),
-                }
+                let chars = char_len(&name);
+                (name, chars)
             })
             .collect();
         let total_chars: usize =
-            hits.iter().map(|h| h.path.0.chars().count()).sum::<usize>() + TOTAL.saturating_sub(1);
+            paths.iter().map(|(_, c)| *c).sum::<usize>() + TOTAL.saturating_sub(1);
         assert!(total_chars > 8_500_000, "raw chars: {total_chars}");
 
-        let counted: Vec<(String, usize)> = hits.iter().map(|h| (h.path.0.clone(), 1)).collect();
         let head = format!(
             "{} ({})",
             plural(TOTAL, "file"),
             crate::paging::approx_chars(total_chars)
         );
-        let root_tree = tree(&counted);
+        let root_tree = tree_from(paths.iter().map(|(name, _)| (name.as_str(), 1)), false);
         let index_text = index(&root_tree, &head, true, false, FILE_LIST_PAGE_CHARS / 3);
         let first_cap = FILE_LIST_PAGE_CHARS
-            .saturating_sub(index_text.chars().count() + 1 + 180)
+            .saturating_sub(char_len(&index_text) + 1 + 180)
             .max(500);
         let later_cap = FILE_LIST_PAGE_CHARS.saturating_sub(180).max(500);
-        let pages = file_list_pages(&hits, first_cap, later_cap);
+        let pages = file_list_pages(&paths, first_cap, later_cap);
 
         assert!(pages.len() > 100);
         let (first_start, first_end) = pages[0];
         assert_eq!(first_start, 0);
         assert!(first_end > 0 && first_end <= FILE_LIST_PAGE_LINES);
-        let page1_paths_chars: usize = hits[first_start..first_end]
+        let page1_paths_chars: usize = paths[first_start..first_end]
             .iter()
-            .map(|h| h.path.0.chars().count() + 1)
+            .map(|(_, c)| *c + 1)
             .sum();
-        let page1_total_chars = index_text.chars().count() + 1 + page1_paths_chars + 120;
+        let page1_total_chars = char_len(&index_text) + 1 + page1_paths_chars + 120;
         assert!(
             page1_total_chars <= FILE_LIST_PAGE_CHARS + 128,
             "page 1 too big: {page1_total_chars}"

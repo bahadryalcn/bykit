@@ -288,10 +288,15 @@ struct Server {
 
 impl Server {
     fn start(dir: &Path, envs: &[(&str, &str)]) -> Self {
+        Self::start_with_args(dir, envs, &[])
+    }
+
+    fn start_with_args(dir: &Path, envs: &[(&str, &str)], args: &[&str]) -> Self {
         let mut command = Command::new(env!("CARGO_BIN_EXE_bykit"));
         command
             .env_remove("BYKIT_AGENT")
             .arg("mcp")
+            .args(args)
             .current_dir(dir)
             .env("BYKIT_STATS", "off")
             .stdin(Stdio::piped())
@@ -1015,6 +1020,80 @@ fn cwd_flag_binds_working_directory_and_rejects_invalid_paths() {
         stderr.contains("--cwd") && stderr.contains("not a directory"),
         "{stderr}"
     );
+}
+
+#[test]
+fn range_reads_keep_page_hints_only_when_rendered() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(
+        dir.path().join("demo.ts"),
+        "export function demo() {\r\n  const x = 4;\r\n  return x;\r\n}\r\n",
+    )
+    .unwrap();
+    let expected = "1: export function demo() {\n2:   const x = 4;";
+    let mut server = Server::start(dir.path(), &[]);
+    let args = json!({"path":"demo.ts","lines":"1:2"});
+    assert_eq!(server.text("bykit_read", args.clone()), expected);
+    let batch = server.text(
+        "bykit_batch",
+        json!({"requests":[
+            {"cmd":"read","path":"demo.ts","lines":"1:2"},
+            {"cmd":"read","path":"demo.ts","lines":"3:8","line_numbers":false}
+        ]}),
+    );
+    assert_eq!(
+        batch.trim_end(),
+        format!("=== [1] read demo.ts ===\n{expected}\n=== [2] read demo.ts ===\n  return x;\n}}")
+    );
+    server.stop();
+
+    let mut paged = Server::start_with_args(dir.path(), &[], &["--budget", "300"]);
+    assert_eq!(paged.text("bykit_read", args), expected);
+    assert_eq!(
+        paged.text(
+            "bykit_read",
+            json!({"path":"demo.ts","lines":"1:2","page":1})
+        ),
+        format!("{expected}\nlines 1-2 of 4 · demo continues to line 4")
+    );
+    paged.stop();
+}
+
+#[test]
+fn range_reads_preserve_empty_lines_encodings_and_past_end_diagnostics() {
+    let dir = tempfile::tempdir().unwrap();
+    let body = "ilk\r\n\r\nüç\r\r\nson\r";
+    fs::write(dir.path().join("utf8.txt"), format!("\u{feff}{body}")).unwrap();
+    let wide: Vec<u8> = std::iter::once(0xfeffu16)
+        .chain(body.encode_utf16())
+        .flat_map(u16::to_le_bytes)
+        .collect();
+    fs::write(dir.path().join("wide.txt"), wide).unwrap();
+    fs::write(dir.path().join("empty.txt"), "").unwrap();
+    fs::write(dir.path().join("invalid.txt"), b"valid\n\xff").unwrap();
+    let mut server = Server::start(dir.path(), &[]);
+    for path in ["utf8.txt", "wide.txt"] {
+        for (lines, expected) in [
+            ("2:2", "2: "),
+            ("2:20", "2: \n3: üç\n4: son\r"),
+            ("5:6", "0 lines: 5-6 is past the end (the file has 4 lines)"),
+        ] {
+            assert_eq!(
+                server.text("bykit_read", json!({"path":path,"lines":lines})),
+                expected
+            );
+        }
+    }
+    assert_eq!(
+        server.text("bykit_read", json!({"path":"empty.txt","lines":"1:1"})),
+        "0 lines"
+    );
+    // Validate the whole input, even when the requested prefix is valid.
+    assert_eq!(
+        server.call("bykit_read", json!({"path":"invalid.txt","lines":"1:1"}))["isError"],
+        true
+    );
+    server.stop();
 }
 
 #[test]

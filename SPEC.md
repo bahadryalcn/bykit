@@ -524,8 +524,9 @@ Repository-wide literal (default) or `--regex` replacement, respecting `.gitigno
 Default is a dry run: print `N matches in M files (dry run)` (`1 match in 1 file (dry run)`)
 and the first matches per file within budget, each file headed `path (N matches)`
 (`path (1 match)`). `--apply` writes and prints the header `N matches in M files (applied)`.
-The report lists up to ten files in path order, with counts and the first changed line numbers.
-Use `--all` for every file or `--quiet` for totals only. `--quiet` requires `--apply` and
+For up to three changed files the report also lists paths in order, counts and the first
+changed line numbers. Larger edits show totals only. Add `--all` to the original command
+to list every file, or `--quiet` for totals even on small edits. `--quiet` requires `--apply` and
 conflicts with `--all`. It preserves warnings, failed expectations, write checks and rollback.
 Avoid paging an applied command because it would run the replacement again. `--max N`
 refuses to apply above N matches (default 2000). Writing is all or nothing, as for `edit`.
@@ -626,6 +627,8 @@ to the working directory.
 - `{"cmd":"read","path":"src/main.rs","lines":"1:30"}` accepts one of `lines`,
   `symbol`, `at` or `outline`.
 - `{"cmd":"symbol","name":"main","paths":["src"],"body":true}`
+- `{"cmd":"diff","file":"src/main.rs"}` also accepts `cwd`, `staged` and `base`.
+  Use `paths` instead of `file` for a list of changes.
 - `{"cmd":"json","path":"package.json","query":"name"}` also accepts `keys`.
 - `{"cmd":"find","pattern":"TODO","paths":["src"],"fixed":true}` also accepts
   `files` or `count`.
@@ -645,6 +648,10 @@ All successful items exit 0.
 Requests run in parallel: `read`, `json`, `sql` and `log` on several threads, `find` and
 `symbol` on at most two, since each scan already uses threads of its own.
 Results keep the plan order and are the same as a run one request at a time.
+In both CLI and MCP batches, default file diffs at the same repository root
+can share Git calls for the working tree and index. Each file keeps its own
+result. Ambiguous patches fall back to individual calls. Diffs with an explicit
+`cwd` run after other requests, one working directory at a time.
 Each call adds one stats record named `batch`.
 
 ### `bykit symbol NAME [PATH...] [--body]`
@@ -3229,6 +3236,10 @@ once. Start a fresh process for the next request. A request can temporarily
 use more memory. A failed or unavailable sample skips this check.
 
 The [PowerShell client](experiments/daemon/README.md) manages this lifecycle.
+Managed PowerShell installs bind the worker to an absolute CLI path in the module's
+`worker.json`. An explicit `BYKIT_DAEMON_BIN` takes precedence. Changed file stamps
+on the executable or binding trigger a restart before the next eligible request.
+The optional direct Git path applies only to the worker and respects `BYKIT_GIT`.
 
 ### `bykit context <TASK> [PATH ...] [-g GLOB] [--max-files N] [--max-tokens N] [--tokens] [--no-deps]`
 

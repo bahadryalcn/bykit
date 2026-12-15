@@ -63,6 +63,90 @@ impl Tree {
 }
 
 #[test]
+fn literal_plan_keeps_bom_endings_and_nonoverlapping_byte_ranges() {
+    let t = Tree::new();
+    let file = t.path().join("mixed.txt");
+    for replacement in ["", "$1", "yeni🐈🐈"] {
+        let body = "şşş\r\nşşşş\nother\r\nşş";
+        fs::write(&file, format!("\u{feff}{body}")).unwrap();
+        let out = t.stdout(&[
+            "replace",
+            "şş",
+            replacement,
+            "mixed.txt",
+            "--apply",
+            "--expect",
+            "4",
+            "--max",
+            "4",
+        ]);
+        assert!(out.contains("4 matches in 1 file"), "{out}");
+        assert_eq!(
+            t.read("mixed.txt"),
+            format!("\u{feff}{}", body.replace("şş", replacement))
+        );
+    }
+    // The BOM is metadata. Only an embedded byte order mark is a match.
+    fs::write(&file, "\u{feff}abc\u{feff}def").unwrap();
+    t.stdout(&[
+        "replace",
+        "\u{feff}",
+        "!",
+        "mixed.txt",
+        "--apply",
+        "--expect",
+        "1",
+    ]);
+    assert_eq!(t.read("mixed.txt"), "\u{feff}abc!def");
+}
+
+#[test]
+fn rejected_plans_still_count_every_match_and_report_original_lines() {
+    let t = Tree::new();
+    let body = "old\n".repeat(25_000);
+    fs::write(t.path().join("a.txt"), &body).unwrap();
+    fs::write(t.path().join("b.txt"), "old\n").unwrap();
+    for (pattern, replacement, flags) in [
+        ("old", "longer", &[][..]),
+        ("(old)", "$1$1\n$1", &["--regex"][..]),
+        ("old", "one\ntwo", &[][..]),
+    ] {
+        let args = [
+            "replace",
+            pattern,
+            replacement,
+            ".",
+            "--apply",
+            "--max",
+            "0",
+        ];
+        let refused = t.cmd().args(args).args(flags).assert().failure();
+        let error = String::from_utf8_lossy(&refused.get_output().stderr);
+        assert!(error.contains("25001 matches exceeds --max 0"), "{error}");
+        let mismatch = t
+            .cmd()
+            .args(args)
+            .args(flags)
+            .args(["--expect", "1"])
+            .assert()
+            .failure();
+        let error = String::from_utf8_lossy(&mismatch.get_output().stderr);
+        assert!(
+            error.contains("25001 matches in 2 files, expected 1"),
+            "{error}"
+        );
+        assert!(
+            error.contains("a.txt: 25000 (first at lines 1, 2 and 3)"),
+            "{error}"
+        );
+        assert!(error.contains("b.txt: 1 (line 1)"), "{error}");
+        assert_eq!(t.read("a.txt"), body);
+        assert_eq!(t.read("b.txt"), "old\n");
+        assert_eq!(fs::read_dir(t.path()).unwrap().count(), 2);
+    }
+}
+
+#[test]
 fn quiet_keeps_totals_and_checks_before_applying_every_file() {
     let t = Tree::new();
     let names = t.files(25);
@@ -94,7 +178,7 @@ fn quiet_keeps_totals_and_checks_before_applying_every_file() {
 fn an_applied_run_lists_the_first_files_and_counts_the_rest() {
     let t = Tree::new();
     let names = t.files(25);
-    // Up to 10 files, every one.
+    // Up to 3 files, every one is listed with its changed line numbers.
     let few = &names[..3];
     let mut args = vec!["replace", "old", "new"];
     args.extend(few.iter().map(String::as_str));
@@ -102,17 +186,10 @@ fn an_applied_run_lists_the_first_files_and_counts_the_rest() {
     let mut expected = vec!["3 matches in 3 files (applied)".to_owned()];
     expected.extend(few.iter().map(|name| format!("{name}: 1 (line 1)")));
     assert_eq!(t.stdout(&args), expected.join("\n") + "\n");
-    // More files: the first 10, then how many more and where to see them.
-    let mut expected = vec!["22 matches in 22 files (applied)".to_owned()];
-    expected.extend(
-        names[3..13]
-            .iter()
-            .map(|name| format!("{name}: 1 (line 1)")),
-    );
-    expected.push("and 12 more files (bykit diff lists them)".into());
+    // More than 3 files: default --apply prints only the totals header to keep output compact.
     assert_eq!(
         t.stdout(&["replace", "old", "new", ".", "--apply"]),
-        expected.join("\n") + "\n"
+        "22 matches in 22 files (applied)\n"
     );
     for name in &names {
         assert_eq!(t.read(name), "use new\n");
@@ -134,6 +211,88 @@ fn an_applied_run_lists_the_first_files_and_counts_the_rest() {
         "{dry}"
     );
     assert!(dry.contains(&format!("{} (1 match)", names[24])), "{dry}");
+}
+
+#[test]
+fn bulk_applied_run_keeps_warnings_and_quiet_omits_small_file_lists() {
+    let t = Tree::new();
+    let names = t.files(6);
+    // --quiet omits the per-file lines even for <= 3 files.
+    let mut quiet_small = vec!["replace", "old", "mid"];
+    quiet_small.extend(names[..2].iter().map(String::as_str));
+    quiet_small.extend(["--apply", "--quiet"]);
+    assert_eq!(t.stdout(&quiet_small), "2 matches in 2 files (applied)\n");
+
+    // A broken ignore rule in an unrelated directory is still reported on a bulk (> 3 files) apply.
+    let vendor = t.path().join("vendor");
+    fs::create_dir_all(&vendor).unwrap();
+    fs::write(vendor.join(".gitignore"), "[z-a].txt\n").unwrap();
+    fs::write(vendor.join("clean.txt"), "unrelated\n").unwrap();
+
+    let out = t.stdout(&["replace", "old", "new", ".", "--apply"]);
+    let lines: Vec<&str> = out.lines().collect();
+    assert_eq!(lines.len(), 2, "{out}");
+    assert_eq!(lines[0], "4 matches in 4 files (applied)");
+    assert!(
+        lines[1].starts_with("(skipped 1 broken ignore rule, e.g. vendor/.gitignore line 1:"),
+        "{out}"
+    );
+    // And --json keeps total and warning in compact bulk apply.
+    let json_out = t
+        .cmd()
+        .args(["replace", "new", "done", ".", "--apply", "--json"])
+        .assert()
+        .success();
+    let json: serde_json::Value = serde_json::from_slice(&json_out.get_output().stdout).unwrap();
+    assert_eq!(json["total"], 4);
+    let output = json["output"].as_str().unwrap();
+    assert!(
+        output.starts_with("4 matches in 4 files (applied)\n(skipped 1 broken ignore rule"),
+        "{output}"
+    );
+}
+
+#[test]
+fn single_pass_replace_handles_multiline_regex_and_bom_files() {
+    let t = Tree::new();
+    let write = |rel: &str, bytes: &[u8]| {
+        let path = t.path().join(rel);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, bytes).unwrap();
+    };
+    write("src/a.txt", b"\xef\xbb\xbfa1\r\nb1\r\na2\r\nb2\r\n");
+    write("src/b.txt", b"a3\nb3\n");
+    write("src/bin.dat", b"a1\0b1\n");
+    write("src/latin1.txt", b"a1\nb1 \xe9\n");
+
+    // Multiline literal across CRLF and LF.
+    let out = t.stdout(&["replace", "a1\nb1", "X\nY\nZ", "src", "--apply"]);
+    assert_eq!(out, "1 match in 1 file (applied)\nsrc/a.txt: 1 (line 1)\n");
+    assert_eq!(
+        fs::read(t.path().join("src/a.txt")).unwrap(),
+        b"\xef\xbb\xbfX\r\nY\r\nZ\r\na2\r\nb2\r\n"
+    );
+    assert_eq!(fs::read(t.path().join("src/bin.dat")).unwrap(), b"a1\0b1\n");
+
+    // Regex without captures ($) and with captures ($1).
+    let out = t.stdout(&[
+        "replace", r"a(\d+)", "k$1", "src", "--regex", "--apply", "--all",
+    ]);
+    assert!(
+        out.contains(
+            "2 matches in 2 files (applied)\nsrc/a.txt: 1 (line 4)\nsrc/b.txt: 1 (line 1)"
+        ),
+        "{out}"
+    );
+    assert_eq!(
+        fs::read(t.path().join("src/a.txt")).unwrap(),
+        b"\xef\xbb\xbfX\r\nY\r\nZ\r\nk2\r\nb2\r\n"
+    );
+    assert_eq!(fs::read(t.path().join("src/b.txt")).unwrap(), b"k3\nb3\n");
+    assert_eq!(
+        fs::read(t.path().join("src/latin1.txt")).unwrap(),
+        b"a1\nb1 \xe9\n"
+    );
 }
 
 /// Runs bykit under `ulimit LIMIT`, e.g. `-n 64`: 64 open files, far fewer than two per file.

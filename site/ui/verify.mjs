@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { existsSync, readFileSync } from 'node:fs';
-import { examples, exampleRows, explainExample } from '../benchmark-examples.mjs';
+import { examples, exampleRows, explainExample, buildMatchedPairs, pairKey } from '../benchmark-examples.mjs';
 import { guides } from './src/guides.mjs';
 import { comparisons } from './src/quick-compare.mjs';
 
@@ -124,6 +124,47 @@ for (const { sections } of guides) {
 }
 const rtkSearch = exampleRows(data, examples.find(e => e.id === 'rtk')).filter(row => row.tool === 'rtk');
 assert.deepEqual(rtkSearch.map(row => row.status), ['failed', 'failed', 'failed']);
+
+// Aggregate pairs are deduplicated across suites deterministically and match the rendered pages.
+const aggregatePairs = buildMatchedPairs(data.rows);
+const aggregateKeys = aggregatePairs.map(({ base, rival }) => pairKey(base, rival));
+assert.equal(new Set(aggregateKeys).size, aggregatePairs.length);
+assert.equal(aggregatePairs.length, 220);
+const byPlatform = new Map();
+for (const { base, rival } of aggregatePairs) {
+  assert.equal(base.tool, 'bykit');
+  assert.equal(base.baseline, true);
+  assert.ok(!base.variant.endsWith('--quiet') && !base.variant.endsWith('--no-line-numbers'));
+  byPlatform.set(base.platform, (byPlatform.get(base.platform) ?? 0) + 1);
+  if (rival.tool === 'git' && ['File list', 'Change summary', 'Unified patch'].includes(base.outputScope)) {
+    assert.equal(base.suite, 'Usual tools');
+  }
+}
+assert.deepEqual(Object.fromEntries(byPlatform), { windows: 74, linux: 74, macos: 72 });
+const rgControls = pairs => pairs.filter(({ base, rival }) => base.outputScope === 'Search results' && rival.tool === 'rg');
+assert.equal(rgControls(aggregatePairs).length, 6);
+assert.ok(rgControls(aggregatePairs).every(({ base }) => base.suite === 'Usual tools'));
+assert.equal(rgControls(buildMatchedPairs(data.rows.filter(row => row.suite === 'Agent tools'))).length, 6);
+const reversedMap = new Map(buildMatchedPairs([...data.rows].reverse()).map(({ base, rival }) => [pairKey(base, rival), base.suite]));
+assert.deepEqual(reversedMap, new Map(aggregatePairs.map(({ base, rival }) => [pairKey(base, rival), base.suite])));
+const savings = aggregatePairs.map(({ base, rival }) => 100 * (1 - base.tokens / rival.tokens)).sort((a, b) => a - b);
+const mid = Math.floor(savings.length / 2);
+const medianSaving = (savings.length % 2 ? savings[mid] : (savings[mid - 1] + savings[mid]) / 2).toFixed(1) + '%';
+assert.ok(read('benchmarks.html').includes(medianSaving + '<!--/bench--> fewer tokens at the median across <!--bench:matched.count-->' + aggregatePairs.length));
+assert.ok(read('index.html').includes('<!--bench:windows.count-->' + byPlatform.get('windows') + '<!--/bench--> comparisons on Windows 11'));
+// Per-suite filtering preserves reference rivals inside that suite.
+const linuxTokfPairs = buildMatchedPairs(data.rows.filter(r => r.platform === 'linux' && r.suite === 'tokf'));
+assert.deepEqual(new Set(linuxTokfPairs.map(({ rival }) => rival.tool)), new Set(['git', 'rtk', 'tokf']));
+// Suite priority is independent of measured performance.
+const syntheticDup = [
+  { platform: 'windows', suite: 'Agent tools', scale: 'large', workload: 'Change counts (60 files)', outputScope: 'Change summary', tool: 'bykit', variant: 'bykit diff --all', status: 'complete', eligible: true, baseline: true, tokens: 1, medianMs: 0.1 },
+  { platform: 'windows', suite: 'Agent tools', scale: 'large', workload: 'Change counts (60 files)', outputScope: 'Change summary', tool: 'git', variant: 'git diff --numstat', status: 'complete', eligible: true, baseline: false, tokens: 900, medianMs: 99 },
+  { platform: 'windows', suite: 'Usual tools', scale: 'large', workload: 'Change counts (60 files)', outputScope: 'Change summary', tool: 'bykit', variant: 'bykit diff --all', status: 'complete', eligible: true, baseline: true, tokens: 696, medianMs: 116.8 },
+  { platform: 'windows', suite: 'Usual tools', scale: 'large', workload: 'Change counts (60 files)', outputScope: 'Change summary', tool: 'git', variant: 'git diff --numstat', status: 'complete', eligible: true, baseline: false, tokens: 824, medianMs: 83.6 },
+];
+const chosenSynthetic = buildMatchedPairs(syntheticDup);
+assert.equal(chosenSynthetic.length, 1);
+assert.equal(chosenSynthetic[0].base.suite, 'Usual tools');
 
 for (const file of ['index.html', 'commands.html', 'benchmarks.html', 'skill.md', 'llms.txt', 'llms-full.txt']) {
   assert.doesNotMatch(read(file), /unreleased|not in released CLI packages/i, file);

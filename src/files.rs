@@ -8,7 +8,7 @@ use std::{
     ops::Range,
     path::{Component, Path, PathBuf},
     process::{Command, Stdio},
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, OnceLock},
 };
 use tempfile::{NamedTempFile, TempPath};
 
@@ -233,7 +233,8 @@ pub struct Document {
     /// which; a text that is set directly is compared line by line when it is written.
     pub text: String,
     pub original: Option<Vec<u8>>,
-    original_text: String,
+    // Only edit reports and line checks need a second normalized copy.
+    original_text: OnceLock<String>,
     crlf: bool,
     /// Only for a file that has both kinds of line endings, or a `\r` outside a CRLF.
     mixed: Option<Endings>,
@@ -342,12 +343,15 @@ pub(crate) fn with_decoded_text<T>(
 /// original bytes, line endings, and pre-edit snapshot.
 pub(crate) fn load_text(path: &Path) -> Result<String> {
     let bytes = read_shared(path)?;
-    let DecodedText { raw, .. } = decode_text(path, &bytes)?;
-    Ok(if raw.contains("\r\n") {
+    Ok(normalize(decode_text(path, &bytes)?.raw))
+}
+
+fn normalize(raw: Cow<'_, str>) -> String {
+    if raw.contains("\r\n") {
         raw.replace("\r\n", "\n")
     } else {
         raw.into_owned()
-    })
+    }
 }
 
 impl Document {
@@ -358,10 +362,16 @@ impl Document {
     pub fn from_bytes(path: &Path, bytes: Vec<u8>) -> Result<Self> {
         let DecodedText { raw, bom, utf16 } = decode_text(path, &bytes)?;
         let crlf = raw.contains("\r\n");
-        let text = raw.replace("\r\n", "\n");
+        let (text, mixed) = if raw.contains('\r') {
+            let text = raw.replace("\r\n", "\n");
+            let mixed = Endings::of(&raw, &text);
+            (text, mixed)
+        } else {
+            (raw.into_owned(), None)
+        };
         Ok(Self {
-            mixed: Endings::of(&raw, &text),
-            original_text: text.clone(),
+            mixed,
+            original_text: OnceLock::new(),
             text,
             original: Some(bytes),
             crlf,
@@ -370,10 +380,22 @@ impl Document {
             existing: None,
         })
     }
+    fn original_text(&self) -> &str {
+        let Some(bytes) = self.original.as_deref() else {
+            return "";
+        };
+        self.original_text.get_or_init(|| {
+            // Always use the captured bytes, even after a commit or formatter.
+            let raw = decode_text(Path::new("original"), bytes)
+                .expect("document bytes validated on load")
+                .raw;
+            normalize(raw)
+        })
+    }
     pub fn new(text: String) -> Self {
         Self {
             text,
-            original_text: String::new(),
+            original_text: OnceLock::new(),
             original: None,
             crlf: false,
             mixed: None,
@@ -433,7 +455,6 @@ impl Document {
     fn create(path: &Path, text: String, existing: Option<PathBuf>) -> Result<Self> {
         Ok(Self {
             original: None,
-            original_text: String::new(),
             existing,
             ..Self::from_bytes(path, text.replace("\r\n", "\n").into_bytes())?
         })
@@ -468,6 +489,18 @@ impl Document {
         }
     }
     pub fn bytes(&self) -> Vec<u8> {
+        self.write_bytes().into_owned()
+    }
+
+    fn write_bytes(&self) -> Cow<'_, [u8]> {
+        if self.utf16.is_none()
+            && !self.bom
+            && !self.crlf
+            && !self.mixed()
+            && !self.text.contains("\r\n")
+        {
+            return Cow::Borrowed(self.text.as_bytes());
+        }
         let styled = if let Some(endings) = self.endings() {
             endings.render()
         } else if self.crlf {
@@ -488,15 +521,15 @@ impl Document {
                     unit.to_be_bytes()
                 });
             }
-            return bytes;
+            return Cow::Owned(bytes);
         }
-        let mut bytes = if self.bom {
-            vec![0xef, 0xbb, 0xbf]
-        } else {
-            Vec::new()
-        };
+        if !self.bom {
+            return Cow::Owned(styled.into_bytes());
+        }
+        let mut bytes = Vec::with_capacity(3 + styled.len());
+        bytes.extend_from_slice(b"\xef\xbb\xbf");
         bytes.extend_from_slice(styled.as_bytes());
-        bytes
+        Cow::Owned(bytes)
     }
 }
 
@@ -653,12 +686,12 @@ type Marker = Option<(NamedTempFile, PathBuf)>;
 
 impl Batch {
     #[cfg(target_vendor = "apple")]
-    fn new(_documents: &BTreeMap<PathBuf, Document>) -> Self {
+    fn new(_documents: &BTreeMap<PathBuf, impl WriteSource>) -> Self {
         Self { each: Flush::Drive }
     }
 
     #[cfg(target_os = "linux")]
-    fn new(documents: &BTreeMap<PathBuf, Document>) -> Self {
+    fn new(documents: &BTreeMap<PathBuf, impl WriteSource>) -> Self {
         // Read before this call writes anything, so the number is what others left unwritten.
         // Where it cannot be read, each file is flushed.
         let quiet = || {
@@ -682,8 +715,8 @@ impl Batch {
 
     /// New files are still flushed one by one; only the new text of replaced files is batched.
     #[cfg(windows)]
-    fn new(documents: &BTreeMap<PathBuf, Document>) -> Self {
-        let replaced = documents.values().filter(|doc| doc.original.is_some());
+    fn new(documents: &BTreeMap<PathBuf, impl WriteSource>) -> Self {
+        let replaced = documents.values().filter(|doc| doc.original().is_some());
         Self {
             each: Flush::Full,
             volumes: (replaced.count() > 1).then(Default::default),
@@ -691,7 +724,7 @@ impl Batch {
     }
 
     #[cfg(not(any(target_vendor = "apple", target_os = "linux", windows)))]
-    fn new(_documents: &BTreeMap<PathBuf, Document>) -> Self {
+    fn new(_documents: &BTreeMap<PathBuf, impl WriteSource>) -> Self {
         Self { each: Flush::Full }
     }
 
@@ -966,7 +999,7 @@ mod windows_flush {
 /// One open directory per file system of the documents' directories.
 #[cfg(target_os = "linux")]
 fn open_filesystems(
-    documents: &BTreeMap<PathBuf, Document>,
+    documents: &BTreeMap<PathBuf, impl WriteSource>,
 ) -> std::io::Result<Vec<(PathBuf, fs::File)>> {
     use std::{collections::BTreeSet, os::unix::fs::MetadataExt};
     let mut folders = BTreeSet::new();
@@ -1022,6 +1055,82 @@ fn exchange(staged: &Path, path: &Path) -> std::io::Result<()> {
 #[cfg(not(any(target_os = "linux", target_vendor = "apple")))]
 fn exchange(_staged: &Path, _path: &Path) -> std::io::Result<()> {
     Err(ErrorKind::Unsupported.into())
+}
+
+/// Staging and rollback must use exactly the same immutable input and output.
+trait WriteSource: Sync {
+    fn original(&self) -> Option<&[u8]>;
+    fn output(&self) -> Cow<'_, [u8]>;
+    fn new_file(&self) -> Option<&Document> {
+        None
+    }
+}
+
+impl WriteSource for Document {
+    fn original(&self) -> Option<&[u8]> {
+        self.original.as_deref()
+    }
+    fn output(&self) -> Cow<'_, [u8]> {
+        self.write_bytes()
+    }
+    fn new_file(&self) -> Option<&Document> {
+        self.original.is_none().then_some(self)
+    }
+}
+
+/// Retain one snapshot and a constant-size plan even for dense literal edits.
+/// Materialize changed bytes only while staging a file. A rollback
+/// reconstructs them from the same snapshot, never from the current file.
+pub(crate) enum Replacement<'a> {
+    Ready(Document),
+    Literal {
+        original: Vec<u8>,
+        first: usize,
+        count: usize,
+        finder: &'a memchr::memmem::Finder<'static>,
+        insert: &'a str,
+    },
+}
+
+impl WriteSource for Replacement<'_> {
+    fn original(&self) -> Option<&[u8]> {
+        match self {
+            Self::Ready(doc) => doc.original(),
+            Self::Literal { original, .. } => Some(original),
+        }
+    }
+    fn output(&self) -> Cow<'_, [u8]> {
+        let (original, first, count, finder, insert) = match self {
+            Self::Ready(doc) => return doc.write_bytes(),
+            Self::Literal {
+                original,
+                first,
+                count,
+                finder,
+                insert,
+            } => (original, *first, *count, finder, insert.as_bytes()),
+        };
+        let width = finder.needle().len();
+        let size = original.len() - width * count + insert.len() * count;
+        let mut bytes = Vec::with_capacity(size);
+        bytes.extend_from_slice(&original[..first]);
+        bytes.extend_from_slice(insert);
+        let mut rest = &original[first + width..];
+        for _ in 1..count {
+            let start = finder.find(rest).expect("match in immutable snapshot");
+            bytes.extend_from_slice(&rest[..start]);
+            bytes.extend_from_slice(insert);
+            rest = &rest[start + width..];
+        }
+        bytes.extend_from_slice(rest);
+        Cow::Owned(bytes)
+    }
+}
+
+pub(crate) fn commit_replacements(documents: &BTreeMap<PathBuf, Replacement<'_>>) -> Result<()> {
+    // Replace never creates files, folders or long-lived handles.
+    debug_assert!(documents.values().all(|doc| doc.original().is_some()));
+    write(documents, &Folders::new())
 }
 
 /// Writes all documents or none. A document without an original is a new file: it never
@@ -1230,10 +1339,10 @@ enum Undo {
 }
 
 impl Undo {
-    fn run(self, path: &Path, doc: &Document) -> std::io::Result<()> {
+    fn run(self, path: &Path, doc: &impl WriteSource) -> std::io::Result<()> {
         match self {
             Self::Restore(backup) => {
-                if !fs::read(path).is_ok_and(|now| now == doc.bytes()) {
+                if !fs::read(path).is_ok_and(|now| now == doc.output().as_ref()) {
                     // A newer change by someone else stays, and so does the old text.
                     return Err(keep(backup, "changed since, not restored"));
                 }
@@ -1247,7 +1356,8 @@ impl Undo {
                 persist_existing(backup, path).map_err(|e| keep(e.path, &e.error.to_string()))
             }
             Self::Remove(file, id) => {
-                let ours = is_file(path, id) && fs::read(path).is_ok_and(|now| now == doc.bytes());
+                let ours = is_file(path, id)
+                    && fs::read(path).is_ok_and(|now| now == doc.output().as_ref());
                 // Windows may keep an open file's name until it is closed, and then the
                 // directory would not be empty.
                 drop(file);
@@ -1333,17 +1443,14 @@ fn stage_windows(path: &Path, original: &[u8], bytes: &[u8], batch: &Batch) -> R
         FILE_ATTRIBUTE_HIDDEN, FILE_ATTRIBUTE_NOT_CONTENT_INDEXED, FILE_ATTRIBUTE_SYSTEM,
     };
     let changed = || input(format!("{}: changed during validation", display(path)));
-    let mut source = fs::File::open(path).map_err(|_| changed())?;
+    let source = fs::File::open(path).map_err(|_| changed())?;
     let meta = source.metadata().map_err(|_| changed())?;
     if !meta.is_file() || meta.len() != original.len() as u64 {
         return Err(changed());
     }
-    let mut current = Vec::with_capacity(original.len());
-    source.read_to_end(&mut current).map_err(|_| changed())?;
-    if current != original {
+    if !matches_original(source, original) {
         return Err(changed());
     }
-    drop(source);
     // Preserve user-visible flags. Never inherit TEMPORARY or set READONLY on
     // the scratch files. Windows still refuses to replace a read-only target.
     let attrs = meta.file_attributes()
@@ -1389,6 +1496,23 @@ fn persist_existing(
     temp.persist(path)
 }
 
+/// Compare the entire stream, including EOF, without allocating another file
+/// per writer. A short read alone never proves the file ended.
+fn matches_original(mut source: impl Read, mut expected: &[u8]) -> bool {
+    let mut buf = [0; 16 * 1024];
+    loop {
+        match source.read(&mut buf) {
+            Ok(0) => return expected.is_empty(),
+            Ok(n) => match expected.strip_prefix(&buf[..n]) {
+                Some(rest) => expected = rest,
+                None => return false,
+            },
+            Err(e) if e.kind() == ErrorKind::Interrupted => continue,
+            Err(_) => return false,
+        }
+    }
+}
+
 /// A document staged for `write`.
 enum Staged {
     /// The new text of an existing file, and a copy of its old text where `exchange` does not
@@ -1399,27 +1523,31 @@ enum Staged {
 }
 
 impl Staged {
-    fn new<'a>(
-        (path, doc): (&'a PathBuf, &'a Document),
+    fn new<'a, D: WriteSource>(
+        (path, doc): (&'a PathBuf, &'a D),
         batch: &Batch,
-    ) -> Result<(&'a PathBuf, &'a Document, Self)> {
+    ) -> Result<(&'a PathBuf, &'a D, Self)> {
         let flush = batch.each;
         #[cfg(windows)]
-        if let Some(original) = &doc.original {
+        if let Some(original) = doc.original() {
             return Ok((
                 path,
                 doc,
-                stage_windows(path, original, &doc.bytes(), batch)?,
+                stage_windows(path, original, &doc.output(), batch)?,
             ));
         }
-        if fs::read(path).ok() != doc.original {
+        let unchanged = match doc.original() {
+            Some(original) => fs::File::open(path).is_ok_and(|f| matches_original(f, original)),
+            None => fs::read(path).is_err(),
+        };
+        if !unchanged {
             return Err(input(format!(
                 "{}: changed during validation",
                 display(path)
             )));
         }
-        let bytes = doc.bytes();
-        let staged = match &doc.original {
+        let bytes = doc.output();
+        let staged = match doc.original() {
             Some(original) => {
                 // A backup is only read back if a rename in this run fails, so it is synced
                 // then, not up front.
@@ -1448,13 +1576,21 @@ impl Staged {
     }
 
     /// Gives the staged file its name, and says how to undo that.
-    fn place(self, path: &Path, doc: &Document, folders: &Folders) -> std::io::Result<Undo> {
+    fn place(
+        self,
+        path: &Path,
+        doc: &impl WriteSource,
+        folders: &Folders,
+    ) -> std::io::Result<Undo> {
         let (temp, backup) = match self {
-            Self::New(temp) => return persist_new(temp, path, doc, folders),
+            Self::New(temp) => {
+                return persist_new(temp, path, doc.new_file().expect("new file"), folders)
+            }
             Self::Replace(temp, backup) => (temp, backup),
         };
         // Staging can take a while, so look again right before the rename.
-        if fs::read(path).ok() != doc.original {
+        let original = doc.original().expect("replaced file");
+        if !fs::File::open(path).is_ok_and(|f| matches_original(f, original)) {
             return Err(std::io::Error::other("changed during validation"));
         }
         if backup.is_none() && exchange(&temp, path).is_ok() {
@@ -1469,17 +1605,14 @@ impl Staged {
             Some(backup) => backup,
             // The file system has no exchange. The copy is made before its own file is
             // replaced, so a rollback still never needs room on the disk.
-            None => {
-                let original = doc.original.as_deref().unwrap_or_default();
-                stage_beside(path, original, Flush::None, true)?.into_temp_path()
-            }
+            None => stage_beside(path, original, Flush::None, true)?.into_temp_path(),
         };
         persist_existing(temp, path).map_err(|e| e.error)?;
         Ok(Undo::Restore(backup))
     }
 }
 
-fn write(documents: &BTreeMap<PathBuf, Document>, folders: &Folders) -> Result<()> {
+fn write(documents: &BTreeMap<PathBuf, impl WriteSource>, folders: &Folders) -> Result<()> {
     // Stage every output, and where needed a rollback copy, before touching any destination.
     // Files are staged in parallel; the first failure in path order is returned and dropping
     // the staged temporaries removes them all. Each output is on the disk before its rename
@@ -1497,7 +1630,7 @@ fn write(documents: &BTreeMap<PathBuf, Document>, folders: &Folders) -> Result<(
     // Renames run one at a time in path order and stop at the first failure, so a rollback
     // only ever touches files this run has already replaced; a file later in the order is
     // never overwritten and then restored over someone else's change.
-    let mut written: Vec<(&PathBuf, &Document, Undo)> = Vec::with_capacity(staged.len());
+    let mut written = Vec::with_capacity(staged.len());
     let mut pending = staged.into_iter();
     let mut failure = None;
     for (path, doc, staged) in pending.by_ref() {
@@ -2300,13 +2433,14 @@ fn already_there(doc: &Document, new: &str) -> String {
     {
         return String::new();
     }
-    let [at] = occurrences(&doc.original_text, new)[..] else {
+    let original = doc.original_text();
+    let [at] = occurrences(original, new)[..] else {
         return String::new();
     };
     // A leading line break belongs to the line before the text.
     let text = at + new.len() - new.trim_start().len();
-    let line = doc.original_text[..text].matches('\n').count() + 1;
-    let place = if doc.text == doc.original_text {
+    let line = original[..text].matches('\n').count() + 1;
+    let place = if doc.text == original {
         ""
     } else {
         " of the file on disk"
@@ -2443,7 +2577,7 @@ fn finish(
             };
             crate::edit_report::FileChange::new(
                 display(path),
-                &doc.original_text,
+                doc.original_text(),
                 new,
                 doc.original.is_none(),
             )
@@ -2736,9 +2870,10 @@ fn unmoved(doc: &Document, first: usize, last: usize) -> bool {
         let lines = text.split_inclusive('\n').take(last);
         lines.map(str::to_owned).collect()
     };
-    let (now, before) = (lines(&doc.text), lines(&doc.original_text));
+    let original = doc.original_text();
+    let (now, before) = (lines(&doc.text), lines(original));
     now.get(first - 1..last) == before.get(first - 1..last)
-        && (now == before || doc.text.lines().count() == doc.original_text.lines().count())
+        && (now == before || doc.text.lines().count() == original.lines().count())
 }
 
 /// A short hash of the original bytes of these lines, which finds accidental changes. `None`
@@ -2765,7 +2900,7 @@ pub fn line_tag(doc: &Document, first: usize, last: usize) -> Option<String> {
     let end = starts.nth(last - first);
     let end = match end {
         Some(end) => end,
-        None if start < bytes.len() && doc.original_text.lines().count() == last => bytes.len(),
+        None if start < bytes.len() && doc.original_text().lines().count() == last => bytes.len(),
         None => return None,
     };
     // 64-bit FNV-1a over the original bytes, excluding the BOM.
@@ -2835,6 +2970,73 @@ mod tests {
 
     fn written(doc: &Document) -> String {
         String::from_utf8(doc.bytes()).unwrap()
+    }
+
+    #[test]
+    fn validation_requires_exact_bytes_through_eof() {
+        struct Broken;
+        impl Read for Broken {
+            fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
+                Err(std::io::Error::other("read failed"))
+            }
+        }
+        let original = vec![b'x'; 32 * 1024 + 7];
+        let (first, rest) = original.split_at(5);
+        assert!(matches_original(first.chain(rest), &original));
+        assert!(matches_original(&[][..], &[]));
+        assert!(!matches_original(first, &original));
+        assert!(!matches_original(&original[..], first));
+        assert!(!matches_original(
+            original.as_slice().chain(Broken),
+            &original
+        ));
+        assert!(!matches_original(
+            original.as_slice().chain(&b"!"[..]),
+            &original
+        ));
+        let mut changed = original.clone();
+        changed[16 * 1024] = b'y';
+        assert!(!matches_original(&changed[..], &original));
+    }
+
+    #[test]
+    fn staging_borrows_plain_text_and_reports_use_the_captured_original() {
+        let mut doc = document("old\n");
+        doc.text = "new\n".into();
+        assert!(matches!(doc.write_bytes(), Cow::Borrowed(b"new\n")));
+        assert!(doc.original_text.get().is_none());
+        assert_eq!(doc.original_text(), "old\n");
+        doc.text = "new\r\n".into();
+        assert_eq!(doc.write_bytes().as_ref(), b"new\n");
+        assert_eq!(Document::new("created".into()).original_text(), "");
+
+        for raw in ["\u{feff}old\r\n", "old\r\nend\n", "a\rb\n"] {
+            let mut doc = document(raw);
+            assert_eq!(doc.write_bytes().as_ref(), raw.as_bytes());
+            assert!(doc.original_text.get().is_none());
+            doc.text.clear();
+            assert_eq!(
+                doc.original_text(),
+                raw.trim_start_matches('\u{feff}').replace("\r\n", "\n")
+            );
+        }
+        for little in [true, false] {
+            let bytes: Vec<_> = "\u{feff}önce\r\n"
+                .encode_utf16()
+                .flat_map(|u| {
+                    if little {
+                        u.to_le_bytes()
+                    } else {
+                        u.to_be_bytes()
+                    }
+                })
+                .collect();
+            let mut doc = Document::from_bytes(Path::new("test"), bytes.clone()).unwrap();
+            assert_eq!(doc.bytes(), bytes);
+            assert!(doc.original_text.get().is_none());
+            doc.text.clear();
+            assert_eq!(doc.original_text(), "önce\n");
+        }
     }
 
     /// Three lines with the same text and every mix of endings.

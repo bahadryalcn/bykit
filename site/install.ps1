@@ -99,6 +99,17 @@
         if ($LASTEXITCODE -ne 0) { throw "bykit install: $destination does not run" }
         Write-Host "Installed $installed in $dir"
 
+        # Existing opt-in PowerShell workers follow the verified executable.
+        # Old archives, standalone custom installs and new users need no module.
+        $daemonSetup = Join-Path $work 'unpacked\BykitDaemon\install.ps1'
+        if ($env:BYKIT_NO_SETUP -ne '1' -and !$env:BYKIT_INSTALL_DIR -and (Test-Path -LiteralPath $daemonSetup -PathType Leaf)) {
+            try {
+                & $daemonSetup -Binary $destination -UpdateOnly
+            } catch {
+                Write-Warning "Bykit installed but the PowerShell worker was not updated: $_"
+            }
+        }
+
         $otherCopies = @(Get-Command bykit.exe -All -CommandType Application -ErrorAction SilentlyContinue |
             Where-Object { $_.Source -ine $destination } |
             Select-Object -ExpandProperty Source -Unique)

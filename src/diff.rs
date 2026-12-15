@@ -5,33 +5,44 @@ use crate::{
     process, Error, Result,
 };
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, HashMap, HashSet},
+    fmt::Write as _,
     io::Read,
     path::{Component, Path, PathBuf},
 };
 
+mod group;
+pub(crate) use group::file_patches;
 pub(crate) mod semantic;
 
 const NO_CHANGES: &str = "no changes";
+const EMPTY_TREE_SHA1: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
+const EMPTY_TREE_SHA256: &str = "6ef19b41225c5369f1c104d45d8d85efa9b057b53b14b4b9b939dd74decc5321";
 
 fn git(args: Vec<String>, paths: &[PathBuf]) -> Result<String> {
-    let mut args = args;
-    args.push("--".into());
-    args.extend(paths.iter().map(|p| p.to_string_lossy().into_owned()));
-    Ok(process::git(&args)?.text)
+    let mut all = Vec::with_capacity(args.len() + paths.len() + 2);
+    all.push("--no-optional-locks".into());
+    all.extend(args);
+    all.push("--".into());
+    all.extend(paths.iter().map(|p| p.to_string_lossy().into_owned()));
+    Ok(process::git(&all)?.text)
 }
 
 /// Runs git without a `--` and without paths.
 fn git_plain(args: &[&str]) -> Result<String> {
-    let args: Vec<String> = args.iter().map(|arg| String::from(*arg)).collect();
-    Ok(process::git(&args)?.text)
+    let mut all = Vec::with_capacity(args.len() + 1);
+    all.push("--no-optional-locks".into());
+    all.extend(args.iter().map(|arg| String::from(*arg)));
+    Ok(process::git(&all)?.text)
 }
 
 /// Like `git_plain`, but exit code 1 is an answer and not an error, so it is found without
 /// reading what git printed on the error stream.
 fn git_answer(args: &[&str]) -> Result<process::Captured> {
-    let args: Vec<String> = args.iter().map(|arg| String::from(*arg)).collect();
-    process::git_exit(&args, &[1])
+    let mut all = Vec::with_capacity(args.len() + 1);
+    all.push("--no-optional-locks".into());
+    all.extend(args.iter().map(|arg| String::from(*arg)));
+    process::git_exit(&all, &[1])
 }
 
 /// Runs git for pathspecs that start with `:(…)`. `GIT_LITERAL_PATHSPECS` would make that a
@@ -87,19 +98,61 @@ const ROOT_VARIABLES: [&str; 4] = [
     "GIT_OBJECT_DIRECTORY",
 ];
 
+#[derive(Debug, PartialEq)]
+enum Head {
+    Unresolved,
+    Id(String),
+}
+
+fn head_id(bytes: &[u8]) -> Head {
+    let trimmed = bytes.trim_ascii();
+    if matches!(trimmed.len(), 40 | 64) && trimmed.iter().all(u8::is_ascii_hexdigit) {
+        Head::Id(String::from_utf8_lossy(trimmed).into_owned())
+    } else {
+        Head::Unresolved
+    }
+}
+
+/// Unborn, packed and reftable refs can be valid even without a loose ID.
+/// An ID here is a hint. Git still resolves the authoritative merge base.
+fn head_state(gitdir: &Path, common: &Path) -> Option<Head> {
+    let mut head = Vec::new();
+    std::fs::File::open(gitdir.join("HEAD"))
+        .and_then(|file| file.take(256).read_to_end(&mut head))
+        .ok()?;
+    match head.strip_prefix(b"ref:") {
+        Some(target) => {
+            let target = target.trim_ascii();
+            if !target.starts_with(b"refs/") {
+                return None;
+            }
+            let loose = std::str::from_utf8(target)
+                .ok()
+                .filter(|rel| {
+                    Path::new(rel)
+                        .components()
+                        .all(|part| matches!(part, Component::Normal(_)))
+                })
+                .and_then(|rel| {
+                    let mut oid = Vec::new();
+                    std::fs::File::open(common.join(rel))
+                        .and_then(|file| file.take(128).read_to_end(&mut oid))
+                        .ok()
+                        .map(|_| head_id(&oid))
+                })
+                .unwrap_or(Head::Unresolved);
+            Some(loose)
+        }
+        None => (head.len() >= 40 && head[..40].iter().all(u8::is_ascii_hexdigit))
+            .then(|| head_id(&head)),
+    }
+}
+
 /// Whether `HEAD` in `gitdir` is one that Git accepts for a repository: `ref: refs/…` or an
 /// object ID. Git skips a folder with any other `HEAD`.
+#[cfg(test)]
 fn head_valid(gitdir: &Path) -> bool {
-    let mut head = Vec::new();
-    let read = std::fs::File::open(gitdir.join("HEAD"))
-        .and_then(|file| file.take(256).read_to_end(&mut head));
-    if read.is_err() {
-        return false;
-    }
-    match head.strip_prefix(b"ref:") {
-        Some(target) => target.trim_ascii_start().starts_with(b"refs/"),
-        None => head.len() >= 40 && head[..40].iter().all(u8::is_ascii_hexdigit),
-    }
+    head_state(gitdir, gitdir).is_some()
 }
 
 /// The common directory of `gitdir`, which holds the objects and refs: the one that the
@@ -177,15 +230,35 @@ fn root_moved(gitdir: &Path) -> bool {
     false
 }
 
+enum RepoHere {
+    No,
+    Yes { head_commit: Head },
+}
+
+impl RepoHere {
+    fn is_here(&self) -> bool {
+        matches!(self, Self::Yes { .. })
+    }
+
+    fn has_head_commit(&self) -> bool {
+        matches!(
+            self,
+            Self::Yes {
+                head_commit: Head::Id(_)
+            }
+        )
+    }
+}
+
 /// Whether the current directory holds a repository, a worktree or a submodule, as Git sees
 /// it, with the current directory as the root of its working tree. Git skips an empty or old
 /// `.git` and goes on to the folder above, so it is not enough that the name exists. A
 /// mistake here toward "no" only costs more Git processes; toward "yes" it would turn off the
 /// paths from the root.
-fn repository_here() -> bool {
+fn repository_state_here() -> RepoHere {
     let git = Path::new(".git");
     let Ok(meta) = std::fs::metadata(git) else {
-        return false;
+        return RepoHere::No;
     };
     let gitdir = if meta.is_dir() {
         git.to_path_buf()
@@ -202,21 +275,89 @@ fn repository_here() -> bool {
             .filter(|target| !target.is_empty());
         match (read, target) {
             (Ok(_), Some(target)) => PathBuf::from(target),
-            _ => return false,
+            _ => return RepoHere::No,
         }
     };
     let (common, linked) = common_dir(&gitdir);
     // The entries that Git needs to take a folder for a repository. Git ignores `core.worktree`
     // and `core.bare` in a linked worktree, which shares the objects and refs of another.
-    head_valid(&gitdir)
-        && common.join("objects").is_dir()
+    let Some(head_commit) = head_state(&gitdir, &common) else {
+        return RepoHere::No;
+    };
+    if common.join("objects").is_dir()
         && common.join("refs").is_dir()
         && (linked || !root_moved(&gitdir))
+    {
+        RepoHere::Yes { head_commit }
+    } else {
+        RepoHere::No
+    }
+}
+
+/// Whether the current directory is safely known to be the root of the active Git working tree.
+pub(crate) fn at_repo_root() -> bool {
+    ROOT_VARIABLES
+        .iter()
+        .all(|name| std::env::var_os(name).is_none())
+        && repository_state_here().is_here()
 }
 
 /// What is staged for `spec`: the diff of the index against HEAD.
 fn staged_patch(spec: &str) -> Result<String> {
     git_one(&patch_args(true, None), spec)
+}
+
+/// What is staged for a single non-directory `spec`: `--raw --no-abbrev --patch` in one Git
+/// process so a staged-only file needs no second `git diff --cached` call, while an unchanged
+/// file still writes nothing.
+fn staged_raw_patch(spec: &str) -> Result<String> {
+    let mut args = patch_args(true, None);
+    args.extend(["--raw", "--no-abbrev", "--patch"]);
+    git_one(&args, spec)
+}
+
+/// Splits `git diff --raw --no-abbrev --patch` output into its leading `:` raw header lines and
+/// the exact unified diff patch that follows the blank separator line.
+fn split_raw_patch(output: &str) -> (&str, &str) {
+    if output.is_empty() {
+        return ("", "");
+    }
+    let bytes = output.as_bytes();
+    let mut at = 0;
+    while at < bytes.len() && bytes[at] == b':' {
+        match bytes[at..].iter().position(|&b| b == b'\n') {
+            Some(len) => at += len + 1,
+            None => return (output, ""),
+        }
+    }
+    let raw = &output[..at];
+    let rest = &output[at..];
+    let patch = rest
+        .strip_prefix("\n")
+        .or_else(|| rest.strip_prefix("\r\n"))
+        .unwrap_or(rest);
+    (raw, patch)
+}
+
+/// `None` when `raw` (from `git diff --cached --raw --no-abbrev --patch`) has no staged changes
+/// besides conflicts. Otherwise `Some(true)` if any status proves HEAD exists.
+fn staged_raw_head(raw: &str) -> Option<bool> {
+    let mut found = false;
+    let mut needs_head = false;
+    for line in raw.lines() {
+        let Some((head, _)) = line.split_once('\t') else {
+            continue;
+        };
+        let Some(status) = head.rsplit(' ').next().and_then(|code| code.chars().next()) else {
+            continue;
+        };
+        if status == 'U' {
+            continue;
+        }
+        found = true;
+        needs_head |= matches!(status, 'M' | 'D' | 'T' | 'R' | 'C');
+    }
+    found.then_some(needs_head)
 }
 
 /// What is staged below these pathspecs, in one Git process: a status, a NUL, a name and a
@@ -243,8 +384,61 @@ fn staged_head(list: &str) -> Option<bool> {
         .step_by(2)
         .filter(|status| *status != "U");
     let first = statuses.next()?;
-    let needs_head = |status| matches!(status, "M" | "D" | "T");
+    let needs_head = |status| matches!(status, "M" | "D" | "T" | "R" | "C");
     Some(needs_head(first) || statuses.any(needs_head))
+}
+
+#[derive(Default)]
+struct StagedClass {
+    /// Non-conflict staged status for `here` when unambiguous.
+    here_head: Option<bool>,
+    /// Set when an entry could belong to either `here` or `top`, requiring a `here`-only probe.
+    here_ambiguous: bool,
+    /// Whether `staged_patch(&here)` can be non-empty.
+    need_here_patch: bool,
+    /// Whether `staged_patch(top)` can be non-empty.
+    need_top_patch: bool,
+    /// Non-conflict staged status for `top` (`Some(head_known)` if staged changes exist).
+    top_head: Option<bool>,
+}
+
+/// Classifies NUL-separated `(status, repo_relative_path)` pairs from a combined
+/// `staged_list(&[here, top])` against `root_path`. When `cwd_is_subdir` is true, an exact
+/// match to `root_path` belongs exclusively to `top`.
+fn classify_staged_list(list: &str, root_path: &str, cwd_is_subdir: bool) -> StagedClass {
+    let mut out = StagedClass::default();
+    let mut fields = list.split_terminator('\0');
+    while let (Some(status), Some(path)) = (fields.next(), fields.next()) {
+        let exact_top = path == root_path;
+        let under_top = path
+            .strip_prefix(root_path)
+            .is_some_and(|rest| rest.starts_with('/'));
+        let is_conflict = status == "U";
+        let needs_head = matches!(status, "M" | "D" | "T" | "R" | "C");
+        if exact_top || under_top {
+            out.need_top_patch = true;
+            if !is_conflict {
+                out.top_head = Some(out.top_head.unwrap_or(false) || needs_head);
+            }
+        }
+        if !exact_top && !under_top {
+            out.need_here_patch = true;
+            if !is_conflict {
+                out.here_head = Some(out.here_head.unwrap_or(false) || needs_head);
+            }
+        } else if under_top || !cwd_is_subdir {
+            out.need_here_patch = true;
+            if !is_conflict {
+                out.here_ambiguous = true;
+            }
+        }
+    }
+    out
+}
+
+enum StagedProbe {
+    RawPatch(String),
+    NameStatus(String),
 }
 
 /// The line before an unstaged diff if `file` has staged changes, too.
@@ -259,9 +453,30 @@ fn staged_note(file: &Path, head_known: bool) -> String {
     format!("note: {path} also has staged changes (--staged: only those{all})\n")
 }
 
+/// Evaluates `ls-files -t -z --cached --others --directory` entries for one path.
+fn known_answer<'a>(entries: impl Iterator<Item = &'a str>, file: &Path) -> Option<String> {
+    let mut any = false;
+    for entry in entries {
+        any = true;
+        // `?` marks what is untracked or ignored, and a final `/` a whole directory of it.
+        if !entry.starts_with('?') || entry.ends_with('/') {
+            return Some(NO_CHANGES.into());
+        }
+    }
+    any.then(|| format!("untracked file, no diff: {}", display(file)))
+}
+
 /// The answer for a path with an empty diff and nothing staged, or `None` if git does not
 /// know the path.
 fn known(spec: &str, file: &Path) -> Result<Option<String>> {
+    let found = known_entries(&[spec])?;
+    Ok(known_answer(
+        found.split('\0').filter(|entry| !entry.is_empty()),
+        file,
+    ))
+}
+
+fn known_entries(specs: &[&str]) -> Result<String> {
     let list = [
         "ls-files",
         "-t",
@@ -270,13 +485,39 @@ fn known(spec: &str, file: &Path) -> Result<Option<String>> {
         "--others",
         "--directory",
     ];
-    let found = git_one(&list, spec)?;
-    // `?` marks what is untracked or ignored, and a final `/` a whole directory of it.
-    let mut entries = found.split('\0').filter(|entry| !entry.is_empty());
-    if entries.any(|entry| !entry.starts_with('?') || entry.ends_with('/')) {
-        return Ok(Some(NO_CHANGES.into()));
+    git_specs(&list, specs)
+}
+
+/// Probes both `here` and `top` in one `git ls-files` call, returning `here`'s answer first so
+/// a local untracked/tracked file still wins over a repository-root file of the same name.
+fn known_here_or_top(
+    here: &str,
+    top: &str,
+    root_path: &str,
+    file: &Path,
+) -> Result<Option<String>> {
+    let found = known_entries(&[here, top])?;
+    if found.is_empty() {
+        return Ok(None);
     }
-    Ok((!found.is_empty()).then(|| format!("untracked file, no diff: {}", display(file))))
+    let mut here_entries = Vec::new();
+    let mut top_entries = Vec::new();
+    for entry in found.split('\0').filter(|entry| !entry.is_empty()) {
+        let path = entry.get(2..).unwrap_or("");
+        let is_here = path == root_path
+            || path
+                .strip_prefix(root_path)
+                .is_some_and(|rest| rest.starts_with('/'));
+        if is_here {
+            here_entries.push(entry);
+        } else {
+            top_entries.push(entry);
+        }
+    }
+    if let Some(answer) = known_answer(here_entries.into_iter(), file) {
+        return Ok(Some(answer));
+    }
+    Ok(known_answer(top_entries.into_iter(), file))
 }
 
 /// The merge base that `--base` compares with.
@@ -473,6 +714,20 @@ fn row_diff(file: &Path, staged: bool, base: Option<&Base>) -> Option<String> {
     (!diff.is_empty()).then_some(diff)
 }
 
+/// Overlap ls-files for files older than the last HEAD update. The index
+/// timestamp also advances on git add, so it would penalize staged-only
+/// changes. This hint never determines whether a file is tracked or clean.
+fn prefetch_known(meta: &std::fs::Metadata) -> bool {
+    if !meta.is_file()
+        || std::env::var_os("BYKIT_GIT").is_some()
+        || std::env::var_os("GIT_INDEX_FILE").is_some()
+    {
+        return false;
+    }
+    let log = std::fs::metadata(".git/logs/HEAD").and_then(|m| m.modified());
+    matches!((meta.modified(), log), (Ok(file), Ok(log)) if file < log)
+}
+
 /// `--file`: PATH starts at the current directory or, if git knows nothing there, at the
 /// repository root, as the list prints it. Both are read as plain names, not as patterns.
 ///
@@ -488,30 +743,49 @@ fn file_diff(file: &Path, staged: bool, base: Option<&Base>) -> Result<String> {
     let args = args.as_slice();
     // The current-directory patch does not depend on repository discovery. Start Git before
     // checking .git so those filesystem reads are off the patch's startup path.
-    let (text, other, list, at_root, top) = std::thread::scope(|s| {
+    let mut prefetched = None;
+    let (text, other, staged_probe, repo_here, on_disk, root_path, top) = std::thread::scope(|s| {
         let text = s.spawn(|| git_one(args, &here));
         let root_path = from_root(file);
-        let at_root = (root_path.is_some() || base.is_some())
+        let check_repo = root_path.is_some() || base.is_some() || !in_diff;
+        let repo_here = if check_repo
             && ROOT_VARIABLES
                 .iter()
                 .all(|name| std::env::var_os(name).is_none())
-            && repository_here();
+        {
+            repository_state_here()
+        } else {
+            RepoHere::No
+        };
+        let at_root = repo_here.is_here();
         let top = root_path
+            .as_deref()
             .filter(|_| !at_root)
             .map(|path| format!(":(top,literal){path}"));
         let other = top.clone().map(|top| s.spawn(move || git_one(args, &top)));
-        let list = (!in_diff).then(|| {
-            let specs: Vec<&str> = [here.as_str()].into_iter().chain(top.as_deref()).collect();
-            staged_list(&specs)
+        let on_disk = std::fs::symlink_metadata(file).ok();
+        let lookup = (!in_diff && at_root && on_disk.as_ref().is_some_and(prefetch_known))
+            .then(|| s.spawn(|| known(&here, file)));
+        let staged_probe = (!in_diff).then(|| {
+            if top.is_none() && !on_disk.as_ref().is_some_and(std::fs::Metadata::is_dir) {
+                staged_raw_patch(&here).map(StagedProbe::RawPatch)
+            } else {
+                let specs: Vec<&str> = [here.as_str()].into_iter().chain(top.as_deref()).collect();
+                staged_list(&specs).map(StagedProbe::NameStatus)
+            }
         });
+        prefetched = lookup.map(|thread| thread.join().expect("git thread panicked"));
         (
             text.join().expect("git thread panicked"),
             other.map(|thread| thread.join().expect("git thread panicked")),
-            list,
-            at_root,
+            staged_probe,
+            repo_here,
+            on_disk,
+            root_path,
             top,
         )
     });
+    let at_root = repo_here.is_here();
     let text = text?;
     // Diffs name their file from the root, so equal ones are of the same file.
     let note_for = |answer: &str, other: &str| {
@@ -525,43 +799,102 @@ fn file_diff(file: &Path, staged: bool, base: Option<&Base>) -> Result<String> {
         )
     };
     if !text.is_empty() {
-        let other = other.and_then(|other| other.ok()).unwrap_or_default();
+        let (other_ok, other) = match other {
+            Some(Ok(other)) => (true, other),
+            Some(Err(_)) => (false, String::new()),
+            None => (true, String::new()),
+        };
         let mut note = note_for(&text, &other);
-        let mut head_known = list.and_then(|list| staged_head(&list.ok()?));
-        if head_known.is_some() && top.is_some() {
-            // It can be at the other place.
-            head_known = staged_head(&staged_list(&[here.as_str()]).unwrap_or_default());
-        }
+        let head_known = match staged_probe.and_then(Result::ok) {
+            Some(StagedProbe::RawPatch(raw_patch)) => {
+                let (raw, _) = split_raw_patch(&raw_patch);
+                staged_raw_head(raw)
+            }
+            Some(StagedProbe::NameStatus(list)) => {
+                if top.is_none() {
+                    staged_head(&list)
+                } else if !other_ok {
+                    staged_head(&list).and_then(|_| {
+                        staged_head(&staged_list(&[here.as_str()]).unwrap_or_default())
+                    })
+                } else {
+                    let root_name = root_path.as_deref().unwrap_or("");
+                    let class = classify_staged_list(&list, root_name, other != text);
+                    if class.here_ambiguous {
+                        staged_head(&staged_list(&[here.as_str()]).unwrap_or_default())
+                    } else {
+                        class.here_head
+                    }
+                }
+            }
+            None => None,
+        };
         if let Some(head_known) = head_known {
-            note.push_str(&staged_note(file, head_known));
+            note.push_str(&staged_note(
+                file,
+                head_known || repo_here.has_head_commit(),
+            ));
         }
         let text = with_rename(text, || here_from_root(file, at_root), staged, base);
         return Ok(format!("{note}{text}"));
     }
     let mut other = other.transpose()?.unwrap_or_default();
-    // What is staged for the path, here and at the root. The list tells that nothing is.
-    let list = list.transpose()?.unwrap_or_default();
+    // What is staged for the path, here and at the root. The probe tells when nothing is.
     let (mut staged_here, mut staged_top) = (String::new(), String::new());
-    if !list.is_empty() {
-        staged_here = staged_patch(&here)?;
-        if let Some(top) = &top {
-            staged_top = staged_patch(top)?;
+    let mut top_note_head: Option<bool> = None;
+    match staged_probe.transpose()? {
+        Some(StagedProbe::RawPatch(raw_patch)) => {
+            let (_, patch) = split_raw_patch(&raw_patch);
+            staged_here = patch.to_owned();
         }
+        Some(StagedProbe::NameStatus(list)) if !list.is_empty() => {
+            if let (Some(top), Some(root_name)) = (&top, root_path.as_deref()) {
+                let cwd_is_subdir = !other.is_empty();
+                let class = classify_staged_list(&list, root_name, cwd_is_subdir);
+                let need_here = class.need_here_patch;
+                let need_top = other.is_empty() && class.need_top_patch;
+                if !other.is_empty() {
+                    top_note_head = class.top_head;
+                }
+                match (need_here, need_top) {
+                    (true, true) => {
+                        let (here_res, top_res) = std::thread::scope(|s| {
+                            let here_res = s.spawn(|| staged_patch(&here));
+                            let top_res = staged_patch(top);
+                            (here_res.join().expect("git thread panicked"), top_res)
+                        });
+                        staged_here = here_res?;
+                        staged_top = top_res?;
+                    }
+                    (true, false) => staged_here = staged_patch(&here)?,
+                    (false, true) => staged_top = staged_patch(top)?,
+                    (false, false) => {}
+                }
+            } else {
+                staged_here = staged_patch(&here)?;
+            }
+        }
+        Some(StagedProbe::NameStatus(_)) | None => {}
     }
-    let mut top_note = false;
     if other.is_empty() {
         other = staged_top;
-    } else {
-        // A conflict has no patch.
-        top_note = staged_top
+    } else if top_note_head.is_none()
+        && staged_top
             .lines()
-            .any(|line| line.starts_with("diff --git "));
+            .any(|line| line.starts_with("diff --git "))
+    {
+        top_note_head = Some(false);
     }
-    let on_disk = std::fs::symlink_metadata(file).ok();
     let answer = if !staged_here.is_empty() {
         Some(staged_here)
     } else if on_disk.as_ref().is_some_and(|found| found.is_dir()) {
         Some(NO_CHANGES.into())
+    } else if other.is_empty() {
+        if let (Some(top), Some(root_name)) = (&top, root_path.as_deref()) {
+            known_here_or_top(&here, top, root_name, file)?
+        } else {
+            prefetched.unwrap_or_else(|| known(&here, file))?
+        }
     } else {
         known(&here, file)?
     };
@@ -571,15 +904,10 @@ fn file_diff(file: &Path, staged: bool, base: Option<&Base>) -> Result<String> {
     if !other.is_empty() {
         // It was read from the root, so its whole name is known.
         let mut note = String::new();
-        if top_note {
-            note = staged_note(file, false);
+        if let Some(head_known) = top_note_head {
+            note = staged_note(file, head_known || repo_here.has_head_commit());
         }
         return Ok(note + &with_rename(other, || from_root(file), staged, base));
-    }
-    if let Some(top) = &top {
-        if let Some(answer) = known(top, file)? {
-            return Ok(answer);
-        }
     }
     // No file has this name, so a row of the list, patterns and pathspec magic keep working.
     if let Some(diff) = row_diff(file, staged, base) {
@@ -609,10 +937,9 @@ fn file_diff(file: &Path, staged: bool, base: Option<&Base>) -> Result<String> {
             "--full-history",
             range.as_str(),
         ];
-        for spec in std::iter::once(&here).chain(top.as_ref()) {
-            if !git_one(&args, spec)?.trim().is_empty() {
-                return Ok(NO_CHANGES.into());
-            }
+        let specs: Vec<&str> = [here.as_str()].into_iter().chain(top.as_deref()).collect();
+        if !git_specs(&args, &specs)?.trim().is_empty() {
+            return Ok(NO_CHANGES.into());
         }
     }
     let hint = if on_disk.is_some() {
@@ -759,6 +1086,25 @@ fn merge_base(rev: &str) -> Result<Base> {
     } else {
         format!("{rev}^{{commit}}")
     };
+    // Happy path: resolve `query` and compute its merge base(s) with HEAD in one Git process.
+    // `^REV` is handled below so exclusion syntax never bypasses validation.
+    if !rev.starts_with('^') {
+        if let Ok(found) = git_answer(&["merge-base", "--all", query.as_str(), "HEAD"]) {
+            let mut ids = found
+                .text
+                .lines()
+                .map(str::trim)
+                .filter(|line| !line.is_empty());
+            let Some(first) = ids.next().filter(|_| found.code == 0) else {
+                return Err(no_common_ancestor(rev));
+            };
+            return Ok(Base {
+                rev: rev.to_owned(),
+                id: first.to_owned(),
+                count: 1 + ids.count(),
+            });
+        }
+    }
     let id = git_plain(&["rev-parse", "--verify", query.as_str()])
         .map_err(|error| unusable(rev, error))?;
     let id = id.trim();
@@ -786,6 +1132,43 @@ fn merge_base(rev: &str) -> Result<Base> {
     })
 }
 
+/// HEAD is its own merge base. Overlap the diff against a loose, full ID
+/// with Git's resolution. A concurrent checkout, stale ref or error must
+/// never pair a patch with the wrong base. Other revisions stay serial.
+fn against_base<T>(rev: &str, query: impl Fn(&Base) -> Result<T>) -> Result<(T, Base)> {
+    if rev == "HEAD"
+        && std::env::var_os("BYKIT_GIT").is_none()
+        && ROOT_VARIABLES
+            .iter()
+            .all(|name| std::env::var_os(name).is_none())
+    {
+        if let RepoHere::Yes {
+            head_commit: Head::Id(id),
+        } = repository_state_here()
+        {
+            let hint = Base {
+                rev: rev.to_owned(),
+                id,
+                count: 1,
+            };
+            let (base, answer) = std::thread::scope(|s| {
+                let confirmed = s.spawn(|| merge_base(rev));
+                let answer = query(&hint);
+                (confirmed.join().expect("git thread panicked"), answer)
+            });
+            let base = base?;
+            let answer = if base.id == hint.id && base.count == hint.count {
+                answer
+            } else {
+                query(&base)
+            };
+            return Ok((answer?, base));
+        }
+    }
+    let base = merge_base(rev)?;
+    Ok((query(&base)?, base))
+}
+
 /// What a list adds to the diff, in one `git ls-files`: `? PATH` for each untracked file, as
 /// `git status --untracked-files=all` counts them, and `M MODE ID STAGE TAB PATH` for each stage
 /// of a conflict, named from the root. It walks the folders as the status does, but it does not
@@ -809,9 +1192,9 @@ fn others(paths: &[PathBuf]) -> Result<String> {
 }
 
 /// The number of untracked files and the paths with conflicts in `others` output.
-fn untracked_and_conflicts(others: &str) -> (usize, BTreeSet<&str>) {
+fn untracked_and_conflicts(others: &str) -> (usize, HashSet<&str>) {
     let mut untracked = 0;
-    let mut conflicts: BTreeSet<&str> = BTreeSet::new();
+    let mut conflicts: HashSet<&str> = HashSet::new();
     for record in others.split('\0') {
         if record.starts_with("? ") {
             untracked += 1;
@@ -829,10 +1212,7 @@ fn base_list(paths: &[PathBuf], rev: &str, staged: bool) -> Result<Body> {
     check_rev(rev)?;
     let (others, changes) = std::thread::scope(|s| {
         let others = s.spawn(|| others(paths));
-        let changes = merge_base(rev).and_then(|base| {
-            let args = summary_args(staged, Some(&base.id));
-            Ok((git(args, paths)?, base))
-        });
+        let changes = against_base(rev, |base| git(summary_args(staged, Some(&base.id)), paths));
         (others.join().expect("git thread panicked"), changes)
     });
     let (changes, base) = changes?;
@@ -862,11 +1242,11 @@ struct Change<'a> {
 
 /// The changed files in `git diff --raw --numstat -z` output, by folder and name. A path in
 /// `conflicts` gets the status `U`.
-fn changes<'a>(changes: &'a str, conflicts: &BTreeSet<&'a str>) -> Vec<Change<'a>> {
+fn changes<'a>(changes: &'a str, conflicts: &HashSet<&'a str>) -> Vec<Change<'a>> {
     // `--raw` records come first: `:modes ids STATUS`, a NUL, the path (an old and a new one
     // for a rename), a NUL. Then the `--numstat` records: `add TAB remove TAB path`, or with
     // an empty path, the old and the new one in the next two fields.
-    let mut counts: BTreeMap<&str, (usize, usize)> = BTreeMap::new();
+    let mut counts: HashMap<&str, (usize, usize)> = HashMap::new();
     let mut listed: Vec<(char, Option<&str>, &str)> = Vec::new();
     let mut fields = changes.split('\0');
     while let Some(field) = fields.next() {
@@ -895,12 +1275,15 @@ fn changes<'a>(changes: &'a str, conflicts: &BTreeSet<&'a str>) -> Vec<Change<'a
     }
     // A diff against a commit does not show conflicts, and it leaves out a file that is the
     // same as in that commit.
-    let missing: Vec<(char, Option<&str>, &str)> = conflicts
-        .iter()
-        .filter(|path| !listed.iter().any(|(_, _, listed)| listed == *path))
-        .map(|path| ('U', None, *path))
-        .collect();
-    listed.extend(missing);
+    if !conflicts.is_empty() {
+        let seen: HashSet<&str> = listed.iter().map(|(_, _, path)| *path).collect();
+        listed.extend(
+            conflicts
+                .iter()
+                .filter(|path| !seen.contains(*path))
+                .map(|path| ('U', None, *path)),
+        );
+    }
     let mut changes: Vec<Change> = listed
         .into_iter()
         .map(|(state, old, path)| {
@@ -956,14 +1339,15 @@ const LINE: usize = 120;
 /// rename or a path that is not `plain` has a line of its own with whole paths. `M`, the
 /// most common status, is left out.
 fn list_lines(changes: &[Change]) -> Vec<String> {
-    let counts = |change: &Change| {
-        let state = match change.state {
-            'M' => String::new(),
-            state => format!(" {state}"),
-        };
-        format!("{state} +{} -{}", change.add, change.remove)
-    };
+    fn push_counts(out: &mut String, change: &Change) {
+        if change.state != 'M' {
+            out.push(' ');
+            out.push(change.state);
+        }
+        let _ = write!(out, " +{} -{}", change.add, change.remove);
+    }
     let mut lines = Vec::new();
+    let mut entry = String::new();
     let mut rest = changes;
     while let Some(first) = rest.first() {
         let dir = folder(first.path);
@@ -975,30 +1359,38 @@ fn list_lines(changes: &[Change]) -> Vec<String> {
         } else {
             format!("{dir}/ ")
         };
+        let head_chars = head.chars().count();
         let skip = if dir.is_empty() { 0 } else { dir.len() + 1 };
         let mut line = head.clone();
+        let mut line_chars = head_chars;
         let mut alone = Vec::new();
         for change in group {
             if change.old.is_some() || !plain(change.path) {
-                let old = change.old.map(|old| format!("{} -> ", shown_path(old)));
-                let path = shown_path(change.path);
-                alone.push(format!(
-                    "{}{path}{}",
-                    old.unwrap_or_default(),
-                    counts(change)
-                ));
+                let mut row = String::new();
+                if let Some(old) = change.old {
+                    row.push_str(&shown_path(old));
+                    row.push_str(" -> ");
+                }
+                row.push_str(&shown_path(change.path));
+                push_counts(&mut row, change);
+                alone.push(row);
                 continue;
             }
-            let name = &change.path[skip..];
-            let entry = format!("{name}{}", counts(change));
+            entry.clear();
+            entry.push_str(&change.path[skip..]);
+            push_counts(&mut entry, change);
+            let entry_chars = entry.chars().count();
             if line.len() > head.len() {
-                if line.chars().count() + 2 + entry.chars().count() > LINE {
+                if line_chars + 2 + entry_chars > LINE {
                     lines.push(std::mem::replace(&mut line, head.clone()));
+                    line_chars = head_chars;
                 } else {
                     line.push_str(", ");
+                    line_chars += 2;
                 }
             }
             line.push_str(&entry);
+            line_chars += entry_chars;
         }
         if line.len() > head.len() {
             lines.push(line);
@@ -1241,7 +1633,7 @@ pub fn range(range: &str, paths: &[PathBuf], file: Option<&Path>) -> Result<Body
         let here = format!(":(literal){}", file.to_string_lossy());
         let mut text = git_one(&args, &here)?;
         if text.is_empty() {
-            if let Some(top) = from_root(file) {
+            if let Some(top) = from_root(file).filter(|_| !at_repo_root()) {
                 text = git_one(&args, &format!(":(top,literal){top}"))?;
             }
         }
@@ -1252,7 +1644,7 @@ pub fn range(range: &str, paths: &[PathBuf], file: Option<&Path>) -> Result<Body
         }));
     }
     let text = git(summary_args(false, Some(range)), paths)?;
-    let changes = changes(&text, &BTreeSet::new());
+    let changes = changes(&text, &HashSet::new());
     let lines = list_lines(&changes);
     Ok(list_body(lines, changes.len(), "changed files", NO_CHANGES))
 }
@@ -1273,8 +1665,13 @@ pub fn conflicts(paths: &[PathBuf], file: Option<&Path>) -> Result<Body> {
     if names.is_empty() {
         return Ok(list_body(Vec::new(), 0, "conflicted files", "no conflicts"));
     }
-    let root = git_plain(&["rev-parse", "--show-toplevel"])?;
-    let root = Path::new(root.trim_end_matches(['\r', '\n']));
+    let root_buf = if at_repo_root() {
+        PathBuf::from(".")
+    } else {
+        let root = git_plain(&["rev-parse", "--show-toplevel"])?;
+        PathBuf::from(root.trim_end_matches(['\r', '\n']))
+    };
+    let root = root_buf.as_path();
     let rows: Vec<String> = names
         .split_terminator('\0')
         .map(|name| {
@@ -1360,8 +1757,21 @@ fn marker_ranges(text: &str) -> Vec<(usize, usize)> {
 /// The empty tree, which the list compares with before the first commit, if that is why HEAD
 /// cannot be read. Its ID depends on the object format of the repository.
 fn unborn_tree() -> Option<String> {
-    let head = git_plain(&["rev-parse", "--verify", "--quiet", "HEAD"]);
-    if head.is_ok() || git_plain(&["rev-parse", "--git-dir"]).is_err() {
+    let (head, format) = std::thread::scope(|s| {
+        let format = s.spawn(|| git_plain(&["rev-parse", "--show-object-format"]));
+        let head = git_plain(&["rev-parse", "--verify", "--quiet", "HEAD"]);
+        (head, format.join().expect("git thread panicked"))
+    });
+    if head.is_ok() {
+        return None;
+    }
+    if let Ok(format) = format {
+        match format.trim() {
+            "sha1" => return Some(EMPTY_TREE_SHA1.to_owned()),
+            "sha256" => return Some(EMPTY_TREE_SHA256.to_owned()),
+            _ => {}
+        }
+    } else if git_plain(&["rev-parse", "--git-dir"]).is_err() {
         return None;
     }
     // The standard input is empty.
@@ -1411,8 +1821,8 @@ pub fn run(
         let Some(file) = file else {
             return base_list(paths, rev, staged);
         };
-        let base = merge_base(rev)?;
-        return file_diff(file, staged, Some(&base)).map(Body::text);
+        return against_base(rev, |base| file_diff(file, staged, Some(base)))
+            .map(|(text, _)| Body::text(text));
     }
     match file {
         Some(file) => file_diff(file, staged, None).map(Body::text),
@@ -1434,8 +1844,12 @@ pub fn run_in(
     staged: bool,
     base: Option<&str>,
 ) -> Result<Body> {
+    in_directory(cwd, || run(paths, file, staged, base))
+}
+
+fn in_directory<T>(cwd: Option<&Path>, work: impl FnOnce() -> Result<T>) -> Result<T> {
     let Some(dir) = cwd else {
-        return run(paths, file, staged, base);
+        return work();
     };
     let meta = std::fs::metadata(dir).map_err(|error| {
         if error.kind() == std::io::ErrorKind::NotFound {
@@ -1460,7 +1874,7 @@ pub fn run_in(
     let _back = Back(std::env::current_dir()?);
     std::env::set_current_dir(dir)
         .map_err(|error| input(format!("cwd {}: {error}", display(dir))))?;
-    run(paths, file, staged, base)
+    work()
 }
 
 #[cfg(test)]
@@ -1480,7 +1894,7 @@ mod tests {
     }
 
     fn listed(files: &[(&str, &str, usize, usize)]) -> Vec<String> {
-        list_lines(&changes(&raw(files), &BTreeSet::new()))
+        list_lines(&changes(&raw(files), &HashSet::new()))
     }
 
     #[test]
@@ -1538,7 +1952,7 @@ mod tests {
         ]));
         text.push_str("2\t1\t\0a/old.rs\0b/new.rs\0");
         assert_eq!(
-            list_lines(&changes(&text, &BTreeSet::new())),
+            list_lines(&changes(&text, &HashSet::new())),
             [
                 "b/ plain.rs +1 -0",
                 "\"b/Plan B\" +1 -0",
@@ -1555,13 +1969,12 @@ mod tests {
                       M 100644 2222222 2\tboth.txt\0M 100644 3333333 3\tsub/gone.txt\0";
         let (untracked, conflicts) = untracked_and_conflicts(others);
         assert_eq!(untracked, 2);
-        assert_eq!(
-            conflicts.into_iter().collect::<Vec<_>>(),
-            ["both.txt", "sub/gone.txt"]
-        );
+        let mut sorted: Vec<_> = conflicts.into_iter().collect();
+        sorted.sort_unstable();
+        assert_eq!(sorted, ["both.txt", "sub/gone.txt"]);
         // A conflict is `U`, also one that the diff does not show, and is listed once.
         let text = raw(&[("U", "both.txt", 0, 0), ("M", "both.txt", 3, 1)]);
-        let conflicts = BTreeSet::from(["both.txt", "sub/gone.txt"]);
+        let conflicts = HashSet::from(["both.txt", "sub/gone.txt"]);
         assert_eq!(
             list_lines(&changes(&text, &conflicts)),
             ["both.txt U +3 -1", "sub/ gone.txt U +0 -0"]
@@ -1640,5 +2053,97 @@ mod tests {
         assert_eq!(place("."), None);
         let absolute = std::env::current_dir().unwrap().join("a").join("b.txt");
         assert_eq!(here_from_root(&absolute, true).as_deref(), Some("a/b.txt"));
+    }
+
+    #[test]
+    fn split_raw_patch_handles_empty_single_multi_and_conflict() {
+        assert_eq!(split_raw_patch(""), ("", ""));
+        let single = ":100644 100644 1111111 2222222 M\ta.txt\n\ndiff --git a/a.txt b/a.txt\n+x\n";
+        let (raw, patch) = split_raw_patch(single);
+        assert_eq!(raw, ":100644 100644 1111111 2222222 M\ta.txt\n");
+        assert_eq!(patch, "diff --git a/a.txt b/a.txt\n+x\n");
+        let multi = ":100644 000000 111 000 D\td/a.txt\n:100644 000000 222 000 D\td/b.txt\n\ndiff --git a/d/a.txt b/d/a.txt\n";
+        let (raw, patch) = split_raw_patch(multi);
+        assert_eq!(raw.lines().count(), 2);
+        assert_eq!(patch, "diff --git a/d/a.txt b/d/a.txt\n");
+        let conflict = ":100644 000000 111 000 U\ta.txt\n\n* Unmerged path a.txt\n";
+        let (raw, patch) = split_raw_patch(conflict);
+        assert_eq!(staged_raw_head(raw), None);
+        assert_eq!(patch, "* Unmerged path a.txt\n");
+    }
+
+    #[test]
+    fn staged_raw_head_distinguishes_statuses_and_conflicts() {
+        assert_eq!(staged_raw_head(""), None);
+        assert_eq!(staged_raw_head(":100644 000000 111 000 U\ta.txt\n"), None);
+        assert_eq!(
+            staged_raw_head(":000000 100644 000 111 A\tnew.txt\n"),
+            Some(false)
+        );
+        assert_eq!(
+            staged_raw_head(":100644 100644 111 222 M\ta.txt\n"),
+            Some(true)
+        );
+        assert_eq!(
+            staged_raw_head(":100644 100644 111 222 R100\told.txt\tnew.txt\n"),
+            Some(true)
+        );
+        assert_eq!(
+            staged_raw_head(":100644 000000 111 000 U\tc.txt\n:000000 100644 000 222 A\ta.txt\n"),
+            Some(false)
+        );
+    }
+
+    #[test]
+    fn classify_staged_list_disambiguates_here_and_top() {
+        // In a subdirectory, exact match to root_path is strictly `top`.
+        let top_only = classify_staged_list("M\0a.txt\0", "a.txt", true);
+        assert_eq!(top_only.here_head, None);
+        assert!(!top_only.here_ambiguous);
+        assert!(!top_only.need_here_patch);
+        assert!(top_only.need_top_patch);
+        assert_eq!(top_only.top_head, Some(true));
+
+        // Subdir path outside root_path is strictly `here`.
+        let here_only = classify_staged_list("A\0sub/a.txt\0", "a.txt", true);
+        assert_eq!(here_only.here_head, Some(false));
+        assert!(!here_only.here_ambiguous);
+        assert!(here_only.need_here_patch);
+        assert!(!here_only.need_top_patch);
+        assert_eq!(here_only.top_head, None);
+
+        // Nested prefix (`cwd = a/`, `file = a`, path `a/b.txt`) is marked ambiguous.
+        let nested = classify_staged_list("M\0a/b.txt\0", "a", true);
+        assert!(nested.here_ambiguous);
+        assert!(nested.need_here_patch);
+        assert!(nested.need_top_patch);
+        assert_eq!(nested.top_head, Some(true));
+
+        // Conflict on top does not set top_head.
+        let conflict = classify_staged_list("U\0a.txt\0", "a.txt", true);
+        assert_eq!(conflict.top_head, None);
+        assert!(conflict.need_top_patch);
+    }
+
+    #[test]
+    fn head_state_proves_loose_and_detached_commits_and_stays_conservative() {
+        let dir = tempfile::tempdir().unwrap();
+        let oid = "a1".repeat(20);
+        // Unborn branch: valid HEAD, commit not proven locally.
+        std::fs::write(dir.path().join("HEAD"), "ref: refs/heads/main\n").unwrap();
+        assert_eq!(head_state(dir.path(), dir.path()), Some(Head::Unresolved));
+        // Loose ref with OID proves HEAD has a commit.
+        std::fs::create_dir_all(dir.path().join("refs/heads")).unwrap();
+        std::fs::write(dir.path().join("refs/heads/main"), format!("{oid}\n")).unwrap();
+        assert_eq!(
+            head_state(dir.path(), dir.path()),
+            Some(Head::Id(oid.clone()))
+        );
+        // Detached OID proves HEAD has a commit.
+        std::fs::write(dir.path().join("HEAD"), format!("{oid}\n")).unwrap();
+        assert_eq!(head_state(dir.path(), dir.path()), Some(Head::Id(oid)));
+        // Invalid HEAD is rejected.
+        std::fs::write(dir.path().join("HEAD"), "not-a-head\n").unwrap();
+        assert_eq!(head_state(dir.path(), dir.path()), None);
     }
 }

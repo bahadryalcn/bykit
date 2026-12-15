@@ -91,8 +91,15 @@ pub fn read_many(
         if let Some(range) = inline.as_deref().or(lines) {
             let (start, end) = line_range(range)?;
             let snapshot = rev.map(|rev| at_revision(path, rev)).transpose()?;
-            let text =
-                read_range(path, range, tag, snapshot.as_ref(), numbers.unwrap_or(true))?.text;
+            let text = read_range(
+                path,
+                (start, end),
+                tag,
+                snapshot.as_ref(),
+                numbers.unwrap_or(true),
+                false,
+            )?
+            .text;
             parts.push(format!("==> {shown}:{start}-{end} <==\n{text}"));
         } else if outline || opts.all {
             let body = read(

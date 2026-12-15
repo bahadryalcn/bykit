@@ -772,6 +772,63 @@ fn base_and_staged_compare_the_merge_base_with_the_index() {
 }
 
 #[test]
+fn annotated_head_uses_the_commit_confirmed_by_git() {
+    let repo = Repo::new();
+    repo.write("a.txt", "old\n");
+    repo.commit("base");
+    let id = repo.out(&["rev-parse", "HEAD"]);
+    // The loose ref holds a tag object ID, but Git peels it to the commit.
+    repo.git(&["tag", "-a", "-m", "annotated", "snapshot"]);
+    repo.git(&["symbolic-ref", "HEAD", "refs/tags/snapshot"]);
+    assert_ne!(repo.out(&["rev-parse", "HEAD"]), id);
+    repo.write("a.txt", "new\n");
+    let header = format!("base: {} (merge base of HEAD and HEAD)", &id[..8]);
+    repo.check(
+        &["--base", "HEAD"],
+        &strings(&[&header, "a.txt +1 -1", "untracked: 0"]),
+    );
+}
+
+#[test]
+fn head_base_matches_a_pinned_commit_for_loose_packed_and_detached_heads() {
+    let repo = Repo::new();
+    repo.write("a.txt", "old\n");
+    repo.commit("initial");
+    let id = repo.out(&["rev-parse", "HEAD"]);
+    repo.write("a.txt", "staged\n");
+    repo.git(&["add", "a.txt"]);
+    repo.append("a.txt", "work\n");
+    let check = || {
+        for staged in [false, true] {
+            let mut flags = vec!["--base", "HEAD"];
+            if staged {
+                flags.push("--staged");
+            }
+            let mut expected = vec![repo.base_line("HEAD")];
+            expected.push(if staged { "a.txt +1 -1" } else { "a.txt +2 -1" }.into());
+            expected.push("untracked: 0".into());
+            repo.check(&flags, &expected);
+            flags.extend(["--file", "a.txt"]);
+            let head = repo.command("", &flags).output().unwrap();
+            flags[1] = &id;
+            let pinned = repo.command("", &flags).output().unwrap();
+            assert!(head.status.success() && pinned.status.success());
+            assert_eq!(head.stdout, pinned.stdout);
+            assert!(String::from_utf8_lossy(&head.stdout).contains("+staged"));
+            assert_eq!(
+                String::from_utf8_lossy(&head.stdout).contains("+work"),
+                !staged
+            );
+        }
+    };
+    check();
+    repo.git(&["pack-refs", "--all", "--prune"]);
+    check();
+    repo.git(&["update-ref", "--no-deref", "HEAD", &id]);
+    check();
+}
+
+#[test]
 fn without_base_head_is_the_base() {
     let repo = diverged();
     repo.check(&[], &strings(&["a.txt +1 -0, b.txt +1 -0", "untracked: 1"]));

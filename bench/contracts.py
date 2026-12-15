@@ -6,6 +6,77 @@ can turn a passed check into a direct comparison. Unknown tasks stay unranked.
 import json
 import re
 
+# Canonical suite order when the same verified comparison appears in more than one suite.
+# Independent of measured tokens, latency, CPU time, or memory.
+SUITE_PRIORITY = (
+    "Usual tools",
+    "Agent tools",
+    "bgrep",
+    "Specialized CLI tools",
+    "Playwright CLI",
+    "tokf",
+)
+_SUITE_INDEX = {name: index for index, name in enumerate(SUITE_PRIORITY)}
+
+
+def suite_rank(suite):
+    """Deterministic, performance-independent rank for a benchmark suite."""
+    return (_SUITE_INDEX.get(suite, len(SUITE_PRIORITY)), suite)
+
+
+def pair_key(base, rival):
+    """Identity of one verified head-to-head comparison across suites.
+
+    Keys on platform, scale, workload, outputScope, and both command identities while
+    ignoring suite so repeated reference runs are counted once in aggregate figures.
+    """
+    # compare_rivals.t_search repeats compare.task_find's unwrapped rg control
+    # under different labels. Keep the pattern, hit count and output check.
+    workload, variant = base["workload"], rival["variant"]
+    if (base["suite"] == "Agent tools" and base["outputScope"] == "Search results"
+            and base["variant"] == "bykit find --all" and rival["tool"] == "rg"
+            and variant == "rg -n (no wrapper)" and workload.startswith("Search: every ")):
+        workload = "Search a repo: every " + workload.removeprefix("Search: every ")
+        variant = "rg -n"
+    return (
+        base.get("platform"),
+        base["scale"],
+        workload,
+        base["outputScope"],
+        base["variant"],
+        rival["tool"],
+        variant,
+    )
+
+
+def matched_pairs(rows):
+    """Return deduplicated (baseline_bykit_row, rival_row) pairs for aggregate statistics.
+
+    Pairs the preselected Bykit baseline (never optional modes such as --quiet or
+    --no-line-numbers) against each eligible non-Bykit row in the same
+    (platform, suite, workload, scale, outputScope) group, then keeps one deterministic
+    representative per pair_key using fixed suite priority.
+    """
+    groups = {}
+    for row in rows:
+        if row.get("eligible") and row.get("status") == "complete":
+            key = (row.get("platform"), row["suite"], row["workload"], row["scale"], row["outputScope"])
+            groups.setdefault(key, []).append(row)
+    selected = {}
+    for group in groups.values():
+        base = next((r for r in group if r.get("baseline") and r.get("tool") == "bykit"), None)
+        if not base:
+            continue
+        rank = suite_rank(base["suite"])
+        for rival in group:
+            if rival["tool"] == "bykit":
+                continue
+            key = pair_key(base, rival)
+            existing = selected.get(key)
+            if existing is None or rank < existing[0]:
+                selected[key] = (rank, (base, rival))
+    return [pair for _, pair in selected.values()]
+
 
 def scope(title, arm, validation=None):
     """Return (output, evidence, eligible in principle). Never infer from speed or tokens."""

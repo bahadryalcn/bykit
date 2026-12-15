@@ -8,7 +8,8 @@
 //! Nothing is parsed beyond that: see `docs/code-changes.md` for what this can and cannot say.
 
 use super::{
-    git, git_plain, merge_base, others, summary_args, unborn_tree, untracked_and_conflicts,
+    at_repo_root, check_rev, git, git_plain, merge_base, others, summary_args, unborn_tree,
+    untracked_and_conflicts,
 };
 use super::{shown_path, Base, NO_CHANGES};
 use crate::{
@@ -21,7 +22,7 @@ use crate::{
     Result,
 };
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, HashSet},
     path::{Path, PathBuf},
     time::{Duration, Instant},
 };
@@ -182,7 +183,12 @@ fn blob_alone(id: &str) -> Side {
     if size > MAX_BYTES {
         return Side::TooLarge(size);
     }
-    let args = ["cat-file".to_owned(), "blob".to_owned(), id.to_owned()];
+    let args = [
+        "--no-optional-locks".to_owned(),
+        "cat-file".to_owned(),
+        "blob".to_owned(),
+        id.to_owned(),
+    ];
     match process::git(&args) {
         Ok(found) => decode(found.into_bytes()),
         Err(error) => Side::Unreadable(error.message),
@@ -235,7 +241,11 @@ fn check_sizes(ids: &[&str]) -> Sizes {
         return Sizes::default();
     }
     let input: String = ids.iter().map(|id| format!("{id}\n")).collect();
-    let args = ["cat-file".to_owned(), "--batch-check".to_owned()];
+    let args = [
+        "--no-optional-locks".to_owned(),
+        "cat-file".to_owned(),
+        "--batch-check".to_owned(),
+    ];
     process::git_with_input(&args, input.as_bytes())
         .ok()
         .and_then(|found| parse_sizes(ids, &found.text))
@@ -307,7 +317,11 @@ fn read_batch(wanted: &[(&str, u64)]) -> BTreeMap<String, Side> {
         return BTreeMap::new();
     }
     let input: String = wanted.iter().map(|(id, _)| format!("{id}\n")).collect();
-    let args = ["cat-file".to_owned(), "--batch".to_owned()];
+    let args = [
+        "--no-optional-locks".to_owned(),
+        "cat-file".to_owned(),
+        "--batch".to_owned(),
+    ];
     let contents = match process::git_with_input(&args, input.as_bytes()) {
         Ok(found) => split_batch(&found.into_bytes(), wanted),
         Err(_) => vec![None; wanted.len()],
@@ -719,26 +733,30 @@ pub fn run(
     if range.is_some_and(|range| range.starts_with('-')) {
         return Err(input("a diff range cannot start with '-'"));
     }
-    let base: Option<Base> = base.map(merge_base).transpose()?;
+    if let Some(rev) = base {
+        check_rev(rev)?;
+    }
     // The working tree is a side unless a range or --staged names both.
     let worktree = range.is_none() && !staged;
-    let (raw, untracked) = std::thread::scope(|s| {
+    let (raw_and_base, untracked) = std::thread::scope(|s| {
         let untracked = worktree.then(|| s.spawn(|| others(paths)));
-        let raw = match (range, &base) {
-            (Some(range), _) => git(summary_args(false, Some(range)), paths),
-            (None, Some(base)) => git(summary_args(staged, Some(&base.id)), paths),
-            (None, None) if staged => git(summary_args(true, None), paths),
-            (None, None) => {
-                git(summary_args(false, Some("HEAD")), paths).or_else(|error| match unborn_tree() {
+        let raw_and_base: Result<(String, Option<Base>)> = match (range, base) {
+            (Some(range), _) => git(summary_args(false, Some(range)), paths).map(|raw| (raw, None)),
+            (None, Some(rev)) => merge_base(rev).and_then(|base| {
+                git(summary_args(staged, Some(&base.id)), paths).map(|raw| (raw, Some(base)))
+            }),
+            (None, None) if staged => git(summary_args(true, None), paths).map(|raw| (raw, None)),
+            (None, None) => git(summary_args(false, Some("HEAD")), paths)
+                .or_else(|error| match unborn_tree() {
                     Some(empty) => git(summary_args(false, Some(&empty)), paths),
                     None => Err(error),
                 })
-            }
+                .map(|raw| (raw, None)),
         };
         let untracked = untracked.map(|thread| thread.join().expect("git thread panicked"));
-        (raw, untracked)
+        (raw_and_base, untracked)
     });
-    let raw = raw?;
+    let (raw, base) = raw_and_base?;
     let untracked = match untracked {
         Some(others) => untracked_and_conflicts(&others?).0,
         None => 0,
@@ -772,12 +790,17 @@ pub fn run(
     let need_root = worktree && entries.iter().any(|entry| zero(&entry.new_id));
     let (sizes, root) = std::thread::scope(|s| {
         let sizes = s.spawn(|| check_sizes(&ids));
-        let root = need_root
-            .then(|| git_plain(&["rev-parse", "--show-toplevel"]))
-            .transpose();
+        let root = if !need_root {
+            Ok(None)
+        } else if at_repo_root() {
+            Ok(Some(PathBuf::from(".")))
+        } else {
+            git_plain(&["rev-parse", "--show-toplevel"])
+                .map(|top| Some(PathBuf::from(top.trim_end_matches(['\r', '\n']))))
+        };
         (sizes.join().expect("git thread panicked"), root)
     });
-    let root = root?.map(|top| PathBuf::from(top.trim_end_matches(['\r', '\n'])));
+    let root = root?;
     // Files in groups of at most `CHUNK_BYTES` of stored versions: one `git cat-file --batch`
     // each, and their contents are dropped before the next group is read.
     let bytes: Vec<u64> = compared
@@ -793,12 +816,13 @@ pub fn run(
     for group in groups(&bytes, CHUNK_BYTES) {
         let group = &compared[group];
         let mut wanted: Vec<(&str, u64)> = Vec::new();
+        let mut wanted_seen: HashSet<&str> = HashSet::new();
         for entry in group {
             for id in stored_ids(entry) {
                 let Some(&size) = sizes.readable.get(id) else {
                     continue;
                 };
-                if !wanted.iter().any(|(listed, _)| *listed == id) {
+                if wanted_seen.insert(id) {
                     wanted.push((id, size));
                 }
             }

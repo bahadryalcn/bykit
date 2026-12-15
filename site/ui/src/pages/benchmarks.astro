@@ -48,7 +48,7 @@ import { version } from "../commands.mjs";
       <section class="bench-intro content-width" aria-labelledby="bench-title">
         <div>
           <h1 id="bench-title">Compare tools by task</h1>
-          <p>Bykit <!--bench:version-->0.4.27<!--/bench--> used <!--bench:matched.median-->13.1%<!--/bench--> fewer tokens at the median across <!--bench:matched.count-->249<!--/bench--> verified pairs.<span class="bench-more"> Explore <a href="#logs" data-example="logs">log summaries</a> separately or check <a href="#mcp">MCP timings</a>.</span></p>
+          <p>Bykit <!--bench:version-->0.4.27<!--/bench--> used <!--bench:matched.median-->13.4%<!--/bench--> fewer tokens at the median across <!--bench:matched.count-->220<!--/bench--> verified pairs.<span class="bench-more"> Explore <a href="#logs" data-example="logs">log summaries</a> separately or check <a href="#mcp">MCP timings</a>.</span></p>
         </div>
         <aside class="bench-run" aria-label="Benchmark dataset">
           <dl id="run-metadata" hidden>
@@ -274,7 +274,7 @@ import { version } from "../commands.mjs";
               <header class="viz-head">
                 <div>
                   <h3 id="rings-title">How often Bykit used less</h3>
-                  <p>Each pair uses the same platform, suite, size and result check. We choose the Bykit command before measuring. Values within a factor of 1.04 count as similar and stay in the total.</p>
+                  <p>Each pair compares the preselected Bykit command with another tool that passed the same check on the same platform, suite, size and output scope. Identical pairs repeated across suites count once by fixed suite priority, independent of performance. Values within a factor of 1.04 count as similar and stay in the total.</p>
                 </div>
                 <p class="viz-figure"><strong id="rings-value"></strong><span>median token savings per pair</span></p>
               </header>
@@ -376,7 +376,7 @@ import { version } from "../commands.mjs";
             </div>
             <p id="results-count" role="status"></p>
           </div>
-          <p class="compare-hint" id="compare-hint">Matched outputs only. Each cell lists Bykit first. Open Details to see what was checked.</p>
+          <p class="compare-hint" id="compare-hint">Matched outputs only. Repeated cross-suite pairs count once unless you filter to one workload; every run stays in Raw data. Each cell lists Bykit first. Open Details to see what was checked.</p>
           <p class="bench-scroll-hint" id="table-instructions">Scroll the table to see every metric.</p>
           <div class="bench-scroll matrix-scroll" id="matrix-scroll" tabindex="0" role="region" aria-labelledby="all-results-title" aria-describedby="table-instructions matrix-note">
             <table class="bench-table compare-table" id="compare-table">

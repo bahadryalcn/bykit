@@ -254,6 +254,106 @@ fn sql_and_log_plans_reject_unknown_fields_before_running() {
 }
 
 #[test]
+fn grouped_diffs_match_single_file_answers_in_request_order() {
+    let dir = tempdir().unwrap();
+    let root = dir.path();
+    let repo = root.join("repo");
+    fs::create_dir(&repo).unwrap();
+    let git = |args: &[&str]| {
+        let out = std::process::Command::new("git")
+            .current_dir(&repo)
+            .args([
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@example.com",
+                "-c",
+                "commit.gpgSign=false",
+            ])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{args:?}: {out:?}");
+    };
+    git(&["init", "-q"]);
+    git(&["config", "core.autocrlf", "false"]);
+    for name in [
+        "work.txt",
+        "both.txt",
+        "stage only.txt",
+        "same.txt",
+        "binary",
+    ] {
+        fs::write(repo.join(name), "first\n").unwrap();
+    }
+    git(&["add", "."]);
+    git(&["commit", "-qm", "initial"]);
+    fs::write(repo.join("stage only.txt"), "staged\n").unwrap();
+    fs::write(repo.join("both.txt"), "partial\n").unwrap();
+    git(&["add", "stage only.txt", "both.txt"]);
+    fs::write(repo.join("both.txt"), "last\n").unwrap();
+    fs::write(repo.join("work.txt"), "diff --git a/fake b/fake\n").unwrap();
+    fs::write(repo.join("binary"), b"\0binary").unwrap();
+    fs::write(repo.join("other.txt"), "untracked\n").unwrap();
+    let trace = root.join("git-trace.jsonl");
+    let run = |requests: &[Value]| -> Vec<Value> {
+        let output = batch(root)
+            .env_remove("BYKIT_GIT")
+            .env_remove("GIT_ICASE_PATHSPECS")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", root.join("no-global-config"))
+            .env("GIT_TRACE2_EVENT", &trace)
+            .arg("--json")
+            .write_stdin(json!(requests).to_string())
+            .assert()
+            .success()
+            .get_output()
+            .stdout
+            .clone();
+        serde_json::from_slice(&output).unwrap()
+    };
+    let requests: Vec<_> = [
+        "work.txt",
+        "stage only.txt",
+        "both.txt",
+        "same.txt",
+        "binary",
+        "other.txt",
+        "both.txt",
+    ]
+    .iter()
+    .map(|file| json!({"cmd":"diff","file":file,"cwd":"repo"}))
+    .collect();
+    let grouped = run(&requests);
+    assert_eq!(grouped.len(), requests.len());
+    // Parity alone also passes if every group falls back to one call per file.
+    // Count only diff commands. Clean and untracked paths need ls-files too.
+    let diffs = fs::read_to_string(&trace)
+        .unwrap()
+        .lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .filter(|event| event["event"] == "cmd_name" && event["name"] == "diff")
+        .count();
+    assert_eq!(diffs, 2);
+    for (index, request) in requests.iter().enumerate() {
+        let mut single = run(std::slice::from_ref(request)).remove(0);
+        single["index"] = json!(index + 1);
+        assert_eq!(grouped[index], single);
+    }
+    assert!(grouped[2]["text"]
+        .as_str()
+        .unwrap()
+        .contains("also has staged changes"));
+    assert_eq!(grouped[3]["text"], "no changes");
+    assert_eq!(grouped[5]["text"], "untracked file, no diff: other.txt");
+    // Nonstandard patch headers must fall back without rewriting the prefix.
+    git(&["config", "diff.noprefix", "true"]);
+    let no_prefix = run(&requests[..2]);
+    assert_eq!(no_prefix[0]["text"], run(&requests[..1])[0]["text"]);
+    assert_eq!(no_prefix[1]["text"], run(&requests[1..2])[0]["text"]);
+}
+
+#[test]
 fn diff_requests_run_in_their_cwd_without_moving_other_requests() {
     let dir = tempdir().unwrap();
     let root = dir.path();

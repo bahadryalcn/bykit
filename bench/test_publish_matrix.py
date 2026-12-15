@@ -146,6 +146,14 @@ class PublishedMatrixTests(unittest.TestCase):
         for check, tools in (("counts", {"bykit", "git", "tokf", "rtk"}), ("patch", {"git", "bykit"}),
                              ("paths", {"bykit", "git", "tokf", "rtk"})):
             self.assertEqual({r["tool"] for r in linux if r.get("validation") == check and r["eligible"]}, tools)
+        # Raw per-suite rows stay eligible, while cross-suite matched_pairs keeps one representative per comparison.
+        tokf_pairs = contracts.matched_pairs(linux)
+        self.assertEqual({r["tool"] for _, r in tokf_pairs}, {"git", "rtk", "tokf"})
+        all_linux_pairs = contracts.matched_pairs([r for r in rows if r["platform"] == "linux"])
+        self.assertEqual(len(all_linux_pairs), 74)
+        self.assertEqual({b["suite"] for b, r in all_linux_pairs if r["tool"] == "git"}, {"Usual tools"})
+        self.assertEqual({b["suite"] for b, r in all_linux_pairs if r["tool"] == "rtk"}, {"Agent tools"})
+        self.assertEqual({b["suite"] for b, r in all_linux_pairs if r["tool"] == "tokf"}, {"tokf"})
 
     def test_hits_reject_duplicate_paths_and_line_numbers(self):
         from compare import exact_hits

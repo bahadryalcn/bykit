@@ -436,7 +436,7 @@ Only http:// to 127.0.0.1, localhost or [::1] (any other host exits 2), so no se
         /// Read PATTERN as a regular expression
         #[arg(long)]
         regex: bool,
-        /// Write the changes
+        /// Write changes. Show totals only above three files unless --all is set
         #[arg(long)]
         apply: bool,
         /// Report only totals after writing. Errors and warnings are still shown

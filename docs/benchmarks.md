@@ -6,6 +6,10 @@
 
 **Matched** rows passed a shared output check with at least one other tool on the same platform, suite, workload and scale. Head-to-head comparisons use the first designated Bykit command in the fixture. A faster or smaller response never changes that choice. A failed baseline leaves the comparison empty.
 
+**Repeated comparisons.** Totals and medians count a pair once per platform, scale, workload, output check and command combination. The two search suites label the same control `rg -n` and `rg -n (no wrapper)`. Both check paths and line numbers. The separate full-line test checks source text too, so it stays separate.
+
+When several suites report the same pair, we use the first suite in this order regardless of the measured result. Usual tools, Agent tools, bgrep, Specialized CLI tools, Playwright CLI, tokf, then any other suites by name. Optional modes such as `--quiet` and `--no-line-numbers` keep `baseline: false`. The raw data and per-suite views retain every run.
+
 **Reference** rows retain the original measurements. Coverage describes the check that ran. A score of 100% can mean that all requested filenames appeared somewhere in a patch. It cannot establish that two commands supplied the same information. The JSON fields `outputScope`, `check`, `eligible` and `baseline` explain each decision. Failed, partial and unavailable rows remain visible in Raw data.
 
 ### What counts as the same result

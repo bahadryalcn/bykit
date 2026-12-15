@@ -13,19 +13,34 @@ $script:LastRecycledPid = $null
 $script:DefaultMemoryMiB = 32
 $script:Utf8 = [System.Text.UTF8Encoding]::new($false)
 $script:Supported = @('read', 'find', 'symbol', 'json', 'diff')
-# Worker binary candidates after BYKIT_DAEMON_BIN, in order: a private copy next to the
-# module (installed layout), then the repository's isolated build. PATH is never searched
-# for the worker; it is used only for the ordinary CLI fallback.
+# A managed installation records the trusted CLI path once, outside the workspace.
+# Never use PATH to select the worker. Keep old ZIP and development layouts usable.
+$script:WorkerConfig = [System.IO.Path]::Combine($PSScriptRoot, 'worker.json')
 $script:BundledBin = [System.IO.Path]::Combine($PSScriptRoot, 'bin', 'bykit.exe')
 $script:RepoBin = [System.IO.Path]::GetFullPath(
     [System.IO.Path]::Combine($PSScriptRoot, '..', '..', 'target', 'daemon', 'release', 'bykit.exe'))
 
-function Resolve-BykitDaemonBin {
+function Get-BykitWorkerConfig {
+    if (![IO.File]::Exists($script:WorkerConfig)) { return @{} }
+    try {
+        $config = [IO.File]::ReadAllText($script:WorkerConfig) | ConvertFrom-Json -AsHashtable -ErrorAction Stop
+        if ($config -is [System.Collections.IDictionary] -and $config['cli'] -is [string]) { return $config }
+    } catch { }
+    # A broken binding must not silently select the stale bundled copy.
+    return @{cli=''}
+}
+
+function Resolve-BykitDaemonBin($Config = (Get-BykitWorkerConfig)) {
     $custom = $env:BYKIT_DAEMON_BIN
     if ($custom) {
         # Explicit choice wins and is never replaced by another candidate.
         if (-not [System.IO.Path]::IsPathFullyQualified($custom)) { return $null }
         if (Test-Path -LiteralPath $custom -PathType Leaf) { return $custom }
+        return $null
+    }
+    if ($Config.Contains('cli')) {
+        $path = $Config['cli']
+        if ([IO.Path]::IsPathFullyQualified($path) -and [IO.Path]::GetFileName($path) -ieq 'bykit.exe' -and [IO.File]::Exists($path)) { return $path }
         return $null
     }
     foreach ($path in $script:BundledBin, $script:RepoBin) {
@@ -83,7 +98,7 @@ function Test-BykitFastArgs([string[]] $Tokens) {
 }
 
 # SHA-256 of the environment plus config file stamps. Only the hash is kept.
-function Get-BykitFingerprint([string] $Cwd) {
+function Get-BykitFingerprint([string] $Cwd, [string] $Bin) {
     $sb = [System.Text.StringBuilder]::new()
     $vars = [System.Environment]::GetEnvironmentVariables()
     $names = [string[]]::new($vars.Count)
@@ -93,6 +108,8 @@ function Get-BykitFingerprint([string] $Cwd) {
         [void]$sb.Append($name).Append('=').Append($vars[$name]).Append("`0")
     }
     $configs = [System.Collections.Generic.List[string]]::new()
+    $configs.Add($script:WorkerConfig)
+    if ($Bin) { $configs.Add($Bin) }
     if ($env:APPDATA) { $configs.Add([System.IO.Path]::Combine($env:APPDATA, 'bykit', 'bykit.json')) }
     $dir = $Cwd
     while ($dir) {
@@ -103,7 +120,7 @@ function Get-BykitFingerprint([string] $Cwd) {
     foreach ($c in $configs) {
         $info = [System.IO.FileInfo]::new($c)
         if ($info.Exists) {
-            [void]$sb.Append($c).Append('|').Append($info.Length).Append('|').Append($info.LastWriteTimeUtc.Ticks).Append("`0")
+            [void]$sb.Append($c).Append('|').Append($info.Length).Append('|').Append($info.LastWriteTimeUtc.Ticks).Append('|').Append($info.CreationTimeUtc.Ticks).Append("`0")
         }
     }
     $bytes = $script:Utf8.GetBytes($sb.ToString())
@@ -113,6 +130,17 @@ function Get-BykitFingerprint([string] $Cwd) {
 
 function Start-BykitWorker([string] $Bin, [string] $Cwd, [string] $Fingerprint, [int] $MemoryMiB) {
     $psi = [System.Diagnostics.ProcessStartInfo]::new($Bin)
+    # The direct executable is an explicit install-time choice, never inferred
+    # from an arbitrary Git launcher. Respect overrides and a change of toolchain.
+    $config = Get-BykitWorkerConfig
+    if (!$env:BYKIT_GIT -and $config['git'] -is [string] -and $config['launcher'] -is [string]) {
+        $git = $config['git']
+        $selected = Get-Command git -CommandType Application -ErrorAction Ignore | Select-Object -First 1
+        if ($selected -and $selected.Source -ieq $config['launcher'] -and
+            [IO.Path]::IsPathFullyQualified($git) -and [IO.Path]::GetFileName($git) -ieq 'git.exe' -and [IO.File]::Exists($git)) {
+            $psi.Environment['BYKIT_GIT'] = $git
+        }
+    }
     foreach ($a in 'daemon', '--stdio', '--idle-seconds', '600', '--memory-mib', [string]$MemoryMiB) {
         $psi.ArgumentList.Add($a)
     }
@@ -134,6 +162,7 @@ function Start-BykitWorker([string] $Bin, [string] $Cwd, [string] $Fingerprint, 
         Pid         = $proc.Id
         Drain       = $drain
         Bin         = $Bin
+        Git         = $psi.Environment['BYKIT_GIT']
         Cwd         = $Cwd
         Fingerprint = $Fingerprint
         MemoryMiB   = $MemoryMiB
@@ -172,6 +201,7 @@ function Get-BykitDaemonStatus {
         Requests        = $null
         Cwd             = $null
         Bin             = if ($w) { $w.Bin } else { Resolve-BykitDaemonBin }
+        Git             = if ($w) { $w.Git } else { $env:BYKIT_GIT }
         Disabled        = $env:BYKIT_NO_DAEMON -eq '1'
         # Live worker's limit, else the configured one ($null: BYKIT_DAEMON_MEMORY_MIB is invalid).
         MemoryLimitMiB  = if ($alive) { $w.MemoryMiB } else { Get-BykitMemoryLimit }
@@ -293,10 +323,9 @@ function Invoke-BykitSafe([string[]] $tokens, [switch] $Auto) {
     $loc = Get-Location
     if ($loc.Provider.Name -ne 'FileSystem') { return Invoke-BykitCli $tokens -Auto:$Auto }
     $cwd = $loc.ProviderPath
-    $fingerprint = Get-BykitFingerprint $cwd
-
     $w = $script:Worker
     if ($w) {
+        $fingerprint = Get-BykitFingerprint $cwd $w.Bin
         # Case-sensitive on purpose: any spelling change of the folder recycles the worker.
         $stale = $w.Cwd -cne $cwd -or $w.Fingerprint -cne $fingerprint
         $dead = $true
@@ -308,7 +337,7 @@ function Invoke-BykitSafe([string[]] $tokens, [switch] $Auto) {
         $cooling = $script:LastStartFailure -and ((Get-Date) - $script:LastStartFailure).TotalSeconds -lt 30
         if (-not $bin -or $cooling) { return Invoke-BykitCli $tokens -Auto:$Auto }
         try {
-            $w = Start-BykitWorker $bin $cwd $fingerprint $memoryMiB
+            $w = Start-BykitWorker $bin $cwd (Get-BykitFingerprint $cwd $bin) $memoryMiB
             $script:LastStartFailure = $null
         } catch {
             $script:LastStartFailure = Get-Date

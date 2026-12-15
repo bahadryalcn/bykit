@@ -1044,3 +1044,173 @@ fn a_submodule_entry() {
         assert!(has(&all, &format!("+Subproject commit {id}")), "{all:?}");
     }
 }
+
+#[test]
+fn old_timestamps_do_not_decide_if_a_file_is_tracked_or_changed() {
+    let repo = Repo::new();
+    repo.write("clean", "base\n");
+    repo.write("modified", "base\n");
+    repo.write("both", "base\n");
+    repo.commit("base");
+    repo.write("both", "stage\n");
+    repo.git(&["add", "both"]);
+    repo.write("both", "work\n");
+    repo.write("modified", "more text\n");
+    repo.write("unknown", "new\n");
+    for file in ["clean", "modified", "both", "unknown"] {
+        fs::File::options()
+            .write(true)
+            .open(repo.path().join(file))
+            .unwrap()
+            .set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000_000))
+            .unwrap();
+    }
+    assert_eq!(
+        repo.show("", &["--file", "clean"]),
+        strings(&["no changes"])
+    );
+    assert_eq!(
+        repo.show("", &["--file", "unknown"]),
+        strings(&["untracked file, no diff: unknown"])
+    );
+    assert!(has(&repo.show("", &["--file", "modified"]), "+more text"));
+    let both = repo.show("", &["--file", "both"]);
+    assert!(both[0].contains("also has staged changes"));
+    assert!(has(&both, "+work"));
+    assert!(has(&both, "-stage"));
+}
+
+#[test]
+fn reduced_git_processes_across_file_base_conflicts_and_range() {
+    let repo = diverged();
+    // Staged-only file at root: single parallel wave (diff + cached raw/patch), no 2nd cached call.
+    repo.write("staged_only.txt", "before\n");
+    repo.commit("add staged_only");
+    repo.write("staged_only.txt", "after\n");
+    repo.git(&["add", "staged_only.txt"]);
+    assert_eq!(repo.git_processes("", &["--file", "staged_only.txt"]), 2);
+    let plain = repo.show("", &["--file", "staged_only.txt"]);
+    let staged = repo.show("", &["--staged", "--file", "staged_only.txt"]);
+    assert_eq!(plain, staged);
+
+    // Newly added file with both staged and unstaged changes after first commit: HEAD commit is
+    // proven locally so no extra `rev-parse HEAD` process is needed.
+    repo.write("added_both.txt", "staged\n");
+    repo.git(&["add", "added_both.txt"]);
+    repo.append("added_both.txt", "unstaged\n");
+    assert_eq!(repo.git_processes("", &["--file", "added_both.txt"]), 2);
+    let added = repo.show("", &["--file", "added_both.txt"]);
+    assert_eq!(
+        added[0],
+        "note: added_both.txt also has staged changes (--staged: only those, --base HEAD: all changes since HEAD)"
+    );
+
+    // Subdirectory file lookups: combined ls-files + classified staged list cut serial waves.
+    fs::create_dir_all(repo.path().join("sub")).unwrap();
+    repo.write("sub/both.txt", "one\n");
+    repo.commit("add sub/both");
+    repo.append("sub/both.txt", "staged\n");
+    repo.git(&["add", "sub/both.txt"]);
+    repo.append("sub/both.txt", "unstaged\n");
+    assert_eq!(repo.git_processes("sub", &["--file", "both.txt"]), 3);
+    assert!(repo.git_processes("sub", &["--file", "a.txt"]) <= 4);
+    assert!(repo.git_processes("sub", &["--file", "absent.txt"]) <= 4);
+    assert!(repo.git_processes("sub", &["--staged", "--file", "absent.txt"]) <= 3);
+
+    // `--base` merges rev-parse + merge-base into one Git process on the happy path.
+    assert_eq!(repo.git_processes("", &["--base", "trunk"]), 3);
+    assert_eq!(
+        repo.git_processes("", &["--base", "trunk", "--file", "a.txt"]),
+        2
+    );
+
+    // Range file lookup at root does not repeat the diff for `:(top,literal)`.
+    assert_eq!(
+        repo.git_processes("", &["HEAD~1..HEAD", "--file", "keep.txt"]),
+        1
+    );
+    assert_eq!(
+        repo.show("", &["HEAD~1..HEAD", "--file", "keep.txt"]),
+        strings(&["no changes"])
+    );
+}
+
+#[test]
+fn staged_only_binary_deleted_and_empty_files_match_staged_flag() {
+    let repo = Repo::new();
+    repo.write("bin.dat", b"\0one\n");
+    repo.write("del.txt", "gone\n");
+    repo.commit("base");
+    repo.write("bin.dat", b"\0two\n");
+    repo.git(&["add", "bin.dat"]);
+    repo.git(&["rm", "-q", "del.txt"]);
+    repo.write("empty.txt", "");
+    repo.git(&["add", "empty.txt"]);
+    for name in ["bin.dat", "del.txt", "empty.txt"] {
+        assert_eq!(
+            repo.show("", &["--file", name]),
+            repo.show("", &["--staged", "--file", name]),
+            "{name}"
+        );
+        assert_eq!(repo.git_processes("", &["--file", name]), 2, "{name}");
+    }
+}
+
+#[test]
+fn subdir_known_priority_and_nested_same_name_folder() {
+    let repo = Repo::new();
+    repo.write("top.txt", "root\n");
+    repo.write("only_top.txt", "root\n");
+    repo.write("a/root_file.txt", "base\n");
+    repo.write("a/a/inner.txt", "base\n");
+    repo.commit("base");
+    fs::create_dir_all(repo.path().join("sub")).unwrap();
+    // Untracked local `sub/top.txt` must beat clean tracked root `top.txt`.
+    repo.write("sub/top.txt", "local untracked\n");
+    assert_eq!(
+        repo.show("sub", &["--file", "top.txt"]),
+        strings(&["untracked file, no diff: top.txt"])
+    );
+    // Absent local `sub/only_top.txt` falls back to clean tracked root `only_top.txt`.
+    assert_eq!(
+        repo.show("sub", &["--file", "only_top.txt"]),
+        strings(&["no changes"])
+    );
+    // Absent local `sub/root_untracked.txt` falls back to untracked root `root_untracked.txt`.
+    repo.write("root_untracked.txt", "root\n");
+    assert_eq!(
+        repo.show("sub", &["--file", "root_untracked.txt"]),
+        strings(&["untracked file, no diff: root_untracked.txt"])
+    );
+    // Nested same-name directory (`cwd = a/`, `--file a`): root `a/root_file.txt` staged must
+    // NOT falsely trigger a staged note for local `a/a/inner.txt` (unstaged only).
+    repo.append("a/root_file.txt", "staged\n");
+    repo.git(&["add", "a/root_file.txt"]);
+    repo.append("a/a/inner.txt", "unstaged\n");
+    let nested = repo.show("a", &["--file", "a"]);
+    assert!(
+        !nested.iter().any(|l| l.contains("also has staged changes")),
+        "{nested:?}"
+    );
+    assert!(has(&nested, "+unstaged"), "{nested:?}");
+}
+
+#[test]
+fn conflicts_at_root_takes_one_git_process() {
+    let repo = Repo::new();
+    repo.write("a.txt", "base\n");
+    repo.commit("base");
+    repo.git(&["checkout", "-q", "-b", "side"]);
+    repo.write("a.txt", "side\n");
+    repo.commit("side");
+    repo.git(&["checkout", "-q", "trunk"]);
+    repo.write("a.txt", "trunk\n");
+    repo.commit("trunk");
+    let mut merge = Command::new("git");
+    merge.args(["merge", "-q", "side"]);
+    repo.isolate(&mut merge);
+    assert!(!merge.output().unwrap().status.success());
+    assert_eq!(repo.git_processes("", &["--conflicts"]), 1);
+    let rows = repo.show("", &["--conflicts"]);
+    assert!(rows[0].starts_with("a.txt  U  L1-L"), "{rows:?}");
+}

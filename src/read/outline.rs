@@ -1,5 +1,43 @@
 use super::*;
-use std::sync::LazyLock;
+use std::sync::{LazyLock, OnceLock};
+
+/// On ASCII lines the word, space and boundary classes have the same matches
+/// without building Unicode tables. Byte regexes also allow negated classes in
+/// that mode. Select per line so a Unicode identifier keeps its full spelling.
+struct DeclPattern {
+    pattern: &'static str,
+    ascii: OnceLock<regex::bytes::Regex>,
+    unicode: OnceLock<regex::bytes::Regex>,
+}
+
+impl DeclPattern {
+    const fn new(pattern: &'static str) -> Self {
+        Self {
+            pattern,
+            ascii: OnceLock::new(),
+            unicode: OnceLock::new(),
+        }
+    }
+
+    fn for_line(&self, code: &str) -> &regex::bytes::Regex {
+        let ascii = code.is_ascii();
+        let slot = if ascii { &self.ascii } else { &self.unicode };
+        slot.get_or_init(|| {
+            regex::bytes::RegexBuilder::new(self.pattern)
+                .unicode(!ascii)
+                .build()
+                .expect("constant declaration regex")
+        })
+    }
+
+    fn captures<'a>(&self, code: &'a str) -> Option<regex::bytes::Captures<'a>> {
+        self.for_line(code).captures(code.as_bytes())
+    }
+
+    fn is_match(&self, code: &str) -> bool {
+        self.for_line(code).is_match(code.as_bytes())
+    }
+}
 
 /// The top-level declarations of a Go file, and the lines of its groups (`const (`).
 fn go_declarations(lines: &[&str], places: &[Place]) -> Vec<Decl> {
@@ -260,56 +298,44 @@ pub(super) fn declarations(lines: &[&str], places: &[Place], extension: &str) ->
             .collect();
     }
     // Project lookup reuses these patterns across matching files.
-    static TOP: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r#"^(?:(?:pub(?:\([^)]*\))?\s+)?(?:const\s+)?(?:async\s+)?(?:unsafe\s+)?(?:extern\s+(?:"[^"]*"\s+)?)?fn\s+(?:r#)?(\w+)|macro_rules!\s*(?:r#)?(\w+)|(?:export\s+(?:default\s+)?)?(?:declare\s+)?(?:abstract\s+)?(?:async\s+)?(?:function\s*\*\s*|(?:function|class|interface|type|const\s+enum|enum|const|let|var|namespace)\s+)(?:r#)?([\w$]+)|(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?(?:unsafe\s+)?(?:struct|enum|trait|type|mod|const|static\s+mut|static|impl)\s+(?:r#)?([\w]+)|(?:async\s+)?(?:def|class)\s+([\w]+))"#).expect("constant declaration regex")
-    });
-    static IMPLEMENTATION: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(
+    static TOP: DeclPattern = DeclPattern::new(
+        r#"^(?:(?:pub(?:\([^)]*\))?\s+)?(?:const\s+)?(?:async\s+)?(?:unsafe\s+)?(?:extern\s+(?:"[^"]*"\s+)?)?fn\s+(?:r#)?(\w+)|macro_rules!\s*(?:r#)?(\w+)|(?:export\s+(?:default\s+)?)?(?:declare\s+)?(?:abstract\s+)?(?:async\s+)?(?:function\s*\*\s*|(?:function|class|interface|type|const\s+enum|enum|const|let|var|namespace)\s+)(?:r#)?([\w$]+)|(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?(?:unsafe\s+)?(?:struct|enum|trait|type|mod|const|static\s+mut|static|impl)\s+(?:r#)?([\w]+)|(?:async\s+)?(?:def|class)\s+([\w]+))"#,
+    );
+    static IMPLEMENTATION: DeclPattern = DeclPattern::new(
         r"^(?:unsafe\s+)?impl(?:<[^>{]*>)?\s+(?:!?[\w:#]+(?:<[^{]*?>)?\s+for\s+)?&?(?:r#)?([\w]+)",
-    )
-    .expect("constant impl regex")
-    });
-    static CONTAINER: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"^(?:(?:export\s+)?(?:default\s+)?(?:declare\s+)?(?:abstract\s+)?(?:class|interface|namespace)\b|(?:pub(?:\([^)]*\))?\s+)?(?:unsafe\s+)?(?:impl|trait|mod)\b)").expect("constant container regex")
-    });
+    );
+    static CONTAINER: DeclPattern = DeclPattern::new(
+        r"^(?:(?:export\s+)?(?:default\s+)?(?:declare\s+)?(?:abstract\s+)?(?:class|interface|namespace)\b|(?:pub(?:\([^)]*\))?\s+)?(?:unsafe\s+)?(?:impl|trait|mod)\b)",
+    );
     // Foreign items are in the module around their block.
-    static UNION: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"^(?:pub(?:\([^)]*\))?\s+)?union\s+(?:r#)?(\w+)")
-            .expect("constant Rust union regex")
-    });
-    static FOREIGN: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r#"^(?:unsafe\s+)?(extern)\s*(?:"[^"]*"\s*)?\{"#)
-            .expect("constant Rust foreign block regex")
-    });
-    static RUST_IMPL: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"^(?:unsafe\s+)?impl(?:<[^>{]*>)?\s+(?:!?[\w:#]+(?:<[^{]*?>)?\s+for\s+)?&?(?:::\s*)?(?:(?:r#)?\w+\s*::\s*)*(?:r#)?(\w+)")
-            .expect("constant Rust impl regex")
-    });
-    static MACRO_CALL: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"^(?:::\s*)?(?:(?:r#)?\w+\s*::\s*)*(?:r#)?\w+\s*!")
-            .expect("constant Rust macro call regex")
-    });
+    static UNION: DeclPattern = DeclPattern::new(r"^(?:pub(?:\([^)]*\))?\s+)?union\s+(?:r#)?(\w+)");
+    static FOREIGN: DeclPattern =
+        DeclPattern::new(r#"^(?:unsafe\s+)?(extern)\s*(?:"[^"]*"\s*)?\{"#);
+    static RUST_IMPL: DeclPattern = DeclPattern::new(
+        r"^(?:unsafe\s+)?impl(?:<[^>{]*>)?\s+(?:!?[\w:#]+(?:<[^{]*?>)?\s+for\s+)?&?(?:::\s*)?(?:(?:r#)?\w+\s*::\s*)*(?:r#)?(\w+)",
+    );
+    static MACRO_CALL: DeclPattern =
+        DeclPattern::new(r"^(?:::\s*)?(?:(?:r#)?\w+\s*::\s*)*(?:r#)?\w+\s*!");
     // A default export without a name. `export default name` only refers to a declaration.
-    static UNNAMED: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"^export\s+(default)(?:\s+(?:abstract\s+class|class|function|async|new|await)\b\s*[^\s/]|\s+[\w$.]+\s*[^\w$.;/\s]|\s*[^\w$;/\s])")
-            .expect("constant default export regex")
-    });
+    static UNNAMED: DeclPattern = DeclPattern::new(
+        r"^export\s+(default)(?:\s+(?:abstract\s+class|class|function|async|new|await)\b\s*[^\s/]|\s+[\w$.]+\s*[^\w$.;/\s]|\s*[^\w$;/\s])",
+    );
     // A container declared inside another one, matched without the indentation.
-    static NESTED: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"^(?:(?:export\s+)?(?:default\s+)?(?:declare\s+)?(?:abstract\s+)?(?:class|interface|namespace)\s+([\w$]+)|(?:pub(?:\([^)]*\))?\s+)?(?:unsafe\s+)?(?:mod|trait)\s+(?:r#)?(\w+)|class\s+(\w+))").expect("constant nested container regex")
-    });
-    static MEMBER: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r#"^(?:(?:pub(?:\([^)]*\))?\s+)?(?:default\s+)?(?:const\s+)?(?:async\s+)?(?:(?:un)?safe\s+)?(?:extern\s+"[^"]*"\s+)?fn\s+(?:r#)?(\w+)|(?:pub(?:\([^)]*\))?\s+)?(?:export\s+)?(?:declare\s+)?(?:async\s+)?(?:function\s*\*\s*|(?:const\s+enum|const|type|struct|enum|union|function|let|var)\s+)(?:r#)?([\w$]+)|(?:async\s+)?def\s+(\w+)|(?:(?:public|private|protected|static|readonly|async|override|abstract|declare|accessor)\s+)*(?:(?:get|set)\s+)?\*?\s*(#?[\w$]+)(?:\s*[=:]|[(<?;]|!:)|(?:pub(?:\([^)]*\))?\s+)?(?:(?:un)?safe\s+)?static\s+(?:mut\s+)?(?:r#)?(\w+)\s*:)"#).expect("constant member regex")
-    });
+    static NESTED: DeclPattern = DeclPattern::new(
+        r"^(?:(?:export\s+)?(?:default\s+)?(?:declare\s+)?(?:abstract\s+)?(?:class|interface|namespace)\s+([\w$]+)|(?:pub(?:\([^)]*\))?\s+)?(?:unsafe\s+)?(?:mod|trait)\s+(?:r#)?(\w+)|class\s+(\w+))",
+    );
+    static MEMBER: DeclPattern = DeclPattern::new(
+        r#"^(?:(?:pub(?:\([^)]*\))?\s+)?(?:default\s+)?(?:const\s+)?(?:async\s+)?(?:(?:un)?safe\s+)?(?:extern\s+"[^"]*"\s+)?fn\s+(?:r#)?(\w+)|(?:pub(?:\([^)]*\))?\s+)?(?:export\s+)?(?:declare\s+)?(?:async\s+)?(?:function\s*\*\s*|(?:const\s+enum|const|type|struct|enum|union|function|let|var)\s+)(?:r#)?([\w$]+)|(?:async\s+)?def\s+(\w+)|(?:(?:public|private|protected|static|readonly|async|override|abstract|declare|accessor)\s+)*(?:(?:get|set)\s+)?\*?\s*(#?[\w$]+)(?:\s*[=:]|[(<?;]|!:)|(?:pub(?:\([^)]*\))?\s+)?(?:(?:un)?safe\s+)?static\s+(?:mut\s+)?(?:r#)?(\w+)\s*:)"#,
+    );
     let rust = extension == "rs";
-    let implementation = if rust { &*RUST_IMPL } else { &*IMPLEMENTATION };
-    let first_name = |c: regex::Captures| {
+    let implementation = if rust { &RUST_IMPL } else { &IMPLEMENTATION };
+    fn first_name(c: regex::bytes::Captures<'_>) -> Option<&str> {
         c.iter()
             .skip(1)
             .flatten()
             .next()
-            .map(|m| m.as_str().to_owned())
-    };
+            .map(|m| std::str::from_utf8(m.as_bytes()).expect("ASCII or Unicode identifier"))
+    }
     let mut found: Vec<Decl> = Vec::new();
     let mut open: Vec<Open> = Vec::new();
     let mut header_end = 0;
@@ -343,8 +369,7 @@ pub(super) fn declarations(lines: &[&str], places: &[Place], extension: &str) ->
                 .and_then(first_name)
                 // `export default class extends A` has no name.
                 .filter(|name| {
-                    !(code.starts_with("export")
-                        && ["extends", "implements"].contains(&name.as_str()))
+                    !(code.starts_with("export") && ["extends", "implements"].contains(name))
                 })
                 .or_else(|| {
                     script
@@ -353,13 +378,17 @@ pub(super) fn declarations(lines: &[&str], places: &[Place], extension: &str) ->
                 });
             if let Some(name) = named {
                 open.clear();
-                found.push(Decl::new(index, &name, None, 0));
+                found.push(Decl::new(index, name, None, 0));
                 if block || CONTAINER.is_match(code) {
                     if extension == "rs" && places[index] != Place::Unsure && !block {
                         header_end = rust_header_end(lines, index, code) + 1;
                     }
                     open.push(Open {
-                        path: if block { String::new() } else { name },
+                        path: if block {
+                            String::new()
+                        } else {
+                            name.to_owned()
+                        },
                         indent: 0,
                         members: None,
                     });
@@ -388,10 +417,11 @@ pub(super) fn declarations(lines: &[&str], places: &[Place], extension: &str) ->
         if width != expected {
             continue;
         }
-        let path = current.path.clone();
+        let path = &current.path;
         let owner = (!path.is_empty()).then_some(path.as_str());
         if block {
             found.push(Decl::new(index, "extern", owner, depth));
+            let path = path.clone();
             open.push(Open {
                 path,
                 indent: width,
@@ -407,7 +437,7 @@ pub(super) fn declarations(lines: &[&str], places: &[Place], extension: &str) ->
             if extension == "rs" && places[index] != Place::Unsure {
                 header_end = rust_header_end(lines, index, code) + 1;
             }
-            let decl = Decl::new(index, &name, owner, depth);
+            let decl = Decl::new(index, name, owner, depth);
             open.push(Open {
                 path: qualified(&decl),
                 indent: width,
@@ -421,12 +451,11 @@ pub(super) fn declarations(lines: &[&str], places: &[Place], extension: &str) ->
         let name = MEMBER.captures(code).and_then(|c| {
             let bare = c.get(4).is_some();
             first_name(c).filter(|n| {
-                !bare
-                    || (!NOT_MEMBERS.contains(&n.as_str()) && (!rust || !MACRO_CALL.is_match(code)))
+                !bare || (!NOT_MEMBERS.contains(n) && (!rust || !MACRO_CALL.is_match(code)))
             })
         });
         if let Some(name) = name {
-            found.push(Decl::new(index, &name, owner, depth));
+            found.push(Decl::new(index, name, owner, depth));
         }
     }
     if ["ts", "tsx", "mts", "cts"].contains(&extension) {

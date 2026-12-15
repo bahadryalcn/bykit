@@ -5,6 +5,7 @@ import shutil
 import tempfile
 import unittest
 
+import contracts
 import headlines as H
 
 
@@ -74,10 +75,104 @@ class HeadlineTests(unittest.TestCase):
             if row["variant"].endswith(("--quiet", "--no-line-numbers")):
                 self.assertFalse(row["baseline"])
                 row["tokens"] = 1
+                row["medianMs"] = 0.01
+                row["cpuMs"] = 0.01
+                row["peakMb"] = 0.1
         after = H.figures(data)
-        for key in ("matched.median", "matched.count", "preview-overview", "rename.bykit.tokens", "method.bykit.tokens"):
+        for key in ("matched.median", "matched.count", "windows.count", "preview-overview",
+                    "scripts.pairs", "scripts.less-cpu", "scripts.less-memory",
+                    "rename.bykit.tokens", "method.bykit.tokens"):
             self.assertEqual(after[key], before[key])
         self.assertEqual(after["quiet.bykit.tokens"], "1")
+
+    def test_cross_suite_duplicates_count_once_and_ignore_performance(self):
+        pairs = contracts.matched_pairs(DATA["rows"])
+        keys = [contracts.pair_key(base, rival) for base, rival in pairs]
+        self.assertEqual(len(keys), len(set(keys)))
+        counts = {}
+        for base, _ in pairs:
+            counts[base["platform"]] = counts.get(base["platform"], 0) + 1
+        self.assertEqual(counts, {"windows": 74, "linux": 74, "macos": 72})
+        self.assertEqual(len(pairs), 220)
+        controls = [(b["suite"], r["variant"]) for b, r in pairs
+                    if b["outputScope"] == "Search results" and r["tool"] == "rg"]
+        self.assertEqual(controls, [("Usual tools", "rg -n")] * 6)
+        chosen = {contracts.pair_key(base, rival): base["suite"] for base, rival in pairs}
+        for (platform, scale, workload, scope, ours, tool, other), suite in chosen.items():
+            if tool == "git" and scope in ("File list", "Change summary", "Unified patch"):
+                self.assertEqual(suite, "Usual tools", (platform, scale, workload))
+            if platform == "linux" and scale == "large" and tool == "rtk" and scope in ("File list", "Change summary"):
+                self.assertEqual(suite, "Agent tools", (platform, scale, workload))
+
+        # Reordering rows must not change selected suites or aggregate figures.
+        reversed_data = copy.deepcopy(DATA)
+        reversed_data["rows"].reverse()
+        self.assertEqual(
+            {contracts.pair_key(b, r): b["suite"] for b, r in contracts.matched_pairs(reversed_data["rows"])},
+            chosen,
+        )
+        before = H.figures(DATA)
+        after_reverse = H.figures(reversed_data)
+        for key in ("matched.count", "matched.median", "windows.count", "preview-overview"):
+            self.assertEqual(after_reverse[key], before[key])
+
+        # Making lower-priority duplicates artificially faster/smaller must never flip selection.
+        skewed = copy.deepcopy(DATA)
+        for row in skewed["rows"]:
+            if row["suite"] in ("Agent tools", "tokf") and row["outputScope"] in ("File list", "Change summary", "Unified patch"):
+                if row["tool"] == "bykit" and row["suite"] == "Agent tools":
+                    continue
+                if row["tool"] == "git" or (row["suite"] == "tokf" and row["tool"] in ("bykit", "rtk")):
+                    row["tokens"] = 1
+                    row["medianMs"] = 0.01
+                    row["cpuMs"] = 0.01
+                    row["peakMb"] = 0.1
+        after_skew = H.figures(skewed)
+        for key in ("matched.count", "matched.median", "windows.count", "preview-overview"):
+            self.assertEqual(after_skew[key], before[key])
+
+    def test_pair_identity_keeps_distinct_dimensions_and_excludes_optional_modes(self):
+        def pair_rows(suite, *, platform="windows", scale="large", workload="Change counts (60 files)",
+                      scope="Change summary", ours="bykit diff --all", tool="git", other="git diff --numstat",
+                      base_tokens=696, other_tokens=824, base_ms=100.0, other_ms=80.0):
+            return [
+                dict(platform=platform, suite=suite, scale=scale, workload=workload, outputScope=scope,
+                     tool="bykit", variant=ours, status="complete", eligible=True, baseline=True,
+                     tokens=base_tokens, medianMs=base_ms),
+                dict(platform=platform, suite=suite, scale=scale, workload=workload, outputScope=scope,
+                     tool=tool, variant=other, status="complete", eligible=True, baseline=False,
+                     tokens=other_tokens, medianMs=other_ms),
+            ]
+
+        # Exact duplicate across suites picks Usual tools even when Agent tools appears first and is faster/smaller.
+        dup_rows = (
+            pair_rows("Agent tools", base_tokens=10, other_tokens=900, base_ms=1.0, other_ms=99.0)
+            + pair_rows("Usual tools", base_tokens=696, other_tokens=824, base_ms=116.8, other_ms=83.6)
+        )
+        selected = contracts.matched_pairs(dup_rows)
+        self.assertEqual(len(selected), 1)
+        self.assertEqual(selected[0][0]["suite"], "Usual tools")
+        self.assertEqual(selected[0][0]["tokens"], 696)
+
+        # Changing any identity dimension keeps both pairs.
+        variations = [
+            dict(platform="linux"),
+            dict(scale="small"),
+            dict(workload="Change counts (8 files)"),
+            dict(scope="File list"),
+            dict(ours="bykit diff --name-only --all"),
+            dict(tool="rtk", other="rtk git diff --numstat"),
+            dict(other="git diff --stat"),
+        ]
+        for change in variations:
+            with self.subTest(change=change):
+                rows = pair_rows("Usual tools") + pair_rows("Agent tools", **change)
+                self.assertEqual(len(contracts.matched_pairs(rows)), 2)
+
+        # Optional non-baseline Bykit modes never enter matched_pairs even without another baseline.
+        optional_only = pair_rows("Usual tools", ours="bykit replace --apply --quiet")
+        optional_only[0]["baseline"] = False
+        self.assertEqual(contracts.matched_pairs(optional_only), [])
 
     def test_coverage_alone_cannot_support_a_headline(self):
         data = copy.deepcopy(DATA)

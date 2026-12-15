@@ -642,8 +642,8 @@ impl Item {
         compact_find: bool,
         relative_block: Option<&str>,
     ) -> Self {
-        let (cmd, target) = request.label();
         if let Some(reason) = relative_block.filter(|_| request.uses_relative_path()) {
+            let (cmd, target) = request.label();
             return Self {
                 status: Status::Error,
                 index,
@@ -656,34 +656,38 @@ impl Item {
                 error: Some(reason.to_owned()),
             };
         }
+        Self::from_result(index, request, request.execute(all, compact_find))
+    }
+
+    fn from_result(index: usize, request: &Request, result: Result<(Body, usize)>) -> Self {
+        let (cmd, target) = request.label();
         let mut status = Status::Ok;
-        let (text, summary, error, unnumbered_source, saved) =
-            match request.execute(all, compact_find) {
-                Ok((body, saved)) => {
-                    let error = if body.partial.is_some() {
-                        status = Status::Partial;
-                        body.partial
-                    } else if matches!(request, Request::Find { .. } | Request::Symbol { .. })
-                        && body.total == Some(0)
-                    {
-                        status = Status::Empty;
-                        Some("no matches".into())
-                    } else {
-                        None
-                    };
-                    (
-                        body.text,
-                        body.summary,
-                        error,
-                        body.unnumbered_start.is_some(),
-                        saved,
-                    )
-                }
-                Err(error) => {
-                    status = Status::Error;
-                    (String::new(), None, Some(error.message), false, 0)
-                }
-            };
+        let (text, summary, error, unnumbered_source, saved) = match result {
+            Ok((body, saved)) => {
+                let error = if body.partial.is_some() {
+                    status = Status::Partial;
+                    body.partial
+                } else if matches!(request, Request::Find { .. } | Request::Symbol { .. })
+                    && body.total == Some(0)
+                {
+                    status = Status::Empty;
+                    Some("no matches".into())
+                } else {
+                    None
+                };
+                (
+                    body.text,
+                    body.summary,
+                    error,
+                    body.unnumbered_start.is_some(),
+                    saved,
+                )
+            }
+            Err(error) => {
+                status = Status::Error;
+                (String::new(), None, Some(error.message), false, 0)
+            }
+        };
         Self {
             status,
             index,
@@ -719,54 +723,16 @@ impl Item {
     }
 }
 
-/// Runs every request and returns the items in plan order. Reads, JSON, SQL and log queries share
-/// up to `workers` threads; `find` and `symbol` run on at most `HEAVY_WORKERS` of their own,
-/// since each one already scans on several threads. A `diff` with a `cwd` moves the working
-/// directory, so those run one at a time after the rest. One worker runs the plan in order.
+/// Runs every request and returns the items in plan order.
 pub(crate) fn run_plan(requests: &[Request], all: bool, workers: usize) -> Vec<Item> {
-    run_plan_with_find_paging(requests, all, workers, false, None)
-}
-
-fn run_plan_with_find_paging(
-    requests: &[Request],
-    all: bool,
-    workers: usize,
-    compact_find: bool,
-    relative_block: Option<&str>,
-) -> Vec<Item> {
-    let run = |(index, request): (usize, &Request)| {
-        (
-            index,
-            Item::run(index + 1, request, all, compact_find, relative_block),
-        )
-    };
-    if workers <= 1 {
-        return requests
-            .iter()
-            .enumerate()
-            .map(run)
-            .map(|(_, item)| item)
-            .collect();
-    }
-    let (exclusive, shared): (Vec<_>, Vec<_>) = requests
-        .iter()
-        .enumerate()
-        .partition(|(_, request)| request.exclusive());
-    let (heavy, light): (Vec<_>, Vec<_>) =
-        shared.into_iter().partition(|(_, request)| request.heavy());
-    let mut items = std::thread::scope(|scope| {
-        let heavy = (!heavy.is_empty()).then(|| {
-            scope.spawn(|| files::in_parallel_up_to(workers.min(HEAVY_WORKERS), heavy, run))
-        });
-        let mut items = files::in_parallel_up_to(workers, light, run);
-        if let Some(heavy) = heavy {
-            items.extend(heavy.join().unwrap());
-        }
-        items
-    });
-    items.extend(exclusive.into_iter().map(run));
-    items.sort_unstable_by_key(|(index, _)| *index);
-    items.into_iter().map(|(_, item)| item).collect()
+    run_indexed(
+        requests.iter().enumerate().collect(),
+        Vec::new(),
+        all,
+        workers,
+        false,
+        None,
+    )
 }
 
 fn run_steps_with_find_paging(
@@ -776,12 +742,12 @@ fn run_steps_with_find_paging(
     compact_find: bool,
     relative_block: Option<&str>,
 ) -> Vec<Item> {
-    let run = |(index, step): (usize, &Step)| {
-        let item = match step {
-            Step::Valid(request) => {
-                Item::run(index + 1, request, all, compact_find, relative_block)
-            }
-            Step::Invalid { cmd, target, error } => Item {
+    let mut jobs = Vec::new();
+    let mut errors = Vec::new();
+    for (index, step) in steps.iter().enumerate() {
+        match step {
+            Step::Valid(request) => jobs.push((index, request)),
+            Step::Invalid { cmd, target, error } => errors.push(Item {
                 status: Status::Error,
                 index: index + 1,
                 cmd,
@@ -791,38 +757,113 @@ fn run_steps_with_find_paging(
                 saved: 0,
                 summary: None,
                 error: Some(error.clone()),
-            },
-        };
-        (index, item)
+            }),
+        }
+    }
+    run_indexed(jobs, errors, all, workers, compact_find, relative_block)
+}
+
+type Job<'a> = (usize, &'a Request);
+
+/// Only default file patches with identical working directories share Git
+/// calls. Keep the individual path for blocked roots and non-file requests.
+fn file_diff(request: &Request) -> Option<(Option<&Path>, &Path)> {
+    match request {
+        Request::Diff {
+            cwd,
+            file: Some(file),
+            paths,
+            staged: false,
+            base: None,
+        } if paths.is_empty() => Some((cwd.as_deref(), file.as_path())),
+        _ => None,
+    }
+}
+
+fn run_indexed(
+    jobs: Vec<Job<'_>>,
+    mut items: Vec<Item>,
+    all: bool,
+    workers: usize,
+    compact_find: bool,
+    relative_block: Option<&str>,
+) -> Vec<Item> {
+    let run = |(index, request): Job<'_>| {
+        Item::run(index + 1, request, all, compact_find, relative_block)
     };
     if workers <= 1 {
-        return steps
-            .iter()
-            .enumerate()
-            .map(run)
-            .map(|(_, item)| item)
-            .collect();
-    }
-    let (exclusive, shared): (Vec<_>, Vec<_>) = steps
-        .iter()
-        .enumerate()
-        .partition(|(_, step)| matches!(step, Step::Valid(request) if request.exclusive()));
-    let (heavy, light): (Vec<_>, Vec<_>) = shared
-        .into_iter()
-        .partition(|(_, step)| matches!(step, Step::Valid(request) if request.heavy()));
-    let mut items = std::thread::scope(|scope| {
-        let heavy = (!heavy.is_empty()).then(|| {
-            scope.spawn(|| files::in_parallel_up_to(workers.min(HEAVY_WORKERS), heavy, run))
+        items.extend(jobs.into_iter().map(run));
+    } else {
+        let (exclusive, shared): (Vec<_>, Vec<_>) = jobs
+            .into_iter()
+            .partition(|(_, request)| request.exclusive());
+        let (heavy, light): (Vec<_>, Vec<_>) =
+            shared.into_iter().partition(|(_, request)| request.heavy());
+
+        let execute = |jobs: Vec<Job<'_>>, limit| {
+            if jobs.len() < 2 || !jobs.iter().any(|(_, r)| file_diff(r).is_some()) {
+                return files::in_parallel_up_to(limit, jobs, run);
+            }
+            let mut groups: Vec<Vec<Job<'_>>> = Vec::new();
+            let mut by_dir = std::collections::HashMap::new();
+            for job in jobs {
+                if let Some((cwd, _)) = file_diff(job.1)
+                    .filter(|_| relative_block.is_none() || !job.1.uses_relative_path())
+                {
+                    let slot = *by_dir
+                        .entry(cwd.map(Path::as_os_str))
+                        .or_insert(groups.len());
+                    if slot < groups.len() {
+                        groups[slot].push(job);
+                        continue;
+                    }
+                }
+                groups.push(vec![job]);
+            }
+            let mut results = Vec::new();
+            let mut retry = Vec::new();
+            for result in files::in_parallel_up_to(limit, groups, |group| {
+                if group.len() == 1 {
+                    return Ok(vec![run(group[0])]);
+                }
+                let (cwd, _) = file_diff(group[0].1).unwrap();
+                let paths: Vec<_> = group.iter().map(|(_, r)| file_diff(r).unwrap().1).collect();
+                let Some(patches) = diff::file_patches(cwd, &paths) else {
+                    return Err(group);
+                };
+                Ok(group
+                    .into_iter()
+                    .zip(patches)
+                    .map(|((i, request), text)| {
+                        Item::from_result(i + 1, request, Ok((Body::text(text), 0)))
+                    })
+                    .collect())
+            }) {
+                match result {
+                    Ok(items) => results.extend(items),
+                    Err(group) => retry.extend(group),
+                }
+            }
+            if !retry.is_empty() {
+                results.extend(files::in_parallel_up_to(limit, retry, run));
+            }
+            results
+        };
+        // Heavy scans own a separate pool. A diff with cwd moves the process
+        // working directory, so run those groups serially after all shared work.
+        std::thread::scope(|scope| {
+            let heavy = (!heavy.is_empty()).then(|| {
+                scope.spawn(|| files::in_parallel_up_to(workers.min(HEAVY_WORKERS), heavy, run))
+            });
+            items.extend(execute(light, workers));
+            if let Some(heavy) = heavy {
+                items.extend(heavy.join().unwrap());
+            }
         });
-        let mut items = files::in_parallel_up_to(workers, light, run);
-        if let Some(heavy) = heavy {
-            items.extend(heavy.join().unwrap());
-        }
-        items
-    });
-    items.extend(exclusive.into_iter().map(run));
-    items.sort_unstable_by_key(|(index, _)| *index);
-    items.into_iter().map(|(_, item)| item).collect()
+        items.extend(execute(exclusive, 1));
+    }
+    items.sort_unstable_by_key(|item| item.index);
+    items
 }
 
 fn print_all(items: &[Item], out: &mut impl Write) -> io::Result<()> {

@@ -26,6 +26,8 @@ import re
 import statistics
 import sys
 
+import contracts
+
 ROOT = Path(__file__).resolve().parent.parent
 DATA = "site/assets/benchmark-data.json"
 MARKER = re.compile(r"<!--bench:([\w.-]+)-->(.*?)<!--/bench-->", re.S)
@@ -171,16 +173,8 @@ def pick(rows, platform, suite, workload, scale, variant, complete=True):
 
 def script_pairs(rows, platform, tool):
     """Use the preselected base for each verified Windows workload."""
-    groups = {}
-    for row in rows:
-        if row.get("platform") == platform and row["suite"] == CHECKED and row.get("eligible") and row["status"] == "complete":
-            groups.setdefault((row["workload"], row["scale"], row["outputScope"]), []).append(row)
-    pairs = []
-    for group in groups.values():
-        base = next((r for r in group if r.get("baseline")), None)
-        if base:
-            pairs.extend((base, r) for r in group if r["tool"] == tool)
-    return pairs
+    return [(base, rival) for base, rival in contracts.matched_pairs(rows)
+            if base.get("platform") == platform and base["suite"] == CHECKED and rival["tool"] == tool]
 
 
 def figures(data):
@@ -192,19 +186,10 @@ def figures(data):
         f'<td>{item["baselineP50Ms"]:.2f} ms</td><td>{item["outTokens"]:,}</td>'
         f'<td>{item["baselineTokens"]:,}</td></tr>' for item in data["perf"]["pairs"]
     ]
-    groups = {}
-    for row in rows:
-        if row.get("eligible") and row["status"] == "complete":
-            key = tuple(row[field] for field in ("platform", "suite", "workload", "scale", "outputScope"))
-            groups.setdefault(key, []).append(row)
-    savings, preview = [], []
-    for group in groups.values():
-        base = next((r for r in group if r.get("baseline")), None)
-        if base and base["platform"] == "windows":
-            preview.extend((base, r) for r in group if r["tool"] != "bykit")
-        if base and valid(base["tokens"]):
-            savings.extend(100 * (1 - base["tokens"] / r["tokens"]) for r in group
-                           if r["tool"] != "bykit" and valid(r["tokens"]) and r["tokens"] > 0)
+    pairs = contracts.matched_pairs(rows)
+    preview = [(base, rival) for base, rival in pairs if base.get("platform") == "windows"]
+    savings = [100 * (1 - base["tokens"] / rival["tokens"]) for base, rival in pairs
+               if valid(base.get("tokens")) and valid(rival.get("tokens")) and rival["tokens"] > 0]
     values["matched.count"] = integer(len(savings))
     values["windows.count"] = integer(len(preview))
     values["preview-overview"] = preview_overview(preview)

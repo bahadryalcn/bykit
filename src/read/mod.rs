@@ -314,16 +314,50 @@ fn line_range(range: &str) -> Result<(usize, usize)> {
     Ok((start, end))
 }
 
-/// Each range `(A, B)` (1-based, inclusive) of a file and the file's line count.
-/// A range is cut at the end of the file; one that starts after it is empty. With `tag`, each
-/// range starts with `tag: HEX` and must exist in full.
-fn read_ranges(
+/// One inclusive, 1-based range. Batch items and unpaged MCP responses only
+/// use the selected text. Leave the rest of the file out of their formatting.
+fn read_range(
     path: &Path,
-    ranges: &[(usize, usize)],
+    (start, end): (usize, usize),
     tag: bool,
     snapshot: Option<&Document>,
     numbers: bool,
-) -> Result<(Vec<String>, usize)> {
+    footer: bool,
+) -> Result<Body> {
+    let select = |text: &str, normalized: bool| {
+        // Skip before normalizing. Only the requested lines need slices, and
+        // an empty selected line is distinct from a range past EOF.
+        let mut selected = text
+            .split_inclusive('\n')
+            .take(end)
+            .skip(start - 1)
+            .peekable();
+        if selected.peek().is_none() {
+            return Body::text(if text.is_empty() {
+                "0 lines".to_owned()
+            } else {
+                past_end(start, end, text.lines().count())
+            });
+        }
+        let lines = selected.map(|raw| {
+            let Some(line) = raw.strip_suffix('\n') else {
+                return raw;
+            };
+            // Match CRLF normalization followed by str::lines for raw CRCRLF.
+            let line = line.strip_suffix('\r').unwrap_or(line);
+            if normalized {
+                line
+            } else {
+                line.strip_suffix('\r').unwrap_or(line)
+            }
+        });
+        Body {
+            text: source_lines(lines, start - 1, numbers),
+            file_lines: footer.then(|| range_footer(path, text, end, snapshot.is_some())),
+            unnumbered_start: (!numbers).then_some((start, usize::from(tag))),
+            ..Default::default()
+        }
+    };
     if tag {
         let loaded;
         let doc = match snapshot {
@@ -333,81 +367,41 @@ fn read_ranges(
                 &loaded
             }
         };
-        let total = doc.text.lines().count();
-        let mut parts = Vec::new();
-        for &(start, end) in ranges {
-            let value = crate::files::line_tag(doc, start, end).ok_or_else(|| {
-                input(format!(
-                    "lines {start}:{end} outside the file's {}",
-                    plural(total, "line")
-                ))
-            })?;
-            let output = source_lines(
-                doc.text.lines().take(end).skip(start - 1),
-                start - 1,
-                numbers,
-            );
-            parts.push(format!("tag: {value}\n{output}"));
-        }
-        return Ok((parts, total));
+        let value = crate::files::line_tag(doc, start, end).ok_or_else(|| {
+            input(format!(
+                "lines {start}:{end} outside the file's {}",
+                plural(doc.text.lines().count(), "line")
+            ))
+        })?;
+        let mut body = select(&doc.text, true);
+        body.text = format!("tag: {value}\n{}", body.text);
+        return Ok(body);
     }
-    let select = |text: &str, normalized: bool| {
-        let lines: Vec<&str> = text
-            .split_inclusive('\n')
-            .map(|raw| {
-                let Some(line) = raw.strip_suffix('\n') else {
-                    return raw;
-                };
-                // Normalizing CRLF removes the first CR. str::lines removes a
-                // remaining CR just before the same LF, as for a raw CRCRLF.
-                let line = line.strip_suffix('\r').unwrap_or(line);
-                if normalized {
-                    line
-                } else {
-                    line.strip_suffix('\r').unwrap_or(line)
-                }
-            })
-            .collect();
-        let parts = ranges
-            .iter()
-            .map(|&(start, end)| {
-                source_lines(
-                    lines.iter().copied().take(end).skip(start - 1),
-                    start - 1,
-                    numbers,
-                )
-            })
-            .collect();
-        Ok((parts, lines.len()))
-    };
     match snapshot {
-        Some(doc) => select(&doc.text, true),
-        None => with_decoded_text(path, |text| select(text, false)),
+        Some(doc) => Ok(select(&doc.text, true)),
+        None => with_decoded_text(path, |text| Ok(select(text, false))),
     }
 }
 
-/// One contiguous range with source offsets for the page footer.
-fn read_range(
-    path: &Path,
-    range: &str,
-    tag: bool,
-    snapshot: Option<&Document>,
-    numbers: bool,
-) -> Result<Body> {
-    let (start, end) = line_range(range)?;
-    let (mut parts, total) = read_ranges(path, &[(start, end)], tag, snapshot, numbers)?;
-    if total == 0 {
-        return Ok(Body::text("0 lines"));
+/// Use the same decoded text as the range, even if the file changes mid-read.
+fn range_footer(path: &Path, text: &str, end: usize, snapshot: bool) -> FileLines {
+    const MAX_HINT_BYTES: usize = 256 * 1024;
+    let total = text.lines().count();
+    let mut file = FileLines { total, note: None };
+    if end < total {
+        let extension = source_extension(path);
+        if outlined(&extension) {
+            let small = if snapshot {
+                text.len() <= MAX_HINT_BYTES
+            } else {
+                std::fs::metadata(path).is_ok_and(|meta| meta.len() <= MAX_HINT_BYTES as u64)
+            };
+            if small {
+                file.note = goes_on(text, &extension, end);
+            }
+        }
     }
-    if start > total {
-        return Ok(Body::text(past_end(start, end, total)));
-    }
-    Ok(Body {
-        text: parts.remove(0),
-        file_lines: Some(FileLines { total, note: None }),
-        unnumbered_start: (!numbers).then_some((start, usize::from(tag))),
-        ..Default::default()
-    })
+    file
 }
 
 /// What a range that starts after the last line shows.
@@ -445,6 +439,11 @@ pub fn clip_body(mut body: Body, chars: Option<usize>, exact: bool, opts: &Opts)
         None if exact => return body,
         None => LINE_CHARS,
     };
+    // A UTF-8 line cannot have more characters than bytes. Avoid copying
+    // every source line just to discover that nothing needed clipping.
+    if !body.text.split('\n').any(|line| line.len() > max) {
+        return body;
+    }
     let mut clipped = 0;
     let mut longest = 0;
     let lines: Vec<String> = body
@@ -659,29 +658,18 @@ pub fn read(
     }
     let snapshot = rev.map(|rev| at_revision(path, rev)).transpose()?;
     if let Some(range) = range {
-        let mut body = read_range(path, range, tag, snapshot.as_ref(), line_numbers)?;
-        let (_, end) = line_range(range)?;
-        let extension = source_extension(path);
-        if let Some(file) = body.file_lines.as_mut().filter(|file| end < file.total) {
-            if outlined(&extension) {
-                // The optional hint must not turn a narrow range into a full source scan.
-                const MAX_HINT_BYTES: usize = 256 * 1024;
-                file.note = match &snapshot {
-                    Some(doc) if doc.text.len() <= MAX_HINT_BYTES => {
-                        goes_on(&doc.text, &extension, end)
-                    }
-                    None if std::fs::metadata(path)
-                        .is_ok_and(|meta| meta.len() <= MAX_HINT_BYTES as u64) =>
-                    {
-                        with_decoded_text(path, |text| Ok(goes_on(text, &extension, end)))
-                            .ok()
-                            .flatten()
-                    }
-                    _ => None,
-                };
-            }
-        }
-        return Ok(body);
+        let (start, end) = line_range(range)?;
+        // A finite MCP budget can still trigger paging after the read, even
+        // with all=true. Unbounded plain output never renders a file footer.
+        let footer = !opts.all || opts.json || opts.budget != usize::MAX;
+        return read_range(
+            path,
+            (start, end),
+            tag,
+            snapshot.as_ref(),
+            line_numbers,
+            footer,
+        );
     }
     let text = match snapshot {
         Some(doc) => doc.text,

@@ -19,8 +19,9 @@ Get-BykitDaemonStatus
 
 For automatic routing, use the alias in the section below with the extracted
 `BykitDaemon/bykit.ps1` path. Use the same release on PATH for commands that
-require the regular CLI. For a permanent module install, copy the two scripts
-from the ZIP's `BykitDaemon` folder and put the executable in its `bin` subfolder.
+require the regular CLI. For a permanent install, open a fresh shell and run
+`& .\BykitDaemon\install.ps1 -Binary 'C:\path\to\bykit.exe'` with the absolute
+path to the installed CLI.
 
 ## Build from source
 
@@ -35,19 +36,15 @@ starts the worker.
 
 ## Install for your user
 
-Run this from the repository root after a fresh build. It copies the module and a private
-copy of the binary into a new `BykitDaemon` folder under your user module path. It stops
-without changing anything if that folder already exists. It does not edit your profile,
-add aliases or change PATH.
+Run this from a trusted checkout. Check that `$cli` points to the installation you
+update regularly. The helper installs or replaces the two scripts and writes the
+absolute CLI path to `worker.json` under Documents\PowerShell\Modules\BykitDaemon.
+It leaves your profile, aliases and PATH alone.
 
 ```powershell
-$modules = [System.IO.Path]::Combine([Environment]::GetFolderPath('MyDocuments'), 'PowerShell', 'Modules')
-$dest = [System.IO.Path]::Combine($modules, 'BykitDaemon')
-if (Test-Path -LiteralPath $dest) { throw "$dest already exists; remove or rename it first" }
-New-Item -ItemType Directory -Path ([System.IO.Path]::Combine($dest, 'bin')) | Out-Null
-Copy-Item -LiteralPath experiments/daemon/BykitDaemon.psm1 -Destination $dest
-Copy-Item -LiteralPath experiments/daemon/bykit.ps1 -Destination $dest
-Copy-Item -LiteralPath target/daemon/release/bykit.exe -Destination ([System.IO.Path]::Combine($dest, 'bin'))
+$cli = (Get-Command bykit.exe -CommandType Application | Select-Object -First 1).Source
+$cli
+& ./experiments/daemon/install.ps1 -Binary $cli
 ```
 
 Then load it in any session where you want it:
@@ -56,9 +53,13 @@ Then load it in any session where you want it:
 Import-Module BykitDaemon
 ```
 
-To update, stop the worker with `Remove-Module BykitDaemon` in sessions using it
-and replace the three installed files. To uninstall, remove the optional profile
-alias below before removing the module directory.
+Reopen shells that loaded an older module once after migration. Later CLI upgrades
+at the same path take effect on the next eligible request. The client checks file
+size, creation time and last write time between requests. It downloads nothing.
+The Windows web installer also updates existing standard modules when the verified
+ZIP includes the helper. It skips this step with `BYKIT_NO_SETUP=1`, a custom
+`BYKIT_INSTALL_DIR`, or a module already bound to a different CLI. To uninstall,
+remove the optional profile alias below before removing the module directory.
 
 To use it from the repository without installing:
 
@@ -73,13 +74,32 @@ The worker binary is chosen in this order:
 1. `BYKIT_DAEMON_BIN`, which must be an absolute path. A relative or missing path means no
    worker, and requests fall back to the CLI. Later candidates are never tried. Example:
    `$env:BYKIT_DAEMON_BIN = "$PWD\target\release\bykit.exe"` to use your ordinary build.
-2. `bin\bykit.exe` next to the module (the installed layout).
-3. `target/daemon/release/bykit.exe` in the repository, when loaded from
+2. The absolute CLI path in the module's `worker.json`. An invalid binding falls
+   back to the regular CLI without trying a stale private copy.
+3. `bin\bykit.exe` next to the module (legacy installs without a binding).
+4. `target/daemon/release/bykit.exe` in the repository, when loaded from
    `experiments/daemon`. That separate target folder keeps this build away from your
    normal `target/release`.
 
 PATH is never searched for the worker. It is only used to find plain `bykit` for the CLI
 fallback.
+
+## Optional Git launcher shortcut
+
+Each `diff` still starts Git. On Windows you can skip the extra launcher process
+by selecting the trusted native executable from the same Git installation.
+Check its version, configuration and any required filters or helpers first.
+The path varies by installation. For example, with the `$cli` above on UCRT64:
+
+```powershell
+& ./experiments/daemon/install.ps1 -Binary $cli -DirectGit 'C:\Program Files\Git\ucrt64\bin\git.exe'
+```
+
+The module records the current Git launcher path and uses the shortcut only while
+that launcher is selected and the direct file exists. It sets `BYKIT_GIT` only in
+the worker. An explicit environment override takes precedence. Inspect `Git` in
+`Get-BykitDaemonStatus` while running. Rerun the helper with `-DirectGit ''` to
+restore normal Git resolution.
 
 ## Usage
 
@@ -203,6 +223,9 @@ pwsh -NoProfile -File experiments/daemon/smoke.ps1 -Bin C:\path\bykit.exe -Memor
 ```
 
 It exits 1 if a check fails.
+
+`pwsh -NoProfile -File experiments/daemon/update.ps1` uses a temporary module
+and a debug build to test legacy migration, live CLI replacement and overrides.
 
 Use `pwsh -NoProfile -File experiments/daemon/automatic.ps1` to verify the
 repository's automatic routing against a debug build. After enabling the profile

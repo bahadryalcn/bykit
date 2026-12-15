@@ -48,6 +48,8 @@ jobs:
           pwsh -NoProfile -NonInteractive -File ./experiments/daemon/smoke.ps1 -Bin ./target/debug/bykit.exe
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           pwsh -NoProfile -NonInteractive -File ./experiments/daemon/automatic.ps1
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          pwsh -NoProfile -NonInteractive -File ./experiments/daemon/update.ps1
 
   # The ARM build of Linux is released too. There is no Chrome for it, so the browser tests
   # are skipped here.

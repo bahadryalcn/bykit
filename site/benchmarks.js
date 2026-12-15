@@ -1,5 +1,5 @@
-import { examples, usualSuite, platformLabels, matched, resultLabel, outputLabel,
-  validNumber, exampleRows, explainExample } from "./benchmark-examples.mjs";
+import { examples, platformLabels, matched, resultLabel, outputLabel,
+  validNumber, exampleRows, explainExample, suiteRank, buildMatchedPairs } from "./benchmark-examples.mjs";
 
 const integer = new Intl.NumberFormat("en");
 const decimal = new Intl.NumberFormat("en", { maximumFractionDigits: 2 });
@@ -162,14 +162,6 @@ function groupBy(rows, key) {
   return groups;
 }
 
-const suitePriority = new Map([
-  [usualSuite, -1],
-  ["Agent tools", 0],
-  ["Playwright CLI", 1],
-  ["Specialized CLI tools", 2],
-  ["tokf", 3],
-  ["Usual tools", 4],
-]);
 const platformPriority = { windows: 0, macos: 10, linux: 20 };
 
 function sortByMetric(rows, key) {
@@ -180,7 +172,7 @@ function sortByMetric(rows, key) {
       const hasComparableTokens = matched(groupRows, "tokens").length > 1;
       const allReported = groupRows.every((r) => r.status === "reported");
       const tier = allReported ? 2 : hasComparableTokens ? 0 : 1;
-      const suite = (suitePriority.get(groupRows[0].suite) ?? 9) + (platformPriority[rowPlatform(groupRows[0])] ?? 30);
+      const suite = suiteRank(groupRows[0].suite) + (platformPriority[rowPlatform(groupRows[0])] ?? 30);
       return tier * 100 + suite;
     };
     const sortedGroups = [...byGroup.values()].sort((a, b) => groupRank(a) - groupRank(b));
@@ -463,22 +455,15 @@ function createDataExplorer(data) {
   }
 
   function buildAllPairs(rows) {
-    const out = [];
-    for (const [, groupRows] of groupBy(rows, sameRunKey)) {
-      const base = groupRows.find(row => row.baseline && row.eligible);
-      if (!base) continue;
-      for (const rival of groupRows) {
-        if (!rival.eligible || rival.outputScope !== base.outputScope || rival.tool === "bykit") continue;
-        const tokSavePct = validNumber(base.tokens) && validNumber(rival.tokens) && rival.tokens > 0
-          ? (1 - base.tokens / rival.tokens) * 100
-          : null;
-        const ratio = (metric) => validNumber(base[metric]) && validNumber(rival[metric]) && base[metric] > 0 && rival[metric] > 0
-          ? rival[metric] / base[metric]
-          : null;
-        out.push({ base, rival, tokSavePct, tokRatio: ratio("tokens"), speedup: ratio("medianMs"), cpuRatio: ratio("cpuMs"), memRatio: ratio("peakMb") });
-      }
-    }
-    return out;
+    return buildMatchedPairs(rows).map(({ base, rival }) => {
+      const tokSavePct = validNumber(base.tokens) && validNumber(rival.tokens) && rival.tokens > 0
+        ? (1 - base.tokens / rival.tokens) * 100
+        : null;
+      const ratio = (metric) => validNumber(base[metric]) && validNumber(rival[metric]) && base[metric] > 0 && rival[metric] > 0
+        ? rival[metric] / base[metric]
+        : null;
+      return { base, rival, tokSavePct, tokRatio: ratio("tokens"), speedup: ratio("medianMs"), cpuRatio: ratio("cpuMs"), memRatio: ratio("peakMb") };
+    });
   }
 
   const winMetrics = [
@@ -848,7 +833,7 @@ function createDataExplorer(data) {
       const bothComplete = p.base.status === "complete" && p.rival.status === "complete";
       const hasTok = p.tokSavePct !== null;
       const tier = bothComplete && hasTok ? 0 : bothComplete ? 1 : 2;
-      const suite = (suitePriority.get(p.base.suite) ?? 9) + (platformPriority[rowPlatform(p.base)] ?? 30);
+      const suite = suiteRank(p.base.suite) + (platformPriority[rowPlatform(p.base)] ?? 30);
       return tier * 100 + suite;
     };
     return copy.sort((a, b) => pairRank(a) - pairRank(b));

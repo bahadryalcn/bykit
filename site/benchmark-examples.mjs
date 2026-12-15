@@ -26,6 +26,71 @@ export const examples = [
 
 // Shared by the HTML tables and the interactive explorer.
 export const platformLabels = { windows: "Windows 11", macos: "macOS (Apple silicon)", linux: "Linux (Ubuntu)" };
+// Canonical suite order when the same verified comparison appears in more than one suite.
+// Independent of measured tokens, latency, CPU time, or memory.
+export const suitePriority = [
+  usualSuite,
+  "Agent tools",
+  "bgrep",
+  "Specialized CLI tools",
+  "Playwright CLI",
+  "tokf",
+];
+
+export function suiteRank(suite) {
+  const index = suitePriority.indexOf(suite);
+  return index === -1 ? suitePriority.length : index;
+}
+
+function compareSuites(left, right) {
+  const rankDiff = suiteRank(left) - suiteRank(right);
+  return rankDiff !== 0 ? rankDiff : left < right ? -1 : left > right ? 1 : 0;
+}
+
+export function pairKey(base, rival) {
+  // Both suites run the same unwrapped rg command and check the same hits.
+  let { workload } = base;
+  let { variant } = rival;
+  if (base.suite === "Agent tools" && base.outputScope === "Search results" &&
+      base.variant === "bykit find --all" && rival.tool === "rg" &&
+      variant === "rg -n (no wrapper)" && workload.startsWith("Search: every ")) {
+    workload = workload.replace(/^Search: every /, "Search a repo: every ");
+    variant = "rg -n";
+  }
+  return JSON.stringify([
+    base.platform ?? null,
+    base.scale,
+    workload,
+    base.outputScope,
+    base.variant,
+    rival.tool,
+    variant,
+  ]);
+}
+
+export function buildMatchedPairs(rows) {
+  const groups = new Map();
+  for (const row of rows) {
+    if (!row.eligible || row.status !== "complete") continue;
+    const key = JSON.stringify([row.platform ?? null, row.suite, row.workload, row.scale, row.outputScope]);
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(row);
+  }
+  const selected = new Map();
+  for (const groupRows of groups.values()) {
+    const base = groupRows.find(row => row.baseline && row.tool === "bykit");
+    if (!base) continue;
+    for (const rival of groupRows) {
+      if (rival.tool === "bykit") continue;
+      const key = pairKey(base, rival);
+      const existing = selected.get(key);
+      if (!existing || compareSuites(base.suite, existing.base.suite) < 0) {
+        selected.set(key, { base, rival });
+      }
+    }
+  }
+  return [...selected.values()];
+}
 const percent = new Intl.NumberFormat("en", { maximumFractionDigits: 2 });
 const statusLabels = {
   complete: "Check passed",

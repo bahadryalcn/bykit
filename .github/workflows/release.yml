@@ -97,7 +97,7 @@ jobs:
           New-Item -ItemType Directory -Path package | Out-Null
           Copy-Item "target/$env:TARGET/release/bykit.exe", LICENSE, README.md -Destination package
           New-Item -ItemType Directory -Path package/BykitDaemon | Out-Null
-          Copy-Item experiments/daemon/BykitDaemon.psm1, experiments/daemon/bykit.ps1, experiments/daemon/README.md -Destination package/BykitDaemon
+          Copy-Item experiments/daemon/BykitDaemon.psm1, experiments/daemon/bykit.ps1, experiments/daemon/install.ps1, experiments/daemon/README.md -Destination package/BykitDaemon
           Compress-Archive -Path package/* -DestinationPath "bykit-v$env:VERSION-$env:TARGET.zip"
       - uses: actions/upload-artifact@v4
         with:

@@ -49,6 +49,88 @@ impl Sandbox {
 const NONE: &[&str] = &[];
 
 #[test]
+fn max_keeps_exact_totals_path_order_and_clipping_after_cutoff() {
+    let s = Sandbox::new();
+    s.write("first.txt", "hit first\r\n");
+    for (name, n) in [("short.txt", 50), ("long.txt", 12000)] {
+        s.write(
+            name,
+            &format!("{}hit {}\n", "hit ok\r\n".repeat(n), "ş".repeat(220)),
+        );
+        for pattern in ["hit", "^hit"] {
+            let (code, out) = s.run(&["find", pattern, name, "first.txt", "--max", "3", "--all"]);
+            assert_eq!(code, 0, "{out}");
+            assert!(out.contains("first.txt\n1: hit first\n"), "{out}");
+            assert!(
+                out.contains(&format!("{name}\n1: hit ok\n2: hit ok\n")),
+                "{out}"
+            );
+            assert_eq!(out.matches("hit ok").count(), 2, "{out}");
+            assert!(
+                out.contains(&format!("first 3 of {} matches", n + 2)),
+                "{out}"
+            );
+            assert!(out.contains("long lines clipped"), "{out}");
+        }
+    }
+    s.write("unicode.txt", &format!("hit\nhit {}\n", "ş".repeat(150)));
+    let (code, out) = s.run(&["find", "hit", "unicode.txt", "--max", "1", "--all"]);
+    assert_eq!(code, 0, "{out}");
+    assert!(!out.contains("clipped"), "{out}");
+}
+
+#[test]
+fn explicit_files_match_walker_order_filters_and_diagnostics() {
+    let s = Sandbox::new();
+    s.write(".gitignore", "ignored.txt\n");
+    s.write("ignored.txt", "needle\n");
+    s.write("a.txt", "önce\r\nneedle needle\r\nsonra\r\n");
+    s.write("z.txt", "needle\nother\nneedle\n");
+    s.write("empty.txt", "");
+    let paths = ["z.txt", "./a.txt", "ignored.txt", "empty.txt", "a.txt"];
+    for mode in [
+        &["--all"][..],
+        &["--count", "--all"],
+        &["--files", "--all"],
+        &["-C", "1", "--all"],
+        &["--max", "2"],
+    ] {
+        let mut args = vec!["find", "needle"];
+        args.extend(paths);
+        args.extend_from_slice(mode);
+        let plain = s.run(&args);
+        assert_eq!(plain.0, 0, "{args:?}: {}", plain.1);
+        assert!(plain.1.contains("ignored.txt"), "{}", plain.1);
+        assert_eq!(plain.1.matches("a.txt").count(), 1, "{}", plain.1);
+        // A matching filter forces the normal walker for the same explicit roots.
+        args.extend(["--glob", "*.txt"]);
+        assert_eq!(s.run(&args), plain, "{args:?}");
+    }
+    let (code, partial) = s.run(&["find", "needle", "missing.txt", "z.txt", "--all"]);
+    assert_ne!(code, 0);
+    assert!(
+        partial.contains("missing.txt") && partial.contains("z.txt"),
+        "{partial}"
+    );
+}
+
+#[test]
+fn literal_find_keeps_unicode_byte_offsets_and_line_counts() {
+    let s = Sandbox::new();
+    let line = format!("{}a+b😄{}", "ğ".repeat(250), "ş".repeat(250));
+    s.write(
+        "long.txt",
+        &format!("{}{}\r\n{}", "skip\n".repeat(900), line, line),
+    );
+    let (code, shown) = s.run(&["find", "a+b😄", "long.txt", "--literal", "--all"]);
+    assert_eq!(code, 0, "{shown}");
+    assert!(shown.contains("901:") && shown.contains("902:"), "{shown}");
+    assert_eq!(shown.matches("a+b😄").count(), 2, "{shown}");
+    let regex = s.run(&["find", r"a\+b😄", "long.txt", "--all"]);
+    assert_eq!((code, shown), regex);
+}
+
+#[test]
 fn index_size_never_changes_find_results_or_ignore_diagnostics() {
     let s = Sandbox::new();
     s.write(".git/config", "needle\n");
@@ -388,4 +470,189 @@ fn find_preserves_prefix_order_enclosing_and_escaped_dollar() {
     let (code, out) = s.run(&["find", r"\$10", "src/crlf.txt", "--all"]);
     assert_eq!(code, 0, "{out}");
     assert!(out.contains("1: cost $10"), "{out}");
+}
+
+#[test]
+fn find_fast_path_preserves_bom_utf16_binary_large_files_unicode_and_context() {
+    let s = Sandbox::new();
+    let write_bytes = |path: &str, bytes: &[u8]| {
+        let full = s.root.path().join(path);
+        fs::create_dir_all(full.parent().unwrap()).unwrap();
+        fs::write(full, bytes).unwrap();
+    };
+
+    // 1. Empty file and BOM-only file (must not match or panic).
+    write_bytes("00_empty.txt", b"");
+    write_bytes("01_bom_only.txt", b"\xEF\xBB\xBF");
+
+    // 2. UTF-8 BOM file: BOM stripped on line 1, exact line numbers preserved.
+    write_bytes(
+        "02_utf8_bom.ts",
+        b"\xEF\xBB\xBFimport { useTranslation } from 'i18n';\nplain\nexport function C13() { useTranslation(); useTranslation(); }\n",
+    );
+
+    // 3. UTF-16 LE & UTF-16 BE BOM files (must fall back to Searcher transcoding).
+    let encode_utf16 = |text: &str, le: bool| -> Vec<u8> {
+        let mut out = if le {
+            vec![0xFF, 0xFE]
+        } else {
+            vec![0xFE, 0xFF]
+        };
+        for unit in text.encode_utf16() {
+            out.extend_from_slice(&if le {
+                unit.to_le_bytes()
+            } else {
+                unit.to_be_bytes()
+            });
+        }
+        out
+    };
+    write_bytes(
+        "03_utf16_le.ts",
+        &encode_utf16(
+            "head\nconst t = useTranslation();\nexport function C27() {}\n",
+            true,
+        ),
+    );
+    write_bytes(
+        "04_utf16_be.ts",
+        &encode_utf16("const t = useTranslation();\n", false),
+    );
+
+    // 4. Small binary file with match BEFORE NUL byte: must be skipped as binary (0 matches).
+    write_bytes(
+        "05_binary_small.bin",
+        b"useTranslation()\nexport function C37() {}\n\x00binary payload\n",
+    );
+
+    // 5. No trailing newline + multiple matches on one line + blank context lines.
+    write_bytes(
+        "06_context.ts",
+        b"ctx0\n\nuseTranslation() and useTranslation()\nafter1\nmiddle\nbefore2\nuseTranslation()",
+    );
+
+    // 6. Exact 64 KiB file and > 64 KiB file (~80 KiB) exercising Searcher fallback.
+    let pad_line = "const filler = '0123456789abcdef0123456789abcdef';\n"; // 51 bytes
+    let mut exact_64k = String::from("const a = useTranslation();\n");
+    while exact_64k.len() + pad_line.len() <= 65_536 {
+        exact_64k.push_str(pad_line);
+    }
+    while exact_64k.len() < 65_536 {
+        exact_64k.push('x');
+    }
+    assert_eq!(exact_64k.len(), 65_536);
+    write_bytes("07_exact_64k.ts", exact_64k.as_bytes());
+
+    let mut large_80k = String::from("const start = useTranslation();\n");
+    while large_80k.len() < 80_000 {
+        large_80k.push_str(pad_line);
+    }
+    large_80k.push_str("export function C97() { return useTranslation(); }\n");
+    write_bytes("08_large_80k.ts", large_80k.as_bytes());
+
+    // 7. Unicode case-insensitive file (including Kelvin sign U+212A matching `-i k`).
+    s.write("09_unicode.txt", "CAFÉ useTranslation\n\u{212a}elvin\n");
+
+    let strip_all_head = |out: &str| {
+        out.split_once('\n')
+            .map_or(out, |(_, rest)| rest)
+            .to_owned()
+    };
+    let strip_summary_tail = |out: &str| {
+        let mut lines: Vec<&str> = out.lines().collect();
+        if lines
+            .last()
+            .is_some_and(|l| !l.starts_with('(') && (l.ends_with("files") || l.ends_with("file")))
+        {
+            lines.pop();
+        }
+        format!("{}\n", lines.join("\n"))
+    };
+
+    // Single-pass (`--all`) and two-pass (`--budget 100000`) must agree across every mode.
+    for args in [
+        &["find", "useTranslation", "."][..],
+        &["find", "useTranslation", ".", "--count"][..],
+        &["find", "useTranslation", ".", "--files"][..],
+        &["find", "useTranslation", ".", "-C", "1"][..],
+        &["find", "useTranslation", ".", "-B", "2", "-A", "1"][..],
+        &["find", "useTranslation", ".", "--max", "4", "-C", "1"][..],
+        &["find", r"export function C[0-9]*[37]\(", "."][..],
+        &["find", r"export function C[0-9]*[37]\(", ".", "--count"][..],
+        &["find", r"\buseTranslation\b", ".", "--count"][..],
+        &["find", "-i", "usetranslation", ".", "--files"][..],
+        &["find", "-i", "café", "."][..],
+        &["find", "-i", "kelvin", "."][..],
+        &["find", "--files", "."][..],
+    ] {
+        let two_pass = [args, &["--budget", "100000"]].concat();
+        let one_pass = [args, &["--all"]].concat();
+        let (c2, out2) = s.run(&two_pass);
+        let (c1, out1) = s.run(&one_pass);
+        assert_eq!((c2, c1), (0, 0), "{args:?}\ntwo: {out2}\none: {out1}");
+        assert_eq!(
+            strip_summary_tail(&out2),
+            strip_all_head(&out1),
+            "single-pass vs two-pass mismatch for {args:?}"
+        );
+    }
+
+    // Verify specific semantic guarantees.
+    let (code, count_out) = s.run(&["find", "useTranslation", ".", "--count", "--all"]);
+    assert_eq!(code, 0, "{count_out}");
+    assert!(!count_out.contains("00_empty.txt"), "{count_out}");
+    assert!(!count_out.contains("01_bom_only.txt"), "{count_out}");
+    assert!(!count_out.contains("05_binary_small.bin"), "{count_out}");
+    assert!(count_out.contains("02_utf8_bom.ts: 2\n"), "{count_out}");
+    assert!(count_out.contains("03_utf16_le.ts: 1\n"), "{count_out}");
+    assert!(count_out.contains("04_utf16_be.ts: 1\n"), "{count_out}");
+    assert!(count_out.contains("06_context.ts: 2\n"), "{count_out}");
+    assert!(count_out.contains("07_exact_64k.ts: 1\n"), "{count_out}");
+    assert!(count_out.contains("08_large_80k.ts: 2\n"), "{count_out}");
+    assert!(count_out.contains("09_unicode.txt: 1\n"), "{count_out}");
+
+    // UTF-8 BOM must not appear on line 1.
+    let (code, bom_out) = s.run(&["find", "useTranslation", "02_utf8_bom.ts", "--all"]);
+    assert_eq!(code, 0, "{bom_out}");
+    assert!(!bom_out.contains('\u{feff}'), "{bom_out:?}");
+    assert!(
+        bom_out.contains("1: import { useTranslation } from 'i18n';\n"),
+        "{bom_out}"
+    );
+
+    // Context separators and blank lines on fast slice path.
+    let (code, ctx_out) = s.run(&[
+        "find",
+        "useTranslation",
+        "06_context.ts",
+        "-C",
+        "1",
+        "--all",
+    ]);
+    assert_eq!(code, 0, "{ctx_out}");
+    assert!(
+        ctx_out.contains(
+            "06_context.ts\n2- \n3: useTranslation() and useTranslation()\n4- after1\n--\n6- before2\n7: useTranslation()\n"
+        ),
+        "{ctx_out}"
+    );
+
+    // Unicode case-insensitive Kelvin sign match.
+    let (code, kelvin_out) = s.run(&["find", "-i", "kelvin", "09_unicode.txt", "--all"]);
+    assert_eq!(code, 0, "{kelvin_out}");
+    assert!(kelvin_out.contains("2: \u{212a}elvin\n"), "{kelvin_out}");
+
+    // Regex search on both small and >64 KiB files (including UTF-16 LE).
+    let (code, regex_out) = s.run(&[
+        "find",
+        r"export function C[0-9]*[37]\(",
+        ".",
+        "--files",
+        "--all",
+    ]);
+    assert_eq!(code, 0, "{regex_out}");
+    assert!(regex_out.contains("02_utf8_bom.ts\n"), "{regex_out}");
+    assert!(regex_out.contains("03_utf16_le.ts\n"), "{regex_out}");
+    assert!(regex_out.contains("08_large_80k.ts\n"), "{regex_out}");
+    assert!(!regex_out.contains("05_binary_small.bin"), "{regex_out}");
 }

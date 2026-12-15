@@ -9,6 +9,64 @@ fn read(root: &Path) -> Command {
 }
 
 #[test]
+fn mixed_identifiers_keep_exact_member_names_and_locations() {
+    let root = tempfile::tempdir().unwrap();
+    for (path, source, outline, symbol, body) in [
+        (
+            "sample.tsx",
+            r#"export class Book {
+  first() {
+    const start = 1;
+    /[}]/.test("x");
+    return <span>hey</span>;
+  }
+  ölç() { return 2; }
+  last() { return 3; }
+}
+"#,
+            "1: export class Book\n 2: first()\n 7: ölç() { return 2; }\n 8: last() { return 3; }\n",
+            "Book.ölç",
+            "7:   ölç() { return 2; }\n",
+        ),
+        (
+            "sample.rs",
+            r###"pub struct Notes;
+impl Notes {
+    fn before() {
+        let text = br##"
+    fn hidden() {}
+"##;
+    }
+    pub fn gerçek() {}
+    fn after() {}
+}
+"###,
+            "1: pub struct Notes\n2: impl Notes\n 3: fn before()\n 8: pub fn gerçek() {}\n 9: fn after() {}\n",
+            "Notes.gerçek",
+            "8:     pub fn gerçek() {}\n",
+        ),
+        (
+            "sample.py",
+            "class Süre:\n    def\x0btest(self):\n        return 1\n    def ölç(self):\n        return 2\n",
+            "1: class Süre:\n 2: def\x0btest(self):\n 4: def ölç(self):\n",
+            "Süre.test",
+            "2:     def\x0btest(self):\n3:         return 1\n",
+        ),
+    ] {
+        fs::write(root.path().join(path), source.replace('\n', "\r\n")).unwrap();
+        for (args, expected) in [(vec!["--outline"], outline), (vec!["--symbol", symbol], body)] {
+            cargo_bin_cmd!("bykit")
+                .current_dir(root.path())
+                .args(["read", path])
+                .args(args)
+                .assert()
+                .success()
+                .stdout(expected);
+        }
+    }
+}
+
+#[test]
 fn no_line_numbers_preserves_source_and_numbered_defaults() {
     let root = tempfile::tempdir().unwrap();
     let source = "def run():\n    return \"\"\"first\n1: real source prefix\n\nlast\"\"\"";

@@ -315,7 +315,7 @@ Use `--wait-for CSS` when a result depends on a later network response, or `--fl
 <details>
 <summary>Task context, browser flows and persistent reads</summary>
 
-- **Persistent reads** — `bykit daemon --stdio` handles repeated `read`, `find`, `symbol`, `json` and `diff` requests in one process. The [PowerShell client](experiments/daemon/README.md) starts it on demand and replaces it between requests if resident memory exceeds 32 MiB. It exits after 10 idle minutes.
+- **Persistent reads** — `bykit daemon --stdio` handles repeated `read`, `find`, `symbol`, `json` and `diff` requests in one process. The [PowerShell client](experiments/daemon/README.md) starts it on demand and replaces it between requests after a linked CLI upgrade or when resident memory exceeds 32 MiB. It exits after 10 idle minutes.
 
 - **Task context (`bykit context`):** `bykit context 'TASK' [PATH ...] [-g GLOB] [--max-files N] [--max-tokens N] [--tokens] [--no-deps]` gathers deterministically ranked files, local snippets, and direct local imports/importers for a task description ([docs/context.md](docs/context.md)).
 - **Browser flows, summaries & compact controls:** `bykit page --session NAME` adds `--interactive[=CSS]`, `--changes`, `--click-ref` / `--hover-ref` / `--fill-ref` / `--select-ref`, repeatable `--wait-text` and `--expect`, JSON action files via `--flow FILE.json`, and `--summary`, plus failure-only `--evidence FILE.png` capture for flows and inline assertions ([docs/page-flow.md](docs/page-flow.md)).
@@ -330,7 +330,7 @@ Use `--wait-for CSS` when a result depends on a later network response, or `--fl
 
 ## Compare tools
 
-Across <!--bench:matched.count-->249<!--/bench--> pairs with equivalent output, median token savings were <!--bench:matched.median-->13.1%<!--/bench-->. Summaries are excluded. Use `bykit stats --ui` to compare your own logged and printed bytes.
+Across <!--bench:matched.count-->220<!--/bench--> pairs with equivalent output, median token savings were <!--bench:matched.median-->13.4%<!--/bench-->. Summaries are excluded. Use `bykit stats --ui` to compare your own logged and printed bytes.
 
 See measured examples for [Bykit vs RTK](https://bykit.bycoda.codes/bykit-vs-rtk.html), [ripgrep](https://bykit.bycoda.codes/bykit-vs-ripgrep.html) and [git diff](https://bykit.bycoda.codes/bykit-vs-git-diff.html).
 
