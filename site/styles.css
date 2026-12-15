@@ -486,6 +486,7 @@ img { display: block; max-inline-size: 100%; }
 }
 
 .section-heading p { max-inline-size: 59ch; color: var(--muted); }
+.workflows .workflow-list + .actions { margin-block-start: 1.5rem; }
 .workflow-list {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 20rem), 1fr));

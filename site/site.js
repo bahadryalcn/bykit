@@ -17,7 +17,7 @@ if (!reducedMotion && "IntersectionObserver" in window &&
       target.classList.add("entered");
     }
   });
-  for (const element of document.querySelectorAll(".output-flow, .hero-intro, .terminal, .section-heading > h2, [data-reveal]")) {
+  for (const element of document.querySelectorAll(".hero-intro, .terminal, .section-heading > h2, [data-reveal]")) {
     observer.observe(element);
   }
 }

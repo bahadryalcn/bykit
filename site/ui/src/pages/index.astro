@@ -119,15 +119,16 @@ import { Button, Card, Kpi, KpiTitle } from "panelui-web";
         </div>
       </section>
 
-      <QuickCompare />
-      <ComparisonLinks />
-
-      <div class="journey" aria-hidden="true">
+    <div class="journey">
+      <div class="journey-track" aria-hidden="true">
         <div class="journey-stage">
           <canvas class="highway"></canvas>
           <OutputFlow />
         </div>
       </div>
+      <QuickCompare />
+      <ComparisonLinks />
+
       <section class="hero content-width" id="examples" aria-labelledby="examples-title">
         <div class="hero-intro">
           <h2 id="examples-title">Show your agent<br><span>what failed.</span></h2>
@@ -147,6 +148,7 @@ import { Button, Card, Kpi, KpiTitle } from "panelui-web";
             <button id="tab-browser" type="button" role="tab" aria-controls="example-browser" aria-selected="false">Browser</button>
           </div>
           <div class="terminal-example" id="example-test" data-example>
+            <div class="terminal-command"><span aria-hidden="true">$</span> <code>bykit run -- python fake_test.py</code></div>
             <img class="log-diagram" src="assets/test-log.svg" width="720" height="252" alt="Bykit extracts the assertion, type error and timeout from a synthetic test run.">
             <p class="token-pair">Full log <b><!--bench:log.other.tokens-->108,044<!--/bench--></b> <span>Summary <b><!--bench:log.bykit.tokens-->160<!--/bench--></b> tokens</span></p>
             <p><strong class="log-saving"><!--bench:log.reduction-->99.85%<!--/bench--> fewer tokens</strong> in this synthetic Windows example.</p>
@@ -347,6 +349,7 @@ Error: Test timed out…
           <p class="sr-only" role="status" id="copy-status"></p>
         </div>
       </section>
+    </div>
 
       <section class="bycoda-section content-width" id="bycoda" aria-labelledby="bycoda-title">
         <div class="bycoda-banner spotlight-card" data-spotlight data-reveal>

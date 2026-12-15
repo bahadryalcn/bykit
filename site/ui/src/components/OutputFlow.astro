@@ -1,5 +1,5 @@
 ---
-// The log example below narrows a stream of test output to three failures.
+// The log example narrows a stream of test output to three failures.
 const lanes = Array.from({ length: 17 }, (_, i) => {
   const y = (i - 8) * 9;
   return `M0 ${80 + y} H180 C405 ${80 + y} 360 ${80 + y / 6} 550 ${80 + y / 6} H600`;
@@ -41,7 +41,11 @@ const results = [-1, 0, 1].map(i =>
   .output-flow {
     display: grid;
     place-items: center;
-    margin-block-start: clamp(1rem, .5rem + 2vw, 2.5rem);
+    position: absolute;
+    top: calc(100% - var(--scene-height) / 2);
+    translate: 0 -50%;
+    opacity: var(--flow, 0);
+    scale: var(--flow-scale, 1);
     color: var(--kitt-red-bright);
   }
   svg, img { grid-area: 1 / 1; }
@@ -58,31 +62,11 @@ const results = [-1, 0, 1].map(i =>
     background: var(--background);
     box-shadow: 0 0 0 .4rem var(--background), 0 0 2.5rem var(--kitt-red-glow);
   }
-  .pulse { opacity: 0; transform-box: view-box; }
-  @media (prefers-reduced-motion: no-preference) {
-    @supports (animation-timeline: view()) and (animation-range: cover 0% cover 90%) {
-      .output-flow { view-timeline-name: --log-flow; }
-      .pulse {
-        opacity: 1;
-        animation: trace-output linear both;
-      }
-      img { animation: collect-output linear both; }
-      .pulse, img {
-        animation-timeline: --log-flow;
-        animation-range: cover 6% cover 88%;
-      }
-    }
-    @supports not ((animation-timeline: view()) and (animation-range: cover 0% cover 25%)) {
-      .entered .pulse { opacity: 1; animation: trace-output 950ms linear both; }
-      .entered img { animation: collect-output 950ms linear both; }
-    }
+  .pulse {
+    transform-box: view-box;
+    transform: translateX(var(--pulse-x, -34%));
   }
-  @keyframes trace-output {
-    from { transform: translateX(-34%); }
-    to { transform: translateX(101%); }
-  }
-  @keyframes collect-output {
-    0%, 35%, 63%, 100% { transform: scale(1); }
-    43% { transform: scale(1.18); }
+  @media (width <= 56rem) {
+    img { display: none; }
   }
 </style>

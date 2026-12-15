@@ -1,52 +1,72 @@
-.journey .highway { display: none; }
+/* Only the comparison, examples and setup determine the scroll distance. */
+.journey-track { display: none; }
 
-/* The static layout is the resting state. No wheel or touch interception. */
 @media (prefers-reduced-motion: no-preference) {
-  .journey.is-driving {
-    --stage: clamp(17rem, 68svh, 46rem);
-    --pin: max(4rem, 50svh - var(--stage) / 2 + 2rem);
-    position: relative;
-    block-size: calc(var(--stage) + clamp(32rem, 90svh, 70rem));
-  }
-  .is-driving .journey-stage {
-    display: grid;
-    place-items: center;
-    position: sticky;
-    inset-block-start: var(--pin);
-    block-size: var(--stage);
-    overflow: clip;
-    isolation: isolate;
+  .header-wrap::before {
+    content: "";
+    position: absolute;
+    inset: auto auto -1px 0;
+    width: clamp(7rem, 18vw, 15rem);
+    height: 3px;
     pointer-events: none;
+    background: linear-gradient(90deg, transparent, var(--kitt-red) 38%, #fff0dc 50%, var(--kitt-red) 62%, transparent);
+    filter: drop-shadow(0 0 5px var(--kitt-red));
+    animation: kitt-sweep 2.8s ease-in-out infinite alternate;
   }
-  .is-driving .journey-stage .highway {
+
+  .journey.is-driving {
+    position: relative;
+    isolation: isolate;
+  }
+  .is-driving .journey-track {
     display: block;
     position: absolute;
     inset: 0;
-    inline-size: 100%;
-    block-size: 100%;
-    mask-image: linear-gradient(transparent, black 16% 80%, transparent);
+    z-index: -1;
+    pointer-events: none;
+    mask-image: linear-gradient(transparent, black 12rem calc(100% - 14rem), transparent);
   }
-  .journey.is-driving .output-flow {
-    position: relative;
-    margin-block-start: 0;
-    opacity: var(--flow, 0);
-    scale: var(--flow-scale, 1);
+  .is-driving .journey-stage {
+    --scene-height: 64%;
+    position: sticky;
+    top: 0;
+    height: 100svh;
+    display: grid;
+    place-items: center;
+    overflow: clip;
+    opacity: var(--visibility, 0);
   }
-  .journey.is-driving .output-flow .pulse {
-    animation: none;
-    opacity: 1;
-    transform: translateX(var(--pulse-x, -34%));
+  .is-driving .highway {
+    position: absolute;
+    bottom: 0;
+    width: 100%;
+    height: var(--scene-height);
+    mask-image: linear-gradient(transparent, black 24% 89%, transparent);
   }
-  .journey.is-driving .output-flow img { animation: none; }
+  .is-driving .journey-stage::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    background: linear-gradient(90deg, transparent, #060608ac 12% 38%, #06060855 48% 52%, #060608ac 62% 88%, transparent);
+  }
+  .is-driving :is(.quick, .hero-intro, .section-heading, .install-commands, .workflow) {
+    --muted: oklch(79% 0 0);
+    text-shadow: 0 1px 3px var(--background), 0 0 10px var(--background);
+  }
+  .is-driving .button { text-shadow: none; }
+  @media (width <= 56rem) {
+    .is-driving .journey-stage { --scene-height: 58%; }
+    .is-driving .journey-stage::after { background: #060608a8; }
+  }
+
   @supports (animation-timeline: view()) and (animation-range: cover 0% cover 25%) {
     .header-wrap::after {
       content: "";
       position: absolute;
       inset-inline: 0;
       inset-block-end: -1px;
-      block-size: 2px;
-      background: linear-gradient(90deg, var(--kitt-red) 0%, var(--kitt-red-bright) 94%, white);
-      box-shadow: 0 0 .65rem var(--kitt-red-glow);
+      block-size: 1px;
+      background: var(--kitt-red-glow);
       pointer-events: none;
       animation: reading-line linear both;
       animation-timeline: scroll(root);
@@ -88,12 +108,15 @@
     .home :is(.hero-intro, .terminal, [data-reveal]):focus-within { animation: none; }
   }
   @supports not ((animation-timeline: view()) and (animation-range: cover 0% cover 25%)) {
-    .home .entered:not(.output-flow, :focus-within) {
+    .home .entered:not(:focus-within) {
       animation: rise-into-view 280ms var(--ease-out);
     }
   }
 }
 
+@keyframes kitt-sweep {
+  to { transform: translateX(calc(100vw - 100% - 1rem)); }
+}
 @keyframes reading-line {
   from { transform: translateX(-100%); }
   to { transform: translateX(0); }

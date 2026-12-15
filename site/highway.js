@@ -259,13 +259,19 @@ function drive(element) {
     frame = 0;
     const box = element.getBoundingClientRect();
     if (box.bottom <= 0 || box.top >= innerHeight) return;
-    const { clientWidth: width, clientHeight: height } = stage;
+    const { clientWidth: width, clientHeight: height } = canvas;
     if (!width || !height) return;
     // Bound raster work on large and high-density screens.
     const ratio = Math.min(devicePixelRatio, 2, Math.sqrt(1_500_000 / (width * height)));
     const w = Math.round(width * ratio);
     const h = Math.round(height * ratio);
-    const progress = (innerHeight - box.top) / (innerHeight + box.height);
+    // Follow the content, including expanded examples, without reserving scroll space.
+    const viewport = stage.clientHeight;
+    const progress = (viewport - box.top) / (viewport + box.height);
+    const visibility = smooth(0, viewport * .48, window.scrollY) *
+      smooth(0, viewport * .65, box.bottom);
+    stage.style.setProperty("--visibility", visibility);
+    if (!visibility) return;
     if (w !== canvas.width || h !== canvas.height) {
       canvas.width = w;
       canvas.height = h;
