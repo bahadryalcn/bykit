@@ -16,6 +16,11 @@ for (const name of pages) {
     if (anchor.includes('href="https://github.com/bahadryalcn/bykit')) assert.match(anchor, /data-umami-event="github_click"/);
     if (anchor.includes('href="https://www.npmjs.com/package/bykit"')) assert.match(anchor, /data-umami-event="npm_click"/);
   }
+  const menu = html.match(/<nav[^>]*id="mobile-nav"[^>]*>(.*?)<\/nav>/s)?.[1];
+  assert.ok(menu && html.includes('popovertarget="mobile-nav"'), name + ' needs a mobile menu');
+  for (const [, href] of html.match(/<nav class="header-links".*?<\/nav>/s)[0].matchAll(/href="([^"]+)"/g)) {
+    assert.ok(menu.includes('href="' + href + '"'), name + ' mobile menu missing ' + href);
+  }
   const canonical = origin + '/' + (name === 'index.html' ? '' : name);
   assert.ok(urls.includes('<loc>' + canonical + '</loc>'));
   assert.ok(html.includes('rel="canonical" href="' + canonical + '"'));
@@ -56,6 +61,9 @@ for (const file of ['index.html', 'benchmarks.html']) {
         assert.equal(base.tool, 'bykit');
         const row = rows[i].split('</tr>')[0];
         assert.ok(row.includes('#' + id + '"'));
+        const label = data.tools.find(tool => tool.id === rival).label;
+        assert.deepEqual([...row.matchAll(/<td data-label="([^"]+)"/g)].map(m => decode(m[1])),
+          ['Bykit', label], file + ' mobile comparison labels for ' + id);
         for (const item of [base, other]) {
           const n = item[key].toLocaleString('en-US', { maximumFractionDigits: 2 });
           assert.ok(row.includes('>' + n + (key === 'tokens' ? '' : ' ms') + '</td>'), file + ' ' + id + ' ' + key);

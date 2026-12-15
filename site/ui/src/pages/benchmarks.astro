@@ -63,7 +63,6 @@ import { version } from "../commands.mjs";
       </section>
 
       <QuickCompare explorer />
-      <ComparisonLinks />
 
       <nav class="bench-nav content-width" aria-label="Benchmark views">
         <a href="#measured">By task</a>
@@ -315,38 +314,41 @@ import { version } from "../commands.mjs";
           </div>
 
           </details>
-          <div class="explorer-filters">
-            <label for="tool-filter">Tool <select id="tool-filter"><option value="">All tools</option></select></label>
-            <label for="workload-filter">Workload <select id="workload-filter"><option value="">All workloads</option></select></label>
-            <label for="scale-filter">Scale <select id="scale-filter"><option value="">All scales</option></select></label>
-            <label for="status-filter">Result
-              <select id="status-filter">
-                <option value="">All statuses</option>
-                <option value="matched">Matched output</option>
-                <option value="reference">All unranked rows</option>
-                <option value="partial">Partial</option>
-                <option value="failed">Failed</option>
-                <option value="unavailable">Unavailable</option>
-                <option value="reported">Reported only</option>
-              </select>
-            </label>
-            <label for="sort-results">Sort by
-              <select id="sort-results">
-                <option value="workload">Task order</option>
-                <option value="tokenSaving">Most tokens saved</option>
-                <option value="speedup">Most time saved</option>
-                <option value="tokens">Fewest Bykit tokens</option>
-                <option value="medianMs">Shortest median time</option>
-                <option value="p90Ms">Shortest p90 time</option>
-                <option value="cpuSaving">Most CPU time saved</option>
-                <option value="memorySaving">Most memory saved</option>
-                <option value="cpuMs">Least CPU time</option>
-                <option value="peakMb">Lowest peak memory</option>
-                <option value="coverage">Highest coverage</option>
-              </select>
-            </label>
-            <button class="surface-button" type="button" id="reset-results">Reset</button>
-          </div>
+          <details class="filter-panel comparison-panel">
+            <summary>Filters and sorting<span id="filter-count"></span></summary>
+            <div class="explorer-filters">
+              <label for="tool-filter">Tool <select id="tool-filter"><option value="">All tools</option></select></label>
+              <label for="workload-filter">Workload <select id="workload-filter"><option value="">All workloads</option></select></label>
+              <label for="scale-filter">Scale <select id="scale-filter"><option value="">All scales</option></select></label>
+              <label for="status-filter">Result
+                <select id="status-filter">
+                  <option value="">All statuses</option>
+                  <option value="matched">Matched output</option>
+                  <option value="reference">All unranked rows</option>
+                  <option value="partial">Partial</option>
+                  <option value="failed">Failed</option>
+                  <option value="unavailable">Unavailable</option>
+                  <option value="reported">Reported only</option>
+                </select>
+              </label>
+              <label for="sort-results">Sort by
+                <select id="sort-results">
+                  <option value="workload">Task order</option>
+                  <option value="tokenSaving">Most tokens saved</option>
+                  <option value="speedup">Most time saved</option>
+                  <option value="tokens">Fewest Bykit tokens</option>
+                  <option value="medianMs">Shortest median time</option>
+                  <option value="p90Ms">Shortest p90 time</option>
+                  <option value="cpuSaving">Most CPU time saved</option>
+                  <option value="memorySaving">Most memory saved</option>
+                  <option value="cpuMs">Least CPU time</option>
+                  <option value="peakMb">Lowest peak memory</option>
+                  <option value="coverage">Highest coverage</option>
+                </select>
+              </label>
+              <button class="surface-button" type="button" id="reset-results">Reset</button>
+            </div>
+          </details>
 
           <details class="comparison-panel">
             <summary>Chart a single workload</summary>
@@ -451,4 +453,5 @@ import { version } from "../commands.mjs";
       </section>
       <SessionResults />
       <FeatureBenchmarks />
+      <ComparisonLinks />
 </Layout>

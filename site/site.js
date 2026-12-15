@@ -1,3 +1,8 @@
+const mobileNav = document.querySelector("#mobile-nav");
+mobileNav?.addEventListener("click", event => {
+  if (event.target.closest("a")) mobileNav.hidePopover?.();
+});
+
 const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 /* ===== Terminal Tabs (accessible) ===== */
 const demo = document.querySelector("[data-demo]");

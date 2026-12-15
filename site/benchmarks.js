@@ -487,6 +487,7 @@ function createDataExplorer(data) {
     filters.tool.value = filters.tool.value === toolId ? "" : toolId;
     applyFilters();
     overview.open = false;
+    filterPanel.open = true;
     filters.tool.focus({ preventScroll: true });
     filters.tool.scrollIntoView({ block: "center" });
   }
@@ -890,11 +891,15 @@ function createDataExplorer(data) {
   }
   overview.addEventListener("toggle", updateOverview);
 
+  const filterPanel = document.querySelector(".filter-panel");
+  filterPanel.open = window.matchMedia("(min-width: 58rem)").matches;
   function applyFilters() {
     for (const group of filters.workload.querySelectorAll("optgroup")) {
       group.hidden = !inScope(group.dataset.os, group.dataset.suite);
       if (group.hidden && group.contains(filters.workload.selectedOptions[0])) filters.workload.value = "";
     }
+    const filterCount = Object.values(filters).filter(select => select.selectedIndex > 0).length;
+    document.querySelector("#filter-count").textContent = filterCount ? " (" + filterCount + " active)" : "";
     const platformRows = scopedRows();
     const rawFiltered = platformRows.filter((row) =>
       (!filters.tool.value || row.tool === filters.tool.value) &&
@@ -1028,9 +1033,18 @@ async function loadData() {
 
 const views = document.querySelectorAll("main > .bench-section");
 const links = document.querySelectorAll(".bench-nav a");
+// Keep the link list usable before JavaScript runs and on wide screens.
+const viewPicker = document.createElement("select");
+viewPicker.setAttribute("aria-label", "Benchmark view");
+for (const link of links) viewPicker.add(new Option(link.textContent, link.hash));
+viewPicker.addEventListener("change", () => { location.hash = viewPicker.value; });
+const viewLabel = document.createElement("label");
+viewLabel.append("Explore", viewPicker);
+document.querySelector(".bench-nav").append(viewLabel);
 function showView(event) {
   const target = document.getElementById(location.hash.slice(1));
   const current = target?.closest(".bench-section") ?? document.getElementById("measured");
+  viewPicker.value = "#" + current.id;
   for (const section of views) section.hidden = section !== current;
   for (const link of links) {
     if (link.hash === "#" + current.id) link.setAttribute("aria-current", "page");

@@ -3,6 +3,12 @@ const { page } = Astro.props;
 const home = page === "index";
 const bench = page === "benchmarks";
 const prefix = home ? "" : "/";
+const links = [
+  [prefix + "#workflows", "Features"],
+  ["/commands.html", "Commands"],
+  ["/benchmarks.html", "Benchmarks"],
+  [prefix + "#faq", "FAQ"],
+];
 ---
 <!doctype html>
 <html lang="en">
@@ -29,14 +35,23 @@ const prefix = home ? "" : "/";
       <header class="header content-width">
         <a class="wordmark" href={home ? "#top" : "/"} aria-label="Bykit home"><img class="brand-icon" src="/assets/bykit-icon.webp" width="30" height="30" alt="">bykit</a>
         <nav class="header-links" aria-label="Main navigation">
-          <a href={prefix + "#workflows"}>What it does</a>
-          <a href="/commands.html" aria-current={page === "commands" ? "page" : undefined}>Commands</a>
-          <a href="/benchmarks.html" aria-current={bench ? "page" : undefined}>Compare tools</a>
-          <a href={prefix + "#faq"}>FAQ</a>
+          {links.map(([href, label]) => <a href={href} aria-current={href === "/" + page + ".html" ? "page" : undefined}>{label}</a>)}
+        </nav>
+        <div class="header-actions">
+          <a class="repo-link" data-umami-event="github_click" href="https://github.com/bahadryalcn/bykit" aria-label="Bykit on GitHub">
+            <svg viewBox="0 0 24 24" width="20" height="20" fill="currentColor" aria-hidden="true"><path d="M12 .6a11.6 11.6 0 0 0-3.67 22.6c.58.11.79-.25.79-.56v-2.21c-3.23.7-3.91-1.37-3.91-1.37-.53-1.34-1.29-1.7-1.29-1.7-1.05-.72.08-.71.08-.71 1.17.08 1.78 1.2 1.78 1.2 1.03 1.77 2.71 1.26 3.37.96.1-.74.4-1.26.74-1.55-2.58-.29-5.29-1.29-5.29-5.74 0-1.27.45-2.31 1.2-3.13-.12-.29-.52-1.47.11-3.07 0 0 .98-.31 3.2 1.2a11.1 11.1 0 0 1 5.8 0c2.22-1.51 3.2-1.2 3.2-1.2.63 1.6.23 2.78.11 3.07.75.82 1.2 1.86 1.2 3.13 0 4.46-2.72 5.44-5.3 5.73.42.36.79 1.06.79 2.14v3.25c0 .31.21.67.8.56A11.6 11.6 0 0 0 12 .6Z"/></svg>
+            <span>GitHub</span>
+          </a>
           <a class="button button-small" href={prefix + "#install"}>Install</a>
+          <button class="menu-toggle" type="button" popovertarget="mobile-nav" aria-label="Navigation menu">
+            <svg viewBox="0 0 24 24" width="24" height="24" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true"><path d="M4 8h16M4 16h16"/></svg>
+          </button>
+        </div>
+        <nav popover="auto" id="mobile-nav" aria-label="Site navigation">
+          {links.map(([href, label]) => <a href={href} aria-current={href === "/" + page + ".html" ? "page" : undefined}>{label}</a>)}
+          <a href={prefix + "#examples"}>Examples</a>
         </nav>
       </header>
-      <div class="kitt-scanner-rail" aria-hidden="true"><div class="kitt-scanner-beam"></div></div>
     </div>
     <main id="main" tabindex="-1"><slot /></main>
     <footer class="footer content-width">

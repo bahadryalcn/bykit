@@ -32,13 +32,13 @@
   }
   .night {
     object-fit: cover;
-    object-position: 84% 41%;
+    object-position: 84% 50%;
     opacity: .9;
     mask-image: linear-gradient(90deg, transparent 20%, #0003 50%, black 76%);
   }
   .road { opacity: .09; }
   .trails { opacity: .08; }
-  .scanner { opacity: .85; }
+  .scanner { opacity: .52; }
   /* Keep light off the dataset details and the narrow stacked layout. */
   :global(.bench-intro) .signal-backdrop { opacity: .48; }
   :global(.bench-intro) .night { opacity: .55; }
@@ -59,9 +59,12 @@
   }
   @media (max-width: 38rem) {
     .signal-backdrop img { width: 42rem; right: -6rem; }
-    .signal-backdrop { mask-image: linear-gradient(90deg, transparent, #0004 55%, black); }
-    .scanner { top: -9%; }
-    .signal-backdrop .night { height: 58%; }
+    .signal-backdrop .scanner { opacity: .32; inset-block-start: -7%; }
+    .signal-backdrop .night {
+      block-size: 49%;
+      mask-image: linear-gradient(transparent, black 54%);
+    }
+    :global(.opening) .signal-backdrop { opacity: 1; }
   }
   @media (prefers-reduced-motion: no-preference) {
     .signal-backdrop img {

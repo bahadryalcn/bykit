@@ -37,7 +37,7 @@
 .bench-page .bench-intro h1 {
   font-size: clamp(2.25rem, 4vw, 3.5rem);
   font-weight: 640;
-  letter-spacing: -0.075em;
+  letter-spacing: -.055em;
   line-height: 0.96;
 }
 
@@ -283,7 +283,7 @@
   font-weight: 600;
   border-bottom: 2px solid transparent;
 }
-.bench-nav a:is(:hover, [aria-current]) { color: var(--text); border-color: var(--kitt-red); }
+.bench-nav a[aria-current] { color: var(--text); border-color: var(--kitt-red); }
 .bench-page .bench-heading { margin-bottom: 1rem; }
 /* Avoid flashing the feature matrix while the deferred script initializes. */
 @media (scripting: enabled) {
@@ -394,8 +394,26 @@
     color: var(--muted);
   }
 }
-@media (width < 32rem) {
-  .bench-nav { font-size: .8rem; gap: .45rem; justify-content: space-between; }
+.bench-nav label { display: none; }
+.bench-page .explorer-filters { padding-block-start: 1rem; }
+@media (hover: hover) and (pointer: fine) {
+  .bench-nav a:hover { color: var(--text); border-color: var(--kitt-red); }
+}
+@media (width < 52rem) {
+  .bench-nav { margin-block-start: 1.25rem; gap: .5rem 1rem; }
+  .bench-nav:has(select) a { display: none; }
+  .bench-nav label {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    align-items: center;
+    gap: 1rem;
+    inline-size: 100%;
+    font-weight: 610;
+  }
+  .bench-page :is(.bench-nav, .explorer-filters, .comparison-controls, #task-chart-controls, #search-options) select {
+    min-block-size: 2.75rem;
+    font-size: 1rem;
+  }
 }
 
 .bench-page .load-note,

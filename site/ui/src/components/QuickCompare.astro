@@ -52,8 +52,8 @@ function gap(a, b, key) {
             <th scope="col" class="rival">Compared with</th>
             <th scope="col" class="scale"><span class="bykit-key">Bykit</span><span class="other-key">Other tool</span></th>
             <th scope="col">Bykit</th>
-            <th scope="col">Other<span class="wide"> tool</span></th>
-            <th scope="col"><span class="wide">Bykit </span>difference</th>
+            <th scope="col">Other tool</th>
+            <th scope="col">Difference</th>
           </tr></thead>
           <tbody>
             {pairs.map(({ id, task, title, tool, base, other }) => {
@@ -64,7 +64,6 @@ function gap(a, b, key) {
                   <a href={(explorer ? '' : '/benchmarks.html' + (key === 'medianMs' ? '?metric=medianMs' : '')) + '#' + id} title={title}>
                     <span class="wide">{title}</span><span class="compact-task">{task}</span><span class="jump" aria-hidden="true">↗</span>
                   </a>
-                  <span class="small-rival">{tool}</span>
                 </th>
                 <td class="rival">{tool}</td>
                 <td class="scale">
@@ -72,9 +71,13 @@ function gap(a, b, key) {
                     <rect y="0" height="7" width={a / max * 100 + '%'} fill="var(--kitt-red-bright)" />
                     <rect y="10" height="5" width={b / max * 100 + '%'} fill="#82858c" />
                   </svg>
+                  <svg class="mobile-bars" width="100%" height="40" aria-hidden="true">
+                    <rect y="2" height="6" rx="3" width={a / max * 100 + '%'} fill="var(--kitt-red-bright)" />
+                    <rect y="32" height="6" rx="3" width={b / max * 100 + '%'} fill="currentColor" />
+                  </svg>
                 </td>
-                <td title={base.variant}>{format(a,key)}</td>
-                <td title={other.variant}>{format(b,key)}</td>
+                <td data-label="Bykit" title={base.variant}>{format(a,key)}</td>
+                <td data-label={tool} title={other.variant}>{format(b,key)}</td>
                 <td data-tone={tone}>{difference}</td>
               </tr>;
             })}
@@ -83,6 +86,10 @@ function gap(a, b, key) {
       ))}
     </div>
   ))}
+  <label class="more-tasks">
+    <input type="checkbox" aria-label="Show all tasks in this group" />
+    <span>Show more tasks</span><span>Show first task only</span>
+  </label>
   <div class="quick-foot">
     <p>{!explorer && 'Windows 11 · '}<span class="for-tokens">Command + output tokens</span><span class="for-time">Median time</span> · Lower is better<span class="wide"> · Bars scaled per row</span></p>
     <a href={explorer ? '#matrix' : '/benchmarks.html'}>{explorer ? 'All results' : 'All benchmarks'} <span aria-hidden="true">↗</span></a>

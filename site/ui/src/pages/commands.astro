@@ -26,14 +26,17 @@ const url = new URL('/commands.html', Astro.site);
     <Badge className="version">Bykit {version}</Badge>
     <h1>Command reference</h1>
     <p>Run <code>bykit run -- npm test</code> to summarize a test log. For agent setup, preview changes with <code>bykit setup --dry-run</code>.</p>
-    <nav aria-label="Reference formats">
-      <a href="/coding-agents.html">Code search and test failures</a>
-      <a href="/browser-testing.html">Browser automation and MCP</a>
-      <a href="/#install">Install</a><a href="/commands.json">JSON index</a>
-      <a href="/llms-full.txt">Full specification</a><a href="/skill.md">Agent skill</a>
-    </nav>
-    <nav aria-label="Jump to command">{groups.map(group =>
-      <a href={'#' + group.commands[0].name}>{group.title}</a>)}</nav>
+    <details class="reference-formats">
+      <summary>Guides and downloads</summary>
+      <nav aria-label="Reference formats">
+        <a href="/coding-agents.html">Code search and test failures</a>
+        <a href="/browser-testing.html">Browser automation and MCP</a>
+        <a href="/#install">Install</a><a href="/commands.json">JSON index</a>
+        <a href="/llms-full.txt">Full specification</a><a href="/skill.md">Agent skill</a>
+      </nav>
+    </details>
+    <nav class="command-index" aria-label="Jump to command">{groups.map(group =>
+        <a href={'#' + group.commands[0].name}>{group.title}</a>)}</nav>
     {groups.map(group => <section>
       <h2>{group.title}</h2>
       <Card className="reference-list">
@@ -54,7 +57,16 @@ const url = new URL('/commands.html', Astro.site);
   .guide article + article { border-top: 1px solid var(--line); }
   .guide article:target { box-shadow: inset 3px 0 var(--amber); }
   .guide h3 { margin-bottom: .35rem; font-size: .95rem; }
-  .guide .version, .guide a:hover { color: var(--amber); }
+  .guide .version { color: var(--kitt-red-bright); font: .85rem var(--mono); }
+  .guide h1 { line-height: 1.1; margin-block: .6rem 1rem; }
+  .guide .reference-formats { margin-block: 1rem; border-block: 1px solid var(--line); }
+  .guide nav a { display: flex; align-items: center; min-block-size: 2.75rem; }
+  .guide .command-index { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 13rem), 1fr)); gap: .25rem 1.5rem; }
+  .guide .command-index a { justify-content: space-between; text-decoration: none; }
+  .guide .command-index a::after { content: "↓"; color: var(--muted); }
+  @media (hover: hover) and (pointer: fine) {
+    .guide a:hover { color: var(--kitt-red-bright); }
+  }
   .guide nav { display: flex; flex-wrap: wrap; gap: .6rem 1.25rem; margin-block: 1rem; }
   .guide .reference-list { border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface); }
 </style>
