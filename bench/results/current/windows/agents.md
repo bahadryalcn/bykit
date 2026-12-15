@@ -1,6 +1,6 @@
 # bykit vs RTK and agent-browser: speed and tokens
 
-- environment: os: Windows 11; machine: AMD64; logical CPUs: 32; bykit: bykit 0.4.27; commit: 3f4949d + uncommitted changes; rg: ripgrep 16.0.0 (rev 669cb4c755); git: git version 2.56.1.windows.1; python: 3.12.10; node: v24.22.1; process accounting: job object; rtk: rtk 1.3.0; agent-browser: agent-browser 0.45.0; browser: chrome.exe 158.0.8127.108
+- environment: os: Windows 11; machine: AMD64; logical CPUs: 32; bykit: bykit 0.4.28; commit: 9d40e5b + uncommitted changes; rg: ripgrep 16.0.0 (rev 669cb4c755); git: git version 2.56.1.windows.1; python: 3.12.10; node: v24.22.1; process accounting: job object; rtk: rtk 1.3.0; agent-browser: agent-browser 0.45.0; browser: chrome.exe 159.0.8154.59
 - tokens: tiktoken o200k_base; CLI rows: median of 7 runs after 2 warmups, arms interleaved; browser rows: 5 runs
 - written tok = what the agent types (summed over every call); output tok = what it reads back
 - RTK state went to a temp dir (RTK_DB_PATH and friends); agent-browser used a fresh session and temp profile per run
@@ -15,12 +15,12 @@
 
 | arm | written tok | output tok | total tok | vs base | correct | median ms | min ms | p90 ms | × base time | CPU ms | peak MB |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| bykit find (page 1) | 6 | 1,389 | 1,395 | — | 9/9 runs | 30.3 | 27.0 | 30.7 | — | 44.6 | 2.2 |
-| bykit find --all | 8 | 1,402 | 1,410 | base | 9/9 runs | 28.0 | 24.1 | 28.4 | — | 78.1 | 3.5 |
-| rtk rg -n | 8 | 2,026 | 2,034 | +44% | 9/9 runs | 62.6 | 56.1 | 64.4 | 2.2× | 123 | 3.1 |
-| rtk grep -rn ¹ | 8 | 5,304 | 5,312 | — | 0/9 runs | 147 | 141 | 156 | — | 129 | 6.0 |
-| rtk grep -rn (excl. node_modules) ¹ | 13 | 1,858 | 1,871 | +33% | 9/9 runs | 137 | 112 | 160 | 4.9× | 143 | 6.0 |
-| rg -n (no wrapper) | 6 | 2,026 | 2,032 | +44% | 9/9 runs | 26.5 | 22.7 | 29.2 | 0.9× | 11.2 | 3.1 |
+| bykit find (page 1) | 6 | 1,389 | 1,395 | — | 9/9 runs | 29.0 | 24.6 | 30.9 | — | 24.6 | 1.9 |
+| bykit find --all | 8 | 1,402 | 1,410 | base | 9/9 runs | 27.1 | 23.2 | 30.4 | — | 31.2 | 1.9 |
+| rtk rg -n | 8 | 2,026 | 2,034 | +44% | 9/9 runs | 69.9 | 62.1 | 221 | 2.6× | 91.5 | 3.1 |
+| rtk grep -rn ¹ | 8 | 5,304 | 5,312 | — | 0/9 runs | 314 | 234 | 370 | — | 172 | 6.0 |
+| rtk grep -rn (excl. node_modules) ¹ | 13 | 1,858 | 1,871 | +33% | 9/9 runs | 178 | 139 | 293 | 6.6× | 129 | 6.0 |
+| rg -n (no wrapper) | 6 | 2,026 | 2,032 | +44% | 9/9 runs | 25.5 | 23.9 | 71.6 | 0.9× | 31.2 | 3.0 |
 
 ¹ rtk grep -rn: runs grep, which does not read .gitignore: RTK's output limit goes to the node_modules hits · rtk grep -rn (excl. node_modules): searches what bykit and rg search
 
@@ -30,11 +30,11 @@
 
 | arm | written tok | output tok | total tok | vs base | correct | median ms | min ms | p90 ms | × base time | CPU ms | peak MB |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| bykit read --outline | 9 | 701 | 710 | — | 100% | 26.6 | 23.5 | 30.2 | — | 20.1 | 4.9 |
-| bykit read --outline --all | 11 | 710 | 721 | — | 100% | 26.4 | 23.9 | 30.8 | — | 20.1 | 4.9 |
-| rtk read -m 100 ¹ | 11 | 615 | 626 | — | 22% | 34.1 | 32.2 | 35.9 | — | 24.6 | 3.0 |
-| rtk read --level aggressive | 10 | 10,931 | 10,941 | — | 0% | 36.0 | 30.9 | 39.8 | — | 31.2 | 3.0 |
-| rtk read (default) | 7 | 12,154 | 12,161 | — | 100% | 33.6 | 32.2 | 35.2 | — | 31.2 | 2.5 |
+| bykit read --outline | 9 | 701 | 710 | — | 100% | 20.8 | 17.2 | 24.4 | — | 11.2 | 1.8 |
+| bykit read --outline --all | 11 | 710 | 721 | — | 100% | 19.7 | 19.0 | 21.3 | — | 11.2 | 1.8 |
+| rtk read -m 100 ¹ | 11 | 615 | 626 | — | 22% | 46.5 | 41.3 | 59.4 | — | 37.9 | 2.9 |
+| rtk read --level aggressive | 10 | 10,931 | 10,941 | — | 0% | 48.6 | 43.5 | 50.0 | — | 26.8 | 2.8 |
+| rtk read (default) | 7 | 12,154 | 12,161 | — | 100% | 44.0 | 40.9 | 60.8 | — | 22.3 | 2.5 |
 
 ¹ rtk read -m 100: structural preview capped at 100 lines
 
@@ -44,9 +44,9 @@
 
 | arm | written tok | output tok | total tok | vs base | correct | median ms | min ms | p90 ms | × base time | CPU ms | peak MB |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| bykit json package.json scripts | 6 | 59 | 65 | base | 9/9 runs | 19.1 | 17.9 | 19.6 | — | 11.2 | 1.2 |
-| rtk json package.json ¹ | 5 | 698 | 703 | — | 0/9 runs | 36.3 | 33.4 | 38.6 | — | 35.7 | 2.5 |
-| rtk json --keys-only | 8 | 259 | 267 | — | 0/9 runs | 35.2 | 33.3 | 41.0 | — | 26.8 | 2.5 |
+| bykit json package.json scripts | 6 | 59 | 65 | base | 9/9 runs | 17.3 | 16.7 | 19.6 | — | 4.5 | 1.2 |
+| rtk json package.json ¹ | 5 | 698 | 703 | — | 0/9 runs | 42.8 | 40.1 | 43.9 | — | 22.3 | 2.5 |
+| rtk json --keys-only | 8 | 259 | 267 | — | 0/9 runs | 47.5 | 43.0 | 55.2 | — | 33.5 | 2.6 |
 
 ¹ rtk json package.json: RTK has no key query: it prints the whole file compacted
 
@@ -56,9 +56,9 @@
 
 | arm | written tok | output tok | total tok | vs base | correct | median ms | min ms | p90 ms | × base time | CPU ms | peak MB |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| bykit diff --name-only --all | 8 | 83 | 91 | base | 9/9 runs | 81.3 | 73.6 | 185 | — | 91.5 | 2.1 |
-| git diff --name-only | 5 | 79 | 84 | -8% | 9/9 runs | 51.3 | 48.9 | 56.1 | 0.6× | 40.2 | 2.1 |
-| rtk git diff --name-only | 7 | 79 | 86 | -5% | 9/9 runs | 93.3 | 89.0 | 207 | 1.1× | 103 | 2.5 |
+| bykit diff --name-only --all | 8 | 83 | 91 | base | 9/9 runs | 84.5 | 77.1 | 213 | — | 116 | 2.3 |
+| git diff --name-only | 5 | 79 | 84 | -8% | 9/9 runs | 61.9 | 59.4 | 65.6 | 0.7× | 55.8 | 2.3 |
+| rtk git diff --name-only | 7 | 79 | 86 | -5% | 9/9 runs | 114 | 99.4 | 127 | 1.3× | 105 | 2.6 |
 
 #### Change counts (8 files)
 
@@ -66,9 +66,9 @@
 
 | arm | written tok | output tok | total tok | vs base | correct | median ms | min ms | p90 ms | × base time | CPU ms | peak MB |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| bykit diff --all | 5 | 97 | 102 | base | 9/9 runs | 89.1 | 80.5 | 201 | — | 150 | 2.8 |
-| git diff --numstat | 5 | 103 | 108 | +6% | 9/9 runs | 59.5 | 56.1 | 68.5 | 0.7× | 71.4 | 2.2 |
-| rtk git diff --numstat | 7 | 103 | 110 | +8% | 9/9 runs | 105 | 96.8 | 232 | 1.2× | 123 | 2.5 |
+| bykit diff --all | 5 | 97 | 102 | base | 9/9 runs | 116 | 101 | 241 | — | 174 | 2.9 |
+| git diff --numstat | 5 | 103 | 108 | +6% | 9/9 runs | 73.2 | 69.2 | 88.0 | 0.6× | 91.5 | 2.3 |
+| rtk git diff --numstat | 7 | 103 | 110 | +8% | 9/9 runs | 127 | 117 | 137 | 1.1× | 91.5 | 2.6 |
 
 #### Unified patch (one changed file)
 
@@ -76,9 +76,9 @@
 
 | arm | written tok | output tok | total tok | vs base | correct | median ms | min ms | p90 ms | × base time | CPU ms | peak MB |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| bykit diff --file src/features/badge0/Table107.tsx --all | 16 | 226 | 242 | base | 9/9 runs | 75.2 | 62.7 | 182 | — | 156 | 3.2 |
-| git diff -- src/features/badge0/Table107.tsx | 12 | 222 | 234 | -3% | 9/9 runs | 46.6 | 40.2 | 48.8 | 0.6× | 55.8 | 3.2 |
-| rtk git diff -- src/features/badge0/Table107.tsx | 14 | 209 | 223 | — | 0/9 runs | 141 | 133 | 251 | — | 172 | 3.2 |
+| bykit diff --file src/features/badge0/Table107.tsx --all | 16 | 226 | 242 | base | 9/9 runs | 125 | 90.9 | 228 | — | 196 | 3.3 |
+| git diff -- src/features/badge0/Table107.tsx | 12 | 222 | 234 | -3% | 9/9 runs | 77.9 | 59.1 | 154 | 0.6× | 64.7 | 3.3 |
+| rtk git diff -- src/features/badge0/Table107.tsx | 14 | 209 | 223 | — | 0/9 runs | 325 | 170 | 404 | — | 248 | 3.3 |
 
 #### Generic test output, not a known runner (300 lines, 3 different failures)
 
@@ -86,11 +86,11 @@
 
 | arm | written tok | output tok | total tok | vs base | correct | median ms | min ms | p90 ms | × base time | CPU ms | peak MB |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| bykit run -- | 8 | 144 | 152 | — | 100% | 66.1 | 58.3 | 68.6 | — | 62.5 | 5.9 |
-| rtk test | 7 | 118 | 125 | — | 14% | 88.2 | 84.3 | 208 | — | 87.1 | 5.9 |
-| rtk err | 7 | 4,507 | 4,514 | — | 57% | 99.5 | 73.4 | 219 | — | 100 | 5.9 |
-| rtk summary | 7 | 121 | 128 | — | 57% | 128 | 114 | 201 | — | 116 | 5.9 |
-| raw output | 4 | 6,036 | 6,040 | — | 100% | 46.9 | 41.7 | 112 | — | 35.7 | 5.9 |
+| bykit run -- | 8 | 144 | 152 | — | 100% | 60.9 | 58.2 | 65.2 | — | 46.9 | 5.9 |
+| rtk test | 7 | 118 | 125 | — | 14% | 102 | 96.9 | 103 | — | 71.4 | 5.9 |
+| rtk err | 7 | 4,507 | 4,514 | — | 57% | 105 | 93.5 | 108 | — | 67.0 | 5.9 |
+| rtk summary | 7 | 121 | 128 | — | 57% | 130 | 111 | 233 | — | 105 | 5.9 |
+| raw output | 4 | 6,036 | 6,040 | — | 100% | 42.0 | 38.6 | 45.1 | — | 31.2 | 5.9 |
 
 ## Scale: large
 
@@ -102,12 +102,12 @@
 
 | arm | written tok | output tok | total tok | vs base | correct | median ms | min ms | p90 ms | × base time | CPU ms | peak MB |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| bykit find (page 1) | 6 | 1,166 | 1,172 | — | 0/9 runs | 64.6 | 53.4 | 81.9 | — | 444 | 5.8 |
-| bykit find --all | 8 | 28,349 | 28,357 | base | 9/9 runs | 57.4 | 51.2 | 62.4 | — | 413 | 6.3 |
-| rtk rg -n | 8 | 5,054 | 5,062 | — | 0/9 runs | 143 | 97.1 | 231 | — | 411 | 4.3 |
-| rtk grep -rn ¹ | 8 | 5,309 | 5,317 | — | 0/9 runs | 1,068 | 985 | 1,277 | — | 1,074 | 8.7 |
-| rtk grep -rn (excl. node_modules) ¹ | 13 | 4,720 | 4,733 | — | 0/9 runs | 1,020 | 877 | 1,138 | — | 1,004 | 6.1 |
-| rg -n (no wrapper) | 6 | 41,732 | 41,738 | +47% | 9/9 runs | 59.7 | 51.2 | 177 | 1.0× | 400 | 4.2 |
+| bykit find (page 1) | 6 | 1,166 | 1,172 | — | 0/9 runs | 74.9 | 67.4 | 92.6 | — | 386 | 4.5 |
+| bykit find --all | 8 | 28,349 | 28,357 | base | 9/9 runs | 74.0 | 56.4 | 173 | — | 304 | 4.8 |
+| rtk rg -n | 8 | 5,054 | 5,062 | — | 0/9 runs | 176 | 161 | 190 | — | 433 | 4.5 |
+| rtk grep -rn ¹ | 8 | 5,309 | 5,317 | — | 0/9 runs | 1,455 | 1,316 | 1,614 | — | 1,290 | 8.9 |
+| rtk grep -rn (excl. node_modules) ¹ | 13 | 4,720 | 4,733 | — | 0/9 runs | 1,323 | 1,222 | 1,514 | — | 1,230 | 6.1 |
+| rg -n (no wrapper) | 6 | 41,732 | 41,738 | +47% | 9/9 runs | 59.4 | 53.8 | 200 | 0.8× | 350 | 4.1 |
 
 ¹ rtk grep -rn: runs grep, which does not read .gitignore: RTK's output limit goes to the node_modules hits · rtk grep -rn (excl. node_modules): searches what bykit and rg search
 
@@ -117,11 +117,11 @@
 
 | arm | written tok | output tok | total tok | vs base | correct | median ms | min ms | p90 ms | × base time | CPU ms | peak MB |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| bykit read --outline | 9 | 4,053 | 4,062 | — | 100% | 30.1 | 25.2 | 30.9 | — | 22.3 | 5.2 |
-| bykit read --outline --all | 11 | 4,062 | 4,073 | — | 100% | 29.6 | 24.8 | 33.5 | — | 22.3 | 5.2 |
-| rtk read -m 100 ¹ | 11 | 311 | 322 | — | 0% | 39.5 | 31.5 | 43.0 | — | 31.2 | 3.4 |
-| rtk read --level aggressive | 10 | 65,471 | 65,481 | — | 0% | 37.7 | 32.0 | 162 | — | 26.8 | 3.5 |
-| rtk read (default) | 7 | 72,294 | 72,301 | — | 100% | 36.4 | 33.9 | 41.5 | — | 26.8 | 2.6 |
+| bykit read --outline | 9 | 4,053 | 4,062 | — | 100% | 28.4 | 23.6 | 55.4 | — | 17.9 | 2.4 |
+| bykit read --outline --all | 11 | 4,062 | 4,073 | — | 100% | 28.2 | 21.2 | 36.1 | — | 15.6 | 2.4 |
+| rtk read -m 100 ¹ | 11 | 311 | 322 | — | 0% | 89.7 | 62.6 | 211 | — | 33.5 | 3.3 |
+| rtk read --level aggressive | 10 | 65,471 | 65,481 | — | 0% | 83.3 | 62.1 | 177 | — | 29.0 | 3.4 |
+| rtk read (default) | 7 | 72,294 | 72,301 | — | 100% | 81.3 | 68.4 | 152 | — | 37.9 | 2.6 |
 
 ¹ rtk read -m 100: structural preview capped at 100 lines
 
@@ -131,9 +131,9 @@
 
 | arm | written tok | output tok | total tok | vs base | correct | median ms | min ms | p90 ms | × base time | CPU ms | peak MB |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| bykit json package.json scripts | 6 | 59 | 65 | base | 9/9 runs | 15.7 | 13.5 | 18.5 | — | 8.9 | 1.2 |
-| rtk json package.json ¹ | 5 | 698 | 703 | — | 0/9 runs | 32.8 | 30.3 | 37.7 | — | 24.6 | 2.5 |
-| rtk json --keys-only | 8 | 259 | 267 | — | 0/9 runs | 34.6 | 29.2 | 35.6 | — | 33.5 | 2.6 |
+| bykit json package.json scripts | 6 | 59 | 65 | base | 9/9 runs | 24.9 | 18.9 | 47.7 | — | 15.6 | 1.2 |
+| rtk json package.json ¹ | 5 | 698 | 703 | — | 0/9 runs | 65.2 | 56.7 | 82.2 | — | 33.5 | 2.6 |
+| rtk json --keys-only | 8 | 259 | 267 | — | 0/9 runs | 64.9 | 55.3 | 72.6 | — | 33.5 | 2.6 |
 
 ¹ rtk json package.json: RTK has no key query: it prints the whole file compacted
 
@@ -143,9 +143,9 @@
 
 | arm | written tok | output tok | total tok | vs base | correct | median ms | min ms | p90 ms | × base time | CPU ms | peak MB |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| bykit diff --name-only --all | 8 | 645 | 653 | base | 9/9 runs | 80.8 | 72.3 | 184 | — | 105 | 12.5 |
-| git diff --name-only | 5 | 639 | 644 | -1% | 9/9 runs | 61.6 | 50.0 | 169 | 0.8× | 123 | 12.5 |
-| rtk git diff --name-only | 7 | 639 | 646 | -1% | 9/9 runs | 94.1 | 83.6 | 99.1 | 1.2× | 134 | 12.5 |
+| bykit diff --name-only --all | 8 | 645 | 653 | base | 9/9 runs | 206 | 125 | 342 | — | 158 | 12.7 |
+| git diff --name-only | 5 | 639 | 644 | -1% | 9/9 runs | 148 | 104 | 168 | 0.7× | 136 | 12.6 |
+| rtk git diff --name-only | 7 | 639 | 646 | -1% | 9/9 runs | 276 | 195 | 286 | 1.3× | 183 | 12.6 |
 
 #### Change counts (60 files)
 
@@ -153,9 +153,9 @@
 
 | arm | written tok | output tok | total tok | vs base | correct | median ms | min ms | p90 ms | × base time | CPU ms | peak MB |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| bykit diff --all | 5 | 691 | 696 | base | 9/9 runs | 103 | 97.6 | 202 | — | 217 | 13.2 |
-| git diff --numstat | 5 | 819 | 824 | +18% | 9/9 runs | 78.1 | 66.1 | 83.5 | 0.8× | 91.5 | 12.5 |
-| rtk git diff --numstat | 7 | 819 | 826 | +19% | 9/9 runs | 117 | 99.4 | 122 | 1.1× | 100 | 12.5 |
+| bykit diff --all | 5 | 691 | 696 | base | 9/9 runs | 198 | 176 | 317 | — | 355 | 13.3 |
+| git diff --numstat | 5 | 819 | 824 | +18% | 9/9 runs | 138 | 119 | 153 | 0.7× | 125 | 12.6 |
+| rtk git diff --numstat | 7 | 819 | 826 | +19% | 9/9 runs | 313 | 207 | 344 | 1.6× | 263 | 12.6 |
 
 #### Unified patch (one changed file)
 
@@ -163,9 +163,9 @@
 
 | arm | written tok | output tok | total tok | vs base | correct | median ms | min ms | p90 ms | × base time | CPU ms | peak MB |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| bykit diff --file src/features/badge0/Table107.tsx --all | 16 | 226 | 242 | base | 9/9 runs | 80.1 | 69.4 | 82.3 | — | 114 | 5.8 |
-| git diff -- src/features/badge0/Table107.tsx | 12 | 222 | 234 | -3% | 9/9 runs | 58.1 | 42.5 | 171 | 0.7× | 35.7 | 5.8 |
-| rtk git diff -- src/features/badge0/Table107.tsx | 14 | 209 | 223 | — | 0/9 runs | 147 | 130 | 256 | — | 179 | 5.8 |
+| bykit diff --file src/features/badge0/Table107.tsx --all | 16 | 226 | 242 | base | 9/9 runs | 124 | 103 | 213 | — | 212 | 5.9 |
+| git diff -- src/features/badge0/Table107.tsx | 12 | 222 | 234 | -3% | 9/9 runs | 85.3 | 73.2 | 104 | 0.7× | 87.1 | 5.9 |
+| rtk git diff -- src/features/badge0/Table107.tsx | 14 | 209 | 223 | — | 0/9 runs | 377 | 232 | 433 | — | 270 | 5.9 |
 
 #### Generic test output, not a known runner (5,000 lines, 3 different failures)
 
@@ -173,11 +173,11 @@
 
 | arm | written tok | output tok | total tok | vs base | correct | median ms | min ms | p90 ms | × base time | CPU ms | peak MB |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| bykit run -- | 8 | 152 | 160 | — | 100% | 69.6 | 61.0 | 170 | — | 78.1 | 5.9 |
-| rtk test | 7 | 127 | 134 | — | 14% | 94.5 | 77.7 | 169 | — | 87.1 | 5.9 |
-| rtk err | 7 | 82,504 | 82,511 | — | 57% | 99.3 | 83.9 | 209 | — | 107 | 5.9 |
-| rtk summary | 7 | 131 | 138 | — | 57% | 441 | 405 | 555 | — | 444 | 5.9 |
-| raw output | 4 | 108,040 | 108,044 | — | 100% | 45.0 | 38.7 | 64.6 | — | 35.7 | 5.9 |
+| bykit run -- | 8 | 155 | 163 | — | 100% | 98.5 | 90.3 | 206 | — | 91.5 | 5.9 |
+| rtk test | 7 | 127 | 134 | — | 14% | 153 | 120 | 191 | — | 129 | 5.9 |
+| rtk err | 7 | 82,504 | 82,511 | — | 57% | 193 | 143 | 299 | — | 154 | 5.9 |
+| rtk summary | 7 | 131 | 138 | — | 57% | 568 | 449 | 809 | — | 518 | 5.9 |
+| raw output | 4 | 108,040 | 108,044 | — | 100% | 64.2 | 54.6 | 74.6 | — | 58.0 | 5.9 |
 
 ## Real test runners
 
@@ -188,9 +188,9 @@
 
 | arm | written tok | output tok | total tok | vs base | correct | median ms | min ms | p90 ms | × base time | CPU ms | peak MB |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| bykit run -- pytest | 8 | 132 | 140 | — | 100% | 1,594 | 1,349 | 1,637 | — | 1,447 | 40.8 |
-| rtk pytest | 3 | 192 | 195 | — | 100% | 1,859 | 1,455 | 2,050 | — | 1,466 | 40.3 |
-| raw pytest | 4 | 450 | 454 | — | 100% | 1,476 | 1,417 | 1,491 | — | 1,400 | 40.6 |
+| bykit run -- pytest | 8 | 135 | 143 | — | 100% | 1,168 | 1,121 | 1,190 | — | 1,109 | 45.8 |
+| rtk pytest | 3 | 191 | 194 | — | 100% | 1,191 | 1,082 | 1,307 | — | 1,100 | 45.8 |
+| raw pytest | 4 | 450 | 454 | — | 100% | 1,161 | 1,094 | 1,239 | — | 1,122 | 45.6 |
 
 #### Real cargo test suite (300 tests, 3 failing; build done beforehand)
 
@@ -198,9 +198,9 @@
 
 | arm | written tok | output tok | total tok | vs base | correct | median ms | min ms | p90 ms | × base time | CPU ms | peak MB |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| bykit run -- cargo test | 6 | 135 | 141 | — | 100% | 186 | 172 | 189 | — | 178 | 3.2 |
-| rtk cargo test | 4 | 215 | 219 | — | 100% | 277 | 238 | 376 | — | 319 | 4.1 |
-| raw cargo test | 2 | 2,998 | 3,000 | — | 100% | 167 | 146 | 331 | — | 203 | 3.2 |
+| bykit run -- cargo test | 6 | 137 | 143 | — | 100% | 129 | 111 | 141 | — | 128 | 3.3 |
+| rtk cargo test | 4 | 216 | 220 | — | 100% | 196 | 180 | 205 | — | 153 | 4.3 |
+| raw cargo test | 2 | 2,998 | 3,000 | — | 100% | 104 | 93.7 | 108 | — | 109 | 3.3 |
 
 #### TypeScript: tsc on 40 files, 3 errors
 
@@ -210,9 +210,9 @@ Correct = every file and message. The total is not scored: tsc prints none when 
 
 | arm | written tok | output tok | total tok | vs base | correct | median ms | min ms | p90 ms | × base time | CPU ms | peak MB |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| bykit run -- tsc | 9 | 72 | 81 | — | 100% | 2,500 | 2,105 | 2,556 | — | 2,594 | 229.3 |
-| rtk tsc | 7 | 112 | 119 | — | 100% | 2,265 | 1,848 | 2,403 | — | 2,662 | 229.1 |
-| raw tsc | 5 | 80 | 85 | — | 100% | 1,989 | 1,609 | 2,305 | — | 2,603 | 228.8 |
+| bykit run -- tsc | 9 | 72 | 81 | — | 100% | 1,293 | 808 | 3,094 | — | 1,834 | 228.9 |
+| rtk tsc | 7 | 112 | 119 | — | 100% | 1,131 | 833 | 2,683 | — | 1,869 | 229.7 |
+| raw tsc | 5 | 80 | 85 | — | 100% | 2,300 | 768 | 2,534 | — | 1,972 | 229.2 |
 
 #### ESLint on 40 files, 2 errors and 1 warning
 
@@ -220,9 +220,9 @@ Correct = every file and message. The total is not scored: tsc prints none when 
 
 | arm | written tok | output tok | total tok | vs base | correct | median ms | min ms | p90 ms | × base time | CPU ms | peak MB |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| bykit run -- eslint | 6 | 82 | 88 | — | 100% | 2,262 | 667 | 2,759 | — | 744 | 84.5 |
-| rtk lint eslint | 5 | 107 | 112 | — | 100% | 1,455 | 1,035 | 2,672 | — | 684 | 85.7 |
-| raw eslint | 2 | 169 | 171 | — | 100% | 1,098 | 733 | 2,013 | — | 631 | 85.3 |
+| bykit run -- eslint | 6 | 82 | 88 | — | 100% | 447 | 431 | 526 | — | 525 | 87.0 |
+| rtk lint eslint | 5 | 109 | 114 | — | 100% | 607 | 480 | 671 | — | 575 | 87.4 |
+| raw eslint | 2 | 169 | 171 | — | 100% | 445 | 405 | 596 | — | 497 | 87.7 |
 
 #### Vitest: 30 test files, 3 failing
 
@@ -230,9 +230,9 @@ Correct = every file and message. The total is not scored: tsc prints none when 
 
 | arm | written tok | output tok | total tok | vs base | correct | median ms | min ms | p90 ms | × base time | CPU ms | peak MB |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| bykit run -- vitest | 7 | 153 | 160 | — | 100% | 1,736 | 1,599 | 1,885 | — | 8,712 | 140.9 |
-| rtk vitest ¹ | 5 | 53 | 58 | — | 0% | 1,932 | 1,684 | 2,387 | — | 8,750 | 139.1 |
-| raw vitest | 3 | 724 | 727 | — | 100% | 2,183 | 1,317 | 2,605 | — | 8,562 | 140.1 |
+| bykit run -- vitest | 7 | 154 | 161 | — | 100% | 1,260 | 1,013 | 1,470 | — | 6,541 | 140.4 |
+| rtk vitest ¹ | 5 | 53 | 58 | — | 0% | 1,426 | 1,168 | 2,017 | — | 6,816 | 139.2 |
+| raw vitest | 3 | 724 | 727 | — | 100% | 1,308 | 1,148 | 1,502 | — | 6,550 | 141.0 |
 
 ¹ rtk vitest: if RTK cannot parse this Vitest version's report it prints only a passthrough notice
 
@@ -244,11 +244,11 @@ real jest 30.5.2.
 
 | arm | written tok | output tok | total tok | vs base | correct | median ms | min ms | p90 ms | × base time | CPU ms | peak MB |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| bykit run -- npm test | 6 | 173 | 179 | — | 100% | 3,898 | 3,504 | 4,688 | — | 23,538 | 118.9 |
-| rtk npm test | 4 | 546 | 550 | — | 100% | 3,670 | 3,521 | 3,876 | — | 23,212 | 118.9 |
-| rtk test npm test | 5 | 106 | 111 | — | 57% | 4,230 | 3,249 | 4,279 | — | 24,106 | 118.9 |
-| rtk jest | 3 | 1,705 | 1,708 | — | 100% | 3,273 | 3,106 | 3,511 | — | 23,616 | 118.1 |
-| raw npm test | 2 | 558 | 560 | — | 100% | 4,076 | 3,224 | 4,316 | — | 22,850 | 118.8 |
+| bykit run -- npm test | 6 | 176 | 182 | — | 100% | 3,326 | 2,812 | 4,004 | — | 18,616 | 118.9 |
+| rtk npm test | 4 | 546 | 550 | — | 100% | 2,973 | 2,491 | 3,309 | — | 18,316 | 117.8 |
+| rtk test npm test | 5 | 104 | 109 | — | 57% | 3,340 | 2,692 | 4,049 | — | 19,328 | 118.4 |
+| rtk jest | 3 | 1,707 | 1,710 | — | 100% | 3,104 | 2,525 | 4,087 | — | 18,962 | 118.7 |
+| raw npm test | 2 | 558 | 560 | — | 100% | 3,268 | 2,348 | 3,599 | — | 18,622 | 118.2 |
 
 ## Browser: bykit vs agent-browser
 
@@ -261,9 +261,9 @@ real jest 30.5.2.
 
 | arm | written tok | output tok | total tok | vs base | correct | median ms | min ms | p90 ms | × base time | CPU ms | peak MB |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| bykit shot URL (1 call) | 42 | 144 | 186 | — | 4/4 PNGs | 1,439 | 1,402 | 1,448 | — | 3,825 | 116.4 |
-| agent-browser (12 calls) ¹ | 113 | 188 | 301 | — | 4/4 PNGs | 2,243 | 1,953 | 2,272 | — | 5,325 | 127.6 |
-| agent-browser batch (1 call) | 119 | 188 | 307 | — | 4/4 PNGs | 1,732 | 1,544 | 1,771 | — | 4,894 | 126.3 |
+| bykit shot URL (1 call) | 42 | 144 | 186 | — | 4/4 PNGs | 1,344 | 1,225 | 1,384 | — | 3,006 | 114.0 |
+| agent-browser (12 calls) ¹ | 113 | 188 | 301 | — | 4/4 PNGs | 2,362 | 1,835 | 2,365 | — | 4,153 | 128.8 |
+| agent-browser batch (1 call) | 119 | 188 | 307 | — | 4/4 PNGs | 1,445 | 1,300 | 1,750 | — | 3,616 | 124.2 |
 
 ¹ agent-browser (12 calls): open, set media/viewport, 4 screenshots, close; the first call starts the daemon and browser
 
@@ -273,11 +273,11 @@ real jest 30.5.2.
 
 | arm | written tok | output tok | total tok | vs base | correct | median ms | min ms | p90 ms | × base time | CPU ms | peak MB |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| bykit page (1 call) | 25 | 65 | 90 | — | 100% | 930 | 833 | 940 | — | 2,600 | 90.1 |
-| bykit page --session (2 calls) ¹ | 36 | 74 | 110 | — | 100% | 1,185 | 1,149 | 1,263 | — | 2,975 | 60.5 |
-| agent-browser (6 calls) | 36 | 52 | 88 | — | 100% | 1,604 | 1,264 | 2,028 | — | 4,456 | 109.3 |
-| agent-browser batch (1 call) | 37 | 52 | 89 | — | 100% | 1,283 | 1,207 | 1,300 | — | 3,922 | 107.9 |
-| agent-browser read (1 call) ¹ | 16 | 12 | 28 | — | 50% | 151 | 139 | 164 | — | 81.2 | 3.6 |
+| bykit page (1 call) | 25 | 65 | 90 | — | 100% | 1,106 | 888 | 1,292 | — | 2,013 | 84.2 |
+| bykit page --session (2 calls) ¹ | 36 | 74 | 110 | — | 100% | 1,473 | 1,128 | 1,510 | — | 2,734 | 102.0 |
+| agent-browser (6 calls) | 36 | 52 | 88 | — | 100% | 1,528 | 1,255 | 1,747 | — | 3,669 | 110.4 |
+| agent-browser batch (1 call) | 37 | 52 | 89 | — | 100% | 1,207 | 1,025 | 1,286 | — | 3,375 | 108.0 |
+| agent-browser read (1 call) ¹ | 16 | 12 | 28 | — | 50% | 187 | 138 | 268 | — | 50.0 | 3.5 |
 
 ¹ bykit page --session (2 calls): the first call starts the session browser, the second closes it · agent-browser read (1 call): plain HTTP fetch, no JavaScript: no click, no console, and it shows hidden text
 
@@ -287,9 +287,9 @@ real jest 30.5.2.
 
 | arm | written tok | output tok | total tok | vs base | correct | median ms | min ms | p90 ms | × base time | CPU ms | peak MB |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| bykit page (1 call) | 27 | 141 | 168 | — | 100% | 790 | 762 | 805 | — | 2,416 | 103.0 |
-| agent-browser (4 calls) | 32 | 160 | 192 | — | 100% | 1,257 | 1,065 | 1,483 | — | 3,719 | 106.5 |
-| agent-browser batch (1 call) | 34 | 157 | 191 | — | 100% | 1,065 | 960 | 1,069 | — | 3,172 | 86.4 |
+| bykit page (1 call) | 27 | 141 | 168 | — | 100% | 911 | 817 | 1,289 | — | 1,903 | 43.6 |
+| agent-browser (4 calls) | 32 | 155 | 187 | — | 100% | 1,584 | 1,267 | 1,599 | — | 3,731 | 115.7 |
+| agent-browser batch (1 call) | 34 | 159 | 193 | — | 100% | 1,479 | 1,176 | 1,940 | — | 3,141 | 107.4 |
 
 #### Accessibility tree of the whole page
 
@@ -297,9 +297,9 @@ real jest 30.5.2.
 
 | arm | written tok | output tok | total tok | vs base | correct | median ms | min ms | p90 ms | × base time | CPU ms | peak MB |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| bykit page (1 call) | 29 | 119 | 148 | — | 100% | 761 | 742 | 825 | — | 2,212 | 104.0 |
-| agent-browser (4 calls) | 31 | 147 | 178 | — | 100% | 1,291 | 991 | 1,494 | — | 3,662 | 109.6 |
-| agent-browser batch (1 call) | 33 | 147 | 180 | — | 100% | 1,014 | 928 | 1,042 | — | 3,034 | 60.3 |
+| bykit page (1 call) | 29 | 119 | 148 | — | 100% | 1,031 | 763 | 1,077 | — | 1,862 | 59.4 |
+| agent-browser (4 calls) | 31 | 147 | 178 | — | 100% | 1,446 | 1,276 | 2,465 | — | 4,094 | 109.1 |
+| agent-browser batch (1 call) | 33 | 147 | 180 | — | 100% | 1,664 | 1,013 | 1,796 | — | 3,306 | 60.5 |
 
 #### Accessibility tree of one form
 
@@ -307,9 +307,9 @@ real jest 30.5.2.
 
 | arm | written tok | output tok | total tok | vs base | correct | median ms | min ms | p90 ms | × base time | CPU ms | peak MB |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| bykit page (1 call) | 32 | 81 | 113 | — | 100% | 812 | 758 | 948 | — | 2,434 | 103.6 |
-| agent-browser (4 calls) | 36 | 95 | 131 | — | 100% | 1,221 | 1,105 | 1,268 | — | 3,828 | 109.0 |
-| agent-browser batch (1 call) | 37 | 95 | 132 | — | 100% | 1,082 | 865 | 1,139 | — | 3,134 | 106.1 |
+| bykit page (1 call) | 32 | 81 | 113 | — | 100% | 983 | 807 | 1,002 | — | 2,238 | 103.5 |
+| agent-browser (4 calls) | 36 | 95 | 131 | — | 100% | 1,876 | 1,041 | 1,992 | — | 3,500 | 106.2 |
+| agent-browser batch (1 call) | 37 | 95 | 132 | — | 100% | 1,143 | 836 | 1,185 | — | 3,238 | 106.1 |
 
 #### Per-call latency once the page is open (agent-browser daemon / bykit session warm)
 
@@ -319,9 +319,9 @@ real jest 30.5.2.
 
 | call | agent-browser median ms | bykit --session median ms |
 |---|---:|---:|
-| get text body | 27.5 | 28.4 |
-| console | 26.2 | 27.8 |
-| screenshot #card | 43.8 | 49.8 |
+| get text body | 26.8 | 27.8 |
+| console | 34.4 | 37.7 |
+| screenshot #card | 54.7 | 60.8 |
 
 #### Tasks only one side has a command for
 

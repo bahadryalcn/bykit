@@ -118,15 +118,17 @@ class HeadlineTests(unittest.TestCase):
 
         # Making lower-priority duplicates artificially faster/smaller must never flip selection.
         skewed = copy.deepcopy(DATA)
-        for row in skewed["rows"]:
-            if row["suite"] in ("Agent tools", "tokf") and row["outputScope"] in ("File list", "Change summary", "Unified patch"):
-                if row["tool"] == "bykit" and row["suite"] == "Agent tools":
-                    continue
-                if row["tool"] == "git" or (row["suite"] == "tokf" and row["tool"] in ("bykit", "rtk")):
-                    row["tokens"] = 1
-                    row["medianMs"] = 0.01
-                    row["cpuMs"] = 0.01
-                    row["peakMb"] = 0.1
+        # A baseline shared with a unique rival (e.g. tokf) must keep its real measurements.
+        # Perturb only the discarded rival rows, including the unwrapped rg controls.
+        duplicates = 0
+        for suite in ("Agent tools", "tokf"):
+            rows = [r for r in skewed["rows"] if r["suite"] == suite]
+            for base, rival in contracts.matched_pairs(rows):
+                if chosen[contracts.pair_key(base, rival)] != suite:
+                    duplicates += 1
+                    rival.update(tokens=1, medianMs=0.01, cpuMs=0.01, peakMb=0.1)
+        self.assertGreater(duplicates, 0)
+        self.assertEqual(contracts.matched_pairs(skewed["rows"]), pairs)
         after_skew = H.figures(skewed)
         for key in ("matched.count", "matched.median", "windows.count", "preview-overview"):
             self.assertEqual(after_skew[key], before[key])

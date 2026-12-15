@@ -109,15 +109,15 @@ assert.ok(read('benchmarks.md').includes('benchmark-data.json'));
 
 // Review the editorial conclusions when updated fixtures change the winner.
 const outcomes = {
-  'local-paths': [7, -1], small: [-1, -1], search: [-1, 1],
+  'local-paths': [7, -1], small: [-1, 1], search: [-1, -1],
   'local-counts': [-1, 1], 'local-patch': [1, 1],
 };
 for (const { sections } of guides) {
   for (const { id, metrics } of sections.filter(section => section.metrics)) {
     const [a, b] = metrics.map(row => row.slice(1).map(value => Number(value.replaceAll(',', ''))));
     const tokens = a[0] - b[0];
-    if (id === 'small') assert.deepEqual([Math.round(a[1]), Math.round(b[1])], [28, 28], 'Review small search timing');
-    if (id === 'search') assert.equal(Math.round(100 * (1 - b[1] / a[1])), 2, 'Review ripgrep timing comparison');
+    if (id === 'small') assert.equal((a[1] - b[1]).toFixed(1), '1.5', 'Review small search timing');
+    if (id === 'search') assert.deepEqual([Math.round(a[1]), Math.round(b[1])], [59, 163], 'Review ripgrep timing comparison');
     assert.deepEqual([id === 'local-paths' ? tokens : Math.sign(tokens), Math.sign(a[1] - b[1])],
       outcomes[id], 'Review comparison copy for ' + id);
   }

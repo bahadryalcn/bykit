@@ -53,7 +53,7 @@ For one-off use, see [Try it](#try-it). The package includes the CLI and `bykit 
 To install the exact GitHub release directly, use:
 
 ```sh
-npm install -g https://github.com/bahadryalcn/bykit/releases/download/v0.4.27/bykit-0.4.27.tgz
+npm install -g https://github.com/bahadryalcn/bykit/releases/download/v0.4.28/bykit-0.4.28.tgz
 ```
 
 macOS and Linux:
@@ -160,7 +160,7 @@ For hosts with Node.js and npx, use this pinned MCP configuration without a sepa
   "mcpServers": {
     "bykit": {
       "command": "npx",
-      "args": ["-y", "https://github.com/bahadryalcn/bykit/releases/download/v0.4.27/bykit-mcp-0.4.27.tgz"]
+      "args": ["-y", "https://github.com/bahadryalcn/bykit/releases/download/v0.4.28/bykit-mcp-0.4.28.tgz"]
     }
   }
 }
@@ -174,9 +174,9 @@ checks the MCPB against the release checksums before copying the binaries.
 To reproduce the archive from the repository root with Python 3.12:
 
 ```sh
-gh release download v0.4.27 -p 'bykit-v0.4.27.mcpb' -p SHA256SUMS -D target/grok-release
-python3 .github/scripts/build-npx.py target/grok-release/bykit-v0.4.27.mcpb
-python3 .github/scripts/test-npx.py target/grok-release/bykit-mcp-0.4.27.tgz
+gh release download v0.4.28 -p 'bykit-v0.4.28.mcpb' -p SHA256SUMS -D target/grok-release
+python3 .github/scripts/build-npx.py target/grok-release/bykit-v0.4.28.mcpb
+python3 .github/scripts/test-npx.py target/grok-release/bykit-mcp-0.4.28.tgz
 ```
 
 By default `bykit mcp` exposes eight read-only tools. Use `bykit mcp --batch-only` to expose only `bykit_batch` with all seven request types. Opt into `bykit mcp --browser` to expose `bykit_page` for isolated headless `http(s)` sessions (see [docs/browser-mcp.md](docs/browser-mcp.md)). Measure startup with `python bench/mcp_startup.py bykit`.
@@ -330,7 +330,7 @@ Use `--wait-for CSS` when a result depends on a later network response, or `--fl
 
 ## Compare tools
 
-Across <!--bench:matched.count-->220<!--/bench--> pairs with equivalent output, median token savings were <!--bench:matched.median-->13.4%<!--/bench-->. Summaries are excluded. Use `bykit stats --ui` to compare your own logged and printed bytes.
+Across <!--bench:matched.count-->220<!--/bench--> pairs with equivalent output, median token savings were <!--bench:matched.median-->15.9%<!--/bench-->. Summaries are excluded. Use `bykit stats --ui` to compare your own logged and printed bytes.
 
 See measured examples for [Bykit vs RTK](https://bykit.bycoda.codes/bykit-vs-rtk.html), [ripgrep](https://bykit.bycoda.codes/bykit-vs-ripgrep.html) and [git diff](https://bykit.bycoda.codes/bykit-vs-git-diff.html).
 
@@ -363,16 +363,16 @@ Each row compares the same workload on Windows 11 x64. Tokens include the comman
 
 | Workload | Comparison tool | Bykit tokens | Other tokens | Bykit time | Other time |
 | --- | --- | ---: | ---: | ---: | ---: |
-| Find 1,600 matches in 800 files | ripgrep | 28,357 | 41,738 | 63.26 ms | 61.84 ms |
-| Read the scripts in package.json | Node.js | 65 | 78 | 19.18 ms | 67.27 ms |
-| Read a method with line numbers | Python | 526 | 485 | 30.13 ms | 49.09 ms |
-| Read a method with --no-line-numbers | Python | 441 | 485 | 28.26 ms | 49.09 ms |
-| Count rows in each SQLite table | SQLite CLI | 23 | 46 | 35.37 ms | 70.44 ms |
-| Count added and removed lines in 60 files | Git | 696 | 824 | 116.80 ms | 83.56 ms |
-| Read one unified patch | Git | 242 | 234 | 77.42 ms | 55.36 ms |
-| Replace text in 800 files with a report | Python in place | 239 | 66 | 1,271.74 ms | 652.77 ms |
-| Replace text in 800 files with a report | Python temp + fsync | 239 | 93 | 1,271.74 ms | 4,468.02 ms |
-| Replace text in 800 files with --quiet | Python in place | 23 | 66 | 1,194.49 ms | 652.77 ms |
+| Find 1,600 matches in 800 files | ripgrep | 28,357 | 41,738 | 58.50 ms | 162.62 ms |
+| Read the scripts in package.json | Node.js | 65 | 78 | 21.73 ms | 60.91 ms |
+| Read a method with line numbers | Python | 526 | 485 | 27.06 ms | 50.94 ms |
+| Read a method with --no-line-numbers | Python | 441 | 485 | 25.22 ms | 50.94 ms |
+| Count rows in each SQLite table | SQLite CLI | 23 | 46 | 44.67 ms | 81.02 ms |
+| Count added and removed lines in 60 files | Git | 696 | 824 | 120.03 ms | 84.73 ms |
+| Read one unified patch | Git | 242 | 234 | 76.78 ms | 51.89 ms |
+| Replace text in 800 files with a report | Python in place | 21 | 66 | 1,162.76 ms | 720.77 ms |
+| Replace text in 800 files with a report | Python temp + fsync | 21 | 93 | 1,162.76 ms | 4,793.43 ms |
+| Replace text in 800 files with --quiet | Python in place | 23 | 66 | 1,215.72 ms | 720.77 ms |
 
 <!--/bench-->
 
