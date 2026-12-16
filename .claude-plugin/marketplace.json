@@ -11,7 +11,7 @@
     {
       "name": "bykit",
       "description": "Read-only MCP tools, the Bykit skill and PreToolUse hooks. Requires Node.js and the Bykit CLI on PATH.",
-      "version": "0.4.29",
+      "version": "0.4.30",
       "source": "./plugins/bykit"
     }
   ]
