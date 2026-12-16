@@ -25,6 +25,16 @@ def audit(arm="on"):
 
 
 class ProviderTurnTests(unittest.TestCase):
+    def test_preview_builds_keep_the_exact_version_in_runtime_evidence(self):
+        version = "0.4.30-preview.47"
+        observed = pt.runtime_evidence({"runtime": {"bykitVersion": version}})
+        self.assertEqual(observed["bykitVersion"], version)
+        for invalid in ("0.4.30-preview.0", "0.4.30-preview.47/extra", "preview", 47):
+            with self.assertRaises(ValueError):
+                pt.runtime_evidence({"runtime": {"bykitVersion": invalid}})
+        with self.assertRaises(ValueError):
+            pt.runtime_evidence({"runtime": {"rgVersion": version}})
+
     def test_child_evidence_never_infers_loaded_from_configured_or_success_from_completed(self):
         row = dict(audit(), exitCodes=[1], runtime={
             "modelVersion": "6.1", "hookConfigured": True, "bykitVersion": "0.4.29",

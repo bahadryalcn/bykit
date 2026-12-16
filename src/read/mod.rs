@@ -9,6 +9,59 @@ use crate::{
 use regex::Regex;
 use std::{borrow::Cow, fmt::Write, path::Path};
 
+/// A long blank string is hard to count from a terminal or a tokenized preview.
+/// Describe only one unambiguous run of actual spaces/tabs, never decoded escapes.
+pub(crate) fn quoted_whitespace<'a>(
+    lines: impl Iterator<Item = (usize, &'a str)>,
+) -> Option<String> {
+    let mut found = None;
+    for (line, text) in lines {
+        let bytes = text.as_bytes();
+        let mut open = None;
+        for pos in memchr::memchr3_iter(b'"', b'\'', b'`', bytes) {
+            if pos > 0 && bytes[pos - 1] == b'\\' {
+                continue;
+            }
+            if let Some(delimiter) = open {
+                if bytes[pos] == delimiter {
+                    open = None;
+                }
+                continue;
+            }
+            open = Some(bytes[pos]);
+            if pos > 0 && !b" \t=(:,[!{>".contains(&bytes[pos - 1]) {
+                continue;
+            }
+            let rest = &bytes[pos + 1..];
+            let len = rest
+                .iter()
+                .take_while(|&&b| matches!(b, b' ' | b'\t'))
+                .count();
+            if len < 4 || rest.get(len) != Some(&bytes[pos]) {
+                continue;
+            }
+            if rest
+                .get(len + 1)
+                .is_some_and(|b| !b" \t,.;:)]}+|".contains(b))
+            {
+                continue;
+            }
+            if found.is_some() {
+                return None;
+            }
+            let tabs = memchr::memchr_iter(b'\t', &rest[..len]).count();
+            found = Some((line, len - tabs, tabs));
+        }
+    }
+    let (line, spaces, tabs) = found?;
+    let counts = match (spaces, tabs) {
+        (0, n) => plural(n, "tab"),
+        (n, 0) => plural(n, "space"),
+        (s, t) => format!("{}, {}", plural(s, "space"), plural(t, "tab")),
+    };
+    Some(format!("note: line {line}, quoted whitespace: {counts}"))
+}
+
 struct Decl {
     /// The line that the outline shows. It has the name.
     line: usize,

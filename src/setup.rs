@@ -36,6 +36,9 @@ pub struct Args {
     /// Print the MCP config snippet for one --agent without modifying files
     #[arg(long)]
     pub print: bool,
+    /// Print compact owner and child CLI guidance as JSON without changing any configuration
+    #[arg(long, conflicts_with_all = ["print", "uninstall", "no_instructions"])]
+    pub print_instructions: bool,
     /// Skip installing or removing Bash hooks
     #[arg(long)]
     pub no_hooks: bool,
@@ -122,16 +125,20 @@ const OPENCODE_PLUGIN_MARKER: &str = "// bykit hook plugin";
 pub(crate) const INSTRUCTIONS_START: &str = "<!-- bykit:start -->";
 const INSTRUCTIONS_END: &str = "<!-- bykit:end -->";
 // Keep the same stable CLI spelling across managed versions and agent profiles.
-pub(crate) const INSTRUCTIONS_BODY: &str = "\
-Bykit first. One lookup, one command. Extract and measure literals together.
-`bykit find -e PAT -- PATH` (-c: matching lines/file)
-bykit json FILE KEY.PATH
-bykit read FILE -s NAME
-Use loaded tools or CLI without discovery. Reuse results.
-2+ independent: loaded bykit_batch, else parallel CLI.
-`bykit sql DB \"SELECT ...\"` over sqlite3. SUM/COUNT checks. Group `bykit sql DB --profile TABLE` and file reads in one call.
-bykit run -- CMD
-Servers --detach --name NAME";
+const PRIORITY: &str = "Use Bykit CLI first. Skip discovery. Stop once answered.";
+const JSON_QUERY: &str = "JSON: bykit json FILE 'KEY.PATH'";
+const JSON_NOTE: &str = " (keep / literal)";
+const COUNT: &str = "Count: bykit find -c -e PAT -- PATH";
+const SYMBOL: &str = "bykit read FILE -s NAME";
+const RUN: &str = "bykit run -- CMD";
+
+// A host with no native instruction file can reuse the same commands in a smaller prompt.
+fn host_instructions() -> Value {
+    json!({
+        "owner": format!("{PRIORITY}\n{JSON_QUERY}{JSON_NOTE}\n{COUNT}\n{SYMBOL}\n{RUN}"),
+        "child": format!("{PRIORITY}\n{JSON_QUERY}\n{COUNT}\n{RUN}"),
+    })
+}
 
 impl Agent {
     pub fn name(self) -> &'static str {
@@ -352,6 +359,9 @@ impl Agent {
 
 /// Prints a clean, ready-to-paste MCP configuration snippet for one agent without touching disk.
 pub fn print(args: &Args) -> Result<String> {
+    if args.print_instructions {
+        return Ok(host_instructions().to_string());
+    }
     if args.uninstall {
         return Err(input("setup --print cannot be combined with --uninstall"));
     }
@@ -556,7 +566,7 @@ fn resolve_agents(root: &Path, args: &Args) -> Result<Vec<Agent>> {
 }
 
 pub fn run(args: &Args, invocation: &mut crate::governance::Invocation) -> Result<String> {
-    if args.print {
+    if args.print || args.print_instructions {
         return print(args);
     }
     let root = if args.global {
@@ -1004,7 +1014,18 @@ fn format_hook_command(binary: &str, agent: &str) -> String {
 }
 
 pub(crate) fn rendered_instruction_block() -> String {
-    format!("{INSTRUCTIONS_START}\n{INSTRUCTIONS_BODY}\n{INSTRUCTIONS_END}")
+    format!(
+        "{INSTRUCTIONS_START}
+{PRIORITY}
+{JSON_QUERY}{JSON_NOTE}
+{COUNT}
+Symbol: {SYMBOL}
+2+ independent: loaded bykit_batch or parallel CLI.
+bykit sql DB \"SELECT ...\" over sqlite3
+{RUN}
+Servers --detach --name NAME
+{INSTRUCTIONS_END}"
+    )
 }
 
 fn imports_agents_md(text: &str) -> bool {

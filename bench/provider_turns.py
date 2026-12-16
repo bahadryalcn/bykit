@@ -128,7 +128,10 @@ def runtime_evidence(entry):
         result[key] = value
     for key in ("modelVersion", "bykitVersion", "rgVersion"):
         version = observed.get(key)
-        if version is not None and not re.fullmatch(r"[0-9]{1,4}(?:\.[0-9]{1,4}){1,3}", version):
+        pattern = r"[0-9]{1,4}(?:\.[0-9]{1,4}){1,3}"
+        if key == "bykitVersion":
+            pattern += r"|[0-9]{1,4}(?:\.[0-9]{1,4}){2}-preview\.[1-9][0-9]{0,14}"
+        if version is not None and (not isinstance(version, str) or not re.fullmatch(pattern, version)):
             raise ValueError("Invalid version")
         result[key] = version
     shell = observed.get("shell")

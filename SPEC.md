@@ -782,6 +782,12 @@ HEAD, or a range past the end of the file). An untracked file has `0 commits`. `
   `bykit read src/main.rs -cs main`. The heading repeats
   on each page. The footer reports the lines shown on that page. The range stays
   in `--json` output. This flag conflicts with both line-number flags.
+- In a complete default CLI declaration view or a short single-file `find` result,
+  one quoted run of at least four literal spaces or tabs can be hard to count.
+  Bykit reports its line and counts on stderr when there is room. This describes
+  visible source characters, without interpreting escapes. Source on stdout stays
+  unchanged. Explicit pages, budgets, `--json`, `--all`, and explicit declaration
+  formatting suppress the note. MCP and batch output stay unchanged.
 - `--at LINE`: the narrowest declaration block enclosing 1-based `LINE` (with its docs
   and attributes, formatted like `--symbol`). Out-of-bounds lines or lines outside any
   declaration exit 2.
@@ -1037,6 +1043,10 @@ MCP, hook, and marked instruction targets:
 
 `bykit setup --print --agent <A>` prints the ready-to-paste JSON/TOML MCP snippet without touching
 disk (unpaged and unwrapped).
+
+`bykit setup --print-instructions` emits a JSON object with `owner` and `child` strings
+derived from the managed block. Hosts can use these when the provider has no managed
+instructions. The command requires no agent or repository and works in read-only mode.
 
 Project `setup` migrates an exact standalone `init` block in place. Modified text
 is preserved. A later `init` skips files with the setup marker. `doctor` recognizes

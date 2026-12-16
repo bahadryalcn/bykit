@@ -2119,6 +2119,42 @@ fn render_parse_error(
     code
 }
 
+// Only annotate complete, default, single-source CLI views. Keep stdout usable as source.
+fn inspection_note(cli: &Cli, body: &Body) -> Option<String> {
+    if cli.all
+        || cli.json
+        || cli.page.is_some()
+        || cli.budget.is_some()
+        || body.partial.is_some()
+        || body.text.len() > read::RANGE_BUDGET
+    {
+        return None;
+    }
+    match &cli.command {
+        Command::Read(args)
+            if (args.symbol.is_some() || args.at.is_some())
+                && !args.compact
+                && !args.line_numbers
+                && !args.no_line_numbers
+                && args.chars.is_none() =>
+        {
+            let (first, 0) = body.unnumbered_start? else {
+                return None;
+            };
+            read::quoted_whitespace((first..).zip(body.text.lines()))
+        }
+        Command::Find(args)
+            if !args.enclosing && !args.files && !args.count && body.heads.len() == 1 =>
+        {
+            read::quoted_whitespace(body.text.lines().skip(1).filter_map(|line| {
+                let (number, source) = line.split_once(": ")?;
+                Some((number.parse().ok()?, source))
+            }))
+        }
+        _ => None,
+    }
+}
+
 #[inline(never)]
 fn execute(cli: &Cli, start: Instant, invocation: &mut governance::Invocation) -> i32 {
     invocation.observe_command(&cli.command);
@@ -2238,7 +2274,7 @@ fn execute(cli: &Cli, start: Instant, invocation: &mut governance::Invocation) -
         }
     }
     if let Command::Setup(args) = &cli.command {
-        if args.print {
+        if args.print || args.print_instructions {
             return match setup::print(args) {
                 Ok(snippet) => {
                     output::print(&snippet, 0);
@@ -2445,6 +2481,7 @@ fn execute(cli: &Cli, start: Instant, invocation: &mut governance::Invocation) -
         }
     };
     let everything = if cli.all { usize::MAX } else { budget };
+    let mut note = None;
     let rendered = if command_output {
         let text = if cli.all && !cli.json {
             format!(
@@ -2460,7 +2497,13 @@ fn execute(cli: &Cli, start: Instant, invocation: &mut governance::Invocation) -
         paging::render_plain(&body.text, everything, cli.json)
     } else {
         match paging::render(&body, &opts) {
-            Ok(rendered) => rendered,
+            Ok(rendered) => {
+                if code == 0 && rendered.saved == 0 {
+                    note =
+                        inspection_note(cli, &body).filter(|s| rendered.chars + s.len() < budget);
+                }
+                rendered
+            }
             Err(message) => {
                 output::print(&format!("error: {message}"), 2);
                 stats::log(
@@ -2484,10 +2527,13 @@ fn execute(cli: &Cli, start: Instant, invocation: &mut governance::Invocation) -
     } else {
         output::print(&rendered.text, code);
     }
+    if let Some(text) = &note {
+        output::print(text, 1);
+    }
     stats::log(
         cli.command.name(),
         code,
-        rendered.chars,
+        rendered.chars + note.as_ref().map_or(0, |text| text.len() + 1),
         rendered.saved,
         start.elapsed(),
         enabled,

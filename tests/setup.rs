@@ -4,6 +4,42 @@ use std::{fs, path::Path};
 use tempfile::{tempdir, TempDir};
 
 #[test]
+fn host_guidance_is_a_read_only_subset_of_installed_instructions() {
+    let p = Project::new();
+    let out = p
+        .bykit()
+        .env("BYKIT_READ_ONLY", "1")
+        .args(["setup", "--print-instructions"])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    assert!(!p.exists("AGENTS.md"));
+    let guidance: Value = serde_json::from_slice(&out.stdout).unwrap();
+    p.bykit()
+        .args(["setup", "--agent", "codex"])
+        .assert()
+        .success();
+    let installed = p.read("AGENTS.md");
+    for (role, limit) in [("owner", 183), ("child", 148)] {
+        let hint = guidance[role].as_str().unwrap();
+        assert!(hint.len() <= limit);
+        assert!(hint.contains("bykit find -c -e PAT -- PATH"));
+        assert!(hint.contains("bykit json FILE 'KEY.PATH'"));
+        assert!(hint.contains("bykit run -- CMD"));
+        assert!(hint.lines().all(|line| installed.contains(line)));
+    }
+    assert!(guidance["owner"]
+        .as_str()
+        .unwrap()
+        .contains("bykit read FILE -s NAME"));
+    p.bykit()
+        .args(["setup", "--print-instructions", "--uninstall"])
+        .assert()
+        .failure();
+    assert_eq!(p.read("AGENTS.md"), installed);
+}
+
+#[test]
 fn setup_init_and_doctor_agree_on_one_managed_instruction_block() {
     for init_first in [false, true] {
         let project = Project::new();
@@ -19,7 +55,7 @@ fn setup_init_and_doctor_agree_on_one_managed_instruction_block() {
             .success();
         let text = project.read("AGENTS.md");
         assert!(text.starts_with("Owner rules\n"));
-        assert_eq!(text.matches("bykit find -e PAT").count(), 1);
+        assert_eq!(text.matches("bykit find -c -e PAT").count(), 1);
         assert_eq!(text.matches("<!-- bykit:start -->").count(), 1);
         project.bykit().arg("init").assert().success();
         assert_eq!(project.read("AGENTS.md"), text);
@@ -1364,18 +1400,17 @@ fn global_instructions_install_upgrade_preserve_foreign_and_uninstall() {
     assert!(claude_md.starts_with("<!-- bykit:start -->\n"));
     assert!(claude_md.ends_with("<!-- bykit:end -->\n"));
     assert!(!claude_md.contains("native"));
-    assert!(claude_md.contains("`bykit find -e PAT -- PATH`"));
-    assert!(claude_md.contains("One lookup, one command."));
-    assert!(claude_md.contains("Extract and measure literals together."));
-    assert!(claude_md.contains("-c: matching lines/file"));
-    assert!(claude_md.contains("bykit json FILE KEY.PATH"));
+    let json = claude_md
+        .find("JSON: bykit json FILE 'KEY.PATH' (keep / literal)")
+        .unwrap();
+    let count = claude_md.find("bykit find -c -e PAT -- PATH").unwrap();
+    assert!(json < count);
+    assert!(claude_md.contains("Count: bykit find -c -e PAT -- PATH"));
+    assert!(claude_md.contains("Skip discovery. Stop once answered."));
+    assert!(claude_md.len() <= 360);
     assert!(claude_md.contains("bykit read FILE -s NAME"));
-    assert!(claude_md.contains("Reuse results"));
-    assert!(claude_md.contains("Use loaded tools or CLI without discovery"));
-    assert!(claude_md.contains("SUM/COUNT checks"));
-    assert!(claude_md.contains("loaded bykit_batch, else parallel CLI"));
-    assert!(claude_md.contains("Group `bykit sql DB --profile TABLE` and file reads in one call"));
-    assert!(claude_md.contains("`bykit sql DB \"SELECT ...\"` over sqlite3"));
+    assert!(claude_md.contains("2+ independent: loaded bykit_batch or parallel CLI"));
+    assert!(claude_md.contains("bykit sql DB \"SELECT ...\" over sqlite3"));
     assert!(!claude_md.contains("bykit_sql"));
     assert!(claude_md.contains("bykit run -- CMD"));
     assert!(claude_md.contains("--detach --name NAME"));
@@ -1541,7 +1576,7 @@ fn antigravity_cli_global_migrates_only_owned_hooks_and_keeps_disabled_state() {
     );
     assert!(env
         .read_home(".gemini/GEMINI.md")
-        .contains("Use loaded tools or CLI without discovery"));
+        .contains("Skip discovery. Stop once answered."));
     hooks["bykit"]["enabled"] = json!(false);
     hooks["my-hook"] = json!({"enabled":false});
     env.write_home(path, &hooks.to_string());

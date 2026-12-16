@@ -743,7 +743,7 @@ pub fn mutating(command: &Command) -> bool {
             !args.set.is_empty() || !args.delete.is_empty() || args.set_each.is_some()
         }
         Command::Hook { action } => action.mutating(),
-        Command::Setup(args) => !args.dry_run && !args.print,
+        Command::Setup(args) => !args.dry_run && !args.print && !args.print_instructions,
         Command::Page(args) => args.evidence.is_some() || args.annotate.is_some(),
         Command::Shot(args) => {
             args.out.is_some()

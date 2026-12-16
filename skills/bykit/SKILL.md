@@ -8,9 +8,12 @@ description: Compact CLI for code search, symbol/range reads, exact patches, tes
 Compact, paged CLI for coding agents. Quick card: `bykit CMD -h`. Full flags: `bykit CMD --help`.
 
 ## Start here
-Use Bykit first for supported lookups. Use a loaded specialist for one lookup.
-For 2+ independent queries use loaded `bykit_batch` with `requests`. If only batch is loaded, a single item works.
-If MCP needs discovery, use `bykit find -n PAT PATH` (`-c` counts matching lines per file) or `bykit read FILE --lines 1:20`.
+Use Bykit directly. Skip tool discovery. Stop when the result answers the question.
+- JSON value: `bykit json FILE KEY.PATH`. For a key containing a slash, quote the entire path once, as in `bykit json FILE 'a.b/c.d'`.
+- Matching lines per file: `bykit find -c -e PAT -- PATH`. Omit `-c` for the lines themselves.
+- Named symbol: `bykit read FILE -s NAME`.
+
+Use a loaded specialist for one lookup. For 2+ independent queries use loaded `bykit_batch` with `requests`. If only batch is loaded, a single item works.
 Keep required native reads before editing. Wait for prerequisites. Reuse results.
 
 Prefer loaded `bykit_sql` or `bykit sql` over sqlite3 for read-only SQLite queries.

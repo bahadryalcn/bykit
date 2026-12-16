@@ -67,6 +67,63 @@ impl Notes {
 }
 
 #[test]
+fn default_source_views_measure_invisible_text_without_altering_stdout() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("sample.py");
+    let code = "def pad():\n    return '       '";
+    fs::write(&path, format!("# note\n{code}\n")).unwrap();
+    let note = "note: line 3, quoted whitespace: 7 spaces\n";
+    for args in [["-s", "pad"], ["--at", "3"]] {
+        read(root.path())
+            .args(args)
+            .assert()
+            .success()
+            .stdout(format!("2:3\n{code}\n"))
+            .stderr(note);
+    }
+    let mut find = cargo_bin_cmd!("bykit");
+    find.current_dir(root.path())
+        .args(["find", "return", "sample.py"])
+        .assert()
+        .success()
+        .stdout("sample.py\n3:     return '       '\n")
+        .stderr(note);
+    for flag in [
+        "--json",
+        "--all",
+        "--line-numbers",
+        "--no-line-numbers",
+        "--compact",
+        "--budget=300",
+    ] {
+        read(root.path())
+            .args(["-s", "pad", flag])
+            .assert()
+            .success()
+            .stderr("");
+    }
+    for text in [
+        "'   '",
+        "'a '      ' b'",
+        "'\\t\\t\\t\\t'",
+        "'      ' + '      '",
+    ] {
+        fs::write(&path, format!("def pad():\n    return {text}\n")).unwrap();
+        read(root.path())
+            .args(["-s", "pad"])
+            .assert()
+            .success()
+            .stderr("");
+    }
+    fs::write(&path, "def pad():\n    return \" \t   \"\n").unwrap();
+    read(root.path())
+        .args(["-s", "pad"])
+        .assert()
+        .success()
+        .stderr("note: line 2, quoted whitespace: 4 spaces, 1 tab\n");
+}
+
+#[test]
 fn compact_keeps_the_range_and_all_source_whitespace() {
     let root = tempfile::tempdir().unwrap();
     let source = "def run():\n    return \"\"\"first\n1: café\n\nlast\"\"\"";
