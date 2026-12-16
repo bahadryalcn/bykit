@@ -117,6 +117,79 @@ fn bracket_keys_hold_dots_brackets_and_escaped_quotes() {
 }
 
 #[test]
+fn jq_quoted_fields_read_nested_keys_without_a_retry() {
+    let s = Sandbox::new(
+        r#"{
+        "packages":{"node_modules/astro":{"version":"7.5.1"},"@scope/a.b":[{"x[0]":4}]},
+        "say \"hi\"":true, "$":{"open file":42}, "":9
+    }"#,
+    );
+    for query in [
+        r#"packages."node_modules/astro".version"#,
+        r#".packages."node_modules/astro".version"#,
+        r#"."packages"."node_modules/astro"."version""#,
+        r#"packages["node_modules/astro"].version"#,
+        "packages.node_modules/astro.version",
+    ] {
+        assert_eq!(s.ok(&[query]), "\"7.5.1\"\n", "{query}");
+    }
+    assert_eq!(s.ok(&[r#".packages."@scope/a.b"[-1]."x[0]""#]), "4\n");
+    assert_eq!(s.ok(&[r#"."say \"hi\"""#]), "true\n");
+    assert_eq!(s.ok(&[r#"$."open file""#]), "42\n");
+    assert_eq!(s.ok(&[r#"."""#]), "9\n");
+    assert_eq!(
+        s.ok(&[r#"packages."node_modules/astro""#, "--keys"]),
+        "version\n"
+    );
+    assert!(s
+        .ok(&["--has", r#"packages."node_modules/astro".version"#])
+        .contains(": all 1"));
+    for invalid in [
+        r#"packages."node_modules/astro"#,
+        r#"packages."node_modules/astro"x"#,
+        r#"packages."@scope/a.b"[*]"#,
+    ] {
+        s.fails(&[invalid]);
+    }
+}
+
+#[test]
+fn quoted_field_alias_never_redirects_a_write_or_shadows_literal_keys() {
+    let original = r#"{"k":{"name":1,"x=y":2,"\"price\"":3,"price":4},"k.\"title\"":5}"#;
+    let s = Sandbox::new(original);
+    assert_eq!(s.ok(&[r#"k."price""#]), "3\n");
+    assert_eq!(s.ok(&[r#"k."title""#]), "5\n");
+    assert_eq!(s.ok(&[r#"k."name""#]), "1\n");
+    for args in [
+        ["--set", r#"k."name"=9"#],
+        ["--set", r#"k."x=y"=8"#],
+        ["--delete", r#"k."name""#],
+        ["--expect", r#"k."name"=1"#],
+    ] {
+        assert!(s.fails(&args).contains("bracket notation"));
+        assert_eq!(s.read(), original);
+    }
+    for incomplete in [r#"k."x=y""#, r#"k["x=y"]"#] {
+        assert!(s
+            .fails(&["--set", incomplete])
+            .contains("expects path=value"));
+        assert_eq!(s.read(), original);
+    }
+    s.ok(&["--set", r#"k."price"=6"#, "--set", r#"k["name"]=8"#]);
+    assert_eq!(s.ok(&[r#"k["\"price\""]"#]), "6\n");
+    assert_eq!(s.ok(&["k.price"]), "4\n");
+    assert_eq!(s.ok(&["k.name"]), "8\n");
+    s.write(
+        "data.json",
+        r#"{"k":{"\"branch\"":{},"branch":{"leaf":12}}}"#,
+    );
+    s.fails(&[r#"k."branch".leaf"#]);
+    s.ok(&["--set", r#"k."branch".leaf=9"#]);
+    assert_eq!(s.ok(&[r#"k."branch".leaf"#]), "9\n");
+    assert_eq!(s.ok(&["k.branch.leaf"]), "12\n");
+}
+
+#[test]
 fn negative_indices_count_from_the_end() {
     let s = Sandbox::new(PACKAGE);
     assert_eq!(s.ok(&["items[-1]"]), "3\n");

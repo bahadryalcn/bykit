@@ -1204,6 +1204,11 @@ every matching line of every file is collected, then paged. `--files` stops at a
 file's first match; `--count` counts all matching lines. Binary files stop at NUL;
 BOM-marked UTF-16 is decoded by grep-searcher.
 
+For a complete, short multi-file count, the default CLI also prints the total
+number of matching lines on stderr. A line counts once even if it contains
+several matches. The per-file counts on stdout are unchanged. Partial scans,
+explicit pages or budgets, `--all`, `--json`, MCP and batch omit this note.
+
 The early stop on budget is gone; it is replaced by a 2-second scan deadline, checked
 between batches (the first batch always completes). `--all` has no deadline. If the
 deadline is hit, results and page count cover only what was scanned and the footer
@@ -1473,8 +1478,12 @@ the root. Wildcards and recursive descent (`[]`, `[*]`, `..`) are refused with a
 `--keys`. When the root is an object holding a key equal to the whole text (locale keys such
 as `settings.title` or `Copy link.`), that literal root key is used instead; this applies to
 the query, `--set path=value`, `--delete` and `--has`.
-All of them read a path the same way, so in the same file a path never reads one place and
-writes another.
+Queries, `--keys` and `--has` also accept double-quoted fields as in
+`packages."node_modules/astro".version` or `."a.b"[0]`. An existing
+key containing the actual quote characters takes precedence, even if a later
+field is missing. Edits and `--expect` require explicit brackets for this
+alternative spelling, such as `packages["node_modules/astro"].version`,
+so a read alias cannot redirect a write.
 A leading `.` always starts at the root (it was never valid before): `--has .hidden` now
 finds the key `hidden`, as the query `.hidden` does, unless a literal root key `.hidden`
 exists. A leading `$` is the root only while the root has no key `$`. With such a key,
@@ -1502,10 +1511,10 @@ come first where they are lower. TOML is read and edited on a thread with a 32 M
 - `--missing-in OTHER`: sorted dotted/bracket paths present in FILE but absent in
   OTHER, recursively including containers, empty objects and array indices. Values
   are not compared. OTHER may use any supported format. Root itself is not listed.
-- `--set path=value` (repeatable): split at the first `=` outside `[...]` and the quotes
-  inside them (escapes respected), so `--set 'a["x=y"]=1'` sets key `x=y`; with unbalanced
-  brackets (a literal root key such as `a[`) the first `=` splits; parse value as strict JSON,
-  otherwise store it as a string. `--set '{"k": v, …}'` (an argument that parses as a
+- Repeatable `--set path=value` splits at the first `=` outside `[...]` and quoted
+  fields (escapes respected), so `--set 'a["x=y"]=1'` sets key `x=y`. With unbalanced
+  brackets (a literal root key such as `a[`) the first `=` splits. The value is parsed as
+  strict JSON if possible and otherwise stored as a string. `--set '{"k": v, …}'` (an argument that parses as a
   JSON object) sets each entry as a literal root key, so keys may contain dots or
   spaces. All `--set`s apply in one validated write, reported as `updated FILE: N added, M replaced`. Parent containers must exist (they are never created; the error names
   the missing segment and suggests the `--set`s that create everything the path still walks

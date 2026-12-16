@@ -425,6 +425,26 @@ impl Server {
 }
 
 #[test]
+fn json_quoted_field_works_in_direct_and_batch_reads() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = "package-lock.json";
+    fs::write(
+        dir.path().join(file),
+        r#"{"packages":{"node_modules/astro":{"version":"7.5.1"}}}"#,
+    )
+    .unwrap();
+    let mut server = Server::start(dir.path(), &[]);
+    let query = r#"packages."node_modules/astro".version"#;
+    let direct = server.text("bykit_json", json!({"file": file, "query": query}));
+    assert_eq!(direct.trim(), "\"7.5.1\"");
+    let batch = server.text(
+        "bykit_batch",
+        json!({"requests":[{"cmd":"json","path":file,"query":query}]}),
+    );
+    assert!(batch.contains(direct.trim()), "{batch}");
+}
+
+#[test]
 fn focused_tools_and_independent_batch_items_accept_the_same_arguments() {
     let dir = tempfile::tempdir().unwrap();
     fs::write(

@@ -46,7 +46,7 @@ fn wildcard(path: &str) -> Error {
 /// spellings are accepted too: a leading `.` or `$` (`.a.b`, `.[0]`, `$.a`, `$[0]`), and
 /// `.`, `$` or an empty path select the root. With `dollar_key`, a leading `$` is the key
 /// `$` instead. Wildcards (`[]`, `[*]`, `..`) are refused.
-fn parts(path: &str, dollar_key: bool) -> Result<Vec<Part>> {
+fn parts(path: &str, dollar_key: bool, jq_quotes: bool) -> Result<Vec<Part>> {
     let mut rest = path;
     if let Some(after) = rest.strip_prefix('$').filter(|_| !dollar_key) {
         if after.is_empty() || after.starts_with(['.', '[']) {
@@ -72,8 +72,11 @@ fn parts(path: &str, dollar_key: bool) -> Result<Vec<Part>> {
         i
     };
     while i < bytes.len() {
-        if bytes[i] == b'[' {
-            i = skip_spaces(i + 1);
+        let bracket = bytes[i] == b'[';
+        if bracket || (jq_quotes && bytes[i] == b'"') {
+            if bracket {
+                i = skip_spaces(i + 1);
+            }
             if let Some(&quote @ (b'"' | b'\'')) = bytes.get(i) {
                 let start = i;
                 i += 1;
@@ -100,12 +103,15 @@ fn parts(path: &str, dollar_key: bool) -> Result<Vec<Part>> {
                     }
                     key
                 };
-                i = skip_spaces(i + 1);
-                if bytes.get(i) != Some(&b']') {
-                    return Err(invalid(path, "expected ] after the quoted key"));
+                i += 1;
+                if bracket {
+                    i = skip_spaces(i);
+                    if bytes.get(i) != Some(&b']') {
+                        return Err(invalid(path, "expected ] after the quoted key"));
+                    }
+                    i += 1;
                 }
                 result.push(Part::Key(key));
-                i += 1;
             } else {
                 let end = rest[i..]
                     .find(']')
@@ -339,19 +345,47 @@ fn walk<'a>(mut value: &'a Value, path: &[Part]) -> std::result::Result<&'a Valu
     Ok(value)
 }
 
+enum PathUse {
+    Query,
+    Edit { dollar_key: bool },
+}
+
 /// `text` as a path into `value`: a literal root key first, since locale keys hold dots
 /// (`settings.title`, `Copy link.`), then a dotted/bracket path. Where the root holds a key
 /// `$`, a leading `$` is always that key, whether the rest is found or not, so a path never
 /// reads one place and writes another.
-fn path_in(value: &Value, text: &str) -> Result<Vec<Part>> {
-    path_with(value, text, value.get("$").is_some())
-}
-
-fn path_with(value: &Value, text: &str, dollar_key: bool) -> Result<Vec<Part>> {
+fn path_in(value: &Value, text: &str, usage: PathUse) -> Result<Vec<Part>> {
     if value.as_object().is_some_and(|map| map.contains_key(text)) {
         return Ok(vec![Part::Key(text.to_owned())]);
     }
-    parts(text, dollar_key).map_err(|mut error| {
+    let dollar_key = match usage {
+        PathUse::Query => value.get("$").is_some(),
+        PathUse::Edit { dollar_key } => dollar_key,
+    };
+    let path = parts(text, dollar_key, false);
+    // A jq-style quoted field is a read alias only. Existing literal keys (including
+    // literal quotes) and bracket selectors always keep their original meaning.
+    if text.starts_with('"') || text.contains(".\"") {
+        if let Ok(quoted) = parts(text, dollar_key, true) {
+            // A missing descendant of an existing quoted key must not switch branches.
+            let literal = path.as_ref().is_ok_and(|p| {
+                p.iter()
+                    .zip(&quoted)
+                    .position(|(a, b)| a != b)
+                    .is_none_or(|i| walk(value, &p[..=i]).is_ok())
+            });
+            if !literal {
+                if matches!(usage, PathUse::Edit { .. }) {
+                    return Err(invalid(
+                        text,
+                        "use bracket notation for quoted keys in edits and checks",
+                    ));
+                }
+                return Ok(quoted);
+            }
+        }
+    }
+    path.map_err(|mut error| {
         // A sentence is meant as a key, as in locale files.
         if value.is_object() && text.contains(' ') {
             error.message += "; no root key has exactly this name";
@@ -377,7 +411,7 @@ fn assignments(value: &Value, set: &[String]) -> Result<Vec<Mutation>> {
             let (path, text) = split_assignment(item)
                 .ok_or_else(|| input("--set expects path=value or a JSON object"))?;
             mutations.push((
-                path_with(value, path, dollar_key)?,
+                path_in(value, path, PathUse::Edit { dollar_key })?,
                 Some(serde_json::from_str(text).unwrap_or_else(|_| Value::String(text.into()))),
             ));
         }
@@ -408,7 +442,13 @@ fn expectations(value: &Value, expect: &[String]) -> Result<Vec<Expectation>> {
         let (path, text) = split_assignment(item)
             .ok_or_else(|| input("--expect expects path=value or a JSON object"))?;
         wanted.push((
-            path_in(value, path)?,
+            path_in(
+                value,
+                path,
+                PathUse::Edit {
+                    dollar_key: value.get("$").is_some(),
+                },
+            )?,
             serde_json::from_str(text).unwrap_or_else(|_| Value::String(text.into())),
             Some(text.to_owned()),
         ));
@@ -771,7 +811,7 @@ pub fn has(target: &Path, wanted: &[String]) -> Result<String> {
             .iter()
             .filter(|(_, value)| {
                 value.as_ref().is_none_or(|value| {
-                    path_in(value, key)
+                    path_in(value, key, PathUse::Query)
                         .and_then(|p| get(value, &p).map(|_| ()))
                         .is_err()
                 })
@@ -1006,9 +1046,8 @@ fn change_lines(lines: &[String], read: &str) -> String {
     text
 }
 
-/// `path=value` split at the first `=` outside `[...]` and its quotes (escapes respected),
-/// so `a["x=y"]=1` sets key `x=y`. Unbalanced brackets (a literal root key such as `a[`)
-/// fall back to the first `=`, as before.
+/// Split outside brackets and quoted keys. Preserve the first-equals fallback for
+/// unbalanced literal names such as `a[`, but never split a complete quoted key.
 fn split_assignment(item: &str) -> Option<(&str, &str)> {
     let bytes = item.as_bytes();
     let (mut depth, mut quote, mut i) = (0usize, None, 0);
@@ -1018,6 +1057,8 @@ fn split_assignment(item: &str) -> Option<(&str, &str)> {
             (Some(q), byte) if byte == q => quote = None,
             (Some(_), _) => {}
             (None, b'"' | b'\'') if depth > 0 => quote = Some(bytes[i]),
+            // Do not turn a read-only selector like a."x=y" into an edit of a."x.
+            (None, b'"') if i == 0 || bytes[i - 1] == b'.' => quote = Some(b'"'),
             (None, b'[') => depth += 1,
             (None, b']') => depth = depth.saturating_sub(1),
             (None, b'=') if depth == 0 => return Some((&item[..i], &item[i + 1..])),
@@ -1025,7 +1066,11 @@ fn split_assignment(item: &str) -> Option<(&str, &str)> {
         }
         i += 1;
     }
-    item.split_once('=')
+    if depth > 0 || quote.is_some() {
+        item.split_once('=')
+    } else {
+        None
+    }
 }
 
 /// The `--set`s that create every missing parent that stops `set`, ready to be pasted.
@@ -1161,7 +1206,8 @@ pub fn run(
         // All mutations apply, or none.
         let mut mutations = assignments(&value, set)?;
         for path in delete {
-            mutations.push((path_in(&value, path)?, None));
+            let dollar_key = value.get("$").is_some();
+            mutations.push((path_in(&value, path, PathUse::Edit { dollar_key })?, None));
         }
         let applied = apply(&mut document, &mut value, &mutations, format, &name);
         let (changes, write, lines) = applied.map_err(|mut error| {
@@ -1180,7 +1226,10 @@ pub fn run(
             None => format!("updated {name}: {changes}{lines}"),
         });
     }
-    let value = get(&value, &path_in(&value, query.unwrap_or(""))?)?;
+    let value = get(
+        &value,
+        &path_in(&value, query.unwrap_or(""), PathUse::Query)?,
+    )?;
     if list_keys {
         return match value {
             Value::Object(map) => Ok(map.keys().cloned().collect::<Vec<_>>().join("\n")),

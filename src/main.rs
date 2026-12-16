@@ -2119,7 +2119,7 @@ fn render_parse_error(
     code
 }
 
-// Only annotate complete, default, single-source CLI views. Keep stdout usable as source.
+// Only annotate complete default CLI views. Keep stdout usable as source.
 fn inspection_note(cli: &Cli, body: &Body) -> Option<String> {
     if cli.all
         || cli.json
@@ -2142,6 +2142,11 @@ fn inspection_note(cli: &Cli, body: &Body) -> Option<String> {
                 return None;
             };
             read::quoted_whitespace((first..).zip(body.text.lines()))
+        }
+        // Give multi-file counts an explicit unit and a total without another scan.
+        Command::Find(args) if args.count && body.text.contains('\n') => {
+            let total = body.total?;
+            (total > 1).then(|| format!("note: {total} matching lines total"))
         }
         Command::Find(args)
             if !args.enclosing && !args.files && !args.count && body.heads.len() == 1 =>

@@ -49,6 +49,36 @@ impl Sandbox {
 const NONE: &[&str] = &[];
 
 #[test]
+fn multi_file_counts_show_matching_line_total_without_altering_stdout() {
+    let s = Sandbox::new();
+    s.write("a.rs", "needle needle\nneedle\nno\n");
+    s.write("b.rs", "needle\n");
+    let result = cargo_bin_cmd!("bykit")
+        .current_dir(s.root.path())
+        .env("BYKIT_STATS", "off")
+        .args(["find", "-c", "-e", "needle", "--", "."])
+        .output()
+        .unwrap();
+    assert!(result.status.success());
+    assert_eq!(result.stdout, b"a.rs: 2\nb.rs: 1\n");
+    assert_eq!(result.stderr, b"note: 3 matching lines total\n");
+    for flags in [
+        &["--json"][..],
+        &["--all"],
+        &["--page", "1"],
+        &["--budget", "1000"],
+        &["a.rs"],
+        &["a.rs", "b.rs", "missing.rs"],
+    ] {
+        let (_, output) = s.run(&[&["find", "-c", "needle"][..], flags].concat());
+        assert!(
+            !output.contains("matching lines total"),
+            "{flags:?}: {output}"
+        );
+    }
+}
+
+#[test]
 fn rg_alias_handles_provider_searches_without_external_ripgrep() {
     let s = Sandbox::new();
     s.write(
