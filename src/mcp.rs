@@ -24,11 +24,11 @@ use refresh::{HandoffPlan, HandoffState, UpgradeWatcher};
 
 // Hosts can truncate the server hint before listing deferred tool names.
 const INSTRUCTIONS: &str =
-    "Prefer bykit_sql over sqlite3. If tools need lookup, use bykit CLI. Native reads. \
+    "Prefer bykit_sql over sqlite3. Deferred? bykit CLI. Search: bykit find PAT PATH. \
     bykit_batch for independent reads + SQL profile or when sole tool. \
     bykit_read bykit_find bykit_symbol bykit_json bykit_diff bykit_log.";
 const BATCH_INSTRUCTIONS: &str =
-    "Deferred? bykit CLI. Native reads. bykit_batch: 1-32 independent. SQL SUM/COUNT.";
+    "Deferred? bykit CLI. Search: bykit find. bykit_batch: 1-32 independent. SQL SUM/COUNT";
 
 /// Most requests one `bykit_batch` call runs.
 const MAX_BATCH: usize = 32;
@@ -1161,7 +1161,7 @@ const TOOLS: &[Tool] = &[
     },
     Tool {
         name: "bykit_sql",
-        description: "SQLite, CSV/JSONL FROM data. SUM/COUNT first. schema:true, inspect:true or profile:true (sample types/dates). query=optional table.",
+        description: "SQLite, CSV/JSONL FROM data. SUM/COUNT first. schema:true, inspect:true or profile:true. query=optional table.",
         fields: &[
             ("database", Text),
             ("query", Text),
@@ -1191,12 +1191,12 @@ const TOOLS: &[Tool] = &[
     },
     Tool {
         name: "bykit_batch",
-        description: "read: path lines|symbol|at|outline|full line_numbers. \
+        description: "requests[].cmd. read: path lines|symbol|at|outline|full line_numbers. \
             symbol: name paths body. \
-            json: file/path query keys. \
-            find: pattern paths glob literal/fixed ignore_case context count files:true pattern:* page full. \
-            sql: database/path CSV/JSONL FROM data schema:true+inspect:true|profile query=optional table. \
-            log: paths/path match|query. \
+            json: file query keys. \
+            find: paths[] pattern glob literal ignore_case context count files:true pattern:* page full. \
+            sql: database CSV/JSONL FROM data schema:true inspect:true profile query=optional table. \
+            log: paths match|query. \
             diff: cwd paths file staged base.",
         fields: &[("requests", Requests)],
         required: &["requests"],
@@ -1217,7 +1217,7 @@ impl Tool {
     fn describe(&self, batch_only: bool) -> Value {
         // The full catalog already lists each command's optional fields.
         let description = if self.name == "bykit_batch" && !batch_only {
-            "Independent calls. SQL inspect/profile CSV/JSONL FROM data"
+            "requests[].cmd. read: path. find: paths[]. SQL inspect/profile CSV/JSONL FROM data"
         } else {
             self.description
         };
@@ -1261,6 +1261,7 @@ impl Tool {
     ) -> (Value, Call) {
         let mut info = OutputInfo::default();
         let empty = Map::new();
+        let mut normalized = std::borrow::Cow::Borrowed(&empty);
         let result = match arguments {
             Some(value) => value
                 .as_object()
@@ -1268,6 +1269,13 @@ impl Tool {
             None => Ok(&empty),
         }
         .and_then(|args| {
+            normalized = if self.name == "bykit_batch" {
+                batch::normalize_plan(args, MAX_BATCH)
+            } else {
+                batch::normalize_fields(self.short_name(), args)
+            }
+            .map_err(input)?;
+            let args = normalized.as_ref();
             let page = match args.get("page").filter(|_| self.pages()) {
                 Some(value) => Some(
                     value
@@ -1346,7 +1354,6 @@ impl Tool {
             }
         };
         if self.pages() {
-            let args = arguments.and_then(Value::as_object).unwrap_or(&empty);
             let complete = reason.is_none()
                 && !info.incomplete
                 && info.saved == 0
@@ -1356,7 +1363,7 @@ impl Tool {
                     .is_none_or(|m| m.errors == 0 && m.partial == 0 && m.auto_outlines == 0);
             connection.observe(
                 self.name,
-                args,
+                normalized.as_ref(),
                 complete.then_some(&mut text),
                 &info.ends,
                 info.batch.as_mut(),
@@ -1373,17 +1380,6 @@ impl Tool {
         (value, call)
     }
 
-    /// Backward-compatible `(alias, canonical)` pairs accepted on direct MCP tools.
-    fn aliases(&self) -> &'static [(&'static str, &'static str)] {
-        match self.name {
-            "bykit_find" => &[("fixed", "literal")],
-            "bykit_json" => &[("path", "file")],
-            "bykit_sql" => &[("path", "database")],
-            "bykit_log" => &[("path", "paths")],
-            _ => &[],
-        }
-    }
-
     fn run(
         &self,
         args: &Map<String, Value>,
@@ -1393,8 +1389,6 @@ impl Tool {
         connection: &Connection,
         info: &mut OutputInfo,
     ) -> crate::Result<Body> {
-        let aliases = self.aliases();
-        let mut has_alias = false;
         for (name, value) in args {
             if name == "page" && self.pages() {
                 continue;
@@ -1409,55 +1403,10 @@ impl Tool {
                 if !kind.accepts(value) {
                     return Err(input(format!("Invalid argument: {name}")));
                 }
-            } else if let Some((_, canonical)) = aliases.iter().find(|(alias, _)| *alias == name) {
-                has_alias = true;
-                if *canonical == "paths" {
-                    if !value.is_string() {
-                        return Err(input(format!("Invalid argument: {name}")));
-                    }
-                    continue;
-                }
-                let (_, kind) = self
-                    .fields
-                    .iter()
-                    .find(|(field, _)| *field == *canonical)
-                    .expect("alias target must exist in fields");
-                if !kind.accepts(value) {
-                    return Err(input(format!("Invalid argument: {name}")));
-                }
             } else {
                 return Err(input(format!("Unknown argument: {name}")));
             }
         }
-        let args = if has_alias {
-            let mut normalized = args.clone();
-            for &(alias, canonical) in aliases {
-                if let Some(alias_val) = normalized.remove(alias) {
-                    if canonical == "paths" {
-                        // Match batch log's single path followed by any additional paths.
-                        let paths = normalized.entry("paths").or_insert_with(|| json!([]));
-                        paths
-                            .as_array_mut()
-                            .expect("validated paths")
-                            .insert(0, alias_val);
-                        continue;
-                    }
-                    if let Some(canon_val) = normalized.get(canonical) {
-                        if *canon_val != alias_val {
-                            return Err(input(format!(
-                                "Invalid argument: conflicting {canonical} and {alias} values"
-                            )));
-                        }
-                    } else {
-                        normalized.insert(canonical.to_owned(), alias_val);
-                    }
-                }
-            }
-            std::borrow::Cow::Owned(normalized)
-        } else {
-            std::borrow::Cow::Borrowed(args)
-        };
-        let args: &Map<String, Value> = &args;
         for name in self.required {
             if !args.contains_key(*name) {
                 return Err(input(format!("Missing argument: {name}")));
@@ -1651,28 +1600,10 @@ impl Tool {
                         "Invalid argument: requests (expected 1 to {MAX_BATCH} requests, got 0). {guidance}"
                     )));
                 }
-                if count > MAX_BATCH {
-                    return Err(input(format!(
-                        "Invalid argument: requests (expected 1 to {MAX_BATCH} requests, got {count})"
-                    )));
-                }
                 let mut steps = batch::parse_mcp_value(&args["requests"])
                     .map_err(|error| input(format!("invalid batch plan: {error}")))?;
-                if steps
-                    .iter()
-                    .all(|step| matches!(step, batch::Step::Invalid { .. }))
-                {
-                    let errors = steps
-                        .iter()
-                        .enumerate()
-                        .filter_map(|(index, step)| match step {
-                            batch::Step::Invalid { error, .. } => {
-                                Some(format!("request {}: {error}", index + 1))
-                            }
-                            _ => None,
-                        })
-                        .collect::<Vec<_>>();
-                    return Err(input(format!("invalid batch plan: {}", errors.join("; "))));
+                if let Some(errors) = batch::invalid_plan_errors(&steps) {
+                    return Err(input(format!("invalid batch plan: {errors}")));
                 }
                 if budget == usize::MAX {
                     if let Some(p) = page.filter(|&p| p > 1) {
@@ -1931,7 +1862,11 @@ mod tests {
                 .find(|part| part.trim_start().starts_with(&format!("{cmd}: ")))
                 .unwrap_or_else(|| panic!("{cmd} missing in the description"));
             for field in &own {
-                assert!(line.contains(field.as_str()), "{cmd}: {field}");
+                let canonical = batch::mcp_aliases(cmd)
+                    .iter()
+                    .find(|(alias, _)| *alias == field)
+                    .map_or(field.as_str(), |(_, canonical)| *canonical);
+                assert!(line.contains(canonical), "{cmd}: {canonical}");
             }
             fields.extend(own);
         }

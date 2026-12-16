@@ -38,7 +38,7 @@ fn batch_only_lists_and_accepts_only_batch() {
     let instructions = replies[0]["result"]["instructions"].as_str().unwrap();
     assert!(instructions.contains("bykit_batch") && !instructions.contains("bykit_read"));
     assert!(instructions.contains("1-32 independent"));
-    assert!(instructions.contains("Native reads"));
+    assert!(instructions.contains("Search: bykit find"));
     assert!(instructions.contains("SQL SUM/COUNT"));
     assert!(instructions.starts_with("Deferred? bykit CLI"));
     assert!(instructions.len() <= 85, "{instructions}");
@@ -48,6 +48,7 @@ fn batch_only_lists_and_accepts_only_batch() {
     assert_eq!(tools.len(), 1);
     assert_eq!(tools[0]["name"], "bykit_batch");
     let description = tools[0]["description"].as_str().unwrap();
+    assert_batch_shape(&tools[0]);
     for hint in [
         "files:true pattern:*",
         "glob",
@@ -212,7 +213,7 @@ fn serves_tools_over_stdio() {
         let repeat = &tool["inputSchema"]["properties"]["changes_only"];
         assert_eq!(repeat["type"], "boolean", "{name}");
         if *name == "bykit_batch" {
-            assert!(description.contains("Independent calls"));
+            assert_batch_shape(tool);
             assert!(
                 repeat["description"]
                     .as_str()
@@ -337,6 +338,21 @@ fn long_results_can_be_resumed_by_page() {
     assert!(text(2).contains("positive integer"));
     assert_eq!(results[3]["result"]["isError"], true);
     assert!(text(3).contains("out of range"));
+}
+
+fn assert_batch_shape(tool: &Value) {
+    let hint = tool["description"].as_str().unwrap();
+    for key in ["requests[].cmd", "read: path", "find: paths[]"] {
+        assert!(hint.contains(key), "{hint}");
+    }
+    assert!(!hint.contains("calls"));
+    let schema = &tool["inputSchema"];
+    assert_eq!(schema["required"], json!(["requests"]));
+    assert!(schema["properties"].get("calls").is_none());
+    let item = &schema["properties"]["requests"]["items"];
+    assert_eq!(item["required"], json!(["cmd"]));
+    assert_eq!(item["properties"]["path"]["type"], "string");
+    assert_eq!(item["properties"]["paths"]["items"]["type"], "string");
 }
 
 /// A running `bykit mcp` that answers one request at a time.
@@ -472,6 +488,15 @@ fn focused_tools_and_independent_batch_items_accept_the_same_arguments() {
         requests.push(args);
     }
     let combined = server.text("bykit_batch", json!({"requests":requests}));
+    let calls: Vec<_> = requests
+        .iter()
+        .cloned()
+        .map(|mut req| {
+            let cmd = req.as_object_mut().unwrap().remove("cmd").unwrap();
+            json!({"tool":format!("bykit_{}",cmd.as_str().unwrap()),"args":req})
+        })
+        .collect();
+    assert_eq!(server.text("bykit_batch", json!({"calls":calls})), combined);
     for result in results {
         assert!(
             combined.contains(result.trim()),
@@ -1069,8 +1094,8 @@ fn initialize_includes_short_instructions_highlighting_batch() {
         assert!(instructions.starts_with("Prefer bykit_sql over sqlite3."));
         assert!(!instructions.contains("Loaded:"));
         for hint in [
-            "If tools need lookup, use bykit CLI.",
-            "Native reads",
+            "Deferred? bykit CLI.",
+            "Search: bykit find PAT PATH",
             "bykit_batch for independent reads + SQL profile",
             "when sole tool",
             "bykit_symbol",
@@ -3950,8 +3975,136 @@ fn direct_backward_aliases_canonicalize_detect_conflicts_and_enforce_safe_cwd() 
         abs["result"]["content"][0]["text"].as_str().unwrap().trim(),
         "\"fixture\""
     );
+    for (name, arguments) in [
+        ("bykit_read", json!({"file":"meta.json"})),
+        (
+            "bykit_find",
+            json!({"path":"meta.json","pattern":"fixture"}),
+        ),
+        (
+            "bykit_batch",
+            json!({"calls":[
+                {"tool":"bykit_read","args":{"file":"meta.json"}},
+                {"tool":"bykit_find","args":{"path":"meta.json","pattern":"fixture"}}
+            ]}),
+        ),
+    ] {
+        writeln!(input, "{}", json!({"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":name,"arguments":arguments}})).unwrap();
+        let response = read_line(&mut output);
+        let text = response["result"]["content"][0]["text"].as_str().unwrap();
+        assert!(
+            text.contains("0 workspace roots") && !text.contains("name\":\"fixture"),
+            "{response}"
+        );
+    }
     drop(input);
     assert!(child.wait().unwrap().success());
+}
+
+#[test]
+fn provider_batch_and_path_variants_resolve_once_and_reject_unsafe_envelopes() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    fs::write(root.join("one.txt"), "alpha secretbody\nsecond line\n").unwrap();
+    fs::write(root.join("other.txt"), "alpha avoid this file\n").unwrap();
+    for mode in [&[][..], &["--batch-only"][..], &["--browser"][..]] {
+        let mut server = Server::start_with_args(root, &[], mode);
+        let calls = json!(vec![
+            json!({"tool":"bykit_find","args":{"pattern":"alpha","path":"one.txt"}});
+            4
+        ]);
+        let canonical = json!(vec![
+            json!({"cmd":"find","pattern":"alpha","paths":["one.txt"]});
+            4
+        ]);
+        let output = server.text("bykit_batch", json!({"calls":calls}));
+        assert_eq!(output.matches("secretbody").count(), 4, "{output}");
+        assert!(!output.contains("avoid"), "{output}");
+        assert_eq!(
+            server.text("bykit_batch", json!({"calls":calls,"requests":canonical})),
+            output
+        );
+        assert!(server
+            .text(
+                "bykit_batch",
+                json!({"requests":canonical,"changes_only":true})
+            )
+            .starts_with("Unchanged"));
+        let plan = json!([
+            {"cmd":"find","path":"one.txt","pattern":"alpha"},
+            {"cmd":"read","file":"one.txt","lines":"2:2"},
+            {"cmd":"find","path":"one.txt","paths":["one.txt"],"pattern":"alpha"}
+        ]);
+        let output = server.text("bykit_batch", json!({"requests":plan}));
+        assert!(
+            output.contains("second line") && !output.contains("avoid"),
+            "{output}"
+        );
+        assert_eq!(output, server.text("bykit_batch", json!({"calls":plan})));
+        for bad in [
+            json!({"calls":[{"tool":"bykit_page","args":{}}]}),
+            json!({"calls":[{"tool":"bykit_batch","args":{"requests":plan}}]}),
+            json!({"calls":[{"tool":"bykit_edit","args":{}}]}),
+            json!({"calls":[{"tool":"other_bykit_read","args":{}}]}),
+            json!({"calls":[{"tool":"bykit_read","args":{"path":"one.txt","cmd":"read"}}]}),
+            json!({"calls":[{"tool":"bykit_read","args":{"path":"one.txt"},"extra":true}]}),
+            json!({"calls":[{"tool":"bykit_read","args":false}]}),
+            json!({"calls":[{"tool":"bykit_read","args":{"path":"one.txt"}},{"cmd":"edit"}]}),
+            json!({"calls":[{"cmd":"read","path":"one.txt"}],"requests":canonical}),
+            json!({"calls":vec![json!({"tool":"bykit_read","args":{"path":"one.txt"}});33]}),
+            json!({"calls":[]}),
+            json!({"calls":"bad"}),
+        ] {
+            let result = server.call("bykit_batch", bad);
+            assert_eq!(result["isError"], true, "{result}");
+            assert!(!result.to_string().contains("secretbody"), "{result}");
+        }
+        server.stop();
+    }
+    let mut server = Server::start(root, &[]);
+    for (tool, valid, wrong) in [
+        (
+            "bykit_read",
+            json!({"file":"one.txt","path":"one.txt"}),
+            json!({"file":"one.txt","path":"other.txt"}),
+        ),
+        (
+            "bykit_find",
+            json!({"path":"one.txt","paths":["one.txt"],"pattern":"alpha"}),
+            json!({"path":"one.txt","paths":["other.txt"],"pattern":"alpha"}),
+        ),
+    ] {
+        let output = server.text(tool, valid);
+        assert!(
+            output.contains("secretbody") && !output.contains("avoid"),
+            "{output}"
+        );
+        assert!(server.call(tool, wrong).to_string().contains("conflicting"));
+    }
+    for (tool, args) in [
+        ("bykit_find", json!({"pattern":"alpha","path":["one.txt"]})),
+        ("bykit_read", json!({"file":false})),
+    ] {
+        assert_eq!(server.call(tool, args)["isError"], true);
+    }
+    let bad = json!({"cmd":"read","path":"one.txt","file":"other.txt"});
+    let all = server.call("bykit_batch", json!({"requests":[bad,bad,bad]}));
+    let message = all["content"][0]["text"].as_str().unwrap();
+    assert_eq!(all["isError"], true);
+    assert_eq!(message.matches("conflicting").count(), 1, "{message}");
+    assert!(message.contains("requests[1,2,3] read"), "{message}");
+    let mix = json!({"calls":[bad,bad,{"cmd":"read","file":"one.txt"},{"cmd":"find","pattern":"alpha","path":false}],"changes_only":true});
+    for _ in 0..2 {
+        let message = server.text("bykit_batch", mix.clone());
+        assert_eq!(message.matches("conflicting").count(), 1, "{message}");
+        assert!(
+            message.contains("same error as [1]")
+                && message.contains("secretbody")
+                && message.contains("Invalid argument: path"),
+            "{message}"
+        );
+    }
+    server.stop();
 }
 
 #[test]

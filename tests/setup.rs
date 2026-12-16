@@ -3,6 +3,39 @@ use serde_json::{json, Value};
 use std::{fs, path::Path};
 use tempfile::{tempdir, TempDir};
 
+#[test]
+fn setup_init_and_doctor_agree_on_one_managed_instruction_block() {
+    for init_first in [false, true] {
+        let project = Project::new();
+        project.write("AGENTS.md", "Owner rules\n");
+        project.write("CLAUDE.md", "@AGENTS.md\n");
+        if init_first {
+            project.bykit().arg("init").assert().success();
+        }
+        project
+            .bykit()
+            .args(["setup", "--agent", "codex", "--agent", "claude"])
+            .assert()
+            .success();
+        let text = project.read("AGENTS.md");
+        assert!(text.starts_with("Owner rules\n"));
+        assert_eq!(text.matches("bykit find -e PAT").count(), 1);
+        assert_eq!(text.matches("<!-- bykit:start -->").count(), 1);
+        project.bykit().arg("init").assert().success();
+        assert_eq!(project.read("AGENTS.md"), text);
+        assert_eq!(project.read("CLAUDE.md"), "@AGENTS.md\n");
+        let doctor = project.bykit().args(["doctor", "--json"]).output().unwrap();
+        assert!(doctor.status.success());
+        let report: Value = serde_json::from_slice(&doctor.stdout).unwrap();
+        for file in ["AGENTS.md", "CLAUDE.md"] {
+            assert_eq!(
+                report["instructions"][file],
+                json!({"present":true, "current":true})
+            );
+        }
+    }
+}
+
 struct Project {
     repo: TempDir,
     state: TempDir,
@@ -1334,7 +1367,7 @@ fn global_instructions_install_upgrade_preserve_foreign_and_uninstall() {
     assert!(claude_md.contains("`bykit find -e PAT -- PATH`"));
     assert!(claude_md.contains("One lookup, one command."));
     assert!(claude_md.contains("Extract and measure literals together."));
-    assert!(claude_md.contains("--count: matching lines/file"));
+    assert!(claude_md.contains("-c: matching lines/file"));
     assert!(claude_md.contains("bykit json FILE KEY.PATH"));
     assert!(claude_md.contains("bykit read FILE -s NAME"));
     assert!(claude_md.contains("Reuse results"));

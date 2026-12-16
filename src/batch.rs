@@ -4,7 +4,9 @@ use crate::{
     process, read, scan_deadline, search, sql, Result,
 };
 use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
 use std::{
+    borrow::Cow,
     io::{self, Read, Write},
     path::{Path, PathBuf},
 };
@@ -185,65 +187,132 @@ fn validate_item_envelope(item: &serde_json::Value) -> std::result::Result<&'sta
     Ok(canonical_cmd)
 }
 
-fn canonicalize_alias(
-    map: &mut serde_json::Map<String, serde_json::Value>,
-    canonical: &str,
-    alias: &str,
-    expected_type: &str,
-    valid_type: impl Fn(&serde_json::Value) -> bool,
-) -> std::result::Result<(), String> {
-    if !map.contains_key(canonical) || !map.contains_key(alias) {
-        return Ok(());
-    }
-    if !valid_type(&map[canonical]) {
-        return Err(format!(
-            "Invalid argument: {canonical} (expected {expected_type})"
-        ));
-    }
-    if !valid_type(&map[alias]) {
-        return Err(format!(
-            "Invalid argument: {alias} (expected {expected_type})"
-        ));
-    }
-    if map[canonical] != map[alias] {
-        return Err(format!(
-            "Invalid argument: conflicting {canonical} and {alias} values"
-        ));
-    }
-    map.remove(alias);
-    Ok(())
-}
-
-fn canonicalize_item_aliases(
-    cmd: &str,
-    map: &mut serde_json::Map<String, serde_json::Value>,
-) -> std::result::Result<(), String> {
+/// Only command-specific aliases. In particular diff.file and diff.paths have
+/// different meanings. The published schema always teaches the canonical form.
+pub(crate) fn mcp_aliases(cmd: &str) -> &'static [(&'static str, &'static str)] {
     match cmd {
-        "json" => canonicalize_alias(
-            map,
-            "file",
-            "path",
-            "a string",
-            serde_json::Value::is_string,
-        ),
-        "find" => canonicalize_alias(
-            map,
-            "literal",
-            "fixed",
-            "a boolean",
-            serde_json::Value::is_boolean,
-        ),
-        "sql" => canonicalize_alias(
-            map,
-            "database",
-            "path",
-            "a string",
-            serde_json::Value::is_string,
-        ),
-        _ => Ok(()),
+        "read" => &[("file", "path")],
+        "find" => &[("fixed", "literal"), ("path", "paths")],
+        "json" => &[("path", "file")],
+        "sql" => &[("path", "database")],
+        "log" => &[("path", "paths")],
+        _ => &[],
     }
 }
 
+/// Shared by direct and batched MCP calls, before any workspace checks.
+/// Keep the common case borrowed, including large plans with no aliases.
+pub(crate) fn normalize_fields<'a>(
+    cmd: &str,
+    fields: &'a Map<String, Value>,
+) -> std::result::Result<Cow<'a, Map<String, Value>>, String> {
+    let mut result = Cow::Borrowed(fields);
+    for &(alias, canonical) in mcp_aliases(cmd) {
+        if !fields.contains_key(alias) {
+            continue;
+        }
+        let map = result.to_mut();
+        let mut value = map.remove(alias).expect("alias present");
+        if canonical == "literal" {
+            if !value.is_boolean() {
+                return Err(format!("Invalid argument: {alias} (expected a boolean)"));
+            }
+        } else if !value.is_string() {
+            return Err(format!("Invalid argument: {alias} (expected a string)"));
+        }
+        if canonical == "paths" {
+            // Log has always supported a single file followed by additional files.
+            if cmd == "log" {
+                if let Some(paths) = map.get_mut("paths") {
+                    let paths = paths.as_array_mut().ok_or("Invalid argument: paths")?;
+                    if paths.as_slice() != std::slice::from_ref(&value) {
+                        paths.insert(0, value);
+                    }
+                    continue;
+                }
+            }
+            value = Value::Array(vec![value]);
+        }
+        if let Some(existing) = map.get(canonical) {
+            if *existing != value {
+                return Err(format!(
+                    "Invalid argument: conflicting {canonical} and {alias} values"
+                ));
+            }
+        } else {
+            map.insert(canonical.to_owned(), value);
+        }
+    }
+    Ok(result)
+}
+
+/// Accept the alternate calls envelope only for the seven batch commands.
+/// Do not dispatch arbitrary MCP tools or copy options from outside args.
+fn unwrap_call(item: &Value) -> std::result::Result<Value, String> {
+    let (cmd, _) = item["tool"]
+        .as_str()
+        .and_then(|name| name.strip_prefix("bykit_"))
+        .and_then(allowed_fields)
+        .ok_or("expected a read-only Bykit specialist")?;
+    let args = item
+        .get("args")
+        .and_then(Value::as_object)
+        .filter(|fields| {
+            !fields.contains_key("cmd") && item.as_object().is_some_and(|outer| outer.len() == 2)
+        })
+        .ok_or("expected only tool and args without cmd")?;
+    let mut request = args.clone();
+    request.insert("cmd".into(), Value::from(cmd));
+    Ok(Value::Object(request))
+}
+
+/// Normalize the envelope once so changes_only and equal pairs compare the same
+/// arguments. Invalid known arguments stay intact for per-item diagnostics.
+pub(crate) fn normalize_plan(
+    args: &Map<String, Value>,
+    max: usize,
+) -> std::result::Result<Cow<'_, Map<String, Value>>, String> {
+    let mut result = Cow::Borrowed(args);
+    for key in ["requests", "calls"] {
+        let Some(value) = args.get(key) else { continue };
+        let items = value
+            .as_array()
+            .ok_or_else(|| format!("Invalid argument: {key} (expected an array)"))?;
+        if items.len() > max {
+            return Err(format!(
+                "Invalid argument: {key} (expected 1 to {max} requests, got {})",
+                items.len()
+            ));
+        }
+        let mut plan = Cow::Borrowed(items);
+        for (index, raw) in items.iter().enumerate() {
+            if key == "calls" && raw.get("tool").is_some() {
+                plan.to_mut()[index] =
+                    unwrap_call(raw).map_err(|e| format!("calls[{}]: {e}", index + 1))?;
+            }
+            let item = &plan[index];
+            if let (Some(cmd), Some(fields)) = (item["cmd"].as_str(), item.as_object()) {
+                if let Ok(Cow::Owned(norm)) = normalize_fields(cmd, fields) {
+                    plan.to_mut()[index] = Value::Object(norm);
+                }
+            }
+        }
+        if key == "calls" {
+            if let Some(existing) = result.get("requests") {
+                if existing.as_array() != Some(plan.as_ref()) {
+                    return Err("Invalid argument: conflicting requests and calls values".into());
+                }
+            }
+            result.to_mut().remove("calls");
+        } else if matches!(plan, Cow::Borrowed(_)) {
+            continue;
+        }
+        result
+            .to_mut()
+            .insert("requests".into(), Value::Array(plan.into_owned()));
+    }
+    Ok(result)
+}
 fn best_effort_target(cmd: &str, obj: &serde_json::Map<String, serde_json::Value>) -> String {
     let str_field = |k: &str| obj.get(k).and_then(serde_json::Value::as_str);
     let str_list = |k: &str| {
@@ -297,20 +366,36 @@ fn parse_mcp_item(item: &serde_json::Value) -> std::result::Result<Step, String>
     }
     let cmd = validate_item_envelope(item)?;
     let obj = item.as_object().expect("validated object");
-    let mut map = obj.clone();
-    if let Err(error) = canonicalize_item_aliases(cmd, &mut map) {
-        return Ok(Step::Invalid {
-            cmd,
-            target: best_effort_target(cmd, obj),
-            error,
-        });
-    }
-    match Request::deserialize(serde_json::Value::Object(map)) {
+    let parsed = normalize_fields(cmd, obj).and_then(|map| {
+        Request::deserialize(Value::Object(map.into_owned())).map_err(|err| {
+            let message = err.to_string();
+            if message.starts_with("unknown field") {
+                let field = message.split(", expected").next().unwrap_or_default();
+                let hint = match cmd {
+                    "read" => "use path (string)",
+                    "find" | "symbol" | "log" => "use paths (array of strings)",
+                    "json" => "use file (string)",
+                    "sql" => "use database (string)",
+                    _ => "check command fields",
+                };
+                format!("{field}, {hint}")
+            } else if message.starts_with("invalid type") {
+                // Serde can quote the entire supplied string in a type error.
+                let expected = message
+                    .rsplit_once(", expected ")
+                    .map_or("valid argument", |(_, t)| t);
+                format!("invalid type, expected {expected}")
+            } else {
+                message
+            }
+        })
+    });
+    match parsed {
         Ok(request) => Ok(Step::Valid(request)),
         Err(error) => Ok(Step::Invalid {
             cmd,
             target: best_effort_target(cmd, obj),
-            error: error.to_string(),
+            error,
         }),
     }
 }
@@ -343,8 +428,21 @@ impl<'de> Deserialize<'de> for PlanItem {
                 }
                 let mut item = serde_json::Value::Object(map);
                 let cmd = validate_item_envelope(&item).map_err(A::Error::custom)?;
-                canonicalize_item_aliases(cmd, item.as_object_mut().unwrap())
-                    .map_err(A::Error::custom)?;
+                // CLI plans keep their strict schema. Only merge equivalent
+                // pairs already supported by the serde request variants.
+                let fields = item.as_object_mut().unwrap();
+                for &(alias, canonical) in mcp_aliases(cmd) {
+                    if canonical == "paths" || cmd == "read" || !fields.contains_key(canonical) {
+                        continue;
+                    }
+                    if let Some(value) = fields.remove(alias) {
+                        if value != fields[canonical] {
+                            return Err(A::Error::custom(format!(
+                                "Invalid argument: conflicting {canonical} and {alias} values"
+                            )));
+                        }
+                    }
+                }
                 Request::deserialize(item)
                     .map(PlanItem)
                     .map_err(A::Error::custom)
@@ -401,6 +499,29 @@ pub(crate) fn parse_mcp_value(value: &serde_json::Value) -> std::result::Result<
             parse_mcp_item(item).map_err(|error| format!("request {}: {error}", index + 1))
         })
         .collect()
+}
+
+/// A plan with no executable items is an MCP error. Show each distinct
+/// correction once with all its 1-based request numbers.
+pub(crate) fn invalid_plan_errors(steps: &[Step]) -> Option<String> {
+    let mut groups: Vec<(&str, &str, String)> = Vec::new();
+    for (i, step) in steps.iter().enumerate() {
+        let Step::Invalid { cmd, error, .. } = step else {
+            return None;
+        };
+        if let Some((_, _, indices)) = groups.iter_mut().find(|(c, e, _)| c == cmd && *e == error) {
+            indices.push_str(&format!(",{}", i + 1));
+        } else {
+            groups.push((cmd, error, (i + 1).to_string()));
+        }
+    }
+    Some(
+        groups
+            .into_iter()
+            .map(|(cmd, error, indices)| format!("requests[{indices}] {cmd}: {error}"))
+            .collect::<Vec<_>>()
+            .join("; "),
+    )
 }
 
 impl Request {
@@ -953,7 +1074,16 @@ pub(crate) fn execute_to_body(
         read::RANGE_BUDGET
     };
     let mut labels = Vec::new();
+    let mut schema_errors = std::collections::HashMap::new();
     for (item, step) in items.iter_mut().zip(steps) {
+        if compact {
+            if let Step::Invalid { cmd, error, .. } = step {
+                let first = *schema_errors.entry((cmd, error)).or_insert(item.index);
+                if first != item.index {
+                    item.error = Some(format!("same error as [{first}]"));
+                }
+            }
+        }
         *saved += item.saved;
         if let Some(hint) = diagnostic_hint {
             if let Some(err) = &mut item.error {

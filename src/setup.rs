@@ -119,18 +119,18 @@ struct GlobalHookTarget {
 }
 
 const OPENCODE_PLUGIN_MARKER: &str = "// bykit hook plugin";
-const INSTRUCTIONS_START: &str = "<!-- bykit:start -->";
+pub(crate) const INSTRUCTIONS_START: &str = "<!-- bykit:start -->";
 const INSTRUCTIONS_END: &str = "<!-- bykit:end -->";
-// Also used by Antigravity at session start. Keep examples and flag details in the skills.
+// Keep the same stable CLI spelling across managed versions and agent profiles.
 pub(crate) const INSTRUCTIONS_BODY: &str = "\
-One lookup, one command. Extract and measure literals together.
-`bykit find -e PAT -- PATH` (--count: matching lines/file)
+Bykit first. One lookup, one command. Extract and measure literals together.
+`bykit find -e PAT -- PATH` (-c: matching lines/file)
 bykit json FILE KEY.PATH
 bykit read FILE -s NAME
 Use loaded tools or CLI without discovery. Reuse results.
-Group via loaded bykit_batch, else parallel CLI.
+2+ independent: loaded bykit_batch, else parallel CLI.
 `bykit sql DB \"SELECT ...\"` over sqlite3. SUM/COUNT checks. Group `bykit sql DB --profile TABLE` and file reads in one call.
-Test/build bykit run -- CMD
+bykit run -- CMD
 Servers --detach --name NAME";
 
 impl Agent {
@@ -1003,7 +1003,7 @@ fn format_hook_command(binary: &str, agent: &str) -> String {
     }
 }
 
-fn rendered_instruction_block() -> String {
+pub(crate) fn rendered_instruction_block() -> String {
     format!("{INSTRUCTIONS_START}\n{INSTRUCTIONS_BODY}\n{INSTRUCTIONS_END}")
 }
 
@@ -1076,7 +1076,9 @@ fn plan_instructions(
                 Ok(())
             }
             (None, None) => {
-                if doc.text.trim().is_empty() {
+                if let Some(range) = (!global).then(|| crate::config::generated_guidance(&doc.text)).flatten() {
+                    doc.text.replace_range(range, &block);
+                } else if doc.text.trim().is_empty() {
                     doc.text = format!("{block}\n");
                 } else {
                     doc.text = format!("{}\n\n{block}\n", doc.text.trim_end());

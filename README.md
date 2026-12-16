@@ -20,6 +20,8 @@ npx -y bykit run -- npm test
 
 Replace `npm test` with your usual command. Need the lines before a failure? Search the printed `log:` path with `bykit find`.
 
+`bykit rg` is an alias for `bykit find`. Try `bykit rg -n 'parse|render' src` or `bykit rg -c TODO src` for matching lines per file. Both use Bykit's search flags, paging and output format. They work without installing ripgrep and leave the system `rg` command alone.
+
 | What you need | Command |
 | --- | --- |
 | Read one function in a large file | `bykit read src/routes.ts --symbol registerRoutes` |
@@ -40,6 +42,11 @@ bykit --version
 When npm permits install scripts, a direct global install configures detected agents. Start a new agent session to load the MCP tools, supported hooks and instructions. If scripts were blocked or you added an agent later, run `bykit setup --global`. Local dependencies and `npx` skip setup.
 
 For CLI only, set `BYKIT_NO_SETUP=1` before installation or use `npm install -g --ignore-scripts bykit`. To remove agent settings, run `bykit setup --global --uninstall` before removing Bykit.
+
+To try the latest preview, use `npm install -g bykit@preview --allow-scripts=bykit`.
+Run it again to update, or install `bykit@latest` to return to stable.
+Each push to the `preview` branch builds a GitHub prerelease and updates the npm
+preview tag after package checks. Published benchmarks cover stable builds.
 
 Global setup records the installed executable path. If changing Node versions moves
 your global packages, install Bykit under the new version, run `bykit setup --global`
@@ -276,6 +283,11 @@ batch item outcomes and repeats.
 Use `bykit stats --since 7d` or `bykit stats --ui` for hook outcomes and measured
 output savings by agent. A pass-through can be intentional. Set `BYKIT_STATS=off`
 to disable local recording.
+
+Set `BYKIT_STATS=routing` when viewing local stats for CLI, individual MCP
+and batch counts per agent. Hook events are separate so a rewrite and the
+resulting CLI invocation count once. See [offline provider checks](bench/provider-turns.md)
+for a reproducible test without model calls.
 
 Session auditing is off by default. On an opted-in test computer, choose
 **Check sessions** in the local dashboard to compare the current version’s

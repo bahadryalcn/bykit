@@ -396,6 +396,8 @@ pub(crate) fn known_agent(value: &str) -> Option<&'static str> {
         "hermes",
         "pi",
         "omp",
+        "fx",
+        "generic-acp",
     ]
     .into_iter()
     .find(|name| value.eq_ignore_ascii_case(name))
@@ -562,6 +564,8 @@ struct RunTotals {
 #[serde(rename_all = "camelCase")]
 struct AgentTotals {
     #[serde(skip_serializing_if = "Option::is_none")]
+    routing: Option<Routing>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     batch: Option<BatchMetrics>,
     mcp_calls: usize,
     calls: usize,
@@ -572,13 +576,57 @@ struct AgentTotals {
     outcomes: BTreeMap<String, usize>,
 }
 
-fn track_agent(agents: &mut BTreeMap<String, AgentTotals>, entry: &Entry) {
-    let name = entry
+/// Derived only at report time. A rewrite decision is not proof that a command
+/// ran. CLI records include both explicit and rewritten invocations; there is
+/// no pairing identifier, so never infer provenance from timestamps.
+#[derive(Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Routing {
+    invocations: usize,
+    cli: usize,
+    mcp_specialist: usize,
+    mcp_batch: usize,
+    mcp_other: usize,
+    hook_events: usize,
+    other_events: usize,
+}
+
+impl Routing {
+    fn enabled() -> bool {
+        std::env::var("BYKIT_STATS").is_ok_and(|v| v.trim().eq_ignore_ascii_case("routing"))
+    }
+
+    fn record(&mut self, entry: &Entry) {
+        match entry.cmd.as_str() {
+            "hook" if entry.hook_outcome.is_some() => self.hook_events += 1,
+            "hook" | "stats" | "mcp" | "mcp.refresh" => self.other_events += 1,
+            "mcp.batch" => self.mcp_batch += 1,
+            "mcp.diff" | "mcp.find" | "mcp.json" | "mcp.log" | "mcp.read" | "mcp.sql"
+            | "mcp.symbol" => self.mcp_specialist += 1,
+            "mcp.page" => self.mcp_other += 1,
+            cmd if cmd.starts_with("mcp.") => self.other_events += 1,
+            _ => self.cli += 1,
+        }
+        self.invocations = self.cli + self.mcp_specialist + self.mcp_batch + self.mcp_other;
+    }
+}
+
+fn agent_name(entry: &Entry) -> &'static str {
+    entry
         .agent
         .as_deref()
         .and_then(known_agent)
-        .unwrap_or("unknown");
-    let total = agents.entry(name.into()).or_default();
+        .unwrap_or("unknown")
+}
+
+fn track_agent(agents: &mut BTreeMap<String, AgentTotals>, entry: &Entry, routing: bool) {
+    let total = agents.entry(agent_name(entry).into()).or_default();
+    if routing {
+        total
+            .routing
+            .get_or_insert_with(Routing::default)
+            .record(entry);
+    }
     total.calls += 1;
     if entry.cmd.starts_with("mcp.") {
         total.mcp_calls += 1;
@@ -688,15 +736,21 @@ fn read_entries(since: Option<&str>, mut visit: impl FnMut(Entry)) -> Result<()>
 
 pub fn summary(since: Option<&str>, json: bool) -> Result<String> {
     let mut totals: BTreeMap<String, Totals> = BTreeMap::new();
+    let routing = Routing::enabled();
+    let mut routes = BTreeMap::<&str, Routing>::new();
     read_entries(since, |entry| {
         let is_run = matches!(entry.cmd.as_str(), "run" | "check");
         let total = totals.entry(entry.cmd.clone()).or_default();
-        if entry.agent.is_some()
+        if routing && !json {
+            routes.entry(agent_name(&entry)).or_default().record(&entry);
+        }
+        if (routing && json)
+            || entry.agent.is_some()
             || is_run
             || entry.hook_outcome.is_some()
             || entry.cmd.starts_with("mcp.")
         {
-            track_agent(&mut total.agents, &entry);
+            track_agent(&mut total.agents, &entry, routing && json);
         }
         total.count += 1;
         total.out_chars += entry.out_chars;
@@ -734,7 +788,25 @@ pub fn summary(since: Option<&str>, json: bool) -> Result<String> {
     window_versions.sort_unstable();
     window_versions.dedup();
     let mixed = window_versions.len() > 1;
-    Ok(totals
+    let mut output = String::new();
+    if !routes.is_empty() {
+        use std::fmt::Write;
+        output.push_str("Routing (CLI includes rewrites, hook events counted separately)\n");
+        for (agent, r) in routes {
+            let _ = writeln!(
+                output,
+                "  {agent}: {} ({} CLI, {} specialist MCP, {} batch MCP, {} other MCP), {}, {}",
+                plural(r.invocations, "invocation"),
+                r.cli,
+                r.mcp_specialist,
+                r.mcp_batch,
+                r.mcp_other,
+                plural(r.hook_events, "hook event"),
+                plural(r.other_events, "other event"),
+            );
+        }
+    }
+    output.push_str(&totals
         .into_iter()
         .map(|(cmd, t)| {
             let mut line = format!(
@@ -825,7 +897,8 @@ pub fn summary(since: Option<&str>, json: bool) -> Result<String> {
             line
         })
         .collect::<Vec<_>>()
-        .join("\n"))
+        .join("\n"));
+    Ok(output)
 }
 
 #[derive(Default)]
@@ -963,6 +1036,7 @@ fn format_utc_date(ts: u64) -> String {
 /// Honest, measured metrics for the local stats dashboard.
 pub fn report(since: Option<&str>) -> Result<serde_json::Value> {
     let mut agents = BTreeMap::new();
+    let routing = Routing::enabled();
     let mut total_calls = 0usize;
     let mut total_failures = 0usize;
     let mut total_ms = 0u128;
@@ -976,7 +1050,7 @@ pub fn report(since: Option<&str>) -> Result<serde_json::Value> {
     let mut recent_failures: Vec<RecentFailure> = Vec::new();
 
     read_entries(since, |entry| {
-        track_agent(&mut agents, &entry);
+        track_agent(&mut agents, &entry, routing);
         let failed = entry.exit != 0;
         let is_run = matches!(entry.cmd.as_str(), "run" | "check");
         let date = format_utc_date(entry.ts);

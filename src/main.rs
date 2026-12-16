@@ -456,6 +456,7 @@ Only http:// to 127.0.0.1, localhost or [::1] (any other host exits 2), so no se
     },
     /// Search regular expressions, respecting ignore files
     #[command(
+        visible_alias = "rg",
         after_help = "Examples:\n  bykit find 'parseCommand|noteCard' host/engine.ts\n  bykit find useMemo src --glob '*.tsx' --glob '!*.test.*'\n  bykit find TODO --files          # matching files only\n  bykit find useMemo src --page 2  # next page; --all for everything\n  bykit find useMemo src -C 3      # with 3 lines before and after each match (-B 3: before, -A 3: after)\n  bykit find -e '- item' docs      # a pattern that starts with -\n  bykit find TODO src --max 20     # only the first 20 matches, no | head\n\nResults are short and paged: use a path, --glob '!*.test.*' or --files instead of a pipe."
     )]
     Find(FindArgs),

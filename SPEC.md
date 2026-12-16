@@ -559,6 +559,9 @@ like an option (`-x`, `--name`, `--name=value`) exits 2 with `unexpected option`
 comes before the pattern.
 
 ### `bykit find <pattern> [paths…]`
+`bykit rg` is a CLI alias for `bykit find`. Both use the same parser, search engine,
+output format and exit codes. Neither requires an external `rg` executable.
+
 Ripgrep-style search (respect `.gitignore`, `--glob`, `--type`, `-i`, `--regex`
 default literal off/on as in rg: pattern is a regex). Output grouped by file:
 `path` then `line: text` (each text clipped to 200 chars), as `rg --heading` prints it. `--files` lists matching
@@ -1035,6 +1038,10 @@ MCP, hook, and marked instruction targets:
 `bykit setup --print --agent <A>` prints the ready-to-paste JSON/TOML MCP snippet without touching
 disk (unpaged and unwrapped).
 
+Project `setup` migrates an exact standalone `init` block in place. Modified text
+is preserved. A later `init` skips files with the setup marker. `doctor` recognizes
+both formats and follows the existing CLAUDE.md import of AGENTS.md.
+
 Unless `--no-instructions` is given, `setup` appends or updates a short marked block
 (`<!-- bykit:start --> ... <!-- bykit:end -->`) in each target agent's instruction file without
 modifying foreign content (skipping project `CLAUDE.md` when it starts with `@AGENTS.md` and
@@ -1120,6 +1127,14 @@ are reported as `unknown`. Missing or null kinds still count in the overall tota
 
 `BYKIT_STATS` set to `off`, `0`, `false` or `no` (any case) disables logging for that process;
 any other value leaves it on.
+
+With `BYKIT_STATS=routing`, the stats report adds a per-agent breakdown.
+JSON records under `--json --all` and the dashboard aggregate expose
+`agents.<name>.routing`. Its `invocations` sums `cli`, `mcpSpecialist`,
+`mcpBatch` and `mcpOther`. Each batch counts once. `hookEvents` and
+`otherEvents` are separate. CLI counts include rewritten commands. There
+is no correlation ID to prove which CLI invocation followed a given rewrite.
+The breakdown uses existing local events and logs no new arguments or results.
 
 With `--ui`, `bykit stats` starts a read-only local HTTP dashboard bound strictly to `127.0.0.1`
 (default ephemeral `--port 0`), generates a 128-bit session token from OS randomness, and prints
@@ -3381,7 +3396,7 @@ require `--session` and no URL; conflict with `--flow`). Check `bykit page --hel
 ```
 Never write files with Python, Node or shell scripts or heredocs: they change line endings.
 Edit with your own edit tool or `bykit edit`/`bykit replace`. See `bykit edit -h` for patch examples.
-Search with `find` (`--max N`, `--files`). Read with `read`, `--outline` or `read a.ts:40-90 b.ts:10-30`.
+Bykit first. Search with `bykit find -e PAT -- PATH` (-c counts matching lines). Read with `bykit read FILE`, `--outline` or `bykit read a.ts:40-90 b.ts:10-30`.
 Orient with `map`, `symbol NAME`, `refs NAME`, `deps FILE`, `history FILE` or `diff`.
 Start tests and builds with `bykit run -- CMD`. `bykit log` finds diagnostics in its saved `log:`.
 Use `json` (`--has` for locale keys), `sql`, `http :PORT/path`, `env`, `shot`, `mv` (`--refs`) or `wait`.

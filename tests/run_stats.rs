@@ -221,8 +221,134 @@ fn hook_outcomes_hide_commands_and_respect_opt_out() {
     let totals: Value = serde_json::from_str(envelope["output"].as_str().unwrap()).unwrap();
     assert_eq!(
         totals["hook"]["agents"]["claude"]["outcomes"],
-        json!({"rewrite":1,"pass_read":2,"redirect":1,"pass_search":1,"already_bykit":1})
+        json!({"rewrite":1,"pass_read":1,"pass_compound":1,"redirect":1,"pass_search":1,"already_bykit":1})
     );
+}
+
+#[test]
+fn routing_is_opt_in_and_never_counts_hook_events_as_invocations() {
+    let s = Sandbox::new();
+    fs::create_dir_all(s.log_path().parent().unwrap()).unwrap();
+    fs::write(
+        s.0.path().join("bykit.json"),
+        r#"{"stats":{"enabled":false}}"#,
+    )
+    .unwrap();
+    let mut rows = Vec::new();
+    let mut add = |agent: Option<&str>, cmd: &str, outcome: Option<&str>| {
+        rows.push(
+            json!({
+                "ts": 1, "cmd": cmd, "cwdHash": "abc", "exit": 0, "agent": agent,
+                "hookOutcome": outcome, "outChars": 1, "truncatedChars": 0, "ms": 1
+            })
+            .to_string(),
+        );
+    };
+    for outcome in [
+        "rewrite",
+        "already_bykit",
+        "pass_compound",
+        "pass_search",
+        "pass_other",
+        "redirect",
+    ] {
+        add(Some("codex"), "hook", Some(outcome));
+    }
+    // All calls share an agent, timestamp and cwd. No pairing is possible.
+    for cmd in [
+        "find",
+        "read",
+        "mcp.find",
+        "mcp.symbol",
+        "mcp.sql",
+        "mcp.read",
+        "mcp.diff",
+        "mcp.json",
+        "mcp.log",
+        "mcp.batch",
+        "mcp.page",
+        "mcp.refresh",
+    ] {
+        add(Some("codex"), cmd, None);
+    }
+    add(None, "read", None);
+    add(Some("private-agent-name"), "read", None);
+    let input = rows.join("\n") + "\n";
+    fs::write(s.log_path(), &input).unwrap();
+    let summary = |setting: &str| {
+        let result = s
+            .cmd()
+            .env("BYKIT_STATS", setting)
+            .args(["stats", "--json", "--all"])
+            .assert()
+            .success();
+        let envelope: Value = serde_json::from_slice(&result.get_output().stdout).unwrap();
+        let text = envelope["output"].as_str().unwrap();
+        assert!(!text.contains("private-agent-name"));
+        serde_json::from_str::<Value>(text).unwrap()
+    };
+    let legacy = summary("1");
+    assert!(legacy["read"]["agents"]["codex"].get("routing").is_none());
+    let routed = summary("routing");
+    assert_eq!(legacy["hook"], {
+        let mut hook = routed["hook"].clone();
+        hook["agents"]["codex"]
+            .as_object_mut()
+            .unwrap()
+            .remove("routing");
+        hook
+    });
+    let hooks = &routed["hook"]["agents"]["codex"];
+    assert_eq!(hooks["routing"]["invocations"], 0);
+    assert_eq!(hooks["routing"]["hookEvents"], 6);
+    assert_eq!(hooks["outcomes"]["pass_compound"], 1);
+    assert_eq!(routed["read"]["agents"]["unknown"]["routing"]["cli"], 2);
+    assert_eq!(
+        routed["mcp.batch"]["agents"]["codex"]["routing"]["mcpBatch"],
+        1
+    );
+    assert_eq!(
+        routed["mcp.find"]["agents"]["codex"]["routing"]["mcpSpecialist"],
+        1
+    );
+    assert_eq!(
+        routed["mcp.refresh"]["agents"]["codex"]["routing"]["otherEvents"],
+        1
+    );
+    let result = s
+        .cmd()
+        .env("BYKIT_STATS", "Routing")
+        .args(["stats", "--all"])
+        .assert()
+        .success();
+    let text = std::str::from_utf8(&result.get_output().stdout).unwrap();
+    assert!(text.contains("codex: 11 invocations (2 CLI, 7 specialist MCP, 1 batch MCP, 1 other MCP), 6 hook events, 1 other event"), "{text}");
+    assert!(text.contains("unknown: 2 invocations"));
+    assert_eq!(s.stats_log(), input);
+}
+
+#[test]
+fn host_provider_names_are_allowlisted_without_logging_unrecognized_values() {
+    let s = Sandbox::new();
+    fs::write(s.0.path().join("sample.txt"), "secret text").unwrap();
+    for agent in ["FX", "generic-acp", "private-agent-name"] {
+        s.cmd()
+            .env("BYKIT_AGENT", agent)
+            .args(["read", "sample.txt"])
+            .assert()
+            .success();
+    }
+    let log = s.stats_log();
+    for private in ["private-agent-name", "sample.txt", "secret text"] {
+        assert!(!log.contains(private));
+    }
+    let rows: Vec<Value> = log
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert_eq!(rows[0]["agent"], "fx");
+    assert_eq!(rows[1]["agent"], "generic-acp");
+    assert!(rows[2].get("agent").is_none());
 }
 
 #[test]

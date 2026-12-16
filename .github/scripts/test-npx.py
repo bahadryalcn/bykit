@@ -45,7 +45,7 @@ def check_setup(package, root, env):
     assert json.loads(settings.read_text()) == {"unrelated": True}
 
 
-def smoke(package, npm=False):
+def smoke(package, npm=False, expected_version=None):
     if not package.startswith("https://"):
         package = Path(package).resolve().as_uri()
     requests = [
@@ -95,6 +95,8 @@ def smoke(package, npm=False):
         )
         replies = [json.loads(line) for line in result.stdout.splitlines()]
         data = {reply["id"]: reply["result"] for reply in replies}
+        if expected_version:
+            assert data[0]["serverInfo"]["version"] == expected_version, data[0]["serverInfo"]
         expected = {"read", "find", "symbol", "diff", "sql", "json", "log", "batch"}
         assert {t["name"] for t in data[2]["tools"]} == {"bykit_" + n for n in expected}
         assert "workspace-marker" in json.dumps(data[3])
@@ -104,6 +106,7 @@ def smoke(package, npm=False):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("package")
+    parser.add_argument("--expect-version")
     parser.add_argument("--npm", action="store_true", help="Install and test the full CLI")
     args = parser.parse_args()
-    smoke(args.package, npm=args.npm)
+    smoke(args.package, npm=args.npm, expected_version=args.expect_version)

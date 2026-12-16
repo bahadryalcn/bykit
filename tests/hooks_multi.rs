@@ -577,13 +577,12 @@ fn antigravity_native_protocol_preserves_permissions_and_read_before_edit() {
     let hint = reply["injectSteps"][0]["systemMessage"]["systemMessage"]
         .as_str()
         .unwrap();
-    assert!(hint.len() <= 470, "{hint}");
-    assert!(!hint.contains("native"));
-    assert!(hint.contains("Use loaded tools or CLI without discovery"));
-    assert!(hint.contains("loaded bykit_batch, else parallel CLI"));
-    assert!(hint.contains("Group `bykit sql DB --profile TABLE` and file reads in one call"));
-    assert!(hint.contains("`bykit sql DB \"SELECT ...\"` over sqlite3"));
-    assert!(!hint.contains("ToolSearch") && !hint.contains("bykit_sql"));
+    assert!(hint.len() <= 230, "{hint}");
+    assert!(hint.contains("bykit CLI without discovery"));
+    assert!(hint.contains("bykit_batch"));
+    assert!(hint.contains(r#""paths":["src"]"#) && hint.contains(r#""path":"README.md""#));
+    assert!(hint.contains(r#"{"requests":["#));
+    assert!(!hint.contains("One lookup, one command"));
     let event = json!({"hookEventName":"PreToolUse","cwd":project.path(),
         "toolCall":{"name":"run_command","args":{"CommandLine":"cat sample.txt","WaitMsBeforeAsync":5000,"IsDaemon":false}}});
     let reply: Value =
@@ -2788,6 +2787,10 @@ fn claude_powershell_rewrites_only_supported_single_commands() {
     };
     for (command, expected) in [
         (
+            r#"rg -n "SPACES|write_branches" src/diff.rs"#,
+            r#"bykit find -n -e "SPACES|write_branches" -- src/diff.rs"#,
+        ),
+        (
             "cargo test -- --nocapture",
             "bykit run --timeout 420 -- cargo test -- --nocapture",
         ),
@@ -2804,6 +2807,12 @@ fn claude_powershell_rewrites_only_supported_single_commands() {
         );
     }
     for command in [
+        "rg 'a|b' src | Select-Object -First 2",
+        "rg 'a|b' src | head -n 2",
+        "rg a|b src",
+        "rg 'a|b' src; rg c",
+        "rg 'a|b' src && rg c && rg d",
+        "rg 'a|b' src > out",
         "cargo test; cargo test",
         "cargo test && cargo test",
         "cargo test | Select-Object -First 2",

@@ -104,6 +104,9 @@ fn invalid_plan_produces_no_item_results_or_mutations() {
         r#"{"cmd":"replace","apply":true}"#,
         r#"{"cmd":"port","kill":true}"#,
         r#"{"cmd":"json","path":"data.json","set":["name=changed"]}"#,
+        r#"{"calls":[{"tool":"bykit_read","args":{"file":"data.json"}}]}"#,
+        r#"{"cmd":"find","path":"data.json","pattern":"example"}"#,
+        r#"{"cmd":"read","file":"data.json"}"#,
         "{broken",
     ] {
         let plan = format!("{{\"cmd\":\"read\",\"path\":\"data.json\"}}\n{bad}");

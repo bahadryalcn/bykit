@@ -3,6 +3,7 @@ name: Release
 # Manual runs build only unless explicitly asked to sync npm from the latest release.
 on:
   push:
+    branches: [preview]
     tags: ['v*']
   workflow_dispatch:
     inputs:
@@ -38,19 +39,25 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
+      - name: Require current stable benchmark reports and matching site
+        if: runner.os == 'Linux'
+        run: python3 bench/release_data.py --check
+      - name: Stamp preview binaries
+        if: github.event_name == 'push' && github.ref == 'refs/heads/preview'
+        shell: bash
+        run: |
+          if [[ "$RUNNER_OS" == Windows ]]; then python=python; else python=python3; fi
+          "$python" .github/scripts/preview.py "$GITHUB_RUN_NUMBER"
       - name: Read the version
         shell: bash
         run: |
           version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)
           echo "VERSION=$version" >> "$GITHUB_ENV"
           # A tag on the wrong commit would publish one version under the name of another.
-          if [ "$GITHUB_REF_TYPE" = tag ] && [ "$GITHUB_REF_NAME" != "v$version" ]; then
+          if [[ "$GITHUB_REF_TYPE" == tag && ( "$GITHUB_REF_NAME" != "v$version" || ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ) ]]; then
             echo "::error::the tag is $GITHUB_REF_NAME and Cargo.toml says $version"
             exit 1
           fi
-      - name: Require current benchmark reports and matching site
-        if: runner.os == 'Linux'
-        run: python3 bench/release_data.py --check
       - run: rustup target add ${{ matrix.target }}
       - name: Build
         if: ${{ !matrix.glibc }}
@@ -94,6 +101,7 @@ jobs:
         env:
           TARGET: ${{ matrix.target }}
         run: |
+          if ((& "target/$env:TARGET/release/bykit.exe" --version) -ne "bykit $env:VERSION") { throw "Version mismatch" }
           New-Item -ItemType Directory -Path package | Out-Null
           Copy-Item "target/$env:TARGET/release/bykit.exe", LICENSE, README.md -Destination package
           New-Item -ItemType Directory -Path package/BykitDaemon | Out-Null
@@ -107,34 +115,52 @@ jobs:
 
   publish:
     needs: build
-    if: github.ref_type == 'tag'
+    if: github.ref_type == 'tag' || (github.event_name == 'push' && github.ref == 'refs/heads/preview')
+    outputs:
+      tag: ${{ steps.version.outputs.tag }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - name: Select the release tag
+        id: version
+        run: |
+          if [[ "$GITHUB_REF" == refs/heads/preview ]]; then
+            tag="v$(python3 .github/scripts/preview.py "$GITHUB_RUN_NUMBER")"
+          else
+            tag="$GITHUB_REF_NAME"
+          fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "TAG=$tag" >> "$GITHUB_ENV"
       - uses: actions/download-artifact@v4
         with:
           path: release-assets
           merge-multiple: true
       - name: Bundle the native MCP server for all platforms
-        run: python3 .github/scripts/build-mcpb.py release-assets "$GITHUB_REF_NAME"
+        run: python3 .github/scripts/build-mcpb.py release-assets "$TAG"
       - name: Build and check the portable npx launcher
         working-directory: release-assets
         run: |
-          sha256sum "bykit-$GITHUB_REF_NAME.mcpb" > SHA256SUMS
-          python3 ../.github/scripts/build-npx.py "bykit-$GITHUB_REF_NAME.mcpb"
-          python3 ../.github/scripts/test-npx.py "bykit-mcp-${GITHUB_REF_NAME#v}.tgz"
-          python3 ../.github/scripts/build-npx.py --npm "bykit-$GITHUB_REF_NAME.mcpb"
-          python3 ../.github/scripts/test-npx.py --npm "bykit-${GITHUB_REF_NAME#v}.tgz"
+          sha256sum "bykit-$TAG.mcpb" > SHA256SUMS
+          python3 ../.github/scripts/build-npx.py "bykit-$TAG.mcpb"
+          python3 ../.github/scripts/test-npx.py --expect-version "${TAG#v}" "bykit-mcp-${TAG#v}.tgz"
+          python3 ../.github/scripts/build-npx.py --npm "bykit-$TAG.mcpb"
+          python3 ../.github/scripts/test-npx.py --expect-version "${TAG#v}" --npm "bykit-${TAG#v}.tgz"
           python3 ../.github/scripts/build-openai.py .
       - name: Generate checksums and publish
         working-directory: release-assets
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-          TAG: ${{ github.ref_name }}
         run: |
           sha256sum bykit-* server.json > SHA256SUMS
-          gh release create "$TAG" --verify-tag --generate-notes bykit-* server.json SHA256SUMS
+          if [[ "$GITHUB_REF" == refs/heads/preview ]]; then
+            test "$(gh api "repos/$GH_REPO/git/ref/heads/preview" --jq .object.sha)" = "$GITHUB_SHA" || exit 1
+            gh release create "$TAG" --target "$GITHUB_SHA" --prerelease --latest=false --title "Bykit $TAG" \
+              --notes "Preview build from $GITHUB_SHA. Install with npm install -g bykit@preview. Benchmarks cover the last stable version." \
+              bykit-* server.json SHA256SUMS
+          else
+            gh release create "$TAG" --verify-tag --generate-notes bykit-* server.json SHA256SUMS
+          fi
 
   # npm trusts only bahadryalcn/bykit's release.yml. No long-lived token.
   npm:
@@ -144,7 +170,7 @@ jobs:
       ((github.event_name == 'push' && needs.publish.result == 'success') ||
        (github.event_name == 'workflow_dispatch' && inputs.sync_npm && github.ref == 'refs/heads/main'))
     runs-on: ubuntu-latest
-    concurrency: bykit-npm-latest
+    concurrency: bykit-npm-${{ github.ref == 'refs/heads/preview' && 'preview' || 'latest' }}
     permissions:
       contents: read
       id-token: write
@@ -153,19 +179,28 @@ jobs:
         with:
           node-version: 24
           package-manager-cache: false
-      - name: Verify and publish the stable CLI archive
+      - name: Verify and publish the CLI archive to its channel
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-          REQUESTED_TAG: ${{ github.event_name == 'push' && github.ref_name || '' }}
+          REQUESTED_TAG: ${{ github.event_name == 'push' && needs.publish.outputs.tag || '' }}
         run: |
           set -euo pipefail
-          TAG=$(gh api "repos/$GH_REPO/releases/latest" --jq .tag_name)
-          [[ -z "$REQUESTED_TAG" || "$REQUESTED_TAG" == "$TAG" ]] || exit 0
-          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || exit 0
+          if [[ "$GITHUB_REF" == refs/heads/preview ]]; then
+            channel=preview
+            TAG=$REQUESTED_TAG
+            [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+-preview\.[1-9][0-9]*$ ]]
+            [[ "$(gh release view "$TAG" --json isPrerelease --jq .isPrerelease)" == true ]]
+            [[ "$(gh api "repos/$GH_REPO/git/ref/heads/preview" --jq .object.sha)" == "$GITHUB_SHA" ]] || exit 0
+          else
+            channel=latest
+            TAG=$(gh api "repos/$GH_REPO/releases/latest" --jq .tag_name)
+            [[ -z "$REQUESTED_TAG" || "$REQUESTED_TAG" == "$TAG" ]] || exit 0
+            [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || exit 0
+          fi
           version="${TAG#v}"
-          current=$(npm view bykit version)
-          if [[ "$(printf '%s\n' "$current" "$version" | sort -V | tail -1)" == "$current" ]]; then
+          current=$(npm view bykit dist-tags --json | jq -r --arg channel "$channel" '.[$channel] // empty')
+          if [[ -n "$current" && "$(printf '%s\n' "$current" "$version" | sort -V | tail -1)" == "$current" ]]; then
             echo "npm already has $current, skipping $version"
             exit 0
           fi
@@ -175,7 +210,7 @@ jobs:
           tar -xOf "$archive" package/package.json |
             jq -e --arg v "$version" '.name == "bykit" and .version == $v and .bin.bykit == "start.cjs"'
           npm install --global npm@11.19.1 --ignore-scripts
-          npm publish "./$archive" --access public --tag latest --ignore-scripts
+          npm publish "./$archive" --access public --tag "$channel" --ignore-scripts
 
   registry:
     needs: publish

@@ -915,6 +915,11 @@ fn passthrough(agent: Agent, event: &Value) -> Option<&'static str> {
 
 fn classify_command(command: &str, powershell: bool) -> &'static str {
     let command = parse_cd_prefix(command, powershell).map_or(command, |(_, _, rest)| rest);
+    if matches!(head_word(command), "for" | "while" | "until" | "foreach")
+        || unquoted_operator(command, &[';', '|', '&', '<', '>', '\r', '\n'])
+    {
+        return "pass_compound";
+    }
     match head_word(command) {
         "cat" | "head" | "tail" | "sed" | "Get-Content" => "pass_read",
         "grep" | "rg" => "pass_search",
@@ -935,7 +940,9 @@ fn classify_command(command: &str, powershell: bool) -> &'static str {
 fn antigravity_reply(event: &Value, self_exe: bool, started: std::time::Instant) -> Option<Value> {
     let cwd = checked_cwd(event)?;
     if event["hookEventName"] == "SessionStart" {
-        let hint = crate::setup::INSTRUCTIONS_BODY;
+        // The shared CLI card already lives in GEMINI.md. Only add the
+        // Antigravity-specific field reminder that avoids schema file lookups.
+        let hint = r#"Use loaded Bykit tools or bykit CLI without discovery. bykit_batch for independent work: {"requests":[{"cmd":"find","pattern":"X","paths":["src"]},{"cmd":"read","path":"README.md","lines":"1:8"}]}. Reuse results."#;
         return Some(json!({"injectSteps":[{"systemMessage":{"systemMessage":hint}}]}));
     }
     if event["hookEventName"] != "PreToolUse" || event["toolCall"]["name"] != "run_command" {
@@ -1279,6 +1286,11 @@ fn has_write_signal(command: &str) -> bool {
 
 /// A `>` outside quotes, or an unclosed quote.
 fn unquoted_redirect(text: &str) -> bool {
+    unquoted_operator(text, &['>'])
+}
+
+// Unknown quoting is treated conservatively. The telemetry caller never grants a rewrite.
+fn unquoted_operator(text: &str, operators: &[char]) -> bool {
     let mut quote = None;
     let mut chars = text.chars();
     while let Some(c) = chars.next() {
@@ -1295,7 +1307,7 @@ fn unquoted_redirect(text: &str) -> bool {
                     chars.next();
                 }
                 '\'' | '"' => quote = Some(c),
-                '>' => return true,
+                op if operators.contains(&op) => return true,
                 _ => {}
             },
         }
@@ -2621,7 +2633,15 @@ fn rewrite_claude_powershell(
     self_exe: bool,
 ) -> Option<String> {
     let command = command.trim_matches([' ', '\t']);
-    if command.contains(['\r', '\n', ';', '|', '&', '>', '<', '`']) {
+    if command.contains(['\r', '\n', ';', '&', '>', '<', '`']) {
+        return None;
+    }
+    // Allow regex alternation in quoted rg arguments only. Actual pipelines
+    // must never reach the generic piped-read rewrite from this handler.
+    if command.contains('|')
+        && (command.split_ascii_whitespace().next() != Some("rg")
+            || split_pipes(command)?.len() != 1)
+    {
         return None;
     }
     let rewritten = if command.starts_with('(') {

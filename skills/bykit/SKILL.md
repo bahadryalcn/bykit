@@ -8,9 +8,10 @@ description: Compact CLI for code search, symbol/range reads, exact patches, tes
 Compact, paged CLI for coding agents. Quick card: `bykit CMD -h`. Full flags: `bykit CMD --help`.
 
 ## Start here
-Read known paths directly. Reuse results.
-Use loaded tools or the CLI. Skip tool discovery. Batching one lookup is optional.
-Group independent work in one turn. Wait only for results a later query depends on.
+Use Bykit first for supported lookups. Use a loaded specialist for one lookup.
+For 2+ independent queries use loaded `bykit_batch` with `requests`. If only batch is loaded, a single item works.
+If MCP needs discovery, use `bykit find -n PAT PATH` (`-c` counts matching lines per file) or `bykit read FILE --lines 1:20`.
+Keep required native reads before editing. Wait for prerequisites. Reuse results.
 
 Prefer loaded `bykit_sql` or `bykit sql` over sqlite3 for read-only SQLite queries.
 When you need a table profile, group it with independent file reads in one `bykit_batch` call.
@@ -59,7 +60,7 @@ On an identical MCP request within 60s on the same connection, optional top-leve
 - `bykit mcp` stays read-only by default (opt in with `bykit mcp --browser` for `bykit_page`). Shell-first harnesses can use CLI commands directly.
 
 ## Commands
-- **Map & search:** `bykit map [--depth 2]` · `bykit find PAT [PATH] [-F] [-C 3] [-g '*.ts'] [--files|--count|--max N]`
+- **Map & search:** `bykit map [--depth 2]` · `bykit find PAT [PATH] [-F] [-C 3] [-g '*.ts'] [--files|--count|--max N]`. Alias `bykit rg -c PAT PATH` counts matching lines per file without external ripgrep.
 - **Symbols & deps:** `bykit symbol NAME [PATH] [--body]` · `bykit refs NAME [PATH] [-g '!*.test.*']` · `bykit deps FILE [ROOT]`
 - **Read:** `bykit read FILE --outline` · `--symbol NAME` (prefers type over `impl`; use `NAME#2` for `impl`) · `--at LINE` · `--lines A:B` · multi-range `bykit read a.ts:40-90 b.ts:10-30`
 - **Edit & move:** `bykit edit <<'EOF'` (patch below) · `bykit replace OLD NEW PATH [--regex] [--apply]` (use `--` before `-flags`) · `bykit mv OLD NEW --refs`

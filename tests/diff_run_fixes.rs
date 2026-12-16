@@ -738,7 +738,7 @@ Output is paged: narrow by path first, then `--page N`; `--all` only when needed
     // The block that the current version writes.
     let refreshed = r#"Never write files with Python, Node or shell scripts or heredocs: they change line endings.
 Edit with your own edit tool or `bykit edit`/`bykit replace`. See `bykit edit -h` for patch examples.
-Search with `find` (`--max N`, `--files`). Read with `read`, `--outline` or `read a.ts:40-90 b.ts:10-30`.
+Bykit first. Search with `bykit find -e PAT -- PATH` (-c counts matching lines). Read with `bykit read FILE`, `--outline` or `bykit read a.ts:40-90 b.ts:10-30`.
 Orient with `map`, `symbol NAME`, `refs NAME`, `deps FILE`, `history FILE` or `diff`.
 Start tests and builds with `bykit run -- CMD`. `bykit log` finds diagnostics in its saved `log:`.
 Use `json` (`--has` for locale keys), `sql`, `http :PORT/path`, `env`, `shot`, `mv` (`--refs`) or `wait`.

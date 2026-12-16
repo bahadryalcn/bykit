@@ -49,6 +49,48 @@ impl Sandbox {
 const NONE: &[&str] = &[];
 
 #[test]
+fn rg_alias_handles_provider_searches_without_external_ripgrep() {
+    let s = Sandbox::new();
+    s.write(
+        "src/diff.rs",
+        "fn write_branches() {}\nconst SPACES: usize = 16;\n",
+    );
+    s.write("src/sql.rs", "rows_label rows_label\nrows_label\n");
+    s.write(
+        "lock.json",
+        "\"node_modules/astro\": {\n  \"version\": \"7.5.1\"\n}\n",
+    );
+    for (args, evidence) in [
+        (
+            &["-n", "SPACES|write_branches", "src/diff.rs"][..],
+            "SPACES",
+        ),
+        (&["-c", "rows_label", "src"][..], "sql.rs: 2"),
+        (
+            &["-n", "-A", "5", "\"node_modules/astro\"", "lock.json"][..],
+            "7.5.1",
+        ),
+        (&["-e", "-missing", "--", "src"][..], "no matches"),
+    ] {
+        let expected = s.run(&[&["find"][..], args].concat());
+        let output = cargo_bin_cmd!("bykit")
+            .current_dir(s.root.path())
+            .env("PATH", "")
+            .env("BYKIT_STATS", "off")
+            .arg("rg")
+            .args(args)
+            .output()
+            .unwrap();
+        let text = String::from_utf8([output.stdout, output.stderr].concat()).unwrap();
+        assert_eq!(
+            (output.status.code().unwrap(), text.as_str()),
+            (expected.0, expected.1.as_str())
+        );
+        assert!(text.contains(evidence), "{text}");
+    }
+}
+
+#[test]
 fn max_keeps_exact_totals_path_order_and_clipping_after_cutoff() {
     let s = Sandbox::new();
     s.write("first.txt", "hit first\r\n");

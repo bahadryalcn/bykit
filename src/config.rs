@@ -328,6 +328,14 @@ fn load_from(user: Option<PathBuf>, project: Option<PathBuf>) -> Result<Config> 
 const BLOCK_START: &str =
     "Never write files with Python, Node or shell scripts or heredocs: they change line endings.";
 const BLOCK: &str = "Edit with your own edit tool or `bykit edit`/`bykit replace`. See `bykit edit -h` for patch examples.
+Bykit first. Search with `bykit find -e PAT -- PATH` (-c counts matching lines). Read with `bykit read FILE`, `--outline` or `bykit read a.ts:40-90 b.ts:10-30`.
+Orient with `map`, `symbol NAME`, `refs NAME`, `deps FILE`, `history FILE` or `diff`.
+Start tests and builds with `bykit run -- CMD`. `bykit log` finds diagnostics in its saved `log:`.
+Use `json` (`--has` for locale keys), `sql`, `http :PORT/path`, `env`, `shot`, `mv` (`--refs`) or `wait`.
+Use `ask` only when the user says it is set up. See `bykit --help` for `batch`, `mcp` and other commands.
+Narrow output or use `--page N`; pipes into `tail`, `head` or `grep` can hide the exit code. Use `--all` for complete output.
+Read-only scripts only when no bykit command fits; name the gap.";
+const NINTH_BLOCK: &str = "Edit with your own edit tool or `bykit edit`/`bykit replace`. See `bykit edit -h` for patch examples.
 Search with `find` (`--max N`, `--files`). Read with `read`, `--outline` or `read a.ts:40-90 b.ts:10-30`.
 Orient with `map`, `symbol NAME`, `refs NAME`, `deps FILE`, `history FILE` or `diff`.
 Start tests and builds with `bykit run -- CMD`. `bykit log` finds diagnostics in its saved `log:`.
@@ -433,6 +441,13 @@ fn imports_agents(text: &str) -> bool {
 
 pub fn bykit_block_status(path: &Path) -> (bool, bool) {
     Document::load(path).map_or((false, false), |doc| {
+        if doc.text.contains(crate::setup::INSTRUCTIONS_START) {
+            return (
+                true,
+                doc.text
+                    .contains(&crate::setup::rendered_instruction_block()),
+            );
+        }
         let has_block = BLOCK_STARTS.iter().any(|start| doc.text.contains(start));
         if !has_block && path.ends_with("CLAUDE.md") && imports_agents(&doc.text) {
             return bykit_block_status(&path.with_file_name("AGENTS.md"));
@@ -442,6 +457,42 @@ pub fn bykit_block_status(path: &Path) -> (bool, bool) {
             doc.text.contains(&format!("{BLOCK_START}\n{BLOCK}")),
         )
     })
+}
+
+fn previous_guidance() -> [String; 9] {
+    // Generated blocks of earlier versions; `init` refreshes them once.
+    [
+        format!("{BLOCK_START}\n{NINTH_BLOCK}"),
+        format!("{BLOCK_START}\n{EIGHTH_BLOCK}"),
+        format!("{BLOCK_START}\n{SEVENTH_BLOCK}"),
+        format!("{BLOCK_START}\n{SIXTH_BLOCK}"),
+        format!("{BLOCK_START}\n{FIFTH_BLOCK}"),
+        format!("{BLOCK_START}\n{FOURTH_BLOCK}"),
+        format!("{BLOCK_START}\n{THIRD_BLOCK}"),
+        format!(
+            "{SECOND_BLOCK_START}\nOtherwise use a suitable tool, including read-only Python, Node or shell commands.\n\
+             For authorized edits, patches and scoped scripts (including heredocs) are fine.\n\
+             Preserve encoding, line endings and unrelated edits, and review the diff after writing.\n\
+             {BLOCK_TOOLS}\n{BLOCK_PAGING}"
+        ),
+        format!(
+            "{PREVIOUS_BLOCK_START}\nUse bykit where output is large or edits are bulk: {BLOCK_TOOLS}\n\
+             For a single definition or a one-place edit,\nyour own tools are enough. {BLOCK_PAGING}"
+        ),
+    ]
+}
+
+/// Only migrate a complete, unchanged init block on line boundaries.
+pub(crate) fn generated_guidance(text: &str) -> Option<std::ops::Range<usize>> {
+    std::iter::once(format!("{BLOCK_START}\n{BLOCK}"))
+        .chain(previous_guidance())
+        .find_map(|block| {
+            let start = text.find(&block)?;
+            let end = start + block.len();
+            ((start == 0 || text[..start].ends_with('\n'))
+                && (end == text.len() || text[end..].starts_with('\n')))
+            .then_some(start..end)
+        })
 }
 
 pub(crate) fn plan_init_into(
@@ -491,25 +542,6 @@ pub(crate) fn plan_init_into(
         );
     }
     let block = format!("{BLOCK_START}\n{BLOCK}");
-    // Generated blocks of earlier versions; `init` refreshes them once.
-    let previous_blocks = [
-        format!("{BLOCK_START}\n{EIGHTH_BLOCK}"),
-        format!("{BLOCK_START}\n{SEVENTH_BLOCK}"),
-        format!("{BLOCK_START}\n{SIXTH_BLOCK}"),
-        format!("{BLOCK_START}\n{FIFTH_BLOCK}"),
-        format!("{BLOCK_START}\n{FOURTH_BLOCK}"),
-        format!("{BLOCK_START}\n{THIRD_BLOCK}"),
-        format!(
-            "{SECOND_BLOCK_START}\nOtherwise use a suitable tool, including read-only Python, Node or shell commands.\n\
-             For authorized edits, patches and scoped scripts (including heredocs) are fine.\n\
-             Preserve encoding, line endings and unrelated edits, and review the diff after writing.\n\
-             {BLOCK_TOOLS}\n{BLOCK_PAGING}"
-        ),
-        format!(
-            "{PREVIOUS_BLOCK_START}\nUse bykit where output is large or edits are bulk: {BLOCK_TOOLS}\n\
-             For a single definition or a one-place edit,\nyour own tools are enough. {BLOCK_PAGING}"
-        ),
-    ];
     if write_guidance {
         for name in ["AGENTS.md", "CLAUDE.md"] {
             let path = root.join(name);
@@ -517,24 +549,25 @@ pub(crate) fn plan_init_into(
                 // One of them can be a link to the other, and it stays one.
                 let path = fs::canonicalize(&path).unwrap_or(path);
                 let mut doc = Document::load(&path)?;
+                if doc.text.contains(crate::setup::INSTRUCTIONS_START) {
+                    // The project already opted into setup's shorter managed guidance.
+                    continue;
+                }
                 if name == "CLAUDE.md"
                     && imports_agents(&doc.text)
                     && fs::canonicalize(root.join("AGENTS.md")).is_ok_and(|agents| agents != path)
                 {
-                    if let Some(duplicate) = std::iter::once(&block)
-                        .chain(&previous_blocks)
-                        .find(|candidate| doc.text.contains(candidate.as_str()))
-                    {
-                        doc.text = doc.text.replacen(duplicate.as_str(), "", 1);
+                    if let Some(duplicate) = generated_guidance(&doc.text) {
+                        doc.text.replace_range(duplicate, "");
                         docs.insert(path, doc);
                     }
                     continue;
                 }
-                if let Some(previous) = previous_blocks
-                    .iter()
-                    .find(|b| doc.text.contains(b.as_str()))
-                {
-                    doc.text = doc.text.replace(previous.as_str(), &block);
+                if let Some(range) = generated_guidance(&doc.text) {
+                    if doc.text[range.clone()] == block {
+                        continue;
+                    }
+                    doc.text.replace_range(range, &block);
                 } else {
                     // Customized older guidance belongs to the repository owner.
                     if BLOCK_STARTS.iter().any(|line| doc.text.contains(line)) {
