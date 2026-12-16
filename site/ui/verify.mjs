@@ -142,21 +142,32 @@ assert.equal(read('overview.md'), read('llms.txt'));
 assert.equal(read('commands.md').match(/commands\.html#/g)?.length, read('llms.txt').match(/^- `bykit \w+/gm)?.length);
 assert.ok(read('benchmarks.md').includes('benchmark-data.json'));
 
-// Review the editorial conclusions when updated fixtures change the winner.
-const outcomes = {
-  'local-paths': [7, -1], small: [-1, 1], search: [-1, -1],
-  'local-counts': [-1, 1], 'local-patch': [1, 1],
-};
-for (const { sections } of guides) {
+// Check each public claim against this release's raw rows, including when
+// optional variants have fewer tokens or finish sooner than the baseline.
+const guideRivals = new Map([
+  ['local-paths', 'rtk'], ['small', 'rg'], ['search', 'rg'],
+  ['local-counts', 'git'], ['local-patch', 'git'],
+]);
+for (const { sections, lead, slug } of guides) {
   for (const { id, metrics } of sections.filter(section => section.metrics)) {
-    const [a, b] = metrics.map(row => row.slice(1).map(value => Number(value.replaceAll(',', ''))));
-    const tokens = a[0] - b[0];
-    if (id === 'small') assert.equal((a[1] - b[1]).toFixed(1), '1.5', 'Review small search timing');
-    if (id === 'search') assert.deepEqual([Math.round(a[1]), Math.round(b[1])], [59, 163], 'Review ripgrep timing comparison');
-    assert.deepEqual([id === 'local-paths' ? tokens : Math.sign(tokens), Math.sign(a[1] - b[1])],
-      outcomes[id], 'Review comparison copy for ' + id);
+    assert.ok(guideRivals.has(id), 'Unexpected comparison ' + id);
+    const rows = exampleRows(data, examples.find(e => e.id === id && e.platform === 'windows'));
+    const base = rows.find(row => row.baseline && row.tool === 'bykit');
+    const other = rows.find(row => row.tool === guideRivals.get(id) && row.eligible);
+    assert.ok(base.eligible && base.outputScope === other.outputScope, id);
+    const expected = [base, other].map(row => {
+      assert.equal(row.status, 'complete', id);
+      return [row.variant, row.tokens.toLocaleString('en-US'), row.medianMs.toFixed(2)];
+    });
+    assert.deepEqual(metrics, expected, id + ' must use the default comparison');
+    for (const [, tokens, time] of expected) {
+      if (id !== 'small') assert.ok(lead.includes(tokens), slug + ' token summary');
+      if (id === 'local-paths' || id === 'search') assert.ok(lead.includes(time + ' ms'), slug + ' time summary');
+    }
+    guideRivals.delete(id);
   }
 }
+assert.equal(guideRivals.size, 0, 'Missing comparison guide measurements');
 const rtkSearch = exampleRows(data, examples.find(e => e.id === 'rtk')).filter(row => row.tool === 'rtk');
 assert.deepEqual(rtkSearch.map(row => row.status), ['failed', 'failed', 'failed']);
 
