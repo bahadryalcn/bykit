@@ -10,8 +10,8 @@ Compact, paged CLI for coding agents. Quick card: `bykit CMD -h`. Full flags: `b
 ## Start here
 Use Bykit directly. Skip tool discovery. Stop when the result answers the question.
 - JSON value: `bykit json FILE KEY.PATH`. For a key containing a slash, quote the entire path once, as in `bykit json FILE 'a.b/c.d'`.
-- Matching lines per file: `bykit find -c -e PAT -- PATH`. Omit `-c` for the lines themselves.
-- Named symbol: `bykit read FILE -s NAME`.
+- For a value on one line, use `bykit find NAME FILE`. Count matching lines per file with `bykit find -c -e PAT -- PATH`.
+- For the full definition or ambiguous scope, use `bykit read FILE -s NAME`. Reuse a complete result.
 
 Use a loaded specialist for one lookup. For 2+ independent queries use loaded `bykit_batch` with `requests`. If only batch is loaded, a single item works.
 Keep required native reads before editing. Wait for prerequisites. Reuse results.

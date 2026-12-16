@@ -10,6 +10,12 @@ use std::{
     path::{Path, PathBuf},
 };
 
+/// A host already supplied the CLI card for this provider process. This only
+/// affects startup text, never tool availability, permission checks or hooks.
+pub(crate) fn host_guided() -> bool {
+    std::env::var_os("BYKIT_HOST_GUIDED").is_some_and(|v| v == "1")
+}
+
 #[derive(Default)]
 pub struct Config {
     pub budget: usize,

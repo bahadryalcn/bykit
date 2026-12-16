@@ -25,13 +25,14 @@ fn host_guidance_is_a_read_only_subset_of_installed_instructions() {
         assert!(hint.len() <= limit);
         assert!(hint.contains("bykit find -c -e PAT -- PATH"));
         assert!(hint.contains("bykit json FILE 'KEY.PATH'"));
+        assert!(hint.contains("Line: bykit find NAME FILE"));
         assert!(hint.contains("bykit run -- CMD"));
         assert!(hint.lines().all(|line| installed.contains(line)));
     }
     assert!(guidance["owner"]
         .as_str()
         .unwrap()
-        .contains("bykit read FILE -s NAME"));
+        .contains("Body: bykit read FILE -s NAME"));
     p.bykit()
         .args(["setup", "--print-instructions", "--uninstall"])
         .assert()
@@ -1401,14 +1402,16 @@ fn global_instructions_install_upgrade_preserve_foreign_and_uninstall() {
     assert!(claude_md.ends_with("<!-- bykit:end -->\n"));
     assert!(!claude_md.contains("native"));
     let json = claude_md
-        .find("JSON: bykit json FILE 'KEY.PATH' (keep / literal)")
+        .find("bykit json FILE 'KEY.PATH' (/ literal)")
         .unwrap();
     let count = claude_md.find("bykit find -c -e PAT -- PATH").unwrap();
     assert!(json < count);
     assert!(claude_md.contains("Count: bykit find -c -e PAT -- PATH"));
     assert!(claude_md.contains("Skip discovery. Stop once answered."));
     assert!(claude_md.len() <= 360);
-    assert!(claude_md.contains("bykit read FILE -s NAME"));
+    let line = claude_md.find("Line: bykit find NAME FILE").unwrap();
+    let body = claude_md.find("Body: bykit read FILE -s NAME").unwrap();
+    assert!(json < line && line < count && count < body);
     assert!(claude_md.contains("2+ independent: loaded bykit_batch or parallel CLI"));
     assert!(claude_md.contains("bykit sql DB \"SELECT ...\" over sqlite3"));
     assert!(!claude_md.contains("bykit_sql"));

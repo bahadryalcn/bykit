@@ -940,6 +940,9 @@ fn classify_command(command: &str, powershell: bool) -> &'static str {
 fn antigravity_reply(event: &Value, self_exe: bool, started: std::time::Instant) -> Option<Value> {
     let cwd = checked_cwd(event)?;
     if event["hookEventName"] == "SessionStart" {
+        if crate::config::host_guided() {
+            return None;
+        }
         // The shared CLI card already lives in GEMINI.md. Only add the
         // Antigravity-specific field reminder that avoids schema file lookups.
         let hint = r#"Use loaded Bykit tools or bykit CLI without discovery. bykit_batch for independent work: {"requests":[{"cmd":"find","pattern":"X","paths":["src"]},{"cmd":"read","path":"README.md","lines":"1:8"}]}. Reuse results."#;

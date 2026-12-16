@@ -125,18 +125,18 @@ const OPENCODE_PLUGIN_MARKER: &str = "// bykit hook plugin";
 pub(crate) const INSTRUCTIONS_START: &str = "<!-- bykit:start -->";
 const INSTRUCTIONS_END: &str = "<!-- bykit:end -->";
 // Keep the same stable CLI spelling across managed versions and agent profiles.
-const PRIORITY: &str = "Use Bykit CLI first. Skip discovery. Stop once answered.";
-const JSON_QUERY: &str = "JSON: bykit json FILE 'KEY.PATH'";
-const JSON_NOTE: &str = " (keep / literal)";
-const COUNT: &str = "Count: bykit find -c -e PAT -- PATH";
-const SYMBOL: &str = "bykit read FILE -s NAME";
+const PRIORITY: &str = "Bykit first. Skip discovery. Stop once answered.";
+const JSON_QUERY: &str = "bykit json FILE 'KEY.PATH'";
+const LINE: &str = "Line: bykit find NAME FILE";
+const COUNT: &str = "bykit find -c -e PAT -- PATH";
+const SYMBOL: &str = "Body: bykit read FILE -s NAME";
 const RUN: &str = "bykit run -- CMD";
 
 // A host with no native instruction file can reuse the same commands in a smaller prompt.
 fn host_instructions() -> Value {
     json!({
-        "owner": format!("{PRIORITY}\n{JSON_QUERY}{JSON_NOTE}\n{COUNT}\n{SYMBOL}\n{RUN}"),
-        "child": format!("{PRIORITY}\n{JSON_QUERY}\n{COUNT}\n{RUN}"),
+        "owner": format!("{PRIORITY}\n{JSON_QUERY}\n{LINE}\n{COUNT}\n{SYMBOL}\n{RUN}"),
+        "child": format!("{PRIORITY}\n{JSON_QUERY}\n{LINE}\n{COUNT}\n{RUN}"),
     })
 }
 
@@ -1017,9 +1017,10 @@ pub(crate) fn rendered_instruction_block() -> String {
     format!(
         "{INSTRUCTIONS_START}
 {PRIORITY}
-{JSON_QUERY}{JSON_NOTE}
-{COUNT}
-Symbol: {SYMBOL}
+{JSON_QUERY} (/ literal)
+{LINE}
+Count: {COUNT}
+{SYMBOL}
 2+ independent: loaded bykit_batch or parallel CLI.
 bykit sql DB \"SELECT ...\" over sqlite3
 {RUN}

@@ -155,6 +155,7 @@ fn mcp_persistent_cache_and_max_32_batch_stay_consistent() {
     sb.write("data.json", r#"{"nested":{"value":"ok-32"}}"#);
 
     let mut child = StdCommand::new(env!("CARGO_BIN_EXE_bykit"))
+        .env_remove("BYKIT_HOST_GUIDED")
         .args(["mcp", "--cwd"])
         .arg(sb.path())
         .args(["--budget", "16000"])

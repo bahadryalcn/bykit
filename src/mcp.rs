@@ -410,6 +410,7 @@ impl Drop for CwdGuard {
 #[derive(Default)]
 struct Connection {
     client: Option<&'static str>,
+    host_guided: bool,
     cwd_locked: bool,
     roots_supported: bool,
     launch_dir: Option<PathBuf>,
@@ -449,6 +450,7 @@ impl Connection {
                 .and_then(|h| h.client.as_deref())
                 .and_then(client_name),
             cwd_locked: locked,
+            host_guided: crate::config::host_guided(),
             roots_supported: handoff.is_some_and(|h| h.roots_supported),
             launch_dir: effective_launch,
             root_state,
@@ -896,16 +898,20 @@ fn handle_message(
                 .as_str()
                 .filter(|version| PROTOCOL_VERSIONS.contains(version))
                 .unwrap_or(PROTOCOL_VERSIONS[0]);
-            json!({
+            let mut result = json!({
                 "protocolVersion": version,
                 "capabilities": {"tools": {}},
                 "serverInfo": {"name": "bykit", "version": env!("CARGO_PKG_VERSION")},
-                "instructions": if batch_only {
-                    BATCH_INSTRUCTIONS.to_owned()
-                } else if browser {
-                    format!("{INSTRUCTIONS}{BROWSER_INSTRUCTIONS}")
-                } else { INSTRUCTIONS.to_owned() }
-            })
+            });
+            // Specialized modes have rules the shared CLI card does not cover.
+            if batch_only {
+                result["instructions"] = BATCH_INSTRUCTIONS.into();
+            } else if browser {
+                result["instructions"] = format!("{INSTRUCTIONS}{BROWSER_INSTRUCTIONS}").into();
+            } else if !connection.host_guided {
+                result["instructions"] = INSTRUCTIONS.into();
+            }
+            result
         }
         "ping" => json!({}),
         "tools/list" => {

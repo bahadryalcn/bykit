@@ -1047,6 +1047,15 @@ disk (unpaged and unwrapped).
 `bykit setup --print-instructions` emits a JSON object with `owner` and `child` strings
 derived from the managed block. Hosts can use these when the provider has no managed
 instructions. The command requires no agent or repository and works in read-only mode.
+The block recommends `bykit find NAME FILE` for a single line and
+`bykit read FILE -s NAME` for a full definition.
+
+A host that already provides these instructions can set `BYKIT_HOST_GUIDED=1`
+in its provider and MCP child processes. This omits the default MCP
+`initialize.instructions` string and the Antigravity `SessionStart` reminder.
+The specialized guides for `--batch-only` and `--browser` remain available.
+Tool schemas, root validation, permissions and `PreToolUse` behavior are unchanged.
+Leave the variable unset for ordinary standalone use.
 
 Project `setup` migrates an exact standalone `init` block in place. Modified text
 is preserved. A later `init` skips files with the setup marker. `doctor` recognizes

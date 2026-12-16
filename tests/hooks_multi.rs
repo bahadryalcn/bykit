@@ -237,6 +237,7 @@ impl Project {
             .env_remove("BYKIT_ALLOW_PROTECTED")
             .env_remove("BYKIT_HOOK_STRICT")
             .env_remove("BYKIT_DISABLE_HOOK")
+            .env_remove("BYKIT_HOST_GUIDED")
             .env("APPDATA", self.path().join("user-config"))
             .env("XDG_CONFIG_HOME", self.path().join("user-config"))
             .env("HOME", self.path().join("home"))
@@ -562,6 +563,35 @@ fn antigravity_project_migrates_only_its_legacy_bash_handler() {
         serde_json::from_str::<Value>(&project.read(new)).unwrap(),
         json!({"other":{"enabled":false}})
     );
+}
+
+#[test]
+fn host_guidance_skips_only_the_antigravity_start_message() {
+    let project = Project::new();
+    project.write("sample.txt", "hello\n");
+    let reply = |event: Value| {
+        let output = project
+            .bykit()
+            .env("BYKIT_HOST_GUIDED", "1")
+            .args(["hook", "antigravity"])
+            .write_stdin(event.to_string())
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        output.stdout
+    };
+    assert!(reply(json!({"hookEventName":"SessionStart","cwd":project.path()})).is_empty());
+    let event = |cmd: &str| {
+        json!({"hookEventName":"PreToolUse","cwd":project.path(),
+        "toolCall":{"name":"run_command","args":{"CommandLine":cmd}}})
+    };
+    let response: Value = serde_json::from_slice(&reply(event("cat sample.txt"))).unwrap();
+    assert_eq!(
+        response,
+        json!({"overwrite":{"CommandLine":"bykit read -- sample.txt"}})
+    );
+    assert!(reply(event("cat sample.txt; ls")).is_empty());
+    assert!(reply(event("bykit read sample.txt")).is_empty());
 }
 
 #[test]

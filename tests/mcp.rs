@@ -372,6 +372,7 @@ impl Server {
         let mut command = Command::new(env!("CARGO_BIN_EXE_bykit"));
         command
             .env_remove("BYKIT_AGENT")
+            .env_remove("BYKIT_HOST_GUIDED")
             .arg("mcp")
             .args(args)
             .current_dir(dir)
@@ -1068,10 +1069,51 @@ fn tool_calls_log_one_stats_record_each() {
 }
 
 #[test]
+fn host_guidance_avoids_a_second_prompt_without_hiding_tools() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("example.json"), r#"{"version":"1.2.3"}"#).unwrap();
+    let init = json!({"jsonrpc":"2.0","id":7,"method":"initialize","params":{}});
+    let list = json!({"jsonrpc":"2.0","id":8,"method":"tools/list"});
+    let mut normal = Server::start(dir.path(), &[("BYKIT_HOST_GUIDED", "0")]);
+    let mut baseline = normal.send(init.clone());
+    let tools = normal.send(list.clone());
+    normal.stop();
+    let hint = baseline["result"]
+        .as_object_mut()
+        .unwrap()
+        .remove("instructions")
+        .unwrap();
+    assert!(hint.as_str().unwrap().contains("bykit_batch"));
+    let mut guided = Server::start(dir.path(), &[("BYKIT_HOST_GUIDED", "1")]);
+    assert_eq!(guided.send(init.clone()), baseline);
+    assert_eq!(guided.send(list), tools);
+    assert_eq!(tools["result"]["tools"].as_array().unwrap().len(), 8);
+    assert!(guided
+        .text(
+            "bykit_json",
+            json!({"file":"example.json","query":"version"})
+        )
+        .contains("1.2.3"));
+    guided.stop();
+
+    for (mode, tool) in [("--batch-only", "bykit_batch"), ("--browser", "bykit_page")] {
+        let mut server =
+            Server::start_with_args(dir.path(), &[("BYKIT_HOST_GUIDED", "1")], &[mode]);
+        let msg = server.send(init.clone());
+        assert!(msg["result"]["instructions"]
+            .as_str()
+            .unwrap()
+            .contains(tool));
+        server.stop();
+    }
+}
+
+#[test]
 fn initialize_includes_short_instructions_highlighting_batch() {
     let dir = tempfile::tempdir().unwrap();
     for version in ["2025-11-25", "2024-11-05"] {
         let mut child = Command::new(env!("CARGO_BIN_EXE_bykit"))
+            .env_remove("BYKIT_HOST_GUIDED")
             .arg("mcp")
             .current_dir(dir.path())
             .env("BYKIT_STATS", "off")
