@@ -47,7 +47,7 @@ impl Sandbox {
     }
     /// The block of `symbol` in `file`, without line numbers.
     fn symbol(&self, file: &str, symbol: &str) -> String {
-        let (code, text) = self.run(&["read", file, "--symbol", symbol]);
+        let (code, text) = self.run(&["read", file, "--line-numbers", "--symbol", symbol]);
         assert_eq!(code, 0, "{file} {symbol}: {text}");
         text.lines()
             .map(|line| format!("{}\n", line.split_once(": ").unwrap().1))

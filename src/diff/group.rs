@@ -1,8 +1,8 @@
 //! Share Git startup across ordinary file diffs from one batch. No state lives
 //! beyond the request. Any ambiguity returns control to the single-file path.
 use super::{
-    at_repo_root, from_root, git_specs, in_directory, known_answer, known_entries, patch_args,
-    staged_note,
+    at_repo_root, clean_index_here, from_root, git_specs, in_directory, known_answer,
+    known_entries, patch_args, staged_note,
 };
 use std::{collections::HashMap, path::Path};
 
@@ -20,7 +20,8 @@ pub(crate) fn file_patches(cwd: Option<&Path>, files: &[&Path]) -> Option<Vec<St
 fn collect(files: &[&Path]) -> Option<Vec<String>> {
     // A subdirectory may have both a local and a top-level candidate. Only
     // the single-file implementation resolves that ambiguity.
-    if !at_repo_root() {
+    let clean_index = clean_index_here();
+    if !clean_index && !at_repo_root() {
         return None;
     }
     let mut names = Vec::with_capacity(files.len());
@@ -42,10 +43,14 @@ fn collect(files: &[&Path]) -> Option<Vec<String>> {
         args.extend(["--raw", "--no-abbrev", "-z", "--patch"]);
         git_specs(&args, &specs).ok()
     };
-    let (work, staged) = std::thread::scope(|s| {
-        let staged = s.spawn(|| read(true));
-        (read(false), staged.join().expect("git thread panicked"))
-    });
+    let (work, staged) = if clean_index {
+        (read(false), Some(String::new()))
+    } else {
+        std::thread::scope(|s| {
+            let staged = s.spawn(|| read(true));
+            (read(false), staged.join().expect("git thread panicked"))
+        })
+    };
     let (work, staged) = (work?, staged?);
     let work = split(&work, &names)?;
     let staged = split(&staged, &names)?;

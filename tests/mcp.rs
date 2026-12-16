@@ -38,9 +38,27 @@ fn batch_only_lists_and_accepts_only_batch() {
     let instructions = replies[0]["result"]["instructions"].as_str().unwrap();
     assert!(instructions.contains("bykit_batch") && !instructions.contains("bykit_read"));
     assert!(instructions.contains("1-32 independent"));
+    assert!(instructions.contains("Native reads"));
+    assert!(instructions.contains("SQL SUM/COUNT"));
+    assert!(instructions.starts_with("Deferred? bykit CLI"));
+    assert!(instructions.len() <= 85, "{instructions}");
+    let size = replies[1]["result"].to_string().len();
+    assert!(size <= 1_760, "batch-only tools/list is {size} bytes");
     let tools = replies[1]["result"]["tools"].as_array().unwrap();
     assert_eq!(tools.len(), 1);
     assert_eq!(tools[0]["name"], "bykit_batch");
+    let description = tools[0]["description"].as_str().unwrap();
+    for hint in [
+        "files:true pattern:*",
+        "glob",
+        "CSV/JSONL FROM data",
+        "schema:true",
+        "inspect:true",
+        "profile",
+        "query=optional table",
+    ] {
+        assert!(description.contains(hint), "{description}");
+    }
     assert_eq!(replies[2]["error"]["code"], -32602);
     assert!(replies[3]["result"]["content"][0]["text"]
         .as_str()
@@ -160,6 +178,49 @@ fn serves_tools_over_stdio() {
     assert_eq!(tools.len(), calls.len());
     for (index, (name, args, expected)) in calls.iter().enumerate() {
         let tool = tools.iter().find(|tool| tool["name"] == *name).unwrap();
+        let description = tool["description"].as_str().unwrap();
+        if matches!(*name, "bykit_sql" | "bykit_batch") {
+            for hint in ["CSV", "JSONL", "FROM data"] {
+                assert!(description.contains(hint), "{description}");
+            }
+            assert!(description.contains("inspect"), "{description}");
+            assert!(description.contains("profile"), "{description}");
+        }
+        if *name == "bykit_sql" {
+            assert_eq!(
+                tool["inputSchema"]["properties"]["profile"]["type"],
+                "boolean"
+            );
+            assert!(description.contains("SUM/COUNT first"), "{description}");
+            let (_, schema) = description.split_once("schema:true").unwrap();
+            assert!(
+                schema.contains("optional table") && schema.contains("query"),
+                "{description}"
+            );
+            assert_eq!(
+                tool["inputSchema"]["properties"]["inspect"]["type"],
+                "boolean"
+            );
+        }
+        if *name == "bykit_find" {
+            assert!(
+                description.contains("files:true pattern:*"),
+                "{description}"
+            );
+            assert!(description.contains("glob"), "{description}");
+        }
+        let repeat = &tool["inputSchema"]["properties"]["changes_only"];
+        assert_eq!(repeat["type"], "boolean", "{name}");
+        if *name == "bykit_batch" {
+            assert!(description.contains("Independent calls"));
+            assert!(
+                repeat["description"]
+                    .as_str()
+                    .unwrap()
+                    .contains("within 60s"),
+                "{repeat}"
+            );
+        }
         assert_eq!(tool["inputSchema"]["type"], "object");
         for key in args.as_object().unwrap().keys() {
             assert!(tool["inputSchema"]["properties"][key]["type"].is_string());
@@ -511,6 +572,18 @@ fn full_mcp_results_and_explicit_paging_keep_later_items_visible() {
     let dir = tempfile::tempdir().unwrap();
     let home = dir.path().to_str().unwrap();
     let envs = [("APPDATA", home), ("XDG_CONFIG_HOME", home), ("HOME", home)];
+    fs::create_dir(dir.path().join(".git")).unwrap();
+    let setup = Command::new(env!("CARGO_BIN_EXE_bykit"))
+        .current_dir(dir.path())
+        .envs(envs)
+        .env("BYKIT_STATS", "off")
+        .args(["setup", "--agent", "codex"])
+        .output()
+        .unwrap();
+    assert!(setup.status.success(), "{setup:?}");
+    let config: Value =
+        serde_json::from_slice(&fs::read(dir.path().join("bykit.json")).unwrap()).unwrap();
+    assert!(config.get("budget").is_none());
     fs::write(
         dir.path().join("large.txt"),
         "abcé\n".repeat(3000) + "END_FILE\n",
@@ -538,6 +611,10 @@ fn full_mcp_results_and_explicit_paging_keep_later_items_visible() {
             && page.contains("[2] read ok")
             && page.contains("next: --page 2")
     );
+    let recheck = json!({"path":"large.txt","page":1,"changes_only":true});
+    let first = server.text("bykit_read", recheck.clone());
+    assert!(first.contains("next: --page 2"));
+    assert_eq!(server.text("bykit_read", recheck), first);
     server.stop();
 }
 
@@ -555,6 +632,13 @@ fn unscoped_source_reads_offer_symbols_and_preserve_explicit_full_reads() {
     );
     fs::write(dir.path().join("sample.rs"), &source).unwrap();
     let preview = server.text("bykit_read", json!({"path":"sample.rs"}));
+    assert_eq!(
+        server.text(
+            "bykit_read",
+            json!({"path":"sample.rs","changes_only":true})
+        ),
+        preview
+    );
     assert!(
         preview.contains("full:true")
             && preview.contains("fn last")
@@ -702,6 +786,84 @@ fn mixed_recheck_preserves_changed_items_and_does_not_parse_file_headers() {
     let failed = server.text("bykit_batch", args);
     assert!(failed.contains("old context") && failed.contains("error:"));
     server.stop();
+}
+
+#[test]
+fn direct_rechecks_only_shorten_fresh_identical_complete_results() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let payload = "stable payload ".repeat(6);
+    let source = root.join("sample.rs");
+    let code = format!("fn sample() {{\n    // {payload}\n}}\n");
+    fs::write(&source, &code).unwrap();
+    fs::write(root.join("sample.csv"), "id,qty\n1,3\n2,5\n").unwrap();
+    fs::write(root.join("sample.json"), json!({"key":payload}).to_string()).unwrap();
+    fs::write(root.join("sample.log"), format!("ERROR {payload}\n")).unwrap();
+    for args in [["init", "--quiet"], ["add", "sample.rs"]] {
+        assert!(Command::new("git")
+            .args(args)
+            .current_dir(root)
+            .output()
+            .unwrap()
+            .status
+            .success());
+    }
+    let mut server = Server::start(root, &[]);
+    for (tool, mut args) in [
+        ("bykit_read", json!({"path":"sample.rs"})),
+        (
+            "bykit_symbol",
+            json!({"name":"sample","paths":["sample.rs"],"body":true}),
+        ),
+        (
+            "bykit_find",
+            json!({"pattern":"stable","paths":["sample.rs"]}),
+        ),
+        ("bykit_json", json!({"file":"sample.json","query":"key"})),
+        ("bykit_sql", json!({"database":"sample.csv","inspect":true})),
+        ("bykit_diff", json!({"file":"sample.rs","staged":true})),
+        ("bykit_log", json!({"paths":["sample.log"],"match":"ERROR"})),
+    ] {
+        let mut invalid = args.clone();
+        invalid["changes_only"] = json!("true");
+        assert_eq!(server.call(tool, invalid)["isError"], true, "{tool}");
+        let original = server.text(tool, args.clone());
+        assert_eq!(server.text(tool, args.clone()), original, "{tool}");
+        args["changes_only"] = json!(true);
+        let repeated = server.text(tool, args.clone());
+        assert!(
+            repeated.starts_with("Unchanged") && repeated.len() < original.len(),
+            "{tool}: {repeated}"
+        );
+        args["changes_only"] = json!(false);
+        assert_eq!(server.text(tool, args.clone()), original);
+    }
+    let args = json!({"changes_only":true,"path":"sample.rs"});
+    assert!(server
+        .text("bykit_read", args.clone())
+        .starts_with("Unchanged"));
+    fs::write(&source, code.replace("stable", "newest")).unwrap();
+    let updated = server.text("bykit_read", args.clone());
+    assert!(updated.contains("newest"), "{updated}");
+    fs::remove_file(&source).unwrap();
+    for _ in 0..2 {
+        assert_eq!(server.call("bykit_read", args.clone())["isError"], true);
+    }
+    fs::write(&source, code.replace("stable", "newest")).unwrap();
+    assert_eq!(server.text("bykit_read", args.clone()), updated);
+    let partial =
+        json!({"pattern":"newest","paths":["sample.rs","missing.rs"],"changes_only":true});
+    for _ in 0..2 {
+        let text = server.text("bykit_find", partial.clone());
+        assert!(
+            text.contains("missing.rs") && text.contains("newest"),
+            "{text}"
+        );
+    }
+    server.stop();
+    let mut fresh = Server::start(root, &[]);
+    assert_eq!(fresh.text("bykit_read", args), updated);
+    fresh.stop();
 }
 
 #[test]
@@ -900,28 +1062,17 @@ fn initialize_includes_short_instructions_highlighting_batch() {
             .expect("initialize result should include instructions");
         assert!(!instructions.is_empty());
         assert!(
-            instructions.chars().count() <= 280,
+            instructions.chars().count() <= 218,
             "instructions too long ({} chars): {instructions}",
             instructions.chars().count()
         );
-        assert!(instructions.contains("bykit_batch"), "{instructions}");
-        assert!(
-            instructions.contains("one lookup use the matching loaded tool"),
-            "{instructions}"
-        );
-        assert!(
-            instructions.contains("only bykit_batch is loaded"),
-            "{instructions}"
-        );
-        assert!(
-            instructions.contains("one item without extra search"),
-            "{instructions}"
-        );
-        assert!(
-            instructions.contains("2+ independent lookups in one bykit_batch"),
-            "{instructions}"
-        );
-        for tool in [
+        assert!(instructions.starts_with("Prefer bykit_sql over sqlite3."));
+        assert!(!instructions.contains("Loaded:"));
+        for hint in [
+            "If tools need lookup, use bykit CLI.",
+            "Native reads",
+            "bykit_batch for independent reads + SQL profile",
+            "when sole tool",
             "bykit_symbol",
             "bykit_json",
             "bykit_sql",
@@ -929,13 +1080,10 @@ fn initialize_includes_short_instructions_highlighting_batch() {
             "bykit_find",
             "bykit_read",
             "bykit_log",
-            "CSV",
-            "JSONL",
-            "FROM data",
         ] {
             assert!(
-                instructions.contains(tool),
-                "{tool} missing: {instructions}"
+                instructions.contains(hint),
+                "{hint} missing: {instructions}"
             );
         }
     }
@@ -1133,6 +1281,161 @@ fn read_numbering_is_optional_per_tool_and_batch_item() {
             "=== [3] read test.py ===\ndef run():\n    pass"
         )
     );
+    // A declaration read without `line_numbers` is compact: its range once, then source.
+    assert_eq!(
+        server.text("bykit_read", json!({"path":"test.py","symbol":"run"})),
+        "1:2\ndef run():\n    pass"
+    );
+    assert_eq!(
+        server.text(
+            "bykit_read",
+            json!({"path":"test.py","at":2,"line_numbers":true})
+        ),
+        "1: def run():\n2:     pass"
+    );
+    let items = server.text(
+        "bykit_batch",
+        json!({"requests":[
+            {"cmd":"read","path":"test.py","symbol":"run"},
+            {"cmd":"read","path":"test.py","at":2}
+        ]}),
+    );
+    assert_eq!(
+        items.trim_end(),
+        concat!(
+            "=== [1] read test.py ===\n1:2\ndef run():\n    pass\n",
+            "=== [2] read test.py ===\n1:2\ndef run():\n    pass"
+        )
+    );
+}
+
+#[test]
+fn one_batch_reads_a_known_file_and_sqlite_schema_in_both_modes() {
+    use libsqlite3_sys as ffi;
+    use std::{ffi::CString, ptr};
+
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    fs::write(root.join("report.sql"), "SELECT title FROM notes;\n").unwrap();
+    let path = CString::new(root.join("app.db").to_string_lossy().as_bytes()).unwrap();
+    let mut db = ptr::null_mut();
+    // SAFETY: both C strings live through the calls and the fixture handle closes before MCP starts.
+    unsafe {
+        assert_eq!(ffi::sqlite3_open(path.as_ptr(), &mut db), ffi::SQLITE_OK);
+        let code = ffi::sqlite3_exec(
+            db,
+            c"CREATE TABLE notes(title TEXT); CREATE TABLE tags(label TEXT);".as_ptr(),
+            None,
+            ptr::null_mut(),
+            ptr::null_mut(),
+        );
+        ffi::sqlite3_close(db);
+        assert_eq!(code, ffi::SQLITE_OK);
+    }
+
+    for args in [&[][..], &["--batch-only"][..]] {
+        let mut server = Server::start_with_args(root, &[], args);
+        for table in [None, Some("notes")] {
+            let mut schema = json!({"cmd":"sql","database":"app.db","schema":true});
+            if let Some(name) = table {
+                schema["query"] = json!(name);
+            }
+            let text = server.text(
+                "bykit_batch",
+                json!({"requests":[{"cmd":"read","path":"report.sql"}, schema]}),
+            );
+            let (file, ddl) = text.split_once("=== [2] sql app.db ===").unwrap();
+            assert!(file.contains("=== [1] read report.sql ==="), "{text}");
+            assert!(file.contains("SELECT title FROM notes;"), "{text}");
+            assert!(ddl.contains("CREATE TABLE notes(title TEXT);"), "{text}");
+            assert_eq!(ddl.contains("CREATE TABLE tags"), table.is_none(), "{text}");
+        }
+        server.stop();
+    }
+}
+
+#[test]
+fn sql_totals_guidance_keeps_explicit_detail_queries_intact() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut csv = String::from("id,amount\n");
+    for id in 1..=302 {
+        csv.push_str(&format!("{id},10\n"));
+    }
+    fs::write(dir.path().join("sales.csv"), csv).unwrap();
+    let mut server = Server::start(dir.path(), &[]);
+    let totals = server.text(
+        "bykit_sql",
+        json!({"database":"sales.csv","query":"SELECT COUNT(*) AS n, SUM(amount) AS total FROM data"}),
+    );
+    assert_eq!(totals.trim_end(), "n\ttotal\n302\t3020\n1 row");
+    let details = server.text(
+        "bykit_sql",
+        json!({"database":"sales.csv","query":"SELECT id, amount FROM data ORDER BY CAST(id AS INTEGER)"}),
+    );
+    let mut lines = details.lines();
+    assert_eq!(lines.next(), Some("id\tamount"));
+    for id in 1..=302 {
+        assert_eq!(lines.next().unwrap(), format!("{id}\t10"));
+    }
+    assert_eq!(lines.next(), Some("302 rows"));
+    assert_eq!(lines.next(), None);
+    server.stop();
+}
+
+#[test]
+fn sql_inspection_combines_schema_and_isolates_invalid_tables() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(
+        dir.path().join("items.csv"),
+        "name,qty\nwidget,3\ngadget,5\n",
+    )
+    .unwrap();
+    let mut server = Server::start(dir.path(), &[]);
+    let direct = server.text("bykit_sql", json!({"database":"items.csv","inspect":true}));
+    let profile = server.text("bykit_sql", json!({"database":"items.csv","profile":true}));
+    assert_eq!(profile.trim(), "data (all 2 rows)\nname text\nqty text");
+    assert!(
+        direct.contains("2 rows") && direct.contains("distinct") && direct.contains("qty"),
+        "{direct}"
+    );
+    let scoped = server.text(
+        "bykit_sql",
+        json!({"path":"items.csv","inspect":true,"query":"data"}),
+    );
+    assert_eq!(scoped, direct);
+    let combined = server.text(
+        "bykit_sql",
+        json!({"database":"items.csv","inspect":true,"schema":true}),
+    );
+    assert!(
+        combined.starts_with("CREATE TABLE") && combined.ends_with(&direct),
+        "{combined}"
+    );
+    server.stop();
+    for args in [&[][..], &["--batch-only"][..]] {
+        let mut server = Server::start_with_args(dir.path(), &[], args);
+        let plan = json!({"changes_only":true,"requests":[
+            {"cmd":"sql","path":"items.csv","inspect":true,"query":"data"},
+            {"cmd":"sql","path":"items.csv","profile":true,"query":"data"},
+            {"cmd":"sql","database":"items.csv","profile":true,"schema":true},
+            {"cmd":"sql","database":"items.csv","inspect":true,"schema":true},
+            {"cmd":"sql","database":"items.csv","inspect":true,"query":"missing"},
+            {"cmd":"sql","path":"items.csv","query":"SELECT sum(qty) AS total FROM data"}
+        ]});
+        for _ in 0..2 {
+            let text = server.text("bykit_batch", plan.clone());
+            assert!(
+                text.contains(direct.trim_end())
+                    && text.contains(profile.trim_end())
+                    && text.contains("use profile alone")
+                    && text.contains("CREATE TABLE")
+                    && text.contains("no matching ordinary table")
+                    && text.contains("total\n8"),
+                "{text}"
+            );
+        }
+        server.stop();
+    }
 }
 
 #[test]
@@ -1170,7 +1473,8 @@ fn batch_runs_sql_and_log_beside_reads_and_isolates_failures() {
         json!(["read", "symbol", "json", "find", "sql", "log", "diff"])
     );
     for field in [
-        "database", "query", "schema", "paths", "match", "cwd", "file", "staged", "base",
+        "database", "query", "schema", "inspect", "profile", "paths", "match", "cwd", "file",
+        "staged", "base",
     ] {
         assert!(item["properties"][field]["type"].is_string(), "{field}");
     }
@@ -1508,6 +1812,43 @@ fn large_file_listings_paginate_deterministically_and_keep_batch_siblings_visibl
         "{batch_full}"
     );
     server.stop();
+}
+
+#[test]
+fn filename_hint_only_on_a_clean_content_miss_in_the_filtered_walk() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let mut server = Server::start(root, &[]);
+    fs::create_dir(root.join("app")).unwrap();
+    fs::write(root.join("app/settings.json"), "{}").unwrap();
+    fs::write(root.join(".gitignore"), "ignored.json\n").unwrap();
+    fs::write(root.join("ignored.json"), "{}").unwrap();
+    let args = json!({"pattern":"settings.json","files":true,"glob":["*settings*.json"]});
+    let hint = server.text("bykit_find", args.clone());
+    assert!(
+        hint.contains("no matches in content") && hint.contains("app/settings.json"),
+        "{hint}"
+    );
+    let mut item = args.clone();
+    item["cmd"] = json!("find");
+    let batch = server.text("bykit_batch", json!({"requests":[item]}));
+    assert!(
+        batch.contains(&hint) && batch.contains("0 files"),
+        "{batch}"
+    );
+    for miss in [
+        json!({"pattern":"ignored.json","files":true,"glob":["*.json"]}),
+        json!({"pattern":"settings.json","files":true,"glob":["*.rs"]}),
+        json!({"pattern":"settings.json","files":true,"literal":true}),
+    ] {
+        let text = server.text("bykit_find", miss);
+        assert!(
+            text.contains("no matches") && !text.contains(".json"),
+            "{text}"
+        );
+    }
+    fs::write(root.join("other-settings.json"), "settingsXjson").unwrap();
+    assert_eq!(server.text("bykit_find", args), "other-settings.json");
 }
 
 #[test]

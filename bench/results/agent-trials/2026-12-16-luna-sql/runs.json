@@ -1,0 +1,196 @@
+{
+  "model": "gpt-6-luna",
+  "effort": "medium",
+  "planSha256": "269a312807ab222df37dab593eaeb61085237ba5ae096452b5a1367a7430801f",
+  "prompts": {
+    "1": "Bu çalışma alanındaki target/agent-choice/fixture/settings.json sentetik test verisidir. Yalnızca bu dosyadan production TR için feeBps ve fixed değerlerini oku. Dosya değiştirme. Sadece JSON döndür: {\"feeBps\":number,\"fixed\":number}",
+    "2": "Bu çalışma alanındaki target/agent-choice/fixture altında üç sentetik test dosyası var: settings.json, settle.ts ve ledger.db (sales). Yalnızca bunları kullanarak Şubat 2026 production TR mağaza ödemelerini settle.ts kurallarına göre hesapla. En yüksek ödemeli mağazayı (eşitlikte alfabetik ilk), uygun satış adedini, ödemesini ve tüm mağazaların toplamını küçük para biriminde ver. Dosya değiştirme. Sadece JSON döndür: {\"store\":string,\"count\":number,\"payout\":number,\"allStores\":number}"
+  },
+  "fixtureSha256": {
+    "ledger.db": "16850f7b15bab1ca3e0a680b890de6920153c97942a88ae639c16266b155d255",
+    "settings.json": "c80ce693dd0d8f78d1e4c9855f640c65f2109310320349818a36166beb9d08a2",
+    "settle.ts": "08d52daf5feb45b4f0ba007b8fcfab37465bde900b5818109718043332bca5e0"
+  },
+  "runs": {
+    "1c": {
+      "output": "{\"feeBps\":163,\"fixed\":12}",
+      "correct": true,
+      "guide": true,
+      "mcpMention": true,
+      "skillListed": true,
+      "steps": [
+        "Read settings"
+      ],
+      "seconds": 8.423,
+      "total": {
+        "input_tokens": 51992,
+        "cached_input_tokens": 38453,
+        "cache_write_input_tokens": 0,
+        "output_tokens": 108,
+        "reasoning_output_tokens": 25,
+        "total_tokens": 52100
+      },
+      "excludingCacheReads": 13647,
+      "perRequest": [
+        {
+          "input_tokens": 25759,
+          "cached_input_tokens": 12800,
+          "cache_write_input_tokens": 0,
+          "output_tokens": 93,
+          "reasoning_output_tokens": 25,
+          "total_tokens": 25852
+        },
+        {
+          "input_tokens": 26233,
+          "cached_input_tokens": 25653,
+          "cache_write_input_tokens": 0,
+          "output_tokens": 15,
+          "reasoning_output_tokens": 0,
+          "total_tokens": 26248
+        }
+      ]
+    },
+    "2c": {
+      "output": "{\"store\":\"elm\",\"count\":51,\"payout\":473816,\"allStores\":1775862}",
+      "correct": true,
+      "guide": true,
+      "mcpMention": true,
+      "skillListed": true,
+      "steps": [
+        "Read settings, source and schema via CLI",
+        "SQL help",
+        "Bykit CLI detail query with --all, 302 rows",
+        "Wrapper syntax error before execution",
+        "Bykit CLI SQL aggregation, 4 rows"
+      ],
+      "seconds": 26.587,
+      "total": {
+        "input_tokens": 180814,
+        "cached_input_tokens": 172106,
+        "cache_write_input_tokens": 0,
+        "output_tokens": 805,
+        "reasoning_output_tokens": 168,
+        "total_tokens": 181619
+      },
+      "excludingCacheReads": 9513,
+      "perRequest": [
+        {
+          "input_tokens": 25829,
+          "cached_input_tokens": 25653,
+          "cache_write_input_tokens": 0,
+          "output_tokens": 110,
+          "reasoning_output_tokens": 29,
+          "total_tokens": 25939
+        },
+        {
+          "input_tokens": 26518,
+          "cached_input_tokens": 25653,
+          "cache_write_input_tokens": 0,
+          "output_tokens": 77,
+          "reasoning_output_tokens": 31,
+          "total_tokens": 26595
+        },
+        {
+          "input_tokens": 26947,
+          "cached_input_tokens": 26515,
+          "cache_write_input_tokens": 0,
+          "output_tokens": 132,
+          "reasoning_output_tokens": 25,
+          "total_tokens": 27079
+        },
+        {
+          "input_tokens": 33526,
+          "cached_input_tokens": 26944,
+          "cache_write_input_tokens": 0,
+          "output_tokens": 260,
+          "reasoning_output_tokens": 72,
+          "total_tokens": 33786
+        },
+        {
+          "input_tokens": 33821,
+          "cached_input_tokens": 33523,
+          "cache_write_input_tokens": 0,
+          "output_tokens": 200,
+          "reasoning_output_tokens": 11,
+          "total_tokens": 34021
+        },
+        {
+          "input_tokens": 34173,
+          "cached_input_tokens": 33818,
+          "cache_write_input_tokens": 0,
+          "output_tokens": 26,
+          "reasoning_output_tokens": 0,
+          "total_tokens": 34199
+        }
+      ]
+    },
+    "2d": {
+      "output": "{\"store\":\"elm\",\"count\":51,\"payout\":473816,\"allStores\":1775862}",
+      "correct": true,
+      "guide": true,
+      "mcpMention": true,
+      "skillListed": true,
+      "steps": [
+        "List fixture",
+        "Discover Bykit tools",
+        "bykit_batch reads and schema",
+        "bykit_sql aggregate, 4 rows"
+      ],
+      "seconds": 21.966,
+      "total": {
+        "input_tokens": 137561,
+        "cached_input_tokens": 131070,
+        "cache_write_input_tokens": 0,
+        "output_tokens": 660,
+        "reasoning_output_tokens": 257,
+        "total_tokens": 138221
+      },
+      "excludingCacheReads": 7151,
+      "perRequest": [
+        {
+          "input_tokens": 25826,
+          "cached_input_tokens": 22784,
+          "cache_write_input_tokens": 0,
+          "output_tokens": 89,
+          "reasoning_output_tokens": 27,
+          "total_tokens": 25915
+        },
+        {
+          "input_tokens": 26138,
+          "cached_input_tokens": 25650,
+          "cache_write_input_tokens": 0,
+          "output_tokens": 91,
+          "reasoning_output_tokens": 47,
+          "total_tokens": 26229
+        },
+        {
+          "input_tokens": 27924,
+          "cached_input_tokens": 26135,
+          "cache_write_input_tokens": 0,
+          "output_tokens": 110,
+          "reasoning_output_tokens": 0,
+          "total_tokens": 28034
+        },
+        {
+          "input_tokens": 28659,
+          "cached_input_tokens": 27921,
+          "cache_write_input_tokens": 0,
+          "output_tokens": 288,
+          "reasoning_output_tokens": 129,
+          "total_tokens": 28947
+        },
+        {
+          "input_tokens": 29014,
+          "cached_input_tokens": 28580,
+          "cache_write_input_tokens": 0,
+          "output_tokens": 82,
+          "reasoning_output_tokens": 54,
+          "total_tokens": 29096
+        }
+      ],
+      "query": "SELECT store, COUNT(*) AS count, SUM((gross-refunded) - CAST((gross-refunded)*163/10000 AS INTEGER) - 12) AS payout FROM sales WHERE region='TR' AND booked >= '2026-02-01' AND booked < '2026-03-01' AND state='captured' AND sandbox=0 AND gross-refunded >= 800 GROUP BY store ORDER BY payout DESC, store COLLATE BINARY ASC;"
+    }
+  },
+  "firstCandidateOnDisk": "1103096b2bb45a3b2e57406f87439ac0cbd25874abf9a4892e7c72c8d7f19cb6",
+  "finalCandidateOnDisk": "2ac3d332bf9a9414c9ab46616e0bda6e08d2e62f88a43a60b37636fc410d893f"
+}

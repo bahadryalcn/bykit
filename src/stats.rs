@@ -418,13 +418,16 @@ fn agent_from_env() -> Option<&'static str> {
 }
 
 pub fn hook(agent: &'static str, outcome: &'static str, elapsed: Duration, cwd: &std::path::Path) {
-    // Never apply the host's consent to an event from a different project.
+    // Never apply the host's consent to an event from a different project. Antigravity starts
+    // the hook outside the workspace, so move there: consent and the hash then come from the
+    // project the event names.
+    let here = std::env::current_dir().is_ok_and(|p| {
+        p == cwd
+            || p.canonicalize()
+                .is_ok_and(|p| cwd.canonicalize().is_ok_and(|c| c == p))
+    });
     if opted_out()
-        || !std::env::current_dir().is_ok_and(|p| {
-            p == cwd
-                || p.canonicalize()
-                    .is_ok_and(|p| cwd.canonicalize().is_ok_and(|c| c == p))
-        })
+        || !(here || std::env::set_current_dir(cwd).is_ok())
         || !crate::config::load().is_ok_and(|cfg| cfg.stats_enabled)
     {
         return;

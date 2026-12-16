@@ -229,6 +229,17 @@ enum FastMatcher<'a> {
 }
 
 impl FastMatcher<'_> {
+    fn binary_miss(&self, bytes: &[u8]) -> bool {
+        // UTF-16 must be decoded before binary detection. The streaming
+        // searcher may report a match *before* the first NUL, so keep that
+        // path when the prefix could match, including at a word boundary.
+        if bytes.starts_with(b"\xff\xfe") || bytes.starts_with(b"\xfe\xff") {
+            return false;
+        }
+        let bytes = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes);
+        memchr(0, bytes).is_some_and(|i| self.find(&bytes[..i]).is_none())
+    }
+
     #[inline]
     fn find(&self, haystack: &[u8]) -> Option<(usize, usize)> {
         match self {
@@ -482,6 +493,7 @@ impl WorkerState {
         &mut self,
         file: &mut File,
         size_hint: Option<u64>,
+        probe: Option<&FastMatcher<'_>>,
     ) -> std::io::Result<SmallRead> {
         if let Some(hint) = size_hint {
             let hint = hint as usize;
@@ -505,7 +517,7 @@ impl WorkerState {
                         if total == want {
                             // File grew past `size_hint` (or stale hardlink metadata):
                             // continue reading up to `FAST_READ_LIMIT + 1`.
-                            return self.read_rest(file, total);
+                            return self.read_rest(file, total, None);
                         }
                     }
                     Err(e) if e.kind() == ErrorKind::Interrupted => continue,
@@ -516,10 +528,15 @@ impl WorkerState {
         if self.buf.len() < INITIAL_UNKNOWN_BUF {
             self.buf.resize(INITIAL_UNKNOWN_BUF, 0);
         }
-        self.read_rest(file, 0)
+        self.read_rest(file, 0, probe)
     }
 
-    fn read_rest(&mut self, file: &mut File, mut total: usize) -> std::io::Result<SmallRead> {
+    fn read_rest(
+        &mut self,
+        file: &mut File,
+        mut total: usize,
+        probe: Option<&FastMatcher<'_>>,
+    ) -> std::io::Result<SmallRead> {
         let cap = FAST_READ_LIMIT + 1;
         loop {
             if total >= cap {
@@ -529,8 +546,13 @@ impl WorkerState {
                 let next = (self.buf.len().max(INITIAL_UNKNOWN_BUF) * 2).min(cap);
                 self.buf.resize(next, 0);
             }
+            // Unix walks don't supply lengths. Check only a full first block
+            // so binaries don't grow the buffer and trigger a second pass.
             match file.read(&mut self.buf[total..]) {
                 Ok(0) => return Ok(SmallRead::Fits(total)),
+                Ok(n) if n == self.buf.len() && probe.is_some_and(|m| m.binary_miss(&self.buf)) => {
+                    return Ok(SmallRead::Fits(0))
+                }
                 Ok(n) => total += n,
                 Err(e) if e.kind() == ErrorKind::Interrupted => continue,
                 Err(e) => return Err(e),
@@ -555,7 +577,9 @@ impl WorkerState {
             Ok(file) => file,
             Err(e) => return handle_io_error(prepared.query.strict, skipped, path, e),
         };
-        let len = match self.read_small(&mut file, size_hint) {
+        // Strict scans must still observe any read error after the first block.
+        let probe = (!prepared.query.strict).then_some(fast);
+        let len = match self.read_small(&mut file, size_hint, probe) {
             Ok(SmallRead::Fits(len)) => len,
             Ok(SmallRead::TooLarge) => {
                 if let Err(e) = file.seek(SeekFrom::Start(0)) {
@@ -578,7 +602,11 @@ impl WorkerState {
             let matcher = prepared.fallback_matcher()?;
             let mut lines = make_lines(prepared);
             let slice = &self.buf[..len];
-            if let Err(e) = searcher.search_slice(matcher, slice, &mut lines) {
+            let result = searcher.search_slice(matcher, slice, &mut lines);
+            if !lines.reuse_searcher {
+                self.searcher = None;
+            }
+            if let Err(e) = result {
                 return handle_io_error(prepared.query.strict, skipped, path, e);
             }
             return Ok((lines.matches > 0).then(|| Hit {
@@ -609,7 +637,11 @@ impl WorkerState {
             .get_or_insert_with(|| build_searcher(prepared.query));
         let matcher = prepared.fallback_matcher()?;
         let mut lines = make_lines(prepared);
-        if let Err(e) = searcher.search_path(matcher, path, &mut lines) {
+        let result = searcher.search_path(matcher, path, &mut lines);
+        if !lines.reuse_searcher {
+            self.searcher = None;
+        }
+        if let Err(e) = result {
             return handle_io_error(prepared.query.strict, skipped, path, e);
         }
         Ok((lines.matches > 0).then(|| Hit {
@@ -631,7 +663,11 @@ impl WorkerState {
             .get_or_insert_with(|| build_searcher(prepared.query));
         let matcher = prepared.fallback_matcher()?;
         let mut lines = make_lines(prepared);
-        if let Err(e) = searcher.search_file(matcher, file, &mut lines) {
+        let result = searcher.search_file(matcher, file, &mut lines);
+        if !lines.reuse_searcher {
+            self.searcher = None;
+        }
+        if let Err(e) = result {
             return handle_io_error(prepared.query.strict, skipped, path, e);
         }
         Ok((lines.matches > 0).then(|| Hit {
@@ -644,6 +680,7 @@ impl WorkerState {
 
 fn make_lines<'a>(prepared: &'a PreparedSearch<'a>) -> Lines<'a> {
     Lines {
+        reuse_searcher: false,
         query: prepared.query,
         prepared,
         decide: prepared.decide,
@@ -996,6 +1033,39 @@ pub(super) fn push_formatted_line(
 mod tests {
     use super::*;
     use crate::search::keep_matches_str;
+
+    #[test]
+    fn binary_probe_reads_one_block_without_hiding_text_or_earlier_hits() {
+        use std::io::Write;
+        let mut file = tempfile::tempfile().unwrap();
+        file.write_all(b"SQLite format 3\0").unwrap();
+        file.write_all(&vec![0; FAST_READ_LIMIT * 2]).unwrap();
+        let mut worker = WorkerState::default();
+        let literal = FastMatcher::Literal(Box::new(Finder::new(b"needle")));
+        for matcher in [
+            literal,
+            FastMatcher::Regex(regex::bytes::Regex::new(r"\bneedle\b").unwrap()),
+        ] {
+            file.rewind().unwrap();
+            assert!(matches!(
+                worker.read_small(&mut file, None, Some(&matcher)).unwrap(),
+                SmallRead::Fits(0)
+            ));
+            assert_eq!(file.stream_position().unwrap(), INITIAL_UNKNOWN_BUF as u64);
+            assert_eq!(worker.buf.len(), INITIAL_UNKNOWN_BUF);
+            assert!(matcher.binary_miss(b"header\0needle"));
+            assert!(!matcher.binary_miss(b"needle\0payload"));
+            assert!(!matcher.binary_miss(b"\xef\xbb\xbfneedle\n\0"));
+            assert!(!matcher.binary_miss(b"\xff\xfen\0e\0"));
+            assert!(!matcher.binary_miss(b"\xfe\xff\0n\0e"));
+            assert!(!matcher.binary_miss(b"ordinary text"));
+        }
+        file.rewind().unwrap();
+        assert!(matches!(
+            worker.read_small(&mut file, None, None).unwrap(),
+            SmallRead::TooLarge
+        ));
+    }
 
     #[test]
     fn single_line_safety_classifier_is_sound() {

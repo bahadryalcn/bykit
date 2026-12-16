@@ -1,6 +1,6 @@
 [package]
 name = "bykit"
-version = "0.4.28"
+version = "0.4.29"
 edition = "2021"
 license = "MIT"
 description = "Compact, safe file work for coding agents"
@@ -8,6 +8,9 @@ description = "Compact, safe file work for coding agents"
 [features]
 default = ["daemon"]
 daemon = []
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(bykit_bench)'] }
 
 [dependencies]
 clap = { version = "4", features = ["derive"] }
@@ -28,6 +31,8 @@ regex = "1"
 similar = "2"
 libsqlite3-sys = { version = "0.38.2", features = ["bundled"] }
 png = "0.18.1"
+flate2 = "1"
+sha1 = "0.10"
 tungstenite = "0.28"
 data-encoding = "2"
 aho-corasick = "1"

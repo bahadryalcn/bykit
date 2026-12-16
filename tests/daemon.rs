@@ -126,6 +126,30 @@ impl Drop for Worker {
 }
 
 #[test]
+fn ready_precedes_the_first_reply_only_when_requested() {
+    let root = tempdir().unwrap();
+    let mut child = bykit(root.path())
+        .args(["daemon", "--stdio", "--ready", "--memory-mib", "1024"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    writeln!(
+        child.stdin.take().unwrap(),
+        r#"{{"args":["sql","absent.db"]}}"#
+    )
+    .unwrap();
+    let output = child.wait_with_output().unwrap();
+    assert!(output.status.success());
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    let mut lines = stdout.lines();
+    assert_eq!(lines.next(), Some(r#"{"ready":1}"#));
+    let reply: Value = serde_json::from_str(lines.next().unwrap()).unwrap();
+    assert!(reply["stderr"].as_str().unwrap().contains("absent.db"));
+    assert!(lines.next().is_none());
+}
+
+#[test]
 fn replies_match_cli_bytes_and_codes() {
     let root = tempdir().unwrap();
     let path = root.path();
@@ -135,6 +159,7 @@ fn replies_match_cli_bytes_and_codes() {
     )
     .unwrap();
     fs::write(path.join("data.json"), r#"{"sample":42}"#).unwrap();
+    fs::write(path.join("data.csv"), "sample\ncafé\n").unwrap();
     let mut worker = Worker::start(path, "30");
     let cases: &[&[&str]] = &[
         &["read", "main.rs"],
@@ -148,6 +173,20 @@ fn replies_match_cli_bytes_and_codes() {
         &["symbol", "sample", "main.rs"],
         &["diff"],
         &["json", "data.json", "sample", "--json"],
+        &["sql", "data.csv"],
+        &["sql", "data.csv", "--schema", "data"],
+        &["sql", "data.csv", "--inspect"],
+        &["sql", "data.csv", "--profile", "data"],
+        &["sql", "data.csv", "--schema", "--inspect", "data"],
+        &["sql", "data.csv", "--inspect", "data", "--json"],
+        &["sql", "data.csv", "--inspect", "missing"],
+        &["sql", "data.csv", "select sample from data", "--json"],
+        &["sql", "data.csv", " WITH q AS (SELECT 2) SELECT * FROM q"],
+        &["sql", "data.csv", "VALUES (1)"],
+        &["sql", "data.csv", "select missing from data"],
+        &["sql", "data.csv", "select 1; delete from data"],
+        &["sql", "data.csv", "WITH q AS (SELECT 1) DELETE FROM data"],
+        &["sql", "data.csv", "SELECT * FROM data", "--budget", "12"],
     ];
     for args in cases {
         let expected = bykit(path).args(*args).output().unwrap();
@@ -217,6 +256,13 @@ fn rejects_bad_frames_and_forbidden_variants_then_recovers() {
     rejected(worker.raw(&boundary));
     let forbidden: &[&[&str]] = &[
         &["run", "secret"],
+        &["batch"],
+        &["batch", "--file", "secret"],
+        &["sql", "-", "SELECT 1"],
+        &["sql", "secret", "PRAGMA hard_heap_limit=1"],
+        &["sql", "secret", "ATTACH 'other.db' AS other"],
+        &["sql", "secret", "CREATE TABLE t(id INTEGER)"],
+        &["sql", "secret", "/* select */ DELETE FROM t"],
         &["--json", "read", "data.json"],
         &["read", "data.json", "--changes"],
         &["read", "--changes-scope=secret"],

@@ -108,6 +108,10 @@ Invoke-BykitFast read src/main.rs --lines 1:40
 Invoke-BykitFast find "fn main" src
 Invoke-BykitFast symbol Config src
 Invoke-BykitFast json Cargo.toml package.version
+Invoke-BykitFast sql sales.csv 'SELECT count(*) FROM data'
+Invoke-BykitFast sql sales.db --schema orders
+Invoke-BykitFast sql sales.db --inspect orders
+Invoke-BykitFast sql sales.db --profile orders
 Invoke-BykitFast diff --name-only
 $LASTEXITCODE                 # exit code of the last request
 
@@ -162,7 +166,8 @@ does not reuse the worker.
 ## Behaviour
 
 - Starts the worker on the first eligible `bykit` or `Invoke-BykitFast` call, in the current folder, as
-  `bykit daemon --stdio --idle-seconds 600 --memory-mib N`.
+  `bykit daemon --stdio --ready --idle-seconds 600 --memory-mib N`.
+  The module waits up to five seconds for `{"ready":1}` before sending any request.
 - Protocol: one JSON line per request on stdin (`{"args":["read","file"]}`), one reply
   line on stdout (`{"code":0,"stdout":"...","stderr":""}`). There is one request in flight
   at a time. Closing stdin stops the worker, and it also exits by itself after 600 idle
@@ -191,12 +196,17 @@ does not reuse the worker.
   `BYKIT_READ_ONLY` and other governance settings) or a config file (`%APPDATA%\bykit\bykit.json`,
   `.bykit.toml` or `bykit.json` in the folder or a parent) changes. Only a SHA-256 hash of
   these is kept; nothing is logged.
-- Allowed: `read`, `find`, `symbol`, `json`, `diff`. Refused before anything runs, with no
+- Allowed commands include `read`, `find`, `symbol`, `json`, `diff` and database-first `sql`.
+  SQL covers table lists, `--schema`, `--profile`, `--inspect` and queries starting with `SELECT`, `WITH` or `VALUES`.
+  Each request opens a fresh connection. The automatic alias leaves other SQL forms
+  (including `PRAGMA`) and `batch` on the CLI.
+- `Invoke-BykitFast` refuses before anything runs, with no
   fallback: other commands, `read --changes*`, `json --set/--set-each/--delete/--expect-each`,
   and a `-` (stdin) argument. Use plain `bykit` for those.
 - Falls back to ordinary `bykit` (on PATH, else the worker binary) when the worker is
-  missing, fails to start, crashes or sends a broken reply. A failed start is retried
-  after 30 seconds. Replies with `rejected: true` are printed and never retried.
+  missing, incompatible or fails to start. A failed start is retried after 30 seconds.
+  A lost or invalid reply after sending a request returns exit 1 without replaying it.
+  Replies with `rejected: true` are printed and never retried.
 - `BYKIT_NO_DAEMON=1` stops a running worker and sends every request straight to the CLI.
 - `Remove-Module BykitDaemon` stops the worker. When PowerShell exits, the worker sees its
   stdin close and exits on its own.

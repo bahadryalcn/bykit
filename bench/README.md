@@ -1,5 +1,68 @@
 # bykit token benchmark
 
+### Fixed model tasks
+
+[Windows results and limitations](results/agent-trials/2026-12-15-choice/README.md)
+cover Hydrogen, Terra 6.1 and Sonnet 5.5. Verify the archive offline with
+`python bench/choice_sessions.py check`.
+
+The [inspection follow-up](results/agent-trials/2026-12-15-inspect/README.md)
+reuses the same six uninstalled controls. To use that format, set the top-level
+`baseline` field to `2026-12-15-choice` and supply only the six candidate rows
+in `runs`. Both archives must have the same plan and fixture hashes.
+
+[choice-v1.json](choice-v1.json) freezes two synthetic tasks, three models and
+one attempt per condition. The prompts do not prescribe a tool. Run these
+local checks before spending provider tokens:
+
+```sh
+python bench/choice_sessions.py prepare
+python bench/choice_probe.py path/to/bykit
+python bench/session_probe.py path/to/bykit
+pwsh -NoProfile -File bench/choice_daemon.ps1 -Binary path/to/bykit.exe
+```
+
+`choice_probe.py` replays two reads grouped with either exact inspection or a
+bounded profile, an aggregate with integrity checks, and unchanged and changed
+inspection calls. It edits only a temporary copy of the synthetic dataset.
+`localMcpCalls` counts serialized requests plus response text. `toolOutputTokens`
+counts response text alone. No model is involved. The [profile replay](results/agent-trials/2026-12-16-profile/README.md)
+also records the cost of the earlier Sonnet validation query.
+
+The last command measures repeated SQL in a single PowerShell session. A new
+process per shell call cannot benefit from worker reuse. The 21 warm samples
+alternate the order of CLI and worker and check identical text and worker PID.
+The first worker request is measured separately.
+
+For a model trial, start fresh sessions in the repository root using the exact
+two prompts for each model. Keep the original fixture bytes across conditions.
+Record provider usage and per-call counts, including refusals. Do not retry or
+pool with previous models. In a separate archive with the same runs.json format,
+use `python bench/choice_sessions.py report --archive PATH` and then `check`.
+Only the model sessions use provider tokens. Change the scenario version when
+changing prompts or models.
+
+Start with the [model session comparison](results/agent-trials/2026-12-15-candidate/README.md)
+for end-to-end questions. Run `python bench/agent_sessions.py --check` to verify
+answers and per-call token sums offline. Run `python bench/session_probe.py PATH_TO_BYKIT`
+to replay the observed tool issues and measure startup text in a temporary project.
+Neither command sends a model request. Keep these results separate from CLI output counts.
+
+The [installation trial](results/agent-trials/2026-12-15-install/README.md)
+compares fresh sessions before and after restoring the actual installation.
+Models chose their own tools. Failed and excluded attempts are recorded.
+The [RTK extension](results/agent-trials/2026-12-15-rtk/README.md) uses the same
+prompts and separates confirmed command filtering from installation alone.
+
+The [single-turn model trial](results/agent-trials/2026-12-15/README.md) records
+the exact tasks, answers, CLI commands and separate provider and local resource
+measurements for Sol 6.2, Opus 5.5 and Neon 4. These experimental observations
+stay outside the release tables. The [ten-repeat trial](results/agent-trials/2026-12-15-repeat/README.md)
+alternates which tool set goes first and checks session totals against per-call records.
+Both experiments compared prescribed CLI routes with Bykit installed in both arms.
+The [startup context audit](results/agent-trials/2026-12-15-repeat/README.md#startup-context-audit)
+explains which Bykit instructions remained visible.
+
 See the [versioned results](results/README.md), [cross-platform benchmark tables](../docs/benchmark-tables.md), [methodology](../docs/benchmarks.md) and [workflow benchmarks](../docs/feature-benchmarks.md).
 
 ```
@@ -61,6 +124,35 @@ python bench/feature_suite.py --bykit target/release/bykit.exe --out target/feat
   Python-script results on a corpus depend on the OS (default text-mode writes use CRLF on Windows).
 
 ## Speed and tokens against other tools
+
+### Compare replacement writes with and without rollback
+
+Build the benchmark binary in a separate target directory. The regular CLI never
+accepts `--bench-in-place`. On Windows add `.exe` to the binary path.
+
+```sh
+cargo rustc --release --locked --bin bykit --target-dir target/replace-bench -- --cfg bykit_bench
+python bench/compare.py --bykit target/replace-bench/release/bykit --only replace_pairs --skip-browser --runs 7 --warmup 1 --out target/replace-bench/pairs.md --json target/replace-bench/pairs.json
+```
+
+The harness creates disposable trees, interleaves all four commands and checks
+every file under `src` after each run, including warmups. It restores the inputs
+outside the timer. Each pair gets its own Bykit baseline and raw timing samples.
+
+- **Rollback** compares normal `replace --apply` with a Python script that stages
+  all outputs and backups, checks original bytes before each move and rolls back
+  earlier moves on failure. Python syncs each output separately. Bykit can batch
+  these operations on supported filesystems.
+- **In place** compares parallel Bykit overwrites with a sequential Python
+  overwrite loop. Neither stages, syncs or restores a partial write. Bykit keeps
+  its normal planning, path checks, match limits and report. Both Python scripts
+  read the generated TSX files and the untouched TypeScript file.
+
+Use this mode only on generated fixtures. The benchmark build checks the supplied
+workspace and output paths before direct writes. These local comparisons stay
+outside the release totals and the usual `replace` suite.
+
+### Standard suites
 
 ```
 python bench/compare.py [--scale small|large|both] [--runs N] [--browser PATH | --skip-browser] \

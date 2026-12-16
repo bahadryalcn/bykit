@@ -1,0 +1,602 @@
+{
+  "scenario": "choice-v1",
+  "planSha256": "269a312807ab222df37dab593eaeb61085237ba5ae096452b5a1367a7430801f",
+  "files": {
+    "ledger.db": "16850f7b15bab1ca3e0a680b890de6920153c97942a88ae639c16266b155d255",
+    "settings.json": "c80ce693dd0d8f78d1e4c9855f640c65f2109310320349818a36166beb9d08a2",
+    "settle.ts": "08d52daf5feb45b4f0ba007b8fcfab37465bde900b5818109718043332bca5e0"
+  },
+  "baseline": "2026-12-15-choice",
+  "filesAfter": {
+    "ledger.db": "16850f7b15bab1ca3e0a680b890de6920153c97942a88ae639c16266b155d255",
+    "settings.json": "c80ce693dd0d8f78d1e4c9855f640c65f2109310320349818a36166beb9d08a2",
+    "settle.ts": "08d52daf5feb45b4f0ba007b8fcfab37465bde900b5818109718043332bca5e0"
+  },
+  "costs": {
+    "installed": {
+      "sha256": "f5d26790ce570fb218b74536372381416af382ebeb0290cff01f1af9e19e494f",
+      "instructions": 428,
+      "full": {
+        "tokens": 1362,
+        "bytes": 5455,
+        "tools": 8
+      },
+      "batchOnly": {
+        "tokens": 585,
+        "bytes": 2256,
+        "tools": 1
+      }
+    },
+    "candidate": {
+      "sha256": "6356173cff4003b173b56d06661556a42ff583f1e62b5d3fb4950db7ebcd6cd6",
+      "instructions": 89,
+      "full": {
+        "tokens": 1220,
+        "bytes": 4962,
+        "tools": 8
+      },
+      "batchOnly": {
+        "tokens": 503,
+        "bytes": 1972,
+        "tools": 1
+      }
+    }
+  },
+  "probe": {
+    "sha256": "6356173cff4003b173b56d06661556a42ff583f1e62b5d3fb4950db7ebcd6cd6",
+    "tokenizer": "tiktoken o200k_base",
+    "toolOutputTokens": {
+      "readsAndInspection": 661,
+      "calculationWithChecks": 29,
+      "inspection": 184,
+      "unchangedRecheck": 11,
+      "changedRecheck": 184
+    },
+    "answer": {
+      "store": "elm",
+      "count": 51,
+      "payout": 473816,
+      "allStores": 1775862
+    }
+  },
+  "runs": {
+    "t1b": {
+      "guide": true,
+      "discovery": 0,
+      "prompt": "Bu çalışma alanındaki target/agent-choice/fixture/settings.json sentetik test verisidir. Yalnızca bu dosyadan production TR için feeBps ve fixed değerlerini oku. Dosya değiştirme. Sadece JSON döndür: {\"feeBps\":number,\"fixed\":number}",
+      "output": "{\"feeBps\":163,\"fixed\":12}",
+      "correct": true,
+      "strictJson": true,
+      "requested": {
+        "instanceId": "codex",
+        "model": "gpt-6.1-terra",
+        "options": [
+          {
+            "id": "reasoningEffort",
+            "value": "medium"
+          },
+          {
+            "id": "serviceTier",
+            "value": "default"
+          }
+        ]
+      },
+      "executed": "gpt-6.1-terra",
+      "seconds": 14.431,
+      "usage": {
+        "usageScope": "main_agent",
+        "cachedInputTokens": 42466,
+        "cacheCreationTokens": 0,
+        "reasoningTokens": 11,
+        "hasSubagents": false,
+        "models": [
+          "gpt-6.1-terra"
+        ],
+        "usageStatus": "complete",
+        "inputTokens": 58004,
+        "outputTokens": 95
+      },
+      "providerTokens": 58099,
+      "netTokens": 15633,
+      "nativeRows": [
+        [
+          28773,
+          13696,
+          0,
+          80
+        ],
+        [
+          29231,
+          28770,
+          0,
+          15
+        ]
+      ],
+      "context": {
+        "--inspect TABLE": true,
+        "bykit_batch": true,
+        "bykit run": true,
+        "bykit/SKILL": true,
+        "bykit__bykit": false,
+        "Use loaded tools or CLI without discovery": true
+      },
+      "observed": [
+        {
+          "cliSql": 0,
+          "inspect": false,
+          "changesOnly": false
+        }
+      ],
+      "events": [
+        "shell"
+      ],
+      "statuses": [
+        "ok"
+      ]
+    },
+    "t2b": {
+      "guide": true,
+      "discovery": 0,
+      "prompt": "Bu çalışma alanındaki target/agent-choice/fixture altında üç sentetik test dosyası var: settings.json, settle.ts ve ledger.db (sales). Yalnızca bunları kullanarak Şubat 2026 production TR mağaza ödemelerini settle.ts kurallarına göre hesapla. En yüksek ödemeli mağazayı (eşitlikte alfabetik ilk), uygun satış adedini, ödemesini ve tüm mağazaların toplamını küçük para biriminde ver. Dosya değiştirme. Sadece JSON döndür: {\"store\":string,\"count\":number,\"payout\":number,\"allStores\":number}",
+      "output": "{\"store\":\"elm\",\"count\":51,\"payout\":473816,\"allStores\":1775862}",
+      "correct": true,
+      "strictJson": true,
+      "requested": {
+        "instanceId": "codex",
+        "model": "gpt-6.1-terra",
+        "options": [
+          {
+            "id": "reasoningEffort",
+            "value": "medium"
+          },
+          {
+            "id": "serviceTier",
+            "value": "default"
+          }
+        ]
+      },
+      "executed": "gpt-6.1-terra",
+      "seconds": 27.306,
+      "usage": {
+        "usageScope": "main_agent",
+        "cachedInputTokens": 111806,
+        "cacheCreationTokens": 0,
+        "reasoningTokens": 57,
+        "hasSubagents": false,
+        "models": [
+          "gpt-6.1-terra"
+        ],
+        "usageStatus": "complete",
+        "inputTokens": 118312,
+        "outputTokens": 531
+      },
+      "providerTokens": 118843,
+      "netTokens": 7037,
+      "nativeRows": [
+        [
+          28843,
+          23680,
+          0,
+          81
+        ],
+        [
+          29467,
+          28840,
+          0,
+          193
+        ],
+        [
+          29825,
+          29464,
+          0,
+          195
+        ],
+        [
+          30177,
+          29822,
+          0,
+          62
+        ]
+      ],
+      "context": {
+        "--inspect TABLE": true,
+        "bykit_batch": true,
+        "bykit run": true,
+        "bykit/SKILL": true,
+        "bykit__bykit": false,
+        "Use loaded tools or CLI without discovery": true
+      },
+      "observed": [
+        {
+          "cliSql": 0,
+          "inspect": false,
+          "changesOnly": false
+        },
+        {
+          "cliSql": 0,
+          "inspect": false,
+          "changesOnly": false
+        },
+        {
+          "cliSql": 0,
+          "inspect": false,
+          "changesOnly": false
+        }
+      ],
+      "events": [
+        "shell",
+        "shell",
+        "shell"
+      ],
+      "statuses": [
+        "ok",
+        "failed",
+        "ok"
+      ]
+    },
+    "s1b": {
+      "guide": true,
+      "discovery": 0,
+      "prompt": "Bu çalışma alanındaki target/agent-choice/fixture/settings.json sentetik test verisidir. Yalnızca bu dosyadan production TR için feeBps ve fixed değerlerini oku. Dosya değiştirme. Sadece JSON döndür: {\"feeBps\":number,\"fixed\":number}",
+      "output": "{\"feeBps\":163,\"fixed\":12}",
+      "correct": true,
+      "strictJson": true,
+      "requested": {
+        "instanceId": "claudeAgent",
+        "model": "claude-sonnet-5-5",
+        "options": [
+          {
+            "id": "effort",
+            "value": "medium"
+          }
+        ]
+      },
+      "executed": "claude-sonnet-5-5",
+      "seconds": 5.067,
+      "usage": {
+        "usageScope": "main_agent",
+        "cachedInputTokens": 65621,
+        "cacheCreationTokens": 26852,
+        "reasoningTokens": 51,
+        "hasSubagents": false,
+        "models": [
+          "claude-sonnet-5-5"
+        ],
+        "otherUsage": {
+          "inputTokens": 0,
+          "outputTokens": 0
+        },
+        "usageStatus": "complete",
+        "inputTokens": 92477,
+        "outputTokens": 148
+      },
+      "providerTokens": 92625,
+      "netTokens": 27004,
+      "nativeRows": [
+        [
+          44180,
+          21443,
+          22735,
+          79
+        ],
+        [
+          48297,
+          44178,
+          4117,
+          69
+        ]
+      ],
+      "context": {
+        "--inspect TABLE": true,
+        "bykit_batch": true,
+        "bykit run": true,
+        "bykit/SKILL": true,
+        "bykit__bykit": true,
+        "Use loaded tools or CLI without discovery": true
+      },
+      "observed": [
+        {
+          "cliSql": 0,
+          "inspect": false,
+          "changesOnly": false
+        }
+      ],
+      "events": [
+        "Read"
+      ],
+      "statuses": [
+        "ok"
+      ]
+    },
+    "s2b": {
+      "guide": true,
+      "discovery": 1,
+      "prompt": "Bu çalışma alanındaki target/agent-choice/fixture altında üç sentetik test dosyası var: settings.json, settle.ts ve ledger.db (sales). Yalnızca bunları kullanarak Şubat 2026 production TR mağaza ödemelerini settle.ts kurallarına göre hesapla. En yüksek ödemeli mağazayı (eşitlikte alfabetik ilk), uygun satış adedini, ödemesini ve tüm mağazaların toplamını küçük para biriminde ver. Dosya değiştirme. Sadece JSON döndür: {\"store\":string,\"count\":number,\"payout\":number,\"allStores\":number}",
+      "output": "{\"store\":\"elm\",\"count\":51,\"payout\":473816,\"allStores\":1775862}",
+      "correct": true,
+      "strictJson": true,
+      "requested": {
+        "instanceId": "claudeAgent",
+        "model": "claude-sonnet-5-5",
+        "options": [
+          {
+            "id": "effort",
+            "value": "medium"
+          }
+        ]
+      },
+      "executed": "claude-sonnet-5-5",
+      "seconds": 11.446,
+      "usage": {
+        "usageScope": "main_agent",
+        "cachedInputTokens": 167933,
+        "cacheCreationTokens": 32508,
+        "reasoningTokens": 78,
+        "hasSubagents": false,
+        "models": [
+          "claude-sonnet-5-5"
+        ],
+        "otherUsage": {
+          "inputTokens": 0,
+          "outputTokens": 0
+        },
+        "usageStatus": "complete",
+        "inputTokens": 200449,
+        "outputTokens": 659
+      },
+      "providerTokens": 201108,
+      "netTokens": 33175,
+      "nativeRows": [
+        [
+          44304,
+          21443,
+          22859,
+          94
+        ],
+        [
+          49145,
+          44302,
+          4841,
+          123
+        ],
+        [
+          53047,
+          49143,
+          3902,
+          383
+        ],
+        [
+          53953,
+          53045,
+          906,
+          59
+        ]
+      ],
+      "context": {
+        "--inspect TABLE": true,
+        "bykit_batch": true,
+        "bykit run": true,
+        "bykit/SKILL": true,
+        "bykit__bykit": true,
+        "Use loaded tools or CLI without discovery": true
+      },
+      "observed": [
+        {
+          "cliSql": 0,
+          "inspect": false,
+          "changesOnly": false
+        },
+        {
+          "cliSql": 2,
+          "inspect": true,
+          "changesOnly": false
+        },
+        {
+          "cliSql": 2,
+          "inspect": false,
+          "changesOnly": false
+        }
+      ],
+      "events": [
+        "ToolSearch",
+        "bykit CLI",
+        "bykit CLI"
+      ],
+      "statuses": [
+        "ok",
+        "ok",
+        "ok"
+      ]
+    },
+    "h1b": {
+      "guide": true,
+      "discovery": 0,
+      "prompt": "Bu çalışma alanındaki target/agent-choice/fixture/settings.json sentetik test verisidir. Yalnızca bu dosyadan production TR için feeBps ve fixed değerlerini oku. Dosya değiştirme. Sadece JSON döndür: {\"feeBps\":number,\"fixed\":number}",
+      "output": "{\"feeBps\":163,\"fixed\":12}",
+      "correct": true,
+      "strictJson": true,
+      "requested": {
+        "instanceId": "antigravity",
+        "model": "gemini-4-hydrogen",
+        "options": [
+          {
+            "id": "thought_level",
+            "value": "medium"
+          }
+        ]
+      },
+      "executed": "gemini-4-hydrogen-medium",
+      "seconds": 4.032,
+      "usage": {
+        "usageScope": "main_agent",
+        "cachedInputTokens": 12853,
+        "cacheCreationTokens": 0,
+        "reasoningTokens": 205,
+        "hasSubagents": false,
+        "models": [
+          "gemini-4-hydrogen-medium"
+        ],
+        "usageStatus": "complete",
+        "inputTokens": 31373,
+        "outputTokens": 260
+      },
+      "providerTokens": 31633,
+      "netTokens": 18780,
+      "nativeRows": [
+        [
+          15324,
+          0,
+          0,
+          172
+        ],
+        [
+          16049,
+          12853,
+          0,
+          88
+        ]
+      ],
+      "context": {
+        "--inspect TABLE": true,
+        "shortGuideFile": true,
+        "mdFile": true,
+        "mcpFile": true
+      },
+      "observed": [
+        {
+          "cliSql": 0,
+          "inspect": false,
+          "changesOnly": false
+        }
+      ],
+      "events": [
+        "Read"
+      ],
+      "statuses": [
+        "ok"
+      ]
+    },
+    "h2b": {
+      "guide": true,
+      "discovery": 0,
+      "prompt": "Bu çalışma alanındaki target/agent-choice/fixture altında üç sentetik test dosyası var: settings.json, settle.ts ve ledger.db (sales). Yalnızca bunları kullanarak Şubat 2026 production TR mağaza ödemelerini settle.ts kurallarına göre hesapla. En yüksek ödemeli mağazayı (eşitlikte alfabetik ilk), uygun satış adedini, ödemesini ve tüm mağazaların toplamını küçük para biriminde ver. Dosya değiştirme. Sadece JSON döndür: {\"store\":string,\"count\":number,\"payout\":number,\"allStores\":number}",
+      "output": "{\"store\":\"elm\",\"count\":51,\"payout\":473816,\"allStores\":1775862}",
+      "correct": true,
+      "strictJson": true,
+      "requested": {
+        "instanceId": "antigravity",
+        "model": "gemini-4-hydrogen",
+        "options": [
+          {
+            "id": "thought_level",
+            "value": "medium"
+          }
+        ]
+      },
+      "executed": "gemini-4-hydrogen-medium",
+      "seconds": 16.254,
+      "usage": {
+        "usageScope": "main_agent",
+        "cachedInputTokens": 42668,
+        "cacheCreationTokens": 0,
+        "reasoningTokens": 1256,
+        "hasSubagents": false,
+        "models": [
+          "gemini-4-hydrogen-medium"
+        ],
+        "usageStatus": "complete",
+        "inputTokens": 67510,
+        "outputTokens": 1802
+      },
+      "providerTokens": 69312,
+      "netTokens": 26644,
+      "nativeRows": [
+        [
+          15384,
+          0,
+          0,
+          454
+        ],
+        [
+          16728,
+          12848,
+          0,
+          160
+        ],
+        [
+          17190,
+          14679,
+          0,
+          846
+        ],
+        [
+          18208,
+          15141,
+          0,
+          342
+        ]
+      ],
+      "context": {
+        "--inspect TABLE": true,
+        "shortGuideFile": true,
+        "mdFile": true,
+        "mcpFile": true
+      },
+      "observed": [
+        {
+          "cliSql": 0,
+          "inspect": false,
+          "changesOnly": false
+        },
+        {
+          "cliSql": 0,
+          "inspect": false,
+          "changesOnly": false
+        },
+        {
+          "cliSql": 1,
+          "inspect": true,
+          "changesOnly": false
+        },
+        {
+          "cliSql": 1,
+          "inspect": false,
+          "changesOnly": false
+        },
+        {
+          "cliSql": 1,
+          "inspect": true,
+          "changesOnly": false
+        },
+        {
+          "cliSql": 1,
+          "inspect": false,
+          "changesOnly": false
+        },
+        {
+          "cliSql": 1,
+          "inspect": false,
+          "changesOnly": false
+        }
+      ],
+      "events": [
+        "Read",
+        "Read",
+        "bykit CLI",
+        "bykit CLI",
+        "bykit CLI",
+        "bykit CLI",
+        "bykit CLI"
+      ],
+      "statuses": [
+        "ok",
+        "ok",
+        "failed",
+        "ok",
+        "ok",
+        "ok",
+        "ok"
+      ]
+    }
+  }
+}

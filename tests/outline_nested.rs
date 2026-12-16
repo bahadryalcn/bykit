@@ -123,29 +123,59 @@ fn nested_members_are_selected_by_path() {
     fs::write(dir.path().join("a.ts"), TS).unwrap();
     fs::write(dir.path().join("a.rs"), RS).unwrap();
     fs::write(dir.path().join("a.py"), PY).unwrap();
-    let (code, text) = run(dir.path(), &["read", "a.ts", "--symbol", "Outer.Inner.run"]);
+    let (code, text) = run(
+        dir.path(),
+        &[
+            "read",
+            "a.ts",
+            "--line-numbers",
+            "--symbol",
+            "Outer.Inner.run",
+        ],
+    );
     assert_eq!(
         (code, text.as_str()),
         (0, "3:     run(): void {\n4:       return;\n5:     }\n")
     );
     // The last parts of an owner path are enough when they are unambiguous.
-    let (_, text) = run(dir.path(), &["read", "a.ts", "--symbol", "Inner.stop"]);
+    let (_, text) = run(
+        dir.path(),
+        &["read", "a.ts", "--line-numbers", "--symbol", "Inner.stop"],
+    );
     assert_eq!(text, "6:     stop() {}\n");
     // A nested container reads as a whole.
-    let (_, text) = run(dir.path(), &["read", "a.ts", "--symbol", "Outer.Inner"]);
+    let (_, text) = run(
+        dir.path(),
+        &["read", "a.ts", "--line-numbers", "--symbol", "Outer.Inner"],
+    );
     assert!(
         text.starts_with("2:   export class Inner {") && text.ends_with("7:   }\n"),
         "{text}"
     );
     let (_, text) = run(
         dir.path(),
-        &["read", "a.rs", "--symbol", "store::Disk::open"],
+        &[
+            "read",
+            "a.rs",
+            "--line-numbers",
+            "--symbol",
+            "store::Disk::open",
+        ],
     );
     assert!(
         text.starts_with("13:         pub fn open() -> Self {"),
         "{text}"
     );
-    let (_, text) = run(dir.path(), &["read", "a.py", "--symbol", "Outer.Inner.go"]);
+    let (_, text) = run(
+        dir.path(),
+        &[
+            "read",
+            "a.py",
+            "--line-numbers",
+            "--symbol",
+            "Outer.Inner.go",
+        ],
+    );
     assert_eq!(text, "3:         def go(self):\n4:             return 1\n");
 }
 
@@ -159,7 +189,10 @@ fn overloads_fold_into_their_implementation() {
         "{outline}"
     );
     assert!(!outline.contains("12: get(id: string)"), "{outline}");
-    let (code, text) = run(dir.path(), &["read", "a.ts", "--symbol", "Api.get"]);
+    let (code, text) = run(
+        dir.path(),
+        &["read", "a.ts", "--line-numbers", "--symbol", "Api.get"],
+    );
     assert_eq!(code, 0, "{text}");
     assert!(text.starts_with("12:   get(id: string): string;"), "{text}");
     assert!(text.ends_with("16:   }\n"), "{text}");
@@ -170,11 +203,17 @@ fn ambiguous_symbols_list_exact_selectors() {
     let dir = tempdir().unwrap();
     fs::write(dir.path().join("a.ts"), TS).unwrap();
     fs::write(dir.path().join("a.rs"), RS).unwrap();
-    let (code, text) = run(dir.path(), &["read", "a.ts", "--symbol", "twice"]);
+    let (code, text) = run(
+        dir.path(),
+        &["read", "a.ts", "--line-numbers", "--symbol", "twice"],
+    );
     assert_eq!(code, 2, "{text}");
     assert!(text.contains("matched 2 declarations"), "{text}");
     assert!(text.contains("\n20: twice#1\n23: twice#2"), "{text}");
-    let (code, text) = run(dir.path(), &["read", "a.ts", "--symbol", "twice#2"]);
+    let (code, text) = run(
+        dir.path(),
+        &["read", "a.ts", "--line-numbers", "--symbol", "twice#2"],
+    );
     assert_eq!(
         (code, text.as_str()),
         (
@@ -182,7 +221,10 @@ fn ambiguous_symbols_list_exact_selectors() {
             "23: function twice(): number {\n24:   return 2;\n25: }\n"
         )
     );
-    let (code, text) = run(dir.path(), &["read", "a.ts", "--symbol", "twice#3"]);
+    let (code, text) = run(
+        dir.path(),
+        &["read", "a.ts", "--line-numbers", "--symbol", "twice#3"],
+    );
     assert_eq!(code, 2);
     assert!(
         text.contains("has 2 declarations, so #3 does not exist"),
@@ -190,13 +232,19 @@ fn ambiguous_symbols_list_exact_selectors() {
     );
 
     // Members of different owners get their owner path as the selector.
-    let (code, text) = run(dir.path(), &["read", "a.rs", "--symbol", "open"]);
+    let (code, text) = run(
+        dir.path(),
+        &["read", "a.rs", "--line-numbers", "--symbol", "open"],
+    );
     assert_eq!(code, 2, "{text}");
     assert!(
         text.contains("\n13: store.Disk.open\n23: Engine.open"),
         "{text}"
     );
-    let (code, text) = run(dir.path(), &["read", "a.rs", "--symbol", "Engine.open"]);
+    let (code, text) = run(
+        dir.path(),
+        &["read", "a.rs", "--line-numbers", "--symbol", "Engine.open"],
+    );
     assert_eq!((code, text.as_str()), (0, "23:     fn open() {}\n"));
 }
 
@@ -218,11 +266,17 @@ fn static_members_keep_their_names() {
         ("Api.LIMIT", "5:   static readonly LIMIT = 1;"),
         ("Api.size", "6:   static get size() {"),
     ] {
-        let (code, text) = run(dir.path(), &["read", "s.ts", "--symbol", symbol]);
+        let (code, text) = run(
+            dir.path(),
+            &["read", "s.ts", "--line-numbers", "--symbol", symbol],
+        );
         assert_eq!(code, 0, "{symbol}: {text}");
         assert_eq!(text.lines().next(), Some(first), "{symbol}");
     }
-    let (code, text) = run(dir.path(), &["read", "s.rs", "--symbol", "X.COUNT"]);
+    let (code, text) = run(
+        dir.path(),
+        &["read", "s.rs", "--line-numbers", "--symbol", "X.COUNT"],
+    );
     assert_eq!(
         (code, text.as_str()),
         (0, "2:     static mut COUNT: u8 = 0;\n")
@@ -233,7 +287,10 @@ fn static_members_keep_their_names() {
 fn a_heading_with_a_hash_number_is_a_name() {
     let dir = tempdir().unwrap();
     fs::write(dir.path().join("a.md"), "# Issue #2\ntext\n# Other\n").unwrap();
-    let (code, text) = run(dir.path(), &["read", "a.md", "--symbol", "Issue #2"]);
+    let (code, text) = run(
+        dir.path(),
+        &["read", "a.md", "--line-numbers", "--symbol", "Issue #2"],
+    );
     assert_eq!((code, text.as_str()), (0, "1: # Issue #2\n2: text\n"));
 }
 

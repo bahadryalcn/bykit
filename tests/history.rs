@@ -329,6 +329,7 @@ fn read_at_revision_uses_the_requested_blob_for_every_view() {
                 "../src/old file.rs",
                 "--rev",
                 "HEAD~1",
+                "--line-numbers",
                 "--symbol",
                 "historical"
             ]

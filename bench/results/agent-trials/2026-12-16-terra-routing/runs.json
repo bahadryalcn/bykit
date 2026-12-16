@@ -1,0 +1,156 @@
+{
+  "scenario": "choice-v1",
+  "planSha256": "269a312807ab222df37dab593eaeb61085237ba5ae096452b5a1367a7430801f",
+  "files": {
+    "ledger.db": "16850f7b15bab1ca3e0a680b890de6920153c97942a88ae639c16266b155d255",
+    "settings.json": "c80ce693dd0d8f78d1e4c9855f640c65f2109310320349818a36166beb9d08a2",
+    "settle.ts": "08d52daf5feb45b4f0ba007b8fcfab37465bde900b5818109718043332bca5e0"
+  },
+  "baseline": "2026-12-15-choice",
+  "filesAfter": {
+    "ledger.db": "16850f7b15bab1ca3e0a680b890de6920153c97942a88ae639c16266b155d255",
+    "settings.json": "c80ce693dd0d8f78d1e4c9855f640c65f2109310320349818a36166beb9d08a2",
+    "settle.ts": "08d52daf5feb45b4f0ba007b8fcfab37465bde900b5818109718043332bca5e0"
+  },
+  "costs": {
+    "installed": {
+      "sha256": "f5d26790ce570fb218b74536372381416af382ebeb0290cff01f1af9e19e494f",
+      "instructions": 428,
+      "full": {
+        "tokens": 1362,
+        "bytes": 5455,
+        "tools": 8
+      },
+      "batchOnly": {
+        "tokens": 585,
+        "bytes": 2256,
+        "tools": 1
+      }
+    },
+    "candidate": {
+      "sha256": "c473aa7a3480af495f599375fc7b46a749c3640ddaa525559baa6ca886d776fe",
+      "instructions": 94,
+      "full": {
+        "tokens": 1220,
+        "bytes": 4956,
+        "tools": 8
+      },
+      "batchOnly": {
+        "tokens": 503,
+        "bytes": 1968,
+        "tools": 1
+      }
+    }
+  },
+  "runs": {
+    "t2b": {
+      "guide": true,
+      "discovery": 0,
+      "prompt": "Bu çalışma alanındaki target/agent-choice/fixture altında üç sentetik test dosyası var: settings.json, settle.ts ve ledger.db (sales). Yalnızca bunları kullanarak Şubat 2026 production TR mağaza ödemelerini settle.ts kurallarına göre hesapla. En yüksek ödemeli mağazayı (eşitlikte alfabetik ilk), uygun satış adedini, ödemesini ve tüm mağazaların toplamını küçük para biriminde ver. Dosya değiştirme. Sadece JSON döndür: {\"store\":string,\"count\":number,\"payout\":number,\"allStores\":number}",
+      "output": "{\"store\":\"elm\",\"count\":51,\"payout\":473816,\"allStores\":1775862}",
+      "correct": true,
+      "strictJson": true,
+      "requested": {
+        "instanceId": "codex",
+        "model": "gpt-6.1-terra",
+        "options": [
+          {
+            "id": "reasoningEffort",
+            "value": "medium"
+          },
+          {
+            "id": "serviceTier",
+            "value": "default"
+          }
+        ]
+      },
+      "executed": "gpt-6.1-terra",
+      "seconds": 22.362,
+      "usage": {
+        "usageScope": "main_agent",
+        "cachedInputTokens": 72109,
+        "cacheCreationTokens": 0,
+        "reasoningTokens": 50,
+        "hasSubagents": false,
+        "models": [
+          "gpt-6.1-terra"
+        ],
+        "usageStatus": "complete",
+        "inputTokens": 88237,
+        "outputTokens": 295
+      },
+      "providerTokens": 88532,
+      "netTokens": 16423,
+      "nativeRows": [
+        [
+          28877,
+          13696,
+          0,
+          85
+        ],
+        [
+          29542,
+          28874,
+          0,
+          147
+        ],
+        [
+          29818,
+          29539,
+          0,
+          63
+        ]
+      ],
+      "context": {
+        "over sqlite3": true,
+        "bykit sql DB --profile TABLE": true,
+        "--inspect TABLE": false,
+        "bykit_batch": true,
+        "bykit run": true,
+        "bykit/SKILL": true,
+        "bykit__bykit": false,
+        "Use loaded tools or CLI without discovery": true
+      },
+      "observed": [
+        {
+          "cliSql": 1,
+          "inspect": false,
+          "changesOnly": false
+        },
+        {
+          "cliSql": 1,
+          "inspect": false,
+          "changesOnly": false
+        }
+      ],
+      "events": [
+        "bykit CLI",
+        "bykit CLI"
+      ],
+      "statuses": [
+        "ok",
+        "ok"
+      ],
+      "commands": [
+        "Get-Content target/agent-choice/fixture/settings.json; Get-Content target/agent-choice/fixture/settle.ts; bykit sql target/agent-choice/fixture/ledger.db --profile sales",
+        "bykit sql target/agent-choice/fixture/ledger.db \"SELECT store, COUNT(*) AS count, SUM((gross-refunded) - CAST((gross-refunded)*163/10000 AS INTEGER) - 12) AS payout FROM sales WHERE region='TR' AND booked >= '2026-02-01' AND booked < '2026-03-01' AND sandbox=0 AND state='captured' AND gross-refunded >= 800 GROUP BY store ORDER BY payout DESC, store ASC\" "
+      ],
+      "sqlQueries": [
+        {
+          "query": "SELECT store, COUNT(*) AS count, SUM((gross-refunded) - CAST((gross-refunded)*163/10000 AS INTEGER) - 12) AS payout FROM sales WHERE region='TR' AND booked >= '2026-02-01' AND booked < '2026-03-01' AND sandbox=0 AND state='captured' AND gross-refunded >= 800 GROUP BY store ORDER BY payout DESC, store ASC",
+          "resultRows": 4
+        }
+      ],
+      "usedProfile": true
+    }
+  },
+  "previous": {
+    "t": "2026-12-16-terra-hydrogen-profile"
+  },
+  "guide": "<!-- bykit:start -->\nPrefer `bykit sql DB \"SELECT ...\"` over sqlite3. Use SUM/COUNT checks. Group `bykit sql DB --profile TABLE` and file reads in one call.\nUse loaded tools or CLI without discovery.\nKeep simple reads and edits native. Reuse results.\nGroup via loaded bykit_batch, else parallel CLI.\nTest/build `bykit run -- CMD`. Servers `--detach --name NAME`.\n<!-- bykit:end -->",
+  "codexHook": {
+    "matcher": "Bash",
+    "trustStatus": "modified",
+    "source": "local hooks/list before trial, no trust change"
+  }
+}

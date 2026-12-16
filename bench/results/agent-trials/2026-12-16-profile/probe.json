@@ -1,0 +1,62 @@
+{
+  "sha256": "4ccb4b3b71d350bb8bf7163ad1845fa496ba089a9b41ed15d0fe8addd1838347",
+  "tokenizer": "tiktoken o200k_base",
+  "localMcpCalls": {
+    "schema": {
+      "calls": 1,
+      "sent": 22,
+      "received": 29,
+      "total": 51
+    },
+    "profile": {
+      "calls": 1,
+      "sent": 22,
+      "received": 36,
+      "total": 58
+    },
+    "profileFlow": {
+      "calls": 2,
+      "sent": 250,
+      "received": 542,
+      "total": 792
+    },
+    "separate": {
+      "calls": 2,
+      "sent": 44,
+      "received": 123,
+      "total": 167
+    },
+    "combined": {
+      "calls": 1,
+      "sent": 26,
+      "received": 123,
+      "total": 149
+    },
+    "wholeSettings": {
+      "calls": 1,
+      "sent": 18,
+      "received": 293,
+      "total": 311
+    },
+    "knownPathOnly": {
+      "calls": 1,
+      "sent": 21,
+      "received": 32,
+      "total": 53
+    }
+  },
+  "toolOutputTokens": {
+    "readsAndInspection": 571,
+    "calculationWithChecks": 29,
+    "inspection": 94,
+    "schemaAndInspection": 123,
+    "unchangedRecheck": 11,
+    "changedRecheck": 97
+  },
+  "answer": {
+    "store": "elm",
+    "count": 51,
+    "payout": 473816,
+    "allStores": 1775862
+  }
+}

@@ -209,8 +209,8 @@ fn a_worktree_setting_that_names_this_folder_changes_nothing() {
     // Relative to the Git folder, `..` is the folder of the repository: what a submodule has.
     repo.git(&["config", "core.worktree", ".."]);
     assert_eq!(repo.show("", &["--file", "top.txt"]), top_diff());
-    // Only the diff and what is staged, as without the setting.
-    assert_eq!(repo.git_processes("", &["--file", "top.txt"], &[]), 2);
+    // Only the diff itself when the index matches HEAD, as without the setting.
+    assert_eq!(repo.git_processes("", &["--file", "top.txt"], &[]), 1);
 }
 
 #[test]
@@ -221,7 +221,7 @@ fn a_variable_that_moves_the_repository_turns_off_the_shortcut() {
     assert_eq!(repo.show_with("", &["--file", "top.txt"], &set), top_diff());
     // The path from the root is read too, so the folder is not trusted.
     assert!(repo.git_processes("", &["--file", "top.txt"], &set) >= 3);
-    assert_eq!(repo.git_processes("", &["--file", "top.txt"], &[]), 2);
+    assert_eq!(repo.git_processes("", &["--file", "top.txt"], &[]), 1);
 }
 
 #[test]

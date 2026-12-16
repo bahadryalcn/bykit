@@ -6,6 +6,7 @@ import SignalBackdrop from "../components/SignalBackdrop.astro";
 import BenchmarkSummary from "../BenchmarkSummary.astro";
 import FeatureBenchmarks from "../components/FeatureBenchmarks.astro";
 import SessionResults from "../components/SessionResults.astro";
+import WindowsPreview from "../components/WindowsPreview.astro";
 import { version } from "../commands.mjs";
 ---
 <Layout page="benchmarks" dataset={'/assets/benchmark-data.json?v=' + version}>
@@ -71,6 +72,7 @@ import { version } from "../commands.mjs";
         <a href="#workflows">Features</a>
         <a href="#mcp">MCP vs CLI</a>
         <a href="#local-feature-benchmarks">Local runs</a>
+        <a href="#windows-preview">Windows preview</a>
       </nav>
       <p class="load-note content-width" id="load-message" role="status" hidden></p>
       <section class="bench-section content-width" id="workflows" aria-labelledby="workflow-title">
@@ -453,5 +455,6 @@ import { version } from "../commands.mjs";
       </section>
       <SessionResults />
       <FeatureBenchmarks />
+      <WindowsPreview />
       <ComparisonLinks />
 </Layout>

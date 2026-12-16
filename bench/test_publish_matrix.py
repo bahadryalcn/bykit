@@ -263,6 +263,8 @@ class PublishedMatrixTests(unittest.TestCase):
         self.assertFalse(contracts.exact_scripts('{"scripts":{"dev":"vite"}}', {"dev": "vite"}))
         self.assertFalse(contracts.exact_method("2: a\n3: b\n4: c", ["a", "b"]))
         self.assertTrue(contracts.exact_method('[{"text":"a\\nb"}]', ["a", "b"]))
+        self.assertTrue(contracts.exact_method("7:8\na\nb", ["a", "b"]))
+        self.assertFalse(contracts.exact_method("7:9\na\nb", ["a", "b"]))
         expected = [(1, "Session 1 about topic 2", "open"), (2, "Session 2 about topic 3", "done")]
         output = "1 | Session 1 about topic 2 | open\n2 | Session 2 about topic 3 | done"
         self.assertTrue(contracts.session_rows(output, expected))

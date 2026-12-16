@@ -112,31 +112,73 @@ fn csharp_outline_symbol_at_body_and_refs() {
     // The class with its doc comment and attribute, up to its brace.
     let class = ok(
         dir.path(),
-        &["read", "OrderStore.cs", "--symbol", "OrderStore"],
+        &[
+            "read",
+            "OrderStore.cs",
+            "--line-numbers",
+            "--symbol",
+            "OrderStore",
+        ],
     );
     assert_eq!(numbers(&class), range(6, 29));
     let ctor = ok(
         dir.path(),
-        &["read", "OrderStore.cs", "--symbol", "OrderStore.OrderStore"],
+        &[
+            "read",
+            "OrderStore.cs",
+            "--line-numbers",
+            "--symbol",
+            "OrderStore.OrderStore",
+        ],
     );
     assert_eq!(numbers(&ctor), range(14, 17));
     let method = ok(
         dir.path(),
-        &["read", "OrderStore.cs", "--symbol", "LoadAsync"],
+        &[
+            "read",
+            "OrderStore.cs",
+            "--line-numbers",
+            "--symbol",
+            "LoadAsync",
+        ],
     );
     assert_eq!(numbers(&method), range(19, 24));
-    let property = ok(dir.path(), &["read", "OrderStore.cs", "--symbol", "Name"]);
+    let property = ok(
+        dir.path(),
+        &[
+            "read",
+            "OrderStore.cs",
+            "--line-numbers",
+            "--symbol",
+            "Name",
+        ],
+    );
     assert_eq!(numbers(&property), vec![12]);
     // `Count` is in the class and in the interface.
-    let (code, out) = run(dir.path(), &["read", "OrderStore.cs", "--symbol", "Count"]);
+    let (code, out) = run(
+        dir.path(),
+        &[
+            "read",
+            "OrderStore.cs",
+            "--line-numbers",
+            "--symbol",
+            "Count",
+        ],
+    );
     assert_eq!(code, 2, "{out}");
     assert!(
         out.contains("Shop.Orders.OrderStore.Count") && out.contains("Shop.Orders.IStore.Count"),
         "{out}"
     );
-    let at = ok(dir.path(), &["read", "OrderStore.cs", "--at", "21"]);
+    let at = ok(
+        dir.path(),
+        &["read", "OrderStore.cs", "--line-numbers", "--at", "21"],
+    );
     assert_eq!(numbers(&at), range(19, 24));
-    let at = ok(dir.path(), &["read", "OrderStore.cs", "--at", "41"]);
+    let at = ok(
+        dir.path(),
+        &["read", "OrderStore.cs", "--line-numbers", "--at", "41"],
+    );
     assert_eq!(numbers(&at), range(40, 43));
     let body = ok(dir.path(), &["symbol", "ToString", ".", "--body"]);
     assert!(
@@ -228,24 +270,57 @@ fn kotlin_outline_symbol_at_body_and_refs() {
 38: typealias Names = List<String>
 40: val greeting: String"
     );
-    let user = ok(dir.path(), &["read", "Model.kt", "--symbol", "User"]);
+    let user = ok(
+        dir.path(),
+        &["read", "Model.kt", "--line-numbers", "--symbol", "User"],
+    );
     assert_eq!(numbers(&user), range(5, 17));
     let companion = ok(
         dir.path(),
-        &["read", "Model.kt", "--symbol", "User.Companion"],
+        &[
+            "read",
+            "Model.kt",
+            "--line-numbers",
+            "--symbol",
+            "User.Companion",
+        ],
     );
     assert_eq!(numbers(&companion), range(11, 14));
-    let create = ok(dir.path(), &["read", "Model.kt", "--symbol", "create"]);
+    let create = ok(
+        dir.path(),
+        &["read", "Model.kt", "--line-numbers", "--symbol", "create"],
+    );
     assert_eq!(numbers(&create), vec![13]);
-    let fetch = ok(dir.path(), &["read", "Model.kt", "--symbol", "fetch"]);
+    let fetch = ok(
+        dir.path(),
+        &["read", "Model.kt", "--line-numbers", "--symbol", "fetch"],
+    );
     assert_eq!(numbers(&fetch), range(32, 36));
-    let second = ok(dir.path(), &["read", "Model.kt", "--symbol", "List.second"]);
+    let second = ok(
+        dir.path(),
+        &[
+            "read",
+            "Model.kt",
+            "--line-numbers",
+            "--symbol",
+            "List.second",
+        ],
+    );
     assert_eq!(numbers(&second), vec![30]);
-    let greeting = ok(dir.path(), &["read", "Model.kt", "--symbol", "greeting"]);
+    let greeting = ok(
+        dir.path(),
+        &["read", "Model.kt", "--line-numbers", "--symbol", "greeting"],
+    );
     assert_eq!(numbers(&greeting), range(40, 41));
-    let at = ok(dir.path(), &["read", "Model.kt", "--at", "35"]);
+    let at = ok(
+        dir.path(),
+        &["read", "Model.kt", "--line-numbers", "--at", "35"],
+    );
     assert_eq!(numbers(&at), range(32, 36));
-    let at = ok(dir.path(), &["read", "Model.kt", "--at", "12"]);
+    let at = ok(
+        dir.path(),
+        &["read", "Model.kt", "--line-numbers", "--at", "12"],
+    );
     assert_eq!(numbers(&at), vec![12]);
     let body = ok(dir.path(), &["symbol", "Shape.Circle", ".", "--body"]);
     assert!(body.contains("Model.kt:21-21 Shape.Circle"), "{body}");
@@ -332,23 +407,56 @@ fn swift_outline_symbol_at_body_and_refs() {
 43: enum Direction { case north, south }
 45: typealias Callback = (Int) -> Void"
     );
-    let shape = ok(dir.path(), &["read", "Shapes.swift", "--symbol", "Shape"]);
+    let shape = ok(
+        dir.path(),
+        &[
+            "read",
+            "Shapes.swift",
+            "--line-numbers",
+            "--symbol",
+            "Shape",
+        ],
+    );
     assert_eq!(numbers(&shape), range(3, 8));
     let scaled = ok(
         dir.path(),
-        &["read", "Shapes.swift", "--symbol", "Circle.scaled"],
+        &[
+            "read",
+            "Shapes.swift",
+            "--line-numbers",
+            "--symbol",
+            "Circle.scaled",
+        ],
     );
     assert_eq!(numbers(&scaled), range(18, 22));
-    let init = ok(dir.path(), &["read", "Shapes.swift", "--symbol", "init"]);
+    let init = ok(
+        dir.path(),
+        &["read", "Shapes.swift", "--line-numbers", "--symbol", "init"],
+    );
     assert_eq!(numbers(&init), range(14, 16));
     let description = ok(
         dir.path(),
-        &["read", "Shapes.swift", "--symbol", "description"],
+        &[
+            "read",
+            "Shapes.swift",
+            "--line-numbers",
+            "--symbol",
+            "description",
+        ],
     );
     assert_eq!(numbers(&description), range(27, 31));
     // The struct and its extension share the name; bare `--symbol Circle` prefers the struct
     // and notes the extension, while `Circle#2` still selects the extension directly.
-    let circle = ok(dir.path(), &["read", "Shapes.swift", "--symbol", "Circle"]);
+    let circle = ok(
+        dir.path(),
+        &[
+            "read",
+            "Shapes.swift",
+            "--line-numbers",
+            "--symbol",
+            "Circle",
+        ],
+    );
     assert_eq!(numbers(&circle), range(10, 23));
     assert!(
         circle.contains("also extension at L26 (Circle#2)"),
@@ -356,10 +464,19 @@ fn swift_outline_symbol_at_body_and_refs() {
     );
     let extension = ok(
         dir.path(),
-        &["read", "Shapes.swift", "--symbol", "Circle#2"],
+        &[
+            "read",
+            "Shapes.swift",
+            "--line-numbers",
+            "--symbol",
+            "Circle#2",
+        ],
     );
     assert_eq!(numbers(&extension), range(26, 32));
-    let at = ok(dir.path(), &["read", "Shapes.swift", "--at", "39"]);
+    let at = ok(
+        dir.path(),
+        &["read", "Shapes.swift", "--line-numbers", "--at", "39"],
+    );
     assert_eq!(numbers(&at), range(38, 40));
     let body = ok(dir.path(), &["symbol", "Cache", ".", "--body"]);
     assert!(body.contains("Shapes.swift:35-41 Cache"), "{body}");
@@ -428,31 +545,64 @@ fn sql_outline_symbol_at_body_and_refs() {
 25: CREATE TYPE mood AS ENUM ('sad', 'ok')
 29: CREATE PROCEDURE reset_users()"
     );
-    let table = ok(dir.path(), &["read", "schema.sql", "--symbol", "users"]);
+    let table = ok(
+        dir.path(),
+        &["read", "schema.sql", "--line-numbers", "--symbol", "users"],
+    );
     assert_eq!(numbers(&table), range(2, 5));
     let table = ok(
         dir.path(),
-        &["read", "schema.sql", "--symbol", "public.users"],
+        &[
+            "read",
+            "schema.sql",
+            "--line-numbers",
+            "--symbol",
+            "public.users",
+        ],
     );
     assert_eq!(numbers(&table), range(2, 5));
     let function = ok(
         dir.path(),
-        &["read", "schema.sql", "--symbol", "add_points"],
+        &[
+            "read",
+            "schema.sql",
+            "--line-numbers",
+            "--symbol",
+            "add_points",
+        ],
     );
     assert_eq!(numbers(&function), range(12, 16));
     let trigger = ok(
         dir.path(),
-        &["read", "schema.sql", "--symbol", "users_audit"],
+        &[
+            "read",
+            "schema.sql",
+            "--line-numbers",
+            "--symbol",
+            "users_audit",
+        ],
     );
     assert_eq!(numbers(&trigger), range(18, 22));
     let procedure = ok(
         dir.path(),
-        &["read", "schema.sql", "--symbol", "reset_users"],
+        &[
+            "read",
+            "schema.sql",
+            "--line-numbers",
+            "--symbol",
+            "reset_users",
+        ],
     );
     assert_eq!(numbers(&procedure), range(29, 32));
-    let at = ok(dir.path(), &["read", "schema.sql", "--at", "14"]);
+    let at = ok(
+        dir.path(),
+        &["read", "schema.sql", "--line-numbers", "--at", "14"],
+    );
     assert_eq!(numbers(&at), range(12, 16));
-    let (code, out) = run(dir.path(), &["read", "schema.sql", "--at", "26"]);
+    let (code, out) = run(
+        dir.path(),
+        &["read", "schema.sql", "--line-numbers", "--at", "26"],
+    );
     assert_eq!(code, 2, "{out}");
     let body = ok(dir.path(), &["symbol", "active_users", ".", "--body"]);
     assert!(body.contains("schema.sql:7-8 active_users"), "{body}");
@@ -547,24 +697,51 @@ fn css_outline_symbol_at_body_and_refs() {
     );
     let rule = ok(
         dir.path(),
-        &["read", "site.css", "--symbol", ".btn-primary:hover"],
+        &[
+            "read",
+            "site.css",
+            "--line-numbers",
+            "--symbol",
+            ".btn-primary:hover",
+        ],
     );
     assert_eq!(numbers(&rule), range(7, 10));
     // The top-level rule wins over the one in `@media`.
-    let rule = ok(dir.path(), &["read", "site.css", "--symbol", ".btn"]);
+    let rule = ok(
+        dir.path(),
+        &["read", "site.css", "--line-numbers", "--symbol", ".btn"],
+    );
     assert_eq!(numbers(&rule), range(7, 10));
-    let media = ok(dir.path(), &["read", "site.css", "--symbol", "@media"]);
+    let media = ok(
+        dir.path(),
+        &["read", "site.css", "--line-numbers", "--symbol", "@media"],
+    );
     assert_eq!(numbers(&media), range(12, 17));
-    let keyframes = ok(dir.path(), &["read", "site.css", "--symbol", "spin"]);
+    let keyframes = ok(
+        dir.path(),
+        &["read", "site.css", "--line-numbers", "--symbol", "spin"],
+    );
     assert_eq!(numbers(&keyframes), range(23, 26));
     let keyframes = ok(
         dir.path(),
-        &["read", "site.css", "--symbol", "@keyframes spin"],
+        &[
+            "read",
+            "site.css",
+            "--line-numbers",
+            "--symbol",
+            "@keyframes spin",
+        ],
     );
     assert_eq!(numbers(&keyframes), range(23, 26));
-    let at = ok(dir.path(), &["read", "site.css", "--at", "15"]);
+    let at = ok(
+        dir.path(),
+        &["read", "site.css", "--line-numbers", "--at", "15"],
+    );
     assert_eq!(numbers(&at), vec![15]);
-    let at = ok(dir.path(), &["read", "site.css", "--at", "24"]);
+    let at = ok(
+        dir.path(),
+        &["read", "site.css", "--line-numbers", "--at", "24"],
+    );
     assert_eq!(numbers(&at), range(23, 26));
     let body = ok(dir.path(), &["symbol", "@layer base", ".", "--body"]);
     assert!(body.contains("site.css:19-21 @layer base"), "{body}");
@@ -591,16 +768,31 @@ fn scss_outline_symbol_at_body_and_refs() {
 10: @function double($x)
 15: .card"
     );
-    let mixin = ok(dir.path(), &["read", "theme.scss", "--symbol", "button"]);
+    let mixin = ok(
+        dir.path(),
+        &["read", "theme.scss", "--line-numbers", "--symbol", "button"],
+    );
     assert_eq!(numbers(&mixin), range(5, 8));
     let function = ok(
         dir.path(),
-        &["read", "theme.scss", "--symbol", "@function double"],
+        &[
+            "read",
+            "theme.scss",
+            "--line-numbers",
+            "--symbol",
+            "@function double",
+        ],
     );
     assert_eq!(numbers(&function), range(10, 12));
-    let card = ok(dir.path(), &["read", "theme.scss", "--symbol", ".card"]);
+    let card = ok(
+        dir.path(),
+        &["read", "theme.scss", "--line-numbers", "--symbol", ".card"],
+    );
     assert_eq!(numbers(&card), range(15, 18));
-    let at = ok(dir.path(), &["read", "theme.scss", "--at", "17"]);
+    let at = ok(
+        dir.path(),
+        &["read", "theme.scss", "--line-numbers", "--at", "17"],
+    );
     assert_eq!(numbers(&at), range(15, 18));
     let body = ok(dir.path(), &["symbol", "$primary", ".", "--body"]);
     assert!(body.contains("theme.scss:3-3 $primary"), "{body}");

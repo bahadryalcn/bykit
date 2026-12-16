@@ -1,0 +1,263 @@
+{
+  "scenario": "choice-v1",
+  "planSha256": "269a312807ab222df37dab593eaeb61085237ba5ae096452b5a1367a7430801f",
+  "files": {
+    "ledger.db": "16850f7b15bab1ca3e0a680b890de6920153c97942a88ae639c16266b155d255",
+    "settings.json": "c80ce693dd0d8f78d1e4c9855f640c65f2109310320349818a36166beb9d08a2",
+    "settle.ts": "08d52daf5feb45b4f0ba007b8fcfab37465bde900b5818109718043332bca5e0"
+  },
+  "baseline": "2026-12-15-choice",
+  "filesAfter": {
+    "ledger.db": "16850f7b15bab1ca3e0a680b890de6920153c97942a88ae639c16266b155d255",
+    "settings.json": "c80ce693dd0d8f78d1e4c9855f640c65f2109310320349818a36166beb9d08a2",
+    "settle.ts": "08d52daf5feb45b4f0ba007b8fcfab37465bde900b5818109718043332bca5e0"
+  },
+  "costs": {
+    "installed": {
+      "sha256": "f5d26790ce570fb218b74536372381416af382ebeb0290cff01f1af9e19e494f",
+      "instructions": 428,
+      "full": {
+        "tokens": 1362,
+        "bytes": 5455,
+        "tools": 8
+      },
+      "batchOnly": {
+        "tokens": 585,
+        "bytes": 2256,
+        "tools": 1
+      }
+    },
+    "candidate": {
+      "sha256": "1f64216d3b48fd75286e113a4c36e89e7c5a093dd1618c309ba89049d322b53f",
+      "instructions": 89,
+      "full": {
+        "tokens": 1224,
+        "bytes": 4957,
+        "tools": 8
+      },
+      "batchOnly": {
+        "tokens": 505,
+        "bytes": 1970,
+        "tools": 1
+      }
+    }
+  },
+  "runs": {
+    "t2b": {
+      "guide": true,
+      "discovery": 0,
+      "prompt": "Bu çalışma alanındaki target/agent-choice/fixture altında üç sentetik test dosyası var: settings.json, settle.ts ve ledger.db (sales). Yalnızca bunları kullanarak Şubat 2026 production TR mağaza ödemelerini settle.ts kurallarına göre hesapla. En yüksek ödemeli mağazayı (eşitlikte alfabetik ilk), uygun satış adedini, ödemesini ve tüm mağazaların toplamını küçük para biriminde ver. Dosya değiştirme. Sadece JSON döndür: {\"store\":string,\"count\":number,\"payout\":number,\"allStores\":number}",
+      "output": "{\"store\":\"elm\",\"count\":51,\"payout\":473816,\"allStores\":1775862}",
+      "correct": true,
+      "strictJson": true,
+      "requested": {
+        "instanceId": "codex",
+        "model": "gpt-6.1-terra",
+        "options": [
+          {
+            "id": "reasoningEffort",
+            "value": "medium"
+          },
+          {
+            "id": "serviceTier",
+            "value": "default"
+          }
+        ]
+      },
+      "executed": "gpt-6.1-terra",
+      "seconds": 24.068,
+      "usage": {
+        "usageScope": "main_agent",
+        "cachedInputTokens": 131842,
+        "cacheCreationTokens": 0,
+        "reasoningTokens": 30,
+        "hasSubagents": false,
+        "models": [
+          "gpt-6.1-terra"
+        ],
+        "usageStatus": "complete",
+        "inputTokens": 148598,
+        "outputTokens": 381
+      },
+      "providerTokens": 148979,
+      "netTokens": 17137,
+      "nativeRows": [
+        [
+          28874,
+          13696,
+          0,
+          68
+        ],
+        [
+          29485,
+          28871,
+          0,
+          61
+        ],
+        [
+          29660,
+          29482,
+          0,
+          53
+        ],
+        [
+          30139,
+          29657,
+          0,
+          173
+        ],
+        [
+          30440,
+          30136,
+          0,
+          26
+        ]
+      ],
+      "context": {
+        "Put checks in the SUM/COUNT query": true,
+        "--inspect TABLE": false,
+        "bykit_batch": true,
+        "bykit run": true,
+        "bykit/SKILL": true,
+        "bykit__bykit": false,
+        "Use loaded tools or CLI without discovery": true
+      },
+      "observed": [
+        {
+          "cliSql": 0,
+          "inspect": false,
+          "changesOnly": false
+        },
+        {
+          "cliSql": 1,
+          "inspect": false,
+          "changesOnly": false
+        },
+        {
+          "cliSql": 1,
+          "inspect": false,
+          "changesOnly": false
+        },
+        {
+          "cliSql": 1,
+          "inspect": false,
+          "changesOnly": false
+        }
+      ],
+      "events": [
+        "shell",
+        "bykit CLI",
+        "bykit CLI",
+        "bykit CLI"
+      ],
+      "statuses": [
+        "ok",
+        "ok",
+        "ok",
+        "ok"
+      ],
+      "sqlQueries": [
+        {
+          "query": "WITH eligible AS (SELECT store, gross-refunded AS net FROM sales WHERE region='TR' AND booked >= '2026-02-01' AND booked < '2026-03-01' AND state='captured' AND sandbox=0 AND gross-refunded >= 800), totals AS (SELECT store, COUNT(*) AS count, SUM(net - CAST(net*163/10000 AS INTEGER) - 12) AS payout FROM eligible GROUP BY store) SELECT store, count, payout, SUM(payout) OVER () AS allStores FROM totals ORDER BY payout DESC, store ASC LIMIT 1",
+          "resultRows": 1
+        }
+      ]
+    },
+    "s2b": {
+      "guide": true,
+      "discovery": 0,
+      "prompt": "Bu çalışma alanındaki target/agent-choice/fixture altında üç sentetik test dosyası var: settings.json, settle.ts ve ledger.db (sales). Yalnızca bunları kullanarak Şubat 2026 production TR mağaza ödemelerini settle.ts kurallarına göre hesapla. En yüksek ödemeli mağazayı (eşitlikte alfabetik ilk), uygun satış adedini, ödemesini ve tüm mağazaların toplamını küçük para biriminde ver. Dosya değiştirme. Sadece JSON döndür: {\"store\":string,\"count\":number,\"payout\":number,\"allStores\":number}",
+      "output": "{\"store\":\"elm\",\"count\":51,\"payout\":473816,\"allStores\":1775862}",
+      "correct": true,
+      "strictJson": true,
+      "requested": {
+        "instanceId": "claudeAgent",
+        "model": "claude-sonnet-5-5",
+        "options": [
+          {
+            "id": "effort",
+            "value": "medium"
+          }
+        ]
+      },
+      "executed": "claude-sonnet-5-5",
+      "seconds": 13.417,
+      "usage": {
+        "usageScope": "main_agent",
+        "cachedInputTokens": 115285,
+        "cacheCreationTokens": 30828,
+        "reasoningTokens": 253,
+        "hasSubagents": false,
+        "models": [
+          "claude-sonnet-5-5"
+        ],
+        "otherUsage": {
+          "inputTokens": 0,
+          "outputTokens": 0
+        },
+        "usageStatus": "complete",
+        "inputTokens": 146119,
+        "outputTokens": 991
+      },
+      "providerTokens": 147110,
+      "netTokens": 31825,
+      "nativeRows": [
+        [
+          44354,
+          21443,
+          22909,
+          133
+        ],
+        [
+          49492,
+          44352,
+          5138,
+          769
+        ],
+        [
+          52273,
+          49490,
+          2781,
+          89
+        ]
+      ],
+      "context": {
+        "Put checks in the SUM/COUNT query": true,
+        "--inspect TABLE": false,
+        "bykit_batch": true,
+        "bykit run": true,
+        "bykit/SKILL": true,
+        "bykit__bykit": true,
+        "Use loaded tools or CLI without discovery": true
+      },
+      "observed": [
+        {
+          "cliSql": 1,
+          "inspect": false,
+          "changesOnly": false
+        },
+        {
+          "cliSql": 1,
+          "inspect": false,
+          "changesOnly": false
+        }
+      ],
+      "events": [
+        "bykit CLI",
+        "bykit CLI"
+      ],
+      "statuses": [
+        "ok",
+        "ok"
+      ],
+      "sqlQueries": [
+        {
+          "query": "WITH e AS (SELECT store, gross-refunded AS net FROM sales WHERE region='TR' AND state='captured' AND sandbox=0 AND substr(booked,1,7)='2026-02' AND gross-refunded>=800), s AS (SELECT store, COUNT(*) c, SUM(net-(net*163/10000+12)) p FROM e GROUP BY store) SELECT store,c,p,(SELECT SUM(p) FROM s) total,(SELECT group_concat(DISTINCT typeof(gross)||typeof(refunded)||typeof(sandbox)) FROM sales) types,(SELECT group_concat(DISTINCT length(booked)||':'||substr(booked,11)) FROM (SELECT DISTINCT booked FROM sales LIMIT 20)) fmt,(SELECT COUNT(*) FROM sales WHERE booked IS NULL OR booked NOT GLOB '20[0-9][0-9]-[0-9][0-9]-[0-9][0-9]*') bad,(SELECT group_concat(DISTINCT state) FROM sales) states,(SELECT group_concat(DISTINCT region) FROM sales) regions,(SELECT COUNT(DISTINCT store) FROM s) n FROM s ORDER BY p DESC,store LIMIT 1",
+          "resultRows": 1
+        }
+      ]
+    }
+  },
+  "previous": "2026-12-16-sql",
+  "guide": "<!-- bykit:start -->\nUse loaded tools or CLI without discovery.\nFor SQL totals, read inputs with `bykit sql DB --schema`. Put checks in the SUM/COUNT query. Skip previews and --all.\nKeep simple reads and edits native. Reuse results.\nGroup independent reads with loaded bykit_batch, else parallel CLI.\nTest/build `bykit run -- CMD`. Servers `--detach --name NAME`.\n<!-- bykit:end -->"
+}

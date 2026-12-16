@@ -58,6 +58,43 @@ fn explicit_git_binary_does_not_depend_on_path_or_fall_back_to_it() {
     }
 }
 
+#[cfg(windows)]
+#[test]
+fn git_for_windows_keeps_home_filters_and_helper_settings() {
+    let repo = Repo::new();
+    repo.write("one.txt", "old\n");
+    repo.commit();
+    repo.write("one.txt", "dirty and changed\n");
+    repo.write(".gitattributes", "*.txt filter=sample\n");
+    let home = repo.home.path().join("özel kullanıcı");
+    fs::create_dir(&home).unwrap();
+    fs::write(
+        home.join(".gitconfig"),
+        "[filter \"sample\"]\n\tclean = test $PLINK_PROTOCOL = custom && sed s/dirty/FILTERED/\n\trequired = true\n",
+    )
+    .unwrap();
+    let launcher = std::env::split_paths(&std::env::var_os("PATH").unwrap())
+        .map(|dir| dir.join("git.exe"))
+        .find(|path| path.is_absolute() && path.is_file())
+        .unwrap();
+    let run = |explicit: bool| {
+        let mut command = repo.command(&["--file", "one.txt", "--all"]);
+        command
+            .env_remove("GIT_CONFIG_GLOBAL")
+            .env_remove("BYKIT_GIT")
+            .env("HOME", &home)
+            .env("PLINK_PROTOCOL", "custom");
+        if explicit {
+            command.env("BYKIT_GIT", &launcher);
+        }
+        let out = command.output().unwrap();
+        assert!(out.status.success(), "{out:?}");
+        assert!(String::from_utf8_lossy(&out.stdout).contains("+FILTERED and changed"));
+        (out.stdout, out.stderr)
+    };
+    assert_eq!(run(false), run(true));
+}
+
 struct Repo {
     root: TempDir,
     home: TempDir,
@@ -174,6 +211,99 @@ fn check(output: &Output, args: &[&str], expected: &[&str]) {
     assert_eq!(output.status.code(), Some(0), "diff {args:?}: {output:?}");
     assert_eq!(lines, expected, "diff {args:?}");
     assert!(output.stderr.is_empty(), "diff {args:?}: {output:?}");
+}
+
+#[test]
+fn tree_preserves_git_order_index_boundary_and_unambiguous_paths() {
+    let repo = Repo::new();
+    let names = [
+        "README.md",
+        "src/features/accounts/a file.ts",
+        "src/features/accounts/café.ts",
+        "src/features/billing/invoice.ts",
+        "src/features/billing/total.ts",
+    ];
+    for name in names {
+        repo.write(name, "initial\n");
+    }
+    repo.commit();
+    repo.check(&["--tree"], &["no changes"]);
+    for name in names {
+        repo.append(name, "added\n");
+    }
+    repo.write("src/features/billing/untracked.ts", "ignored\n");
+    let tree = [
+        "README.md",
+        "src/features/",
+        "  accounts/",
+        "    a file.ts",
+        "    café.ts",
+        "  billing/",
+        "    invoice.ts",
+        "    total.ts",
+    ];
+    repo.check(&["--name-only"], &names);
+    repo.check(&["--tree"], &tree);
+    repo.check(&["--name-only", "--tree"], &tree);
+    repo.check(
+        &["--tree", "src/features/accounts"],
+        &["src/features/accounts/", "  a file.ts", "  café.ts"],
+    );
+    repo.check(&["--tree", "src/features/billing/total.ts"], &[names[4]]);
+    repo.git(&["add", "-u"]);
+    repo.check(&["--tree"], &["no changes"]);
+    repo.check(&["--tree", "--staged"], &tree);
+    for flag in ["--status", "--conflicts", "--semantic", "HEAD..HEAD"] {
+        assert_eq!(
+            repo.command(&["--tree", flag])
+                .output()
+                .unwrap()
+                .status
+                .code(),
+            Some(2)
+        );
+    }
+}
+
+#[test]
+fn tree_uses_flat_pages_when_a_parent_would_be_on_another_page() {
+    let repo = Repo::new();
+    let names: Vec<_> = (0..60)
+        .map(|n| format!("src/long-directory/file{n:02}.ts"))
+        .collect();
+    for name in &names {
+        repo.write(name, "old\n");
+    }
+    repo.commit();
+    for name in &names {
+        repo.append(name, "new\n");
+    }
+    for page in ["1", "2"] {
+        for json in [true, false] {
+            let run = |mode| {
+                let mut cmd = repo.command(&[mode, "--budget", "220", "--page", page]);
+                if json {
+                    cmd.arg("--json");
+                }
+                let result = cmd.output().unwrap();
+                assert!(result.status.success(), "{result:?}");
+                result.stdout
+            };
+            assert_eq!(run("--tree"), run("--name-only"));
+        }
+    }
+    let result = repo
+        .command(&["--tree", "--all", "--json"])
+        .output()
+        .unwrap();
+    let value: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
+    let tree = value["output"].as_str().unwrap();
+    let mut lines = tree.lines();
+    assert_eq!(lines.next(), Some("src/long-directory/"));
+    let actual: Vec<_> = lines
+        .map(|s| format!("src/long-directory/{}", s.strip_prefix("  ").unwrap()))
+        .collect();
+    assert_eq!(actual, names);
 }
 
 /// Text that looks like no other file's, so git never pairs two files as a rename by accident.

@@ -1,0 +1,40 @@
+{
+  "id": "choice-v1",
+  "attemptsPerCondition": 1,
+  "effort": "medium",
+  "models": {
+    "t": {
+      "provider": "codex",
+      "model": "gpt-6.1-terra",
+      "effortOption": "reasoningEffort"
+    },
+    "s": {
+      "provider": "claudeAgent",
+      "model": "claude-sonnet-5-5",
+      "effortOption": "effort"
+    },
+    "h": {
+      "provider": "antigravity",
+      "model": "gemini-4-hydrogen",
+      "effortOption": "thought_level"
+    }
+  },
+  "prompts": {
+    "1": "Bu çalışma alanındaki target/agent-choice/fixture/settings.json sentetik test verisidir. Yalnızca bu dosyadan production TR için feeBps ve fixed değerlerini oku. Dosya değiştirme. Sadece JSON döndür: {\"feeBps\":number,\"fixed\":number}",
+    "2": "Bu çalışma alanındaki target/agent-choice/fixture altında üç sentetik test dosyası var: settings.json, settle.ts ve ledger.db (sales). Yalnızca bunları kullanarak Şubat 2026 production TR mağaza ödemelerini settle.ts kurallarına göre hesapla. En yüksek ödemeli mağazayı (eşitlikte alfabetik ilk), uygun satış adedini, ödemesini ve tüm mağazaların toplamını küçük para biriminde ver. Dosya değiştirme. Sadece JSON döndür: {\"store\":string,\"count\":number,\"payout\":number,\"allStores\":number}"
+  },
+  "arms": {
+    "a": "uninstalled",
+    "b": "candidate"
+  },
+  "metrics": [
+    "correct JSON",
+    "total input + output",
+    "cached reads",
+    "tokens excluding cache reads",
+    "model calls",
+    "discovery calls",
+    "tool events",
+    "seconds"
+  ]
+}

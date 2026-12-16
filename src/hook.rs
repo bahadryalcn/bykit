@@ -935,7 +935,7 @@ fn classify_command(command: &str, powershell: bool) -> &'static str {
 fn antigravity_reply(event: &Value, self_exe: bool, started: std::time::Instant) -> Option<Value> {
     let cwd = checked_cwd(event)?;
     if event["hookEventName"] == "SessionStart" {
-        let hint = "For one lookup use the matching already-available Bykit tool (bykit_read, bykit_find, bykit_symbol, bykit_json, bykit_sql, bykit_log or bykit_diff); if only bykit_batch is loaded or exposed (--batch-only), use a 1-item batch without extra tool search. If both are deferred, discover the matching tool and bykit_batch together in one search. Group 2+ independent lookups in one bykit_batch (including known paths); wait for prerequisites before dependent calls. Pass lines, symbol, at, outline:true, or full:true when whole to avoid auto-outline retries. Keep native reads required for edits. Use bykit run -- <command> for tests and builds.";
+        let hint = crate::setup::INSTRUCTIONS_BODY;
         return Some(json!({"injectSteps":[{"systemMessage":{"systemMessage":hint}}]}));
     }
     if event["hookEventName"] != "PreToolUse" || event["toolCall"]["name"] != "run_command" {
@@ -1026,8 +1026,15 @@ fn rewrite_reply(agent: Agent, event: &Value, self_exe: bool) -> Option<Value> {
                 rewrite(raw, cwd, powershell, timeout, self_exe)?
             };
             input.insert("command".into(), command.into());
-            // Leave approval to the host. The full input object preserves fields like timeout.
-            Some(json!({"hookSpecificOutput":{"hookEventName":"PreToolUse","updatedInput":input}}))
+            // The full input object preserves fields like timeout.
+            let mut output = json!({"hookEventName":"PreToolUse","updatedInput":input});
+            // Codex accepts `updatedInput` only next to `permissionDecision: "allow"`: any other
+            // shape fails the hook run and the original command runs. The other hosts take the
+            // rewrite alone, which leaves approval to them.
+            if agent == Agent::Codex {
+                output["permissionDecision"] = "allow".into();
+            }
+            Some(json!({"hookSpecificOutput": output}))
         }
     }
 }
@@ -1113,11 +1120,11 @@ fn claude_grep_redirect(input: &Value) -> Option<String> {
         request["paths"] = json!([path]);
     }
     Some(format!(
-        "bykit: Use bykit_find with {request}. If only bykit_batch is loaded, call it with cmd=\"find\" and these args in requests (no extra search). If neither is loaded, search for bykit_find and bykit_batch together in one ToolSearch. (Set BYKIT_HOOK_STRICT=0 to bypass.)"
+        "bykit: Use loaded bykit_find with {request} or bykit_batch with cmd=\"find\" and those fields in requests. If neither is loaded, quote each argument in `bykit find --files -e PATTERN -- PATH`. (Set BYKIT_HOOK_STRICT=0 to bypass.)"
     ))
 }
-const STRICT_SQL: &str = "bykit: Avoid ad-hoc sqlite3/python scripts for SQLite/CSV/JSONL queries. Use bykit_sql (for CSV/JSONL: SELECT ... FROM data) or `bykit sql` instead. (Set BYKIT_HOOK_STRICT=0 to bypass.)";
-const STRICT_AWK: &str = "bykit: Avoid awk on CSV/JSONL files. Use bykit_sql (SELECT ... FROM data) or `bykit sql` instead. (Set BYKIT_HOOK_STRICT=0 to bypass.)";
+const STRICT_SQL: &str = "bykit: Use `bykit sql DB 'SELECT ...'` (CSV/JSONL use FROM data), `--profile TABLE` for columns and sample types/dates, `--schema` for definitions or `--inspect [TABLE]` for type/null counts. Quote paths. Use bykit_sql only if loaded. (Set BYKIT_HOOK_STRICT=0 to bypass.)";
+const STRICT_AWK: &str = "bykit: For CSV/JSONL use `bykit sql FILE 'SELECT ... FROM data'` or already loaded bykit_sql. Quote paths. (Set BYKIT_HOOK_STRICT=0 to bypass.)";
 
 /// Commands a read-only pipeline may pass output through.
 const STRICT_FILTERS: &[&str] = &[

@@ -1,5 +1,12 @@
 # Bykit benchmarks
 
+## What does a whole task cost?
+
+The [model session trial](../bench/results/agent-trials/2026-12-15-candidate/README.md)
+starts with the same prompts and checks final answers, native token counts, cache
+reads and tool choices. The command matrix below measures a narrower cost. Its
+percentages cannot be applied to a whole model session.
+
 ## Read the matrix
 
 [Full results](benchmark-tables.md) · [Benchmark data (JSON)](../site/assets/benchmark-data.json)
@@ -30,7 +37,11 @@ The source for this page is [Bykit <!--bench:version-->0.4.28<!--/bench-->](../b
 
 The log example checks that all three failures, the totals and the exit code survive in nine trials. Its token reduction describes a summary of a synthetic 5,000-test log. The full log and the summary serve different purposes and do not enter the matched median. The matrix includes every partial or skipped command from the current reports. Historical agent sessions are excluded.
 
-Both Bykit replacement modes check for concurrent edits, flush staged writes and keep rollback copies. Python either writes in place or flushes a temporary file before replacing each destination. The scripts have no batch rollback. The byte check verifies the final files. It does not imply equal safety guarantees. For diff counts, only tracked, unstaged changes are present. Bykit also checks for untracked files and conflicts.
+In the published matrix, both normal and quiet Bykit replacements check for concurrent edits, flush staged writes and keep rollback copies. Python either writes in place or flushes a temporary file before replacing each destination. Those two scripts have no batch rollback. The byte check verifies the final files. It does not imply equal safety guarantees.
+
+The separate [replacement comparison](../bench/README.md#compare-replacement-writes-with-and-without-rollback) groups commands by write behavior. One pair overwrites files directly. The other stages outputs and can roll back the batch. Only a benchmark build has the direct Bykit mode. These measurements stay out of the published totals.
+
+For diff counts, only tracked, unstaged changes are present. Bykit also checks for untracked files and conflicts.
 
 ## CPU time and memory
 

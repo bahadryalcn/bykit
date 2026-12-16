@@ -12,7 +12,7 @@ $script:RecycleCount = 0         # workers that exited after a recycle:true repl
 $script:LastRecycledPid = $null
 $script:DefaultMemoryMiB = 32
 $script:Utf8 = [System.Text.UTF8Encoding]::new($false)
-$script:Supported = @('read', 'find', 'symbol', 'json', 'diff')
+$script:Supported = @('read', 'find', 'symbol', 'json', 'diff', 'sql')
 # A managed installation records the trusted CLI path once, outside the workspace.
 # Never use PATH to select the worker. Keep old ZIP and development layouts usable.
 $script:WorkerConfig = [System.IO.Path]::Combine($PSScriptRoot, 'worker.json')
@@ -71,7 +71,7 @@ function Resolve-BykitCliBin {
 # Returns a refusal message for requests this wrapper must not run, else $null.
 # Refused requests never reach the worker or the CLI fallback.
 function Test-BykitFastArgs([string[]] $Tokens) {
-    if ($Tokens.Count -eq 0) { return 'usage: Invoke-BykitFast <read|find|symbol|json|diff> ...' }
+    if ($Tokens.Count -eq 0) { return 'usage: Invoke-BykitFast <read|find|symbol|json|diff|sql> ...' }
     $first = $Tokens[0]
     if ($script:Supported -notcontains $first) {
         return "Invoke-BykitFast supports only: $($script:Supported -join ', '). Use plain bykit for other commands."
@@ -81,6 +81,16 @@ function Test-BykitFastArgs([string[]] $Tokens) {
         if ($t -eq '-') { return "Invoke-BykitFast does not read stdin ('-'). Use plain bykit." }
     }
     switch ($first) {
+        'sql' {
+            # Route common database-first forms. Leave other CLI layouts and
+            # statements with process-wide effects (e.g. PRAGMA) to the exe.
+            if ($rest.Count -eq 0 -or $rest[0].StartsWith('-') -or $rest -contains '--' -or
+                ($rest.Count -gt 1 -and $rest -cnotcontains '--schema' -and $rest -cnotcontains '--inspect' -and $rest -cnotcontains '--profile' -and
+                    $rest[1] -notmatch '\A[ \t\n\r\f]*(SELECT|WITH|VALUES)([ \t\n\r\f]|\z)' -and
+                    ($rest.Count -ne 2 -or $rest[1] -cnotin @('--json', '--all')))) {
+                return 'Use sql DATABASE [SELECT, WITH or VALUES query], sql DATABASE --profile [TABLE] or sql DATABASE [--schema] [--inspect] [TABLE]. Use plain bykit for other forms.'
+            }
+        }
         'read' {
             foreach ($t in $rest) {
                 if ($t -match '^--changes') { return 'read --changes keeps state; use plain bykit.' }
@@ -141,7 +151,7 @@ function Start-BykitWorker([string] $Bin, [string] $Cwd, [string] $Fingerprint, 
             $psi.Environment['BYKIT_GIT'] = $git
         }
     }
-    foreach ($a in 'daemon', '--stdio', '--idle-seconds', '600', '--memory-mib', [string]$MemoryMiB) {
+    foreach ($a in 'daemon', '--stdio', '--ready', '--idle-seconds', '600', '--memory-mib', [string]$MemoryMiB) {
         $psi.ArgumentList.Add($a)
     }
     $psi.WorkingDirectory = $Cwd
@@ -168,6 +178,12 @@ function Start-BykitWorker([string] $Bin, [string] $Cwd, [string] $Fingerprint, 
         MemoryMiB   = $MemoryMiB
         Started     = Get-Date
         Requests    = 0
+    }
+    # Only fall back to the CLI before sending any user request. A previous
+    # release or a binary without the daemon feature cannot acknowledge this.
+    $ready = $proc.StandardOutput.ReadLineAsync()
+    if (-not $ready.Wait(5000) -or $ready.Result -cne '{"ready":1}') {
+        throw 'bykit daemon did not acknowledge startup'
     }
     $script:Worker
 }
@@ -340,6 +356,7 @@ function Invoke-BykitSafe([string[]] $tokens, [switch] $Auto) {
             $w = Start-BykitWorker $bin $cwd (Get-BykitFingerprint $cwd $bin) $memoryMiB
             $script:LastStartFailure = $null
         } catch {
+            Stop-BykitDaemon
             $script:LastStartFailure = Get-Date
             return Invoke-BykitCli $tokens -Auto:$Auto
         }
@@ -347,9 +364,11 @@ function Invoke-BykitSafe([string[]] $tokens, [switch] $Auto) {
 
     $reply = Send-BykitRequest $w $tokens
     if ($null -eq $reply) {
-        # Worker crashed or is unusable: the request is read-only, run it once via the CLI.
+        # The worker may already have completed the command. Never replay it.
         Stop-BykitDaemon
-        return Invoke-BykitCli $tokens -Auto:$Auto
+        Write-BykitStderr "bykit: daemon reply lost. Request was not retried.`n" -Record:$Auto
+        $global:LASTEXITCODE = 1
+        return
     }
     if ((Get-ReplyField $reply 'recycle') -eq $true) {
         # The request is complete: the worker passed its memory limit after replying and is

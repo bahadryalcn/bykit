@@ -125,12 +125,13 @@ dependencies = [
 
 [[package]]
 name = "bykit"
-version = "0.4.28"
+version = "0.4.29"
 dependencies = [
  "aho-corasick",
  "assert_cmd",
  "clap",
  "data-encoding",
+ "flate2",
  "globset",
  "grep-regex",
  "grep-searcher",
@@ -145,6 +146,7 @@ dependencies = [
  "serde",
  "serde_json",
  "serde_yaml",
+ "sha1",
  "similar",
  "tempfile",
  "toml",

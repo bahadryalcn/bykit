@@ -13,3 +13,8 @@ Run `python bench/release_data.py --check` at the repository root before release
 The release script updates the Astro pages and the static benchmark dataset.
 Command names and groups live in src/commands.mjs. Their usage and descriptions
 come from the individual command entries in ../llms.txt.
+
+Refresh the unreleased Windows preview with `node generate-windows-preview.mjs`.
+This reads the saved Windows reports in `target/replace-audit/pairs.json`,
+`target/symbol-audit/windows.json` and `target/tree-audit/windows.json` from the
+repository root. It writes `src/windows-preview.json` for offline site builds.

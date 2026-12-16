@@ -108,15 +108,15 @@ fn a_stored_blob_over_the_limit_can_be_measured_but_not_shown() {
     // The other columns of the row are fine, and so is the size of the BLOB.
     let (code, text) = bykit(&["sql", &path, "SELECT id, name FROM files ORDER BY id"]);
     assert_eq!(code, 0, "{text}");
-    assert!(text.contains("1 | big"), "{text}");
+    assert!(text.contains("1\tbig"), "{text}");
     let (code, text) = bykit(&[
         "sql",
         &path,
         "SELECT id, length(data) FROM files ORDER BY id",
     ]);
     assert_eq!(code, 0, "{text}");
-    assert!(text.contains("1 | 67108865"), "{text}");
-    assert!(text.contains("2 | 2"), "{text}");
+    assert!(text.contains("1\t67108865"), "{text}");
+    assert!(text.contains("2\t2"), "{text}");
     let (code, text) = bykit(&["sql", &path, "SELECT data FROM files WHERE id = 2"]);
     assert_eq!(code, 0, "{text}");
     assert!(text.contains("<blob 2 bytes>"), "{text}");

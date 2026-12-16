@@ -1,5 +1,7 @@
 //! Read-only SQLite queries. The database is opened read-only, a statement that could
 //! write is refused before it runs, and every query has its own deadline.
+mod inspect;
+
 use crate::{failed, input, Error, Result};
 use libsqlite3_sys as ffi;
 use std::{
@@ -79,6 +81,29 @@ fn rows_label(count: usize) -> String {
         "1 row".into()
     } else {
         format!("{count} rows")
+    }
+}
+
+/// Match SQLite's optional math extension, including its numeric text coercion.
+/// Converting integer arguments through f64 would round values above 2^53.
+unsafe extern "C" fn sql_floor(
+    context: *mut ffi::sqlite3_context,
+    _argc: c_int,
+    argv: *mut *mut ffi::sqlite3_value,
+) {
+    // SAFETY: SQLite supplies a valid context and one protected value for this
+    // unary function. Neither pointer escapes the callback.
+    unsafe {
+        let value = *argv;
+        match ffi::sqlite3_value_numeric_type(value) {
+            ffi::SQLITE_INTEGER => {
+                ffi::sqlite3_result_int64(context, ffi::sqlite3_value_int64(value))
+            }
+            ffi::SQLITE_FLOAT => {
+                ffi::sqlite3_result_double(context, ffi::sqlite3_value_double(value).floor())
+            }
+            _ => ffi::sqlite3_result_null(context),
+        }
     }
 }
 
@@ -175,11 +200,11 @@ impl Database {
                 database.message()
             )));
         }
-        database.configure();
+        database.configure()?;
         Ok(database)
     }
 
-    fn configure(&self) {
+    fn configure(&self) -> Result<()> {
         // SAFETY: the boxed clock lives as long as the connection (both owned by `self`).
         unsafe {
             ffi::sqlite3_limit(self.handle, ffi::SQLITE_LIMIT_LENGTH, SQLITE_VALUE_BYTES);
@@ -196,7 +221,25 @@ impl Database {
                 Some(past_deadline),
                 &*self.clock as *const Cell<Instant> as *mut c_void,
             );
+            // Register the pure fallback on this connection only. No extension loading.
+            if ffi::sqlite3_compileoption_used(c"ENABLE_MATH_FUNCTIONS".as_ptr()) == 0 {
+                let code = ffi::sqlite3_create_function_v2(
+                    self.handle,
+                    c"floor".as_ptr(),
+                    1,
+                    ffi::SQLITE_UTF8 | ffi::SQLITE_DETERMINISTIC | ffi::SQLITE_INNOCUOUS,
+                    std::ptr::null_mut(),
+                    Some(sql_floor),
+                    None,
+                    None,
+                    None,
+                );
+                if code != ffi::SQLITE_OK {
+                    return Err(self.query_error(code, false));
+                }
+            }
         }
+        Ok(())
     }
 
     /// Load a `.csv`, `.jsonl` or `.ndjson` file into an in-memory SQLite table named `data`,
@@ -230,7 +273,7 @@ impl Database {
         if code != ffi::SQLITE_OK {
             return Err(failed(database.message()));
         }
-        database.configure();
+        database.configure()?;
         let (columns, rows) = if ext == "csv" {
             parse_csv(&text)?
         } else {
@@ -549,46 +592,73 @@ impl Database {
     }
 }
 
-/// No query lists tables and views with row counts; `schema` prints CREATE statements
-/// (all, or the one named by `query`); otherwise `query` runs read-only.
-pub fn run(path: &Path, query: Option<&str>, schema: bool) -> Result<String> {
+fn schema_text(database: &Database, query: Option<&str>) -> Result<String> {
+    let sql = match query {
+        Some(name) => {
+            let name = name.replace('\'', "''");
+            format!(
+                "WITH target AS (
+                 SELECT name FROM sqlite_schema WHERE name = '{name}'
+                 AND type IN ('table', 'view')
+             )
+             SELECT sql FROM sqlite_schema WHERE sql IS NOT NULL AND (
+                 (name = '{name}' AND (type IN ('table', 'view')
+                                     OR NOT EXISTS (SELECT 1 FROM target)))
+                 OR (type IN ('index', 'trigger')
+                     AND tbl_name COLLATE NOCASE IN (SELECT name FROM target))
+             )
+             ORDER BY name, type"
+            )
+        }
+        None => "SELECT sql FROM sqlite_schema WHERE sql IS NOT NULL ORDER BY name, type".into(),
+    };
+    // Schema text is not cut to the cell limit: one CREATE per line, read whole.
+    let (_, rows) = database.rows(&sql, usize::MAX)?;
+    if rows.is_empty() {
+        if query
+            .and_then(|s| s.split_whitespace().next())
+            .is_some_and(|word| {
+                ["SELECT", "WITH", "PRAGMA", "EXPLAIN"]
+                    .iter()
+                    .any(|s| word.eq_ignore_ascii_case(s))
+            })
+        {
+            return Err(input("Schema mode expects a table name. Omit schema to run SQL, or omit the query to list all definitions."));
+        }
+        let message = match query {
+            Some(name) => format!("no such table: {name}"),
+            None => "no such table".to_owned(),
+        };
+        return Err(input(database.explain("", message)));
+    }
+    Ok(rows
+        .into_iter()
+        .map(|row| format!("{};", row[0]))
+        .collect::<Vec<_>>()
+        .join("\n"))
+}
+
+/// Inspection and schema both interpret the argument as a table name.
+/// Without either flag, run a query or list tables and views.
+pub fn run(
+    path: &Path,
+    query: Option<&str>,
+    schema: bool,
+    inspect: bool,
+    profile: bool,
+) -> Result<String> {
+    if profile {
+        if schema || inspect {
+            return Err(input("use profile alone, without schema or inspect"));
+        }
+        return inspect::profile(path, query);
+    }
+    if inspect {
+        return inspect::inspect(path, query, schema);
+    }
     let database = Database::open(path)?;
     if schema {
-        let sql = match query {
-            Some(name) => {
-                let name = name.replace('\'', "''");
-                format!(
-                    "WITH target AS (
-                         SELECT name FROM sqlite_schema WHERE name = '{name}'
-                         AND type IN ('table', 'view')
-                     )
-                     SELECT sql FROM sqlite_schema WHERE sql IS NOT NULL AND (
-                         (name = '{name}' AND (type IN ('table', 'view')
-                                             OR NOT EXISTS (SELECT 1 FROM target)))
-                         OR (type IN ('index', 'trigger')
-                             AND tbl_name COLLATE NOCASE IN (SELECT name FROM target))
-                     )
-                     ORDER BY name, type"
-                )
-            }
-            None => {
-                "SELECT sql FROM sqlite_schema WHERE sql IS NOT NULL ORDER BY name, type".into()
-            }
-        };
-        // Schema text is not cut to the cell limit: one CREATE per line, read whole.
-        let (_, rows) = database.rows(&sql, usize::MAX)?;
-        if rows.is_empty() {
-            let message = match query {
-                Some(name) => format!("no such table: {name}"),
-                None => "no such table".to_owned(),
-            };
-            return Err(input(database.explain("", message)));
-        }
-        return Ok(rows
-            .into_iter()
-            .map(|row| format!("{};", row[0]))
-            .collect::<Vec<_>>()
-            .join("\n"));
+        return schema_text(&database, query);
     }
     let Some(query) = query else {
         let (_, names) = database.rows(
@@ -624,9 +694,12 @@ pub fn run(path: &Path, query: Option<&str>, schema: bool) -> Result<String> {
         message: database.explain(query, error.message),
         ..error
     })?;
-    let mut lines = vec![names.join(" | ")];
+    // Neither cells (`cell` flattens them) nor these names hold a tab, so a tab separates
+    // columns exactly and costs fewer tokens than ` | `.
+    let names: Vec<_> = names.iter().map(|name| name.replace('\t', " ")).collect();
+    let mut lines = vec![names.join("\t")];
     let count = rows.len();
-    lines.extend(rows.into_iter().map(|row| row.join(" | ")));
+    lines.extend(rows.into_iter().map(|row| row.join("\t")));
     lines.push(rows_label(count));
     Ok(lines.join("\n"))
 }

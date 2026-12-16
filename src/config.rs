@@ -454,7 +454,9 @@ pub(crate) fn plan_init_into(
 ) -> Result<()> {
     let config_path = root.join("bykit.json");
     if !config_path.exists() && !docs.contains_key(&config_path) {
-        let mut config = json!({"budget": 4000, "stats": {"enabled": true}});
+        // The CLI already defaults to 4000. Writing it here would also opt
+        // every freshly configured project into explicit MCP pagination.
+        let mut config = json!({"stats": {"enabled": true}});
         let package = root.join("package.json");
         if package.is_file() {
             let package: Value = serde_json::from_slice(&fs::read(package)?)?;

@@ -70,7 +70,12 @@ impl Sandbox {
             .skip(first - 1)
             .map(|(i, line)| format!("{}: {line}\n", i + 1))
             .collect();
-        self.check(file, text, &["--symbol", symbol], &expected);
+        self.check(
+            file,
+            text,
+            &["--line-numbers", "--symbol", symbol],
+            &expected,
+        );
     }
 }
 
@@ -338,7 +343,12 @@ fn declarations_have_their_real_names() {
         // The outline leaves out a `;` at the end; the source keeps it.
         let shown = line.strip_suffix(';').unwrap_or(line);
         s.outline(file, &text, &format!("1: {shown}\n"));
-        s.check(file, &text, &["--symbol", name], &format!("1: {line}\n"));
+        s.check(
+            file,
+            &text,
+            &["--line-numbers", "--symbol", name],
+            &format!("1: {line}\n"),
+        );
     }
     let text =
         "namespace N {\n  export const enum Kind { A }\n  export function* walk() {}\n  export const one = 1;\n}\n";
@@ -485,7 +495,7 @@ fn symbols_include_what_belongs_to_them_above() {
     }
     // Bare `--symbol One` prefers `struct One` over `impl One` and notes the impl block.
     s.write("a.rs", RUST);
-    let (code, out) = s.read(&["a.rs", "--symbol", "One"]);
+    let (code, out) = s.read(&["a.rs", "--line-numbers", "--symbol", "One"]);
     assert_eq!(code, 0, "{out}");
     assert!(out.contains("9: pub struct One;"), "{out}");
     assert!(out.contains("also impl at L13 (One#2)"), "{out}");
@@ -731,7 +741,7 @@ fn huge_broken_files_are_read_in_linear_time() {
     ] {
         s.write("a.js", &text);
         let start = text.get(..14).unwrap();
-        let (code, out) = s.read(&["a.js", "--symbol", "f"]);
+        let (code, out) = s.read(&["a.js", "--line-numbers", "--symbol", "f"]);
         assert_eq!(code, 0, "{start}");
         assert!(out.starts_with("1: function f() {"), "{start}");
         let (code, _) = s.read(&["a.js", "--outline"]);

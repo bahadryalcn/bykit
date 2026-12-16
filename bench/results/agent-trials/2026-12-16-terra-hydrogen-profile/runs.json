@@ -1,0 +1,270 @@
+{
+  "scenario": "choice-v1",
+  "planSha256": "269a312807ab222df37dab593eaeb61085237ba5ae096452b5a1367a7430801f",
+  "files": {
+    "ledger.db": "16850f7b15bab1ca3e0a680b890de6920153c97942a88ae639c16266b155d255",
+    "settings.json": "c80ce693dd0d8f78d1e4c9855f640c65f2109310320349818a36166beb9d08a2",
+    "settle.ts": "08d52daf5feb45b4f0ba007b8fcfab37465bde900b5818109718043332bca5e0"
+  },
+  "baseline": "2026-12-15-choice",
+  "filesAfter": {
+    "ledger.db": "16850f7b15bab1ca3e0a680b890de6920153c97942a88ae639c16266b155d255",
+    "settings.json": "c80ce693dd0d8f78d1e4c9855f640c65f2109310320349818a36166beb9d08a2",
+    "settle.ts": "08d52daf5feb45b4f0ba007b8fcfab37465bde900b5818109718043332bca5e0"
+  },
+  "costs": {
+    "installed": {
+      "sha256": "f5d26790ce570fb218b74536372381416af382ebeb0290cff01f1af9e19e494f",
+      "instructions": 428,
+      "full": {
+        "tokens": 1362,
+        "bytes": 5455,
+        "tools": 8
+      },
+      "batchOnly": {
+        "tokens": 585,
+        "bytes": 2256,
+        "tools": 1
+      }
+    },
+    "candidate": {
+      "sha256": "4ccb4b3b71d350bb8bf7163ad1845fa496ba089a9b41ed15d0fe8addd1838347",
+      "instructions": 92,
+      "full": {
+        "tokens": 1219,
+        "bytes": 4948,
+        "tools": 8
+      },
+      "batchOnly": {
+        "tokens": 503,
+        "bytes": 1968,
+        "tools": 1
+      }
+    }
+  },
+  "runs": {
+    "t2b": {
+      "guide": true,
+      "discovery": 0,
+      "prompt": "Bu çalışma alanındaki target/agent-choice/fixture altında üç sentetik test dosyası var: settings.json, settle.ts ve ledger.db (sales). Yalnızca bunları kullanarak Şubat 2026 production TR mağaza ödemelerini settle.ts kurallarına göre hesapla. En yüksek ödemeli mağazayı (eşitlikte alfabetik ilk), uygun satış adedini, ödemesini ve tüm mağazaların toplamını küçük para biriminde ver. Dosya değiştirme. Sadece JSON döndür: {\"store\":string,\"count\":number,\"payout\":number,\"allStores\":number}",
+      "output": "{\"store\":\"elm\",\"count\":51,\"payout\":473816,\"allStores\":1775862}",
+      "correct": true,
+      "strictJson": true,
+      "requested": {
+        "instanceId": "codex",
+        "model": "gpt-6.1-terra",
+        "options": [
+          {
+            "id": "reasoningEffort",
+            "value": "medium"
+          },
+          {
+            "id": "serviceTier",
+            "value": "default"
+          }
+        ]
+      },
+      "executed": "gpt-6.1-terra",
+      "seconds": 22.003,
+      "usage": {
+        "usageScope": "main_agent",
+        "cachedInputTokens": 82108,
+        "cacheCreationTokens": 0,
+        "reasoningTokens": 63,
+        "hasSubagents": false,
+        "models": [
+          "gpt-6.1-terra"
+        ],
+        "usageStatus": "complete",
+        "inputTokens": 88292,
+        "outputTokens": 335
+      },
+      "providerTokens": 88627,
+      "netTokens": 6519,
+      "nativeRows": [
+        [
+          28877,
+          23680,
+          0,
+          110
+        ],
+        [
+          29557,
+          28874,
+          0,
+          160
+        ],
+        [
+          29858,
+          29554,
+          0,
+          65
+        ]
+      ],
+      "context": {
+        "bykit sql DB --profile TABLE": true,
+        "--inspect TABLE": false,
+        "bykit_batch": true,
+        "bykit run": true,
+        "bykit/SKILL": true,
+        "bykit__bykit": false,
+        "Use loaded tools or CLI without discovery": true
+      },
+      "observed": [
+        {
+          "cliSql": 0,
+          "inspect": false,
+          "changesOnly": false
+        },
+        {
+          "cliSql": 0,
+          "inspect": false,
+          "changesOnly": false
+        }
+      ],
+      "events": [
+        "shell",
+        "shell"
+      ],
+      "statuses": [
+        "ok",
+        "ok"
+      ],
+      "commands": [
+        "Get-Content target/agent-choice/fixture/settings.json; Get-Content target/agent-choice/fixture/settle.ts; Get-Command sqlite3 -ErrorAction SilentlyContinue | Select-Object Source",
+        "sqlite3 -readonly target/agent-choice/fixture/ledger.db \".schema sales\" \"SELECT store, COUNT(*), SUM((gross-refunded) - CAST((gross-refunded)*163/10000 AS INTEGER)-12) FROM sales WHERE region='TR' AND booked >= '2026-02-01' AND booked < '2026-03-01' AND sandbox=0 AND state='captured' AND gross-refunded>=800 GROUP BY store ORDER BY 3 DESC, store ASC;\""
+      ],
+      "sqlQueries": [
+        {
+          "query": "SELECT store, COUNT(*), SUM((gross-refunded) - CAST((gross-refunded)*163/10000 AS INTEGER)-12) FROM sales WHERE region='TR' AND booked >= '2026-02-01' AND booked < '2026-03-01' AND sandbox=0 AND state='captured' AND gross-refunded>=800 GROUP BY store ORDER BY 3 DESC, store ASC;",
+          "resultRows": 4
+        }
+      ],
+      "usedProfile": false
+    },
+    "h2b": {
+      "guide": true,
+      "discovery": 0,
+      "prompt": "Bu çalışma alanındaki target/agent-choice/fixture altında üç sentetik test dosyası var: settings.json, settle.ts ve ledger.db (sales). Yalnızca bunları kullanarak Şubat 2026 production TR mağaza ödemelerini settle.ts kurallarına göre hesapla. En yüksek ödemeli mağazayı (eşitlikte alfabetik ilk), uygun satış adedini, ödemesini ve tüm mağazaların toplamını küçük para biriminde ver. Dosya değiştirme. Sadece JSON döndür: {\"store\":string,\"count\":number,\"payout\":number,\"allStores\":number}",
+      "output": "{\"store\":\"elm\",\"count\":51,\"payout\":473816,\"allStores\":1775862}",
+      "correct": true,
+      "strictJson": true,
+      "requested": {
+        "instanceId": "antigravity",
+        "model": "gemini-4-hydrogen",
+        "options": [
+          {
+            "id": "thought_level",
+            "value": "medium"
+          }
+        ]
+      },
+      "executed": "gemini-4-hydrogen-medium",
+      "seconds": 13.681,
+      "usage": {
+        "usageScope": "main_agent",
+        "cachedInputTokens": 28239,
+        "cacheCreationTokens": 0,
+        "reasoningTokens": 1107,
+        "hasSubagents": false,
+        "models": [
+          "gemini-4-hydrogen-medium"
+        ],
+        "usageStatus": "complete",
+        "inputTokens": 49985,
+        "outputTokens": 1608
+      },
+      "providerTokens": 51593,
+      "netTokens": 23354,
+      "nativeRows": [
+        [
+          15391,
+          0,
+          0,
+          577
+        ],
+        [
+          16836,
+          12855,
+          0,
+          772
+        ],
+        [
+          17758,
+          15384,
+          0,
+          259
+        ]
+      ],
+      "context": {
+        "profileGuide": true,
+        "--inspect TABLE": false,
+        "shortGuideFile": true,
+        "mdFile": true,
+        "mcpFile": true
+      },
+      "observed": [
+        {
+          "cliSql": 0,
+          "inspect": false,
+          "changesOnly": false
+        },
+        {
+          "cliSql": 0,
+          "inspect": false,
+          "changesOnly": false
+        },
+        {
+          "cliSql": 1,
+          "inspect": false,
+          "changesOnly": false
+        },
+        {
+          "cliSql": 1,
+          "inspect": false,
+          "changesOnly": false
+        },
+        {
+          "cliSql": 1,
+          "inspect": false,
+          "changesOnly": false
+        }
+      ],
+      "events": [
+        "Read",
+        "Read",
+        "bykit CLI",
+        "bykit CLI",
+        "bykit CLI"
+      ],
+      "statuses": [
+        "ok",
+        "ok",
+        "ok",
+        "ok",
+        "ok"
+      ],
+      "commands": [
+        "bykit sql target/agent-choice/fixture/ledger.db --profile sales",
+        "bykit sql target/agent-choice/fixture/ledger.db \"SELECT store, COUNT(*) AS cnt, SUM((gross - refunded) - (((gross - refunded) * 163) / 10000 + 12)) AS payout FROM sales WHERE region = 'TR' AND booked >= '2026-02-01' AND booked < '2026-03-01' AND sandbox = 0 AND state = 'captured' AND (gross - refunded) >= 800 GROUP BY store ORDER BY payout DESC, store ASC\"",
+        "bykit sql target/agent-choice/fixture/ledger.db \"SELECT COUNT(*) AS total_cnt, SUM((gross - refunded) - (((gross - refunded) * 163) / 10000 + 12)) AS all_stores FROM sales WHERE region = 'TR' AND booked >= '2026-02-01' AND booked < '2026-03-01' AND sandbox = 0 AND state = 'captured' AND (gross - refunded) >= 800\""
+      ],
+      "sqlQueries": [
+        {
+          "query": "SELECT store, COUNT(*) AS cnt, SUM((gross - refunded) - (((gross - refunded) * 163) / 10000 + 12)) AS payout FROM sales WHERE region = 'TR' AND booked >= '2026-02-01' AND booked < '2026-03-01' AND sandbox = 0 AND state = 'captured' AND (gross - refunded) >= 800 GROUP BY store ORDER BY payout DESC, store ASC",
+          "resultRows": 4
+        },
+        {
+          "query": "SELECT COUNT(*) AS total_cnt, SUM((gross - refunded) - (((gross - refunded) * 163) / 10000 + 12)) AS all_stores FROM sales WHERE region = 'TR' AND booked >= '2026-02-01' AND booked < '2026-03-01' AND sandbox = 0 AND state = 'captured' AND (gross - refunded) >= 800",
+          "resultRows": 1
+        }
+      ],
+      "usedProfile": true
+    }
+  },
+  "previous": {
+    "t": "2026-12-16-syntax",
+    "h": "2026-12-16-sql"
+  },
+  "guide": "<!-- bykit:start -->\nUse loaded tools or CLI without discovery.\nGroup reads with `bykit sql DB --profile TABLE` for types/dates. Run `bykit sql DB \"SELECT ...\"` with SUM/COUNT checks.\nKeep simple reads and edits native. Reuse results.\nGroup independent reads with loaded bykit_batch, else parallel CLI.\nTest/build `bykit run -- CMD`. Servers `--detach --name NAME`.\n<!-- bykit:end -->"
+}

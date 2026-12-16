@@ -5,29 +5,56 @@ description: Search a local codebase, inspect files and symbols, compare Git cha
 
 # Bykit
 
-Use the local read-only MCP server for repository inspection. The plugin requires
+The plugin provides a local read-only MCP server and requires
 Node.js and the Bykit CLI on PATH.
 
-For one lookup use the matching already-available tool (`bykit_read`, `bykit_find`,
-`bykit_symbol`, `bykit_json`, `bykit_sql`, `bykit_log` or `bykit_diff`). If only
-`bykit_batch` is loaded or exposed (`--batch-only`), use a 1-item batch without an
-extra `ToolSearch` for a dedicated tool. If tools are deferred and neither is loaded
-yet, search for both together in one `ToolSearch`. Group 2+ independent lookups (including known paths)
-in one `bykit_batch`. Wait for prerequisite results before dependent calls (if a search
-determines which files to read, search first and then group the relevant reads).
-Pass explicit `lines`, `symbol`, `at` (or `outline:true`), or `full:true` when the whole
-file is required, to avoid a retry after auto-outline on large source files.
-To inspect a project and locate its entry point, send these arguments to `bykit_batch`.
+Read known paths directly. Reuse results.
+Use loaded tools or the CLI. Skip tool discovery. Batching one lookup is optional.
+Group independent work in one turn. Wait only for results a later query depends on.
+
+Prefer loaded `bykit_sql` or `bykit sql` over sqlite3 for read-only SQLite queries.
+When you need a table profile, group it with independent file reads in one `bykit_batch` call.
 
 ```json
-{"requests":[{"cmd":"read","path":"README.md","lines":"1:30"},{"cmd":"find","pattern":"fn main","paths":["src"]}]}
+{"requests":[{"cmd":"read","path":"src/main.rs","lines":"1:20"},{"cmd":"sql","database":"app data.db","profile":true,"query":"orders"}]}
 ```
 
+If an MCP tool needs a lookup, run independent CLI commands in parallel,
+such as `bykit read 'src/main.rs' --lines 1:20` and `bykit sql 'app data.db' --profile orders`.
+If the CLI is unavailable, use native tools.
+
+For totals, query known columns directly. Use GROUP BY for per-group totals.
+Include needed checks in the same query. For integer amounts and YYYY-MM-DD
+dates, this flags unexpected storage types and date lengths alongside the sum.
+
+```sql
+SELECT SUM(amount), COUNT(*) FILTER (WHERE typeof(amount) <> 'integer'
+  OR booked IS NULL OR length(booked) <> 10) AS anomalies FROM orders
+```
+
+Check anomalies before trusting the total. Fetch detail rows only when requested
+or needed to resolve ambiguity. Quote paths and SQL separately.
+
+When types or date shapes matter, combine independent reads with
+`bykit sql 'app data.db' --profile orders` or
+`{"cmd":"sql","database":"app data.db","profile":true,"query":"orders"}` in a batch.
+The profile includes column names. A sample covers only a prefix. Put checks
+that affect correctness in the aggregate query. Skip profiling known inputs.
+
+For definitions alone, use `--schema` or `schema:true`. Inspection scans the table.
+When you need storage types, nulls and distinct counts without sampling raw rows, use
+`bykit sql 'app data.db' --inspect orders` or loaded `bykit_sql` with
+`{"database":"app data.db","inspect":true,"query":"orders"}`.
+Omit the table name for a single table. CSV and JSONL use `data`.
+If both are needed, use `--schema --inspect orders` or set both flags in one MCP request.
+
+On an identical MCP request within 60s on the same connection, optional top-level
+`changes_only:true` can shorten unchanged output for direct and batch calls.
+
 Each request sets `cmd` (`read`, `find`, `symbol`, `json`, `sql`, `log` or `diff`) with
-that command's fields (per-item `page` is for `find` only; top-level `page` pages the batch).
-Results follow input order. Check individual results for errors and request
-another page when an excerpt is incomplete. For CSV and JSONL, use the table
-named `data`. Keep native reads required for edits and keep edits in the host's native tools.
+that command's fields. Per-item `page` is for `find` only. Top-level `page` pages the batch.
+Results follow input order. Check each for errors. Large source files may auto-outline.
+Pass `lines`, `symbol`, `at`, `outline:true` or `full:true` for a whole file.
 
 The PreToolUse hook can shorten supported read and test commands and suggest
 equivalent file-list searches. Review rewritten commands under the host's

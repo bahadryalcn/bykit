@@ -226,6 +226,40 @@ fn hook_outcomes_hide_commands_and_respect_opt_out() {
 }
 
 #[test]
+fn hook_started_outside_the_workspace_uses_the_consent_of_the_events_project() {
+    let s = Sandbox::new();
+    let elsewhere = tempfile::tempdir().unwrap();
+    let invoke = || {
+        s.cmd()
+            .current_dir(elsewhere.path())
+            .env("BYKIT_STATS", "1")
+            .env_remove("BYKIT_DISABLE_HOOK")
+            .args(["hook", "antigravity"])
+            .write_stdin(
+                json!({"cwd":s.0.path(),"hookEventName":"PreToolUse",
+                "toolCall":{"name":"run_command","args":{"CommandLine":"rg private-arg src"}}})
+                .to_string(),
+            )
+            .assert()
+            .success();
+    };
+    fs::write(
+        s.0.path().join("bykit.json"),
+        r#"{"stats":{"enabled":false}}"#,
+    )
+    .unwrap();
+    invoke();
+    assert!(!s.log_path().exists());
+    fs::write(s.0.path().join("bykit.json"), "{}").unwrap();
+    invoke();
+    let log = s.stats_log();
+    assert!(!log.contains("private-arg"));
+    let row: Value = serde_json::from_str(log.lines().last().unwrap()).unwrap();
+    assert_eq!(row["agent"], "antigravity");
+    assert!(row["hookOutcome"].is_string());
+}
+
+#[test]
 fn check_and_reports_keep_measured_and_legacy_totals_apart() {
     let s = Sandbox::new();
     let fixture = std::env::current_exe().unwrap();

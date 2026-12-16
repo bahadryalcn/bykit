@@ -656,3 +656,20 @@ fn find_fast_path_preserves_bom_utf16_binary_large_files_unicode_and_context() {
     assert!(regex_out.contains("08_large_80k.ts\n"), "{regex_out}");
     assert!(!regex_out.contains("05_binary_small.bin"), "{regex_out}");
 }
+
+#[test]
+fn long_line_does_not_change_binary_detection_in_the_next_file() {
+    let s = Sandbox::new();
+    // A larger initial read of b.txt after a.txt's long line would hide its first match.
+    s.write("a.txt", &format!("{}\n", "z".repeat(125_000)));
+    s.write("b.txt", &format!("needle\n{}\0tail", "x".repeat(65_536)));
+    for pattern in ["needle", "^needle"] {
+        for flag in ["--count", "--files"] {
+            let alone = s.run(&["find", pattern, "b.txt", flag, "--all"]);
+            assert_eq!(alone.0, 0, "{alone:?}");
+            assert!(alone.1.contains("b.txt"));
+            let both = s.run(&["find", pattern, "a.txt", "b.txt", flag, "--all"]);
+            assert_eq!(both, alone, "{pattern} {flag}");
+        }
+    }
+}

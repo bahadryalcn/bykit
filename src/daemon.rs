@@ -14,7 +14,7 @@ use std::{
 
 const MAX_REQUEST: usize = 64 * 1024;
 const MIB: u64 = 1024 * 1024;
-const USAGE: &str = "Usage: bykit daemon --stdio [--idle-seconds N] [--memory-mib N]";
+const USAGE: &str = "Usage: bykit daemon --stdio [--ready] [--idle-seconds N] [--memory-mib N]";
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -52,7 +52,7 @@ pub(super) fn entry() -> Option<ExitCode> {
     ) && args.next().is_none()
     {
         output::print(&format!(
-            "{USAGE}\n\n  --idle-seconds N  Stop after N idle seconds (1..3600, default 600)\n  --memory-mib N    Recycle after a reply if resident memory exceeds N MiB (1..65536, default 32)\n\nSend one JSON line at a time, e.g. {{\"args\":[\"read\",\"README.md\"]}}.\nSupported read-only commands: read, find, symbol, json, diff.\nIf a reply contains \"recycle\":true, start a new worker for the next request."
+            "{USAGE}\n\n  --ready           Emit {{\"ready\":1}} before accepting requests\n  --idle-seconds N  Stop after N idle seconds (1..3600, default 600)\n  --memory-mib N    Recycle after a reply if resident memory exceeds N MiB (1..65536, default 32)\n\nSend one JSON line at a time, e.g. {{\"args\":[\"read\",\"README.md\"]}}.\nSupported read-only commands: read, find, symbol, json, diff, sql (tables, schema, SELECT, WITH, VALUES).\nIf a reply contains \"recycle\":true, start a new worker for the next request."
         ), 0);
         return Some(ExitCode::SUCCESS);
     }
@@ -62,7 +62,12 @@ pub(super) fn entry() -> Option<ExitCode> {
         }
         let mut idle = None;
         let mut memory = None;
+        let mut ready = false;
         while let Some(flag) = args.next() {
+            if flag == "--ready" && !ready {
+                ready = true;
+                continue;
+            }
             let value = args.next()?.to_str()?.parse::<u64>().ok()?;
             match flag.to_str()? {
                 "--idle-seconds" if idle.is_none() && (1..=3600).contains(&value) => {
@@ -74,17 +79,19 @@ pub(super) fn entry() -> Option<ExitCode> {
                 _ => return None,
             }
         }
-        Some((idle.unwrap_or(600), memory.unwrap_or(32)))
+        Some((idle.unwrap_or(600), memory.unwrap_or(32), ready))
     })();
-    let Some((idle, memory)) = options else {
+    let Some((idle, memory, ready)) = options else {
         output::print(&format!("error: {USAGE}"), 2);
         return Some(ExitCode::from(2));
     };
     // Read from disk on each request. Same-size rewrites can preserve the mtime.
-    Some(match serve(Duration::from_secs(idle), memory * MIB) {
-        Ok(()) => ExitCode::SUCCESS,
-        Err(_) => ExitCode::from(2),
-    })
+    Some(
+        match serve(Duration::from_secs(idle), memory * MIB, ready) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(_) => ExitCode::from(2),
+        },
+    )
 }
 
 enum Frame {
@@ -123,7 +130,7 @@ fn read_frame(input: &mut impl BufRead) -> io::Result<Option<Frame>> {
     }
 }
 
-fn serve(idle: Duration, memory_limit: u64) -> io::Result<()> {
+fn serve(idle: Duration, memory_limit: u64, ready: bool) -> io::Result<()> {
     // Only the reader can block on stdin. The main thread times out between
     // replies and runs each command to completion before accepting the next.
     let (send, receive) = mpsc::sync_channel(0);
@@ -138,6 +145,10 @@ fn serve(idle: Duration, memory_limit: u64) -> io::Result<()> {
         }
     })?;
     let mut stdout = io::BufWriter::new(io::stdout().lock());
+    if ready {
+        stdout.write_all(b"{\"ready\":1}\n")?;
+        stdout.flush()?;
+    }
     while let Ok(frame) = receive.recv_timeout(idle) {
         let reply = match frame? {
             Some(Frame::Request(line)) => dispatch(&line),
@@ -222,7 +233,7 @@ fn dispatch(line: &[u8]) -> Reply {
         return Reply::reject("arguments must not contain NUL");
     }
     let name = match args.first().map(String::as_str) {
-        Some(name @ ("read" | "find" | "symbol" | "diff" | "json")) => name,
+        Some(name @ ("read" | "find" | "symbol" | "diff" | "json" | "sql")) => name,
         _ => return Reply::reject("command is not supported by the worker"),
     };
     let mut argv = Vec::with_capacity(args.len() + 1);
@@ -277,6 +288,27 @@ fn allowed_command(command: &Command) -> bool {
     match command {
         Command::Read(args) => !args.changes,
         Command::Find(_) | Command::Symbol { .. } | Command::Diff(_) => true,
+        // PRAGMAs can change process-wide settings during prepare. Restrict the
+        // entry point here; sql::run still checks the statement and its tail.
+        Command::Sql {
+            database,
+            query,
+            schema,
+            inspect,
+            profile,
+        } => {
+            database != Path::new("-")
+                && (*schema
+                    || *inspect
+                    || *profile
+                    || query.as_deref().is_none_or(|sql| {
+                        sql.split_ascii_whitespace().next().is_some_and(|word| {
+                            ["SELECT", "WITH", "VALUES"]
+                                .iter()
+                                .any(|keyword| word.eq_ignore_ascii_case(keyword))
+                        })
+                    }))
+        }
         Command::Json(args) => {
             let stdin = Path::new("-");
             !governance::mutating(command)

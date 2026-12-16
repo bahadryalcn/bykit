@@ -629,8 +629,44 @@ fn at_revision(path: &Path, rev: &str) -> Result<Document> {
     Document::from_bytes(path, blob.into_bytes())
 }
 
+/// Put a declaration's 1-based inclusive `A:B` range once above its unnumbered source.
+/// A heading stays outside the source, so paging still counts only file lines.
+pub fn compact_heading(body: &mut Body) {
+    if let Some((first, 0)) = body.unnumbered_start {
+        let last = first + memchr::memchr_iter(b'\n', body.text.as_bytes()).count();
+        body.summary = Some(format!("{first}:{last}"));
+        body.summary_first = true;
+    }
+}
+
+/// One declaration (`symbol` or `at`) is compact unless `numbers` chooses a format: its
+/// range once, then plain source. A number on every line costs more and says no more.
 #[allow(clippy::too_many_arguments)]
 pub fn read(
+    path: &Path,
+    range: Option<&str>,
+    tag: bool,
+    symbol: Option<&str>,
+    at: Option<usize>,
+    outline: bool,
+    pattern: Option<&str>,
+    rev: Option<&str>,
+    opts: &Opts,
+    numbers: Option<bool>,
+) -> Result<Body> {
+    let compact = numbers.is_none() && (symbol.is_some() || at.is_some());
+    let numbers = if compact { Some(false) } else { numbers };
+    let mut body = read_as(
+        path, range, tag, symbol, at, outline, pattern, rev, opts, numbers,
+    )?;
+    if compact {
+        compact_heading(&mut body);
+    }
+    Ok(body)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn read_as(
     path: &Path,
     range: Option<&str>,
     tag: bool,

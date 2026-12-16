@@ -109,6 +109,8 @@ Run `bykit setup --dry-run` inside a repo to preview changes. Run `bykit setup` 
 
 `bykit setup` registers MCP tools, installs supported hooks and adds a marked instruction block (`<!-- bykit:start --> ... <!-- bykit:end -->`). It backs up existing files to the local Bykit state directory and prints the paths it creates or updates. The agent chooses which tool to call.
 
+In Codex, open `/hooks` after installation or a hook change. Review the Bykit command under `PreToolUse` (`Bash`) before trusting it. [Codex](https://developers.openai.com/codex/hooks/) sends `exec_command` as `Bash` and skips hooks awaiting review. The CLI and MCP tools work independently of hook approval.
+
 **Global setup** applies across projects. The shell and PowerShell installers run it automatically unless `BYKIT_NO_SETUP=1`. For Cargo and standalone binaries, run it once.
 
 ```sh
@@ -183,17 +185,42 @@ By default `bykit mcp` exposes eight read-only tools. Use `bykit mcp --batch-onl
 
 </details>
 
-For one lookup, use the matching tool if it is already available. For example,
+Use native file tools for simple reads and edits. For a structured lookup, use
+the matching tool if it is already loaded. For example,
 `bykit_read` accepts `{"path":"src/main.rs","at":40}` and `bykit_find` accepts
 `count:true`. If only `bykit_batch` is loaded, send one item and skip the
-extra tool discovery step.
+extra tool discovery step. When tools are deferred, use the CLI directly.
 
-Group independent lookups in one `bykit_batch` to reduce round trips. For
-example, request the two sections you need in a single call.
+Group independent lookups in one loaded `bykit_batch` to reduce round trips.
+For example, read a known file and inspect the database schema in one call.
+Without a loaded batch tool, issue independent reads and `bykit sql DB --schema`
+in the same model turn. Wait for the schema before writing a dependent query.
 
 ```json
-{"requests":[{"cmd":"read","path":"src/main.rs","lines":"1:20"},{"cmd":"read","path":"src/mcp.rs","lines":"1:20"}]}
+{"requests":[{"cmd":"read","path":"settings.json"},{"cmd":"sql","database":"ledger.db","schema":true}]}
 ```
+
+If you need column names, storage types or date formats, group the file
+reads with `bykit sql ledger.db --profile sales` or replace the schema
+request above with `{"cmd":"sql","database":"ledger.db","profile":true,"query":"sales"}`.
+The report shows column names, nulls and observed types without cell values.
+It marks a sample when the table exceeds 512 rows or 1 MiB of text and blobs.
+A date shape such as `text(YYYY-MM-DD)` describes formatting only.
+Check assumptions that affect the result in the aggregate query itself.
+
+For exact type, null and distinct counts across the entire table, use
+`bykit sql ledger.db --inspect sales` or pass
+`{"database":"ledger.db","inspect":true,"query":"sales"}` to `bykit_sql`.
+This scans one table and reports counts without printing cell values.
+If you also need the definitions, use `bykit sql ledger.db --schema --inspect sales`
+or set both MCP flags. Definitions can include literal defaults.
+For totals, aggregate directly in SQL with `SUM`, `COUNT` and, when needed,
+`GROUP BY`. This keeps matching rows out of the model's context. Bykit still
+returns individual rows when the query requests them.
+For a known schema, include any necessary checks alongside the calculation.
+For example, `SELECT sum(amount), count(*) - count(amount) AS missing FROM sales`
+returns a total and the number of missing amounts in one pass. Inspect specific
+values separately when the answer depends on their meaning.
 
 If a search determines which files to read, search first and group the reads
 once you know their paths. For an entire file set `full:true` on that read.
@@ -223,9 +250,11 @@ hiding later batch items.
 A repeated item in one batch
 can refer back to its first result. Reuse a result locally for additional slices.
 For a known function, use `bykit_symbol` with `body: true` or a `symbol` request
-in `bykit_batch`. When rechecking the same non-empty batch whose result is still
-in context, set `changes_only: true` at the top level to shorten unchanged results
-within 60 seconds on the same connection. A mixed recheck keeps changed items visible.
+in `bykit_batch`. When rechecking a result still in context, set
+`changes_only: true` on the direct MCP call or at the top level of a non-empty
+batch. The server reruns the lookup and shortens unchanged results within
+60 seconds on the same connection. A mixed recheck keeps changed items visible.
+Omit the flag to get the full response again.
 Working directories follow `--cwd` > `BYKIT_CWD` > single valid MCP workspace root
 (`roots/list`) > launch directory (for clients without MCP roots). Multi-root,
 partially invalid, empty, pending, failed, or deleted roots never fall back to a
@@ -282,7 +311,10 @@ with printed bytes. It does not establish a token bill.
 
 - `bykit read src/main.rs --rev HEAD~1 --lines 1:40` reads lines from the committed file. Use `--outline` or `--symbol NAME` to navigate that revision.
 - `bykit read src/main.rs --line-numbers` shows source positions. Use `bykit read src/main.rs:1-40 --no-line-numbers` for plain source. Both flags work across read modes. MCP and batch reads accept `"line_numbers": true` or `false`.
+- `bykit read src/main.rs -s main` prints the declaration's line range once above its plain source. Use `--at 240` when you know a line inside the declaration. Add `--line-numbers` for a number on every line.
 - `bykit diff main..HEAD` summarizes changes between two commits. `bykit diff main...HEAD --file src/main.rs` shows the patch from the merge base to `HEAD`.
+- `bykit diff --tree` groups changed paths under shared directories. Add `--staged` for the index, or `--all` for an unpaged tree. Use `bykit diff --name-only` for one full path per line.
+- `bykit diff -f src/main.rs` is short for `bykit diff --file src/main.rs`. It uses normal paging. Add `--all` to print a long patch in one response with a size header.
 - `bykit diff --conflicts` lists unmerged files and the inclusive line ranges of their conflict markers. It also lists unmerged files without markers.
 - `bykit history` shows recent repository commits with total lines added and removed. `bykit history -S 'registerRoutes'` finds commits that changed the number of occurrences of that text. Supply a file path to narrow the search.
 
@@ -315,7 +347,7 @@ Use `--wait-for CSS` when a result depends on a later network response, or `--fl
 <details>
 <summary>Task context, browser flows and persistent reads</summary>
 
-- **Persistent reads** — `bykit daemon --stdio` handles repeated `read`, `find`, `symbol`, `json` and `diff` requests in one process. The [PowerShell client](experiments/daemon/README.md) starts it on demand and replaces it between requests after a linked CLI upgrade or when resident memory exceeds 32 MiB. It exits after 10 idle minutes.
+- **Persistent reads** — `bykit daemon --stdio` handles repeated `read`, `find`, `symbol`, `json`, `diff` and read-only SQL queries in one process. The optional [PowerShell client](experiments/daemon/README.md) starts it on demand and replaces it between requests after a linked CLI upgrade or when resident memory exceeds 32 MiB. It exits after 10 idle minutes. Reuse requires the same shell session.
 
 - **Task context (`bykit context`):** `bykit context 'TASK' [PATH ...] [-g GLOB] [--max-files N] [--max-tokens N] [--tokens] [--no-deps]` gathers deterministically ranked files, local snippets, and direct local imports/importers for a task description ([docs/context.md](docs/context.md)).
 - **Browser flows, summaries & compact controls:** `bykit page --session NAME` adds `--interactive[=CSS]`, `--changes`, `--click-ref` / `--hover-ref` / `--fill-ref` / `--select-ref`, repeatable `--wait-text` and `--expect`, JSON action files via `--flow FILE.json`, and `--summary`, plus failure-only `--evidence FILE.png` capture for flows and inline assertions ([docs/page-flow.md](docs/page-flow.md)).
@@ -330,7 +362,9 @@ Use `--wait-for CSS` when a result depends on a later network response, or `--fl
 
 ## Compare tools
 
-Across <!--bench:matched.count-->220<!--/bench--> pairs with equivalent output, median token savings were <!--bench:matched.median-->15.9%<!--/bench-->. Summaries are excluded. Use `bykit stats --ui` to compare your own logged and printed bytes.
+For end-to-end token use, start with the [model session trial](bench/results/agent-trials/2026-12-15-candidate/README.md). It records which tools the models chose, correct answers, refusals, model calls and cache reads. A shorter tool response can still cost more if the model takes another turn.
+
+Across <!--bench:matched.count-->220<!--/bench--> command pairs with equivalent output, median token savings were <!--bench:matched.median-->15.9%<!--/bench-->. This measures command text and output only. Summaries are excluded. Use `bykit stats --ui` to compare your own logged and printed bytes.
 
 See measured examples for [Bykit vs RTK](https://bykit.bycoda.codes/bykit-vs-rtk.html), [ripgrep](https://bykit.bycoda.codes/bykit-vs-ripgrep.html) and [git diff](https://bykit.bycoda.codes/bykit-vs-git-diff.html).
 

@@ -12,6 +12,7 @@ use std::{
 };
 
 mod group;
+mod index;
 pub(crate) use group::file_patches;
 pub(crate) mod semantic;
 
@@ -232,7 +233,11 @@ fn root_moved(gitdir: &Path) -> bool {
 
 enum RepoHere {
     No,
-    Yes { head_commit: Head },
+    Yes {
+        gitdir: PathBuf,
+        common: PathBuf,
+        head_commit: Head,
+    },
 }
 
 impl RepoHere {
@@ -244,9 +249,21 @@ impl RepoHere {
         matches!(
             self,
             Self::Yes {
-                head_commit: Head::Id(_)
+                head_commit: Head::Id(_),
+                ..
             }
         )
+    }
+
+    fn index_matches_head(&self) -> bool {
+        match self {
+            Self::Yes {
+                gitdir,
+                common,
+                head_commit: Head::Id(oid),
+            } => index::matches_head(gitdir, common, oid),
+            _ => false,
+        }
     }
 }
 
@@ -288,7 +305,11 @@ fn repository_state_here() -> RepoHere {
         && common.join("refs").is_dir()
         && (linked || !root_moved(&gitdir))
     {
-        RepoHere::Yes { head_commit }
+        RepoHere::Yes {
+            gitdir,
+            common,
+            head_commit,
+        }
     } else {
         RepoHere::No
     }
@@ -300,6 +321,14 @@ pub(crate) fn at_repo_root() -> bool {
         .iter()
         .all(|name| std::env::var_os(name).is_none())
         && repository_state_here().is_here()
+}
+
+/// Whether we are at the repo root and `.git/index` is proven identical to `HEAD`'s tree.
+fn clean_index_here() -> bool {
+    ROOT_VARIABLES
+        .iter()
+        .all(|name| std::env::var_os(name).is_none())
+        && repository_state_here().index_matches_head()
 }
 
 /// What is staged for `spec`: the diff of the index against HEAD.
@@ -766,7 +795,8 @@ fn file_diff(file: &Path, staged: bool, base: Option<&Base>) -> Result<String> {
         let on_disk = std::fs::symlink_metadata(file).ok();
         let lookup = (!in_diff && at_root && on_disk.as_ref().is_some_and(prefetch_known))
             .then(|| s.spawn(|| known(&here, file)));
-        let staged_probe = (!in_diff).then(|| {
+        let clean_index = !in_diff && top.is_none() && repo_here.index_matches_head();
+        let staged_probe = (!in_diff && !clean_index).then(|| {
             if top.is_none() && !on_disk.as_ref().is_some_and(std::fs::Metadata::is_dir) {
                 staged_raw_patch(&here).map(StagedProbe::RawPatch)
             } else {
@@ -1144,6 +1174,7 @@ fn against_base<T>(rev: &str, query: impl Fn(&Base) -> Result<T>) -> Result<(T, 
     {
         if let RepoHere::Yes {
             head_commit: Head::Id(id),
+            ..
         } = repository_state_here()
         {
             let hint = Base {
@@ -1240,68 +1271,105 @@ struct Change<'a> {
     remove: usize,
 }
 
-/// The changed files in `git diff --raw --numstat -z` output, by folder and name. A path in
-/// `conflicts` gets the status `U`.
-fn changes<'a>(changes: &'a str, conflicts: &HashSet<&'a str>) -> Vec<Change<'a>> {
-    // `--raw` records come first: `:modes ids STATUS`, a NUL, the path (an old and a new one
-    // for a rename), a NUL. Then the `--numstat` records: `add TAB remove TAB path`, or with
-    // an empty path, the old and the new one in the next two fields.
-    let mut counts: HashMap<&str, (usize, usize)> = HashMap::new();
-    let mut listed: Vec<(char, Option<&str>, &str)> = Vec::new();
-    let mut fields = changes.split('\0');
-    while let Some(field) = fields.next() {
-        if let Some(head) = field.strip_prefix(':') {
-            let state = head.rsplit(' ').next().and_then(|code| code.chars().next());
-            let state = state.unwrap_or('M');
-            let old = if matches!(state, 'R' | 'C') {
-                fields.next()
-            } else {
-                None
+/// Numstat uses a blank path followed by two NUL-delimited names for a
+/// rename or copy. A binary change has "-" instead of each line count.
+fn numstats(text: &str) -> impl Iterator<Item = (&str, usize, usize)> {
+    let mut fields = text
+        .split_terminator('\0')
+        .filter(|field| !field.is_empty());
+    std::iter::from_fn(move || {
+        let mut parts = fields.next()?.splitn(3, '\t');
+        let add = parts.next()?.parse().unwrap_or(0);
+        let remove = parts.next()?.parse().unwrap_or(0);
+        let mut path = parts.next()?;
+        if path.is_empty() {
+            fields.next()?;
+            path = fields.next()?;
+        }
+        Some((path, add, remove))
+    })
+}
+
+/// The changed files in `git diff --raw --numstat -z` output, by folder and name.
+fn changes<'a>(mut text: &'a str, conflicts: &HashSet<&'a str>) -> Vec<Change<'a>> {
+    let mut listed = Vec::new();
+    while text.starts_with(':') {
+        let Some((head, rest)) = text.split_once('\0') else {
+            break;
+        };
+        let state = head
+            .rsplit(' ')
+            .next()
+            .and_then(|s| s.chars().next())
+            .unwrap_or('M');
+        let Some((first, rest)) = rest.split_once('\0') else {
+            break;
+        };
+        let (old, path) = if matches!(state, 'R' | 'C') {
+            let Some((new, rest)) = rest.split_once('\0') else {
+                break;
             };
-            listed.push((state, old, fields.next().unwrap_or("")));
-        } else if !field.is_empty() {
-            let mut parts = field.splitn(3, '\t');
-            let add = parts.next().unwrap_or("0").parse::<usize>().unwrap_or(0);
-            let remove = parts.next().unwrap_or("0").parse::<usize>().unwrap_or(0);
-            let mut path = parts.next().unwrap_or("");
-            if path.is_empty() {
-                fields.next();
-                path = fields.next().unwrap_or("");
+            text = rest;
+            (Some(first), new)
+        } else {
+            text = rest;
+            (None, first)
+        };
+        listed.push(Change {
+            state,
+            old,
+            path,
+            add: 0,
+            remove: 0,
+        });
+    }
+
+    // Both sections normally walk the same diff queue. Check every name
+    // before relying on that order, including the destination of a rename.
+    let mut stats = numstats(text);
+    let aligned = conflicts.is_empty()
+        && listed.iter_mut().all(|row| {
+            let Some((path, add, remove)) = stats.next() else {
+                return false;
+            };
+            row.add = add;
+            row.remove = remove;
+            row.path == path
+        })
+        && stats.next().is_none();
+
+    if !conflicts.is_empty() {
+        // A conflict can be absent from a diff against HEAD.
+        let mut missing = conflicts.clone();
+        for row in &mut listed {
+            if conflicts.contains(row.path) {
+                row.state = 'U';
+                missing.remove(row.path);
             }
+        }
+        listed.extend(missing.into_iter().map(|path| Change {
+            state: 'U',
+            old: None,
+            path,
+            add: 0,
+            remove: 0,
+        }));
+    }
+    listed.sort_unstable_by_key(|c| (folder(c.path), c.path, c.old, c.state));
+    // Repeated names (including lossy UTF-8) must receive the same total.
+    if !aligned || listed.windows(2).any(|w| w[0].path == w[1].path) {
+        let mut counts: HashMap<&str, (usize, usize)> = HashMap::new();
+        for (path, add, remove) in numstats(text) {
             let entry = counts.entry(path).or_default();
             entry.0 += add;
             entry.1 += remove;
         }
+        for row in &mut listed {
+            (row.add, row.remove) = counts.get(row.path).copied().unwrap_or_default();
+        }
+        listed.dedup();
     }
-    // A diff against a commit does not show conflicts, and it leaves out a file that is the
-    // same as in that commit.
-    if !conflicts.is_empty() {
-        let seen: HashSet<&str> = listed.iter().map(|(_, _, path)| *path).collect();
-        listed.extend(
-            conflicts
-                .iter()
-                .filter(|path| !seen.contains(*path))
-                .map(|path| ('U', None, *path)),
-        );
-    }
-    let mut changes: Vec<Change> = listed
-        .into_iter()
-        .map(|(state, old, path)| {
-            let (add, remove) = counts.get(path).copied().unwrap_or_default();
-            Change {
-                state: if conflicts.contains(path) { 'U' } else { state },
-                old,
-                path,
-                add,
-                remove,
-            }
-        })
-        .collect();
-    // By folder first, so that each folder is one group.
-    changes.sort_by_key(|c| (folder(c.path), c.path, c.old, c.state));
-    // Against the index, git may name a conflicted path once for each of its stages.
-    changes.dedup();
-    changes
+    listed
 }
 
 /// The folder of a path from the root, empty for a file at the root.
@@ -1404,7 +1472,16 @@ fn list_lines(changes: &[Change]) -> Vec<String> {
 /// after a line for the merge base of `--base`, and a last line with the untracked count.
 fn summary(changes: &str, others: &str, base: Option<&Base>) -> Body {
     let (untracked, conflicts) = untracked_and_conflicts(others);
-    let changes = self::changes(changes, &conflicts);
+    summary_with_counts(changes, untracked, &conflicts, base)
+}
+
+fn summary_with_counts(
+    changes: &str,
+    untracked: usize,
+    conflicts: &HashSet<&str>,
+    base: Option<&Base>,
+) -> Body {
+    let changes = self::changes(changes, conflicts);
     let mut lines: Vec<String> = base
         .map(|base| format!("base: {}", base.describe()))
         .into_iter()
@@ -1779,10 +1856,38 @@ fn unborn_tree() -> Option<String> {
     Some(id.trim().to_owned())
 }
 
+/// Untracked files only, when the index is already proven clean and unconflicted at the repo root.
+fn untracked_only(paths: &[PathBuf]) -> Result<String> {
+    let args = ["ls-files", "-z", "--others", "--exclude-standard"];
+    if paths.is_empty() {
+        git_plain(&args)
+    } else {
+        git(args.into_iter().map(String::from).collect(), paths)
+    }
+}
+
 /// The list without `--base`: what changed from HEAD to the working tree, or with `staged` to
 /// the index, in two Git processes at the same time, one diff for the changes and their counts
 /// and one `ls-files` for the untracked files and the conflicts.
 fn list(paths: &[PathBuf], staged: bool) -> Result<Body> {
+    if clean_index_here() {
+        if staged && paths.is_empty() {
+            let untracked = untracked_only(paths)?;
+            let count = untracked.split('\0').filter(|p| !p.is_empty()).count();
+            return Ok(summary_with_counts("", count, &HashSet::new(), None));
+        }
+        if !staged {
+            let (untracked, changes) = std::thread::scope(|s| {
+                let untracked = s.spawn(|| untracked_only(paths));
+                let changes = git(summary_args(false, None), paths);
+                (untracked.join().expect("git thread panicked"), changes)
+            });
+            let untracked = untracked?;
+            let changes = changes?;
+            let count = untracked.split('\0').filter(|p| !p.is_empty()).count();
+            return Ok(summary_with_counts(&changes, count, &HashSet::new(), None));
+        }
+    }
     let rev = (!staged).then_some("HEAD");
     let (others, changes) = std::thread::scope(|s| {
         let others = s.spawn(|| others(paths));
@@ -1807,6 +1912,67 @@ pub fn names(paths: &[PathBuf], staged: bool) -> Result<Body> {
     let mut args = patch_args(staged, None);
     args.push("--name-only");
     git(args.into_iter().map(String::from).collect(), paths).map(Body::text)
+}
+
+/// Fold consecutive paths only. Git can have a custom order, and a quoted
+/// record is already escaped as a whole path, not as individual components.
+pub(crate) fn name_tree(flat: &str) -> Option<String> {
+    let paths: Vec<_> = flat.lines().collect();
+    if paths.len() < 2 || paths.iter().any(|p| p.starts_with(' ') || p.contains("/ ")) {
+        return None;
+    }
+    let mut out = String::with_capacity(flat.len());
+    write_branches(&paths, 0, "", &mut out);
+    out.pop(); // final newline
+    (out.len() < flat.trim_end_matches('\n').len()).then_some(out)
+}
+
+fn write_branches(mut paths: &[&str], skip: usize, indent: &str, out: &mut String) {
+    // Bound nesting even for adversarially deep trees. Each pass examines at
+    // most the input size and single-child directory chains share one heading.
+    const SPACES: &str = "                ";
+    while let Some(first) = paths.first() {
+        let name = &first[skip..];
+        if indent.len() < SPACES.len() && !first.starts_with('"') {
+            if let Some(slash) = name.find('/') {
+                let dir = &name[..=slash];
+                let mut common = name.len();
+                let mut count = 1;
+                for path in &paths[1..] {
+                    let next = &path[skip..];
+                    if !next.starts_with(dir) {
+                        break;
+                    }
+                    common = name
+                        .bytes()
+                        .zip(next.bytes())
+                        .take(common)
+                        .take_while(|(a, b)| a == b)
+                        .count();
+                    count += 1;
+                }
+                if count > 1 {
+                    // A common byte prefix can end inside a UTF-8 character.
+                    let end = name.as_bytes()[..common]
+                        .iter()
+                        .rposition(|&b| b == b'/')
+                        .unwrap()
+                        + 1;
+                    let _ = writeln!(out, "{indent}{}", &name[..end]);
+                    write_branches(
+                        &paths[..count],
+                        skip + end,
+                        &SPACES[..indent.len() + 2],
+                        out,
+                    );
+                    paths = &paths[count..];
+                    continue;
+                }
+            }
+        }
+        let _ = writeln!(out, "{indent}{name}");
+        paths = &paths[1..];
+    }
 }
 
 /// `base` is the REV of `--base`: what changed since its merge base with HEAD, up to the
@@ -1898,6 +2064,25 @@ mod tests {
     }
 
     #[test]
+    fn tree_keeps_quoted_paths_duplicates_and_utf8_boundaries() {
+        let quoted = r#""a/b\tc""#;
+        let input = format!("folder/é.rs\nfolder/ê.rs\nfolder/ê.rs\n{quoted}\nroot.rs\n");
+        assert_eq!(
+            name_tree(&input).unwrap(),
+            format!("folder/\n  é.rs\n  ê.rs\n  ê.rs\n{quoted}\nroot.rs")
+        );
+        for flat in [
+            "",
+            "one/file",
+            "a/b\na/c",
+            "folder/ a\nfolder/b",
+            "  a\nfolder/a\nfolder/b",
+        ] {
+            assert!(name_tree(flat).is_none(), "{flat:?}");
+        }
+    }
+
+    #[test]
     fn a_list_names_each_folder_once() {
         let files = [
             ("M", "src/app/main.rs", 2, 1),
@@ -1917,6 +2102,28 @@ mod tests {
                 "src/app/old/ gone.rs D +0 -9",
             ]
         );
+    }
+
+    #[test]
+    fn numstat_joins_by_destination_and_falls_back_for_repeated_or_missing_names() {
+        let raw = ":100644 100644 a b R100\0old\0new\0:100644 100644 a b M\0a\tb\0";
+        for stats in [
+            "2\t3\t\0old\0new\0-\t-\ta\tb\0",
+            "-\t-\ta\tb\x002\t3\t\0old\0new\0",
+        ] {
+            let text = format!("{raw}{stats}");
+            let rows = changes(&text, &HashSet::new());
+            assert_eq!(rows.len(), 2);
+            assert_eq!((rows[0].path, rows[0].add, rows[0].remove), ("a\tb", 0, 0));
+            assert_eq!(
+                (rows[1].old, rows[1].path, rows[1].add, rows[1].remove),
+                (Some("old"), "new", 2, 3)
+            );
+        }
+        assert_eq!(listed(&[("M", "a", 1, 2), ("M", "a", 3, 4)]), ["a +4 -6"]);
+        let text = format!("{raw}7\t3\ta\tb\0");
+        let rows = changes(&text, &HashSet::new());
+        assert_eq!((rows[0].add, rows[1].add), (7, 0));
     }
 
     #[test]

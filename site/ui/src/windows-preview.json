@@ -1,0 +1,172 @@
+{
+  "os": "Windows 11",
+  "machine": "AMD64",
+  "bykit": "bykit 0.4.28",
+  "commit": "62d7a20 + uncommitted changes",
+  "groups": [
+    {
+      "id": "rollback",
+      "rows": [
+        {
+          "arm": "bykit replace --apply",
+          "baseline": true,
+          "small": {
+            "ms": 70.21,
+            "tokens": 20
+          },
+          "large": {
+            "ms": 607.04,
+            "tokens": 21
+          }
+        },
+        {
+          "arm": "python script (batch rollback)",
+          "baseline": false,
+          "small": {
+            "ms": 242.18,
+            "tokens": 300
+          },
+          "large": {
+            "ms": 1889.09,
+            "tokens": 300
+          }
+        }
+      ]
+    },
+    {
+      "id": "direct",
+      "rows": [
+        {
+          "arm": "bykit replace --apply --bench-in-place",
+          "baseline": true,
+          "small": {
+            "ms": 25.46,
+            "tokens": 24
+          },
+          "large": {
+            "ms": 116.87,
+            "tokens": 25
+          }
+        },
+        {
+          "arm": "python script (in place)",
+          "baseline": false,
+          "small": {
+            "ms": 65.08,
+            "tokens": 57
+          },
+          "large": {
+            "ms": 500.17,
+            "tokens": 57
+          }
+        }
+      ]
+    },
+    {
+      "id": "symbol",
+      "rows": [
+        {
+          "arm": "bykit read --symbol",
+          "baseline": true,
+          "small": {
+            "ms": 14.65,
+            "tokens": 470
+          },
+          "large": {
+            "ms": 17.36,
+            "tokens": 526
+          }
+        },
+        {
+          "arm": "bykit read --symbol --no-line-numbers",
+          "baseline": false,
+          "small": {
+            "ms": 14.93,
+            "tokens": 415
+          },
+          "large": {
+            "ms": 15.96,
+            "tokens": 441
+          }
+        },
+        {
+          "arm": "bykit read -cs",
+          "baseline": false,
+          "small": {
+            "ms": 15.24,
+            "tokens": 414
+          },
+          "large": {
+            "ms": 16.51,
+            "tokens": 442
+          }
+        },
+        {
+          "arm": "sed -n method",
+          "baseline": false,
+          "small": {
+            "ms": 20.29,
+            "tokens": 417
+          },
+          "large": {
+            "ms": 20.53,
+            "tokens": 443
+          }
+        },
+        {
+          "arm": "python script",
+          "baseline": false,
+          "small": {
+            "ms": 38.33,
+            "tokens": 459
+          },
+          "large": {
+            "ms": 38.05,
+            "tokens": 485
+          }
+        }
+      ]
+    },
+    {
+      "id": "tree",
+      "rows": [
+        {
+          "arm": "bykit diff --name-only --all",
+          "baseline": true,
+          "small": {
+            "ms": 45.95,
+            "tokens": 91
+          },
+          "large": {
+            "ms": 43.19,
+            "tokens": 653
+          }
+        },
+        {
+          "arm": "bykit diff --tree --all",
+          "baseline": false,
+          "small": {
+            "ms": 44.53,
+            "tokens": 64
+          },
+          "large": {
+            "ms": 42.66,
+            "tokens": 439
+          }
+        },
+        {
+          "arm": "git diff --name-only",
+          "baseline": false,
+          "small": {
+            "ms": 45.91,
+            "tokens": 84
+          },
+          "large": {
+            "ms": 43.07,
+            "tokens": 644
+          }
+        }
+      ]
+    }
+  ]
+}

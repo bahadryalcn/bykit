@@ -54,7 +54,7 @@ impl Notes {
         ),
     ] {
         fs::write(root.path().join(path), source.replace('\n', "\r\n")).unwrap();
-        for (args, expected) in [(vec!["--outline"], outline), (vec!["--symbol", symbol], body)] {
+        for (args, expected) in [(vec!["--outline"], outline), (vec!["--line-numbers", "--symbol", symbol], body)] {
             cargo_bin_cmd!("bykit")
                 .current_dir(root.path())
                 .args(["read", path])
@@ -63,6 +63,101 @@ impl Notes {
                 .success()
                 .stdout(expected);
         }
+    }
+}
+
+#[test]
+fn compact_keeps_the_range_and_all_source_whitespace() {
+    let root = tempfile::tempdir().unwrap();
+    let source = "def run():\n    return \"\"\"first\n1: café\n\nlast\"\"\"";
+    fs::write(
+        root.path().join("sample.py"),
+        format!("# preface\n\n{source}\n"),
+    )
+    .unwrap();
+    for args in [
+        vec!["--symbol", "run", "--compact"],
+        vec!["-cs", "run"],
+        vec!["--at", "4", "-c"],
+    ] {
+        read(root.path())
+            .args(args)
+            .assert()
+            .success()
+            .stdout(format!("3:7\n{source}\n"));
+    }
+    let result = read(root.path())
+        .args(["-cs", "run", "--all", "--json"])
+        .assert()
+        .success();
+    let json: Value = serde_json::from_slice(&result.get_output().stdout).unwrap();
+    assert_eq!(json["output"], format!("3:7\n{source}"));
+    fs::write(root.path().join("bykit.json"), r#"{"unknown":1}"#).unwrap();
+    read(root.path())
+        .args(["-cs", "run"])
+        .assert()
+        .success()
+        .stdout(format!(
+            "warning: unknown config keys ignored: unknown\n3:7\n{source}\n"
+        ));
+}
+
+#[test]
+fn compact_pages_keep_declaration_and_page_ranges_distinct() {
+    let root = tempfile::tempdir().unwrap();
+    let mut source = vec!["def run():".to_string()];
+    source.extend((0..50).map(|i| format!("    print('line {i} — café')")));
+    fs::write(
+        root.path().join("sample.py"),
+        format!("# comment\n{}\n", source.join("\n")),
+    )
+    .unwrap();
+    let mut next = 2;
+    for page in 1.. {
+        let result = read(root.path())
+            .args(["-cs", "run", "--json", "--budget", "300", "--page"])
+            .arg(page.to_string())
+            .assert()
+            .success();
+        let stdout = String::from_utf8_lossy(&result.get_output().stdout);
+        assert!(stdout.chars().count() <= 300);
+        let json: Value = serde_json::from_str(&stdout).unwrap();
+        let pages = json["pages"].as_u64().unwrap();
+        assert!(pages > 1);
+        let text = json["output"]
+            .as_str()
+            .unwrap()
+            .strip_prefix("2:52\n")
+            .unwrap();
+        let (body, footer) = text.rsplit_once('\n').unwrap();
+        let lines: Vec<_> = body.lines().collect();
+        let end = next + lines.len() - 1;
+        assert_eq!(lines, source[next - 2..end - 1]);
+        assert!(
+            footer.contains(&format!("lines {next}-{end} of 52")),
+            "{footer}"
+        );
+        next = end + 1;
+        if page == pages {
+            assert_eq!(next, 53);
+            break;
+        }
+    }
+}
+
+#[test]
+fn compact_rejects_conflicting_or_missing_selectors() {
+    let root = tempfile::tempdir().unwrap();
+    fs::write(root.path().join("sample.py"), "def run(): pass\n").unwrap();
+    for args in [
+        vec!["--compact"],
+        vec!["--compact", "--outline"],
+        vec!["-cs", "run", "--line-numbers"],
+        vec!["-cs", "run", "--no-line-numbers"],
+        vec!["--compact", "--lines", "1:1"],
+        vec!["-cs", "run", "--at", "1"],
+    ] {
+        read(root.path()).args(args).assert().code(2);
     }
 }
 
@@ -77,7 +172,7 @@ fn no_line_numbers_preserves_source_and_numbered_defaults() {
     .unwrap();
 
     let numbered = read(root.path())
-        .args(["--symbol", "run"])
+        .args(["--line-numbers", "--symbol", "run"])
         .assert()
         .success();
     let expected = source
@@ -86,6 +181,20 @@ fn no_line_numbers_preserves_source_and_numbered_defaults() {
         .map(|(index, line)| format!("{}: {line}\n", index + 3))
         .collect::<String>();
     numbered.stdout(expected);
+
+    // Without a numbering flag a declaration is compact: its range once, then plain source.
+    let output = |args: &[&str]| {
+        let out = read(root.path()).args(args).assert().success();
+        String::from_utf8(out.get_output().stdout.clone()).unwrap()
+    };
+    let default = output(&["--symbol", "run"]);
+    assert!(default.starts_with("3:"), "{default}");
+    assert!(
+        default.contains(&format!("\n{}", source.lines().next().unwrap())),
+        "{default}"
+    );
+    assert_eq!(default, output(&["-cs", "run"]));
+    assert_eq!(output(&["--at", "3"]), output(&["-c", "--at", "3"]));
 
     read(root.path())
         .args(["--symbol", "run", "--no-line-numbers"])

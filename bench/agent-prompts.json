@@ -1,0 +1,7 @@
+{
+  "1": "From settings.json report the production TR region’s fee in basis points and fixed fee in minor units. Return exactly {\"feeBps\":number,\"fixed\":number}.",
+  "2": "Calculate February 2026 production TR settlements by store from ledger.db (sales table) using settings.json and the rules in settle.ts. Find the store with the largest total payout in integer minor units (ties: alphabetical). Report winning store, qualifying sale count for that store, its payout and the combined payout across all stores. Return exactly {\"store\":string,\"count\":number,\"payout\":number,\"allStores\":number}.",
+  "instructions": "Kullanıcının istediği Bykit A/B ölçümünde bir görev yap. Sentetik verilerde salt okunur çalış. Komut süresi, CPU ve bellek ölçümü için terminalde şu biçimi kullan: python bench/agent_trial.py {run} TOOL ARGS... (TOOL ARGS yerine komutunu yaz, araç veri dizininde başlar). {route} Cevabı yalnızca JSON olarak ver.",
+  "a": "Referans kolu: Bykit ve MCP kullanmadan jq, cat, rg, sed veya sqlite3 ile çöz.",
+  "b": "Bykit kolu: MCP kullanmadan bykit json, read, find, sql veya batch ile çöz (batch tek argüman olarak JSON dizisi alır)."
+}

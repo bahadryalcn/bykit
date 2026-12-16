@@ -1,0 +1,92 @@
+{
+  "previous": {
+    "sha256": "f4925fe5ead606bc1ae42204035d70912c0da02a675dbd218e93c908b461e187",
+    "tokenizer": "tiktoken o200k_base",
+    "localMcpCalls": {
+      "separate": {
+        "calls": 2,
+        "sent": 44,
+        "received": 213,
+        "total": 257
+      },
+      "combined": {
+        "calls": 1,
+        "sent": 26,
+        "received": 213,
+        "total": 239
+      },
+      "wholeSettings": {
+        "calls": 1,
+        "sent": 18,
+        "received": 293,
+        "total": 311
+      },
+      "knownPathOnly": {
+        "calls": 1,
+        "sent": 21,
+        "received": 32,
+        "total": 53
+      }
+    },
+    "toolOutputTokens": {
+      "readsAndInspection": 661,
+      "calculationWithChecks": 29,
+      "inspection": 184,
+      "schemaAndInspection": 213,
+      "unchangedRecheck": 11,
+      "changedRecheck": 184
+    },
+    "answer": {
+      "store": "elm",
+      "count": 51,
+      "payout": 473816,
+      "allStores": 1775862
+    },
+    "setupTokens": 88
+  },
+  "compact": {
+    "sha256": "7cbb149d09fa6856f34f7f5538d1c91d1b2b8e08f805cc64616baeb48451f5d6",
+    "tokenizer": "tiktoken o200k_base",
+    "localMcpCalls": {
+      "separate": {
+        "calls": 2,
+        "sent": 44,
+        "received": 123,
+        "total": 167
+      },
+      "combined": {
+        "calls": 1,
+        "sent": 26,
+        "received": 123,
+        "total": 149
+      },
+      "wholeSettings": {
+        "calls": 1,
+        "sent": 18,
+        "received": 293,
+        "total": 311
+      },
+      "knownPathOnly": {
+        "calls": 1,
+        "sent": 21,
+        "received": 32,
+        "total": 53
+      }
+    },
+    "toolOutputTokens": {
+      "readsAndInspection": 571,
+      "calculationWithChecks": 29,
+      "inspection": 94,
+      "schemaAndInspection": 123,
+      "unchangedRecheck": 11,
+      "changedRecheck": 97
+    },
+    "answer": {
+      "store": "elm",
+      "count": 51,
+      "payout": 473816,
+      "allStores": 1775862
+    },
+    "setupTokens": 88
+  }
+}

@@ -3,6 +3,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { examples, exampleRows, explainExample, buildMatchedPairs, pairKey } from '../benchmark-examples.mjs';
 import { guides } from './src/guides.mjs';
 import { comparisons } from './src/quick-compare.mjs';
+import windowsPreview from './src/windows-preview.json' with { type: 'json' };
 
 const read = name => readFileSync('dist/' + name, 'utf8');
 const decode = text => text.replaceAll('&quot;', '"').replaceAll('&#39;', "'")
@@ -40,6 +41,32 @@ for (const name of pages) {
 }
 const index = JSON.parse(read('commands.json'));
 const data = JSON.parse(read('assets/benchmark-data.json'));
+const results = read('benchmarks.html');
+const preview = results.match(/<section[^>]*id="windows-preview"[^>]*>.*?<\/section>/s)?.[0];
+assert.ok(preview, 'Missing unreleased Windows section');
+assert.match(preview, /Unreleased Windows preview/);
+assert.match(preview, /Benchmark-only on disposable fixtures/);
+assert.match(preview, /The release aggregate excludes these results/);
+assert.deepEqual(windowsPreview.groups.map(group => group.id), ['rollback', 'direct', 'symbol', 'tree']);
+for (const { id, rows } of windowsPreview.groups) {
+  const table = preview.split('aria-labelledby="windows-preview-' + id + '"')[1]?.split('</table>')[0];
+  assert.ok(table, 'Missing Windows preview table for ' + id);
+  assert.match(table, /Small fixture/);
+  assert.match(table, /Large fixture/);
+  const rendered = [...table.matchAll(/<tr\b[^>]*>\s*<th scope="row"[^>]*>(.*?)<\/tr>/gs)];
+  assert.equal(rendered.length, rows.length);
+  for (const [index, { arm, baseline, small, large }] of rows.entries()) {
+    const row = decode(rendered[index][1]);
+    assert.ok(row.includes('>' + arm + '</code>'), id + ' missing ' + arm);
+    assert.equal(row.includes('>Baseline</small>'), baseline);
+    const cells = [...row.matchAll(/<td\b[^>]*>(.*?)<\/td>/gs)].map(match => match[1]);
+    assert.equal(cells.length, 2);
+    for (const [fixture, { ms, tokens }] of [small, large].entries()) {
+      assert.ok(cells[fixture].includes('>' + ms.toFixed(2) + ' ms</span>'), arm);
+      assert.ok(cells[fixture].includes('>' + tokens.toLocaleString('en-US') + ' tokens</small>'), arm);
+    }
+  }
+}
 // The first screen must be complete without fetching the explorer data or running scripts.
 for (const file of ['index.html', 'benchmarks.html']) {
   const html = read(file);
@@ -175,9 +202,9 @@ assert.equal(chosenSynthetic.length, 1);
 assert.equal(chosenSynthetic[0].base.suite, 'Usual tools');
 
 for (const file of ['index.html', 'commands.html', 'benchmarks.html', 'skill.md', 'llms.txt', 'llms-full.txt']) {
-  assert.doesNotMatch(read(file), /unreleased|not in released CLI packages/i, file);
+  const releaseContent = file === 'benchmarks.html' ? results.replace(preview, '') : read(file);
+  assert.doesNotMatch(releaseContent, /unreleased|not in released CLI packages/i, file);
 }
-const results = read('benchmarks.html');
 assert.ok(results.includes('id="sessions"') && results.includes('href="#sessions"'));
 for (const row of [...data.sessions.browser, ...data.sessions.probes]) {
   assert.ok(results.includes(row.name) && results.includes(row.ms + ' ms'), row.name);

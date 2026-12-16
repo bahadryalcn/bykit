@@ -158,6 +158,11 @@ object lists its `properties` with `additionalProperties: false`, and no schema
 uses `anyOf`, `oneOf`, `allOf`, `not`, `$ref`, `$defs`, `if`/`then`/`else`,
 `const`, `patternProperties` or `nullable`.
 
+Use native tools for simple reads and edits. Use the CLI for deferred tools
+without a discovery round. Group independent file reads and schema inspection
+in a single turn when possible.
+New project setup leaves `budget` unset. The CLI keeps its default page size.
+An existing explicit budget, even 4000, still limits MCP output.
 Use the matching loaded tool for one lookup. If only `bykit_batch` is loaded,
 send a single item without another discovery round. Group independent lookups
 in one batch when two or more are ready. Wait for prerequisite results before
@@ -187,7 +192,10 @@ paths, including empty files. When `"files":true` and not in literal/fixed mode,
 invalid-regex filename globs such as `*sample*`, `*relation*`, `*relationship*`, or
 `*.ts` are automatically treated as path globs (intersected with any explicit `"glob"`
 filters while preserving `.gitignore`, path roots, valid regexes, and literal/fixed
-searches). Large `files:true` listings (>200 paths or >8,000 characters) automatically
+searches). Under automatic pagination, a clean content miss for a simple basename
+like `settings.json` may include a separately labelled exact filename from the
+same filtered walk. The name is a hint and contributes zero content matches.
+Large `files:true` listings (>200 paths or >8,000 characters) automatically
 paginate deterministically without a general 4,000-char cap: page 1 shows a directory
 breakdown, the first contiguous slice, item counts, filter hints, and next-page
 instructions without hiding later items in a multi-item batch. Use `page` (on
@@ -207,9 +215,13 @@ bytes with the same command, target and format can reference the first item.
 Separate calls can supply different slices to the client, so they remain
 independent by default.
 
-Optional top-level `changes_only: true` shortens an identical complete batch
-result if the notice is shorter. The server runs the query again and compares
-up to 128 recent request and output fingerprints on this connection for 60 seconds.
+Optional top-level `changes_only: true` shortens an identical complete result
+on any of the eight read-only tools if the notice is shorter. The server runs
+the query again. It keeps up to 128 request and output fingerprints on this
+connection for 60 seconds. A match means the rendered answer is unchanged.
+Data outside the result, such as text beyond a SQL cell's display limit, can
+still change. The cache key includes the current workspace, tool and arguments
+except for `changes_only`. Errors and incomplete results are never shortened.
 If only some results changed, unchanged items over 128 characters can be replaced
 by a numbered notice. Batches with internal duplicate references stay together.
 It excludes incomplete or failed batches and automatic outlines. Omit the option
@@ -634,7 +646,8 @@ to the working directory.
   `files` or `count`.
 - `{"cmd":"sql","database":"app.db","query":"SELECT count(*) FROM users"}` runs
   like `bykit sql`: read-only, SQLite or `.csv`/`.jsonl` (table `data`); also
-  accepts `schema`, and `path` in place of `database`.
+  accepts `profile` alone, `schema`, `inspect` or both of the latter with the optional table name in `query`, and
+  `path` in place of `database`.
 - `{"cmd":"log","paths":["logs"],"match":"ERROR"}` runs like `bykit log`; also
   accepts one `path`, and `query` (ranked keywords) in place of `match`.
 
@@ -750,15 +763,24 @@ HEAD, or a range past the end of the file). An untracked file has `0 commits`. `
   footer gives the total page count (`outline + first lines · 7 pages · full text: --page 1`).
 - Use `--line-numbers` to show source line numbers or `--no-line-numbers` to hide them.
   Choose at most one. With neither flag, short whole files and whole-file `--all` reads
-  stay plain. Ranges, declarations, outlines and explicit pages keep their numbers.
+  stay plain. Ranges, outlines and explicit pages keep their numbers. One declaration
+  (`--symbol` or `--at`) is compact, as described next.
   Either flag on a whole file selects source directly, skipping the automatic overview.
   Page footers still report source positions. File headings, tags and source text stay
   intact. Outline filters always match the numbered entries. For `--around`, explicit
   numbering adds prefixes to the excerpt, while hiding numbers omits the match location.
   MCP `bykit_read` and each `read` request in `bykit_batch` or `bykit batch` accept
   `"line_numbers": true` or `"line_numbers": false`. Omit the field for default formatting.
+- `--symbol NAME` and `--at LINE` put the declaration's 1-based inclusive `A:B` range
+  above its unnumbered source, unless a line-number flag chooses another format:
+  `--line-numbers` numbers every line and `--no-line-numbers` drops the heading too.
+  MCP and batch reads with `symbol` or `at` do the same when `line_numbers` is omitted.
+  CLI `--compact` (`-c`) asks for this format by name, as in
+  `bykit read src/main.rs -cs main`. The heading repeats
+  on each page. The footer reports the lines shown on that page. The range stays
+  in `--json` output. This flag conflicts with both line-number flags.
 - `--at LINE`: the narrowest declaration block enclosing 1-based `LINE` (with its docs
-  and attributes, numbered like `--symbol`). Out-of-bounds lines or lines outside any
+  and attributes, formatted like `--symbol`). Out-of-bounds lines or lines outside any
   declaration exit 2.
 - `--outline [--match PATTERN]`: declarations with line numbers (functions, classes, types, exports),
   also accepts a directory (walks non-ignored text files: each file's path, then its
@@ -966,7 +988,8 @@ when `-L`, `--location`, `-f`, or `--fail` is present.
 Longer Claude test timeouts are carried into `bykit run`. Semicolon chains, loops,
 heredocs, multiple `&&` operators and unsupported pipelines stay as written.
 Claude can assign different prefixes to MCP tools installed directly and through
-plugins. Search for the short tool name (for example, `bykit_batch`) with ToolSearch.
+plugins. When discovery is needed, search for the short tool name. A strict
+Grep redirect also supplies a CLI fallback when neither MCP tool is loaded.
 The host applies its permission rules to the rewritten command. Plan-mode and
 outside-sandbox calls keep their original input. Strict redirects return a denial
 with a suggested tool. Rewrites use `hookSpecificOutput.updatedInput` for PreToolUse hosts,
@@ -1196,6 +1219,14 @@ result. Stats' saved-character count covers output not shown on the requested pa
 Git query, omit untracked files and print `no changes` for an empty result. This mode
 does not accept ranges, `--file`, `--base`, `--status` or `--conflicts`.
 
+`bykit diff --tree` selects the same paths as `--name-only`, including with `--staged`
+and path filters. It folds consecutive shared directories into headings that end
+in `/`, with two spaces per level. The order and Git-quoted paths are preserved.
+The list stays flat if folding would not shorten it, a name starts with a space
+at a component boundary, or the tree would need paging. Use `--tree --all` for
+the whole tree regardless of the page budget. Plain `--name-only` keeps one full
+path per line.
+
 `bykit diff --status [paths…]` shows branch and ahead/behind information, then
 staged, unstaged, conflict and untracked counts by folder. Rename and conflict
 paths are listed separately. `bykit diff --semantic` reports declarations added, removed, or edited across
@@ -1203,9 +1234,17 @@ Git's changes using outline rules plus a line diff; check `bykit diff --help` an
 `docs/code-changes.md`.
 
 Uses Git CLI (30-second deadline for each invocation; no external diff/textconv).
-By default the Git helper uses the system search path. Set the process environment
+By default the Git helper uses the system search path. On Windows, Bykit can
+skip the extra launcher process for the recognized Git for Windows
+2.56.1.windows.1 x64 UCRT64 installation. It checks the SHA-256 of the resolved
+`cmd/git.exe` and reproduces the launcher's HOME, PATH order, MSYSTEM and
+PLINK_PROTOCOL for the Git child only. Unknown launchers, nonstandard layouts,
+ambiguous home directories and installations with `etc/git-bash.config`
+keep the launcher. This optimization only applies to internal Git queries.
+Set the process environment
 variable `BYKIT_GIT` to an absolute path to a trusted Git executable to select it for
-Bykit's Git queries only. On Windows the path must end in `.exe`. An empty value
+Bykit's Git queries only. An explicit path always runs as supplied, including
+a path to the launcher itself. On Windows the path must end in `.exe`. An empty value
 keeps the default. An invalid override fails rather than falling back. A direct
 Git executable can avoid launcher startup costs, but may also omit environment
 setup for filters or credential helpers. Leave the variable unset if needed.
@@ -1300,7 +1339,7 @@ rename first.
   needs to find out its cause (an unknown REV, a HEAD without commits, a short ID, a path in
   REV) runs up to 5 more.
 
-`--file PATH` instead prints that tracked file's unified working-tree diff, or index
+`--file PATH` (short form `-f PATH`) prints that tracked file's unified working-tree diff, or index
 diff with `--staged`, within the shared budget. This mode selects PATH exclusively;
 positional path filters are ignored.
 - PATH starts at the current directory. If Git knows nothing there (no tracked or untracked
@@ -2117,7 +2156,11 @@ output replaces the selection above (header line `~N chars` first, still ending 
 
 ## Wave 3 commands
 
-### `bykit sql DATABASE [query] [--schema]`
+### `bykit sql DATABASE [query] [--profile | [--schema] [--inspect]]`
+The scalar `floor(x)` is available even when bundled SQLite lacks optional math
+functions. Schema mode takes an optional object name. SQL statements belong
+in normal query mode and are never executed as a fallback in schema mode.
+
 Read-only SQLite (bundled, no `sqlite3` install needed). The main database opens
 read-only. SQLite can still create an empty `-wal` file and create, rebuild or
 update the `-shm` WAL index when the filesystem permits it. SQLite also applies
@@ -2147,7 +2190,33 @@ database (bykit sql never writes)`.
 - `--schema [table]`: CREATE statements, one per line in name and type order. A
   named table includes its explicit indexes and triggers. A named view still
   shows its CREATE statement and any triggers it owns.
-- query: `col | col` header, rows (cells clipped to 200 chars, newlines flattened,
+- `--profile [table]` gives column names and observed SQLite storage classes.
+  With MCP use `profile:true` and an optional table name in `query`. It uses
+  the same ordinary-table and column limits as inspection. This mode excludes
+  `schema` and `inspect`. It reads up to 512 complete rows in scan order and
+  checks for a further row. A cumulative 1 MiB budget covers UTF-8 text and
+  blobs in reported rows. SQLite can still load the next row. CSV and JSONL
+  use the existing full import before sampling. The heading distinguishes
+  all rows from a prefix sample. Uniform columns show a single type, mixed
+  columns show counts, and zero observed rows give `unknown`. Text matching
+  YYYY-MM-DD exactly or starting with YYYY-MM-DD followed by T or a space
+  and HH:MM is labeled by shape. No calendar validity is inferred. The
+  output omits cell values, DDL and defaults. No distinct indexes are built.
+- `--inspect [table]` reports row count and per-column counts of NULL, integer,
+  real, text, blob and distinct non-null values. Only nonzero storage class
+  counts appear (e.g. `null=1 integer=3`). Omitted classes have zero rows.
+  An empty table shows `none` and a distinct count of zero for each column.
+  It scans one table without
+  returning cell values or default expressions. With multiple tables, name
+  the one to inspect. CSV and JSONL use `data`. The optional argument is a
+  table name, never a SQL statement. Add `--schema` to prepend that table's
+  definitions, including any literal defaults, in the same read snapshot.
+  Only ordinary tables with up to 64 columns and UTF-8 identifiers up to
+  1,024 bytes are supported. The aggregate uses one read snapshot and the
+  existing five-second SQLite query deadline. A failed scan returns no
+  partial counts. Use `--schema` alone when only definitions are needed.
+- query: a header of column names, then rows, with one tab between columns (cells
+  clipped to 200 chars, newlines and tabs flattened to spaces,
   `NULL`, `<blob N bytes>`), then `R rows`. Pages like every command. Before paging,
   a result is limited to 16 MiB of buffered row data and 250,000 buffered lines.
   SQLite values and encoded rows have a 64 MiB limit. Exceeding a limit exits 1
@@ -3209,11 +3278,16 @@ that is not a directory exits 2. Paged like other output (`--budget`, `--page`, 
 
 ## Task workflows and persistent reads
 
-### `bykit daemon --stdio [--idle-seconds N] [--memory-mib N]`
+### `bykit daemon --stdio [--ready] [--idle-seconds N] [--memory-mib N]`
 
 Release binaries include the `daemon` feature by default. Build with `--no-default-features`
 to omit it. A worker runs only when requested. It opens no listener and serves
 one client in its starting directory with its inherited environment.
+
+With `--ready` the worker first writes one line, `{"ready":1}`. Without this
+option it waits for the first request as before. The PowerShell client checks
+this line before sending a request. A startup failure can use the CLI. If a
+reply is lost after sending, the client reports failure and never replays it.
 
 Send one UTF-8 JSON object per line, up to 64 KiB before the newline.
 Wait for the full response line before sending the next request.
@@ -3222,7 +3296,10 @@ Wait for the full response line before sending the next request.
 {"args":["read","README.md","--lines","1:5"]}
 ```
 
-The first argument must be `read`, `find`, `symbol`, `json` or `diff`.
+The first argument must be `read`, `find`, `symbol`, `json`, `diff` or `sql`.
+SQL supports table listing, `--schema`, `--profile`, `--inspect` and read-only statements starting
+with `SELECT`, `WITH` or `VALUES`. Each request opens a fresh connection and
+passes the ordinary read-only checks. Use the CLI for `PRAGMA` and batch plans.
 Use the ordinary CLI for writes, stdin data and stateful `read --changes`.
 Each request reads files afresh. CLI governance and statistics settings apply.
 Each reply carries the CLI exit `code`, `stdout` and `stderr`. Protocol errors

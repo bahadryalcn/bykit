@@ -69,7 +69,10 @@ fn replacement_and_rollback_keep_windows_file_attributes() {
 fn a_middle_rename_failure_leaves_later_files_untouched() {
     let dir = tempdir().unwrap();
     let home = tempdir().unwrap();
-    let names: Vec<String> = (0..40).map(|i| format!("d{}/f{i:02}.txt", i % 4)).collect();
+    // Enough small literal replacements to exercise the wider staging pool.
+    let names: Vec<String> = (0..384)
+        .map(|i| format!("d{}/f{i:03}.txt", i % 4))
+        .collect();
     let mut sorted = names.clone();
     sorted.sort();
     // an old timestamp survives only on files that were never renamed over

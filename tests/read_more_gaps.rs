@@ -143,10 +143,10 @@ class Last {}
 7: }
 ";
     assert_eq!(
-        s.read(&["A.java", "--symbol", "Outer.Late"]),
+        s.read(&["A.java", "--line-numbers", "--symbol", "Outer.Late"]),
         (0, late.to_owned())
     );
-    let (code, out) = s.read(&["A.java", "--symbol", "Outer"]);
+    let (code, out) = s.read(&["A.java", "--line-numbers", "--symbol", "Outer"]);
     assert_eq!(code, 0, "{out}");
     assert!(out.ends_with("\n7: }\n8: }\n"), "{out}");
 }
@@ -161,12 +161,12 @@ fn raw_names_are_found_in_both_forms() {
         ("r#2", "4: fn r() {}\n"),
     ] {
         assert_eq!(
-            s.read(&["a.rs", "--symbol", symbol]),
+            s.read(&["a.rs", "--line-numbers", "--symbol", symbol]),
             (0, expected.to_owned()),
             "{symbol}"
         );
     }
-    let (code, out) = s.read(&["a.rs", "--symbol", "r#absent"]);
+    let (code, out) = s.read(&["a.rs", "--line-numbers", "--symbol", "r#absent"]);
     assert_eq!(code, 2, "{out}");
     assert!(
         out.contains("symbol \"r#absent\" matched 0 declarations"),
@@ -181,7 +181,7 @@ fn jsx_outside_brackets_ends_at_its_last_tag() {
         "a.jsx",
         "export default () =>\n  <p title='}'>\n    \"don't {a}/{b} // \"\n  </p>\nrest()\n",
     );
-    let (code, out) = s.read(&["a.jsx", "--symbol", "default"]);
+    let (code, out) = s.read(&["a.jsx", "--line-numbers", "--symbol", "default"]);
     assert_eq!(code, 0, "{out}");
     assert!(out.starts_with("1: export default () =>\n"), "{out}");
     assert!(out.ends_with("\n4:   </p>\n"), "{out}");
@@ -191,7 +191,7 @@ fn jsx_outside_brackets_ends_at_its_last_tag() {
 fn only_the_first_of_many_matches_are_listed() {
     let s = Sandbox::new();
     s.write("a.js", &"function f() {}\n".repeat(12));
-    let (code, out) = s.read(&["a.js", "--symbol", "f"]);
+    let (code, out) = s.read(&["a.js", "--line-numbers", "--symbol", "f"]);
     assert_eq!(code, 2, "{out}");
     assert!(out.contains("matched 12 declarations"), "{out}");
     assert!(out.contains("\n1: f#1\n"), "{out}");
@@ -204,7 +204,7 @@ fn huge_broken_jsx_is_read_in_linear_time() {
     for part in ["=<a>", "(<a b={", "=<a>\n", "=<a/>"] {
         let text = format!("function f() {{\n{}", part.repeat(30_000));
         s.write("a.jsx", &text);
-        let (code, out) = s.read(&["a.jsx", "--symbol", "f"]);
+        let (code, out) = s.read(&["a.jsx", "--line-numbers", "--symbol", "f"]);
         assert_eq!(code, 0, "{part}");
         assert!(out.starts_with("1: function f() {"), "{part}");
     }

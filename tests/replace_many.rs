@@ -62,6 +62,27 @@ impl Tree {
     }
 }
 
+#[cfg(not(bykit_bench))]
+#[test]
+fn ordinary_build_cannot_enable_benchmark_writes() {
+    let tree = Tree::new();
+    fs::create_dir(tree.path().join("src")).unwrap();
+    fs::write(tree.path().join("src/a.tsx"), "old").unwrap();
+    tree.cmd()
+        .env("BYKIT_BENCH_REPLACE_ROOT", tree.path())
+        .args([
+            "replace",
+            "old",
+            "new",
+            "src",
+            "--apply",
+            "--bench-in-place",
+        ])
+        .assert()
+        .code(2);
+    assert_eq!(tree.read("src/a.tsx"), "old");
+}
+
 #[test]
 fn literal_plan_keeps_bom_endings_and_nonoverlapping_byte_ranges() {
     let t = Tree::new();

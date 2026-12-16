@@ -493,7 +493,7 @@ def task_outline(ws, info, bk, env, rep, runs, warm, sc):
                      share([word(n) for n in names]))
 
 
-def task_symbol(ws, info, bk, env, rep, runs, warm, sc, runner=measure):
+def task_symbol(ws, info, bk, env, rep, runs, warm, sc, runner=measure, compact=False):
     f = "src/engine.ts"
     m = sc["methods"] // 2
     text = (ws / f).read_text().split("\n")
@@ -515,6 +515,11 @@ def task_symbol(ws, info, bk, env, rep, runs, warm, sc, runner=measure):
     body = text[start - 1:start + 29]
     verify(arms, lambda out: contracts.exact_method(out, body))
     plain.validate = lambda out: out == "\n".join(body)
+    if compact:
+        cmd = [bk, "read", f, "-cs", f"Engine.method{m}"]
+        expected = f"{start}:{start + len(body) - 1}\n" + "\n".join(body)
+        arms.insert(2, Arm("bykit read -cs", T(" ".join(["bykit", *cmd[1:]])),
+                           [dict(cmd=cmd, cwd=ws)], validate=lambda out: out == expected))
     # The feature probe already ran the unnumbered command once.
     runner(arms, env, runs, max(0, warm - 1), probed=[plain])
     return rep.table(f"Read one method (`Engine.method{m}`, {len(body)} lines) of that file", arms, validation="method")
@@ -707,7 +712,55 @@ def task_edit(bk, env, rep, runs, warm):
                      intro="Time is the sum of the 8 processes; resetting the files between runs is not timed.")
 
 
-def task_replace(ws, info, bk, env, rep, runs, warm, settle=0.0, runner=measure, quiet=False):
+# Both Python arms also traverse the large, untouched engine.ts file.
+PY_IN_PLACE = """import pathlib
+for p in pathlib.Path('src').rglob('*.ts*'):
+    old = p.read_bytes()
+    new = old.replace(b'useTranslation', b'useT')
+    if new != old:
+        p.write_bytes(new)"""
+
+# Reference for the generated UTF-8 fixtures. Reserve rollback copies before
+# moving anything, then recheck each original just before its ordered move.
+PY_ROLLBACK = """import os, pathlib, tempfile
+temps, plan, written = set(), [], []
+def stage(path, data, sync):
+    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as f:
+        name = pathlib.Path(f.name)
+        temps.add(name)
+        f.write(data)
+        if sync:
+            f.flush()
+            os.fsync(f.fileno())
+        return name
+try:
+    for p in sorted(pathlib.Path('src').rglob('*.ts*')):
+        old = p.read_bytes()
+        new = old.replace(b'useTranslation', b'useT')
+        if new != old:
+            plan.append((p, old, new, stage(p, old, False), stage(p, new, True)))
+    for p, old, new, backup, temp in plan:
+        if p.read_bytes() != old:
+            raise RuntimeError(f'{p} changed')
+        os.replace(temp, p)
+        temps.remove(temp)
+        written.append((p, new, backup))
+except Exception:
+    for p, new, backup in reversed(written):
+        temps.remove(backup)
+        try:
+            if p.read_bytes() != new:
+                raise RuntimeError(f'{p} changed')
+            os.replace(backup, p)
+        except Exception as error:
+            print(f'{error}, backup kept at {backup}')
+    raise
+finally:
+    for name in temps:
+        name.unlink(missing_ok=True)"""
+
+
+def task_replace(ws, info, bk, env, rep, runs, warm, settle=0.0, runner=measure, quiet=False, pairs=False):
     src = ws / "src"
     files = sorted(p for p in src.rglob("*.tsx"))
     orig = {p: p.read_bytes() for p in files}
@@ -752,7 +805,19 @@ def task_replace(ws, info, bk, env, rep, runs, warm, settle=0.0, runner=measure,
             [dict(cmd=[bash, "-c", pipe_rg_sep], cwd=ws, setup=reset, env=bash_env(env))],
             skip=only(WIN, "Windows") or need("bash", "rg", "sed", "xargs"), note="the working form of the arm above in Git Bash"),
     ]
-    if quiet:
+    if pairs:
+        normal = arms[0]
+        direct = [*normal.steps[0]["cmd"], "--bench-in-place"]
+        arms = [
+            normal,
+            Arm("python script (batch rollback)", T("python - <<'EOF'\n" + PY_ROLLBACK + "\nEOF"),
+                [dict(cmd=[PY, "-"], stdin=PY_ROLLBACK, cwd=ws, setup=reset)]),
+            Arm("bykit replace --apply --bench-in-place", T(" ".join(["bykit", *direct[1:]])),
+                [dict(cmd=direct, cwd=ws, setup=reset, env=dict(env, BYKIT_BENCH_REPLACE_ROOT=str(ws.resolve())))]),
+            Arm("python script (in place)", T("python - <<'EOF'\n" + PY_IN_PLACE + "\nEOF"),
+                [dict(cmd=[PY, "-"], stdin=PY_IN_PLACE, cwd=ws, setup=reset)]),
+        ]
+    elif quiet:
         args = [*arms[0].steps[0]["cmd"], "--quiet"]
         arms.insert(1, Arm("bykit replace --apply --quiet", T(" ".join(["bykit", *args[1:]])),
                            [dict(cmd=args, cwd=ws, setup=reset)]))
@@ -776,13 +841,32 @@ for p in pathlib.Path('src').rglob('*.tsx'):
     for a in arms:
         a.check = check_tree
     try:
-        runner(arms, env, runs, warm)
+        if pairs:
+            runner(arms, env, runs, warm, mirrored=True)
+        else:
+            runner(arms, env, runs, warm)
     finally:
         reset()
-    return rep.table(f"Rename `useTranslation` → `useT` across {len(files):,} files ({changed} change)", arms,
-                     lambda a: "all files identical" if len(a.found) == runs + warm and all(a.found) else "MISMATCH (unexpected file bytes)",
-                     intro=(f"Only changed files are restored between runs, then {settle:.0f} s settle (untimed) so the "
-                            "antivirus scan of the restore is not timed." if settle else ""))
+
+    def checked(a):
+        return "all files identical" if len(a.found) == runs + warm and all(a.found) else "MISMATCH (unexpected file bytes)"
+
+    title = f"Rename `useTranslation` → `useT` across {len(files):,} files ({changed} change)"
+    intro = (f"Only changed files are restored between runs, then {settle:.0f} s settle (untimed) so the "
+             "antivirus scan of the restore is not timed." if settle else "")
+    if not pairs:
+        return rep.table(title, arms, checked, intro=intro)
+
+    result = {}
+    for key, label, group in [("rollback", "staged writes with batch rollback", arms[:2]),
+                              ("in_place", "direct writes without rollback or sync (benchmark only)", arms[2:])]:
+        rows = rep.table(f"{title} · {label}", group, checked, intro=intro)
+        for arm, row in zip(group, rows):
+            if not row.get("eligible") or len(arm.times) != runs:
+                raise RuntimeError(f"{arm.name} failed the replacement check")
+            row["timesMs"] = [round(t * 1000, 3) for t in arm.times]
+        result[key] = rows
+    return result
 
 
 def change_files(ws, sc):
@@ -827,11 +911,19 @@ def diff_cases(ws, orig, bk, rtk=None, tokf=None):
 
 def verify_diff(ws, bk, arms, check, validate, names):
     verify(arms, validate)
+    if names and check == "patch" and arms[0].name.startswith("bykit diff --file "):
+        # A normal page must contain the entire patch. A page footer fails validation.
+        path = arms[0].steps[0]["cmd"][3]
+        label = f"bykit diff -f {path}"
+        arms.insert(1, Arm(label, T(label), [dict(cmd=[bk, "diff", "-f", path], cwd=ws)],
+                           validate=lambda text: text.startswith("diff --git ") and validate(text)))
     if names and check == "paths":
-        args = ["diff", "--name-only", "--all"]
-        label = " ".join(["bykit", *args])
-        arms.insert(0, Arm(label, T(label), [dict(cmd=[bk, *args], cwd=ws)],
-                           validate=lambda text: validate(re.sub(r"^~[\d,]+ chars\n", "", text))))
+        # Keep flat Git-compatible output as the baseline, even when the tree wins.
+        for slot, flag in enumerate(("--name-only", "--tree")):
+            args = ["diff", flag, "--all"]
+            label = " ".join(["bykit", *args])
+            arms.insert(slot, Arm(label, T(label), [dict(cmd=[bk, *args], cwd=ws)],
+                                  validate=lambda text: validate(re.sub(r"^~[\d,]+ chars\n", "", text))))
 
 
 def task_diff(ws, info, bk, env, rep, runs, warm, sc, rtk=None, runner=measure, names=False):
@@ -1386,7 +1478,7 @@ def main():
     ap.add_argument("--scale", choices=["small", "large", "both"], default="both")
     ap.add_argument("--runs", type=int, default=20)
     ap.add_argument("--warmup", type=int, default=3)
-    ap.add_argument("--new-modes", action="store_true", help="Include diff --name-only and replace --quiet")
+    ap.add_argument("--new-modes", action="store_true", help="Include read -cs, diff --name-only, diff --tree and replace --quiet")
     ap.add_argument("--skip-browser", action="store_true")
     ap.add_argument("--browser", help="Chromium-family browser for both browser arms (default: Edge for Playwright and "
                                       "bykit's own choice on Windows, the first one found elsewhere)")
@@ -1395,7 +1487,7 @@ def main():
     ap.add_argument("--json", help="write raw rows here")
     ap.add_argument("--only", help="comma-separated tasks to run, e.g. find,replace (floor, edit, config, find, outline, "
                                    "symbol, json, missing, set_each, sql, replace, diff, run, run_similar, port, serve, "
-                                   "wait, browser); default: all")
+                                   "wait, browser); add replace_pairs explicitly for the benchmark-only write comparison")
     a = ap.parse_args()
     only = set(a.only.split(",")) if a.only else None
     want = lambda task: only is None or task in only
@@ -1405,6 +1497,13 @@ def main():
     bk = R.find_bykit(a.bykit)
     os.environ["BYKIT"] = bk
     env = R.make_env()
+    pairs = only is not None and "replace_pairs" in only
+    if pairs:
+        help_text = E.run_capture([bk, "replace", "--help"], TIMEOUT, env=env)
+        if b"--bench-in-place" not in help_text.stdout:
+            ap.error("replace_pairs requires the bykit_bench build (see bench/README.md)")
+        if a.runs < 1 or a.warmup < 0:
+            ap.error("replace_pairs needs positive runs and nonnegative warmup")
     rep = Report(a.label)
     global RG
     RG = which("rg")
@@ -1433,7 +1532,7 @@ def main():
         results["edit"] = task_edit(bk, env, rep, a.runs, a.warmup)
     if want("config"):
         results["config"] = task_config(bk, env, rep, a.runs, a.warmup)
-    scale_tasks = {"find", "outline", "symbol", "json", "missing", "set_each", "sql", "replace", "diff", "run",
+    scale_tasks = {"find", "outline", "symbol", "json", "missing", "set_each", "sql", "replace", "replace_pairs", "diff", "run",
                    "run_similar", "port", "serve", "wait", "browser"}
     if only is not None and not only & scale_tasks:
         scales = []
@@ -1451,7 +1550,7 @@ def main():
         if want("outline"):
             r["outline"] = task_outline(ws, info, bk, env, rep, a.runs, a.warmup, sc)
         if want("symbol"):
-            r["symbol"] = task_symbol(ws, info, bk, env, rep, a.runs, a.warmup, sc)
+            r["symbol"] = task_symbol(ws, info, bk, env, rep, a.runs, a.warmup, sc, compact=a.new_modes)
         if want("json"):
             r["json"] = task_json(ws, info, bk, env, rep, a.runs, a.warmup)
         if want("missing"):
@@ -1461,6 +1560,9 @@ def main():
         if want("sql"):
             r["sql"] = task_sql(ws, info, bk, env, rep, a.runs, a.warmup, sc)
         big = s == "large"
+        if pairs:
+            r["replace_pairs"] = task_replace(ws, info, bk, env, rep, a.runs, a.warmup,
+                                              settle=5.0 if big and WIN else 0.0, pairs=True)
         if want("replace"):
             r["replace"] = task_replace(ws, info, bk, env, rep, min(a.runs, 8) if big else a.runs, 1 if big else a.warmup,
                                         settle=5.0 if big and WIN else 0.0, quiet=a.new_modes)

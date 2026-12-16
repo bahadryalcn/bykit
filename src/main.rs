@@ -43,6 +43,7 @@ mod search;
 mod serve;
 mod session;
 mod setup;
+mod sha256;
 mod shot;
 mod signals;
 mod sql;
@@ -439,6 +440,10 @@ Only http:// to 127.0.0.1, localhost or [::1] (any other host exits 2), so no se
         /// Write changes. Show totals only above three files unless --all is set
         #[arg(long)]
         apply: bool,
+        /// Benchmark fixtures only. Overwrite files without staging, sync or rollback
+        #[cfg(bykit_bench)]
+        #[arg(long, requires = "apply")]
+        bench_in_place: bool,
         /// Report only totals after writing. Errors and warnings are still shown
         #[arg(long, requires = "apply", conflicts_with = "all")]
         quiet: bool,
@@ -524,18 +529,31 @@ Blame rows: L10-L24  hash  date  author  subject, one per run of lines from one 
         root: PathBuf,
     },
     /// Query SQLite, CSV or JSONL read-only
-    #[command(after_help = "Examples:
+    #[command(
+        after_help = "For totals, aggregate directly in SQL. Skip row previews and --all.
+  bykit sql app.db 'SELECT category, COUNT(*), SUM(amount) FROM orders GROUP BY category'
+
+Examples:
   bykit sql host.db                       # tables and views with row counts
   bykit sql host.db --schema sessions     # CREATE statement(s)
-  bykit sql host.db 'select id, title from sessions order by rowid desc limit 5'")]
+  bykit sql host.db --profile sessions    # observed types and date formats
+  bykit sql host.db --inspect sessions    # counts by type and distinct values
+  bykit sql host.db 'select id, title from sessions order by rowid desc limit 5'"
+    )]
     Sql {
         /// SQLite database file (opened read-only)
         database: PathBuf,
-        /// One read-only SQL statement; with --schema, a table name (optional)
+        /// One read-only SQL statement, or a table name with --schema, --profile or --inspect
         query: Option<String>,
         /// Print CREATE statements: all, or the table named as QUERY
         #[arg(long)]
         schema: bool,
+        /// Count types, nulls and distinct values. Add --schema for definitions
+        #[arg(long)]
+        inspect: bool,
+        /// Show observed types and date shapes without values (up to 512 rows)
+        #[arg(long, conflicts_with_all = ["schema", "inspect"])]
+        profile: bool,
     },
     /// Capture, inspect, compare or crop a PNG screenshot
     #[command(
@@ -645,7 +663,7 @@ struct DiffArgs {
     #[arg(value_name = "RANGE|PATH")]
     paths: Vec<PathBuf>,
     /// Show the whole diff of this file, or list only its conflicts
-    #[arg(long)]
+    #[arg(short = 'f', long)]
     file: Option<PathBuf>,
     /// Compare the index with HEAD
     #[arg(long, conflicts_with = "conflicts")]
@@ -662,6 +680,9 @@ struct DiffArgs {
     /// List only tracked paths with unstaged changes (with --staged, staged changes)
     #[arg(long, conflicts_with_all = ["file", "base", "conflicts", "status"])]
     name_only: bool,
+    /// Like --name-only, folding shared directories when the tree fits on one page
+    #[arg(long, conflicts_with_all = ["file", "base", "conflicts", "status", "semantic"])]
+    tree: bool,
     /// Per changed file, the declarations added (+), removed (-), with a changed signature
     /// line (~) or edited (*), found with the --outline rules; works with paths, a range,
     /// --staged and --base
@@ -780,12 +801,15 @@ struct ReadArgs {
     /// Only the declaration with this name
     #[arg(short = 's', long, value_name = "NAME", conflicts_with_all = ["at", "outline"])]
     symbol: Option<String>,
-    /// Show source line numbers, including for whole files
+    /// Show source line numbers, including for whole files and declarations
     #[arg(long)]
     line_numbers: bool,
     /// Omit source line numbers, including for ranges and declarations
     #[arg(long, conflicts_with = "line_numbers")]
     no_line_numbers: bool,
+    /// With --symbol or --at, show the declaration's A:B range once above plain source (their default)
+    #[arg(short = 'c', long, conflicts_with_all = ["line_numbers", "no_line_numbers", "changes"])]
+    compact: bool,
     /// Only the declaration enclosing 1-based line LINE
     #[arg(long, value_name = "LINE", conflicts_with_all = ["lines", "symbol", "outline", "around"])]
     at: Option<usize>,
@@ -1245,6 +1269,7 @@ fn run(
             conflicts,
             status,
             name_only,
+            tree,
             semantic,
         }) => {
             if *status {
@@ -1254,11 +1279,22 @@ fn run(
             if *semantic {
                 return diff::semantic::run(paths, range, *staged, base.as_deref());
             }
-            if *name_only {
+            if *name_only || *tree {
                 if range.is_some() {
-                    return Err(input("a diff range cannot be combined with --name-only"));
+                    let flag = if *tree { "--tree" } else { "--name-only" };
+                    return Err(input(format!(
+                        "a diff range cannot be combined with {flag}"
+                    )));
                 }
-                return diff::names(paths, *staged);
+                let mut names = diff::names(paths, *staged)?;
+                if *tree {
+                    if let Some(text) = diff::name_tree(&names.text) {
+                        if opts.all || paging::fits_plain(&text, command_budget, opts.json) {
+                            names.text = text;
+                        }
+                    }
+                }
+                return Ok(names);
             }
             if let Some(range) = range {
                 if *staged || base.is_some() || *conflicts {
@@ -1613,6 +1649,8 @@ fn run(
             paths,
             regex,
             apply,
+            #[cfg(bykit_bench)]
+            bench_in_place,
             quiet,
             max,
             expect,
@@ -1641,6 +1679,8 @@ fn run(
                 paths,
                 *regex,
                 *apply,
+                #[cfg(bykit_bench)]
+                *bench_in_place,
                 *max,
                 *expect,
                 cli.all,
@@ -1745,7 +1785,9 @@ fn run(
             database,
             query,
             schema,
-        } => sql::run(database, query.as_deref(), *schema).map(Body::text),
+            inspect,
+            profile,
+        } => sql::run(database, query.as_deref(), *schema, *inspect, *profile).map(Body::text),
         Command::Shot(ShotArgs {
             image,
             session,
@@ -1885,6 +1927,7 @@ fn read_command(args: &ReadArgs, opts: &Opts) -> Result<Body> {
         symbol,
         line_numbers,
         no_line_numbers,
+        compact,
         at,
         outline,
         pattern,
@@ -1892,7 +1935,10 @@ fn read_command(args: &ReadArgs, opts: &Opts) -> Result<Body> {
         chars,
         ..
     } = args;
-    let numbers = (*line_numbers || *no_line_numbers).then_some(*line_numbers);
+    if *compact && symbol.is_none() && at.is_none() {
+        return Err(input("--compact needs --symbol NAME or --at LINE"));
+    }
+    let numbers = (*line_numbers || *no_line_numbers || *compact).then_some(*line_numbers);
     // `--start A --end B` is `--lines A:B`; either one alone reads on to the end or from line 1.
     let spelled = match (start, end) {
         (None, None) => None,
@@ -1929,7 +1975,7 @@ fn read_command(args: &ReadArgs, opts: &Opts) -> Result<Body> {
             let chars = chars.unwrap_or(read::AROUND_CHARS);
             return read::around(path, needle, chars, rev.as_deref(), numbers).map(Body::text);
         }
-        let body = read::read(
+        let mut body = read::read(
             path,
             range.as_deref().or(lines.as_deref()),
             *tag,
@@ -1941,6 +1987,9 @@ fn read_command(args: &ReadArgs, opts: &Opts) -> Result<Body> {
             opts,
             numbers,
         )?;
+        if *compact {
+            read::compact_heading(&mut body);
+        }
         // The whole file as it is, unnumbered, is exact like --all.
         let raw = body.file_lines.is_none() && body.overview.is_none();
         return Ok(read::clip_body(body, *chars, opts.all || *tag || raw, opts));
@@ -2331,7 +2380,10 @@ fn execute(cli: &Cli, start: Instant, invocation: &mut governance::Invocation) -
                 // stdout holds only the answer.
                 output::print(&c.warning, 1);
             } else if body.unnumbered_start.is_some() {
-                body.summary = Some(c.warning);
+                body.summary = Some(match body.summary {
+                    Some(heading) => format!("{}\n{heading}", c.warning),
+                    None => c.warning,
+                });
                 body.summary_first = true;
             } else {
                 body.text = format!("{}\n{}", c.warning, body.text);

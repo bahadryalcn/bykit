@@ -577,15 +577,13 @@ fn antigravity_native_protocol_preserves_permissions_and_read_before_edit() {
     let hint = reply["injectSteps"][0]["systemMessage"]["systemMessage"]
         .as_str()
         .unwrap();
-    assert!(hint.contains("bykit_read"));
-    assert!(hint.contains("2+ independent lookups in one bykit_batch"));
-    assert!(hint.contains("--batch-only"));
-    assert!(hint.contains("without extra tool search"));
-    assert!(hint.contains("matching tool and bykit_batch together"));
-    assert!(hint.contains("known paths"));
-    assert!(hint.contains("dependent calls"));
-    assert!(hint.contains("auto-outline"));
-    assert!(hint.contains("Keep native reads required for edits"));
+    assert!(hint.len() <= 470, "{hint}");
+    assert!(!hint.contains("native"));
+    assert!(hint.contains("Use loaded tools or CLI without discovery"));
+    assert!(hint.contains("loaded bykit_batch, else parallel CLI"));
+    assert!(hint.contains("Group `bykit sql DB --profile TABLE` and file reads in one call"));
+    assert!(hint.contains("`bykit sql DB \"SELECT ...\"` over sqlite3"));
+    assert!(!hint.contains("ToolSearch") && !hint.contains("bykit_sql"));
     let event = json!({"hookEventName":"PreToolUse","cwd":project.path(),
         "toolCall":{"name":"run_command","args":{"CommandLine":"cat sample.txt","WaitMsBeforeAsync":5000,"IsDaemon":false}}});
     let reply: Value =
@@ -634,6 +632,12 @@ fn handlers_speak_each_agent_protocol() {
             json!({"command":"bykit read -- sample.txt","timeout":5}),
             "{agent}"
         );
+        // Codex rejects a rewrite that does not also allow the call.
+        assert_eq!(
+            reply["hookSpecificOutput"]["permissionDecision"].as_str(),
+            (agent == "codex").then_some("allow"),
+            "{agent}"
+        );
     }
     let out = handle(
         &project,
@@ -658,6 +662,21 @@ fn handlers_speak_each_agent_protocol() {
     );
     // Unsupported commands, tools and events pass through silently.
     for (agent, event) in [
+        (
+            "claude",
+            json!({"hook_event_name":"PreToolUse","cwd":cwd,"tool_name":"Read",
+                   "tool_input":{"file_path":"sample.txt"}}),
+        ),
+        (
+            "claude",
+            json!({"hook_event_name":"PreToolUse","cwd":cwd,"tool_name":"PowerShell",
+                   "tool_input":{"command":"Get-Content -LiteralPath sample.txt"}}),
+        ),
+        (
+            "gemini",
+            json!({"hook_event_name":"BeforeTool","cwd":cwd,"tool_name":"read_file",
+                   "tool_input":{"file_path":"sample.txt"}}),
+        ),
         (
             "opencode",
             json!({"tool":"bash","cwd":cwd,"command":"cat a | b"}),
@@ -794,6 +813,7 @@ fn literal_reads_rewrite_without_granting_permission() {
             reply["hookSpecificOutput"],
             json!({
                 "hookEventName":"PreToolUse",
+                "permissionDecision":"allow",
                 "updatedInput":{
                    "command":"bykit read --all --lines 1:2 -- '.\\read me.txt'",
                    "timeout":5000,
@@ -2551,8 +2571,8 @@ fn test_grep_pipes_rewrite_but_exit_echo_chains_pass_through() {
     }
 }
 
-const SQL_REASON: &str = "bykit: Avoid ad-hoc sqlite3/python scripts for SQLite/CSV/JSONL queries. Use bykit_sql (for CSV/JSONL: SELECT ... FROM data) or `bykit sql` instead. (Set BYKIT_HOOK_STRICT=0 to bypass.)";
-const AWK_REASON: &str = "bykit: Avoid awk on CSV/JSONL files. Use bykit_sql (SELECT ... FROM data) or `bykit sql` instead. (Set BYKIT_HOOK_STRICT=0 to bypass.)";
+const SQL_REASON: &str = "bykit: Use `bykit sql DB 'SELECT ...'` (CSV/JSONL use FROM data), `--profile TABLE` for columns and sample types/dates, `--schema` for definitions or `--inspect [TABLE]` for type/null counts. Quote paths. Use bykit_sql only if loaded. (Set BYKIT_HOOK_STRICT=0 to bypass.)";
+const AWK_REASON: &str = "bykit: For CSV/JSONL use `bykit sql FILE 'SELECT ... FROM data'` or already loaded bykit_sql. Quote paths. (Set BYKIT_HOOK_STRICT=0 to bypass.)";
 
 fn strict_cases() -> Vec<(&'static str, &'static str)> {
     vec![
@@ -2580,6 +2600,28 @@ fn strict_cases() -> Vec<(&'static str, &'static str)> {
             AWK_REASON,
         ),
     ]
+}
+
+#[test]
+fn codex_unified_exec_uses_bash_and_preserves_compound_commands() {
+    let project = Project::new();
+    let run = |command: &str| {
+        handle(
+            &project,
+            "codex",
+            json!({"hook_event_name":"PreToolUse","cwd":project.path(),
+                "tool_name":"Bash","tool_input":{"command":command}}),
+        )
+    };
+    let query = r#"sqlite3 -readonly ledger.db ".schema sales" "SELECT COUNT(*) FROM sales;""#;
+    let reply: Value = serde_json::from_str(&run(query)).unwrap();
+    let hook = &reply["hookSpecificOutput"];
+    assert_eq!(hook["permissionDecision"], "deny");
+    assert_eq!(hook["permissionDecisionReason"], SQL_REASON);
+    assert!(hook.get("updatedInput").is_none());
+    assert_eq!(run(&format!("Get-Content settings.json; {query}")), "");
+    assert_eq!(run("bykit sql ledger.db --profile sales"), "");
+    assert_eq!(run("sqlite3 ledger.db 'DELETE FROM sales'"), "");
 }
 
 #[test]
@@ -2668,7 +2710,7 @@ fn claude_redirects_only_supported_grep_searches() {
                 "hookEventName": "PreToolUse",
                 "permissionDecision": "deny",
                 "permissionDecisionReason": format!(
-                    "bykit: Use bykit_find with {}. If only bykit_batch is loaded, call it with cmd=\"find\" and these args in requests (no extra search). If neither is loaded, search for bykit_find and bykit_batch together in one ToolSearch. (Set BYKIT_HOOK_STRICT=0 to bypass.)",
+                    "bykit: Use loaded bykit_find with {} or bykit_batch with cmd=\"find\" and those fields in requests. If neither is loaded, quote each argument in `bykit find --files -e PATTERN -- PATH`. (Set BYKIT_HOOK_STRICT=0 to bypass.)",
                     json!({"pattern": "needle", "files": true, "paths": ["src"]})
                 ),
             }}),

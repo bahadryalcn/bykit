@@ -39,6 +39,36 @@ fn bykit(args: &[&str]) -> (i32, String) {
 }
 
 #[test]
+fn skill_sql_example_reports_anomalies_alongside_the_sum() {
+    let guide = include_str!("../skills/bykit/SKILL.md");
+    let query = guide
+        .split_once("```sql")
+        .unwrap()
+        .1
+        .split("```")
+        .next()
+        .unwrap()
+        .trim();
+    for plugin in [
+        include_str!("../plugins/openai/skills/bykit/SKILL.md"),
+        include_str!("../plugins/bykit/skills/bykit/SKILL.md"),
+    ] {
+        assert!(plugin.contains(query));
+    }
+    let dir = tempdir().unwrap();
+    let db = dir.path().join("orders.db");
+    create(
+        &db,
+        "CREATE TABLE orders(amount, booked);
+         INSERT INTO orders VALUES (10, '2026-02-10'), (20, NULL),
+         (30, '2026-02-11T00:00'), ('40', '2026-02-12');",
+    );
+    let (code, text) = bykit(&["sql", db.to_str().unwrap(), query]);
+    assert_eq!(code, 0, "{text}");
+    assert!(text.lines().any(|line| line == "100\t3"), "{text}");
+}
+
+#[test]
 fn sql_lists_tables_shows_schema_queries_and_refuses_writes() {
     let dir = tempdir().unwrap();
     let db = dir.path().join("host.db");
@@ -69,7 +99,7 @@ line two', NULL);
     assert_eq!(code, 0, "{text}");
     assert!(
         text.starts_with(
-            "id | body | data\n1 | first | <blob 2 bytes>\n2 | line one line two | NULL\n2 rows"
+            "id\tbody\tdata\n1\tfirst\t<blob 2 bytes>\n2\tline one line two\tNULL\n2 rows"
         ),
         "{text}"
     );
@@ -99,6 +129,306 @@ line two', NULL);
 }
 
 #[test]
+fn floor_preserves_sqlite_numeric_types_and_read_only_queries() {
+    let dir = tempdir().unwrap();
+    let db = dir.path().join("fees.db");
+    create(
+        &db,
+        "CREATE TABLE fees(net INTEGER); INSERT INTO fees VALUES (800);",
+    );
+    let path = db.to_str().unwrap();
+    let query = "SELECT floor(net*163/10000.0), FLOOR(-1.25), floor(' 2.8 '),
+                 floor(NULL), floor('3x'), floor(x'31'), floor(9223372036854775807),
+                 floor('-9007199254740993'), typeof(floor(2)), typeof(floor(2.5)) FROM fees";
+    let (code, text) = bykit(&["sql", path, query]);
+    assert_eq!(code, 0, "{text}");
+    assert!(
+        text.lines().any(|line| {
+            line ==
+        "13.0\t-2.0\t2.0\tNULL\tNULL\tNULL\t9223372036854775807\t-9007199254740993\tinteger\treal"
+        }),
+        "{text}"
+    );
+    let (code, text) = bykit(&["sql", path, "UPDATE fees SET net = floor(net/2.0)"]);
+    assert_eq!(code, 2, "{text}");
+    assert!(text.contains("read-only"), "{text}");
+}
+
+#[test]
+fn schema_mode_explains_misplaced_sql_without_executing_it() {
+    let dir = tempdir().unwrap();
+    let db = dir.path().join("schema.db");
+    create(
+        &db,
+        "CREATE TABLE sales (amount INTEGER); CREATE TABLE \"SELECT x\" (a);",
+    );
+    let (code, text) = bykit(&[
+        "sql",
+        db.to_str().unwrap(),
+        "--schema",
+        "SELECT sql FROM sqlite_master WHERE name = 'sales'",
+    ]);
+    assert_ne!(code, 0);
+    assert!(text.contains("Omit schema to run SQL"), "{text}");
+    let (code, text) = bykit(&["sql", db.to_str().unwrap(), "--schema", "SELECT x"]);
+    assert_eq!(code, 0, "{text}");
+    assert!(text.contains("CREATE TABLE"), "{text}");
+}
+
+#[test]
+fn profile_reports_storage_and_date_shapes_without_values_or_defaults() {
+    let dir = tempdir().unwrap();
+    let db = dir.path().join("types.db");
+    create(
+        &db,
+        r#"CREATE TABLE "a b" ("odd""column" DEFAULT 'private-default', booked, payload);
+        INSERT INTO "a b" VALUES
+        (100, '2026-02-10', x'ABCD'), (2.5,'2026-02-10T01:00:42Z',NULL),
+        (NULL,'2026-02-10 01:00',NULL), ('private-cell','private-date',NULL),
+        (1,'2026-02-10'||char(0)||'x',NULL);
+        CREATE TABLE empty(x); CREATE VIEW v AS SELECT * FROM "a b";"#,
+    );
+    let file = db.to_str().unwrap();
+    let (code, text) = bykit(&["sql", file, "--profile", "A B"]);
+    assert_eq!(code, 0, "{text}");
+    assert_eq!(text.trim_end(), "a b (all 5 rows)\nodd\"column null=1 integer=2 real=1 text=1\nbooked text=2 text(YYYY-MM-DD)=1 text(datetime prefix)=2\npayload null=4 blob=1");
+    let (code, text) = bykit(&["sql", file, "--profile", "empty"]);
+    assert_eq!(code, 0, "{text}");
+    assert_eq!(text.trim_end(), "empty (all 0 rows)\nx unknown");
+    for arg in ["v", "a b; DROP TABLE empty", "--schema", "--inspect"] {
+        let (code, text) = bykit(&["sql", file, "--profile", arg]);
+        assert_eq!(code, 2, "{text}");
+        assert!(!text.contains("private"), "{text}");
+    }
+    let (code, text) = bykit(&["sql", file, "--profile"]);
+    assert_eq!(code, 2, "{text}");
+    assert!(text.contains("--profile TABLE"), "{text}");
+}
+
+#[test]
+fn profile_distinguishes_exact_and_sampled_prefixes_and_counts_only_complete_rows() {
+    let dir = tempdir().unwrap();
+    let db = dir.path().join("sample.db");
+    create(
+        &db,
+        "CREATE TABLE events(n,stamp);
+        WITH RECURSIVE seq(i) AS (VALUES (1) UNION ALL SELECT i+1 FROM seq WHERE i<512)
+        INSERT INTO events SELECT i,'2026-01-01' FROM seq;",
+    );
+    let file = db.to_str().unwrap();
+    let report = || {
+        let (code, text) = bykit(&["sql", file, "--profile"]);
+        assert_eq!(code, 0, "{text}");
+        text.trim_end().to_owned()
+    };
+    assert_eq!(
+        report(),
+        "events (all 512 rows)\nn integer\nstamp text(YYYY-MM-DD)"
+    );
+    create(&db, "INSERT INTO events VALUES ('late',NULL);");
+    assert_eq!(
+        report(),
+        "events (sample, first 512 rows)\nn integer\nstamp text(YYYY-MM-DD)"
+    );
+    create(
+        &db,
+        "DELETE FROM events;
+        INSERT INTO events VALUES (1, 'abc'), ('skip', zeroblob(1048576));",
+    );
+    assert_eq!(
+        report(),
+        "events (sample, first 1 row)\nn integer\nstamp text"
+    );
+    create(
+        &db,
+        "DELETE FROM events WHERE n=1; UPDATE events SET stamp=zeroblob(1048577);",
+    );
+    assert_eq!(
+        report(),
+        "events (sample, first 0 rows)\nn unknown\nstamp unknown"
+    );
+}
+
+#[test]
+fn inspect_counts_storage_classes_and_distinct_values_without_leaking_data() {
+    let dir = tempdir().unwrap();
+    let db = dir.path().join("sales.db");
+    create(
+        &db,
+        "CREATE TABLE sales (amount, label TEXT COLLATE NOCASE DEFAULT 'private-default', missing);
+         INSERT INTO sales(amount, label) VALUES (1,'secret'), (1.0,'SECRET'),
+              (1.5,'secret'), ('private-cell',NULL), (x'ABCD',NULL), (NULL,NULL);
+         CREATE VIEW recent AS SELECT * FROM sales;",
+    );
+    let path = db.to_str().unwrap();
+    for args in [
+        vec!["sql", path, "--inspect"],
+        vec!["sql", path, "--inspect", "sales"],
+    ] {
+        let (code, text) = bykit(&args);
+        assert_eq!(code, 0, "{text}");
+        assert_eq!(
+            text.trim_end(),
+            "sales  6 rows\n\
+             column | counts (omitted=0) | distinct (non-null)\n\
+             amount | null=1 integer=1 real=2 text=1 blob=1 | 4\n\
+             label | null=3 text=3 | 1\n\
+             missing | null=6 | 0"
+        );
+    }
+    for args in [
+        ["sql", path, "--inspect", "recent"],
+        ["sql", path, "--inspect", "sales; DROP TABLE sales"],
+    ] {
+        let (code, text) = bykit(&args);
+        assert_eq!(code, 2, "{text}");
+        assert!(!text.contains("private"), "{text}");
+    }
+    let (code, text) = bykit(&["sql", path, "--schema", "sales"]);
+    assert_eq!(code, 0, "{text}");
+    assert!(text.contains("private-default"), "{text}");
+    let (code, both) = bykit(&["sql", path, "--schema", "--inspect", "sales"]);
+    assert_eq!(code, 0, "{both}");
+    assert!(
+        both.starts_with(text.trim_end()) && both.contains("distinct (non-null)"),
+        "{both}"
+    );
+    assert!(
+        !both.contains("private-cell") && !both.contains("secret"),
+        "{both}"
+    );
+}
+
+#[test]
+fn inspect_hides_cells_in_generated_column_errors() {
+    let dir = tempdir().unwrap();
+    let db = dir.path().join("generated.db");
+    create(
+        &db,
+        "CREATE TABLE records (path TEXT);
+         INSERT INTO records VALUES ('private-cell');
+         ALTER TABLE records ADD COLUMN value AS (json_extract('{}', path));",
+    );
+    for mode in ["--inspect", "--profile"] {
+        let (code, text) = bykit(&["sql", db.to_str().unwrap(), mode]);
+        assert_eq!(code, 1, "{text}");
+        assert!(text.contains("no counts returned"), "{text}");
+        assert!(!text.contains("private-cell"), "{text}");
+    }
+}
+
+#[test]
+fn inspect_requires_a_table_and_preserves_quoted_identifiers() {
+    let dir = tempdir().unwrap();
+    let db = dir.path().join("tables.db");
+    create(
+        &db,
+        "CREATE TABLE \"O'B\"\"rien\" (\"select\", \"x\"\"y\", \"two\nlines\");
+         CREATE TABLE pragma_table_list (name, type);",
+    );
+    let path = db.to_str().unwrap();
+    let (code, text) = bykit(&["sql", path, "--inspect"]);
+    assert_eq!(code, 2, "{text}");
+    assert!(text.contains("--inspect TABLE"), "{text}");
+    let (code, text) = bykit(&["sql", path, "--inspect", "O'B\"rien"]);
+    assert_eq!(code, 0, "{text}");
+    assert!(text.starts_with("O'B\"rien  0 rows\n"), "{text}");
+    for name in ["select", "x\"y", "\"two\\nlines\""] {
+        assert!(text.contains(&format!("\n{name} | none | 0")), "{text}");
+    }
+}
+
+#[test]
+fn inspect_uses_existing_tabular_import_types() {
+    let dir = tempdir().unwrap();
+    for (ext, data, expected) in [
+        (
+            "csv",
+            "id,amount\n1,10\n2,10\n3\n",
+            "amount | null=1 text=2 | 1",
+        ),
+        (
+            "jsonl",
+            "{\"amount\":10}\n{\"amount\":10.5}\n{}\n",
+            "amount | null=1 integer=1 real=1 | 2",
+        ),
+        ("ndjson", "1\nnull\n1\n", "value | null=1 integer=2 | 1"),
+    ] {
+        let file = dir.path().join(format!("values.{ext}"));
+        std::fs::write(&file, data).unwrap();
+        let (code, text) = bykit(&["sql", file.to_str().unwrap(), "--inspect"]);
+        assert_eq!(code, 0, "{text}");
+        assert!(text.starts_with("data  3 rows\n"), "{text}");
+        assert!(text.contains(expected), "{text}");
+        let (code, text) = bykit(&["sql", file.to_str().unwrap(), "--profile"]);
+        assert_eq!(code, 0, "{text}");
+        let types = expected.rsplit_once(" | ").unwrap().0.replace(" | ", " ");
+        assert!(text.contains(&types), "{text}");
+    }
+}
+
+#[test]
+fn inspect_refuses_wide_tables_without_partial_results() {
+    let dir = tempdir().unwrap();
+    let db = dir.path().join("wide.db");
+    let columns = (0..65)
+        .map(|i| format!("c{i}"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    create(&db, &format!("CREATE TABLE wide ({columns})"));
+    for mode in ["--inspect", "--profile"] {
+        let (code, text) = bykit(&["sql", db.to_str().unwrap(), mode]);
+        assert_eq!(code, 2, "{text}");
+        assert!(text.contains("at most 64 columns"), "{text}");
+        assert!(!text.contains("c0 |"), "{text}");
+    }
+}
+
+#[test]
+fn floor_works_in_direct_and_batched_mcp_queries() {
+    use serde_json::{json, Value};
+
+    let dir = tempdir().unwrap();
+    std::fs::write(dir.path().join("fees.csv"), "net\n800\n").unwrap();
+    std::fs::write(dir.path().join("fees.jsonl"), "{\"net\":800}\n").unwrap();
+    let query = "SELECT net - floor(net*163/10000.0) - 12 AS payout FROM data";
+    let requests = [
+        json!({"jsonrpc":"2.0","id":0,"method":"initialize","params":{}}),
+        json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{
+            "name":"bykit_sql","arguments":{"database":"fees.csv","query":query}
+        }}),
+        json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{
+            "name":"bykit_batch","arguments":{"requests":[{"cmd":"sql","database":"fees.jsonl","query":query}]}
+        }}),
+    ];
+    let output = cargo_bin_cmd!("bykit")
+        .args(["mcp", "--cwd"])
+        .arg(dir.path())
+        .env("BYKIT_STATS", "off")
+        .timeout(Duration::from_secs(20))
+        .write_stdin(requests.map(|r| format!("{r}\n")).concat())
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    let replies: Vec<Value> = serde_json::Deserializer::from_slice(&output.stdout)
+        .into_iter()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert_eq!(replies.len(), 3);
+    for reply in &replies[1..] {
+        let result = &reply["result"];
+        assert_eq!(result["isError"], false, "{reply}");
+        assert!(
+            result["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .contains("payout\n775.0\n1 row"),
+            "{reply}"
+        );
+    }
+}
+
+#[test]
 fn sql_preserves_cell_clipping_and_json_all() {
     let dir = tempdir().unwrap();
     let db = dir.path().join("data.db");
@@ -109,7 +439,7 @@ fn sql_preserves_cell_clipping_and_json_all() {
     assert_eq!(code, 0, "{text}");
     let result: serde_json::Value = serde_json::from_str(&text).unwrap();
     let expected = format!(
-        "value | data\n{}… | <blob 1048576 bytes>\n1 row",
+        "value\tdata\n{}…\t<blob 1048576 bytes>\n1 row",
         "é".repeat(200)
     );
     assert_eq!(result["output"].as_str(), Some(expected.as_str()));

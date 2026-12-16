@@ -8,9 +8,51 @@ description: Compact CLI for code search, symbol/range reads, exact patches, tes
 Compact, paged CLI for coding agents. Quick card: `bykit CMD -h`. Full flags: `bykit CMD --help`.
 
 ## Start here
-- For one lookup use the matching already-available Bykit tool (`bykit_read`, `bykit_find`, `bykit_symbol`, `bykit_json`, `bykit_sql`, `bykit_log` or `bykit_diff`). If only `bykit_batch` is loaded or exposed (including `--batch-only`), use a 1-item batch without an extra `ToolSearch` for a dedicated tool. If both are deferred, discover the matching tool and `bykit_batch` together in one search.
-- Group 2+ independent lookups (including already-known paths) in one `bykit_batch`. Wait for prerequisite results before dependent calls (if a search determines which files to read, search first and then group the relevant reads). Batch items set `cmd` plus that command's fields (per-item `page` is for `find` only; top-level `page` pages the batch).
-- Pass explicit `lines`, `symbol`, `at` (or `outline:true`), or `full:true` when a file is needed whole, to avoid a retry after auto-outline on large source files. Keep native reads required for edits. If MCP is unavailable, use the CLI or native tools.
+Read known paths directly. Reuse results.
+Use loaded tools or the CLI. Skip tool discovery. Batching one lookup is optional.
+Group independent work in one turn. Wait only for results a later query depends on.
+
+Prefer loaded `bykit_sql` or `bykit sql` over sqlite3 for read-only SQLite queries.
+When you need a table profile, group it with independent file reads in one `bykit_batch` call.
+
+```json
+{"requests":[{"cmd":"read","path":"src/main.rs","lines":"1:20"},{"cmd":"sql","database":"app data.db","profile":true,"query":"orders"}]}
+```
+
+If an MCP tool needs a lookup, run independent CLI commands in parallel,
+such as `bykit read 'src/main.rs' --lines 1:20` and `bykit sql 'app data.db' --profile orders`.
+If the CLI is unavailable, use native tools.
+
+For totals, query known columns directly. Use GROUP BY for per-group totals.
+Include needed checks in the same query. For integer amounts and YYYY-MM-DD
+dates, this flags unexpected storage types and date lengths alongside the sum.
+
+```sql
+SELECT SUM(amount), COUNT(*) FILTER (WHERE typeof(amount) <> 'integer'
+  OR booked IS NULL OR length(booked) <> 10) AS anomalies FROM orders
+```
+
+Check anomalies before trusting the total. Fetch detail rows only when requested
+or needed to resolve ambiguity. Quote paths and SQL separately.
+
+When types or date shapes matter, combine independent reads with
+`bykit sql 'app data.db' --profile orders` or
+`{"cmd":"sql","database":"app data.db","profile":true,"query":"orders"}` in a batch.
+The profile includes column names. A sample covers only a prefix. Put checks
+that affect correctness in the aggregate query. Skip profiling known inputs.
+
+For definitions alone, use `--schema` or `schema:true`. Inspection scans the table.
+When you need storage types, nulls and distinct counts without sampling raw rows, use
+`bykit sql 'app data.db' --inspect orders` or loaded `bykit_sql` with
+`{"database":"app data.db","inspect":true,"query":"orders"}`.
+Omit the table name for a single table. CSV and JSONL use `data`.
+If both are needed, use `--schema --inspect orders` or set both flags in one MCP request.
+
+On an identical MCP request within 60s on the same connection, optional top-level
+`changes_only:true` can shorten unchanged output for direct and batch calls.
+
+- Batch items set `cmd` plus that command's fields. Per-item `page` is for `find` only. Top-level `page` pages the batch.
+- Large source files may auto-outline. Pass `lines`, `symbol`, `at`, `outline:true` or `full:true` for a whole file.
 - Use `bykit run -- <command>` for test/build output compression: `npm test`, `pnpm test`, `yarn test`, `vitest run`, `playwright test`, `cargo test`, `pytest`, or your build command. Known formats get compact summaries; unknown output uses generic error selection. Real exit code and full saved log remain available.
 - Use `map`, `find`, `symbol`, `refs`, `json`, `sql` and `diff` for focused structural reads and searches.
 - When the harness has native Edit/Write/checkpoint tools, keep using them. `bykit edit` is optional regardless of file count.

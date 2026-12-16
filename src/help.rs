@@ -56,6 +56,7 @@ fn card(command: &str) -> Option<&'static str> {
              bykit read src/main.rs --outline\n\
              bykit read src/main.rs --line-numbers\n\
              bykit read src/main.rs --symbol main\n\
+             bykit read src/main.rs -cs main  # range above plain source\n\
              bykit read src/main.rs --symbol main --no-line-numbers\n\
              bykit read src/main.rs:110-150 src/lib.rs:12-24\n\
              \n\

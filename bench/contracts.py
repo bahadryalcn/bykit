@@ -186,7 +186,12 @@ def exact_method(text, expected):
             text = matches[0]["text"]
         except (TypeError, KeyError, ValueError, IndexError):
             return False
-    lines = [re.sub(r"^\s*\d+:\s?", "", line).strip() for line in text.splitlines()]
+    raw = text.splitlines()
+    # A compact Bykit read gives the range once (`A:B`), then unnumbered source.
+    if raw and (span := re.fullmatch(r"(\d+):(\d+)", raw[0])):
+        return (int(span[2]) - int(span[1]) + 1 == len(expected)
+                and [line.strip() for line in raw[1:]] == [line.strip() for line in expected])
+    lines = [re.sub(r"^\s*\d+:\s?", "", line).strip() for line in raw]
     return lines == [line.strip() for line in expected]
 
 
@@ -204,9 +209,9 @@ def table_counts(text, expected):
 def session_rows(text, expected):
     rows = []
     for line in text.splitlines():
-        if line.strip() in ("id | title | status", "8 rows"):
+        if line.strip() in ("id | title | status", "id\ttitle\tstatus", "8 rows"):
             continue
-        match = re.fullmatch(r"\(?(\d+)[,| ]+'?(Session \d+ about topic \d+)'?[,| ]+'?(\w+)'?\)?", line.strip())
+        match = re.fullmatch(r"\(?(\d+)[,|\s]+'?(Session \d+ about topic \d+)'?[,|\s]+'?(\w+)'?\)?", line.strip())
         if not match:
             return False
         rows.append((int(match[1]), match[2], match[3]))
@@ -214,7 +219,7 @@ def session_rows(text, expected):
 
 
 def changed_paths(text, expected):
-    """Compare flat paths or tokf's two-space tree, including duplicate counts."""
+    """Compare flat paths or a two-space tree, including duplicate counts."""
     lines = text.splitlines()
     if sorted(lines) == sorted(expected):
         return True

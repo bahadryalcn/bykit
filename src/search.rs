@@ -13,7 +13,7 @@ use fast::{
 };
 use globset::{Glob, GlobBuilder, GlobMatcher, GlobSet, GlobSetBuilder};
 use grep_regex::{ErrorKind, RegexMatcherBuilder};
-use grep_searcher::{Searcher, Sink, SinkContext, SinkMatch};
+use grep_searcher::{Searcher, Sink, SinkContext, SinkFinish, SinkMatch};
 use ignore::{types::TypesBuilder, WalkBuilder, WalkState};
 use regex::RegexBuilder;
 use std::{
@@ -209,7 +209,7 @@ impl WalkPlan {
         let [(root, true)] = self.roots.as_slice() else {
             return limit;
         };
-        if !cfg!(target_os = "linux") && !cfg!(windows) {
+        if !cfg!(any(target_os = "linux", target_os = "macos", windows)) {
             return limit;
         }
         let Ok(index) = root.join(".git/index").symlink_metadata() else {
@@ -218,15 +218,13 @@ impl WalkPlan {
         if !index.is_file() {
             return limit;
         }
-        // For short walks worker startup and the walker's idle sleeps can cost more
-        // than the scan. On Windows, small repos need only a few workers and medium
-        // repos cap at 12 (matching rg) to avoid thread/memory overhead; very large
-        // indexes keep higher concurrency.
+        // On Linux and macOS a short walk can finish before the parallel walker
+        // has started and woken its workers. Windows benefits from concurrent I/O
+        // even for small trees.
         match index.len() {
-            1_024..=32_768 if cfg!(target_os = "linux") => 1,
             1_024..=32_768 if cfg!(windows) => 4,
+            1_024..=32_768 => 1,
             2_097_152.. if cfg!(windows) && scan_contents => 16,
-            262_144.. if cfg!(windows) && scan_contents => 12,
             _ => limit,
         }
     }
@@ -1279,6 +1277,7 @@ fn keep_matches_str(lines: &mut String, keep: usize, after: usize) {
 
 /// The shown lines of one file, with the lines around each match.
 struct Lines<'a> {
+    reuse_searcher: bool,
     query: &'a Query<'a>,
     prepared: &'a PreparedSearch<'a>,
     /// Every line comes here as a match, and `exact` decides.
@@ -1359,6 +1358,15 @@ impl Lines<'_> {
 
 impl Sink for Lines<'_> {
     type Error = std::io::Error;
+
+    fn finish(&mut self, _: &Searcher, end: &SinkFinish) -> std::io::Result<()> {
+        // A long line can grow the searcher's first read on subsequent files.
+        // That changes whether a late NUL hides a match on an earlier line.
+        let limit = fast::FAST_READ_LIMIT as u64;
+        self.reuse_searcher =
+            end.byte_count() < limit && end.binary_byte_offset().is_none_or(|n| n < limit);
+        Ok(())
+    }
 
     fn matched(&mut self, _: &Searcher, found: &SinkMatch<'_>) -> std::io::Result<bool> {
         let number = found.line_number().unwrap_or_default();
@@ -1935,8 +1943,31 @@ pub(crate) fn mcp_search(
             .collect(),
         _ => Vec::new(),
     };
+    // A plain basename is still a content regex. Remember one exact filename
+    // from the filtered walk so a miss can explain the difference without a rescan.
+    let suggest_name = auto_paginate
+        && query.files
+        && !query.literal
+        && query
+            .pattern
+            .split_once('.')
+            .is_some_and(|(stem, ext)| !stem.is_empty() && !ext.is_empty())
+        && query
+            .pattern
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b));
+    let filename = Mutex::new(None::<PathBuf>);
     let include = |path: &Path| match &mode {
         McpPattern::FileGlob(matcher) => matches_file_glob(matcher, path, &abs_dirs),
+        McpPattern::Content if suggest_name => {
+            if path.file_name() == Some(std::ffi::OsStr::new(query.pattern)) {
+                let mut first = filename.lock().unwrap();
+                if first.as_deref().is_none_or(|old| path < old) {
+                    *first = Some(path.to_owned());
+                }
+            }
+            true
+        }
         McpPattern::Content | McpPattern::AllFiles => true,
     };
 
@@ -2021,6 +2052,12 @@ pub(crate) fn mcp_search(
         }
         if total == 0 && partial_joined.is_some() {
             text.push_str("no matches\n");
+        } else if total == 0 && suggest_name {
+            if let Some(path) = filename.into_inner().unwrap() {
+                text.push_str("no matches in content; filename example: ");
+                text.push_str(&display_path_string(&path, cwd.as_deref()));
+                text.push('\n');
+            }
         }
         text.pop();
         return Ok(McpSearch {
@@ -2721,6 +2758,7 @@ pub fn replace(
     paths: &[PathBuf],
     regex: bool,
     apply: bool,
+    #[cfg(bykit_bench)] bench_in_place: bool,
     max: usize,
     expect: Option<usize>,
     all: bool,
@@ -2917,6 +2955,12 @@ pub fn replace(
                 "{note}; it may apply to files with matches, so nothing was written"
             )));
         }
+        #[cfg(bykit_bench)]
+        let commit_replacements = if bench_in_place {
+            crate::files::overwrite_fixture
+        } else {
+            commit_replacements
+        };
         commit_replacements(&documents)?;
     }
     let note = skipped.note().map(|note| {

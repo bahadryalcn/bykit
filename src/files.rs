@@ -1127,10 +1127,74 @@ impl WriteSource for Replacement<'_> {
     }
 }
 
+// Only bench/compare.py opts into this build and supplies its disposable src tree.
+// Keep normal discovery, validation and reporting, changing only the write step.
+#[cfg(bykit_bench)]
+pub(crate) fn overwrite_fixture(documents: &BTreeMap<PathBuf, Replacement<'_>>) -> Result<()> {
+    let root = std::env::var_os("BYKIT_BENCH_REPLACE_ROOT")
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
+        .ok_or_else(|| input("missing benchmark fixture root"))?;
+    let root = fs::canonicalize(root)?;
+    let src = fs::canonicalize(root.join("src"))?;
+    if fs::canonicalize(".")? != root
+        || src.parent() != Some(root.as_path())
+        || documents.keys().any(|p| !p.starts_with(&src))
+    {
+        return Err(input(
+            "refusing in-place writes outside the benchmark fixture",
+        ));
+    }
+    let results = in_parallel(documents.iter().collect(), |(path, doc)| {
+        let output = doc.output();
+        fs::OpenOptions::new()
+            .write(true)
+            .truncate(true)
+            .open(path)
+            .and_then(|mut file| file.write_all(&output))
+            .map_err(|e| failed(format!("{}: {e} (no rollback)", display(path))))
+    });
+    results.into_iter().collect()
+}
+
 pub(crate) fn commit_replacements(documents: &BTreeMap<PathBuf, Replacement<'_>>) -> Result<()> {
     // Replace never creates files, folders or long-lived handles.
     debug_assert!(documents.values().all(|doc| doc.original().is_some()));
+    #[cfg(windows)]
+    if documents.len() > WRITERS * 8 {
+        let threads = replacement_threads(parallelism(32), documents.len());
+        if threads > WRITERS && documents.values().all(small_literal) {
+            return write_with_threads(documents, &Folders::new(), threads);
+        }
+    }
     write(documents, &Folders::new())
+}
+
+// Most of a Windows staging worker's time goes to waiting for its temporary
+// files to reach the drive. Overlap those waits on large batches, keeping at
+// least eight files per extra worker. Cleanup and ordered moves stay unchanged.
+#[cfg(windows)]
+fn replacement_threads(cpus: usize, files: usize) -> usize {
+    (cpus + cpus / 2).min(files / 8)
+}
+
+// Each worker materializes its own output. Bound both sizes, including the
+// growth from replacing a short needle with a longer string.
+#[cfg(windows)]
+fn small_literal(doc: &Replacement<'_>) -> bool {
+    const LIMIT: usize = 64 * 1024;
+    let Replacement::Literal {
+        original,
+        count,
+        finder,
+        insert,
+        ..
+    } = doc
+    else {
+        return false;
+    };
+    let growth = insert.len().saturating_sub(finder.needle().len());
+    original.len().saturating_add(growth.saturating_mul(*count)) <= LIMIT
 }
 
 /// Writes all documents or none. A document without an original is a new file: it never
@@ -1498,10 +1562,17 @@ fn persist_existing(
 
 /// Compare the entire stream, including EOF, without allocating another file
 /// per writer. A short read alone never proves the file ended.
-fn matches_original(mut source: impl Read, mut expected: &[u8]) -> bool {
-    let mut buf = [0; 16 * 1024];
+fn matches_original(source: impl Read, expected: &[u8]) -> bool {
+    if cfg!(windows) && expected.len() <= 2048 {
+        compare_stream(source, expected, &mut [0; 2048])
+    } else {
+        compare_stream(source, expected, &mut [0; 16 * 1024])
+    }
+}
+
+fn compare_stream(mut source: impl Read, mut expected: &[u8], buf: &mut [u8]) -> bool {
     loop {
-        match source.read(&mut buf) {
+        match source.read(buf) {
             Ok(0) => return expected.is_empty(),
             Ok(n) => match expected.strip_prefix(&buf[..n]) {
                 Some(rest) => expected = rest,
@@ -1613,12 +1684,20 @@ impl Staged {
 }
 
 fn write(documents: &BTreeMap<PathBuf, impl WriteSource>, folders: &Folders) -> Result<()> {
+    write_with_threads(documents, folders, parallelism(WRITERS))
+}
+
+fn write_with_threads(
+    documents: &BTreeMap<PathBuf, impl WriteSource>,
+    folders: &Folders,
+    threads: usize,
+) -> Result<()> {
     // Stage every output, and where needed a rollback copy, before touching any destination.
     // Files are staged in parallel; the first failure in path order is returned and dropping
     // the staged temporaries removes them all. Each output is on the disk before its rename
     // so a crash never leaves a short file under the real name.
     let batch = Batch::new(documents);
-    let staged = in_parallel_up_to(WRITERS, documents.iter().collect(), |document| {
+    let staged = parallel_map(threads, documents.iter().collect(), |document| {
         Staged::new(document, &batch)
     })
     .into_iter()
@@ -1689,10 +1768,21 @@ pub(crate) fn in_parallel_up_to<I: Send, T: Send>(
     items: Vec<I>,
     work: impl Fn(I) -> T + Sync,
 ) -> Vec<T> {
-    let threads = std::thread::available_parallelism()
+    parallel_map(parallelism(limit), items, work)
+}
+
+fn parallelism(limit: usize) -> usize {
+    std::thread::available_parallelism()
         .map_or(4, |n| n.get())
         .clamp(1, limit)
-        .min(items.len());
+}
+
+fn parallel_map<I: Send, T: Send>(
+    threads: usize,
+    items: Vec<I>,
+    work: impl Fn(I) -> T + Sync,
+) -> Vec<T> {
+    let threads = threads.min(items.len());
     if threads <= 1 {
         return items.into_iter().map(work).collect();
     }
@@ -2997,6 +3087,37 @@ mod tests {
         let mut changed = original.clone();
         changed[16 * 1024] = b'y';
         assert!(!matches_original(&changed[..], &original));
+        for len in [2047, 2048, 2049] {
+            let small = &original[..len];
+            assert!(matches_original(small, small));
+            assert!(!matches_original(&original[..len + 1], small));
+            assert!(!matches_original(small.chain(Broken), small));
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn replacement_staging_is_bounded_by_work_and_expanded_size() {
+        assert!(replacement_threads(32, 40) <= WRITERS);
+        assert!(replacement_threads(8, 800) <= WRITERS);
+        assert_eq!(replacement_threads(32, 192), 24);
+        assert_eq!(replacement_threads(32, 800), 48);
+
+        let finder = memchr::memmem::Finder::new(b"x");
+        let small = |len, insert| {
+            small_literal(&Replacement::Literal {
+                original: vec![b'x'; len],
+                first: 0,
+                count: len,
+                finder: &finder,
+                insert,
+            })
+        };
+        assert!(small(32768, "xx"));
+        assert!(!small(32769, "xx"));
+        assert!(small(65536, ""));
+        assert!(!small(65537, ""));
+        assert!(!small_literal(&Replacement::Ready(document("abc"))));
     }
 
     #[test]

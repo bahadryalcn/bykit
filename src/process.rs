@@ -78,7 +78,7 @@ fn capture(
         stderr: log,
         stdin: None,
     };
-    capture_streams(args, timeout, streams, &[], true, Some((started, grace)))
+    capture_streams(args, timeout, streams, &[], false, Some((started, grace)))
 }
 
 /// Stops child processes from inheriting bykit's own stdin, stdout and stderr. Call it
@@ -119,15 +119,14 @@ struct Streams<'a> {
     stdin: Option<&'a std::fs::File>,
 }
 
-/// `share_console` (Windows only): the command uses bykit's console when there is one,
-/// instead of a hidden console of its own.
+/// Git and user commands can share bykit's console when it has one on Windows.
 #[cfg_attr(not(windows), allow(unused_variables))]
 fn capture_streams(
     args: &[String],
     timeout: u64,
     streams: Streams,
     variables: &[(&str, &str)],
-    share_console: bool,
+    git_query: bool,
     run: Option<(&mut bool, Option<u64>)>,
 ) -> Result<Exit> {
     let program = args
@@ -137,7 +136,15 @@ fn capture_streams(
     if timeout == 0 {
         return Err(input("timeout must be positive seconds"));
     }
-    let mut command = Command::new(formatter_program(program));
+    let executable = formatter_program(program);
+    #[cfg(windows)]
+    let mut command = if git_query && program == "git" {
+        git_windows::direct(&executable).unwrap_or_else(|| Command::new(&executable))
+    } else {
+        Command::new(&executable)
+    };
+    #[cfg(not(windows))]
+    let mut command = Command::new(executable);
     command
         .args(&args[1..])
         .envs(variables.iter().copied())
@@ -152,7 +159,7 @@ fn capture_streams(
         use std::os::windows::process::CommandExt;
         // Without a console to share, Windows would open a visible window, so the flag
         // (CREATE_NO_WINDOW) stays.
-        if !(share_console && has_console()) {
+        if !((git_query || run.is_some()) && has_console()) {
             command.creation_flags(0x08000000);
         }
     }
@@ -174,6 +181,8 @@ fn capture_streams(
     let mut child = command
         .spawn()
         .map_err(|e| failed(format!("{program}: {e}")))?;
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    let completion = git_query.then(|| git_completion::watch(&child)).flatten();
     #[cfg(windows)]
     let job = job.filter(|job| job.assign(&child));
     #[cfg_attr(windows, allow(unused_variables))]
@@ -257,6 +266,12 @@ fn capture_streams(
         }
         #[cfg(windows)]
         wait_for_child(&child, remaining);
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        if let Some(fd) = &completion {
+            if git_completion::wait(fd, remaining) {
+                continue;
+            }
+        }
         // Most commands end within a second: polling more often then finds their end sooner.
         #[cfg(not(windows))]
         std::thread::sleep(if start.elapsed() < Duration::from_secs(1) {
@@ -266,6 +281,12 @@ fn capture_streams(
         });
     }
 }
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+mod git_completion;
+
+#[cfg(windows)]
+mod git_windows;
 
 #[cfg(windows)]
 fn wait_for_child(child: &std::process::Child, remaining: Duration) {
@@ -508,8 +529,7 @@ pub(crate) fn git_with_input(args: &[String], input: &[u8]) -> Result<Captured> 
 
 /// The command line that runs git with `args`, with the settings every read-only query uses.
 fn git_command(args: &[String]) -> Result<Vec<String>> {
-    // Git for Windows can have a separate launcher ahead of the real executable.
-    // Never infer its replacement: the launcher may configure helpers or filters.
+    // An explicit executable always bypasses automatic launcher selection.
     let mut program = String::from("git");
     if let Some(path) = std::env::var_os("BYKIT_GIT").filter(|path| !path.is_empty()) {
         let path = Path::new(&path);

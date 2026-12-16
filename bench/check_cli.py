@@ -119,7 +119,7 @@ def main():
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--suite", default="Local CLI build")
     parser.add_argument("--only", default="find,symbol,diff,replace")
-    parser.add_argument("--new-modes", action="store_true", help="Also check diff --name-only and replace --quiet")
+    parser.add_argument("--new-modes", action="store_true", help="Also check read -cs, diff --name-only, diff --tree and replace --quiet")
     parser.add_argument("--pair-paths", action="store_true",
                         help="Compare diff --name-only on both builds when both support it")
     parser.add_argument("--direct-git", type=Path,
@@ -158,7 +158,7 @@ def main():
             if "find" in selected:
                 C.task_find(*shared, options.runs, 2, runner=check.run)
             if "symbol" in selected:
-                C.task_symbol(*shared, options.runs, 2, scale, runner=check.run)
+                C.task_symbol(*shared, options.runs, 2, scale, runner=check.run, compact=options.new_modes)
             if "diff" in selected:
                 C.task_diff(*shared, options.runs, 2, scale, runner=check.run,
                             names=options.new_modes or options.pair_paths)

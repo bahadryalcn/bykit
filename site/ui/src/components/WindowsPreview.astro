@@ -1,0 +1,126 @@
+---
+import preview from "../windows-preview.json";
+
+const descriptions = {
+  rollback: {
+    title: "Replace with rollback",
+    note: "Bykit and Python stage writes and roll back earlier moves on failure.",
+  },
+  direct: {
+    title: "Replace with direct writes",
+    note: "Benchmark-only on disposable fixtures. Both commands overwrite files without rollback.",
+  },
+  symbol: {
+    title: "Read a method",
+    note: "Each command retrieves the same method with its own output format.",
+  },
+  tree: {
+    title: "List changed paths",
+    note: "Tree and flat formats cover the same set of paths.",
+  },
+};
+const number = new Intl.NumberFormat("en-US");
+---
+
+<section class="bench-section content-width" id="windows-preview" aria-labelledby="windows-preview-title">
+  <header class="bench-heading">
+    <div>
+      <h2 id="windows-preview-title">Unreleased Windows preview</h2>
+      <p>Local {preview.os} {preview.machine} runs from {preview.bykit} at <code>{preview.commit}</code>. The release aggregate excludes these results.</p>
+    </div>
+    <p>Median wall time and total tokens per command.</p>
+  </header>
+  <div class="preview-grid">
+    {preview.groups.map(({ id, rows }) => (
+      <article class="preview-card">
+        <h3 id={`windows-preview-${id}`}>{descriptions[id].title}</h3>
+        <p>{descriptions[id].note}</p>
+        <table aria-labelledby={`windows-preview-${id}`}>
+          <thead>
+            <tr>
+              <th scope="col">Command</th>
+              <th scope="col">Small fixture</th>
+              <th scope="col">Large fixture</th>
+            </tr>
+          </thead>
+          <tbody>
+            {rows.map(({ arm, baseline, small, large }) => (
+              <tr>
+                <th scope="row">
+                  <code>{arm}</code>
+                  {baseline && <small>Baseline</small>}
+                </th>
+                {[small, large].map(({ ms, tokens }) => (
+                  <td>
+                    <span>{ms.toFixed(2)} ms</span>
+                    <small>{number.format(tokens)} tokens</small>
+                  </td>
+                ))}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </article>
+    ))}
+  </div>
+</section>
+
+<style>
+  .preview-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 28rem), 1fr));
+    gap: 0.75rem;
+  }
+
+  .preview-card {
+    min-inline-size: 0;
+    padding: clamp(0.65rem, 2vw, 1rem);
+    border: 1px solid var(--line);
+    border-radius: var(--bench-radius);
+    background: var(--bench-panel);
+  }
+
+  .preview-card h3 {
+    margin: 0;
+    font-size: 1.05rem;
+  }
+
+  .preview-card p {
+    margin: 0.3rem 0 0.6rem;
+    color: var(--muted);
+    font-size: 0.85rem;
+  }
+
+  .preview-card table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 0.8rem;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .preview-card :is(th, td) {
+    padding: 0.4rem 0.25rem;
+    border-block-start: 1px solid var(--line);
+    text-align: end;
+    vertical-align: top;
+  }
+
+  .preview-card th:first-child {
+    text-align: start;
+    overflow-wrap: anywhere;
+  }
+
+  .preview-card :is(thead, small) {
+    color: var(--muted);
+  }
+
+  .preview-card small {
+    display: block;
+    font-size: 0.73rem;
+    font-weight: 400;
+  }
+
+  .preview-card td span {
+    white-space: nowrap;
+  }
+</style>

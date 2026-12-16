@@ -1,4 +1,6 @@
 """The historical release lacks path-only diffs. Newer previews can be paired."""
+from pathlib import Path
+import tempfile
 import unittest
 from unittest.mock import patch
 
@@ -6,7 +8,59 @@ import check_cli
 import compare as C
 
 
+class CompactSymbolTests(unittest.TestCase):
+    def test_compact_checks_the_exact_range_and_indentation(self):
+        method = ["  async method1() {", *["    pass;"] * 27, "  }"]
+
+        def inspect(arms, env, runs, warm, probed):
+            self.assertEqual(arms[0].name, "bykit read --symbol")
+            compact = arms[2]
+            self.assertEqual(compact.steps[0]["cmd"], ["bykit", "read", "src/engine.ts", "-cs", "Engine.method1"])
+            correct = "3:31\n" + "\n".join(method)
+            self.assertTrue(compact.validate(correct))
+            for invalid in [correct[5:], correct.replace("3:31", "2:30"),
+                            correct.replace("    pass", " pass"), correct + "\nextra"]:
+                self.assertFalse(compact.validate(invalid))
+
+        with tempfile.TemporaryDirectory() as tmp, patch.object(C.E, "missing_feature", return_value=""):
+            root = Path(tmp)
+            (root / "src").mkdir()
+            (root / "src/engine.ts").write_text("// a\n// b\n" + "\n".join(method), encoding="utf-8")
+            with patch.object(C.Report, "table"):
+                C.task_symbol(root, {}, "bykit", {}, C.Report(), 1, 1, {"methods": 2},
+                              runner=inspect, compact=True)
+
+
 class PathComparisonTests(unittest.TestCase):
+    def test_short_file_requires_the_complete_patch_and_preserves_all_baseline(self):
+        path = "src/a.ts"
+        full = C.Arm("bykit diff --file src/a.ts --all", 10,
+                     [dict(cmd=["bykit", "diff", "--file", path, "--all"])])
+        arms = [full]
+        expected = "diff --git a/src/a.ts b/src/a.ts\n+test"
+        C.verify_diff(".", "bykit", arms, "patch", lambda text: text == expected, True)
+        self.assertIs(arms[0], full)
+        self.assertEqual(arms[1].steps[0]["cmd"], ["bykit", "diff", "-f", path])
+        self.assertTrue(arms[1].validate(expected))
+        self.assertFalse(arms[1].validate(expected + "\npage 1/2"))
+        self.assertFalse(arms[1].validate(expected.splitlines()[0]))
+
+    def test_tree_is_checked_against_every_path_and_keeps_the_flat_baseline(self):
+        paths = ["src/lib/a.ts", "src/lib/b.ts", "src/app/c.ts"]
+        git = C.Arm("git diff --name-only", 5, [])
+        arms = [git]
+        C.verify_diff(".", "bykit", arms, "paths", lambda text: C.contracts.changed_paths(text, paths), True)
+        flat, tree, reference = arms
+        self.assertIs(reference, git)
+        self.assertEqual(flat.name, "bykit diff --name-only --all")
+        self.assertEqual(tree.steps[0]["cmd"], ["bykit", "diff", "--tree", "--all"])
+        output = "~42 chars\nsrc/\n  lib/\n    a.ts\n    b.ts\n  app/c.ts"
+        self.assertTrue(tree.validate(output))
+        self.assertTrue(flat.validate("~43 chars\n" + "\n".join(paths)))
+        for invalid in [output.replace("    b.ts\n", ""), output.replace("b.ts", "a.ts"),
+                        output.replace("app/c.ts", "c.ts"), output + "\n  extra.ts"]:
+            self.assertFalse(tree.validate(invalid))
+
     def test_pair_order_is_balanced_with_multiple_competitors(self):
         for n in (3, 4, 5):
             arms = list(range(n))

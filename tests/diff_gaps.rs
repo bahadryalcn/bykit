@@ -640,8 +640,11 @@ fn the_number_of_git_processes_of_a_file_lookup() {
     repo.write("sub/inner.txt", "a\nb\n");
     repo.commit("base");
     repo.write("top.txt", "1\ntwo\n3\n");
-    // At the root, a changed file takes two processes: the diff and what is staged.
-    assert_eq!(repo.git_processes("", &["--file", "top.txt"]), 2);
+    // At the root with a clean index, an unstaged file diff proves HEAD == index locally and
+    // skips the parallel `git diff --cached` process.
+    assert_eq!(repo.git_processes("", &["--file", "top.txt"]), 1);
+    // Clean-index `--staged` skips `git diff --cached` and only counts untracked files.
+    assert_eq!(repo.git_processes("", &["--staged"]), 1);
     // The diff, what is staged, and what git knows.
     assert!(repo.git_processes("", &["--file", "absent.txt"]) <= 3);
     assert!(repo.git_processes("", &["--file", "sub/inner.txt"]) <= 3);
@@ -1213,4 +1216,115 @@ fn conflicts_at_root_takes_one_git_process() {
     assert_eq!(repo.git_processes("", &["--conflicts"]), 1);
     let rows = repo.show("", &["--conflicts"]);
     assert!(rows[0].starts_with("a.txt  U  L1-L"), "{rows:?}");
+}
+
+#[test]
+fn clean_index_fast_path_falls_back_for_staged_replace_packed_split_and_custom_index() {
+    let repo = Repo::new();
+    repo.write("a.txt", "one\n");
+    repo.write("b.txt", "keep\n");
+    repo.commit("first");
+    let first = repo.out(&["rev-parse", "HEAD"]);
+    repo.write("a.txt", "two\n");
+    repo.commit("second");
+    repo.write("a.txt", "three\n");
+
+    // Clean index at repo root: 1 git process for `--file`, exact diff body.
+    assert_eq!(repo.git_processes("", &["--file", "a.txt"]), 1);
+    assert_eq!(
+        repo.show("", &["--file", "a.txt"]),
+        strings(&[
+            "diff --git a/a.txt b/a.txt",
+            "--- a/a.txt",
+            "+++ b/a.txt",
+            "@@ -1 +1 @@",
+            "-two",
+            "+three",
+        ])
+    );
+    assert_eq!(
+        repo.show("", &[]),
+        strings(&["a.txt +1 -1", "untracked: 0"])
+    );
+
+    // Version 4 compresses paths even when the index lacks an EOIE extension.
+    repo.git(&[
+        "-c",
+        "index.skipHash=true",
+        "update-index",
+        "--index-version",
+        "4",
+    ]);
+    assert_eq!(repo.git_processes("", &["-f", "a.txt"]), 1);
+    assert_eq!(
+        repo.show("", &["-f", "a.txt"]),
+        repo.show("", &["--file", "a.txt"])
+    );
+    repo.git(&["update-index", "--index-version", "2"]);
+
+    // Detached HEAD with a clean index also uses 1 git process for a newly edited file.
+    repo.git(&["checkout", "-q", "--detach"]);
+    repo.write("a.txt", "three\n");
+    assert_eq!(repo.git_processes("", &["--file", "a.txt"]), 1);
+    repo.git(&["checkout", "-q", "trunk"]);
+    repo.write("a.txt", "three\n");
+
+    // Intent-to-add (`git add -N`) invalidates the clean-index proof.
+    repo.write("intent.txt", "hello\n");
+    repo.git(&["add", "-N", "intent.txt"]);
+    assert_eq!(repo.git_processes("", &["--file", "a.txt"]), 2);
+    assert_eq!(
+        repo.show("", &[]),
+        strings(&["a.txt +1 -1, intent.txt A +1 -0", "untracked: 0"])
+    );
+    repo.git(&["rm", "-f", "-q", "intent.txt"]);
+    // `git rm` invalidates Git's cache-tree until the next commit/reset --hard.
+    repo.git(&["reset", "--hard", "-q"]);
+    repo.write("a.txt", "three\n");
+    assert_eq!(repo.git_processes("", &["--file", "a.txt"]), 1);
+
+    // `GIT_INDEX_FILE` pointing to a staged index must never be bypassed.
+    let alt_index = repo.home.path().join("alt.index");
+    fs::copy(repo.path().join(".git/index"), &alt_index).unwrap();
+    let mut add = Command::new("git");
+    repo.isolate(&mut add);
+    add.env("GIT_INDEX_FILE", &alt_index).args(["add", "a.txt"]);
+    assert!(add.output().unwrap().status.success());
+    let out = repo
+        .command("", &["--file", "a.txt"])
+        .env("GIT_INDEX_FILE", &alt_index)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    let text = String::from_utf8(out.stdout).unwrap();
+    assert!(text.contains("+three"), "{text}");
+
+    // `git replace` on HEAD must invalidate the clean-index proof so the replaced HEAD is used.
+    repo.git(&["replace", "HEAD", &first]);
+    assert_eq!(repo.git_processes("", &["--file", "a.txt"]), 2);
+    let replaced = repo.show("", &["--file", "a.txt"]);
+    assert!(
+        replaced[0].starts_with("note: a.txt also has staged changes"),
+        "{replaced:?}"
+    );
+    repo.git(&["replace", "-d", "HEAD"]);
+    assert_eq!(repo.git_processes("", &["--file", "a.txt"]), 1);
+
+    // Split index (`LINK` extension) must fall back cleanly.
+    repo.git(&["update-index", "--split-index"]);
+    assert_eq!(repo.git_processes("", &["--file", "a.txt"]), 2);
+    assert_eq!(
+        repo.show("", &[]),
+        strings(&["a.txt +1 -1", "untracked: 0"])
+    );
+    repo.git(&["update-index", "--no-split-index"]);
+
+    // Packed refs & objects (`git gc`) must fall back cleanly when loose commit/ref disappear.
+    repo.git(&["gc", "-q", "--prune=now"]);
+    repo.write("a.txt", "three\n");
+    assert_eq!(repo.git_processes("", &["--file", "a.txt"]), 2);
+    assert_eq!(
+        repo.show("", &[]),
+        strings(&["a.txt +1 -1", "untracked: 0"])
+    );
 }

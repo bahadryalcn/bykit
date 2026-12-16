@@ -121,14 +121,17 @@ struct GlobalHookTarget {
 const OPENCODE_PLUGIN_MARKER: &str = "// bykit hook plugin";
 const INSTRUCTIONS_START: &str = "<!-- bykit:start -->";
 const INSTRUCTIONS_END: &str = "<!-- bykit:end -->";
-const INSTRUCTIONS_BODY: &str = "\
-- For one lookup use the matching loaded tool. Choose `bykit_read`, `bykit_find`, `bykit_symbol`, `bykit_json`, `bykit_sql` (SQLite or CSV/JSONL via `SELECT ... FROM data`), `bykit_log` or `bykit_diff`. If only `bykit_batch` is loaded (--batch-only included), send one item without an extra `ToolSearch`.
-- Group 2+ independent lookups in one `bykit_batch`, including reads of paths already known. Wait for prerequisites before dependent calls. If paths depend on matches, search first, then group the reads.
-- Example `requests` array: [{\"cmd\":\"read\",\"path\":\"README.md\",\"lines\":\"1:20\"},{\"cmd\":\"symbol\",\"name\":\"parse_since\",\"paths\":[\"src\"],\"body\":true}]. Top-level `page` pages the batch (per-item `page` is for `find` only).
-- If neither tool is loaded, search for the matching name and `bykit_batch` together in one `ToolSearch` when available. Prefer Bykit over shell scripts. Keep native reads required for edits. Without MCP use CLI or native tools.
-- Large reads auto-outline. Scope with `lines`, `symbol`, `at` or `outline:true`, reserve `full:true` for whole files. List files with {\"pattern\":\"*\",\"files\":true,\"glob\":[\"*.ts\"]} and follow `page`.
-- Reuse existing results locally. Set top-level `changes_only:true` only when resending the same non-empty batch within 60s.
-- For test/build commands, run `bykit run -- <cmd>`; never pipe test output into `head`/`tail`/`grep`. Give slow builds an explicit `--timeout 1200`. For persistent servers (Expo, Vite, dev:native), use `bykit run --detach --name NAME -- <cmd>`, then `bykit wait PORT` when applicable and `bykit run --stop NAME` when done.";
+// Also used by Antigravity at session start. Keep examples and flag details in the skills.
+pub(crate) const INSTRUCTIONS_BODY: &str = "\
+One lookup, one command. Extract and measure literals together.
+`bykit find -e PAT -- PATH` (--count: matching lines/file)
+bykit json FILE KEY.PATH
+bykit read FILE -s NAME
+Use loaded tools or CLI without discovery. Reuse results.
+Group via loaded bykit_batch, else parallel CLI.
+`bykit sql DB \"SELECT ...\"` over sqlite3. SUM/COUNT checks. Group `bykit sql DB --profile TABLE` and file reads in one call.
+Test/build bykit run -- CMD
+Servers --detach --name NAME";
 
 impl Agent {
     pub fn name(self) -> &'static str {
@@ -886,6 +889,9 @@ pub fn run(args: &Args, invocation: &mut crate::governance::Invocation) -> Resul
             "removed {}",
             display_target(&root, path, args.global)
         ));
+    }
+    if install && writes.contains_key(&root.join(".codex/hooks.json")) {
+        lines.push("Codex skips untrusted hooks. Review Bykit PreToolUse (Bash) in /hooks.".into());
     }
     lines.extend(notes);
 

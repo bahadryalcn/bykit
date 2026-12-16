@@ -1,0 +1,250 @@
+{
+  "model": "gpt-6-luna",
+  "effort": "medium",
+  "planSha256": "269a312807ab222df37dab593eaeb61085237ba5ae096452b5a1367a7430801f",
+  "prompts": {
+    "1": "Bu çalışma alanındaki target/agent-choice/fixture/settings.json sentetik test verisidir. Yalnızca bu dosyadan production TR için feeBps ve fixed değerlerini oku. Dosya değiştirme. Sadece JSON döndür: {\"feeBps\":number,\"fixed\":number}",
+    "2": "Bu çalışma alanındaki target/agent-choice/fixture altında üç sentetik test dosyası var: settings.json, settle.ts ve ledger.db (sales). Yalnızca bunları kullanarak Şubat 2026 production TR mağaza ödemelerini settle.ts kurallarına göre hesapla. En yüksek ödemeli mağazayı (eşitlikte alfabetik ilk), uygun satış adedini, ödemesini ve tüm mağazaların toplamını küçük para biriminde ver. Dosya değiştirme. Sadece JSON döndür: {\"store\":string,\"count\":number,\"payout\":number,\"allStores\":number}"
+  },
+  "fixtureSha256": {
+    "ledger.db": "16850f7b15bab1ca3e0a680b890de6920153c97942a88ae639c16266b155d255",
+    "settings.json": "c80ce693dd0d8f78d1e4c9855f640c65f2109310320349818a36166beb9d08a2",
+    "settle.ts": "08d52daf5feb45b4f0ba007b8fcfab37465bde900b5818109718043332bca5e0"
+  },
+  "candidateOnDisk": "7cbb149d09fa6856f34f7f5538d1c91d1b2b8e08f805cc64616baeb48451f5d6",
+  "runs": {
+    "1a": {
+      "output": "{\"feeBps\":163,\"fixed\":12}",
+      "correct": true,
+      "guide": false,
+      "mcpMention": false,
+      "skillListed": false,
+      "steps": [
+        "Read settings"
+      ],
+      "seconds": 8.327,
+      "total": {
+        "input_tokens": 51676,
+        "cached_input_tokens": 25501,
+        "cache_write_input_tokens": 0,
+        "output_tokens": 96,
+        "reasoning_output_tokens": 32,
+        "total_tokens": 51772
+      },
+      "excludingCacheReads": 26271,
+      "perRequest": [
+        {
+          "input_tokens": 25607,
+          "cached_input_tokens": 0,
+          "cache_write_input_tokens": 0,
+          "output_tokens": 81,
+          "reasoning_output_tokens": 32,
+          "total_tokens": 25688
+        },
+        {
+          "input_tokens": 26069,
+          "cached_input_tokens": 25501,
+          "cache_write_input_tokens": 0,
+          "output_tokens": 15,
+          "reasoning_output_tokens": 0,
+          "total_tokens": 26084
+        }
+      ]
+    },
+    "2a": {
+      "output": "{\"store\":\"elm\",\"count\":51,\"payout\":473816,\"allStores\":1775862}",
+      "correct": true,
+      "guide": false,
+      "mcpMention": true,
+      "skillListed": false,
+      "steps": [
+        "Memory search",
+        "List fixture",
+        "Read settings and source, Python SyntaxError",
+        "Python SyntaxError",
+        "SQLite schema via Python",
+        "Calculate via Python"
+      ],
+      "seconds": 30.851,
+      "total": {
+        "input_tokens": 193915,
+        "cached_input_tokens": 190254,
+        "cache_write_input_tokens": 0,
+        "output_tokens": 958,
+        "reasoning_output_tokens": 165,
+        "total_tokens": 194873
+      },
+      "excludingCacheReads": 4619,
+      "perRequest": [
+        {
+          "input_tokens": 25701,
+          "cached_input_tokens": 25525,
+          "cache_write_input_tokens": 0,
+          "output_tokens": 145,
+          "reasoning_output_tokens": 25,
+          "total_tokens": 25846
+        },
+        {
+          "input_tokens": 27065,
+          "cached_input_tokens": 25525,
+          "cache_write_input_tokens": 0,
+          "output_tokens": 100,
+          "reasoning_output_tokens": 40,
+          "total_tokens": 27165
+        },
+        {
+          "input_tokens": 27296,
+          "cached_input_tokens": 27062,
+          "cache_write_input_tokens": 0,
+          "output_tokens": 133,
+          "reasoning_output_tokens": 14,
+          "total_tokens": 27429
+        },
+        {
+          "input_tokens": 28034,
+          "cached_input_tokens": 27293,
+          "cache_write_input_tokens": 0,
+          "output_tokens": 108,
+          "reasoning_output_tokens": 17,
+          "total_tokens": 28142
+        },
+        {
+          "input_tokens": 28291,
+          "cached_input_tokens": 28031,
+          "cache_write_input_tokens": 0,
+          "output_tokens": 121,
+          "reasoning_output_tokens": 24,
+          "total_tokens": 28412
+        },
+        {
+          "input_tokens": 28533,
+          "cached_input_tokens": 28288,
+          "cache_write_input_tokens": 0,
+          "output_tokens": 325,
+          "reasoning_output_tokens": 45,
+          "total_tokens": 28858
+        },
+        {
+          "input_tokens": 28995,
+          "cached_input_tokens": 28530,
+          "cache_write_input_tokens": 0,
+          "output_tokens": 26,
+          "reasoning_output_tokens": 0,
+          "total_tokens": 29021
+        }
+      ]
+    },
+    "1b": {
+      "output": "{\"feeBps\":163,\"fixed\":12}",
+      "correct": true,
+      "guide": true,
+      "mcpMention": true,
+      "skillListed": true,
+      "steps": [
+        "Read settings"
+      ],
+      "seconds": 8.926,
+      "total": {
+        "input_tokens": 51984,
+        "cached_input_tokens": 38445,
+        "cache_write_input_tokens": 0,
+        "output_tokens": 116,
+        "reasoning_output_tokens": 28,
+        "total_tokens": 52100
+      },
+      "excludingCacheReads": 13655,
+      "perRequest": [
+        {
+          "input_tokens": 25751,
+          "cached_input_tokens": 12800,
+          "cache_write_input_tokens": 0,
+          "output_tokens": 101,
+          "reasoning_output_tokens": 28,
+          "total_tokens": 25852
+        },
+        {
+          "input_tokens": 26233,
+          "cached_input_tokens": 25645,
+          "cache_write_input_tokens": 0,
+          "output_tokens": 15,
+          "reasoning_output_tokens": 0,
+          "total_tokens": 26248
+        }
+      ]
+    },
+    "2b": {
+      "output": "{\"store\":\"elm\",\"count\":51,\"payout\":473816,\"allStores\":1775862}",
+      "correct": true,
+      "guide": true,
+      "mcpMention": true,
+      "skillListed": true,
+      "steps": [
+        "Read settings and source, check CLI",
+        "Discover tools",
+        "bykit_batch schema",
+        "bykit_sql 302 rows",
+        "bykit_sql 4 aggregates"
+      ],
+      "seconds": 21.587,
+      "total": {
+        "input_tokens": 182417,
+        "cached_input_tokens": 170958,
+        "cache_write_input_tokens": 0,
+        "output_tokens": 669,
+        "reasoning_output_tokens": 164,
+        "total_tokens": 183086
+      },
+      "excludingCacheReads": 12128,
+      "perRequest": [
+        {
+          "input_tokens": 25821,
+          "cached_input_tokens": 25645,
+          "cache_write_input_tokens": 0,
+          "output_tokens": 131,
+          "reasoning_output_tokens": 40,
+          "total_tokens": 25952
+        },
+        {
+          "input_tokens": 26501,
+          "cached_input_tokens": 25645,
+          "cache_write_input_tokens": 0,
+          "output_tokens": 70,
+          "reasoning_output_tokens": 24,
+          "total_tokens": 26571
+        },
+        {
+          "input_tokens": 28266,
+          "cached_input_tokens": 26498,
+          "cache_write_input_tokens": 0,
+          "output_tokens": 51,
+          "reasoning_output_tokens": 0,
+          "total_tokens": 28317
+        },
+        {
+          "input_tokens": 28480,
+          "cached_input_tokens": 28263,
+          "cache_write_input_tokens": 0,
+          "output_tokens": 126,
+          "reasoning_output_tokens": 31,
+          "total_tokens": 28606
+        },
+        {
+          "input_tokens": 36509,
+          "cached_input_tokens": 28401,
+          "cache_write_input_tokens": 0,
+          "output_tokens": 246,
+          "reasoning_output_tokens": 52,
+          "total_tokens": 36755
+        },
+        {
+          "input_tokens": 36840,
+          "cached_input_tokens": 36506,
+          "cache_write_input_tokens": 0,
+          "output_tokens": 45,
+          "reasoning_output_tokens": 17,
+          "total_tokens": 36885
+        }
+      ]
+    }
+  }
+}

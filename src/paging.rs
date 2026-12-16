@@ -298,6 +298,26 @@ fn lines_of(body: &Body) -> Vec<&str> {
     }
 }
 
+/// A nested path tree must fit without splitting a parent from its children.
+/// Use the same single-page check as layout_at, reserving the JSON envelope
+/// for the full budget (the caller may have reserved space for a warning).
+pub(crate) fn fits_plain(text: &str, budget: usize, json: bool) -> bool {
+    let frame = if json {
+        encode(
+            "",
+            json!(usize::MAX),
+            usize::MAX,
+            &Body::default(),
+            usize::MAX,
+            true,
+        )
+        .len()
+    } else {
+        0
+    };
+    cost_str(text, json) < budget.saturating_sub(frame)
+}
+
 /// How a body is shown.
 struct Layout {
     pages: Vec<Vec<String>>,

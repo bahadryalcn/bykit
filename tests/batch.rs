@@ -235,6 +235,40 @@ fn mixes_sql_and_log_with_reads_and_isolates_item_errors() {
 }
 
 #[test]
+fn sql_inspect_scopes_the_table_and_leaves_sibling_queries_intact() {
+    let dir = tempdir().unwrap();
+    let root = dir.path();
+    create_database(
+        &root.join("app.db"),
+        "CREATE TABLE sales(amount INTEGER); INSERT INTO sales VALUES (3),(5); CREATE TABLE notes(title TEXT);",
+    );
+    let plan = json!([
+        {"cmd":"sql","database":"app.db","inspect":true,"query":"sales"},
+        {"cmd":"sql","path":"app.db","inspect":true,"schema":true},
+        {"cmd":"sql","path":"app.db","query":"SELECT sum(amount) AS total FROM sales"}
+    ]);
+    let assertion = batch(root)
+        .arg("--json")
+        .write_stdin(plan.to_string())
+        .assert()
+        .code(1);
+    let items: Vec<Value> = serde_json::from_slice(&assertion.get_output().stdout).unwrap();
+    let profile = items[0]["text"].as_str().unwrap();
+    assert!(
+        profile.contains("2 rows")
+            && profile.contains("amount")
+            && profile.contains("distinct")
+            && !profile.contains("title"),
+        "{profile}"
+    );
+    assert!(items[1]["error"]
+        .as_str()
+        .unwrap()
+        .contains("multiple tables"));
+    assert_eq!(items[2]["text"], "total\n8\n1 row");
+}
+
+#[test]
 fn sql_and_log_plans_reject_unknown_fields_before_running() {
     let dir = tempdir().unwrap();
     for bad in [

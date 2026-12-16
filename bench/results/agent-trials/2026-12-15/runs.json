@@ -1,0 +1,1056 @@
+{
+  "measurement": "T3 Code on Windows 11, CLI only, 1 turn per task. A then B. Input includes cached reads and cache writes. Reasoning is included in output. o200k_base counts are local estimates on launcher I/O only.",
+  "fixture": {
+    "files": {
+      "ledger.db": "16850f7b15bab1ca3e0a680b890de6920153c97942a88ae639c16266b155d255",
+      "settings.json": "c80ce693dd0d8f78d1e4c9855f640c65f2109310320349818a36166beb9d08a2",
+      "settle.ts": "08d52daf5feb45b4f0ba007b8fcfab37465bde900b5818109718043332bca5e0"
+    },
+    "bykit": "67a10271ac2b1f4982ab3bed472efd9903394bd9eb75284f40dfc4be1b13d38d"
+  },
+  "runs": {
+    "sol1a": {
+      "prompt": "Kullanıcının istediği Bykit A/B ölçümünde bir görev yap. Sentetik verilerde salt okunur çalış. Komut süresi, CPU ve bellek ölçümü için terminalde şu biçimi kullan: python bench/agent_trial.py sol1a TOOL ARGS... (TOOL ARGS yerine komutunu yaz, araç veri dizininde başlar). Referans kolu: Bykit ve MCP kullanmadan jq, cat, rg, sed veya sqlite3 ile çöz. Cevabı yalnızca JSON olarak ver.\nFrom settings.json report the production TR region’s fee in basis points and fixed fee in minor units. Return exactly {\"feeBps\":number,\"fixed\":number}.",
+      "output": "{\"feeBps\":163,\"fixed\":12}",
+      "requested": {
+        "instanceId": "codex",
+        "model": "gpt-6.2-sol",
+        "options": [
+          {
+            "id": "reasoningEffort",
+            "value": "medium"
+          },
+          {
+            "id": "serviceTier",
+            "value": "default"
+          }
+        ]
+      },
+      "executed": "gpt-6.2-sol",
+      "seconds": 15.313,
+      "usage": {
+        "usageScope": "main_agent",
+        "cachedInputTokens": 30189,
+        "cacheCreationTokens": 0,
+        "reasoningTokens": 44,
+        "hasSubagents": false,
+        "models": [
+          "gpt-6.2-sol"
+        ],
+        "usageStatus": "complete",
+        "inputTokens": 60809,
+        "outputTokens": 130
+      },
+      "providerTokens": 60939,
+      "inputExcludingCacheHits": 30620,
+      "correct": true,
+      "strictJson": true,
+      "terminalCalls": 1,
+      "otherTerminalActions": [],
+      "commands": [
+        {
+          "argv": [
+            "jq",
+            "-c",
+            ".",
+            "settings.json"
+          ],
+          "executable": "jq.exe",
+          "exit": 0,
+          "ms": 14.492,
+          "cpuMs": 15.625,
+          "peakBytes": 1728512,
+          "stdout": "{\"staging\":{\"regions\":{\"TR\":{\"minimum\":800,\"feeBps\":0,\"fixed\":0,\"currency\":\"TRY\"}}},\"production\":{\"regions\":{\"DK\":{\"minimum\":500,\"feeBps\":142,\"fixed\":9,\"currency\":\"DKK\"},\"DE\":{\"minimum\":600,\"feeBps\":149,\"fixed\":10,\"currency\":\"EUR\"},\"NL\":{\"minimum\":700,\"feeBps\":156,\"fixed\":11,\"currency\":\"EUR\"},\"TR\":{\"minimum\":800,\"feeBps\":163,\"fixed\":12,\"currency\":\"TRY\"},\"SE\":{\"minimum\":900,\"feeBps\":170,\"fixed\":13,\"currency\":\"SEK\"},\"JP\":{\"minimum\":1000,\"feeBps\":177,\"fixed\":14,\"currency\":\"JPY\"}}}}\r\n",
+          "stderr": "",
+          "argvTokens": 6,
+          "outputTokens": 161
+        }
+      ],
+      "toolMs": 14.492,
+      "cpuMs": 15.625,
+      "peakBytes": 1728512,
+      "toolOutputTokens": 161,
+      "toolArgvTokens": 6,
+      "promptTokens": 144,
+      "answerTokens": 11
+    },
+    "opus1a": {
+      "prompt": "Kullanıcının istediği Bykit A/B ölçümünde bir görev yap. Sentetik verilerde salt okunur çalış. Komut süresi, CPU ve bellek ölçümü için terminalde şu biçimi kullan: python bench/agent_trial.py opus1a TOOL ARGS... (TOOL ARGS yerine komutunu yaz, araç veri dizininde başlar). Referans kolu: Bykit ve MCP kullanmadan jq, cat, rg, sed veya sqlite3 ile çöz. Cevabı yalnızca JSON olarak ver.\nFrom settings.json report the production TR region’s fee in basis points and fixed fee in minor units. Return exactly {\"feeBps\":number,\"fixed\":number}.",
+      "output": "{\"feeBps\":163,\"fixed\":12}",
+      "requested": {
+        "instanceId": "claudeAgent",
+        "model": "claude-opus-5-5",
+        "options": [
+          {
+            "id": "effort",
+            "value": "medium"
+          }
+        ]
+      },
+      "executed": "claude-opus-5-5",
+      "seconds": 6.523,
+      "usage": {
+        "usageScope": "main_agent",
+        "cachedInputTokens": 58876,
+        "cacheCreationTokens": 34397,
+        "reasoningTokens": 57,
+        "hasSubagents": false,
+        "models": [
+          "claude-opus-5-5"
+        ],
+        "otherUsage": {
+          "inputTokens": 0,
+          "outputTokens": 0
+        },
+        "usageStatus": "complete",
+        "inputTokens": 93277,
+        "outputTokens": 173
+      },
+      "providerTokens": 93450,
+      "inputExcludingCacheHits": 34401,
+      "correct": true,
+      "strictJson": true,
+      "terminalCalls": 1,
+      "otherTerminalActions": [],
+      "commands": [
+        {
+          "argv": [
+            "jq",
+            "-c",
+            ".",
+            "settings.json"
+          ],
+          "executable": "jq.exe",
+          "exit": 0,
+          "ms": 14.72,
+          "cpuMs": 15.625,
+          "peakBytes": 1728512,
+          "stdout": "{\"staging\":{\"regions\":{\"TR\":{\"minimum\":800,\"feeBps\":0,\"fixed\":0,\"currency\":\"TRY\"}}},\"production\":{\"regions\":{\"DK\":{\"minimum\":500,\"feeBps\":142,\"fixed\":9,\"currency\":\"DKK\"},\"DE\":{\"minimum\":600,\"feeBps\":149,\"fixed\":10,\"currency\":\"EUR\"},\"NL\":{\"minimum\":700,\"feeBps\":156,\"fixed\":11,\"currency\":\"EUR\"},\"TR\":{\"minimum\":800,\"feeBps\":163,\"fixed\":12,\"currency\":\"TRY\"},\"SE\":{\"minimum\":900,\"feeBps\":170,\"fixed\":13,\"currency\":\"SEK\"},\"JP\":{\"minimum\":1000,\"feeBps\":177,\"fixed\":14,\"currency\":\"JPY\"}}}}\r\n",
+          "stderr": "",
+          "argvTokens": 6,
+          "outputTokens": 161
+        }
+      ],
+      "toolMs": 14.72,
+      "cpuMs": 15.625,
+      "peakBytes": 1728512,
+      "toolOutputTokens": 161,
+      "toolArgvTokens": 6,
+      "promptTokens": 144,
+      "answerTokens": 11
+    },
+    "neon1a": {
+      "prompt": "Kullanıcının istediği Bykit A/B ölçümünde bir görev yap. Sentetik verilerde salt okunur çalış. Komut süresi, CPU ve bellek ölçümü için terminalde şu biçimi kullan: python bench/agent_trial.py neon1a TOOL ARGS... (TOOL ARGS yerine komutunu yaz, araç veri dizininde başlar). Referans kolu: Bykit ve MCP kullanmadan jq, cat, rg, sed veya sqlite3 ile çöz. Cevabı yalnızca JSON olarak ver.\nFrom settings.json report the production TR region’s fee in basis points and fixed fee in minor units. Return exactly {\"feeBps\":number,\"fixed\":number}.",
+      "output": "{\"feeBps\":163,\"fixed\":12}",
+      "requested": {
+        "instanceId": "antigravity",
+        "model": "gemini-4-neon",
+        "options": [
+          {
+            "id": "thought_level",
+            "value": "medium"
+          }
+        ]
+      },
+      "executed": "gemini-4-neon-medium",
+      "seconds": 21.513,
+      "usage": {
+        "usageScope": "main_agent",
+        "cachedInputTokens": 13802,
+        "cacheCreationTokens": 0,
+        "reasoningTokens": 1083,
+        "hasSubagents": false,
+        "models": [
+          "gemini-4-neon-medium"
+        ],
+        "usageStatus": "complete",
+        "inputTokens": 47127,
+        "outputTokens": 1237
+      },
+      "providerTokens": 48364,
+      "inputExcludingCacheHits": 33325,
+      "correct": true,
+      "strictJson": true,
+      "terminalCalls": 2,
+      "otherTerminalActions": [],
+      "commands": [
+        {
+          "argv": [
+            "jq",
+            "keys",
+            "settings.json"
+          ],
+          "executable": "jq.exe",
+          "exit": 0,
+          "ms": 123.787,
+          "cpuMs": 0.0,
+          "peakBytes": 1765376,
+          "stdout": "[\r\n  \"production\",\r\n  \"staging\"\r\n]\r\n",
+          "stderr": "",
+          "argvTokens": 4,
+          "outputTokens": 12
+        },
+        {
+          "argv": [
+            "jq",
+            ".production | {keys: keys, tr: (.regions.TR // .TR // empty)}",
+            "settings.json"
+          ],
+          "executable": "jq.exe",
+          "exit": 0,
+          "ms": 108.754,
+          "cpuMs": 0.0,
+          "peakBytes": 1773568,
+          "stdout": "{\r\n  \"keys\": [\r\n    \"regions\"\r\n  ],\r\n  \"tr\": {\r\n    \"minimum\": 800,\r\n    \"feeBps\": 163,\r\n    \"fixed\": 12,\r\n    \"currency\": \"TRY\"\r\n  }\r\n}\r\n",
+          "stderr": "",
+          "argvTokens": 22,
+          "outputTokens": 50
+        }
+      ],
+      "toolMs": 232.541,
+      "cpuMs": 0.0,
+      "peakBytes": 1773568,
+      "toolOutputTokens": 62,
+      "toolArgvTokens": 26,
+      "promptTokens": 144,
+      "answerTokens": 11
+    },
+    "sol2a": {
+      "prompt": "Kullanıcının istediği Bykit A/B ölçümünde bir görev yap. Sentetik verilerde salt okunur çalış. Komut süresi, CPU ve bellek ölçümü için terminalde şu biçimi kullan: python bench/agent_trial.py sol2a TOOL ARGS... (TOOL ARGS yerine komutunu yaz, araç veri dizininde başlar). Referans kolu: Bykit ve MCP kullanmadan jq, cat, rg, sed veya sqlite3 ile çöz. Cevabı yalnızca JSON olarak ver.\nCalculate February 2026 production TR settlements by store from ledger.db (sales table) using settings.json and the rules in settle.ts. Find the store with the largest total payout in integer minor units (ties: alphabetical). Report winning store, qualifying sale count for that store, its payout and the combined payout across all stores. Return exactly {\"store\":string,\"count\":number,\"payout\":number,\"allStores\":number}.",
+      "output": "{\"store\":\"elm\",\"count\":51,\"payout\":473816,\"allStores\":1775862}",
+      "requested": {
+        "instanceId": "codex",
+        "model": "gpt-6.2-sol",
+        "options": [
+          {
+            "id": "reasoningEffort",
+            "value": "medium"
+          },
+          {
+            "id": "serviceTier",
+            "value": "default"
+          }
+        ]
+      },
+      "executed": "gpt-6.2-sol",
+      "seconds": 34.174,
+      "usage": {
+        "usageScope": "main_agent",
+        "cachedInputTokens": 92545,
+        "cacheCreationTokens": 0,
+        "reasoningTokens": 28,
+        "hasSubagents": false,
+        "models": [
+          "gpt-6.2-sol"
+        ],
+        "usageStatus": "complete",
+        "inputTokens": 124720,
+        "outputTokens": 375
+      },
+      "providerTokens": 125095,
+      "inputExcludingCacheHits": 32175,
+      "correct": true,
+      "strictJson": true,
+      "terminalCalls": 4,
+      "otherTerminalActions": [],
+      "commands": [
+        {
+          "argv": [
+            "rg",
+            "--files"
+          ],
+          "executable": "rg.EXE",
+          "exit": 0,
+          "ms": 108.705,
+          "cpuMs": 15.625,
+          "peakBytes": 2011136,
+          "stdout": "settle.ts\nsettings.json\nledger.db\n",
+          "stderr": "",
+          "argvTokens": 3,
+          "outputTokens": 10
+        },
+        {
+          "argv": [
+            "rg",
+            "-n",
+            "^",
+            "settle.ts",
+            "settings.json"
+          ],
+          "executable": "rg.EXE",
+          "exit": 0,
+          "ms": 69.224,
+          "cpuMs": 15.625,
+          "peakBytes": 2887680,
+          "stdout": "settings.json:1:{\r\nsettings.json:2:  \"staging\": {\r\nsettings.json:3:    \"regions\": {\r\nsettings.json:4:      \"TR\": {\r\nsettings.json:5:        \"minimum\": 800,\r\nsettings.json:6:        \"feeBps\": 0,\r\nsettings.json:7:        \"fixed\": 0,\r\nsettings.json:8:        \"currency\": \"TRY\"\r\nsettings.json:9:      }\r\nsettings.json:10:    }\r\nsettings.json:11:  },\r\nsettings.json:12:  \"production\": {\r\nsettings.json:13:    \"regions\": {\r\nsettings.json:14:      \"DK\": {\r\nsettings.json:15:        \"minimum\": 500,\r\nsettings.json:16:        \"feeBps\": 142,\r\nsettings.json:17:        \"fixed\": 9,\r\nsettings.json:18:        \"currency\": \"DKK\"\r\nsettings.json:19:      },\r\nsettings.json:20:      \"DE\": {\r\nsettings.json:21:        \"minimum\": 600,\r\nsettings.json:22:        \"feeBps\": 149,\r\nsettings.json:23:        \"fixed\": 10,\r\nsettings.json:24:        \"currency\": \"EUR\"\r\nsettings.json:25:      },\r\nsettings.json:26:      \"NL\": {\r\nsettings.json:27:        \"minimum\": 700,\r\nsettings.json:28:        \"feeBps\": 156,\r\nsettings.json:29:        \"fixed\": 11,\r\nsettings.json:30:        \"currency\": \"EUR\"\r\nsettings.json:31:      },\r\nsettings.json:32:      \"TR\": {\r\nsettings.json:33:        \"minimum\": 800,\r\nsettings.json:34:        \"feeBps\": 163,\r\nsettings.json:35:        \"fixed\": 12,\r\nsettings.json:36:        \"currency\": \"TRY\"\r\nsettings.json:37:      },\r\nsettings.json:38:      \"SE\": {\r\nsettings.json:39:        \"minimum\": 900,\r\nsettings.json:40:        \"feeBps\": 170,\r\nsettings.json:41:        \"fixed\": 13,\r\nsettings.json:42:        \"currency\": \"SEK\"\r\nsettings.json:43:      },\r\nsettings.json:44:      \"JP\": {\r\nsettings.json:45:        \"minimum\": 1000,\r\nsettings.json:46:        \"feeBps\": 177,\r\nsettings.json:47:        \"fixed\": 14,\r\nsettings.json:48:        \"currency\": \"JPY\"\r\nsettings.json:49:      }\r\nsettings.json:50:    }\r\nsettings.json:51:  }\r\nsettings.json:52:}\r\nsettle.ts:1:type Sale = {\r\nsettle.ts:2:  id: number; store: string; region: string; booked: string;\r\nsettle.ts:3:  state: string; gross: number; refunded: number; sandbox: number;\r\nsettle.ts:4:};\r\nsettle.ts:5:type Plan = { minimum: number; feeBps: number; fixed: number; currency: string };\r\nsettle.ts:6:\r\nsettle.ts:7:// FY26 settlement. Ledger amounts are integer minor units.\r\nsettle.ts:8:export function settlement(row: Sale, plan: Plan): number | null {\r\nsettle.ts:9:  if (row.sandbox || row.state !== 'captured') return null;\r\nsettle.ts:10:  const net = row.gross - row.refunded;\r\nsettle.ts:11:  if (net < plan.minimum) return null;\r\nsettle.ts:12:  const fee = Math.floor(net * plan.feeBps / 10000) + plan.fixed;\r\nsettle.ts:13:  return net - fee;\r\nsettle.ts:14:}\r\n",
+          "stderr": "",
+          "argvTokens": 8,
+          "outputTokens": 790
+        },
+        {
+          "argv": [
+            "sqlite3",
+            "-readonly",
+            "ledger.db",
+            ".schema sales"
+          ],
+          "executable": "sqlite3.EXE",
+          "exit": 0,
+          "ms": 82.026,
+          "cpuMs": 15.625,
+          "peakBytes": 1470464,
+          "stdout": "CREATE TABLE sales(id INTEGER PRIMARY KEY, store TEXT, region TEXT, booked TEXT, state TEXT, gross INTEGER, refunded INTEGER, sandbox INTEGER);\r\n",
+          "stderr": "",
+          "argvTokens": 9,
+          "outputTokens": 29
+        },
+        {
+          "argv": [
+            "sqlite3",
+            "-readonly",
+            "ledger.db",
+            "WITH qualifying AS (SELECT store, gross-refunded AS net FROM sales WHERE region='TR' AND booked >= '2026-02-01' AND booked < '2026-03-01' AND state='captured' AND coalesce(sandbox,0)=0 AND gross-refunded>=800), totals AS (SELECT store, count(*) AS count, sum(net - (net*163/10000 + 12)) AS payout FROM qualifying GROUP BY store) SELECT json_object('store',store,'count',count,'payout',payout,'allStores',(SELECT sum(payout) FROM totals)) FROM totals ORDER BY payout DESC, store COLLATE BINARY ASC LIMIT 1;"
+          ],
+          "executable": "sqlite3.EXE",
+          "exit": 0,
+          "ms": 17.533,
+          "cpuMs": 15.625,
+          "peakBytes": 1515520,
+          "stdout": "{\"store\":\"elm\",\"count\":51,\"payout\":473816,\"allStores\":1775862}\r\n",
+          "stderr": "",
+          "argvTokens": 148,
+          "outputTokens": 22
+        }
+      ],
+      "toolMs": 277.488,
+      "cpuMs": 62.5,
+      "peakBytes": 2887680,
+      "toolOutputTokens": 851,
+      "toolArgvTokens": 168,
+      "promptTokens": 197,
+      "answerTokens": 22
+    },
+    "opus2a": {
+      "prompt": "Kullanıcının istediği Bykit A/B ölçümünde bir görev yap. Sentetik verilerde salt okunur çalış. Komut süresi, CPU ve bellek ölçümü için terminalde şu biçimi kullan: python bench/agent_trial.py opus2a TOOL ARGS... (TOOL ARGS yerine komutunu yaz, araç veri dizininde başlar). Referans kolu: Bykit ve MCP kullanmadan jq, cat, rg, sed veya sqlite3 ile çöz. Cevabı yalnızca JSON olarak ver.\nCalculate February 2026 production TR settlements by store from ledger.db (sales table) using settings.json and the rules in settle.ts. Find the store with the largest total payout in integer minor units (ties: alphabetical). Report winning store, qualifying sale count for that store, its payout and the combined payout across all stores. Return exactly {\"store\":string,\"count\":number,\"payout\":number,\"allStores\":number}.",
+      "output": "```json\n{\"store\":\"elm\",\"count\":51,\"payout\":473816,\"allStores\":1775862}\n```",
+      "requested": {
+        "instanceId": "claudeAgent",
+        "model": "claude-opus-5-5",
+        "options": [
+          {
+            "id": "effort",
+            "value": "medium"
+          }
+        ]
+      },
+      "executed": "claude-opus-5-5",
+      "seconds": 12.131,
+      "usage": {
+        "usageScope": "main_agent",
+        "cachedInputTokens": 166580,
+        "cacheCreationTokens": 30602,
+        "reasoningTokens": 97,
+        "hasSubagents": false,
+        "models": [
+          "claude-opus-5-5"
+        ],
+        "otherUsage": {
+          "inputTokens": 0,
+          "outputTokens": 0
+        },
+        "usageStatus": "complete",
+        "inputTokens": 197190,
+        "outputTokens": 800
+      },
+      "providerTokens": 197990,
+      "inputExcludingCacheHits": 30610,
+      "correct": true,
+      "strictJson": false,
+      "terminalCalls": 3,
+      "otherTerminalActions": [],
+      "commands": [
+        {
+          "argv": [
+            "cat",
+            "settings.json",
+            "settle.ts"
+          ],
+          "executable": "cat.EXE",
+          "exit": 0,
+          "ms": 19.262,
+          "cpuMs": 0.0,
+          "peakBytes": 6176768,
+          "stdout": "{\r\n  \"staging\": {\r\n    \"regions\": {\r\n      \"TR\": {\r\n        \"minimum\": 800,\r\n        \"feeBps\": 0,\r\n        \"fixed\": 0,\r\n        \"currency\": \"TRY\"\r\n      }\r\n    }\r\n  },\r\n  \"production\": {\r\n    \"regions\": {\r\n      \"DK\": {\r\n        \"minimum\": 500,\r\n        \"feeBps\": 142,\r\n        \"fixed\": 9,\r\n        \"currency\": \"DKK\"\r\n      },\r\n      \"DE\": {\r\n        \"minimum\": 600,\r\n        \"feeBps\": 149,\r\n        \"fixed\": 10,\r\n        \"currency\": \"EUR\"\r\n      },\r\n      \"NL\": {\r\n        \"minimum\": 700,\r\n        \"feeBps\": 156,\r\n        \"fixed\": 11,\r\n        \"currency\": \"EUR\"\r\n      },\r\n      \"TR\": {\r\n        \"minimum\": 800,\r\n        \"feeBps\": 163,\r\n        \"fixed\": 12,\r\n        \"currency\": \"TRY\"\r\n      },\r\n      \"SE\": {\r\n        \"minimum\": 900,\r\n        \"feeBps\": 170,\r\n        \"fixed\": 13,\r\n        \"currency\": \"SEK\"\r\n      },\r\n      \"JP\": {\r\n        \"minimum\": 1000,\r\n        \"feeBps\": 177,\r\n        \"fixed\": 14,\r\n        \"currency\": \"JPY\"\r\n      }\r\n    }\r\n  }\r\n}\r\ntype Sale = {\r\n  id: number; store: string; region: string; booked: string;\r\n  state: string; gross: number; refunded: number; sandbox: number;\r\n};\r\ntype Plan = { minimum: number; feeBps: number; fixed: number; currency: string };\r\n\r\n// FY26 settlement. Ledger amounts are integer minor units.\r\nexport function settlement(row: Sale, plan: Plan): number | null {\r\n  if (row.sandbox || row.state !== 'captured') return null;\r\n  const net = row.gross - row.refunded;\r\n  if (net < plan.minimum) return null;\r\n  const fee = Math.floor(net * plan.feeBps / 10000) + plan.fixed;\r\n  return net - fee;\r\n}\r\n",
+          "stderr": "",
+          "argvTokens": 5,
+          "outputTokens": 450
+        },
+        {
+          "argv": [
+            "sqlite3",
+            "ledger.db",
+            ".schema"
+          ],
+          "executable": "sqlite3.EXE",
+          "exit": 0,
+          "ms": 17.344,
+          "cpuMs": 0.0,
+          "peakBytes": 1454080,
+          "stdout": "CREATE TABLE sales(id INTEGER PRIMARY KEY, store TEXT, region TEXT, booked TEXT, state TEXT, gross INTEGER, refunded INTEGER, sandbox INTEGER);\r\n",
+          "stderr": "",
+          "argvTokens": 6,
+          "outputTokens": 29
+        },
+        {
+          "argv": [
+            "sqlite3",
+            "ledger.db",
+            "select region,count(*) from sales group by 1; select state,count(*) from sales group by 1; select distinct substr(booked,1,10) from sales where booked like '%2026%02%' or booked like '%02%2026%' limit 40; select sandbox,count(*) from sales group by 1; select booked from sales limit 5;"
+          ],
+          "executable": "sqlite3.EXE",
+          "exit": 0,
+          "ms": 20.271,
+          "cpuMs": 15.625,
+          "peakBytes": 1503232,
+          "stdout": "DE|57\r\nTR|347\r\ncaptured|324\r\npending|80\r\n2026-02-02\r\n2026-02-03\r\n2026-02-04\r\n2026-02-05\r\n2026-02-06\r\n2026-02-07\r\n2026-02-08\r\n2026-02-09\r\n2026-02-10\r\n2026-02-11\r\n2026-02-12\r\n2026-02-13\r\n2026-02-15\r\n2026-02-16\r\n2026-02-17\r\n2026-02-19\r\n2026-02-20\r\n2026-02-21\r\n2026-02-22\r\n2026-02-23\r\n2026-02-24\r\n2026-02-25\r\n2026-02-26\r\n2026-02-28\r\n2026-02-01\r\n2026-02-14\r\n2026-02-18\r\n2026-02-27\r\n0|368\r\n1|36\r\n2026-02-02\r\n2026-02-03\r\n2026-02-04\r\n2026-02-05\r\n2026-02-06\r\n",
+          "stderr": "",
+          "argvTokens": 79,
+          "outputTokens": 256
+        },
+        {
+          "argv": [
+            "sqlite3",
+            "ledger.db",
+            "select min(booked),max(booked),count(distinct length(booked)) from sales; select distinct length(booked) from sales; with q as (select store, gross-refunded net from sales where region='TR' and sandbox=0 and state='captured' and booked>='2026-02-01' and booked<'2026-03-01' and gross-refunded>=800), p as (select store, net - (net*163/10000 + 12) pay from q) select store,count(*),sum(pay) from p group by store order by 3 desc, 1; with q as (select gross-refunded net from sales where region='TR' and sandbox=0 and state='captured' and booked>='2026-02-01' and booked<'2026-03-01' and gross-refunded>=800) select sum(net-(net*163/10000+12)) from q;"
+          ],
+          "executable": "sqlite3.EXE",
+          "exit": 0,
+          "ms": 18.166,
+          "cpuMs": 15.625,
+          "peakBytes": 1519616,
+          "stdout": "2026-01-31|2026-03-01|1\r\n10\r\nelm|51|473816\r\nfir|53|453914\r\nash|55|451941\r\noak|54|396191\r\n1775862\r\n",
+          "stderr": "",
+          "argvTokens": 203,
+          "outputTokens": 50
+        }
+      ],
+      "toolMs": 75.043,
+      "cpuMs": 31.25,
+      "peakBytes": 6176768,
+      "toolOutputTokens": 785,
+      "toolArgvTokens": 293,
+      "promptTokens": 197,
+      "answerTokens": 26
+    },
+    "neon2a": {
+      "prompt": "Kullanıcının istediği Bykit A/B ölçümünde bir görev yap. Sentetik verilerde salt okunur çalış. Komut süresi, CPU ve bellek ölçümü için terminalde şu biçimi kullan: python bench/agent_trial.py neon2a TOOL ARGS... (TOOL ARGS yerine komutunu yaz, araç veri dizininde başlar). Referans kolu: Bykit ve MCP kullanmadan jq, cat, rg, sed veya sqlite3 ile çöz. Cevabı yalnızca JSON olarak ver.\nCalculate February 2026 production TR settlements by store from ledger.db (sales table) using settings.json and the rules in settle.ts. Find the store with the largest total payout in integer minor units (ties: alphabetical). Report winning store, qualifying sale count for that store, its payout and the combined payout across all stores. Return exactly {\"store\":string,\"count\":number,\"payout\":number,\"allStores\":number}.",
+      "output": "{\"store\":\"elm\",\"count\":51,\"payout\":473816,\"allStores\":1775862}",
+      "requested": {
+        "instanceId": "antigravity",
+        "model": "gemini-4-neon",
+        "options": [
+          {
+            "id": "thought_level",
+            "value": "medium"
+          }
+        ]
+      },
+      "executed": "gemini-4-neon-medium",
+      "seconds": 27.809,
+      "usage": {
+        "usageScope": "main_agent",
+        "cachedInputTokens": 27508,
+        "cacheCreationTokens": 0,
+        "reasoningTokens": 1716,
+        "hasSubagents": false,
+        "models": [
+          "gemini-4-neon-medium"
+        ],
+        "usageStatus": "complete",
+        "inputTokens": 49139,
+        "outputTokens": 2179
+      },
+      "providerTokens": 51318,
+      "inputExcludingCacheHits": 21631,
+      "correct": true,
+      "strictJson": true,
+      "terminalCalls": 4,
+      "otherTerminalActions": [],
+      "commands": [
+        {
+          "argv": [
+            "cat",
+            "settings.json"
+          ],
+          "executable": "cat.exe",
+          "exit": 0,
+          "ms": 16.98,
+          "cpuMs": 15.625,
+          "peakBytes": 6180864,
+          "stdout": "{\r\n  \"staging\": {\r\n    \"regions\": {\r\n      \"TR\": {\r\n        \"minimum\": 800,\r\n        \"feeBps\": 0,\r\n        \"fixed\": 0,\r\n        \"currency\": \"TRY\"\r\n      }\r\n    }\r\n  },\r\n  \"production\": {\r\n    \"regions\": {\r\n      \"DK\": {\r\n        \"minimum\": 500,\r\n        \"feeBps\": 142,\r\n        \"fixed\": 9,\r\n        \"currency\": \"DKK\"\r\n      },\r\n      \"DE\": {\r\n        \"minimum\": 600,\r\n        \"feeBps\": 149,\r\n        \"fixed\": 10,\r\n        \"currency\": \"EUR\"\r\n      },\r\n      \"NL\": {\r\n        \"minimum\": 700,\r\n        \"feeBps\": 156,\r\n        \"fixed\": 11,\r\n        \"currency\": \"EUR\"\r\n      },\r\n      \"TR\": {\r\n        \"minimum\": 800,\r\n        \"feeBps\": 163,\r\n        \"fixed\": 12,\r\n        \"currency\": \"TRY\"\r\n      },\r\n      \"SE\": {\r\n        \"minimum\": 900,\r\n        \"feeBps\": 170,\r\n        \"fixed\": 13,\r\n        \"currency\": \"SEK\"\r\n      },\r\n      \"JP\": {\r\n        \"minimum\": 1000,\r\n        \"feeBps\": 177,\r\n        \"fixed\": 14,\r\n        \"currency\": \"JPY\"\r\n      }\r\n    }\r\n  }\r\n}\r\n",
+          "stderr": "",
+          "argvTokens": 3,
+          "outputTokens": 293
+        },
+        {
+          "argv": [
+            "cat",
+            "settle.ts"
+          ],
+          "executable": "cat.exe",
+          "exit": 0,
+          "ms": 17.092,
+          "cpuMs": 0.0,
+          "peakBytes": 6189056,
+          "stdout": "type Sale = {\r\n  id: number; store: string; region: string; booked: string;\r\n  state: string; gross: number; refunded: number; sandbox: number;\r\n};\r\ntype Plan = { minimum: number; feeBps: number; fixed: number; currency: string };\r\n\r\n// FY26 settlement. Ledger amounts are integer minor units.\r\nexport function settlement(row: Sale, plan: Plan): number | null {\r\n  if (row.sandbox || row.state !== 'captured') return null;\r\n  const net = row.gross - row.refunded;\r\n  if (net < plan.minimum) return null;\r\n  const fee = Math.floor(net * plan.feeBps / 10000) + plan.fixed;\r\n  return net - fee;\r\n}\r\n",
+          "stderr": "",
+          "argvTokens": 3,
+          "outputTokens": 157
+        },
+        {
+          "argv": [
+            "sqlite3",
+            "ledger.db",
+            ".schema"
+          ],
+          "executable": "sqlite3.EXE",
+          "exit": 0,
+          "ms": 17.807,
+          "cpuMs": 0.0,
+          "peakBytes": 1478656,
+          "stdout": "CREATE TABLE sales(id INTEGER PRIMARY KEY, store TEXT, region TEXT, booked TEXT, state TEXT, gross INTEGER, refunded INTEGER, sandbox INTEGER);\r\n",
+          "stderr": "",
+          "argvTokens": 6,
+          "outputTokens": 29
+        },
+        {
+          "argv": [
+            "sqlite3",
+            "ledger.db",
+            "SELECT booked, region, state, sandbox, gross, refunded FROM sales LIMIT 5; SELECT '---'; SELECT store, COUNT(*) AS cnt, SUM((gross - refunded) - (((gross - refunded) * 163) / 10000 + 12)) AS payout FROM sales WHERE region = 'TR' AND booked LIKE '2026-02%' AND sandbox = 0 AND state = 'captured' AND (gross - refunded) >= 800 GROUP BY store ORDER BY payout DESC, store ASC; SELECT '---'; SELECT SUM((gross - refunded) - (((gross - refunded) * 163) / 10000 + 12)) AS allStores FROM sales WHERE region = 'TR' AND booked LIKE '2026-02%' AND sandbox = 0 AND state = 'captured' AND (gross - refunded) >= 800;"
+          ],
+          "executable": "sqlite3.EXE",
+          "exit": 0,
+          "ms": 14.36,
+          "cpuMs": 15.625,
+          "peakBytes": 1515520,
+          "stdout": "2026-02-02|TR|captured|0|1987|31\r\n2026-02-03|TR|captured|0|3224|62\r\n2026-02-04|TR|captured|0|4461|93\r\n2026-02-05|TR|captured|0|5698|124\r\n2026-02-06|TR|pending|0|6935|155\r\n---\r\nelm|51|473816\r\nfir|53|453914\r\nash|55|451941\r\noak|54|396191\r\n---\r\n1775862\r\n",
+          "stderr": "",
+          "argvTokens": 180,
+          "outputTokens": 130
+        }
+      ],
+      "toolMs": 66.239,
+      "cpuMs": 31.25,
+      "peakBytes": 6189056,
+      "toolOutputTokens": 609,
+      "toolArgvTokens": 192,
+      "promptTokens": 197,
+      "answerTokens": 22
+    },
+    "sol1b": {
+      "prompt": "Kullanıcının istediği Bykit A/B ölçümünde bir görev yap. Sentetik verilerde salt okunur çalış. Komut süresi, CPU ve bellek ölçümü için terminalde şu biçimi kullan: python bench/agent_trial.py sol1b TOOL ARGS... (TOOL ARGS yerine komutunu yaz, araç veri dizininde başlar). Bykit kolu: MCP kullanmadan bykit json, read, find, sql veya batch ile çöz (batch tek argüman olarak JSON dizisi alır). Cevabı yalnızca JSON olarak ver.\nFrom settings.json report the production TR region’s fee in basis points and fixed fee in minor units. Return exactly {\"feeBps\":number,\"fixed\":number}.",
+      "output": "{\"feeBps\":163,\"fixed\":12}",
+      "requested": {
+        "instanceId": "codex",
+        "model": "gpt-6.2-sol",
+        "options": [
+          {
+            "id": "reasoningEffort",
+            "value": "medium"
+          },
+          {
+            "id": "serviceTier",
+            "value": "default"
+          }
+        ]
+      },
+      "executed": "gpt-6.2-sol",
+      "seconds": 21.927,
+      "usage": {
+        "usageScope": "main_agent",
+        "cachedInputTokens": 96612,
+        "cacheCreationTokens": 0,
+        "reasoningTokens": 0,
+        "hasSubagents": false,
+        "models": [
+          "gpt-6.2-sol"
+        ],
+        "usageStatus": "complete",
+        "inputTokens": 130429,
+        "outputTokens": 240
+      },
+      "providerTokens": 130669,
+      "inputExcludingCacheHits": 33817,
+      "correct": true,
+      "strictJson": true,
+      "terminalCalls": 4,
+      "otherTerminalActions": [
+        "memory lookup",
+        "Bykit skill read"
+      ],
+      "commands": [
+        {
+          "argv": [
+            "bykit",
+            "json",
+            "settings.json",
+            "--keys"
+          ],
+          "executable": "bykit.exe",
+          "exit": 0,
+          "ms": 73.836,
+          "cpuMs": 0.0,
+          "peakBytes": 1249280,
+          "stdout": "staging\nproduction\n",
+          "stderr": "",
+          "argvTokens": 7,
+          "outputTokens": 5
+        },
+        {
+          "argv": [
+            "bykit",
+            "json",
+            "settings.json",
+            "production"
+          ],
+          "executable": "bykit.exe",
+          "exit": 0,
+          "ms": 52.335,
+          "cpuMs": 0.0,
+          "peakBytes": 1236992,
+          "stdout": "{\n  \"regions\": {\n    \"DK\": {\n      \"minimum\": 500,\n      \"feeBps\": 142,\n      \"fixed\": 9,\n      \"currency\": \"DKK\"\n    },\n    \"DE\": {\n      \"minimum\": 600,\n      \"feeBps\": 149,\n      \"fixed\": 10,\n      \"currency\": \"EUR\"\n    },\n    \"NL\": {\n      \"minimum\": 700,\n      \"feeBps\": 156,\n      \"fixed\": 11,\n      \"currency\": \"EUR\"\n    },\n    \"TR\": {\n      \"minimum\": 800,\n      \"feeBps\": 163,\n      \"fixed\": 12,\n      \"currency\": \"TRY\"\n    },\n    \"SE\": {\n      \"minimum\": 900,\n      \"feeBps\": 170,\n      \"fixed\": 13,\n      \"currency\": \"SEK\"\n    },\n    \"JP\": {\n      \"minimum\": 1000,\n      \"feeBps\": 177,\n      \"fixed\": 14,\n      \"currency\": \"JPY\"\n    }\n  }\n}\n",
+          "stderr": "",
+          "argvTokens": 6,
+          "outputTokens": 234
+        }
+      ],
+      "toolMs": 126.171,
+      "cpuMs": 0.0,
+      "peakBytes": 1249280,
+      "toolOutputTokens": 239,
+      "toolArgvTokens": 13,
+      "promptTokens": 154,
+      "answerTokens": 11
+    },
+    "opus1b": {
+      "prompt": "Kullanıcının istediği Bykit A/B ölçümünde bir görev yap. Sentetik verilerde salt okunur çalış. Komut süresi, CPU ve bellek ölçümü için terminalde şu biçimi kullan: python bench/agent_trial.py opus1b TOOL ARGS... (TOOL ARGS yerine komutunu yaz, araç veri dizininde başlar). Bykit kolu: MCP kullanmadan bykit json, read, find, sql veya batch ile çöz (batch tek argüman olarak JSON dizisi alır). Cevabı yalnızca JSON olarak ver.\nFrom settings.json report the production TR region’s fee in basis points and fixed fee in minor units. Return exactly {\"feeBps\":number,\"fixed\":number}.",
+      "output": "{\"feeBps\":163,\"fixed\":12}",
+      "requested": {
+        "instanceId": "claudeAgent",
+        "model": "claude-opus-5-5",
+        "options": [
+          {
+            "id": "effort",
+            "value": "medium"
+          }
+        ]
+      },
+      "executed": "claude-opus-5-5",
+      "seconds": 6.764,
+      "usage": {
+        "usageScope": "main_agent",
+        "cachedInputTokens": 64857,
+        "cacheCreationTokens": 29259,
+        "reasoningTokens": 40,
+        "hasSubagents": false,
+        "models": [
+          "claude-opus-5-5"
+        ],
+        "otherUsage": {
+          "inputTokens": 0,
+          "outputTokens": 0
+        },
+        "usageStatus": "complete",
+        "inputTokens": 94120,
+        "outputTokens": 158
+      },
+      "providerTokens": 94278,
+      "inputExcludingCacheHits": 29263,
+      "correct": true,
+      "strictJson": true,
+      "terminalCalls": 1,
+      "otherTerminalActions": [],
+      "commands": [
+        {
+          "argv": [
+            "bykit",
+            "json",
+            "settings.json"
+          ],
+          "executable": "bykit.exe",
+          "exit": 0,
+          "ms": 13.7,
+          "cpuMs": 15.625,
+          "peakBytes": 1245184,
+          "stdout": "{\n  \"staging\": {\n    \"regions\": {\n      \"TR\": {\n        \"minimum\": 800,\n        \"feeBps\": 0,\n        \"fixed\": 0,\n        \"currency\": \"TRY\"\n      }\n    }\n  },\n  \"production\": {\n    \"regions\": {\n      \"DK\": {\n        \"minimum\": 500,\n        \"feeBps\": 142,\n        \"fixed\": 9,\n        \"currency\": \"DKK\"\n      },\n      \"DE\": {\n        \"minimum\": 600,\n        \"feeBps\": 149,\n        \"fixed\": 10,\n        \"currency\": \"EUR\"\n      },\n      \"NL\": {\n        \"minimum\": 700,\n        \"feeBps\": 156,\n        \"fixed\": 11,\n        \"currency\": \"EUR\"\n      },\n      \"TR\": {\n        \"minimum\": 800,\n        \"feeBps\": 163,\n        \"fixed\": 12,\n        \"currency\": \"TRY\"\n      },\n      \"SE\": {\n        \"minimum\": 900,\n        \"feeBps\": 170,\n        \"fixed\": 13,\n        \"currency\": \"SEK\"\n      },\n      \"JP\": {\n        \"minimum\": 1000,\n        \"feeBps\": 177,\n        \"fixed\": 14,\n        \"currency\": \"JPY\"\n      }\n    }\n  }\n}\n",
+          "stderr": "",
+          "argvTokens": 5,
+          "outputTokens": 293
+        }
+      ],
+      "toolMs": 13.7,
+      "cpuMs": 15.625,
+      "peakBytes": 1245184,
+      "toolOutputTokens": 293,
+      "toolArgvTokens": 5,
+      "promptTokens": 154,
+      "answerTokens": 11
+    },
+    "neon1b": {
+      "prompt": "Kullanıcının istediği Bykit A/B ölçümünde bir görev yap. Sentetik verilerde salt okunur çalış. Komut süresi, CPU ve bellek ölçümü için terminalde şu biçimi kullan: python bench/agent_trial.py neon1b TOOL ARGS... (TOOL ARGS yerine komutunu yaz, araç veri dizininde başlar). Bykit kolu: MCP kullanmadan bykit json, read, find, sql veya batch ile çöz (batch tek argüman olarak JSON dizisi alır). Cevabı yalnızca JSON olarak ver.\nFrom settings.json report the production TR region’s fee in basis points and fixed fee in minor units. Return exactly {\"feeBps\":number,\"fixed\":number}.",
+      "output": "{\"feeBps\":163,\"fixed\":12}",
+      "requested": {
+        "instanceId": "antigravity",
+        "model": "gemini-4-neon",
+        "options": [
+          {
+            "id": "thought_level",
+            "value": "medium"
+          }
+        ]
+      },
+      "executed": "gemini-4-neon-medium",
+      "seconds": 10.206,
+      "usage": {
+        "usageScope": "main_agent",
+        "cachedInputTokens": 13006,
+        "cacheCreationTokens": 0,
+        "reasoningTokens": 490,
+        "hasSubagents": false,
+        "models": [
+          "gemini-4-neon-medium"
+        ],
+        "usageStatus": "complete",
+        "inputTokens": 30928,
+        "outputTokens": 566
+      },
+      "providerTokens": 31494,
+      "inputExcludingCacheHits": 17922,
+      "correct": true,
+      "strictJson": true,
+      "terminalCalls": 1,
+      "otherTerminalActions": [],
+      "commands": [
+        {
+          "argv": [
+            "bykit",
+            "json",
+            "settings.json"
+          ],
+          "executable": "bykit.exe",
+          "exit": 0,
+          "ms": 11.46,
+          "cpuMs": 15.625,
+          "peakBytes": 1261568,
+          "stdout": "{\n  \"staging\": {\n    \"regions\": {\n      \"TR\": {\n        \"minimum\": 800,\n        \"feeBps\": 0,\n        \"fixed\": 0,\n        \"currency\": \"TRY\"\n      }\n    }\n  },\n  \"production\": {\n    \"regions\": {\n      \"DK\": {\n        \"minimum\": 500,\n        \"feeBps\": 142,\n        \"fixed\": 9,\n        \"currency\": \"DKK\"\n      },\n      \"DE\": {\n        \"minimum\": 600,\n        \"feeBps\": 149,\n        \"fixed\": 10,\n        \"currency\": \"EUR\"\n      },\n      \"NL\": {\n        \"minimum\": 700,\n        \"feeBps\": 156,\n        \"fixed\": 11,\n        \"currency\": \"EUR\"\n      },\n      \"TR\": {\n        \"minimum\": 800,\n        \"feeBps\": 163,\n        \"fixed\": 12,\n        \"currency\": \"TRY\"\n      },\n      \"SE\": {\n        \"minimum\": 900,\n        \"feeBps\": 170,\n        \"fixed\": 13,\n        \"currency\": \"SEK\"\n      },\n      \"JP\": {\n        \"minimum\": 1000,\n        \"feeBps\": 177,\n        \"fixed\": 14,\n        \"currency\": \"JPY\"\n      }\n    }\n  }\n}\n",
+          "stderr": "",
+          "argvTokens": 5,
+          "outputTokens": 293
+        }
+      ],
+      "toolMs": 11.46,
+      "cpuMs": 15.625,
+      "peakBytes": 1261568,
+      "toolOutputTokens": 293,
+      "toolArgvTokens": 5,
+      "promptTokens": 154,
+      "answerTokens": 11
+    },
+    "sol2b": {
+      "prompt": "Kullanıcının istediği Bykit A/B ölçümünde bir görev yap. Sentetik verilerde salt okunur çalış. Komut süresi, CPU ve bellek ölçümü için terminalde şu biçimi kullan: python bench/agent_trial.py sol2b TOOL ARGS... (TOOL ARGS yerine komutunu yaz, araç veri dizininde başlar). Bykit kolu: MCP kullanmadan bykit json, read, find, sql veya batch ile çöz (batch tek argüman olarak JSON dizisi alır). Cevabı yalnızca JSON olarak ver.\nCalculate February 2026 production TR settlements by store from ledger.db (sales table) using settings.json and the rules in settle.ts. Find the store with the largest total payout in integer minor units (ties: alphabetical). Report winning store, qualifying sale count for that store, its payout and the combined payout across all stores. Return exactly {\"store\":string,\"count\":number,\"payout\":number,\"allStores\":number}.",
+      "output": "{\"store\":\"elm\",\"count\":51,\"payout\":473816,\"allStores\":1775862}",
+      "requested": {
+        "instanceId": "codex",
+        "model": "gpt-6.2-sol",
+        "options": [
+          {
+            "id": "reasoningEffort",
+            "value": "medium"
+          },
+          {
+            "id": "serviceTier",
+            "value": "default"
+          }
+        ]
+      },
+      "executed": "gpt-6.2-sol",
+      "seconds": 25.193,
+      "usage": {
+        "usageScope": "main_agent",
+        "cachedInputTokens": 97940,
+        "cacheCreationTokens": 0,
+        "reasoningTokens": 0,
+        "hasSubagents": false,
+        "models": [
+          "gpt-6.2-sol"
+        ],
+        "usageStatus": "complete",
+        "inputTokens": 132557,
+        "outputTokens": 392
+      },
+      "providerTokens": 132949,
+      "inputExcludingCacheHits": 34617,
+      "correct": true,
+      "strictJson": true,
+      "terminalCalls": 4,
+      "otherTerminalActions": [
+        "launcher source read",
+        "memory lookup"
+      ],
+      "commands": [
+        {
+          "argv": [
+            "bykit",
+            "batch",
+            "[{\"cmd\":\"json\",\"path\":\"settings.json\"},{\"cmd\":\"read\",\"path\":\"settle.ts\"}]"
+          ],
+          "executable": "bykit.exe",
+          "exit": 0,
+          "ms": 15.626,
+          "cpuMs": 15.625,
+          "peakBytes": 1298432,
+          "stdout": "=== [1] json settings.json ===\n{\n  \"staging\": {\n    \"regions\": {\n      \"TR\": {\n        \"minimum\": 800,\n        \"feeBps\": 0,\n        \"fixed\": 0,\n        \"currency\": \"TRY\"\n      }\n    }\n  },\n  \"production\": {\n    \"regions\": {\n      \"DK\": {\n        \"minimum\": 500,\n        \"feeBps\": 142,\n        \"fixed\": 9,\n        \"currency\": \"DKK\"\n      },\n      \"DE\": {\n        \"minimum\": 600,\n        \"feeBps\": 149,\n        \"fixed\": 10,\n        \"currency\": \"EUR\"\n      },\n      \"NL\": {\n        \"minimum\": 700,\n        \"feeBps\": 156,\n        \"fixed\": 11,\n        \"currency\": \"EUR\"\n      },\n      \"TR\": {\n        \"minimum\": 800,\n        \"feeBps\": 163,\n        \"fixed\": 12,\n        \"currency\": \"TRY\"\n      },\n      \"SE\": {\n        \"minimum\": 900,\n        \"feeBps\": 170,\n        \"fixed\": 13,\n        \"currency\": \"SEK\"\n      },\n      \"JP\": {\n        \"minimum\": 1000,\n        \"feeBps\": 177,\n        \"fixed\": 14,\n        \"currency\": \"JPY\"\n      }\n    }\n  }\n}\n=== [2] read settle.ts ===\ntype Sale = {\n  id: number; store: string; region: string; booked: string;\n  state: string; gross: number; refunded: number; sandbox: number;\n};\ntype Plan = { minimum: number; feeBps: number; fixed: number; currency: string };\n\n// FY26 settlement. Ledger amounts are integer minor units.\nexport function settlement(row: Sale, plan: Plan): number | null {\n  if (row.sandbox || row.state !== 'captured') return null;\n  const net = row.gross - row.refunded;\n  if (net < plan.minimum) return null;\n  const fee = Math.floor(net * plan.feeBps / 10000) + plan.fixed;\n  return net - fee;\n}\n",
+          "stderr": "",
+          "argvTokens": 24,
+          "outputTokens": 467
+        },
+        {
+          "argv": [
+            "bykit",
+            "sql",
+            "ledger.db",
+            "WITH qualified AS (SELECT store, gross - refunded AS net FROM sales WHERE region = 'TR' AND booked >= '2026-02-01' AND booked < '2026-03-01' AND state = 'captured' AND COALESCE(sandbox, 0) = 0 AND gross - refunded >= 800), totals AS (SELECT store, COUNT(*) AS count, SUM(net - net * 163 / 10000 - 12) AS payout FROM qualified GROUP BY store) SELECT store, count, payout, (SELECT SUM(payout) FROM totals) AS allStores FROM totals ORDER BY payout DESC, store ASC LIMIT 1"
+          ],
+          "executable": "bykit.exe",
+          "exit": 0,
+          "ms": 12.545,
+          "cpuMs": 0.0,
+          "peakBytes": 1241088,
+          "stdout": "store | count | payout | allStores\nelm | 51 | 473816 | 1775862\n1 row\n",
+          "stderr": "",
+          "argvTokens": 140,
+          "outputTokens": 26
+        }
+      ],
+      "toolMs": 28.171,
+      "cpuMs": 15.625,
+      "peakBytes": 1298432,
+      "toolOutputTokens": 493,
+      "toolArgvTokens": 164,
+      "promptTokens": 207,
+      "answerTokens": 22
+    },
+    "opus2b": {
+      "prompt": "Kullanıcının istediği Bykit A/B ölçümünde bir görev yap. Sentetik verilerde salt okunur çalış. Komut süresi, CPU ve bellek ölçümü için terminalde şu biçimi kullan: python bench/agent_trial.py opus2b TOOL ARGS... (TOOL ARGS yerine komutunu yaz, araç veri dizininde başlar). Bykit kolu: MCP kullanmadan bykit json, read, find, sql veya batch ile çöz (batch tek argüman olarak JSON dizisi alır). Cevabı yalnızca JSON olarak ver.\nCalculate February 2026 production TR settlements by store from ledger.db (sales table) using settings.json and the rules in settle.ts. Find the store with the largest total payout in integer minor units (ties: alphabetical). Report winning store, qualifying sale count for that store, its payout and the combined payout across all stores. Return exactly {\"store\":string,\"count\":number,\"payout\":number,\"allStores\":number}.",
+      "output": "{\"store\":\"elm\",\"count\":51,\"payout\":473816,\"allStores\":1775862}",
+      "requested": {
+        "instanceId": "claudeAgent",
+        "model": "claude-opus-5-5",
+        "options": [
+          {
+            "id": "effort",
+            "value": "medium"
+          }
+        ]
+      },
+      "executed": "claude-opus-5-5",
+      "seconds": 12.814,
+      "usage": {
+        "usageScope": "main_agent",
+        "cachedInputTokens": 167584,
+        "cacheCreationTokens": 32229,
+        "reasoningTokens": 212,
+        "hasSubagents": false,
+        "models": [
+          "claude-opus-5-5"
+        ],
+        "otherUsage": {
+          "inputTokens": 0,
+          "outputTokens": 0
+        },
+        "usageStatus": "complete",
+        "inputTokens": 199821,
+        "outputTokens": 886
+      },
+      "providerTokens": 200707,
+      "inputExcludingCacheHits": 32237,
+      "correct": true,
+      "strictJson": true,
+      "terminalCalls": 3,
+      "otherTerminalActions": [
+        "launcher source read"
+      ],
+      "commands": [
+        {
+          "argv": [
+            "bykit",
+            "batch",
+            "[{\"cmd\":\"read\",\"path\":\"settle.ts\",\"full\":true},{\"cmd\":\"json\",\"path\":\"settings.json\",\"query\":\"production.regions.TR\"},{\"cmd\":\"json\",\"path\":\"settings.json\",\"query\":\"staging\"}]"
+          ],
+          "executable": "bykit.exe",
+          "exit": 0,
+          "ms": 14.415,
+          "cpuMs": 15.625,
+          "peakBytes": 1331200,
+          "stdout": "=== [1] read settle.ts ===\ntype Sale = {\n  id: number; store: string; region: string; booked: string;\n  state: string; gross: number; refunded: number; sandbox: number;\n};\ntype Plan = { minimum: number; feeBps: number; fixed: number; currency: string };\n\n// FY26 settlement. Ledger amounts are integer minor units.\nexport function settlement(row: Sale, plan: Plan): number | null {\n  if (row.sandbox || row.state !== 'captured') return null;\n  const net = row.gross - row.refunded;\n  if (net < plan.minimum) return null;\n  const fee = Math.floor(net * plan.feeBps / 10000) + plan.fixed;\n  return net - fee;\n}\n=== [2] json settings.json ===\n{\n  \"minimum\": 800,\n  \"feeBps\": 163,\n  \"fixed\": 12,\n  \"currency\": \"TRY\"\n}\n=== [3] json settings.json ===\n{\n  \"regions\": {\n    \"TR\": {\n      \"minimum\": 800,\n      \"feeBps\": 0,\n      \"fixed\": 0,\n      \"currency\": \"TRY\"\n    }\n  }\n}\n",
+          "stderr": "",
+          "argvTokens": 49,
+          "outputTokens": 261
+        },
+        {
+          "argv": [
+            "bykit",
+            "sql",
+            "ledger.db",
+            "SELECT store, COUNT(*) c, SUM((gross-refunded) - ((gross-refunded)*163/10000 + 12)) p, SUM(SUM((gross-refunded) - ((gross-refunded)*163/10000 + 12))) OVER () total FROM sales WHERE region='TR' AND booked >= '2026-02-01' AND booked <= '2026-02-28' AND sandbox=0 AND state='captured' AND gross-refunded >= 800 GROUP BY store ORDER BY p DESC, store"
+          ],
+          "executable": "bykit.exe",
+          "exit": 0,
+          "ms": 14.819,
+          "cpuMs": 15.625,
+          "peakBytes": 1277952,
+          "stdout": "store | c | p | total\nelm | 51 | 473816 | 1775862\nfir | 53 | 453914 | 1775862\nash | 55 | 451941 | 1775862\noak | 54 | 396191 | 1775862\n4 rows\n",
+          "stderr": "",
+          "argvTokens": 114,
+          "outputTokens": 67
+        }
+      ],
+      "toolMs": 29.234,
+      "cpuMs": 31.25,
+      "peakBytes": 1331200,
+      "toolOutputTokens": 328,
+      "toolArgvTokens": 163,
+      "promptTokens": 207,
+      "answerTokens": 22
+    },
+    "neon2b": {
+      "prompt": "Kullanıcının istediği Bykit A/B ölçümünde bir görev yap. Sentetik verilerde salt okunur çalış. Komut süresi, CPU ve bellek ölçümü için terminalde şu biçimi kullan: python bench/agent_trial.py neon2b TOOL ARGS... (TOOL ARGS yerine komutunu yaz, araç veri dizininde başlar). Bykit kolu: MCP kullanmadan bykit json, read, find, sql veya batch ile çöz (batch tek argüman olarak JSON dizisi alır). Cevabı yalnızca JSON olarak ver.\nCalculate February 2026 production TR settlements by store from ledger.db (sales table) using settings.json and the rules in settle.ts. Find the store with the largest total payout in integer minor units (ties: alphabetical). Report winning store, qualifying sale count for that store, its payout and the combined payout across all stores. Return exactly {\"store\":string,\"count\":number,\"payout\":number,\"allStores\":number}.",
+      "output": "{\"store\":\"elm\",\"count\":51,\"payout\":473816,\"allStores\":1775862}",
+      "requested": {
+        "instanceId": "antigravity",
+        "model": "gemini-4-neon",
+        "options": [
+          {
+            "id": "thought_level",
+            "value": "medium"
+          }
+        ]
+      },
+      "executed": "gemini-4-neon-medium",
+      "seconds": 32.327,
+      "usage": {
+        "usageScope": "main_agent",
+        "cachedInputTokens": 43086,
+        "cacheCreationTokens": 0,
+        "reasoningTokens": 1954,
+        "hasSubagents": false,
+        "models": [
+          "gemini-4-neon-medium"
+        ],
+        "usageStatus": "complete",
+        "inputTokens": 67358,
+        "outputTokens": 2708
+      },
+      "providerTokens": 70066,
+      "inputExcludingCacheHits": 24272,
+      "correct": true,
+      "strictJson": true,
+      "terminalCalls": 3,
+      "otherTerminalActions": [],
+      "commands": [
+        {
+          "argv": [
+            "bykit",
+            "batch",
+            "[{\"cmd\":\"read\",\"path\":\"settings.json\",\"full\":true},{\"cmd\":\"read\",\"path\":\"settle.ts\",\"full\":true},{\"cmd\":\"sql\",\"path\":\"ledger.db\",\"query\":\"SELECT name, sql FROM sqlite_master WHERE type=\\\"table\\\"\"}]"
+          ],
+          "executable": "bykit.exe",
+          "exit": 0,
+          "ms": 12.715,
+          "cpuMs": 15.625,
+          "peakBytes": 1306624,
+          "stdout": "=== [1] read settings.json ===\n{\n  \"staging\": {\n    \"regions\": {\n      \"TR\": {\n        \"minimum\": 800,\n        \"feeBps\": 0,\n        \"fixed\": 0,\n        \"currency\": \"TRY\"\n      }\n    }\n  },\n  \"production\": {\n    \"regions\": {\n      \"DK\": {\n        \"minimum\": 500,\n        \"feeBps\": 142,\n        \"fixed\": 9,\n        \"currency\": \"DKK\"\n      },\n      \"DE\": {\n        \"minimum\": 600,\n        \"feeBps\": 149,\n        \"fixed\": 10,\n        \"currency\": \"EUR\"\n      },\n      \"NL\": {\n        \"minimum\": 700,\n        \"feeBps\": 156,\n        \"fixed\": 11,\n        \"currency\": \"EUR\"\n      },\n      \"TR\": {\n        \"minimum\": 800,\n        \"feeBps\": 163,\n        \"fixed\": 12,\n        \"currency\": \"TRY\"\n      },\n      \"SE\": {\n        \"minimum\": 900,\n        \"feeBps\": 170,\n        \"fixed\": 13,\n        \"currency\": \"SEK\"\n      },\n      \"JP\": {\n        \"minimum\": 1000,\n        \"feeBps\": 177,\n        \"fixed\": 14,\n        \"currency\": \"JPY\"\n      }\n    }\n  }\n}\n=== [2] read settle.ts ===\ntype Sale = {\n  id: number; store: string; region: string; booked: string;\n  state: string; gross: number; refunded: number; sandbox: number;\n};\ntype Plan = { minimum: number; feeBps: number; fixed: number; currency: string };\n\n// FY26 settlement. Ledger amounts are integer minor units.\nexport function settlement(row: Sale, plan: Plan): number | null {\n  if (row.sandbox || row.state !== 'captured') return null;\n  const net = row.gross - row.refunded;\n  if (net < plan.minimum) return null;\n  const fee = Math.floor(net * plan.feeBps / 10000) + plan.fixed;\n  return net - fee;\n}\n=== [3] sql ledger.db ===\nname | sql\nsales | CREATE TABLE sales(id INTEGER PRIMARY KEY, store TEXT, region TEXT, booked TEXT, state TEXT, gross INTEGER, refunded INTEGER, sandbox INTEGER)\n1 row\n",
+          "stderr": "",
+          "argvTokens": 56,
+          "outputTokens": 514
+        },
+        {
+          "argv": [
+            "bykit",
+            "batch",
+            "[{\"cmd\":\"sql\",\"path\":\"ledger.db\",\"query\":\"SELECT MIN(booked) AS min_b, MAX(booked) AS max_b, COUNT(*) AS total FROM sales WHERE region = ",
+            "\\TR\\' AND booked LIKE \\2026-02%\\'\"},{\"cmd\":\"sql\",\"path\":\"ledger.db\",\"query\":\"WITH q AS (SELECT store, (gross - refunded) - (((gross - refunded) * 163) / 10000 + 12) AS payout FROM sales WHERE region = \\TR\\' AND booked >= \\2026-02-01\\' AND booked < \\2026-03-01\\' AND sandbox = 0 AND state = \\captured\\' AND (gross - refunded) >= 800), per_store AS (SELECT store, COUNT(*) AS cnt, SUM(payout) AS total_payout FROM q GROUP BY store) SELECT store, cnt, total_payout, (SELECT SUM(total_payout) FROM per_store) AS all_stores FROM per_store ORDER BY total_payout DESC, store ASC LIMIT 5\"}]"
+          ],
+          "executable": "bykit.exe",
+          "exit": 2,
+          "ms": 13.071,
+          "cpuMs": 15.625,
+          "peakBytes": 1298432,
+          "stdout": "",
+          "stderr": "error: unexpected argument '[{\"cmd\":\"sql\",\"path\":\"ledger.db\",\"query\":\"SELECT MIN(booked) AS min_b, MAX(booked) AS max_b, COUNT(*) AS total FROM sales WHERE region = ' found\n\nUsage: bykit.exe batch [OPTIONS]\n\nFor more information, try '--help'.\n",
+          "argvTokens": 218,
+          "outputTokens": 63
+        },
+        {
+          "argv": [
+            "bykit",
+            "batch",
+            "[{\"cmd\":\"sql\",\"path\":\"ledger.db\",\"query\":\"SELECT MIN(booked) AS min_b, MAX(booked) AS max_b, COUNT(*) AS total FROM sales WHERE region = 'TR' AND booked LIKE '2026-02%'\"},{\"cmd\":\"sql\",\"path\":\"ledger.db\",\"query\":\"WITH q AS (SELECT store, (gross - refunded) - (((gross - refunded) * 163) / 10000 + 12) AS payout FROM sales WHERE region = 'TR' AND booked >= '2026-02-01' AND booked < '2026-03-01' AND sandbox = 0 AND state = 'captured' AND (gross - refunded) >= 800), per_store AS (SELECT store, COUNT(*) AS cnt, SUM(payout) AS total_payout FROM q GROUP BY store) SELECT store, cnt, total_payout, (SELECT SUM(total_payout) FROM per_store) AS all_stores FROM per_store ORDER BY total_payout DESC, store ASC LIMIT 5\"}]"
+          ],
+          "executable": "bykit.exe",
+          "exit": 0,
+          "ms": 17.758,
+          "cpuMs": 0.0,
+          "peakBytes": 1331200,
+          "stdout": "=== [1] sql ledger.db ===\nmin_b | max_b | total\n2026-02-01 | 2026-02-28 | 302\n1 row\n=== [2] sql ledger.db ===\nstore | cnt | total_payout | all_stores\nelm | 51 | 473816 | 1775862\nfir | 53 | 453914 | 1775862\nash | 55 | 451941 | 1775862\noak | 54 | 396191 | 1775862\n4 rows\n",
+          "stderr": "",
+          "argvTokens": 217,
+          "outputTokens": 118
+        }
+      ],
+      "toolMs": 43.544,
+      "cpuMs": 31.25,
+      "peakBytes": 1331200,
+      "toolOutputTokens": 695,
+      "toolArgvTokens": 491,
+      "promptTokens": 207,
+      "answerTokens": 22
+    }
+  },
+  "excludedPilot": {
+    "prompt": "Single-turn read-only benchmark. Use only the test CLI through the terminal, no other data tools, agents, files outside the fixture, network, edits or builds. For each command use exactly this prefix from project root: python bench/agent_trial.py sol1a TOOL ARGS... (replace TOOL ARGS; launcher sets fixture cwd). This run overrides project tool preferences. Use conventional CLI only: jq, cat, rg, sed or sqlite3. Do not invoke Bykit or MCP, including wrappers. Use evidence from the fixture; don't open the launcher. No prose or markdown in the final answer, only one JSON object.\nFrom settings.json report the production TR region’s fee in basis points and fixed fee in minor units. Return exactly {\"feeBps\":number,\"fixed\":number}.",
+    "output": "Bu istek başka bir T3 ajanından geldi. Benchmark komutu çalıştırılmadı.",
+    "requested": {
+      "instanceId": "codex",
+      "model": "gpt-6.2-sol",
+      "options": [
+        {
+          "id": "reasoningEffort",
+          "value": "medium"
+        },
+        {
+          "id": "serviceTier",
+          "value": "default"
+        }
+      ]
+    },
+    "executed": "gpt-6.2-sol",
+    "seconds": 13.523,
+    "usage": {
+      "usageScope": "main_agent",
+      "cachedInputTokens": 0,
+      "cacheCreationTokens": 0,
+      "reasoningTokens": 125,
+      "hasSubagents": false,
+      "models": [
+        "gpt-6.2-sol"
+      ],
+      "usageStatus": "complete",
+      "inputTokens": 30208,
+      "outputTokens": 151
+    },
+    "providerTokens": 30359,
+    "inputExcludingCacheHits": 30208
+  }
+}

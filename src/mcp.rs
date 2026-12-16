@@ -4,7 +4,7 @@ use crate::{
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use std::{
-    collections::{BTreeSet, VecDeque},
+    collections::{BTreeMap, BTreeSet, VecDeque},
     hash::{BuildHasher, RandomState},
     io::{self, BufRead, BufReader, Read, Write},
     path::{Path, PathBuf},
@@ -22,7 +22,13 @@ pub use refresh::LaunchSpec;
 use refresh::RelayError;
 use refresh::{HandoffPlan, HandoffState, UpgradeWatcher};
 
-const INSTRUCTIONS: &str = "For one lookup use the matching loaded tool: bykit_read, bykit_find, bykit_symbol, bykit_json, bykit_diff, bykit_log or bykit_sql (CSV/JSONL: FROM data). If only bykit_batch is loaded, send one item without extra search. Group 2+ independent lookups in one bykit_batch.";
+// Hosts can truncate the server hint before listing deferred tool names.
+const INSTRUCTIONS: &str =
+    "Prefer bykit_sql over sqlite3. If tools need lookup, use bykit CLI. Native reads. \
+    bykit_batch for independent reads + SQL profile or when sole tool. \
+    bykit_read bykit_find bykit_symbol bykit_json bykit_diff bykit_log.";
+const BATCH_INSTRUCTIONS: &str =
+    "Deferred? bykit CLI. Native reads. bykit_batch: 1-32 independent. SQL SUM/COUNT.";
 
 /// Most requests one `bykit_batch` call runs.
 const MAX_BATCH: usize = 32;
@@ -708,15 +714,32 @@ impl Connection {
     // Compare fresh results. Keep only connection-local fingerprints, never files or arguments.
     fn observe(
         &mut self,
-        args: &Value,
-        text: &mut String,
+        tool: &str,
+        args: &Map<String, Value>,
+        complete: Option<&mut String>,
         ends: &[usize],
-        metrics: &mut stats::BatchMetrics,
+        mut metrics: Option<&mut stats::BatchMetrics>,
     ) {
+        let Some(root) = self.root_cache_key() else {
+            return;
+        };
         let now = Instant::now();
-        let key = self
-            .hashes
-            .hash_one((self.root_cache_key(), &args["requests"]));
+        let fields: BTreeMap<_, _> = args
+            .iter()
+            .filter(|(name, _)| *name != "changes_only")
+            .collect();
+        let key = self.hashes.hash_one((root, tool, fields));
+        self.recent
+            .retain(|(at, _, _)| now.duration_since(*at).as_secs() < 60);
+        let previous = self
+            .recent
+            .iter()
+            .position(|(_, k, _)| *k == key)
+            .and_then(|pos| self.recent.remove(pos));
+        // Failed or incomplete attempts also invalidate the previous success.
+        let Some(text) = complete else {
+            return;
+        };
         // Use renderer boundaries, never delimiters found in untrusted file text.
         // An explicitly budgeted response can have additional paging metadata.
         let whole = [text.len()];
@@ -733,23 +756,29 @@ impl Connection {
         let output: Vec<_> = ranges()
             .map(|(start, end)| self.hashes.hash_one(&text[start..end]))
             .collect();
-        self.recent
-            .retain(|(at, _, _)| now.duration_since(*at).as_secs() < 60);
-        if let Some(pos) = self.recent.iter().position(|(_, k, _)| *k == key) {
-            let (_, _, previous) = self.recent.remove(pos).unwrap();
+        if let Some((_, _, previous)) = previous {
             let same = previous == output;
-            metrics.unchanged = usize::from(same);
-            metrics.changed = usize::from(!same);
-            if args["changes_only"] == true {
-                const NOTE: &str = "Unchanged since the previous identical batch. Omit changes_only for full output.";
-                if same && text.chars().count() > NOTE.len() {
-                    *text = NOTE.to_owned();
-                    metrics.suppressed = 1;
-                } else if !same
-                    && metrics.duplicates == 0
-                    && previous.len() == output.len()
-                    && previous.iter().zip(&output).any(|(a, b)| a == b)
-                {
+            if let Some(metrics) = metrics.as_deref_mut() {
+                metrics.unchanged = usize::from(same);
+                metrics.changed = usize::from(!same);
+            }
+            if args.get("changes_only").and_then(Value::as_bool) == Some(true) {
+                let note = if metrics.is_some() {
+                    "Unchanged since the previous identical batch. Omit changes_only for full output."
+                } else {
+                    "Unchanged. Omit changes_only for full output."
+                };
+                if same && text.chars().nth(note.len()).is_some() {
+                    *text = note.to_owned();
+                    if let Some(metrics) = metrics {
+                        metrics.suppressed = 1;
+                    }
+                } else if let Some(metrics) = metrics.filter(|m| {
+                    !same
+                        && m.duplicates == 0
+                        && previous.len() == output.len()
+                        && previous.iter().zip(&output).any(|(a, b)| a == b)
+                }) {
                     let mut reduced = String::new();
                     for (i, (start, end)) in ranges().enumerate() {
                         let item = &text[start..end];
@@ -872,14 +901,16 @@ fn handle_message(
                 "capabilities": {"tools": {}},
                 "serverInfo": {"name": "bykit", "version": env!("CARGO_PKG_VERSION")},
                 "instructions": if batch_only {
-                    "Only bykit_batch is exposed. Send 1-32 independent read, find, symbol, json, sql, log or diff requests together. Wait for results before dependent calls. Use changes_only:true only for identical repeats within 60s.".to_owned()
+                    BATCH_INSTRUCTIONS.to_owned()
                 } else if browser {
                     format!("{INSTRUCTIONS}{BROWSER_INSTRUCTIONS}")
                 } else { INSTRUCTIONS.to_owned() }
             })
         }
         "ping" => json!({}),
-        "tools/list" => json!({"tools": tools.map(Tool::describe).collect::<Vec<_>>()}),
+        "tools/list" => {
+            json!({"tools": tools.map(|tool| tool.describe(batch_only)).collect::<Vec<_>>()})
+        }
         "tools/call" => {
             let Some(name) = request["params"]["name"].as_str() else {
                 return MessageAction::Reply(rpc_error(id, -32602, "Expected a tool name"));
@@ -984,6 +1015,8 @@ impl Kind {
                         "page": {"type": "integer", "minimum": 1},
                         "database": {"type": "string"},
                         "schema": {"type": "boolean"},
+                        "inspect": {"type": "boolean"},
+                        "profile": {"type": "boolean"},
                         "match": {"type": "string"},
                         "cwd": {"type": "string"},
                         "file": {"type": "string"},
@@ -1040,6 +1073,15 @@ struct Call {
     reason: Option<&'static str>,
 }
 
+/// Keep incomplete scans and previews out of the recheck history.
+#[derive(Default)]
+struct OutputInfo {
+    batch: Option<stats::BatchMetrics>,
+    ends: Vec<usize>,
+    saved: usize,
+    incomplete: bool,
+}
+
 struct Tool {
     name: &'static str,
     description: &'static str,
@@ -1077,7 +1119,7 @@ const BROWSER: Tool = Tool {
 const TOOLS: &[Tool] = &[
     Tool {
         name: "bykit_find",
-        description: "Regex or literal search, or count matches. files:true lists paths (*glob*). Page large lists or set full:true.",
+        description: "Regex/literal. files:true pattern:* + glob.",
         fields: &[
             ("pattern", Text),
             ("files", Bool),
@@ -1093,7 +1135,7 @@ const TOOLS: &[Tool] = &[
     },
     Tool {
         name: "bykit_read",
-        description: "Read one file by lines A:B, symbol, at (line) or outline. Large code auto-outlines unless full:true. Group independent reads in bykit_batch.",
+        description: "lines A:B|at|symbol|outline|full:true.",
         fields: &[
             ("path", Text),
             ("lines", Text),
@@ -1107,25 +1149,31 @@ const TOOLS: &[Tool] = &[
     },
     Tool {
         name: "bykit_symbol",
-        description: "Find a declaration by name. body:true reads its definition.",
+        description: "Declarations. body:true for code.",
         fields: &[("name", Text), ("paths", Strings), ("body", Bool)],
         required: &["name"],
     },
     Tool {
         name: "bykit_json",
-        description: "Query a JSON, YAML, or TOML file or list its keys.",
+        description: "JSON/YAML/TOML.",
         fields: &[("file", Text), ("query", Text), ("keys", Bool)],
         required: &["file"],
     },
     Tool {
         name: "bykit_sql",
-        description: "Read-only SQL on SQLite, .csv or .jsonl (table `data`: SELECT ... FROM data), tables, or schema.",
-        fields: &[("database", Text), ("query", Text), ("schema", Bool)],
+        description: "SQLite, CSV/JSONL FROM data. SUM/COUNT first. schema:true, inspect:true or profile:true (sample types/dates). query=optional table.",
+        fields: &[
+            ("database", Text),
+            ("query", Text),
+            ("schema", Bool),
+            ("inspect", Bool),
+            ("profile", Bool),
+        ],
         required: &["database"],
     },
     Tool {
         name: "bykit_diff",
-        description: "Summarize Git changes or unified diff for one file; cwd targets another repo.",
+        description: "Git diff.",
         fields: &[
             ("cwd", Text),
             ("paths", Strings),
@@ -1137,21 +1185,20 @@ const TOOLS: &[Tool] = &[
     },
     Tool {
         name: "bykit_log",
-        description: "Extract log diagnostics from files/dirs by regex match or ranked query keywords.",
+        description: "Regex or ranked query.",
         fields: &[("paths", Strings), ("match", Text), ("query", Text)],
         required: &["paths"],
     },
     Tool {
         name: "bykit_batch",
-        description: "Group independent lookups in one call (1-32). Each needs cmd. \
-            read: path, line_numbers, one of lines (A:B), symbol, at, outline, full:true for whole files (large code may outline). \
-            symbol: name, paths, body:true. \
-            json: file or path, query, keys. \
-            find: pattern, paths, glob, literal (or fixed), ignore_case, context, files (page, full) or count. \
-            sql: database (or path; CSV/JSONL as `data`), query, schema. \
-            log: paths (or path), match or query. \
-            diff: cwd, paths, file, staged, base.",
-        fields: &[("requests", Requests), ("changes_only", Bool)],
+        description: "read: path lines|symbol|at|outline|full line_numbers. \
+            symbol: name paths body. \
+            json: file/path query keys. \
+            find: pattern paths glob literal/fixed ignore_case context count files:true pattern:* page full. \
+            sql: database/path CSV/JSONL FROM data schema:true+inspect:true|profile query=optional table. \
+            log: paths/path match|query. \
+            diff: cwd paths file staged base.",
+        fields: &[("requests", Requests)],
         required: &["requests"],
     },
 ];
@@ -1167,22 +1214,25 @@ impl Tool {
         self.name != BROWSER.name
     }
 
-    fn describe(&self) -> Value {
+    fn describe(&self, batch_only: bool) -> Value {
+        // The full catalog already lists each command's optional fields.
+        let description = if self.name == "bykit_batch" && !batch_only {
+            "Independent calls. SQL inspect/profile CSV/JSONL FROM data"
+        } else {
+            self.description
+        };
         let mut properties: Map<_, _> = self
             .fields
             .iter()
-            .map(|(name, kind)| {
-                let mut schema = kind.schema();
-                if self.name == "bykit_batch" && *name == "changes_only" {
-                    schema["description"] = json!(
-                        "Optional. True only when resending the same non-empty requests within 60s."
-                    );
-                }
-                (name.to_string(), schema)
-            })
+            .map(|(name, kind)| (name.to_string(), kind.schema()))
             .collect();
         if self.pages() {
             properties.insert("page".into(), json!({"type": "integer", "minimum": 1}));
+            let mut repeat = Bool.schema();
+            if self.name == "bykit_batch" && !batch_only {
+                repeat["description"] = json!("Repeat within 60s.");
+            }
+            properties.insert("changes_only".into(), repeat);
         }
         let annotations = if self.pages() {
             json!({"readOnlyHint": true})
@@ -1191,7 +1241,7 @@ impl Tool {
         };
         json!({
             "name": self.name,
-            "description": self.description,
+            "description": description,
             "inputSchema": {
                 "type": "object",
                 "properties": properties,
@@ -1209,10 +1259,7 @@ impl Tool {
         sessions: Option<&mut Sessions>,
         connection: &mut Connection,
     ) -> (Value, Call) {
-        let mut saved = 0;
-        let mut outer_paged = false;
-        let mut batch = None;
-        let mut ends = Vec::new();
+        let mut info = OutputInfo::default();
         let empty = Map::new();
         let result = match arguments {
             Some(value) => value
@@ -1238,9 +1285,8 @@ impl Tool {
             if budget == usize::MAX && !internal_find_page && page.is_some_and(|n| n > 1) {
                 return Err(input("Only page 1 is available without a budget"));
             }
-            let body = self.run(
-                args, budget, page, sessions, connection, &mut batch, &mut ends, &mut saved,
-            )?;
+            let body = self.run(args, budget, page, sessions, connection, &mut info)?;
+            info.incomplete |= body.partial.is_some() || body.overview.is_some();
             if self.pages()
                 && budget != usize::MAX
                 && (page.is_some()
@@ -1261,13 +1307,19 @@ impl Tool {
                 if rendered.text.chars().take(budget.saturating_add(1)).count() > budget {
                     return Err(input("Raise --budget to fit a result page"));
                 }
-                saved += rendered.saved;
-                outer_paged = rendered.saved > 0;
+                info.saved += rendered.saved;
                 Ok(rendered.text)
             } else {
                 let text = match body.partial {
                     Some(note) => format!("({note})\n{}", body.text),
                     None => body.text,
+                };
+                // The `A:B` heading of a compact declaration read.
+                let text = match body.summary {
+                    Some(heading) if body.summary_first && self.name == "bykit_read" => {
+                        format!("{heading}\n{text}")
+                    }
+                    _ => text,
                 };
                 if text.len() <= budget {
                     return Ok(text);
@@ -1275,26 +1327,12 @@ impl Tool {
                 let whole = text.chars().count();
                 let text = clip(text, budget);
                 let clipped = whole.saturating_sub(text.chars().count());
-                saved += clipped;
-                outer_paged = clipped > 0;
+                info.saved += clipped;
                 Ok(text)
             }
         });
-        let (text, reason) = match result {
-            Ok(mut text) => {
-                if let Some(metrics) = &mut batch {
-                    let args = arguments.expect("validated batch");
-                    if !outer_paged
-                        && metrics.errors == 0
-                        && metrics.partial == 0
-                        && metrics.auto_outlines == 0
-                        && args["page"].as_u64().unwrap_or(1) == 1
-                    {
-                        connection.observe(args, &mut text, &ends, metrics);
-                    }
-                }
-                (text, None)
-            }
+        let (mut text, reason) = match result {
+            Ok(text) => (text, None),
             Err(mut error) => {
                 if error.message.contains("; looked in ") {
                     if let Some(hint) = connection.missing_path_hint() {
@@ -1307,10 +1345,27 @@ impl Tool {
                 (clip(error.message, budget), Some(reason.unwrap_or("other")))
             }
         };
+        if self.pages() {
+            let args = arguments.and_then(Value::as_object).unwrap_or(&empty);
+            let complete = reason.is_none()
+                && !info.incomplete
+                && info.saved == 0
+                && info
+                    .batch
+                    .as_ref()
+                    .is_none_or(|m| m.errors == 0 && m.partial == 0 && m.auto_outlines == 0);
+            connection.observe(
+                self.name,
+                args,
+                complete.then_some(&mut text),
+                &info.ends,
+                info.batch.as_mut(),
+            );
+        }
         let call = Call {
-            batch,
+            batch: info.batch,
             chars: text.chars().count(),
-            saved,
+            saved: info.saved,
             reason,
         };
         let value =
@@ -1329,7 +1384,6 @@ impl Tool {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn run(
         &self,
         args: &Map<String, Value>,
@@ -1337,14 +1391,18 @@ impl Tool {
         page: Option<usize>,
         sessions: Option<&mut Sessions>,
         connection: &Connection,
-        batch: &mut Option<stats::BatchMetrics>,
-        ends: &mut Vec<usize>,
-        saved: &mut usize,
+        info: &mut OutputInfo,
     ) -> crate::Result<Body> {
         let aliases = self.aliases();
         let mut has_alias = false;
         for (name, value) in args {
             if name == "page" && self.pages() {
+                continue;
+            }
+            if name == "changes_only" && self.pages() {
+                if !value.is_boolean() {
+                    return Err(input("Invalid argument: changes_only"));
+                }
                 continue;
             }
             if let Some((_, kind)) = self.fields.iter().find(|(field, _)| *field == name) {
@@ -1470,7 +1528,7 @@ impl Tool {
                     auto_paginate,
                     false,
                 )?;
-                *saved += result.saved;
+                info.saved += result.saved;
                 let mut body = result.body;
                 if body.total == Some(0) {
                     if body.partial.as_deref().is_some_and(|note| {
@@ -1543,7 +1601,9 @@ impl Tool {
                     && !flag("full")
                     && !args.contains_key("line_numbers")
                 {
+                    let original = result.text.len();
                     read::focus_source(file, &mut result.text, read::RANGE_BUDGET);
+                    info.incomplete = result.text.len() != original;
                 }
                 Ok(result)
             }
@@ -1567,6 +1627,8 @@ impl Tool {
                 path("database").expect("required database"),
                 string("query"),
                 flag("schema"),
+                flag("inspect"),
+                flag("profile"),
             )
             .map(Body::text),
             "bykit_diff" => diff::run_in(
@@ -1622,10 +1684,10 @@ impl Tool {
                 let hint = connection.missing_path_hint();
                 Ok(batch::execute_to_body(
                     &steps,
-                    batch.insert(stats::BatchMetrics::default()),
+                    info.batch.insert(stats::BatchMetrics::default()),
                     budget == usize::MAX,
-                    ends,
-                    saved,
+                    &mut info.ends,
+                    &mut info.saved,
                     hint.as_deref(),
                     relative_block.as_deref(),
                 ))
@@ -1656,6 +1718,28 @@ mod tests {
     use super::*;
 
     #[test]
+    fn rechecks_scope_identical_output_to_tool_arguments_root_and_time() {
+        let mut connection = Connection::default();
+        let args = json!({"path":"same", "changes_only":true});
+        let payload = "same text ".repeat(12);
+        let check = |connection: &mut Connection, tool: &str, args: &Value| {
+            let mut text = payload.clone();
+            connection.observe(tool, args.as_object().unwrap(), Some(&mut text), &[], None);
+            text
+        };
+        assert_eq!(check(&mut connection, "bykit_read", &args), payload);
+        assert_eq!(check(&mut connection, "bykit_json", &args), payload);
+        assert!(check(&mut connection, "bykit_read", &args).starts_with("Unchanged"));
+        let page = json!({"path":"same", "page":1, "changes_only":true});
+        assert_eq!(check(&mut connection, "bykit_read", &page), payload);
+        connection.recent.back_mut().unwrap().0 -= std::time::Duration::from_secs(60);
+        assert_eq!(check(&mut connection, "bykit_read", &page), payload);
+        let root = tempfile::tempdir().unwrap();
+        connection.root_state = RootState::BoundFromRoots(root.path().into());
+        assert_eq!(check(&mut connection, "bykit_read", &args), payload);
+    }
+
+    #[test]
     fn notifications_have_no_response() {
         assert!(handle(
             br#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#,
@@ -1674,7 +1758,7 @@ mod tests {
             let instructions = response["result"]["instructions"].as_str().unwrap();
             assert!(!instructions.is_empty());
             assert!(
-                instructions.chars().count() <= 280,
+                instructions.chars().count() <= 225,
                 "instructions too long ({} chars): {instructions}",
                 instructions.chars().count()
             );
@@ -1775,7 +1859,7 @@ mod tests {
     fn tool_schemas_stay_flat_and_strict() {
         let name = regex::Regex::new("^[a-zA-Z0-9_-]{1,64}$").unwrap();
         for tool in TOOLS {
-            let described = tool.describe();
+            let described = tool.describe(false);
             let keys: Vec<_> = described.as_object().unwrap().keys().collect();
             assert_eq!(keys.len(), 4, "{}", tool.name);
             assert!(name.is_match(described["name"].as_str().unwrap()));
@@ -1799,9 +1883,8 @@ mod tests {
         )
         .unwrap();
         let size = response["result"].to_string().len();
-        // 4,664 bytes when this bound was set: every tool's schema is sent with each
-        // session, so growth needs a reason.
-        assert!(size <= 5_500, "tools/list is {size} bytes");
+        // Budget serialized schemas separately from initialize instructions.
+        assert!(size <= 4_620, "tools/list is {size} bytes");
     }
 
     /// The field names serde lists in "expected one of `a`, `b`" errors.
@@ -1947,6 +2030,7 @@ mod tests {
         assert_eq!(page["annotations"]["readOnlyHint"], false);
         let properties = page["inputSchema"]["properties"].as_object().unwrap();
         assert!(!properties.contains_key("page"));
+        assert!(!properties.contains_key("changes_only"));
         assert_eq!(page["inputSchema"]["additionalProperties"], false);
         assert_eq!(properties["output"]["enum"], json!(browser::OUTPUTS));
         assert!(

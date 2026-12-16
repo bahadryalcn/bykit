@@ -106,6 +106,7 @@ fn install_is_idempotent_and_backs_up_preexisting_files_outside_repo() {
         "--agent", "claude", "--agent", "codex", "--agent", "cursor", "--agent", "opencode",
     ]);
     assert!(first.contains("backup: "), "expected backup line: {first}");
+    assert!(first.contains("Review Bykit PreToolUse (Bash) in /hooks"));
     // No .bak files inside repo.
     assert!(!project.exists(".codex/config.toml.bak"));
     // Backup exists in state dir.
@@ -1307,7 +1308,7 @@ fn global_instructions_install_upgrade_preserve_foreign_and_uninstall() {
     env.write_home(".codex/AGENTS.md", "# My Codex rules\n\nKeep me.\n");
     env.write_home(
         ".gemini/GEMINI.md",
-        "<!-- bykit:start -->\noutdated block\n<!-- bykit:end -->\n\n# Gemini tail\n",
+        "<!-- bykit:start -->\nIf neither tool is loaded, use ToolSearch.\n<!-- bykit:end -->\n\n# Gemini tail\n",
     );
     env.write_home(".config/opencode/opencode.json", r#"{"theme": "nord"}"#);
 
@@ -1321,54 +1322,40 @@ fn global_instructions_install_upgrade_preserve_foreign_and_uninstall() {
     );
 
     let claude_md = env.read_home(".claude/CLAUDE.md");
-    assert!(claude_md.contains(r#""cmd":"symbol""#));
-    assert!(claude_md.contains("changes_only:true"));
-    assert!(claude_md.contains("bykit run --detach --name NAME"));
-    assert!(claude_md.contains("reserve `full:true`"));
-    assert!(claude_md.contains("auto-outline"));
-    assert!(claude_md.contains("`lines`, `symbol`, `at`"));
-    assert!(claude_md.contains("--batch-only"));
-    assert!(claude_md.contains("without an extra `ToolSearch`"));
-    assert!(claude_md.contains("per-item `page` is for `find` only"));
-    assert!(!claude_md.contains("adds `cmd` to the tool arguments"));
-    assert!(claude_md.contains(r#""pattern":"*","files":true"#));
-    assert!(claude_md.contains("<!-- bykit:start -->"), "{claude_md}");
-    assert!(claude_md.contains("bykit_batch"), "{claude_md}");
-    assert!(claude_md.contains("search for the matching name and `bykit_batch` together"));
-    assert!(claude_md.contains("2+ independent lookups"));
-    assert!(claude_md.contains("already known"));
-    assert!(claude_md.contains("Wait for prerequisites before dependent calls"));
-    assert!(claude_md.contains("search first, then group"));
-    assert!(claude_md.contains("Keep native reads required for edits"));
-    assert!(!claude_md.contains("Batch even a single lookup"));
-    assert!(!claude_md.contains("mcp__"), "{claude_md}");
-    for domain in [
-        "`bykit_read`",
-        "`bykit_find`",
-        "`bykit_symbol`",
-        "`bykit_json`",
-        "`bykit_sql`",
-        "`bykit_log`",
-        "`bykit_diff`",
-    ] {
-        assert!(claude_md.contains(domain), "{domain}: {claude_md}");
-    }
+    // This block can be included in every session. Bound the entire rendered
+    // text, including both markers, without a tokenizer dependency.
     assert!(
-        claude_md.contains("Prefer Bykit over shell scripts"),
+        claude_md.is_ascii() && claude_md.len() <= 510,
         "{claude_md}"
     );
-    assert!(claude_md.contains("SELECT ... FROM data"), "{claude_md}");
-    assert!(claude_md.contains("bykit run -- <cmd>"), "{claude_md}");
-    assert!(!claude_md.contains("Prefer `bykit_batch`"), "{claude_md}");
-    assert!(claude_md.contains("<!-- bykit:end -->"), "{claude_md}");
-
-    let codex_md = env.read_home(".codex/AGENTS.md");
-    assert!(codex_md.starts_with("# My Codex rules\n\nKeep me.\n\n<!-- bykit:start -->"));
-
-    let gemini_md = env.read_home(".gemini/GEMINI.md");
-    assert!(!gemini_md.contains("outdated block"), "{gemini_md}");
-    assert!(gemini_md.contains("bykit_batch"), "{gemini_md}");
-    assert!(gemini_md.contains("# Gemini tail"), "{gemini_md}");
+    assert!(claude_md.starts_with("<!-- bykit:start -->\n"));
+    assert!(claude_md.ends_with("<!-- bykit:end -->\n"));
+    assert!(!claude_md.contains("native"));
+    assert!(claude_md.contains("`bykit find -e PAT -- PATH`"));
+    assert!(claude_md.contains("One lookup, one command."));
+    assert!(claude_md.contains("Extract and measure literals together."));
+    assert!(claude_md.contains("--count: matching lines/file"));
+    assert!(claude_md.contains("bykit json FILE KEY.PATH"));
+    assert!(claude_md.contains("bykit read FILE -s NAME"));
+    assert!(claude_md.contains("Reuse results"));
+    assert!(claude_md.contains("Use loaded tools or CLI without discovery"));
+    assert!(claude_md.contains("SUM/COUNT checks"));
+    assert!(claude_md.contains("loaded bykit_batch, else parallel CLI"));
+    assert!(claude_md.contains("Group `bykit sql DB --profile TABLE` and file reads in one call"));
+    assert!(claude_md.contains("`bykit sql DB \"SELECT ...\"` over sqlite3"));
+    assert!(!claude_md.contains("bykit_sql"));
+    assert!(claude_md.contains("bykit run -- CMD"));
+    assert!(claude_md.contains("--detach --name NAME"));
+    assert!(!claude_md.contains("ToolSearch"));
+    assert!(!claude_md.contains("mcp__"));
+    assert_eq!(
+        env.read_home(".codex/AGENTS.md"),
+        format!("# My Codex rules\n\nKeep me.\n\n{claude_md}")
+    );
+    assert_eq!(
+        env.read_home(".gemini/GEMINI.md"),
+        format!("{claude_md}\n# Gemini tail\n")
+    );
 
     // Second run is completely idempotent.
     let second = env.setup(&["--global"]);
@@ -1521,7 +1508,7 @@ fn antigravity_cli_global_migrates_only_owned_hooks_and_keeps_disabled_state() {
     );
     assert!(env
         .read_home(".gemini/GEMINI.md")
-        .contains("For one lookup"));
+        .contains("Use loaded tools or CLI without discovery"));
     hooks["bykit"]["enabled"] = json!(false);
     hooks["my-hook"] = json!({"enabled":false});
     env.write_home(path, &hooks.to_string());

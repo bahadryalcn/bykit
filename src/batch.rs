@@ -66,6 +66,10 @@ pub(crate) enum Request {
         query: Option<String>,
         #[serde(default)]
         schema: bool,
+        #[serde(default)]
+        inspect: bool,
+        #[serde(default)]
+        profile: bool,
     },
     Log {
         path: Option<PathBuf>,
@@ -127,7 +131,10 @@ fn allowed_fields(cmd: &str) -> Option<(&'static str, &'static [&'static str])> 
                 "full",
             ],
         )),
-        "sql" => Some(("sql", &["database", "path", "query", "schema"])),
+        "sql" => Some((
+            "sql",
+            &["database", "path", "query", "schema", "inspect", "profile"],
+        )),
         "log" => Some(("log", &["path", "paths", "match", "query"])),
         "diff" => Some(("diff", &["cwd", "paths", "file", "staged", "base"])),
         _ => None,
@@ -577,7 +584,10 @@ impl Request {
                 database,
                 query,
                 schema,
-            } => sql::run(database, query.as_deref(), *schema).map(|text| (Body::text(text), 0)),
+                inspect,
+                profile,
+            } => sql::run(database, query.as_deref(), *schema, *inspect, *profile)
+                .map(|text| (Body::text(text), 0)),
             Self::Log {
                 path,
                 paths,
@@ -708,12 +718,17 @@ impl Item {
         } else {
             writeln!(out, "=== [{}] {} {} ===", self.index, self.cmd, target)?;
         }
+        // Plain source has a summary only as the `A:B` heading of a compact declaration.
+        let heading = self.summary.as_deref().filter(|_| self.unnumbered_source);
+        if let Some(heading) = heading {
+            writeln!(out, "{heading}")?;
+        }
         if self.unnumbered_source {
             writeln!(out, "{}", self.text)?;
         } else if !self.text.is_empty() {
             writeln!(out, "{}", self.text.trim_end_matches('\n'))?;
         }
-        if let Some(summary) = &self.summary {
+        if let Some(summary) = self.summary.as_deref().filter(|_| heading.is_none()) {
             writeln!(out, "{summary}")?;
         }
         if let Some(error) = &self.error {

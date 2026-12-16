@@ -595,8 +595,11 @@ fn read_at_selects_the_narrowest_enclosing_declaration() {
         .stdout
         .clone();
     let text = String::from_utf8(out).unwrap();
-    assert!(text.contains("4:   /** Start the engine. */"), "{text}");
-    assert!(text.contains("6:     return x + 1;"), "{text}");
+    assert!(
+        text.starts_with("4:7\n  /** Start the engine. */"),
+        "{text}"
+    );
+    assert!(text.contains("\n    return x + 1;"), "{text}");
     assert!(!text.contains("export class Engine"), "{text}");
     // On the class header itself: returns the whole class.
     let out = s
@@ -608,8 +611,8 @@ fn read_at_selects_the_narrowest_enclosing_declaration() {
         .stdout
         .clone();
     let text = String::from_utf8(out).unwrap();
-    assert!(text.contains("3: export class Engine {"), "{text}");
-    assert!(text.contains("8: }"), "{text}");
+    assert!(text.starts_with("3:8\nexport class Engine {"), "{text}");
+    assert!(text.trim_end().ends_with("\n}"), "{text}");
     // Outside any declaration: exit 2 with a hint.
     s.cmd()
         .args(["read", "engine.ts", "--at", "1"])
@@ -751,8 +754,8 @@ fn sql_queries_csv_and_jsonl_in_memory_read_only() {
         .stdout
         .clone();
     let text = String::from_utf8(out).unwrap();
-    assert!(text.contains("name | price"), "{text}");
-    assert!(text.contains("Alpha, Inc | 10"), "{text}");
+    assert!(text.contains("name\tprice"), "{text}");
+    assert!(text.contains("Alpha, Inc\t10"), "{text}");
 
     let out = s
         .cmd()
@@ -767,7 +770,7 @@ fn sql_queries_csv_and_jsonl_in_memory_read_only() {
         .stdout
         .clone();
     let text = String::from_utf8(out).unwrap();
-    assert!(text.contains("err | 45"), "{text}");
+    assert!(text.contains("err\t45"), "{text}");
 
     // Read-only enforcement still applies to in-memory tabular files.
     s.cmd()
@@ -909,7 +912,7 @@ fn read_whole_range_outline_and_symbol_languages() {
             .stdout
             .clone();
         let text = String::from_utf8(out).unwrap();
-        assert!(text.contains("1: "));
+        assert!(text.starts_with("1:"), "{text}");
         assert!(!text.contains("next"));
         assert!(!text.contains("# Next"));
     }
@@ -1015,14 +1018,18 @@ export function standalone() {}
         .stdout
         .clone();
     let text = String::from_utf8(out).unwrap();
-    assert!(text.starts_with("14:   private async turnHint"), "{text}");
-    assert!(text.trim_end().ends_with("19:   }"), "{text}");
+    assert!(
+        text.starts_with("14:19\n  private async turnHint"),
+        "{text}"
+    );
+    assert!(text.trim_end().ends_with("\n  }"), "{text}");
     s.cmd()
         .args(["read", "engine.ts", "--symbol", "closePromise"])
         .assert()
         .success()
         .stdout(
-            "2:   private closePromise?: Promise<void>;
+            "2:2
+  private closePromise?: Promise<void>;
 ",
         );
     // an unqualified name shared by two classes is ambiguous and lists the owners
@@ -1048,10 +1055,7 @@ export function standalone() {}
         .get_output()
         .stdout
         .clone();
-    assert!(String::from_utf8(out)
-        .unwrap()
-        .trim_end()
-        .ends_with("24: }"));
+    assert!(String::from_utf8(out).unwrap().trim_end().ends_with("\n}"));
 
     s.write(
         "m.rs",
@@ -1092,9 +1096,10 @@ fn free() {}
         .assert()
         .success()
         .stdout(
-            "4:     fn run(&self) {
-5:         let x = 1;
-6:     }
+            "4:6
+    fn run(&self) {
+        let x = 1;
+    }
 ",
         );
 
@@ -1135,8 +1140,9 @@ def free():
         .assert()
         .success()
         .stdout(
-            "3:     def open(self):
-4:         return 1
+            "3:4
+    def open(self):
+        return 1
 ",
         );
     s.cmd()
@@ -1144,8 +1150,9 @@ def free():
         .assert()
         .success()
         .stdout(
-            "6:     async def close(self):
-7:         pass
+            "6:7
+    async def close(self):
+        pass
 ",
         );
 }

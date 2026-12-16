@@ -56,7 +56,7 @@ Files that are not compared say why: `binary`, `too large`, `symbolic link`, `su
 `no declaration rules for this file type: line counts only`. Untracked files are counted,
 not compared, as `git diff` does not list them; `git add -N FILE` makes one part of the diff.
 
-`--semantic` cannot be combined with `--file`, `--conflicts`, `--status` or `--name-only`, and
+`--semantic` cannot be combined with `--file`, `--conflicts`, `--status`, `--tree` or `--name-only`, and
 a range cannot be combined with `--staged` or `--base`. These exit with code 2.
 
 ### What it can and cannot tell
