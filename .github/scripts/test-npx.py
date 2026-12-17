@@ -3,6 +3,7 @@ import argparse
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import tempfile
@@ -98,7 +99,20 @@ def smoke(package, npm=False, expected_version=None):
         if expected_version:
             assert data[0]["serverInfo"]["version"] == expected_version, data[0]["serverInfo"]
         expected = {"read", "find", "symbol", "diff", "sql", "json", "log", "batch"}
-        assert {t["name"] for t in data[2]["tools"]} == {"bykit_" + n for n in expected}
+        actual = {t["name"] for t in data[2]["tools"]}
+        assert actual == {"bykit_" + n for n in expected}
+        if npm:
+            installed = prefix / ("node_modules" if os.name == "nt" else "lib/node_modules") / "bykit"
+            manifest = json.loads((installed / "package.json").read_bytes())
+            server = json.loads(Path(__file__).with_name("server.template.json").read_bytes())
+            assert manifest["mcpName"] == server["name"]
+            readme = (installed / "README.md").read_text(encoding="utf-8")
+            tools = readme.partition("\n## Tools\n")[2].split("\n## ", 1)[0]
+            listed = re.findall(r"^- `(bykit_\w+)` - \S.+$", tools, re.M)
+            assert sorted(listed) == sorted(actual), listed
+            config = json.loads(readme.partition("```json\n")[2].split("```", 1)[0])
+            assert config["mcpServers"]["bykit"] == {
+                "command": "npx", "args": ["-y", "bykit@" + data[0]["serverInfo"]["version"], "mcp"]}
         assert "workspace-marker" in json.dumps(data[3])
         print(data[0]["serverInfo"], "8 tools, workspace read OK")
 

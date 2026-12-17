@@ -75,6 +75,7 @@ def build(folder, tag):
                     binary = archive.extractfile(member).read()
             write(bundle, "server/" + name, binary, 0o755)
     package = registry["packages"][0]
+    package["version"] = registry["version"]
     package["identifier"] = f"{registry['repository']['url']}/releases/download/{tag}/{path.name}"
     package["fileSha256"] = hashlib.sha256(path.read_bytes()).hexdigest()
     (folder / "server.json").write_text(json.dumps(registry, indent=2) + "\n", encoding="utf-8")

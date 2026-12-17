@@ -243,18 +243,22 @@ jobs:
           npm publish "./$archive" --access public --tag "$channel" --ignore-scripts
 
   registry:
-    needs: publish
-    if: (github.ref_type == 'tag' || inputs.retry_tag) && github.repository == 'bahadryalcn/bykit'
+    needs: [publish, npm]
+    # A failed npm publish must not suppress the standalone bundle.
+    if: >-
+      !cancelled() && needs.publish.result == 'success' &&
+      (github.ref_type == 'tag' || inputs.retry_tag) && github.repository == 'bahadryalcn/bykit'
     runs-on: ubuntu-latest
     permissions:
       contents: read
       id-token: write
     steps:
-      - name: Verify the released MCPB and publish its metadata
+      - name: Verify the released MCPB and include the matching public npm package when available
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           TAG: ${{ needs.publish.outputs.tag }}
+          NPM_RESULT: ${{ needs.npm.result }}
         run: |
           set -euo pipefail
           gh release download "$TAG" -p server.json -p "bykit-$TAG.mcpb" -p SHA256SUMS
@@ -264,6 +268,22 @@ jobs:
             .packages[0].fileSha256 == $hash and
             .packages[0].identifier == ("https://github.com/" + $repo + "/releases/download/" + $tag + "/bykit-" + $tag + ".mcpb")
           ' server.json
+          # Registry entries are immutable. Only advertise a package that npm
+          # actually serves for this server and this exact release.
+          version=${TAG#v}
+          if [[ "$NPM_RESULT" == success ]] &&
+             curl -fsS --retry 3 --retry-all-errors --max-time 15 -o npm.json "https://registry.npmjs.org/bykit/$version" &&
+             jq -e --arg id "$(jq -r .name server.json)" --arg v "$version" '
+               .name == "bykit" and .mcpName == $id and .version == $v and .bin.bykit == "start.cjs"
+             ' npm.json >/dev/null; then
+            jq '.packages += [{
+              registryType: "npm", identifier: "bykit", version: .version,
+              transport: {type: "stdio"}, packageArguments: [{type: "positional", value: "mcp"}]
+            }]' server.json > registry.json
+            mv registry.json server.json
+          else
+            echo "::notice::No matching npm package, publishing the verified MCPB alone."
+          fi
           curl -fsSL --retry 3 -o publisher.tar.gz https://github.com/modelcontextprotocol/registry/releases/download/v1.8.26/mcp-publisher_linux_amd64.tar.gz
           echo "0236fbded8db89b856ac1497158895350e29343e57d6106647ee30cd570af2e6  publisher.tar.gz" | sha256sum -c -
           tar -xzf publisher.tar.gz mcp-publisher

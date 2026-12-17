@@ -1,6 +1,14 @@
 # Bykit
 
-Search code, inspect Git changes and query structured data from a terminal or an MCP client.
+Bykit is a local CLI and read-only MCP server for coding agents. Keep test logs on disk, find failures, read individual functions, check Git patches and query local data. Use the CLI directly or connect the server to an MCP client.
+
+[Website](https://bykit.bycoda.codes/) · [Commands](https://bykit.bycoda.codes/commands.html) · [Agent setup](https://bykit.bycoda.codes/coding-agents.html) · [Benchmarks](https://bykit.bycoda.codes/benchmarks.html)
+
+## Try it
+
+In a project with an npm test script, run `npx -y bykit run -- npm test`. The summary points to the saved log. This command leaves agent settings alone.
+
+## Install
 
 ```sh
 npm install -g bykit --allow-scripts=bykit
@@ -24,14 +32,26 @@ Start the read-only stdio server with `bykit mcp` or configure a client to launc
   "mcpServers": {
     "bykit": {
       "command": "npx",
-      "args": ["-y", "bykit", "mcp"]
+      "args": ["-y", "bykit@VERSION", "mcp"]
     }
   }
 }
 ```
 
-The eight MCP tools inspect files in the host environment. The full CLI also supports changes and command execution.
+The default MCP server can read files available to the host process. The CLI also supports file changes and command execution. See the [MCP guide](https://github.com/bahadryalcn/bykit/blob/main/docs/mcp.md) for request examples.
+
+If a relative path resolves in the wrong project, append `"--cwd", "/absolute/project/path"` to `args` and reconnect the client. This sets the starting directory for relative paths. A client on a remote machine sees files on that machine.
+
+For automatic setup, run `bykit doctor` to check the local configuration. Use one setup method per client to avoid duplicate servers. You can also [install a desktop bundle](https://github.com/bahadryalcn/bykit/releases/latest) without Node.js.
 
 The package includes native binaries for Windows x64, Linux x64 and ARM64, and macOS x64 and ARM64. Requires Node.js 18 or newer. No runtime downloads.
+
+## Tools
+
+<!-- tools -->
+
+## Benchmarks
+
+Compare [commands with verified equivalent output](https://bykit.bycoda.codes/benchmarks.html#by-command) or explore [saved logs and summaries](https://bykit.bycoda.codes/benchmarks.html#run-logs). The first comparison counts commands and output. The second counts output only. Neither measures a full agent session.
 
 [Documentation](https://github.com/bahadryalcn/bykit#readme) · [Website](https://bykit.bycoda.codes/) · [MIT license](https://github.com/bahadryalcn/bykit/blob/main/LICENSE)
