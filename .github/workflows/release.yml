@@ -189,7 +189,13 @@ jobs:
               --notes "Preview build from $GITHUB_SHA. Install with npm install -g bykit@preview. Benchmarks cover the last stable version." \
               bykit-* server.json SHA256SUMS
           else
-            gh release create "$TAG" --verify-tag --generate-notes bykit-* server.json SHA256SUMS
+            # Generate notes separately so an outage cannot interrupt asset publication.
+            notes="$RUNNER_TEMP/release-notes.md"
+            if ! gh api -X POST "repos/$GH_REPO/releases/generate-notes" -f tag_name="$TAG" --jq .body > "$notes" || [[ ! -s "$notes" ]]; then
+              previous=$(gh api "repos/$GH_REPO/releases/latest" --jq .tag_name)
+              printf 'Full changelog: https://github.com/%s/compare/%s...%s\n' "$GH_REPO" "$previous" "$TAG" > "$notes"
+            fi
+            gh release create "$TAG" --verify-tag --notes-file "$notes" bykit-* server.json SHA256SUMS
           fi
 
   # npm trusts only bahadryalcn/bykit's release.yml. No long-lived token.
