@@ -102,7 +102,8 @@ REQUIRED_MARKERS = {
                         "log.bykit.time", "log.other.time", "scripts.less-cpu", "scripts.less-memory",
                         "scripts.pairs", "sqlite.less-time", "startup", "log.reduction", "matched.count", "matched.median"},
 }
-FILES = ["README.md", "site/ui/src/pages/index.astro", "site/ui/src/pages/benchmarks.astro", "site/llms.txt", "site/sitemap.xml", "docs/benchmarks.md"]
+README_CHART = "assets/readme-benchmarks.svg"
+FILES = ["README.md", README_CHART, "site/ui/src/pages/index.astro", "site/ui/src/pages/benchmarks.astro", "site/llms.txt", "site/sitemap.xml", "docs/benchmarks.md"]
 
 
 class HeadlineError(Exception):
@@ -336,7 +337,52 @@ def site_examples(values):
 
 
 # ------------------------------------------------------------------ rewriting the pages
+def readme_chart(values):
+    """Each task has its own token scale. Keep the raw counts beside the bars."""
+    tasks = [("search", "1,600 matches"), ("json", "Package scripts"),
+             ("sqlite", "Table row counts"), ("diff", "60-file diff stats"),
+             ("patch", "One patch")]
+    tools = {key: label for _, label, key in README_EXAMPLES}
+    svg = [
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 336" role="img" aria-labelledby="title desc">',
+        '<title id="title">Command and output tokens on Windows</title>',
+        '<desc id="desc">Each row compares two commands that passed the same check. Shorter bars use fewer tokens. Each row has its own scale.</desc>',
+        '<rect width="900" height="336" rx="16" fill="#101115"/>',
+        '<g font-family="Arial, Helvetica, sans-serif" fill="#f8fafc">',
+        '<rect x="26" y="25" width="6" height="22" rx="3" fill="#ff5047"/>',
+        '<text x="44" y="45" font-size="25" font-weight="700">Tokens per task</text>',
+        '<text x="874" y="44" text-anchor="end" font-size="17" fill="#c2c8d2">Windows · command + output</text>',
+        '<g font-size="16" font-weight="700" fill="#bcc3d0">',
+        '<text x="26" y="82">TASK</text><text x="236" y="82">VS</text>',
+        '<text x="374" y="82">SCALE PER ROW</text>',
+        '<g text-anchor="end"><text x="645" y="82" fill="#ff796c">BYKIT</text>',
+        '<text x="754" y="82">OTHER</text><text x="874" y="82">CHANGE</text></g></g>',
+    ]
+    for index, (key, label) in enumerate(tasks):
+        ours, other = [value(values, f"{key}.{side}.tokens") for side in ("bykit", "other")]
+        a, b = (int(count.replace(",", "")) for count in (ours, other))
+        y = 96 + 46 * index
+        delta = fixed((a - b) * 100 / b, 1)
+        color = "#72e2b8" if delta < 0 else "#ffcc87" if delta > 0 else "#bcc3d0"
+        svg.extend([
+            f'<g transform="translate(0 {y})" font-size="21">',
+            '<path d="M26 0H874" stroke="#30343c"/>',
+            f'<text x="26" y="30">{label}</text>',
+            f'<text x="236" y="30" fill="#c2c8d2">{tools[key]}</text>',
+            f'<rect x="374" y="13" width="{162*a/max(a,b):.2f}" height="8" rx="3" fill="#ff6256"/>',
+            f'<rect x="374" y="25" width="{162*b/max(a,b):.2f}" height="8" rx="3" fill="#929bac"/>',
+            '<g text-anchor="end" font-family="Consolas, monospace">',
+            f'<text x="645" y="30" fill="#ff867b">{ours}</text>',
+            f'<text x="754" y="30">{other}</text>',
+            f'<text x="874" y="30" fill="{color}">{delta:+.1f}%</text></g></g>',
+        ])
+    return "\n".join(svg + ["</g></svg>", ""])
+
+
 def render(text, path, values):
+    if path == README_CHART:
+        return readme_chart(values)
+
     def marker(match):
         name, start = match[1], match.start()
         figure = value(values, name)

@@ -29,6 +29,7 @@ class HeadlineTests(unittest.TestCase):
     def test_an_edited_figure_is_rewritten_and_reported(self):
         values = H.figures(DATA)
         edits = [  # (page, a figure in its context): the last digit is changed by hand
+            (H.README_CHART, ">{search.bykit.tokens}</text>"),
             ("README.md", "| {diff.bykit.tokens} | {diff.other.tokens} |"),
             ("site/ui/src/pages/index.astro", "{diff.fewer-tokens}<!--/bench-->"),
             ("site/ui/src/pages/index.astro", "<small>{method.bykit.time}, {method.bykit.cpu} CPU"),

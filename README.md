@@ -1,24 +1,93 @@
-# Bykit
+# <img src="site/assets/bykit-icon-512.png" width="34" alt=""> Bykit
 
-**Find the failure without sending the whole test log to your coding agent.**
+**Give your coding agent the failing test, the relevant function and the patch. Keep the full log on disk.**
 
-Bykit is a local CLI and MCP server for coding agents. The CLI saves full test logs on disk and prints a summary. Eight read-only MCP tools let an agent find the failing code, read a function, check a Git diff or query local data without running shell commands.
+Bykit is a local CLI and MCP server for Claude Code, Codex, Cursor and other coding agents. Run tests from the CLI. Give agents eight read-only tools to search code, inspect Git changes and query local data.
 
-[Website](https://bykit.bycoda.codes/) · [Install](#install) · [Tools](#tools) · [MCP setup](#mcp-setup) · [Agent setup](#agent-setup-global-or-project-only) · [Benchmarks](#benchmarks) · [Commands](https://bykit.bycoda.codes/commands.html)
+[Website](https://bykit.bycoda.codes/) · [Install](#install) · [CLI & MCP examples](#cli-and-mcp-examples) · [MCP setup](#mcp-setup) · [Tools](#tools) · [Agent setup](#agent-setup-global-or-project-only) · [Benchmarks](#benchmarks) · [Commands](https://bykit.bycoda.codes/commands.html)
 
 ## Try it
-
-In a project with Node.js 18+ and a test script, run this once. No global install or agent setup is required.
 
 ```sh
 npx -y bykit run -- npm test
 ```
 
-Replace `npm test` with your usual test command. When you need more context, search the file printed after `log:` with `bykit find`. [Bycoda](https://bycoda.codes/en/) includes the CLI.
+Use Node.js 18+ in a project with a test script, or replace `npm test` with your test command. Bykit prints a summary and the path to the full log. No global install or agent setup required.
+
+## Benchmarks
+
+**<!--bench:matched.median-->15.9%<!--/bench--> fewer tokens at the median** across <!--bench:matched.count-->220<!--/bench--> verified command pairs on Windows, macOS and Linux. Both commands in each pair passed the same result check. Counts include the command and its output.
+
+[![Windows token counts for search, package scripts, SQLite, diff stats and one patch. See the data table below.](assets/readme-benchmarks.svg)](https://bykit.bycoda.codes/benchmarks.html#by-command)
+
+For 1,600 matches in 800 files, Bykit <!--bench:version-->0.4.30<!--/bench--> used **<!--bench:search.bykit.tokens-->28,357<!--/bench--> tokens** and ripgrep used **<!--bench:search.other.tokens-->41,738<!--/bench-->**. Git used fewer tokens for one complete patch. Each row has its own scale.
+
+[All <!--bench:rows-->859<!--/bench--> rows](https://bykit.bycoda.codes/benchmarks.html#matrix) · [CLI vs MCP](https://bykit.bycoda.codes/benchmarks.html#mcp) · [Methodology](docs/benchmarks.md) · [Download JSON](site/assets/benchmark-data.json)
+
+<details>
+<summary>Windows data table · token counts and median timings</summary>
+
+Each row compares the same workload on Windows 11 x64. Tokens include the command and captured output. Times are medians of seven trials. Both sides passed the same fixture check. Optional output modes are shown separately and do not replace defaults in the overall figures.
+
+<!--bench:readme-examples-->
+
+| Workload | Comparison tool | Bykit tokens | Other tokens | Bykit time | Other time |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Find 1,600 matches in 800 files | ripgrep | 28,357 | 41,738 | 51.72 ms | 53.40 ms |
+| Read the scripts in package.json | Node.js | 65 | 78 | 14.43 ms | 52.01 ms |
+| Read a method with line numbers | Python | 442 | 485 | 16.65 ms | 37.55 ms |
+| Read a method with --no-line-numbers | Python | 441 | 485 | 16.64 ms | 37.55 ms |
+| Count rows in each SQLite table | SQLite CLI | 23 | 46 | 35.77 ms | 63.29 ms |
+| Count added and removed lines in 60 files | Git | 696 | 824 | 71.80 ms | 65.79 ms |
+| Read one unified patch | Git | 242 | 234 | 41.12 ms | 38.44 ms |
+| Replace text in 800 files with a report | Python in place | 21 | 66 | 765.07 ms | 574.60 ms |
+| Replace text in 800 files with a report | Python temp + fsync | 21 | 93 | 765.07 ms | 3,833.69 ms |
+| Replace text in 800 files with --quiet | Python in place | 23 | 66 | 839.39 ms | 574.60 ms |
+
+<!--/bench-->
+
+The [Windows run](bench/results/current/windows/usual.json) compares the release with other tools. For bulk edits, both Bykit modes flush writes, check for concurrent changes and keep rollback copies. Python writes in place or flushes a temporary file per destination. Neither script reports changes or rolls back earlier writes.
+
+[Full comparison matrix](docs/benchmark-tables.md) · [Reproduce the measurements](docs/benchmarks.md)
+
+</details>
+
+### How much does a test log shrink?
+
+[Replaying real logs](https://bykit.bycoda.codes/benchmarks.html#run-logs) measures **output tokens only**. Large logs dominate the total. Short logs can grow. These summaries omit detail, so they stay out of the comparison above.
+
+<!--bench:readme-runs-->
+| Log sample | Runs | Full log tokens | Summary tokens | Change |
+| --- | ---: | ---: | ---: | ---: |
+| All logs | 43 | 226,193 | 8,457 | -96.3% |
+| Excluding the three largest | 40 | 36,942 | 7,217 | -80.5% |
+
+In [this Windows and macOS sample](site/assets/run-sample.json) (Bykit 0.4.30, 2026-12-17), 17 summaries were shorter and 26 were longer. The longer ones added 163 tokens in total.
+<!--/bench-->
+
+<details>
+<summary>See how Bykit condenses a 5,000-test run</summary>
 
 [![Bykit groups three failures from 5,000 synthetic tests and saves the full log locally.](site/assets/test-log.svg)](https://bykit.bycoda.codes/)
 
 In this [synthetic Windows example](bench/results/current/windows/log.json), the summary used <!--bench:log.reduction-->99.85%<!--/bench--> fewer tokens than the full log. It kept the three errors, test names, totals and exit code.
+
+</details>
+
+**[Full agent sessions](bench/results/agent-trials/2026-12-15-candidate/README.md)** · In one trial, all five comparable sessions with the SQL guide used more total tokens than the controls without Bykit. [Later SQL trials](bench/results/agent-trials/2026-12-16-terra-hydrogen-profile/README.md) recorded fewer model calls, but tool choice and cache hits varied. These small samples cannot predict a change in your bill.
+
+## CLI and MCP examples
+
+After [installing Bykit](#install), try these lookups in this repository. The CLI and MCP examples answer the same questions.
+
+| Question | CLI | MCP tool and arguments |
+| --- | --- | --- |
+| Where does the program start? | `bykit find 'fn main' src/main.rs` | `bykit_find` `{"pattern":"fn main","paths":["src/main.rs"]}` |
+| What does that function do? | `bykit read src/main.rs -s main` | `bykit_read` `{"path":"src/main.rs","symbol":"main"}` |
+| What changed in that file? | `bykit diff --file src/main.rs` | `bykit_diff` `{"file":"src/main.rs"}` |
+| Which version is in the manifest? | `bykit json Cargo.toml package.version` | `bykit_json` `{"file":"Cargo.toml","query":"package.version"}` |
+
+**For agents** · Use the matching tool for one lookup. Group independent requests in `bykit_batch`. If only batch is loaded, send one item. If MCP is unavailable, use the CLI. [MCP request examples](docs/mcp.md) · [CLI reference](SPEC.md)
 
 ## Tools
 
@@ -50,28 +119,9 @@ For an MCP client that supports `mcpServers`, this pinned configuration starts B
 
 Start a new session in this repository and ask “Use Bykit to find the definition of `main` in `src/main.rs`.” For a different working directory, append `"--cwd", "/absolute/project/path"` to `args`. Choose one setup method per client to avoid duplicate registrations. See the [MCP guide](docs/mcp.md) for example requests.
 
-## Benchmarks
-
-**[Equivalent results](https://bykit.bycoda.codes/benchmarks.html#by-command)** · Bykit <!--bench:version-->0.4.30<!--/bench--> used **<!--bench:matched.median-->15.9%<!--/bench--> fewer tokens at the median** across <!--bench:matched.count-->220<!--/bench--> verified command pairs on Windows, macOS and Linux. Each pair counts the command and its output. Log summaries are excluded.
-
-**[Real logs](https://bykit.bycoda.codes/benchmarks.html#run-logs)** · Replaying saved logs measures output tokens only. A summary omits detail, and a short log can grow.
-
-<!--bench:readme-runs-->
-| Log sample | Runs | Full log tokens | Summary tokens | Change |
-| --- | ---: | ---: | ---: | ---: |
-| All logs | 43 | 226,193 | 8,457 | -96.3% |
-| Excluding the three largest | 40 | 36,942 | 7,217 | -80.5% |
-
-In [this Windows and macOS sample](site/assets/run-sample.json) (Bykit 0.4.30, 2026-12-17), 17 summaries were shorter and 26 were longer. The longer ones added 163 tokens in total.
-<!--/bench-->
-
-**[Full agent sessions](bench/results/agent-trials/2026-12-15-candidate/README.md)** · In one trial, all five comparable sessions with the SQL guide used more total tokens than the controls without Bykit. [Later SQL trials](bench/results/agent-trials/2026-12-16-terra-hydrogen-profile/README.md) recorded fewer model calls, but tool choice and cache hits varied. These small samples cannot predict a change in your bill.
-
-[Command examples and timings](#compare-tools) · [CLI vs MCP](https://bykit.bycoda.codes/benchmarks.html#mcp) · [All <!--bench:rows-->859<!--/bench--> rows](https://bykit.bycoda.codes/benchmarks.html#matrix) · [Methodology](docs/benchmarks.md)
-
 ## Install
 
-Install [Bykit from npm](https://www.npmjs.com/package/bykit) with Node.js 18 or newer.
+[Bycoda](https://bycoda.codes/en/) includes the CLI. To use it separately, install [Bykit from npm](https://www.npmjs.com/package/bykit) with Node.js 18 or newer.
 
 ```sh
 npm install -g bykit --allow-scripts=bykit
@@ -357,42 +407,6 @@ Compare the same workloads in [Bykit vs RTK](https://bykit.bycoda.codes/bykit-vs
 | Inspect config or local data | Targeted key reads and edits across four config formats, locale key comparisons, and read-only SQLite. | [jq](https://jqlang.org/) and [yq](https://mikefarah.gitbook.io/yq/) for transformations, [SQLite CLI](https://sqlite.org/cli.html) for interactive database work. |
 | Inspect a browser or capture UI evidence | `page` reads text, accessibility, console and network output. `shot` captures sizes and themes and compares PNGs. | [agent-browser](https://agent-browser.dev/) for browser automation with agent-friendly refs, [Playwright CLI](https://playwright.dev/agent-cli/installation) for browser sessions and debugging workflows. |
 | See what changed in Git | `diff` gives a compact overview and a file-scoped patch. | [Git](https://git-scm.com/docs/git-diff) for the full diff and revision options. |
-
-</details>
-
-<details>
-<summary>Benchmark results and methodology</summary>
-
-### Matched CLI and MCP results
-
-[Windows fixture checks](bench/results/current/windows/perf.json) include three warm MCP workloads checked against sequential CLI calls. See [timings](https://bykit.bycoda.codes/benchmarks.html#mcp).
-
-The [Windows run](bench/results/current/windows/usual.json) compares the release with other tools. For bulk edits, both Bykit modes flush writes, check for concurrent changes and keep rollback copies. Python writes in place or flushes a temporary file per destination. Neither script reports changes or rolls back earlier writes.
-
-Each row compares the same workload on Windows 11 x64. Tokens include the command and captured output. Times are medians of seven trials. Both sides passed the same fixture check. Optional output modes are shown separately and do not replace defaults in the overall figures.
-
-<!--bench:readme-examples-->
-
-| Workload | Comparison tool | Bykit tokens | Other tokens | Bykit time | Other time |
-| --- | --- | ---: | ---: | ---: | ---: |
-| Find 1,600 matches in 800 files | ripgrep | 28,357 | 41,738 | 51.72 ms | 53.40 ms |
-| Read the scripts in package.json | Node.js | 65 | 78 | 14.43 ms | 52.01 ms |
-| Read a method with line numbers | Python | 442 | 485 | 16.65 ms | 37.55 ms |
-| Read a method with --no-line-numbers | Python | 441 | 485 | 16.64 ms | 37.55 ms |
-| Count rows in each SQLite table | SQLite CLI | 23 | 46 | 35.77 ms | 63.29 ms |
-| Count added and removed lines in 60 files | Git | 696 | 824 | 71.80 ms | 65.79 ms |
-| Read one unified patch | Git | 242 | 234 | 41.12 ms | 38.44 ms |
-| Replace text in 800 files with a report | Python in place | 21 | 66 | 765.07 ms | 574.60 ms |
-| Replace text in 800 files with a report | Python temp + fsync | 21 | 93 | 765.07 ms | 3,833.69 ms |
-| Replace text in 800 files with --quiet | Python in place | 23 | 66 | 839.39 ms | 574.60 ms |
-
-<!--/bench-->
-
-The 60-file comparison checks paths and exact line counts. The patch comparison checks one entire unified diff. Reference rows, including raw logs and summaries, stay out of rankings. See p90 timing, CPU time, peak memory, result coverage and all rows on Windows, macOS and Linux, including skipped and partial results. [Full comparison matrix](docs/benchmark-tables.md) · [Method and coverage](docs/benchmarks.md) · [Benchmark data (JSON)](site/assets/benchmark-data.json)
-
-<img src="site/assets/bykit-workflows.webp" width="620" alt="Three failures spread across a long terminal log and grouped together in Bykit’s summary.">
-
-[Full results by platform and tool](docs/benchmark-tables.md) · [Reproduce the measurements](docs/benchmarks.md)
 
 </details>
 
