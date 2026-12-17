@@ -134,4 +134,3 @@ if __name__ == "__main__":
                      now, lambda text: len(encoder.encode_ordinary(text)))
     print(json.dumps(dict(scope="Output only. Delta covers paired run logs only. No model usage or billing.",
                           tokenizer=encoder.name, hours=args.hours, **result), indent=2))
-

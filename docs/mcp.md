@@ -128,3 +128,11 @@ the binary directory and workspace. The server checks the binary against the
 manifest before running an isolated `initialize` probe. A successful probe
 allows a handoff between requests via `exec()` on macOS and Linux or a bounded
 stdio relay on Windows. Processes running 0.4.25 or earlier need a reconnect.
+
+### SQL execution time
+
+An explicit query defaults to 30 seconds. Use `bykit sql ledger.db "SELECT count(*) FROM sales" --timeout 300`
+or pass `{"database":"ledger.db","query":"SELECT count(*) FROM sales","timeout":300}`
+to `bykit_sql`. In a batch, add `"cmd":"sql"` to that object. Each query has its own
+clock. Set `timeout` to 0 to disable the execution deadline. SQLite lock waits still
+stop after at most five seconds. The MCP client may enforce its own timeout.

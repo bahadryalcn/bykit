@@ -43,7 +43,8 @@ fn batch_only_lists_and_accepts_only_batch() {
     assert!(instructions.starts_with("Deferred? bykit CLI"));
     assert!(instructions.len() <= 85, "{instructions}");
     let size = replies[1]["result"].to_string().len();
-    assert!(size <= 1_760, "batch-only tools/list is {size} bytes");
+    // One SQL timeout property and its compact usage hint.
+    assert!(size <= 1_760 + 64, "batch-only tools/list is {size} bytes");
     let tools = replies[1]["result"]["tools"].as_array().unwrap();
     assert_eq!(tools.len(), 1);
     assert_eq!(tools[0]["name"], "bykit_batch");

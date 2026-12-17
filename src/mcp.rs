@@ -1171,7 +1171,7 @@ const TOOLS: &[Tool] = &[
     },
     Tool {
         name: "bykit_sql",
-        description: "SQLite, CSV/JSONL FROM data. SUM/COUNT first. schema:true, inspect:true or profile:true. query=optional table. SQL timeout seconds: 30 default, 0 unlimited.",
+        description: "SQLite, CSV/JSONL FROM data. SUM/COUNT first. schema:true|inspect|profile query=optional table. timeout:30s, 0 unlimited.",
         fields: &[
             ("database", Text),
             ("query", Text),
@@ -1206,7 +1206,7 @@ const TOOLS: &[Tool] = &[
             symbol: name paths body. \
             json: file query keys. \
             find: paths[] pattern glob literal ignore_case context count files:true pattern:* page full. \
-            sql: database CSV/JSONL FROM data schema:true inspect:true profile query=optional table. \
+            sql: database CSV/JSONL FROM data schema:true inspect:true profile query=optional table timeout:30s,0=off. \
             log: paths match|query. \
             diff: cwd paths file staged base.",
         fields: &[("requests", Requests)],
@@ -1827,7 +1827,8 @@ mod tests {
         .unwrap();
         let size = response["result"].to_string().len();
         // Budget serialized schemas separately from initialize instructions.
-        assert!(size <= 4_620, "tools/list is {size} bytes");
+        // Two SQL timeout properties (direct and batch) plus the unit and zero semantics.
+        assert!(size <= 4_620 + 110, "tools/list is {size} bytes");
     }
 
     /// The field names serde lists in "expected one of `a`, `b`" errors.
