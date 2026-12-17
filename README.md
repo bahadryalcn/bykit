@@ -7,6 +7,8 @@
   </a>
 </h1>
 
+**Bykit is an open-source command-line tool and MCP server for AI coding agents.** It runs locally, summarizes long test logs and extracts specific functions, Git changes or database rows. That leaves more room in the context window for Claude Code, Codex and Cursor to work on your code.
+
 <p align="center">
   <a href="https://bykit.bycoda.codes/"><strong>Website</strong></a> ·
   <a href="#install"><strong>Install</strong></a> ·
@@ -16,9 +18,15 @@
   <a href="https://github.com/bahadryalcn/bykit/releases/latest"><strong>Releases</strong></a>
 </p>
 
-**Bykit gives coding agents the failing test, the relevant function and the patch.** The full log stays on your machine.
+## What does Bykit do?
 
-Use the local CLI to run tests. Connect Claude Code, Codex, Cursor or another MCP client to [eight read-only tools](#tools) for code search, Git review and local data queries.
+Say three tests fail in a suite of 5,000. Here's how you and your agent can investigate without filling the conversation with thousands of passing tests.
+
+1. **Run the tests.** The Bykit CLI summarizes the failures and saves the full log locally.
+2. **Find the cause.** Your agent can search the log and read a single function by name, even in a large file.
+3. **Review the fix.** Ask for the Git patch for that file or a summary of changes across the repository.
+
+The CLI works on its own. Connect the [MCP server](#mcp-setup) to give your agent [eight read-only tools](#tools) for code, logs, Git, configuration files and local databases.
 
 ## Try it
 
