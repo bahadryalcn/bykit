@@ -2,6 +2,7 @@
 import Layout from "../Layout.astro";
 import ComparisonLinks from "../components/ComparisonLinks.astro";
 import QuickCompare from "../components/QuickCompare.astro";
+import RunSample from "../components/RunSample.astro";
 import SignalBackdrop from "../components/SignalBackdrop.astro";
 import OutputFlow from "../components/OutputFlow.astro";
 import { version } from "../commands.mjs";
@@ -97,7 +98,7 @@ import { Button, Card, Kpi, KpiTitle } from "panelui-web";
                 "name": "How are tokens counted?",
                 "acceptedAnswer": {
                   "@type": "Answer",
-                  "text": "Counts include the command and its output, measured with tiktoken o200k_base. We report log summaries separately from tasks that return equivalent information."
+                  "text": "We use tiktoken o200k_base. Matched tasks count the command and its output. Log replays count output only. Neither measures the total tokens billed for an AI session."
                 }
               }
             ]
@@ -110,8 +111,8 @@ import { Button, Card, Kpi, KpiTitle } from "panelui-web";
         <SignalBackdrop />
         <div>
           <a class="release-link" href="#bycoda"><strong>Bykit 0.4.30</strong> <span>Included in Bycoda ↗</span></a>
-          <h1 id="hero-title">Fewer tokens<br />for coding agents<span>.</span></h1>
-          <p>Bykit is a local CLI and MCP server that gives your agent focused code snippets, test failures and browser checks.</p>
+          <h1 id="hero-title">Focused output<br />for coding agents<span>.</span></h1>
+          <p>Bykit runs locally as a CLI and MCP server. Give your agent the relevant code, failed tests and browser checks without the full log.</p>
           <div class="actions">
             <a class="button button-primary" href="#install">Install Bykit <span aria-hidden="true">↓</span></a>
             <a class="text-link" href="#examples">See examples <span aria-hidden="true">↘</span></a>
@@ -127,6 +128,7 @@ import { Button, Card, Kpi, KpiTitle } from "panelui-web";
       </div>
       <QuickCompare />
       <ComparisonLinks />
+      <RunSample />
 
       <section class="hero content-width" id="examples" aria-labelledby="examples-title">
         <div class="hero-intro">
@@ -399,7 +401,7 @@ Error: Test timed out…
           </details>
           <details class="faq-item">
             <summary>How are tokens counted?</summary>
-            <p>Counts include the command and its output, measured with tiktoken o200k_base. We report log summaries separately from tasks that return equivalent information.</p>
+            <p>We use tiktoken o200k_base. <a href="/benchmarks.html#by-command">Matched tasks</a> count the command and its output. <a href="/benchmarks.html#run-logs">Log replays</a> count output only. Neither measures the total tokens billed for an AI session.</p>
           </details>
         </div>
       </section>

@@ -2,6 +2,8 @@
 import Layout from "../Layout.astro";
 import ComparisonLinks from "../components/ComparisonLinks.astro";
 import QuickCompare from "../components/QuickCompare.astro";
+import RunSample from "../components/RunSample.astro";
+import CommandResults from "../components/CommandResults.astro";
 import SignalBackdrop from "../components/SignalBackdrop.astro";
 import BenchmarkSummary from "../BenchmarkSummary.astro";
 import FeatureBenchmarks from "../components/FeatureBenchmarks.astro";
@@ -51,7 +53,7 @@ import { version } from "../commands.mjs";
         <SignalBackdrop />
         <div>
           <h1 id="bench-title">Compare tools by task</h1>
-          <p>Bykit <!--bench:version-->0.4.30<!--/bench--> used <!--bench:matched.median-->15.9%<!--/bench--> fewer tokens at the median across <!--bench:matched.count-->220<!--/bench--> verified pairs.<span class="bench-more"> Explore <a href="#logs" data-example="logs">log summaries</a> separately or check <a href="#mcp">MCP timings</a>.</span></p>
+          <p>Bykit <!--bench:version-->0.4.30<!--/bench--> used <!--bench:matched.median-->15.9%<!--/bench--> fewer tokens at the median across <!--bench:matched.count-->220<!--/bench--> verified pairs.<span class="bench-more"> See results <a href="#by-command">by command</a> or explore <a href="#run-logs">real run logs</a>.</span></p>
         </div>
         <aside class="bench-run" aria-label="Benchmark dataset">
           <dl id="run-metadata" hidden>
@@ -67,14 +69,17 @@ import { version } from "../commands.mjs";
 
       <nav class="bench-nav content-width" aria-label="Benchmark views">
         <a href="#measured">By task</a>
+        <a href="#by-command">By command</a>
+        <a href="#run-logs">Real runs</a>
         <a href="#matrix">All results</a>
         <a href="#sessions">Sessions</a>
         <a href="#workflows">Features</a>
         <a href="#mcp">MCP vs CLI</a>
-        <a href="#local-feature-benchmarks">Local runs</a>
-        <a href="#windows-preview">Windows preview</a>
+        <a href="#local-feature-benchmarks">Local tests</a>
+        <a href="#windows-preview">Archive</a>
       </nav>
-      <p class="load-note content-width" id="load-message" role="status" hidden></p>
+      <CommandResults />
+      <RunSample detailed />
       <section class="bench-section content-width" id="workflows" aria-labelledby="workflow-title">
         <header class="bench-heading">
           <h2 id="workflow-title">What each tool covers</h2>
@@ -199,10 +204,10 @@ import { version } from "../commands.mjs";
           <p>Tokens include command and output. Green marks a verified lead when the next value is at least 4% higher.</p>
         </header>
         <noscript><p class="load-note">The interactive results use JavaScript. <a data-umami-event="github_click" href="https://github.com/bahadryalcn/bykit/blob/main/docs/benchmark-tables.md">Open the full benchmark tables on GitHub.</a></p></noscript>
+        <p class="load-note" id="task-message" role="status" hidden></p>
         <BenchmarkSummary />
         <div id="benchmark-examples" hidden>
-          <select id="task-picker" aria-labelledby="measured-title"></select>
-          <div class="bench-pills" id="example-choices" role="group" aria-label="Measured tasks"></div>
+          <label class="task-label">Task <select id="task-picker"></select></label>
           <section class="example-panel" id="measured-case" aria-labelledby="example-title">
             <div class="example-header">
               <div>
@@ -263,6 +268,7 @@ import { version } from "../commands.mjs";
             <a href="assets/benchmark-data.json" download>Download JSON <span aria-hidden="true">↓</span></a>
           </div>
         </header>
+        <p class="load-note" id="load-message" role="status" hidden></p>
         <div id="benchmark-explorer" hidden>
           <div class="platform-tabs" role="group" aria-label="Filter benchmarks by operating system" id="platform-tabs">
             <button class="surface-button" type="button" data-platform="" aria-pressed="true">All platforms</button>

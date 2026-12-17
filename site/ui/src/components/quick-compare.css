@@ -9,7 +9,7 @@
 .opening h1 {
   margin-block: 1rem 1.25rem;
   font-size: var(--headline);
-  letter-spacing: -.062em;
+  letter-spacing: -.046em;
   line-height: 1;
   font-weight: 635;
 }

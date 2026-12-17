@@ -93,7 +93,7 @@ const pageSize = 8;
 
 
 const explorer = document.querySelector("#benchmark-explorer");
-const loadMessage = document.querySelector("#load-message");
+const loadMessages = document.querySelectorAll("#load-message, #task-message");
 const filters = {
   tool: document.querySelector("#tool-filter"),
   workload: document.querySelector("#workload-filter"),
@@ -203,7 +203,7 @@ function showRunMetadata(data) {
   document.querySelector("#run-metadata").hidden = false;
 }
 
-function makeMeter(value, metric, maximum) {
+function makeMeter(value, maximum) {
   const meter = document.createElement("progress");
   meter.max = maximum;
   meter.value = value;
@@ -225,7 +225,6 @@ function enableCharts(onReady) {
     observer.disconnect();
     load();
   });
-  observer.observe(document.querySelector("#task-chart"));
   observer.observe(document.querySelector("#summary-charts"));
 }
 
@@ -236,10 +235,7 @@ function showTaskChart(series, metric, toolLabel) {
   if (!series.length) return;
   const values = series.map(row => row[metric]);
   const maximum = Math.max(1, ...values);
-  const labels = element("div", null, "plot-labels");
-  const numbers = element("div", null, "plot-values");
-  const plot = element("div", null, "plot-body");
-  const items = series.map(row => {
+  for (const row of series) {
     const name = row.variant === "bykit read --symbol --no-line-numbers" ? "Bykit · plain"
       : row.variant === "bykit read --symbol" ? "Bykit · numbered"
       : row.variant === "bykit replace --apply --quiet" ? "Bykit · totals"
@@ -247,17 +243,15 @@ function showTaskChart(series, metric, toolLabel) {
       : row.variant === "python script (temp + fsync)" ? "Python · fsync"
       : row.variant === "python script" && series.some(r => r.variant === "python script (temp + fsync)") ? "Python · in place"
       : series.filter(r => r.tool === row.tool).length > 1 ? row.variant : toolLabel(row.tool);
-    labels.append(element("span", name));
-    numbers.append(element("span", metricValue(row[metric], metric)));
-    plot.append(makeMeter(row[metric], metric, maximum));
-    return { name, value: row[metric] };
-  });
-  chart.replaceChildren(labels, plot, numbers);
-  if (window.BenchCharts?.bars) window.BenchCharts.bars(plot, items, maximum, metricLabels[metric].unit);
+    const line = element("div", null, "plot-row");
+    line.dataset.tool = row.tool;
+    line.append(element("span", name), makeMeter(row[metric], maximum),
+      element("span", metricValue(row[metric], metric), "plot-value"));
+    chart.append(line);
+  }
 }
 
 function renderExamples(data, openResults, toolLabel) {
-  const runChoices = document.querySelector("#example-choices");
   const picker = document.querySelector("#task-picker");
   const toolGrid = document.querySelector("#example-tools");
   const title = document.querySelector("#example-title");
@@ -267,7 +261,6 @@ function renderExamples(data, openResults, toolLabel) {
   const casesById = new Map(examples.map((example) => [example.id, example]));
   const searchOptions = document.querySelector("#search-options");
   let activeExample;
-  let refreshChart;
 
   function renderExample(example) {
     const search = example.id === "bgrep";
@@ -280,9 +273,6 @@ function renderExamples(data, openResults, toolLabel) {
     }
     activeExample = example;
     picker.value = example.id;
-    for (const button of runChoices.children) {
-      button.setAttribute("aria-pressed", String(button.dataset.example === example.id));
-    }
     const platform = example.platform ?? "windows";
     const rows = exampleRows(data, example);
     title.textContent = example.title;
@@ -301,8 +291,7 @@ function renderExamples(data, openResults, toolLabel) {
     scope.textContent = series.length ? `${series.length} matched commands · lowest first`
       : comparable.length ? "No comparable results for this metric" : "Reference only";
     scope.dataset.matched = String(Boolean(series.length));
-    refreshChart = () => showTaskChart(series, metric, toolLabel);
-    refreshChart();
+    showTaskChart(series, metric, toolLabel);
     if (rows.length === 0) {
       toolGrid.replaceChildren();
       takeaway.textContent = "This example is unavailable in the current data. Open the matrix for the rest of the results.";
@@ -373,14 +362,11 @@ function renderExamples(data, openResults, toolLabel) {
 
   for (const example of examples) {
     picker.append(option(example.label, example.id));
-    const button = element("button", example.label, "surface-button");
-    button.type = "button";
-    button.dataset.example = example.id;
-    button.setAttribute("aria-controls", "measured-case");
-    button.addEventListener("click", () => renderExample(example));
-    runChoices.append(button);
   }
-  picker.addEventListener("change", () => renderExample(casesById.get(picker.value)));
+  picker.addEventListener("change", () => {
+    renderExample(casesById.get(picker.value));
+    history.replaceState(history.state, "", "#" + picker.value);
+  });
   searchOptions.addEventListener("change", () => renderExample(casesById.get("bgrep")));
   document.querySelector("#task-metric").addEventListener("change", () => renderExample(activeExample));
   for (const link of document.querySelectorAll("a[data-example]")) {
@@ -427,7 +413,6 @@ function renderExamples(data, openResults, toolLabel) {
   document.querySelector("#benchmark-examples").hidden = false;
   if (linkedExample()) focusExample();
   else renderExample(examples[0]);
-  return () => refreshChart();
 }
 
 function createDataExplorer(data) {
@@ -668,7 +653,7 @@ function createDataExplorer(data) {
   function makeBar(row, metric, maximum) {
     const bar = element("div", null, "comparison-row");
     bar.dataset.tool = row.tool;
-    bar.append(withDetail("span", toolLabel(row.tool), row.variant, "comparison-label"), makeMeter(row[metric], metric, maximum),
+    bar.append(withDetail("span", toolLabel(row.tool), row.variant, "comparison-label"), makeMeter(row[metric], maximum),
       element("span", metricValue(row[metric], metric), "comparison-value"));
     return bar;
   }
@@ -971,13 +956,12 @@ function createDataExplorer(data) {
 
   if (activePlatform) overview.open = true;
   applyFilters();
-  const refreshChart = renderExamples(data, platform => {
+  renderExamples(data, platform => {
     activePlatform = platform;
     viewMode = "raw";
     applyFilters();
   }, toolLabel);
   enableCharts(() => {
-    refreshChart();
     renderedPlatform = undefined;
     updateOverview();
   });
@@ -996,38 +980,47 @@ function bundledData() {
   });
 }
 
+function validateData(data) {
+  if (data?.bykitVersion !== release || !Array.isArray(data.rows) || !data.rows.length ||
+      !Array.isArray(data.tools) || !data.tools.length) {
+    throw new Error("Benchmark data does not match this release");
+  }
+  return data;
+}
+
 async function readBenchmarkData() {
-  if (location.protocol === "file:") return bundledData();
+  if (location.protocol === "file:") return validateData(await bundledData());
   try {
     const response = await fetch(`assets/benchmark-data.json?v=${release}`, { signal: AbortSignal.timeout(5000) });
     if (!response.ok) throw new Error(`Benchmark data returned ${response.status}`);
-    const data = await response.json();
-    if (!Array.isArray(data?.rows) || !Array.isArray(data?.tools)) throw new Error("Invalid benchmark result format");
-    return data;
+    return validateData(await response.json());
   } catch (error) {
     console.warn("Using the bundled benchmark snapshot", error);
-    return bundledData();
+    return validateData(await bundledData());
   }
 }
 
 async function loadData() {
-  loadMessage.textContent = "Loading benchmark results…";
-  loadMessage.hidden = false;
+  // Status belongs inside each interactive view. Inserting a loading row above
+  // the active section moves the view picker behind the header on deep links.
+  for (const message of loadMessages) {
+    message.textContent = "Loading benchmark results…";
+    message.hidden = false;
+  }
   try {
     const data = await readBenchmarkData();
-    if (data.bykitVersion !== release || !Array.isArray(data.rows) || !Array.isArray(data.tools)) {
-      throw new Error("Benchmark data does not match this release");
-    }
     showRunMetadata(data);
     createDataExplorer(data);
     explorer.hidden = false;
-    loadMessage.hidden = true;
+    for (const message of loadMessages) message.hidden = true;
   } catch (error) {
     console.error("Could not display benchmark results", error);
-    const retry = element("button", "Retry", "surface-button");
-    retry.addEventListener("click", () => location.reload());
-    loadMessage.replaceChildren("Could not load the benchmark data. ", retry, " ",
-      document.querySelector('a[download]').cloneNode(true));
+    for (const message of loadMessages) {
+      const retry = element("button", "Retry", "surface-button");
+      retry.addEventListener("click", () => location.reload());
+      message.replaceChildren("Interactive results unavailable. ", retry, " ",
+        document.querySelector('#matrix a[download]').cloneNode(true));
+    }
   }
 }
 

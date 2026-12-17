@@ -50,11 +50,12 @@
     inset: 0;
     background: linear-gradient(90deg, transparent, #060608ac 12% 38%, #06060855 48% 52%, #060608ac 62% 88%, transparent);
   }
-  .is-driving :is(.quick, .hero-intro, .section-heading, .install-commands, .workflow, .faq, .evidence) {
+  .is-driving :is(.quick, .run-teaser, .hero-intro, .section-heading, .install-commands, .workflow, .faq, .evidence) {
     --muted: oklch(79% 0 0);
     text-shadow: 0 1px 3px var(--background), 0 0 10px var(--background);
   }
-  .is-driving .button { text-shadow: none; }
+  .is-driving :is(.button, .quick-metrics) { text-shadow: none; }
+  .is-driving .preview-totals { background: color-mix(in oklch, var(--background) 76%, transparent); }
   .is-driving .evidence .table-scroll { background: var(--surface); }
   @media (width <= 56rem) {
     .is-driving .journey-stage { --scene-height: 58%; }

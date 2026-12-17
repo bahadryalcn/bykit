@@ -42,9 +42,56 @@ for (const name of pages) {
 const index = JSON.parse(read('commands.json'));
 const data = JSON.parse(read('assets/benchmark-data.json'));
 const results = read('benchmarks.html');
+
+// Log replays have a separate observation date and contain aggregates only.
+const sample = JSON.parse(read('assets/run-sample.json'));
+assert.deepEqual(Object.keys(sample).sort(), ['bykitVersion', 'date', 'largestThreeLogs',
+  'method', 'outcomes', 'platforms', 'scope', 'tokenizer']);
+assert.deepEqual(Object.keys(sample.platforms).sort(), ['macos', 'windows']);
+assert.deepEqual(Object.keys(sample.outcomes).sort(), ['longer', 'shorter']);
+const { windows, macos } = sample.platforms;
+const { shorter, longer } = sample.outcomes;
+const top = sample.largestThreeLogs;
+const counts = ['rawTokens', 'runs', 'summaryTokens'];
+for (const bucket of [windows, macos, top, shorter, longer]) {
+  assert.deepEqual(Object.keys(bucket).sort(), counts);
+  for (const key of counts) assert.ok(Number.isSafeInteger(bucket[key]) && bucket[key] > 0);
+}
+assert.equal(top.runs, 3);
+assert.ok(shorter.rawTokens > shorter.summaryTokens && longer.rawTokens < longer.summaryTokens);
+const total = {};
+const rest = {};
+for (const key of counts) {
+  total[key] = windows[key] + macos[key];
+  assert.equal(total[key], shorter[key] + longer[key], 'Inconsistent sample ' + key);
+  rest[key] = total[key] - top[key];
+  assert.ok(rest[key] > 0);
+}
+const digits = n => n.toLocaleString('en-US');
+for (const [page, groups] of [[read('index.html'), [total]], [results, [total, rest, windows, macos]]]) {
+  const block = page.match(/<section[^>]*id="run-logs"[^>]*>.*?<\/section>/s)?.[0];
+  assert.ok(block?.includes(sample.date) && block.includes('v' + sample.bykitVersion));
+  assert.match(block, /output size only/);
+  const plots = block.split(/id="run-group-\d+"/).slice(1);
+  assert.equal(plots.length, groups.length);
+  groups.forEach(({ rawTokens, summaryTokens, runs }, i) => {
+    const plot = plots[i];
+    assert.ok(plot.includes(((1 - summaryTokens / rawTokens) * 100).toFixed(1) + '%'));
+    assert.ok(plot.includes(digits(rawTokens - summaryTokens) + ' fewer tokens across ' + runs + ' saved logs'));
+    for (const value of [rawTokens, summaryTokens]) assert.ok(plot.includes('>' + digits(value) + '<'));
+  });
+}
+assert.ok(results.includes(longer.runs + ' were longer') && results.includes(digits(longer.summaryTokens - longer.rawTokens) + ' tokens in total'));
+assert.ok(results.includes('href="#by-command"') && results.includes('href="#run-logs"'));
+assert.ok(results.includes('id="task-picker"') && !results.includes('id="example-choices"'));
+// A temporary loading row above the views shifts deep-linked content when it disappears.
+for (const [view, status] of [['measured', 'task-message'], ['matrix', 'load-message']]) {
+  const section = results.split('id="' + view + '"')[1].split('</section>')[0];
+  assert.ok(section.includes('id="' + status + '"'), 'Loading status must stay inside ' + view);
+}
 const preview = results.match(/<section[^>]*id="windows-preview"[^>]*>.*?<\/section>/s)?.[0];
-assert.ok(preview, 'Missing unreleased Windows section');
-assert.match(preview, /Unreleased Windows preview/);
+assert.ok(preview, 'Missing archived Windows section');
+assert.match(preview, /Archived Windows experiments/);
 assert.match(preview, /Benchmark-only on disposable fixtures/);
 assert.match(preview, /The release aggregate excludes these results/);
 assert.deepEqual(windowsPreview.groups.map(group => group.id), ['rollback', 'direct', 'symbol', 'tree']);
@@ -173,6 +220,22 @@ assert.deepEqual(rtkSearch.map(row => row.status), ['failed', 'failed', 'failed'
 
 // Aggregate pairs are deduplicated across suites deterministically and match the rendered pages.
 const aggregatePairs = buildMatchedPairs(data.rows);
+const perCommand = new Map();
+for (const { base, rival } of aggregatePairs) {
+  const command = base.variant.match(/^bykit (\w+)\b/)?.[1];
+  assert.ok(command && Number.isFinite(base.tokens) && rival.tokens > 0);
+  if (!perCommand.has(command)) perCommand.set(command, []);
+  perCommand.get(command).push(100 * (base.tokens - rival.tokens) / rival.tokens);
+}
+assert.equal(results.match(/<details data-command="/g)?.length, perCommand.size);
+for (const [command, changes] of perCommand) {
+  changes.sort((a, b) => a - b);
+  const n = changes.length;
+  const median = (changes[Math.floor((n - 1) / 2)] + changes[Math.floor(n / 2)]) / 2;
+  const label = Math.abs(median) < .05 ? 'No change' : Math.abs(median).toFixed(1) + (median < 0 ? '% fewer' : '% more');
+  const row = results.split('data-command="' + command + '"')[1]?.split('</summary>')[0];
+  assert.ok(row?.includes('bykit ' + command + '</code>') && row.includes('>' + n + '<') && row.includes(label), command + ' median');
+}
 const aggregateKeys = aggregatePairs.map(({ base, rival }) => pairKey(base, rival));
 assert.equal(new Set(aggregateKeys).size, aggregatePairs.length);
 assert.equal(aggregatePairs.length, 220);

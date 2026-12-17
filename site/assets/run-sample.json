@@ -1,0 +1,16 @@
+{
+  "bykitVersion": "0.4.30",
+  "date": "2026-12-17",
+  "scope": "One local work sample. Full log output vs replayed bykit run summaries. Excludes commands, other tools, client limits, model turns and billing.",
+  "method": "Replayed saved logs and exit codes with the same CLI version. Output sizes and summary types matched recorded metadata. Original summaries were not retained for byte comparison.",
+  "tokenizer": "tiktoken 0.12.0 o200k_base",
+  "platforms": {
+    "windows": { "runs": 10, "rawTokens": 13402, "summaryTokens": 1943 },
+    "macos": { "runs": 33, "rawTokens": 212791, "summaryTokens": 6514 }
+  },
+  "largestThreeLogs": { "runs": 3, "rawTokens": 189251, "summaryTokens": 1240 },
+  "outcomes": {
+    "shorter": { "runs": 17, "rawTokens": 224201, "summaryTokens": 6302 },
+    "longer": { "runs": 26, "rawTokens": 1992, "summaryTokens": 2155 }
+  }
+}

@@ -1,0 +1,95 @@
+---
+import { readFileSync } from 'node:fs';
+import { buildMatchedPairs } from '../../../benchmark-examples.mjs';
+
+const data = JSON.parse(readFileSync('public/assets/benchmark-data.json', 'utf8'));
+const tools = new Map(data.tools.map(t => [t.id, t.label]));
+const pairs = buildMatchedPairs(data.rows);
+const groups = Object.entries(Object.groupBy(pairs, ({ base }) => base.variant.split(' ')[1]))
+  .sort(([a, x], [b, y]) => y.length - x.length || a.localeCompare(b));
+function median(rows) {
+  const values = rows.map(({ base, rival }) => (base.tokens / rival.tokens - 1) * 100)
+    .sort((a, b) => a - b);
+  const mid = Math.floor(values.length / 2);
+  return values.length % 2 ? values[mid] : (values[mid - 1] + values[mid]) / 2;
+}
+function change(value) {
+  if (Math.abs(value) < .05) return 'No change';
+  return Math.abs(value).toFixed(1) + (value < 0 ? '% fewer' : '% more');
+}
+---
+<section class="bench-section content-width" id="by-command" aria-labelledby="by-command-title">
+  <header class="bench-heading">
+    <div>
+      <h2 id="by-command-title">Tokens by command</h2>
+      <p>{pairs.length} verified pairs on Windows, Linux and macOS. Expand a command to see the tasks and tools.</p>
+    </div>
+    <p>Each pair compares the command and its output for the same task. We show the median percentage change across pairs.</p>
+  </header>
+  <div class="command-list">
+    <div class="command-row command-key" aria-hidden="true"><span>Command</span><span>Pairs</span><span>Token change</span></div>
+    {groups.map(([cmd, rows]) => {
+      const delta = median(rows);
+      const scopes = Object.entries(Object.groupBy(rows, row => row.base.outputScope));
+      return <details data-command={cmd}>
+        <summary class="command-row">
+          <code>bykit {cmd}</code>
+          <span>{rows.length}<span class="command-sr"> pairs</span></span>
+          <strong data-tone={Math.abs(delta) < 4 ? 'similar' : delta < 0 ? 'less' : 'more'}>{change(delta)}<span class="command-sr"> tokens at the median</span></strong>
+        </summary>
+        {scopes.map(([scope, subset]) =>
+          <div class="command-row command-scope">
+            <div>{scope}<small>vs {[...new Set(subset.map(row => tools.get(row.rival.tool)))].sort().join(', ')}</small></div>
+            <span>{subset.length}<span class="command-sr"> pairs</span></span>
+            <span>{change(median(subset))}</span>
+          </div>
+        )}
+      </details>;
+    })}
+  </div>
+  <p class="comparison-note">Differences below 4% appear in neutral text. <code>bykit page</code> had no verified pair with equivalent output. <a href="#run-logs">Real run summaries</a> omit detail and are measured separately. These results do not measure total AI session usage.</p>
+</section>
+
+<style>
+  .command-list { font-variant-numeric: tabular-nums; }
+  .command-row {
+    display: grid;
+    grid-template-columns: minmax(0,1fr) 12% minmax(8rem,24%);
+    align-items: baseline;
+    gap: .7rem;
+    padding-block: .8rem;
+    text-align: end;
+  }
+  .command-row > :first-child { text-align: start; }
+  .command-key, .command-scope { font-size: .9rem; color: var(--muted); }
+  .command-list details { border-top: 1px solid var(--line); }
+  .command-list summary { cursor: pointer; list-style: none; }
+  .command-list summary::-webkit-details-marker { display: none; }
+  summary code { font: .95rem var(--mono); }
+  summary code::before {
+    content: "";
+    display: inline-block;
+    width: .4rem;
+    height: .4rem;
+    border: solid var(--muted);
+    border-width: 1.5px 1.5px 0 0;
+    transform: translateY(-.12em) rotate(45deg);
+    margin-inline: .1rem .85rem;
+  }
+  details[open] summary code::before { transform: translateY(-.23em) rotate(135deg); }
+  summary:hover code, details[open] code { color: var(--kitt-red-bright); }
+  strong { font-weight: 575; }
+  [data-tone="less"] { color: var(--bench-good); }
+  [data-tone="more"] { color: var(--bench-bad); }
+  .command-scope { padding-inline-start: 1.4rem; padding-block: .4rem .9rem; }
+  .command-scope small { display: block; font-size: .82rem; margin-top: .1rem; }
+  .command-sr { position: absolute; width: 1px; height: 1px; clip-path: inset(50%); overflow: hidden; }
+  .comparison-note { max-width: 84ch; }
+  @media (max-width: 37rem) {
+    .command-row { font-size: .9rem; grid-template-columns: 1fr 2rem 6.4rem; gap: .4rem; }
+    summary code { font-size: .82rem; }
+    summary code::before { margin-inline: 0 .45rem; }
+    .command-key, .command-scope, .command-scope small { font-size: .8rem; }
+    .command-scope { padding-inline-start: 0; }
+  }
+</style>

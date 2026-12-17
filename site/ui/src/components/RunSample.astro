@@ -1,0 +1,75 @@
+---
+import { readFileSync } from 'node:fs';
+import './run-sample.css';
+
+const { detailed = false } = Astro.props;
+const sample = JSON.parse(readFileSync('public/assets/run-sample.json', 'utf8'));
+const { windows, macos } = sample.platforms;
+const { shorter, longer } = sample.outcomes;
+const largest = sample.largestThreeLogs;
+const combine = (a, b, sign = 1) => ({
+  runs: a.runs + sign * b.runs,
+  rawTokens: a.rawTokens + sign * b.rawTokens,
+  summaryTokens: a.summaryTokens + sign * b.summaryTokens,
+});
+const all = combine(windows, macos);
+const reduction = group => group.rawTokens - group.summaryTokens;
+const percent = group => (100 * reduction(group) / group.rawTokens).toFixed(1);
+const number = (value) => value.toLocaleString('en-US');
+const filters = [
+  ['All runs', all],
+  ['Without largest 3', combine(all, largest, -1)],
+  ['Windows', windows],
+  ['macOS', macos],
+];
+const groups = detailed ? filters : filters.slice(0, 1);
+const date = new Intl.DateTimeFormat('en-GB', { dateStyle: 'long', timeZone: 'UTC' }).format(new Date(sample.date));
+---
+<section id="run-logs" class:list={['run-sample', 'content-width', detailed ? 'bench-section' : 'run-teaser']} aria-labelledby="run-sample-title">
+  <header>
+    <h2 id="run-sample-title"><code>bykit run</code> in real use</h2>
+    <span><time datetime={sample.date}>{date}</time> · v{sample.bykitVersion}</span>
+  </header>
+  <div class="run-groups">
+    {detailed && <fieldset>
+      <legend class="run-sr">Choose a subset of replayed logs</legend>
+      {groups.map(([label], i) => (
+        <label>
+          <input type="radio" name="run-group" checked={i === 0} aria-controls={'run-group-' + i} />
+          <span>{label}</span>
+        </label>
+      ))}
+    </fieldset>}
+    {groups.map(([, group], i) => (
+      <div id={'run-group-' + i} class="run-group">
+        <div>
+          <p class="run-delta"><strong>{percent(group)}%</strong> fewer output tokens</p>
+          <p>{number(reduction(group))} fewer tokens across {group.runs} saved logs.</p>
+        </div>
+        <div class="run-bars">
+          {['Full logs', 'Bykit summaries'].map((label, j) => {
+            const value = j === 0 ? group.rawTokens : group.summaryTokens;
+            return <div>
+              <p>{label}<strong>{number(value)}</strong></p>
+              <svg width="100%" height="8" aria-hidden="true">
+                <rect width={(100 * value / group.rawTokens) + '%'} height="8" rx="2" />
+              </svg>
+            </div>;
+          })}
+        </div>
+      </div>
+    ))}
+  </div>
+  <div class="run-notes">
+    <p>Across all {all.runs} runs, the three largest logs accounted for {Math.round(100 * reduction(largest) / reduction(all))}% of the reduction.
+      {detailed && <> {shorter.runs} summaries were shorter and {longer.runs} were longer. The longer ones added {number(-reduction(longer))} tokens in total.</>}
+      {' '}This measures output size only. Model usage and costs can differ.</p>
+    {!detailed && <a href="/benchmarks.html#run-logs">Explore the sample <span aria-hidden="true">↗</span></a>}
+  </div>
+  {detailed && <details>
+    <summary>How we counted tokens</summary>
+    <p>We replayed saved output and exit codes from {all.runs} runs on Windows and macOS. The original commands did not run again. The new summaries matched the recorded sizes and summary types. We could not check the original text byte for byte.</p>
+    <p>We counted each full log and replayed summary separately with {sample.tokenizer}. An agent may already truncate a log or request it again. Command text, other tools, prompts, retries and provider billing are outside this sample.</p>
+    <p>Summaries omit detail, so these runs are separate from the <a href="#by-command">matched command comparisons</a>. <a href="/assets/run-sample.json">View aggregate data (JSON)</a></p>
+  </details>}
+</section>

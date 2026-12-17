@@ -15,6 +15,8 @@
 - [Agent skill](https://bykit.bycoda.codes/skill.md)
 - [Install Bykit](https://bykit.bycoda.codes/#install) using `npm install -g bykit` (Node.js 18+), the release archive or platform scripts. Preview project integration with `bykit setup --dry-run`.
 - [Measurements and checks](https://bykit.bycoda.codes/assets/benchmark-data.json)
+- [Median token change by command](https://bykit.bycoda.codes/benchmarks.html#by-command) for equivalent tasks, including command and output.
+- [Local log replays](https://bykit.bycoda.codes/benchmarks.html#run-logs) compare output tokens from saved logs and summaries. [Aggregate data](https://bykit.bycoda.codes/assets/run-sample.json) excludes prompts, retries and billing.
 - [Browser, worker and individual command timings](https://bykit.bycoda.codes/benchmarks.html#sessions) with test conditions and samples.
 
 ## Choosing a command

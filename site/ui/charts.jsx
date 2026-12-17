@@ -1,7 +1,7 @@
 import { render } from "preact";
 import { useState } from "preact/hooks";
 import { createPortal } from "preact/compat";
-import { BarChart, RingChart } from "panelui-web";
+import { RingChart } from "panelui-web";
 
 const percent = share => share == null ? "No data" : Math.round(share * 100) + "%";
 
@@ -36,29 +36,7 @@ function Overview({ items, legend, center }) {
   </>;
 }
 
-let activePlot;
-let observer;
 window.BenchCharts = {
-  bars(host, data, maximum, unit) {
-    observer?.disconnect();
-    if (activePlot) render(null, activePlot);
-    activePlot = host;
-    observer = new ResizeObserver(([entry]) => {
-      const { width, height } = entry.contentRect;
-      if (!width || !height) return;
-      render(null, host);
-      host.replaceChildren();
-      render(
-        <BarChart data={data} compact orientation="horizontal"
-          yDomain={[0, maximum]} aspectRatio={width / height}
-          barWidth={16} minBarLength={0} cornerRadius={3}
-          animationDuration={0} domainDuration={0}
-          label={unit} labelForDatum={row => row.name + " " + row.value + " " + unit}>
-          <BarChart.Bar dataKey="value" color="chart-1" />
-        </BarChart>, host);
-    });
-    observer.observe(host);
-  },
   rings(host, legend, items, center) {
     // A platform change clears the pinned ring and the legend selection.
     render(null, host);
