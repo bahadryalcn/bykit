@@ -204,6 +204,7 @@ fn serves_tools_over_stdio() {
             );
         }
         if *name == "bykit_find" {
+            assert!(description.contains("paths[]"), "{description}");
             assert!(
                 description.contains("files:true pattern:*"),
                 "{description}"
@@ -1560,8 +1561,8 @@ fn batch_runs_sql_and_log_beside_reads_and_isolates_failures() {
         json!(["read", "symbol", "json", "find", "sql", "log", "diff"])
     );
     for field in [
-        "database", "query", "schema", "inspect", "profile", "paths", "match", "cwd", "file",
-        "staged", "base",
+        "database", "query", "schema", "inspect", "profile", "timeout", "paths", "match", "cwd",
+        "file", "staged", "base",
     ] {
         assert!(item["properties"][field]["type"].is_string(), "{field}");
     }
@@ -4043,6 +4044,11 @@ fn direct_backward_aliases_canonicalize_detect_conflicts_and_enforce_safe_cwd() 
             "bykit_find",
             json!({"path":"meta.json","pattern":"fixture"}),
         ),
+        ("bykit_find", json!({"root":".","pattern":"fixture"})),
+        (
+            "bykit_batch",
+            json!({"requests":[{"cmd":"find","root":".","pattern":"fixture"}]}),
+        ),
         (
             "bykit_batch",
             json!({"calls":[
@@ -4059,8 +4065,105 @@ fn direct_backward_aliases_canonicalize_detect_conflicts_and_enforce_safe_cwd() 
             "{response}"
         );
     }
+    let absolute = json!({"pattern":"fixture","root":root});
+    writeln!(
+        input,
+        "{}",
+        json!({"jsonrpc":"2.0","id":5,"method":"tools/call",
+        "params":{"name":"bykit_find","arguments":absolute}})
+    )
+    .unwrap();
+    let response = read_line(&mut output);
+    assert_eq!(response["result"]["isError"], false, "{response}");
+    assert!(response["result"]["content"][0]["text"]
+        .as_str()
+        .unwrap()
+        .contains("meta.json"));
     drop(input);
     assert!(child.wait().unwrap().success());
+}
+
+#[test]
+fn find_root_is_a_single_search_path_in_direct_and_batched_requests() {
+    let dir = tempfile::tempdir().unwrap();
+    let cwd = dir.path();
+    let src = cwd.join("my src");
+    fs::create_dir(&src).unwrap();
+    // A short response is never replaced with a longer "Unchanged" notice.
+    fs::write(
+        src.join("api.ts"),
+        "type AppResponse = Inside;\ntype Membership = Inside;\n",
+    )
+    .unwrap();
+    fs::write(cwd.join("other.ts"), "type AppResponse = Outside;\n").unwrap();
+    fs::write(cwd.join("marker.txt"), "sibling\n").unwrap();
+    let pattern = "AppResponse|Membership";
+    let mut server = Server::start(cwd, &[]);
+    let scoped = server.text("bykit_find", json!({"pattern":pattern,"root":"my src"}));
+    assert!(
+        scoped.contains("Inside") && !scoped.contains("Outside"),
+        "{scoped}"
+    );
+    assert!(server
+        .text(
+            "bykit_find",
+            json!({"pattern":pattern,"paths":["my src"],"changes_only":true})
+        )
+        .starts_with("Unchanged"));
+    for args in [
+        json!({"pattern":pattern,"paths":["my src"]}),
+        json!({"pattern":pattern,"root":"my src","path":"my src","paths":["my src"]}),
+    ] {
+        assert_eq!(server.text("bykit_find", args), scoped);
+    }
+    for args in [
+        json!({"pattern":pattern,"root":"my src","paths":["."]}),
+        json!({"pattern":pattern,"root":"my src","path":"."}),
+        json!({"pattern":pattern,"root":["my src"]}),
+        json!({"pattern":pattern,"root":""}),
+        json!({"pattern":pattern,"root":"   "}),
+    ] {
+        let result = server.call("bykit_find", args);
+        assert_eq!(result["isError"], true, "{result}");
+        assert!(result.to_string().contains("Invalid argument:"), "{result}");
+    }
+    // A search root never changes the connection's working directory.
+    assert!(server
+        .text("bykit_read", json!({"path":"marker.txt"}))
+        .contains("sibling"));
+    server.stop();
+
+    for mode in [&[][..], &["--batch-only"][..]] {
+        let mut server = Server::start_with_args(cwd, &[], mode);
+        let canonical = json!({"requests":[{"cmd":"find","pattern":pattern,"paths":[src]}]});
+        let expected = server.text("bykit_batch", canonical);
+        assert!(
+            expected.contains("Inside") && !expected.contains("Outside"),
+            "{expected}"
+        );
+        for args in [
+            json!({"requests":[{"cmd":"find","pattern":pattern,"root":src}]}),
+            json!({"calls":[{"tool":"bykit_find","args":{"pattern":pattern,"root":src}}]}),
+        ] {
+            assert_eq!(server.text("bykit_batch", args), expected);
+        }
+        let mixed = server.text(
+            "bykit_batch",
+            json!({"requests":[
+                {"cmd":"find","pattern":pattern,"root":"my src","paths":["."]},
+                {"cmd":"find","pattern":pattern,"root":false},
+                {"cmd":"read","path":"marker.txt"}
+            ]}),
+        );
+        assert!(
+            mixed.contains("conflicting")
+                && mixed.contains("Invalid argument: root")
+                && mixed.contains("sibling")
+                && !mixed.contains("Outside"),
+            "{mixed}"
+        );
+        server.stop();
+    }
 }
 
 #[test]
@@ -4103,7 +4206,13 @@ fn provider_batch_and_path_variants_resolve_once_and_reject_unsafe_envelopes() {
             "{output}"
         );
         assert_eq!(output, server.text("bykit_batch", json!({"calls":plan})));
+        for key in ["requests", "calls"] {
+            let wrapped = json!({(key):[{"tool":"bykit_read","arguments":{"path":"one.txt"}}]});
+            assert!(server.text("bykit_batch", wrapped).contains("second line"));
+        }
         for bad in [
+            json!({"requests":[{"tool":"bykit_read","arguments":{},"args":{}}]}),
+            json!({"requests":[{"cmd":"read","path":"one.txt","root":"."}]}),
             json!({"calls":[{"tool":"bykit_page","args":{}}]}),
             json!({"calls":[{"tool":"bykit_batch","args":{"requests":plan}}]}),
             json!({"calls":[{"tool":"bykit_edit","args":{}}]}),
@@ -4145,6 +4254,7 @@ fn provider_batch_and_path_variants_resolve_once_and_reject_unsafe_envelopes() {
     }
     for (tool, args) in [
         ("bykit_find", json!({"pattern":"alpha","path":["one.txt"]})),
+        ("bykit_read", json!({"path":"one.txt","root":"."})),
         ("bykit_read", json!({"file":false})),
     ] {
         assert_eq!(server.call(tool, args)["isError"], true);
@@ -4315,4 +4425,33 @@ fn batch_isolates_alias_conflicts_and_bad_args_preserving_siblings_order_page_an
         "{sibling_paged}"
     );
     server.stop();
+}
+
+#[test]
+fn sql_deadline_is_per_query_for_direct_and_batched_calls() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("items.csv"), "name,qty\nwidget,3\n").unwrap();
+    let mut server = Server::start(dir.path(), &[]);
+    for seconds in [0, 300, 3600] {
+        let mut query =
+            json!({"database":"items.csv","query":"SELECT name FROM data","timeout":seconds});
+        assert!(server.text("bykit_sql", query.clone()).contains("widget"));
+        query["cmd"] = json!("sql");
+        assert!(server
+            .text("bykit_batch", json!({"requests":[query]}))
+            .contains("widget"));
+    }
+    for invalid in [json!(-1), json!(1.5), json!("1")] {
+        assert_eq!(
+            server.call(
+                "bykit_sql",
+                json!({"database":"items.csv","query":"SELECT 1","timeout":invalid})
+            )["isError"],
+            true
+        );
+    }
+    let slow =
+        "WITH RECURSIVE n(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM n) SELECT sum(x) FROM n";
+    let out=server.text("bykit_batch",json!({"requests":[{"cmd":"sql","database":"items.csv","query":slow,"timeout":1},{"cmd":"sql","database":"items.csv","query":"SELECT name FROM data","timeout":0}]}));
+    assert!(out.contains("after 1s") && out.contains("widget"), "{out}");
 }

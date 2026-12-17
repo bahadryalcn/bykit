@@ -121,11 +121,39 @@ line two', NULL);
     let (code, text) = bykit(&[
         "sql",
         &path,
+        "--timeout",
+        "2",
         "with recursive c(x) as (select 1 union all select x + 1 from c) select count(*) from c",
     ]);
     assert_eq!(code, 1, "{text}");
     assert!(text.contains("deadline"), "{text}");
     assert!(started.elapsed() < std::time::Duration::from_secs(15));
+}
+
+#[test]
+fn explicit_sql_timeout_accepts_zero_and_large_values_and_preserves_read_only_mode() {
+    let dir = tempdir().unwrap();
+    let db = dir.path().join("timed.db");
+    create(&db, "CREATE TABLE t (x);");
+    let path = db.to_str().unwrap();
+    for seconds in ["-1", "0.5"] {
+        assert_eq!(bykit(&["sql", path, "SELECT 1", "--timeout", seconds]).0, 2);
+    }
+    for seconds in ["0", "61", "3600", "18446744073709551615"] {
+        assert_eq!(bykit(&["sql", path, "SELECT 1", "--timeout", seconds]).0, 0);
+    }
+    assert_ne!(
+        bykit(&["sql", path, "DROP TABLE t", "--timeout", "15"]).0,
+        0
+    );
+    let (_, msg) = bykit(&[
+        "sql",
+        path,
+        "WITH RECURSIVE n(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM n) SELECT sum(x) FROM n",
+        "--timeout",
+        "1",
+    ]);
+    assert!(msg.contains("after 1s (deadline)"), "{msg}");
 }
 
 #[test]

@@ -169,6 +169,10 @@ in one batch when two or more are ready. Wait for prerequisite results before
 choosing dependent queries. A focused `bykit_read` accepts a one-based `at`
 line. Direct and batch searches accept `count` (mutually exclusive with
 `files`), `ignore_case`, `context` (0–20) and `literal` (alias `fixed`).
+Use `paths` for search targets. In MCP, `bykit_find` and batch `find` also accept
+a single `path` or `root` string as a one-element `paths` array. A search `root`
+must be nonblank and applies only to that search. It follows the same workspace
+checks as `paths` and leaves the server's working directory unchanged.
 JSON queries accept `file` or `path`, SQL accepts `database` or `path` and logs
 accept a single `path` before any additional `paths`. Matching aliases are accepted together.
 Conflicting values return an argument error for that operation. Independent
@@ -1173,6 +1177,17 @@ regular `session-audit.sha256` file holding a 64-digit hexadecimal digest. The
 Bycoda desktop test integration checks this digest against the local audit helper
 before running `bykit stats --audit --json`. Removing the file disables both
 the command and the dashboard scan. Standard statistics are independent.
+For an offline output-token check, run
+`python bench/audit_run_tokens.py --version 0.4.30 --state STATE_DIR --sessions CODEX_HOME/sessions --hours 24`
+with Python 3.11+ and tiktoken. Pass the Bykit state directory containing
+`stats.jsonl` and the opt-in marker. This separate script counts UTF-8 logs
+(up to 8 MiB) and normalized Codex command output using o200k_base. It requires
+a matching log path, size, exit status, timestamps and recorded output byte
+and character counts. Missing logs and unpaired calls contribute no estimate.
+For MCP, the script counts tool response text separately using unique tool,
+second and character-count matches. This weaker match does not prove transcript
+coverage. Neither count measures billing or a whole session without Bykit.
+
 The optional **Check sessions** action uses the same token and loopback checks for
 `/api/audit`. It covers the running version's last 24 hours independently of the
 chart range. It compares measured `run` output sizes across agents and looks for
@@ -2220,12 +2235,13 @@ whose header says WAL gets that. bykit uses normal SQLite locking for live datab
 A statement SQLite reports as able to write is refused before it runs (exit 2).
 Each call takes one statement. Whitespace, comments and empty semicolons can
 follow its final `;`. An unfinished block comment after it or another statement
-gives exit 2. Each query stops after 5 s with a "narrow it" error (exit 1).
+gives exit 2. Each query defaults to a 30 s deadline (exit 1 on timeout).
+For an explicit query use `bykit sql DB QUERY --timeout N` or `timeout` on bykit_sql and batch SQL items. Seconds are unsigned integers. Zero disables the execution deadline. An explicit CLI timeout bypasses the daemon.
 A missing table lists the database's tables (`; tables: a, b`, up to 12, `(+N more)`); a
 missing column lists the columns of the tables named after FROM/JOIN, or `; see --schema`
 when none resolve. The write refusal reads `read-only: the statement could change the
 database (bykit sql never writes)`.
-- Waiting for a database lock uses the same five-second deadline as the statement.
+- Waiting for a database lock is capped at five seconds or the shorter query deadline from statement start.
   If SQLite still reports a lock, the error suggests retrying after the other transaction finishes.
 - no query: `N tables and views` (a single one by its kind: `1 table` or `1 view`), then
   `name  R rows` (`1 row`) per table/view; a table
@@ -2256,7 +2272,7 @@ database (bykit sql never writes)`.
   definitions, including any literal defaults, in the same read snapshot.
   Only ordinary tables with up to 64 columns and UTF-8 identifiers up to
   1,024 bytes are supported. The aggregate uses one read snapshot and the
-  existing five-second SQLite query deadline. A failed scan returns no
+  default 30-second SQLite query deadline. A failed scan returns no
   partial counts. Use `--schema` alone when only definitions are needed.
 - query: a header of column names, then rows, with one tab between columns (cells
   clipped to 200 chars, newlines and tabs flattened to spaces,

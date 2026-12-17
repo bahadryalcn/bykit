@@ -12,7 +12,8 @@ use std::{
     time::{Duration, Instant},
 };
 
-const DEADLINE: Duration = Duration::from_secs(5);
+const LOCK_LIMIT: Duration = Duration::from_secs(5);
+const DEFAULT_SECONDS: u64 = 30;
 const CELL_CHARS: usize = 200;
 const RESULT_BYTES: usize = 16 * 1024 * 1024;
 const RESULT_LINES: usize = 250_000;
@@ -25,10 +26,24 @@ const WAL_HINT: &str = "this database is in WAL mode, so SQLite must open or cre
                         and -shm files next to it: use a writable folder (copy the database, \
                         with its -wal file if there is one)";
 
+struct QueryClock {
+    start: Cell<Instant>,
+    limit: Cell<Duration>,
+}
+
+impl QueryClock {
+    fn new() -> Self {
+        Self {
+            start: Cell::new(Instant::now()),
+            limit: Cell::new(Duration::from_secs(DEFAULT_SECONDS)),
+        }
+    }
+}
+
 struct Database {
     handle: *mut ffi::sqlite3,
     /// When the running query started; boxed so the progress handler's pointer stays valid.
-    clock: Box<Cell<Instant>>,
+    clock: Box<QueryClock>,
     path: PathBuf,
 }
 
@@ -61,19 +76,20 @@ impl Drop for Statement {
 extern "C" fn past_deadline(clock: *mut c_void) -> c_int {
     // SAFETY: the pointer is the boxed clock owned by the Database, which outlives every
     // query on its connection.
-    let clock = unsafe { &*(clock as *const Cell<Instant>) };
-    c_int::from(clock.get().elapsed() >= DEADLINE)
+    let clock = unsafe { &*(clock as *const QueryClock) };
+    c_int::from(clock.start.get().elapsed() >= clock.limit.get())
 }
 
 extern "C" fn wait_for_lock(clock: *mut c_void, _attempt: c_int) -> c_int {
     // SAFETY: same connection-owned clock as the progress handler.
-    let clock = unsafe { &*(clock as *const Cell<Instant>) };
-    let left = DEADLINE.saturating_sub(clock.get().elapsed());
+    let clock = unsafe { &*(clock as *const QueryClock) };
+    let lock_limit = LOCK_LIMIT.min(clock.limit.get());
+    let left = lock_limit.saturating_sub(clock.start.get().elapsed());
     if left.is_zero() {
         return 0;
     }
     std::thread::sleep(left.min(Duration::from_millis(25)));
-    c_int::from(clock.get().elapsed() < DEADLINE)
+    c_int::from(clock.start.get().elapsed() < lock_limit)
 }
 
 fn rows_label(count: usize) -> String {
@@ -190,7 +206,7 @@ impl Database {
         };
         let database = Self {
             handle,
-            clock: Box::new(Cell::new(Instant::now())),
+            clock: Box::new(QueryClock::new()),
             path: path.to_path_buf(),
         };
         if code != ffi::SQLITE_OK {
@@ -213,13 +229,13 @@ impl Database {
             ffi::sqlite3_busy_handler(
                 self.handle,
                 Some(wait_for_lock),
-                &*self.clock as *const Cell<Instant> as *mut c_void,
+                &*self.clock as *const QueryClock as *mut c_void,
             );
             ffi::sqlite3_progress_handler(
                 self.handle,
                 1000,
                 Some(past_deadline),
-                &*self.clock as *const Cell<Instant> as *mut c_void,
+                &*self.clock as *const QueryClock as *mut c_void,
             );
             // Register the pure fallback on this connection only. No extension loading.
             if ffi::sqlite3_compileoption_used(c"ENABLE_MATH_FUNCTIONS".as_ptr()) == 0 {
@@ -267,7 +283,7 @@ impl Database {
         };
         let database = Self {
             handle,
-            clock: Box::new(Cell::new(Instant::now())),
+            clock: Box::new(QueryClock::new()),
             path: path.to_path_buf(),
         };
         if code != ffi::SQLITE_OK {
@@ -382,8 +398,8 @@ impl Database {
             ))
             .with_reason("database_locked"),
             ffi::SQLITE_INTERRUPT => failed(format!(
-                "query stopped after {}s (deadline); narrow it with WHERE or LIMIT",
-                DEADLINE.as_secs()
+                "query stopped after {}s (deadline); narrow it with WHERE or LIMIT, or use bykit sql --timeout N (seconds, 0 disables execution deadline) for an explicit query",
+                self.clock.limit.get().as_secs()
             )),
             ffi::SQLITE_TOOBIG => failed(TOO_BIG),
             ffi::SQLITE_NOMEM => failed(format!(
@@ -429,7 +445,7 @@ impl Database {
 
     /// Column names, then rows of display cells. Each call has its own deadline.
     fn rows(&self, sql: &str, limit: usize) -> Result<(Vec<String>, Vec<Vec<String>>)> {
-        self.clock.set(Instant::now());
+        self.clock.start.set(Instant::now());
         let statement = self.prepare(sql)?;
         let handle = statement.0;
         // SAFETY: valid statement; indexes stay below the column count.
@@ -646,7 +662,11 @@ pub fn run(
     schema: bool,
     inspect: bool,
     profile: bool,
+    timeout: Option<u64>,
 ) -> Result<String> {
+    if timeout.is_some() && (query.is_none() || schema || profile || inspect) {
+        return Err(input("timeout requires an explicit SQL query"));
+    }
     if profile {
         if schema || inspect {
             return Err(input("use profile alone, without schema or inspect"));
@@ -657,6 +677,13 @@ pub fn run(
         return inspect::inspect(path, query, schema);
     }
     let database = Database::open(path)?;
+    if let Some(seconds) = timeout {
+        database.clock.limit.set(if seconds == 0 {
+            Duration::MAX
+        } else {
+            Duration::from_secs(seconds)
+        });
+    }
     if schema {
         return schema_text(&database, query);
     }

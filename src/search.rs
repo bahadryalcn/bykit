@@ -257,17 +257,26 @@ impl WalkPlan {
         let mut roots = Vec::new();
         let mut existing_paths = Vec::new();
         for path in paths {
-            if let Ok(metadata) = path.metadata() {
-                roots.push((path.clone(), metadata.is_dir()));
-                existing_paths.push(path.clone());
-            } else if !is_missing(path) {
-                includes_builder
-                    .get_or_insert_with(GlobSetBuilder::new)
-                    .add(glob(&path.to_string_lossy().replace('\\', "/"))?);
-            } else {
-                let place = crate::files::looked_in(path);
-                let name = display(path);
-                return Err(input(format!("{name}: path does not exist{place}")));
+            match path.metadata() {
+                Ok(metadata) => {
+                    roots.push((path.clone(), metadata.is_dir()));
+                    existing_paths.push(path.clone());
+                }
+                Err(err) if err.kind() == std::io::ErrorKind::PermissionDenied => {
+                    return Err(input(format!("{}: {err}", display(path))).with_reason("io"));
+                }
+                Err(_) if !is_missing(path) => {
+                    includes_builder
+                        .get_or_insert_with(GlobSetBuilder::new)
+                        .add(glob(&path.to_string_lossy().replace('\\', "/"))?);
+                }
+                Err(_) => {
+                    let place = crate::files::looked_in(path);
+                    let name = display(path);
+                    return Err(input(format!(
+                        "{name}: path does not exist{place}; verify the path with bykit find --files in the parent directory"
+                    )).with_reason("not_found"));
+                }
             }
         }
         let includes = includes_builder

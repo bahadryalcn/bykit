@@ -970,6 +970,7 @@ enum Kind {
     Bool,
     Strings,
     Integer(usize, usize),
+    Seconds,
     /// The request list of `bykit_batch`. `batch::parse_mcp_value` checks each item.
     Requests,
     /// The steps of `bykit_page`: objects with one string each; `page::actions_from_flow`
@@ -985,6 +986,7 @@ impl Kind {
             Self::String => json!({"type": "string"}),
             Self::Bool => json!({"type": "boolean"}),
             Self::Strings => json!({"type": "array", "items": {"type": "string"}}),
+            Self::Seconds => json!({"type":"integer","minimum":0}),
             Self::Integer(min, max) => json!({"type": "integer", "minimum": min, "maximum": max}),
             // Flat on purpose: one object type whose fields `cmd` selects; no `oneOf`, which
             // several MCP clients reject. The fields are those of `batch::Request`.
@@ -1023,6 +1025,7 @@ impl Kind {
                         "schema": {"type": "boolean"},
                         "inspect": {"type": "boolean"},
                         "profile": {"type": "boolean"},
+                        "timeout": Self::Seconds.schema(),
                         "match": {"type": "string"},
                         "cwd": {"type": "string"},
                         "file": {"type": "string"},
@@ -1052,6 +1055,7 @@ impl Kind {
             Self::Strings => value
                 .as_array()
                 .is_some_and(|items| items.iter().all(Value::is_string)),
+            Self::Seconds => value.is_u64(),
             Self::Integer(min, max) => value
                 .as_u64()
                 .and_then(|n| usize::try_from(n).ok())
@@ -1125,7 +1129,7 @@ const BROWSER: Tool = Tool {
 const TOOLS: &[Tool] = &[
     Tool {
         name: "bykit_find",
-        description: "Regex/literal. files:true pattern:* + glob.",
+        description: "Regex in paths[]. files:true pattern:* + glob.",
         fields: &[
             ("pattern", Text),
             ("files", Bool),
@@ -1167,13 +1171,14 @@ const TOOLS: &[Tool] = &[
     },
     Tool {
         name: "bykit_sql",
-        description: "SQLite, CSV/JSONL FROM data. SUM/COUNT first. schema:true, inspect:true or profile:true. query=optional table.",
+        description: "SQLite, CSV/JSONL FROM data. SUM/COUNT first. schema:true, inspect:true or profile:true. query=optional table. SQL timeout seconds: 30 default, 0 unlimited.",
         fields: &[
             ("database", Text),
             ("query", Text),
             ("schema", Bool),
             ("inspect", Bool),
             ("profile", Bool),
+            ("timeout", Kind::Seconds),
         ],
         required: &["database"],
     },
@@ -1502,7 +1507,7 @@ impl Tool {
                             format!("({note})\n{}", body.text)
                         };
                         let reason = if note.contains(search::NOT_SEARCHED) {
-                            "io"
+                            "not_found"
                         } else {
                             "partial"
                         };
@@ -1584,6 +1589,7 @@ impl Tool {
                 flag("schema"),
                 flag("inspect"),
                 flag("profile"),
+                args.get("timeout").and_then(Value::as_u64),
             )
             .map(Body::text),
             "bykit_diff" => diff::run_in(

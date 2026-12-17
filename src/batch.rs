@@ -72,6 +72,7 @@ pub(crate) enum Request {
         inspect: bool,
         #[serde(default)]
         profile: bool,
+        timeout: Option<u64>,
     },
     Log {
         path: Option<PathBuf>,
@@ -135,7 +136,9 @@ fn allowed_fields(cmd: &str) -> Option<(&'static str, &'static [&'static str])> 
         )),
         "sql" => Some((
             "sql",
-            &["database", "path", "query", "schema", "inspect", "profile"],
+            &[
+                "database", "path", "query", "schema", "inspect", "profile", "timeout",
+            ],
         )),
         "log" => Some(("log", &["path", "paths", "match", "query"])),
         "diff" => Some(("diff", &["cwd", "paths", "file", "staged", "base"])),
@@ -168,10 +171,13 @@ fn validate_item_envelope(item: &serde_json::Value) -> std::result::Result<&'sta
         });
     };
     for key in obj.keys() {
-        // The flat MCP schema accepts the union of all command fields. A
-        // misplaced field is an item error, an unknown field invalidates the plan.
+        // A malformed alias may reach this check before normalization. Keep
+        // errors local to its command, without accepting it on other commands.
         if key != "cmd"
             && !allowed.contains(&key.as_str())
+            && !mcp_aliases(canonical_cmd)
+                .iter()
+                .any(|(alias, _)| key == alias)
             && !["read", "symbol", "json", "find", "sql", "log", "diff"]
                 .iter()
                 .filter_map(|name| allowed_fields(name))
@@ -192,7 +198,7 @@ fn validate_item_envelope(item: &serde_json::Value) -> std::result::Result<&'sta
 pub(crate) fn mcp_aliases(cmd: &str) -> &'static [(&'static str, &'static str)] {
     match cmd {
         "read" => &[("file", "path")],
-        "find" => &[("fixed", "literal"), ("path", "paths")],
+        "find" => &[("fixed", "literal"), ("path", "paths"), ("root", "paths")],
         "json" => &[("path", "file")],
         "sql" => &[("path", "database")],
         "log" => &[("path", "paths")],
@@ -219,6 +225,8 @@ pub(crate) fn normalize_fields<'a>(
             }
         } else if !value.is_string() {
             return Err(format!("Invalid argument: {alias} (expected a string)"));
+        } else if alias == "root" && value.as_str().is_some_and(|s| s.trim().is_empty()) {
+            return Err("Invalid argument: root (expected a non-empty path)".into());
         }
         if canonical == "paths" {
             // Log has always supported a single file followed by additional files.
@@ -256,6 +264,7 @@ fn unwrap_call(item: &Value) -> std::result::Result<Value, String> {
         .ok_or("expected a read-only Bykit specialist")?;
     let args = item
         .get("args")
+        .or_else(|| item.get("arguments"))
         .and_then(Value::as_object)
         .filter(|fields| {
             !fields.contains_key("cmd") && item.as_object().is_some_and(|outer| outer.len() == 2)
@@ -286,9 +295,9 @@ pub(crate) fn normalize_plan(
         }
         let mut plan = Cow::Borrowed(items);
         for (index, raw) in items.iter().enumerate() {
-            if key == "calls" && raw.get("tool").is_some() {
+            if raw.get("tool").is_some() {
                 plan.to_mut()[index] =
-                    unwrap_call(raw).map_err(|e| format!("calls[{}]: {e}", index + 1))?;
+                    unwrap_call(raw).map_err(|e| format!("{key}[{}]: {e}", index + 1))?;
             }
             let item = &plan[index];
             if let (Some(cmd), Some(fields)) = (item["cmd"].as_str(), item.as_object()) {
@@ -707,8 +716,16 @@ impl Request {
                 schema,
                 inspect,
                 profile,
-            } => sql::run(database, query.as_deref(), *schema, *inspect, *profile)
-                .map(|text| (Body::text(text), 0)),
+                timeout,
+            } => sql::run(
+                database,
+                query.as_deref(),
+                *schema,
+                *inspect,
+                *profile,
+                *timeout,
+            )
+            .map(|text| (Body::text(text), 0)),
             Self::Log {
                 path,
                 paths,
@@ -1414,6 +1431,8 @@ mod tests {
 
     #[test]
     fn canonicalizes_matching_aliases_and_rejects_conflicts() {
+        // Single search roots are an MCP convenience, not a CLI plan field.
+        assert!(parse(r#"{"cmd":"find","pattern":"x","root":"src"}"#).is_err());
         for plan in [
             r#"[{"cmd":"edit","cmd":"read","path":"a"}]"#,
             r#"{"cmd":"read","path":"a","path":"b"}"#,

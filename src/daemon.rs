@@ -296,8 +296,10 @@ fn allowed_command(command: &Command) -> bool {
             schema,
             inspect,
             profile,
+            timeout,
         } => {
-            database != Path::new("-")
+            timeout.is_none()
+                && database != Path::new("-")
                 && (*schema
                     || *inspect
                     || *profile

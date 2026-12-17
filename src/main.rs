@@ -1,3 +1,5 @@
+#![recursion_limit = "256"] // Flat bykit_batch schema expands through serde_json::json!.
+
 mod ask;
 mod batch;
 mod cache;
@@ -555,6 +557,9 @@ Examples:
         /// Show observed types and date shapes without values (up to 512 rows)
         #[arg(long, conflicts_with_all = ["schema", "inspect"])]
         profile: bool,
+        /// Query execution deadline in seconds (default 30, 0 disables the deadline). Lock waits stay capped at 5s.
+        #[arg(long, requires = "query", conflicts_with_all = ["schema", "inspect", "profile"])]
+        timeout: Option<u64>,
     },
     /// Capture, inspect, compare or crop a PNG screenshot
     #[command(
@@ -1788,7 +1793,16 @@ fn run(
             schema,
             inspect,
             profile,
-        } => sql::run(database, query.as_deref(), *schema, *inspect, *profile).map(Body::text),
+            timeout,
+        } => sql::run(
+            database,
+            query.as_deref(),
+            *schema,
+            *inspect,
+            *profile,
+            *timeout,
+        )
+        .map(Body::text),
         Command::Shot(ShotArgs {
             image,
             session,
@@ -2446,7 +2460,7 @@ fn execute(cli: &Cli, start: Instant, invocation: &mut governance::Invocation) -
                         .as_deref()
                         .is_some_and(|note| note.contains(search::NOT_SEARCHED)) =>
                 {
-                    reason = Some("io");
+                    reason = Some("not_found");
                     2
                 }
                 Command::Find(_) | Command::Symbol { .. } | Command::Refs { .. }
