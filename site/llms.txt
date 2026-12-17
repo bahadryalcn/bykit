@@ -32,7 +32,7 @@ Bykit sends no telemetry. Ordinary commands run on demand. Stdio workers, named 
 
 [Bycoda](https://bycoda.codes/en/) installs Bykit for its agents. The same binary runs on its own with Claude Code, OpenAI Codex, Cursor, OpenCode and any terminal coding agent.
 
-## Core Commands (Bykit 0.4.30)
+## Core Commands (Bykit 0.4.31)
 
 - `bykit mv SRC DST [--refs]`: Move a file or directory and optionally list references to the old path.
 - `bykit ask [--file REQ.json]`: Send a JSON request to a configured helper and return its JSON answer.
@@ -73,16 +73,16 @@ Bykit sends no telemetry. Ordinary commands run on demand. Stdio workers, named 
 
 ## Verified Benchmark Highlights (Windows 11 x64, tiktoken o200k_base)
 
-Bykit 0.4.30 printed 161 tokens including the command vs 108,044 for the direct command (99.85% fewer) on a synthetic 5,000-test log. The summary kept all three failures and totals. This is a different output and is excluded from rankings.
+Bykit 0.4.31 printed 161 tokens including the command vs 108,044 for the direct command (99.85% fewer) on a synthetic 5,000-test log. The summary kept all three failures and totals. This is a different output and is excluded from rankings.
 
 Across all platforms, the median token saving was 15.9% across 220 verified pairs.
 
 Windows release build compared with other tools. Median wall time over seven timed runs. Tokens include command and output.
 
-- **Per-file additions and deletions across 60 paths:** Bykit 696 tokens (71.8 ms), Git --numstat 824 tokens (65.8 ms).
-- **One unified patch:** Bykit 242 tokens (41.1 ms), Git 234 tokens (38.4 ms).
-- **Read one TypeScript method:** Bykit 442 tokens (16.7 ms), Python 485 tokens (37.6 ms).
-- **Table names and counts:** Bykit 23 tokens (35.8 ms), SQLite CLI 46 tokens (63.3 ms).
+- **Per-file additions and deletions across 60 paths:** Bykit 696 tokens (62.9 ms), Git --numstat 824 tokens (59.1 ms).
+- **One unified patch:** Bykit 242 tokens (35.0 ms), Git 234 tokens (36.4 ms).
+- **Read one TypeScript method:** Bykit 442 tokens (16.6 ms), Python 485 tokens (42.9 ms).
+- **Table names and counts:** Bykit 23 tokens (32.6 ms), SQLite CLI 46 tokens (55.7 ms).
 
 Full logs, excerpts, source files, partial output checks and timing-only runs are excluded from rankings.
 
