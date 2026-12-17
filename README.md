@@ -2,9 +2,9 @@
 
 **Find the failure without sending the whole test log to your coding agent.**
 
-Bykit is a local CLI and read-only MCP server for coding agents. The CLI saves full test logs on disk and prints a summary. The MCP server lets an agent find the failing code, read a function, check a Git diff or query local data without running shell commands.
+Bykit is a local CLI and MCP server for coding agents. The CLI saves full test logs on disk and prints a summary. Eight read-only MCP tools let an agent find the failing code, read a function, check a Git diff or query local data without running shell commands.
 
-[Website](https://bykit.bycoda.codes/) · [Install](#install) · [MCP tools](#tools) · [Agent setup](#agent-setup-global-or-project-only) · [Benchmarks](#benchmarks) · [Command reference](https://bykit.bycoda.codes/commands.html)
+[Website](https://bykit.bycoda.codes/) · [Install](#install) · [Tools](#tools) · [MCP setup](#mcp-setup) · [Agent setup](#agent-setup-global-or-project-only) · [Benchmarks](#benchmarks) · [Commands](https://bykit.bycoda.codes/commands.html)
 
 ## Try it
 
@@ -22,8 +22,6 @@ In this [synthetic Windows example](bench/results/current/windows/log.json), the
 
 ## Tools
 
-`bykit mcp` exposes eight read-only tools over stdio by default. They run on the machine hosting the MCP client. Commands that execute programs or edit files belong to the CLI.
-
 - `bykit_find` - Search one or more `paths` for a regex or literal `pattern`. Set `count: true` for counts per file.
 - `bykit_read` - Read a file by `path`. Use `lines` for a range or `at` for the declaration around a line number.
 - `bykit_symbol` - Find declarations by `name` across source files. Request `body: true` when you need the implementation.
@@ -32,6 +30,10 @@ In this [synthetic Windows example](bench/results/current/windows/log.json), the
 - `bykit_diff` - Inspect Git changes relative to a `base` revision. Use `staged: true` for staged changes or `file` for one patch.
 - `bykit_log` - Search saved log `paths`. Use `query` to rank relevant lines or `match` when you have a regular expression.
 - `bykit_batch` - Run independent lookups in one call. Each item in `requests` requires a `cmd` and the arguments for that command.
+
+## MCP setup
+
+`bykit mcp` exposes the eight tools above over stdio by default. They run on the machine hosting the MCP client. Commands that execute programs or edit files belong to the CLI.
 
 For an MCP client that supports `mcpServers`, this pinned configuration starts Bykit with Node.js 18+.
 
