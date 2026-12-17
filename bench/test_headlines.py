@@ -39,7 +39,7 @@ class HeadlineTests(unittest.TestCase):
         ]
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            for path in H.FILES + [H.DATA]:
+            for path in H.FILES + [H.DATA, H.RUN_SAMPLE]:
                 (root / path).parent.mkdir(parents=True, exist_ok=True)
                 shutil.copyfile(ROOT / path, root / path)
             self.assertEqual(H.stale_pages(root, H.DATA), [])
@@ -60,6 +60,29 @@ class HeadlineTests(unittest.TestCase):
         text = page("site/ui/src/pages/index.astro").replace(f"<!--bench:startup-->{startup}<!--/bench-->", startup)
         with self.assertRaisesRegex(H.HeadlineError, "markers missing: startup"):
             H.render(text, "site/ui/src/pages/index.astro", H.figures(DATA))
+
+    def test_log_replays_keep_their_own_date_version_and_outcomes(self):
+        sample = {
+            "date": "2026-01-02", "bykitVersion": "0.1.0",
+            "platforms": {
+                "windows": {"runs": 3, "rawTokens": 1000, "summaryTokens": 50},
+                "macos": {"runs": 2, "rawTokens": 20, "summaryTokens": 25},
+            },
+            "outcomes": {
+                "shorter": {"runs": 3, "rawTokens": 1000, "summaryTokens": 50},
+                "longer": {"runs": 2, "rawTokens": 20, "summaryTokens": 25},
+            },
+            "largestThreeLogs": {"runs": 3, "rawTokens": 1000, "summaryTokens": 50},
+        }
+        block = "\n".join(H.readme_runs(sample))
+        self.assertIn("| All logs | 5 | 1,020 | 75 | -92.6% |", block)
+        self.assertIn("| Excluding the three largest | 2 | 20 | 25 | +25.0% |", block)
+        self.assertIn("Bykit 0.1.0, 2026-01-02", block)
+        self.assertIn("3 summaries were shorter and 2 were longer", block)
+        self.assertIn("added 5 tokens", block)
+        sample["outcomes"]["longer"]["runs"] += 1
+        with self.assertRaisesRegex(H.HeadlineError, "Inconsistent log replay"):
+            H.readme_runs(sample)
 
     def test_log_summary_cannot_enter_rankings(self):
         data = copy.deepcopy(DATA)

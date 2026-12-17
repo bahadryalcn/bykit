@@ -1,34 +1,71 @@
 # Bykit
 
-**Keep long logs and large files out of your coding agent’s context.**
+**Find the failure without sending the whole test log to your coding agent.**
 
-Bykit runs locally. It shows your agent which tests failed, reads individual functions and checks the fix in a browser. The full test log stays on disk.
+Bykit is a local CLI and read-only MCP server for coding agents. The CLI saves full test logs on disk and prints a summary. The MCP server lets an agent find the failing code, read a function, check a Git diff or query local data without running shell commands.
 
-[Install](#install) · [Agent setup](#agent-setup-global-or-project-only) · [Website](https://bykit.bycoda.codes/) · [Commands](SPEC.md) · [Benchmarks](https://bykit.bycoda.codes/benchmarks.html)
-
-![Bykit extracts three failures from 5,000 synthetic tests and saves the full log locally.](site/assets/test-log.svg)
-
-In this [Windows example](bench/results/current/windows/log.json), the summary used <!--bench:log.reduction-->99.85%<!--/bench--> fewer tokens than the full log. It kept all three errors, test names, totals and the exit code.
+[Website](https://bykit.bycoda.codes/) · [Install](#install) · [MCP tools](#tools) · [Agent setup](#agent-setup-global-or-project-only) · [Benchmarks](#benchmarks) · [Command reference](https://bykit.bycoda.codes/commands.html)
 
 ## Try it
 
-Already using [Bycoda](https://bycoda.codes/en/)? Bykit comes bundled. Otherwise, [install it](#install) or try it once with Node.js 18+ in a project that uses `npm test`.
+In a project with Node.js 18+ and a test script, run this once. No global install or agent setup is required.
 
 ```sh
 npx -y bykit run -- npm test
 ```
 
-Replace `npm test` with your usual command. Need the lines before a failure? Search the printed `log:` path with `bykit find`.
+Replace `npm test` with your usual test command. When you need more context, search the file printed after `log:` with `bykit find`. [Bycoda](https://bycoda.codes/en/) includes the CLI.
 
-`bykit rg` is an alias for `bykit find`. Try `bykit rg -n 'parse|render' src` or `bykit rg -c TODO src` for matching lines per file. Both use Bykit's search flags, paging and output format. They work without installing ripgrep and leave the system `rg` command alone.
+[![Bykit groups three failures from 5,000 synthetic tests and saves the full log locally.](site/assets/test-log.svg)](https://bykit.bycoda.codes/)
 
-| What you need | Command |
-| --- | --- |
-| Read one function in a large file | `bykit read src/routes.ts --symbol registerRoutes` |
-| Find its callers | `bykit refs registerRoutes src` |
-| Review one file in a large diff | `bykit diff main...HEAD --file src/routes.ts` |
-| Spot missing environment keys without printing values | `bykit env .env --compare .env.example` |
-| Check the running app for console errors | `bykit page http://localhost:3000 --console` |
+In this [synthetic Windows example](bench/results/current/windows/log.json), the summary used <!--bench:log.reduction-->99.85%<!--/bench--> fewer tokens than the full log. It kept the three errors, test names, totals and exit code.
+
+## Tools
+
+`bykit mcp` exposes eight read-only tools over stdio by default. They run on the machine hosting the MCP client. Commands that execute programs or edit files belong to the CLI.
+
+- `bykit_find` - Search one or more `paths` for a regex or literal `pattern`. Set `count: true` for counts per file.
+- `bykit_read` - Read a file by `path`. Use `lines` for a range or `at` for the declaration around a line number.
+- `bykit_symbol` - Find declarations by `name` across source files. Request `body: true` when you need the implementation.
+- `bykit_json` - Read a key from a JSON, YAML or TOML `file`. Set `keys: true` to see which keys a `query` can select.
+- `bykit_sql` - Query a SQLite `database`, CSV or JSONL file with read-only SQL. For CSV and JSONL, try a `query` like `SELECT count(*) FROM data`.
+- `bykit_diff` - Inspect Git changes relative to a `base` revision. Use `staged: true` for staged changes or `file` for one patch.
+- `bykit_log` - Search saved log `paths`. Use `query` to rank relevant lines or `match` when you have a regular expression.
+- `bykit_batch` - Run independent lookups in one call. Each item in `requests` requires a `cmd` and the arguments for that command.
+
+For an MCP client that supports `mcpServers`, this pinned configuration starts Bykit with Node.js 18+.
+
+```json
+{
+  "mcpServers": {
+    "bykit": {
+      "command": "npx",
+      "args": ["-y", "bykit@0.4.30", "mcp"]
+    }
+  }
+}
+```
+
+Start a new session in this repository and ask “Use Bykit to find the definition of `main` in `src/main.rs`.” For a different working directory, append `"--cwd", "/absolute/project/path"` to `args`. Choose one setup method per client to avoid duplicate registrations. See the [MCP guide](docs/mcp.md) for example requests.
+
+## Benchmarks
+
+**[Equivalent results](https://bykit.bycoda.codes/benchmarks.html#by-command)** · Bykit <!--bench:version-->0.4.30<!--/bench--> used **<!--bench:matched.median-->15.9%<!--/bench--> fewer tokens at the median** across <!--bench:matched.count-->220<!--/bench--> verified command pairs on Windows, macOS and Linux. Each pair counts the command and its output. Log summaries are excluded.
+
+**[Real logs](https://bykit.bycoda.codes/benchmarks.html#run-logs)** · Replaying saved logs measures output tokens only. A summary omits detail, and a short log can grow.
+
+<!--bench:readme-runs-->
+| Log sample | Runs | Full log tokens | Summary tokens | Change |
+| --- | ---: | ---: | ---: | ---: |
+| All logs | 43 | 226,193 | 8,457 | -96.3% |
+| Excluding the three largest | 40 | 36,942 | 7,217 | -80.5% |
+
+In [this Windows and macOS sample](site/assets/run-sample.json) (Bykit 0.4.30, 2026-12-17), 17 summaries were shorter and 26 were longer. The longer ones added 163 tokens in total.
+<!--/bench-->
+
+**[Full agent sessions](bench/results/agent-trials/2026-12-15-candidate/README.md)** · In one trial, all five comparable sessions with the SQL guide used more total tokens than the controls without Bykit. [Later SQL trials](bench/results/agent-trials/2026-12-16-terra-hydrogen-profile/README.md) recorded fewer model calls, but tool choice and cache hits varied. These small samples cannot predict a change in your bill.
+
+[Command examples and timings](#compare-tools) · [CLI vs MCP](https://bykit.bycoda.codes/benchmarks.html#mcp) · [All <!--bench:rows-->859<!--/bench--> rows](https://bykit.bycoda.codes/benchmarks.html#matrix) · [Methodology](docs/benchmarks.md)
 
 ## Install
 
@@ -109,7 +146,9 @@ cargo install --git https://github.com/bahadryalcn/bykit --locked
 
 ## Agent setup (global or project-only)
 
-Run `bykit setup --dry-run` inside a repo to preview changes. Run `bykit setup` to connect detected agents in that repo, then `bykit doctor` to check the connection. The shell and PowerShell installers already configure detected agents globally.
+Run `bykit setup --dry-run` inside a repo to preview changes. Run `bykit setup` to connect detected agents in that repo, then `bykit doctor` to check the configuration. The shell and PowerShell installers already configure detected agents globally.
+
+[Agent guide](https://bykit.bycoda.codes/coding-agents.html) · [Browser testing](https://bykit.bycoda.codes/browser-testing.html) · [All commands](https://bykit.bycoda.codes/commands.html)
 
 <details>
 <summary>Project and global setup, backups and uninstall</summary>
@@ -144,12 +183,12 @@ bykit setup --uninstall               # remove project MCP, hooks, and marked bl
 
 Project-only `bykit setup` writes only inside the repo (`.mcp.json`, `.codex/config.toml`, `.gemini/settings.json`, `.cursor/mcp.json`, `opencode.json`, `.grok/config.toml`, `.agents/mcp_config.json`, agent hooks, `bykit.json`, skills, and the same marked `<!-- bykit:start -->` block in `CLAUDE.md` / `AGENTS.md` / `GEMINI.md`).
 
-Opt-out flags work in both modes: `--no-instructions`, `--no-hooks`, `--no-mcp`, `--no-skill` (project-only). Usage statistics are stored locally. [Skill guide](skills/bykit/SKILL.md) · [Setup reference](SPEC.md#bykit-setup) · [Local statistics](SPEC.md#bykit-stats---since-7d---json)
+Opt-out flags work in both modes: `--no-instructions`, `--no-hooks`, `--no-mcp`, `--no-skill` (project-only). Usage statistics are stored locally. [Skill guide](skills/bykit/SKILL.md) · [Setup and statistics reference](SPEC.md)
 
 </details>
 
 <details>
-<summary>Plugins, MCP server and pinned npx configuration</summary>
+<summary>Plugins, MCP Bundle and standalone npx launcher</summary>
 
 The Cursor plugin provides the MCP server and skill. Both Cursor and Claude Code
 require the `bykit` executable on PATH.
@@ -160,9 +199,9 @@ With Bykit installed on your PATH, Claude Code can also load the skill, MCP serv
 /plugin install bykit --marketplace bahadryalcn/bykit
 ```
 
-For MCPB releases, download the `.mcpb` asset and check its SHA-256 against `SHA256SUMS` before opening it in a compatible client. It includes native binaries for Windows x64 and macOS and Linux on x64 and ARM64. The release workflow verifies the published bundle against `server.json` before submitting the metadata to the MCP Registry.
+For a desktop client, [download the MCP Bundle](https://github.com/bahadryalcn/bykit/releases/latest) and check its SHA-256 against `SHA256SUMS` before opening the `.mcpb` file. The bundle includes native binaries for Windows x64 and macOS and Linux on x64 and ARM64. The release workflow verifies the published bundle against `server.json` before submitting the [MCP Registry entry](https://registry.modelcontextprotocol.io/v0.1/servers/io.github.bahadryalcn%2Fbykit/versions/latest).
 
-For hosts with Node.js and npx, use this pinned MCP configuration without a separate Bykit installation.
+To use the release archive instead of the npm package, configure this pinned, script-free launcher.
 
 ```json
 {
@@ -192,96 +231,13 @@ By default `bykit mcp` exposes eight read-only tools. Use `bykit mcp --batch-onl
 
 </details>
 
-Use native file tools for simple reads and edits. For a structured lookup, use
-the matching tool if it is already loaded. For example,
-`bykit_read` accepts `{"path":"src/main.rs","at":40}` and `bykit_find` accepts
-`count:true`. If only `bykit_batch` is loaded, send one item and skip the
-extra tool discovery step. When tools are deferred, use the CLI directly.
+Read the [MCP guide](docs/mcp.md) for tested request examples, SQL profiles, paging, workspace roots and server updates. Use `bykit stats --ui` to compare saved log bytes with printed bytes on your machine.
 
-Group independent lookups in one loaded `bykit_batch` to reduce round trips.
-For example, read a known file and inspect the database schema in one call.
-Without a loaded batch tool, issue independent reads and `bykit sql DB --schema`
-in the same model turn. Wait for the schema before writing a dependent query.
-
-```json
-{"requests":[{"cmd":"read","path":"settings.json"},{"cmd":"sql","database":"ledger.db","schema":true}]}
-```
-
-If you need column names, storage types or date formats, group the file
-reads with `bykit sql ledger.db --profile sales` or replace the schema
-request above with `{"cmd":"sql","database":"ledger.db","profile":true,"query":"sales"}`.
-The report shows column names, nulls and observed types without cell values.
-It marks a sample when the table exceeds 512 rows or 1 MiB of text and blobs.
-A date shape such as `text(YYYY-MM-DD)` describes formatting only.
-Check assumptions that affect the result in the aggregate query itself.
-
-For exact type, null and distinct counts across the entire table, use
-`bykit sql ledger.db --inspect sales` or pass
-`{"database":"ledger.db","inspect":true,"query":"sales"}` to `bykit_sql`.
-This scans one table and reports counts without printing cell values.
-If you also need the definitions, use `bykit sql ledger.db --schema --inspect sales`
-or set both MCP flags. Definitions can include literal defaults.
-For totals, aggregate directly in SQL with `SUM`, `COUNT` and, when needed,
-`GROUP BY`. This keeps matching rows out of the model's context. Bykit still
-returns individual rows when the query requests them.
-For a known schema, include any necessary checks alongside the calculation.
-For example, `SELECT sum(amount), count(*) - count(amount) AS missing FROM sales`
-returns a total and the number of missing amounts in one pass. Inspect specific
-values separately when the answer depends on their meaning.
-
-If a search determines which files to read, search first and group the reads
-once you know their paths. For an entire file set `full:true` on that read.
-Check each item for errors, even when the batch succeeds. Retry only the
-affected items. To continue a paged batch, put `page` on the batch itself.
-Only a `find` item can page its file list independently.
-
-Run `python bench/mcp_routing.py target/release/bykit` after a release build
-to compare single calls and batches on the same files. On Windows append `.exe`.
-The benchmark measures local MCP latency and counts tokens in tool calls and
-results. A batch can finish sooner while using more tokens for item headings.
-An outline and a full file answer different questions. Compare token counts
-only for equivalent results. The benchmark excludes model time, provider
-prompts and billing.
-
-MCP has no default general character cap. Use `bykit mcp --budget 4000` to opt into
-paging or set `budget` in your config. Clients can still limit tool output.
-For a large source file, an unscoped read can return a declaration outline.
-Two results that fit within 16,000 characters keep the same source bodies
-as individual reads. Above that size, or above 12,000 characters for three
-or more items, medium files can also return outlines. Explicit `full:true`
-and line ranges always keep the requested view. List files with
-`{"cmd":"find","pattern":"*","files":true,"glob":["*.ts"]}` or filename globs
-such as `"*relation*"` with `"files":true`; large file lists page
-deterministically (with directory breakdown, `page`, and `full:true`) without
-hiding later batch items.
-A repeated item in one batch
-can refer back to its first result. Reuse a result locally for additional slices.
-For a known function, use `bykit_symbol` with `body: true` or a `symbol` request
-in `bykit_batch`. When rechecking a result still in context, set
-`changes_only: true` on the direct MCP call or at the top level of a non-empty
-batch. The server reruns the lookup and shortens unchanged results within
-60 seconds on the same connection. A mixed recheck keeps changed items visible.
-Omit the flag to get the full response again.
-Working directories follow `--cwd` > `BYKIT_CWD` > single valid MCP workspace root
-(`roots/list`) > launch directory (for clients without MCP roots). Multi-root,
-partially invalid, empty, pending, failed, or deleted roots never fall back to a
-previous root: relative queries stop with a clear diagnostic while explicit
-absolute paths stay allowed.
-In default installations, long-lived `bykit mcp` sessions watch their own binary
-path passively—never executing an unauthenticated replacement—emit a one-time
-warning on `stderr`, and stay alive until you reconnect the MCP client. To opt
-into automatic in-session refresh, pass `--refresh-manifest <ABS_PATH>` (or set
-`BYKIT_MCP_REFRESH_MANIFEST=<ABS_PATH>`) pointing to a trusted SHA-256 manifest
-outside the binary directory and workspace: the server verifies SHA-256 before
-running an isolated `initialize` probe and hands off between requests (in-place
-`exec()` on macOS/Linux; bounded stdio relay on Windows; set
-`BYKIT_NO_AUTO_REFRESH=1` to disable watching altogether). Older processes
-(`<= 0.4.25`) and default installs still need a reconnect to pick up upgrades.
-The stats dashboard reports MCP clients,
-batch item outcomes and repeats.
+<details>
+<summary>Local statistics and opt-in session checks</summary>
 
 Use `bykit stats --since 7d` or `bykit stats --ui` for hook outcomes and measured
-output savings by agent. A pass-through can be intentional. Set `BYKIT_STATS=off`
+output sizes by agent. A pass-through can be intentional. Set `BYKIT_STATS=off`
 to disable local recording.
 
 Set `BYKIT_STATS=routing` when viewing local stats for CLI, individual MCP
@@ -299,7 +255,19 @@ many direct calls and batches each turn used, including follow-up pages. Exclude
 how a large build affected the total. Output reduction compares saved log bytes
 with printed bytes. It does not establish a token bill.
 
+</details>
+
 ## What you can do
+
+`bykit rg` is an alias for `bykit find`. Try `bykit rg -n 'parse|render' src` or `bykit rg -c TODO src` for matching lines per file. Both use Bykit's search flags, paging and output format. They work without installing ripgrep and leave the system `rg` command alone.
+
+| What you need | Command |
+| --- | --- |
+| Read one function in a large file | `bykit read src/routes.ts --symbol registerRoutes` |
+| Find its callers | `bykit refs registerRoutes src` |
+| Review one file in a large diff | `bykit diff main...HEAD --file src/routes.ts` |
+| Spot missing environment keys without printing values | `bykit env .env --compare .env.example` |
+| Check the running app for console errors | `bykit page http://localhost:3000 --console` |
 
 <details>
 <summary>More commands by task</summary>
@@ -374,11 +342,7 @@ Use `--wait-for CSS` when a result depends on a later network response, or `--fl
 
 ## Compare tools
 
-For end-to-end token use, start with the [model session trial](bench/results/agent-trials/2026-12-15-candidate/README.md). It records which tools the models chose, correct answers, refusals, model calls and cache reads. A shorter tool response can still cost more if the model takes another turn.
-
-Across <!--bench:matched.count-->220<!--/bench--> command pairs with equivalent output, median token savings were <!--bench:matched.median-->15.9%<!--/bench-->. This measures command text and output only. Summaries are excluded. Use `bykit stats --ui` to compare your own logged and printed bytes.
-
-See measured examples for [Bykit vs RTK](https://bykit.bycoda.codes/bykit-vs-rtk.html), [ripgrep](https://bykit.bycoda.codes/bykit-vs-ripgrep.html) and [git diff](https://bykit.bycoda.codes/bykit-vs-git-diff.html).
+Compare the same workloads in [Bykit vs RTK](https://bykit.bycoda.codes/bykit-vs-rtk.html), [ripgrep](https://bykit.bycoda.codes/bykit-vs-ripgrep.html) and [git diff](https://bykit.bycoda.codes/bykit-vs-git-diff.html).
 
 <details>
 <summary>Which tool fits which task?</summary>
@@ -422,7 +386,7 @@ Each row compares the same workload on Windows 11 x64. Tokens include the comman
 
 <!--/bench-->
 
-The 60-file comparison checks paths and exact line counts. The patch comparison checks one entire unified diff. Reference rows, including raw logs and summaries, stay out of rankings. See p90 timing, CPU time, peak memory, result coverage and all <!--bench:rows-->859<!--/bench--> rows on Windows, macOS and Linux, including skipped and partial results. [Full comparison matrix](docs/benchmark-tables.md) · [Method and coverage](docs/benchmarks.md) · [Benchmark data (JSON)](site/assets/benchmark-data.json)
+The 60-file comparison checks paths and exact line counts. The patch comparison checks one entire unified diff. Reference rows, including raw logs and summaries, stay out of rankings. See p90 timing, CPU time, peak memory, result coverage and all rows on Windows, macOS and Linux, including skipped and partial results. [Full comparison matrix](docs/benchmark-tables.md) · [Method and coverage](docs/benchmarks.md) · [Benchmark data (JSON)](site/assets/benchmark-data.json)
 
 <img src="site/assets/bykit-workflows.webp" width="620" alt="Three failures spread across a long terminal log and grouped together in Bykit’s summary.">
 

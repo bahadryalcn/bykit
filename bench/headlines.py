@@ -30,6 +30,7 @@ import contracts
 
 ROOT = Path(__file__).resolve().parent.parent
 DATA = "site/assets/benchmark-data.json"
+RUN_SAMPLE = "site/assets/run-sample.json"
 MARKER = re.compile(r"<!--bench:([\w.-]+)-->(.*?)<!--/bench-->", re.S)
 
 CHECKED = "Usual tools"
@@ -80,7 +81,7 @@ Full logs, excerpts, source files, partial output checks and timing-only runs ar
 
 # (file, pattern whose first group is the figure, figure, occurrences)
 PATTERNS = [
-    ("README.md", r"(?:releases/download/v|release download v|bykit-v|bykit-(?:mcp-)?)(\d+\.\d+\.\d+)", "version", 8),
+    ("README.md", r"(?:releases/download/v|release download v|bykit-v|bykit-(?:mcp-)?|bykit@)(\d+\.\d+\.\d+)", "version", 9),
     ("site/sitemap.xml", r"<lastmod>([^<]*)</lastmod>", "measured-at", 3),
     ("site/ui/src/pages/index.astro", r'"softwareVersion": "([^"]*)"', "version", 1),
     ("site/ui/src/pages/index.astro", r'<strong>Bykit ([\d.]+)</strong>', "version", 1),
@@ -95,7 +96,7 @@ PATTERNS = [
 ]
 # Markers each file must keep, so that deleting one cannot leave a figure unchecked.
 REQUIRED_MARKERS = {
-    "README.md": {"readme-examples", "rows", "log.reduction", "matched.count", "matched.median"},
+    "README.md": {"version", "readme-examples", "readme-runs", "rows", "log.reduction", "matched.count", "matched.median"},
     "site/ui/src/pages/benchmarks.astro": {"version", "perf.rows", "perf.count", "matched.count", "matched.median"},
     "site/ui/src/pages/index.astro": {"windows.count", "site-examples", "preview-overview", "rows", "diff.fewer-tokens", "log.bykit.tokens", "log.other.tokens",
                         "log.bykit.time", "log.other.time", "scripts.less-cpu", "scripts.less-memory",
@@ -177,7 +178,39 @@ def script_pairs(rows, platform, tool):
             if base.get("platform") == platform and base["suite"] == CHECKED and rival["tool"] == tool]
 
 
-def figures(data):
+def readme_runs(sample):
+    """Keep this dated output-only replay separate from ranked command pairs."""
+    platforms = sample["platforms"]
+    shorter, longer = sample["outcomes"]["shorter"], sample["outcomes"]["longer"]
+    top = sample["largestThreeLogs"]
+    totals, rest = {}, {}
+    for key in ("runs", "rawTokens", "summaryTokens"):
+        totals[key] = platforms["windows"][key] + platforms["macos"][key]
+        rest[key] = totals[key] - top[key]
+        if totals[key] != shorter[key] + longer[key] or rest[key] <= 0:
+            raise HeadlineError(f"Inconsistent log replay {key}")
+    if top["runs"] != 3 or not (shorter["rawTokens"] > shorter["summaryTokens"]
+                               and longer["rawTokens"] < longer["summaryTokens"]):
+        raise HeadlineError("Inconsistent log replay groups")
+
+    def row(label, group):
+        raw, summary = group["rawTokens"], group["summaryTokens"]
+        change = fixed(100 * (summary - raw) / raw, 1)
+        return f"| {label} | {group['runs']:,} | {raw:,} | {summary:,} | {change:+.1f}% |"
+
+    return [
+        "| Log sample | Runs | Full log tokens | Summary tokens | Change |",
+        "| --- | ---: | ---: | ---: | ---: |",
+        row("All logs", totals),
+        row("Excluding the three largest", rest),
+        "",
+        f"In [this Windows and macOS sample]({RUN_SAMPLE}) (Bykit {sample['bykitVersion']}, {sample['date']}), "
+        f"{shorter['runs']} summaries were shorter and {longer['runs']} were longer. "
+        f"The longer ones added {longer['summaryTokens'] - longer['rawTokens']:,} tokens in total.",
+    ]
+
+
+def figures(data, root=ROOT):
     rows = data["rows"]
     values = {"version": data["bykitVersion"], "rows": f"{len(rows):,}", "measured-at": data["measuredAt"]}
     values["perf.count"] = integer(data["perf"]["passed"])
@@ -237,6 +270,7 @@ def figures(data):
         values[f"scripts.{key}-ratio"] = str(fixed(median, 1))
         values[f"scripts.less-{key}"] = saving(median)
     values["readme-examples"] = readme_examples(values)
+    values["readme-runs"] = readme_runs(json.loads((root / RUN_SAMPLE).read_bytes()))
     values["site-examples"] = site_examples(values)
     values["llms-highlights"] = fill(LLMS_HIGHLIGHTS, values).split("\n")
     return values
@@ -334,7 +368,7 @@ def render(text, path, values):
 
 def stale_pages(root, data_path):
     """[(page, current text, text from the data)] for each page whose figures differ from the data."""
-    values = figures(json.loads((root / data_path).read_bytes()))
+    values = figures(json.loads((root / data_path).read_bytes()), root)
     pages = [(path, (root / path).read_text(encoding="utf-8")) for path in FILES]
     return [(path, old, new) for path, old in pages if (new := render(old, path, values)) != old]
 
