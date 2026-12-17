@@ -9,6 +9,11 @@ Only the interactive benchmark charts use the Preact bundle. The Docker build
 copies the generated dist directory into nginx. Build from the repository root
 with `docker build -f site/Dockerfile .`.
 
+Run `node check-headers.mjs https://bykit.bycoda.codes` after deployment to
+check the nginx response headers and any Cloudflare Precursor injections.
+Use the container URL to run the same checks at the origin. Only HTML receives
+a fresh script nonce. Keep it out of shared caches and conditional responses.
+
 Run `python bench/release_data.py --check` at the repository root before release.
 The release script updates the Astro pages and the static benchmark dataset.
 Command names and groups live in src/commands.mjs. Their usage and descriptions
