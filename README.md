@@ -1,10 +1,24 @@
-# <img src="site/assets/bykit-icon-512.png" width="34" alt=""> Bykit
+<h1 align="center">
+  <a href="https://bykit.bycoda.codes/">
+    <picture>
+      <source media="(max-width: 600px)" srcset="assets/bykit-mobile.png">
+      <img src="assets/bykit.png" width="100%" alt="Bykit by Bycoda — Local CLI and read-only MCP for coding agents">
+    </picture>
+  </a>
+</h1>
 
-**Give your coding agent the failing test, the relevant function and the patch. Keep the full log on disk.**
+<p align="center">
+  <a href="https://bykit.bycoda.codes/"><strong>Website</strong></a> ·
+  <a href="#install"><strong>Install</strong></a> ·
+  <a href="#benchmarks"><strong>Benchmarks</strong></a> ·
+  <a href="#cli-and-mcp-examples"><strong>Examples</strong></a> ·
+  <a href="#mcp-setup"><strong>MCP setup</strong></a> ·
+  <a href="https://github.com/bahadryalcn/bykit/releases/latest"><strong>Releases</strong></a>
+</p>
 
-Bykit is a local CLI and MCP server for Claude Code, Codex, Cursor and other coding agents. Run tests from the CLI. Give agents eight read-only tools to search code, inspect Git changes and query local data.
+**Bykit gives coding agents the failing test, the relevant function and the patch.** The full log stays on your machine.
 
-[Website](https://bykit.bycoda.codes/) · [Install](#install) · [CLI & MCP examples](#cli-and-mcp-examples) · [MCP setup](#mcp-setup) · [Tools](#tools) · [Agent setup](#agent-setup-global-or-project-only) · [Benchmarks](#benchmarks) · [Commands](https://bykit.bycoda.codes/commands.html)
+Use the local CLI to run tests. Connect Claude Code, Codex, Cursor or another MCP client to [eight read-only tools](#tools) for code search, Git review and local data queries.
 
 ## Try it
 
@@ -410,4 +424,14 @@ Compare the same workloads in [Bykit vs RTK](https://bykit.bycoda.codes/bykit-vs
 
 </details>
 
-[Command reference](SPEC.md) · [License (MIT)](LICENSE) · [Report an issue](https://github.com/bahadryalcn/bykit/issues)
+---
+
+<p align="center">
+  <a href="https://bykit.bycoda.codes/"><img src="site/assets/bykit-icon-512.png" width="56" alt="Bykit"></a><br>
+  <strong>Bykit</strong> by <a href="https://bycoda.codes/en/">Bycoda</a><br>
+  <a href="https://bykit.bycoda.codes/commands.html">Commands</a> ·
+  <a href="#agent-setup-global-or-project-only">Agent setup</a> ·
+  <a href="SPEC.md">Specification</a> ·
+  <a href="LICENSE">MIT license</a> ·
+  <a href="https://github.com/bahadryalcn/bykit/issues">Report an issue</a>
+</p>
