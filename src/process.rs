@@ -3257,7 +3257,7 @@ fn strong_hits(line: &str, from: usize) -> impl Iterator<Item = regex::Match<'_>
     let strong_cased = STRONG_CASED.get_or_init(|| {
         Regex::new(concat!(
             r"\bFAIL(?:ED)?\b|^(?:FAIL|ERROR): |Traceback \(most recent call last\)",
-            r"|\[(?:ERROR|FATAL)\]|(?:^\s*|\b\d{2}:\d{2}:\d{2}\S*\s+)\[?(?:ERROR|FATAL)\]?(?:\s|:|$)",
+            r"|\[(?:ERROR|FATAL)\]|\b\d{2}:\d{2}:\d{2}\S*\s+\[?(?:ERROR|FATAL)\]?(?:\s|:|$)",
             r"|^\s*(?:E\s+)?(?:Uncaught\s+)?[\w.]*(?:Error|Exception)(?:\s*\[\w+\])?:\s",
         ))
         .expect("cased strong pattern")
