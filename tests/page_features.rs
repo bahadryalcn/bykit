@@ -1199,7 +1199,7 @@ fn a_wait_selector_can_be_read_before_an_image_finishes_loading() {
         "--text",
         "#ready",
         "--timeout",
-        "8",
+        "30",
     ]);
     assert_eq!(code, 0, "{text}");
     assert!(

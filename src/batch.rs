@@ -198,10 +198,15 @@ fn validate_item_envelope(item: &serde_json::Value) -> std::result::Result<&'sta
 pub(crate) fn mcp_aliases(cmd: &str) -> &'static [(&'static str, &'static str)] {
     match cmd {
         "read" => &[("file", "path")],
-        "find" => &[("fixed", "literal"), ("path", "paths"), ("root", "paths")],
+        "find" => &[
+            ("fixed", "literal"),
+            ("path", "paths"),
+            ("root", "paths"),
+            ("dir", "paths"),
+        ],
         "json" => &[("path", "file")],
         "sql" => &[("path", "database")],
-        "log" => &[("path", "paths")],
+        "log" => &[("path", "paths"), ("pattern", "match")],
         _ => &[],
     }
 }
@@ -213,6 +218,28 @@ pub(crate) fn normalize_fields<'a>(
     fields: &'a Map<String, Value>,
 ) -> std::result::Result<Cow<'a, Map<String, Value>>, String> {
     let mut result = Cow::Borrowed(fields);
+    // Wrap single-string `paths` or `glob` into a 1-element array before alias merging so
+    // agents that pass `"paths": "src"` or `"glob": "*.rs"` do not trip schema errors.
+    if matches!(cmd, "find" | "symbol" | "log" | "diff")
+        && fields.get("paths").is_some_and(Value::is_string)
+    {
+        let map = result.to_mut();
+        let single = map.remove("paths").expect("paths present");
+        map.insert("paths".into(), Value::Array(vec![single]));
+    }
+    if cmd == "find" && fields.get("glob").is_some_and(Value::is_string) {
+        let map = result.to_mut();
+        let single = map.remove("glob").expect("glob present");
+        map.insert("glob".into(), Value::Array(vec![single]));
+    }
+    if cmd == "find"
+        && fields.get("files").and_then(Value::as_bool) == Some(true)
+        && !fields.contains_key("pattern")
+    {
+        result
+            .to_mut()
+            .insert("pattern".into(), Value::String("*".into()));
+    }
     for &(alias, canonical) in mcp_aliases(cmd) {
         if !fields.contains_key(alias) {
             continue;
@@ -225,8 +252,12 @@ pub(crate) fn normalize_fields<'a>(
             }
         } else if !value.is_string() {
             return Err(format!("Invalid argument: {alias} (expected a string)"));
-        } else if alias == "root" && value.as_str().is_some_and(|s| s.trim().is_empty()) {
-            return Err("Invalid argument: root (expected a non-empty path)".into());
+        } else if matches!(alias, "root" | "dir")
+            && value.as_str().is_some_and(|s| s.trim().is_empty())
+        {
+            return Err(format!(
+                "Invalid argument: {alias} (expected a non-empty path)"
+            ));
         }
         if canonical == "paths" {
             // Log has always supported a single file followed by additional files.
@@ -281,6 +312,30 @@ pub(crate) fn normalize_plan(
     args: &Map<String, Value>,
     max: usize,
 ) -> std::result::Result<Cow<'_, Map<String, Value>>, String> {
+    if !args.contains_key("requests") && !args.contains_key("calls") {
+        if let Some(cmd) = args.get("cmd").and_then(Value::as_str) {
+            if allowed_fields(cmd).is_some() {
+                let mut item = Map::new();
+                let mut outer = Map::new();
+                for (key, value) in args {
+                    if matches!(key.as_str(), "changes_only" | "page") {
+                        outer.insert(key.clone(), value.clone());
+                    } else {
+                        item.insert(key.clone(), value.clone());
+                    }
+                }
+                let normalized_item = match normalize_fields(cmd, &item) {
+                    Ok(Cow::Owned(norm)) => norm,
+                    _ => item,
+                };
+                outer.insert(
+                    "requests".into(),
+                    Value::Array(vec![Value::Object(normalized_item)]),
+                );
+                return Ok(Cow::Owned(outer));
+            }
+        }
+    }
     let mut result = Cow::Borrowed(args);
     for key in ["requests", "calls"] {
         let Some(value) = args.get(key) else { continue };
@@ -441,7 +496,11 @@ impl<'de> Deserialize<'de> for PlanItem {
                 // pairs already supported by the serde request variants.
                 let fields = item.as_object_mut().unwrap();
                 for &(alias, canonical) in mcp_aliases(cmd) {
-                    if canonical == "paths" || cmd == "read" || !fields.contains_key(canonical) {
+                    if canonical == "paths"
+                        || cmd == "read"
+                        || (cmd == "log" && alias == "pattern")
+                        || !fields.contains_key(canonical)
+                    {
                         continue;
                     }
                     if let Some(value) = fields.remove(alias) {

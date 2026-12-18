@@ -701,15 +701,42 @@ fn file_uri_to_dir(uri: &str) -> Option<PathBuf> {
 }
 
 fn client_name(name: &str) -> Option<&'static str> {
-    match name.trim().to_ascii_lowercase().as_str() {
-        "codex-mcp-client" | "codex_cli_rs" | "codex-cli" | "codex_app_server" => Some("codex"),
-        "claude-code" | "claude code" | "claude-ai" | "claude-desktop" => Some("claude"),
-        "gemini-cli" => Some("gemini"),
-        "cursor-vscode" => Some("cursor"),
-        "agy" | "antigravity-ide" | "antigravity-cli" => Some("antigravity"),
-        "opencode-cli" => Some("opencode"),
-        other => stats::known_agent(other),
+    let trimmed = name.trim().to_ascii_lowercase();
+    if trimmed.is_empty() {
+        return None;
     }
+    if let Some(exact) = stats::known_agent(&trimmed) {
+        return Some(exact);
+    }
+    if trimmed == "agy" {
+        return Some("antigravity");
+    }
+    if trimmed == "oh-my-pi" {
+        return Some("omp");
+    }
+    let mut matched = None;
+    for token in trimmed.split(|c: char| !c.is_ascii_alphanumeric()) {
+        let candidate = match token {
+            "codex" => Some("codex"),
+            "claude" => Some("claude"),
+            "antigravity" | "agy" => Some("antigravity"),
+            "gemini" => Some("gemini"),
+            "opencode" => Some("opencode"),
+            "cursor" => Some("cursor"),
+            "windsurf" => Some("windsurf"),
+            "grok" => Some("grok"),
+            "hermes" => Some("hermes"),
+            _ => None,
+        };
+        if let Some(agent) = candidate {
+            match matched {
+                None => matched = Some(agent),
+                Some(prev) if prev == agent => {}
+                Some(_) => return None,
+            }
+        }
+    }
+    matched
 }
 
 impl Connection {
@@ -2148,5 +2175,37 @@ mod tests {
             .relative_query_error()
             .unwrap()
             .contains("roots/list failed"));
+    }
+
+    #[test]
+    fn client_name_normalizes_host_variants_and_rejects_ambiguous_or_unknown() {
+        for (raw, expected) in [
+            ("codex-mcp-client", Some("codex")),
+            ("codex_app_server", Some("codex")),
+            ("codex-app-server", Some("codex")),
+            ("codex-rs", Some("codex")),
+            ("openai-codex", Some("codex")),
+            ("Claude Code", Some("claude")),
+            ("claude-agent-sdk", Some("claude")),
+            ("agy", Some("antigravity")),
+            ("agy-acp", Some("antigravity")),
+            ("antigravity-ide", Some("antigravity")),
+            ("antigravity-acp", Some("antigravity")),
+            ("google-antigravity", Some("antigravity")),
+            ("opencode-desktop", Some("opencode")),
+            ("cursor-vscode", Some("cursor")),
+            ("windsurf-client", Some("windsurf")),
+            ("gemini-code-assist", Some("gemini")),
+            ("oh-my-pi", Some("omp")),
+            ("generic-acp", Some("generic-acp")),
+            ("fx", Some("fx")),
+            ("codex-claude", None),
+            ("mcp-go", None),
+            ("integration-test", None),
+            ("doctor", None),
+            ("", None),
+        ] {
+            assert_eq!(client_name(raw), expected, "{raw}");
+        }
     }
 }

@@ -14,7 +14,7 @@ Use Bykit directly. Skip tool discovery. Stop when the result answers the questi
 - For the full definition or ambiguous scope, use `bykit read FILE -s NAME`. Reuse a complete result.
 
 Use a loaded specialist for one lookup. For 2+ independent queries use loaded `bykit_batch` with `requests`. If only batch is loaded, a single item works.
-Keep required native reads before editing. Wait for prerequisites. Reuse results.
+Wait for prerequisites. Reuse results.
 
 Prefer loaded `bykit_sql` or `bykit sql` over sqlite3 for read-only SQLite queries.
 When you need a table profile, group it with independent file reads in one `bykit_batch` call.

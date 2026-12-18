@@ -49,6 +49,16 @@ def build(folder, tag):
         "version": tag[1:], "description": registry["description"],
         "author": {"name": "bahadryalcn"}, "license": "MIT", "icon": "icon.png",
         "compatibility": {"platforms": ["darwin", "linux", "win32"]},
+        "tools": [
+            {"name": "bykit_find", "description": "Search one or more paths for a regex or literal pattern, or list files."},
+            {"name": "bykit_read", "description": "Read a file by line range, symbol name, line anchor, outline, or full contents."},
+            {"name": "bykit_symbol", "description": "Find declarations by name across source files, optionally including bodies."},
+            {"name": "bykit_json", "description": "Query keys or paths inside JSON, YAML, or TOML files."},
+            {"name": "bykit_sql", "description": "Run read-only SQL queries, schema inspection, or profiling on SQLite, CSV, or JSONL."},
+            {"name": "bykit_diff", "description": "Inspect Git diffs, staged changes, or single-file patches."},
+            {"name": "bykit_log", "description": "Search saved log files with ranked keyword queries or regular expressions."},
+            {"name": "bykit_batch", "description": "Run 1 to 32 independent read-only lookups in one cached parallel call."},
+        ],
         "server": {
             "type": "binary", "entry_point": "server/bykit",
             "mcp_config": {

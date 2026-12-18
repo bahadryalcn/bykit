@@ -4456,3 +4456,96 @@ fn sql_deadline_is_per_query_for_direct_and_batched_calls() {
     let out=server.text("bykit_batch",json!({"requests":[{"cmd":"sql","database":"items.csv","query":slow,"timeout":1},{"cmd":"sql","database":"items.csv","query":"SELECT name FROM data","timeout":0}]}));
     assert!(out.contains("after 1s") && out.contains("widget"), "{out}");
 }
+
+#[test]
+fn mcp_schema_ergonomics_normalize_common_agent_variants_and_attribute_env_agent() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let home = root.to_str().unwrap();
+    let src = root.join("src");
+    fs::create_dir_all(&src).unwrap();
+    fs::write(src.join("app.rs"), "pub fn run() {}\n").unwrap();
+    fs::write(
+        root.join("worker.log"),
+        "INFO ok\nERROR timeout on job 7\nINFO done\n",
+    )
+    .unwrap();
+
+    let envs = [
+        ("BYKIT_STATS", "on"),
+        ("ANTIGRAVITY_AGENT", "1"),
+        ("LOCALAPPDATA", home),
+        ("XDG_STATE_HOME", home),
+        ("APPDATA", home),
+        ("XDG_CONFIG_HOME", home),
+        ("HOME", home),
+    ];
+    let mut server = Server::start(root, &envs);
+    let init = json!({
+        "jsonrpc": "2.0",
+        "id": 0,
+        "method": "initialize",
+        "params": {"clientInfo": {"name": "mcp-go", "version": "1.0"}}
+    });
+    writeln!(server.input, "{init}").unwrap();
+    let mut reply = String::new();
+    server.output.read_line(&mut reply).unwrap();
+
+    // 1. bykit_find: files:true without pattern, dir alias, single-string paths and glob.
+    let listed = server.text(
+        "bykit_find",
+        json!({"files": true, "dir": "src", "glob": "*.rs"}),
+    );
+    assert!(listed.contains("app.rs"), "{listed}");
+    let single_paths = server.text("bykit_find", json!({"pattern": "pub fn", "paths": "src"}));
+    assert!(single_paths.contains("pub fn run"), "{single_paths}");
+
+    // 2. bykit_log: pattern alias -> match, single-string paths, and conflict detection.
+    let log_hit = server.text(
+        "bykit_log",
+        json!({"paths": "worker.log", "pattern": "ERROR"}),
+    );
+    assert!(log_hit.contains("timeout on job 7"), "{log_hit}");
+    let log_conflict = server.call(
+        "bykit_log",
+        json!({"paths": ["worker.log"], "match": "INFO", "pattern": "ERROR"}),
+    );
+    assert_eq!(log_conflict["isError"], true, "{log_conflict}");
+    assert!(log_conflict["content"][0]["text"]
+        .as_str()
+        .unwrap()
+        .contains("conflicting match and pattern"));
+
+    // 3. bykit_batch: top-level single cmd, plus batch-level log pattern / find files / string paths.
+    let top_cmd = server.text("bykit_batch", json!({"cmd": "read", "path": "src/app.rs"}));
+    assert!(top_cmd.contains("pub fn run"), "{top_cmd}");
+    let top_cmd_bad = server.call(
+        "bykit_batch",
+        json!({"cmd": "read", "path": "src/app.rs", "bogus": true}),
+    );
+    assert_eq!(top_cmd_bad["isError"], true, "{top_cmd_bad}");
+    let mixed = server.text(
+        "bykit_batch",
+        json!({"requests": [
+            {"cmd": "find", "files": true, "paths": "src", "glob": "*.rs"},
+            {"cmd": "log", "paths": "worker.log", "pattern": "ERROR"}
+        ]}),
+    );
+    assert!(
+        mixed.contains("app.rs") && mixed.contains("timeout on job 7"),
+        "{mixed}"
+    );
+    server.stop();
+
+    // 4. Generic clientInfo ("mcp-go") falls back to ANTIGRAVITY_AGENT=1 env marker.
+    let stats_raw = fs::read_to_string(root.join("bykit/stats.jsonl")).unwrap();
+    let entries: Vec<Value> = stats_raw
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    assert!(!entries.is_empty());
+    assert!(
+        entries.iter().all(|e| e["agent"] == "antigravity"),
+        "expected antigravity attribution on all entries: {entries:?}"
+    );
+}

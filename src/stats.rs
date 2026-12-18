@@ -5,6 +5,7 @@ use std::{
     fs::{self, OpenOptions},
     io::{BufRead, BufReader, ErrorKind, Write},
     path::PathBuf,
+    sync::OnceLock,
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
@@ -403,20 +404,232 @@ pub(crate) fn known_agent(value: &str) -> Option<&'static str> {
     .find(|name| value.eq_ignore_ascii_case(name))
 }
 
-fn agent_from_env() -> Option<&'static str> {
+const ENV_AGENT_MARKERS: &[(&str, &str)] = &[
+    ("CLAUDECODE", "claude"),
+    ("CLAUDE_CODE_ENTRYPOINT", "claude"),
+    ("CLAUDE_CODE_SSE_PORT", "claude"),
+    ("CODEX_THREAD_ID", "codex"),
+    ("CODEX_SANDBOX", "codex"),
+    ("CODEX_CI", "codex"),
+    ("CODEX_MANAGED_BY_NPM", "codex"),
+    ("ANTIGRAVITY_AGENT", "antigravity"),
+    ("ANTIGRAVITY_CONVERSATION_ID", "antigravity"),
+    ("ANTIGRAVITY_LS_ADDRESS", "antigravity"),
+    ("AGY_ACP_FORCE_FILE_STORAGE", "antigravity"),
+    ("OPENCODE", "opencode"),
+    ("OPENCODE_CLIENT", "opencode"),
+    ("GEMINI_CLI", "gemini"),
+    ("CURSOR_AGENT", "cursor"),
+    ("CURSOR_TRACE_ID", "cursor"),
+    ("WINDSURF_AGENT", "windsurf"),
+];
+
+fn env_marker_set(key: &str) -> bool {
+    std::env::var(key).is_ok_and(|s| !s.is_empty() && s != "0" && s != "false")
+}
+
+fn agent_from_env_markers() -> Option<&'static str> {
+    let mut found = None;
+    for &(key, agent) in ENV_AGENT_MARKERS {
+        if !env_marker_set(key) {
+            continue;
+        }
+        match found {
+            None => found = Some(agent),
+            Some(prev) if prev == agent => {}
+            Some(_) => return None,
+        }
+    }
+    found
+}
+
+fn exe_stem(name: &str) -> String {
+    let base = name.rsplit(['/', '\\']).next().unwrap_or(name).trim();
+    let lower = base.to_ascii_lowercase();
+    lower.strip_suffix(".exe").unwrap_or(&lower).to_owned()
+}
+
+pub(crate) fn agent_from_exe_name(name: &str) -> Option<&'static str> {
+    let stem = exe_stem(name);
+    let matches_prefix = |prefix: &str| {
+        stem == prefix
+            || stem
+                .strip_prefix(prefix)
+                .is_some_and(|rest| rest.starts_with('-') || rest.starts_with('_'))
+    };
+    if matches_prefix("agy") || matches_prefix("antigravity") {
+        Some("antigravity")
+    } else if matches_prefix("codex") {
+        Some("codex")
+    } else if matches_prefix("claude") {
+        Some("claude")
+    } else if matches_prefix("opencode") {
+        Some("opencode")
+    } else if matches_prefix("gemini") {
+        Some("gemini")
+    } else if matches_prefix("cursor") {
+        Some("cursor")
+    } else if matches_prefix("windsurf") {
+        Some("windsurf")
+    } else if matches_prefix("grok") {
+        Some("grok")
+    } else if matches_prefix("hermes") {
+        Some("hermes")
+    } else {
+        None
+    }
+}
+
+fn is_launcher_wrapper(name: &str) -> bool {
+    matches!(
+        exe_stem(name).as_str(),
+        "cmd"
+            | "pwsh"
+            | "powershell"
+            | "sh"
+            | "bash"
+            | "zsh"
+            | "dash"
+            | "fish"
+            | "nu"
+            | "node"
+            | "nodejs"
+            | "npm"
+            | "npx"
+            | "pnpm"
+            | "bun"
+            | "deno"
+            | "bykit"
+            | "env"
+            | "conhost"
+    )
+}
+
+#[cfg(windows)]
+fn detect_parent_agent() -> Option<&'static str> {
+    use std::collections::HashMap;
+    use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
+    use windows_sys::Win32::System::Diagnostics::ToolHelp::{
+        CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W,
+        TH32CS_SNAPPROCESS,
+    };
+    let mut table: HashMap<u32, (u32, String)> = HashMap::new();
+    // SAFETY: snapshot handle is checked before use and closed; `entry` is zeroed with `dwSize` set.
+    unsafe {
+        let snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+        if snapshot == INVALID_HANDLE_VALUE {
+            return None;
+        }
+        let mut entry: PROCESSENTRY32W = std::mem::zeroed();
+        entry.dwSize = std::mem::size_of::<PROCESSENTRY32W>() as u32;
+        let mut more = Process32FirstW(snapshot, &mut entry) != 0;
+        while more {
+            let len = entry
+                .szExeFile
+                .iter()
+                .position(|&c| c == 0)
+                .unwrap_or(entry.szExeFile.len());
+            let exe = String::from_utf16_lossy(&entry.szExeFile[..len]);
+            table.insert(entry.th32ProcessID, (entry.th32ParentProcessID, exe));
+            more = Process32NextW(snapshot, &mut entry) != 0;
+        }
+        CloseHandle(snapshot);
+    }
+    let mut pid = table.get(&std::process::id())?.0;
+    for _ in 0..6 {
+        if pid == 0 {
+            return None;
+        }
+        let (ppid, exe) = table.get(&pid)?;
+        if let Some(agent) = agent_from_exe_name(exe) {
+            return Some(agent);
+        }
+        if !is_launcher_wrapper(exe) || *ppid == pid {
+            return None;
+        }
+        pid = *ppid;
+    }
+    None
+}
+
+#[cfg(target_os = "linux")]
+fn detect_parent_agent() -> Option<&'static str> {
+    fn proc_parent_and_comm(pid: u32) -> Option<(u32, String)> {
+        let stat = fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+        let after = stat.rsplit_once(')')?.1;
+        let ppid = after.split_whitespace().nth(1)?.parse::<u32>().ok()?;
+        let comm = fs::read_to_string(format!("/proc/{pid}/comm"))
+            .ok()?
+            .trim()
+            .to_owned();
+        Some((ppid, comm))
+    }
+    let (mut pid, _) = proc_parent_and_comm(std::process::id())?;
+    for _ in 0..6 {
+        if pid <= 1 {
+            return None;
+        }
+        let (ppid, comm) = proc_parent_and_comm(pid)?;
+        if let Some(agent) = agent_from_exe_name(&comm) {
+            return Some(agent);
+        }
+        if !is_launcher_wrapper(&comm) || ppid == pid {
+            return None;
+        }
+        pid = ppid;
+    }
+    None
+}
+
+#[cfg(target_os = "macos")]
+fn detect_parent_agent() -> Option<&'static str> {
+    fn ps_parent_and_comm(pid: u32) -> Option<(u32, String)> {
+        let out = std::process::Command::new("ps")
+            .args(["-o", "ppid=,comm=", "-p", &pid.to_string()])
+            .output()
+            .ok()?;
+        if !out.status.success() {
+            return None;
+        }
+        let line = std::str::from_utf8(&out.stdout).ok()?.trim();
+        let (ppid_s, comm) = line.split_once(char::is_whitespace)?;
+        let ppid = ppid_s.trim().parse::<u32>().ok()?;
+        Some((ppid, comm.trim().to_owned()))
+    }
+    let (mut pid, _) = ps_parent_and_comm(std::process::id())?;
+    for _ in 0..6 {
+        if pid <= 1 {
+            return None;
+        }
+        let (ppid, comm) = ps_parent_and_comm(pid)?;
+        if let Some(agent) = agent_from_exe_name(&comm) {
+            return Some(agent);
+        }
+        if !is_launcher_wrapper(&comm) || ppid == pid {
+            return None;
+        }
+        pid = ppid;
+    }
+    None
+}
+
+#[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
+fn detect_parent_agent() -> Option<&'static str> {
+    None
+}
+
+fn agent_from_parent() -> Option<&'static str> {
+    static PARENT_AGENT: OnceLock<Option<&'static str>> = OnceLock::new();
+    *PARENT_AGENT.get_or_init(detect_parent_agent)
+}
+
+fn resolve_agent(mcp_client: Option<&'static str>) -> Option<&'static str> {
     if let Ok(value) = std::env::var("BYKIT_AGENT") {
         return known_agent(value.trim());
     }
-    let mut markers = [
-        ("CLAUDECODE", "claude"),
-        ("CODEX_THREAD_ID", "codex"),
-        ("OPENCODE", "opencode"),
-        ("GEMINI_CLI", "gemini"),
-    ]
-    .into_iter()
-    .filter(|(key, _)| std::env::var(key).is_ok_and(|s| !s.is_empty() && s != "0" && s != "false"));
-    let (_, agent) = markers.next()?;
-    markers.next().is_none().then_some(agent)
+    mcp_client
+        .or_else(agent_from_env_markers)
+        .or_else(agent_from_parent)
 }
 
 pub fn hook(agent: &'static str, outcome: &'static str, elapsed: Duration, cwd: &std::path::Path) {
@@ -479,18 +692,15 @@ pub fn log(
         let (run_output, out_bytes, agent, hook_outcome) = match measurement {
             Some(Measurement::Mcp(client, counts)) => {
                 batch = counts;
-                let agent = if std::env::var_os("BYKIT_AGENT").is_some() {
-                    agent_from_env()
-                } else {
-                    client.or_else(agent_from_env)
-                };
-                (None, None, agent, None)
+                (None, None, resolve_agent(client), None)
             }
-            Some(Measurement::Run(run, bytes)) => (Some(run), Some(bytes), agent_from_env(), None),
+            Some(Measurement::Run(run, bytes)) => {
+                (Some(run), Some(bytes), resolve_agent(None), None)
+            }
             Some(Measurement::Hook(agent, outcome)) => {
                 (None, None, known_agent(agent), Some(outcome.to_owned()))
             }
-            None => (None, None, agent_from_env(), None),
+            None => (None, None, resolve_agent(None), None),
         };
         let entry = Entry {
             batch,
@@ -1220,5 +1430,37 @@ mod tests {
             Some("refused")
         );
         assert_eq!(reason("port", "pid 42 is still running"), Some("timeout"));
+    }
+
+    #[test]
+    fn exe_name_and_wrapper_classification_stay_allowlisted() {
+        use super::{agent_from_exe_name, is_launcher_wrapper};
+        for (exe, expected) in [
+            ("agy.exe", Some("antigravity")),
+            ("/usr/local/bin/antigravity", Some("antigravity")),
+            (
+                "C:\\Users\\me\\AppData\\Local\\agy\\bin\\agy.exe",
+                Some("antigravity"),
+            ),
+            ("codex.exe", Some("codex")),
+            ("codex-cli", Some("codex")),
+            ("claude.exe", Some("claude")),
+            ("opencode.exe", Some("opencode")),
+            ("cursor", Some("cursor")),
+            ("windsurf.exe", Some("windsurf")),
+            ("gemini", Some("gemini")),
+            ("grok", Some("grok")),
+            ("hermes-agent", Some("hermes")),
+            ("cargo.exe", None),
+            ("mcp-abcdef1234.exe", None),
+            ("pwsh.exe", None),
+        ] {
+            assert_eq!(agent_from_exe_name(exe), expected, "{exe}");
+        }
+        assert!(is_launcher_wrapper("pwsh.exe"));
+        assert!(is_launcher_wrapper("/bin/bash"));
+        assert!(is_launcher_wrapper("node.exe"));
+        assert!(!is_launcher_wrapper("cargo.exe"));
+        assert!(!is_launcher_wrapper("agy.exe"));
     }
 }
