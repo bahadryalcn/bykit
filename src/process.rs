@@ -3244,6 +3244,7 @@ fn strong_hits(line: &str, from: usize) -> impl Iterator<Item = regex::Match<'_>
             r#"|^\s*(?:error|fatal)(?:\[|:)|✖|✗|exit(?:ed with)? code [1-9]"#,
             r#"|command failed|deadline exceeded|timed out|\(baseline \d+|error: test failed"#,
             r#"|^\s*not ok\b|ℹ fail [1-9]|^\s*failures:\s*$"#,
+            r#"|(?:\blevel=|"level":\s*"?)(?:error|fatal)\b"#,
             // A nonzero count of failures; the optional word is a known qualifier only, so
             // "case 1 handles error" or "1328 baselined errors" is not a count of failures.
             r#"|\b[1-9]\d*\s+(?:(?:type|test|tests|new|lint|build|compile|suites?)\s+)?(?:regressions?|failed|failures?|errors?|increases)\b"#,
@@ -3256,6 +3257,7 @@ fn strong_hits(line: &str, from: usize) -> impl Iterator<Item = regex::Match<'_>
     let strong_cased = STRONG_CASED.get_or_init(|| {
         Regex::new(concat!(
             r"\bFAIL(?:ED)?\b|^(?:FAIL|ERROR): |Traceback \(most recent call last\)",
+            r"|\[(?:ERROR|FATAL)\]|(?:^\s*|\b\d{2}:\d{2}:\d{2}\S*\s+)\[?(?:ERROR|FATAL)\]?(?:\s|:|$)",
             r"|^\s*(?:E\s+)?(?:Uncaught\s+)?[\w.]*(?:Error|Exception)(?:\s*\[\w+\])?:\s",
         ))
         .expect("cased strong pattern")
@@ -3288,7 +3290,7 @@ fn weak_hit(line: &str, from: usize) -> Option<usize> {
         Regex::new(concat!(
             r"(?i)\b0\s+(?:\w+\s+)?(?:errors?|failed|failures?|regressions?)\b",
             r"|\bno (?:new )?(?:errors|failures|findings)\b",
-            r"|\berror (?:handling|messages?|codes?|states?|boundar(?:y|ies)|paths?)\b",
+            r"|\berror (?:handling|messages?|codes?|states?|boundar(?:y|ies)|paths?)(?:$|[\s.,;)\]])",
         ))
         .expect("zero pattern")
     });
@@ -3713,6 +3715,11 @@ mod tests {
             "2 increases detected",
             "FAIL tests/a.ts",
             "ERROR: bad",
+            "2026-12-18T01:12:03Z ERROR code=ERR_TAX_EXEMPT_BILLED order=o14",
+            "12:34:56.789 [FATAL] worker crashed",
+            "level=error msg=timeout",
+            r#"{"level":"error","code":"E_TIMEOUT"}"#,
+            "worker error code=500 path=/orders",
             "Traceback (most recent call last):",
             "  AssertionError: mismatch",
             "NullPointerException: boom",
@@ -3725,6 +3732,18 @@ mod tests {
             assert!(
                 super::find_hit(sample).is_some(),
                 "expected hit: {sample:?}"
+            );
+        }
+        // Harmless prose and passing lines still stay excluded.
+        for benign in [
+            "handles error codes cleanly.",
+            "verifies error handling in checkout",
+            "0 errors found",
+            "ok handles ERROR code=1",
+        ] {
+            assert!(
+                super::find_hit(benign).is_none(),
+                "unexpected hit for benign line: {benign:?}"
             );
         }
     }

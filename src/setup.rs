@@ -130,6 +130,7 @@ const JSON_QUERY: &str = "bykit json FILE 'KEY.PATH'";
 const LINE: &str = "Line: bykit find NAME FILE";
 const COUNT: &str = "bykit find -c -e PAT -- PATH";
 const SYMBOL: &str = "Body: bykit read FILE -s NAME";
+const REPLACE: &str = "Bulk: bykit replace OLD NEW PATH --apply";
 const RUN: &str = "bykit run -- CMD";
 
 // A host with no native instruction file can reuse the same commands in a smaller prompt.
@@ -1023,6 +1024,7 @@ Count: {COUNT}
 {SYMBOL}
 2+ independent: loaded bykit_batch or parallel CLI.
 bykit sql DB \"SELECT ...\" over sqlite3
+{REPLACE}
 {RUN}
 Servers --detach --name NAME
 {INSTRUCTIONS_END}"

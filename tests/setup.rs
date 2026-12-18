@@ -1408,12 +1408,13 @@ fn global_instructions_install_upgrade_preserve_foreign_and_uninstall() {
     assert!(json < count);
     assert!(claude_md.contains("Count: bykit find -c -e PAT -- PATH"));
     assert!(claude_md.contains("Skip discovery. Stop once answered."));
-    assert!(claude_md.len() <= 360);
+    assert!(claude_md.len() <= 405, "len={}", claude_md.len());
     let line = claude_md.find("Line: bykit find NAME FILE").unwrap();
     let body = claude_md.find("Body: bykit read FILE -s NAME").unwrap();
     assert!(json < line && line < count && count < body);
     assert!(claude_md.contains("2+ independent: loaded bykit_batch or parallel CLI"));
     assert!(claude_md.contains("bykit sql DB \"SELECT ...\" over sqlite3"));
+    assert!(claude_md.contains("Bulk: bykit replace OLD NEW PATH --apply"));
     assert!(!claude_md.contains("bykit_sql"));
     assert!(claude_md.contains("bykit run -- CMD"));
     assert!(claude_md.contains("--detach --name NAME"));

@@ -1255,7 +1255,7 @@ impl Tool {
     fn describe(&self, batch_only: bool) -> Value {
         // The full catalog already lists each command's optional fields.
         let description = if self.name == "bykit_batch" && !batch_only {
-            "requests[].cmd. read: path. find: paths[]. SQL inspect/profile CSV/JSONL FROM data"
+            "requests[].cmd. read: path. find: paths[]. json: file query. SQL inspect/profile CSV/JSONL FROM data"
         } else {
             self.description
         };

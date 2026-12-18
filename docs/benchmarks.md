@@ -89,4 +89,14 @@ python bench/release_data.py --check
 python -m unittest discover -s bench -p 'test_*.py'
 ```
 
+## Pre-release AI tool coverage gate
+
+Before tagging a release, verify live agents exercise all 8 read-only MCP tools and all 9 core CLI commands with zero schema errors, zero SQL timeouts, 100% `agent` attribution, and passing tests using the pinned fixture harness:
+
+```sh
+python bench/ai_release_gate.py prepare /tmp/bykit-ai-gate --arms full-tools,blind-bykit,control
+# Run your target agents on the generated prompts under /tmp/bykit-ai-gate/prompts/
+python bench/ai_release_gate.py grade /tmp/bykit-ai-gate --arm full-tools --agent claude --since <UNIX_TS> --save bench/results/ai-gate/latest-claude.json
+```
+
 Keep historical experiments outside `bench/results/current`. They do not supply missing values for a release. CLI and MCP timings use [the Windows fixture report](../bench/results/current/windows/perf.json). Only rows with equivalent responses appear in the warm MCP table.
