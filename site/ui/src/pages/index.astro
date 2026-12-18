@@ -34,7 +34,7 @@ import { Button, Card, Kpi, KpiTitle } from "panelui-web";
             "name": "Bykit",
             "applicationCategory": "DeveloperApplication",
             "operatingSystem": "Windows, macOS, Linux",
-            "softwareVersion": "0.4.31",
+            "softwareVersion": "0.4.32",
             "license": "https://opensource.org/licenses/MIT",
             "url": "https://bykit.bycoda.codes/",
             "downloadUrl": "https://github.com/bahadryalcn/bykit/releases/latest",
@@ -110,7 +110,7 @@ import { Button, Card, Kpi, KpiTitle } from "panelui-web";
       <section class="opening content-width" aria-labelledby="hero-title">
         <SignalBackdrop />
         <div>
-          <a class="release-link" href="#bycoda"><strong>Bykit 0.4.31</strong> <span>Included in Bycoda ↗</span></a>
+          <a class="release-link" href="#bycoda"><strong>Bykit 0.4.32</strong> <span>Included in Bycoda ↗</span></a>
           <h1 id="hero-title">Focused output<br />for coding agents<span>.</span></h1>
           <p>Bykit runs locally as a CLI and MCP server. Give your agent the relevant code, failed tests and browser checks without the full log.</p>
           <div class="actions">
@@ -159,7 +159,7 @@ import { Button, Card, Kpi, KpiTitle } from "panelui-web";
                 <section class="terminal-stream">
                   <h2>Direct output</h2>
                   <div class="terminal-command"><span aria-hidden="true">$</span> <code>python fake_test.py</code></div>
-                  <p class="stream-metric"><span><!--bench:log.other.time-->25.1 ms<!--/bench--></span></p>
+                  <p class="stream-metric"><span><!--bench:log.other.time-->36.1 ms<!--/bench--></span></p>
                   <pre aria-label="Shortened raw log"><code><span class="terminal-dim">ok   case_1248
 ok   case_1249</span>
 <span class="failure">FAIL</span> case_1250
@@ -171,7 +171,7 @@ ok   case_1252
                 <section class="terminal-stream terminal-stream-bykit">
                   <h2>Bykit summary</h2>
                   <div class="terminal-command"><span aria-hidden="true">$</span> <code>bykit run -- python fake_test.py</code></div>
-                  <p class="stream-metric"><span><!--bench:log.bykit.time-->38.9 ms<!--/bench--></span></p>
+                  <p class="stream-metric"><span><!--bench:log.bykit.time-->56.8 ms<!--/bench--></span></p>
                   <pre aria-label="Shortened Bykit summary"><code><span class="failure">FAIL</span> case_1250
 AssertionError: expected…
 <span class="failure">FAIL</span> case_2500
@@ -414,9 +414,9 @@ Error: Test timed out…
         <ul class="preview-totals" aria-label="How often the Bykit value was lower, similar or higher">
           <!--bench:preview-overview-->
           <li><strong>Tokens</strong><span><b>62 lower</b> · 9 similar · 3 higher</span></li>
-          <li><strong>Time</strong><span><b>52 lower</b> · 9 similar · 13 higher</span></li>
-          <li><strong>CPU time</strong><span><b>62 lower</b> · 1 similar · 11 higher</span></li>
-          <li><strong>Peak memory</strong><span><b>62 lower</b> · 9 similar · 3 higher</span></li>
+          <li><strong>Time</strong><span><b>52 lower</b> · 10 similar · 12 higher</span></li>
+          <li><strong>CPU time</strong><span><b>50 lower</b> · 7 similar · 17 higher</span></li>
+          <li><strong>Peak memory</strong><span><b>63 lower</b> · 9 similar · 2 higher</span></li>
           <!--/bench-->
         </ul>
         <details class="output-detail">
@@ -430,21 +430,21 @@ Error: Test timed out…
               </thead>
               <tbody>
                 <!--bench:site-examples-->
-                <tr role="row"><th scope="row" role="rowheader">Find 1,600 matches in 800 files</th><td role="cell">ripgrep <small>41,738 tokens, 103 ms, 382 ms CPU, 3.8 MB</small></td><td role="cell"><span class="mobile-label" aria-hidden="true">Bykit</span>28,357 tokens <small>56.7 ms, 308 ms CPU, 4.3 MB</small></td><td role="cell"><span class="gain-pill ">-32% tokens</span> <span class="gain-pill ">-45% time</span></td></tr>
-                <tr role="row"><th scope="row" role="rowheader">Read the scripts in package.json</th><td role="cell">Node.js <small>78 tokens, 55.2 ms, 40 ms CPU, 19.1 MB</small></td><td role="cell"><span class="mobile-label" aria-hidden="true">Bykit</span>65 tokens <small>11.6 ms, 2 ms CPU, 1.1 MB</small></td><td role="cell"><span class="gain-pill ">-17% tokens</span> <span class="gain-pill ">-79% time</span></td></tr>
-                <tr role="row"><th scope="row" role="rowheader">Read a method with line numbers</th><td role="cell">Python <small>485 tokens, 42.9 ms, 38 ms CPU, 7.6 MB</small></td><td role="cell"><span class="mobile-label" aria-hidden="true">Bykit</span>442 tokens <small>16.6 ms, 7 ms CPU, 2.3 MB</small></td><td role="cell"><span class="gain-pill ">-9% tokens</span> <span class="gain-pill ">-61% time</span></td></tr>
-                <tr role="row"><th scope="row" role="rowheader">Read a method with --no-line-numbers</th><td role="cell">Python <small>485 tokens, 42.9 ms, 38 ms CPU, 7.6 MB</small></td><td role="cell"><span class="mobile-label" aria-hidden="true">Bykit</span>441 tokens <small>15.3 ms, 13 ms CPU, 2.3 MB</small></td><td role="cell"><span class="gain-pill ">-9% tokens</span> <span class="gain-pill ">-64% time</span></td></tr>
-                <tr role="row"><th scope="row" role="rowheader">Count rows in each SQLite table</th><td role="cell">SQLite CLI <small>46 tokens, 55.7 ms, 40 ms CPU, 3.7 MB</small></td><td role="cell"><span class="mobile-label" aria-hidden="true">Bykit</span>23 tokens <small>32.6 ms, 25 ms CPU, 3.3 MB</small></td><td role="cell"><span class="gain-pill ">-50% tokens</span> <span class="gain-pill ">-41% time</span></td></tr>
-                <tr role="row"><th scope="row" role="rowheader">Count added and removed lines in 60 files</th><td role="cell">Git <small>824 tokens, 59.1 ms, 89 ms CPU, 12.4 MB</small></td><td role="cell"><span class="mobile-label" aria-hidden="true">Bykit</span>696 tokens <small>62.9 ms, 161 ms CPU, 12.4 MB</small></td><td role="cell"><span class="gain-pill ">-16% tokens</span> <span class="gain-pill gain-pill-neutral">+6% time</span></td></tr>
-                <tr role="row"><th scope="row" role="rowheader">Read one unified patch</th><td role="cell">Git <small>234 tokens, 36.4 ms, 49 ms CPU, 5.7 MB</small></td><td role="cell"><span class="mobile-label" aria-hidden="true">Bykit</span>242 tokens <small>35.0 ms, 33 ms CPU, 5.7 MB</small></td><td role="cell"><span class="gain-pill gain-pill-neutral">Similar tokens</span> <span class="gain-pill gain-pill-neutral">Similar time</span></td></tr>
-                <tr role="row"><th scope="row" role="rowheader">Replace text in 800 files with a report</th><td role="cell">Python in place <small>66 tokens, 545 ms, 527 ms CPU, 7.7 MB</small></td><td role="cell"><span class="mobile-label" aria-hidden="true">Bykit</span>21 tokens <small>871 ms, 1.8 s CPU, 7.6 MB</small></td><td role="cell"><span class="gain-pill ">-68% tokens</span> <span class="gain-pill gain-pill-neutral">+60% time</span></td></tr>
-                <tr role="row"><th scope="row" role="rowheader">Replace text in 800 files with a report</th><td role="cell">Python temp + fsync <small>93 tokens, 3.98 s, 1.4 s CPU, 8.0 MB</small></td><td role="cell"><span class="mobile-label" aria-hidden="true">Bykit</span>21 tokens <small>871 ms, 1.8 s CPU, 7.6 MB</small></td><td role="cell"><span class="gain-pill ">-77% tokens</span> <span class="gain-pill ">-78% time</span></td></tr>
-                <tr role="row"><th scope="row" role="rowheader">Replace text in 800 files with --quiet</th><td role="cell">Python in place <small>66 tokens, 545 ms, 527 ms CPU, 7.7 MB</small></td><td role="cell"><span class="mobile-label" aria-hidden="true">Bykit</span>23 tokens <small>876 ms, 1.6 s CPU, 7.6 MB</small></td><td role="cell"><span class="gain-pill ">-65% tokens</span> <span class="gain-pill gain-pill-neutral">+61% time</span></td></tr>
+                <tr role="row"><th scope="row" role="rowheader">Find 1,600 matches in 800 files</th><td role="cell">ripgrep <small>41,738 tokens, 40.2 ms, 228 ms CPU, 4.1 MB</small></td><td role="cell"><span class="mobile-label" aria-hidden="true">Bykit</span>28,357 tokens <small>36.1 ms, 234 ms CPU, 3.5 MB</small></td><td role="cell"><span class="gain-pill ">-32% tokens</span> <span class="gain-pill ">-10% time</span></td></tr>
+                <tr role="row"><th scope="row" role="rowheader">Read the scripts in package.json</th><td role="cell">Node.js <small>78 tokens, 37.6 ms, 42 ms CPU, 19.1 MB</small></td><td role="cell"><span class="mobile-label" aria-hidden="true">Bykit</span>65 tokens <small>7.8 ms, 2 ms CPU, 1.1 MB</small></td><td role="cell"><span class="gain-pill ">-17% tokens</span> <span class="gain-pill ">-79% time</span></td></tr>
+                <tr role="row"><th scope="row" role="rowheader">Read a method with line numbers</th><td role="cell">Python <small>485 tokens, 27.1 ms, 31 ms CPU, 7.7 MB</small></td><td role="cell"><span class="mobile-label" aria-hidden="true">Bykit</span>442 tokens <small>9.5 ms, 11 ms CPU, 2.2 MB</small></td><td role="cell"><span class="gain-pill ">-9% tokens</span> <span class="gain-pill ">-65% time</span></td></tr>
+                <tr role="row"><th scope="row" role="rowheader">Read a method with --no-line-numbers</th><td role="cell">Python <small>485 tokens, 27.1 ms, 31 ms CPU, 7.7 MB</small></td><td role="cell"><span class="mobile-label" aria-hidden="true">Bykit</span>441 tokens <small>9.4 ms, 2 ms CPU, 2.3 MB</small></td><td role="cell"><span class="gain-pill ">-9% tokens</span> <span class="gain-pill ">-65% time</span></td></tr>
+                <tr role="row"><th scope="row" role="rowheader">Count rows in each SQLite table</th><td role="cell">SQLite CLI <small>46 tokens, 40.4 ms, 25 ms CPU, 3.7 MB</small></td><td role="cell"><span class="mobile-label" aria-hidden="true">Bykit</span>23 tokens <small>22.0 ms, 27 ms CPU, 3.3 MB</small></td><td role="cell"><span class="gain-pill ">-50% tokens</span> <span class="gain-pill ">-45% time</span></td></tr>
+                <tr role="row"><th scope="row" role="rowheader">Count added and removed lines in 60 files</th><td role="cell">Git <small>824 tokens, 51.1 ms, 56 ms CPU, 12.6 MB</small></td><td role="cell"><span class="mobile-label" aria-hidden="true">Bykit</span>696 tokens <small>59.0 ms, 112 ms CPU, 12.6 MB</small></td><td role="cell"><span class="gain-pill ">-16% tokens</span> <span class="gain-pill gain-pill-neutral">+16% time</span></td></tr>
+                <tr role="row"><th scope="row" role="rowheader">Read one unified patch</th><td role="cell">Git <small>234 tokens, 30.4 ms, 22 ms CPU, 5.8 MB</small></td><td role="cell"><span class="mobile-label" aria-hidden="true">Bykit</span>242 tokens <small>33.3 ms, 29 ms CPU, 5.8 MB</small></td><td role="cell"><span class="gain-pill gain-pill-neutral">Similar tokens</span> <span class="gain-pill gain-pill-neutral">+9% time</span></td></tr>
+                <tr role="row"><th scope="row" role="rowheader">Replace text in 800 files with a report</th><td role="cell">Python in place <small>66 tokens, 414 ms, 406 ms CPU, 7.8 MB</small></td><td role="cell"><span class="mobile-label" aria-hidden="true">Bykit</span>21 tokens <small>518 ms, 1.2 s CPU, 7.6 MB</small></td><td role="cell"><span class="gain-pill ">-68% tokens</span> <span class="gain-pill gain-pill-neutral">+25% time</span></td></tr>
+                <tr role="row"><th scope="row" role="rowheader">Replace text in 800 files with a report</th><td role="cell">Python temp + fsync <small>93 tokens, 1.32 s, 940 ms CPU, 8.0 MB</small></td><td role="cell"><span class="mobile-label" aria-hidden="true">Bykit</span>21 tokens <small>518 ms, 1.2 s CPU, 7.6 MB</small></td><td role="cell"><span class="gain-pill ">-77% tokens</span> <span class="gain-pill ">-61% time</span></td></tr>
+                <tr role="row"><th scope="row" role="rowheader">Replace text in 800 files with --quiet</th><td role="cell">Python in place <small>66 tokens, 414 ms, 406 ms CPU, 7.8 MB</small></td><td role="cell"><span class="mobile-label" aria-hidden="true">Bykit</span>23 tokens <small>513 ms, 1.1 s CPU, 7.4 MB</small></td><td role="cell"><span class="gain-pill ">-65% tokens</span> <span class="gain-pill gain-pill-neutral">+24% time</span></td></tr>
                 <!--/bench-->
               </tbody>
             </table>
           </div>
-          <p class="comparison-note">The explorer includes <!--bench:rows-->859<!--/bench--> rows across Windows, macOS and Linux, including partial and skipped results. Windows startup took about <!--bench:startup-->10<!--/bench--> ms.</p>
+          <p class="comparison-note">The explorer includes <!--bench:rows-->859<!--/bench--> rows across Windows, macOS and Linux, including partial and skipped results. Windows startup took about <!--bench:startup-->8<!--/bench--> ms.</p>
           <p class="comparison-note">Each replacement scans 4,000 files. Bykit checks for concurrent edits, flushes writes and keeps rollback copies. <code>--quiet</code> keeps just the totals. Python writes in place or flushes a temporary file before each replacement. Both scripts skip reporting and batch rollback.</p>
           <p class="comparison-note">For your own measurements, run <code>bykit stats --ui</code>. It compares logged bytes with printed bytes. The paging estimate uses characters omitted from context.</p>
         <section class="benchmark-stats" aria-label="Key benchmark highlights">
@@ -456,12 +456,12 @@ Error: Test timed out…
             </div>
             <div class="kpi-card spotlight-card" data-spotlight data-reveal>
               <Kpi data-metric=""><KpiTitle>CPU savings</KpiTitle></Kpi>
-              <span class="kpi-value accent-green" data-countup><!--bench:scripts.less-cpu-->75%<!--/bench--></span>
-              <span class="kpi-label">Less CPU time than Python scripts on the median of <!--bench:scripts.pairs-->19<!--/bench--> matched Windows pairs, with <!--bench:scripts.less-memory-->77%<!--/bench--> less memory</span>
+              <span class="kpi-value accent-green" data-countup><!--bench:scripts.less-cpu-->67%<!--/bench--></span>
+              <span class="kpi-label">Less CPU time than Python scripts on the median of <!--bench:scripts.pairs-->19<!--/bench--> matched Windows pairs, with <!--bench:scripts.less-memory-->75%<!--/bench--> less memory</span>
             </div>
             <div class="kpi-card spotlight-card" data-spotlight data-reveal>
               <Kpi data-metric=""><KpiTitle>SQLite</KpiTitle></Kpi>
-              <span class="kpi-value accent-amber" data-countup><!--bench:sqlite.less-time-->41%<!--/bench--></span>
+              <span class="kpi-value accent-amber" data-countup><!--bench:sqlite.less-time-->45%<!--/bench--></span>
               <span class="kpi-label">Less time to list tables and row counts than two SQLite CLI calls on Windows</span>
             </div>
             <div class="kpi-card spotlight-card" data-spotlight data-reveal>

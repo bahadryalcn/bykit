@@ -42,7 +42,7 @@ Use Node.js 18+ in a project with a test script, or replace `npm test` with your
 
 [![Windows token counts for search, package scripts, SQLite, diff stats and one patch. See the data table below.](assets/readme-benchmarks.svg)](https://bykit.bycoda.codes/benchmarks.html#by-command)
 
-For 1,600 matches in 800 files, Bykit <!--bench:version-->0.4.31<!--/bench--> used **<!--bench:search.bykit.tokens-->28,357<!--/bench--> tokens** and ripgrep used **<!--bench:search.other.tokens-->41,738<!--/bench-->**. Git used fewer tokens for one complete patch. Each row has its own scale.
+For 1,600 matches in 800 files, Bykit <!--bench:version-->0.4.32<!--/bench--> used **<!--bench:search.bykit.tokens-->28,357<!--/bench--> tokens** and ripgrep used **<!--bench:search.other.tokens-->41,738<!--/bench-->**. Git used fewer tokens for one complete patch. Each row has its own scale.
 
 [All <!--bench:rows-->859<!--/bench--> rows](https://bykit.bycoda.codes/benchmarks.html#matrix) · [CLI vs MCP](https://bykit.bycoda.codes/benchmarks.html#mcp) · [Methodology](docs/benchmarks.md) · [Download JSON](site/assets/benchmark-data.json)
 
@@ -55,16 +55,16 @@ Each row compares the same workload on Windows 11 x64. Tokens include the comman
 
 | Workload | Comparison tool | Bykit tokens | Other tokens | Bykit time | Other time |
 | --- | --- | ---: | ---: | ---: | ---: |
-| Find 1,600 matches in 800 files | ripgrep | 28,357 | 41,738 | 56.66 ms | 103.40 ms |
-| Read the scripts in package.json | Node.js | 65 | 78 | 11.57 ms | 55.19 ms |
-| Read a method with line numbers | Python | 442 | 485 | 16.62 ms | 42.90 ms |
-| Read a method with --no-line-numbers | Python | 441 | 485 | 15.31 ms | 42.90 ms |
-| Count rows in each SQLite table | SQLite CLI | 23 | 46 | 32.63 ms | 55.66 ms |
-| Count added and removed lines in 60 files | Git | 696 | 824 | 62.87 ms | 59.09 ms |
-| Read one unified patch | Git | 242 | 234 | 35.02 ms | 36.36 ms |
-| Replace text in 800 files with a report | Python in place | 21 | 66 | 871.05 ms | 545.14 ms |
-| Replace text in 800 files with a report | Python temp + fsync | 21 | 93 | 871.05 ms | 3,983.07 ms |
-| Replace text in 800 files with --quiet | Python in place | 23 | 66 | 875.85 ms | 545.14 ms |
+| Find 1,600 matches in 800 files | ripgrep | 28,357 | 41,738 | 36.13 ms | 40.22 ms |
+| Read the scripts in package.json | Node.js | 65 | 78 | 7.79 ms | 37.56 ms |
+| Read a method with line numbers | Python | 442 | 485 | 9.51 ms | 27.14 ms |
+| Read a method with --no-line-numbers | Python | 441 | 485 | 9.38 ms | 27.14 ms |
+| Count rows in each SQLite table | SQLite CLI | 23 | 46 | 22.04 ms | 40.40 ms |
+| Count added and removed lines in 60 files | Git | 696 | 824 | 59.00 ms | 51.05 ms |
+| Read one unified patch | Git | 242 | 234 | 33.29 ms | 30.41 ms |
+| Replace text in 800 files with a report | Python in place | 21 | 66 | 517.76 ms | 413.77 ms |
+| Replace text in 800 files with a report | Python temp + fsync | 21 | 93 | 517.76 ms | 1,316.71 ms |
+| Replace text in 800 files with --quiet | Python in place | 23 | 66 | 512.58 ms | 413.77 ms |
 
 <!--/bench-->
 
@@ -133,7 +133,7 @@ For an MCP client that supports `mcpServers`, this pinned configuration starts B
   "mcpServers": {
     "bykit": {
       "command": "npx",
-      "args": ["-y", "bykit@0.4.31", "mcp"]
+      "args": ["-y", "bykit@0.4.32", "mcp"]
     }
   }
 }
@@ -171,7 +171,7 @@ For one-off use, see [Try it](#try-it). The package includes the CLI and `bykit 
 To install the exact GitHub release directly, use:
 
 ```sh
-npm install -g https://github.com/bahadryalcn/bykit/releases/download/v0.4.31/bykit-0.4.31.tgz
+npm install -g https://github.com/bahadryalcn/bykit/releases/download/v0.4.32/bykit-0.4.32.tgz
 ```
 
 macOS and Linux:
@@ -282,7 +282,7 @@ To use the release archive instead of the npm package, configure this pinned, sc
   "mcpServers": {
     "bykit": {
       "command": "npx",
-      "args": ["-y", "https://github.com/bahadryalcn/bykit/releases/download/v0.4.31/bykit-mcp-0.4.31.tgz"]
+      "args": ["-y", "https://github.com/bahadryalcn/bykit/releases/download/v0.4.32/bykit-mcp-0.4.32.tgz"]
     }
   }
 }
@@ -296,9 +296,9 @@ checks the MCPB against the release checksums before copying the binaries.
 To reproduce the archive from the repository root with Python 3.12:
 
 ```sh
-gh release download v0.4.31 -p 'bykit-v0.4.31.mcpb' -p SHA256SUMS -D target/grok-release
-python3 .github/scripts/build-npx.py target/grok-release/bykit-v0.4.31.mcpb
-python3 .github/scripts/test-npx.py target/grok-release/bykit-mcp-0.4.31.tgz
+gh release download v0.4.32 -p 'bykit-v0.4.32.mcpb' -p SHA256SUMS -D target/grok-release
+python3 .github/scripts/build-npx.py target/grok-release/bykit-v0.4.32.mcpb
+python3 .github/scripts/test-npx.py target/grok-release/bykit-mcp-0.4.32.tgz
 ```
 
 By default `bykit mcp` exposes eight read-only tools. Use `bykit mcp --batch-only` to expose only `bykit_batch` with all seven request types. Opt into `bykit mcp --browser` to expose `bykit_page` for isolated headless `http(s)` sessions (see [docs/browser-mcp.md](docs/browser-mcp.md)). Measure startup with `python bench/mcp_startup.py bykit`.
