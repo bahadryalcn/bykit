@@ -95,6 +95,13 @@ pub enum SummaryKind {
     NpmInstall,
     DockerBuild,
     GhLogs,
+    Ruff,
+    Mypy,
+    Pyright,
+    Dotnet,
+    Gradle,
+    Maven,
+    Dart,
     #[serde(other)]
     Unknown,
 }
@@ -117,6 +124,13 @@ impl SummaryKind {
             Self::NpmInstall => "npm_install",
             Self::DockerBuild => "docker_build",
             Self::GhLogs => "gh_logs",
+            Self::Ruff => "ruff",
+            Self::Mypy => "mypy",
+            Self::Pyright => "pyright",
+            Self::Dotnet => "dotnet",
+            Self::Gradle => "gradle",
+            Self::Maven => "maven",
+            Self::Dart => "dart",
             Self::Unknown => "unknown",
         }
     }
