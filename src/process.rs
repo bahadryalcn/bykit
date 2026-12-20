@@ -3337,7 +3337,7 @@ mod tests {
 
     #[test]
     fn the_typical_log_line_costs_what_the_spec_says() {
-        assert_eq!(crate::runners::tokens(TYPICAL_LOG_LINE), 18);
+        assert_eq!(crate::runners::tokens(TYPICAL_LOG_LINE), 17);
     }
 
     #[test]

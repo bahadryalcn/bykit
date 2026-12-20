@@ -5,7 +5,8 @@ param(
     [Parameter(Mandatory)][string]$PlaywrightCli,
     [Parameter(Mandatory)][string]$WindowsTools,
     [string]$Rtk = (Get-Command rtk.exe).Source,
-    [string]$Bgrep = (Get-Command bgrep.exe).Source
+    [string]$Bgrep = (Get-Command bgrep.exe).Source,
+    [ValidatePattern('^[0-9a-fA-F]{64}$')][string]$ExpectedSha256
 )
 $ErrorActionPreference = 'Stop'
 $env:PYTHONUTF8 = '1'
@@ -19,9 +20,17 @@ function Invoke-Benchmark([string]$Script, [string[]]$Options) {
 $tools = @($Browser, $AgentBrowser, $PlaywrightCli, $Rtk, $Bgrep, $WindowsTools)
 foreach ($tool in $tools) { Resolve-Path -LiteralPath $tool | Out-Null }
 Get-Command python, node, git, rg, sqlite3, jq | Out-Null
-bykit run --timeout 900 -- cargo build --release --locked
-if ($LASTEXITCODE) { throw "Release build failed" }
+if (!$ExpectedSha256) {
+    bykit run --timeout 900 -- cargo build --release --locked
+    if ($LASTEXITCODE) { throw "Release build failed" }
+}
 $exe = (Resolve-Path target/release/bykit.exe).Path
+$digest = (Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash
+if ($ExpectedSha256 -and $digest -ne $ExpectedSha256) { throw "Release binary digest mismatch" }
+$package = cargo metadata --no-deps --locked --format-version 1 | ConvertFrom-Json
+if ($LASTEXITCODE) { throw "Cannot check release version" }
+$version = ($package.packages | Where-Object name -eq 'bykit').version
+if (!$version -or (& $exe --version) -ne "bykit $version") { throw "Release binary version mismatch" }
 $out = "bench/results/current/windows"
 New-Item -ItemType Directory -Force $out | Out-Null
 $common = @('--bykit', $exe, '--browser', $Browser, '--label', 'Windows x64, local host',
@@ -34,3 +43,7 @@ Invoke-Benchmark perf_suite @('--bykit', $exe, '--fixtures-only', '--json', "$ou
 Invoke-Benchmark compare_extra @('--bykit', $exe, '--windows-tools', $WindowsTools, '--runs', '7', '--out', "$out/special.json")
 Invoke-Benchmark compare_extra @('--bykit', $exe, '--playwright-cli', $PlaywrightCli, '--browser', $Browser, '--runs', '5', '--out', "$out/playwright.json")
 Invoke-Benchmark session_results @('--bykit', $exe, '--browser', $Browser, '--out', "$out/sessions.json")
+if ((Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash -ne $digest -or
+    (Get-Content -Raw "$out/bgrep.json" | ConvertFrom-Json).sha256.bykit -ne $digest) {
+    throw "Release binary changed during measurement"
+}

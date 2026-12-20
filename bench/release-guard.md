@@ -12,6 +12,10 @@ evidence stops publication even if no comparison can be produced.
 1. [Refresh all three platforms](../docs/benchmarks.md#refresh-a-release)
    for the exact version being tagged. Keep the Windows release binary.
    The raw reports remain in `bench/results/current` at each Git tag.
+   When reusing a tested release build, supply its recorded SHA-256 to
+   `bench/refresh-windows.ps1 -ExpectedSha256 HASH` alongside the usual arguments.
+   This verifies the existing binary instead of rebuilding. Both paths check
+   the version and confirm the binary still matches the bgrep report at the end.
    Run the local checks first to catch regressions before spending model quota.
    For versions after 0.4.33, also pass the previous stable asset with `--previous`.
 

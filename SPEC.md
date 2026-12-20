@@ -2139,7 +2139,7 @@ other sign apart). Characters would mislead: pytest's 80-char `=== test session 
 banner is 7 tokens, a tsc row of the same length about 27.
 When those lines are the whole log, that output has no `log:` line (see below), so the
 summary counts its own `log:` line unless it is whole too, as the tokens of a typical one
-(`log: C:/Users/name/AppData/Local/bykit/logs/bk-wv0WEl.log`), so the choice does
+(`log: C:/Users/name/AppData/Local/bykit/logs/bk-wv0WEl.log`, 17), so the choice does
 not depend on where the log is. A test or lint tool's summary outside a script gives way
 only to a generic output that is the whole log, so none of the tool's lines go missing. So a
 short pytest log can print as pytest printed it, a short tsc log prints as rows without
