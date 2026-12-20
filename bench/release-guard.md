@@ -73,6 +73,21 @@ python bench/release_guard.py --tag v0.4.33 --previous-tag v0.4.32 --output targ
 python bench/release_guard.py --tag v0.4.34 --previous-tag v0.4.33 --previous target/bykit-v0.4.33-benchmarks.json --output target/decision.json
 ```
 
+## Check a suspected machine effect
+
+To distinguish release changes from differences between runners, compare
+the published executable with the tested build on the same host. Use
+`--preflight --paired-binaries OLD NEW` with the two stable version numbers
+and a separate output file. The report includes all six samples, both digests
+and per-fixture medians. Its scope is the 34 synthetic CLI/MCP fixtures.
+It never overrides a loss in the three-platform measurements.
+
+On GitHub, dispatch **Refresh benchmarks** with `paired_tag` set to the
+previous stable tag. Each runner checks the published archive against
+`SHA256SUMS`, builds the selected commit and measures the two versions in
+alternating order. Inspect the `paired-linux` and `paired-macos` artifacts
+even if the diagnostic fails. Leave the input empty for a full refresh.
+
 ## Previews
 
 The first preview in a series uses the last stable binary as its reference.

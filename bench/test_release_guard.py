@@ -38,6 +38,40 @@ def allow():
 
 
 class ReleaseChecks(unittest.TestCase):
+    def test_same_host_fixtures_cannot_approve_a_stable_release(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "paired.json"
+            args = [
+                "guard",
+                "--tag",
+                "v0.4.33",
+                "--previous-tag",
+                "v0.4.32",
+                "--paired-binaries",
+                "old",
+                "new",
+                "--output",
+                str(path),
+            ]
+            with (
+                patch.object(sys, "argv", args),
+                patch.object(
+                    guard,
+                    "measure_preview",
+                    return_value=(self.old, release("v0.4.33")),
+                ) as measure,
+            ):
+                with self.assertRaisesRegex(ValueError, "requires --preflight"):
+                    guard.main()
+                measure.assert_not_called()
+                args.append("--preflight")
+                self.assertEqual(guard.main(), 0)
+                report = guard.load(path)
+                self.assertEqual(report["referenceRows"], self.old["rows"])
+                self.assertTrue(report["preflightPassed"])
+                self.assertFalse(report["passed"])
+                self.assertEqual(report["schema"], 0)
+
     def test_preflight_preserves_machine_debt_and_is_never_a_release(self):
         previous = {
             **self.old,

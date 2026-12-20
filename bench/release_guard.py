@@ -402,6 +402,13 @@ def main():
     p.add_argument(
         "--preview-binaries", nargs=2, type=Path, metavar=("PREVIOUS", "CURRENT")
     )
+    p.add_argument(
+        "--paired-binaries",
+        nargs=2,
+        type=Path,
+        metavar=("PREVIOUS", "CURRENT"),
+        help="Repeat fixtures on both binaries on this host, with --preflight only",
+    )
     p.add_argument("--output", type=Path, required=True)
     args = p.parse_args()
     tag, prev = args.tag, args.previous_tag
@@ -423,7 +430,15 @@ def main():
         bool(here[4]) == bool(args.preview_binaries),
         "Only previews use paired fixture reports",
     )
-    if args.preview_binaries:
+    if args.paired_binaries:
+        require(
+            args.preflight and not here[4] and not args.previous,
+            "Same-host diagnosis requires --preflight and stable version numbers only",
+        )
+        old, current = measure_preview(args.paired_binaries, (prev, tag))
+        current["referenceRows"] = old["rows"]
+        current["scope"] = "Same-host fixtures only"
+    elif args.preview_binaries:
         require(not args.preflight, "Preflight is for stable candidates only")
         if there[4]:
             prior = previous_asset(args.previous, prev)
@@ -483,7 +498,7 @@ def main():
         print(
             f"Due next release: {item['case']} | {item['metric']} <= {item['target']} | {item['followUp']}"
         )
-    return 0 if report.get("preflightPassed", report["passed"]) else 1
+    return 0 if report["preflightPassed" if args.preflight else "passed"] else 1
 
 
 if __name__ == "__main__":
