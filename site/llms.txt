@@ -80,10 +80,10 @@ Across all platforms, the median token saving was 15.9% across 220 verified pair
 
 Windows release build compared with other tools. Median wall time over seven timed runs. Tokens include command and output.
 
-- **Per-file additions and deletions across 60 paths:** Bykit 696 tokens (264 ms), Git --numstat 824 tokens (56.6 ms).
-- **One unified patch:** Bykit 242 tokens (30.3 ms), Git 234 tokens (28.2 ms).
-- **Read one TypeScript method:** Bykit 442 tokens (11.8 ms), Python 485 tokens (32.0 ms).
-- **Table names and counts:** Bykit 23 tokens (25.9 ms), SQLite CLI 46 tokens (48.2 ms).
+- **Per-file additions and deletions across 60 paths:** Bykit 696 tokens (52.9 ms), Git --numstat 824 tokens (255 ms).
+- **One unified patch:** Bykit 242 tokens (30.5 ms), Git 234 tokens (29.1 ms).
+- **Read one TypeScript method:** Bykit 442 tokens (10.9 ms), Python 485 tokens (29.0 ms).
+- **Table names and counts:** Bykit 23 tokens (23.7 ms), SQLite CLI 46 tokens (44.0 ms).
 
 Full logs, excerpts, source files, partial output checks and timing-only runs are excluded from rankings.
 
