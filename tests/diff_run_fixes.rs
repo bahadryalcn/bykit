@@ -501,7 +501,14 @@ fn shown(log: &str) -> String {
             let mut logs = fs::read_dir(home.path().join("bykit").join("logs")).unwrap();
             let kept = fs::read(logs.next().unwrap().unwrap().path()).unwrap();
             assert!(logs.next().is_none(), "{out}");
-            (out.rfind("exit: ").unwrap(), kept)
+            // Complete one-line successes have no footer. Check the entire
+            // line, even when the child itself printed "exit: ".
+            let end = if out == log {
+                out.len()
+            } else {
+                out.strip_suffix("exit: 0\n").expect("success footer").len()
+            };
+            (end, kept)
         }
     };
     assert!(kept == log.as_bytes(), "the log file differs:\n{out}");

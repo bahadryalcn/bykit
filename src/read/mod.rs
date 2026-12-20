@@ -923,13 +923,20 @@ fn read_as(
             ..Default::default()
         });
     }
-    let listing = outline_entries(
-        &lines,
-        &declarations,
-        extension,
-        filter.as_ref(),
-        line_numbers,
-    );
+    let listing = if !outline && filter.is_none() && auto_source(extension) {
+        declarations
+            .iter()
+            .map(|decl| automatic_entry(&lines, decl, extension))
+            .collect()
+    } else {
+        outline_entries(
+            &lines,
+            &declarations,
+            extension,
+            filter.as_ref(),
+            line_numbers,
+        )
+    };
     let count = listing.len();
     // A page that starts among the members of a top-level declaration repeats it.
     let heads = listing
@@ -1126,26 +1133,59 @@ fn source_extension(path: &std::path::Path) -> String {
         .to_ascii_lowercase()
 }
 
+fn auto_source(extension: &str) -> bool {
+    outlined(extension) && !matches!(extension, "md" | "mdx" | "markdown")
+}
+
+/// One-line functions can contain their entire body. Keep their location
+/// and symbol so one long entry cannot crowd out the rest of a preview.
+fn automatic_entry(lines: &[&str], decl: &Decl, extension: &str) -> String {
+    let entry = outline_line(lines, decl, extension, true);
+    if entry.chars().nth(160).is_some() {
+        format!("{}: {}", decl.line + 1, qualified(decl))
+    } else {
+        entry
+    }
+}
+
 /// Only unscoped MCP reads of code. Leave specific ranges, prose, data and CLI reads alone.
 pub(crate) fn focus_source(path: &Path, text: &mut String, threshold: usize) {
     if text.len() <= threshold || text.chars().nth(threshold).is_none() {
         return;
     }
     let extension = source_extension(path);
-    if !outlined(&extension) || matches!(extension.as_str(), "md" | "mdx" | "markdown") {
+    if !auto_source(&extension) {
         return;
     }
     let lines: Vec<_> = text.lines().collect();
     let found = declarations(&lines, &places(&lines, &extension), &extension);
-    if found.len() < 2 {
+    if found.is_empty() {
         return;
     }
-    let outline = outline_entries(&lines, &found, &extension, None, true).join("\n");
-    let preview = format!(
-        "Source outline ({} lines). Use symbol with a name, lines A:B, or full:true for the file.\n{outline}",
+    let mut preview = format!(
+        "Source outline ({} lines). Use symbol with a name, lines A:B, or full:true for the file.",
         lines.len()
     );
-    if preview.len() < text.len() / 2 {
+    if let Some(note) = outline_note(&extension) {
+        write!(preview, " {note}").unwrap();
+    }
+    let header = preview.len();
+    for decl in &found {
+        preview.push('\n');
+        preview.push_str(&automatic_entry(&lines, decl, &extension));
+    }
+    // Dense files can be almost all declarations. Try a symbol index
+    // before giving up on the outline, retaining signatures if cheaper.
+    if preview.len() >= text.len() / 2 {
+        let mut index = preview[..header].to_owned();
+        for decl in &found {
+            write!(index, "\n{}: {}", decl.line + 1, qualified(decl)).unwrap();
+        }
+        if index.len() < preview.len() {
+            preview = index;
+        }
+    }
+    if preview.len() < text.len() && preview.chars().count() < text.chars().count() {
         *text = preview;
     }
 }

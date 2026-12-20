@@ -322,11 +322,13 @@ fn handle_api_stats(
         }
     };
 
-    match stats::report(since.as_deref()) {
-        Ok(mut value) => {
-            value["auditEnabled"] = serde_json::json!(stats::audit::enabled());
-            Response::json("200 OK", &value)
-        }
+    match stats::report(since.as_deref()).and_then(|mut value| {
+        let savings = stats::compute_savings(since.as_deref())?;
+        value["savings"] = serde_json::to_value(savings)?;
+        value["auditEnabled"] = serde_json::json!(stats::audit::enabled());
+        Ok(value)
+    }) {
+        Ok(value) => Response::json("200 OK", &value),
         Err(err) => {
             let status = if err.code == 2 {
                 "400 Bad Request"

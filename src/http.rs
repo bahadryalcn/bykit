@@ -20,6 +20,8 @@ const MAX_BODY: usize = 8 * 1024 * 1024;
 const REDACTED: &str = "[redacted]";
 /// Text bodies longer than this many bytes are also saved whole to the log folder.
 const KEEP_ABOVE: usize = 4 * 1024;
+/// Maximum character length of the compact JSON structural summary for large JSON bodies.
+const MAX_JSON_SUMMARY_CHARS: usize = 1_500;
 
 /// Response headers shown without `--all-headers`.
 const KEY_HEADERS: &[&str] = &[
@@ -713,6 +715,311 @@ fn is_json_type(kind: &str) -> bool {
     kind.eq_ignore_ascii_case("application/json") || kind.to_ascii_lowercase().ends_with("+json")
 }
 
+fn clip_chars(text: &str, max: usize) -> String {
+    if max == 0 {
+        return String::new();
+    }
+    if text.chars().count() <= max {
+        return text.to_owned();
+    }
+    let mut out: String = text.chars().take(max.saturating_sub(1)).collect();
+    out.push('…');
+    out
+}
+
+fn json_scalar_kind(value: &Value) -> &'static str {
+    match value {
+        Value::Null => "null",
+        Value::Bool(_) => "bool",
+        Value::Number(_) => "number",
+        Value::String(_) => "string",
+        Value::Array(_) => "array",
+        Value::Object(_) => "object",
+    }
+}
+
+fn json_array_elem_shape(items: &[Value], depth: usize) -> String {
+    let sample: Vec<&Value> = items.iter().take(32).collect();
+    if sample.iter().all(|v| v.is_object()) {
+        const MAX_KEYS: usize = 8;
+        let mut keys: Vec<String> = Vec::new();
+        let mut key_kinds: Vec<Vec<&'static str>> = Vec::new();
+        let mut seen = std::collections::HashSet::<&str>::new();
+        let mut extra = 0usize;
+        for item in &sample {
+            if let Value::Object(map) = item {
+                for (k, v) in map {
+                    let kind = json_scalar_kind(v);
+                    if let Some(pos) = keys.iter().position(|existing| existing == k) {
+                        if !key_kinds[pos].contains(&kind) {
+                            key_kinds[pos].push(kind);
+                        }
+                    } else if seen.insert(k.as_str()) {
+                        if keys.len() < MAX_KEYS {
+                            keys.push(k.clone());
+                            key_kinds.push(vec![kind]);
+                        } else {
+                            extra += 1;
+                        }
+                    }
+                }
+            }
+        }
+        if keys.is_empty() {
+            return "object{}".into();
+        }
+        let mut fields = Vec::with_capacity(keys.len());
+        for (idx, key) in keys.iter().enumerate() {
+            let ty = if key_kinds[idx].len() == 1 {
+                let first_val = sample
+                    .iter()
+                    .find_map(|item| item.as_object().and_then(|m| m.get(key)));
+                match first_val {
+                    Some(v) if depth < 2 => json_value_shape(v, depth),
+                    _ => key_kinds[idx][0].to_owned(),
+                }
+            } else {
+                key_kinds[idx].join("|")
+            };
+            fields.push(format!("{}: {}", clip_chars(key, 24), clip_chars(&ty, 36)));
+        }
+        if extra > 0 {
+            fields.push(format!("... (+{extra})"));
+        }
+        return format!("{{{}}}", fields.join(", "));
+    }
+    let mut kinds: Vec<&'static str> = Vec::new();
+    for item in sample {
+        let kind = json_scalar_kind(item);
+        if !kinds.contains(&kind) {
+            kinds.push(kind);
+        }
+    }
+    kinds.join("|")
+}
+
+fn json_value_shape(value: &Value, depth: usize) -> String {
+    match value {
+        Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) => {
+            json_scalar_kind(value).to_owned()
+        }
+        Value::Array(items) => {
+            if items.is_empty() {
+                "array[0]".into()
+            } else if depth < 2 {
+                format!(
+                    "array[{}] of {}",
+                    items.len(),
+                    json_array_elem_shape(items, depth + 1)
+                )
+            } else {
+                format!("array[{}]", items.len())
+            }
+        }
+        Value::Object(map) => {
+            if map.is_empty() {
+                "object{}".into()
+            } else if depth < 2 {
+                const MAX_INLINE_KEYS: usize = 6;
+                let mut fields = Vec::new();
+                let mut len = 2usize;
+                for (k, v) in map.iter().take(MAX_INLINE_KEYS) {
+                    let field = format!(
+                        "{}: {}",
+                        clip_chars(k, 24),
+                        clip_chars(&json_value_shape(v, depth + 1), 36)
+                    );
+                    if !fields.is_empty() && len + 2 + field.chars().count() > 100 {
+                        break;
+                    }
+                    len += field.chars().count() + if fields.is_empty() { 0 } else { 2 };
+                    fields.push(field);
+                }
+                let omitted = map.len().saturating_sub(fields.len());
+                if omitted > 0 {
+                    fields.push(format!("... (+{omitted})"));
+                }
+                format!("{{{}}}", fields.join(", "))
+            } else {
+                format!(
+                    "object({} {})",
+                    map.len(),
+                    if map.len() == 1 { "key" } else { "keys" }
+                )
+            }
+        }
+    }
+}
+
+fn compact_sample_value(value: &Value, depth: usize) -> Value {
+    match value {
+        Value::Null | Value::Bool(_) | Value::Number(_) => value.clone(),
+        Value::String(s) => Value::String(clip_chars(s, 48)),
+        Value::Array(items) => {
+            if depth >= 2 {
+                Value::String(format!("[{} items]", items.len()))
+            } else {
+                let mut out: Vec<Value> = items
+                    .iter()
+                    .take(3)
+                    .map(|item| compact_sample_value(item, depth + 1))
+                    .collect();
+                if items.len() > 3 {
+                    out.push(Value::String(format!("... (+{} more)", items.len() - 3)));
+                }
+                Value::Array(out)
+            }
+        }
+        Value::Object(map) => {
+            if depth >= 2 {
+                Value::String(format!("{{{} keys}}", map.len()))
+            } else {
+                let mut out = serde_json::Map::new();
+                for (k, v) in map.iter().take(6) {
+                    out.insert(clip_chars(k, 32), compact_sample_value(v, depth + 1));
+                }
+                if map.len() > 6 {
+                    out.insert(
+                        "...".into(),
+                        Value::String(format!("+{} more keys", map.len() - 6)),
+                    );
+                }
+                Value::Object(out)
+            }
+        }
+    }
+}
+
+fn compact_sample(value: &Value, max_chars: usize) -> String {
+    let preview = compact_sample_value(value, 0);
+    let serialized = serde_json::to_string(&preview).unwrap_or_default();
+    clip_chars(&serialized, max_chars)
+}
+
+fn push_bounded_line(
+    lines: &mut Vec<String>,
+    used: &mut usize,
+    budget: usize,
+    line: String,
+) -> bool {
+    let extra = usize::from(!lines.is_empty());
+    let cost = line.chars().count();
+    if *used + extra + cost > budget {
+        return false;
+    }
+    *used += extra + cost;
+    lines.push(line);
+    true
+}
+
+/// Builds a strictly bounded structural summary for a large, ALREADY-REDACTED JSON value.
+fn summarize_json(value: &Value, hint: Option<&str>) -> String {
+    let hint_cost = hint.map_or(0, |h| h.chars().count() + 1);
+    let body_budget = MAX_JSON_SUMMARY_CHARS.saturating_sub(hint_cost);
+    let mut lines: Vec<String> = Vec::new();
+    let mut used = 0usize;
+    match value {
+        Value::Object(map) => {
+            let header = format!(
+                "json shape: object ({} {})",
+                map.len(),
+                if map.len() == 1 { "key" } else { "keys" }
+            );
+            push_bounded_line(
+                &mut lines,
+                &mut used,
+                body_budget,
+                clip_chars(&header, body_budget),
+            );
+            const MAX_PREVIEW_KEYS: usize = 16;
+            let mut shown = 0usize;
+            for (idx, (key, val)) in map.iter().enumerate().take(MAX_PREVIEW_KEYS) {
+                let line = format!(
+                    "  {}: {}",
+                    clip_chars(key, 48),
+                    clip_chars(&json_value_shape(val, 0), 120)
+                );
+                let more_after = idx + 1 < map.len();
+                let reserve = if more_after { 32 } else { 0 };
+                if used + 1 + line.chars().count() + reserve > body_budget {
+                    break;
+                }
+                push_bounded_line(&mut lines, &mut used, body_budget, line);
+                shown += 1;
+            }
+            let omitted = map.len().saturating_sub(shown);
+            if omitted > 0 {
+                let _ = push_bounded_line(
+                    &mut lines,
+                    &mut used,
+                    body_budget,
+                    format!(
+                        "  ... (+{omitted} more {})",
+                        if omitted == 1 { "key" } else { "keys" }
+                    ),
+                );
+            }
+        }
+        Value::Array(items) => {
+            let header = if items.is_empty() {
+                "json shape: array[0]".to_owned()
+            } else {
+                format!(
+                    "json shape: array[{}] of {}",
+                    items.len(),
+                    json_array_elem_shape(items, 1)
+                )
+            };
+            push_bounded_line(
+                &mut lines,
+                &mut used,
+                body_budget,
+                clip_chars(&header, body_budget.min(200)),
+            );
+            for (idx, item) in items.iter().take(2).enumerate() {
+                let remaining = body_budget.saturating_sub(used + 1);
+                if remaining < 24 {
+                    break;
+                }
+                let sample_cap = remaining.saturating_sub(14).min(240);
+                let line = format!("  sample[{idx}]: {}", compact_sample(item, sample_cap));
+                if !push_bounded_line(&mut lines, &mut used, body_budget, line) {
+                    break;
+                }
+            }
+        }
+        _ => {
+            push_bounded_line(
+                &mut lines,
+                &mut used,
+                body_budget,
+                clip_chars(
+                    &format!("json shape: {}", json_scalar_kind(value)),
+                    body_budget,
+                ),
+            );
+            let remaining = body_budget.saturating_sub(used + 1);
+            if remaining >= 20 {
+                let sample_cap = remaining.saturating_sub(10).min(240);
+                let _ = push_bounded_line(
+                    &mut lines,
+                    &mut used,
+                    body_budget,
+                    format!("  sample: {}", compact_sample(value, sample_cap)),
+                );
+            }
+        }
+    }
+    let mut out = clip_chars(&lines.join("\n"), body_budget);
+    if let Some(hint) = hint {
+        if !out.is_empty() {
+            out.push('\n');
+        }
+        out.push_str(hint);
+    }
+    out
+}
+
 /// Saves the redacted capture and returns its path on success.
 type Keep = fn(&str, &str) -> Option<std::path::PathBuf>;
 
@@ -737,6 +1044,7 @@ fn render(response: &Response, elapsed: Duration, all_headers: bool, keep: Optio
     }
     let kind = response.header("content-type").unwrap_or_default();
     let mut text = None;
+    let mut json_value = None;
     let mut json = false;
     let mut binary = false;
     let mut partial = response.truncated;
@@ -760,6 +1068,7 @@ fn render(response: &Response, elapsed: Duration, all_headers: bool, keep: Optio
                 Ok(mut value) => {
                     redact_json(&mut value);
                     text = Some(serde_json::to_string_pretty(&value).unwrap_or_default());
+                    json_value = Some(value);
                     json = true;
                 }
                 Err(_) => {
@@ -816,13 +1125,39 @@ fn render(response: &Response, elapsed: Duration, all_headers: bool, keep: Optio
         _ => None,
     };
     let mut summary = format!("HTTP {}", response.code);
-    if let Some(path) = &kept {
-        let path = crate::files::display(path);
+    let kept_display = kept.as_ref().map(|path| crate::files::display(path));
+    if let Some(path) = &kept_display {
         let label = if partial { "partial body" } else { "full body" };
         lines.push(format!("note: {label} saved: {path}"));
         summary.push_str(&format!(" · {label}: {path}"));
     }
-    if let Some(text) = text {
+    if let (Some(value), Some(raw_text)) = (&json_value, &text) {
+        if raw_text.len() > KEEP_ABOVE {
+            let hint = kept_display.as_ref().map(|path| {
+                let label = if partial { "partial body" } else { "full body" };
+                let cli_path = if path.chars().any(char::is_whitespace) {
+                    format!("\"{path}\"")
+                } else {
+                    path.clone()
+                };
+                let query = match value {
+                    Value::Object(_) => " --keys",
+                    Value::Array(_) => " '[0]'",
+                    _ => "",
+                };
+                format!("{label}: {path} · bykit json {cli_path}{query}")
+            });
+            lines.push(String::new());
+            lines.push(summarize_json(value, hint.as_deref()));
+            if kept_display.is_none() {
+                lines.push(String::new());
+                lines.push(raw_text.clone());
+            }
+        } else {
+            lines.push(String::new());
+            lines.push(raw_text.clone());
+        }
+    } else if let Some(text) = text {
         lines.push(String::new());
         lines.push(text);
     }
@@ -1196,5 +1531,103 @@ mod tests {
             assert!(!body.text.contains("dummy"), "{}", body.text);
             assert!(body.text.contains("withheld") || body.text.contains(REDACTED));
         }
+    }
+
+    #[test]
+    fn large_json_summary_is_bounded_and_redacted() {
+        fn fake_keep(_text: &str, ext: &str) -> Option<std::path::PathBuf> {
+            Some(std::path::PathBuf::from(format!("logs/http-kept-1{ext}")))
+        }
+
+        // Object root with many keys and secrets.
+        let mut obj = serde_json::Map::new();
+        obj.insert("access_token".into(), "super-secret-obj-token".into());
+        for i in 0..80 {
+            obj.insert(
+                format!("field_{i:02}_with_a_long_descriptive_name"),
+                Value::String(format!("Bearer tokenvalue{i:010} {}", "x".repeat(80))),
+            );
+        }
+        let raw_obj = Value::Object(obj).to_string();
+        assert!(raw_obj.len() > KEEP_ABOVE);
+        let http = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{raw_obj}",
+            raw_obj.len()
+        );
+        let body = render(
+            &answer(http.as_bytes(), "GET"),
+            Duration::ZERO,
+            false,
+            Some(fake_keep),
+        );
+        assert!(
+            body.text.contains("json shape: object (81 keys)"),
+            "{}",
+            body.text
+        );
+        assert!(
+            body.text
+                .contains("bykit json logs/http-kept-1.json --keys"),
+            "{}",
+            body.text
+        );
+        assert!(
+            !body.text.contains("super-secret-obj-token"),
+            "{}",
+            body.text
+        );
+        assert!(!body.text.contains("tokenvalue0000000000"), "{}", body.text);
+        let shape_part = body.text.split("\n\n").nth(1).unwrap();
+        assert!(
+            shape_part.chars().count() <= MAX_JSON_SUMMARY_CHARS,
+            "summary exceeded cap: {} chars\n{shape_part}",
+            shape_part.chars().count()
+        );
+
+        // Array root with secrets inside elements.
+        let items: Vec<Value> = (0..120)
+            .map(|i| {
+                serde_json::json!({
+                    "id": i,
+                    "name": format!("user-{i}"),
+                    "password": format!("secret-pw-{i}"),
+                    "note": format!("Bearer arrsecret{i:08}"),
+                    "padding": "z".repeat(40),
+                })
+            })
+            .collect();
+        let raw_arr = Value::Array(items).to_string();
+        assert!(raw_arr.len() > KEEP_ABOVE);
+        let http = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{raw_arr}",
+            raw_arr.len()
+        );
+        let body = render(
+            &answer(http.as_bytes(), "GET"),
+            Duration::ZERO,
+            false,
+            Some(fake_keep),
+        );
+        assert!(
+            body.text.contains("json shape: array[120] of {"),
+            "{}",
+            body.text
+        );
+        assert!(body.text.contains("sample[0]:"), "{}", body.text);
+        assert!(body.text.contains("sample[1]:"), "{}", body.text);
+        assert!(body.text.contains("[redacted]"), "{}", body.text);
+        assert!(!body.text.contains("secret-pw-0"), "{}", body.text);
+        assert!(!body.text.contains("arrsecret00000000"), "{}", body.text);
+        assert!(
+            body.text.contains("bykit json logs/http-kept-1.json '[0]'"),
+            "{}",
+            body.text
+        );
+        let shape_part = body.text.split("\n\n").nth(1).unwrap();
+        assert!(
+            shape_part.chars().count() <= MAX_JSON_SUMMARY_CHARS,
+            "summary exceeded cap: {} chars\n{shape_part}",
+            shape_part.chars().count()
+        );
     }
 }

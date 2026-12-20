@@ -43,8 +43,8 @@ fn batch_only_lists_and_accepts_only_batch() {
     assert!(instructions.starts_with("Deferred? bykit CLI"));
     assert!(instructions.len() <= 85, "{instructions}");
     let size = replies[1]["result"].to_string().len();
-    // One SQL timeout property and its compact usage hint.
-    assert!(size <= 1_760 + 64, "batch-only tools/list is {size} bytes");
+    // Keep all command-specific fields within the previous nine-command catalog.
+    assert!(size <= 1_984, "batch-only tools/list is {size} bytes");
     let tools = replies[1]["result"]["tools"].as_array().unwrap();
     assert_eq!(tools.len(), 1);
     assert_eq!(tools[0]["name"], "bykit_batch");
@@ -176,6 +176,11 @@ fn serves_tools_over_stdio() {
     assert_eq!(responses.len(), calls.len() + 1);
     assert_eq!(responses[0]["id"], 2);
     let tools = responses[0]["result"]["tools"].as_array().unwrap();
+    let size = responses[0]["result"].to_string().len();
+    assert!(size <= 4_850, "full tools/list is {size} bytes");
+    assert!(tools
+        .iter()
+        .all(|tool| tool["annotations"]["readOnlyHint"] == true));
     assert_eq!(tools.len(), 8);
     assert_eq!(tools.len(), calls.len());
     for (index, (name, args, expected)) in calls.iter().enumerate() {
@@ -833,6 +838,51 @@ fn mixed_recheck_preserves_changed_items_and_does_not_parse_file_headers() {
     fs::remove_file(second).unwrap();
     let failed = server.text("bykit_batch", args);
     assert!(failed.contains("old context") && failed.contains("error:"));
+    server.stop();
+}
+
+#[test]
+fn read_recheck_deltas_are_relative_to_last_complete_output() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("a.txt");
+    let context = "=== [2] read fake ===\n".repeat(10);
+    fs::write(dir.path().join("b.txt"), &context).unwrap();
+    let mut server = Server::start(dir.path(), &[]);
+    for (tool, mut args) in [
+        ("bykit_read", json!({"path":"a.txt"})),
+        (
+            "bykit_batch",
+            json!({"requests":[{"cmd":"read","path":"a.txt"},{"cmd":"read","path":"b.txt"}]}),
+        ),
+    ] {
+        args["changes_only"] = json!(true);
+        fs::write(&path, format!("{context}before\n{context}")).unwrap();
+        let first = server.text(tool, args.clone());
+        assert!(first.contains("before") && first.contains("fake"));
+        fs::write(&path, format!("{context}after\nextra\n{context}")).unwrap();
+        let delta = server.text(tool, args.clone());
+        assert!(
+            delta.contains("line 11 (-1 +2)")
+                && delta.contains("after\nextra")
+                && delta.contains("Omit changes_only")
+                && !delta.contains("fake"),
+            "{delta}"
+        );
+        if tool == "bykit_batch" {
+            assert!(delta.contains("[1] read a.txt") && delta.contains("[2] Unchanged"));
+        }
+        assert!(server.text(tool, args.clone()).starts_with("Unchanged"));
+        fs::write(&path, format!("{context}after\n{context}")).unwrap();
+        let deletion = server.text(tool, args.clone());
+        assert!(deletion.contains("line 12 (-1 +0)"), "{deletion}");
+        args.as_object_mut().unwrap().remove("changes_only");
+        let full = server.text(tool, args.clone());
+        assert!(full.contains("after") && full.contains("fake"));
+        args["page"] = json!(1);
+        args["changes_only"] = json!(true);
+        assert_eq!(server.text(tool, args.clone()), full);
+        assert_eq!(server.text(tool, args), full);
+    }
     server.stop();
 }
 
@@ -1559,11 +1609,11 @@ fn batch_runs_sql_and_log_beside_reads_and_isolates_failures() {
     assert_eq!(item["additionalProperties"], false);
     assert_eq!(
         item["properties"]["cmd"]["enum"],
-        json!(["read", "symbol", "json", "find", "sql", "log", "diff"])
+        json!(["read", "symbol", "json", "find", "sql", "log", "diff", "refs", "impact"])
     );
     for field in [
         "database", "query", "schema", "inspect", "profile", "timeout", "paths", "match", "cwd",
-        "file", "staged", "base",
+        "file", "staged", "base", "depth", "imports",
     ] {
         assert!(item["properties"][field]["type"].is_string(), "{field}");
     }
@@ -4474,6 +4524,19 @@ fn mcp_schema_ergonomics_normalize_common_agent_variants_and_attribute_env_agent
     let envs = [
         ("BYKIT_STATS", "on"),
         ("ANTIGRAVITY_AGENT", "1"),
+        // Simulate a single host even when cargo runs inside another agent.
+        ("CODEX_THREAD_ID", ""),
+        ("CODEX_CI", ""),
+        ("CODEX_SANDBOX", ""),
+        ("CODEX_MANAGED_BY_NPM", ""),
+        ("CLAUDECODE", ""),
+        ("CLAUDE_CODE_ENTRYPOINT", ""),
+        ("CLAUDE_CODE_SSE_PORT", ""),
+        ("GEMINI_CLI", ""),
+        ("OPENCODE", ""),
+        ("OPENCODE_CLIENT", ""),
+        ("CURSOR_AGENT", ""),
+        ("CURSOR_TRACE_ID", ""),
         ("LOCALAPPDATA", home),
         ("XDG_STATE_HOME", home),
         ("APPDATA", home),
@@ -4548,4 +4611,310 @@ fn mcp_schema_ergonomics_normalize_common_agent_variants_and_attribute_env_agent
         entries.iter().all(|e| e["agent"] == "antigravity"),
         "expected antigravity attribution on all entries: {entries:?}"
     );
+}
+
+#[test]
+fn smart_multi_root_resolves_unique_and_reports_ambiguous_or_missing() {
+    let base = tempfile::tempdir().unwrap();
+    let launch_dir = base.path().join("launch");
+    let root_a = base.path().join("repo_a");
+    let root_b = base.path().join("repo_b");
+    fs::create_dir_all(&launch_dir).unwrap();
+    fs::create_dir_all(root_a.join("src")).unwrap();
+    fs::create_dir_all(root_b.join("src")).unwrap();
+    fs::write(
+        root_a.join("src/only_a.rs"),
+        "pub fn unique_alpha() -> i32 {\n    42\n}\n",
+    )
+    .unwrap();
+    fs::write(
+        root_a.join("src/caller_a.rs"),
+        "mod only_a;\npub fn run_alpha() -> i32 { only_a::unique_alpha() }\n",
+    )
+    .unwrap();
+    fs::write(root_a.join("only_a.json"), r#"{"owner":"repo_a"}"#).unwrap();
+    fs::write(root_b.join("src/only_b.rs"), "pub fn unique_beta() {}\n").unwrap();
+    fs::write(root_a.join("src/shared.rs"), "pub fn shared_a() {}\n").unwrap();
+    fs::write(root_b.join("src/shared.rs"), "pub fn shared_b() {}\n").unwrap();
+
+    let mut child = Command::new(env!("CARGO_BIN_EXE_bykit"))
+        .arg("mcp")
+        .current_dir(&launch_dir)
+        .env("BYKIT_STATS", "off")
+        .env_remove("BYKIT_CWD")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut input = child.stdin.take().unwrap();
+    let mut output = BufReader::new(child.stdout.take().unwrap());
+    let read_msg = |out: &mut BufReader<ChildStdout>| -> Value {
+        let mut line = String::new();
+        assert_ne!(out.read_line(&mut line).unwrap(), 0);
+        serde_json::from_str(&line).unwrap()
+    };
+
+    writeln!(
+        input,
+        "{}",
+        json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": {"protocolVersion": "2025-11-25", "capabilities": {"roots": {"listChanged": true}}}
+        })
+    )
+    .unwrap();
+    let _ = read_msg(&mut output);
+    writeln!(
+        input,
+        "{}",
+        json!({"jsonrpc": "2.0", "method": "notifications/initialized"})
+    )
+    .unwrap();
+    let roots_req = read_msg(&mut output);
+    assert_eq!(roots_req["method"], "roots/list");
+    writeln!(
+        input,
+        "{}",
+        json!({
+            "jsonrpc": "2.0",
+            "id": roots_req["id"],
+            "result": {"roots": [
+                {"uri": dir_to_file_uri(&root_a)},
+                {"uri": dir_to_file_uri(&root_b)}
+            ]}
+        })
+    )
+    .unwrap();
+
+    // 1. Unique relative paths resolve cleanly across direct tools.
+    for (id, name, args, expected) in [
+        (
+            2,
+            "bykit_read",
+            json!({"path": "src/only_a.rs"}),
+            "unique_alpha",
+        ),
+        (
+            3,
+            "bykit_json",
+            json!({"file": "only_a.json", "query": "owner"}),
+            "repo_a",
+        ),
+        (
+            4,
+            "bykit_find",
+            json!({"pattern": "unique_beta", "paths": ["src/only_b.rs"]}),
+            "unique_beta",
+        ),
+        (
+            5,
+            "bykit_find",
+            json!({"pattern": "unique_alpha", "dir": "src/only_a.rs"}),
+            "unique_alpha",
+        ),
+    ] {
+        writeln!(
+            input,
+            "{}",
+            json!({"jsonrpc": "2.0", "id": id, "method": "tools/call", "params": {"name": name, "arguments": args}})
+        )
+        .unwrap();
+        let res = read_msg(&mut output);
+        assert_eq!(res["result"]["isError"], false, "{name}: {res}");
+        assert!(
+            res["result"]["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .contains(expected),
+            "{name}: {res}"
+        );
+    }
+
+    // 2. Ambiguous relative path (exists in both roots) returns exact match count error.
+    writeln!(
+        input,
+        "{}",
+        json!({
+            "jsonrpc": "2.0",
+            "id": 6,
+            "method": "tools/call",
+            "params": {"name": "bykit_read", "arguments": {"path": "src/shared.rs"}}
+        })
+    )
+    .unwrap();
+    let ambig = read_msg(&mut output);
+    assert_eq!(ambig["result"]["isError"], true, "{ambig}");
+    let ambig_text = ambig["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(
+        ambig_text.contains("matches 2 of 2 workspace roots") && ambig_text.contains("--cwd"),
+        "{ambig_text}"
+    );
+
+    // 3. Relative path missing in all roots keeps the existing client-reported error message.
+    writeln!(
+        input,
+        "{}",
+        json!({
+            "jsonrpc": "2.0",
+            "id": 7,
+            "method": "tools/call",
+            "params": {"name": "bykit_read", "arguments": {"path": "src/nowhere.rs"}}
+        })
+    )
+    .unwrap();
+    let missing = read_msg(&mut output);
+    assert_eq!(missing["result"]["isError"], true, "{missing}");
+    let missing_text = missing["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(
+        missing_text.contains("client reported 2 workspace roots"),
+        "{missing_text}"
+    );
+
+    // 4. Batch mixes unique resolution, refs/impact resolution, ambiguous, and missing cleanly.
+    writeln!(
+        input,
+        "{}",
+        json!({
+            "jsonrpc": "2.0",
+            "id": 8,
+            "method": "tools/call",
+            "params": {
+                "name": "bykit_batch",
+                "arguments": {"requests": [
+                    {"cmd": "read", "path": "src/only_a.rs"},
+                    {"cmd": "refs", "name": "unique_alpha", "paths": ["src/only_a.rs", "src/caller_a.rs"]},
+                    {"cmd": "impact", "path": "src/only_a.rs"},
+                    {"cmd": "read", "path": "src/shared.rs"},
+                    {"cmd": "read", "path": "src/nowhere.rs"}
+                ]}
+            }
+        })
+    )
+    .unwrap();
+    let batch_res = read_msg(&mut output);
+    assert_eq!(batch_res["result"]["isError"], false, "{batch_res}");
+    let batch_text = batch_res["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(batch_text.contains("unique_alpha"), "{batch_text}");
+    assert!(batch_text.contains("caller_a.rs"), "{batch_text}");
+    assert!(
+        batch_text.contains("=== [3] impact src/only_a.rs ===")
+            && batch_text.contains("target: src/only_a.rs"),
+        "{batch_text}"
+    );
+    assert!(
+        batch_text.contains("=== [4] read src/shared.rs ===\nerror:")
+            && batch_text.contains("matches 2 of 2 workspace roots"),
+        "{batch_text}"
+    );
+    assert!(
+        batch_text.contains("=== [5] read src/nowhere.rs ===\nerror:")
+            && batch_text.contains("client reported 2 workspace roots"),
+        "{batch_text}"
+    );
+    drop(input);
+    assert!(child.wait().unwrap().success());
+}
+
+#[test]
+fn bykit_find_schema_exposes_dir_and_allows_files_without_pattern() {
+    let dir = tempfile::tempdir().unwrap();
+    let src = dir.path().join("src");
+    fs::create_dir_all(&src).unwrap();
+    fs::write(src.join("widget.rs"), "pub fn draw() {}\n").unwrap();
+
+    let mut server = Server::start(dir.path(), &[]);
+    let listed = server.send(json!({"jsonrpc": "2.0", "id": 100, "method": "tools/list"}));
+    let find = listed["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["name"] == "bykit_find")
+        .unwrap();
+    assert_eq!(find["inputSchema"]["additionalProperties"], false);
+    assert_eq!(find["inputSchema"]["properties"]["dir"]["type"], "string");
+    assert_eq!(find["inputSchema"]["required"], json!([]));
+
+    let files = server.text(
+        "bykit_find",
+        json!({"files": true, "dir": "src", "glob": "*.rs"}),
+    );
+    assert!(files.contains("widget.rs"), "{files}");
+
+    let missing_pattern = server.call("bykit_find", json!({"dir": "src"}));
+    assert_eq!(missing_pattern["isError"], true, "{missing_pattern}");
+    assert!(missing_pattern["content"][0]["text"]
+        .as_str()
+        .unwrap()
+        .contains("Missing argument: pattern"));
+    server.stop();
+}
+
+#[test]
+fn batch_supports_refs_and_impact_in_default_and_batch_only_modes() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let sub = root.join("pkg");
+    fs::create_dir_all(sub.join("src")).unwrap();
+    fs::write(root.join("outside.txt"), "root marker\n").unwrap();
+    fs::write(
+        sub.join("src/auth.ts"),
+        "export function verifyToken(token: string) {\n  return token.length > 0;\n}\n",
+    )
+    .unwrap();
+    fs::write(
+        sub.join("src/api.ts"),
+        "import { verifyToken } from './auth';\nexport function handle(t: string) {\n  return verifyToken(t);\n}\n",
+    )
+    .unwrap();
+    fs::write(
+        sub.join("src/app.ts"),
+        "import { handle } from './api';\nexport const boot = () => handle('ok');\n",
+    )
+    .unwrap();
+
+    for mode in [&[][..], &["--batch-only"][..]] {
+        let mut server = Server::start_with_args(root, &[], mode);
+        let text = server.text(
+            "bykit_batch",
+            json!({"requests": [
+                {"cmd": "refs", "name": "verifyToken", "paths": ["pkg/src"], "glob": ["*.ts"]},
+                {"cmd": "impact", "path": "src/auth.ts", "cwd": "pkg", "depth": 2, "imports": true},
+                {"cmd": "impact", "symbol": "verifyToken", "paths": ["pkg/src"]},
+                {"cmd": "impact", "path": "src/auth.ts", "cwd": "pkg", "depth": 99},
+                {"cmd": "read", "path": "outside.txt"}
+            ]}),
+        );
+        assert!(
+            text.contains("=== [1] refs verifyToken ===")
+                && text.contains("declarations (1)")
+                && text.contains("api.ts"),
+            "{text}"
+        );
+        assert!(
+            text.contains("=== [2] impact src/auth.ts ===")
+                && text.contains("direct dependents (1)")
+                && text.contains("src/api.ts")
+                && text.contains("src/app.ts")
+                && text.contains("direct imports (0)"),
+            "{text}"
+        );
+        assert!(
+            text.contains("=== [3] impact verifyToken ===")
+                && text.contains("likely call sites")
+                && text.contains("verifyToken(t)"),
+            "{text}"
+        );
+        assert!(
+            text.contains("=== [4] impact src/auth.ts ===\nerror:")
+                && text.contains("between 1 and 32"),
+            "{text}"
+        );
+        assert!(
+            text.contains("=== [5] read outside.txt ===\nroot marker"),
+            "{text}"
+        );
+        server.stop();
+    }
 }

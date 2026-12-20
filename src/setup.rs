@@ -126,18 +126,22 @@ pub(crate) const INSTRUCTIONS_START: &str = "<!-- bykit:start -->";
 const INSTRUCTIONS_END: &str = "<!-- bykit:end -->";
 // Keep the same stable CLI spelling across managed versions and agent profiles.
 const PRIORITY: &str = "Bykit first. Skip discovery. Stop once answered.";
-const JSON_QUERY: &str = "bykit json FILE 'KEY.PATH'";
-const LINE: &str = "Line: bykit find NAME FILE";
-const COUNT: &str = "bykit find -c -e PAT -- PATH";
-const SYMBOL: &str = "Body: bykit read FILE -s NAME";
+const JSON_QUERY: &str = "bykit json F [K]";
+const INSPECT: &str = "Trace: bykit inspect NAME -d";
+const SQL: &str = "bykit sql DB --schema or \"SQL\"";
+const LOG: &str = "bykit log F";
+const COUNTS: &str = "bykit find -c -e P -e Q DIR";
+const SYMBOL: &str = "bykit read F -s NAME";
+const READ_FILES: &str = "Files: bykit read A B";
 const REPLACE: &str = "Bulk: bykit replace OLD NEW PATH --apply";
-const RUN: &str = "bykit run -- CMD";
+const RUN: &str = "Tests: bykit run -- CMD";
 
 // A host with no native instruction file can reuse the same commands in a smaller prompt.
 fn host_instructions() -> Value {
+    // Name the targets before general search. The host caps owner/child at 183/148 bytes.
     json!({
-        "owner": format!("{PRIORITY}\n{JSON_QUERY}\n{LINE}\n{COUNT}\n{SYMBOL}\n{RUN}"),
-        "child": format!("{PRIORITY}\n{JSON_QUERY}\n{LINE}\n{COUNT}\n{RUN}"),
+        "owner": format!("{INSPECT}\nCount once: {COUNTS} -t T\nbykit read A B\n{JSON_QUERY}\n{LOG}\n{SQL} (1 query)\n{RUN}"),
+        "child": format!("{INSPECT}\n{COUNTS}\n{JSON_QUERY}\n{LOG}\n{SQL}\n{RUN}"),
     })
 }
 
@@ -1018,15 +1022,19 @@ pub(crate) fn rendered_instruction_block() -> String {
     format!(
         "{INSTRUCTIONS_START}
 {PRIORITY}
-{JSON_QUERY} (/ literal)
-{LINE}
-Count: {COUNT}
+{SQL} (1 query)
+{LOG}
+{READ_FILES}
+{INSPECT}
+{JSON_QUERY}
+No key = all. / literal.
+bykit find NAME FILE
+Count once: {COUNTS} -t T
 {SYMBOL}
-2+ independent: loaded bykit_batch or parallel CLI.
-bykit sql DB \"SELECT ...\" over sqlite3
+2+ independent: loaded bykit_batch
 {REPLACE}
 {RUN}
-Servers --detach --name NAME
+Server --detach --name NAME
 {INSTRUCTIONS_END}"
     )
 }

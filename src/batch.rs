@@ -1,7 +1,7 @@
 use crate::{
-    data, diff, files, output,
+    data, diff, files, impact, output,
     paging::{Body, Opts},
-    process, read, scan_deadline, search, sql, Result,
+    process, read, refs, scan_deadline, search, sql, Result,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -14,7 +14,7 @@ use std::{
 /// Requests that scan directory trees, each already on up to 16 threads of its own.
 const HEAVY_WORKERS: usize = 2;
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(tag = "cmd", rename_all = "lowercase", deny_unknown_fields)]
 pub(crate) enum Request {
     Read {
@@ -91,6 +91,102 @@ pub(crate) enum Request {
         staged: bool,
         base: Option<String>,
     },
+    Refs {
+        name: String,
+        #[serde(default)]
+        paths: Vec<PathBuf>,
+        #[serde(default)]
+        glob: Vec<String>,
+    },
+    Impact {
+        path: Option<PathBuf>,
+        #[serde(default)]
+        paths: Vec<PathBuf>,
+        symbol: Option<String>,
+        #[serde(default)]
+        glob: Vec<String>,
+        cwd: Option<PathBuf>,
+        depth: Option<usize>,
+        #[serde(default)]
+        imports: bool,
+    },
+}
+
+/// How MCP relative paths are handled for a batch or direct tool call.
+#[derive(Clone, Copy)]
+pub(crate) enum RootPolicy<'a> {
+    Allow,
+    Block(&'a str),
+    MultiRoot(&'a [PathBuf]),
+}
+
+pub(crate) fn multi_root_unresolved_error(total: usize) -> String {
+    format!(
+        "cannot resolve relative path: client reported {total} workspace roots; pass absolute paths or launch with --cwd"
+    )
+}
+
+/// Probes `roots` for a single relative path and returns the uniquely matching root.
+pub(crate) fn resolve_root_for_relative<'a>(
+    rel: &Path,
+    roots: &'a [PathBuf],
+) -> std::result::Result<&'a Path, String> {
+    let total = roots.len();
+    if rel.as_os_str().is_empty()
+        || rel
+            .components()
+            .any(|c| matches!(c, std::path::Component::ParentDir))
+    {
+        return Err(multi_root_unresolved_error(total));
+    }
+    let mut matched: Option<&Path> = None;
+    let mut count = 0usize;
+    for root in roots {
+        if root.join(rel).exists() {
+            count += 1;
+            if matched.is_none() {
+                matched = Some(root.as_path());
+            }
+        }
+    }
+    match count {
+        1 => Ok(matched.expect("one matching root")),
+        0 => Err(multi_root_unresolved_error(total)),
+        n => Err(format!(
+            "cannot resolve relative path: matches {n} of {total} workspace roots; pass absolute paths or launch with --cwd"
+        )),
+    }
+}
+
+/// Resolves a single relative path against 2+ valid workspace roots.
+pub(crate) fn resolve_relative_in_roots(
+    rel: &Path,
+    roots: &[PathBuf],
+) -> std::result::Result<PathBuf, String> {
+    resolve_root_for_relative(rel, roots).map(|root| root.join(rel))
+}
+
+/// Finds the single workspace root that uniquely contains every relative path in `first` + `rest`.
+pub(crate) fn resolve_common_root_for_paths(
+    first: Option<&Path>,
+    rest: &[PathBuf],
+    roots: &[PathBuf],
+) -> std::result::Result<PathBuf, String> {
+    let mut chosen: Option<&Path> = None;
+    for p in first.into_iter().chain(rest.iter().map(PathBuf::as_path)) {
+        if p.is_absolute() {
+            continue;
+        }
+        let root = resolve_root_for_relative(p, roots)?;
+        match chosen {
+            None => chosen = Some(root),
+            Some(prev) if prev == root => {}
+            Some(_) => return Err(multi_root_unresolved_error(roots.len())),
+        }
+    }
+    chosen
+        .map(Path::to_path_buf)
+        .ok_or_else(|| multi_root_unresolved_error(roots.len()))
 }
 
 pub(crate) enum Step {
@@ -142,6 +238,11 @@ fn allowed_fields(cmd: &str) -> Option<(&'static str, &'static [&'static str])> 
         )),
         "log" => Some(("log", &["path", "paths", "match", "query"])),
         "diff" => Some(("diff", &["cwd", "paths", "file", "staged", "base"])),
+        "refs" => Some(("refs", &["name", "paths", "glob"])),
+        "impact" => Some((
+            "impact",
+            &["path", "paths", "symbol", "glob", "cwd", "depth", "imports"],
+        )),
         _ => None,
     }
 }
@@ -178,10 +279,12 @@ fn validate_item_envelope(item: &serde_json::Value) -> std::result::Result<&'sta
             && !mcp_aliases(canonical_cmd)
                 .iter()
                 .any(|(alias, _)| key == alias)
-            && !["read", "symbol", "json", "find", "sql", "log", "diff"]
-                .iter()
-                .filter_map(|name| allowed_fields(name))
-                .any(|(_, fields)| fields.contains(&key.as_str()))
+            && ![
+                "read", "symbol", "json", "find", "sql", "log", "diff", "refs", "impact",
+            ]
+            .iter()
+            .filter_map(|name| allowed_fields(name))
+            .any(|(_, fields)| fields.contains(&key.as_str()))
         {
             let probe = serde_json::json!({ "cmd": canonical_cmd, key: 0 });
             return Err(match Request::deserialize(probe) {
@@ -220,14 +323,15 @@ pub(crate) fn normalize_fields<'a>(
     let mut result = Cow::Borrowed(fields);
     // Wrap single-string `paths` or `glob` into a 1-element array before alias merging so
     // agents that pass `"paths": "src"` or `"glob": "*.rs"` do not trip schema errors.
-    if matches!(cmd, "find" | "symbol" | "log" | "diff")
+    if matches!(cmd, "find" | "symbol" | "log" | "diff" | "refs" | "impact")
         && fields.get("paths").is_some_and(Value::is_string)
     {
         let map = result.to_mut();
         let single = map.remove("paths").expect("paths present");
         map.insert("paths".into(), Value::Array(vec![single]));
     }
-    if cmd == "find" && fields.get("glob").is_some_and(Value::is_string) {
+    if matches!(cmd, "find" | "refs" | "impact") && fields.get("glob").is_some_and(Value::is_string)
+    {
         let map = result.to_mut();
         let single = map.remove("glob").expect("glob present");
         map.insert("glob".into(), Value::Array(vec![single]));
@@ -285,7 +389,7 @@ pub(crate) fn normalize_fields<'a>(
     Ok(result)
 }
 
-/// Accept the alternate calls envelope only for the seven batch commands.
+/// Accept the alternate calls envelope only for read-only batch commands.
 /// Do not dispatch arbitrary MCP tools or copy options from outside args.
 fn unwrap_call(item: &Value) -> std::result::Result<Value, String> {
     let (cmd, _) = item["tool"]
@@ -419,6 +523,19 @@ fn best_effort_target(cmd: &str, obj: &serde_json::Map<String, serde_json::Value
                 target
             }
         }
+        "refs" => str_field("name").unwrap_or_default().to_owned(),
+        "impact" => {
+            if let Some(symbol) = str_field("symbol") {
+                symbol.to_owned()
+            } else {
+                str_field("path")
+                    .into_iter()
+                    .chain(str_list("paths"))
+                    .map(path_display)
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            }
+        }
         _ => String::new(),
     }
 }
@@ -437,7 +554,8 @@ fn parse_mcp_item(item: &serde_json::Value) -> std::result::Result<Step, String>
                 let field = message.split(", expected").next().unwrap_or_default();
                 let hint = match cmd {
                     "read" => "use path (string)",
-                    "find" | "symbol" | "log" => "use paths (array of strings)",
+                    "find" | "symbol" | "log" | "refs" => "use paths (array of strings)",
+                    "impact" => "use path/paths or symbol",
                     "json" => "use file (string)",
                     "sql" => "use database (string)",
                     _ => "check command fields",
@@ -611,12 +729,18 @@ impl Request {
     }
 
     fn heavy(&self) -> bool {
-        matches!(self, Self::Symbol { .. } | Self::Find { .. })
+        matches!(
+            self,
+            Self::Symbol { .. } | Self::Find { .. } | Self::Refs { .. } | Self::Impact { .. }
+        )
     }
 
-    /// A diff in another folder moves the process working directory, so it runs alone.
+    /// A diff or impact in another folder moves the process working directory, so it runs alone.
     fn exclusive(&self) -> bool {
-        matches!(self, Self::Diff { cwd: Some(_), .. })
+        matches!(
+            self,
+            Self::Diff { cwd: Some(_), .. } | Self::Impact { cwd: Some(_), .. }
+        )
     }
 
     fn label(&self) -> (&'static str, String) {
@@ -653,6 +777,33 @@ impl Request {
                     },
                 )
             }
+            Self::Refs { name, .. } => ("refs", name.clone()),
+            Self::Impact {
+                path,
+                paths,
+                symbol,
+                cwd,
+                ..
+            } => {
+                let target = if let Some(symbol) = symbol {
+                    symbol.clone()
+                } else {
+                    let joined = path
+                        .iter()
+                        .chain(paths)
+                        .map(|p| crate::files::display(p))
+                        .collect::<Vec<_>>()
+                        .join(" ");
+                    if joined.is_empty() {
+                        cwd.as_deref()
+                            .map(crate::files::display)
+                            .unwrap_or_default()
+                    } else {
+                        joined
+                    }
+                };
+                ("impact", target)
+            }
         }
     }
 
@@ -662,7 +813,7 @@ impl Request {
         match self {
             Self::Read { path, .. } | Self::Json { path, .. } => !path.is_absolute(),
             Self::Sql { database, .. } => !database.is_absolute(),
-            Self::Find { paths, .. } | Self::Symbol { paths, .. } => {
+            Self::Find { paths, .. } | Self::Symbol { paths, .. } | Self::Refs { paths, .. } => {
                 paths.is_empty() || paths.iter().any(|p| !p.is_absolute())
             }
             Self::Log { path, paths, .. } => {
@@ -676,7 +827,102 @@ impl Request {
                 !any
             }
             Self::Diff { cwd, .. } => !cwd.as_deref().is_some_and(Path::is_absolute),
+            Self::Impact {
+                path,
+                paths,
+                symbol,
+                cwd,
+                ..
+            } => {
+                if let Some(dir) = cwd {
+                    return !dir.is_absolute();
+                }
+                let mut count = 0usize;
+                for p in path.iter().chain(paths) {
+                    count += 1;
+                    if !p.is_absolute() {
+                        return true;
+                    }
+                }
+                if symbol.is_some() {
+                    count == 0
+                } else {
+                    count < 2
+                }
+            }
         }
+    }
+
+    fn resolve_against_roots(&self, roots: &[PathBuf]) -> std::result::Result<Self, String> {
+        let mut resolved = self.clone();
+        match &mut resolved {
+            Self::Read { path, .. } | Self::Json { path, .. } => {
+                if !path.is_absolute() {
+                    *path = resolve_relative_in_roots(path, roots)?;
+                }
+            }
+            Self::Sql { database, .. } => {
+                if !database.is_absolute() {
+                    *database = resolve_relative_in_roots(database, roots)?;
+                }
+            }
+            Self::Find { paths, .. } | Self::Symbol { paths, .. } | Self::Refs { paths, .. } => {
+                if paths.is_empty() {
+                    return Err(multi_root_unresolved_error(roots.len()));
+                }
+                for p in paths.iter_mut() {
+                    if !p.is_absolute() {
+                        *p = resolve_relative_in_roots(p, roots)?;
+                    }
+                }
+            }
+            Self::Log { path, paths, .. } => {
+                if path.is_none() && paths.is_empty() {
+                    return Err(multi_root_unresolved_error(roots.len()));
+                }
+                if let Some(p) = path.as_mut() {
+                    if !p.is_absolute() {
+                        *p = resolve_relative_in_roots(p, roots)?;
+                    }
+                }
+                for p in paths.iter_mut() {
+                    if !p.is_absolute() {
+                        *p = resolve_relative_in_roots(p, roots)?;
+                    }
+                }
+            }
+            Self::Diff {
+                cwd, paths, file, ..
+            } => {
+                if let Some(dir) = cwd.as_mut() {
+                    if !dir.is_absolute() {
+                        *dir = resolve_relative_in_roots(dir, roots)?;
+                    }
+                } else {
+                    *cwd = Some(resolve_common_root_for_paths(
+                        file.as_deref(),
+                        paths,
+                        roots,
+                    )?);
+                }
+            }
+            Self::Impact {
+                path, paths, cwd, ..
+            } => {
+                if let Some(dir) = cwd.as_mut() {
+                    if !dir.is_absolute() {
+                        *dir = resolve_relative_in_roots(dir, roots)?;
+                    }
+                } else {
+                    *cwd = Some(resolve_common_root_for_paths(
+                        path.as_deref(),
+                        paths,
+                        roots,
+                    )?);
+                }
+            }
+        }
+        Ok(resolved)
     }
 
     fn execute(&self, all: bool, compact_find: bool) -> Result<(Body, usize)> {
@@ -812,8 +1058,76 @@ impl Request {
                 base.as_deref(),
             )
             .map(|body| (body, 0)),
+            Self::Refs { name, paths, glob } => refs::run(name, paths, glob).map(|body| (body, 0)),
+            Self::Impact {
+                path,
+                paths,
+                symbol,
+                glob,
+                cwd,
+                depth,
+                imports,
+            } => {
+                let depth = depth.unwrap_or(4);
+                if !(1..=32).contains(&depth) {
+                    return Err(crate::input("impact depth must be between 1 and 32"));
+                }
+                let all_paths: Vec<PathBuf> = path.iter().chain(paths).cloned().collect();
+                let args = impact::Args {
+                    paths: all_paths,
+                    symbol: symbol.clone(),
+                    glob: glob.clone(),
+                    depth,
+                    max_files: None,
+                    imports: *imports,
+                };
+                let opts = Opts {
+                    budget: usize::MAX,
+                    json: false,
+                    page: None,
+                    all,
+                    slack: 0,
+                };
+                with_cwd(cwd.as_deref(), || {
+                    impact::run(&args, &opts, (!all).then(scan_deadline))
+                })
+                .map(|body| (body, 0))
+            }
         }
     }
+}
+
+fn with_cwd<T>(cwd: Option<&Path>, work: impl FnOnce() -> Result<T>) -> Result<T> {
+    let Some(dir) = cwd else {
+        return work();
+    };
+    let meta = std::fs::metadata(dir).map_err(|error| {
+        if error.kind() == io::ErrorKind::NotFound {
+            crate::input(format!("cwd {}: directory not found", files::display(dir)))
+        } else {
+            crate::input(format!("cwd {}: {error}", files::display(dir)))
+        }
+    })?;
+    if !meta.is_dir() {
+        return Err(crate::input(format!(
+            "cwd {}: not a directory",
+            files::display(dir)
+        )));
+    }
+    static CWD_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _lock = CWD_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    struct Back(PathBuf);
+    impl Drop for Back {
+        fn drop(&mut self) {
+            let _ = std::env::set_current_dir(&self.0);
+        }
+    }
+    let _back = Back(std::env::current_dir()?);
+    std::env::set_current_dir(dir)
+        .map_err(|error| crate::input(format!("cwd {}: {error}", files::display(dir))))?;
+    work()
 }
 
 #[derive(Serialize)]
@@ -952,13 +1266,37 @@ fn run_steps_with_find_paging(
     all: bool,
     workers: usize,
     compact_find: bool,
-    relative_block: Option<&str>,
+    root_policy: RootPolicy<'_>,
 ) -> Vec<Item> {
-    let mut jobs = Vec::new();
+    let mut resolved: Vec<(usize, Cow<'_, Request>)> = Vec::new();
     let mut errors = Vec::new();
     for (index, step) in steps.iter().enumerate() {
         match step {
-            Step::Valid(request) => jobs.push((index, request)),
+            Step::Valid(request) => {
+                if let RootPolicy::MultiRoot(roots) = root_policy {
+                    if request.uses_relative_path() {
+                        match request.resolve_against_roots(roots) {
+                            Ok(req) => resolved.push((index, Cow::Owned(req))),
+                            Err(error) => {
+                                let (cmd, target) = request.label();
+                                errors.push(Item {
+                                    status: Status::Error,
+                                    index: index + 1,
+                                    cmd,
+                                    target,
+                                    text: String::new(),
+                                    unnumbered_source: false,
+                                    saved: 0,
+                                    summary: None,
+                                    error: Some(error),
+                                });
+                            }
+                        }
+                        continue;
+                    }
+                }
+                resolved.push((index, Cow::Borrowed(request)));
+            }
             Step::Invalid { cmd, target, error } => errors.push(Item {
                 status: Status::Error,
                 index: index + 1,
@@ -972,6 +1310,14 @@ fn run_steps_with_find_paging(
             }),
         }
     }
+    let jobs: Vec<Job<'_>> = resolved
+        .iter()
+        .map(|(index, req)| (*index, req.as_ref()))
+        .collect();
+    let relative_block = match root_policy {
+        RootPolicy::Block(reason) => Some(reason),
+        RootPolicy::Allow | RootPolicy::MultiRoot(_) => None,
+    };
     run_indexed(jobs, errors, all, workers, compact_find, relative_block)
 }
 
@@ -1125,10 +1471,9 @@ pub(crate) fn execute_to_body(
     ends: &mut Vec<usize>,
     saved: &mut usize,
     diagnostic_hint: Option<&str>,
-    relative_block: Option<&str>,
+    root_policy: RootPolicy<'_>,
 ) -> Body {
-    let mut items =
-        run_steps_with_find_paging(steps, false, files::READERS, compact, relative_block);
+    let mut items = run_steps_with_find_paging(steps, false, files::READERS, compact, root_policy);
     // A pair of lookups that fits in one ordinary source read should not need
     // a second round trip for the bodies. Keep larger fan-outs compact.
     let bulk_limit = if items.len() == 2 {
@@ -1172,6 +1517,7 @@ pub(crate) fn execute_to_body(
             if matches!(
                 request,
                 Request::Symbol { .. }
+                    | Request::Refs { .. }
                     | Request::Read {
                         symbol: Some(_),
                         ..
@@ -1579,5 +1925,83 @@ mod tests {
             let err = parse_mcp_value(&bad).err().unwrap();
             assert!(err.contains(needle), "{err}");
         }
+    }
+
+    #[test]
+    fn parses_refs_and_impact_and_validates_multi_root_resolution() {
+        let dir = tempfile::tempdir().unwrap();
+        let root_a = dir.path().join("a");
+        let root_b = dir.path().join("b");
+        std::fs::create_dir_all(&root_a).unwrap();
+        std::fs::create_dir_all(&root_b).unwrap();
+        std::fs::write(root_a.join("only_a.rs"), "pub fn helper() {}\n").unwrap();
+        std::fs::write(root_a.join("shared.rs"), "fn a() {}\n").unwrap();
+        std::fs::write(root_b.join("shared.rs"), "fn b() {}\n").unwrap();
+
+        let roots = [root_a.clone(), root_b.clone()];
+        assert_eq!(
+            resolve_relative_in_roots(Path::new("only_a.rs"), &roots).unwrap(),
+            root_a.join("only_a.rs")
+        );
+        let ambig = resolve_relative_in_roots(Path::new("shared.rs"), &roots).unwrap_err();
+        assert!(
+            ambig.contains("matches 2 of 2 workspace roots") && ambig.contains("--cwd"),
+            "{ambig}"
+        );
+        let missing = resolve_relative_in_roots(Path::new("absent.rs"), &roots).unwrap_err();
+        assert!(
+            missing.contains("client reported 2 workspace roots"),
+            "{missing}"
+        );
+
+        let requests = parse(concat!(
+            r#"{"cmd":"refs","name":"helper","paths":["src"],"glob":["*.rs"]}"#,
+            "\n",
+            r#"{"cmd":"impact","path":"src/lib.rs","depth":2,"imports":true}"#,
+            "\n",
+            r#"{"cmd":"impact","symbol":"helper","paths":["src"],"cwd":"repo"}"#,
+        ))
+        .unwrap();
+        assert!(matches!(
+            &requests[..],
+            [
+                Request::Refs { name, .. },
+                Request::Impact {
+                    depth: Some(2),
+                    imports: true,
+                    ..
+                },
+                Request::Impact {
+                    symbol: Some(_),
+                    cwd: Some(_),
+                    ..
+                },
+            ] if name == "helper"
+        ));
+        assert_eq!(requests[0].label(), ("refs", "helper".to_owned()));
+        assert_eq!(requests[1].label(), ("impact", "src/lib.rs".to_owned()));
+        assert_eq!(requests[2].label(), ("impact", "helper".to_owned()));
+        assert!(requests[0].heavy());
+        assert!(requests[1].heavy());
+        assert!(!requests[1].exclusive());
+        assert!(requests[2].exclusive());
+
+        let bad_depth = Request::Impact {
+            path: Some(root_a.join("only_a.rs")),
+            paths: Vec::new(),
+            symbol: None,
+            glob: Vec::new(),
+            cwd: None,
+            depth: Some(0),
+            imports: false,
+        }
+        .execute(false, false)
+        .err()
+        .unwrap();
+        assert!(
+            bad_depth.message.contains("between 1 and 32"),
+            "{}",
+            bad_depth.message
+        );
     }
 }

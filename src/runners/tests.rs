@@ -647,3 +647,608 @@ AssertionError: expected 4 to be 5
     assert!(tight.contains("more failed test"), "{tight}");
     assert!(!tight.contains("testss"), "{tight}");
 }
+
+#[test]
+fn ruff_concise_default_pass_and_rejects_ambiguous() {
+    use crate::stats::SummaryKind;
+
+    let concise = "\
+src/app.py:12:5: F401 `os` imported but unused
+src/app.py:20:1: E302 Expected 2 blank lines, found 1
+src/app.py:30:89: E501 Line too long (95 > 88)
+src/util.py:4:10: B006 Do not use mutable data structures for argument defaults
+Found 4 errors.
+";
+    let found = super::summarize(concise, 1, 4000, 18).unwrap();
+    assert!(matches!(found.kind, SummaryKind::Ruff));
+    assert!(found.whole, "{}", found.text);
+    assert!(
+        found
+            .text
+            .contains("src/app.py\n  12:5 F401 `os` imported but unused\n"),
+        "{}",
+        found.text
+    );
+    assert!(
+        found.text.contains("src/util.py:4:10 B006 "),
+        "{}",
+        found.text
+    );
+    assert!(found.text.ends_with("Found 4 errors.\n"), "{}", found.text);
+
+    let full = "\
+F401 [*] `os` imported but unused
+ --> src/app.py:1:8
+  |
+1 | import os
+  |        ^^ F401
+2 |
+  |
+  = help: Remove unused import: `os`
+
+E501 Line too long (95 > 88)
+ --> src/app.py:12:89
+  |
+12 | x = \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"
+   |                                                                                         ^^^^^^^ E501
+   |
+
+Found 2 errors.
+[*] 1 fixable with the `--fix` option.
+";
+    let found = super::summarize(full, 1, 4000, 18).unwrap();
+    assert!(matches!(found.kind, SummaryKind::Ruff));
+    assert!(!found.whole);
+    assert!(found.text.contains("src/app.py\n  1:8 F401 `os` imported but unused\n  12:89 E501 Line too long (95 > 88)\n"), "{}", found.text);
+    assert!(
+        found
+            .text
+            .contains("[*] 1 fixable with the `--fix` option.\n"),
+        "{}",
+        found.text
+    );
+
+    // Direct clean pass & fixed-all pass.
+    assert_eq!(
+        super::ruff(&["All checks passed!"], 0, 4000),
+        Some(("All checks passed!\n".to_owned(), true))
+    );
+    assert_eq!(
+        super::ruff(&["Found 2 errors (2 fixed, 0 remaining)."], 0, 4000),
+        Some(("Found 2 errors (2 fixed, 0 remaining).\n".to_owned(), true))
+    );
+    let coloured_pass = "\x1b[32mAll checks passed!\x1b[0m\n";
+    let found = super::summarize(coloured_pass, 0, 4000, 18).unwrap();
+    assert!(matches!(found.kind, SummaryKind::Ruff));
+    assert_eq!(found.text, "All checks passed!\n");
+
+    // Rejects wrong exit code, count mismatch, stray lines, dangling header, mixed formats.
+    assert!(super::summarize(full, 0, 4000, 18).is_none());
+    assert!(super::summarize(
+        &full.replace("Found 2 errors.", "Found 3 errors."),
+        1,
+        4000,
+        18
+    )
+    .is_none());
+    assert!(super::summarize(&format!("{full}extra noise\n"), 1, 4000, 18).is_none());
+    assert!(super::ruff(&["All checks passed!"], 1, 4000).is_none());
+    assert!(super::ruff(&["F401 unused", "", "Found 1 error."], 1, 4000).is_none());
+}
+
+#[test]
+fn mypy_errors_pretty_pass_and_rejects_ambiguous() {
+    use crate::stats::SummaryKind;
+
+    let pretty = "\
+src/auth.py:14: error: Incompatible return value type (got \"None\", expected \"str\")  [return-value]
+    return None
+           ^~~~
+src/auth.py:29: error: Argument 1 to \"load\" has incompatible type \"int\"; expected \"str\"  [arg-type]
+    load(42)
+         ^~
+src/auth.py:29: note: \"load\" is defined here
+src/db.py:8:12: error: Item \"None\" of \"Optional[Conn]\" has no attribute \"execute\"  [union-attr]
+    conn.execute(sql)
+         ^~~~~~~
+Found 3 errors in 2 files (checked 15 source files)
+";
+    let found = super::summarize(pretty, 1, 4000, 18).unwrap();
+    assert!(matches!(found.kind, SummaryKind::Mypy));
+    assert!(!found.whole);
+    assert!(
+        found.text.contains("src/auth.py\n  14 Incompatible return value type (got \"None\", expected \"str\") [return-value]\n"),
+        "{}",
+        found.text
+    );
+    assert!(
+        found.text.contains("src/db.py:8:12 Item \"None\""),
+        "{}",
+        found.text
+    );
+    assert!(
+        found
+            .text
+            .ends_with("Found 3 errors in 2 files (checked 15 source files)\n"),
+        "{}",
+        found.text
+    );
+
+    assert_eq!(
+        super::mypy(&["Success: no issues found in 12 source files"], 0, 4000),
+        Some((
+            "Success: no issues found in 12 source files\n".to_owned(),
+            true
+        ))
+    );
+
+    // Rejects count mismatch, file count mismatch, reveal_type note on Success, stray lines.
+    assert!(super::summarize(pretty, 0, 4000, 18).is_none());
+    assert!(super::summarize(
+        &pretty.replace("Found 3 errors", "Found 4 errors"),
+        1,
+        4000,
+        18
+    )
+    .is_none());
+    assert!(super::summarize(&pretty.replace("in 2 files", "in 3 files"), 1, 4000, 18).is_none());
+    assert!(super::summarize(&format!("{pretty}traceback\n"), 1, 4000, 18).is_none());
+    assert!(super::mypy(
+        &[
+            "src/a.py:1: note: Revealed type is \"builtins.int\"",
+            "Success: no issues found in 1 source file"
+        ],
+        0,
+        4000
+    )
+    .is_none());
+}
+
+#[test]
+fn pyright_and_basedpyright_diagnostics_and_rejects() {
+    use crate::stats::SummaryKind;
+
+    let log = "\
+/work/app/src/auth.py
+  /work/app/src/auth.py:14:12 - error: Type \"None\" is not assignable to return type \"str\"
+    \"None\" is not assignable to \"str\" (reportReturnType)
+  /work/app/src/auth.py:29:5 - warning: \"os\" is not accessed (reportUnusedImport)
+/work/app/src/db.py
+  /work/app/src/db.py:8:21 - error: Cannot access attribute \"execute\" for class \"None\"
+    Attribute \"execute\" is unknown (reportOptionalMemberAccess)
+2 errors, 1 warning, 0 informations
+";
+    let found = super::summarize(log, 1, 4000, 18).unwrap();
+    assert!(matches!(found.kind, SummaryKind::Pyright));
+    assert!(found.whole, "{}", found.text);
+    assert!(
+        found.text.contains("/work/app/src/auth.py\n  14:12 error Type \"None\" is not assignable to return type \"str\" | \"None\" is not assignable to \"str\" (reportReturnType)\n"),
+        "{}",
+        found.text
+    );
+    assert!(
+        found
+            .text
+            .ends_with("2 errors, 1 warning, 0 informations\n"),
+        "{}",
+        found.text
+    );
+
+    let based = "\
+Loading pyproject.toml file at /work/app/pyproject.toml
+Assuming Python platform Linux
+Searching for source files
+Found 20 source files
+
+/work/app/src/a.py
+  /work/app/src/a.py:3:1 - error: \"x\" is not defined (reportUndefinedVariable)
+  /work/app/src/a.py:5:1 - note: Type of \"y\" is \"int\"
+1 error, 0 warnings, 1 note
+";
+    let found = super::summarize(based, 1, 4000, 18).unwrap();
+    assert!(matches!(found.kind, SummaryKind::Pyright));
+    assert!(
+        found.text.contains("5:1 note Type of \"y\" is \"int\"\n"),
+        "{}",
+        found.text
+    );
+    assert!(
+        found.text.ends_with("1 error, 0 warnings, 1 note\n"),
+        "{}",
+        found.text
+    );
+
+    assert_eq!(
+        super::pyright(&["0 errors, 0 warnings, 0 informations"], 0, 4000),
+        Some(("0 errors, 0 warnings, 0 informations\n".to_owned(), true))
+    );
+
+    // Rejects count mismatch, exit code disagreement, dangling header, stray lines.
+    assert!(super::summarize(log, 0, 4000, 18).is_none());
+    assert!(super::summarize(&log.replace("2 errors", "3 errors"), 1, 4000, 18).is_none());
+    assert!(super::summarize(&format!("{log}unexpected\n"), 1, 4000, 18).is_none());
+    assert!(super::pyright(
+        &["/work/a.py", "0 errors, 0 warnings, 0 informations"],
+        0,
+        4000
+    )
+    .is_none());
+}
+
+#[test]
+fn dotnet_build_and_test_digests_and_rejects() {
+    use crate::stats::SummaryKind;
+
+    let build_fail = "\
+MSBuild version 17.8.3+195e7f5a3 for .NET
+  Determining projects to restore...
+  All projects are up-to-date for restore.
+/work/MyApp/Program.cs(12,13): error CS0103: The name 'foo' does not exist in the current context [/work/MyApp/MyApp.csproj]
+/work/MyApp/Program.cs(18,9): error CS1002: ; expected [/work/MyApp/MyApp.csproj]
+
+Build FAILED.
+
+/work/MyApp/Program.cs(12,13): error CS0103: The name 'foo' does not exist in the current context [/work/MyApp/MyApp.csproj]
+/work/MyApp/Program.cs(18,9): error CS1002: ; expected [/work/MyApp/MyApp.csproj]
+    0 Warning(s)
+    2 Error(s)
+
+Time Elapsed 00:00:01.18
+";
+    let found = super::summarize(build_fail, 1, 4000, 18).unwrap();
+    assert!(matches!(found.kind, SummaryKind::Dotnet));
+    assert!(
+        found.text.contains("/work/MyApp/Program.cs\n  12:13 CS0103 The name 'foo' does not exist in the current context\n  18:9 CS1002 ; expected\n"),
+        "{}",
+        found.text
+    );
+    assert!(
+        found
+            .text
+            .ends_with("Build FAILED. (0 Warning(s), 2 Error(s))\n"),
+        "{}",
+        found.text
+    );
+
+    let build_ok = "\
+MSBuild version 17.8.3+195e7f5a3 for .NET
+  Determining projects to restore...
+  All projects are up-to-date for restore.
+  MyApp -> /work/MyApp/bin/Debug/net8.0/MyApp.dll
+
+Build succeeded.
+    0 Warning(s)
+    0 Error(s)
+
+Time Elapsed 00:00:01.42
+";
+    let found = super::summarize(build_ok, 0, 4000, 18).unwrap();
+    assert!(matches!(found.kind, SummaryKind::Dotnet));
+    assert_eq!(found.text, "Build succeeded. (0 Warning(s), 0 Error(s))\n");
+
+    let test_fail = "\
+  Determining projects to restore...
+  All projects are up-to-date for restore.
+  MyApp.Tests -> /work/MyApp.Tests/bin/Debug/net8.0/MyApp.Tests.dll
+Test run for /work/MyApp.Tests/bin/Debug/net8.0/MyApp.Tests.dll (.NETCoreApp,Version=v8.0)
+Microsoft (R) Test Execution Command Line Tool Version 17.8.0 (x64)
+Copyright (c) Microsoft Corporation.  All rights reserved.
+
+Starting test execution, please wait...
+A total of 1 test files matched the specified pattern.
+  Failed MyApp.Tests.MathTests.Adds [12 ms]
+  Error Message:
+   Assert.Equal() Failure: A -> B
+Expected: 5
+Actual:   4
+  Stack Trace:
+     at System.RuntimeMethodHandle.InvokeMethod() in /_/src/System.cs:line 1
+     at MyApp.Tests.MathTests.Adds() in /work/MyApp.Tests/MathTests.cs:line 14
+  Failed MyApp.Tests.DbTests.Connects [3 ms]
+  Error Message:
+   System.InvalidOperationException : boom
+   Failed to open socket
+  Stack Trace:
+     at MyApp.Tests.DbTests.Connects() in /work/MyApp.Tests/DbTests.cs:line 28
+
+Failed!  - Failed:     2, Passed:    10, Skipped:     0, Total:    12, Duration: 85 ms - MyApp.Tests.dll (net8.0)
+";
+    let found = super::summarize(test_fail, 1, 4000, 18).unwrap();
+    assert!(matches!(found.kind, SummaryKind::Dotnet));
+    assert!(
+        found.text.contains("FAIL MyApp.Tests.MathTests.Adds (/work/MyApp.Tests/MathTests.cs:14): Assert.Equal() Failure: A -> B | Expected: 5 | Actual:   4\n"),
+        "{}",
+        found.text
+    );
+    assert!(
+        found.text.contains("FAIL MyApp.Tests.DbTests.Connects (/work/MyApp.Tests/DbTests.cs:28): System.InvalidOperationException : boom | Failed to open socket\n"),
+        "{}",
+        found.text
+    );
+    assert!(
+        found.text.ends_with("Failed! - Failed: 2, Passed: 10, Skipped: 0, Total: 12, Duration: 85 ms - MyApp.Tests.dll (net8.0)\n"),
+        "{}",
+        found.text
+    );
+
+    // Rejects count mismatch, wrong exit code, crash (`Failed: 0`), stray lines.
+    assert!(super::summarize(build_fail, 0, 4000, 18).is_none());
+    assert!(
+        super::summarize(&build_fail.replace("2 Error(s)", "3 Error(s)"), 1, 4000, 18).is_none()
+    );
+    assert!(super::summarize(test_fail, 0, 4000, 18).is_none());
+    assert!(super::summarize(
+        &test_fail.replace("Failed:     2", "Failed:     3"),
+        1,
+        4000,
+        18
+    )
+    .is_none());
+    assert!(super::summarize(&format!("{build_ok}unexpected\n"), 0, 4000, 18).is_none());
+}
+
+#[test]
+fn gradle_maven_and_dart_digests_and_rejects() {
+    use crate::stats::SummaryKind;
+
+    let gradle_fail = "\
+> Task :app:compileJava FAILED
+/work/app/src/main/java/App.java:14: error: cannot find symbol
+        return missing();
+               ^
+  symbol:   method missing()
+  location: class App
+/work/app/src/main/java/App.java:22: error: incompatible types: String cannot be converted to int
+        int x = \"hi\";
+                ^
+2 errors
+
+FAILURE: Build failed with an exception.
+
+* What went wrong:
+Execution failed for task ':app:compileJava'.
+> Compilation failed; see the compiler error output for details.
+
+* Try:
+> Run with --stacktrace option to get the stack trace.
+
+BUILD FAILED in 2s
+1 actionable task: 1 executed
+";
+    let found = super::summarize(gradle_fail, 1, 4000, 18).unwrap();
+    assert!(matches!(found.kind, SummaryKind::Gradle));
+    assert!(
+        found.text.contains("> Task :app:compileJava FAILED\n"),
+        "{}",
+        found.text
+    );
+    assert!(
+        found.text.contains(
+            "/work/app/src/main/java/App.java:14 cannot find symbol (symbol: method missing())\n"
+        ),
+        "{}",
+        found.text
+    );
+    assert!(
+        found.text.contains("BUILD FAILED in 2s\n"),
+        "{}",
+        found.text
+    );
+
+    let gradle_kotlin = "\
+> Task :app:compileKotlin FAILED
+e: file:///C:/work/app/App.kt:12:9 Unresolved reference: foo
+e: file:///work/app/App.kt:18:5 Type mismatch: inferred type is String but Int was expected
+
+FAILURE: Build failed with an exception.
+
+* What went wrong:
+Execution failed for task ':app:compileKotlin'.
+> Compilation error. See log for more details
+
+* Try:
+> Run with --stacktrace option to get the stack trace.
+
+BUILD FAILED in 3s
+1 actionable task: 1 executed
+";
+    let found = super::summarize(gradle_kotlin, 1, 4000, 18).unwrap();
+    assert!(matches!(found.kind, SummaryKind::Gradle));
+    assert!(
+        found
+            .text
+            .contains("C:/work/app/App.kt:12:9 Unresolved reference: foo\n"),
+        "{}",
+        found.text
+    );
+    assert!(
+        found.text.contains("/work/app/App.kt:18:5 Type mismatch"),
+        "{}",
+        found.text
+    );
+
+    let gradle_pass = "\
+> Task :compileJava UP-TO-DATE
+> Task :processResources NO-SOURCE
+> Task :classes UP-TO-DATE
+> Task :compileTestJava UP-TO-DATE
+> Task :processTestResources NO-SOURCE
+> Task :testClasses UP-TO-DATE
+> Task :test
+
+BUILD SUCCESSFUL in 4s
+1 actionable task: 1 executed
+";
+    let found = super::summarize(gradle_pass, 0, 4000, 18).unwrap();
+    assert!(matches!(found.kind, SummaryKind::Gradle));
+    assert_eq!(
+        found.text,
+        "BUILD SUCCESSFUL in 4s\n1 actionable task: 1 executed\n"
+    );
+    assert!(super::summarize(gradle_pass, 1, 4000, 18).is_none());
+    assert!(super::summarize(&gradle_fail.replace("2 errors", "3 errors"), 1, 4000, 18).is_none());
+
+    let maven_surefire = "\
+[INFO] Scanning for projects...
+[INFO] --- surefire:3.2.5:test (default-test) @ demo ---
+[INFO] -------------------------------------------------------
+[INFO]  T E S T S
+[INFO] -------------------------------------------------------
+[INFO] Running com.example.AppTest
+[ERROR] Tests run: 3, Failures: 1, Errors: 1, Skipped: 0, Time elapsed: 0.081 s <<< FAILURE! -- in com.example.AppTest
+[INFO] Results:
+[INFO]
+[ERROR] Failures:
+[ERROR]   AppTest.addsNumbers:14 expected: <5> but was: <4>
+[ERROR] Errors:
+[ERROR]   AppTest.loadsUser:29 » IllegalState user missing
+[INFO]
+[ERROR] Tests run: 3, Failures: 1, Errors: 1, Skipped: 0
+[INFO] ------------------------------------------------------------------------
+[INFO] BUILD FAILURE
+[INFO] ------------------------------------------------------------------------
+[INFO] Total time:  3.112 s
+[ERROR] Failed to execute goal org.apache.maven.plugins:maven-surefire-plugin:3.2.5:test (default-test) on project demo: There are test failures.
+[ERROR] -> [Help 1]
+";
+    let found = super::summarize(maven_surefire, 1, 4000, 18).unwrap();
+    assert!(matches!(found.kind, SummaryKind::Maven));
+    assert!(
+        found
+            .text
+            .contains("FAIL AppTest.addsNumbers:14 expected: <5> but was: <4>\n"),
+        "{}",
+        found.text
+    );
+    assert!(
+        found
+            .text
+            .contains("ERROR AppTest.loadsUser:29 » IllegalState user missing\n"),
+        "{}",
+        found.text
+    );
+    assert!(
+        found
+            .text
+            .contains("Tests run: 3, Failures: 1, Errors: 1, Skipped: 0\n"),
+        "{}",
+        found.text
+    );
+    assert!(
+        found
+            .text
+            .ends_with("BUILD FAILURE (Total time: 3.112 s)\n"),
+        "{}",
+        found.text
+    );
+    assert!(super::summarize(maven_surefire, 0, 4000, 18).is_none());
+    assert!(super::summarize(
+        &maven_surefire.replace("Failures: 1, Errors: 1", "Failures: 2, Errors: 1"),
+        1,
+        4000,
+        18
+    )
+    .is_none());
+
+    let dart_analyze = "\
+Analyzing my_app...
+
+   info • Prefer const with constant constructors • lib/main.dart:12:14 • prefer_const_constructors
+warning • The value of the local variable 'x' isn't used • lib/main.dart:18:7 • unused_local_variable
+  error • Undefined name 'foo' • lib/app.dart:24:10 • undefined_identifier
+  error • Undefined name 'bar' • lib/app.dart:25:10 • undefined_identifier
+  error • Undefined name 'baz' • lib/app.dart:26:10 • undefined_identifier
+  error • Undefined name 'qux' • lib/app.dart:27:10 • undefined_identifier
+
+6 issues found. (ran in 1.8s)
+";
+    let found = super::summarize(dart_analyze, 1, 4000, 18).unwrap();
+    assert!(matches!(found.kind, SummaryKind::Dart));
+    assert!(found.text.contains("lib/main.dart\n  12:14 info Prefer const with constant constructors (prefer_const_constructors)\n"), "{}", found.text);
+    assert!(
+        found.text.ends_with("6 issues found. (ran in 1.8s)\n"),
+        "{}",
+        found.text
+    );
+    assert!(super::summarize(dart_analyze, 0, 4000, 18).is_none());
+    assert!(super::summarize(
+        &dart_analyze.replace("6 issues found.", "7 issues found."),
+        1,
+        4000,
+        18
+    )
+    .is_none());
+
+    // Windows ASCII dash separator and clean pass.
+    let dash = "  error - Undefined name 'foo' - lib/app.dart:24:10 - undefined_identifier\n1 issue found.\n";
+    let (dash_text, dash_whole) = super::dart(&dash.lines().collect::<Vec<_>>(), 1, 4000).unwrap();
+    assert!(dash_whole);
+    assert!(dash_text
+        .contains("lib/app.dart:24:10 error Undefined name 'foo' (undefined_identifier)\n"));
+    assert_eq!(
+        super::dart(
+            &["Analyzing my_app...", "", "No issues found! (ran in 1.4s)"],
+            0,
+            4000
+        ),
+        Some(("No issues found! (ran in 1.4s)\n".to_owned(), false))
+    );
+
+    let flutter_fail = "\
+00:00 +0: loading test/widget_test.dart
+00:01 +0: Counter increments smoke test
+00:01 +1: Math adds numbers
+00:01 +1 -1: Math adds numbers [E]
+  ══╡ EXCEPTION CAUGHT BY FLUTTER TEST FRAMEWORK ╞══
+  Expected: <5>
+    Actual: <4>
+
+  package:matcher/src/expect/expect.dart 149:31  fail
+  test/math_test.dart 14:5                       main.<fn>
+
+00:02 +1 -1: Auth loads user
+00:02 +1 -2: Auth loads user [E]
+  Bad state: user missing
+  test/auth_test.dart 29:7  main.<fn>
+
+00:02 +1 -2: Some tests failed.
+";
+    let found = super::summarize(flutter_fail, 1, 4000, 18).unwrap();
+    assert!(matches!(found.kind, SummaryKind::Dart));
+    assert!(
+        found.text.contains(
+            "FAIL Math adds numbers (test/math_test.dart:14:5): Expected: <5> | Actual: <4>\n"
+        ),
+        "{}",
+        found.text
+    );
+    assert!(
+        found
+            .text
+            .contains("FAIL Auth loads user (test/auth_test.dart:29:7): Bad state: user missing\n"),
+        "{}",
+        found.text
+    );
+    assert!(
+        found.text.ends_with("+1 -2: Some tests failed.\n"),
+        "{}",
+        found.text
+    );
+    assert!(super::summarize(flutter_fail, 0, 4000, 18).is_none());
+    assert!(super::summarize(
+        &flutter_fail.replace("-2: Some tests failed.", "-3: Some tests failed."),
+        1,
+        4000,
+        18
+    )
+    .is_none());
+
+    // Tight budget enforces overflow counter cleanly.
+    let tight = super::summarize(dart_analyze, 1, 200, 18).unwrap();
+    assert!(tight.text.contains("more issue"), "{}", tight.text);
+    assert!(
+        tight.text.ends_with("6 issues found. (ran in 1.8s)\n"),
+        "{}",
+        tight.text
+    );
+}

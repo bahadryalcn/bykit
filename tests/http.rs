@@ -507,3 +507,130 @@ fn partial_plain_text_is_never_labelled_as_a_full_capture() {
         .unwrap();
     assert_eq!(std::fs::read_to_string(path).unwrap(), "x".repeat(5000));
 }
+
+#[test]
+fn large_json_object_and_array_emit_bounded_redacted_structural_summaries() {
+    // 1. Large JSON object (> 4 KiB) with secrets and many keys.
+    let mut obj = serde_json::Map::new();
+    obj.insert("access_token".into(), "obj-secret-token-999".into());
+    obj.insert(
+        "items".into(),
+        serde_json::Value::Array(
+            (0..200)
+                .map(|i| serde_json::json!({"id": i, "title": format!("entry-{i}")}))
+                .collect(),
+        ),
+    );
+    for i in 0..40 {
+        obj.insert(
+            format!("meta_{i:02}"),
+            serde_json::json!(format!("value-{i}-{}", "a".repeat(20))),
+        );
+    }
+    let obj_body = serde_json::Value::Object(obj).to_string();
+    assert!(obj_body.len() > 4 * 1024);
+    let mut raw_obj = format!(
+        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n",
+        obj_body.len()
+    )
+    .into_bytes();
+    raw_obj.extend_from_slice(obj_body.as_bytes());
+    let (base, _) = serve(raw_obj);
+    let sandbox = Sandbox::new();
+    let output = sandbox.run(&["http", &format!("{base}/api/object")]);
+    let out = text(&output);
+    assert_eq!(output.status.code(), Some(0), "{out}");
+    assert!(out.contains("json shape: object (42 keys)"), "{out}");
+    assert!(out.contains("access_token: string"), "{out}");
+    assert!(
+        out.contains("items: array[200] of {id: number, title: string}"),
+        "{out}"
+    );
+    assert!(out.contains("more keys)"), "{out}");
+    assert!(out.contains("bykit json "), "{out}");
+    assert!(!out.contains("obj-secret-token-999"), "{out}");
+    let summary_section = out.split("\n\n").nth(1).unwrap_or("").trim_end();
+    assert!(
+        !summary_section.is_empty() && summary_section.chars().count() <= 1_500,
+        "summary too large ({} chars): {summary_section}",
+        summary_section.chars().count()
+    );
+    let saved_path = out
+        .lines()
+        .find_map(|l| l.strip_prefix("note: full body saved: "))
+        .unwrap_or_else(|| panic!("missing saved path: {out}"));
+    let saved_obj = std::fs::read_to_string(saved_path).unwrap();
+    assert!(!saved_obj.contains("obj-secret-token-999"));
+    assert!(saved_obj.contains("\"[redacted]\""));
+
+    // 2. Large JSON array (> 4 KiB) with secrets inside sampled elements.
+    let arr_items: Vec<serde_json::Value> = (0..150)
+        .map(|i| {
+            serde_json::json!({
+                "id": i,
+                "user": format!("alice-{i}"),
+                "password": format!("arr-secret-pw-{i}"),
+                "bio": format!("Bearer arrtokensecret{i:06} {}", "p".repeat(60)),
+            })
+        })
+        .collect();
+    let arr_body = serde_json::Value::Array(arr_items).to_string();
+    assert!(arr_body.len() > 4 * 1024);
+    let mut raw_arr = format!(
+        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n",
+        arr_body.len()
+    )
+    .into_bytes();
+    raw_arr.extend_from_slice(arr_body.as_bytes());
+    let (base, _) = serve(raw_arr);
+    let sandbox = Sandbox::new();
+    let output = sandbox.run(&["http", &format!("{base}/api/users")]);
+    let out = text(&output);
+    assert_eq!(output.status.code(), Some(0), "{out}");
+    assert!(out.contains("json shape: array[150] of {"), "{out}");
+    assert!(out.contains("sample[0]:"), "{out}");
+    assert!(out.contains("sample[1]:"), "{out}");
+    assert!(out.contains("[redacted]"), "{out}");
+    assert!(out.contains("bykit json "), "{out}");
+    assert!(!out.contains("arr-secret-pw-0"), "{out}");
+    assert!(!out.contains("arr-secret-pw-1"), "{out}");
+    assert!(!out.contains("arrtokensecret000000"), "{out}");
+    let summary_section = out.split("\n\n").nth(1).unwrap_or("").trim_end();
+    assert!(
+        !summary_section.is_empty() && summary_section.chars().count() <= 1_500,
+        "summary too large ({} chars): {summary_section}",
+        summary_section.chars().count()
+    );
+    let saved_path = out
+        .lines()
+        .find_map(|l| l.strip_prefix("note: full body saved: "))
+        .unwrap_or_else(|| panic!("missing saved path: {out}"));
+    let saved_arr = std::fs::read_to_string(saved_path).unwrap();
+    assert!(!saved_arr.contains("arr-secret-pw-0"));
+    assert!(!saved_arr.contains("arrtokensecret000000"));
+
+    // 3. Small JSON (<= 4 KiB) keeps exact pretty-printed output without `json shape:`.
+    let (base, _) = serve(
+        b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 19\r\n\r\n{\"ok\":true,\"n\":42}\n",
+    );
+    let output = Sandbox::new().run(&["http", &format!("{base}/small")]);
+    let out = text(&output);
+    assert_eq!(output.status.code(), Some(0), "{out}");
+    assert!(!out.contains("json shape:"), "{out}");
+    assert!(out.contains("\"ok\": true"), "{out}");
+
+    // 4. Large plain text (> 4 KiB) keeps plain text output without `json shape:`.
+    let plain_body = "plain log line\n".repeat(400);
+    let mut raw_plain = format!(
+        "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: {}\r\n\r\n",
+        plain_body.len()
+    )
+    .into_bytes();
+    raw_plain.extend_from_slice(plain_body.as_bytes());
+    let (base, _) = serve(raw_plain);
+    let output = Sandbox::new().run(&["http", &format!("{base}/plain")]);
+    let out = text(&output);
+    assert_eq!(output.status.code(), Some(0), "{out}");
+    assert!(!out.contains("json shape:"), "{out}");
+    assert!(out.contains("plain log line"), "{out}");
+}

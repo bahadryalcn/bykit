@@ -35,7 +35,7 @@ jobs:
           python3 -m venv venv
           venv/bin/pip install tiktoken==0.12.0 pytest==9.0.0 playwright==1.65.2 PyYAML==6.0.2 tomlkit==0.15.3 tomli-w==1.2.0
           echo '{"name":"bench-tools","private":true}' > package.json
-          npm install --ignore-scripts --no-audit --no-fund --save-exact agent-browser@0.45.0 typescript@5.9.2 eslint@9.36.0 vitest@5.1.0 jest@30.5.2
+          npm install --ignore-scripts --no-audit --no-fund --save-exact agent-browser@0.45.0 tsrs@7.1.0 typescript@5.9.2 eslint@9.36.0 vitest@5.1.0 jest@30.5.2
           fetch() {
             curl --retry 3 -fsSL "$1" -o pkg.tgz
             echo "$2  pkg.tgz" | shasum -a 256 -c -

@@ -1,0 +1,462 @@
+"""Build the versioned benchmark asset and refuse unapproved regressions."""
+
+import argparse
+import hashlib
+import json
+import math
+import re
+import statistics
+import subprocess
+import sys
+from collections import Counter
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+import record_ai
+
+ROOT = Path(__file__).resolve().parents[1]
+BOOTSTRAP = "v0.4.32"
+DEV_AI = "dev-cabddb9ace92"
+TAG = re.compile(r"v(\d+)\.(\d+)\.(\d+)(?:-preview\.([1-9]\d*))?")
+HIGHER_BETTER = {
+    "complete",
+    "coverage",
+    "eligible",
+    "baseline",
+    "samples",
+    "correct",
+    "equivalent",
+}
+HARD = HIGHER_BETTER | {"failedCommands"}
+# A change beyond both the relative and absolute noise floors blocks publication.
+NOISE = {
+    "medianMs": (0.10, 1),
+    "cpuMs": (0.10, 1),
+    "peakMb": (0.05, 0.25),
+    "p90Ms": (0.25, 3),
+    "p95Ms": (0.25, 3),
+    "wallMs": (0.15, 1000),
+}
+
+
+def load(path):
+    return json.loads(path.read_bytes())
+
+
+def require(condition, message):
+    if not condition:
+        raise ValueError(message)
+
+
+def number(value):
+    return type(value) in (float, int) and math.isfinite(value) and value >= 0
+
+
+def add(rows, key, **metrics):
+    require(key not in rows and metrics, f"Duplicate or empty benchmark: {key}")
+    require(all(number(v) for v in metrics.values()), f"Invalid benchmark value: {key}")
+    rows[key] = metrics
+
+
+def perf_rows(report, tag):
+    require(report["bykitVersion"] == f"bykit {tag[1:]}", "Mismatched perf version")
+    require(
+        report["tokenMethod"] == "tiktoken o200k_base",
+        "Expected exact o200k_base tokens",
+    )
+    require(
+        not any(report.get(k) for k in ("telemetry", "sessionAudit", "comparison")),
+        "Only --fixtures-only reports may be published",
+    )
+    rows = {}
+    for r in report["benchmarks"]:
+        require(r["passed"] is True and r["runs"] > 0, f"Failed fixture: {r['name']}")
+        add(
+            rows,
+            "perf | " + r["name"],
+            tokens=r["outTokens"],
+            medianMs=r["p50Ms"],
+            p95Ms=r["p95Ms"],
+            samples=r["runs"],
+            equivalent=int(r.get("equivalent", False)),
+        )
+    require(len(rows) >= 34, "Incomplete performance suite")
+    return rows
+
+
+def ai_rows(rows, ai, version, sha):
+    record_ai.validate(ai, version, sha)
+    for model, tasks in ai["cases"].items():
+        totals = Counter()
+        for name, arms in tasks.items():
+            metrics = Counter()
+            for arm, records in arms.items():
+                for (
+                    uncached,
+                    cached,
+                    output,
+                    ms,
+                    tools,
+                    _,
+                    correct,
+                    failed,
+                    _,
+                ) in records:
+                    require(correct == 1, f"Incorrect AI answer: {model} {arm} {name}")
+                    if arm == "new":
+                        metrics.update(
+                            tokens=uncached + cached + output,
+                            uncachedPlusOutput=uncached + output,
+                            toolCalls=tools,
+                            wallMs=ms,
+                            correct=correct,
+                            failedCommands=failed,
+                        )
+            add(rows, f"ai | {model} | {name}", **metrics)
+            totals.update(metrics)
+        add(rows, f"ai | {model} | total", **totals)
+
+
+def stable(tag, read, ai):
+    """Read only synthetic public reports. Keep CLI variants and platforms separate."""
+    data = read("site/assets/benchmark-data.json")
+    require(data["bykitVersion"] == tag[1:], "Mismatched site data")
+    rows = perf_rows(read("bench/results/current/windows/perf.json"), tag)
+    for r in data["rows"]:
+        if r["tool"] != "bykit":
+            continue
+        require(r["toolVersion"] == "bykit " + tag[1:], "Mixed release data")
+        key = " | ".join(
+            ["cli"]
+            + [
+                r[k]
+                for k in (
+                    "platform",
+                    "suite",
+                    "scale",
+                    "workload",
+                    "outputScope",
+                    "variant",
+                )
+            ]
+        )
+        metrics = {
+            k: r[k]
+            for k in (
+                "tokens",
+                "medianMs",
+                "p90Ms",
+                "cpuMs",
+                "peakMb",
+                "coverage",
+                "samples",
+            )
+            if r.get(k) is not None
+        }
+        require(
+            r["status"] != "failed" or r["outputScope"] == "First page",
+            f"Failed benchmark: {key}",
+        )
+        add(
+            rows,
+            key,
+            **metrics,
+            complete=int(r["status"] == "complete"),
+            eligible=int(r["eligible"]),
+            baseline=int(r["baseline"]),
+        )
+    for category, cases in data["sessions"].items():
+        for r in cases:
+            for col, ms in r.items():
+                if col != "name":
+                    add(
+                        rows, f"session | {category} | {r['name']} | {col}", medianMs=ms
+                    )
+    version = DEV_AI if tag == BOOTSTRAP else tag[1:]
+    sha = read("bench/results/current/windows/bgrep.json")["sha256"]["bykit"]
+    if tag == BOOTSTRAP:
+        require(ai["binary"].startswith(DEV_AI[4:]), "Wrong development reference")
+    ai_rows(rows, ai, version, ai["binary"] if tag == BOOTSTRAP else sha)
+    return {
+        "tag": tag,
+        "rows": rows,
+        "ai": ai,
+        "windowsBinary": sha,
+        "measuredAt": data["measuredAt"],
+    }
+
+
+def bootstrap():
+    # The last release without a guard asset. Its AI trials were measured later.
+    def read(path):
+        return json.loads(
+            subprocess.check_output(["git", "show", f"{BOOTSTRAP}:{path}"])
+        )
+
+    return stable(BOOTSTRAP, read, load(ROOT / f"bench/results/ai/{DEV_AI}.json"))
+
+
+def noise(case, metric, before, after):
+    if metric in NOISE:
+        fraction, minimum = NOISE[metric]
+        return after - before <= max(minimum, before * fraction)
+    if (
+        case.startswith("ai | ")
+        and not case.endswith(" | total")
+        and metric in ("tokens", "uncachedPlusOutput")
+    ):
+        return after - before <= before * 0.05
+    if metric == "tokens" and case.startswith(
+        (
+            "perf | history (",
+            "perf | run noisy ",
+            "perf | hook --self ",
+            "perf | port listener ",
+            "perf | setup --global ",
+        )
+    ):
+        # Git hashes, generated paths, process ids and durations vary between runs.
+        return after - before <= max(3, before * 0.02)
+    return False
+
+
+def compare(old, current, policy=None):
+    """Never let an exception become the new baseline."""
+    accepted = {}
+    if policy is not None:
+        require(
+            policy["tag"] == current["tag"]
+            and policy["previous"] == old["tag"]
+            and policy["exceptions"],
+            "Exceptions must name this exact release pair",
+        )
+        for entry in policy["exceptions"]:
+            key = (entry["case"], entry["metric"])
+            require(
+                set(entry) == {"case", "metric", "maximum", "reason", "followUp"}
+                and key not in accepted
+                and number(entry["maximum"])
+                and all(
+                    isinstance(entry[k], str) and len(entry[k].strip()) >= 12
+                    for k in ("reason", "followUp")
+                ),
+                f"Duplicate or unsubstantiated exception: {key}",
+            )
+            accepted[key] = entry
+    losses, due = [], []
+    prior = {
+        (item["case"], item["metric"]): item["target"]
+        for item in old.get("nextRelease", [])
+    }
+    # Preserve the pre-noise reference. A succession of small increases must
+    # eventually trip the same limit as a single larger regression.
+    anchors = {
+        (r["case"], r["metric"]): r["before"]
+        for r in old.get("losses", [])
+        if r["decision"] == "withinNoise"
+    }
+    if "ai" in old:
+        for field in ("fixture", "common", "prompts", "effort", "rounds"):
+            require(
+                old["ai"][field] == current["ai"][field],
+                f"AI contract changed: {field}",
+            )
+    for case, metrics in sorted(old["rows"].items()):
+        row = current["rows"].get(case, {})
+        for metric, original in metrics.items():
+            key = (case, metric)
+            before = prior.get(key, anchors.get(key, original))
+            value = row.get(metric)
+            require(number(before), f"Invalid baseline: {key}")
+            if value is not None:
+                require(number(value), f"Invalid result: {key}")
+                if value >= before if metric in HIGHER_BETTER else value <= before:
+                    continue
+            decision = "blocked"
+            if value is None:
+                decision = "missing"
+            elif key in prior:
+                decision = "overdue"
+            elif metric not in HARD and noise(case, metric, before, value):
+                decision = "withinNoise"
+            elif (
+                metric not in HARD
+                and key in accepted
+                and value <= accepted[key]["maximum"]
+            ):
+                decision = "accepted"
+                due.append({**accepted.pop(key), "target": before})
+            losses.append(
+                {
+                    "case": case,
+                    "metric": metric,
+                    "before": before,
+                    "after": value,
+                    "decision": decision,
+                }
+            )
+    require(
+        not accepted, f"Unused, expired or over-limit exceptions: {list(accepted)[:3]}"
+    )
+    blockers = [r for r in losses if r["decision"] in ("missing", "overdue", "blocked")]
+    return {
+        **current,
+        "previous": old["tag"],
+        "losses": losses,
+        "nextRelease": due,
+        "blocked": len(blockers),
+        "passed": not blockers,
+    }
+
+
+def previous_asset(path, tag):
+    require(path is not None, "Supply the last published --previous benchmark JSON")
+    old = load(path)
+    require(
+        old["tag"] == tag
+        and old["passed"] is True
+        and old["rows"]
+        and old["schema"] == 1
+        and "nextRelease" in old,
+        "Invalid previous release asset",
+    )
+    return old
+
+
+def combine(samples):
+    require(
+        len(samples) == 3 and all(s.keys() == samples[0].keys() for s in samples),
+        "Preview workloads changed between runs",
+    )
+    result = {}
+    for key, metrics in samples[0].items():
+        row = {}
+        for metric in metrics:
+            values = [s[key][metric] for s in samples]
+            if metric in HIGHER_BETTER:
+                row[metric] = min(values)
+            else:
+                row[metric] = statistics.median(values)
+        add(result, key, **row)
+    return result
+
+
+def measure_preview(binaries, tags):
+    samples = [[], []]
+    with TemporaryDirectory() as tmp:
+        for order in ((0, 1), (1, 0), (0, 1)):
+            for idx in order:
+                path = Path(tmp) / "perf.json"
+                path.unlink(missing_ok=True)
+                subprocess.run(
+                    [
+                        sys.executable,
+                        str(ROOT / "bench/perf_suite.py"),
+                        "--fixtures-only",
+                        "--bykit",
+                        str(binaries[idx].resolve(strict=True)),
+                        "--runs",
+                        "9",
+                        "--warmup",
+                        "2",
+                        "--json",
+                        str(path),
+                    ],
+                    check=True,
+                    timeout=900,
+                )
+                samples[idx].append(perf_rows(load(path), tags[idx]))
+    old, new = ({"tag": tag, "rows": combine(runs)} for tag, runs in zip(tags, samples))
+    new["samples"] = {"previous": samples[0], "current": samples[1]}
+    new["previousBinary"] = hashlib.sha256(binaries[0].read_bytes()).hexdigest()
+    new["binary"] = hashlib.sha256(binaries[1].read_bytes()).hexdigest()
+    return old, new
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument("--tag", required=True)
+    p.add_argument("--previous-tag", required=True)
+    p.add_argument("--previous", type=Path, help="Previous benchmark asset")
+    p.add_argument(
+        "--preview-binaries", nargs=2, type=Path, metavar=("PREVIOUS", "CURRENT")
+    )
+    p.add_argument("--output", type=Path, required=True)
+    args = p.parse_args()
+    tag, prev = args.tag, args.previous_tag
+    here, there = TAG.fullmatch(tag), TAG.fullmatch(prev)
+    require(here and there, "Invalid release tag")
+    if there[4]:
+        require(
+            here[4]
+            and here.groups()[:3] == there.groups()[:3]
+            and int(here[4]) > int(there[4]),
+            "Compare only newer previews in the same series",
+        )
+    else:
+        require(
+            tuple(map(int, here.groups()[:3])) > tuple(map(int, there.groups()[:3])),
+            "Expected a release newer than the last stable tag",
+        )
+    require(
+        bool(here[4]) == bool(args.preview_binaries),
+        "Only previews use paired fixture reports",
+    )
+    if args.preview_binaries:
+        if there[4]:
+            prior = previous_asset(args.previous, prev)
+            require(
+                prior["binary"]
+                == hashlib.sha256(args.preview_binaries[0].read_bytes()).hexdigest(),
+                "Previous preview executable does not match the recorded binary",
+            )
+        old, current = measure_preview(args.preview_binaries, (prev, tag))
+        if there[4]:
+            require(
+                set(prior["rows"]) <= set(old["rows"]),
+                "Missing previous preview fixtures",
+            )
+            old["nextRelease"] = prior["nextRelease"]
+    else:
+        old = bootstrap() if prev == BOOTSTRAP else previous_asset(args.previous, prev)
+        require("ai" in old and len(old["rows"]) >= 308, "Incomplete stable baseline")
+        current = stable(
+            tag,
+            lambda path: load(ROOT / path),
+            load(ROOT / f"bench/results/ai/{tag[1:]}.json"),
+        )
+    policy = ROOT / f"bench/exceptions/{tag}.json"
+    report = compare(old, current, load(policy) if policy.is_file() else None)
+    if "ai" in old:
+        report["aiReference"] = old["ai"]["version"]
+    report.update(
+        schema=1,
+        source=subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip(),
+    )
+    args.output.parent.mkdir(parents=True, exist_ok=True)
+    args.output.write_text(
+        json.dumps(report, indent=2, sort_keys=True, allow_nan=False) + "\n",
+        encoding="utf8",
+        newline="\n",
+    )
+    print(
+        f"{prev} vs {tag}: {len(report['rows'])} cases, {report['blocked']} blocked, "
+        f"{len(report['nextRelease'])} due next release"
+    )
+    for r in report["losses"]:
+        if r["decision"] != "withinNoise":
+            print(
+                f"{r['decision']}: {r['case']} | {r['metric']} {r['before']} vs {r['after']}"
+            )
+    for item in report["nextRelease"]:
+        print(
+            f"Due next release: {item['case']} | {item['metric']} <= {item['target']} | {item['followUp']}"
+        )
+    return 0 if report["passed"] else 1
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except (KeyError, ValueError, OSError, subprocess.CalledProcessError) as e:
+        sys.exit(f"Invalid benchmark evidence: {e}")

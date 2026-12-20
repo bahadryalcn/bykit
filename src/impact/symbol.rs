@@ -4,7 +4,7 @@
 use super::{attach_json_fields, build_partial_note, format_dep_entry, Args};
 use crate::{
     context::deps::{self, Language, RelatedTest, ReverseDependent},
-    files::{display, in_parallel, with_decoded_text},
+    files::{decoded_source, display, in_parallel},
     input,
     paging::{Body, Opts},
     read,
@@ -487,7 +487,6 @@ fn scan_file(
     if !utf16 && !finder.is_match(&bytes) {
         return None;
     }
-    drop(bytes);
 
     let ext = path
         .extension()
@@ -501,14 +500,14 @@ fn scan_file(
         ..Default::default()
     };
 
-    let found = with_decoded_text(&path, |raw| {
+    let found = decoded_source(&path, &bytes).map(|raw| {
         let text = if raw.contains("\r\r\n") {
             Cow::Owned(raw.replace("\r\n", "\n"))
         } else {
-            Cow::Borrowed(raw)
+            raw
         };
         if !text.contains(needle) {
-            return Ok((Vec::new(), Vec::new(), Vec::new()));
+            return (Vec::new(), Vec::new(), Vec::new());
         }
         let lines: Vec<&str> = text.lines().collect();
         let declared = read::declared(&text, &path, name);
@@ -542,7 +541,7 @@ fn scan_file(
                 LineClass::None => {}
             }
         }
-        Ok((declarations, call_sites, other_refs))
+        (declarations, call_sites, other_refs)
     });
 
     match found {
@@ -561,6 +560,17 @@ fn scan_file(
 }
 
 pub(crate) fn run(args: &Args, opts: &Opts, deadline: Option<Duration>) -> Result<Body> {
+    scan_scoped(args, opts, deadline).map(|(body, _)| body)
+}
+
+pub(crate) type Scope = Vec<(PathBuf, String)>;
+
+/// Retain the original walk for inspect, including its ignore and glob filters.
+pub(crate) fn scan_scoped(
+    args: &Args,
+    opts: &Opts,
+    deadline: Option<Duration>,
+) -> Result<(Body, Scope)> {
     let raw_name = args.symbol.as_deref().unwrap_or_default();
     let needle = symbol_needle(raw_name);
     if raw_name.trim().is_empty() || needle.trim().is_empty() {
@@ -869,7 +879,7 @@ pub(crate) fn run(args: &Args, opts: &Opts, deadline: Option<Duration>) -> Resul
         attach_json_fields(&mut body, opts, entries);
     }
 
-    Ok(body)
+    Ok((body, scoped_files))
 }
 
 fn dep_to_json(dep: &ReverseDependent) -> Value {

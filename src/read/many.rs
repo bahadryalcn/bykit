@@ -1,7 +1,6 @@
 //! `bykit read a.ts:40-90 b.ts:10-30`: inline line ranges and several files in one call.
 use super::{at_revision, line_range, read, read_range};
 use crate::{
-    input,
     paging::{Body, Opts},
     Result,
 };
@@ -71,8 +70,8 @@ fn bare_range(arg: &Path) -> Option<String> {
     (digits(a) && digits(b) && !arg.exists()).then(|| format!("{a}:{b}"))
 }
 
-/// One file of a `read` with several files or ranges: what it shows.
-/// Several files: each with its own range, else `--lines`, `--outline` or explicit `--all`.
+/// One stable, paged stream for several files. Never mix a single-file
+/// overview on the first page with full source on the following pages.
 #[allow(clippy::too_many_arguments)]
 pub fn read_many(
     specs: &[(PathBuf, Option<String>)],
@@ -86,9 +85,11 @@ pub fn read_many(
 ) -> Result<Body> {
     let mut parts = Vec::new();
     let mut partial = Vec::new();
+    let mut last_unnumbered = false;
     for (path, inline) in specs {
         let shown = crate::files::display(path);
         if let Some(range) = inline.as_deref().or(lines) {
+            last_unnumbered = numbers == Some(false);
             let (start, end) = line_range(range)?;
             let snapshot = rev.map(|rev| at_revision(path, rev)).transpose()?;
             let text = read_range(
@@ -101,7 +102,15 @@ pub fn read_many(
             )?
             .text;
             parts.push(format!("==> {shown}:{start}-{end} <==\n{text}"));
-        } else if outline || opts.all {
+        } else {
+            // An explicit source format skips the standalone overview. Let
+            // the outer pager bound the combined text, including headers.
+            let numbers = if outline || opts.all {
+                numbers
+            } else {
+                Some(numbers.unwrap_or(false))
+            };
+            last_unnumbered = numbers == Some(false);
             let body = read(
                 path, None, false, None, None, outline, pattern, rev, opts, numbers,
             )?;
@@ -112,15 +121,11 @@ pub fn read_many(
             };
             parts.push(format!("==> {shown} <==\n{text}"));
             partial.extend(body.partial);
-        } else {
-            return Err(input(format!(
-                "{shown}: with several files, give each a line range (FILE:A-B), or use --lines A:B, --outline or --all"
-            )));
         }
     }
     let mut text = parts.join("\n\n");
     // A final blank source line needs its own terminator before paging.
-    if numbers == Some(false) && text.ends_with('\n') {
+    if last_unnumbered && text.ends_with('\n') {
         text.push('\n');
     }
     Ok(Body {

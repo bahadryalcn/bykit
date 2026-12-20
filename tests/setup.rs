@@ -23,16 +23,18 @@ fn host_guidance_is_a_read_only_subset_of_installed_instructions() {
     for (role, limit) in [("owner", 183), ("child", 148)] {
         let hint = guidance[role].as_str().unwrap();
         assert!(hint.len() <= limit);
-        assert!(hint.contains("bykit find -c -e PAT -- PATH"));
-        assert!(hint.contains("bykit json FILE 'KEY.PATH'"));
-        assert!(hint.contains("Line: bykit find NAME FILE"));
+        assert!(hint.contains("bykit find -c -e P -e Q DIR"));
+        assert!(hint.contains("bykit json F [K]"));
         assert!(hint.contains("bykit run -- CMD"));
+        assert!(hint.contains("bykit log F\nbykit sql DB --schema or \"SQL\""));
+        assert!(hint.find("bykit inspect NAME -d").unwrap() < hint.find("bykit find").unwrap());
         assert!(hint.lines().all(|line| installed.contains(line)));
     }
-    assert!(guidance["owner"]
-        .as_str()
-        .unwrap()
-        .contains("Body: bykit read FILE -s NAME"));
+    let owner = guidance["owner"].as_str().unwrap();
+    assert!(owner.starts_with(
+        "Trace: bykit inspect NAME -d\nCount once: bykit find -c -e P -e Q DIR -t T\nbykit read A B"
+    ));
+    assert!(owner.contains("bykit sql DB --schema or \"SQL\" (1 query)"));
     p.bykit()
         .args(["setup", "--print-instructions", "--uninstall"])
         .assert()
@@ -56,7 +58,7 @@ fn setup_init_and_doctor_agree_on_one_managed_instruction_block() {
             .success();
         let text = project.read("AGENTS.md");
         assert!(text.starts_with("Owner rules\n"));
-        assert_eq!(text.matches("bykit find -c -e PAT").count(), 1);
+        assert_eq!(text.matches("bykit find -c -e P -e Q DIR").count(), 1);
         assert_eq!(text.matches("<!-- bykit:start -->").count(), 1);
         project.bykit().arg("init").assert().success();
         assert_eq!(project.read("AGENTS.md"), text);
@@ -1401,19 +1403,19 @@ fn global_instructions_install_upgrade_preserve_foreign_and_uninstall() {
     assert!(claude_md.starts_with("<!-- bykit:start -->\n"));
     assert!(claude_md.ends_with("<!-- bykit:end -->\n"));
     assert!(!claude_md.contains("native"));
-    let json = claude_md
-        .find("bykit json FILE 'KEY.PATH' (/ literal)")
-        .unwrap();
-    let count = claude_md.find("bykit find -c -e PAT -- PATH").unwrap();
-    assert!(json < count);
-    assert!(claude_md.contains("Count: bykit find -c -e PAT -- PATH"));
+    let json = claude_md.find("bykit json F [K]").unwrap();
+    let search = claude_md.find("bykit find NAME FILE").unwrap();
+    assert!(claude_md.contains("bykit find -c -e P -e Q DIR"));
     assert!(claude_md.contains("Skip discovery. Stop once answered."));
-    assert!(claude_md.len() <= 405, "len={}", claude_md.len());
-    let line = claude_md.find("Line: bykit find NAME FILE").unwrap();
-    let body = claude_md.find("Body: bykit read FILE -s NAME").unwrap();
-    assert!(json < line && line < count && count < body);
-    assert!(claude_md.contains("2+ independent: loaded bykit_batch or parallel CLI"));
-    assert!(claude_md.contains("bykit sql DB \"SELECT ...\" over sqlite3"));
+    assert!(claude_md.contains("No key = all. / literal."));
+    assert!(claude_md.contains("bykit inspect NAME -d"));
+    assert!(claude_md.len() <= 450, "len={}", claude_md.len());
+    let files = claude_md.find("Files: bykit read A B").unwrap();
+    let body = claude_md.find("bykit read F -s NAME").unwrap();
+    assert!(files < json && json < search && search < body);
+    assert!(claude_md.contains("2+ independent: loaded bykit_batch"));
+    assert!(claude_md.find("bykit sql DB --schema or \"SQL\"").unwrap() < files);
+    assert!(claude_md.find("bykit log F").unwrap() < files);
     assert!(claude_md.contains("Bulk: bykit replace OLD NEW PATH --apply"));
     assert!(!claude_md.contains("bykit_sql"));
     assert!(claude_md.contains("bykit run -- CMD"));

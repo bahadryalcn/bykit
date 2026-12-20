@@ -32,6 +32,8 @@ struct Unit {
     /// The declaration, if any: its name line and name.
     decl: Option<(usize, String)>,
     hits: Vec<usize>,
+    /// Matched inner declarations absorbed into this unit, without duplicate lines.
+    nested: Vec<(usize, usize, usize)>,
 }
 
 /// The output for the matches of one file. `matches` holds the lines that the search shows for
@@ -118,6 +120,7 @@ fn units(
                 end: block.end,
                 decl: Some((block.line, block.name.clone())),
                 hits: vec![hit],
+                nested: Vec::new(),
             }),
             None => loose.push((hit, block.floor, block.ceiling)),
         }
@@ -129,6 +132,14 @@ fn units(
     for unit in decls {
         match merged.last_mut() {
             Some(last) if unit.first < last.end => {
+                if let Some((line, _)) = unit.decl {
+                    let span = (unit.first, line, unit.end);
+                    if (unit.first, unit.end) != (last.first, last.end)
+                        && last.nested.last() != Some(&span)
+                    {
+                        last.nested.push(span);
+                    }
+                }
                 last.end = last.end.max(unit.end);
                 last.hits.extend(unit.hits);
             }
@@ -158,6 +169,7 @@ fn units(
                 end,
                 decl: None,
                 hits: vec![hit],
+                nested: Vec::new(),
             }),
         }
     }
@@ -245,11 +257,21 @@ impl Out<'_> {
         let mut keep = std::collections::BTreeSet::new();
         // The name line and the lines that continue the signature; the name line alone when
         // no body opens soon.
-        let limit = (*line + HEADER).min(end);
-        let header = (*line..limit)
-            .find(|&at| opens_body(self.lines.get(at).copied().unwrap_or_default()))
-            .unwrap_or(*line);
-        keep.extend(*line..=header);
+        let signature = |line: usize, end: usize| {
+            let limit = (line + HEADER).min(end);
+            let header = (line..limit)
+                .find(|&at| opens_body(self.lines.get(at).copied().unwrap_or_default()))
+                .unwrap_or(line);
+            line..=header
+        };
+        keep.extend(signature(*line, end));
+        for &(first, line, limit) in &unit.nested {
+            if limit - first <= WHOLE {
+                keep.extend(first..limit.min(end));
+            } else {
+                keep.extend(signature(line, limit.min(end)));
+            }
+        }
         for &hit in &unit.hits {
             for at in hit.saturating_sub(before).max(unit.first)..(hit + after + 1).min(end) {
                 keep.insert(at);
@@ -305,6 +327,7 @@ mod tests {
             end,
             decl: Some((first, "f".into())),
             hits: hits.to_vec(),
+            nested: Vec::new(),
         }
     }
 
@@ -356,6 +379,28 @@ mod tests {
         assert_eq!(units.len(), 2);
         assert_eq!((units[0].first, units[0].end), (0, 100));
         assert_eq!(units[0].hits, vec![2, 12]);
+        let lines = vec!["..."; 200];
+        let numbered = BTreeMap::new();
+        let mut out = Out {
+            lines: &lines,
+            numbered: &numbered,
+            chars: 200,
+            shown: Vec::new(),
+            starts: Vec::new(),
+            clipped: false,
+            last: None,
+        };
+        out.unit(&units[0], "a.rs", 0, 0);
+        assert!(out.shown[0].contains("bykit read a.rs:1-100"));
+        for n in 11..=20 {
+            assert_eq!(
+                out.shown
+                    .iter()
+                    .filter(|s| **s == format!("{n}- ..."))
+                    .count(),
+                1
+            );
+        }
         assert_eq!((units[1].first, units[1].end), (147, 154));
     }
 

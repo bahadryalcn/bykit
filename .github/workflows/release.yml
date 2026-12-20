@@ -149,6 +149,9 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
       - name: Select the release tag
         id: version
         env:
@@ -158,6 +161,7 @@ jobs:
             tag="v$(python3 .github/scripts/preview.py "$GITHUB_RUN_NUMBER")"
           else
             tag="${RETRY_TAG:-$GITHUB_REF_NAME}"
+            if [[ -n "$RETRY_TAG" ]]; then git checkout --detach "refs/tags/$RETRY_TAG"; fi
           fi
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
           echo "TAG=$tag" >> "$GITHUB_ENV"
@@ -176,17 +180,37 @@ jobs:
           python3 ../.github/scripts/build-npx.py --npm "bykit-$TAG.mcpb"
           python3 ../.github/scripts/test-npx.py --expect-version "${TAG#v}" --npm "bykit-${TAG#v}.tgz"
           python3 ../.github/scripts/build-openai.py .
+      - name: Install the preview fixture tokenizer
+        if: github.ref == 'refs/heads/preview'
+        run: |
+          python3 -m venv "$RUNNER_TEMP/perf"
+          "$RUNNER_TEMP/perf/bin/pip" install tiktoken==0.12.0
+          echo "$RUNNER_TEMP/perf/bin" >> "$GITHUB_PATH"
+      - name: Compare with the last published benchmarks
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: bash .github/scripts/benchmark-release.sh
+      - name: Retain the benchmark decision even on regression
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-benchmarks-${{ github.run_attempt }}
+          path: release-assets/bykit-*-benchmarks.json
+          if-no-files-found: warn
       - name: Generate checksums and publish
         working-directory: release-assets
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
+          test "$(gh api "repos/$GH_REPO/releases/latest" --jq .tag_name)" = "$BENCH_STABLE"
+          test -s "bykit-$TAG-benchmarks.json"
           sha256sum bykit-* server.json > SHA256SUMS
           if [[ "$GITHUB_REF" == refs/heads/preview ]]; then
             test "$(gh api "repos/$GH_REPO/git/ref/heads/preview" --jq .object.sha)" = "$GITHUB_SHA" || exit 1
             gh release create "$TAG" --target "$GITHUB_SHA" --prerelease --latest=false --title "Bykit $TAG" \
-              --notes "Preview build from $GITHUB_SHA. Install with npm install -g bykit@preview. Benchmarks cover the last stable version." \
+              --notes "Preview build from $GITHUB_SHA. Install with npm install -g bykit@preview. See the benchmark asset for paired CLI/MCP fixtures. The website covers the last stable version." \
               bykit-* server.json SHA256SUMS
           else
             # Generate notes separately so an outage cannot interrupt asset publication.

@@ -134,6 +134,7 @@ TASKS = {"compare": [
         "bykit run --", "rtk test", "rtk err", "rtk summary", "raw output")),
     (RUNNERS, "runners", "Real pytest suite", ("bykit run -- pytest", "rtk pytest", "raw pytest")),
     (RUNNERS, "runners", "Real cargo test suite", ("bykit run -- cargo test", "rtk cargo test", "raw cargo test")),
+    (RUNNERS, "runners", "TypeScript: tsrs", ("bykit run -- tsrs", "raw tsrs")),
     (RUNNERS, "runners", "TypeScript: tsc", ("bykit run -- tsc", "rtk tsc", "raw tsc")),
     (RUNNERS, "runners", "ESLint", ("bykit run -- eslint", "rtk lint eslint", "raw eslint")),
     (RUNNERS, "runners", "Vitest", ("bykit run -- vitest", "rtk vitest", "raw vitest")),

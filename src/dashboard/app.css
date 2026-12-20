@@ -218,6 +218,80 @@ button:hover {
   color: var(--muted);
 }
 
+.savings-summary {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: 10px;
+  margin-bottom: 14px;
+}
+
+.savings-stat {
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: var(--surface-alt);
+  border: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.savings-stat-accent {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.savings-stat-value {
+  overflow-wrap: anywhere;
+  font-family: var(--mono);
+  font-size: 18px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -0.02em;
+}
+
+.savings-bar-cell {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  min-width: 120px;
+}
+
+.savings-bar-svg {
+  width: 72px;
+  height: 8px;
+  flex-shrink: 0;
+  display: block;
+}
+
+.savings-bar-track {
+  fill: var(--border);
+}
+
+.savings-bar-fill {
+  fill: var(--bar);
+}
+
+.savings-bar-pct {
+  min-width: 44px;
+  text-align: right;
+}
+
+#savings-cmds-detail {
+  margin-top: 12px;
+}
+
+#savings-cmds-detail summary {
+  cursor: pointer;
+  font-weight: 600;
+  font-size: 13px;
+  color: var(--muted);
+}
+
+#savings-cmds-detail .table-wrap {
+  margin-top: 8px;
+}
+
 #audit-tools, #audit-detail { margin-top: 14px; }
 #audit-tools summary, #audit-detail summary { cursor: pointer; font-weight: 600; }
 #audit-tools .table-wrap, #audit-detail .table-wrap, #audit-results > .table-wrap { max-height: 320px; margin-block: 10px; }

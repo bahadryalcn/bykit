@@ -9,14 +9,17 @@ The plugin provides a local read-only MCP server and requires
 Node.js and the Bykit CLI on PATH.
 
 Use Bykit directly. Skip tool discovery. Stop when the result answers the question.
-- JSON value: `bykit json FILE KEY.PATH`. For a key containing a slash, quote the entire path once, as in `bykit json FILE 'a.b/c.d'`.
-- For a value on one line, use `bykit find NAME FILE`. Count matching lines per file with `bykit find -c -e PAT -- PATH`.
-- For the full definition or ambiguous scope, use `bykit read FILE -s NAME`. Reuse a complete result.
+- Unknown JSON schema: `bykit json FILE` reads all; omit the key, never use `/` for root. JSON value: `bykit json FILE KEY.PATH`. For a key containing a slash, quote the entire path once, as in `bykit json FILE 'a.b/c.d'`.
+- For SQLite, use `bykit sql DB --schema` if column names are unknown, then `bykit sql DB "SELECT ..."`. Combine related totals in one SELECT when possible. Use a loaded `bykit_sql` directly when available.
+- For log errors, start with `bykit log FILE`. Use `bykit log FILE --match REGEX` for a specific pattern.
+- For one line, use `bykit find NAME FILE`. Count matching lines per file with `bykit find -c -e PAT -- PATH`. For separate file, line and match totals, combine patterns in one call with `bykit find -c -e P -e Q -- PATH`. Pass directories as paths. Use `-t js` for the JavaScript file type or `-g '*.js'` for that exact suffix. Check the scan summary before repeating a count.
+- When file paths are known, read them together with `bykit read A B`. For specific lines use `bykit read A:10-28 B:1-12`.
+- Use `bykit inspect NAME PATH` for a definition and callers. For JS/TS traces with local helpers and numeric JSON settings, use `bykit inspect NAME -d PATH` with the needed directories in scope. Reuse complete results.
+- Use `bykit read FILE -s NAME` only for a known symbol. If the name is unknown, read the file or its outline.
 
 Use a loaded specialist for one lookup. For 2+ independent queries use loaded `bykit_batch` with `requests`. If only batch is loaded, a single item works.
 Wait for prerequisites. Reuse results.
 
-Prefer loaded `bykit_sql` or `bykit sql` over sqlite3 for read-only SQLite queries.
 When you need a table profile, group it with independent file reads in one `bykit_batch` call.
 
 ```json
@@ -38,6 +41,16 @@ SELECT SUM(amount), COUNT(*) FILTER (WHERE typeof(amount) <> 'integer'
 
 Check anomalies before trusting the total. Fetch detail rows only when requested
 or needed to resolve ambiguity. Quote paths and SQL separately.
+For group and grand totals together, use a window over the grouped sums.
+In PowerShell, quote the query once and use SQL single quotes for text values.
+
+```powershell
+bykit sql 'app data.db' "SELECT region, SUM(amount), SUM(SUM(amount)) OVER () FROM orders WHERE status = 'open' GROUP BY region"
+```
+
+For independent SQL checks that need separate results, pipe one JSON array of
+`{"cmd":"sql","database":"app data.db","query":"SELECT ..."}` entries to
+`bykit batch`. Keep one read-only statement per entry.
 
 When types or date shapes matter, combine independent reads with
 `bykit sql 'app data.db' --profile orders` or
@@ -53,7 +66,8 @@ Omit the table name for a single table. CSV and JSONL use `data`.
 If both are needed, use `--schema --inspect orders` or set both flags in one MCP request.
 
 On an identical MCP request within 60s on the same connection, optional top-level
-`changes_only:true` can shorten unchanged output for direct and batch calls.
+`changes_only:true` can return unchanged notices or small edits to prior read output.
+Use it only if you still have that output. Omit it for a fresh full response.
 
 Each request sets `cmd` (`read`, `find`, `symbol`, `json`, `sql`, `log` or `diff`) with
 that command's fields. Per-item `page` is for `find` only. Top-level `page` pages the batch.

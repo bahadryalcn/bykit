@@ -6,7 +6,7 @@ use crate::{failed, input, Error, Result};
 use libsqlite3_sys as ffi;
 use std::{
     cell::Cell,
-    ffi::{c_int, c_void, CStr, CString},
+    ffi::{c_char, c_int, c_void, CStr, CString},
     io::Read,
     path::{Path, PathBuf},
     time::{Duration, Instant},
@@ -97,6 +97,69 @@ fn rows_label(count: usize) -> String {
         "1 row".into()
     } else {
         format!("{count} rows")
+    }
+}
+
+unsafe extern "C" fn read_only_authorizer(
+    _ctx: *mut c_void,
+    action: c_int,
+    arg1: *const c_char,
+    arg2: *const c_char,
+    _db_name: *const c_char,
+    _trigger_or_view: *const c_char,
+) -> c_int {
+    match action {
+        ffi::SQLITE_SELECT | ffi::SQLITE_READ | ffi::SQLITE_FUNCTION | ffi::SQLITE_RECURSIVE => {
+            ffi::SQLITE_OK
+        }
+        ffi::SQLITE_PRAGMA => {
+            if arg1.is_null() {
+                return ffi::SQLITE_DENY;
+            }
+            // SAFETY: SQLite passes a valid NUL-terminated UTF-8 pragma name.
+            let Ok(name) = CStr::from_ptr(arg1).to_str() else {
+                return ffi::SQLITE_DENY;
+            };
+            let lower = name.to_ascii_lowercase();
+            let allowed_inspection = matches!(
+                lower.as_str(),
+                "table_info"
+                    | "table_xinfo"
+                    | "table_list"
+                    | "index_list"
+                    | "index_info"
+                    | "index_xinfo"
+                    | "foreign_key_list"
+                    | "database_list"
+                    | "collation_list"
+                    | "compile_options"
+                    | "function_list"
+                    | "module_list"
+                    | "pragma_list"
+                    | "quick_check"
+                    | "integrity_check"
+                    | "foreign_key_check"
+            );
+            let allowed_getter = arg2.is_null()
+                && matches!(
+                    lower.as_str(),
+                    "encoding"
+                        | "journal_mode"
+                        | "page_size"
+                        | "page_count"
+                        | "freelist_count"
+                        | "schema_version"
+                        | "user_version"
+                        | "application_id"
+                        | "data_version"
+                );
+            if allowed_inspection || allowed_getter {
+                ffi::SQLITE_OK
+            } else {
+                ffi::SQLITE_DENY
+            }
+        }
+        _ => ffi::SQLITE_DENY,
     }
 }
 
@@ -224,6 +287,8 @@ impl Database {
         // SAFETY: the boxed clock lives as long as the connection (both owned by `self`).
         unsafe {
             ffi::sqlite3_limit(self.handle, ffi::SQLITE_LIMIT_LENGTH, SQLITE_VALUE_BYTES);
+            // Never allow ATTACH DATABASE (neither filesystem paths nor :memory:).
+            ffi::sqlite3_limit(self.handle, ffi::SQLITE_LIMIT_ATTACHED, 0);
             // Process-wide, and this is the only SQLite user of bykit.
             ffi::sqlite3_hard_heap_limit64(SQLITE_HEAP_BYTES);
             ffi::sqlite3_busy_handler(
@@ -254,6 +319,23 @@ impl Database {
                     return Err(self.query_error(code, false));
                 }
             }
+        }
+        Ok(())
+    }
+
+    /// Enforce an allowlist SQLite authorizer so user SQL can never mutate state,
+    /// attach external files, or toggle mutating PRAGMAs (even on in-memory CSV/JSONL DBs).
+    fn lock_read_only(&self) -> Result<()> {
+        // SAFETY: valid connection handle and extern "C" callback.
+        let code = unsafe {
+            ffi::sqlite3_set_authorizer(
+                self.handle,
+                Some(read_only_authorizer),
+                std::ptr::null_mut(),
+            )
+        };
+        if code != ffi::SQLITE_OK {
+            return Err(self.query_error(code, false));
         }
         Ok(())
     }
@@ -425,6 +507,11 @@ impl Database {
             ffi::sqlite3_prepare_v2(self.handle, text.as_ptr(), -1, &mut statement, &mut tail)
         };
         let prepared = Statement(statement);
+        if code == ffi::SQLITE_AUTH {
+            return Err(input(
+                "read-only: the statement could change the database (bykit sql never writes)",
+            ));
+        }
         if code != ffi::SQLITE_OK {
             return Err(self.query_error(code, true));
         }
@@ -677,6 +764,7 @@ pub fn run(
         return inspect::inspect(path, query, schema);
     }
     let database = Database::open(path)?;
+    database.lock_read_only()?;
     if let Some(seconds) = timeout {
         database.clock.limit.set(if seconds == 0 {
             Duration::MAX

@@ -330,13 +330,18 @@ fn decode_text<'a>(path: &Path, bytes: &'a [u8]) -> Result<DecodedText<'a>> {
     Ok(DecodedText { raw, bom, utf16 })
 }
 
+/// Decode the same snapshot used by a byte-level prefilter.
+pub(crate) fn decoded_source<'a>(path: &Path, bytes: &'a [u8]) -> Result<Cow<'a, str>> {
+    Ok(decode_text(path, bytes)?.raw)
+}
+
 /// Reads validated text with its original line endings, borrowing UTF-8 bytes.
 pub(crate) fn with_decoded_text<T>(
     path: &Path,
     visit: impl FnOnce(&str) -> Result<T>,
 ) -> Result<T> {
     let bytes = read_shared(path)?;
-    visit(&decode_text(path, &bytes)?.raw)
+    visit(&decoded_source(path, &bytes)?)
 }
 
 /// Reads the same normalized text as an editable document without retaining its

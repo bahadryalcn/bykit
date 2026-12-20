@@ -23,7 +23,7 @@ use std::{
     ffi::OsStr,
     path::{Path, PathBuf},
     sync::{
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
         Mutex,
     },
     time::{Duration, Instant},
@@ -1365,15 +1365,17 @@ impl Lines<'_> {
     }
 }
 
+// A grown search buffer can change whether a late NUL hides an earlier match.
+fn can_reuse_searcher(end: &SinkFinish) -> bool {
+    let limit = fast::FAST_READ_LIMIT as u64;
+    end.byte_count() < limit && end.binary_byte_offset().is_none_or(|n| n < limit)
+}
+
 impl Sink for Lines<'_> {
     type Error = std::io::Error;
 
     fn finish(&mut self, _: &Searcher, end: &SinkFinish) -> std::io::Result<()> {
-        // A long line can grow the searcher's first read on subsequent files.
-        // That changes whether a late NUL hides a match on an earlier line.
-        let limit = fast::FAST_READ_LIMIT as u64;
-        self.reuse_searcher =
-            end.byte_count() < limit && end.binary_byte_offset().is_none_or(|n| n < limit);
+        self.reuse_searcher = can_reuse_searcher(end);
         Ok(())
     }
 
@@ -1517,6 +1519,160 @@ fn explicit_files<'a>(query: &'a Query<'_>) -> Option<Vec<(&'a Path, u64)>> {
 }
 
 fn scan(query: &Query, include: impl Fn(&Path) -> bool + Sync) -> Result<SearchResults> {
+    let clipped = AtomicBool::new(false);
+    let prepared = (!(query.files && query.pattern.is_empty()))
+        .then(|| PreparedSearch::new(query, &clipped))
+        .transpose()?;
+    let mut result = scan_files(query, include, |state, skipped, path, len| {
+        state.search_file(
+            prepared.as_ref().expect("content search"),
+            skipped,
+            path,
+            len,
+        )
+    })?;
+    result.clipped = clipped.into_inner();
+    Ok(result)
+}
+
+const MAX_PATTERNS: usize = 32;
+
+struct PatternCount<'a> {
+    regex: &'a regex::bytes::Regex,
+    names_cr: bool,
+    files: AtomicUsize,
+    lines: AtomicUsize,
+    occurrences: AtomicUsize,
+}
+
+struct CountLines<'a> {
+    counts: &'a [PatternCount<'a>],
+    hits: [(usize, usize); MAX_PATTERNS],
+    reuse_searcher: bool,
+    binary: bool,
+}
+
+impl Sink for CountLines<'_> {
+    type Error = std::io::Error;
+
+    fn matched(&mut self, _: &Searcher, found: &SinkMatch<'_>) -> std::io::Result<bool> {
+        let (text, with_cr) = without_break(found.bytes());
+        for (pattern, (lines, hits)) in self.counts.iter().zip(&mut self.hits) {
+            let mut n = pattern.regex.find_iter(text).count();
+            if pattern.names_cr && with_cr.len() != text.len() {
+                n = n.max(pattern.regex.find_iter(with_cr).count());
+            }
+            *lines += usize::from(n > 0);
+            *hits += n;
+        }
+        Ok(true)
+    }
+
+    fn finish(&mut self, _: &Searcher, end: &SinkFinish) -> std::io::Result<()> {
+        self.reuse_searcher = can_reuse_searcher(end);
+        self.binary = end.binary_byte_offset().is_some();
+        Ok(())
+    }
+}
+
+/// Every pattern sees the same set of files, even if the walk hits its deadline.
+pub fn count_patterns(query: &Query, patterns: &[String]) -> Result<Body> {
+    if patterns.len() > MAX_PATTERNS {
+        return Err(input("--count accepts at most 32 patterns"));
+    }
+    let clipped = AtomicBool::new(false);
+    let queries: Vec<_> = patterns
+        .iter()
+        .map(|pattern| Query { pattern, ..*query })
+        .collect();
+    let prepared = queries
+        .iter()
+        .map(|q| PreparedSearch::new(q, &clipped))
+        .collect::<Result<Vec<_>>>()?;
+    let counts = prepared
+        .iter()
+        .map(|search| {
+            Ok(PatternCount {
+                regex: search
+                    .exact_regex()
+                    .ok_or_else(|| input("cannot compile expression for counting"))?,
+                names_cr: search.names_cr,
+                files: AtomicUsize::new(0),
+                lines: AtomicUsize::new(0),
+                occurrences: AtomicUsize::new(0),
+            })
+        })
+        .collect::<Result<Vec<_>>>()?;
+    let every_line = RegexMatcherBuilder::new()
+        .build("")
+        .expect("empty regular expression");
+    let scanned = AtomicUsize::new(0);
+    let binary = AtomicUsize::new(0);
+    let result = scan_files(
+        query,
+        |_| true,
+        |state, skipped, path, _| {
+            if let Some(is_binary) = state.count_file(&counts, &every_line, skipped, path)? {
+                let counter = if is_binary { &binary } else { &scanned };
+                counter.fetch_add(1, Ordering::Relaxed);
+            }
+            Ok(None)
+        },
+    )?;
+    let mut partial = Vec::new();
+    if result.timed_out {
+        partial.push(stopped(query.deadline));
+    }
+    if let Some(note) = result.skipped.note() {
+        partial.push(note);
+    }
+    if let Some(first) = result.missing.first() {
+        let names: Vec<_> = result.missing.iter().map(|p| display(p)).collect();
+        partial.push(format!(
+            "{NOT_SEARCHED}{}{}",
+            clip(&names.join(", ")),
+            crate::files::looked_in(first)
+        ));
+    }
+    let mut rows = Vec::new();
+    let mut text = Vec::new();
+    if !partial.is_empty() {
+        text.push(format!("Partial counts: {}", partial.join(" · ")));
+    }
+    let mut matched = 0;
+    for (pattern, count) in patterns.iter().zip(counts) {
+        let files = count.files.into_inner();
+        let lines = count.lines.into_inner();
+        let occurrences = count.occurrences.into_inner();
+        matched += usize::from(files > 0);
+        text.push(format!(
+            "{pattern:?}: {}, {}, {}",
+            plural(files, "file"),
+            plural(lines, "line"),
+            plural(occurrences, "match")
+        ));
+        rows.push(serde_json::json!({"pattern":pattern,"files":files,"lines":lines,"matches":occurrences}));
+    }
+    Ok(Body {
+        text: text.join("\n"),
+        // Overlapping patterns can match the same lines. Never add those totals.
+        total: Some(matched),
+        fields: Some(serde_json::Map::from_iter([
+            ("counts".into(), rows.into()),
+            ("scannedFiles".into(), scanned.into_inner().into()),
+            ("binaryFiles".into(), binary.into_inner().into()),
+        ])),
+        partial: (!partial.is_empty()).then(|| partial.join(" · ")),
+        ..Default::default()
+    })
+}
+
+fn scan_files(
+    query: &Query,
+    include: impl Fn(&Path) -> bool + Sync,
+    search_file: impl Fn(&mut WorkerState, &Mutex<Skipped>, &Path, Option<u64>) -> Result<Option<Hit>>
+        + Sync,
+) -> Result<SearchResults> {
     let &Query {
         files,
         strict,
@@ -1524,12 +1680,6 @@ fn scan(query: &Query, include: impl Fn(&Path) -> bool + Sync) -> Result<SearchR
         ..
     } = query;
     let pure_file_list = files && query.pattern.is_empty();
-    let clipped = AtomicBool::new(false);
-    let prepared = if pure_file_list {
-        None
-    } else {
-        Some(PreparedSearch::new(query, &clipped)?)
-    };
     let skipped = Mutex::new(Skipped::default());
     if let Some(entries) = explicit_files(query) {
         let mut state = WorkerState::default();
@@ -1538,8 +1688,8 @@ fn scan(query: &Query, include: impl Fn(&Path) -> bool + Sync) -> Result<SearchR
             if !include(path) {
                 continue;
             }
-            if let Some(search) = &prepared {
-                if let Some(hit) = state.search_file(search, &skipped, path, Some(len))? {
+            if !pure_file_list {
+                if let Some(hit) = search_file(&mut state, &skipped, path, Some(len))? {
                     hits.push(hit);
                 }
             } else {
@@ -1555,7 +1705,7 @@ fn scan(query: &Query, include: impl Fn(&Path) -> bool + Sync) -> Result<SearchR
             missing: Vec::new(),
             skipped: skipped.into_inner().unwrap(),
             timed_out: false,
-            clipped: clipped.into_inner(),
+            clipped: false,
         });
     }
     // One wrong path must not cost the results of the others. With no other path, the walk
@@ -1613,8 +1763,6 @@ fn scan(query: &Query, include: impl Fn(&Path) -> bool + Sync) -> Result<SearchR
         });
     }
 
-    let prepared = prepared.expect("prepared search");
-
     // Without a deadline, strict error ordering, or overlapping roots, search files directly
     // during the walk so small and large repos alike avoid a second thread pool and sorting
     // non-matching paths.
@@ -1623,12 +1771,12 @@ fn scan(query: &Query, include: impl Fn(&Path) -> bool + Sync) -> Result<SearchR
         let mut hits =
             collect_walk_with_len(&plan, Some(&skipped), Some(&skipped), workers, || {
                 let mut state = WorkerState::default();
-                let (prepared, include, skipped) = (&prepared, &include, &skipped);
+                let (search_file, include, skipped) = (&search_file, &include, &skipped);
                 move |path: &Path, size_hint: Option<u64>| {
                     if !include(path) {
                         return Ok(None);
                     }
-                    state.search_file(prepared, skipped, path, size_hint)
+                    search_file(&mut state, skipped, path, size_hint)
                 }
             })?;
         hits.sort_unstable_by(|a, b| a.path.cmp(&b.path));
@@ -1637,7 +1785,7 @@ fn scan(query: &Query, include: impl Fn(&Path) -> bool + Sync) -> Result<SearchR
             missing,
             skipped: skipped.into_inner().unwrap(),
             timed_out: false,
-            clipped: clipped.into_inner(),
+            clipped: false,
         });
     }
 
@@ -1697,7 +1845,7 @@ fn scan(query: &Query, include: impl Fn(&Path) -> bool + Sync) -> Result<SearchR
             let mut chunk_hits = Vec::new();
             let mut err = None;
             for (path, size_hint) in chunk {
-                match state.search_file(&prepared, &skipped, path, *size_hint) {
+                match search_file(&mut state, &skipped, path, *size_hint) {
                     Ok(Some(hit)) => chunk_hits.push(hit),
                     Ok(None) => {}
                     Err(e) => {
@@ -1738,7 +1886,7 @@ fn scan(query: &Query, include: impl Fn(&Path) -> bool + Sync) -> Result<SearchR
         missing,
         skipped: skipped.into_inner().unwrap(),
         timed_out: claims.stopped(),
-        clipped: clipped.into_inner(),
+        clipped: false,
     })
 }
 
@@ -2449,14 +2597,873 @@ fn read_into(path: &Path, buf: &mut Vec<u8>) -> std::io::Result<()> {
     Ok(())
 }
 
+/// Language lexical rules used by `replace --code-only` to locate non-code spans
+/// (comments and string/char literals) so matches inside them are skipped.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CodeLang {
+    Rust,
+    JsTs,
+    Go,
+    CSharp,
+    CFamily {
+        nested_block_comments: bool,
+        triple_double: bool,
+        triple_single: bool,
+        line_comments: bool,
+    },
+    Python,
+    Toml,
+    Shell,
+    Ruby,
+    Yaml,
+    Sql,
+    Lua,
+}
+
+impl CodeLang {
+    fn from_path(path: &Path) -> Option<Self> {
+        let ext = path.extension()?.to_str()?.to_ascii_lowercase();
+        match ext.as_str() {
+            "rs" => Some(Self::Rust),
+            "js" | "mjs" | "cjs" | "jsx" | "ts" | "mts" | "cts" | "tsx" => Some(Self::JsTs),
+            "go" => Some(Self::Go),
+            "cs" => Some(Self::CSharp),
+            "c" | "h" | "cc" | "cpp" | "cxx" | "hpp" | "hh" | "hxx" | "scss" | "less" | "php"
+            | "zig" | "proto" | "jsonc" => Some(Self::CFamily {
+                nested_block_comments: false,
+                triple_double: false,
+                triple_single: false,
+                line_comments: true,
+            }),
+            "css" => Some(Self::CFamily {
+                nested_block_comments: false,
+                triple_double: false,
+                triple_single: false,
+                line_comments: false,
+            }),
+            "java" | "scala" => Some(Self::CFamily {
+                nested_block_comments: false,
+                triple_double: true,
+                triple_single: false,
+                line_comments: true,
+            }),
+            "kt" | "kts" | "swift" => Some(Self::CFamily {
+                nested_block_comments: true,
+                triple_double: true,
+                triple_single: false,
+                line_comments: true,
+            }),
+            "dart" => Some(Self::CFamily {
+                nested_block_comments: false,
+                triple_double: true,
+                triple_single: true,
+                line_comments: true,
+            }),
+            "py" | "pyi" | "pyw" => Some(Self::Python),
+            "toml" => Some(Self::Toml),
+            "sh" | "bash" | "zsh" | "ksh" => Some(Self::Shell),
+            "rb" => Some(Self::Ruby),
+            "yml" | "yaml" => Some(Self::Yaml),
+            "sql" => Some(Self::Sql),
+            "lua" => Some(Self::Lua),
+            _ => None,
+        }
+    }
+}
+
+#[inline]
+fn is_ident_byte(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || b == b'_'
+}
+
+/// Advances past a backslash escape at `i` (where `text.as_bytes()[i] == b'\\'`), always
+/// landing on a UTF-8 char boundary.
+#[inline]
+fn skip_escape(text: &str, i: usize) -> usize {
+    let bytes = text.as_bytes();
+    if i + 1 >= bytes.len() {
+        return bytes.len();
+    }
+    if bytes[i + 1] == b'\r' && bytes.get(i + 2) == Some(&b'\n') {
+        return i + 3;
+    }
+    let ch_len = text[i + 1..].chars().next().map_or(1, char::len_utf8);
+    i + 1 + ch_len
+}
+
+fn scan_line_comment(bytes: &[u8], start: usize) -> usize {
+    let mut i = start;
+    while i < bytes.len() && bytes[i] != b'\n' && bytes[i] != b'\r' {
+        i += 1;
+    }
+    i
+}
+
+fn scan_block_comment(bytes: &[u8], start: usize, nested: bool) -> usize {
+    let mut i = start + 2;
+    let mut depth = 1usize;
+    while i < bytes.len() && depth > 0 {
+        if nested && i + 1 < bytes.len() && bytes[i] == b'/' && bytes[i + 1] == b'*' {
+            depth += 1;
+            i += 2;
+        } else if i + 1 < bytes.len() && bytes[i] == b'*' && bytes[i + 1] == b'/' {
+            depth -= 1;
+            i += 2;
+        } else {
+            i += 1;
+        }
+    }
+    i
+}
+
+fn scan_quoted(
+    text: &str,
+    start: usize,
+    quote: u8,
+    backslash_escape: bool,
+    doubled_escape: bool,
+    multiline: bool,
+) -> usize {
+    let bytes = text.as_bytes();
+    let mut i = start + 1;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if backslash_escape && b == b'\\' {
+            i = skip_escape(text, i);
+        } else if b == quote {
+            if doubled_escape && bytes.get(i + 1) == Some(&quote) {
+                i += 2;
+            } else {
+                return i + 1;
+            }
+        } else if !multiline && (b == b'\n' || b == b'\r') {
+            return i;
+        } else {
+            i += 1;
+        }
+    }
+    bytes.len()
+}
+
+fn scan_triple_quoted(text: &str, start: usize, quote: u8, backslash_escape: bool) -> usize {
+    let bytes = text.as_bytes();
+    let mut i = start + 3;
+    while i < bytes.len() {
+        if backslash_escape && bytes[i] == b'\\' {
+            i = skip_escape(text, i);
+        } else if i + 2 < bytes.len()
+            && bytes[i] == quote
+            && bytes[i + 1] == quote
+            && bytes[i + 2] == quote
+        {
+            return i + 3;
+        } else {
+            i += 1;
+        }
+    }
+    bytes.len()
+}
+
+/// Parses a Rust raw string (`r"..."`, `r#"..."#`, `br#"..."#`, `cr#"..."#`) starting at `i`.
+fn try_rust_raw_string(bytes: &[u8], i: usize) -> Option<usize> {
+    if i > 0 && is_ident_byte(bytes[i - 1]) {
+        return None;
+    }
+    let prefix = if bytes[i] == b'r' {
+        1
+    } else if (bytes[i] == b'b' || bytes[i] == b'c') && bytes.get(i + 1) == Some(&b'r') {
+        2
+    } else {
+        return None;
+    };
+    let mut hashes = 0usize;
+    while bytes.get(i + prefix + hashes) == Some(&b'#') {
+        hashes += 1;
+    }
+    if bytes.get(i + prefix + hashes) != Some(&b'"') {
+        return None;
+    }
+    let mut j = i + prefix + hashes + 1;
+    while j < bytes.len() {
+        if bytes[j] == b'"'
+            && bytes
+                .get(j + 1..j + 1 + hashes)
+                .is_some_and(|tail| tail.iter().all(|&b| b == b'#'))
+        {
+            return Some(j + 1 + hashes);
+        }
+        j += 1;
+    }
+    Some(bytes.len())
+}
+
+/// Parses a closed Rust char/byte literal (`'a'`, `'\n'`, `'\x7f'`, `'\u{1F600}'`) at `i`,
+/// returning `None` for lifetimes such as `'a` or `'static`.
+fn try_rust_char_literal(text: &str, i: usize) -> Option<usize> {
+    let rest = &text[i + 1..];
+    if let Some(after_bs) = rest.strip_prefix('\\') {
+        let after = after_bs.as_bytes();
+        if after.len() >= 2
+            && matches!(after[0], b'n' | b'r' | b't' | b'\\' | b'0' | b'\'' | b'"')
+            && after[1] == b'\''
+        {
+            return Some(i + 4);
+        }
+        if after.len() >= 4
+            && after[0] == b'x'
+            && after[1].is_ascii_hexdigit()
+            && after[2].is_ascii_hexdigit()
+            && after[3] == b'\''
+        {
+            return Some(i + 6);
+        }
+        if after.len() >= 4 && after[0] == b'u' && after[1] == b'{' {
+            let mut k = 2;
+            let mut hex_digits = 0;
+            while k < after.len() && (after[k].is_ascii_hexdigit() || after[k] == b'_') {
+                if after[k].is_ascii_hexdigit() {
+                    hex_digits += 1;
+                }
+                k += 1;
+            }
+            if (1..=6).contains(&hex_digits)
+                && after.get(k) == Some(&b'}')
+                && after.get(k + 1) == Some(&b'\'')
+            {
+                return Some(i + 2 + k + 2);
+            }
+        }
+        return None;
+    }
+    let ch = rest.chars().next()?;
+    if ch == '\'' || ch == '\n' || ch == '\r' {
+        return None;
+    }
+    let after_ch = i + 1 + ch.len_utf8();
+    (text.as_bytes().get(after_ch) == Some(&b'\'')).then_some(after_ch + 1)
+}
+
+fn try_lua_long_bracket(bytes: &[u8], i: usize) -> Option<usize> {
+    if bytes.get(i) != Some(&b'[') {
+        return None;
+    }
+    let mut eq = 0usize;
+    while bytes.get(i + 1 + eq) == Some(&b'=') {
+        eq += 1;
+    }
+    if bytes.get(i + 1 + eq) != Some(&b'[') {
+        return None;
+    }
+    let mut j = i + 2 + eq;
+    while j < bytes.len() {
+        if bytes[j] == b']'
+            && bytes
+                .get(j + 1..j + 1 + eq)
+                .is_some_and(|tail| tail.iter().all(|&b| b == b'='))
+            && bytes.get(j + 1 + eq) == Some(&b']')
+        {
+            return Some(j + 2 + eq);
+        }
+        j += 1;
+    }
+    Some(bytes.len())
+}
+
+fn scan_js_template_part(
+    text: &str,
+    span_start: usize,
+    scan_from: usize,
+    spans: &mut Vec<std::ops::Range<usize>>,
+    template_braces: &mut Vec<usize>,
+) -> usize {
+    let bytes = text.as_bytes();
+    let mut i = scan_from;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'\\' => i = skip_escape(text, i),
+            b'`' => {
+                spans.push(span_start..i + 1);
+                return i + 1;
+            }
+            b'$' if bytes.get(i + 1) == Some(&b'{') => {
+                if i > span_start {
+                    spans.push(span_start..i);
+                }
+                template_braces.push(0);
+                return i + 2;
+            }
+            _ => i += 1,
+        }
+    }
+    if bytes.len() > span_start {
+        spans.push(span_start..bytes.len());
+    }
+    bytes.len()
+}
+
+// Division follows a value. A regex can start an expression.
+fn js_regex_end(text: &str, i: usize) -> Option<usize> {
+    let prev = text[..i].trim_end();
+    let word = prev
+        .rsplit(|c: char| !c.is_alphanumeric() && c != '_' && c != '$')
+        .next()?;
+    if !(prev.is_empty()
+        || prev.ends_with([
+            '=', '(', '[', '{', ',', ':', ';', '!', '?', '&', '|', '^', '~', '%', '*', '<', '>',
+        ])
+        || (prev.ends_with(['+', '-']) && !prev.ends_with("++") && !prev.ends_with("--"))
+        || matches!(
+            word,
+            "return"
+                | "case"
+                | "throw"
+                | "yield"
+                | "await"
+                | "typeof"
+                | "void"
+                | "delete"
+                | "in"
+                | "of"
+        ))
+    {
+        return None;
+    }
+    let b = text.as_bytes();
+    let mut class = false;
+    let mut escaped = false;
+    for (offset, &ch) in b[i + 1..].iter().enumerate() {
+        match ch {
+            b'\n' | b'\r' => return None,
+            _ if escaped => escaped = false,
+            b'\\' => escaped = true,
+            b'[' => class = true,
+            b']' => class = false,
+            b'/' if !class => {
+                let mut end = i + offset + 2;
+                while b.get(end).is_some_and(u8::is_ascii_alphabetic) {
+                    end += 1;
+                }
+                return Some(end);
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+// Nested f-strings and format fields share a stack to avoid recursion.
+enum PyPart {
+    Literal(u8, usize),
+    Expression(usize),
+    Format,
+}
+
+fn py_fstring(b: &[u8], i: usize) -> Option<(u8, usize, usize)> {
+    if i > 0 && (b[i - 1].is_ascii_alphanumeric() || b[i - 1] == b'_' || !b[i - 1].is_ascii()) {
+        return None;
+    }
+    let j = i + match (b[i], b.get(i + 1)) {
+        (b'f' | b'F', Some(b'r' | b'R')) | (b'r' | b'R', Some(b'f' | b'F')) => 2,
+        (b'f' | b'F', _) => 1,
+        _ => return None,
+    };
+    let q = *b.get(j)?;
+    if !matches!(q, b'\'' | b'"') {
+        return None;
+    }
+    let w = if b[j..].starts_with(&[q; 3]) { 3 } else { 1 };
+    Some((q, w, j + w))
+}
+
+/// Computes sorted, non-overlapping byte spans covering strings and comments in `text`.
+fn non_code_spans(text: &str, lang: CodeLang) -> Vec<std::ops::Range<usize>> {
+    let bytes = text.as_bytes();
+    let len = bytes.len();
+    let mut spans = Vec::new();
+    let mut i = 0usize;
+    let mut py = Vec::new();
+    let mut template_braces: Vec<usize> = Vec::new();
+
+    while i < len {
+        match lang {
+            CodeLang::Rust => match bytes[i] {
+                b'/' if bytes.get(i + 1) == Some(&b'/') => {
+                    let end = scan_line_comment(bytes, i + 2);
+                    spans.push(i..end);
+                    i = end;
+                }
+                b'/' if bytes.get(i + 1) == Some(&b'*') => {
+                    let end = scan_block_comment(bytes, i, true);
+                    spans.push(i..end);
+                    i = end;
+                }
+                b'r' | b'b' | b'c' => {
+                    if let Some(end) = try_rust_raw_string(bytes, i) {
+                        spans.push(i..end);
+                        i = end;
+                    } else if (bytes[i] == b'b' || bytes[i] == b'c')
+                        && (i == 0 || !is_ident_byte(bytes[i - 1]))
+                        && bytes.get(i + 1) == Some(&b'"')
+                    {
+                        let end = scan_quoted(text, i + 1, b'"', true, false, true);
+                        spans.push(i..end);
+                        i = end;
+                    } else if bytes[i] == b'b'
+                        && (i == 0 || !is_ident_byte(bytes[i - 1]))
+                        && bytes.get(i + 1) == Some(&b'\'')
+                    {
+                        if let Some(end) = try_rust_char_literal(text, i + 1) {
+                            spans.push(i..end);
+                            i = end;
+                        } else {
+                            i += 1;
+                        }
+                    } else {
+                        i += 1;
+                    }
+                }
+                b'"' => {
+                    let end = scan_quoted(text, i, b'"', true, false, true);
+                    spans.push(i..end);
+                    i = end;
+                }
+                b'\'' => {
+                    if let Some(end) = try_rust_char_literal(text, i) {
+                        spans.push(i..end);
+                        i = end;
+                    } else {
+                        i += 1;
+                    }
+                }
+                _ => i += 1,
+            },
+            CodeLang::JsTs => match bytes[i] {
+                b'/' if bytes.get(i + 1) == Some(&b'/') => {
+                    let end = scan_line_comment(bytes, i + 2);
+                    spans.push(i..end);
+                    i = end;
+                }
+                b'/' if bytes.get(i + 1) == Some(&b'*') => {
+                    let end = scan_block_comment(bytes, i, false);
+                    spans.push(i..end);
+                    i = end;
+                }
+                b'/' => {
+                    if let Some(end) = js_regex_end(text, i) {
+                        spans.push(i..end);
+                        i = end;
+                    } else {
+                        i += 1;
+                    }
+                }
+                b'"' => {
+                    let end = scan_quoted(text, i, b'"', true, false, false);
+                    spans.push(i..end);
+                    i = end;
+                }
+                b'\'' => {
+                    let end = scan_quoted(text, i, b'\'', true, false, false);
+                    spans.push(i..end);
+                    i = end;
+                }
+                b'`' => {
+                    i = scan_js_template_part(text, i, i + 1, &mut spans, &mut template_braces);
+                }
+                b'{' if !template_braces.is_empty() => {
+                    if let Some(depth) = template_braces.last_mut() {
+                        *depth += 1;
+                    }
+                    i += 1;
+                }
+                b'}' if !template_braces.is_empty() => {
+                    if template_braces.last() == Some(&0) {
+                        template_braces.pop();
+                        i = scan_js_template_part(
+                            text,
+                            i + 1,
+                            i + 1,
+                            &mut spans,
+                            &mut template_braces,
+                        );
+                    } else {
+                        if let Some(depth) = template_braces.last_mut() {
+                            *depth -= 1;
+                        }
+                        i += 1;
+                    }
+                }
+                _ => i += 1,
+            },
+            CodeLang::Go => match bytes[i] {
+                b'/' if bytes.get(i + 1) == Some(&b'/') => {
+                    let end = scan_line_comment(bytes, i + 2);
+                    spans.push(i..end);
+                    i = end;
+                }
+                b'/' if bytes.get(i + 1) == Some(&b'*') => {
+                    let end = scan_block_comment(bytes, i, false);
+                    spans.push(i..end);
+                    i = end;
+                }
+                b'"' => {
+                    let end = scan_quoted(text, i, b'"', true, false, false);
+                    spans.push(i..end);
+                    i = end;
+                }
+                b'\'' => {
+                    let end = scan_quoted(text, i, b'\'', true, false, false);
+                    spans.push(i..end);
+                    i = end;
+                }
+                b'`' => {
+                    let end = scan_quoted(text, i, b'`', false, false, true);
+                    spans.push(i..end);
+                    i = end;
+                }
+                _ => i += 1,
+            },
+            CodeLang::CSharp => match bytes[i] {
+                b'/' if bytes.get(i + 1) == Some(&b'/') => {
+                    let end = scan_line_comment(bytes, i + 2);
+                    spans.push(i..end);
+                    i = end;
+                }
+                b'/' if bytes.get(i + 1) == Some(&b'*') => {
+                    let end = scan_block_comment(bytes, i, false);
+                    spans.push(i..end);
+                    i = end;
+                }
+                b'@' if bytes.get(i + 1) == Some(&b'"') => {
+                    let end = scan_quoted(text, i + 1, b'"', false, true, true);
+                    spans.push(i..end);
+                    i = end;
+                }
+                b'"' => {
+                    let end = scan_quoted(text, i, b'"', true, false, false);
+                    spans.push(i..end);
+                    i = end;
+                }
+                b'\'' => {
+                    let end = scan_quoted(text, i, b'\'', true, false, false);
+                    spans.push(i..end);
+                    i = end;
+                }
+                _ => i += 1,
+            },
+            CodeLang::CFamily {
+                nested_block_comments,
+                triple_double,
+                triple_single,
+                line_comments,
+            } => match bytes[i] {
+                b'/' if line_comments && bytes.get(i + 1) == Some(&b'/') => {
+                    let end = scan_line_comment(bytes, i + 2);
+                    spans.push(i..end);
+                    i = end;
+                }
+                b'/' if bytes.get(i + 1) == Some(&b'*') => {
+                    let end = scan_block_comment(bytes, i, nested_block_comments);
+                    spans.push(i..end);
+                    i = end;
+                }
+                b'"' if triple_double
+                    && bytes.get(i + 1) == Some(&b'"')
+                    && bytes.get(i + 2) == Some(&b'"') =>
+                {
+                    let end = scan_triple_quoted(text, i, b'"', true);
+                    spans.push(i..end);
+                    i = end;
+                }
+                b'\''
+                    if triple_single
+                        && bytes.get(i + 1) == Some(&b'\'')
+                        && bytes.get(i + 2) == Some(&b'\'') =>
+                {
+                    let end = scan_triple_quoted(text, i, b'\'', true);
+                    spans.push(i..end);
+                    i = end;
+                }
+                b'"' => {
+                    let end = scan_quoted(text, i, b'"', true, false, false);
+                    spans.push(i..end);
+                    i = end;
+                }
+                b'\'' => {
+                    let end = scan_quoted(text, i, b'\'', true, false, false);
+                    spans.push(i..end);
+                    i = end;
+                }
+                _ => i += 1,
+            },
+            CodeLang::Python if matches!(py.last(), Some(PyPart::Literal(..) | PyPart::Format)) => {
+                let start = i;
+                while i < len {
+                    if let Some(PyPart::Literal(q, w)) = py.last() {
+                        if bytes[i..].starts_with(&[*q; 3][..*w]) {
+                            i += *w;
+                            py.pop();
+                            break;
+                        }
+                        if bytes[i] == b'\\'
+                            && matches!(bytes.get(i + 1), Some(b'\\' | b'\'' | b'"'))
+                        {
+                            i += 2;
+                            continue;
+                        }
+                        if matches!(bytes[i], b'{' | b'}') && bytes.get(i + 1) == Some(&bytes[i]) {
+                            i += 2;
+                            continue;
+                        }
+                    } else if bytes[i] == b'}' {
+                        i += 1;
+                        py.pop();
+                        break;
+                    }
+                    if bytes[i] == b'{' {
+                        i += 1;
+                        py.push(PyPart::Expression(0));
+                        break;
+                    }
+                    i += 1;
+                }
+                spans.push(start..i);
+            }
+            CodeLang::Python => match bytes[i] {
+                b'f' | b'F' | b'r' | b'R' => {
+                    if let Some((q, w, end)) = py_fstring(bytes, i) {
+                        spans.push(i..end);
+                        py.push(PyPart::Literal(q, w));
+                        i = end;
+                    } else {
+                        i += 1;
+                    }
+                }
+                b'{' | b'[' | b'(' => {
+                    if let Some(PyPart::Expression(d)) = py.last_mut() {
+                        *d += 1;
+                    }
+                    i += 1;
+                }
+                b':' if matches!(py.last(), Some(PyPart::Expression(0))) => {
+                    py.pop();
+                    py.push(PyPart::Format);
+                }
+                b'}' if matches!(py.last(), Some(PyPart::Expression(0))) => {
+                    py.pop();
+                    spans.push(i..i + 1);
+                    i += 1;
+                }
+                b'}' | b']' | b')' => {
+                    if let Some(PyPart::Expression(d)) = py.last_mut() {
+                        *d = d.saturating_sub(1);
+                    }
+                    i += 1;
+                }
+
+                b'#' => {
+                    let end = scan_line_comment(bytes, i + 1);
+                    spans.push(i..end);
+                    i = end;
+                }
+                b'"' if bytes.get(i + 1) == Some(&b'"') && bytes.get(i + 2) == Some(&b'"') => {
+                    let end = scan_triple_quoted(text, i, b'"', true);
+                    spans.push(i..end);
+                    i = end;
+                }
+                b'\'' if bytes.get(i + 1) == Some(&b'\'') && bytes.get(i + 2) == Some(&b'\'') => {
+                    let end = scan_triple_quoted(text, i, b'\'', true);
+                    spans.push(i..end);
+                    i = end;
+                }
+                b'"' => {
+                    let end = scan_quoted(text, i, b'"', true, false, false);
+                    spans.push(i..end);
+                    i = end;
+                }
+                b'\'' => {
+                    let end = scan_quoted(text, i, b'\'', true, false, false);
+                    spans.push(i..end);
+                    i = end;
+                }
+                _ => i += 1,
+            },
+            CodeLang::Toml => match bytes[i] {
+                b'#' => {
+                    let end = scan_line_comment(bytes, i + 1);
+                    spans.push(i..end);
+                    i = end;
+                }
+                b'"' if bytes.get(i + 1) == Some(&b'"') && bytes.get(i + 2) == Some(&b'"') => {
+                    let end = scan_triple_quoted(text, i, b'"', true);
+                    spans.push(i..end);
+                    i = end;
+                }
+                b'\'' if bytes.get(i + 1) == Some(&b'\'') && bytes.get(i + 2) == Some(&b'\'') => {
+                    let end = scan_triple_quoted(text, i, b'\'', false);
+                    spans.push(i..end);
+                    i = end;
+                }
+                b'"' => {
+                    let end = scan_quoted(text, i, b'"', true, false, false);
+                    spans.push(i..end);
+                    i = end;
+                }
+                b'\'' => {
+                    let end = scan_quoted(text, i, b'\'', false, false, false);
+                    spans.push(i..end);
+                    i = end;
+                }
+                _ => i += 1,
+            },
+            CodeLang::Shell => match bytes[i] {
+                b'#' if i == 0
+                    || matches!(
+                        bytes[i - 1],
+                        b' ' | b'\t' | b'\n' | b'\r' | b';' | b'&' | b'|' | b'(' | b')'
+                    ) =>
+                {
+                    let end = scan_line_comment(bytes, i + 1);
+                    spans.push(i..end);
+                    i = end;
+                }
+                b'"' => {
+                    let end = scan_quoted(text, i, b'"', true, false, true);
+                    spans.push(i..end);
+                    i = end;
+                }
+                b'\'' => {
+                    let end = scan_quoted(text, i, b'\'', false, false, true);
+                    spans.push(i..end);
+                    i = end;
+                }
+                _ => i += 1,
+            },
+            CodeLang::Ruby => match bytes[i] {
+                b'#' => {
+                    let end = scan_line_comment(bytes, i + 1);
+                    spans.push(i..end);
+                    i = end;
+                }
+                b'"' => {
+                    let end = scan_quoted(text, i, b'"', true, false, true);
+                    spans.push(i..end);
+                    i = end;
+                }
+                b'\'' => {
+                    let end = scan_quoted(text, i, b'\'', true, false, true);
+                    spans.push(i..end);
+                    i = end;
+                }
+                _ => i += 1,
+            },
+            CodeLang::Yaml => match bytes[i] {
+                b'#' if i == 0 || matches!(bytes[i - 1], b' ' | b'\t' | b'\n' | b'\r') => {
+                    let end = scan_line_comment(bytes, i + 1);
+                    spans.push(i..end);
+                    i = end;
+                }
+                b'"' => {
+                    let end = scan_quoted(text, i, b'"', true, false, true);
+                    spans.push(i..end);
+                    i = end;
+                }
+                b'\'' => {
+                    let end = scan_quoted(text, i, b'\'', false, true, true);
+                    spans.push(i..end);
+                    i = end;
+                }
+                _ => i += 1,
+            },
+            CodeLang::Sql => match bytes[i] {
+                b'-' if bytes.get(i + 1) == Some(&b'-') => {
+                    let end = scan_line_comment(bytes, i + 2);
+                    spans.push(i..end);
+                    i = end;
+                }
+                b'/' if bytes.get(i + 1) == Some(&b'*') => {
+                    let end = scan_block_comment(bytes, i, false);
+                    spans.push(i..end);
+                    i = end;
+                }
+                b'\'' => {
+                    let end = scan_quoted(text, i, b'\'', false, true, true);
+                    spans.push(i..end);
+                    i = end;
+                }
+                b'"' => {
+                    let end = scan_quoted(text, i, b'"', false, true, true);
+                    spans.push(i..end);
+                    i = end;
+                }
+                _ => i += 1,
+            },
+            CodeLang::Lua => match bytes[i] {
+                b'-' if bytes.get(i + 1) == Some(&b'-') => {
+                    if let Some(end) = try_lua_long_bracket(bytes, i + 2) {
+                        spans.push(i..end);
+                        i = end;
+                    } else {
+                        let end = scan_line_comment(bytes, i + 2);
+                        spans.push(i..end);
+                        i = end;
+                    }
+                }
+                b'[' => {
+                    if let Some(end) = try_lua_long_bracket(bytes, i) {
+                        spans.push(i..end);
+                        i = end;
+                    } else {
+                        i += 1;
+                    }
+                }
+                b'"' => {
+                    let end = scan_quoted(text, i, b'"', true, false, false);
+                    spans.push(i..end);
+                    i = end;
+                }
+                b'\'' => {
+                    let end = scan_quoted(text, i, b'\'', true, false, false);
+                    spans.push(i..end);
+                    i = end;
+                }
+                _ => i += 1,
+            },
+        }
+    }
+    spans
+}
+
+fn overlaps_span(spans: &[std::ops::Range<usize>], start: usize, end: usize) -> bool {
+    if spans.is_empty() {
+        return false;
+    }
+    let idx = spans.partition_point(|s| s.end <= start);
+    let Some(span) = spans.get(idx) else {
+        return false;
+    };
+    if start == end {
+        span.start <= start && start < span.end
+    } else {
+        span.start < end
+    }
+}
+
 /// Counts matches and captures up to 3 preview lines (and match lines for `--expect`) in one pass.
-fn scan_dry_run(text: &str, matcher: &ReplaceMatcher, expect: bool) -> Option<Scanned<'static>> {
+fn scan_dry_run(
+    text: &str,
+    matcher: &ReplaceMatcher,
+    expect: bool,
+    non_code: &[std::ops::Range<usize>],
+) -> Option<Scanned<'static>> {
     let mut count = 0usize;
     let mut lines = Vec::new();
     let mut at = Vec::new();
     let mut line = 1usize;
     let mut line_pos = 0usize;
     let mut on_hit = |m_start: usize, m_end: usize| {
+        if overlaps_span(non_code, m_start, m_end) {
+            return;
+        }
         count += 1;
         if count <= 3 {
             line += count_newlines(&text[line_pos..m_start]);
@@ -2502,6 +3509,7 @@ fn scan_dry_run(text: &str, matcher: &ReplaceMatcher, expect: bool) -> Option<Sc
 
 /// Counts matches, records first changed/original line numbers when needed, and applies
 /// replacements to `doc` in a single pass. Returns `None` if there were no matches.
+#[allow(clippy::too_many_arguments)]
 fn apply_to_doc(
     doc: &mut Document,
     matcher: &ReplaceMatcher,
@@ -2509,6 +3517,7 @@ fn apply_to_doc(
     need_at: bool,
     need_changed: bool,
     limit: usize,
+    non_code: &[std::ops::Range<usize>],
 ) -> Option<(usize, Vec<usize>, Vec<usize>)> {
     let mut count = 0usize;
     let mut at = Vec::new();
@@ -2531,6 +3540,9 @@ fn apply_to_doc(
     let mut record = |range: std::ops::Range<usize>, captures: Option<regex::Captures<'_>>| {
         let start = range.start;
         let end = range.end;
+        if overlaps_span(non_code, start, end) {
+            return;
+        }
         count += 1;
         // A rejected plan still needs exact totals and --expect diagnostics.
         if count <= APPLIED_LINES && (need_at || need_changed) {
@@ -2614,10 +3626,12 @@ fn scan_bytes<'a>(
     matcher: &'a ReplaceMatcher,
     replacement: &'a str,
     apply: bool,
+    code_only: bool,
     expect: bool,
     need_changed: impl FnOnce() -> bool,
     limit: usize,
 ) -> Result<Option<Scanned<'a>>> {
+    let lang = code_only.then(|| CodeLang::from_path(path)).flatten();
     let utf16 = buf.starts_with(&[0xff, 0xfe]) || buf.starts_with(&[0xfe, 0xff]);
     if !utf16 {
         // For a single-line literal, non-matching files can be rejected directly on raw bytes
@@ -2644,16 +3658,21 @@ fn scan_bytes<'a>(
             } else {
                 Cow::Borrowed(raw)
             };
-            return Ok(scan_dry_run(&text, matcher, expect));
+            if lang.is_some() && !matcher.is_match_str(&text) {
+                return Ok(None);
+            }
+            let spans = lang.map(|l| non_code_spans(&text, l)).unwrap_or_default();
+            return Ok(scan_dry_run(&text, matcher, expect, &spans));
         }
         let found = match matcher {
             ReplaceMatcher::Literal {
                 finder,
                 multiline: false,
             } => {
-                // A single-line edit leaves LF and CRLF bytes untouched. Bare CR
-                // and inserted line breaks still need Document's ending rules.
-                if !replacement.contains(['\r', '\n'])
+                // A single-line edit leaves LF and CRLF bytes untouched. Bare CR,
+                // inserted line breaks, and `--code-only` span filtering use `Document`.
+                if lang.is_none()
+                    && !replacement.contains(['\r', '\n'])
                     && memchr::memchr_iter(b'\r', buf).all(|i| buf.get(i + 1) == Some(&b'\n'))
                 {
                     let bom = buf.len() - raw.len();
@@ -2708,13 +3727,22 @@ fn scan_bytes<'a>(
         }
     }
     let mut doc = Document::from_bytes(path, buf.to_vec())?;
+    let spans = lang
+        .map(|l| non_code_spans(&doc.text, l))
+        .unwrap_or_default();
     if !apply {
-        return Ok(scan_dry_run(&doc.text, matcher, expect));
+        return Ok(scan_dry_run(&doc.text, matcher, expect, &spans));
     }
     let want_changed = need_changed();
-    let Some((count, at, changed)) =
-        apply_to_doc(&mut doc, matcher, replacement, expect, want_changed, limit)
-    else {
+    let Some((count, at, changed)) = apply_to_doc(
+        &mut doc,
+        matcher,
+        replacement,
+        expect,
+        want_changed,
+        limit,
+        &spans,
+    ) else {
         return Ok(None);
     };
     Ok(Some(Scanned {
@@ -2728,7 +3756,9 @@ fn scan_bytes<'a>(
 
 #[cfg(test)]
 mod line_list_tests {
-    use super::{apply_to_doc, line_list, ReplaceMatcher};
+    use super::{
+        apply_to_doc, line_list, non_code_spans, replace_code_only, CodeLang, ReplaceMatcher,
+    };
     use crate::files::Document;
 
     #[test]
@@ -2743,7 +3773,8 @@ mod line_list_tests {
     fn single_pass_apply_tracks_line_shifts_for_literal_and_regex() {
         let mut doc = Document::new("a\nfoo\nb\nfoo\nfoo\nfoo\n".into());
         let matcher = ReplaceMatcher::new("foo", "x\ny", false).unwrap();
-        let (count, at, changed) = apply_to_doc(&mut doc, &matcher, "x\ny", true, true, 4).unwrap();
+        let (count, at, changed) =
+            apply_to_doc(&mut doc, &matcher, "x\ny", true, true, 4, &[]).unwrap();
         assert_eq!(count, 4);
         assert_eq!(at, vec![2, 4, 5]);
         assert_eq!(changed, vec![2, 5, 7]);
@@ -2752,11 +3783,238 @@ mod line_list_tests {
         let mut doc = Document::new("v1\nv2\nv3\n".into());
         let matcher = ReplaceMatcher::new(r"v(\d+)", "n$1\n+", true).unwrap();
         let (count, at, changed) =
-            apply_to_doc(&mut doc, &matcher, "n$1\n+", true, true, 3).unwrap();
+            apply_to_doc(&mut doc, &matcher, "n$1\n+", true, true, 3, &[]).unwrap();
         assert_eq!(count, 3);
         assert_eq!(at, vec![1, 2, 3]);
         assert_eq!(changed, vec![1, 3, 5]);
         assert_eq!(doc.text, "n1\n+\nn2\n+\nn3\n+\n");
+    }
+
+    #[test]
+    fn code_only_handles_rust_lifetimes_raw_strings_chars_and_nested_comments() {
+        let src = concat!(
+            "// foo in line comment\n",
+            "/* outer /* inner foo */ still foo */\n",
+            "fn f<'a>(foo: &'a str, s: &'static str) -> &'a str {\n",
+            "    let raw = r#\"foo \"nested\" 'a \"#;\n",
+            "    let raw2 = br##\"foo \"# still raw\"##;\n",
+            "    let c = 'f';\n",
+            "    let esc = '\\'';\n",
+            "    let msg = \"foo in string\";\n",
+            "    let _ = (raw, raw2, c, esc, msg, s);\n",
+            "    foo\n",
+            "}\n",
+        );
+        let spans = non_code_spans(src, CodeLang::Rust);
+        let mut doc = Document::new(src.into());
+        let matcher = ReplaceMatcher::new("foo", "bar", false).unwrap();
+        let (count, _, _) =
+            apply_to_doc(&mut doc, &matcher, "bar", false, false, 100, &spans).unwrap();
+        assert_eq!(count, 2);
+        assert!(doc.text.contains("// foo in line comment\n"));
+        assert!(doc.text.contains("/* outer /* inner foo */ still foo */\n"));
+        assert!(doc
+            .text
+            .contains("fn f<'a>(bar: &'a str, s: &'static str) -> &'a str {"));
+        assert!(doc.text.contains("r#\"foo \"nested\" 'a \"#"));
+        assert!(doc.text.contains("br##\"foo \"# still raw\"##"));
+        assert!(doc.text.contains("\"foo in string\""));
+        assert!(doc.text.ends_with("    bar\n}\n"));
+    }
+
+    #[test]
+    fn code_only_handles_js_ts_comments_strings_and_template_expressions() {
+        let src = concat!(
+            "// foo comment\n",
+            "/* block foo */\n",
+            "const a = \"foo\";\n",
+            "const b = 'foo';\n",
+            "const c = `prefix foo ${foo + `inner foo ${foo}`} suffix foo`;\n",
+            "export const out = foo;\n",
+        );
+        let spans = non_code_spans(src, CodeLang::JsTs);
+        let mut doc = Document::new(src.into());
+        let matcher = ReplaceMatcher::new("foo", "bar", false).unwrap();
+        let (count, _, _) =
+            apply_to_doc(&mut doc, &matcher, "bar", false, false, 100, &spans).unwrap();
+        assert_eq!(count, 3);
+        assert!(doc.text.contains("// foo comment\n"));
+        assert!(doc.text.contains("/* block foo */\n"));
+        assert!(doc.text.contains("const a = \"foo\";\n"));
+        assert!(doc.text.contains("const b = 'foo';\n"));
+        assert!(doc
+            .text
+            .contains("const c = `prefix foo ${bar + `inner foo ${bar}`} suffix foo`;\n"));
+        assert!(doc.text.contains("export const out = bar;\n"));
+    }
+
+    #[test]
+    fn regex_literals_division_and_interpolated_python() {
+        for (lang, src, expected) in [
+            (
+                CodeLang::JsTs,
+                r"const x = /foo[a/b]\/foo/gi; foo / foo / 2; return /foo/;",
+                r"const x = /foo[a/b]\/foo/gi; bar / bar / 2; return /foo/;",
+            ),
+            (
+                CodeLang::Python,
+                r#"foo = rf"{{foo}} {foo!r:foo>{foo}} {foo['foo']} {f'{foo}'}""#,
+                r#"bar = rf"{{foo}} {bar!r:foo>{bar}} {bar['foo']} {f'{bar}'}""#,
+            ),
+            (
+                CodeLang::Python,
+                "F\"\"\"foo {foo + 1}\"\"\"",
+                "F\"\"\"foo {bar + 1}\"\"\"",
+            ),
+        ] {
+            let mut doc = Document::new(src.into());
+            let matcher = ReplaceMatcher::new("foo", "bar", false).unwrap();
+            apply_to_doc(
+                &mut doc,
+                &matcher,
+                "bar",
+                false,
+                false,
+                100,
+                &non_code_spans(src, lang),
+            )
+            .unwrap();
+            assert_eq!(doc.text, expected);
+        }
+    }
+
+    #[test]
+    fn code_only_handles_python_docstrings_comments_and_strings() {
+        let src = concat!(
+            "# foo in comment\n",
+            "def foo(x):\n",
+            "    \"\"\"docstring mentioning foo\n",
+            "    and another foo\"\"\"\n",
+            "    s = '''single triple foo'''\n",
+            "    a = \"foo\"\n",
+            "    b = 'foo'\n",
+            "    return foo(x)\n",
+        );
+        let spans = non_code_spans(src, CodeLang::Python);
+        let mut doc = Document::new(src.into());
+        let matcher = ReplaceMatcher::new("foo", "bar", false).unwrap();
+        let (count, _, _) =
+            apply_to_doc(&mut doc, &matcher, "bar", false, false, 100, &spans).unwrap();
+        assert_eq!(count, 2);
+        assert!(doc.text.contains("# foo in comment\n"));
+        assert!(doc.text.contains("def bar(x):\n"));
+        assert!(doc
+            .text
+            .contains("\"\"\"docstring mentioning foo\n    and another foo\"\"\""));
+        assert!(doc.text.contains("'''single triple foo'''"));
+        assert!(doc.text.contains("a = \"foo\"\n"));
+        assert!(doc.text.contains("b = 'foo'\n"));
+        assert!(doc.text.contains("return bar(x)\n"));
+    }
+
+    #[test]
+    fn code_only_handles_sql_comments_and_quoted_strings() {
+        let src = concat!(
+            "-- foo line comment\n",
+            "/* foo block comment */\n",
+            "SELECT foo, 'foo''s value', \"foo\" FROM foo WHERE x = 'foo';\n",
+        );
+        let spans = non_code_spans(src, CodeLang::Sql);
+        let mut doc = Document::new(src.into());
+        let matcher = ReplaceMatcher::new("foo", "bar", false).unwrap();
+        let (count, _, _) =
+            apply_to_doc(&mut doc, &matcher, "bar", false, false, 100, &spans).unwrap();
+        assert_eq!(count, 2);
+        assert!(doc.text.contains("-- foo line comment\n"));
+        assert!(doc.text.contains("/* foo block comment */\n"));
+        assert!(doc
+            .text
+            .contains("SELECT bar, 'foo''s value', \"foo\" FROM bar WHERE x = 'foo';\n"));
+    }
+
+    #[test]
+    fn code_only_preserves_crlf_and_respects_dry_run_vs_apply() {
+        let dir = tempfile::tempdir().unwrap();
+        let rs_file = dir.path().join("sample.rs");
+        let unknown_file = dir.path().join("notes.unknownext");
+        let original_rs =
+            "// foo comment\r\nfn work<'a>(foo: &'a str) -> &'a str {\r\n    let s = \"foo\";\r\n    let _ = s;\r\n    foo\r\n}\r\n";
+        let original_unknown = "// foo\r\nfoo\r\n";
+        std::fs::write(&rs_file, original_rs.as_bytes()).unwrap();
+        std::fs::write(&unknown_file, original_unknown.as_bytes()).unwrap();
+
+        let paths = vec![rs_file.clone(), unknown_file.clone()];
+        let mut inv = crate::governance::Invocation::new(std::time::Instant::now());
+
+        // Dry run: counts code matches (2 in .rs + 2 in unknown fallback = 4), writes nothing.
+        let dry = replace_code_only(
+            "foo",
+            "bar",
+            &paths,
+            false,
+            false,
+            #[cfg(bykit_bench)]
+            false,
+            100,
+            Some(4),
+            false,
+            false,
+            &mut inv,
+        )
+        .unwrap();
+        assert_eq!(dry.total, Some(4));
+        assert_eq!(std::fs::read(&rs_file).unwrap(), original_rs.as_bytes());
+        assert_eq!(
+            std::fs::read(&unknown_file).unwrap(),
+            original_unknown.as_bytes()
+        );
+
+        // Apply: updates only code in .rs, preserves exact CRLF bytes, falls back on unknown ext.
+        let applied = replace_code_only(
+            "foo",
+            "bar",
+            &paths,
+            false,
+            true,
+            #[cfg(bykit_bench)]
+            false,
+            100,
+            Some(4),
+            false,
+            false,
+            &mut inv,
+        )
+        .unwrap();
+        assert_eq!(applied.total, Some(4));
+        let expected_rs =
+            "// foo comment\r\nfn work<'a>(bar: &'a str) -> &'a str {\r\n    let s = \"foo\";\r\n    let _ = s;\r\n    bar\r\n}\r\n";
+        let expected_unknown = "// bar\r\nbar\r\n";
+        assert_eq!(std::fs::read(&rs_file).unwrap(), expected_rs.as_bytes());
+        assert_eq!(
+            std::fs::read(&unknown_file).unwrap(),
+            expected_unknown.as_bytes()
+        );
+    }
+
+    #[test]
+    fn code_only_handles_go_raw_strings_and_regex_captures() {
+        let src = concat!(
+            "// item_1 in comment\n",
+            "const raw = `item_1\n",
+            "item_2`;\n",
+            "const quoted = \"item_3\";\n",
+            "var x = item_4 + item_5\n",
+        );
+        let spans = non_code_spans(src, CodeLang::Go);
+        let mut doc = Document::new(src.into());
+        let matcher = ReplaceMatcher::new(r"item_(\d+)", "elem_$1", true).unwrap();
+        let (count, _, _) =
+            apply_to_doc(&mut doc, &matcher, "elem_$1", false, false, 100, &spans).unwrap();
+        assert_eq!(count, 2);
+        assert!(doc.text.contains("// item_1 in comment\n"));
+        assert!(doc.text.contains("`item_1\nitem_2`"));
+        assert!(doc.text.contains("\"item_3\""));
+        assert!(doc.text.contains("var x = elem_4 + elem_5\n"));
     }
 }
 
@@ -2767,6 +4025,69 @@ pub fn replace(
     paths: &[PathBuf],
     regex: bool,
     apply: bool,
+    #[cfg(bykit_bench)] bench_in_place: bool,
+    max: usize,
+    expect: Option<usize>,
+    all: bool,
+    quiet: bool,
+    invocation: &mut crate::governance::Invocation,
+) -> Result<Body> {
+    replace_inner(
+        pattern,
+        replacement,
+        paths,
+        regex,
+        apply,
+        false,
+        #[cfg(bykit_bench)]
+        bench_in_place,
+        max,
+        expect,
+        all,
+        quiet,
+        invocation,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn replace_code_only(
+    pattern: &str,
+    replacement: &str,
+    paths: &[PathBuf],
+    regex: bool,
+    apply: bool,
+    #[cfg(bykit_bench)] bench_in_place: bool,
+    max: usize,
+    expect: Option<usize>,
+    all: bool,
+    quiet: bool,
+    invocation: &mut crate::governance::Invocation,
+) -> Result<Body> {
+    replace_inner(
+        pattern,
+        replacement,
+        paths,
+        regex,
+        apply,
+        true,
+        #[cfg(bykit_bench)]
+        bench_in_place,
+        max,
+        expect,
+        all,
+        quiet,
+        invocation,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn replace_inner(
+    pattern: &str,
+    replacement: &str,
+    paths: &[PathBuf],
+    regex: bool,
+    apply: bool,
+    code_only: bool,
     #[cfg(bykit_bench)] bench_in_place: bool,
     max: usize,
     expect: Option<usize>,
@@ -2803,6 +4124,7 @@ pub fn replace(
             &matcher,
             replacement,
             apply,
+            code_only,
             expect.is_some(),
             || !quiet && (all || matched_files.load(Ordering::Relaxed) < APPLIED_SHOWN),
             limit.saturating_sub(planned.load(Ordering::Relaxed)),

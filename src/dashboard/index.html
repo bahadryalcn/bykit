@@ -55,6 +55,74 @@
         </article>
       </section>
 
+      <section class="card panel" aria-labelledby="savings-title" id="savings-panel">
+        <div class="panel-head">
+          <div>
+            <h2 id="savings-title">Estimated Savings</h2>
+            <p class="muted">Only calls with both byte counts are included. Negative savings mean larger output. Tokens are estimated at four bytes each, excluding model usage.</p>
+          </div>
+        </div>
+        <div class="savings-summary">
+          <article class="savings-stat savings-stat-accent">
+            <span class="kpi-label">Bytes saved</span>
+            <strong id="savings-bytes" class="savings-stat-value">—</strong>
+            <span id="savings-bytes-sub" class="kpi-sub">Raw → emitted</span>
+          </article>
+          <article class="savings-stat">
+            <span class="kpi-label">Est. tokens saved (~bytes/4)</span>
+            <strong id="savings-tokens" class="savings-stat-value">—</strong>
+            <span id="savings-tokens-sub" class="kpi-sub">Estimated from measured bytes</span>
+          </article>
+          <article class="savings-stat">
+            <span class="kpi-label">Reduction</span>
+            <strong id="savings-reduction" class="savings-stat-value">—</strong>
+            <span id="savings-reduction-sub" class="kpi-sub">Measured calls in window</span>
+          </article>
+          <article class="savings-stat">
+            <span class="kpi-label">Reliability &amp; speed</span>
+            <strong id="savings-health" class="savings-stat-value">—</strong>
+            <span id="savings-health-sub" class="kpi-sub">Error rate &amp; median latency</span>
+          </article>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Agent</th>
+                <th class="num">Calls</th>
+                <th class="num">Measured</th>
+                <th class="num">Raw</th>
+                <th class="num">Emitted</th>
+                <th class="num">Saved</th>
+                <th class="num">Est. tokens (~bytes/4)</th>
+                <th class="num">Reduction</th>
+                <th class="num">Error rate</th>
+              </tr>
+            </thead>
+            <tbody id="savings-agents-body"></tbody>
+          </table>
+        </div>
+        <details id="savings-cmds-detail" class="hidden">
+          <summary>Top commands by savings</summary>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Command</th>
+                  <th class="num">Calls</th>
+                  <th class="num">Measured</th>
+                  <th class="num">Saved</th>
+                  <th class="num">Est. tokens (~bytes/4)</th>
+                  <th class="num">Reduction</th>
+                  <th class="num">Error rate</th>
+                </tr>
+              </thead>
+              <tbody id="savings-cmds-body"></tbody>
+            </table>
+          </div>
+        </details>
+      </section>
+
       <section class="card panel" aria-labelledby="audit-title" id="audit-panel" hidden>
         <div class="panel-head">
           <div>

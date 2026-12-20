@@ -207,8 +207,10 @@ instructions without hiding later items in a multi-item batch. Use `page` (on
 complete lossless retrieval, or pass `"full":true` for the full unpaged list.
 
 Without an explicit budget, unscoped MCP reads of supported code files over
-16,000 characters can return an outline if there are at least two declarations
-and the preview uses less than half the original bytes. The per-file threshold
+16,000 characters can return an outline with one or more declarations.
+If signatures use half the file or more, Bykit also tries an index of names
+and line numbers. It only replaces the source if the result is shorter in
+both bytes and characters. The per-file threshold
 drops to 4,000 characters for unscoped code reads when two results together
 exceed 16,000 characters or three or more results together exceed 12,000.
 These thresholds never
@@ -226,10 +228,15 @@ connection for 60 seconds. A match means the rendered answer is unchanged.
 Data outside the result, such as text beyond a SQL cell's display limit, can
 still change. The cache key includes the current workspace, tool and arguments
 except for `changes_only`. Errors and incomplete results are never shortened.
-If only some results changed, unchanged items over 128 characters can be replaced
-by a numbered notice. Batches with internal duplicate references stay together.
-It excludes incomplete or failed batches and automatic outlines. Omit the option
-to receive the current result again.
+For a mixed batch, a shorter numbered notice can replace each unchanged item.
+A changed read can return one contiguous edit of up to 16 removed and 16 added
+lines. Its one-based position refers to the previous rendered output, excluding
+the batch heading. Apply the deletion there and insert the supplied lines.
+Line fingerprints are limited to 1,024 per request across all items. No source
+text is retained by this comparison. Larger edits fall back to the current
+result. Batches with internal duplicate references stay together. Incomplete
+or failed batches and automatic outlines are excluded. Omit `changes_only`
+to request the complete current output again.
 
 ### Safe binary-upgrade refresh
 
@@ -569,7 +576,20 @@ output format and exit codes. Neither requires an external `rg` executable.
 Ripgrep-style search (respect `.gitignore`, `--glob`, `--type`, `-i`, `--regex`
 default literal off/on as in rg: pattern is a regex). Output grouped by file:
 `path` then `line: text` (each text clipped to 200 chars), as `rg --heading` prints it. `--files` lists matching
-files only, `--count` counts only. Pages like every command; see Bounded search execution.
+files only. A single `--count` pattern gives matching lines per file.
+With two to 32 patterns, `bykit find -c -e P -e Q -- PATH` shares one directory walk
+and reads each file once. Totals follow argument order. A line matching both
+patterns counts once for each. Two non-overlapping hits of one pattern on that
+line count as one line and two matches. Use `--json` for the `counts` array of
+`{pattern, files, lines, matches}`. The extra `scannedFiles` and `binaryFiles`
+fields count successfully scanned text files and files where binary detection
+stopped the scan. As with a single pattern, matches already seen in earlier
+buffers of a large file can count before a later binary byte stops the scan.
+A complete default CLI view reports these counts on stderr.
+The counts describe only the selected paths and filters. The top-level
+`total` counts patterns with hits. The exit status is 1 if none match and 2 for an
+invalid pattern or missing path. Repeated `-e` requires `--count`.
+Pages like every command. See Bounded search execution.
 `--chars N` (default 200) sets the width. A longer line whose first match lies beyond
 the visible part (minified code) is shown as `(col N) …window…`, starting a third of the
 width before the match; other clipped lines end with `…`. When any line was clipped, a
@@ -684,6 +704,29 @@ path and inclusive 1-based source range. Multiple declarations are listed in
 path order. `--body` includes numbered source when there is one match and no
 skipped paths or scan limits. No matches exit 1. The command respects common\npaging options. `--all` removes the search deadline.
 
+### `bykit inspect NAME [PATH...] [--glob GLOB] [--deps]`
+
+Show a declaration body, file imports, likely callers with enclosing names,
+other references and a dependency summary in one read-only CLI command.
+The search scope, exclusions and lexical limits match `impact --symbol`.
+Callers and import relevance are estimates. A qualified name or a narrower
+path helps disambiguate definitions. The compact view shows at most five
+declarations, 60 body lines each, 12 imports per declaration, 25 calls,
+15 references and three likely tests. Use `--page` for more of this view or
+`--all` for the unabridged report including dependent file paths.
+
+Use `-d` or `--deps` for one hop of static JS/TS context. Bykit checks up to six
+relevant imports per declaration against the original file walk. Explicit paths,
+globs and ignore rules still apply. For example, `bykit inspect price -d src config`
+allows both directories. This does not load modules or run the code.
+Simple relative imports can supply short named helpers (up to eight lines) or
+numeric and boolean properties from local JSON, including small flat maps.
+Context rows use up to 1,024 bytes per declaration. Nested modules must anchor
+file reads to `__dirname` because the runtime working directory is unknown.
+This option can reveal configuration values. Files over 64 KiB, ambiguous
+targets and dynamic imports are skipped. Missing details do not prove a
+dependency is absent. A skipped unrelated file still produces a partial warning.
+
 ### `bykit refs NAME [PATH...] [--glob GLOB]`
 
 Finds a symbol's declarations (same parser as `symbol`) and then every other line that uses it as a whole identifier, grouped by file with 1-based lines and trimmed source; declaration lines are not repeated as references, `Owner.name` searches for `name`, and paths, `--glob` and ignore rules work as in `find`. In `.css`, `.scss`, `.sass` and `.less` files, and in every file when NAME looks like a style name (it starts with `.`, `#`, `%`, `@`, `$` or `--`), `-` is part of an identifier, so `.btn` does not match `btn-primary`. No matches exit 1; standard paging and `--json` apply.
@@ -759,7 +802,10 @@ HEAD, or a range past the end of the file). An untracked file has `0 commits`. `
   (for one file) `--outline`, it exits 2.
 - Several files: `bykit read a.ts:40-90 b.ts:10-30` prints one `==> PATH:A-B <==` section
   per file, separated by a blank line. A file without its own range uses `--lines`, else
-  `--outline` or explicit `--all` (`==> PATH <==`). Without any of these it exits 2.
+  `--outline` or explicit `--all` (`==> PATH <==`). Without these flags, `bykit read a.ts b.ts`
+  groups the unnumbered sources into one paged result in argument order. The default
+  page holds at least 16,000 characters. An explicit `--budget` still takes precedence.
+  The same stream backs every page, without a single-file overview.
   `--symbol`, `--at` and `--around`
   take one file. `--tag` needs a range for every file.
 - With a line range (`--lines` or inline) or `--outline` and no `--budget`, the page size is
@@ -1051,8 +1097,12 @@ disk (unpaged and unwrapped).
 `bykit setup --print-instructions` emits a JSON object with `owner` and `child` strings
 derived from the managed block. Hosts can use these when the provider has no managed
 instructions. The command requires no agent or repository and works in read-only mode.
-The block recommends `bykit find NAME FILE` for a single line and
-`bykit read FILE -s NAME` for a full definition.
+The block recommends `bykit find NAME FILE` for a single line,
+`bykit read FILE -s NAME` for a full definition and `bykit read A B` for two known files.
+Both host hints include `bykit sql DB --schema` or a quoted SQL query and
+`bykit log FILE` for error triage. Repeat `-e` with `-c` for independent counts.
+`inspect` covers definitions and callers. Use `-s` only for a known symbol name.
+The owner hint fits 183 characters and the child hint fits 148.
 
 A host that already provides these instructions can set `BYKIT_HOST_GUIDED=1`
 in its provider and MCP child processes. This omits the default MCP
@@ -1799,7 +1849,9 @@ disarms kill-on-close before closing the job so surviving members keep running.
 Both platforms exit 124 for a deadline and print
 `exit: 124 (deadline exceeded)` with a hint to raise `--timeout` or use
 `bykit wait PORT` for a background server. A command that exits 124 on its own
-prints plain `exit: 124`. Normal exit codes pass through. On Unix a signal
+prints plain `exit: 124`. Normal exit codes pass through. A nonempty single line
+of complete plain output without a retained log omits the redundant `exit: 0`
+footer on success. On Unix a signal
 produces `exit: N (signal S)`, with N equal to 128 + S. Spawn failures exit 1.
 
 Unix: a SIGINT (Ctrl-C), SIGTERM or SIGHUP to bykit while the command runs does not end

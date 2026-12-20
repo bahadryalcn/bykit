@@ -415,10 +415,11 @@ struct Connection {
     roots_supported: bool,
     launch_dir: Option<PathBuf>,
     root_state: RootState,
+    valid_roots: Vec<PathBuf>,
     roots_seq: u64,
     pending_roots_id: Option<String>,
     hashes: RandomState,
-    recent: VecDeque<(Instant, u64, Vec<u64>)>,
+    recent: VecDeque<(Instant, u64, Vec<Fingerprint>)>,
 }
 
 impl Connection {
@@ -462,7 +463,17 @@ impl Connection {
     fn workspace_roots_for_refresh(&self) -> Vec<PathBuf> {
         match &self.root_state {
             RootState::BoundFromRoots(dir) => vec![dir.clone()],
+            RootState::AmbiguousRoots { .. } => self.valid_roots.clone(),
             _ => Vec::new(),
+        }
+    }
+
+    fn multi_root_candidates(&self) -> Option<&[PathBuf]> {
+        match self.root_state {
+            RootState::AmbiguousRoots {
+                valid, invalid: 0, ..
+            } if valid >= 2 && self.valid_roots.len() >= 2 => Some(&self.valid_roots),
+            _ => None,
         }
     }
 
@@ -483,6 +494,7 @@ impl Connection {
             return;
         }
         self.root_state = RootState::PendingRoots;
+        self.valid_roots.clear();
         self.clear_root_caches();
     }
 
@@ -491,6 +503,7 @@ impl Connection {
             return;
         }
         self.root_state = RootState::RootsFailed;
+        self.valid_roots.clear();
         self.clear_root_caches();
     }
 
@@ -499,6 +512,7 @@ impl Connection {
             if !std::fs::metadata(dir).is_ok_and(|meta| meta.is_dir()) {
                 let missing = dir.clone();
                 self.root_state = RootState::DeletedRoot(missing);
+                self.valid_roots.clear();
                 self.clear_root_caches();
             }
         }
@@ -579,17 +593,22 @@ impl Connection {
         }
         let invalid = invalid + extra_invalid;
         if total == 0 {
+            self.valid_roots.clear();
             self.root_state = RootState::EmptyRoots;
         } else if invalid == 0 && unique.len() == 1 {
+            self.valid_roots.clear();
             let target = unique.into_iter().next().expect("one root");
             self.root_state = RootState::BoundFromRoots(target);
         } else if unique.is_empty() {
+            self.valid_roots.clear();
             self.root_state = RootState::InvalidRoots(invalid.max(total));
         } else {
-            // Never guess between multiple roots or partially invalid multi-root lists.
+            // Keep valid roots for unique relative-path probing when all roots are valid,
+            // while never collapsing partially invalid root lists.
+            self.valid_roots = unique.into_iter().collect();
             self.root_state = RootState::AmbiguousRoots {
-                total: unique.len() + invalid,
-                valid: unique.len(),
+                total: self.valid_roots.len() + invalid,
+                valid: self.valid_roots.len(),
                 invalid,
             };
         }
@@ -626,6 +645,7 @@ impl Connection {
             }
         } else {
             self.root_state = RootState::LaunchDir;
+            self.valid_roots.clear();
             self.clear_root_caches();
         }
     }
@@ -739,6 +759,39 @@ fn client_name(name: &str) -> Option<&'static str> {
     matched
 }
 
+struct Fingerprint {
+    whole: u64,
+    lines: Vec<u64>,
+}
+
+// One contiguous edit in rendered output, including line terminators. Batch headings
+// are outside the edit so each item's numbering starts at one.
+fn read_delta(old: &[u64], new: &[u64], body: &str) -> Option<String> {
+    if old.is_empty() || new.is_empty() || old == new {
+        return None;
+    }
+    let start = old.iter().zip(new).take_while(|(a, b)| a == b).count();
+    let tail = old[start..]
+        .iter()
+        .rev()
+        .zip(new[start..].iter().rev())
+        .take_while(|(a, b)| a == b)
+        .count();
+    let removed = old.len() - start - tail;
+    let added = new.len() - start - tail;
+    if removed.max(added) > 16 {
+        return None;
+    }
+    let mut delta = format!(
+        "Changed output at line {} (-{removed} +{added}). Omit changes_only for full output.\n",
+        start + 1
+    );
+    for line in body.split_inclusive('\n').skip(start).take(added) {
+        delta.push_str(line);
+    }
+    (delta.len() < body.len() && delta.chars().count() < body.chars().count()).then_some(delta)
+}
+
 impl Connection {
     // Compare fresh results. Keep only connection-local fingerprints, never files or arguments.
     fn observe(
@@ -772,21 +825,54 @@ impl Connection {
         // Use renderer boundaries, never delimiters found in untrusted file text.
         // An explicitly budgeted response can have additional paging metadata.
         let whole = [text.len()];
-        let ends = if ends.last() == Some(&text.len()) {
-            ends
-        } else {
-            &whole
-        };
+        let exact = ends.last() == Some(&text.len());
+        let ends = if exact { ends } else { &whole };
         let ranges = || {
             std::iter::once(0)
                 .chain(ends.iter().copied())
                 .zip(ends.iter().copied())
         };
+        let requests = args.get("requests").and_then(Value::as_array);
+        let batch = metrics.is_some();
+        let safe_batch = metrics.as_ref().is_some_and(|m| m.duplicates == 0)
+            && exact
+            && requests.is_some_and(|items| items.len() == ends.len());
+        // At most 1024 line hashes across a plan, 128 plans per connection.
+        let mut remaining = 1024;
         let output: Vec<_> = ranges()
-            .map(|(start, end)| self.hashes.hash_one(&text[start..end]))
+            .enumerate()
+            .map(|(i, (start, end))| {
+                let item = &text[start..end];
+                let body = if tool == "bykit_read" {
+                    Some(item)
+                } else if safe_batch && args["requests"][i]["cmd"] == "read" {
+                    item.split_once('\n').map(|(_, body)| body)
+                } else {
+                    None
+                };
+                let mut lines = Vec::new();
+                if let Some(body) = body {
+                    let count = body.split_inclusive('\n').take(remaining + 1).count();
+                    if count <= remaining {
+                        remaining -= count;
+                        lines = body
+                            .split_inclusive('\n')
+                            .map(|line| self.hashes.hash_one(line))
+                            .collect();
+                    }
+                }
+                Fingerprint {
+                    whole: self.hashes.hash_one(item),
+                    lines,
+                }
+            })
             .collect();
         if let Some((_, _, previous)) = previous {
-            let same = previous == output;
+            let same = previous.len() == output.len()
+                && previous
+                    .iter()
+                    .zip(&output)
+                    .all(|(a, b)| a.whole == b.whole);
             if let Some(metrics) = metrics.as_deref_mut() {
                 metrics.unchanged = usize::from(same);
                 metrics.changed = usize::from(!same);
@@ -802,27 +888,43 @@ impl Connection {
                     if let Some(metrics) = metrics {
                         metrics.suppressed = 1;
                     }
-                } else if let Some(metrics) = metrics.filter(|m| {
-                    !same
-                        && m.duplicates == 0
-                        && previous.len() == output.len()
-                        && previous.iter().zip(&output).any(|(a, b)| a == b)
-                }) {
+                } else if !same
+                    && previous.len() == output.len()
+                    && (safe_batch || tool == "bykit_read")
+                {
                     let mut reduced = String::new();
                     for (i, (start, end)) in ranges().enumerate() {
                         let item = &text[start..end];
-                        if previous[i] == output[i] && item.chars().nth(128).is_some() {
-                            reduced.push_str(&format!(
+                        if previous[i].whole == output[i].whole {
+                            let note = format!(
                                 "=== [{}] Unchanged (omit changes_only for full output) ===\n",
                                 i + 1
-                            ));
-                            metrics.suppressed = 1;
+                            );
+                            if item.chars().nth(note.len()).is_some() {
+                                reduced.push_str(&note);
+                                continue;
+                            }
                         } else {
-                            reduced.push_str(item);
+                            let heading = if batch {
+                                item.find('\n').map_or(0, |n| n + 1)
+                            } else {
+                                0
+                            };
+                            if let Some(delta) =
+                                read_delta(&previous[i].lines, &output[i].lines, &item[heading..])
+                            {
+                                reduced.push_str(&item[..heading]);
+                                reduced.push_str(&delta);
+                                continue;
+                            }
                         }
+                        reduced.push_str(item);
                     }
-                    if metrics.suppressed != 0 {
+                    if reduced.len() < text.len() {
                         *text = reduced;
+                        if let Some(metrics) = metrics {
+                            metrics.suppressed = 1;
+                        }
                     }
                 }
             }
@@ -919,6 +1021,7 @@ fn handle_message(
                 connection.apply_initialize_roots(params);
             } else if !connection.cwd_locked {
                 connection.root_state = RootState::LaunchDir;
+                connection.valid_roots.clear();
             }
             connection.clear_root_caches();
             let version = request["params"]["protocolVersion"]
@@ -1026,7 +1129,7 @@ impl Kind {
                     "additionalProperties": false,
                     "required": ["cmd"],
                     "properties": {
-                        "cmd": {"type": "string", "enum": ["read", "symbol", "json", "find", "sql", "log", "diff"]},
+                        "cmd": {"type": "string", "enum": ["read", "symbol", "json", "find", "sql", "log", "diff", "refs", "impact"]},
                         "path": {"type": "string"},
                         "paths": {"type": "array", "items": {"type": "string"}},
                         "lines": {"type": "string"},
@@ -1057,7 +1160,9 @@ impl Kind {
                         "cwd": {"type": "string"},
                         "file": {"type": "string"},
                         "staged": {"type": "boolean"},
-                        "base": {"type": "string"}
+                        "base": {"type": "string"},
+                        "depth": {"type": "integer", "minimum": 1, "maximum": 32},
+                        "imports": {"type": "boolean"}
                     }
                 }
             }),
@@ -1156,19 +1261,20 @@ const BROWSER: Tool = Tool {
 const TOOLS: &[Tool] = &[
     Tool {
         name: "bykit_find",
-        description: "Regex in paths[]. files:true pattern:* + glob.",
+        description: "Regex paths[]/dir. files:true pattern:* glob.",
         fields: &[
             ("pattern", Text),
             ("files", Bool),
             ("count", Bool),
             ("full", Bool),
             ("paths", Strings),
+            ("dir", Text),
             ("glob", Strings),
             ("ignore_case", Bool),
             ("literal", Bool),
             ("context", Integer(0, 20)),
         ],
-        required: &["pattern"],
+        required: &[],
     },
     Tool {
         name: "bykit_read",
@@ -1186,7 +1292,7 @@ const TOOLS: &[Tool] = &[
     },
     Tool {
         name: "bykit_symbol",
-        description: "Declarations. body:true for code.",
+        description: "Declarations + body:true.",
         fields: &[("name", Text), ("paths", Strings), ("body", Bool)],
         required: &["name"],
     },
@@ -1223,7 +1329,7 @@ const TOOLS: &[Tool] = &[
     },
     Tool {
         name: "bykit_log",
-        description: "Regex or ranked query.",
+        description: "Regex or ranked.",
         fields: &[("paths", Strings), ("match", Text), ("query", Text)],
         required: &["paths"],
     },
@@ -1232,10 +1338,12 @@ const TOOLS: &[Tool] = &[
         description: "requests[].cmd. read: path lines|symbol|at|outline|full line_numbers. \
             symbol: name paths body. \
             json: file query keys. \
-            find: paths[] pattern glob literal ignore_case context count files:true pattern:* page full. \
+            find: paths[] glob literal ignore_case context count files:true pattern:* page full. \
             sql: database CSV/JSONL FROM data schema:true inspect:true profile query=optional table timeout:30s,0=off. \
             log: paths match|query. \
-            diff: cwd paths file staged base.",
+            diff: cwd paths file staged base. \
+            refs: name paths glob. \
+            impact: path|paths symbol glob cwd depth imports.",
         fields: &[("requests", Requests)],
         required: &["requests"],
     },
@@ -1255,7 +1363,7 @@ impl Tool {
     fn describe(&self, batch_only: bool) -> Value {
         // The full catalog already lists each command's optional fields.
         let description = if self.name == "bykit_batch" && !batch_only {
-            "requests[].cmd. read: path. find: paths[]. json: file query. SQL inspect/profile CSV/JSONL FROM data"
+            "requests[].cmd read: path, find: paths[], SQL inspect/profile CSV/JSONL FROM data, refs: name, impact: path|symbol."
         } else {
             self.description
         };
@@ -1393,6 +1501,11 @@ impl Tool {
         };
         if self.pages() {
             let complete = reason.is_none()
+                && !normalized.contains_key("page")
+                && !normalized
+                    .get("requests")
+                    .and_then(Value::as_array)
+                    .is_some_and(|items| items.iter().any(|item| item.get("page").is_some()))
                 && !info.incomplete
                 && info.saved == 0
                 && info
@@ -1450,6 +1563,9 @@ impl Tool {
                 return Err(input(format!("Missing argument: {name}")));
             }
         }
+        if self.name == "bykit_find" && !args.contains_key("pattern") {
+            return Err(input("Missing argument: pattern"));
+        }
         let string = |key| args.get(key).and_then(Value::as_str);
         let flag = |key| args.get(key).and_then(Value::as_bool).unwrap_or(false);
         let strings = |key| {
@@ -1462,25 +1578,16 @@ impl Tool {
         let paths = || strings("paths").map(PathBuf::from).collect::<Vec<_>>();
         let path = |key| string(key).map(Path::new);
         let relative_block = connection.relative_query_error();
-        if let Some(ref block_msg) = relative_block {
-            let uses_relative = match self.name {
-                "bykit_read" => !path("path").expect("required path").is_absolute(),
-                "bykit_json" => !path("file").expect("required file").is_absolute(),
-                "bykit_sql" => !path("database").expect("required database").is_absolute(),
-                "bykit_log" | "bykit_find" | "bykit_symbol" => {
-                    let ps = paths();
-                    ps.is_empty() || ps.iter().any(|p| !p.is_absolute())
-                }
-                "bykit_diff" => !path("cwd").is_some_and(Path::is_absolute),
-                "bykit_batch" | "bykit_page" => false,
-                _ => false,
-            };
-            if uses_relative {
-                return Err(input(block_msg.clone()));
-            }
-        }
+        let root_policy = match connection.multi_root_candidates() {
+            Some(roots) => batch::RootPolicy::MultiRoot(roots),
+            None => match relative_block.as_deref() {
+                Some(msg) => batch::RootPolicy::Block(msg),
+                None => batch::RootPolicy::Allow,
+            },
+        };
         match self.name {
             "bykit_find" => {
+                let resolved_paths = resolve_path_list(paths(), root_policy)?;
                 let files = flag("files");
                 let count = flag("count");
                 if files && count {
@@ -1496,7 +1603,7 @@ impl Tool {
                 let result = search::mcp_search(
                     &search::Query {
                         pattern: string("pattern").unwrap_or_default(),
-                        paths: &paths(),
+                        paths: &resolved_paths,
                         globs: &strings("glob").map(str::to_owned).collect::<Vec<_>>(),
                         types: &[],
                         ignore_case: flag("ignore_case"),
@@ -1550,6 +1657,9 @@ impl Tool {
                 Ok(body)
             }
             "bykit_read" => {
+                let resolved_file =
+                    resolve_single_path(path("path").expect("required path"), root_policy)?;
+                let file = resolved_file.as_ref();
                 let lines = string("lines");
                 let symbol = string("symbol");
                 let at = args.get("at").and_then(Value::as_u64).map(|n| n as usize);
@@ -1561,7 +1671,6 @@ impl Tool {
                 if modes.into_iter().filter(|selected| *selected).count() > 1 {
                     return Err(input("Choose one of lines, symbol, at, or outline"));
                 }
-                let file = path("path").expect("required path");
                 let mut result = read::read(
                     file,
                     lines,
@@ -1594,39 +1703,57 @@ impl Tool {
                 }
                 Ok(result)
             }
-            "bykit_symbol" => read::symbol(
-                &paths(),
-                string("name").unwrap_or_default(),
-                flag("body"),
-                Some(crate::scan_deadline()),
-            ),
-            "bykit_json" => data::run(
-                path("file").expect("required file"),
-                string("query"),
-                flag("keys"),
-                &[],
-                &[],
-                &[],
-                None,
-            )
-            .map(Body::text),
-            "bykit_sql" => sql::run(
-                path("database").expect("required database"),
-                string("query"),
-                flag("schema"),
-                flag("inspect"),
-                flag("profile"),
-                args.get("timeout").and_then(Value::as_u64),
-            )
-            .map(Body::text),
-            "bykit_diff" => diff::run_in(
-                path("cwd"),
-                &paths(),
-                path("file"),
-                flag("staged"),
-                string("base"),
-            ),
-            "bykit_log" => process::log_evidence(&paths(), string("match"), string("query"), false),
+            "bykit_symbol" => {
+                let resolved_paths = resolve_path_list(paths(), root_policy)?;
+                read::symbol(
+                    &resolved_paths,
+                    string("name").unwrap_or_default(),
+                    flag("body"),
+                    Some(crate::scan_deadline()),
+                )
+            }
+            "bykit_json" => {
+                let file = resolve_single_path(path("file").expect("required file"), root_policy)?;
+                data::run(
+                    file.as_ref(),
+                    string("query"),
+                    flag("keys"),
+                    &[],
+                    &[],
+                    &[],
+                    None,
+                )
+                .map(Body::text)
+            }
+            "bykit_sql" => {
+                let database =
+                    resolve_single_path(path("database").expect("required database"), root_policy)?;
+                sql::run(
+                    database.as_ref(),
+                    string("query"),
+                    flag("schema"),
+                    flag("inspect"),
+                    flag("profile"),
+                    args.get("timeout").and_then(Value::as_u64),
+                )
+                .map(Body::text)
+            }
+            "bykit_diff" => {
+                let diff_paths = paths();
+                let diff_file = path("file");
+                let cwd = resolve_diff_cwd(path("cwd"), diff_file, &diff_paths, root_policy)?;
+                diff::run_in(
+                    cwd.as_deref(),
+                    &diff_paths,
+                    diff_file,
+                    flag("staged"),
+                    string("base"),
+                )
+            }
+            "bykit_log" => {
+                let resolved_paths = resolve_path_list(paths(), root_policy)?;
+                process::log_evidence(&resolved_paths, string("match"), string("query"), false)
+            }
             "bykit_batch" => {
                 let count = args["requests"].as_array().map_or(0, Vec::len);
                 if count == 0 {
@@ -1659,7 +1786,7 @@ impl Tool {
                     &mut info.ends,
                     &mut info.saved,
                     hint.as_deref(),
-                    relative_block.as_deref(),
+                    root_policy,
                 ))
             }
             "bykit_page" => match sessions {
@@ -1667,6 +1794,69 @@ impl Tool {
                 None => Err(input("bykit_page needs bykit mcp --browser")),
             },
             _ => unreachable!("tool must come from TOOLS or BROWSER"),
+        }
+    }
+}
+
+fn resolve_single_path<'a>(
+    p: &'a Path,
+    policy: batch::RootPolicy<'_>,
+) -> crate::Result<std::borrow::Cow<'a, Path>> {
+    if p.is_absolute() {
+        return Ok(std::borrow::Cow::Borrowed(p));
+    }
+    match policy {
+        batch::RootPolicy::Allow => Ok(std::borrow::Cow::Borrowed(p)),
+        batch::RootPolicy::Block(msg) => Err(input(msg)),
+        batch::RootPolicy::MultiRoot(roots) => batch::resolve_relative_in_roots(p, roots)
+            .map(std::borrow::Cow::Owned)
+            .map_err(input),
+    }
+}
+
+fn resolve_path_list(
+    mut paths: Vec<PathBuf>,
+    policy: batch::RootPolicy<'_>,
+) -> crate::Result<Vec<PathBuf>> {
+    match policy {
+        batch::RootPolicy::Allow => Ok(paths),
+        batch::RootPolicy::Block(msg) => {
+            if paths.is_empty() || paths.iter().any(|p| !p.is_absolute()) {
+                Err(input(msg))
+            } else {
+                Ok(paths)
+            }
+        }
+        batch::RootPolicy::MultiRoot(roots) => {
+            if paths.is_empty() {
+                return Err(input(batch::multi_root_unresolved_error(roots.len())));
+            }
+            for p in &mut paths {
+                if !p.is_absolute() {
+                    *p = batch::resolve_relative_in_roots(p, roots).map_err(input)?;
+                }
+            }
+            Ok(paths)
+        }
+    }
+}
+
+fn resolve_diff_cwd<'a>(
+    cwd: Option<&'a Path>,
+    file: Option<&Path>,
+    paths: &[PathBuf],
+    policy: batch::RootPolicy<'_>,
+) -> crate::Result<Option<std::borrow::Cow<'a, Path>>> {
+    if let Some(dir) = cwd {
+        return resolve_single_path(dir, policy).map(Some);
+    }
+    match policy {
+        batch::RootPolicy::Allow => Ok(None),
+        batch::RootPolicy::Block(msg) => Err(input(msg)),
+        batch::RootPolicy::MultiRoot(roots) => {
+            batch::resolve_common_root_for_paths(file, paths, roots)
+                .map(|root| Some(std::borrow::Cow::Owned(root)))
+                .map_err(input)
         }
     }
 }
@@ -1854,8 +2044,8 @@ mod tests {
         .unwrap();
         let size = response["result"].to_string().len();
         // Budget serialized schemas separately from initialize instructions.
-        // Two SQL timeout properties (direct and batch) plus the unit and zero semantics.
-        assert!(size <= 4_620 + 110, "tools/list is {size} bytes");
+        // Includes bykit_find `dir` alignment and `refs`/`impact` in `bykit_batch` (<= 5,500 ceiling).
+        assert!(size <= 4_920, "tools/list is {size} bytes");
     }
 
     /// The field names serde lists in "expected one of `a`, `b`" errors.
@@ -2207,5 +2397,99 @@ mod tests {
         ] {
             assert_eq!(client_name(raw), expected, "{raw}");
         }
+    }
+
+    #[test]
+    fn smart_multi_root_resolves_unique_and_reports_ambiguous_or_missing_paths() {
+        let dir = tempfile::tempdir().unwrap();
+        let a = dir.path().join("proj_a");
+        let b = dir.path().join("proj_b");
+        std::fs::create_dir_all(a.join("src")).unwrap();
+        std::fs::create_dir_all(b.join("src")).unwrap();
+        std::fs::write(a.join("src/only_a.rs"), "pub fn from_a() {}\n").unwrap();
+        std::fs::write(a.join("src/shared.rs"), "pub fn shared_a() {}\n").unwrap();
+        std::fs::write(b.join("src/shared.rs"), "pub fn shared_b() {}\n").unwrap();
+
+        let mut conn = Connection {
+            launch_dir: Some(dir.path().to_path_buf()),
+            roots_supported: true,
+            ..Connection::default()
+        };
+        conn.apply_root_entries(2, vec![a.clone(), b.clone()], 0);
+        assert!(conn.multi_root_candidates().is_some());
+
+        let call = |conn: &mut Connection, name: &str, arguments: Value| {
+            let req = json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "tools/call",
+                "params": {"name": name, "arguments": arguments}
+            });
+            let resp =
+                handle_request(req.to_string().as_bytes(), 4000, false, false, None, conn).unwrap();
+            let result = &resp["result"];
+            (
+                result["isError"].as_bool().unwrap(),
+                result["content"][0]["text"].as_str().unwrap().to_owned(),
+            )
+        };
+
+        // Unique match resolves cleanly across direct tools.
+        let (is_err, text) = call(&mut conn, "bykit_read", json!({"path": "src/only_a.rs"}));
+        assert!(!is_err, "{text}");
+        assert!(text.contains("from_a"), "{text}");
+
+        // Ambiguous match (exists in both roots) explains exact match count and advises --cwd.
+        let (is_err, text) = call(&mut conn, "bykit_read", json!({"path": "src/shared.rs"}));
+        assert!(is_err, "{text}");
+        assert!(
+            text.contains("matches 2 of 2 workspace roots") && text.contains("--cwd"),
+            "{text}"
+        );
+
+        // Missing in all roots preserves existing client-reported error message.
+        let (is_err, text) = call(&mut conn, "bykit_read", json!({"path": "src/missing.rs"}));
+        assert!(is_err, "{text}");
+        assert!(text.contains("client reported 2 workspace roots"), "{text}");
+
+        // Partial-invalid roots NEVER probe valid_roots.
+        conn.apply_root_entries(2, vec![a], 1);
+        assert!(conn.multi_root_candidates().is_none());
+        let (is_err, text) = call(&mut conn, "bykit_read", json!({"path": "src/only_a.rs"}));
+        assert!(is_err, "{text}");
+        assert!(text.contains("1 valid, 1 invalid"), "{text}");
+    }
+
+    #[test]
+    fn bykit_find_schema_exposes_dir_and_allows_files_without_pattern() {
+        let listed = handle(
+            br#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#,
+            4000,
+            false,
+        )
+        .unwrap();
+        let find = listed["result"]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|tool| tool["name"] == "bykit_find")
+            .unwrap();
+        assert_eq!(find["inputSchema"]["additionalProperties"], false);
+        assert_eq!(find["inputSchema"]["properties"]["dir"]["type"], "string");
+        assert_eq!(find["inputSchema"]["required"], json!([]));
+
+        // Without files:true, omitting pattern still returns Missing argument: pattern.
+        let call = json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tools/call",
+            "params": {"name": "bykit_find", "arguments": {"dir": "."}}
+        });
+        let resp = handle(call.to_string().as_bytes(), 4000, false).unwrap();
+        assert_eq!(resp["result"]["isError"], true);
+        assert!(resp["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("Missing argument: pattern"));
     }
 }

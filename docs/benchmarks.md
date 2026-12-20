@@ -89,6 +89,11 @@ python bench/release_data.py --check
 python -m unittest discover -s bench -p 'test_*.py'
 ```
 
+4. Follow the [per-release benchmark checks](../bench/release-guard.md) before tagging.
+   Record the paired AI trials with the same Windows binary. Review the comparison
+   and any open targets from the preceding release. The publish job checks the
+   evidence again and attaches its decision to the release.
+
 ## Pre-release AI tool coverage gate
 
 Before tagging a release, verify live agents exercise all 8 read-only MCP tools and all 9 core CLI commands with zero schema errors, zero SQL timeouts, 100% `agent` attribution, and passing tests using the pinned fixture harness:

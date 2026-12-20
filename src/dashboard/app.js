@@ -56,6 +56,7 @@
   }
 
   function fmtBytes(n) {
+    if (n < 0) return "-" + fmtBytes(-n);
     const v = Number(n || 0);
     if (v >= 1_073_741_824) return (v / 1_073_741_824).toFixed(2) + " GiB";
     if (v >= 1_048_576) return (v / 1_048_576).toFixed(2) + " MiB";
@@ -136,6 +137,193 @@
     document.getElementById("kpi-latency").textContent = fmtDuration(t.medianMs);
     document.getElementById("kpi-latency-sub").textContent =
       "Total: " + fmtDuration(t.totalMs);
+  }
+
+  function buildReductionCell(measuredCalls, reductionPct) {
+    const td = document.createElement("td");
+    td.className = "num";
+    if (!measuredCalls) {
+      td.className = "num muted";
+      td.textContent = "unmeasured";
+      return td;
+    }
+    const pct = Math.max(0, Math.min(100, Number(reductionPct || 0)));
+    const wrap = document.createElement("div");
+    wrap.className = "savings-bar-cell";
+
+    const svg = document.createElementNS(SVG_NS, "svg");
+    svg.setAttribute("class", "savings-bar-svg");
+    svg.setAttribute("viewBox", "0 0 100 8");
+    svg.setAttribute("aria-hidden", "true");
+
+    const track = document.createElementNS(SVG_NS, "rect");
+    track.setAttribute("x", "0");
+    track.setAttribute("y", "0");
+    track.setAttribute("width", "100");
+    track.setAttribute("height", "8");
+    track.setAttribute("rx", "4");
+    track.setAttribute("class", "savings-bar-track");
+    svg.appendChild(track);
+
+    if (pct > 0) {
+      const fill = document.createElementNS(SVG_NS, "rect");
+      fill.setAttribute("x", "0");
+      fill.setAttribute("y", "0");
+      fill.setAttribute("width", pct.toFixed(1));
+      fill.setAttribute("height", "8");
+      fill.setAttribute("rx", "4");
+      fill.setAttribute("class", "savings-bar-fill");
+      svg.appendChild(fill);
+    }
+
+    const label = document.createElement("span");
+    label.className = "savings-bar-pct";
+    label.textContent = Number(reductionPct || 0).toFixed(1) + "%";
+
+    wrap.appendChild(svg);
+    wrap.appendChild(label);
+    td.appendChild(wrap);
+    return td;
+  }
+
+  function renderSavings(report) {
+    const s = report.savings || {};
+    const totalCalls = Number(s.totalCalls || 0);
+    const measuredCalls = Number(s.measuredCalls || 0);
+    const rawBytes = Number(s.rawBytes || 0);
+    const emittedBytes = Number(s.emittedBytes || 0);
+    const savedBytes = Number(s.savedBytes || 0);
+    const estTokens = Number(s.estTokensSaved || 0);
+    const reductionPct = Number(s.reductionPct || 0);
+    const errorRatePct = Number(s.errorRatePct || 0);
+    const medianMs = Number(s.medianMs || 0);
+
+    if (measuredCalls > 0) {
+      document.getElementById("savings-bytes").textContent = fmtBytes(savedBytes);
+      document.getElementById("savings-bytes-sub").textContent =
+        fmtBytes(rawBytes) + " raw → " + fmtBytes(emittedBytes) + " emitted";
+      document.getElementById("savings-tokens").textContent =
+        "~" + fmtCompact(estTokens);
+      document.getElementById("savings-tokens-sub").textContent =
+        fmtInt(estTokens) + " est. tokens (~bytes/4)";
+      document.getElementById("savings-reduction").textContent =
+        reductionPct.toFixed(1) + "%";
+      document.getElementById("savings-reduction-sub").textContent =
+        fmtInt(measuredCalls) + " of " + fmtInt(totalCalls) + " calls measured";
+    } else if (totalCalls > 0) {
+      document.getElementById("savings-bytes").textContent = "Unmeasured";
+      document.getElementById("savings-bytes-sub").textContent =
+        "No byte-measured calls in window";
+      document.getElementById("savings-tokens").textContent = "—";
+      document.getElementById("savings-tokens-sub").textContent =
+        "Savings are never fabricated";
+      document.getElementById("savings-reduction").textContent = "—";
+      document.getElementById("savings-reduction-sub").textContent =
+        "0 of " + fmtInt(totalCalls) + " calls measured";
+    } else {
+      document.getElementById("savings-bytes").textContent = "—";
+      document.getElementById("savings-bytes-sub").textContent =
+        "No invocations in window";
+      document.getElementById("savings-tokens").textContent = "—";
+      document.getElementById("savings-tokens-sub").textContent =
+        "Estimated from measured bytes";
+      document.getElementById("savings-reduction").textContent = "—";
+      document.getElementById("savings-reduction-sub").textContent =
+        "0 calls in window";
+    }
+
+    document.getElementById("savings-health").textContent =
+      totalCalls > 0 ? fmtDuration(medianMs) + " median" : "—";
+    document.getElementById("savings-health-sub").textContent =
+      totalCalls > 0
+        ? errorRatePct.toFixed(1) + "% error rate"
+        : "Error rate & median latency";
+
+    const agentsBody = document.getElementById("savings-agents-body");
+    agentsBody.textContent = "";
+    const byAgent = s.byAgent || [];
+    if (byAgent.length === 0) {
+      const tr = document.createElement("tr");
+      const td = document.createElement("td");
+      td.colSpan = 9;
+      td.className = "empty-state";
+      td.textContent = "No recorded invocations in this window.";
+      tr.appendChild(td);
+      agentsBody.appendChild(tr);
+    } else {
+      byAgent.forEach((a) => {
+        const tr = document.createElement("tr");
+        const measured = Number(a.measuredCalls || 0);
+
+        const tdAgent = document.createElement("td");
+        tdAgent.className = "cmd-badge";
+        tdAgent.textContent = a.agent;
+        tr.appendChild(tdAgent);
+
+        const cells = [
+          fmtInt(a.calls),
+          fmtInt(measured),
+          measured ? fmtBytes(a.rawBytes) : "—",
+          measured ? fmtBytes(a.emittedBytes) : "—",
+          measured ? fmtBytes(a.savedBytes) : "—",
+          measured ? "~" + fmtInt(a.estTokensSaved) : "—",
+        ];
+        cells.forEach((val) => {
+          const td = document.createElement("td");
+          td.className = "num";
+          td.textContent = val;
+          tr.appendChild(td);
+        });
+
+        tr.appendChild(buildReductionCell(measured, a.reductionPct));
+
+        const tdErr = document.createElement("td");
+        const errPct = Number(a.errorRatePct || 0);
+        tdErr.className = errPct > 0 ? "num fail-text" : "num";
+        tdErr.textContent = errPct.toFixed(1) + "%";
+        tr.appendChild(tdErr);
+
+        agentsBody.appendChild(tr);
+      });
+    }
+
+    const cmdsDetail = document.getElementById("savings-cmds-detail");
+    const cmdsBody = document.getElementById("savings-cmds-body");
+    cmdsBody.textContent = "";
+    const byCmd = s.byCmd || [];
+    cmdsDetail.classList.toggle("hidden", byCmd.length === 0);
+    byCmd.slice(0, 15).forEach((c) => {
+      const tr = document.createElement("tr");
+      const measured = Number(c.measuredCalls || 0);
+
+      const tdCmd = document.createElement("td");
+      tdCmd.className = "cmd-badge";
+      tdCmd.textContent = c.cmd;
+      tr.appendChild(tdCmd);
+
+      const cells = [
+        fmtInt(c.calls),
+        fmtInt(measured),
+        measured ? fmtBytes(c.savedBytes) : "—",
+        measured ? "~" + fmtInt(c.estTokensSaved) : "—",
+      ];
+      cells.forEach((val) => {
+        const td = document.createElement("td");
+        td.className = "num";
+        td.textContent = val;
+        tr.appendChild(td);
+      });
+
+      tr.appendChild(buildReductionCell(measured, c.reductionPct));
+
+      const tdErr = document.createElement("td");
+      const errPct = Number(c.errorRatePct || 0);
+      tdErr.className = errPct > 0 ? "num fail-text" : "num";
+      tdErr.textContent = errPct.toFixed(1) + "%";
+      tr.appendChild(tdErr);
+
+      cmdsBody.appendChild(tr);
+    });
   }
 
   function renderChart(report) {
@@ -525,6 +713,7 @@
       setError("");
       setActiveRangeButton(data.since);
       renderKpis(data);
+      renderSavings(data);
       renderAgents(data);
       renderChart(data);
       renderCommands(data);

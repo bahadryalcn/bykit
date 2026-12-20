@@ -133,13 +133,50 @@ fn several_files_with_outline() {
 }
 
 #[test]
-fn several_files_need_a_range_or_outline_and_inline_ranges_refuse_other_modes() {
+fn several_files_share_one_page_stream_without_forcing_all() {
+    let s = Sandbox::new();
+    s.write("a.txt", "one\ntwo\n");
+    s.write("b.txt", "three\n");
+    let (code, text) = s.run(&["read", "a.txt", "b.txt"], None);
+    assert_eq!(code, 0, "{text}");
+    assert_eq!(text, "==> a.txt <==\none\ntwo\n\n==> b.txt <==\nthree\n");
+    let (code, text) = s.run(&["read", "a.txt:2-2", "b.txt"], None);
+    assert_eq!(code, 0, "{text}");
+    assert_eq!(text, "==> a.txt:2-2 <==\n2: two\n\n==> b.txt <==\nthree\n");
+    s.write("b.txt", "three\n\n");
+    let (code, plain) = s.run(&["read", "a.txt", "b.txt"], None);
+    assert_eq!(code, 0, "{plain}");
+    assert!(plain.ends_with("three\n\n"));
+    assert_eq!(
+        plain,
+        s.run(&["read", "a.txt", "b.txt", "--no-line-numbers"], None)
+            .1
+    );
+    s.write("a.txt", &numbered(800));
+    let (code, first) = s.run(&["read", "a.txt", "b.txt", "--budget", "400"], None);
+    assert_eq!(code, 0, "{first}");
+    assert!(
+        first.contains("--page 2") && !first.contains("three"),
+        "{first}"
+    );
+    let (code, explicit) = s.run(
+        &["read", "a.txt", "b.txt", "--budget", "400", "--page", "1"],
+        None,
+    );
+    assert_eq!(code, 0, "{explicit}");
+    assert_eq!(first, explicit);
+    let (code, whole) = s.run(&["read", "a.txt", "b.txt", "--all"], None);
+    assert_eq!(code, 0, "{whole}");
+    assert!(whole.contains("three"));
+}
+
+#[test]
+fn inline_ranges_refuse_other_modes() {
     let s = Sandbox::new();
     s.write("a.txt", &numbered(3));
     s.write("b.txt", &numbered(3));
     for args in [
-        &["read", "a.txt", "b.txt"][..],
-        &["read", "a.txt:1-2", "--lines", "1:2"],
+        &["read", "a.txt:1-2", "--lines", "1:2"][..],
         &["read", "a.txt:1-2", "--symbol", "x"],
         &["read", "a.txt:1-2", "--outline"],
         &["read", "a.txt:1-2", "b.txt:1-2", "--at", "1"],

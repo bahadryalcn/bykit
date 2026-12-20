@@ -1954,6 +1954,19 @@ fn finish(
         interrupted,
         ..
     } = exit;
+    // A complete plain line already conveys the result. Keep the footer for
+    // empty output, structured summaries, retained logs and abnormal exits.
+    if code == 0
+        && path.is_none()
+        && matches!(kind, SummaryKind::Plain)
+        && !timed_out
+        && interrupted.is_none()
+        && exit.signal.is_none()
+        && !selected.trim().is_empty()
+        && selected.lines().count() == 1
+    {
+        return Ok(selected.trim_end_matches(['\r', '\n']).to_owned());
+    }
     let text = format!("{selected}{}", command_footer(path, &exit, timeout));
     if code == 0 {
         Ok(text)

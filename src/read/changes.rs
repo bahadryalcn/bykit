@@ -154,23 +154,39 @@ pub(crate) fn run(path: &Path, reset: bool, scope: Option<&str>, opts: &Opts) ->
         Some(state) => {
             let key =
                 parse_key(&state.key).ok_or_else(|| failed("the baseline has no valid key"))?;
-            let current = line_digests(key, &lines);
-            let before = digests(&state.lines);
+            let whole = whole_digest(key, &text);
             let since = now.saturating_sub(state.updated);
-            let body = changed(
-                &shown,
-                &scope_note,
-                &lines,
-                &before,
-                &current,
-                state.reads + 1,
-                Some(since),
-            );
+            // A repeat still advances the read counter and replaces the paged
+            // result. Reuse its encoded lines without hashing or diffing them.
+            let (body, encoded) = if whole == state.whole && state.lines.len() / 16 == lines.len() {
+                (
+                    unchanged(
+                        &shown,
+                        &scope_note,
+                        lines.len(),
+                        state.reads + 1,
+                        Some(since),
+                    ),
+                    state.lines.clone(),
+                )
+            } else {
+                let current = line_digests(key, &lines);
+                let body = changed(
+                    &shown,
+                    &scope_note,
+                    &lines,
+                    &digests(&state.lines),
+                    &current,
+                    state.reads + 1,
+                    Some(since),
+                );
+                (body, join(&current))
+            };
             let next = State {
                 version: VERSION,
                 check,
-                whole: whole_digest(key, &text),
-                lines: join(&current),
+                whole,
+                lines: encoded,
                 prev: Some(state.lines),
                 key: state.key,
                 reads: state.reads + 1,
@@ -466,6 +482,21 @@ fn initial(shown: &str, scope_note: &str, lines: &[&str], new: bool) -> Body {
     }
 }
 
+fn unchanged(shown: &str, scope_note: &str, count: usize, read: u64, since: Option<u64>) -> Body {
+    let age = since
+        .map(|seconds| format!(" ({} ago)", age(seconds)))
+        .unwrap_or_default();
+    Body {
+        text: "no changes".into(),
+        summary: Some(format!(
+            "{shown}{scope_note}: read {read}, no changes since the read before{age} · {}",
+            plural(count, "line")
+        )),
+        summary_first: true,
+        ..Default::default()
+    }
+}
+
 /// The changed lines between two reads: `before` and `after` are line digests, `lines` the
 /// text that `after` is of. `since` is the age of the baseline in seconds, unknown on a page.
 fn changed(
@@ -478,22 +509,13 @@ fn changed(
     since: Option<u64>,
 ) -> Body {
     let (hunks, added, removed) = hunks(lines, before, after);
+    if hunks.is_empty() {
+        return unchanged(shown, scope_note, lines.len(), read, since);
+    }
     let age = since
         .map(|seconds| format!(" ({} ago)", age(seconds)))
         .unwrap_or_default();
     let mut summary = format!("{shown}{scope_note}: read {read}");
-    if hunks.is_empty() {
-        summary.push_str(&format!(
-            ", no changes since the read before{age} · {}",
-            plural(lines.len(), "line")
-        ));
-        return Body {
-            text: "no changes".into(),
-            summary: Some(summary),
-            summary_first: true,
-            ..Default::default()
-        };
-    }
     summary.push_str(&format!(
         ", {} since the read before{age} · +{added} -{removed} · {} now",
         plural(hunks.len(), "changed hunk"),

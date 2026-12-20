@@ -394,3 +394,50 @@ fn many_overloads_are_merged() {
 "
     );
 }
+
+#[test]
+fn automatic_source_index_handles_single_and_dense_declarations() {
+    let mut single = format!("fn alone() {{\n{}}}\n", "    // padding\n".repeat(1800));
+    focus_source(Path::new("sample.rs"), &mut single, RANGE_BUDGET);
+    assert!(single.contains("1: fn alone()") && !single.contains("padding"));
+
+    let mut dense: String = (0..800)
+        .map(|n| format!("fn value{n}() -> usize {{ {n} }}\n"))
+        .collect();
+    let original = dense.clone();
+    focus_source(Path::new("sample.rs"), &mut dense, RANGE_BUDGET);
+    assert!(dense.contains("800: value799") && dense.len() < original.len());
+    for path in ["sample.md", "sample.json", "sample.txt"] {
+        let mut data = original.clone();
+        focus_source(Path::new(path), &mut data, RANGE_BUDGET);
+        assert_eq!(data, original);
+    }
+}
+
+#[test]
+fn automatic_overview_keeps_later_symbols_after_long_inline_bodies() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("inline.rs");
+    let source = format!(
+        "fn first() {{ /* {} */ }}\nfn last() {{}}\n",
+        "padding".repeat(200)
+    );
+    std::fs::write(&path, &source).unwrap();
+    let get = |outline, all| {
+        let opts = Opts {
+            budget: 300,
+            all,
+            json: false,
+            page: None,
+            slack: 0,
+        };
+        read(
+            &path, None, false, None, None, outline, None, None, &opts, None,
+        )
+        .unwrap()
+        .text
+    };
+    assert!(get(false, false).starts_with("Outline:\n1: first\n2: fn last()"));
+    assert!(get(true, false).contains("padding"));
+    assert_eq!(get(false, true), source);
+}

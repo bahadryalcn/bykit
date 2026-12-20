@@ -49,6 +49,160 @@ impl Sandbox {
 const NONE: &[&str] = &[];
 
 #[test]
+fn repeated_patterns_count_files_and_lines_independently() {
+    let s = Sandbox::new();
+    s.write("src/a.js", "a+ a+\nboth a+\nBOTH\n");
+    s.write("src/b.js", "both\n");
+    s.write("src/extra.txt", "both a+\n");
+    let args = [
+        "find", "-ciF", "-e", "a+", "-e", "both", "-e", "absent", "-g", "*.js", "--", "src",
+        "src/a.js",
+    ];
+    let (code, text) = s.run(&args);
+    assert_eq!(code, 0, "{text}");
+    assert_eq!(
+        text.trim(),
+        "\"a+\": 1 file, 2 lines, 3 matches\n\"both\": 2 files, 3 lines, 3 matches\n\"absent\": 0 files, 0 lines, 0 matches\nnote: scanned 2 text files for all patterns"
+    );
+    let (_, json) = s.run(&[&["--json"][..], &args].concat());
+    let parsed: Value = serde_json::from_str(&json).unwrap();
+    assert_eq!(parsed["scannedFiles"], 2);
+    assert_eq!(parsed["binaryFiles"], 0);
+    assert_eq!(
+        parsed["counts"],
+        serde_json::json!([
+            {"pattern":"a+", "files":1, "lines":2,"matches":3},
+            {"pattern":"both", "files":2, "lines":3,"matches":3},
+            {"pattern":"absent", "files":0, "lines":0,"matches":0}
+        ]),
+        "{json}"
+    );
+}
+
+#[test]
+fn repeated_counts_distinguish_regex_occurrences_from_matching_lines() {
+    let s = Sandbox::new();
+    s.write(
+        "src/one.js",
+        "function example_a(){} function example_b(){}\r\nend\r\n",
+    );
+    s.write("src/two.txt", "function example_c(){}\n");
+    let (code, text) = s.run(&[
+        "find",
+        "-c",
+        "-e",
+        r"function\s+example_\w+",
+        "-e",
+        "^end$",
+        "-g",
+        "*.js",
+        "src",
+        "--json",
+    ]);
+    assert_eq!(code, 0, "{text}");
+    let json: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(json["counts"][0]["files"], 1);
+    assert_eq!(json["counts"][0]["lines"], 1);
+    assert_eq!(json["counts"][0]["matches"], 2);
+    assert_eq!(json["counts"][1]["matches"], 1);
+    assert_eq!(json["total"], 2);
+}
+
+#[test]
+fn repeated_patterns_preserve_search_encoding_and_line_semantics() {
+    let s = Sandbox::new();
+    s.write(
+        "big",
+        &format!("{}\nbeta\nbeta alpha\n", "alpha\n".repeat(12000)),
+    );
+    s.write("bom", "\u{feff}alpha beta\n");
+    let wide: Vec<_> = "\u{feff}alpha\nbeta\n"
+        .encode_utf16()
+        .flat_map(u16::to_le_bytes)
+        .collect();
+    fs::write(s.root.path().join("wide"), wide).unwrap();
+    s.write("binary", "alpha beta\0\n");
+    let (code, text) = s.run(&[
+        "rg", "-c", "-e", "^alpha", "-e", "beta$", "-e", "^alpha", ".",
+    ]);
+    assert_eq!(code, 0, "{text}");
+    assert_eq!(
+        text.lines().collect::<Vec<_>>(),
+        [
+            "\"^alpha\": 3 files, 12002 lines, 12002 matches",
+            "\"beta$\": 3 files, 3 lines, 3 matches",
+            "\"^alpha\": 3 files, 12002 lines, 12002 matches",
+            "note: scanned 3 text files for all patterns, 1 binary"
+        ]
+    );
+}
+
+#[test]
+fn language_counts_include_js_modules_without_extra_scans() {
+    let s = Sandbox::new();
+    for name in [
+        "src/test.js",
+        "src/lib/a.cjs",
+        "src/lib/b.mjs",
+        "src/ignored.ts",
+    ] {
+        s.write(name, "function work(x) { return work(x); }\n");
+    }
+    s.write("src/extra.js", "const y = 1;\n");
+    let (code, text) = s.run(&[
+        "find", "-c", "-e", "function", "-e", "work", "src", "-t", "js", "--json",
+    ]);
+    assert_eq!(code, 0, "{text}");
+    let data: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(data["scannedFiles"], 4);
+    assert_eq!(data["counts"][0]["files"], 3);
+    assert_eq!(data["counts"][1]["matches"], 6);
+}
+
+#[test]
+fn zero_counts_distinguish_empty_selection_from_no_matches() {
+    let s = Sandbox::new();
+    s.write("src/a.js", "const price = 2;\n");
+    let start = &["find", "-c", "-e", "missing", "-e", "absent"][..];
+    let (code, no_selection) = s.run(&[start, &["-g", "src"]].concat());
+    assert_eq!(code, 1);
+    assert!(no_selection.contains("no files selected"), "{no_selection}");
+    let (code, no_hits) = s.run(&[start, &["src", "-g", "*.js"]].concat());
+    assert_eq!(code, 1);
+    assert!(
+        no_hits.contains("scanned 1 text file for all patterns"),
+        "{no_hits}"
+    );
+    let (_, machine) = s.run(&[start, &["src", "--json"]].concat());
+    let data: Value = serde_json::from_str(&machine).unwrap();
+    assert_eq!(data["scannedFiles"], 1);
+    assert_eq!(data["total"], 0);
+}
+
+#[test]
+fn repeated_patterns_validate_and_report_partial_counts() {
+    let s = Sandbox::new();
+    s.write("a", "ok\n");
+    let (code, text) = s.run(&["find", "-c", "-e", "ok", "-e", "no", "a", "missing"]);
+    assert_eq!(code, 2, "{text}");
+    assert!(
+        text.contains("missing") && text.contains("1 file, 1 line"),
+        "{text}"
+    );
+    assert!(!text.contains("note: scanned"));
+    let (code, text) = s.run(&["find", "-c", "-e", "no", "-e", "none", "a"]);
+    assert_eq!(code, 1, "{text}");
+    assert_eq!(text.matches("0 files, 0 lines").count(), 2);
+    assert_eq!(s.run(&["find", "-e", "ok", "-e", "no"]).0, 2);
+    assert_eq!(s.run(&["find", "-c", "-e", "ok", "-e", "["]).0, 2);
+    let mut many = vec!["find", "-c"];
+    for _ in 0..33 {
+        many.extend(["-e", "ok"]);
+    }
+    assert_eq!(s.run(&many).0, 2);
+}
+
+#[test]
 fn multi_file_counts_show_matching_line_total_without_altering_stdout() {
     let s = Sandbox::new();
     s.write("a.rs", "needle needle\nneedle\nno\n");

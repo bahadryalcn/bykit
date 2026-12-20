@@ -4,7 +4,7 @@ use std::{
     collections::BTreeMap,
     fs::{self, OpenOptions},
     io::{BufRead, BufReader, ErrorKind, Write},
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::OnceLock,
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
@@ -927,9 +927,13 @@ pub(crate) fn parse_since(since: Option<&str>) -> Result<u64> {
     Ok(now().saturating_sub(seconds))
 }
 
-fn read_entries(since: Option<&str>, mut visit: impl FnMut(Entry)) -> Result<()> {
+fn read_entries_from_path(
+    file_path: Option<&Path>,
+    since: Option<&str>,
+    mut visit: impl FnMut(Entry),
+) -> Result<()> {
     let cutoff = parse_since(since)?;
-    let file = match path().map(fs::File::open) {
+    let file = match file_path.map(fs::File::open) {
         Some(Ok(file)) => Some(file),
         Some(Err(error)) if error.kind() != ErrorKind::NotFound => return Err(error.into()),
         _ => None,
@@ -956,6 +960,11 @@ fn read_entries(since: Option<&str>, mut visit: impl FnMut(Entry)) -> Result<()>
         visit(entry);
     }
     Ok(())
+}
+
+fn read_entries(since: Option<&str>, visit: impl FnMut(Entry)) -> Result<()> {
+    let p = path();
+    read_entries_from_path(p.as_deref(), since, visit)
 }
 
 pub fn summary(since: Option<&str>, json: bool) -> Result<String> {
@@ -1415,6 +1424,388 @@ pub fn report(since: Option<&str>) -> Result<serde_json::Value> {
     Ok(serde_json::to_value(report)?)
 }
 
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct SavingsReport {
+    pub since: Option<String>,
+    pub total_calls: usize,
+    pub measured_calls: usize,
+    pub raw_bytes: u64,
+    pub emitted_bytes: u64,
+    pub saved_bytes: i128,
+    pub est_tokens_saved: i128,
+    pub reduction_pct: f64,
+    pub error_rate_pct: f64,
+    pub median_ms: u128,
+    pub by_agent: Vec<AgentSavings>,
+    pub by_cmd: Vec<CmdSavings>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct AgentSavings {
+    pub agent: String,
+    pub calls: usize,
+    pub measured_calls: usize,
+    pub raw_bytes: u64,
+    pub emitted_bytes: u64,
+    pub saved_bytes: i128,
+    pub est_tokens_saved: i128,
+    pub reduction_pct: f64,
+    pub error_rate_pct: f64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct CmdSavings {
+    pub cmd: String,
+    pub calls: usize,
+    pub measured_calls: usize,
+    pub raw_bytes: u64,
+    pub emitted_bytes: u64,
+    pub saved_bytes: i128,
+    pub est_tokens_saved: i128,
+    pub reduction_pct: f64,
+    pub error_rate_pct: f64,
+}
+
+#[derive(Default)]
+struct SavingsBucket {
+    calls: usize,
+    measured_calls: usize,
+    failures: usize,
+    raw_bytes: u64,
+    emitted_bytes: u64,
+    saved_bytes: i128,
+}
+
+#[derive(Default)]
+struct SavingsAcc {
+    total_calls: usize,
+    measured_calls: usize,
+    failures: usize,
+    raw_bytes: u64,
+    emitted_bytes: u64,
+    saved_bytes: i128,
+    latencies: Vec<u128>,
+    by_agent: BTreeMap<String, SavingsBucket>,
+    by_cmd: BTreeMap<String, SavingsBucket>,
+}
+
+fn measure_entry(entry: &Entry) -> Option<(u64, u64, i128)> {
+    let raw = entry.raw_bytes?;
+    let emitted = entry.out_bytes? as u64;
+    Some((raw, emitted, i128::from(raw) - i128::from(emitted)))
+}
+
+fn pct_round2(part: i128, total: u64) -> f64 {
+    if total == 0 {
+        0.0
+    } else {
+        ((part as f64 * 100.0 / total as f64) * 100.0).round() / 100.0
+    }
+}
+
+impl SavingsAcc {
+    fn record(&mut self, entry: &Entry) {
+        let failed = usize::from(entry.exit != 0);
+        let measured = measure_entry(entry);
+
+        self.total_calls += 1;
+        self.failures += failed;
+        self.latencies.push(entry.ms);
+        if let Some((raw, emitted, saved)) = measured {
+            self.measured_calls += 1;
+            self.raw_bytes = self.raw_bytes.saturating_add(raw);
+            self.emitted_bytes = self.emitted_bytes.saturating_add(emitted);
+            self.saved_bytes = self.saved_bytes.saturating_add(saved);
+        }
+
+        let agent = self.by_agent.entry(agent_name(entry).into()).or_default();
+        agent.calls += 1;
+        agent.failures += failed;
+        if let Some((raw, emitted, saved)) = measured {
+            agent.measured_calls += 1;
+            agent.raw_bytes = agent.raw_bytes.saturating_add(raw);
+            agent.emitted_bytes = agent.emitted_bytes.saturating_add(emitted);
+            agent.saved_bytes = agent.saved_bytes.saturating_add(saved);
+        }
+
+        let cmd = self.by_cmd.entry(entry.cmd.clone()).or_default();
+        cmd.calls += 1;
+        cmd.failures += failed;
+        if let Some((raw, emitted, saved)) = measured {
+            cmd.measured_calls += 1;
+            cmd.raw_bytes = cmd.raw_bytes.saturating_add(raw);
+            cmd.emitted_bytes = cmd.emitted_bytes.saturating_add(emitted);
+            cmd.saved_bytes = cmd.saved_bytes.saturating_add(saved);
+        }
+    }
+
+    fn finish(mut self, since: Option<&str>) -> SavingsReport {
+        let mut by_agent: Vec<AgentSavings> = self
+            .by_agent
+            .into_iter()
+            .map(|(agent, b)| AgentSavings {
+                agent,
+                calls: b.calls,
+                measured_calls: b.measured_calls,
+                raw_bytes: b.raw_bytes,
+                emitted_bytes: b.emitted_bytes,
+                saved_bytes: b.saved_bytes,
+                est_tokens_saved: b.saved_bytes / 4,
+                reduction_pct: pct_round2(b.saved_bytes, b.raw_bytes),
+                error_rate_pct: pct_round2(b.failures as i128, b.calls as u64),
+            })
+            .collect();
+        by_agent.sort_by(|a, b| {
+            b.saved_bytes
+                .cmp(&a.saved_bytes)
+                .then_with(|| b.calls.cmp(&a.calls))
+                .then_with(|| a.agent.cmp(&b.agent))
+        });
+
+        let mut by_cmd: Vec<CmdSavings> = self
+            .by_cmd
+            .into_iter()
+            .map(|(cmd, b)| CmdSavings {
+                cmd,
+                calls: b.calls,
+                measured_calls: b.measured_calls,
+                raw_bytes: b.raw_bytes,
+                emitted_bytes: b.emitted_bytes,
+                saved_bytes: b.saved_bytes,
+                est_tokens_saved: b.saved_bytes / 4,
+                reduction_pct: pct_round2(b.saved_bytes, b.raw_bytes),
+                error_rate_pct: pct_round2(b.failures as i128, b.calls as u64),
+            })
+            .collect();
+        by_cmd.sort_by(|a, b| {
+            b.saved_bytes
+                .cmp(&a.saved_bytes)
+                .then_with(|| b.calls.cmp(&a.calls))
+                .then_with(|| a.cmd.cmp(&b.cmd))
+        });
+
+        SavingsReport {
+            since: since.map(str::to_owned),
+            total_calls: self.total_calls,
+            measured_calls: self.measured_calls,
+            raw_bytes: self.raw_bytes,
+            emitted_bytes: self.emitted_bytes,
+            saved_bytes: self.saved_bytes,
+            est_tokens_saved: self.saved_bytes / 4,
+            reduction_pct: pct_round2(self.saved_bytes, self.raw_bytes),
+            error_rate_pct: pct_round2(self.failures as i128, self.total_calls as u64),
+            median_ms: median(&mut self.latencies),
+            by_agent,
+            by_cmd,
+        }
+    }
+}
+
+pub(crate) fn compute_savings_from_path(
+    file_path: &Path,
+    since: Option<&str>,
+) -> Result<SavingsReport> {
+    let mut acc = SavingsAcc::default();
+    read_entries_from_path(Some(file_path), since, |entry| acc.record(&entry))?;
+    Ok(acc.finish(since))
+}
+
+pub(crate) fn compute_savings(since: Option<&str>) -> Result<SavingsReport> {
+    let Some(file_path) = path() else {
+        parse_since(since)?;
+        return Ok(SavingsAcc::default().finish(since));
+    };
+    compute_savings_from_path(&file_path, since)
+}
+
+fn fmt_thousands(n: impl Into<i128>) -> String {
+    let n = n.into();
+    if n < 0 {
+        return format!("-{}", fmt_thousands(-n));
+    }
+    let s = n.to_string();
+    let bytes = s.as_bytes();
+    let mut out = String::with_capacity(bytes.len() + bytes.len() / 3);
+    let first = bytes.len() % 3;
+    if first > 0 {
+        out.push_str(&s[..first]);
+    }
+    for chunk in bytes[first..].chunks(3) {
+        if !out.is_empty() {
+            out.push(',');
+        }
+        out.push_str(std::str::from_utf8(chunk).expect("ascii digits"));
+    }
+    out
+}
+
+fn fmt_bytes(n: impl Into<i128>) -> String {
+    let n = n.into();
+    if n < 0 {
+        return format!("-{}", fmt_bytes(-n));
+    }
+    if n >= 1_073_741_824 {
+        format!("{:.2} GiB", n as f64 / 1_073_741_824.0)
+    } else if n >= 1_048_576 {
+        format!("{:.2} MiB", n as f64 / 1_048_576.0)
+    } else if n >= 1024 {
+        format!("{:.1} KiB", n as f64 / 1024.0)
+    } else {
+        format!("{n} B")
+    }
+}
+
+fn fmt_ms(ms: u128) -> String {
+    if ms >= 60_000 {
+        format!("{:.1}m", ms as f64 / 60_000.0)
+    } else if ms >= 1_000 {
+        format!("{:.2}s", ms as f64 / 1_000.0)
+    } else {
+        format!("{ms} ms")
+    }
+}
+
+fn format_savings_report(report: &SavingsReport, json: bool) -> Result<String> {
+    if json {
+        return Ok(serde_json::to_string(report)?);
+    }
+    if report.total_calls == 0 {
+        return Ok(match &report.since {
+            Some(window) => format!("No recorded invocations in the last {window}"),
+            None => "No recorded invocations".into(),
+        });
+    }
+
+    use std::fmt::Write;
+    let mut out = String::new();
+    let window = report
+        .since
+        .as_deref()
+        .map_or_else(|| "all time".to_owned(), |s| format!("last {s}"));
+    let unmeasured = report.total_calls.saturating_sub(report.measured_calls);
+
+    let _ = writeln!(
+        out,
+        "Bykit savings ({window}) - output only, negative means growth"
+    );
+    let _ = writeln!(
+        out,
+        "  calls:     {} total, {} measured ({} unmeasured)",
+        fmt_thousands(report.total_calls as u64),
+        fmt_thousands(report.measured_calls as u64),
+        fmt_thousands(unmeasured as u64),
+    );
+    if report.measured_calls > 0 {
+        let _ = writeln!(
+            out,
+            "  measured:  {} raw -> {} emitted",
+            fmt_bytes(report.raw_bytes),
+            fmt_bytes(report.emitted_bytes),
+        );
+        let _ = writeln!(
+            out,
+            "  net saved: {} ({:.1}% reduction), ~{} est. tokens (~bytes/4)",
+            fmt_bytes(report.saved_bytes),
+            report.reduction_pct,
+            fmt_thousands(report.est_tokens_saved),
+        );
+    } else {
+        let _ = writeln!(
+            out,
+            "  measured:  no byte-measured calls in window (savings not fabricated)"
+        );
+    }
+    let _ = writeln!(
+        out,
+        "  health:    {:.1}% error rate, median {}",
+        report.error_rate_pct,
+        fmt_ms(report.median_ms),
+    );
+
+    if !report.by_agent.is_empty() {
+        let _ = writeln!(out, "\nBy agent:");
+        let width = report
+            .by_agent
+            .iter()
+            .map(|a| a.agent.len())
+            .max()
+            .unwrap_or(0)
+            .clamp(7, 20);
+        for a in &report.by_agent {
+            if a.measured_calls > 0 {
+                let _ = writeln!(
+                    out,
+                    "  {:<width$}  {} ({} measured)  {} saved (~{} est. tok, {:.1}%)  {:.1}% err",
+                    a.agent,
+                    plural(a.calls, "call"),
+                    a.measured_calls,
+                    fmt_bytes(a.saved_bytes),
+                    fmt_thousands(a.est_tokens_saved),
+                    a.reduction_pct,
+                    a.error_rate_pct,
+                );
+            } else {
+                let _ = writeln!(
+                    out,
+                    "  {:<width$}  {} (0 measured)  unmeasured  {:.1}% err",
+                    a.agent,
+                    plural(a.calls, "call"),
+                    a.error_rate_pct,
+                );
+            }
+        }
+    }
+
+    if !report.by_cmd.is_empty() {
+        let _ = writeln!(out, "\nTop commands:");
+        const MAX_CMDS: usize = 10;
+        let shown = &report.by_cmd[..report.by_cmd.len().min(MAX_CMDS)];
+        let width = shown
+            .iter()
+            .map(|c| c.cmd.len())
+            .max()
+            .unwrap_or(0)
+            .clamp(7, 20);
+        for c in shown {
+            if c.measured_calls > 0 {
+                let _ = writeln!(
+                    out,
+                    "  {:<width$}  {} ({} measured)  {} saved (~{} est. tok, {:.1}%)  {:.1}% err",
+                    c.cmd,
+                    plural(c.calls, "call"),
+                    c.measured_calls,
+                    fmt_bytes(c.saved_bytes),
+                    fmt_thousands(c.est_tokens_saved),
+                    c.reduction_pct,
+                    c.error_rate_pct,
+                );
+            } else {
+                let _ = writeln!(
+                    out,
+                    "  {:<width$}  {} (0 measured)  unmeasured  {:.1}% err",
+                    c.cmd,
+                    plural(c.calls, "call"),
+                    c.error_rate_pct,
+                );
+            }
+        }
+        if report.by_cmd.len() > MAX_CMDS {
+            let remaining = report.by_cmd.len() - MAX_CMDS;
+            let _ = writeln!(out, "  ... and {} more", plural(remaining, "command"));
+        }
+    }
+
+    Ok(out.trim_end_matches('\n').to_owned())
+}
+
+pub fn savings_report(since: Option<&str>, json: bool) -> Result<String> {
+    let report = compute_savings(since)?;
+    format_savings_report(&report, json)
+}
+
 #[cfg(test)]
 mod tests {
     use super::{format_utc_date, median, reason};
@@ -1476,5 +1867,236 @@ mod tests {
         assert!(is_launcher_wrapper("node.exe"));
         assert!(!is_launcher_wrapper("cargo.exe"));
         assert!(!is_launcher_wrapper("agy.exe"));
+    }
+
+    #[test]
+    fn compute_savings_handles_raw_truncated_unmeasured_and_multi_agent() {
+        use super::{compute_savings_from_path, format_savings_report, now};
+        use serde_json::json;
+
+        let dir = tempfile::tempdir().unwrap();
+        let log_path = dir.path().join("stats.jsonl");
+        let ts = now();
+        let old_ts = ts.saturating_sub(10 * 86_400);
+
+        let lines = [
+            // 1. Measured via raw_bytes + out_bytes (codex, run) -> raw=10_000, emitted=1_000, saved=9_000
+            json!({
+                "ts": ts.saturating_sub(60),
+                "cmd": "run",
+                "cwdHash": "a",
+                "exit": 0,
+                "outChars": 950,
+                "truncatedChars": 0,
+                "ms": 100,
+                "rawBytes": 10_000,
+                "outBytes": 1_000,
+                "agent": "codex"
+            }),
+            // 2. Measured via paired byte counts (claude, run) -> raw=4_000, emitted=out_chars=500, saved=3_500
+            json!({
+                "ts": ts.saturating_sub(50),
+                "cmd": "run",
+                "cwdHash": "a",
+                "exit": 1,
+                "outChars": 500,
+                "truncatedChars": 0,
+                "ms": 40,
+                "rawBytes": 4_000,"outBytes":500,
+                "agent": "claude"
+            }),
+            // 3. Measured via paired bytes (antigravity, mcp.batch) -> raw=2_000+6_000=8_000, emitted=2_000, saved=6_000
+            json!({
+                "ts": ts.saturating_sub(40),
+                "cmd": "mcp.batch",
+                "cwdHash": "a",
+                "exit": 0,
+                "outChars": 2_000,
+                "truncatedChars": 6_000,"rawBytes":8000,"outBytes":2000,
+                "ms": 20,
+                "agent": "antigravity"
+            }),
+            // 4. Unmeasured (codex, read) -> never fabricates savings; counts toward calls/median/error rate
+            json!({
+                "ts": ts.saturating_sub(30),
+                "cmd": "read",
+                "cwdHash": "a",
+                "exit": 0,
+                "outChars": 300,
+                "truncatedChars": 0,
+                "ms": 10,
+                "agent": "codex"
+            }),
+            // 5. Unmeasured failure with unknown/unrecognized agent -> mapped to "unknown"
+            json!({
+                "ts": ts.saturating_sub(20),
+                "cmd": "find",
+                "cwdHash": "a",
+                "exit": 2,
+                "outChars": 80,
+                "truncatedChars": 0,
+                "ms": 30,
+                "agent": "not-in-allowlist"
+            }),
+            // 6. Measured run where emitted > raw (short log with footer) -> negative savings
+            json!({
+                "ts": ts.saturating_sub(10),
+                "cmd": "check",
+                "cwdHash": "a",
+                "exit": 0,
+                "outChars": 200,
+                "truncatedChars": 0,
+                "ms": 60,
+                "rawBytes": 50,
+                "outBytes": 200,
+                "agent": "opencode"
+            }),
+            // 7. Old record outside 7d window (included when since=None, excluded when since=Some("7d"))
+            json!({
+                "ts": old_ts,
+                "cmd": "log",
+                "cwdHash": "a",
+                "exit": 0,
+                "outChars": 1_000,
+                "truncatedChars": 19_000,"rawBytes":20000,"outBytes":1000,
+                "ms": 500,
+                "agent": "claude"
+            }),
+        ];
+        let mut content = lines
+            .iter()
+            .map(serde_json::Value::to_string)
+            .collect::<Vec<_>>()
+            .join("\n");
+        content.push_str("\n{not valid json}\n");
+        std::fs::write(&log_path, content).unwrap();
+
+        // Filtered to 7d: excludes record #7 (10 days old)
+        let recent = compute_savings_from_path(&log_path, Some("7d")).unwrap();
+        assert_eq!(recent.since.as_deref(), Some("7d"));
+        assert_eq!(recent.total_calls, 6);
+        assert_eq!(recent.measured_calls, 4);
+        assert_eq!(recent.raw_bytes, 10_000 + 4_000 + 8_000 + 50);
+        assert_eq!(recent.emitted_bytes, 1_000 + 500 + 2_000 + 200);
+        assert_eq!(recent.saved_bytes, 9_000 + 3_500 + 6_000 - 150);
+        assert_eq!(recent.est_tokens_saved, 18_350 / 4);
+        // latencies: [10, 20, 30, 40, 60, 100] -> median = (30 + 40) / 2 = 35
+        assert_eq!(recent.median_ms, 35);
+        // 2 failures out of 6 -> 33.33%
+        assert!((recent.error_rate_pct - 33.33).abs() < 1e-9);
+        // 18_350 / 22_050 = 83.22%
+        assert!((recent.reduction_pct - 83.22).abs() < 1e-9);
+        // Agent order: codex (9000), antigravity (6000), claude (3500), unknown (0), opencode (-150)
+        assert_eq!(recent.by_agent.len(), 5);
+        assert_eq!(recent.by_agent[4].saved_bytes, -150);
+        assert_eq!(recent.by_agent[4].reduction_pct, -300.0);
+        assert_eq!(recent.by_cmd.last().unwrap().saved_bytes, -150);
+        assert_eq!(recent.by_agent[0].agent, "codex");
+        assert_eq!(recent.by_agent[0].calls, 2);
+        assert_eq!(recent.by_agent[0].measured_calls, 1);
+        assert_eq!(recent.by_agent[0].saved_bytes, 9_000);
+        assert_eq!(recent.by_agent[1].agent, "antigravity");
+        assert_eq!(recent.by_agent[1].saved_bytes, 6_000);
+        assert_eq!(recent.by_agent[2].agent, "claude");
+        assert_eq!(recent.by_agent[2].saved_bytes, 3_500);
+        assert!((recent.by_agent[2].error_rate_pct - 100.0).abs() < 1e-9);
+        // Unmeasured unknown agent never fabricates savings
+        let unknown = recent
+            .by_agent
+            .iter()
+            .find(|a| a.agent == "unknown")
+            .unwrap();
+        assert_eq!(unknown.calls, 1);
+        assert_eq!(unknown.measured_calls, 0);
+        assert_eq!(unknown.saved_bytes, 0);
+        assert!(unknown.reduction_pct.abs() < 1e-9);
+        assert!((unknown.error_rate_pct - 100.0).abs() < 1e-9);
+
+        // Command order: run (12500), mcp.batch (6000), then unmeasured and expanding commands
+        assert_eq!(recent.by_cmd[0].cmd, "run");
+        assert_eq!(recent.by_cmd[0].saved_bytes, 12_500);
+        assert_eq!(recent.by_cmd[1].cmd, "mcp.batch");
+        assert_eq!(recent.by_cmd[1].saved_bytes, 6_000);
+
+        // Text and JSON formatting
+        let text = format_savings_report(&recent, false).unwrap();
+        assert!(text.contains("Bykit savings (last 7d)"), "{text}");
+        assert!(text.contains("~bytes/4"), "{text}");
+        assert!(text.contains("By agent:"), "{text}");
+        assert!(text.contains("Top commands:"), "{text}");
+        assert!(text.contains("codex"), "{text}");
+        assert!(text.contains("unmeasured"), "{text}");
+
+        let json_str = format_savings_report(&recent, true).unwrap();
+        let parsed: serde_json::Value = serde_json::from_str(&json_str).unwrap();
+        assert_eq!(parsed["totalCalls"], 6);
+        assert_eq!(parsed["measuredCalls"], 4);
+        assert_eq!(parsed["savedBytes"], 18_350);
+        assert_eq!(parsed["estTokensSaved"], 4_587);
+        assert_eq!(parsed["byAgent"][0]["agent"], "codex");
+        assert_eq!(parsed["byCmd"][0]["cmd"], "run");
+
+        // All time includes record #7 (claude gets 19_000 + 3_500 = 22_500, overtaking codex)
+        let all = compute_savings_from_path(&log_path, None).unwrap();
+        assert_eq!(all.total_calls, 7);
+        assert_eq!(all.measured_calls, 5);
+        assert_eq!(all.by_agent[0].agent, "claude");
+        assert_eq!(all.by_agent[0].saved_bytes, 22_500);
+        assert_eq!(all.by_cmd[0].cmd, "log");
+        assert_eq!(all.by_cmd[0].saved_bytes, 19_000);
+    }
+
+    #[test]
+    fn compute_savings_handles_empty_missing_and_unmeasured_only_logs() {
+        use super::{compute_savings_from_path, format_savings_report, now};
+        use serde_json::json;
+
+        let dir = tempfile::tempdir().unwrap();
+        let missing = dir.path().join("does-not-exist.jsonl");
+        let empty = compute_savings_from_path(&missing, None).unwrap();
+        assert_eq!(empty.total_calls, 0);
+        assert_eq!(empty.measured_calls, 0);
+        assert_eq!(empty.saved_bytes, 0);
+        assert_eq!(empty.est_tokens_saved, 0);
+        assert!(empty.reduction_pct.abs() < 1e-9);
+        assert!(empty.error_rate_pct.abs() < 1e-9);
+        assert!(empty.by_agent.is_empty());
+        assert!(empty.by_cmd.is_empty());
+        assert_eq!(
+            format_savings_report(&empty, false).unwrap(),
+            "No recorded invocations"
+        );
+        let empty_window = compute_savings_from_path(&missing, Some("24h")).unwrap();
+        assert_eq!(
+            format_savings_report(&empty_window, false).unwrap(),
+            "No recorded invocations in the last 24h"
+        );
+
+        // Invalid --since fails even when log does not exist
+        assert!(compute_savings_from_path(&missing, Some("bogus")).is_err());
+
+        // Unmeasured-only log
+        let unmeasured_path = dir.path().join("unmeasured.jsonl");
+        let row = json!({
+            "ts": now(),
+            "cmd": "read",
+            "cwdHash": "b",
+            "exit": 0,
+            "outChars": 120,
+            "truncatedChars": 0,
+            "ms": 5,
+            "agent": "claude"
+        });
+        std::fs::write(&unmeasured_path, format!("{row}\n")).unwrap();
+        let report = compute_savings_from_path(&unmeasured_path, None).unwrap();
+        assert_eq!(report.total_calls, 1);
+        assert_eq!(report.measured_calls, 0);
+        assert_eq!(report.raw_bytes, 0);
+        assert_eq!(report.emitted_bytes, 0);
+        assert_eq!(report.saved_bytes, 0);
+        assert_eq!(report.est_tokens_saved, 0);
+        let text = format_savings_report(&report, false).unwrap();
+        assert!(text.contains("savings not fabricated"), "{text}");
+        assert!(text.contains("unmeasured"), "{text}");
     }
 }

@@ -41,7 +41,7 @@ RUN tar -xzf /tmp/rg.tgz -C /usr/local/bin --strip-components=1 --wildcards '*/r
 # native binary when the platform package is missing). The arms call the native binary directly.
 RUN mkdir -p /opt/npm && cd /opt/npm && echo '{"name":"bench-tools","private":true}' > package.json \
  && npm install --ignore-scripts --no-audit --no-fund --save-exact \
-      agent-browser@0.45.0 typescript@5.9.2 eslint@9.36.0 vitest@5.1.0 jest@30.5.2 \
+      agent-browser@0.45.0 tsrs@7.1.0 typescript@5.9.2 eslint@9.36.0 vitest@5.1.0 jest@30.5.2 \
  && rm -rf /root/.npm \
  && bin=node_modules/@agent-browser/cli-linux-x64-gnu/bin/agent-browser \
  && chmod 755 "$bin" && ln -s "/opt/npm/$bin" /usr/local/bin/agent-browser && agent-browser --version

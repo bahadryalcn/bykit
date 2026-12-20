@@ -496,3 +496,83 @@ fn cli_batch_canonicalizes_matching_aliases_and_rejects_conflicts() {
         );
     }
 }
+
+#[test]
+fn runs_refs_and_impact_with_cwd_and_isolates_errors() {
+    let dir = tempdir().unwrap();
+    let root = dir.path();
+    let pkg = root.join("pkg");
+    fs::create_dir_all(pkg.join("src")).unwrap();
+    fs::write(root.join("note.txt"), "root note\n").unwrap();
+    fs::write(
+        pkg.join("src/core.ts"),
+        "export function compute(x: number) {\n  return x + 1;\n}\n",
+    )
+    .unwrap();
+    fs::write(
+        pkg.join("src/service.ts"),
+        "import { compute } from './core';\nexport function run() {\n  return compute(5);\n}\n",
+    )
+    .unwrap();
+
+    let plan = json!([
+        {"cmd": "read", "path": "note.txt"},
+        {"cmd": "refs", "name": "compute", "paths": ["pkg/src"], "glob": ["*.ts"]},
+        {"cmd": "impact", "path": "src/core.ts", "cwd": "pkg", "depth": 3, "imports": true},
+        {"cmd": "impact", "symbol": "compute", "paths": ["pkg/src"]},
+        {"cmd": "impact", "path": "src/core.ts", "cwd": "missing"},
+        {"cmd": "impact", "path": "src/core.ts", "cwd": "pkg", "depth": 0},
+        {"cmd": "read", "path": "note.txt"}
+    ]);
+    let assertion = batch(root)
+        .arg("--json")
+        .write_stdin(plan.to_string())
+        .assert()
+        .code(1);
+    let items: Vec<Value> = serde_json::from_slice(&assertion.get_output().stdout).unwrap();
+    assert_eq!(items.len(), 7);
+    let text = |at: usize| items[at]["text"].as_str().unwrap();
+    assert!(text(0).contains("root note"));
+    assert_eq!(items[1]["cmd"], "refs");
+    assert_eq!(items[1]["target"], "compute");
+    assert!(
+        text(1).contains("declarations (1)") && text(1).contains("service.ts"),
+        "{}",
+        items[1]
+    );
+    assert_eq!(items[2]["cmd"], "impact");
+    assert!(
+        text(2).contains("direct dependents (1)")
+            && text(2).contains("src/service.ts")
+            && text(2).contains("direct imports (0)"),
+        "{}",
+        items[2]
+    );
+    assert_eq!(items[3]["cmd"], "impact");
+    assert_eq!(items[3]["target"], "compute");
+    assert!(
+        text(3).contains("likely call sites") && text(3).contains("compute(5)"),
+        "{}",
+        items[3]
+    );
+    assert!(
+        items[4]["error"]
+            .as_str()
+            .unwrap()
+            .contains("directory not found"),
+        "{}",
+        items[4]
+    );
+    assert!(
+        items[5]["error"]
+            .as_str()
+            .unwrap()
+            .contains("between 1 and 32"),
+        "{}",
+        items[5]
+    );
+    assert!(text(6).contains("root note"), "{}", items[6]);
+    for ok in [0, 1, 2, 3, 6] {
+        assert!(items[ok].get("error").is_none(), "{}", items[ok]);
+    }
+}

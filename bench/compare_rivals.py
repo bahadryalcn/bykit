@@ -307,12 +307,21 @@ def t_npm_jest(ws, bk, rtk, env, rep, runs, warm):
 
 
 def t_js_runners(ws, bk, rtk, env, rep, runs, warm):
-    """tsc, ESLint and Vitest: real tools, only when installed (nothing is downloaded)."""
+    """tsrs, tsc, ESLint and Vitest: real tools, only when installed (nothing is downloaded)."""
     rows, share = [], C.share
     tsc, eslint = shutil.which("tsc"), shutil.which("eslint")
-    no = C.need("tsc")
     d = ws / "tscproj"
     facts = make_tsc(d)
+    # RTK's tsc command runs a different compiler. Compare tsrs with its own raw output.
+    tsrs = shutil.which("tsrs")
+    no = C.need("tsrs")
+    arms = [
+        Arm("bykit run -- tsrs", T("bykit run -- tsrs -p ."), [dict(cmd=[bk, "run", "--", "tsrs", "-p", "."], cwd=d)], skip=no),
+        Arm("raw tsrs", T("tsrs -p ."), [dict(cmd=[tsrs, "-p", "."], cwd=d)], skip=no),
+    ]
+    measure(arms, env, runs, warm)
+    rows += rep.table("TypeScript: tsrs on 40 files, 3 errors", arms, share(facts))
+    no = C.need("tsc")
     arms = [
         Arm("bykit run -- tsc", T("bykit run -- tsc -p ."), [dict(cmd=[bk, "run", "--", "tsc", "-p", "."], cwd=d)], skip=no),
         Arm("rtk tsc", T("rtk tsc -p ."), [dict(cmd=[rtk, "tsc", "-p", "."], cwd=d)], skip=no),

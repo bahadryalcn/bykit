@@ -2,6 +2,7 @@
 //! conservative transitive reverse-dependency discovery and heuristic symbol call-site analysis.
 
 mod symbol;
+pub(crate) use symbol::scan_scoped;
 
 use crate::{
     context::deps::{self, Language, RelatedTest, ReverseDependent},

@@ -1,5 +1,6 @@
 //! Runner-specific summaries for `bykit run`: pytest, `cargo test`, TypeScript `tsc`, ESLint,
-//! Vitest, Playwright, jest and `go test` (also through npm, pnpm or yarn scripts),
+//! Vitest, Playwright, jest, `go test`, Ruff, mypy, Pyright/basedpyright, `dotnet build`/`test`,
+//! Gradle, Maven, `dart analyze`/`flutter test` (also through npm, pnpm or yarn scripts),
 //! `npm install`/`npm ci` and BuildKit's plain `docker build` output, recognised from the shape
 //! of the log (never from argv). A summary is produced only when every check on the whole log
 //! agrees; anything unusual falls back to the generic selection in `process::run`.
@@ -293,6 +294,37 @@ fn test_tools(
         .or_else(|| playwright(plain, code, limit).map(|text| part(text, SummaryKind::Playwright)))
         .or_else(|| jest(plain, code, limit).map(|text| part(text, SummaryKind::Jest)))
         .or_else(|| gotest(plain, code, limit).map(|text| part(text, SummaryKind::GoTest)))
+        .or_else(|| {
+            ruff(plain, code, limit).map(|(text, whole)| Summary {
+                text,
+                kind: SummaryKind::Ruff,
+                whole,
+            })
+        })
+        .or_else(|| {
+            mypy(plain, code, limit).map(|(text, whole)| Summary {
+                text,
+                kind: SummaryKind::Mypy,
+                whole,
+            })
+        })
+        .or_else(|| {
+            pyright(plain, code, limit).map(|(text, whole)| Summary {
+                text,
+                kind: SummaryKind::Pyright,
+                whole,
+            })
+        })
+        .or_else(|| dotnet(plain, code, limit).map(|text| part(text, SummaryKind::Dotnet)))
+        .or_else(|| gradle(plain, code, limit).map(|text| part(text, SummaryKind::Gradle)))
+        .or_else(|| maven(plain, code, limit).map(|text| part(text, SummaryKind::Maven)))
+        .or_else(|| {
+            dart(plain, code, limit).map(|(text, whole)| Summary {
+                text,
+                kind: SummaryKind::Dart,
+                whole,
+            })
+        })
 }
 
 /// Byte length of the terminal escape starting at `bytes[0] == 0x1b`:
@@ -476,22 +508,28 @@ fn assemble_all(
 
 mod cargo;
 mod docker;
+mod dotnet;
 mod gotest;
 mod js;
+mod jvm_dart;
 mod mask;
 mod npm;
 mod playwright;
 mod pytest;
+mod python_lint;
 use playwright::playwright;
 #[cfg(test)]
 mod tests;
 
 use cargo::{cargo, cargo_framed, join};
 use docker::{docker, output_trouble};
+use dotnet::dotnet;
 use gotest::gotest;
 use js::{eslint, jest, relative_to, tsc, vitest};
+use jvm_dart::{dart, gradle, maven};
 #[cfg(test)]
 use mask::secret_name;
 use mask::{mask, mask_output, mask_tokens, opens_private_key, path_token};
 use npm::{has_wrapper_lines, npm_install, unwrap_scripts};
 use pytest::{pytest, pytest_framed};
+use python_lint::{mypy, pyright, ruff};

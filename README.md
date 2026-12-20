@@ -109,6 +109,8 @@ After [installing Bykit](#install), try these lookups in this repository. The CL
 | What changed in that file? | `bykit diff --file src/main.rs` | `bykit_diff` `{"file":"src/main.rs"}` |
 | Which version is in the manifest? | `bykit json Cargo.toml package.version` | `bykit_json` `{"file":"Cargo.toml","query":"package.version"}` |
 
+For errors in a long log, start with `bykit log worker.log`. For an unfamiliar SQLite database, inspect `bykit sql orders.db --schema` before a query. To count two patterns independently, run `bykit find -c -e TODO -e FIXME -- src`. Each pattern gets separate totals for files, matching lines and matches.
+
 **For agents** · Use the matching tool for one lookup. Group independent requests in `bykit_batch`. If only batch is loaded, send one item. If MCP is unavailable, use the CLI. [MCP request examples](docs/mcp.md) · [CLI reference](SPEC.md)
 
 ## Tools
@@ -338,6 +340,7 @@ with printed bytes. It does not establish a token bill.
 | What you need | Command |
 | --- | --- |
 | Read one function in a large file | `bykit read src/routes.ts --symbol registerRoutes` |
+| Read two known files in one call | `bykit read src/routes.ts src/auth.ts` |
 | Find its callers | `bykit refs registerRoutes src` |
 | Review one file in a large diff | `bykit diff main...HEAD --file src/routes.ts` |
 | Spot missing environment keys without printing values | `bykit env .env --compare .env.example` |
@@ -407,6 +410,8 @@ Use `--wait-for CSS` when a result depends on a later network response, or `--fl
 - **Browser flows, summaries & compact controls:** `bykit page --session NAME` adds `--interactive[=CSS]`, `--changes`, `--click-ref` / `--hover-ref` / `--fill-ref` / `--select-ref`, repeatable `--wait-text` and `--expect`, JSON action files via `--flow FILE.json`, and `--summary`, plus failure-only `--evidence FILE.png` capture for flows and inline assertions ([docs/page-flow.md](docs/page-flow.md)).
 - **Opt-in browser MCP (`bykit mcp --browser`):** Exposes `bykit_page` for isolated `http(s)`-only headless sessions inside `bykit mcp`. Conflicts with `--batch-only`; `bykit setup` keeps writing the read-only entry and `bykit doctor` validates `--browser` arguments ([docs/browser-mcp.md](docs/browser-mcp.md)).
 - **Log diagnosis (`bykit diagnose`):** `bykit diagnose LOG --root DIR` connects failures in a saved log to short local source excerpts ([docs/diagnose.md](docs/diagnose.md)).
+- **Trace a symbol** with `bykit inspect computeTax src`. See its body, imports, likely callers and impact in one command. Use `--all` to expand the report.
+  For short JS/TS helpers and referenced numeric or boolean JSON settings, use `bykit inspect computeTax -d src config`. Only files inside the selected scope are eligible.
 - **Impact & affected checks:** `bykit impact PATH [SCOPE ...]` traces conservative transitive reverse dependencies and related tests, while `bykit impact --symbol NAME [SCOPE ...]` is a separate lexical mode for declarations, likely call sites, and references; `bykit check --affected` expands git-changed files through reverse dependencies and related tests, whereas `bykit check --changed` matches changed file paths directly against configured `paths` globs ([docs/impact.md](docs/impact.md)).
 - **Semantic diffs & baseline change reads:** `bykit diff --semantic` summarizes added, removed, and edited declarations across a Git diff; `bykit read FILE --changes` saves an opt-in line-hash baseline on the first `--changes` read (printing the whole file) and prints only changed line hunks on later `--changes` reads (`--changes-scope`, `--changes-reset`; [docs/code-changes.md](docs/code-changes.md)).
 - **Additional page inspection & session history:** `bykit page --session NAME --annotate FILE.png` (requires `--session`), `bykit page URL --extract CSS`, and `bykit page --session NAME --back` / `--forward` ([docs/page-tools.md](docs/page-tools.md)).

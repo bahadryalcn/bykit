@@ -403,5 +403,5 @@ fn an_ignored_signal_stays_ignored() {
     fs::write(call.path("go"), "").unwrap();
     let (status, out, error) = call.end(20);
     assert_eq!(status.code(), Some(0), "{status} {error}");
-    assert_eq!(out, "done\nexit: 0\n");
+    assert_eq!(out, "done\n");
 }

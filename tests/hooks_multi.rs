@@ -1017,9 +1017,19 @@ fn rewritten_cat_actually_reads_all_files_in_order_including_empty_files() {
     assert!(text.find("alpha").unwrap() < text.find("empty.ts").unwrap());
     assert!(text.find("empty.ts").unwrap() < text.find("omega").unwrap());
     assert!(!text.contains("0 declarations"));
-    project
+    // A plain multi-file read also works, with a shared page and no line numbers.
+    let direct = project
         .bykit()
         .args(["read", "first.ts", "last.ts"])
+        .assert()
+        .success();
+    let page = String::from_utf8_lossy(&direct.get_output().stdout);
+    assert!(page.starts_with("==> first.ts <==\nalpha\n"));
+    assert_eq!(page.matches("alpha").count(), 1500);
+    assert!(page.trim_end().ends_with("==> last.ts <==\nomega"));
+    project
+        .bykit()
+        .args(["read", "first.ts", "last.ts", "--symbol", "alpha"])
         .assert()
         .code(2);
 }

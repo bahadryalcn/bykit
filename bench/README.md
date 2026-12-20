@@ -1,5 +1,8 @@
 # bykit token benchmark
 
+The [release checklist](release-guard.md) covers versioned results, paired
+AI measurements, limits on regressions and mandatory follow-up checks.
+
 ### Fixed model tasks
 
 [Windows results and limitations](results/agent-trials/2026-12-15-choice/README.md)
@@ -182,7 +185,7 @@ python bench/gaps.py OLD NEW [--part find|shot]... [--label TEXT] [--out FILE.md
   endings as damage. Their Python scripts need PyYAML, tomli-w or tomlkit; without them, their
   rows are skipped.
 - `compare_rivals.py`: bykit against RTK (Rust Token Killer) and Vercel agent-browser, plus real
-  `pytest`, `cargo test`, `tsc`, ESLint and Vitest runs (each only when installed; Vitest from
+  `pytest`, `cargo test`, `tsrs` (7.1.0 in CI), `tsc`, ESLint and Vitest runs (each only when installed; Vitest from
   `PATH` or `$BENCH_VITEST`). RTK state goes to a temp dir (`RTK_DB_PATH` and friends), so a
   local RTK history is not touched; agent-browser gets a fresh session and temp profile per run,
   and its sockets go to a temp dir (`AGENT_BROWSER_SOCKET_DIR`, which its help does not list).

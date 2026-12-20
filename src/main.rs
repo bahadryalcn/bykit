@@ -26,6 +26,7 @@ mod history;
 mod hook;
 mod http;
 mod impact;
+mod inspect;
 mod jobs;
 mod log_query;
 mod map;
@@ -123,6 +124,7 @@ Which command:
   bykit context 'task' [PATH...]                 compact ranked code context
   bykit find 'a|b' src -g '*.ts' --max N         search (-F, -C 3, --files, --count)
   bykit symbol NAME src (--body)                 find declaration
+  bykit inspect NAME src                         body, imports, callers and impact
   bykit refs NAME src / bykit deps FILE          symbol uses / imports
   bykit read FILE --outline | --symbol NAME      or --lines 40:90, a.ts:40-90 b.ts:10-30
   bykit edit <<'EOF' | bykit replace A B --apply exact patch or literal/regex replace
@@ -455,6 +457,9 @@ Only http:// to 127.0.0.1, localhost or [::1] (any other host exits 2), so no se
         /// Write nothing unless there are exactly N matches in all (also checked without --apply)
         #[arg(long, value_name = "N")]
         expect: Option<usize>,
+        /// Skip matches inside string literals and comments for recognised source languages
+        #[arg(long)]
+        code_only: bool,
     },
     /// Search regular expressions, respecting ignore files
     #[command(
@@ -496,6 +501,9 @@ Only http:// to 127.0.0.1, localhost or [::1] (any other host exits 2), so no se
     /// Conservative transitive reverse dependencies for a path, or symbol declarations and call sites
     #[command(after_help = impact::HELP)]
     Impact(impact::Args),
+    /// Show declaration bodies, imports, likely callers, references and impact
+    #[command(after_help = inspect::HELP)]
+    Inspect(inspect::Args),
     /// Gather compact, ranked code context for a task description
     #[command(after_help = context::HELP)]
     Context(context::Args),
@@ -643,8 +651,11 @@ directories down. Dense directories show counts instead of file names.
     /// Summarize local invocation statistics or launch the local web dashboard
     Stats {
         /// Print the opt-in local session audit as JSON
-        #[arg(long, requires = "json", conflicts_with_all = ["ui", "since", "port", "no_open", "seconds", "page"])]
+        #[arg(long, requires = "json", conflicts_with_all = ["ui", "since", "port", "no_open", "seconds", "page", "savings"])]
         audit: bool,
+        /// Summarize estimated byte/token savings by agent and command
+        #[arg(long, conflicts_with_all = ["ui", "audit", "port", "no_open", "seconds"])]
+        savings: bool,
         /// Only the time since then, such as 7d
         #[arg(long)]
         since: Option<String>,
@@ -785,8 +796,8 @@ struct HttpArgs {
 
 #[derive(Args)]
 struct ReadArgs {
-    /// File or directory. FILE:A-B (or FILE:A:B) reads only those lines. For several files,
-    /// give each a range or use --lines, --outline or --all
+    /// Read one or more files together. FILE:A-B (or FILE:A:B) reads only those lines.
+    /// Use --outline for a directory
     #[arg(required = true, value_name = "FILE[:A-B]")]
     paths: Vec<PathBuf>,
     /// Read the file at a Git revision
@@ -984,9 +995,14 @@ struct FindArgs {
     pattern: Option<String>,
     /// Files, directories or globs (default: everything here)
     paths: Vec<PathBuf>,
-    /// rg/grep habit: `-e PATTERN`; every positional is then a path.
-    #[arg(short = 'e', long = "pattern", hide = true, allow_hyphen_values = true)]
-    pattern_flag: Option<String>,
+    /// Treat positional arguments as paths. Repeat with -c for file, line and match totals per pattern
+    #[arg(
+        short = 'e',
+        long = "pattern",
+        value_name = "PATTERN",
+        allow_hyphen_values = true
+    )]
+    pattern_flag: Vec<String>,
     /// rg/grep habit: line numbers are always shown.
     #[arg(short = 'n', long = "line-number", hide = true)]
     line_number: bool,
@@ -1016,7 +1032,7 @@ struct FindArgs {
         conflicts_with = "count"
     )]
     files: bool,
-    /// Only the number of matching lines in each file
+    /// Count matching lines per file, or per pattern with multiple -e options
     #[arg(short = 'c', long)]
     count: bool,
     /// Show at most N matches (with --files: N files), instead of piping into head
@@ -1142,6 +1158,7 @@ impl Command {
             Self::Refs { .. } => "refs",
             Self::Deps { .. } => "deps",
             Self::Impact(_) => "impact",
+            Self::Inspect(_) => "inspect",
             Self::Context(_) => "context",
             Self::Log { .. } => "log",
             Self::Diagnose { .. } => "diagnose",
@@ -1660,6 +1677,7 @@ fn run(
             quiet,
             max,
             expect,
+            code_only,
         } => {
             // A mistyped option must not be taken as text. After `--`, everything is text.
             let after = std::env::args_os()
@@ -1679,20 +1697,37 @@ fn run(
                     ))
                 });
             }
-            search::replace(
-                pattern,
-                replacement,
-                paths,
-                *regex,
-                *apply,
-                #[cfg(bykit_bench)]
-                *bench_in_place,
-                *max,
-                *expect,
-                cli.all,
-                *quiet,
-                invocation,
-            )
+            if *code_only {
+                search::replace_code_only(
+                    pattern,
+                    replacement,
+                    paths,
+                    *regex,
+                    *apply,
+                    #[cfg(bykit_bench)]
+                    *bench_in_place,
+                    *max,
+                    *expect,
+                    cli.all,
+                    *quiet,
+                    invocation,
+                )
+            } else {
+                search::replace(
+                    pattern,
+                    replacement,
+                    paths,
+                    *regex,
+                    *apply,
+                    #[cfg(bykit_bench)]
+                    *bench_in_place,
+                    *max,
+                    *expect,
+                    cli.all,
+                    *quiet,
+                    invocation,
+                )
+            }
         }
         Command::Find(FindArgs {
             pattern,
@@ -1713,7 +1748,7 @@ fn run(
             max,
             ..
         }) => {
-            let (pattern, mut paths) = match pattern_flag {
+            let (pattern, mut paths) = match pattern_flag.first() {
                 Some(flag) => {
                     let mut all: Vec<PathBuf> = pattern.iter().map(PathBuf::from).collect();
                     all.extend(paths.iter().cloned());
@@ -1751,7 +1786,14 @@ fn run(
                 deadline: (!cli.all).then(scan_deadline),
                 max: *max,
             };
-            if *enclosing {
+            if pattern_flag.len() > 1 {
+                if !count {
+                    return Err(input(
+                        "multiple -e patterns require --count (use 'A|B' for matching lines)",
+                    ));
+                }
+                search::count_patterns(&query, pattern_flag)
+            } else if *enclosing {
                 search::search_enclosing(&query)
             } else {
                 search::search(&query)
@@ -1763,6 +1805,7 @@ fn run(
         Command::Refs { name, paths, glob } => refs::run(name, paths, glob),
         Command::Deps { file, root } => deps::run(file, root),
         Command::Impact(args) => impact::run(args, opts, (!cli.all).then(scan_deadline)),
+        Command::Inspect(args) => inspect::run(args, opts, (!cli.all).then(scan_deadline)),
         Command::Context(args) => context::run(args, opts, (!cli.all).then(scan_deadline)),
         Command::History(HistoryArgs {
             path,
@@ -1904,6 +1947,7 @@ fn run(
         Command::Stats {
             since,
             ui: false,
+            savings,
             port,
             no_open,
             seconds,
@@ -1912,7 +1956,11 @@ fn run(
             if port.is_some() || *no_open || seconds.is_some() {
                 return Err(input("--port, --no-open and --for require --ui"));
             }
-            stats::summary(since.as_deref(), cli.json).map(Body::text)
+            if *savings {
+                stats::savings_report(since.as_deref(), cli.json).map(Body::text)
+            } else {
+                stats::summary(since.as_deref(), cli.json).map(Body::text)
+            }
         }
         Command::Stats { ui: true, .. } => unreachable!("stats --ui is handled before CLI paging"),
     }
@@ -2157,8 +2205,28 @@ fn inspection_note(cli: &Cli, body: &Body) -> Option<String> {
             };
             read::quoted_whitespace((first..).zip(body.text.lines()))
         }
+        Command::Find(args) if args.count && args.pattern_flag.len() > 1 => {
+            let fields = body.fields.as_ref()?;
+            let scanned = fields.get("scannedFiles")?.as_u64()?;
+            let binary = fields.get("binaryFiles")?.as_u64()?;
+            if scanned == 0 && binary == 0 {
+                return Some(
+                    "note: no files selected; pass directories as paths, -g for globs".into(),
+                );
+            }
+            let mut message = format!(
+                "note: scanned {} for all patterns",
+                search::plural(scanned as usize, "text file")
+            );
+            if binary > 0 {
+                message.push_str(&format!(", {binary} binary"));
+            }
+            Some(message)
+        }
         // Give multi-file counts an explicit unit and a total without another scan.
-        Command::Find(args) if args.count && body.text.contains('\n') => {
+        Command::Find(args)
+            if args.count && args.pattern_flag.len() <= 1 && body.text.contains('\n') =>
+        {
             let total = body.total?;
             (total > 1).then(|| format!("note: {total} matching lines total"))
         }
@@ -2303,6 +2371,29 @@ fn execute(cli: &Cli, start: Instant, invocation: &mut governance::Invocation) -
                     let text = format!("error: {}", error.message);
                     let rendered = paging::render_plain(&text, usize::MAX, cli.json);
                     output::print(&rendered.text, error.code);
+                    error.code
+                }
+            };
+        }
+    }
+    // Machine-readable reports must remain parseable even with many commands.
+    if let Command::Stats {
+        savings: true,
+        since,
+        ..
+    } = &cli.command
+    {
+        if cli.json {
+            return match stats::savings_report(since.as_deref(), true) {
+                Ok(report) => {
+                    output::print(&report, 0);
+                    0
+                }
+                Err(error) => {
+                    output::print(
+                        &serde_json::json!({"error":error.message}).to_string(),
+                        error.code,
+                    );
                     error.code
                 }
             };
@@ -2463,7 +2554,10 @@ fn execute(cli: &Cli, start: Instant, invocation: &mut governance::Invocation) -
                     reason = Some("not_found");
                     2
                 }
-                Command::Find(_) | Command::Symbol { .. } | Command::Refs { .. }
+                Command::Find(_)
+                | Command::Symbol { .. }
+                | Command::Refs { .. }
+                | Command::Inspect(_)
                     if body.total == Some(0) =>
                 {
                     reason = Some(if body.partial.is_some() {
@@ -2517,7 +2611,9 @@ fn execute(cli: &Cli, start: Instant, invocation: &mut governance::Invocation) -
     } else {
         match paging::render(&body, &opts) {
             Ok(rendered) => {
-                if code == 0 && rendered.saved == 0 {
+                let empty_counts = code == 1
+                    && matches!(&cli.command, Command::Find(args) if args.count && args.pattern_flag.len() > 1);
+                if (code == 0 || empty_counts) && rendered.saved == 0 {
                     note =
                         inspection_note(cli, &body).filter(|s| rendered.chars + s.len() < budget);
                 }

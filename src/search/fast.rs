@@ -560,6 +560,44 @@ impl WorkerState {
         }
     }
 
+    /// One streaming read per file, including for UTF-16 and large inputs.
+    pub(super) fn count_file(
+        &mut self,
+        counts: &[super::PatternCount<'_>],
+        every_line: &grep_regex::RegexMatcher,
+        skipped: &Mutex<Skipped>,
+        path: &Path,
+    ) -> Result<Option<bool>> {
+        let searcher = self.searcher.get_or_insert_with(|| {
+            SearcherBuilder::new()
+                .line_number(false)
+                .binary_detection(BinaryDetection::quit(0))
+                .build()
+        });
+        let mut sink = super::CountLines {
+            counts,
+            hits: [(0, 0); super::MAX_PATTERNS],
+            reuse_searcher: false,
+            binary: false,
+        };
+        let result = searcher.search_path(every_line, path, &mut sink);
+        if !sink.reuse_searcher {
+            self.searcher = None;
+        }
+        if let Err(e) = result {
+            handle_io_error(false, skipped, path, e)?;
+            return Ok(None);
+        }
+        for (count, (lines, occurrences)) in counts.iter().zip(sink.hits) {
+            if lines > 0 {
+                count.files.fetch_add(1, Ordering::Relaxed);
+                count.lines.fetch_add(lines, Ordering::Relaxed);
+                count.occurrences.fetch_add(occurrences, Ordering::Relaxed);
+            }
+        }
+        Ok(Some(sink.binary))
+    }
+
     pub(super) fn search_file(
         &mut self,
         prepared: &PreparedSearch<'_>,
