@@ -9,6 +9,7 @@ import BenchmarkSummary from "../BenchmarkSummary.astro";
 import FeatureBenchmarks from "../components/FeatureBenchmarks.astro";
 import SessionResults from "../components/SessionResults.astro";
 import WindowsPreview from "../components/WindowsPreview.astro";
+import AgentTrials from "../components/AgentTrials.astro";
 import { version } from "../commands.mjs";
 ---
 <Layout page="benchmarks" dataset={'/assets/benchmark-data.json?v=' + version}>
@@ -71,6 +72,7 @@ import { version } from "../commands.mjs";
         <a href="#measured">By task</a>
         <a href="#by-command">By command</a>
         <a href="#run-logs">Real runs</a>
+        <a href="#agent-trials">AI trials</a>
         <a href="#matrix">All results</a>
         <a href="#sessions">Sessions</a>
         <a href="#workflows">Features</a>
@@ -80,6 +82,7 @@ import { version } from "../commands.mjs";
       </nav>
       <CommandResults />
       <RunSample detailed />
+      <AgentTrials />
       <section class="bench-section content-width" id="workflows" aria-labelledby="workflow-title">
         <header class="bench-heading">
           <h2 id="workflow-title">What each tool covers</h2>

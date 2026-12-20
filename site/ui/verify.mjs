@@ -4,6 +4,7 @@ import { examples, exampleRows, explainExample, buildMatchedPairs, pairKey } fro
 import { guides } from './src/guides.mjs';
 import { comparisons } from './src/quick-compare.mjs';
 import windowsPreview from './src/windows-preview.json' with { type: 'json' };
+import trials from './src/terra-trials.json' with { type: 'json' };
 
 const read = name => readFileSync('dist/' + name, 'utf8');
 const decode = text => text.replaceAll('&quot;', '"').replaceAll('&#39;', "'")
@@ -42,6 +43,23 @@ for (const name of pages) {
 const index = JSON.parse(read('commands.json'));
 const data = JSON.parse(read('assets/benchmark-data.json'));
 const results = read('benchmarks.html');
+const trialBlock = results.match(/<section[^>]*id="agent-trials"[^>]*>.*?<\/section>/s)?.[0];
+assert.ok(results.includes('href="#agent-trials"') && trialBlock?.includes(trials.version + ' development build'));
+assert.equal(trials.model, 'gpt-6.1-terra');
+assert.equal(trials.effort, 'low');
+assert.equal(trials.rounds, 1);
+assert.deepEqual(Object.keys(trials.measurements).sort(), ['log', 'sql', 'trace']);
+for (const {raw, new: enabled} of Object.values(trials.measurements)) {
+  assert.deepEqual(raw.bykitCalls, []);
+  assert.ok(enabled.bykitCalls.length > 0);
+  for (const arm of [raw, enabled]) {
+    assert.equal(arm.correct, true);
+    const uncached = arm.uncachedInput + arm.output_tokens;
+    assert.equal(uncached + arm.cached_input_tokens, arm.total);
+    assert.ok(trialBlock.includes(arm.total.toLocaleString('en-US')));
+    assert.ok(trialBlock.includes(uncached.toLocaleString('en-US') + ' excluding cache reads'));
+  }
+}
 
 // Log replays have a separate observation date and contain aggregates only.
 const sample = JSON.parse(read('assets/run-sample.json'));
