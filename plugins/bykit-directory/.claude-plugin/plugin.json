@@ -2,8 +2,19 @@
   "name": "bykit",
   "version": "0.4.32",
   "description": "Search local code, inspect symbols and query structured files with the Bykit CLI. Requires Bykit on PATH and a Claude environment with shell access.",
-  "author": { "name": "bahadryalcn" },
+  "author": {
+    "name": "bahadryalcn"
+  },
   "homepage": "https://bykit.bycoda.codes/",
   "repository": "https://github.com/bahadryalcn/bykit",
-  "license": "MIT"
+  "license": "MIT",
+  "privacyPolicyUrl": "https://github.com/bahadryalcn/bykit/blob/claude-directory/plugins/bykit-directory/PRIVACY.md",
+  "supportUrl": "https://github.com/bahadryalcn/bykit/issues",
+  "documentationUrl": "https://github.com/bahadryalcn/bykit/blob/claude-directory/plugins/bykit-directory/README.md",
+  "keywords": [
+    "code-search",
+    "git",
+    "json",
+    "developer-tools"
+  ]
 }
