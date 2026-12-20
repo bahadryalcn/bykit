@@ -4,7 +4,7 @@ const guide = readFileSync('public/llms.txt', 'utf8');
 export const version = data.bykitVersion;
 export const sessions = data.sessions;
 export const groups = [
-  ['Explore code', 'context map deps find read symbol refs'],
+  ['Explore code', 'context map deps find read symbol inspect refs'],
   ['Change and review', 'impact edit replace mv diff history'],
   ['Diagnose failures', 'run diagnose check log'],
   ['Inspect data', 'json sql env'],

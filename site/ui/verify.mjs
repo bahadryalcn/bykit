@@ -287,7 +287,7 @@ for (const row of data.sessions.worker) {
   for (const field of ['coldCli', 'first', 'warmCli', 'warm']) assert.ok(results.includes(row[field] + ' ms'));
 }
 const commands = index.groups.flatMap(group => group.commands);
-for (const name of ['context', 'impact', 'diagnose', 'daemon']) {
+for (const name of ['context', 'impact', 'inspect', 'diagnose', 'daemon']) {
   assert.ok(commands.some(command => command.name === name), name);
 }
 const guide = read('commands.html');
