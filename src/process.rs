@@ -766,9 +766,12 @@ fn pruning_directory(directory: &Path) -> Option<PathBuf> {
     Some(directory)
 }
 
-const RETAINED_LOG_PREFIX: &str = "run-kept-";
+// The retained name appears in every shortened report. Keep it distinct from
+// Unix staging files ("run-") so pruning can never remove an unlocked stage.
+const RETAINED_LOG_PREFIX: &str = "bk-";
+const PREVIOUS_LOG_PREFIX: &str = "run-kept-";
 /// `log: ` and a log path in the default state folder, with its line break.
-const TYPICAL_LOG_LINE: &str = "log: C:/Users/name/AppData/Local/bykit/logs/run-kept-wv0WEl.log\n";
+const TYPICAL_LOG_LINE: &str = "log: C:/Users/name/AppData/Local/bykit/logs/bk-wv0WEl.log\n";
 
 /// Names of the full bodies `keep_body` saves; pruned like run logs.
 const KEPT_BODY_PREFIX: &str = "http-kept-";
@@ -859,6 +862,7 @@ fn prune_logs(directory: &Path) {
             .to_str()
             .and_then(|s| {
                 s.strip_prefix(RETAINED_LOG_PREFIX)
+                    .or_else(|| s.strip_prefix(PREVIOUS_LOG_PREFIX))
                     .and_then(|s| s.strip_suffix(".log"))
                     .or_else(|| {
                         s.strip_prefix(KEPT_BODY_PREFIX).and_then(|s| {

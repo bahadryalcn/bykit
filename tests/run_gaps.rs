@@ -191,6 +191,8 @@ fn log_pruning_is_opt_in_and_skips_open_and_unrelated_files() {
         path
     };
     let removable = stale("run-kept-a1b2c3.log");
+    let current = stale("bk-b2c3d4.log");
+    let other = stale("bk-not-a-retained-log.log");
     let busy = stale("run-kept-d4e5f6.log");
     let legacy = stale("run-a1b2c3.log");
     let unrelated = stale("run-kept-not-by-kit.log");
@@ -217,6 +219,7 @@ fn log_pruning_is_opt_in_and_skips_open_and_unrelated_files() {
         .status
         .success());
     assert!(removable.exists());
+    assert!(current.exists());
     let output = run(
         bykit(home.path())
             .env("BYKIT_RUN_LOG_MAX_AGE_DAYS", "1")
@@ -227,6 +230,7 @@ fn log_pruning_is_opt_in_and_skips_open_and_unrelated_files() {
     );
     assert!(output.status.success());
     assert!(!removable.exists());
+    assert!(!current.exists() && other.exists());
     assert!(busy.exists() && legacy.exists() && unrelated.exists());
     #[cfg(unix)]
     assert!(fs::symlink_metadata(link).unwrap().is_symlink());
@@ -236,6 +240,12 @@ fn log_pruning_is_opt_in_and_skips_open_and_unrelated_files() {
         .find_map(|line| line.strip_prefix("log: "))
         .unwrap();
     assert!(home.path().join(path).is_file());
+    assert!(Path::new(path)
+        .file_name()
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .starts_with("bk-"));
     drop(held);
 }
 

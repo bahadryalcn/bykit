@@ -12,6 +12,17 @@ evidence stops publication even if no comparison can be produced.
 1. [Refresh all three platforms](../docs/benchmarks.md#refresh-a-release)
    for the exact version being tagged. Keep the Windows release binary.
    The raw reports remain in `bench/results/current` at each Git tag.
+   Run the local checks first to catch regressions before spending model quota.
+   For versions after 0.4.33, also pass the previous stable asset with `--previous`.
+
+```powershell
+python bench/release_guard.py --preflight --tag v0.4.33 --previous-tag v0.4.32 --output target/preflight.json
+```
+
+   The diagnostic excludes AI trials and proposed exceptions. It preserves
+   earlier targets and noise limits. Even a clean diagnostic has `passed: false`
+   and cannot serve as a release asset.
+
 2. Record the [eight fixed tasks](../docs/ai-compare.md#eight-tasks-with-paired-controls)
    using the same Windows executable as the bgrep report. Use a fresh private
    directory under `target`. The live command spends quota on up to **128
@@ -21,6 +32,12 @@ evidence stops publication even if no comparison can be produced.
 ```powershell
 python bench/record_ai.py target/ai-compare/0.4.33 --live --codex "$env:CODEX_EXE"
 ```
+
+   To check one model first, add `--live-model gpt-6.1-terra` to that command.
+   This keeps the same arm order and saves only private trials. Remove the filter
+   to resume missing slots. An incorrect answer stops further paid prompts and
+   stays in the trial directory. Fix the cause before testing a new candidate.
+   Publication still requires all four models and both rounds.
 
    The runner alternates the control and candidate, twice per task, on
    Terra 6.1, Astra 6.3, Neon 4 and Helium at low effort. It resumes missing

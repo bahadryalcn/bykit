@@ -4834,7 +4834,7 @@ fn bykit_find_schema_exposes_dir_and_allows_files_without_pattern() {
         .unwrap();
     assert_eq!(find["inputSchema"]["additionalProperties"], false);
     assert_eq!(find["inputSchema"]["properties"]["dir"]["type"], "string");
-    assert_eq!(find["inputSchema"]["required"], json!([]));
+    assert!(find["inputSchema"].get("required").is_none());
 
     let files = server.text(
         "bykit_find",

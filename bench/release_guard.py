@@ -117,7 +117,7 @@ def ai_rows(rows, ai, version, sha):
         add(rows, f"ai | {model} | total", **totals)
 
 
-def stable(tag, read, ai):
+def machine(tag, read):
     """Read only synthetic public reports. Keep CLI variants and platforms separate."""
     data = read("site/assets/benchmark-data.json")
     require(data["bykitVersion"] == tag[1:], "Mismatched site data")
@@ -172,18 +172,34 @@ def stable(tag, read, ai):
                     add(
                         rows, f"session | {category} | {r['name']} | {col}", medianMs=ms
                     )
-    version = DEV_AI if tag == BOOTSTRAP else tag[1:]
     sha = read("bench/results/current/windows/bgrep.json")["sha256"]["bykit"]
-    if tag == BOOTSTRAP:
-        require(ai["binary"].startswith(DEV_AI[4:]), "Wrong development reference")
-    ai_rows(rows, ai, version, ai["binary"] if tag == BOOTSTRAP else sha)
     return {
         "tag": tag,
         "rows": rows,
-        "ai": ai,
         "windowsBinary": sha,
         "measuredAt": data["measuredAt"],
     }
+
+
+def stable(tag, read, ai):
+    current = machine(tag, read)
+    version = DEV_AI if tag == BOOTSTRAP else tag[1:]
+    sha = current["windowsBinary"]
+    if tag == BOOTSTRAP:
+        require(ai["binary"].startswith(DEV_AI[4:]), "Wrong development reference")
+    ai_rows(current["rows"], ai, version, ai["binary"] if tag == BOOTSTRAP else sha)
+    return {**current, "ai": ai}
+
+
+def preflight(previous, current):
+    """Diagnose local fixtures before spending money on live trials."""
+    old = {k: v for k, v in previous.items() if k != "ai"}
+    old["rows"] = {k: v for k, v in old["rows"].items() if not k.startswith("ai | ")}
+    report = compare(old, current)
+    # A clean preflight must never be accepted as a published release asset.
+    report["preflightPassed"] = report.pop("passed")
+    report["passed"] = False
+    return report
 
 
 def bootstrap():
@@ -379,6 +395,11 @@ def main():
     p.add_argument("--previous-tag", required=True)
     p.add_argument("--previous", type=Path, help="Previous benchmark asset")
     p.add_argument(
+        "--preflight",
+        action="store_true",
+        help="Diagnostic only, before live AI trials",
+    )
+    p.add_argument(
         "--preview-binaries", nargs=2, type=Path, metavar=("PREVIOUS", "CURRENT")
     )
     p.add_argument("--output", type=Path, required=True)
@@ -403,6 +424,7 @@ def main():
         "Only previews use paired fixture reports",
     )
     if args.preview_binaries:
+        require(not args.preflight, "Preflight is for stable candidates only")
         if there[4]:
             prior = previous_asset(args.previous, prev)
             require(
@@ -420,17 +442,26 @@ def main():
     else:
         old = bootstrap() if prev == BOOTSTRAP else previous_asset(args.previous, prev)
         require("ai" in old and len(old["rows"]) >= 308, "Incomplete stable baseline")
-        current = stable(
-            tag,
-            lambda path: load(ROOT / path),
-            load(ROOT / f"bench/results/ai/{tag[1:]}.json"),
-        )
+        if args.preflight:
+            current = machine(tag, lambda path: load(ROOT / path))
+        else:
+            current = stable(
+                tag,
+                lambda path: load(ROOT / path),
+                load(ROOT / f"bench/results/ai/{tag[1:]}.json"),
+            )
     policy = ROOT / f"bench/exceptions/{tag}.json"
-    report = compare(old, current, load(policy) if policy.is_file() else None)
+    if args.preflight:
+        print(
+            "Diagnostic only. Live AI trials and exceptions excluded. Not a release asset."
+        )
+        report = preflight(old, current)
+    else:
+        report = compare(old, current, load(policy) if policy.is_file() else None)
     if "ai" in old:
         report["aiReference"] = old["ai"]["version"]
     report.update(
-        schema=1,
+        schema=0 if args.preflight else 1,
         source=subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip(),
     )
     args.output.parent.mkdir(parents=True, exist_ok=True)
@@ -452,10 +483,14 @@ def main():
         print(
             f"Due next release: {item['case']} | {item['metric']} <= {item['target']} | {item['followUp']}"
         )
-    return 0 if report["passed"] else 1
+    return 0 if report.get("preflightPassed", report["passed"]) else 1
 
 
 if __name__ == "__main__":
+    # Windows pipes default to a regional code page. Benchmark task names
+    # contain Unicode, including when the human-readable report is redirected.
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(encoding="utf-8")
     try:
         sys.exit(main())
     except (KeyError, ValueError, OSError, subprocess.CalledProcessError) as e:

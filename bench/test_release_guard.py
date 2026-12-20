@@ -1,6 +1,7 @@
 """Offline release checks. No network, credentials or paid model calls."""
 
 import copy
+import hashlib
 import json
 import sys
 import tempfile
@@ -37,6 +38,61 @@ def allow():
 
 
 class ReleaseChecks(unittest.TestCase):
+    def test_preflight_preserves_machine_debt_and_is_never_a_release(self):
+        previous = {
+            **self.old,
+            "ai": {"fixture": "test"},
+            "nextRelease": [{"case": "search", "metric": "tokens", "target": 98}],
+        }
+        previous["rows"]["ai | example | total"] = {"tokens": 10}
+        snapshot = copy.deepcopy(previous)
+        report = guard.preflight(previous, release("v0.4.33", 99))
+        self.assertEqual(report["blocked"], 1)
+        self.assertEqual(report["losses"][0]["decision"], "overdue")
+        self.assertFalse(report["preflightPassed"])
+        self.assertEqual(previous, snapshot)
+        clean = guard.preflight(previous, release("v0.4.33", 98))
+        self.assertTrue(clean["preflightPassed"])
+        self.assertFalse(clean["passed"])
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "candidate.json"
+            path.write_text(json.dumps({**clean, "schema": 1}))
+            with self.assertRaises(ValueError):
+                guard.previous_asset(path, "v0.4.33")
+
+    def test_single_model_keeps_pair_order_and_resumes_without_extra_prompts(self):
+        calls = []
+
+        def run(args, check):
+            self.assertTrue(check)
+            output = Path(args[args.index("--output") + 1])
+            calls.append(output.name)
+            self.assertEqual(args[args.index("--model") + 1], "gpt-6.1-terra")
+            output.write_text('{"correct":true}', encoding="utf8")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = Path(tmp)
+            binary = directory / "bykit.exe"
+            binary.touch()
+            sha = hashlib.sha256(b"").hexdigest()
+            with (
+                patch.object(record_ai.sys, "platform", "win32"),
+                patch.object(record_ai.subprocess, "run", side_effect=run),
+            ):
+                for _ in range(2):
+                    record_ai.live(directory, binary, sha, "gpt-6.1-terra")
+                self.assertEqual(len(calls), 32)
+                self.assertEqual(calls[:2], ["1-raw-lookup.json", "1-new-lookup.json"])
+                self.assertEqual(
+                    calls[16:18], ["2-new-lookup.json", "2-raw-lookup.json"]
+                )
+                self.assertFalse((directory / "astra").exists())
+                bad = directory / "terra" / calls[0]
+                bad.write_text('{"correct":false}', encoding="utf8")
+                with self.assertRaisesRegex(ValueError, "Incorrect answer"):
+                    record_ai.live(directory, binary, sha, "gpt-6.1-terra")
+                self.assertEqual(len(calls), 32)
+
     def setUp(self):
         self.old = release("v0.4.32")
         self.new = release("v0.4.33", 101)
@@ -199,9 +255,21 @@ class ReleaseChecks(unittest.TestCase):
         current = read("site/assets/benchmark-data.json")
         version = current["bykitVersion"]
         sha = read("bench/results/current/windows/bgrep.json")["sha256"]["bykit"]
-        if "v" + version != guard.BOOTSTRAP:
-            ai = read(f"bench/results/ai/{version}.json")
-        snapshot = guard.stable("v" + version, read, ai)
+        tag = "v" + version
+        measured = guard.machine(tag, read)
+        self.assertEqual(measured["windowsBinary"], sha)
+        self.assertGreater(len(measured["rows"]), 364)
+        if tag == guard.BOOTSTRAP:
+            snapshot = guard.stable(tag, read, ai)
+        elif (guard.ROOT / f"bench/results/ai/{version}.json").exists():
+            snapshot = guard.stable(tag, read, read(f"bench/results/ai/{version}.json"))
+        else:
+            # An untagged candidate can be tested before paying for live trials.
+            # The release path must still reject the development reference.
+            with self.assertRaises(ValueError):
+                guard.stable(tag, read, ai)
+            snapshot = {**measured, "ai": ai}
+            guard.ai_rows(snapshot["rows"], ai, guard.DEV_AI, ai["binary"])
         self.assertEqual(snapshot["windowsBinary"], sha)
         self.assertGreater(len(snapshot["rows"]), 400)
         self.assertTrue(guard.compare(snapshot, snapshot)["passed"])

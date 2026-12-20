@@ -153,16 +153,14 @@ def validate(data, version, sha):
             raise ValueError(f"No Bykit use in any enabled trial for {model}")
 
 
-def live(directory, codex, sha):
-    if (
-        sys.platform != "win32"
-        or not codex
-        or not codex.is_file()
-        or not shutil.which("agy.exe")
-    ):
-        raise ValueError(
-            "Use Windows with --codex PATH to native codex.exe and agy.exe on PATH"
-        )
+def live(directory, codex, sha, model_filter=None):
+    selected = [model_filter] if model_filter else list(MODELS)
+    if sys.platform != "win32" or any(m not in MODELS for m in selected):
+        raise ValueError("Expected a supported model on Windows")
+    if any(m.startswith("gpt-") for m in selected) and not (codex and codex.is_file()):
+        raise ValueError("Supply --codex PATH to native codex.exe")
+    if any(m.startswith("gemini-") for m in selected) and not shutil.which("agy.exe"):
+        raise ValueError("Expected agy.exe on PATH")
     directory.mkdir(parents=True, exist_ok=True)
     binary = directory / "bykit.exe"
     if not binary.exists():
@@ -172,6 +170,9 @@ def live(directory, codex, sha):
             "Trial binary differs from the Windows measurement. Use a fresh directory."
         )
     for index, (model, folder) in enumerate(MODELS.items()):
+        # Filtering must not change which arm runs first.
+        if model not in selected:
+            continue
         suite = directory / folder
         suite.mkdir(exist_ok=True)
         cmd = [sys.executable]
@@ -187,6 +188,7 @@ def live(directory, codex, sha):
                 for arm in order:
                     path = suite / f"{iteration}-{arm}-{task}.json"
                     if path.exists():
+                        check_answer(path)
                         continue
                     extra = [] if arm == "raw" else ["--binary", str(binary)]
                     subprocess.run(
@@ -205,6 +207,14 @@ def live(directory, codex, sha):
                         ],
                         check=True,
                     )
+                    check_answer(path)
+
+
+def check_answer(path):
+    if json.loads(path.read_bytes()).get("correct") is not True:
+        raise ValueError(
+            f"Incorrect answer in {path}. Retained trial. Stopping paid runs."
+        )
 
 
 def main():
@@ -221,7 +231,14 @@ def main():
         "--live", action="store_true", help="Spend model quota on up to 128 prompts"
     )
     parser.add_argument("--codex", type=Path, help="Native codex.exe for --live")
+    parser.add_argument(
+        "--live-model",
+        choices=MODELS,
+        help="Run only this model and retain the private trials. No publishable record.",
+    )
     args = parser.parse_args()
+    if args.live_model and not args.live:
+        parser.error("--live-model requires --live")
     binary = (
         ROOT / "target/release/bykit.exe" if args.live else args.directory / "bykit.exe"
     )
@@ -241,7 +258,12 @@ def main():
     if args.live:
         if path.exists():
             parser.error(f"Already recorded {path}. No paid trials started.")
-        live(args.directory, args.codex, sha)
+        live(args.directory, args.codex, sha, args.live_model)
+        if args.live_model:
+            print(
+                "Private model trials saved. Import all four models to create a release record."
+            )
+            return
     data = record(args.directory, version, sha)
     validate(data, version, sha)
     path.parent.mkdir(exist_ok=True)

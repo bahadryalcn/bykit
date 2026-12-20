@@ -181,7 +181,7 @@ fn forced_stop_ends_tree_and_releases_log() {
         .file_name()
         .unwrap()
         .to_string_lossy()
-        .starts_with("run-kept-"));
+        .starts_with("bk-"));
     let open_log = || fs::OpenOptions::new().read(true).share_mode(0).open(&log);
     assert_eq!(
         open_log().unwrap_err().raw_os_error(),

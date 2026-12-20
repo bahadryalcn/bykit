@@ -1261,7 +1261,7 @@ const BROWSER: Tool = Tool {
 const TOOLS: &[Tool] = &[
     Tool {
         name: "bykit_find",
-        description: "Regex paths[]/dir. files:true pattern:* glob.",
+        description: "Regex paths[]/dir files:true pattern:* glob",
         fields: &[
             ("pattern", Text),
             ("files", Bool),
@@ -1278,7 +1278,7 @@ const TOOLS: &[Tool] = &[
     },
     Tool {
         name: "bykit_read",
-        description: "lines A:B|at|symbol|outline|full:true.",
+        description: "lines A:B",
         fields: &[
             ("path", Text),
             ("lines", Text),
@@ -1292,19 +1292,19 @@ const TOOLS: &[Tool] = &[
     },
     Tool {
         name: "bykit_symbol",
-        description: "Declarations + body:true.",
+        description: "Declarations",
         fields: &[("name", Text), ("paths", Strings), ("body", Bool)],
         required: &["name"],
     },
     Tool {
         name: "bykit_json",
-        description: "JSON/YAML/TOML.",
+        description: "JSON/YAML/TOML",
         fields: &[("file", Text), ("query", Text), ("keys", Bool)],
         required: &["file"],
     },
     Tool {
         name: "bykit_sql",
-        description: "SQLite, CSV/JSONL FROM data. SUM/COUNT first. schema:true|inspect|profile query=optional table. timeout:30s, 0 unlimited.",
+        description: "SQLite, CSV/JSONL FROM data. SUM/COUNT first. schema:true|inspect|profile query=optional table",
         fields: &[
             ("database", Text),
             ("query", Text),
@@ -1317,7 +1317,7 @@ const TOOLS: &[Tool] = &[
     },
     Tool {
         name: "bykit_diff",
-        description: "Git diff.",
+        description: "Git diff",
         fields: &[
             ("cwd", Text),
             ("paths", Strings),
@@ -1329,7 +1329,7 @@ const TOOLS: &[Tool] = &[
     },
     Tool {
         name: "bykit_log",
-        description: "Regex or ranked.",
+        description: "Regex/ranked",
         fields: &[("paths", Strings), ("match", Text), ("query", Text)],
         required: &["paths"],
     },
@@ -1363,7 +1363,7 @@ impl Tool {
     fn describe(&self, batch_only: bool) -> Value {
         // The full catalog already lists each command's optional fields.
         let description = if self.name == "bykit_batch" && !batch_only {
-            "requests[].cmd read: path, find: paths[], SQL inspect/profile CSV/JSONL FROM data, refs: name, impact: path|symbol."
+            "requests[].cmd read: path find: paths[] inspect/profile CSV/JSONL FROM data refs:name impact:path|symbol"
         } else {
             self.description
         };
@@ -1385,15 +1385,19 @@ impl Tool {
         } else {
             json!({"readOnlyHint": false, "destructiveHint": false, "openWorldHint": true})
         };
+        let mut schema = json!({
+            "type": "object",
+            "properties": properties,
+            "additionalProperties": false
+        });
+        // No required fields is the JSON Schema default for find and diff.
+        if !self.required.is_empty() {
+            schema["required"] = json!(self.required);
+        }
         json!({
             "name": self.name,
             "description": description,
-            "inputSchema": {
-                "type": "object",
-                "properties": properties,
-                "required": self.required,
-                "additionalProperties": false
-            },
+            "inputSchema": schema,
             "annotations": annotations
         })
     }
@@ -1992,7 +1996,12 @@ mod tests {
                     .as_object()
                     .unwrap_or_else(|| panic!("{at}: object without properties"));
                 assert_eq!(schema["additionalProperties"], false, "{at}");
-                for name in schema["required"].as_array().into_iter().flatten() {
+                for name in schema
+                    .get("required")
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten()
+                {
                     assert!(
                         properties.contains_key(name.as_str().unwrap()),
                         "{at}: {name}"
@@ -2027,6 +2036,11 @@ mod tests {
             assert_eq!(described["annotations"], json!({"readOnlyHint": true}));
             let schema = &described["inputSchema"];
             assert_eq!(schema["type"], "object");
+            if tool.required.is_empty() {
+                assert!(schema.get("required").is_none());
+            } else {
+                assert_eq!(schema["required"], json!(tool.required));
+            }
             // Below the arguments object: `requests` (array), its item (object), `paths`
             // (array of strings).
             let depth = check_schema(schema, tool.name) - 1;
@@ -2045,7 +2059,7 @@ mod tests {
         let size = response["result"].to_string().len();
         // Budget serialized schemas separately from initialize instructions.
         // Includes bykit_find `dir` alignment and `refs`/`impact` in `bykit_batch` (<= 5,500 ceiling).
-        assert!(size <= 4_920, "tools/list is {size} bytes");
+        assert!(size <= 4_750, "tools/list is {size} bytes");
     }
 
     /// The field names serde lists in "expected one of `a`, `b`" errors.
@@ -2476,7 +2490,7 @@ mod tests {
             .unwrap();
         assert_eq!(find["inputSchema"]["additionalProperties"], false);
         assert_eq!(find["inputSchema"]["properties"]["dir"]["type"], "string");
-        assert_eq!(find["inputSchema"]["required"], json!([]));
+        assert!(find["inputSchema"].get("required").is_none());
 
         // Without files:true, omitting pattern still returns Missing argument: pattern.
         let call = json!({
