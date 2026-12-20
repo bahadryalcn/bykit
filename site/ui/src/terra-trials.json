@@ -1,0 +1,83 @@
+{
+  "version": "0.4.33",
+  "commit": "72bbac9edda7258c5353a23209353d058aadb58d",
+  "model": "gpt-6.1-terra",
+  "binary": "2bb8cfc2359b635755e5fc2e44f75a3e8132e967a4652a97379fb944a9527f4f",
+  "effort": "low",
+  "rounds": 1,
+  "measurements": {
+    "sql": {
+      "raw": {
+        "total": 46295,
+        "cached_input_tokens": 40949,
+        "uncachedInput": 5066,
+        "output_tokens": 280,
+        "toolCalls": 2,
+        "bykitCalls": [],
+        "correct": true,
+        "seconds": 11.547
+      },
+      "new": {
+        "total": 46091,
+        "cached_input_tokens": 40960,
+        "uncachedInput": 4950,
+        "output_tokens": 181,
+        "toolCalls": 2,
+        "bykitCalls": [
+          "sql",
+          "sql"
+        ],
+        "correct": true,
+        "seconds": 10.953
+      }
+    },
+    "trace": {
+      "raw": {
+        "total": 47280,
+        "cached_input_tokens": 41600,
+        "uncachedInput": 5530,
+        "output_tokens": 150,
+        "toolCalls": 2,
+        "bykitCalls": [],
+        "correct": true,
+        "seconds": 9.359
+      },
+      "new": {
+        "total": 31102,
+        "cached_input_tokens": 25733,
+        "uncachedInput": 5284,
+        "output_tokens": 85,
+        "toolCalls": 1,
+        "bykitCalls": [
+          "inspect"
+        ],
+        "correct": true,
+        "seconds": 8.406
+      }
+    },
+    "log": {
+      "raw": {
+        "total": 44281,
+        "cached_input_tokens": 25551,
+        "uncachedInput": 18660,
+        "output_tokens": 70,
+        "toolCalls": 1,
+        "bykitCalls": [],
+        "correct": true,
+        "seconds": 7.406
+      },
+      "new": {
+        "total": 30697,
+        "cached_input_tokens": 25716,
+        "uncachedInput": 4922,
+        "output_tokens": 59,
+        "toolCalls": 1,
+        "bykitCalls": [
+          "log"
+        ],
+        "correct": true,
+        "seconds": 7.297
+      }
+    }
+  }
+}

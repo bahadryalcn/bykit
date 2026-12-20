@@ -1,0 +1,76 @@
+---
+import trial from "../terra-trials.json";
+
+const tasks = [
+  ["sql", "Query a database", "Both runs used two calls to find the largest unpaid balance. Token use was nearly identical."],
+  ["log", "Find failed orders", "One call each. Get-Content read the entire log. Bykit log returned a summary of the errors."],
+  ["trace", "Trace a tax calculation", "The agent found the function and its caller in one call with inspect. Most of the difference came from cache reads."],
+] as const;
+const format = new Intl.NumberFormat("en-US");
+const max = Math.max(...Object.values(trial.measurements).flatMap(({ raw, new: enabled }) => [raw.total, enabled.total]));
+---
+
+<section id="agent-trials" class="bench-section content-width" aria-labelledby="trials-title">
+  <header class="bench-heading">
+    <div>
+      <h2 id="trials-title">Same prompt, with and without Bykit</h2>
+      <p>Windows 11 · Terra 6.1 · low effort · Bykit {trial.version} development build</p>
+    </div>
+    <p>One run per condition on each synthetic task. All six answers were correct. These trials are separate from the release benchmarks.</p>
+  </header>
+  <div class="trials">
+    {tasks.map(([key, title, note]) => (
+      <article>
+        <h3>{title}</h3>
+        {(["raw", "new"] as const).map(arm => {
+          const result = trial.measurements[key][arm];
+          const uncached = result.uncachedInput + result.output_tokens;
+          return (
+            <div class="measure">
+              <div class="label">
+                <span>{arm === "raw" ? "Without Bykit" : "With Bykit"}</span>
+                <strong>{format.format(result.total)}</strong>
+              </div>
+              <svg viewBox="0 0 100 3" width="100%" height="10" preserveAspectRatio="none" aria-hidden="true">
+                <rect width={100 * result.total / max} height="3" fill="var(--muted)" opacity=".45" />
+                <rect width={100 * uncached / max} height="3" fill="var(--green)" />
+              </svg>
+              <small>{format.format(uncached)} excluding cache reads · {result.seconds.toFixed(2)} s</small>
+            </div>
+          );
+        })}
+        <p>{note}</p>
+      </article>
+    ))}
+  </div>
+  <div class="method">
+    <p><b>Token counts</b> include uncached input and output in green, plus cache reads in gray. Each cache read counts once. Prices depend on the provider.</p>
+    <p>Each fresh session used the same prompt and files. Only the enabled session had the CLI and its usage hint. The model chose its tools. One run cannot predict typical savings or speed.</p>
+    <a data-umami-event="github_click" href={`https://github.com/bahadryalcn/bykit/blob/${trial.commit}/bench/ai_compare.py`}>See prompts and scoring</a>
+  </div>
+</section>
+
+<style>
+  .trials {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 19rem), 1fr));
+    gap: .85rem;
+  }
+  article {
+    padding: clamp(1rem, 2vw, 1.4rem);
+    border: 1px solid var(--line);
+    border-radius: var(--bench-radius);
+    background: var(--bench-panel);
+  }
+  h3 { font-size: 1.13rem; margin: 0; }
+  .measure { margin-block: 1.15rem; font-variant-numeric: tabular-nums; }
+  .label { display: flex; justify-content: space-between; gap: .5rem; flex-wrap: wrap; }
+  svg { display: block; margin-block: .45rem; border-radius: 2px; }
+  small, article p, .method { color: var(--muted); line-height: 1.55; }
+  small { font-size: .81rem; }
+  article p, .method { font-size: .91rem; }
+  article p { padding-block-start: 1rem; margin: 0; border-top: 1px solid var(--line); }
+  .method { max-width: 85ch; margin-top: 1.35rem; }
+  .method p { margin: 0 0 .6rem; }
+  .method b, .method a { color: var(--text); }
+</style>
