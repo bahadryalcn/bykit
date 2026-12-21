@@ -2169,7 +2169,7 @@ Summaries can show lines that the generic path would not, so they mask credentia
 
 Masking goes by names and formats: `-u user:pass`, `-p x`, `DB_PASS=x` and unquoted
 `password: x` stay. Test tool rows keep other values, since assertion messages need them. The
-generic path and the log are not masked.
+generic path (which prints a small successful output whole) and the log are not masked.
 
 Not summarized, so they take the generic path: ruff, mypy, `tsc --pretty`, Vitest reporters
 other than the default, ESLint formatters other than `stylish`, docker builds and npm
@@ -2247,7 +2247,15 @@ The selection warns that long lines (over 300 characters, or 32 KiB with all sta
 contain additional hits, and when the diagnostic block limit omits hits. The warning does
 not mean that text was not checked.
 
-The last eight lines of output (each clipped to
+A command that exits 0 with no diagnostics prints whole when its output, without trailing
+blank lines, has at most 40 lines and 2,000 characters and fits the budget. A search or
+listing program run directly (`rg`, `grep`, `git grep`, `git ls-files`, `ls`, `find`, `fd`,
+`dir`, also as `.exe` or by path; not through a shell) that exits 0 prints whole whenever it
+fits the budget. When such a success leaves lines out, `last N of T lines:` comes before the
+last lines. `output shortened:` comes there instead when a count would mislead (progress
+redraws, NUL separators, only blank lines at the end) or a line is only clipped.
+
+Otherwise, the last eight lines of output (each clipped to
 200 chars, trailing blank lines dropped) are always shown as they are, with escapes and
 carriage returns. A hit in them that their visible part lacks is added to the diagnostics
 above, without context, and folds like any other hit; hits they show are not counted. When
@@ -2261,7 +2269,8 @@ again with a lower limit; if it then does not fit its own rules, the general sel
 used. The budget also counts any config warning above the output. Output ends with
 `log: PATH` and `exit: N`
 (plus the deadline hint when a deadline is exceeded). The `log:` line is left out when the
-output shows all that the log holds: a log of at most eight lines, none over 200 chars; a
+output shows all that the log holds: a success printed whole as above; a log of at most
+eight lines, none over 200 chars; a
 short failing log whose whole text (no line over 200 chars, no carriage-return redraws) fits
 the budget and is no longer than the diagnostic selection plus a typical `log:` line (printed
 unchanged without `… last lines:` so short errors stay intact); or

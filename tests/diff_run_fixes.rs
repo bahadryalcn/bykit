@@ -517,7 +517,7 @@ fn shown(log: &str) -> String {
 
 /// `line` far enough from the end that only its words can show it.
 fn early(line: &str) -> String {
-    let steps: String = (0..20).map(|i| format!("step {i} done\n")).collect();
+    let steps: String = (0..60).map(|i| format!("step {i} done\n")).collect();
     shown(&format!("{line}\n{steps}"))
 }
 
@@ -526,8 +526,14 @@ fn early(line: &str) -> String {
 fn no_hit(line: &str) {
     const NOTE: &str = "… long lines may contain additional hits (see full log)\n";
     let note = if line.chars().count() > 300 { NOTE } else { "" };
-    let last: String = (12..20).map(|i| format!("step {i} done\n")).collect();
-    assert_eq!(early(line), format!("{note}{last}"), "{line:?}");
+    // A redraw leaves the lines uncounted.
+    let cut = if line.trim_end_matches('\r').contains('\r') {
+        "output shortened:\n"
+    } else {
+        "last 8 of 61 lines:\n"
+    };
+    let last: String = (52..60).map(|i| format!("step {i} done\n")).collect();
+    assert_eq!(early(line), format!("{note}{cut}{last}"), "{line:?}");
 }
 
 #[test]

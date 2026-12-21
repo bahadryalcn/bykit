@@ -125,9 +125,12 @@ fn generic(log: &str, code: i32) {
     if log.ends_with('\n') {
         lines.pop();
     }
+    // A small successful output prints whole, its lines unclipped.
+    let whole = code == 0 && lines.len() <= 40 && log.chars().count() <= 2000;
+    let clip = if whole { usize::MAX } else { 200 };
     let mut tail: Vec<String> = lines[lines.len().saturating_sub(8)..]
         .iter()
-        .map(|l| l.chars().take(200).collect())
+        .map(|l| l.chars().take(clip).collect())
         .collect();
     while tail.last().is_some_and(|l| l.trim().is_empty()) {
         tail.pop();
@@ -929,12 +932,13 @@ fn registry_credentials_are_masked() {
     for hidden in ["hunter2", "bob:", secret] {
         assert!(!text.contains(hidden), "{hidden}: {text}");
     }
-    // Some registries put the token in the path; the generic output does not show this line.
+    // Some registries put the token in the path. The generic output is not masked: a small
+    // successful one prints whole, as the command printed it.
     let warned = format!(
         "npm warn registry Using stale data from https://npm.example.com/PATHTOKEN/pkgs/ because the host is inaccessible\n{NPM_AUDIT}"
     );
     generic(&warned, 0);
-    assert!(!shown(&warned, 0).contains("PATHTOKEN"));
+    assert!(shown(&warned, 0).contains("PATHTOKEN"));
     for line in [
         "_auth=c2VjcmV0",
         "_auth = c2VjcmV0",

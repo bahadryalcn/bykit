@@ -142,7 +142,7 @@ fn generic_fallback_requires_both_gh_arguments_and_a_timestamped_prefix() {
         ("ordinary", "--log", &format!("job\tstep\t{STAMP} ")),
         ("gh", "--verbose", &format!("job\tstep\t{STAMP} ")),
     ] {
-        let fixture = format!("{prefix}TypeError: needle\n{}", "working\n".repeat(9));
+        let fixture = format!("{prefix}TypeError: needle\n{}", "working\n".repeat(40));
         let (text, row) = run(program, flag, &fixture, 0, false);
         assert_eq!(row["summaryKind"], "plain");
         assert!(!text.contains("needle"));

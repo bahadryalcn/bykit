@@ -225,8 +225,8 @@ fn log_pruning_is_opt_in_and_skips_open_and_unrelated_files() {
             .env("BYKIT_RUN_LOG_MAX_AGE_DAYS", "1")
             .arg("run"),
         home.path(),
-        // More than the last lines, so that the output has a `log:` line.
-        "second\n".repeat(9).as_bytes(),
+        // More than prints whole, so that the output has a `log:` line.
+        "second\n".repeat(41).as_bytes(),
     );
     assert!(output.status.success());
     assert!(!removable.exists());
@@ -617,10 +617,10 @@ fn a_whole_short_output_leaves_out_the_log_path() {
     let log = fs::read_to_string(only_log(home.path())).unwrap();
     assert!(log.ends_with("running 1 test\nall good\n"), "{log:?}");
 
-    // More lines than the output shows, a line over 200 chars, `--json`, a budget too small
-    // for the whole output or a deadline keep the path.
-    let lines: String = (0..7).map(|i| format!("step {i}\n")).collect();
-    let long = format!("{}\n", "x".repeat(201));
+    // More lines or characters than print whole, `--json`, a budget too small for the whole
+    // output or a deadline keep the path.
+    let lines: String = (0..39).map(|i| format!("step {i}\n")).collect();
+    let long = format!("{}\n", "x".repeat(2001));
     let wide = format!("{}\n", "y".repeat(150)).repeat(6);
     let cases: [(&[&str], &str); 4] = [
         (&[], &lines),

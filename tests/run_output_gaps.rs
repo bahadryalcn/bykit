@@ -218,3 +218,210 @@ fn consecutive_blank_lines_collapse_inside_diagnostic_context() {
     );
     assert!(!out.contains("error: boom\n\n\n"), "{out}");
 }
+
+/// `count` lines `row 1`, `row 2`, …
+fn rows(range: std::ops::RangeInclusive<usize>) -> String {
+    range.map(|i| format!("row {i}\n")).collect()
+}
+
+/// A successful output of `log` that was cut: `notice`, then `tail`, then the log and exit.
+fn assert_cut(out: &str, notice: &str, tail: &str) {
+    let start = format!("{notice}\n{tail}log: ");
+    assert!(out.starts_with(&start), "{out}");
+    assert!(out.ends_with("\nexit: 0\n"), "{out}");
+}
+
+#[test]
+fn a_small_successful_output_prints_every_line() {
+    for count in [8, 9, 11, 40] {
+        let log = rows(1..=count);
+        assert_eq!(run(&[], &[], &log, 0), format!("{log}exit: 0\n"));
+    }
+    // Trailing blank lines do not count, however many.
+    let log = rows(1..=12);
+    let blank = format!("{log}{}", "\n".repeat(60));
+    assert_eq!(run(&[], &[], &blank, 0), format!("{log}exit: 0\n"));
+    // Characters count, not bytes.
+    let unicode: String = (0..40)
+        .map(|i| format!("ş☃ñ {i} {}\n", "ü".repeat(40)))
+        .collect();
+    assert!(unicode.len() > 2000 && unicode.chars().count() <= 2000);
+    assert_eq!(run(&[], &[], &unicode, 0), format!("{unicode}exit: 0\n"));
+    // Lines over the clip widths of the last lines stay whole.
+    let long: String = (0..5)
+        .map(|i| format!("{i}{}\n", "x".repeat(350)))
+        .collect();
+    assert_eq!(run(&[], &[], &long, 0), format!("{long}exit: 0\n"));
+    assert_eq!(run(&[], &[], "", 0), "exit: 0\n");
+}
+
+#[test]
+fn a_cut_successful_output_says_how_many_lines_it_shows() {
+    for count in [41, 500] {
+        let out = run(&[], &[], &rows(1..=count), 0);
+        let notice = format!("last 8 of {count} lines:");
+        assert_cut(&out, &notice, &rows(count - 7..=count));
+    }
+    // Over 2,000 characters.
+    let wide: String = (10..40)
+        .map(|i| format!("{i} {}\n", "w".repeat(100)))
+        .collect();
+    let out = run(&[], &[], &wide, 0);
+    assert!(out.starts_with("last 8 of 30 lines:\n32 www"), "{out}");
+    // Over the budget.
+    let out = run(&["--budget", "200"], &[], &rows(1..=30), 0);
+    assert_cut(&out, "last 8 of 30 lines:", &rows(23..=30));
+    // Blank lines at the end are no lines of the count.
+    let out = run(&[], &[], &format!("{}\n\n\n", rows(1..=50)), 0);
+    assert_cut(&out, "last 5 of 50 lines:", &rows(46..=50));
+    // CRLF line ends are no redraws.
+    let crlf = rows(1..=50).replace('\n', "\r\n");
+    let out = run(&[], &[], &crlf, 0);
+    assert!(out.starts_with("last 8 of 50 lines:\nrow 43"), "{out}");
+}
+
+#[test]
+fn a_cut_output_without_a_meaningful_line_count_says_it_is_shortened() {
+    let redrawn = format!("10%\r90%\n{}", rows(1..=50));
+    let separated = "name\0".repeat(1000);
+    let blank_end = format!("{}{}", rows(1..=50), "\n".repeat(10));
+    for log in [redrawn, separated, blank_end] {
+        let out = run(&[], &[], &log, 0);
+        assert!(out.contains("output shortened:\n"), "{out}");
+        assert!(!out.contains(" lines:\n"), "{out}");
+    }
+}
+
+#[test]
+fn failing_output_and_runner_digests_get_no_line_notice() {
+    let out = run(&[], &[], &rows(1..=20), 2);
+    assert!(out.starts_with(&format!("{}log: ", rows(13..=20))), "{out}");
+    assert!(out.ends_with("\nexit: 2\n"), "{out}");
+    let cargo = "     Running unittests src/lib.rs (target/debug/deps/x-1)\n\n\
+                 running 2 tests\ntest a ... ok\ntest b ... ok\n\n\
+                 test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out\n";
+    let out = run(&[], &[], cargo, 0);
+    assert!(
+        out.starts_with("test result: ok. 2 passed; 0 failed; 0 ignored\nlog: "),
+        "{out}"
+    );
+}
+
+#[test]
+fn json_output_keeps_its_fields_for_whole_and_cut_output() {
+    for (log, start) in [
+        (rows(1..=11), "row 1\n"),
+        (rows(1..=60), "last 8 of 60 lines:\nrow 53\n"),
+    ] {
+        let out = run(&["--json"], &[], &log, 0);
+        let row: Value = serde_json::from_str(&out).unwrap();
+        let fields: Vec<&String> = row.as_object().unwrap().keys().collect();
+        assert_eq!(fields, ["output", "truncatedChars"], "{out}");
+        assert_eq!(row["truncatedChars"], 0, "{out}");
+        let shown = row["output"].as_str().unwrap();
+        assert!(shown.starts_with(start), "{out}");
+        assert!(shown.contains("\nlog: "), "{out}");
+    }
+}
+
+const LINES: &str = "BYKIT_RUN_OUTPUT_LINES";
+
+#[test]
+fn run_output_fixture() {
+    if let Some(count) = std::env::var_os(LINES) {
+        for i in 1..=count.to_str().unwrap().parse().unwrap() {
+            println!("src/error_{i}.rs: error: row {i}");
+            if i % 2 == 0 {
+                eprintln!("warning {i}");
+            }
+        }
+        std::process::exit(0);
+    }
+}
+
+/// What `bykit run FLAGS` prints for a copy of this test binary named `name` that prints
+/// `count` rows on stdout and half as many on stderr.
+fn run_as(name: &str, flags: &[&str], count: usize) -> String {
+    let home = tempdir().unwrap();
+    let program = home
+        .path()
+        .join(format!("{name}{}", std::env::consts::EXE_SUFFIX));
+    fs::copy(std::env::current_exe().unwrap(), &program).unwrap();
+    let output = cargo_bin_cmd!("bykit")
+        .current_dir(home.path())
+        .env("APPDATA", home.path())
+        .env("LOCALAPPDATA", home.path())
+        .env("XDG_STATE_HOME", home.path())
+        .env("XDG_CONFIG_HOME", home.path())
+        .env("HOME", home.path())
+        .env("BYKIT_STATS", "off")
+        .env_remove("BYKIT_RUN_LOG_MAX_AGE_DAYS")
+        .env(LINES, count.to_string())
+        .timeout(Duration::from_secs(60))
+        .arg("run")
+        .args(flags)
+        .arg("--")
+        .arg(&program)
+        .args(["--exact", "run_output_fixture", "--nocapture"])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    String::from_utf8(output.stdout).unwrap()
+}
+
+#[test]
+fn a_search_or_listing_prints_whole_when_it_fits_the_budget() {
+    for name in ["rg", "grep", "ls", "find", "fd", "dir"] {
+        let out = run_as(name, &[], 60);
+        for i in 1..=60 {
+            assert!(
+                out.contains(&format!(": error: row {i}\n")),
+                "{name}: {out}"
+            );
+        }
+        assert!(out.ends_with("warning 60\nexit: 0\n"), "{name}: {out}");
+        assert!(!out.contains("log: "), "{name}: {out}");
+    }
+    let out = run_as("rg", &["--budget", "400"], 60);
+    assert!(!out.contains("row 1\n") && out.contains("log: "), "{out}");
+    // Any other program: a merged count of both streams and the libtest heading.
+    let out = run_as("lister", &[], 0);
+    assert!(out.contains("running 1 test"), "{out}");
+}
+
+#[test]
+fn git_listings_print_whole() {
+    let home = tempdir().unwrap();
+    let git = |args: &[&str]| {
+        let status = std::process::Command::new("git")
+            .current_dir(home.path())
+            .args(args)
+            .status()
+            .unwrap();
+        assert!(status.success());
+    };
+    git(&["init", "-q"]);
+    for i in 100..200 {
+        fs::write(home.path().join(format!("file{i}.txt")), "needle\n").unwrap();
+    }
+    git(&["add", "."]);
+    for args in [
+        &["git", "ls-files"][..],
+        &["git", "-c", "core.quotePath=false", "grep", "-l", "needle"],
+    ] {
+        let output = cargo_bin_cmd!("bykit")
+            .current_dir(home.path())
+            .env("APPDATA", home.path())
+            .env("LOCALAPPDATA", home.path())
+            .env("XDG_STATE_HOME", home.path())
+            .env("BYKIT_STATS", "off")
+            .args(["run", "--"])
+            .args(args)
+            .output()
+            .unwrap();
+        let out = String::from_utf8(output.stdout).unwrap();
+        assert!(out.starts_with("file100.txt\n"), "{out}");
+        assert!(out.ends_with("file199.txt\nexit: 0\n"), "{out}");
+        assert_eq!(out.lines().count(), 101, "{out}");
+    }
+}

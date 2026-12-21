@@ -1083,6 +1083,26 @@ fn execute(
         return done(whole, SummaryKind::Full, false);
     }
     let footer = command_footer(Some(&path), &exit, timeout);
+    // All of the output without its trailing blank lines, if it fits the budget.
+    let whole_output = || -> Result<Option<String>> {
+        if reader.metadata()?.len() > budget.saturating_mul(4) as u64 {
+            return Ok(None);
+        }
+        let text = without_blank_end(read_log(&reader)?);
+        let fits = if json {
+            crate::output::json_chars(&text) <= crate::output::json_room(&footer, budget)
+        } else {
+            let end = command_footer(keep_log.then_some(path.as_path()), &exit, timeout);
+            text.chars().count() + end.chars().count() < budget
+        };
+        Ok(fits.then_some(text))
+    };
+    // The lines of a search or listing are its answer.
+    if code == 0 && is_listing_command(args) {
+        if let Some(text) = whole_output()? {
+            return done(text, SummaryKind::Plain, true);
+        }
+    }
     let scanned = if is_gh_log_command(args) {
         Some(scan_log(&reader, true)?)
     } else {
@@ -1158,6 +1178,8 @@ fn execute(
     let mut number = 0;
     let mut cut_tail = false;
     let mut long_line = false;
+    // Progress redraws or NUL separators: a count of lines would mislead.
+    let mut uncounted = false;
     let mut block_limit_hit = false;
     while let Some(LogLine { start, mut rest }) = next_line(&mut log)? {
         // A process left running can write more after the count.
@@ -1213,6 +1235,11 @@ fn execute(
         let mut piece = std::borrow::Cow::Borrowed(message);
         let mut part = 0;
         loop {
+            let body = match &rest {
+                None => piece.strip_suffix('\r').unwrap_or(&piece),
+                Some(_) => &piece,
+            };
+            uncounted |= body.contains(['\r', '\0']);
             let mut entries = scan.push(&piece, rest.is_none());
             if rest.is_none() && part == 0 && entries.is_empty() && number < tail_start {
                 let text = last_state(message);
@@ -1314,10 +1341,21 @@ fn execute(
         }
         number += 1;
     }
+    let mut blank_end = 0;
     while tail.last().is_some_and(|l| l.trim().is_empty()) {
         tail.pop();
+        blank_end += 1;
     }
     let has_blocks = blocks.iter().any(|tier| !tier.is_empty());
+    let plain_success = code == 0 && !has_blocks && !gh_logs;
+    if plain_success {
+        let small = |text: &String| {
+            text.lines().count() <= SMALL_LINES && text.chars().count() <= SMALL_CHARS
+        };
+        if let Some(text) = whole_output()?.filter(small) {
+            return done(text, SummaryKind::Plain, true);
+        }
+    }
     if has_blocks {
         // Below the failures, passing tests say nothing more, nor does a blank line at the top
         // or after another. The last line stays, so the end of the output can be seen.
@@ -1491,6 +1529,19 @@ fn execute(
     } else {
         SummaryKind::Plain
     };
+    if plain_success {
+        const SHORTENED: &str = "output shortened:\n";
+        let lines = total - blank_end;
+        if tail.len() < lines {
+            if uncounted || tail.is_empty() {
+                selected.push_str(SHORTENED);
+            } else {
+                selected.push_str(&format!("last {} of {lines} lines:\n", tail.len()));
+            }
+        } else if cut_tail && (uncounted || !long_line) {
+            selected.push_str(SHORTENED);
+        }
+    }
     selected.push_str(&tail_text);
     // Every line, each whole: the log holds nothing more.
     let whole = total <= TAIL_LINES && !has_blocks && !long_line && !cut_tail;
@@ -2031,6 +2082,52 @@ fn command_footer(path: Option<&Path>, exit: &Exit, timeout: u64) -> String {
             String::new()
         }
     )
+}
+
+/// A search or listing program run directly, not through a shell.
+fn is_listing_command(args: &[String]) -> bool {
+    let [program, rest @ ..] = args else {
+        return false;
+    };
+    let name = Path::new(program)
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or_default();
+    let name = if cfg!(windows) {
+        name.to_ascii_lowercase()
+    } else {
+        name.to_owned()
+    };
+    match name.strip_suffix(".exe").unwrap_or(&name) {
+        "rg" | "grep" | "ls" | "find" | "fd" | "dir" => true,
+        "git" => {
+            let mut rest = rest.iter();
+            while let Some(arg) = rest.next() {
+                match arg.as_str() {
+                    "-C" | "-c" => {
+                        rest.next();
+                    }
+                    flag if flag.starts_with('-') => {}
+                    command => return matches!(command, "grep" | "ls-files"),
+                }
+            }
+            false
+        }
+        _ => false,
+    }
+}
+
+/// `text` without its trailing blank lines; the other lines stay as they are.
+fn without_blank_end(mut text: String) -> String {
+    let end = text.trim_end().len();
+    if end == 0 {
+        return String::new();
+    }
+    match text[end..].find('\n') {
+        Some(at) => text.truncate(end + at + 1),
+        None => text.push('\n'),
+    }
+    text
 }
 
 fn is_gh_log_command(args: &[String]) -> bool {
@@ -3189,6 +3286,9 @@ fn last_state(line: &str) -> String {
 }
 
 const TAIL_LINES: usize = 8;
+/// A successful output without diagnostics this small prints whole.
+const SMALL_LINES: usize = 40;
+const SMALL_CHARS: usize = 2000;
 /// Most characters of each of the last lines.
 const TAIL_CHARS: usize = 200;
 /// Most characters of any other line, and how many of them come before the end of a hit that
