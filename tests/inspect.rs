@@ -371,3 +371,194 @@ fn a_large_file_shows_its_start_and_the_command_for_the_rest() {
     let all = output(inspect(&dir, "big").arg("--all"));
     assert!(all.contains("201: // row 199"), "{all}");
 }
+
+fn shop() -> TempDir {
+    let dir = tempdir().unwrap();
+    let write = |path: &str, text: &str| {
+        let path = dir.path().join(path);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, text).unwrap();
+    };
+    write(".gitignore", "node_modules/\nsecret.js\n");
+    write("README.md", "Run the payment tests.\n");
+    write("node_modules/payment/index.js", "export default 1;\n");
+    write("secret.js", "export default 1;\n");
+    write(
+        "src/money.js",
+        "export function cents(a) {\n  return a;\n}\n",
+    );
+    write("src/modules/payments/service.js", "const x = 1;\n");
+    write("src/modules/payments/view.js", "const y = 1;\n");
+    write("src/modules/tax/my rules.js", "const z = 1;\n");
+    write("test/Payments.test.js", "const t = 1;\n");
+    dir
+}
+
+#[test]
+fn a_folder_lists_its_files_by_folder_without_ignored_ones() {
+    let dir = shop();
+    let all = "directory . (7 files)\n\
+        .gitignore README.md\n\
+        src/ money.js\n\
+        src/modules/payments/ service.js view.js\n\
+        src/modules/tax/ \"my rules.js\"\n\
+        test/ Payments.test.js\n";
+    assert_eq!(output(&mut inspect(&dir, ".")), all);
+    assert_eq!(
+        output(&mut inspect(&dir, "src")),
+        "directory src (4 files)\n\
+        src/ money.js\n\
+        src/modules/payments/ service.js view.js\n\
+        src/modules/tax/ \"my rules.js\"\n"
+    );
+    let nested = "directory src/modules/payments (2 files)\n\
+        src/modules/payments/ service.js view.js\n";
+    for name in ["src/modules/payments", "./src/modules/payments/"] {
+        assert_eq!(output(&mut inspect(&dir, name)), nested, "{name}");
+    }
+    #[cfg(windows)]
+    assert_eq!(output(&mut inspect(&dir, r"src\modules\payments")), nested);
+    let globbed = output(inspect(&dir, "src").args(["-g", "!view.js"]));
+    assert!(
+        globbed.starts_with("directory src (3 files)\n") && !globbed.contains("view.js"),
+        "{globbed}"
+    );
+    let value: serde_json::Value =
+        serde_json::from_str(&output(inspect(&dir, "src/modules").arg("--json"))).unwrap();
+    assert_eq!(value["directory"], "src/modules");
+    assert_eq!(value["files"], 3);
+    assert_eq!(value["total"], 3);
+    assert_eq!(value["pages"], 1);
+    assert!(value.get("omittedFiles").is_none(), "{value}");
+    assert!(value["output"]
+        .as_str()
+        .unwrap()
+        .starts_with("directory src/modules (3 files)\n"));
+    fs::create_dir(dir.path().join("empty")).unwrap();
+    assert_eq!(
+        output(&mut inspect(&dir, "empty")),
+        "directory empty (0 files)\n"
+    );
+}
+
+#[test]
+fn a_long_folder_listing_keeps_the_count_and_names_every_folder() {
+    let dir = tempdir().unwrap();
+    for folder in ["alpha", "beta", "gamma"] {
+        fs::create_dir(dir.path().join(folder)).unwrap();
+        let files = if folder == "beta" { 80 } else { 2 };
+        for i in 0..files {
+            fs::write(dir.path().join(format!("{folder}/file-{i:02}.js")), "").unwrap();
+        }
+    }
+    let text = output(inspect(&dir, ".").args(["--budget", "400"]));
+    assert!(text.chars().count() <= 400, "{text}");
+    for part in [
+        "directory . (84 files)\n",
+        "\nalpha/ file-00.js file-01.js\n",
+        "\nbeta/ (80 files)\n",
+        "\ngamma/ file-00.js file-01.js\n",
+        "\n80 file names not shown (--all), or list one folder: bykit inspect FOLDER\n",
+    ] {
+        assert!(text.contains(part), "{part}: {text}");
+    }
+    let all = output(inspect(&dir, ".").args(["--budget", "400", "--all"]));
+    assert!(
+        all.contains("file-79.js") && !all.contains("not shown"),
+        "{all}"
+    );
+    let value: serde_json::Value = serde_json::from_str(&output(
+        inspect(&dir, ".").args(["--budget", "600", "--json"]),
+    ))
+    .unwrap();
+    assert_eq!(value["files"], 84);
+    assert_eq!(value["omittedFiles"], 80);
+    assert_eq!(value["pages"], 1);
+}
+
+#[test]
+fn a_file_path_shows_the_file() {
+    let dir = shop();
+    let shown = "file src/money.js\n1: export function cents(a) {\n2:   return a;\n3: }\n";
+    for name in ["src/money.js", "./src/money.js"] {
+        assert_eq!(
+            output(&mut inspect(&dir, name)).trim_end(),
+            shown.trim_end()
+        );
+    }
+    #[cfg(windows)]
+    assert_eq!(
+        output(&mut inspect(&dir, r"src\money.js")).trim_end(),
+        shown.trim_end()
+    );
+    // A bare file name with its extension, which nothing declares.
+    let text = output(&mut inspect(&dir, "README.md"));
+    assert!(
+        text.starts_with("file README.md\n1: Run the payment tests."),
+        "{text}"
+    );
+    let value: serde_json::Value =
+        serde_json::from_str(&output(inspect(&dir, "src/money.js").arg("--json"))).unwrap();
+    assert_eq!(value["file"], "src/money.js");
+    assert!(value.get("total").is_none(), "{value}");
+}
+
+#[test]
+fn a_file_path_with_deps_shows_local_dependencies() {
+    let dir = pricing();
+    let text = output(inspect(&dir, "src/pricing.js").arg("-d"));
+    assert!(text.starts_with("file src/pricing.js\n"), "{text}");
+    assert!(
+        text.contains("local dependencies (heuristic)\n  src/tax.js:1  export function computeTax"),
+        "{text}"
+    );
+}
+
+#[test]
+fn a_declaration_wins_over_a_folder() {
+    let dir = shop();
+    fs::create_dir(dir.path().join("cents")).unwrap();
+    fs::write(dir.path().join("cents/a.txt"), "").unwrap();
+    let text = output(&mut inspect(&dir, "cents"));
+    assert!(text.contains("declaration src/money.js:1"), "{text}");
+    assert!(!text.contains("directory"), "{text}");
+    assert_eq!(
+        output(&mut inspect(&dir, "./cents")),
+        "directory cents (1 file)\ncents/ a.txt\n"
+    );
+}
+
+#[test]
+fn a_word_near_a_name_lists_folders_then_files() {
+    let dir = shop();
+    // The reference in README.md: exit code 0, as before.
+    let text = output(&mut inspect(&dir, "payment"));
+    assert!(
+        text.starts_with(
+            "impact: 0 declarations, 0 likely call sites, 1 other reference (heuristic)\n\
+             no declarations for \"payment\"\n\
+             paths containing \"payment\"\n  \
+             src/modules/payments/ (2 files)\n  \
+             test/Payments.test.js\n\
+             other references\n  README.md:1"
+        ),
+        "{text}"
+    );
+    assert!(!text.contains("node_modules"), "{text}");
+    // No reference has this spelling: exit code 1, as before.
+    let value: serde_json::Value =
+        serde_json::from_str(&missing(inspect(&dir, "PAYMENT").arg("--json"))).unwrap();
+    assert_eq!(
+        value["similarPaths"],
+        serde_json::json!(["src/modules/payments/", "test/Payments.test.js"])
+    );
+    assert!(value.get("similarOmitted").is_none(), "{value}");
+    for i in 0..10 {
+        fs::write(dir.path().join(format!("src/payment-{i}.js")), "").unwrap();
+    }
+    let many = output(&mut inspect(&dir, "payment"));
+    assert!(many.contains("  +4 more (--all)\n"), "{many}");
+    assert!(output(inspect(&dir, "payment").arg("--all")).contains("src/payment-9.js"));
+    let nothing = missing(&mut inspect(&dir, "refund"));
+    assert!(!nothing.contains("paths containing"), "{nothing}");
+}

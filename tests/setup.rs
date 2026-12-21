@@ -26,14 +26,16 @@ fn host_guidance_is_a_read_only_subset_of_installed_instructions() {
         assert!(hint.contains("bykit find -c -e P -e Q DIR"));
         assert!(hint.contains("bykit json F [K]"));
         assert!(hint.contains("bykit run -- CMD"));
-        assert!(hint.contains("bykit log F\nbykit sql DB --discover or 1 SQL"));
+        assert!(hint.contains("bykit log F.log\nbykit sql DB --discover or 1 SQL"));
         assert!(hint.contains("\nbykit diff --tree\n"));
-        assert!(hint.find("bykit inspect NAME -d").unwrap() < hint.find("bykit find").unwrap());
+        // `inspect` is for a function name already known: it does not open the guidance.
+        assert!(hint.contains("\nbykit inspect FN -d\n"));
+        assert!(!hint.contains("Code 1st"));
         assert!(hint.lines().all(|line| installed.contains(line)));
     }
     let owner = guidance["owner"].as_str().unwrap();
     assert!(owner.starts_with(
-        "Code 1st: bykit inspect NAME -d\nCount: bykit find -c -e P -e Q DIR -t T\nbykit read A B"
+        "Count: bykit find -c -e P -e Q DIR -t T\nbykit read A B\nbykit inspect FN -d\n"
     ));
     assert!(owner.contains("bykit sql DB --discover or 1 SQL\nbykit diff --tree"));
     p.bykit()
@@ -1409,7 +1411,8 @@ fn global_instructions_install_upgrade_preserve_foreign_and_uninstall() {
     assert!(claude_md.contains("bykit find -c -e P -e Q DIR"));
     assert!(claude_md.contains("Skip tool search. Stop when done."));
     assert!(claude_md.contains("No key = all. / literal."));
-    assert!(claude_md.contains("bykit inspect NAME -d"));
+    assert!(claude_md.contains("Files: bykit read A B\nbykit inspect FN -d\n"));
+    assert!(!claude_md.contains("Code 1st"));
     assert!(claude_md.len() <= 450, "len={}", claude_md.len());
     let files = claude_md.find("Files: bykit read A B").unwrap();
     let body = claude_md.find("bykit read F -s NAME").unwrap();
@@ -1417,7 +1420,7 @@ fn global_instructions_install_upgrade_preserve_foreign_and_uninstall() {
     assert!(claude_md.contains("2+ independent: loaded bykit_batch"));
     assert!(claude_md.find("bykit sql DB --discover or 1 SQL").unwrap() < files);
     assert!(claude_md.contains("bykit diff --tree"));
-    assert!(claude_md.find("bykit log F").unwrap() < files);
+    assert!(claude_md.find("bykit log F.log").unwrap() < files);
     assert!(claude_md.contains("Bulk: bykit replace OLD NEW PATH --apply"));
     assert!(!claude_md.contains("bykit_sql"));
     assert!(claude_md.contains("bykit run -- CMD"));

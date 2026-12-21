@@ -2593,10 +2593,12 @@ fn execute(cli: &Cli, start: Instant, invocation: &mut governance::Invocation) -
                 | Command::Symbol { .. }
                 | Command::Refs { .. }
                 | Command::Inspect(_)
-                    // `inspect` has fields only when it shows a file for the name.
+                    // `inspect` has these fields when it shows a file or folder for the name.
                     if body.total == Some(0)
                         && !(matches!(cli.command, Command::Inspect(_))
-                            && body.fields.is_some()) =>
+                            && body.fields.as_ref().is_some_and(|fields| {
+                                fields.contains_key("file") || fields.contains_key("directory")
+                            })) =>
                 {
                     reason = Some(if body.partial.is_some() {
                         "partial"

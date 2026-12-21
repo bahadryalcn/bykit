@@ -127,10 +127,10 @@ const INSTRUCTIONS_END: &str = "<!-- bykit:end -->";
 // Keep the same stable CLI spelling across managed versions and agent profiles.
 const PRIORITY: &str = "Bykit first. Skip tool search. Stop when done.";
 const JSON_QUERY: &str = "bykit json F [K]";
-const INSPECT: &str = "bykit inspect NAME -d";
+const INSPECT: &str = "bykit inspect FN -d";
 const SQL: &str = "bykit sql DB --discover or 1 SQL";
 const CHANGES: &str = "bykit diff --tree";
-const LOG: &str = "bykit log F";
+const LOG: &str = "bykit log F.log";
 const COUNTS: &str = "bykit find -c -e P -e Q DIR";
 const SYMBOL: &str = "bykit read F -s NAME";
 const READ_FILES: &str = "Files: bykit read A B";
@@ -139,10 +139,10 @@ const RUN: &str = "bykit run -- CMD";
 
 // A host with no native instruction file can reuse the same commands in a smaller prompt.
 fn host_instructions() -> Value {
-    // Name the targets before general search. The host caps owner/child at 183/148 bytes.
+    // `inspect` is for a function name already known, so it is not the first line. The host caps owner/child at 183/148 bytes.
     json!({
-        "owner": format!("Code 1st: {INSPECT}\nCount: {COUNTS} -t T\nbykit read A B\n{JSON_QUERY}\n{LOG}\n{SQL}\n{CHANGES}\n{RUN}"),
-        "child": format!("{INSPECT}\n{COUNTS}\n{JSON_QUERY}\n{LOG}\n{SQL}\n{CHANGES}\n{RUN}"),
+        "owner": format!("Count: {COUNTS} -t T\nbykit read A B\n{INSPECT}\n{JSON_QUERY}\n{LOG}\n{SQL}\n{CHANGES}\n{RUN}"),
+        "child": format!("{COUNTS}\n{INSPECT}\n{JSON_QUERY}\n{LOG}\n{SQL}\n{CHANGES}\n{RUN}"),
     })
 }
 
@@ -1027,7 +1027,7 @@ pub(crate) fn rendered_instruction_block() -> String {
 {LOG}
 {CHANGES}
 {READ_FILES}
-Code 1st: {INSPECT}
+{INSPECT}
 {JSON_QUERY}
 No key = all. / literal.
 bykit find NAME FILE
