@@ -38,7 +38,7 @@ FAILURE_LIMIT = 3
 
 
 class Suite:
-    """What ai_compare.run and ai_antigravity.run need from this suite."""
+    """What the ai_compare, ai_antigravity and ai_claude runners need from this suite."""
 
     PROMPTS = fixture.PROMPTS
     TIMEOUT = 1800
@@ -133,6 +133,10 @@ def trial(slot, plan, binary, codex, output):
         import ai_antigravity
 
         ai_antigravity.run(args, Suite())
+    elif slot["model"].startswith("claude-"):
+        import ai_claude
+
+        ai_claude.run(args, Suite())
     else:
         ai_compare.run(args, Suite())
 
@@ -379,6 +383,9 @@ def main(argv=None):
         if model.startswith("gemini-"):
             if args.effort != "low" or not shutil.which("agy.exe"):
                 p.error("Gemini models need --effort low and agy.exe on PATH")
+        elif model.startswith("claude-"):
+            if not shutil.which("claude"):
+                p.error("Claude models need the claude executable on PATH")
         elif not (args.codex and args.codex.is_file()):
             p.error("Supply --codex PATH to the native codex executable")
     args.output.mkdir(parents=True, exist_ok=True)

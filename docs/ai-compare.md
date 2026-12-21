@@ -156,7 +156,8 @@ python bench/ai_long.py --output target/ai-long/full                            
 ```
 
 Only `--live` spends quota, and it needs `--model`, `--rounds` and `--binary`
-spelled out. Gemini models use the Antigravity CLI on Windows.
+spelled out. Gemini models use the Antigravity CLI on Windows and `claude-*`
+models use Claude Code (see below).
 
 ```powershell
 python bench/ai_long.py --output target/ai-long/full --live --rounds 10 `
@@ -184,3 +185,64 @@ pairs within each task (fixed seed).
 in aggregate, the interval excludes zero, correctness is no lower, no pair is
 missing, all six tasks ran with at least five pairs each and Bykit was called.
 Otherwise the report lists why not. A one-round pilot can never allow a claim.
+
+## Claude Code runner
+
+`bench/ai_claude.py` runs one `claude -p` process per trial with the logged-in
+native Claude Code. The long suite sends `claude-*` models to it, and it also
+runs the short tasks on its own. It was verified on Windows with Claude Code
+2.1.354.
+
+```powershell
+python bench/ai_long.py --output target/ai-long/haiku --live --rounds 10 `
+    --model claude-haiku-5-5 --binary target/release/bykit.exe
+python bench/ai_claude.py --live --task lookup --output raw-lookup.json
+```
+
+Both arms get the same command line:
+
+```
+claude -p --model M --effort E --output-format stream-json --verbose
+  --include-partial-messages --safe-mode --setting-sources ""
+  --strict-mcp-config --disable-slash-commands --no-session-persistence
+  --no-chrome --restricted --tools Bash,PowerShell,Read,Edit,Write,Glob,Grep
+  --allowedTools Bash,PowerShell --permission-mode acceptEdits
+  --permission-prompts none --add-dir STATE --append-system-prompt GUIDANCE
+```
+
+The enabled arm differs only by the binary first on PATH and its owner hint in
+`GUIDANCE`. `CLAUDE*`, `ANTHROPIC*` and similar variables of the calling shell
+are dropped, except the ones that locate a login. `HOME` is an empty directory,
+so shell startup files are not read. There are no web tools and no subagent
+tool. A trial is rejected if its `init` event lists another tool, an MCP server,
+a skill, a slash command, a memory path, a plugin that does not ship inside
+Claude Code, or anything naming Bykit, and if a control tool call names it.
+
+Containment on Windows is weaker than in the Codex runner:
+
+- Read, Edit, Write, Glob and Grep are limited to the fixture and the state
+  directory (`--restricted`). **Shell commands are not sandboxed.** They can read
+  and write anywhere the account can, and they can use the network. Only the
+  guidance asks the model not to.
+- Claude Code itself keeps shell snapshots and large tool outputs under
+  `~/.claude` while a trial runs, and removes them afterwards. It may also
+  refresh the stored login.
+- Organization-managed settings and their hooks cannot be switched off.
+- `rg.exe` is used if it is on PATH. Otherwise the Bash tool has the `rg`
+  bundled with Claude Code and PowerShell has none, in both arms. The record
+  says which.
+
+Token fields: `cached_input_tokens` is cache reads only, `uncachedInput` is
+input plus cache writes (also kept as `cache_creation_input_tokens`), and
+`input_tokens` is all three. Each API message is counted once from the partial
+stream events and must equal the `result` usage. Side-model requests are what
+`modelUsage` reports beyond that. They are part of the totals and listed in
+`sideUsage`. The provider caches the shared prompt prefix across trials, so the
+split between cache writes and reads depends on which trial ran first. `total`
+is not affected, but `uncachedPlusOutput` and `weighted` are. The alternating
+arm order spreads this over both arms.
+
+The raw stream is kept next to each record as `*.stream.jsonl`, also for failed
+attempts. Keep the directory private. `python -m unittest
+bench/test_ai_claude.py` checks the runner offline against a fake `claude`.
+
