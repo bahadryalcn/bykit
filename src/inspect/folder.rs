@@ -8,11 +8,15 @@ use crate::{
 use serde_json::{json, Map, Value};
 use std::{
     collections::{BTreeMap, BTreeSet},
+    fmt::Write,
     path::{Path, PathBuf},
 };
 
 /// A line of the listing holds no more characters than this, unless one name needs more.
 const LINE: usize = 160;
+
+/// How many folders and files with a similar name `inspect` lists.
+const SIMILAR_SHOWN: usize = 8;
 
 /// A path as `inspect` names it: forward slashes, without `./` or a last `/`.
 pub(super) fn shown(path: &Path) -> String {
@@ -190,14 +194,20 @@ pub(super) fn listing(path: &Path, globs: &[String], opts: &Opts) -> Result<Body
     })
 }
 
-/// The folders and then the files of `scope` whose own name contains `name`, in any case.
-/// A folder ends with `/` and has the number of files below it.
+/// The last part of a path, or the whole of a word.
+fn last_part(name: &str) -> &str {
+    let name = name.trim_end_matches(['/', '\\']);
+    name.rsplit(['/', '\\']).next().unwrap_or(name)
+}
+
+/// The folders and then the files of `scope` whose own name contains the last part of `name`,
+/// in any case. A folder ends with `/` and has the number of files below it.
 pub(super) fn similar(scope: &[(PathBuf, String)], name: &str) -> Vec<(String, Option<usize>)> {
-    if name.contains(['/', '\\']) {
+    let fold = |text: &str| names::composed(text).to_lowercase();
+    let needle = fold(last_part(name));
+    if needle.is_empty() {
         return Vec::new();
     }
-    let fold = |text: &str| names::composed(text).to_lowercase();
-    let needle = fold(name);
     let mut folders = BTreeMap::<&str, usize>::new();
     let mut files = Vec::new();
     for (_, path) in scope {
@@ -217,4 +227,65 @@ pub(super) fn similar(scope: &[(PathBuf, String)], name: &str) -> Vec<(String, O
         .map(|(folder, count)| (folder.to_owned(), Some(count)))
         .chain(files)
         .collect()
+}
+
+/// Writes the names that `similar` found for `name`. Returns the heading and the JSON fields.
+pub(super) fn write_similar(
+    out: &mut String,
+    similar: &[(String, Option<usize>)],
+    name: &str,
+    all: bool,
+) -> (String, Map<String, Value>) {
+    let head = format!("paths containing {:?}", last_part(name));
+    writeln!(out, "{head}").unwrap();
+    let shown = if all {
+        similar.len()
+    } else {
+        similar.len().min(SIMILAR_SHOWN)
+    };
+    for (name, count) in &similar[..shown] {
+        match count {
+            Some(count) => writeln!(out, "  {name} ({})", search::plural(*count, "file")).unwrap(),
+            None => writeln!(out, "  {name}").unwrap(),
+        }
+    }
+    let paths: Vec<_> = similar[..shown].iter().map(|(name, _)| name).collect();
+    let mut fields = Map::from_iter([("similarPaths".into(), json!(paths))]);
+    if shown < similar.len() {
+        let more = similar.len() - shown;
+        writeln!(out, "  +{more} more (--all)").unwrap();
+        fields.insert("similarOmitted".into(), more.into());
+    }
+    (head, fields)
+}
+
+/// The answer for the path of a file that does not exist: the names that resemble it, first
+/// with its extension and then without.
+pub(super) fn missing(name: &str, globs: &[String], opts: &Opts) -> Result<Body> {
+    let (walked, skipped) = search::walk_globs_and_skip(&[], globs)?;
+    let scope: Vec<(PathBuf, String)> = walked
+        .into_iter()
+        .map(|file| {
+            let name = shown(&file);
+            (file, name)
+        })
+        .collect();
+    let mut wanted = last_part(name);
+    let mut found = similar(&scope, wanted);
+    if found.is_empty() {
+        wanted = wanted.rsplit_once('.').map_or(wanted, |(stem, _)| stem);
+        found = similar(&scope, wanted);
+    }
+    let mut body = Body {
+        text: format!("no file {name:?}\n"),
+        total: Some(0),
+        partial: skipped.note(),
+        ..Default::default()
+    };
+    if !found.is_empty() {
+        let (head, fields) = write_similar(&mut body.text, &found, wanted, opts.all);
+        body.heads.insert(head);
+        body.fields = Some(fields);
+    }
+    Ok(body)
 }

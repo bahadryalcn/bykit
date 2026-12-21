@@ -180,9 +180,6 @@ fn show_body(out: &mut String, hit: &Hit, all: bool, scope: &[(PathBuf, String)]
 /// How many files a name without a declaration lists.
 const FILES_SHOWN: usize = 5;
 
-/// How many folders and files with a similar name `inspect` lists.
-const SIMILAR_SHOWN: usize = 8;
-
 /// Whether `name` can only be a path: no declaration has a separator or is `.` or `..`.
 fn path_like(name: &str) -> bool {
     name.contains(['/', '\\']) || name == "." || name == ".."
@@ -272,6 +269,10 @@ pub fn run(args: &Args, opts: &Opts, deadline: Option<Duration>) -> Result<Body>
         }
         if path.is_file() {
             return file_view(args, path, opts);
+        }
+        // A symbol scan would read the file's extension as the name to look for.
+        if path.extension().is_some() {
+            return folder::missing(&args.name, &args.glob, opts);
         }
     }
     // Request impact's structured results independent of the final page budget.
@@ -381,31 +382,8 @@ pub fn run(args: &Args, opts: &Opts, deadline: Option<Duration>) -> Result<Body>
     }
     body.heads.clear();
     if !similar.is_empty() {
-        let head = format!("paths containing {:?}", args.name);
-        writeln!(out, "{head}").unwrap();
+        let (head, fields) = folder::write_similar(&mut out, &similar, &args.name, opts.all);
         body.heads.insert(head);
-        let shown = if opts.all {
-            similar.len()
-        } else {
-            similar.len().min(SIMILAR_SHOWN)
-        };
-        for (name, count) in &similar[..shown] {
-            match count {
-                Some(count) => {
-                    let count = crate::search::plural(*count, "file");
-                    writeln!(out, "  {name} ({count})").unwrap();
-                }
-                None => writeln!(out, "  {name}").unwrap(),
-            }
-        }
-        let paths: Vec<_> = similar[..shown].iter().map(|(name, _)| name).collect();
-        let mut fields =
-            serde_json::Map::from_iter([("similarPaths".into(), serde_json::json!(paths))]);
-        if shown < similar.len() {
-            let more = similar.len() - shown;
-            writeln!(out, "  +{more} more (--all)").unwrap();
-            fields.insert("similarOmitted".into(), more.into());
-        }
         body.fields = Some(fields);
     }
     for (label, hits, limit) in [

@@ -562,3 +562,33 @@ fn a_word_near_a_name_lists_folders_then_files() {
     let nothing = missing(&mut inspect(&dir, "refund"));
     assert!(!nothing.contains("paths containing"), "{nothing}");
 }
+
+#[test]
+fn a_path_that_does_not_exist_names_the_closest_ones() {
+    let dir = shop();
+    // The symbol scan would look for `js` here.
+    assert_eq!(
+        missing(&mut inspect(&dir, "src/payments.js")),
+        "no file \"src/payments.js\"\n\
+        paths containing \"payments\"\n  \
+        src/modules/payments/ (2 files)\n  \
+        test/Payments.test.js\n"
+    );
+    // A file of this name in another folder comes before its stem.
+    assert_eq!(
+        missing(&mut inspect(&dir, "lib/money.js")),
+        "no file \"lib/money.js\"\npaths containing \"money.js\"\n  src/money.js\n"
+    );
+    assert_eq!(
+        missing(&mut inspect(&dir, "src/refund.js")),
+        "no file \"src/refund.js\"\n"
+    );
+    let folder = missing(&mut inspect(&dir, "src/modules/payment"));
+    assert!(
+        folder.contains("paths containing \"payment\"\n  src/modules/payments/ (2 files)\n"),
+        "{folder}"
+    );
+    let value: serde_json::Value =
+        serde_json::from_str(&missing(inspect(&dir, "lib/money.js").arg("--json"))).unwrap();
+    assert_eq!(value["similarPaths"], serde_json::json!(["src/money.js"]));
+}
