@@ -521,7 +521,7 @@ def t_browser(ws, bk, ab, browser, env, rep, runs):
                  ("console", ["console"], sess + ["--console"]),
                  ("screenshot #card", ["screenshot", "#card", str(adir / "warm.png")],
                   [bk, "shot", "--session", "benchwarm", "--out", str(bdir / "warm.png"), "--selector", "#card"]))
-        lat, warm_runs = {}, max(30, runs)
+        lat, warm_runs, samples = {}, max(30, runs), {}
         try:
             if not ab_skip:
                 E.run_capture([ab, "open", url], 120, env=e)
@@ -542,6 +542,8 @@ def t_browser(ws, bk, ab, browser, env, rep, runs):
                 failed = "failed (a call did not exit 0)"
                 lat[name] = ("skipped: " + ab_skip if ab_skip else statistics.median(va) if ok["a"] else failed,
                              statistics.median(vb) if ok["b"] else failed)
+                if ok["b"] and os.environ.get("BYKIT_BENCH_SAMPLES") == "1":
+                    samples[name] = {"ms": [round(t * 1000, 3) for t in vb]}
         finally:
             try:
                 if not ab_skip:
@@ -556,7 +558,7 @@ def t_browser(ws, bk, ab, browser, env, rep, runs):
         cell = lambda v: v if isinstance(v, str) else C.ms(v)
         for k, (va, vb) in lat.items():
             rep.p(f"| {k} | {cell(va)} | {cell(vb)} |")
-            rows.append(dict(call=k, agent_browser=va, bykit=vb))
+            rows.append(dict(call=k, agent_browser=va, bykit=vb, **({"raw": samples[k]} if k in samples else {})))
     finally:
         C.stop(srv)
     return rows

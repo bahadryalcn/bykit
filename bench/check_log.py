@@ -48,7 +48,8 @@ def main():
             row = record("Log summary", "Generic test log (5,000 tests, 3 failures)", "large",
                          dict(arm=arm.name, written=arm.written, output=output, total=arm.written + output,
                               correct="9/9 runs", samples=7, validation="test-summary",
-                              median=statistics.median(arm.times), p90=max(arm.times)))
+                              median=statistics.median(arm.times), p90=max(arm.times),
+                              raw=E.raw_samples(arm)))
             rows.append(row)
     E.save_json(args.out, {"versions": {"bykit": version}, "sha256": hashlib.sha256(args.bykit.read_bytes()).hexdigest(),
                            "runs": {a.name: counts[a] for a in arms}, "rows": rows})

@@ -59,7 +59,8 @@ def measure(suite, workload, arms, env, runs, score, scale="single", warmup=1, e
                           correct=correct, median=statistics.median(a.times),
                           p90=sorted(a.times)[max(0, round(0.9 * len(a.times)) - 1)],
                           cpu=statistics.fmean(a.cpus) if a.cpus else None,
-                          peak_mb=statistics.median(a.peaks) / 2**20 if a.peaks else None)
+                          peak_mb=statistics.median(a.peaks) / 2**20 if a.peaks else None,
+                          raw=E.raw_samples(a))
         row = record(suite, workload, scale, result)
         row["samples"] = len(a.times)
         print(f"{workload}: {a.name} · {row['tokens']} tokens · {row['medianMs']} ms · {row['coverageLabel']}", flush=True)

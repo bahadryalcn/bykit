@@ -98,7 +98,7 @@ def record(suite, workload, scale, result, note=None):
         "p90Ms": milliseconds(result.get("p90")), "cpuMs": milliseconds(result.get("cpu")),
         "peakMb": round(result["peak_mb"], 1) if result.get("peak_mb") is not None else None, "coverage": coverage,
         "coverageLabel": label, "status": status, "note": note,
-        **{k: result[k] for k in ("validation", "samples") if result.get(k) is not None},
+        **{k: result[k] for k in ("validation", "samples", "raw") if result.get(k) is not None},
     }
 
 
@@ -166,6 +166,8 @@ def from_report(suite, raw_path, report_path):
                 value = result[key]
                 lat = {"arm": f"{variant} · {result['call']}"}
                 lat["skipped" if isinstance(value, str) else "median"] = value
+                if key == "bykit":
+                    lat["raw"] = result.get("raw")
                 rows.append(record(suite, "Warm browser: " + result["call"], scale, lat,
                                    "The page was already open"))
         elif "skipped" in result:

@@ -351,6 +351,7 @@ def bench_cli(
         "runs": runs,
         "p50Ms": round(pct(times, 50), 2),
         "p95Ms": round(pct(times, 95), 2),
+        "timesMs": times,
         "minMs": round(min(times), 2) if times else 0.0,
         "maxMs": round(max(times), 2) if times else 0.0,
         "outChars": out_chars,
@@ -444,6 +445,7 @@ def bench_mcp_suite(bykit: str, ws: Path, env: dict[str, str], runs: int) -> lis
             "runs": runs,
             "p50Ms": round(pct(init_times, 50), 2),
             "p95Ms": round(pct(init_times, 95), 2),
+            "timesMs": init_times,
             "minMs": round(min(init_times), 2),
             "maxMs": round(max(init_times), 2),
             "outChars": len(init_out),
@@ -499,6 +501,7 @@ def bench_mcp_suite(bykit: str, ws: Path, env: dict[str, str], runs: int) -> lis
             "runs": 20,
             "p50Ms": round(pct(warm_times, 50), 2),
             "p95Ms": round(pct(warm_times, 95), 2),
+            "timesMs": warm_times,
             "minMs": round(min(warm_times), 2),
             "maxMs": round(max(warm_times), 2),
             "outChars": len(warm_text),
@@ -586,6 +589,7 @@ def bench_mcp_suite(bykit: str, ws: Path, env: dict[str, str], runs: int) -> lis
             "runs": len(batch_times),
             "p50Ms": round(pct(batch_times, 50), 2),
             "p95Ms": round(pct(batch_times, 95), 2),
+            "timesMs": batch_times,
             "minMs": round(min(batch_times), 2),
             "maxMs": round(max(batch_times), 2),
             "outChars": len(batch_text),
@@ -642,6 +646,7 @@ def bench_mcp_suite(bykit: str, ws: Path, env: dict[str, str], runs: int) -> lis
             "runs": len(b32_times),
             "p50Ms": round(pct(b32_times, 50), 2),
             "p95Ms": round(pct(b32_times, 95), 2),
+            "timesMs": b32_times,
             "minMs": round(min(b32_times), 2),
             "maxMs": round(max(b32_times), 2),
             "outChars": len(b32_text),
@@ -1483,6 +1488,7 @@ def main() -> int:
                 "runs": len(hook_times),
                 "p50Ms": round(pct(hook_times, 50), 2),
                 "p95Ms": round(pct(hook_times, 95), 2),
+                "timesMs": hook_times,
                 "minMs": round(min(hook_times), 2),
                 "maxMs": round(max(hook_times), 2),
                 "outChars": len(hook_sample),
@@ -1526,6 +1532,7 @@ def main() -> int:
                 "runs": len(self_times),
                 "p50Ms": round(pct(self_times, 50), 2),
                 "p95Ms": round(pct(self_times, 95), 2),
+                "timesMs": self_times,
                 "minMs": round(min(self_times), 2),
                 "maxMs": round(max(self_times), 2),
                 "outChars": len(self_sample),
@@ -1565,6 +1572,7 @@ def main() -> int:
                 "runs": len(setup_times),
                 "p50Ms": round(pct(setup_times, 50), 2),
                 "p95Ms": round(pct(setup_times, 95), 2),
+                "timesMs": setup_times,
                 "minMs": round(min(setup_times), 2),
                 "maxMs": round(max(setup_times), 2),
                 "outChars": len(setup_sample),
@@ -1639,6 +1647,11 @@ def main() -> int:
             "matchedCount": len(deltas),
             "deltas": deltas,
         }
+
+    # Per-run values are only for paired evidence. Published reports keep summaries.
+    if os.environ.get("BYKIT_BENCH_SAMPLES") != "1":
+        for item in benchmarks:
+            item.pop("timesMs", None)
 
     payload = {
         "generatedAt": dt.datetime.now(dt.timezone(dt.timedelta(hours=3))).strftime("%Y-%m-%d %H:%M:%S +03:00"),

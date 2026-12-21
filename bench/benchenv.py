@@ -813,6 +813,18 @@ def leaks(text):
                    for m in pattern.finditer(text)})
 
 
+def raw_samples(arm):
+    """Per-run values of one arm, only when paired_run.py asks for them."""
+    if os.environ.get("BYKIT_BENCH_SAMPLES") != "1":
+        return None
+    values = {
+        "ms": [round(t * 1000, 3) for t in arm.times],
+        "cpuMs": [round(t * 1000, 3) for t in arm.cpus],
+        "peakMb": [round(b / 2**20, 3) for b in arm.peaks],
+    }
+    return {key: found for key, found in values.items() if found}
+
+
 def save(path, text):
     """Write a results file, scrubbed and checked."""
     text = scrub(text)

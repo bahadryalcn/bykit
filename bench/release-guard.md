@@ -111,14 +111,68 @@ python bench/release_guard.py --tag v0.4.33 --previous-tag v0.4.32 --output targ
 python bench/release_guard.py --tag v0.4.34 --previous-tag v0.4.33 --previous target/bykit-v0.4.33-benchmarks.json --output target/decision.json
 ```
 
+## Time, CPU and memory: paired decisions
+
+A release report and the reference report are measured on different days.
+In the 0.4.32 to 0.4.33 comparison, most Windows timings over 10% slower
+belonged to other tools as much as to Bykit. So for median, p90 and p95 time,
+CPU time and peak memory, an excess between reports only asks a question.
+A paired measurement on one host answers it.
+
+| Decision | Meaning | Blocks |
+| --- | --- | --- |
+| `needsPaired` | Preflight: over a limit between reports, not measured side by side yet | yes |
+| `unresolved` | Release check: the same, or too little paired data | yes |
+| `confirmed` | Over both floors in two independent paired runs | yes |
+| `notReproduced` | Two qualifying paired runs, at most one over the floors | no |
+
+A p90 or p95 verdict needs at least 100 observations per executable in each
+run, other metrics at least 10. Token counts, coverage, sample counts, correct
+answers, failed commands, tool calls and missing cases are decided from the
+reports as before. Model wall time cannot be paired and also stays as before.
+
+Each case is compared with the release that set its reference value, shown as
+`since`. That is usually the previous release. A value kept from noise or from
+a `notReproduced` result, and an accepted target in `nextRelease`, keep their
+original release, so paired runs for them use that older executable. This
+stops small losses from accumulating. An accepted target whose excess is
+confirmed is `overdue`. The 0.4.33 targets refer to v0.4.32.
+
+Run each harness twice, with the published executable of the reference release
+and the measured candidate, on the platform of the flagged cases.
+
+```powershell
+python bench/paired_run.py fixtures --reference "$old" --candidate target/release/bykit.exe --reference-tag v0.4.33 --tag v0.4.34 --output bench/results/paired/v0.4.34/windows-fixtures-1.json
+python bench/paired_run.py usual --reference "$old" --candidate target/release/bykit.exe --reference-tag v0.4.33 --tag v0.4.34 --output bench/results/paired/v0.4.34/windows-usual-1.json -- --browser "$chrome" --new-modes
+```
+
+| Cases | Harness | Arguments after `--` |
+| --- | --- | --- |
+| `perf \|` | `fixtures` | none |
+| `session \|` | `sessions` | `--browser PATH` |
+| Usual tools, Agent tools | `usual`, `agents` | as in `refresh-windows.ps1`, `--only` to narrow |
+| bgrep, tokf, Specialized, Playwright | `extra` | the mode of `compare_extra.py`, with `--suite` |
+| Log summary | `log` | none |
+
+Blocks alternate which executable runs first. The default four blocks give
+100 or more observations where the harness takes `--runs`. Session and log
+harnesses fix their own counts, so raise `--blocks` if a tail needs more.
+Commit the files under `bench/results/paired/TAG/`. The guard and the release
+job read them from there, or name them with `--paired`. It rejects another
+candidate digest, changed runtime sources, runs that did not alternate and
+copied runs. The process-startup row has no per-run samples, so an excess in
+it stays `unresolved` until it has a reviewed exception or a new measurement.
+
+The report also shows how many Bykit and other-tool medians in the same two
+reports rose over 10% (`rivalDrift`). It is context. Nothing is subtracted.
+
 ## Check a suspected machine effect
 
-To distinguish release changes from differences between runners, compare
-the published executable with the tested build on the same host. Use
 `--preflight --paired-binaries OLD NEW` with the two stable version numbers
-and a separate output file. The report includes all six samples, both digests
-and per-fixture medians. Its scope is the 34 synthetic CLI/MCP fixtures.
-It never overrides a loss in the three-platform measurements.
+and a separate output file repeats the 34 synthetic CLI/MCP fixtures on both
+executables on one host, three alternating times each. The report includes all
+six samples, both digests and per-fixture medians. It is a quick diagnostic,
+not paired evidence: it never decides a stable release case.
 
 On GitHub, dispatch **Refresh benchmarks** with `paired_tag` set to the
 previous stable tag. Each runner checks the published archive against
@@ -136,6 +190,8 @@ sets of measurements and compares medians. The full three-platform matrix
 and paid trials are reserved for stable releases.
 
 ## How to read a decision
+
+`classification` counts each case once, under its worst decision.
 
 Compare each task, platform, scale, output scope and command separately.
 Faster tasks cannot offset slower ones. The AI check retains both arms,
@@ -167,6 +223,9 @@ necessary trade-off has been reviewed, add `bench/exceptions/vVERSION.json`
 for the exact pair of tags. Copy the case and metric from `losses`. Include
 a numeric upper limit, the reason and a concrete repair plan. Reviewers
 must assess the justification. Automation checks scope, fields and limits.
+An exception can cover a `confirmed` or `unresolved` excess, never an
+`overdue` one. Its limit applies to the value in the release report. An
+exception for a case that paired runs did not reproduce is unused and fails.
 An illustrative entry follows.
 
 ```json

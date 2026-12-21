@@ -432,7 +432,8 @@ class Report:
             self.p(f"| {nm} | {a.written:,} | {o:,} | {tot:,} | {vs} | {cov} | {ms(med)} | {ms(min(a.times) if a.times else None)} | {ms(p90)} | {xt} | {ms(cpu)} | {mb(peak)} |")
             rows.append(dict(arm=a.name, written=a.written, output=o, total=tot, correct=cov, median=med,
                              min=min(a.times) if a.times else None, p90=p90, base=a is base, cpu=cpu, peak_mb=peak,
-                             validation=validation, eligible=eligible(a) and complete(cov), samples=len(a.times)))
+                             validation=validation, eligible=eligible(a) and complete(cov), samples=len(a.times),
+                             raw=E.raw_samples(a)))
         notes = [f"{a.name}: {a.note}" for a in live if a.note]
         if notes:
             self.p("\n¹ " + " · ".join(notes))

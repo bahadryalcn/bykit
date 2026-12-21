@@ -37,6 +37,22 @@ NOISE = {
     "p95Ms": (0.25, 3),
     "wallMs": (0.15, 1000),
 }
+# Time, CPU and memory drift between days and hosts. Across reports an excess
+# only asks for a same-host paired measurement, which makes the decision.
+# Each entry is the observation it needs and the fewest per binary in one run.
+PAIRED = {
+    "medianMs": ("ms", 10),
+    "cpuMs": ("cpuMs", 10),
+    "peakMb": ("peakMb", 10),
+    "p90Ms": ("ms", 100),
+    "p95Ms": ("ms", 100),
+}
+PAIRED_FORMAT = "bykit-paired-1"
+SIDES = ("reference", "candidate")
+BLOCKING = ("missing", "blocked", "overdue", "confirmed", "unresolved", "needsPaired")
+# Worst first, to describe a case by one word.
+SEVERITY = (*BLOCKING, "accepted", "notReproduced")
+RUNTIME_SOURCES = ("src", "Cargo.toml", "Cargo.lock", "build.rs", ".cargo")
 
 
 def load(path):
@@ -117,29 +133,25 @@ def ai_rows(rows, ai, version, sha):
         add(rows, f"ai | {model} | total", **totals)
 
 
+def case_key(row):
+    fields = ("platform", "suite", "scale", "workload", "outputScope", "variant")
+    return " | ".join(["cli", *(row[k] for k in fields)])
+
+
 def machine(tag, read):
     """Read only synthetic public reports. Keep CLI variants and platforms separate."""
     data = read("site/assets/benchmark-data.json")
     require(data["bykitVersion"] == tag[1:], "Mismatched site data")
     rows = perf_rows(read("bench/results/current/windows/perf.json"), tag)
+    rivals = {}
     for r in data["rows"]:
         if r["tool"] != "bykit":
+            # Context for reading a report. Never used in a decision.
+            if r.get("medianMs") is not None:
+                rivals[case_key(r)] = r["medianMs"]
             continue
         require(r["toolVersion"] == "bykit " + tag[1:], "Mixed release data")
-        key = " | ".join(
-            ["cli"]
-            + [
-                r[k]
-                for k in (
-                    "platform",
-                    "suite",
-                    "scale",
-                    "workload",
-                    "outputScope",
-                    "variant",
-                )
-            ]
-        )
+        key = case_key(r)
         metrics = {
             k: r[k]
             for k in (
@@ -173,9 +185,18 @@ def machine(tag, read):
                         rows, f"session | {category} | {r['name']} | {col}", medianMs=ms
                     )
     sha = read("bench/results/current/windows/bgrep.json")["sha256"]["bykit"]
+    binaries = {"windows": sha}
+    for platform in ("linux", "macos"):
+        try:
+            report = read(f"bench/results/current/{platform}/bgrep.json")
+            binaries[platform] = report["sha256"]["bykit"]
+        except (OSError, KeyError, subprocess.CalledProcessError):
+            pass
     return {
         "tag": tag,
         "rows": rows,
+        "rivals": rivals,
+        "binaries": binaries,
         "windowsBinary": sha,
         "measuredAt": data["measuredAt"],
     }
@@ -197,9 +218,11 @@ def machine_only(previous):
     return old
 
 
-def preflight(previous, current):
+def preflight(previous, current, paired=None, *, cross_day=True):
     """Diagnose local fixtures before spending money on live trials."""
-    report = compare(machine_only(previous), current)
+    report = compare(
+        machine_only(previous), current, paired=paired, cross_day=cross_day, release=False
+    )
     # A clean preflight must never be accepted as a published release asset.
     report["preflightPassed"] = report.pop("passed")
     report["passed"] = False
@@ -266,8 +289,153 @@ def noise(case, metric, before, after):
     return False
 
 
-def compare(old, current, policy=None):
-    """Never let an exception become the new baseline."""
+def statistic(metric, values):
+    """The same definitions as the harnesses that publish these metrics."""
+    if metric == "cpuMs":
+        return statistics.fmean(values)
+    ordered = sorted(values)
+    if metric == "p90Ms":
+        return ordered[max(0, int(round(0.9 * len(ordered))) - 1)]
+    if metric == "p95Ms":
+        return ordered[int(round(0.95 * (len(ordered) - 1)))]
+    return statistics.median(ordered)
+
+
+def platform_of(case):
+    # Fixture and session rows come from the Windows reports.
+    parts = case.split(" | ")
+    return parts[1] if parts[0] == "cli" else "windows"
+
+
+def judge(paired, case, metric, reference):
+    """(verdict, runs). A verdict needs two qualifying runs against `reference`."""
+    key, minimum = PAIRED[metric]
+    runs = []
+    for run in paired or ():
+        if run["platform"] != platform_of(case) or run["reference"] != reference:
+            continue
+        sides = run["cases"].get(case, {})
+        before, after = (sides.get(side, {}).get(key, []) for side in SIDES)
+        if min(len(before), len(after)) < minimum:
+            continue
+        values = statistic(metric, before), statistic(metric, after)
+        runs.append(
+            {
+                "run": run["run"],
+                "reference": round(values[0], 3),
+                "candidate": round(values[1], 3),
+                "observations": [len(before), len(after)],
+                "excess": not noise(case, metric, *values),
+            }
+        )
+    if len(runs) < 2:
+        return None, runs
+    repeated = sum(run["excess"] for run in runs) >= 2
+    return "confirmed" if repeated else "notReproduced", runs
+
+
+def check_evidence(data, current):
+    """Reject a paired file that does not describe this candidate."""
+    name = "paired evidence"
+    require(data.get("format") == PAIRED_FORMAT, f"Unknown {name} format")
+    require(data["platform"] in ("windows", "linux", "macos"), f"Unknown platform in {name}")
+    require(data["tag"] == current["tag"], f"Another candidate tag in {name}")
+    require(TAG.fullmatch(data["reference"]), f"Invalid reference tag in {name}")
+    for field, tag in (("version", data["tag"]), ("referenceVersion", data["reference"])):
+        require(data[field] == "bykit " + tag[1:], f"Wrong executable version in {name}")
+    for field in ("binary", "referenceBinary"):
+        require(re.fullmatch("[a-f0-9]{64}", data[field]), f"Invalid {field} in {name}")
+    require(data["binary"] != data["referenceBinary"], f"One executable twice in {name}")
+    known = current.get("binaries", {}).get(data["platform"])
+    require(known in (None, data["binary"]), f"Candidate executable differs from the measured one in {name}")
+    require(re.fullmatch("[a-f0-9]{40}", data["source"]), f"Missing source commit in {name}")
+    require(isinstance(data["run"], str) and data["run"], f"Missing run id in {name}")
+    order = data["order"]
+    blocks = [order[i : i + 2] for i in range(0, len(order), 2)]
+    require(
+        len(blocks) >= 2
+        and all(sorted(block) == sorted(SIDES) for block in blocks)
+        and all(a[0] != b[0] for a, b in zip(blocks, blocks[1:])),
+        f"Runs are not interleaved in alternating order in {name}",
+    )
+    for case, sides in data["cases"].items():
+        require(set(sides) == set(SIDES), f"Missing a side of {case} in {name}")
+        for observations in sides.values():
+            require(
+                all(values and all(number(v) for v in values) for values in observations.values()),
+                f"Invalid observations of {case} in {name}",
+            )
+    return data
+
+
+def check_independence(paired):
+    runs = [data["run"] for data in paired]
+    builds, seen = {}, set()
+    for data in paired:
+        key = data["platform"], data["reference"]
+        pair = data["binary"], data["referenceBinary"]
+        require(builds.setdefault(key, pair) == pair, "Paired runs used different executables")
+        for case, sides in data["cases"].items():
+            sample = json.dumps([case, data["platform"], data["reference"], sides], sort_keys=True)
+            require(sample not in seen, f"Copied paired measurement: {case}")
+            seen.add(sample)
+    require(len(set(runs)) == len(runs), "Paired runs are not independent")
+
+
+def load_evidence(paths, current):
+    paired = [check_evidence(load(path), current) for path in paths]
+    check_independence(paired)
+    return paired
+
+
+def drift(old, current):
+    """How often medians rose over 10%, for Bykit and for the other tools. Context only."""
+    ours = [
+        {k: r.get("medianMs") for k, r in data["rows"].items() if k.startswith("cli | ")}
+        for data in (old, current)
+    ]
+    result = {}
+    for who, (before, after) in (
+        ("bykit", ours),
+        ("otherTools", (old.get("rivals", {}), current.get("rivals", {}))),
+    ):
+        for case, value in before.items():
+            if value and after.get(case) is not None:
+                row = result.setdefault(platform_of(case), {}).setdefault(
+                    who, {"cases": 0, "over10Percent": 0}
+                )
+                row["cases"] += 1
+                row["over10Percent"] += int(after[case] > value * 1.1)
+    return result
+
+
+def classify(cases, losses):
+    per_case, needed = {}, {}
+    for loss in losses:
+        if loss["decision"] == "withinNoise":
+            continue
+        known = per_case.get(loss["case"])
+        if known is None or SEVERITY.index(loss["decision"]) < SEVERITY.index(known):
+            per_case[loss["case"]] = loss["decision"]
+        if loss["decision"] in ("needsPaired", "unresolved"):
+            needed.setdefault(loss["since"], set()).add(loss["case"])
+    return {
+        "cases": cases,
+        "overLimit": len(per_case),
+        "byCase": dict(Counter(per_case.values())),
+        "byMeasurement": dict(
+            Counter(r["decision"] for r in losses if r["decision"] != "withinNoise")
+        ),
+        "casesNeedingPaired": {tag: len(found) for tag, found in sorted(needed.items())},
+    }
+
+
+def compare(old, current, policy=None, *, paired=None, cross_day=True, release=True):
+    """Never let an exception become the new baseline.
+
+    `cross_day` is False when both sides were measured here, side by side. Then
+    a time, CPU or memory excess blocks at once. Otherwise `paired` decides.
+    """
     accepted = {}
     if policy is not None:
         require(
@@ -296,10 +464,12 @@ def compare(old, current, policy=None):
     }
     # Preserve the pre-noise reference. A succession of small increases must
     # eventually trip the same limit as a single larger regression.
-    anchors = {
-        (r["case"], r["metric"]): r["before"]
-        for r in old.get("losses", [])
-        if r["decision"] == "withinNoise"
+    kept = [r for r in old.get("losses", []) if r["decision"] in ("withinNoise", "notReproduced")]
+    anchors = {(r["case"], r["metric"]): r["before"] for r in kept}
+    # The release whose measurement set each of those values. Paired runs use it.
+    origins = {
+        (r["case"], r["metric"]): r.get("since", old.get("previous", old["tag"]))
+        for r in [*kept, *old.get("nextRelease", [])]
     }
     if "ai" in old:
         for field in ("fixture", "common", "prompts", "effort", "rounds"):
@@ -312,6 +482,7 @@ def compare(old, current, policy=None):
         for metric, original in metrics.items():
             key = (case, metric)
             before = prior.get(key, anchors.get(key, original))
+            since = origins.get(key, old["tag"])
             value = row.get(metric)
             require(number(before), f"Invalid baseline: {key}")
             if value is not None:
@@ -319,34 +490,52 @@ def compare(old, current, policy=None):
                 if value >= before if metric in HIGHER_BETTER else value <= before:
                     continue
             decision = "blocked"
+            runs = []
             if value is None:
                 decision = "missing"
+            elif cross_day and metric in PAIRED:
+                if key not in prior and noise(case, metric, before, value):
+                    decision = "withinNoise"
+                else:
+                    verdict, runs = judge(paired, case, metric, since)
+                    if verdict is None:
+                        decision = "unresolved" if release else "needsPaired"
+                    elif verdict == "notReproduced":
+                        decision = verdict
+                    else:
+                        decision = "overdue" if key in prior else verdict
             elif key in prior:
                 decision = "overdue"
             elif metric not in HARD and noise(case, metric, before, value):
                 decision = "withinNoise"
-            elif (
-                metric not in HARD
+            if (
+                decision in ("blocked", "confirmed", "unresolved", "needsPaired")
+                and key not in prior
+                and metric not in HARD
                 and key in accepted
                 and value <= accepted[key]["maximum"]
             ):
                 decision = "accepted"
-                due.append({**accepted.pop(key), "target": before})
+                due.append({**accepted.pop(key), "target": before, "since": since})
             losses.append(
                 {
                     "case": case,
                     "metric": metric,
                     "before": before,
                     "after": value,
+                    "since": since,
                     "decision": decision,
+                    **({"paired": runs} if runs else {}),
                 }
             )
     require(
         not accepted, f"Unused, expired or over-limit exceptions: {list(accepted)[:3]}"
     )
-    blockers = [r for r in losses if r["decision"] in ("missing", "overdue", "blocked")]
+    blockers = [r for r in losses if r["decision"] in BLOCKING]
     return {
         **current,
+        "classification": classify(len(old["rows"]), losses),
+        "rivalDrift": drift(old, current),
         "previous": old["tag"],
         "losses": losses,
         "nextRelease": due,
@@ -439,6 +628,12 @@ def main():
         metavar=("PREVIOUS", "CURRENT"),
         help="Repeat fixtures on both binaries on this host, with --preflight only",
     )
+    p.add_argument(
+        "--paired",
+        nargs="+",
+        type=Path,
+        help="Evidence from paired_run.py. Default: bench/results/paired/TAG/*.json",
+    )
     p.add_argument("--output", type=Path, required=True)
     args = p.parse_args()
     tag, prev = args.tag, args.previous_tag
@@ -498,12 +693,26 @@ def main():
                 lambda path: load(ROOT / path),
                 load(ROOT / f"bench/results/ai/{tag[1:]}.json"),
             )
+    cross_day = not (args.preview_binaries or args.paired_binaries)
+    paired, files = [], []
+    if cross_day:
+        files = args.paired or sorted((ROOT / f"bench/results/paired/{tag}").glob("*.json"))
+        paired = load_evidence(files, current)
+        for data in paired:
+            # The measured candidate must have these runtime sources.
+            subprocess.run(
+                ["git", "diff", "--exit-code", "--quiet", data["source"], "HEAD", "--",
+                 *RUNTIME_SOURCES],
+                cwd=ROOT, check=True,
+            )
+    else:
+        require(not args.paired, "These reports are already measured side by side")
     policy = ROOT / f"bench/exceptions/{tag}.json"
     if args.preflight:
         print(
             "Diagnostic only. Live AI trials and exceptions excluded. Not a release asset."
         )
-        report = preflight(old, current)
+        report = preflight(old, current, paired, cross_day=cross_day)
     elif quick_release:
         source = "aabca2bfa22fe98fd19c35ae6409ce4c9db3ccc5"
         subprocess.run(
@@ -513,14 +722,22 @@ def main():
         )
         quick = load(ROOT / "bench/results/ai/0.4.33.quick.json")
         check_quick_0433(quick, old["ai"])
-        report = compare(machine_only(old), current, load(policy))
+        report = compare(machine_only(old), current, load(policy), paired=paired)
         report.update(
             quickAI=quick, quickSource=source, fullAiComparison=False,
             preflightPassed=not report["nextRelease"] and report["passed"],
             exceptionReason="See bench/release-guard.md for v0.4.33",
         )
     else:
-        report = compare(old, current, load(policy) if policy.is_file() else None)
+        report = compare(
+            old, current, load(policy) if policy.is_file() else None,
+            paired=paired, cross_day=cross_day,
+        )
+    report["pairedEvidence"] = [
+        {"file": path.name,
+         **{k: data[k] for k in ("platform", "reference", "run", "binary", "referenceBinary", "source")}}
+        for path, data in zip(files, paired)
+    ]
     if "ai" in old:
         report["aiReference"] = old["ai"]["version"]
     report.update(
@@ -539,9 +756,22 @@ def main():
     )
     for r in report["losses"]:
         if r["decision"] != "withinNoise":
+            since = "" if r["since"] == prev else f" (value from {r['since']})"
             print(
-                f"{r['decision']}: {r['case']} | {r['metric']} {r['before']} vs {r['after']}"
+                f"{r['decision']}: {r['case']} | {r['metric']} {r['before']} vs {r['after']}{since}"
             )
+    found = report["classification"]
+    print(
+        f"Over a limit: {found['overLimit']} of {found['cases']} cases. "
+        f"By case: {found['byCase']}. By measurement: {found['byMeasurement']}."
+    )
+    for reference, count in found["casesNeedingPaired"].items():
+        print(f"Paired runs against {reference} still needed for {count} cases.")
+    for platform, sides in sorted(report["rivalDrift"].items()):
+        shares = ", ".join(
+            f"{who} {row['over10Percent']} of {row['cases']}" for who, row in sorted(sides.items())
+        )
+        print(f"Context only, {platform} medians over 10% slower than the reference report: {shares}")
     for item in report["nextRelease"]:
         print(
             f"Due next release: {item['case']} | {item['metric']} <= {item['target']} | {item['followUp']}"
