@@ -161,6 +161,9 @@ class RunnerTests(unittest.TestCase):
             ai_long.live(Path(folder), plan, None, None, runner, through=1)
             self.assertEqual({m for _, m in ran}, {"a", "b"})
             self.assertEqual({n for n, _ in ran}, {1})
+            ran.clear()
+            ai_long.live(Path(folder), plan, None, None, runner, through=1, arm="new")
+            self.assertEqual(ran, [(1, "a"), (1, "b")])
 
     def test_live_requires_an_explicit_model_rounds_and_binary(self):
         with patch.object(ai_long, "live") as paid, contextlib.redirect_stderr(io.StringIO()):

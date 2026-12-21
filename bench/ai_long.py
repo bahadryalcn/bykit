@@ -137,17 +137,18 @@ def trial(slot, plan, binary, codex, output):
         ai_compare.run(args, Suite())
 
 
-def live(directory, plan, binary, codex, runner=trial, *, through=None, only=None):
+def live(directory, plan, binary, codex, runner=trial, *, through=None, only=None, arm=None):
     """Run the open slots. Never repeats a completed one, whatever its answer.
 
-    `through` and `only` stop after a round or keep to some models. The plan stays whole.
+    `through`, `only` and `arm` stop after a round or keep to some models or one arm. The plan
+    stays whole, so the report still shows the missing pairs.
     """
     directory.mkdir(parents=True, exist_ok=True)
     check_plan(directory, plan)
     failures = 0
     for slot in slots(plan):
         if completed(directory, slot) or (through and slot["round"] > through) or (
-                only and slot["model"] not in only):
+                only and slot["model"] not in only) or (arm and slot["arm"] != arm):
             continue
         base = directory / folder(slot["model"])
         base.mkdir(exist_ok=True)
@@ -344,6 +345,7 @@ def main(argv=None):
     p.add_argument("--rounds", type=int, help=f"Dry-run default: {DEFAULT_ROUNDS}")
     p.add_argument("--through-round", type=int, metavar="N", help="Stop after round N of the plan, as a pilot")
     p.add_argument("--only-model", action="append", help="Run only this model of the plan now (repeatable)")
+    p.add_argument("--only-arm", choices=ARMS, help="Run one arm now, to check a change before paying for pairs")
     p.add_argument("--task", action="append", choices=fixture.TASKS, help="Pilot subset. Default: all six")
     p.add_argument("--effort", choices=("low", "medium"), default="low")
     p.add_argument("--binary", type=Path, help="Bykit executable for the enabled arm")
@@ -391,7 +393,7 @@ def main(argv=None):
     plan["binary"] = digest
     print(describe(plan, args.output, 2))
     live(args.output, plan, binary.resolve(), args.codex,
-         through=args.through_round, only=args.only_model)
+         through=args.through_round, only=args.only_model, arm=args.only_arm)
     print(summary(report(args.output, args.cached_weight, args.output_weight)))
     return 0
 
