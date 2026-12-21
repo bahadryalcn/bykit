@@ -138,6 +138,30 @@ class RunnerTests(unittest.TestCase):
         self.assertIn("= 240 paid prompts", out.getvalue())
         self.assertIn("= 12 paid prompts", out.getvalue())
 
+    def test_a_wrapped_command_is_one_call(self):
+        def events(*kinds):
+            return [{"type": "item.completed", "item": {"type": kind}} for kind in kinds]
+
+        extra = ai_long.Suite().extra
+        self.assertEqual(extra(events("tool_call", "command_execution", "agent_message"))["calls"], 1)
+        self.assertEqual(extra(events("command_execution", "file_change"))["calls"], 2)
+
+    def test_a_pilot_runs_one_round_or_model_of_the_same_plan(self):
+        ran = []
+
+        def runner(slot, plan, binary, codex, output):
+            ran.append((slot["round"], slot["model"]))
+            output.write_text("{}\n", encoding="utf8")
+
+        plan = {"models": ["a", "b"], "rounds": 2, "tasks": ["repair"]}
+        with tempfile.TemporaryDirectory() as folder, patch.object(
+                ai_long, "completed", lambda *_: None):
+            ai_long.live(Path(folder), plan, None, None, runner, through=1, only=["a"])
+            self.assertEqual(ran, [(1, "a")] * 2)
+            ai_long.live(Path(folder), plan, None, None, runner, through=1)
+            self.assertEqual({m for _, m in ran}, {"a", "b"})
+            self.assertEqual({n for n, _ in ran}, {1})
+
     def test_live_requires_an_explicit_model_rounds_and_binary(self):
         with patch.object(ai_long, "live") as paid, contextlib.redirect_stderr(io.StringIO()):
             with self.assertRaises(SystemExit):

@@ -59,8 +59,10 @@ class Suite:
         return correct, changed
 
     def extra(self, events):
-        kinds = ("command_execution", "file_change", "tool_call", "mcp_tool_call", "web_search")
-        calls = sum(e["type"] == "item.completed" and e["item"]["type"] in kinds for e in events)
+        done = [e["item"]["type"] for e in events if e["type"] == "item.completed"]
+        # Newer Codex versions wrap each command and edit in a `tool_call` item as well.
+        calls = done.count("tool_call") or sum(
+            kind in ("command_execution", "file_change", "mcp_tool_call", "web_search") for kind in done)
         return {"suite": fixture.VERSION, "calls": calls, "gradeReason": self.reason}
 
 
@@ -135,13 +137,17 @@ def trial(slot, plan, binary, codex, output):
         ai_compare.run(args, Suite())
 
 
-def live(directory, plan, binary, codex, runner=trial):
-    """Run the open slots. Never repeats a completed one, whatever its answer."""
+def live(directory, plan, binary, codex, runner=trial, *, through=None, only=None):
+    """Run the open slots. Never repeats a completed one, whatever its answer.
+
+    `through` and `only` stop after a round or keep to some models. The plan stays whole.
+    """
     directory.mkdir(parents=True, exist_ok=True)
     check_plan(directory, plan)
     failures = 0
     for slot in slots(plan):
-        if completed(directory, slot):
+        if completed(directory, slot) or (through and slot["round"] > through) or (
+                only and slot["model"] not in only):
             continue
         base = directory / folder(slot["model"])
         base.mkdir(exist_ok=True)
@@ -336,6 +342,8 @@ def main(argv=None):
     mode.add_argument("--report", action="store_true", help="Summarize recorded trials")
     p.add_argument("--model", action="append", help=f"Repeatable. Dry-run default: {DEFAULT_MODELS}")
     p.add_argument("--rounds", type=int, help=f"Dry-run default: {DEFAULT_ROUNDS}")
+    p.add_argument("--through-round", type=int, metavar="N", help="Stop after round N of the plan, as a pilot")
+    p.add_argument("--only-model", action="append", help="Run only this model of the plan now (repeatable)")
     p.add_argument("--task", action="append", choices=fixture.TASKS, help="Pilot subset. Default: all six")
     p.add_argument("--effort", choices=("low", "medium"), default="low")
     p.add_argument("--binary", type=Path, help="Bykit executable for the enabled arm")
@@ -359,6 +367,8 @@ def main(argv=None):
         "tasks": [t for t in fixture.TASKS if not args.task or t in args.task],
         "effort": args.effort,
     }
+    if set(args.only_model or ()) - set(plan["models"]):
+        p.error("--only-model must name a model of the plan")
     if not args.live:
         print("Dry run. No model was called. Add --live to spend quota.")
         print(describe(plan, args.output))
@@ -380,7 +390,8 @@ def main(argv=None):
         p.error("--binary differs from the one this directory started with")
     plan["binary"] = digest
     print(describe(plan, args.output, 2))
-    live(args.output, plan, binary.resolve(), args.codex)
+    live(args.output, plan, binary.resolve(), args.codex,
+         through=args.through_round, only=args.only_model)
     print(summary(report(args.output, args.cached_weight, args.output_weight)))
     return 0
 
