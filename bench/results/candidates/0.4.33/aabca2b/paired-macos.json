@@ -1,0 +1,2158 @@
+{
+  "binary": "5da09f07bcf28851b370397824d2734343c115aa8c53839a1286e32711e67be1",
+  "blocked": 7,
+  "losses": [
+    {
+      "after": 45.96,
+      "before": 38.23,
+      "case": "perf | batch CLI --file plan.json (12 parallel queries)",
+      "decision": "blocked",
+      "metric": "medianMs"
+    },
+    {
+      "after": 55.27,
+      "before": 51.7,
+      "case": "perf | batch CLI --file plan.json (12 parallel queries)",
+      "decision": "withinNoise",
+      "metric": "p95Ms"
+    },
+    {
+      "after": 24.04,
+      "before": 22.12,
+      "case": "perf | diff compact summary (15 modified + 5 untracked)",
+      "decision": "withinNoise",
+      "metric": "medianMs"
+    },
+    {
+      "after": 7.54,
+      "before": 6.92,
+      "case": "perf | edit --check dry-run delete ('would delete')",
+      "decision": "withinNoise",
+      "metric": "medianMs"
+    },
+    {
+      "after": 9.94,
+      "before": 9.59,
+      "case": "perf | edit atomic 3-file raw patch",
+      "decision": "withinNoise",
+      "metric": "medianMs"
+    },
+    {
+      "after": 15.62,
+      "before": 12.8,
+      "case": "perf | edit atomic update + *** Delete File: (0.4.14+)",
+      "decision": "withinNoise",
+      "metric": "p95Ms"
+    },
+    {
+      "after": 23.26,
+      "before": 22.86,
+      "case": "perf | find --count (400 files)",
+      "decision": "withinNoise",
+      "metric": "medianMs"
+    },
+    {
+      "after": 27.84,
+      "before": 25.05,
+      "case": "perf | find --count (400 files)",
+      "decision": "withinNoise",
+      "metric": "p95Ms"
+    },
+    {
+      "after": 34.67,
+      "before": 23.71,
+      "case": "perf | find regex + glob + context (-C 2)",
+      "decision": "blocked",
+      "metric": "p95Ms"
+    },
+    {
+      "after": 42,
+      "before": 40,
+      "case": "perf | hook --self (empty PATH) + BYKIT_DISABLE_HOOK (0.4.14+)",
+      "decision": "withinNoise",
+      "metric": "tokens"
+    },
+    {
+      "after": 6.41,
+      "before": 5.66,
+      "case": "perf | hook --self (empty PATH) + BYKIT_DISABLE_HOOK (0.4.14+)",
+      "decision": "withinNoise",
+      "metric": "medianMs"
+    },
+    {
+      "after": 8.75,
+      "before": 6.21,
+      "case": "perf | hook --self (empty PATH) + BYKIT_DISABLE_HOOK (0.4.14+)",
+      "decision": "withinNoise",
+      "metric": "p95Ms"
+    },
+    {
+      "after": 7.77,
+      "before": 7.01,
+      "case": "perf | hook claude 9-rule mix (incl. ';' chains & fail-open)",
+      "decision": "withinNoise",
+      "metric": "medianMs"
+    },
+    {
+      "after": 7.15,
+      "before": 6.65,
+      "case": "perf | json --keys (2,000-key file)",
+      "decision": "withinNoise",
+      "metric": "medianMs"
+    },
+    {
+      "after": 10.03,
+      "before": 7.77,
+      "case": "perf | json --keys (2,000-key file)",
+      "decision": "withinNoise",
+      "metric": "p95Ms"
+    },
+    {
+      "after": 7.88,
+      "before": 6.86,
+      "case": "perf | json deep key query (2,000-key file)",
+      "decision": "blocked",
+      "metric": "medianMs"
+    },
+    {
+      "after": 9.64,
+      "before": 7.73,
+      "case": "perf | json deep key query (2,000-key file)",
+      "decision": "withinNoise",
+      "metric": "p95Ms"
+    },
+    {
+      "after": 10.08,
+      "before": 9.15,
+      "case": "perf | log - stdin filter (~150 KB log, 0.4.13+)",
+      "decision": "withinNoise",
+      "metric": "medianMs"
+    },
+    {
+      "after": 13.98,
+      "before": 10.9,
+      "case": "perf | log - stdin filter (~150 KB log, 0.4.13+)",
+      "decision": "blocked",
+      "metric": "p95Ms"
+    },
+    {
+      "after": 26.21,
+      "before": 23.23,
+      "case": "perf | map --depth 3 repo overview (400 files)",
+      "decision": "withinNoise",
+      "metric": "p95Ms"
+    },
+    {
+      "after": 1.77,
+      "before": 1.6,
+      "case": "perf | mcp bykit_batch 32-query max stress vs 32 CLI spawns",
+      "decision": "withinNoise",
+      "metric": "medianMs"
+    },
+    {
+      "after": 1.97,
+      "before": 1.83,
+      "case": "perf | mcp bykit_batch 32-query max stress vs 32 CLI spawns",
+      "decision": "withinNoise",
+      "metric": "p95Ms"
+    },
+    {
+      "after": 18.61,
+      "before": 12.88,
+      "case": "perf | mcp initialize + tools/list (8 tools + instructions)",
+      "decision": "blocked",
+      "metric": "medianMs"
+    },
+    {
+      "after": 7.8,
+      "before": 7.2,
+      "case": "perf | port listener lookup (native OS snapshot)",
+      "decision": "withinNoise",
+      "metric": "medianMs"
+    },
+    {
+      "after": 9.36,
+      "before": 7.73,
+      "case": "perf | port listener lookup (native OS snapshot)",
+      "decision": "withinNoise",
+      "metric": "p95Ms"
+    },
+    {
+      "after": 25.4,
+      "before": 24.43,
+      "case": "perf | replace dry-run (120 files, parallel scanner)",
+      "decision": "withinNoise",
+      "metric": "p95Ms"
+    },
+    {
+      "after": 45.54,
+      "before": 38.38,
+      "case": "perf | run noisy test output digest (~150 KB, 3 failures)",
+      "decision": "blocked",
+      "metric": "medianMs"
+    },
+    {
+      "after": 17.15,
+      "before": 15.1,
+      "case": "perf | setup --global --all --binary (isolated home, install twice + uninstall check)",
+      "decision": "blocked",
+      "metric": "medianMs"
+    },
+    {
+      "after": 19.59,
+      "before": 15.8,
+      "case": "perf | setup --global --all --binary (isolated home, install twice + uninstall check)",
+      "decision": "withinNoise",
+      "metric": "p95Ms"
+    },
+    {
+      "after": 11.76,
+      "before": 11.5,
+      "case": "perf | sql aggregate query (10,000-row SQLite DB)",
+      "decision": "withinNoise",
+      "metric": "p95Ms"
+    },
+    {
+      "after": 11.47,
+      "before": 11.24,
+      "case": "perf | sql read-only query on 5,000-row CSV",
+      "decision": "withinNoise",
+      "metric": "medianMs"
+    }
+  ],
+  "nextRelease": [],
+  "passed": false,
+  "preflightPassed": false,
+  "previous": "v0.4.32",
+  "previousBinary": "ad207aadc8741ed2289eae0fd2347194dfeda41cc06db8993805e5fd51938a84",
+  "referenceRows": {
+    "perf | batch CLI --file plan.json (12 parallel queries)": {
+      "equivalent": 0,
+      "medianMs": 38.23,
+      "p95Ms": 51.7,
+      "samples": 9,
+      "tokens": 1800
+    },
+    "perf | deps 1st-degree import graph": {
+      "equivalent": 0,
+      "medianMs": 35.99,
+      "p95Ms": 47.02,
+      "samples": 9,
+      "tokens": 1483
+    },
+    "perf | diff compact summary (15 modified + 5 untracked)": {
+      "equivalent": 0,
+      "medianMs": 22.12,
+      "p95Ms": 30.8,
+      "samples": 9,
+      "tokens": 198
+    },
+    "perf | edit --check dry-run delete ('would delete')": {
+      "equivalent": 0,
+      "medianMs": 6.92,
+      "p95Ms": 12.64,
+      "samples": 9,
+      "tokens": 63
+    },
+    "perf | edit atomic 3-file raw patch": {
+      "equivalent": 0,
+      "medianMs": 9.59,
+      "p95Ms": 10.99,
+      "samples": 9,
+      "tokens": 150
+    },
+    "perf | edit atomic update + *** Delete File: (0.4.14+)": {
+      "equivalent": 0,
+      "medianMs": 10.43,
+      "p95Ms": 12.8,
+      "samples": 9,
+      "tokens": 57
+    },
+    "perf | find --count (400 files)": {
+      "equivalent": 0,
+      "medianMs": 22.86,
+      "p95Ms": 25.05,
+      "samples": 9,
+      "tokens": 2400
+    },
+    "perf | find --include '*.ts' alias + --max 15 (0.4.13+)": {
+      "equivalent": 0,
+      "medianMs": 23.52,
+      "p95Ms": 27.09,
+      "samples": 9,
+      "tokens": 373
+    },
+    "perf | find literal (400 files, --max 20)": {
+      "equivalent": 0,
+      "medianMs": 23.64,
+      "p95Ms": 38.02,
+      "samples": 9,
+      "tokens": 493
+    },
+    "perf | find regex + glob + context (-C 2)": {
+      "equivalent": 0,
+      "medianMs": 22.09,
+      "p95Ms": 23.71,
+      "samples": 9,
+      "tokens": 1198
+    },
+    "perf | history (30-commit file log)": {
+      "equivalent": 0,
+      "medianMs": 31.27,
+      "p95Ms": 39.12,
+      "samples": 9,
+      "tokens": 870
+    },
+    "perf | hook --self (empty PATH) + BYKIT_DISABLE_HOOK (0.4.14+)": {
+      "equivalent": 0,
+      "medianMs": 5.66,
+      "p95Ms": 6.21,
+      "samples": 9,
+      "tokens": 40
+    },
+    "perf | hook claude 9-rule mix (incl. ';' chains & fail-open)": {
+      "equivalent": 0,
+      "medianMs": 7.01,
+      "p95Ms": 9.24,
+      "samples": 81,
+      "tokens": 26
+    },
+    "perf | json --keys (2,000-key file)": {
+      "equivalent": 0,
+      "medianMs": 6.65,
+      "p95Ms": 7.77,
+      "samples": 9,
+      "tokens": 160
+    },
+    "perf | json --set nested YAML (comment-preserving)": {
+      "equivalent": 0,
+      "medianMs": 9.26,
+      "p95Ms": 12.24,
+      "samples": 9,
+      "tokens": 20
+    },
+    "perf | json deep key query (2,000-key file)": {
+      "equivalent": 0,
+      "medianMs": 6.86,
+      "p95Ms": 7.73,
+      "samples": 9,
+      "tokens": 8
+    },
+    "perf | log - stdin filter (~150 KB log, 0.4.13+)": {
+      "equivalent": 0,
+      "medianMs": 9.15,
+      "p95Ms": 10.9,
+      "samples": 9,
+      "tokens": 68
+    },
+    "perf | map --depth 3 repo overview (400 files)": {
+      "equivalent": 0,
+      "medianMs": 20.79,
+      "p95Ms": 23.23,
+      "samples": 9,
+      "tokens": 455
+    },
+    "perf | mcp bykit_batch (12 mixed parallel queries) vs 12 CLI calls": {
+      "equivalent": 1,
+      "medianMs": 42.24,
+      "p95Ms": 47.37,
+      "samples": 8,
+      "tokens": 1800
+    },
+    "perf | mcp bykit_batch 32-query max stress vs 32 CLI spawns": {
+      "equivalent": 1,
+      "medianMs": 1.6,
+      "p95Ms": 1.83,
+      "samples": 8,
+      "tokens": 5254
+    },
+    "perf | mcp initialize + tools/list (8 tools + instructions)": {
+      "equivalent": 0,
+      "medianMs": 12.88,
+      "p95Ms": 20.22,
+      "samples": 9,
+      "tokens": 1256
+    },
+    "perf | mcp warm cached bykit_read (per-call, 20x) vs CLI spawn": {
+      "equivalent": 1,
+      "medianMs": 0.18,
+      "p95Ms": 0.28,
+      "samples": 20,
+      "tokens": 854
+    },
+    "perf | port listener lookup (native OS snapshot)": {
+      "equivalent": 0,
+      "medianMs": 7.2,
+      "p95Ms": 7.73,
+      "samples": 9,
+      "tokens": 69
+    },
+    "perf | read --lines 100:180 (600-line TS)": {
+      "equivalent": 0,
+      "medianMs": 11.28,
+      "p95Ms": 13.46,
+      "samples": 9,
+      "tokens": 873
+    },
+    "perf | read --outline (600-line TS, 60 functions)": {
+      "equivalent": 0,
+      "medianMs": 9.17,
+      "p95Ms": 13.53,
+      "samples": 9,
+      "tokens": 1020
+    },
+    "perf | read --rev HEAD --lines 1:40 (git history read)": {
+      "equivalent": 0,
+      "medianMs": 31.99,
+      "p95Ms": 39.95,
+      "samples": 9,
+      "tokens": 429
+    },
+    "perf | read multi-file inline ranges (4 files, 1 call)": {
+      "equivalent": 0,
+      "medianMs": 7.68,
+      "p95Ms": 10.66,
+      "samples": 9,
+      "tokens": 581
+    },
+    "perf | refs grouped symbol uses (400 files)": {
+      "equivalent": 0,
+      "medianMs": 34.62,
+      "p95Ms": 42.65,
+      "samples": 9,
+      "tokens": 1292
+    },
+    "perf | replace dry-run (120 files, parallel scanner)": {
+      "equivalent": 0,
+      "medianMs": 21.49,
+      "p95Ms": 24.43,
+      "samples": 9,
+      "tokens": 1297
+    },
+    "perf | run noisy test output digest (~150 KB, 3 failures)": {
+      "equivalent": 0,
+      "medianMs": 38.38,
+      "p95Ms": 52.46,
+      "samples": 5,
+      "tokens": 187
+    },
+    "perf | setup --global --all --binary (isolated home, install twice + uninstall check)": {
+      "equivalent": 0,
+      "medianMs": 15.1,
+      "p95Ms": 15.8,
+      "samples": 4,
+      "tokens": 194
+    },
+    "perf | sql aggregate query (10,000-row SQLite DB)": {
+      "equivalent": 0,
+      "medianMs": 9.16,
+      "p95Ms": 11.5,
+      "samples": 9,
+      "tokens": 99
+    },
+    "perf | sql read-only query on 5,000-row CSV": {
+      "equivalent": 0,
+      "medianMs": 11.24,
+      "p95Ms": 12.78,
+      "samples": 9,
+      "tokens": 46
+    },
+    "perf | symbol declaration lookup + --body (400 files)": {
+      "equivalent": 0,
+      "medianMs": 26.72,
+      "p95Ms": 35.53,
+      "samples": 9,
+      "tokens": 92
+    }
+  },
+  "rows": {
+    "perf | batch CLI --file plan.json (12 parallel queries)": {
+      "equivalent": 0,
+      "medianMs": 45.96,
+      "p95Ms": 55.27,
+      "samples": 9,
+      "tokens": 1800
+    },
+    "perf | deps 1st-degree import graph": {
+      "equivalent": 0,
+      "medianMs": 32.92,
+      "p95Ms": 34.97,
+      "samples": 9,
+      "tokens": 1483
+    },
+    "perf | diff compact summary (15 modified + 5 untracked)": {
+      "equivalent": 0,
+      "medianMs": 24.04,
+      "p95Ms": 30.62,
+      "samples": 9,
+      "tokens": 198
+    },
+    "perf | edit --check dry-run delete ('would delete')": {
+      "equivalent": 0,
+      "medianMs": 7.54,
+      "p95Ms": 11.09,
+      "samples": 9,
+      "tokens": 63
+    },
+    "perf | edit atomic 3-file raw patch": {
+      "equivalent": 0,
+      "medianMs": 9.94,
+      "p95Ms": 10.16,
+      "samples": 9,
+      "tokens": 150
+    },
+    "perf | edit atomic update + *** Delete File: (0.4.14+)": {
+      "equivalent": 0,
+      "medianMs": 9.83,
+      "p95Ms": 15.62,
+      "samples": 9,
+      "tokens": 57
+    },
+    "perf | find --count (400 files)": {
+      "equivalent": 0,
+      "medianMs": 23.26,
+      "p95Ms": 27.84,
+      "samples": 9,
+      "tokens": 2400
+    },
+    "perf | find --include '*.ts' alias + --max 15 (0.4.13+)": {
+      "equivalent": 0,
+      "medianMs": 21.24,
+      "p95Ms": 23.66,
+      "samples": 9,
+      "tokens": 373
+    },
+    "perf | find literal (400 files, --max 20)": {
+      "equivalent": 0,
+      "medianMs": 23.19,
+      "p95Ms": 26.0,
+      "samples": 9,
+      "tokens": 493
+    },
+    "perf | find regex + glob + context (-C 2)": {
+      "equivalent": 0,
+      "medianMs": 20.85,
+      "p95Ms": 34.67,
+      "samples": 9,
+      "tokens": 1198
+    },
+    "perf | history (30-commit file log)": {
+      "equivalent": 0,
+      "medianMs": 30.85,
+      "p95Ms": 38.39,
+      "samples": 9,
+      "tokens": 869
+    },
+    "perf | hook --self (empty PATH) + BYKIT_DISABLE_HOOK (0.4.14+)": {
+      "equivalent": 0,
+      "medianMs": 6.41,
+      "p95Ms": 8.75,
+      "samples": 9,
+      "tokens": 42
+    },
+    "perf | hook claude 9-rule mix (incl. ';' chains & fail-open)": {
+      "equivalent": 0,
+      "medianMs": 7.77,
+      "p95Ms": 8.8,
+      "samples": 81,
+      "tokens": 26
+    },
+    "perf | json --keys (2,000-key file)": {
+      "equivalent": 0,
+      "medianMs": 7.15,
+      "p95Ms": 10.03,
+      "samples": 9,
+      "tokens": 160
+    },
+    "perf | json --set nested YAML (comment-preserving)": {
+      "equivalent": 0,
+      "medianMs": 9.12,
+      "p95Ms": 10.63,
+      "samples": 9,
+      "tokens": 20
+    },
+    "perf | json deep key query (2,000-key file)": {
+      "equivalent": 0,
+      "medianMs": 7.88,
+      "p95Ms": 9.64,
+      "samples": 9,
+      "tokens": 8
+    },
+    "perf | log - stdin filter (~150 KB log, 0.4.13+)": {
+      "equivalent": 0,
+      "medianMs": 10.08,
+      "p95Ms": 13.98,
+      "samples": 9,
+      "tokens": 68
+    },
+    "perf | map --depth 3 repo overview (400 files)": {
+      "equivalent": 0,
+      "medianMs": 19.38,
+      "p95Ms": 26.21,
+      "samples": 9,
+      "tokens": 455
+    },
+    "perf | mcp bykit_batch (12 mixed parallel queries) vs 12 CLI calls": {
+      "equivalent": 1,
+      "medianMs": 38.04,
+      "p95Ms": 45.79,
+      "samples": 8,
+      "tokens": 1800
+    },
+    "perf | mcp bykit_batch 32-query max stress vs 32 CLI spawns": {
+      "equivalent": 1,
+      "medianMs": 1.77,
+      "p95Ms": 1.97,
+      "samples": 8,
+      "tokens": 5254
+    },
+    "perf | mcp initialize + tools/list (8 tools + instructions)": {
+      "equivalent": 0,
+      "medianMs": 18.61,
+      "p95Ms": 19.83,
+      "samples": 9,
+      "tokens": 1251
+    },
+    "perf | mcp warm cached bykit_read (per-call, 20x) vs CLI spawn": {
+      "equivalent": 1,
+      "medianMs": 0.1,
+      "p95Ms": 0.14,
+      "samples": 20,
+      "tokens": 854
+    },
+    "perf | port listener lookup (native OS snapshot)": {
+      "equivalent": 0,
+      "medianMs": 7.8,
+      "p95Ms": 9.36,
+      "samples": 9,
+      "tokens": 69
+    },
+    "perf | read --lines 100:180 (600-line TS)": {
+      "equivalent": 0,
+      "medianMs": 8.17,
+      "p95Ms": 9.96,
+      "samples": 9,
+      "tokens": 873
+    },
+    "perf | read --outline (600-line TS, 60 functions)": {
+      "equivalent": 0,
+      "medianMs": 7.88,
+      "p95Ms": 12.24,
+      "samples": 9,
+      "tokens": 1020
+    },
+    "perf | read --rev HEAD --lines 1:40 (git history read)": {
+      "equivalent": 0,
+      "medianMs": 30.05,
+      "p95Ms": 36.52,
+      "samples": 9,
+      "tokens": 429
+    },
+    "perf | read multi-file inline ranges (4 files, 1 call)": {
+      "equivalent": 0,
+      "medianMs": 6.83,
+      "p95Ms": 10.44,
+      "samples": 9,
+      "tokens": 581
+    },
+    "perf | refs grouped symbol uses (400 files)": {
+      "equivalent": 0,
+      "medianMs": 33.73,
+      "p95Ms": 40.65,
+      "samples": 9,
+      "tokens": 1292
+    },
+    "perf | replace dry-run (120 files, parallel scanner)": {
+      "equivalent": 0,
+      "medianMs": 20.84,
+      "p95Ms": 25.4,
+      "samples": 9,
+      "tokens": 1297
+    },
+    "perf | run noisy test output digest (~150 KB, 3 failures)": {
+      "equivalent": 0,
+      "medianMs": 45.54,
+      "p95Ms": 51.17,
+      "samples": 5,
+      "tokens": 187
+    },
+    "perf | setup --global --all --binary (isolated home, install twice + uninstall check)": {
+      "equivalent": 0,
+      "medianMs": 17.15,
+      "p95Ms": 19.59,
+      "samples": 4,
+      "tokens": 194
+    },
+    "perf | sql aggregate query (10,000-row SQLite DB)": {
+      "equivalent": 0,
+      "medianMs": 8.94,
+      "p95Ms": 11.76,
+      "samples": 9,
+      "tokens": 99
+    },
+    "perf | sql read-only query on 5,000-row CSV": {
+      "equivalent": 0,
+      "medianMs": 11.47,
+      "p95Ms": 12.19,
+      "samples": 9,
+      "tokens": 46
+    },
+    "perf | symbol declaration lookup + --body (400 files)": {
+      "equivalent": 0,
+      "medianMs": 24.34,
+      "p95Ms": 35.48,
+      "samples": 9,
+      "tokens": 92
+    }
+  },
+  "samples": {
+    "current": [
+      {
+        "perf | batch CLI --file plan.json (12 parallel queries)": {
+          "equivalent": 0,
+          "medianMs": 49.7,
+          "p95Ms": 59.33,
+          "samples": 9,
+          "tokens": 1800
+        },
+        "perf | deps 1st-degree import graph": {
+          "equivalent": 0,
+          "medianMs": 34.21,
+          "p95Ms": 37.95,
+          "samples": 9,
+          "tokens": 1483
+        },
+        "perf | diff compact summary (15 modified + 5 untracked)": {
+          "equivalent": 0,
+          "medianMs": 24.04,
+          "p95Ms": 31.89,
+          "samples": 9,
+          "tokens": 198
+        },
+        "perf | edit --check dry-run delete ('would delete')": {
+          "equivalent": 0,
+          "medianMs": 7.54,
+          "p95Ms": 20.85,
+          "samples": 9,
+          "tokens": 63
+        },
+        "perf | edit atomic 3-file raw patch": {
+          "equivalent": 0,
+          "medianMs": 13.55,
+          "p95Ms": 25.58,
+          "samples": 9,
+          "tokens": 150
+        },
+        "perf | edit atomic update + *** Delete File: (0.4.14+)": {
+          "equivalent": 0,
+          "medianMs": 11.83,
+          "p95Ms": 17.88,
+          "samples": 9,
+          "tokens": 57
+        },
+        "perf | find --count (400 files)": {
+          "equivalent": 0,
+          "medianMs": 23.26,
+          "p95Ms": 24.78,
+          "samples": 9,
+          "tokens": 2400
+        },
+        "perf | find --include '*.ts' alias + --max 15 (0.4.13+)": {
+          "equivalent": 0,
+          "medianMs": 21.24,
+          "p95Ms": 22.23,
+          "samples": 9,
+          "tokens": 373
+        },
+        "perf | find literal (400 files, --max 20)": {
+          "equivalent": 0,
+          "medianMs": 24.31,
+          "p95Ms": 26.44,
+          "samples": 9,
+          "tokens": 493
+        },
+        "perf | find regex + glob + context (-C 2)": {
+          "equivalent": 0,
+          "medianMs": 20.85,
+          "p95Ms": 34.67,
+          "samples": 9,
+          "tokens": 1198
+        },
+        "perf | history (30-commit file log)": {
+          "equivalent": 0,
+          "medianMs": 28.34,
+          "p95Ms": 33.77,
+          "samples": 9,
+          "tokens": 875
+        },
+        "perf | hook --self (empty PATH) + BYKIT_DISABLE_HOOK (0.4.14+)": {
+          "equivalent": 0,
+          "medianMs": 6.54,
+          "p95Ms": 12.95,
+          "samples": 9,
+          "tokens": 42
+        },
+        "perf | hook claude 9-rule mix (incl. ';' chains & fail-open)": {
+          "equivalent": 0,
+          "medianMs": 7.77,
+          "p95Ms": 8.8,
+          "samples": 81,
+          "tokens": 26
+        },
+        "perf | json --keys (2,000-key file)": {
+          "equivalent": 0,
+          "medianMs": 8.86,
+          "p95Ms": 10.38,
+          "samples": 9,
+          "tokens": 160
+        },
+        "perf | json --set nested YAML (comment-preserving)": {
+          "equivalent": 0,
+          "medianMs": 10.11,
+          "p95Ms": 15.73,
+          "samples": 9,
+          "tokens": 20
+        },
+        "perf | json deep key query (2,000-key file)": {
+          "equivalent": 0,
+          "medianMs": 10.17,
+          "p95Ms": 15.32,
+          "samples": 9,
+          "tokens": 8
+        },
+        "perf | log - stdin filter (~150 KB log, 0.4.13+)": {
+          "equivalent": 0,
+          "medianMs": 9.59,
+          "p95Ms": 13.98,
+          "samples": 9,
+          "tokens": 68
+        },
+        "perf | map --depth 3 repo overview (400 files)": {
+          "equivalent": 0,
+          "medianMs": 19.38,
+          "p95Ms": 20.95,
+          "samples": 9,
+          "tokens": 455
+        },
+        "perf | mcp bykit_batch (12 mixed parallel queries) vs 12 CLI calls": {
+          "equivalent": 1,
+          "medianMs": 39.96,
+          "p95Ms": 45.79,
+          "samples": 8,
+          "tokens": 1800
+        },
+        "perf | mcp bykit_batch 32-query max stress vs 32 CLI spawns": {
+          "equivalent": 1,
+          "medianMs": 1.77,
+          "p95Ms": 1.97,
+          "samples": 8,
+          "tokens": 5254
+        },
+        "perf | mcp initialize + tools/list (8 tools + instructions)": {
+          "equivalent": 0,
+          "medianMs": 21.23,
+          "p95Ms": 32.55,
+          "samples": 9,
+          "tokens": 1251
+        },
+        "perf | mcp warm cached bykit_read (per-call, 20x) vs CLI spawn": {
+          "equivalent": 1,
+          "medianMs": 0.09,
+          "p95Ms": 0.12,
+          "samples": 20,
+          "tokens": 854
+        },
+        "perf | port listener lookup (native OS snapshot)": {
+          "equivalent": 0,
+          "medianMs": 7.82,
+          "p95Ms": 10.07,
+          "samples": 9,
+          "tokens": 69
+        },
+        "perf | read --lines 100:180 (600-line TS)": {
+          "equivalent": 0,
+          "medianMs": 7.78,
+          "p95Ms": 9.67,
+          "samples": 9,
+          "tokens": 873
+        },
+        "perf | read --outline (600-line TS, 60 functions)": {
+          "equivalent": 0,
+          "medianMs": 7.88,
+          "p95Ms": 9.48,
+          "samples": 9,
+          "tokens": 1020
+        },
+        "perf | read --rev HEAD --lines 1:40 (git history read)": {
+          "equivalent": 0,
+          "medianMs": 28.7,
+          "p95Ms": 31.64,
+          "samples": 9,
+          "tokens": 429
+        },
+        "perf | read multi-file inline ranges (4 files, 1 call)": {
+          "equivalent": 0,
+          "medianMs": 7.28,
+          "p95Ms": 10.47,
+          "samples": 9,
+          "tokens": 581
+        },
+        "perf | refs grouped symbol uses (400 files)": {
+          "equivalent": 0,
+          "medianMs": 33.73,
+          "p95Ms": 40.83,
+          "samples": 9,
+          "tokens": 1292
+        },
+        "perf | replace dry-run (120 files, parallel scanner)": {
+          "equivalent": 0,
+          "medianMs": 21.33,
+          "p95Ms": 25.4,
+          "samples": 9,
+          "tokens": 1297
+        },
+        "perf | run noisy test output digest (~150 KB, 3 failures)": {
+          "equivalent": 0,
+          "medianMs": 41.02,
+          "p95Ms": 46.83,
+          "samples": 5,
+          "tokens": 187
+        },
+        "perf | setup --global --all --binary (isolated home, install twice + uninstall check)": {
+          "equivalent": 0,
+          "medianMs": 19.42,
+          "p95Ms": 25.23,
+          "samples": 4,
+          "tokens": 194
+        },
+        "perf | sql aggregate query (10,000-row SQLite DB)": {
+          "equivalent": 0,
+          "medianMs": 8.94,
+          "p95Ms": 12.73,
+          "samples": 9,
+          "tokens": 99
+        },
+        "perf | sql read-only query on 5,000-row CSV": {
+          "equivalent": 0,
+          "medianMs": 15.08,
+          "p95Ms": 17.88,
+          "samples": 9,
+          "tokens": 46
+        },
+        "perf | symbol declaration lookup + --body (400 files)": {
+          "equivalent": 0,
+          "medianMs": 26.77,
+          "p95Ms": 38.08,
+          "samples": 9,
+          "tokens": 92
+        }
+      },
+      {
+        "perf | batch CLI --file plan.json (12 parallel queries)": {
+          "equivalent": 0,
+          "medianMs": 45.96,
+          "p95Ms": 55.27,
+          "samples": 9,
+          "tokens": 1800
+        },
+        "perf | deps 1st-degree import graph": {
+          "equivalent": 0,
+          "medianMs": 32.92,
+          "p95Ms": 34.97,
+          "samples": 9,
+          "tokens": 1483
+        },
+        "perf | diff compact summary (15 modified + 5 untracked)": {
+          "equivalent": 0,
+          "medianMs": 26.09,
+          "p95Ms": 30.62,
+          "samples": 9,
+          "tokens": 198
+        },
+        "perf | edit --check dry-run delete ('would delete')": {
+          "equivalent": 0,
+          "medianMs": 8.88,
+          "p95Ms": 11.09,
+          "samples": 9,
+          "tokens": 63
+        },
+        "perf | edit atomic 3-file raw patch": {
+          "equivalent": 0,
+          "medianMs": 9.94,
+          "p95Ms": 10.16,
+          "samples": 9,
+          "tokens": 150
+        },
+        "perf | edit atomic update + *** Delete File: (0.4.14+)": {
+          "equivalent": 0,
+          "medianMs": 9.83,
+          "p95Ms": 15.62,
+          "samples": 9,
+          "tokens": 57
+        },
+        "perf | find --count (400 files)": {
+          "equivalent": 0,
+          "medianMs": 23.44,
+          "p95Ms": 27.84,
+          "samples": 9,
+          "tokens": 2400
+        },
+        "perf | find --include '*.ts' alias + --max 15 (0.4.13+)": {
+          "equivalent": 0,
+          "medianMs": 20.83,
+          "p95Ms": 25.0,
+          "samples": 9,
+          "tokens": 373
+        },
+        "perf | find literal (400 files, --max 20)": {
+          "equivalent": 0,
+          "medianMs": 23.19,
+          "p95Ms": 26.0,
+          "samples": 9,
+          "tokens": 493
+        },
+        "perf | find regex + glob + context (-C 2)": {
+          "equivalent": 0,
+          "medianMs": 22.73,
+          "p95Ms": 24.68,
+          "samples": 9,
+          "tokens": 1198
+        },
+        "perf | history (30-commit file log)": {
+          "equivalent": 0,
+          "medianMs": 31.36,
+          "p95Ms": 75.12,
+          "samples": 9,
+          "tokens": 868
+        },
+        "perf | hook --self (empty PATH) + BYKIT_DISABLE_HOOK (0.4.14+)": {
+          "equivalent": 0,
+          "medianMs": 6.41,
+          "p95Ms": 8.75,
+          "samples": 9,
+          "tokens": 42
+        },
+        "perf | hook claude 9-rule mix (incl. ';' chains & fail-open)": {
+          "equivalent": 0,
+          "medianMs": 8.29,
+          "p95Ms": 11.4,
+          "samples": 81,
+          "tokens": 26
+        },
+        "perf | json --keys (2,000-key file)": {
+          "equivalent": 0,
+          "medianMs": 7.15,
+          "p95Ms": 8.36,
+          "samples": 9,
+          "tokens": 160
+        },
+        "perf | json --set nested YAML (comment-preserving)": {
+          "equivalent": 0,
+          "medianMs": 9.12,
+          "p95Ms": 10.63,
+          "samples": 9,
+          "tokens": 20
+        },
+        "perf | json deep key query (2,000-key file)": {
+          "equivalent": 0,
+          "medianMs": 7.88,
+          "p95Ms": 9.64,
+          "samples": 9,
+          "tokens": 8
+        },
+        "perf | log - stdin filter (~150 KB log, 0.4.13+)": {
+          "equivalent": 0,
+          "medianMs": 13.89,
+          "p95Ms": 20.35,
+          "samples": 9,
+          "tokens": 68
+        },
+        "perf | map --depth 3 repo overview (400 files)": {
+          "equivalent": 0,
+          "medianMs": 20.99,
+          "p95Ms": 36.21,
+          "samples": 9,
+          "tokens": 455
+        },
+        "perf | mcp bykit_batch (12 mixed parallel queries) vs 12 CLI calls": {
+          "equivalent": 1,
+          "medianMs": 24.7,
+          "p95Ms": 29.75,
+          "samples": 8,
+          "tokens": 1800
+        },
+        "perf | mcp bykit_batch 32-query max stress vs 32 CLI spawns": {
+          "equivalent": 1,
+          "medianMs": 1.83,
+          "p95Ms": 2.01,
+          "samples": 8,
+          "tokens": 5254
+        },
+        "perf | mcp initialize + tools/list (8 tools + instructions)": {
+          "equivalent": 0,
+          "medianMs": 17.66,
+          "p95Ms": 19.83,
+          "samples": 9,
+          "tokens": 1251
+        },
+        "perf | mcp warm cached bykit_read (per-call, 20x) vs CLI spawn": {
+          "equivalent": 1,
+          "medianMs": 0.16,
+          "p95Ms": 0.29,
+          "samples": 20,
+          "tokens": 854
+        },
+        "perf | port listener lookup (native OS snapshot)": {
+          "equivalent": 0,
+          "medianMs": 7.8,
+          "p95Ms": 9.36,
+          "samples": 9,
+          "tokens": 69
+        },
+        "perf | read --lines 100:180 (600-line TS)": {
+          "equivalent": 0,
+          "medianMs": 8.17,
+          "p95Ms": 9.96,
+          "samples": 9,
+          "tokens": 873
+        },
+        "perf | read --outline (600-line TS, 60 functions)": {
+          "equivalent": 0,
+          "medianMs": 10.02,
+          "p95Ms": 12.91,
+          "samples": 9,
+          "tokens": 1020
+        },
+        "perf | read --rev HEAD --lines 1:40 (git history read)": {
+          "equivalent": 0,
+          "medianMs": 30.66,
+          "p95Ms": 45.97,
+          "samples": 9,
+          "tokens": 429
+        },
+        "perf | read multi-file inline ranges (4 files, 1 call)": {
+          "equivalent": 0,
+          "medianMs": 6.83,
+          "p95Ms": 8.8,
+          "samples": 9,
+          "tokens": 581
+        },
+        "perf | refs grouped symbol uses (400 files)": {
+          "equivalent": 0,
+          "medianMs": 35.33,
+          "p95Ms": 40.4,
+          "samples": 9,
+          "tokens": 1292
+        },
+        "perf | replace dry-run (120 files, parallel scanner)": {
+          "equivalent": 0,
+          "medianMs": 20.84,
+          "p95Ms": 24.77,
+          "samples": 9,
+          "tokens": 1297
+        },
+        "perf | run noisy test output digest (~150 KB, 3 failures)": {
+          "equivalent": 0,
+          "medianMs": 50.86,
+          "p95Ms": 62.84,
+          "samples": 5,
+          "tokens": 188
+        },
+        "perf | setup --global --all --binary (isolated home, install twice + uninstall check)": {
+          "equivalent": 0,
+          "medianMs": 17.15,
+          "p95Ms": 19.59,
+          "samples": 4,
+          "tokens": 194
+        },
+        "perf | sql aggregate query (10,000-row SQLite DB)": {
+          "equivalent": 0,
+          "medianMs": 9.22,
+          "p95Ms": 11.76,
+          "samples": 9,
+          "tokens": 99
+        },
+        "perf | sql read-only query on 5,000-row CSV": {
+          "equivalent": 0,
+          "medianMs": 11.47,
+          "p95Ms": 12.19,
+          "samples": 9,
+          "tokens": 46
+        },
+        "perf | symbol declaration lookup + --body (400 files)": {
+          "equivalent": 0,
+          "medianMs": 24.34,
+          "p95Ms": 27.84,
+          "samples": 9,
+          "tokens": 92
+        }
+      },
+      {
+        "perf | batch CLI --file plan.json (12 parallel queries)": {
+          "equivalent": 0,
+          "medianMs": 30.43,
+          "p95Ms": 37.53,
+          "samples": 9,
+          "tokens": 1800
+        },
+        "perf | deps 1st-degree import graph": {
+          "equivalent": 0,
+          "medianMs": 32.3,
+          "p95Ms": 34.33,
+          "samples": 9,
+          "tokens": 1483
+        },
+        "perf | diff compact summary (15 modified + 5 untracked)": {
+          "equivalent": 0,
+          "medianMs": 15.96,
+          "p95Ms": 18.38,
+          "samples": 9,
+          "tokens": 198
+        },
+        "perf | edit --check dry-run delete ('would delete')": {
+          "equivalent": 0,
+          "medianMs": 6.28,
+          "p95Ms": 7.59,
+          "samples": 9,
+          "tokens": 63
+        },
+        "perf | edit atomic 3-file raw patch": {
+          "equivalent": 0,
+          "medianMs": 7.25,
+          "p95Ms": 8.52,
+          "samples": 9,
+          "tokens": 150
+        },
+        "perf | edit atomic update + *** Delete File: (0.4.14+)": {
+          "equivalent": 0,
+          "medianMs": 7.94,
+          "p95Ms": 8.29,
+          "samples": 9,
+          "tokens": 57
+        },
+        "perf | find --count (400 files)": {
+          "equivalent": 0,
+          "medianMs": 18.7,
+          "p95Ms": 34.53,
+          "samples": 9,
+          "tokens": 2400
+        },
+        "perf | find --include '*.ts' alias + --max 15 (0.4.13+)": {
+          "equivalent": 0,
+          "medianMs": 21.25,
+          "p95Ms": 23.66,
+          "samples": 9,
+          "tokens": 373
+        },
+        "perf | find literal (400 files, --max 20)": {
+          "equivalent": 0,
+          "medianMs": 20.83,
+          "p95Ms": 22.85,
+          "samples": 9,
+          "tokens": 493
+        },
+        "perf | find regex + glob + context (-C 2)": {
+          "equivalent": 0,
+          "medianMs": 18.98,
+          "p95Ms": 36.91,
+          "samples": 9,
+          "tokens": 1198
+        },
+        "perf | history (30-commit file log)": {
+          "equivalent": 0,
+          "medianMs": 30.85,
+          "p95Ms": 38.39,
+          "samples": 9,
+          "tokens": 869
+        },
+        "perf | hook --self (empty PATH) + BYKIT_DISABLE_HOOK (0.4.14+)": {
+          "equivalent": 0,
+          "medianMs": 5.37,
+          "p95Ms": 5.57,
+          "samples": 9,
+          "tokens": 42
+        },
+        "perf | hook claude 9-rule mix (incl. ';' chains & fail-open)": {
+          "equivalent": 0,
+          "medianMs": 6.03,
+          "p95Ms": 8.53,
+          "samples": 81,
+          "tokens": 26
+        },
+        "perf | json --keys (2,000-key file)": {
+          "equivalent": 0,
+          "medianMs": 6.41,
+          "p95Ms": 10.03,
+          "samples": 9,
+          "tokens": 160
+        },
+        "perf | json --set nested YAML (comment-preserving)": {
+          "equivalent": 0,
+          "medianMs": 8.52,
+          "p95Ms": 10.37,
+          "samples": 9,
+          "tokens": 20
+        },
+        "perf | json deep key query (2,000-key file)": {
+          "equivalent": 0,
+          "medianMs": 6.26,
+          "p95Ms": 6.85,
+          "samples": 9,
+          "tokens": 8
+        },
+        "perf | log - stdin filter (~150 KB log, 0.4.13+)": {
+          "equivalent": 0,
+          "medianMs": 10.08,
+          "p95Ms": 12.29,
+          "samples": 9,
+          "tokens": 68
+        },
+        "perf | map --depth 3 repo overview (400 files)": {
+          "equivalent": 0,
+          "medianMs": 16.32,
+          "p95Ms": 26.21,
+          "samples": 9,
+          "tokens": 455
+        },
+        "perf | mcp bykit_batch (12 mixed parallel queries) vs 12 CLI calls": {
+          "equivalent": 1,
+          "medianMs": 38.04,
+          "p95Ms": 46.36,
+          "samples": 8,
+          "tokens": 1800
+        },
+        "perf | mcp bykit_batch 32-query max stress vs 32 CLI spawns": {
+          "equivalent": 1,
+          "medianMs": 1.44,
+          "p95Ms": 1.61,
+          "samples": 8,
+          "tokens": 5254
+        },
+        "perf | mcp initialize + tools/list (8 tools + instructions)": {
+          "equivalent": 0,
+          "medianMs": 18.61,
+          "p95Ms": 19.82,
+          "samples": 9,
+          "tokens": 1251
+        },
+        "perf | mcp warm cached bykit_read (per-call, 20x) vs CLI spawn": {
+          "equivalent": 1,
+          "medianMs": 0.1,
+          "p95Ms": 0.14,
+          "samples": 20,
+          "tokens": 854
+        },
+        "perf | port listener lookup (native OS snapshot)": {
+          "equivalent": 0,
+          "medianMs": 4.27,
+          "p95Ms": 5.01,
+          "samples": 9,
+          "tokens": 69
+        },
+        "perf | read --lines 100:180 (600-line TS)": {
+          "equivalent": 0,
+          "medianMs": 9.13,
+          "p95Ms": 12.46,
+          "samples": 9,
+          "tokens": 873
+        },
+        "perf | read --outline (600-line TS, 60 functions)": {
+          "equivalent": 0,
+          "medianMs": 6.93,
+          "p95Ms": 12.24,
+          "samples": 9,
+          "tokens": 1020
+        },
+        "perf | read --rev HEAD --lines 1:40 (git history read)": {
+          "equivalent": 0,
+          "medianMs": 30.05,
+          "p95Ms": 36.52,
+          "samples": 9,
+          "tokens": 429
+        },
+        "perf | read multi-file inline ranges (4 files, 1 call)": {
+          "equivalent": 0,
+          "medianMs": 6.39,
+          "p95Ms": 10.44,
+          "samples": 9,
+          "tokens": 581
+        },
+        "perf | refs grouped symbol uses (400 files)": {
+          "equivalent": 0,
+          "medianMs": 31.46,
+          "p95Ms": 40.65,
+          "samples": 9,
+          "tokens": 1292
+        },
+        "perf | replace dry-run (120 files, parallel scanner)": {
+          "equivalent": 0,
+          "medianMs": 20.34,
+          "p95Ms": 31.18,
+          "samples": 9,
+          "tokens": 1297
+        },
+        "perf | run noisy test output digest (~150 KB, 3 failures)": {
+          "equivalent": 0,
+          "medianMs": 45.54,
+          "p95Ms": 51.17,
+          "samples": 5,
+          "tokens": 186
+        },
+        "perf | setup --global --all --binary (isolated home, install twice + uninstall check)": {
+          "equivalent": 0,
+          "medianMs": 12.15,
+          "p95Ms": 12.99,
+          "samples": 4,
+          "tokens": 194
+        },
+        "perf | sql aggregate query (10,000-row SQLite DB)": {
+          "equivalent": 0,
+          "medianMs": 8.24,
+          "p95Ms": 8.95,
+          "samples": 9,
+          "tokens": 99
+        },
+        "perf | sql read-only query on 5,000-row CSV": {
+          "equivalent": 0,
+          "medianMs": 9.79,
+          "p95Ms": 10.58,
+          "samples": 9,
+          "tokens": 46
+        },
+        "perf | symbol declaration lookup + --body (400 files)": {
+          "equivalent": 0,
+          "medianMs": 21.68,
+          "p95Ms": 35.48,
+          "samples": 9,
+          "tokens": 92
+        }
+      }
+    ],
+    "previous": [
+      {
+        "perf | batch CLI --file plan.json (12 parallel queries)": {
+          "equivalent": 0,
+          "medianMs": 59.71,
+          "p95Ms": 66.5,
+          "samples": 9,
+          "tokens": 1800
+        },
+        "perf | deps 1st-degree import graph": {
+          "equivalent": 0,
+          "medianMs": 41.64,
+          "p95Ms": 54.38,
+          "samples": 9,
+          "tokens": 1483
+        },
+        "perf | diff compact summary (15 modified + 5 untracked)": {
+          "equivalent": 0,
+          "medianMs": 21.79,
+          "p95Ms": 24.83,
+          "samples": 9,
+          "tokens": 198
+        },
+        "perf | edit --check dry-run delete ('would delete')": {
+          "equivalent": 0,
+          "medianMs": 8.68,
+          "p95Ms": 12.64,
+          "samples": 9,
+          "tokens": 63
+        },
+        "perf | edit atomic 3-file raw patch": {
+          "equivalent": 0,
+          "medianMs": 13.51,
+          "p95Ms": 16.54,
+          "samples": 9,
+          "tokens": 150
+        },
+        "perf | edit atomic update + *** Delete File: (0.4.14+)": {
+          "equivalent": 0,
+          "medianMs": 11.33,
+          "p95Ms": 12.8,
+          "samples": 9,
+          "tokens": 57
+        },
+        "perf | find --count (400 files)": {
+          "equivalent": 0,
+          "medianMs": 27.85,
+          "p95Ms": 37.28,
+          "samples": 9,
+          "tokens": 2400
+        },
+        "perf | find --include '*.ts' alias + --max 15 (0.4.13+)": {
+          "equivalent": 0,
+          "medianMs": 25.96,
+          "p95Ms": 29.35,
+          "samples": 9,
+          "tokens": 373
+        },
+        "perf | find literal (400 files, --max 20)": {
+          "equivalent": 0,
+          "medianMs": 27.62,
+          "p95Ms": 38.02,
+          "samples": 9,
+          "tokens": 493
+        },
+        "perf | find regex + glob + context (-C 2)": {
+          "equivalent": 0,
+          "medianMs": 24.55,
+          "p95Ms": 32.8,
+          "samples": 9,
+          "tokens": 1198
+        },
+        "perf | history (30-commit file log)": {
+          "equivalent": 0,
+          "medianMs": 34.89,
+          "p95Ms": 42.76,
+          "samples": 9,
+          "tokens": 872
+        },
+        "perf | hook --self (empty PATH) + BYKIT_DISABLE_HOOK (0.4.14+)": {
+          "equivalent": 0,
+          "medianMs": 10.52,
+          "p95Ms": 12.06,
+          "samples": 9,
+          "tokens": 40
+        },
+        "perf | hook claude 9-rule mix (incl. ';' chains & fail-open)": {
+          "equivalent": 0,
+          "medianMs": 9.54,
+          "p95Ms": 14.51,
+          "samples": 81,
+          "tokens": 26
+        },
+        "perf | json --keys (2,000-key file)": {
+          "equivalent": 0,
+          "medianMs": 10.78,
+          "p95Ms": 21.51,
+          "samples": 9,
+          "tokens": 160
+        },
+        "perf | json --set nested YAML (comment-preserving)": {
+          "equivalent": 0,
+          "medianMs": 11.74,
+          "p95Ms": 35.47,
+          "samples": 9,
+          "tokens": 20
+        },
+        "perf | json deep key query (2,000-key file)": {
+          "equivalent": 0,
+          "medianMs": 12.89,
+          "p95Ms": 16.83,
+          "samples": 9,
+          "tokens": 8
+        },
+        "perf | log - stdin filter (~150 KB log, 0.4.13+)": {
+          "equivalent": 0,
+          "medianMs": 10.59,
+          "p95Ms": 13.33,
+          "samples": 9,
+          "tokens": 68
+        },
+        "perf | map --depth 3 repo overview (400 files)": {
+          "equivalent": 0,
+          "medianMs": 24.39,
+          "p95Ms": 31.63,
+          "samples": 9,
+          "tokens": 455
+        },
+        "perf | mcp bykit_batch (12 mixed parallel queries) vs 12 CLI calls": {
+          "equivalent": 1,
+          "medianMs": 44.4,
+          "p95Ms": 50.38,
+          "samples": 8,
+          "tokens": 1800
+        },
+        "perf | mcp bykit_batch 32-query max stress vs 32 CLI spawns": {
+          "equivalent": 1,
+          "medianMs": 1.72,
+          "p95Ms": 2.03,
+          "samples": 8,
+          "tokens": 5254
+        },
+        "perf | mcp initialize + tools/list (8 tools + instructions)": {
+          "equivalent": 0,
+          "medianMs": 17.61,
+          "p95Ms": 24.9,
+          "samples": 9,
+          "tokens": 1256
+        },
+        "perf | mcp warm cached bykit_read (per-call, 20x) vs CLI spawn": {
+          "equivalent": 1,
+          "medianMs": 0.18,
+          "p95Ms": 0.46,
+          "samples": 20,
+          "tokens": 854
+        },
+        "perf | port listener lookup (native OS snapshot)": {
+          "equivalent": 0,
+          "medianMs": 7.69,
+          "p95Ms": 9.88,
+          "samples": 9,
+          "tokens": 69
+        },
+        "perf | read --lines 100:180 (600-line TS)": {
+          "equivalent": 0,
+          "medianMs": 14.75,
+          "p95Ms": 19.83,
+          "samples": 9,
+          "tokens": 873
+        },
+        "perf | read --outline (600-line TS, 60 functions)": {
+          "equivalent": 0,
+          "medianMs": 15.79,
+          "p95Ms": 22.31,
+          "samples": 9,
+          "tokens": 1020
+        },
+        "perf | read --rev HEAD --lines 1:40 (git history read)": {
+          "equivalent": 0,
+          "medianMs": 42.31,
+          "p95Ms": 64.18,
+          "samples": 9,
+          "tokens": 429
+        },
+        "perf | read multi-file inline ranges (4 files, 1 call)": {
+          "equivalent": 0,
+          "medianMs": 13.62,
+          "p95Ms": 17.64,
+          "samples": 9,
+          "tokens": 581
+        },
+        "perf | refs grouped symbol uses (400 files)": {
+          "equivalent": 0,
+          "medianMs": 38.65,
+          "p95Ms": 60.06,
+          "samples": 9,
+          "tokens": 1292
+        },
+        "perf | replace dry-run (120 files, parallel scanner)": {
+          "equivalent": 0,
+          "medianMs": 21.49,
+          "p95Ms": 23.13,
+          "samples": 9,
+          "tokens": 1297
+        },
+        "perf | run noisy test output digest (~150 KB, 3 failures)": {
+          "equivalent": 0,
+          "medianMs": 43.94,
+          "p95Ms": 52.46,
+          "samples": 5,
+          "tokens": 190
+        },
+        "perf | setup --global --all --binary (isolated home, install twice + uninstall check)": {
+          "equivalent": 0,
+          "medianMs": 21.0,
+          "p95Ms": 27.03,
+          "samples": 4,
+          "tokens": 194
+        },
+        "perf | sql aggregate query (10,000-row SQLite DB)": {
+          "equivalent": 0,
+          "medianMs": 15.06,
+          "p95Ms": 19.19,
+          "samples": 9,
+          "tokens": 99
+        },
+        "perf | sql read-only query on 5,000-row CSV": {
+          "equivalent": 0,
+          "medianMs": 14.61,
+          "p95Ms": 16.1,
+          "samples": 9,
+          "tokens": 46
+        },
+        "perf | symbol declaration lookup + --body (400 files)": {
+          "equivalent": 0,
+          "medianMs": 26.72,
+          "p95Ms": 39.27,
+          "samples": 9,
+          "tokens": 92
+        }
+      },
+      {
+        "perf | batch CLI --file plan.json (12 parallel queries)": {
+          "equivalent": 0,
+          "medianMs": 38.23,
+          "p95Ms": 49.55,
+          "samples": 9,
+          "tokens": 1800
+        },
+        "perf | deps 1st-degree import graph": {
+          "equivalent": 0,
+          "medianMs": 31.89,
+          "p95Ms": 33.8,
+          "samples": 9,
+          "tokens": 1483
+        },
+        "perf | diff compact summary (15 modified + 5 untracked)": {
+          "equivalent": 0,
+          "medianMs": 22.12,
+          "p95Ms": 51.73,
+          "samples": 9,
+          "tokens": 198
+        },
+        "perf | edit --check dry-run delete ('would delete')": {
+          "equivalent": 0,
+          "medianMs": 6.84,
+          "p95Ms": 14.71,
+          "samples": 9,
+          "tokens": 63
+        },
+        "perf | edit atomic 3-file raw patch": {
+          "equivalent": 0,
+          "medianMs": 9.46,
+          "p95Ms": 9.98,
+          "samples": 9,
+          "tokens": 150
+        },
+        "perf | edit atomic update + *** Delete File: (0.4.14+)": {
+          "equivalent": 0,
+          "medianMs": 8.61,
+          "p95Ms": 9.03,
+          "samples": 9,
+          "tokens": 57
+        },
+        "perf | find --count (400 files)": {
+          "equivalent": 0,
+          "medianMs": 21.31,
+          "p95Ms": 24.68,
+          "samples": 9,
+          "tokens": 2400
+        },
+        "perf | find --include '*.ts' alias + --max 15 (0.4.13+)": {
+          "equivalent": 0,
+          "medianMs": 21.55,
+          "p95Ms": 25.52,
+          "samples": 9,
+          "tokens": 373
+        },
+        "perf | find literal (400 files, --max 20)": {
+          "equivalent": 0,
+          "medianMs": 23.64,
+          "p95Ms": 46.11,
+          "samples": 9,
+          "tokens": 493
+        },
+        "perf | find regex + glob + context (-C 2)": {
+          "equivalent": 0,
+          "medianMs": 22.09,
+          "p95Ms": 23.29,
+          "samples": 9,
+          "tokens": 1198
+        },
+        "perf | history (30-commit file log)": {
+          "equivalent": 0,
+          "medianMs": 26.92,
+          "p95Ms": 31.36,
+          "samples": 9,
+          "tokens": 868
+        },
+        "perf | hook --self (empty PATH) + BYKIT_DISABLE_HOOK (0.4.14+)": {
+          "equivalent": 0,
+          "medianMs": 5.66,
+          "p95Ms": 5.94,
+          "samples": 9,
+          "tokens": 40
+        },
+        "perf | hook claude 9-rule mix (incl. ';' chains & fail-open)": {
+          "equivalent": 0,
+          "medianMs": 6.78,
+          "p95Ms": 8.48,
+          "samples": 81,
+          "tokens": 26
+        },
+        "perf | json --keys (2,000-key file)": {
+          "equivalent": 0,
+          "medianMs": 6.65,
+          "p95Ms": 7.77,
+          "samples": 9,
+          "tokens": 160
+        },
+        "perf | json --set nested YAML (comment-preserving)": {
+          "equivalent": 0,
+          "medianMs": 8.51,
+          "p95Ms": 10.26,
+          "samples": 9,
+          "tokens": 20
+        },
+        "perf | json deep key query (2,000-key file)": {
+          "equivalent": 0,
+          "medianMs": 6.86,
+          "p95Ms": 7.37,
+          "samples": 9,
+          "tokens": 8
+        },
+        "perf | log - stdin filter (~150 KB log, 0.4.13+)": {
+          "equivalent": 0,
+          "medianMs": 9.15,
+          "p95Ms": 10.0,
+          "samples": 9,
+          "tokens": 68
+        },
+        "perf | map --depth 3 repo overview (400 files)": {
+          "equivalent": 0,
+          "medianMs": 20.7,
+          "p95Ms": 22.16,
+          "samples": 9,
+          "tokens": 455
+        },
+        "perf | mcp bykit_batch (12 mixed parallel queries) vs 12 CLI calls": {
+          "equivalent": 1,
+          "medianMs": 34.69,
+          "p95Ms": 43.78,
+          "samples": 8,
+          "tokens": 1800
+        },
+        "perf | mcp bykit_batch 32-query max stress vs 32 CLI spawns": {
+          "equivalent": 1,
+          "medianMs": 1.6,
+          "p95Ms": 1.83,
+          "samples": 8,
+          "tokens": 5254
+        },
+        "perf | mcp initialize + tools/list (8 tools + instructions)": {
+          "equivalent": 0,
+          "medianMs": 12.88,
+          "p95Ms": 20.22,
+          "samples": 9,
+          "tokens": 1256
+        },
+        "perf | mcp warm cached bykit_read (per-call, 20x) vs CLI spawn": {
+          "equivalent": 1,
+          "medianMs": 0.19,
+          "p95Ms": 0.28,
+          "samples": 20,
+          "tokens": 854
+        },
+        "perf | port listener lookup (native OS snapshot)": {
+          "equivalent": 0,
+          "medianMs": 7.2,
+          "p95Ms": 7.73,
+          "samples": 9,
+          "tokens": 69
+        },
+        "perf | read --lines 100:180 (600-line TS)": {
+          "equivalent": 0,
+          "medianMs": 8.13,
+          "p95Ms": 11.26,
+          "samples": 9,
+          "tokens": 873
+        },
+        "perf | read --outline (600-line TS, 60 functions)": {
+          "equivalent": 0,
+          "medianMs": 8.74,
+          "p95Ms": 13.0,
+          "samples": 9,
+          "tokens": 1020
+        },
+        "perf | read --rev HEAD --lines 1:40 (git history read)": {
+          "equivalent": 0,
+          "medianMs": 31.99,
+          "p95Ms": 39.95,
+          "samples": 9,
+          "tokens": 429
+        },
+        "perf | read multi-file inline ranges (4 files, 1 call)": {
+          "equivalent": 0,
+          "medianMs": 6.54,
+          "p95Ms": 10.66,
+          "samples": 9,
+          "tokens": 581
+        },
+        "perf | refs grouped symbol uses (400 files)": {
+          "equivalent": 0,
+          "medianMs": 33.31,
+          "p95Ms": 34.15,
+          "samples": 9,
+          "tokens": 1292
+        },
+        "perf | replace dry-run (120 files, parallel scanner)": {
+          "equivalent": 0,
+          "medianMs": 20.35,
+          "p95Ms": 24.43,
+          "samples": 9,
+          "tokens": 1297
+        },
+        "perf | run noisy test output digest (~150 KB, 3 failures)": {
+          "equivalent": 0,
+          "medianMs": 36.63,
+          "p95Ms": 47.55,
+          "samples": 5,
+          "tokens": 186
+        },
+        "perf | setup --global --all --binary (isolated home, install twice + uninstall check)": {
+          "equivalent": 0,
+          "medianMs": 15.1,
+          "p95Ms": 15.32,
+          "samples": 4,
+          "tokens": 194
+        },
+        "perf | sql aggregate query (10,000-row SQLite DB)": {
+          "equivalent": 0,
+          "medianMs": 9.16,
+          "p95Ms": 10.19,
+          "samples": 9,
+          "tokens": 99
+        },
+        "perf | sql read-only query on 5,000-row CSV": {
+          "equivalent": 0,
+          "medianMs": 11.04,
+          "p95Ms": 11.41,
+          "samples": 9,
+          "tokens": 46
+        },
+        "perf | symbol declaration lookup + --body (400 files)": {
+          "equivalent": 0,
+          "medianMs": 24.92,
+          "p95Ms": 26.79,
+          "samples": 9,
+          "tokens": 92
+        }
+      },
+      {
+        "perf | batch CLI --file plan.json (12 parallel queries)": {
+          "equivalent": 0,
+          "medianMs": 37.11,
+          "p95Ms": 51.7,
+          "samples": 9,
+          "tokens": 1800
+        },
+        "perf | deps 1st-degree import graph": {
+          "equivalent": 0,
+          "medianMs": 35.99,
+          "p95Ms": 47.02,
+          "samples": 9,
+          "tokens": 1483
+        },
+        "perf | diff compact summary (15 modified + 5 untracked)": {
+          "equivalent": 0,
+          "medianMs": 27.85,
+          "p95Ms": 30.8,
+          "samples": 9,
+          "tokens": 198
+        },
+        "perf | edit --check dry-run delete ('would delete')": {
+          "equivalent": 0,
+          "medianMs": 6.92,
+          "p95Ms": 9.3,
+          "samples": 9,
+          "tokens": 63
+        },
+        "perf | edit atomic 3-file raw patch": {
+          "equivalent": 0,
+          "medianMs": 9.59,
+          "p95Ms": 10.99,
+          "samples": 9,
+          "tokens": 150
+        },
+        "perf | edit atomic update + *** Delete File: (0.4.14+)": {
+          "equivalent": 0,
+          "medianMs": 10.43,
+          "p95Ms": 13.34,
+          "samples": 9,
+          "tokens": 57
+        },
+        "perf | find --count (400 files)": {
+          "equivalent": 0,
+          "medianMs": 22.86,
+          "p95Ms": 25.05,
+          "samples": 9,
+          "tokens": 2400
+        },
+        "perf | find --include '*.ts' alias + --max 15 (0.4.13+)": {
+          "equivalent": 0,
+          "medianMs": 23.52,
+          "p95Ms": 27.09,
+          "samples": 9,
+          "tokens": 373
+        },
+        "perf | find literal (400 files, --max 20)": {
+          "equivalent": 0,
+          "medianMs": 20.1,
+          "p95Ms": 24.16,
+          "samples": 9,
+          "tokens": 493
+        },
+        "perf | find regex + glob + context (-C 2)": {
+          "equivalent": 0,
+          "medianMs": 21.66,
+          "p95Ms": 23.71,
+          "samples": 9,
+          "tokens": 1198
+        },
+        "perf | history (30-commit file log)": {
+          "equivalent": 0,
+          "medianMs": 31.27,
+          "p95Ms": 39.12,
+          "samples": 9,
+          "tokens": 870
+        },
+        "perf | hook --self (empty PATH) + BYKIT_DISABLE_HOOK (0.4.14+)": {
+          "equivalent": 0,
+          "medianMs": 5.22,
+          "p95Ms": 6.21,
+          "samples": 9,
+          "tokens": 40
+        },
+        "perf | hook claude 9-rule mix (incl. ';' chains & fail-open)": {
+          "equivalent": 0,
+          "medianMs": 7.01,
+          "p95Ms": 9.24,
+          "samples": 81,
+          "tokens": 26
+        },
+        "perf | json --keys (2,000-key file)": {
+          "equivalent": 0,
+          "medianMs": 6.31,
+          "p95Ms": 7.39,
+          "samples": 9,
+          "tokens": 160
+        },
+        "perf | json --set nested YAML (comment-preserving)": {
+          "equivalent": 0,
+          "medianMs": 9.26,
+          "p95Ms": 12.24,
+          "samples": 9,
+          "tokens": 20
+        },
+        "perf | json deep key query (2,000-key file)": {
+          "equivalent": 0,
+          "medianMs": 6.39,
+          "p95Ms": 7.73,
+          "samples": 9,
+          "tokens": 8
+        },
+        "perf | log - stdin filter (~150 KB log, 0.4.13+)": {
+          "equivalent": 0,
+          "medianMs": 8.99,
+          "p95Ms": 10.9,
+          "samples": 9,
+          "tokens": 68
+        },
+        "perf | map --depth 3 repo overview (400 files)": {
+          "equivalent": 0,
+          "medianMs": 20.79,
+          "p95Ms": 23.23,
+          "samples": 9,
+          "tokens": 455
+        },
+        "perf | mcp bykit_batch (12 mixed parallel queries) vs 12 CLI calls": {
+          "equivalent": 1,
+          "medianMs": 42.24,
+          "p95Ms": 47.37,
+          "samples": 8,
+          "tokens": 1800
+        },
+        "perf | mcp bykit_batch 32-query max stress vs 32 CLI spawns": {
+          "equivalent": 1,
+          "medianMs": 1.07,
+          "p95Ms": 1.13,
+          "samples": 8,
+          "tokens": 5254
+        },
+        "perf | mcp initialize + tools/list (8 tools + instructions)": {
+          "equivalent": 0,
+          "medianMs": 12.66,
+          "p95Ms": 18.66,
+          "samples": 9,
+          "tokens": 1256
+        },
+        "perf | mcp warm cached bykit_read (per-call, 20x) vs CLI spawn": {
+          "equivalent": 1,
+          "medianMs": 0.12,
+          "p95Ms": 0.21,
+          "samples": 20,
+          "tokens": 854
+        },
+        "perf | port listener lookup (native OS snapshot)": {
+          "equivalent": 0,
+          "medianMs": 5.21,
+          "p95Ms": 6.84,
+          "samples": 9,
+          "tokens": 69
+        },
+        "perf | read --lines 100:180 (600-line TS)": {
+          "equivalent": 0,
+          "medianMs": 11.28,
+          "p95Ms": 13.46,
+          "samples": 9,
+          "tokens": 873
+        },
+        "perf | read --outline (600-line TS, 60 functions)": {
+          "equivalent": 0,
+          "medianMs": 9.17,
+          "p95Ms": 13.53,
+          "samples": 9,
+          "tokens": 1020
+        },
+        "perf | read --rev HEAD --lines 1:40 (git history read)": {
+          "equivalent": 0,
+          "medianMs": 31.62,
+          "p95Ms": 34.78,
+          "samples": 9,
+          "tokens": 429
+        },
+        "perf | read multi-file inline ranges (4 files, 1 call)": {
+          "equivalent": 0,
+          "medianMs": 7.68,
+          "p95Ms": 10.12,
+          "samples": 9,
+          "tokens": 581
+        },
+        "perf | refs grouped symbol uses (400 files)": {
+          "equivalent": 0,
+          "medianMs": 34.62,
+          "p95Ms": 42.65,
+          "samples": 9,
+          "tokens": 1292
+        },
+        "perf | replace dry-run (120 files, parallel scanner)": {
+          "equivalent": 0,
+          "medianMs": 22.14,
+          "p95Ms": 30.98,
+          "samples": 9,
+          "tokens": 1297
+        },
+        "perf | run noisy test output digest (~150 KB, 3 failures)": {
+          "equivalent": 0,
+          "medianMs": 38.38,
+          "p95Ms": 64.21,
+          "samples": 5,
+          "tokens": 187
+        },
+        "perf | setup --global --all --binary (isolated home, install twice + uninstall check)": {
+          "equivalent": 0,
+          "medianMs": 14.56,
+          "p95Ms": 15.8,
+          "samples": 4,
+          "tokens": 194
+        },
+        "perf | sql aggregate query (10,000-row SQLite DB)": {
+          "equivalent": 0,
+          "medianMs": 8.87,
+          "p95Ms": 11.5,
+          "samples": 9,
+          "tokens": 99
+        },
+        "perf | sql read-only query on 5,000-row CSV": {
+          "equivalent": 0,
+          "medianMs": 11.24,
+          "p95Ms": 12.78,
+          "samples": 9,
+          "tokens": 46
+        },
+        "perf | symbol declaration lookup + --body (400 files)": {
+          "equivalent": 0,
+          "medianMs": 27.96,
+          "p95Ms": 35.53,
+          "samples": 9,
+          "tokens": 92
+        }
+      }
+    ]
+  },
+  "schema": 0,
+  "scope": "Same-host fixtures only",
+  "source": "aabca2bfa22fe98fd19c35ae6409ce4c9db3ccc5",
+  "tag": "v0.4.33"
+}
