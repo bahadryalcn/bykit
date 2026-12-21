@@ -109,7 +109,9 @@ After [installing Bykit](#install), try these lookups in this repository. The CL
 | What changed in that file? | `bykit diff --file src/main.rs` | `bykit_diff` `{"file":"src/main.rs"}` |
 | Which version is in the manifest? | `bykit json Cargo.toml package.version` | `bykit_json` `{"file":"Cargo.toml","query":"package.version"}` |
 
-For errors in a long log, start with `bykit log worker.log`. For an unfamiliar SQLite database, inspect `bykit sql orders.db --schema` before a query. To count two patterns independently, run `bykit find -c -e TODO -e FIXME -- src`. Each pattern gets separate totals for files, matching lines and matches.
+- `bykit log worker.log` groups repeated diagnostics and shows the first occurrence, count and last line. Add `--all` for individual hits, up to 2,000.
+- `bykit sql orders.db --discover` lists SQLite columns and samples short labels such as order statuses. Use `--schema` for definitions only. When the columns and labels are known, calculate related totals in one SELECT.
+- `bykit find -c -e TODO -e FIXME -- src` counts files, matching lines and matches separately for each pattern.
 
 **For agents** · Use the matching tool for one lookup. Group independent requests in `bykit_batch`. If only batch is loaded, send one item. If MCP is unavailable, use the CLI. [MCP request examples](docs/mcp.md) · [CLI reference](SPEC.md)
 

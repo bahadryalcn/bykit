@@ -5,6 +5,12 @@ AI measurements, limits on regressions and mandatory follow-up checks.
 
 ### Fixed model tasks
 
+For an optional log stress test, run `ai_compare.py` or `ai_antigravity.py`
+with `--task repeats` once without `--binary` and once with the candidate.
+Use the same model and effort and separate output files. This live trial uses
+model quota. Check both the counts and the last failure after 2,100 retries.
+The original eight release tasks, fixture hashes and scoring stay unchanged.
+
 [Windows results and limitations](results/agent-trials/2026-12-15-choice/README.md)
 cover Hydrogen, Terra 6.1 and Sonnet 5.5. Verify the archive offline with
 `python bench/choice_sessions.py check`.

@@ -1233,7 +1233,17 @@ fn execute(
                 part += 1;
                 let (tier, line, later) = (entry.tier, entry.text, entry.later);
                 if let Some(tier) = tier {
-                    let key: String = line.chars().filter(|c| !c.is_ascii_digit()).collect();
+                    // In structured logs the changing digits outside the timestamp and
+                    // tracing fields can be a status, object ID or source location.
+                    let key = diagnostic_key(&line);
+                    let fold_numbers = matches!(key, std::borrow::Cow::Borrowed(_))
+                        && !line.contains('=')
+                        && !line.contains("\":");
+                    let key = if fold_numbers {
+                        line.chars().filter(|c| !c.is_ascii_digit()).collect()
+                    } else {
+                        key.into_owned()
+                    };
                     // Later hits in long lines must not use up the blocks of other lines.
                     let limit = if later { MAX_BLOCKS / 2 } else { MAX_BLOCKS };
                     let mut follow = None;
@@ -1241,11 +1251,13 @@ fn execute(
                         let block = &mut blocks[tier][first];
                         block.similar += 1;
                         block.later &= later;
-                        let first_text = block.lines.iter().find(|(i, _)| *i == block.hit);
-                        let new = first_text.is_none_or(|(_, text)| *text != line)
-                            && block.variants.iter().all(|(_, text)| *text != line);
-                        if block.variants.len() < MAX_VARIANTS && new {
-                            block.variants.push((at, line.clone()));
+                        if fold_numbers && block.variants.len() < MAX_VARIANTS {
+                            let first_text = block.lines.iter().find(|(i, _)| *i == block.hit);
+                            if first_text.is_none_or(|(_, text)| *text != line)
+                                && block.variants.iter().all(|(_, text)| *text != line)
+                            {
+                                block.variants.push((at, line.clone()));
+                            }
                         }
                     } else if blocks[tier].len() < limit {
                         let index = blocks[tier].len();
@@ -2558,6 +2570,63 @@ fn log_query(paths: &[PathBuf], query: &str, stdin: bool) -> Result<crate::pagin
     Ok(ranker.finish())
 }
 
+/// Ignore only log metadata when comparing diagnostics. Keep the keys and separators so a
+/// trace ID cannot match a request ID, and a missing field cannot match a populated one.
+/// The text we print is always the original first hit.
+fn diagnostic_key(line: &str) -> std::borrow::Cow<'_, str> {
+    use std::borrow::Cow;
+    static METADATA: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    if !line.contains([':', '=']) {
+        return Cow::Borrowed(line);
+    }
+    let metadata = METADATA.get_or_init(|| {
+        regex::Regex::new(concat!(
+            r#"(?i-u)(?:^[ \t]*\[?|(?:^|[ \t\[,{])"?(?:ts|time|timestamp)"?[=:][ \t]*"?)"#,
+            r"((?:[0-9]{4}-[0-9]{2}-[0-9]{2}[T ])?[0-9]{2}:[0-9]{2}:[0-9]{2}",
+            r"(?:[.,][0-9]+)?(?:Z|[+-][0-9]{2}:?[0-9]{2})?)",
+            r#"|(?:^|[ \t\[,{])"?(?:request|req|trace|span|correlation)[_-]?id"?[=:][ \t]*"?([a-z0-9_-]+)"#,
+        ))
+        .expect("diagnostic metadata")
+    });
+    let mut key = String::new();
+    let mut start = 0;
+    for fields in metadata.captures_iter(line) {
+        let value = if let Some(id) = fields.get(2) {
+            // A field such as request_id=missing can be the failure itself.
+            let bytes = id.as_str().as_bytes();
+            if !bytes.iter().any(u8::is_ascii_digit)
+                && !(bytes.len() >= 8 && bytes.iter().all(u8::is_ascii_hexdigit))
+            {
+                continue;
+            }
+            id
+        } else {
+            fields.get(1).unwrap()
+        };
+        // Don't replace part of a path, compound value or other longer token.
+        if !matches!(
+            line.as_bytes().get(value.end()),
+            None | Some(b' ' | b'\t' | b']' | b'}' | b',' | b'"')
+        ) {
+            continue;
+        }
+        key.push_str(&line[start..value.start()]);
+        key.push('\0');
+        start = value.end();
+    }
+    if start == 0 {
+        return Cow::Borrowed(line);
+    }
+    key.push_str(&line[start..]);
+    Cow::Owned(key)
+}
+
+struct LogHit {
+    text: String,
+    count: usize,
+    last: usize,
+}
+
 fn log_evidence_inner(
     paths: &[PathBuf],
     pattern: Option<&str>,
@@ -2580,14 +2649,22 @@ fn log_evidence_inner(
         .map(regex::Regex::new)
         .transpose()
         .map_err(|e| input(format!("regex parse error: {e}")))?;
+    let compact = !all && pattern.is_none();
     let mut hits = Vec::new();
     if stdin {
         let mut stdin = std::io::stdin().lock();
-        log_evidence_reader(&mut stdin, "stdin", pattern.as_ref(), &mut hits, MAX_HITS)
-            .map_err(|e| failed(format!("stdin: {e}")))?;
+        log_evidence_reader(
+            &mut stdin,
+            "stdin",
+            pattern.as_ref(),
+            &mut hits,
+            MAX_HITS,
+            compact,
+        )
+        .map_err(|e| failed(format!("stdin: {e}")))?;
     } else {
         for path in &log_files(paths)? {
-            log_evidence_file(path, pattern.as_ref(), &mut hits, MAX_HITS)
+            log_evidence_file(path, pattern.as_ref(), &mut hits, MAX_HITS, compact)
                 .map_err(|e| failed(format!("{}: {e}", crate::files::display(path))))?;
             if hits.len() > MAX_HITS {
                 break;
@@ -2596,17 +2673,27 @@ fn log_evidence_inner(
     }
     let clipped = hits.len() > MAX_HITS;
     hits.truncate(MAX_HITS);
-    let total = hits.len();
+    let total = hits.iter().map(|hit| hit.count).sum();
+    let mut lines: Vec<_> = hits
+        .into_iter()
+        .map(|hit| {
+            if hit.count > 1 {
+                format!("{}  (×{}, last line {})", hit.text, hit.count, hit.last)
+            } else {
+                hit.text
+            }
+        })
+        .collect();
     let partial =
         clipped.then(|| format!("stopped after {MAX_HITS} results; narrow the paths or --match"));
     if let Some(note) = partial.as_ref().filter(|_| all) {
-        hits.insert(0, format!("({note})"));
+        lines.insert(0, format!("({note})"));
     }
     Ok(crate::paging::Body {
-        text: if hits.is_empty() {
+        text: if lines.is_empty() {
             "no diagnostic lines".into()
         } else {
-            hits.join("\n")
+            lines.join("\n")
         },
         total: Some(total),
         summary: Some(crate::search::plural(total, "diagnostic line")),
@@ -2618,21 +2705,48 @@ fn log_evidence_inner(
 fn log_evidence_file(
     path: &Path,
     pattern: Option<&regex::Regex>,
-    hits: &mut Vec<String>,
+    hits: &mut Vec<LogHit>,
     limit: usize,
+    compact: bool,
 ) -> std::io::Result<()> {
     let mut input = open_log(path)?;
     let name = crate::files::display(path);
-    log_evidence_reader(&mut input, &name, pattern, hits, limit)
+    log_evidence_reader(&mut input, &name, pattern, hits, limit, compact)
 }
 
 fn log_evidence_reader(
     input: &mut impl BufRead,
     name: &str,
     pattern: Option<&regex::Regex>,
-    hits: &mut Vec<String>,
+    hits: &mut Vec<LogHit>,
     limit: usize,
+    compact: bool,
 ) -> std::io::Result<()> {
+    // Group before the cap, separately per file. A flood of one diagnostic must not stop
+    // the scan before the next distinct failure. Only compare whole states: two clipped
+    // excerpts can be identical with different details outside the window.
+    let mut groups = std::collections::HashMap::<String, usize>::new();
+    let mut record = |number, hit: Entry| {
+        if hit.tier.is_none() || pattern.is_some_and(|p| !p.is_match(&hit.text)) {
+            return false;
+        }
+        if compact && !hit.text.starts_with('…') && hit.text.chars().nth(LINE_CHARS - 1).is_none()
+        {
+            let key = diagnostic_key(&hit.text);
+            if let Some(&index) = groups.get(key.as_ref()) {
+                hits[index].count += 1;
+                hits[index].last = number;
+                return false;
+            }
+            groups.insert(key.into_owned(), hits.len());
+        }
+        hits.push(LogHit {
+            text: format!("{name}:{number}: {}", hit.text),
+            count: 1,
+            last: number,
+        });
+        hits.len() > limit
+    };
     let mut number = 0usize;
     let ascii_prefilter = ascii_hit_prefilter();
     let mut utf8_buf = String::new();
@@ -2682,13 +2796,8 @@ fn log_evidence_reader(
                     let line = &text[line_start..line_end];
                     let mut scan = LineScan::new("", false);
                     for hit in scan.push(line, true) {
-                        if hit.tier.is_some()
-                            && pattern.is_none_or(|pattern| pattern.is_match(&hit.text))
-                        {
-                            hits.push(format!("{name}:{number}: {}", hit.text));
-                            if hits.len() > limit {
-                                return Ok(());
-                            }
+                        if record(number, hit) {
+                            return Ok(());
                         }
                     }
                     cursor = (line_end + 1).min(bytes.len());
@@ -2713,11 +2822,8 @@ fn log_evidence_reader(
         loop {
             let stripped = strip_ansi_into(&piece, &mut stripped_buf);
             for hit in scan.push(stripped, rest.is_none()) {
-                if hit.tier.is_some() && pattern.is_none_or(|pattern| pattern.is_match(&hit.text)) {
-                    hits.push(format!("{name}:{number}: {}", hit.text));
-                    if hits.len() > limit {
-                        return Ok(());
-                    }
+                if record(number, hit) {
+                    return Ok(());
                 }
             }
             let Some(held) = &mut rest else { break };
@@ -3829,8 +3935,16 @@ mod tests {
             for cap in [7usize, 64, LINE_PART, super::LOG_READ_BUF] {
                 let mut reader = std::io::BufReader::with_capacity(cap, input);
                 let mut actual = Vec::new();
-                super::log_evidence_reader(&mut reader, "test.log", pattern, &mut actual, limit)
-                    .unwrap();
+                super::log_evidence_reader(
+                    &mut reader,
+                    "test.log",
+                    pattern,
+                    &mut actual,
+                    limit,
+                    false,
+                )
+                .unwrap();
+                let actual: Vec<_> = actual.into_iter().map(|hit| hit.text).collect();
                 assert_eq!(actual, expected, "cap={cap} limit={limit}");
             }
         }

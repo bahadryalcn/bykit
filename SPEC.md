@@ -740,8 +740,13 @@ Reads saved logs and returns diagnostic excerpts with physical 1-based log
 lines. Specify files or directories. Directories include regular `.log` files at
 that level. ANSI escapes and carriage-return progress redraws use the same
 diagnostic rules as `run`. `--match` filters the diagnostic excerpts, so use
-`bykit find` to search every line. Results are paged and a scan with over 2,000
-hits reports explicitly that it stopped. The original log and the command
+`bykit find` to search every line. By default, complete repeated diagnostics
+are grouped within each file in first-seen order, with a count and last line.
+Grouping ignores leading timestamps, named timestamps and supported request,
+trace, span and correlation IDs. Other fields such as order numbers stay distinct.
+`--all` or an explicit `--match` keeps individual hits. The diagnostic scan
+reports when it stops after 2,000 groups or individual hits. The summary counts
+occurrences in the retained results. The original log and the command
 that created it are unaffected by inspection.
 
 `--query TERMS` ranks every line instead of extracting diagnostics. TERMS splits into
@@ -1102,8 +1107,9 @@ derived from the managed block. Hosts can use these when the provider has no man
 instructions. The command requires no agent or repository and works in read-only mode.
 The block recommends `bykit find NAME FILE` for a single line,
 `bykit read FILE -s NAME` for a full definition and `bykit read A B` for two known files.
-Both host hints include `bykit sql DB --schema` or a quoted SQL query and
-`bykit log FILE` for error triage. Repeat `-e` with `-c` for independent counts.
+Both host hints include `bykit sql DB --discover` or one SQL query,
+`bykit diff --tree` for tracked paths and `bykit log FILE` for error triage.
+Repeat `-e` with `-c` for independent counts.
 `inspect` covers definitions and callers. Use `-s` only for a known symbol name.
 The owner hint fits 183 characters and the child hint fits 148.
 
@@ -1334,6 +1340,8 @@ does not accept ranges, `--file`, `--base`, `--status` or `--conflicts`.
 `bykit diff --tree` selects the same paths as `--name-only`, including with `--staged`
 and path filters. It folds consecutive shared directories into headings that end
 in `/`, with two spaces per level. The order and Git-quoted paths are preserved.
+Short top-level headings may be joined to their children when the local token
+estimate favors repeating the prefix. This estimate depends on the tokenizer.
 The list stays flat if folding would not shorten it, a name starts with a space
 at a component boundary, or the tree would need paging. Use `--tree --all` for
 the whole tree regardless of the page budget. Plain `--name-only` keeps one full
@@ -2275,7 +2283,7 @@ output replaces the selection above (header line `~N chars` first, still ending 
 
 ## Wave 3 commands
 
-### `bykit sql DATABASE [query] [--profile | [--schema] [--inspect]]`
+### `bykit sql DATABASE [query] [--discover | --profile | [--schema] [--inspect]]`
 The scalar `floor(x)` is available even when bundled SQLite lacks optional math
 functions. Schema mode takes an optional object name. SQL statements belong
 in normal query mode and are never executed as a fallback in schema mode.
@@ -2310,6 +2318,16 @@ database (bykit sql never writes)`.
 - `--schema [table]`: CREATE statements, one per line in name and type order. A
   named table includes its explicit indexes and triggers. A named view still
   shows its CREATE statement and any triggers it owns.
+- `--discover [table]` is a CLI option for SQLite. It shows names and declared
+  types for up to 64 columns in each of up to 12 ordinary tables. It also shows
+  **actual values** from columns named `status`, `state`, `type`, `kind` or
+  `category` (case insensitive), excluding generated columns. These labels can
+  be sensitive. Use `--schema` for definitions only. Labels come from the first
+  512 rows in scan order. A prefix sample is marked and cannot establish absence.
+  More than eight distinct labels including NULL, non-text values or labels
+  outside the short text format suppress the column's values. Text must begin
+  with a letter and contain only letters, underscores or hyphens, up to 24 bytes.
+  Other inspection modes and `--timeout` cannot be combined with `--discover`.
 - `--profile [table]` gives column names and observed SQLite storage classes.
   With MCP use `profile:true` and an optional table name in `query`. It uses
   the same ordinary-table and column limits as inspection. This mode excludes
@@ -3417,7 +3435,7 @@ Wait for the full response line before sending the next request.
 ```
 
 The first argument must be `read`, `find`, `symbol`, `json`, `diff` or `sql`.
-SQL supports table listing, `--schema`, `--profile`, `--inspect` and read-only statements starting
+SQL supports table listing, `--schema`, `--discover`, `--profile`, `--inspect` and read-only statements starting
 with `SELECT`, `WITH` or `VALUES`. Each request opens a fresh connection and
 passes the ordinary read-only checks. Use the CLI for `PRAGMA` and batch plans.
 Use the ordinary CLI for writes, stdin data and stateful `read --changes`.

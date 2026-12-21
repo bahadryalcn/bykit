@@ -42,6 +42,12 @@ in the same model turn. Wait for the schema before writing a dependent query.
 
 ## Inspect a dataset
 
+If the query depends on unfamiliar SQLite status values, the CLI command
+`bykit sql ledger.db --discover sales` shows columns and short labels from
+up to 512 rows. Labels may be sensitive. A sample can miss rare values.
+Keep the existing schema or profile request for value-free inspection.
+When possible, compute related totals in one SELECT.
+
 If you need column names, storage types or date formats, group the file
 reads with `bykit sql ledger.db --profile sales` or replace the schema
 request above with `{"cmd":"sql","database":"ledger.db","profile":true,"query":"sales"}`.

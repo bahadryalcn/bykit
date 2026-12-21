@@ -1133,7 +1133,7 @@ fn claude_grep_redirect(input: &Value) -> Option<String> {
         "bykit: Use loaded bykit_find with {request} or bykit_batch with cmd=\"find\" and those fields in requests. If neither is loaded, quote each argument in `bykit find --files -e PATTERN -- PATH`. (Set BYKIT_HOOK_STRICT=0 to bypass.)"
     ))
 }
-const STRICT_SQL: &str = "bykit: Use `bykit sql DB 'SELECT ...'` (CSV/JSONL use FROM data), `--profile TABLE` for columns and sample types/dates, `--schema` for definitions or `--inspect [TABLE]` for type/null counts. Quote paths. Use bykit_sql only if loaded. (Set BYKIT_HOOK_STRICT=0 to bypass.)";
+const STRICT_SQL: &str = "bykit: Combine totals in `bykit sql DB 'SELECT ...'` (CSV/JSONL FROM data) or loaded bykit_sql. For SQLite use --discover for columns and sampled labels, --schema for definitions only. Quote paths. (Set BYKIT_HOOK_STRICT=0 to bypass.)";
 const STRICT_AWK: &str = "bykit: For CSV/JSONL use `bykit sql FILE 'SELECT ... FROM data'` or already loaded bykit_sql. Quote paths. (Set BYKIT_HOOK_STRICT=0 to bypass.)";
 
 /// Commands a read-only pipeline may pass output through.

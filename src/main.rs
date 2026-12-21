@@ -520,6 +520,9 @@ History rows: hash · date · author · subject · +added/-removed (in the range
 Blame rows: L10-L24  hash  date  author  subject, one per run of lines from one commit.")]
     History(HistoryArgs),
     /// Locate diagnostics in saved log files or stdin (`-`)
+    #[command(
+        after_help = "Repeated diagnostics are grouped per file. Use --all or --match REGEX for individual hits (up to 2,000)."
+    )]
     Log {
         /// Explicit log files, directories containing .log files, or `-` for stdin
         #[arg(required = true)]
@@ -547,6 +550,7 @@ Blame rows: L10-L24  hash  date  author  subject, one per run of lines from one 
 Examples:
   bykit sql host.db                       # tables and views with row counts
   bykit sql host.db --schema sessions     # CREATE statement(s)
+  bykit sql host.db --discover sessions   # columns and short category labels
   bykit sql host.db --profile sessions    # observed types and date formats
   bykit sql host.db --inspect sessions    # counts by type and distinct values
   bykit sql host.db 'select id, title from sessions order by rowid desc limit 5'"
@@ -554,11 +558,14 @@ Examples:
     Sql {
         /// SQLite database file (opened read-only)
         database: PathBuf,
-        /// One read-only SQL statement, or a table name with --schema, --profile or --inspect
+        /// One read-only SQL statement, or a table name with --schema, --discover, --profile or --inspect
         query: Option<String>,
         /// Print CREATE statements: all, or the table named as QUERY
         #[arg(long)]
         schema: bool,
+        /// List SQLite columns and sample short status, state, type, kind or category values
+        #[arg(long, conflicts_with_all = ["schema", "inspect", "profile", "timeout"])]
+        discover: bool,
         /// Count types, nulls and distinct values. Add --schema for definitions
         #[arg(long)]
         inspect: bool,
@@ -1834,17 +1841,22 @@ fn run(
             database,
             query,
             schema,
+            discover,
             inspect,
             profile,
             timeout,
-        } => sql::run(
-            database,
-            query.as_deref(),
-            *schema,
-            *inspect,
-            *profile,
-            *timeout,
-        )
+        } => if *discover {
+            sql::discover(database, query.as_deref())
+        } else {
+            sql::run(
+                database,
+                query.as_deref(),
+                *schema,
+                *inspect,
+                *profile,
+                *timeout,
+            )
+        }
         .map(Body::text),
         Command::Shot(ShotArgs {
             image,

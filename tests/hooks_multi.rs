@@ -2610,7 +2610,7 @@ fn test_grep_pipes_rewrite_but_exit_echo_chains_pass_through() {
     }
 }
 
-const SQL_REASON: &str = "bykit: Use `bykit sql DB 'SELECT ...'` (CSV/JSONL use FROM data), `--profile TABLE` for columns and sample types/dates, `--schema` for definitions or `--inspect [TABLE]` for type/null counts. Quote paths. Use bykit_sql only if loaded. (Set BYKIT_HOOK_STRICT=0 to bypass.)";
+const SQL_REASON: &str = "bykit: Combine totals in `bykit sql DB 'SELECT ...'` (CSV/JSONL FROM data) or loaded bykit_sql. For SQLite use --discover for columns and sampled labels, --schema for definitions only. Quote paths. (Set BYKIT_HOOK_STRICT=0 to bypass.)";
 const AWK_REASON: &str = "bykit: For CSV/JSONL use `bykit sql FILE 'SELECT ... FROM data'` or already loaded bykit_sql. Quote paths. (Set BYKIT_HOOK_STRICT=0 to bypass.)";
 
 fn strict_cases() -> Vec<(&'static str, &'static str)> {

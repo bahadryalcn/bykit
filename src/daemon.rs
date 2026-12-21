@@ -52,7 +52,7 @@ pub(super) fn entry() -> Option<ExitCode> {
     ) && args.next().is_none()
     {
         output::print(&format!(
-            "{USAGE}\n\n  --ready           Emit {{\"ready\":1}} before accepting requests\n  --idle-seconds N  Stop after N idle seconds (1..3600, default 600)\n  --memory-mib N    Recycle after a reply if resident memory exceeds N MiB (1..65536, default 32)\n\nSend one JSON line at a time, e.g. {{\"args\":[\"read\",\"README.md\"]}}.\nSupported read-only commands: read, find, symbol, json, diff, sql (tables, schema, SELECT, WITH, VALUES).\nIf a reply contains \"recycle\":true, start a new worker for the next request."
+            "{USAGE}\n\n  --ready           Emit {{\"ready\":1}} before accepting requests\n  --idle-seconds N  Stop after N idle seconds (1..3600, default 600)\n  --memory-mib N    Recycle after a reply if resident memory exceeds N MiB (1..65536, default 32)\n\nSend one JSON line at a time, e.g. {{\"args\":[\"read\",\"README.md\"]}}.\nSupported read-only commands: read, find, symbol, json, diff, sql (tables, schema, discover, inspect, profile, SELECT, WITH, VALUES).\nIf a reply contains \"recycle\":true, start a new worker for the next request."
         ), 0);
         return Some(ExitCode::SUCCESS);
     }
@@ -294,6 +294,7 @@ fn allowed_command(command: &Command) -> bool {
             database,
             query,
             schema,
+            discover,
             inspect,
             profile,
             timeout,
@@ -301,6 +302,7 @@ fn allowed_command(command: &Command) -> bool {
             timeout.is_none()
                 && database != Path::new("-")
                 && (*schema
+                    || *discover
                     || *inspect
                     || *profile
                     || query.as_deref().is_none_or(|sql| {

@@ -1,6 +1,7 @@
 //! Read-only SQLite queries. The database is opened read-only, a statement that could
 //! write is refused before it runs, and every query has its own deadline.
 mod inspect;
+pub use inspect::discover;
 
 use crate::{failed, input, Error, Result};
 use libsqlite3_sys as ffi;
@@ -236,6 +237,11 @@ impl ResultSize {
 }
 
 impl Database {
+    fn tabular_extension(path: &Path) -> Option<String> {
+        let ext = path.extension()?.to_str()?.to_ascii_lowercase();
+        matches!(ext.as_str(), "csv" | "jsonl" | "ndjson").then_some(ext)
+    }
+
     fn open(path: &Path) -> Result<Self> {
         if !path.is_file() {
             let place = if !path.exists() {
@@ -248,11 +254,7 @@ impl Database {
                 path.display()
             )));
         }
-        let ext = path
-            .extension()
-            .map(|e| e.to_string_lossy().to_ascii_lowercase())
-            .unwrap_or_default();
-        if matches!(ext.as_str(), "csv" | "jsonl" | "ndjson") {
+        if let Some(ext) = Self::tabular_extension(path) {
             return Self::open_tabular(path, &ext);
         }
         let name = CString::new(path.to_string_lossy().as_bytes())

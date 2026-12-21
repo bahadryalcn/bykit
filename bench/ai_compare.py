@@ -84,6 +84,18 @@ ANSWERS = {
     "log": {"errors": 3, "orders": ["o14", "o29", "o41"], "shippingFee": 900},
     "sql": {"account": "Bosphorus Pay", "cents": 65000, "allCents": 164000},
 }
+# Also exercise a flood of retries in isolation. Do not change the historical
+# eight-task release matrix, fixture hashes or its scoring denominator.
+LIVE_TASKS = {
+    **SCENARIOS,
+    "repeats": "Check logs/retries.log. Count every ERROR by code, including repeats. "
+    "Find the final ERROR's physical line number and order ID. Return only JSON "
+    'with keys "counts" (object keyed by code), "lastLine" and "lastOrder". Do not modify files.',
+}
+LIVE_ANSWERS = {
+    **ANSWERS,
+    "repeats": {"counts": {"TIMEOUT": 2100, "DECLINED": 2}, "lastLine": 2103, "lastOrder": "o84"},
+}
 TESTS = """const test = require('node:test');
 const assert = require('node:assert/strict');
 const { computeTax, buildOrderTotal } = require('../src/pricing');
@@ -102,7 +114,7 @@ assert.equal(computeTax(90,'ZZ'),0);
 """
 
 
-def prepare(root):
+def prepare(root, task=None):
     _build_template(root)
     # Keep the same fixture for all three arms, without unrelated failing tests.
     tax = root / "src/tax.js"
@@ -115,6 +127,13 @@ def prepare(root):
     (root / "package.json").write_text(
         '{"name":"tax-lab","scripts":{"test":"node --test test/tax.test.js"}}\n'
     )
+    if task == "repeats":
+        with (root / "logs/retries.log").open("w", encoding="utf8", newline="\n") as log:
+            log.write("INFO worker started\n")
+            for i in range(2100):
+                log.write(f"10:{i // 60:02}:{i % 60:02} ERROR request_id=r{i} code=TIMEOUT order=o12\n")
+            for order in ("o19", "o84"):
+                log.write(f"ERROR code=DECLINED order={order}\n")
 
 
 def grade(task, answer, root, before):
@@ -134,7 +153,7 @@ def grade(task, answer, root, before):
         result = json.loads(answer)
     except ValueError:
         return False, changed
-    if json.dumps(result, sort_keys=True) != json.dumps(ANSWERS[task], sort_keys=True):
+    if json.dumps(result, sort_keys=True) != json.dumps(LIVE_ANSWERS[task], sort_keys=True):
         return False, changed
     if task == "repair":
         # Recheck independently, outside the model's conversation, with Node permissions.
@@ -507,7 +526,7 @@ def isolated_home(env):
 
 def run(args):
     binary = args.binary.resolve(strict=True) if args.binary else None
-    prompt = SCENARIOS[args.task]
+    prompt = LIVE_TASKS[args.task]
     env = {k: v for k, v in os.environ.items() if not k.upper().startswith("BYKIT_")}
     # Drop installed launchers. Only the selected binary is on the benchmark path.
     parts = [
@@ -521,7 +540,7 @@ def run(args):
     with fixture_dir() as base, isolated_home(env) as env:
         env = trial_environment(env, base, args.task)
         root = base / "lab"
-        prepare(root)
+        prepare(root, args.task)
         before = fixture_hashes(root)
         guidance = COMMON_GUIDANCE
         state = base / "state"
@@ -660,7 +679,7 @@ def run(args):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--task", choices=SCENARIOS, required=True)
+    parser.add_argument("--task", choices=LIVE_TASKS, required=True)
     parser.add_argument("--codex", type=Path, required=True)
     parser.add_argument("--model", default="gpt-6.1-terra")
     parser.add_argument("--effort", choices=("low", "medium"), default="medium")

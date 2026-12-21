@@ -204,6 +204,166 @@ fn schema_mode_explains_misplaced_sql_without_executing_it() {
 }
 
 #[test]
+fn discover_combines_declared_types_and_case_sensitive_labels_without_ddl() {
+    let dir = tempdir().unwrap();
+    let db = dir.path().join("orders.db");
+    create(
+        &db,
+        "CREATE TABLE orders(id INTEGER PRIMARY KEY, Status TEXT COLLATE NOCASE,
+            category, amount REAL, notes TEXT DEFAULT 'private-default');
+         CREATE INDEX ix_status ON orders(Status);
+         INSERT INTO orders(Status, category) VALUES
+            ('paid', 'in_stock'), ('PAID', 'on-hold'), (NULL, 'in_stock'), ('NULL', 'in_stock');
+         CREATE TABLE empty(state TEXT);
+         CREATE TABLE users(email, password, token, account_status);
+         INSERT INTO users VALUES ('Alice','passphrase','secret','classified');
+         CREATE VIEW recent AS SELECT email AS status FROM users;",
+    );
+    let path = db.to_str().unwrap();
+    let (code, text) = bykit(&["sql", path, "--discover"]);
+    assert_eq!(code, 0, "{text}");
+    assert_eq!(
+        text.trim_end(),
+        "empty(state TEXT)\n  0 rows\n\
+         orders(id INTEGER, Status TEXT, category, amount REAL, notes TEXT)\n  \
+         labels (all 4 rows): Status='NULL'|'PAID'|'paid'|NULL, category='in_stock'|'on-hold'\n\
+         users(email, password, token, account_status)"
+    );
+    let (code, ddl) = bykit(&["sql", path, "--schema", "orders"]);
+    assert_eq!(code, 0, "{ddl}");
+    assert!(
+        ddl.contains("private-default") && ddl.contains("ix_status"),
+        "{ddl}"
+    );
+    assert!(!ddl.contains("paid"), "{ddl}");
+}
+
+#[test]
+fn discover_omits_whole_columns_for_unsafe_nontext_or_excess_labels() {
+    let dir = tempdir().unwrap();
+    let db = dir.path().join("labels.db");
+    create(
+        &db,
+        "CREATE TABLE mixed(status, category, kind, type, state);
+         INSERT INTO mixed VALUES
+            ('ok', 'ok', 'ok', 'ok', 'ok'),
+            ('two words', 'one'||char(10)||'two', 'bad'||char(0), 42, x'4142');
+         CREATE TABLE more(status, category, kind, type, state);
+         INSERT INTO more VALUES
+            ('x@y.z', '', 'abcdefghijklmnopqrstuvwxyz', 'abc123', 'başarılı');
+         CREATE TABLE many(category);
+         INSERT INTO many VALUES ('a'),('b'),('c'),('d'),('e'),('f'),('g'),('h'),('i');",
+    );
+    let (code, text) = bykit(&["sql", db.to_str().unwrap(), "--discover"]);
+    assert_eq!(code, 0, "{text}");
+    assert_eq!(
+        text.trim_end(),
+        "many(category)\n  labels (all 9 rows): category=<omitted>\n\
+         mixed(status, category, kind, type, state)\n  \
+         labels (all 2 rows): status=<omitted>, category=<omitted>, kind=<omitted>, type=<omitted>, state=<omitted>\n\
+         more(status, category, kind, type, state)\n  \
+         labels (all 1 row): status=<omitted>, category=<omitted>, kind=<omitted>, type=<omitted>, state='başarılı'"
+    );
+}
+
+#[test]
+fn discover_distinguishes_complete_and_sampled_tables_without_scanning_late_rows() {
+    let dir = tempdir().unwrap();
+    let db = dir.path().join("events.db");
+    create(
+        &db,
+        "CREATE TABLE events(state TEXT);
+         WITH RECURSIVE seq(i) AS (VALUES (1) UNION ALL SELECT i+1 FROM seq WHERE i<512)
+         INSERT INTO events SELECT 'open' FROM seq;",
+    );
+    let path = db.to_str().unwrap();
+    let (code, text) = bykit(&["sql", path, "--discover"]);
+    assert_eq!(code, 0, "{text}");
+    assert_eq!(
+        text.trim_end(),
+        "events(state TEXT)\n  labels (all 512 rows): state='open'"
+    );
+    create(&db, "INSERT INTO events VALUES ('closed');");
+    let (code, text) = bykit(&["sql", path, "--discover", "EVENTS"]);
+    assert_eq!(code, 0, "{text}");
+    assert_eq!(
+        text.trim_end(),
+        "events(state TEXT)\n  labels (sample, first 512 rows): state='open'"
+    );
+}
+
+#[test]
+fn discover_quotes_identifiers_and_never_evaluates_generated_columns_or_views() {
+    let dir = tempdir().unwrap();
+    let db = dir.path().join("identifiers.db");
+    create(
+        &db,
+        r#"CREATE TABLE "O'B""rien" ("two
+lines", path, type AS (path) STORED, kind);
+         INSERT INTO "O'B""rien" VALUES ('secret', 'private', 'public');
+         ALTER TABLE "O'B""rien" ADD COLUMN status AS (json_extract('{}', path));
+         CREATE TABLE pragma_table_list(name, type);
+         CREATE TABLE pragma_table_xinfo(name, type);
+         CREATE VIEW v AS SELECT path AS state FROM "O'B""rien";"#,
+    );
+    let path = db.to_str().unwrap();
+    let (code, text) = bykit(&["sql", path, "--discover", "O'B\"rien"]);
+    assert_eq!(code, 0, "{text}");
+    assert_eq!(
+        text.trim_end(),
+        "\"O'B\"\"rien\"(\"two\\nlines\", path, type generated, kind, status generated)\n  labels (all 1 row): kind='public'"
+    );
+    for name in [
+        "v",
+        "pragma_table_list; DROP TABLE pragma_table_xinfo",
+        "SELECT 1",
+    ] {
+        let (code, text) = bykit(&["sql", path, "--discover", name]);
+        assert_eq!(code, 2, "{text}");
+        assert!(text.contains("no matching ordinary table"), "{text}");
+    }
+    let (code, text) = bykit(&["sql", path, "--discover", "pragma_table_xinfo"]);
+    assert_eq!(code, 0, "{text}");
+}
+
+#[test]
+fn discover_marks_table_and_column_caps_and_requires_standalone_sqlite_mode() {
+    let dir = tempdir().unwrap();
+    let db = dir.path().join("wide.db");
+    let mut script = (0..12)
+        .map(|i| format!("CREATE TABLE t{i}(x);"))
+        .collect::<String>();
+    let fields = (0..64)
+        .map(|i| format!("c{i}"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    script.push_str(&format!("CREATE TABLE wide({fields}, status);"));
+    create(&db, &script);
+    let path = db.to_str().unwrap();
+    let (code, text) = bykit(&["sql", path, "--discover"]);
+    assert_eq!(code, 0, "{text}");
+    assert_eq!(text.lines().count(), 13, "{text}");
+    assert!(text.contains("more tables"), "{text}");
+    let (code, text) = bykit(&["sql", path, "--discover", "wide"]);
+    assert_eq!(code, 0, "{text}");
+    assert!(
+        text.ends_with("c63, ... more columns; use --schema)\n"),
+        "{text}"
+    );
+    for flag in ["--schema", "--inspect", "--profile", "--timeout=1"] {
+        let (code, text) = bykit(&["sql", path, "--discover", "wide", flag]);
+        assert_eq!(code, 2, "{text}");
+    }
+    for ext in ["csv", "JSONL", "ndjson"] {
+        let file = dir.path().join(format!("data.{ext}"));
+        std::fs::write(&file, "private").unwrap();
+        let (code, text) = bykit(&["sql", file.to_str().unwrap(), "--discover"]);
+        assert_eq!(code, 2, "{text}");
+        assert!(text.contains("requires a SQLite database"), "{text}");
+    }
+}
+
+#[test]
 fn profile_reports_storage_and_date_shapes_without_values_or_defaults() {
     let dir = tempdir().unwrap();
     let db = dir.path().join("types.db");

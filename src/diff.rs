@@ -1958,6 +1958,7 @@ fn write_branches(mut paths: &[&str], skip: usize, indent: &str, out: &mut Strin
                         .rposition(|&b| b == b'/')
                         .unwrap()
                         + 1;
+                    let start = out.len();
                     let _ = writeln!(out, "{indent}{}", &name[..end]);
                     write_branches(
                         &paths[..count],
@@ -1965,6 +1966,9 @@ fn write_branches(mut paths: &[&str], skip: usize, indent: &str, out: &mut Strin
                         &SPACES[..indent.len() + 2],
                         out,
                     );
+                    if indent.is_empty() {
+                        compact_heading(out, start, &name[..end]);
+                    }
                     paths = &paths[count..];
                     continue;
                 }
@@ -1972,6 +1976,46 @@ fn write_branches(mut paths: &[&str], skip: usize, indent: &str, out: &mut Strin
         }
         let _ = writeln!(out, "{indent}{name}");
         paths = &paths[1..];
+    }
+}
+
+/// A two-space indent can cost as much as a short prefix like `src/`. Only
+/// the first level adds an indentation token. Keep deeper groups intact.
+fn compact_heading(out: &mut String, start: usize, dir: &str) {
+    use crate::runners::tokens;
+    let branch = &out[start..];
+    let (heading, children) = branch.split_at(dir.len() + 1);
+    if !heading.is_ascii() {
+        return;
+    }
+    let mut old = tokens(heading);
+    let mut new = 0;
+    let mut direct = 0usize;
+    let mut lifted = String::with_capacity(branch.len());
+    for line in children.split_inclusive('\n') {
+        let child = &line[2..];
+        if child.starts_with(' ') {
+            lifted.push_str(child);
+            continue;
+        }
+        // Avoid estimating merges at non-ASCII path boundaries.
+        if !child.is_ascii() {
+            return;
+        }
+        let at = lifted.len();
+        lifted.push_str(dir);
+        lifted.push_str(child);
+        direct += 1;
+        old += tokens(line);
+        new += tokens(&lifted[at..]);
+    }
+    // The estimate treats "/word" as one piece, but the slash may split.
+    // Require a margin for repeated slashes and avoid expanding long prefixes
+    // by more than four bytes per estimated token saved.
+    let saved = old.saturating_sub(new);
+    if saved >= direct.div_ceil(2).max(2) && lifted.len() <= branch.len() + 4 * saved {
+        out.truncate(start);
+        out.push_str(&lifted);
     }
 }
 

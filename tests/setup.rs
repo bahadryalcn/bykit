@@ -26,15 +26,16 @@ fn host_guidance_is_a_read_only_subset_of_installed_instructions() {
         assert!(hint.contains("bykit find -c -e P -e Q DIR"));
         assert!(hint.contains("bykit json F [K]"));
         assert!(hint.contains("bykit run -- CMD"));
-        assert!(hint.contains("bykit log F\nbykit sql DB --schema or \"SQL\""));
+        assert!(hint.contains("bykit log F\nbykit sql DB --discover or 1 SQL"));
+        assert!(hint.contains("\nbykit diff --tree\n"));
         assert!(hint.find("bykit inspect NAME -d").unwrap() < hint.find("bykit find").unwrap());
         assert!(hint.lines().all(|line| installed.contains(line)));
     }
     let owner = guidance["owner"].as_str().unwrap();
     assert!(owner.starts_with(
-        "Trace: bykit inspect NAME -d\nCount once: bykit find -c -e P -e Q DIR -t T\nbykit read A B"
+        "Code 1st: bykit inspect NAME -d\nCount: bykit find -c -e P -e Q DIR -t T\nbykit read A B"
     ));
-    assert!(owner.contains("bykit sql DB --schema or \"SQL\" (1 query)"));
+    assert!(owner.contains("bykit sql DB --discover or 1 SQL\nbykit diff --tree"));
     p.bykit()
         .args(["setup", "--print-instructions", "--uninstall"])
         .assert()
@@ -1406,7 +1407,7 @@ fn global_instructions_install_upgrade_preserve_foreign_and_uninstall() {
     let json = claude_md.find("bykit json F [K]").unwrap();
     let search = claude_md.find("bykit find NAME FILE").unwrap();
     assert!(claude_md.contains("bykit find -c -e P -e Q DIR"));
-    assert!(claude_md.contains("Skip discovery. Stop once answered."));
+    assert!(claude_md.contains("Skip tool search. Stop when done."));
     assert!(claude_md.contains("No key = all. / literal."));
     assert!(claude_md.contains("bykit inspect NAME -d"));
     assert!(claude_md.len() <= 450, "len={}", claude_md.len());
@@ -1414,7 +1415,8 @@ fn global_instructions_install_upgrade_preserve_foreign_and_uninstall() {
     let body = claude_md.find("bykit read F -s NAME").unwrap();
     assert!(files < json && json < search && search < body);
     assert!(claude_md.contains("2+ independent: loaded bykit_batch"));
-    assert!(claude_md.find("bykit sql DB --schema or \"SQL\"").unwrap() < files);
+    assert!(claude_md.find("bykit sql DB --discover or 1 SQL").unwrap() < files);
+    assert!(claude_md.contains("bykit diff --tree"));
     assert!(claude_md.find("bykit log F").unwrap() < files);
     assert!(claude_md.contains("Bulk: bykit replace OLD NEW PATH --apply"));
     assert!(!claude_md.contains("bykit_sql"));
@@ -1582,7 +1584,7 @@ fn antigravity_cli_global_migrates_only_owned_hooks_and_keeps_disabled_state() {
     );
     assert!(env
         .read_home(".gemini/GEMINI.md")
-        .contains("Skip discovery. Stop once answered."));
+        .contains("Skip tool search. Stop when done."));
     hooks["bykit"]["enabled"] = json!(false);
     hooks["my-hook"] = json!({"enabled":false});
     env.write_home(path, &hooks.to_string());

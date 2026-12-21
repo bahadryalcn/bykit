@@ -44,12 +44,12 @@ def run(a):
     agy = shutil.which("agy.exe")
     if not agy:
         raise RuntimeError("Requires agy.exe")
-    prompt = b.SCENARIOS[a.task]
+    prompt = b.LIVE_TASKS[a.task]
     with b.fixture_dir() as base:
         home = base / "home"
         home.mkdir(mode=0o700)
         root = base / "lab"
-        b.prepare(root)
+        b.prepare(root, a.task)
         before = b.fixture_hashes(root)
         state = base / "state"
         (state / "bin").mkdir(parents=True)
@@ -251,7 +251,7 @@ if __name__ == "__main__":
         "--model", choices=["gemini-helium-low", "gemini-4-neon-low"], required=True
     )
     parser.add_argument("--effort", choices=["low"], required=True)
-    parser.add_argument("--task", choices=b.SCENARIOS, required=True)
+    parser.add_argument("--task", choices=b.LIVE_TASKS, required=True)
     parser.add_argument("--binary", type=Path)
     parser.add_argument("--output", type=Path, required=True)
     run(parser.parse_args())

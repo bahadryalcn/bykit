@@ -131,6 +131,24 @@ class ComparisonTests(unittest.TestCase):
         (self.root / "extra").write_text("extra")
         self.assertFalse(lab.grade("lookup", answer, self.root, self.before)[0])
 
+    def test_retries_are_a_separate_live_trial_with_a_late_failure(self):
+        from collections import Counter
+
+        self.assertNotIn("repeats", lab.SCENARIOS)
+        self.assertNotIn("logs/retries.log", self.before)
+        self.assertEqual(lab.LIVE_TASKS.keys(), lab.LIVE_ANSWERS.keys())
+        root = self.root.parent / "retries"
+        lab.prepare(root, "repeats")
+        before = lab.fixture_hashes(root)
+        lines = (root / "logs/retries.log").read_text().splitlines()
+        errors = [(n, line) for n, line in enumerate(lines, 1) if "ERROR" in line]
+        counts = Counter(re.search(r"code=(\w+)", line)[1] for _, line in errors)
+        last, line = errors[-1]
+        answer = dict(counts=counts, lastLine=last, lastOrder=line.split("order=")[1])
+        self.assertTrue(lab.grade("repeats", json.dumps(answer), root, before)[0])
+        counts["TIMEOUT"] = 1
+        self.assertFalse(lab.grade("repeats", json.dumps(answer), root, before)[0])
+
     def test_scenario_answers_match_the_generated_fixture(self):
         self.assertEqual(lab.SCENARIOS.keys(), lab.ANSWERS.keys())
 

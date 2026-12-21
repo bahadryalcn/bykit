@@ -455,6 +455,151 @@ fn saved_log_evidence_has_physical_lines_and_searches_explicit_history() {
     assert!(!text.contains("long.log:2001: FAIL"));
 }
 
+#[test]
+fn log_groups_before_the_cap_and_keeps_exact_locations_and_counts() {
+    let home = tempdir().unwrap();
+    let mut log = String::new();
+    for n in 0..2_100 {
+        log.push_str(&format!(
+            "2026-12-21T00:00:00.{n:06}Z ERROR request_id={n:08x} src/a.ts:3 status=502 order_id=7\n"
+        ));
+    }
+    log.push_str("ok\n");
+    for detail in [
+        "src/a.ts:8 status=502 order_id=7",
+        "src/a.ts:3 status=503 order_id=7",
+        "src/a.ts:3 status=502 order_id=8",
+    ] {
+        log.push_str(&format!(
+            "2026-12-21T00:00:02Z ERROR request_id=deadbeef {detail}\n"
+        ));
+    }
+    log.push_str("ERROR: root cause at lib/db.rs:88:14");
+    fs::write(home.path().join("a.log"), &log).unwrap();
+    fs::write(home.path().join("b.log"), log.lines().next().unwrap()).unwrap();
+    let out = bykit(home.path())
+        .args(["log", "a.log", "b.log", "--json"])
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    let row: Value = serde_json::from_slice(&out).unwrap();
+    assert_eq!(row["total"], 2105);
+    assert!(row.get("partial").is_none());
+    let text = row["output"].as_str().unwrap();
+    assert_eq!(text.lines().count(), 6, "{text}");
+    assert!(
+        text.starts_with(&format!(
+            "a.log:1: {}  (×2100, last line 2100)\n",
+            log.lines().next().unwrap()
+        )),
+        "{text}"
+    );
+    for (index, line) in log.lines().enumerate().skip(2101) {
+        assert!(
+            text.contains(&format!("a.log:{}: {line}", index + 1)),
+            "{text}"
+        );
+    }
+    assert!(
+        text.ends_with(&format!("b.log:1: {}", log.lines().next().unwrap())),
+        "{text}"
+    );
+}
+
+#[test]
+fn log_folds_stdin_metadata_but_preserves_individual_hits_on_request() {
+    let home = tempdir().unwrap();
+    let log = concat!(
+        "ERROR: disk full\n",
+        r#"{"time":"2026-12-01T05:04:10Z","level":"error","traceId":"abc123","userId":44}"#,
+        "\n\x1b[31mERROR: disk full\x1b[0m\n",
+        r#"{"time":"2026-12-01T05:04:12Z","level":"error","traceId":"def456","userId":44}"#,
+    );
+    let show = |flags: &[&str]| {
+        let out = bykit(home.path())
+            .args(["log", "-"])
+            .args(flags)
+            .write_stdin(log)
+            .assert()
+            .success()
+            .get_output()
+            .stdout
+            .clone();
+        String::from_utf8(out).unwrap()
+    };
+    let grouped = show(&[]);
+    assert_eq!(grouped.matches("stdin:").count(), 2, "{grouped}");
+    assert!(grouped.contains("stdin:1: ERROR: disk full  (×2, last line 3)"));
+    assert!(grouped.contains(r#""abc123","userId":44}  (×2, last line 4)"#));
+    for text in [show(&["--all"]), show(&["--match", "(?i)error"])] {
+        assert_eq!(text.matches("stdin:").count(), 4, "{text}");
+        assert!(text.contains("stdin:3: ERROR: disk full"));
+        assert!(text.contains("def456"));
+    }
+}
+
+#[test]
+fn log_keeps_ambiguous_ids_and_clipped_excerpts_separate() {
+    let home = tempdir().unwrap();
+    let prefix = format!("ERROR: {}", "x".repeat(400));
+    let mut log = format!("{prefix} one\n{prefix} two\n");
+    for value in [
+        "request_id=missing",
+        "request_id=unknown",
+        "request_id=4/test.ts",
+        "request_id=5/test.ts",
+        "payment_request_id=7",
+        "payment_request_id=8",
+        "payment_id=7",
+        "payment_id=8",
+        "value changed from 01:02:03",
+        "value changed from 01:03:04",
+    ] {
+        log.push_str(&format!("ERROR: {value}\n"));
+    }
+    let out = bykit(home.path())
+        .args(["log", "-"])
+        .write_stdin(log)
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    let text = String::from_utf8(out).unwrap();
+    assert_eq!(text.matches("stdin:").count(), 12, "{text}");
+    assert!(!text.contains('×'), "{text}");
+}
+
+#[test]
+fn generic_run_keeps_distinct_failures_after_a_trace_id_flood() {
+    let home = tempdir().unwrap();
+    let mut log = String::new();
+    for n in 0..600 {
+        log.push_str(&format!(
+            "[12:34:56.{n:03}] [ERROR] trace_id={n:08x} lib/a.rs:11 status=502\n"
+        ));
+    }
+    log.push_str("[12:34:57.000] [ERROR] trace_id=00000000 lib/a.rs:22 status=502\n");
+    log.push_str("ERROR: root cause at lib/db.rs:88:14\n");
+    log.push_str(&"done\n".repeat(10));
+    let text = printed(home.path(), &["--budget", "900"], &log);
+    assert!(
+        text.contains("lib/a.rs:11 status=502  (×600 similar)"),
+        "{text}"
+    );
+    assert!(text.contains("lib/a.rs:22 status=502"), "{text}");
+    assert!(
+        text.contains("ERROR: root cause at lib/db.rs:88:14"),
+        "{text}"
+    );
+    assert!(text.matches("lib/a.rs:11").count() <= 2, "{text}");
+    assert!(fs::read_to_string(only_log(home.path()))
+        .unwrap()
+        .ends_with(&log));
+}
+
 /// What `bykit run FLAGS` prints for a program that prints `log` (after the fixture's own two
 /// lines) and exits with 0.
 fn printed(home: &Path, flags: &[&str], log: &str) -> String {

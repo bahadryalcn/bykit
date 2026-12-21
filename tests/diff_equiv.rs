@@ -266,6 +266,57 @@ fn tree_preserves_git_order_index_boundary_and_unambiguous_paths() {
 }
 
 #[test]
+fn tree_can_lift_a_short_parent_without_losing_subdirectories() {
+    let repo = Repo::new();
+    let names = [
+        "api/client.rs",
+        "api/server.rs",
+        "api/state.rs",
+        "api/util.rs",
+        "docs/setup.md",
+        "docs/start.md",
+        "docs/tests.md",
+        "docs/tools.md",
+        "docs/usage.md",
+        "src/accounts/create.ts",
+        "src/accounts/remove.ts",
+        "src/billing/invoice.ts",
+        "src/billing/total.ts",
+        "src/main.ts",
+    ];
+    for name in names {
+        repo.write(name, "old\n");
+    }
+    repo.commit();
+    for name in names {
+        repo.append(name, "added\n");
+    }
+    repo.check(&["--name-only"], &names);
+    repo.check(
+        &["--tree"],
+        &[
+            "api/client.rs",
+            "api/server.rs",
+            "api/state.rs",
+            "api/util.rs",
+            "docs/",
+            "  setup.md",
+            "  start.md",
+            "  tests.md",
+            "  tools.md",
+            "  usage.md",
+            "src/accounts/",
+            "  create.ts",
+            "  remove.ts",
+            "src/billing/",
+            "  invoice.ts",
+            "  total.ts",
+            "src/main.ts",
+        ],
+    );
+}
+
+#[test]
 fn tree_uses_flat_pages_when_a_parent_would_be_on_another_page() {
     let repo = Repo::new();
     let names: Vec<_> = (0..60)

@@ -10,8 +10,9 @@ Compact, paged CLI for coding agents. Quick card: `bykit CMD -h`. Full flags: `b
 ## Start here
 Use Bykit directly. Skip tool discovery. Stop when the result answers the question.
 - Unknown JSON schema: `bykit json FILE` reads all; omit the key, never use `/` for root. JSON value: `bykit json FILE KEY.PATH`. For a key containing a slash, quote the entire path once, as in `bykit json FILE 'a.b/c.d'`.
-- For SQLite, use `bykit sql DB --schema` if column names are unknown, then `bykit sql DB "SELECT ..."`. Combine related totals in one SELECT when possible. Use a loaded `bykit_sql` directly when available.
-- For log errors, start with `bykit log FILE`. Use `bykit log FILE --match REGEX` for a specific pattern.
+- Combine related totals in one `bykit sql DB "SELECT ..."` or loaded `bykit_sql` call. For unknown SQLite columns and labels, `bykit sql DB --discover [TABLE]` includes sampled values. Use `--schema` for definitions only.
+- Use `bykit log FILE` for grouped errors, `--all` for individual hits or `--match REGEX` for a pattern.
+- Review tracked changes with `bykit diff --tree`. Add `--staged` for the index. Use `--name-only` instead of `--tree` for flat paths.
 - For one line, use `bykit find NAME FILE`. Count matching lines per file with `bykit find -c -e PAT -- PATH`. For separate file, line and match totals, combine patterns in one call with `bykit find -c -e P -e Q -- PATH`. Pass directories as paths. Use `-t js` for the JavaScript file type or `-g '*.js'` for that exact suffix. Check the scan summary before repeating a count.
 - When file paths are known, read them together with `bykit read A B`. For specific lines use `bykit read A:10-28 B:1-12`.
 - Use `bykit inspect NAME PATH` for a definition and callers. For JS/TS traces with local helpers and numeric JSON settings, use `bykit inspect NAME -d PATH` with the needed directories in scope. Reuse complete results.

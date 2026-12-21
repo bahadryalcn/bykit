@@ -175,6 +175,9 @@ fn replies_match_cli_bytes_and_codes() {
         &["json", "data.json", "sample", "--json"],
         &["sql", "data.csv"],
         &["sql", "data.csv", "--schema", "data"],
+        // A table name is not a query. Forward discovery and let SQL explain
+        // that tabular imports cannot be sampled in this mode.
+        &["sql", "data.csv", "--discover", "data"],
         &["sql", "data.csv", "--inspect"],
         &["sql", "data.csv", "--profile", "data"],
         &["sql", "data.csv", "--schema", "--inspect", "data"],
