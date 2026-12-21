@@ -160,6 +160,41 @@ fn language_counts_include_js_modules_without_extra_scans() {
 }
 
 #[test]
+fn a_type_can_be_an_extension() {
+    let s = Sandbox::new();
+    for name in ["a.rs", "b.jsx", "c.js", "d.mjs", "e.txt"] {
+        s.write(name, "word\n");
+    }
+    for (kind, files) in [
+        ("rs", &["a.rs"][..]),
+        ("rust", &["a.rs"]),
+        (".rs", &["a.rs"]),
+        ("*.jsx", &["b.jsx"]),
+        ("mjs", &["d.mjs"]),
+        // The name of a type keeps all its extensions.
+        ("js", &["b.jsx", "c.js", "d.mjs"]),
+    ] {
+        let (code, text) = s.run(&["find", "-c", "-e", "word", ".", "-t", kind, "--json"]);
+        assert_eq!(code, 0, "{kind}: {text}");
+        let data: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(data["total"], files.len(), "{kind}: {text}");
+        let (_, listed) = s.run(&["find", "word", "-t", kind]);
+        for file in files {
+            assert!(listed.contains(file), "{kind}: {listed}");
+        }
+    }
+    // A limit or a misspelled type is an error, not a search without files.
+    for kind in ["100", "rustt", ""] {
+        let (code, text) = s.run(&["find", "word", "-t", kind]);
+        assert_eq!(code, 2, "{kind}: {text}");
+        assert!(
+            text.contains("unrecognized file type") && text.contains("such as rust or tsx"),
+            "{kind}: {text}"
+        );
+    }
+}
+
+#[test]
 fn zero_counts_distinguish_empty_selection_from_no_matches() {
     let s = Sandbox::new();
     s.write("src/a.js", "const price = 2;\n");

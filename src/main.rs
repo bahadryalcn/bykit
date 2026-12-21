@@ -1019,7 +1019,7 @@ struct FindArgs {
     /// Only paths or file names that match; with ! in front, all others (repeatable)
     #[arg(short = 'g', long, alias = "include")]
     glob: Vec<String>,
-    /// Only files of this type, such as ts, rust or py (repeatable)
+    /// Only files of this type or extension, such as ts, rust or tsx (repeatable)
     #[arg(short = 't', long = "type")]
     types: Vec<String>,
     /// Ignore upper and lower case

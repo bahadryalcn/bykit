@@ -141,7 +141,7 @@ const RUN: &str = "bykit run -- CMD";
 fn host_instructions() -> Value {
     // `inspect` is for a function name already known, so it is not the first line. The host caps owner/child at 183/148 bytes.
     json!({
-        "owner": format!("Count: {COUNTS} -t T\nbykit read A B\n{INSPECT}\n{JSON_QUERY}\n{LOG}\n{SQL}\n{CHANGES}\n{RUN}"),
+        "owner": format!("Count: {COUNTS} -t EXT\nbykit read A B\n{INSPECT}\n{JSON_QUERY}\n{LOG}\n{SQL}\n{CHANGES}\n{RUN}"),
         "child": format!("{COUNTS}\n{INSPECT}\n{JSON_QUERY}\n{LOG}\n{SQL}\n{CHANGES}\n{RUN}"),
     })
 }
@@ -1031,7 +1031,7 @@ pub(crate) fn rendered_instruction_block() -> String {
 {JSON_QUERY}
 No key = all. / literal.
 bykit find NAME FILE
-Count: {COUNTS} -t T
+Count: {COUNTS} -t EXT
 {SYMBOL}
 2+ independent: loaded bykit_batch
 {REPLACE}

@@ -292,7 +292,19 @@ impl WalkPlan {
         } else {
             let mut type_builder = TypesBuilder::new();
             type_builder.add_defaults();
-            for name in types {
+            let known = type_builder.definitions();
+            for wanted in types {
+                let name = wanted.trim_start_matches('*').trim_start_matches('.');
+                if name != "all" && !known.iter().any(|kind| kind.name() == name) {
+                    // `-t rs`: an extension that some type has selects only that extension.
+                    let glob = format!("*.{name}");
+                    let listed = known.iter().any(|kind| kind.globs().contains(&glob));
+                    if !listed || type_builder.add(name, &glob).is_err() {
+                        return Err(input(format!(
+                            "unrecognized file type: {wanted}; -t takes a type or an extension, such as rust or tsx"
+                        )));
+                    }
+                }
                 type_builder.select(name);
             }
             Some(type_builder.build().map_err(|e| input(e.to_string()))?)

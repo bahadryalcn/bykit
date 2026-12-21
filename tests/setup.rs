@@ -35,7 +35,7 @@ fn host_guidance_is_a_read_only_subset_of_installed_instructions() {
     }
     let owner = guidance["owner"].as_str().unwrap();
     assert!(owner.starts_with(
-        "Count: bykit find -c -e P -e Q DIR -t T\nbykit read A B\nbykit inspect FN -d\n"
+        "Count: bykit find -c -e P -e Q DIR -t EXT\nbykit read A B\nbykit inspect FN -d\n"
     ));
     assert!(owner.contains("bykit sql DB --discover or 1 SQL\nbykit diff --tree"));
     p.bykit()
