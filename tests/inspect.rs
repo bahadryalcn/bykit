@@ -329,14 +329,16 @@ fn only_an_unqualified_name_in_scope_after_a_complete_scan_finds_a_file() {
         );
         assert!(!text.contains("file"), "{name} {args:?}: {text}");
     }
-    // A skipped file can hold the declaration.
+    // A skipped file can hold the declaration: the file still shows, with a warning.
     fs::File::create(dir.path().join("large.js"))
         .unwrap()
         .set_len(2 * 1024 * 1024)
         .unwrap();
-    let text = missing(&mut inspect(&dir, "pricing"));
+    let output = inspect(&dir, "pricing").assert().success();
+    let text = String::from_utf8_lossy(&output.get_output().stdout).into_owned();
     assert!(
-        text.contains("skipped") && !text.contains("file src"),
+        text.starts_with("no declaration \"pricing\" found (partial scan); file src/pricing.js\n")
+            && text.contains("skipped"),
         "{text}"
     );
 }

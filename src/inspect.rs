@@ -224,8 +224,10 @@ pub fn run(args: &Args, opts: &Opts, deadline: Option<Duration>) -> Result<Body>
         .ok_or_else(|| input("missing symbol impact report"))?;
     let report: Report = serde_json::from_value(serde_json::Value::Object(fields))
         .map_err(|e| input(format!("invalid symbol impact report: {e}")))?;
-    // Only a complete scan can tell that a name is a file and not a declaration.
-    let named = if report.declarations.is_empty() && body.partial.is_none() {
+    // Most large repositories have a skipped file, so an incomplete scan shows the file too,
+    // but says that a declaration may exist.
+    let incomplete = body.partial.is_some();
+    let named = if report.declarations.is_empty() {
         files_named(&scope, &args.name)
     } else {
         Vec::new()
@@ -358,7 +360,12 @@ pub fn run(args: &Args, opts: &Opts, deadline: Option<Duration>) -> Result<Body>
         out.push_str("additional file groups omitted (--all)\n");
     }
     if let Some((path, name, source)) = file {
-        let mut head = format!("no declaration {:?}; file {name}\n", args.name);
+        let found = if incomplete {
+            " found (partial scan)"
+        } else {
+            ""
+        };
+        let mut head = format!("no declaration {:?}{found}; file {name}\n", args.name);
         let mut context = String::new();
         if !scope.is_empty() {
             let lines: Vec<_> = source.lines().collect();
