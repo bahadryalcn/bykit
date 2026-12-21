@@ -1298,7 +1298,7 @@ const TOOLS: &[Tool] = &[
     },
     Tool {
         name: "bykit_json",
-        description: "JSON/YAML/TOML",
+        description: "JSON YAML TOML",
         fields: &[("file", Text), ("query", Text), ("keys", Bool)],
         required: &["file"],
     },
@@ -1376,7 +1376,7 @@ impl Tool {
             properties.insert("page".into(), json!({"type": "integer", "minimum": 1}));
             let mut repeat = Bool.schema();
             if self.name == "bykit_batch" && !batch_only {
-                repeat["description"] = json!("Repeat within 60s.");
+                repeat["description"] = json!("Repeat within 60s");
             }
             properties.insert("changes_only".into(), repeat);
         }

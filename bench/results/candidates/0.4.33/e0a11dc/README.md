@@ -8,6 +8,11 @@ affected correctness, coverage or sample counts. There were no exceptions.
 The 128 live model trials for stable publication were skipped after preflight.
 Preview releases carry a separate, paired CLI/MCP report.
 
+The [first preview attempt](preview.55.json) failed one limit on Linux.
+The MCP handshake including the preview version and all eight tool schemas
+used 1,257 tokens in all three runs. The published reference used 1,256.
+The next build shortens two description strings and retains all schema fields.
+
 The [Linux and macOS jobs](https://github.com/bahadryalcn/bykit/actions/runs/50766444550)
 measured commit `e0a11dc`. The Windows release executable had SHA-256
 `522a5b5c728b69e962b65c0969a93aa62647374058be8314d7455c2595a4d20b`.
