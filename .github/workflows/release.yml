@@ -63,9 +63,12 @@ jobs:
       - name: Stamp preview binaries
         if: github.event_name == 'push' && github.ref == 'refs/heads/preview'
         shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           if [[ "$RUNNER_OS" == Windows ]]; then python=python; else python=python3; fi
-          "$python" .github/scripts/preview.py "$GITHUB_RUN_NUMBER"
+          stable=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)
+          "$python" .github/scripts/preview.py "$GITHUB_RUN_NUMBER" "$stable"
       - name: Read the version
         shell: bash
         env:
@@ -156,9 +159,11 @@ jobs:
         id: version
         env:
           RETRY_TAG: ${{ inputs.retry_tag }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           if [[ "$GITHUB_REF" == refs/heads/preview ]]; then
-            tag="v$(python3 .github/scripts/preview.py "$GITHUB_RUN_NUMBER")"
+            stable=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)
+            tag="v$(python3 .github/scripts/preview.py "$GITHUB_RUN_NUMBER" "$stable")"
           else
             tag="${RETRY_TAG:-$GITHUB_REF_NAME}"
             if [[ -n "$RETRY_TAG" ]]; then git checkout --detach "refs/tags/$RETRY_TAG"; fi
