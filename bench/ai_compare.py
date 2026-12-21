@@ -502,6 +502,10 @@ def fixture_dir():
     try:
         yield path
     finally:
+        # Git marks its objects read-only, which Windows refuses to delete.
+        for file in path.rglob("*"):
+            if file.is_file() and not file.is_symlink():
+                file.chmod(0o600)
         shutil.rmtree(path)
 
 
@@ -524,9 +528,10 @@ def isolated_home(env):
             link.unlink(missing_ok=True)
 
 
-def run(args):
+def run(args, suite=None):
+    """One trial. `suite` swaps in another project, prompt and grader (ai_long)."""
     binary = args.binary.resolve(strict=True) if args.binary else None
-    prompt = LIVE_TASKS[args.task]
+    prompt = suite.PROMPTS[args.task] if suite else LIVE_TASKS[args.task]
     env = {k: v for k, v in os.environ.items() if not k.upper().startswith("BYKIT_")}
     # Drop installed launchers. Only the selected binary is on the benchmark path.
     parts = [
@@ -540,7 +545,9 @@ def run(args):
     with fixture_dir() as base, isolated_home(env) as env:
         env = trial_environment(env, base, args.task)
         root = base / "lab"
-        prepare(root, args.task)
+        (suite.prepare if suite else prepare)(root, args.task)
+        shell_env = dict(suite.ENV) if suite else {}
+        env.update(shell_env)
         before = fixture_hashes(root)
         guidance = COMMON_GUIDANCE
         state = base / "state"
@@ -612,6 +619,7 @@ def run(args):
             ("LOCALAPPDATA", str(state)),
             ("XDG_STATE_HOME", str(state)),
             ("BYKIT_STATS", "on"),
+            *shell_env.items(),
         ):
             cmd[2:2] = [
                 "-c",
@@ -625,7 +633,9 @@ def run(args):
         ]
         if os.name == "nt":
             cmd[2:2] = ["-c", 'windows.sandbox="unelevated"']
-        events, observed = timed_exec(cmd, prompt, root, env)
+        events, observed = timed_exec(
+            cmd, prompt, root, env, suite.TIMEOUT if suite else 300
+        )
         seconds = round(observed["wallMs"] / 1000, 3)
         report = summarize(events)
         if binary:
@@ -636,7 +646,11 @@ def run(args):
             item = e.get("item", {})
             if item.get("type") == "command_execution" and item.get("exit_code"):
                 print(item.get("aggregated_output", "")[:230])
-        correct, changes = grade(args.task, report["answer"], root, before)
+        correct, changes = (suite.grade if suite else grade)(
+            args.task, report["answer"], root, before
+        )
+        if suite:
+            report.update(suite.extra(events))
         records = [json.loads(line) for line in stats.read_bytes().splitlines()]
         calls = [row["cmd"] for row in records]
         if not binary and (

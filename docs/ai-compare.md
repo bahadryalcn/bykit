@@ -127,3 +127,60 @@ any retries. A tool launched through `bykit run` can do its own work in Python o
 another CLI. Keep those calls and cases where the model skipped Bykit in the
 enabled arm. Two rounds reveal some variation and are insufficient to establish
 long-term savings.
+
+## Long sessions
+
+The eight tasks above finish in one or two tool calls, so they cannot show or
+refute savings over a long session. `bench/ai_long.py` is a separate, opt-in
+suite. It does not change the eight tasks, their records or the release check.
+
+It generates a sixteen-module order platform (about 200 files, 236 KB) and runs
+six tasks on it: `repair` (four defects across modules), `migrate` (an API
+change across call sites), `regression` (find the commit in Git history and fix
+it), `config` (effective values through layered settings), `triage` (a noisy
+failing test run with three causes) and `audit` (write handlers without a
+permission check). The tasks are designed for roughly 15 to 40 tool calls.
+Check the recorded counts in a pilot; no model has run them yet.
+
+The harness grades each trial with its own checks: behaviour compared with a
+correct copy of the project, the test suite, protected files and, for the two
+questions, the exact answer. A model's claim of success counts for nothing.
+`python -m unittest bench/test_ai_long.py` proves offline that a reference
+solution passes and that untouched and plausible wrong work fails.
+
+A dry run is the default and prints the number of paid prompts and the plan.
+
+```sh
+python bench/ai_long.py --output target/ai-long/pilot --rounds 1 --model gpt-6.1-terra   # 12 prompts
+python bench/ai_long.py --output target/ai-long/full                                     # 240 prompts
+```
+
+Only `--live` spends quota, and it needs `--model`, `--rounds` and `--binary`
+spelled out. Gemini models use the Antigravity CLI on Windows.
+
+```powershell
+python bench/ai_long.py --output target/ai-long/full --live --rounds 10 `
+    --model gpt-6.1-terra --model gpt-6.3-astra `
+    --binary target/release/bykit.exe --codex "$env:CODEX_EXE"
+python bench/ai_long.py --output target/ai-long/full --report
+```
+
+Each pair runs back to back and the starting arm alternates. Run the same
+command again to resume. A completed trial is never repeated, whatever its
+answer. A failed or interrupted attempt stays on disk, counts as incorrect in
+that arm and is tried again on resume. Its token use is unknown and is not in
+the totals. Three failures in a row stop the run. The models, rounds, tasks and
+executable are fixed per directory. Keep the directory private.
+
+`--report` gives, per model and arm, total tokens with cache reads counted
+once, uncached input plus output, a weighted figure, tool calls, failures and
+correct answers, then paired differences per task. The weighted figure assumes
+a cached input token costs 0.1 and an output token 4 uncached input tokens
+(`--cached-weight`, `--output-weight`). That is an assumption, not a price.
+Each change comes with a 95% interval from a paired bootstrap that resamples
+pairs within each task (fixed seed).
+
+`claim.allowed` is true only if every model saves at least 5% of total tokens
+in aggregate, the interval excludes zero, correctness is no lower, no pair is
+missing, all six tasks ran with at least five pairs each and Bykit was called.
+Otherwise the report lists why not. A one-round pilot can never allow a claim.

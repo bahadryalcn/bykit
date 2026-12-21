@@ -35,7 +35,7 @@ def normalize_usage(u, turns):
     return metrics
 
 
-def run(a):
+def run(a, suite=None):
     if os.name != "nt":
         raise RuntimeError("Requires Windows")
     if a.output.exists() or not a.live:
@@ -44,12 +44,14 @@ def run(a):
     agy = shutil.which("agy.exe")
     if not agy:
         raise RuntimeError("Requires agy.exe")
-    prompt = b.LIVE_TASKS[a.task]
+    prompt = suite.PROMPTS[a.task] if suite else b.LIVE_TASKS[a.task]
+    grade = suite.grade if suite else b.grade
+    limit = suite.TIMEOUT if suite else 150
     with b.fixture_dir() as base:
         home = base / "home"
         home.mkdir(mode=0o700)
         root = base / "lab"
-        b.prepare(root, a.task)
+        (suite.prepare if suite else b.prepare)(root, a.task)
         before = b.fixture_hashes(root)
         state = base / "state"
         (state / "bin").mkdir(parents=True)
@@ -75,6 +77,7 @@ def run(a):
             LOCALAPPDATA=str(state),
             XDG_STATE_HOME=str(state),
             BYKIT_STATS="on",
+            **(suite.ENV if suite else {}),
         )
         env["PATH"] = (
             str(state / "bin")
@@ -120,13 +123,13 @@ def run(a):
             "stream-json",
             "--disable-slash-commands",
             "--print-timeout",
-            "150s",
+            f"{limit}s",
             "-p",
             prompt,
         ]
         t = time.monotonic_ns()
         p = sp.run(
-            cmd, cwd=root, env=env, capture_output=True, timeout=190, check=False
+            cmd, cwd=root, env=env, capture_output=True, timeout=limit + 40, check=False
         )
         wall = (time.monotonic_ns() - t) // 1000000
         events = [
@@ -176,12 +179,12 @@ def run(a):
                 raise RuntimeError("Modified executable")
             exe.unlink()
         answer = result["response"]
-        ok, changes = b.grade(a.task, answer, root, before)
+        ok, changes = grade(a.task, answer, root, before)
 
         fence = re.fullmatch(
             r"\s*`{3}(?:json)?\s*(.*?)\s*`{3}\s*", answer, re.DOTALL | re.IGNORECASE
         )
-        tolerant = ok or bool(fence and b.grade(a.task, fence[1], root, before)[0])
+        tolerant = ok or bool(fence and grade(a.task, fence[1], root, before)[0])
         recs = (
             [json.loads(line) for line in stats.read_bytes().splitlines()]
             if stats.is_file()
@@ -231,6 +234,8 @@ def run(a):
             binary=hashlib.sha256(binary.read_bytes()).hexdigest() if binary else None,
             bykitCalls=calls,
         )
+        if suite:
+            report.update(suite.extra([]), calls=len(tools))
         with a.output.open("x", encoding="utf8") as out:
             json.dump(report, out, indent=2)
         print(
