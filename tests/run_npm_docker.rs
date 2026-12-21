@@ -932,13 +932,14 @@ fn registry_credentials_are_masked() {
     for hidden in ["hunter2", "bob:", secret] {
         assert!(!text.contains(hidden), "{hidden}: {text}");
     }
-    // Some registries put the token in the path. The generic output is not masked: a small
-    // successful one prints whole, as the command printed it.
+    // Some registries put the token in the path; the generic output does not show this line,
+    // even if it is small enough to print whole.
     let warned = format!(
         "npm warn registry Using stale data from https://npm.example.com/PATHTOKEN/pkgs/ because the host is inaccessible\n{NPM_AUDIT}"
     );
-    generic(&warned, 0);
-    assert!(shown(&warned, 0).contains("PATHTOKEN"));
+    let text = shown(&warned, 0);
+    assert!(!text.contains("PATHTOKEN"), "{text}");
+    assert!(text.starts_with("last 8 of "), "{text}");
     for line in [
         "_auth=c2VjcmV0",
         "_auth = c2VjcmV0",

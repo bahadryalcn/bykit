@@ -265,6 +265,38 @@ pub(super) fn mask(text: &str) -> String {
     })
 }
 
+/// Whether `text` may hold a credential that a summary would mask. The words come first: the
+/// patterns take longer to compile than a small command takes to run.
+pub(crate) fn may_hold_credentials(text: &str) -> bool {
+    const WORDS: [&str; 22] = [
+        "://",
+        "key",
+        "token",
+        "secret",
+        "passw",
+        "passphrase",
+        "credential",
+        "auth",
+        "sk_",
+        "sk-",
+        "ghp_",
+        "gho_",
+        "ghu_",
+        "ghs_",
+        "ghr_",
+        "github_pat_",
+        "glpat-",
+        "akia",
+        "asia",
+        "xox",
+        "npm_",
+        "eyj",
+    ];
+    let lower = text.to_ascii_lowercase();
+    WORDS.iter().any(|word| lower.contains(word))
+        && (path_token(text) || text.lines().any(|line| mask(line) != line))
+}
+
 /// Whether the path of a URL in `text` may hold a token, as with some private registries. The
 /// public hosts have none; elsewhere, words, versions and dates are fine.
 pub(super) fn path_token(text: &str) -> bool {

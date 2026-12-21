@@ -1,4 +1,4 @@
-use super::{mask, mask_output, mask_tokens, path_token, secret_name};
+use super::{mask, mask_output, mask_tokens, may_hold_credentials, path_token, secret_name};
 
 /// The text of the summary, without its kind, for a log line of 18 tokens (`TYPICAL_LOG_LINE`
 /// in `process`).
@@ -1251,4 +1251,27 @@ warning • The value of the local variable 'x' isn't used • lib/main.dart:18:
         "{}",
         tight.text
     );
+}
+
+#[test]
+fn small_output_with_a_credential_is_recognised() {
+    for text in [
+        "ok\nAPI_KEY=abc123\n",
+        "Authorization: Bearer abc.def\n",
+        "clone https://bob:hunter2@example.com/x\n",
+        "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.abc\n",
+        "AKIAIOSFODNN7EXAMPLE\n",
+        "-----BEGIN RSA PRIVATE KEY-----\n",
+        "from https://npm.example.com/PATHTOKEN/pkgs/\n",
+    ] {
+        assert!(may_hold_credentials(text), "{text}");
+    }
+    for text in [
+        "src/keyboard.rs\nsrc/author.rs\n",
+        "invalid token at line 3\n",
+        "see https://example.com/docs/setup\n",
+        "12 files checked\n",
+    ] {
+        assert!(!may_hold_credentials(text), "{text}");
+    }
 }

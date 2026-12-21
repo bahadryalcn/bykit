@@ -527,6 +527,7 @@ use dotnet::dotnet;
 use gotest::gotest;
 use js::{eslint, jest, relative_to, tsc, vitest};
 use jvm_dart::{dart, gradle, maven};
+pub(crate) use mask::may_hold_credentials;
 #[cfg(test)]
 use mask::secret_name;
 use mask::{mask, mask_output, mask_tokens, opens_private_key, path_token};

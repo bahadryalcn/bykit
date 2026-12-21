@@ -2169,7 +2169,8 @@ Summaries can show lines that the generic path would not, so they mask credentia
 
 Masking goes by names and formats: `-u user:pass`, `-p x`, `DB_PASS=x` and unquoted
 `password: x` stay. Test tool rows keep other values, since assertion messages need them. The
-generic path (which prints a small successful output whole) and the log are not masked.
+generic path and the log are not masked, but a small successful output that may hold a
+credential by these rules shows only its last lines instead of printing whole.
 
 Not summarized, so they take the generic path: ruff, mypy, `tsc --pretty`, Vitest reporters
 other than the default, ESLint formatters other than `stylish`, docker builds and npm

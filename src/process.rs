@@ -1349,8 +1349,11 @@ fn execute(
     let has_blocks = blocks.iter().any(|tier| !tier.is_empty());
     let plain_success = code == 0 && !has_blocks && !gh_logs;
     if plain_success {
+        // Lines that the tail would not show must not bring out a credential.
         let small = |text: &String| {
-            text.lines().count() <= SMALL_LINES && text.chars().count() <= SMALL_CHARS
+            text.lines().count() <= SMALL_LINES
+                && text.chars().count() <= SMALL_CHARS
+                && (total <= TAIL_LINES && !cut_tail || !crate::runners::may_hold_credentials(text))
         };
         if let Some(text) = whole_output()?.filter(small) {
             return done(text, SummaryKind::Plain, true);
