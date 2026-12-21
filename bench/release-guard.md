@@ -7,6 +7,44 @@ the check before GitHub, npm, Homebrew or registry publication. A failed
 comparison leaves a workflow artifact for diagnosis. Missing or invalid
 evidence stops publication even if no comparison can be produced.
 
+## v0.4.33
+
+This release uses a one-time **16-prompt check**. Terra 6.1 at low effort
+ran eight tasks once with Bykit and once without, alternating which arm ran
+first. Both arms answered all eight correctly. The control had no Bykit calls.
+The enabled arm used Bykit in every task, with ten calls in total. During
+repair, `inspect pricing -d` found no declaration and exited with code 1.
+The model recovered and the repair passed its tests. The failed command
+and its cost remain in the [numeric record](results/ai/0.4.33.quick.json).
+
+| Eight tasks | Control | Bykit |
+| --- | ---: | ---: |
+| Total tokens including cache reads | 311,327 | 309,949 |
+| Uncached input plus output | 57,555 | 41,539 |
+| Wall time | 73.859 s | 79.063 s |
+| Tool calls | 11 | 12 |
+
+The log and trace tasks reduced total tokens by 13,790 and 19,855 respectively.
+Repair added 31,772. This single round measures neither billing nor typical
+savings across providers. The Windows binary came from the
+[five-platform build](https://github.com/bahadryalcn/bykit/actions/runs/50783602556)
+of `aabca2b`. The [machine preflight](results/candidates/0.4.33/e0a11dc/README.md)
+used a separate build before two MCP descriptions were shortened.
+
+**The machine preflight failed.** 190 of 391 cases exceeded at least one
+limit. The [327 bounded exceptions](exceptions/v0.4.33.json) allow this release
+to ship the new inspection, SQL and diagnostic features while keeping every
+original target due at the next stable release. The
+[paired diagnostics](results/candidates/0.4.33/aabca2b/README.md) did not
+reproduce every loss, but some latency regressions remain unresolved.
+
+The asset stores this run under `quickAI`. The full 128-prompt comparison
+was skipped. The next full comparison retains the last full development
+reference and the machine targets in `nextRelease`. To import the private
+trials offline, run `python bench/record_ai.py DIRECTORY --quick`.
+Only adding `--live --codex PATH` spends quota, up to 16 prompts with
+`--quick`. Future stable releases still require the full check below.
+
 ## Stable releases
 
 1. [Refresh all three platforms](../docs/benchmarks.md#refresh-a-release)

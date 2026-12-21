@@ -38,6 +38,63 @@ def allow():
 
 
 class ReleaseChecks(unittest.TestCase):
+    def test_quick_trials_stop_at_16_and_resume_without_spending(self):
+        calls = []
+
+        def run(args, check):
+            output = Path(args[args.index("--output") + 1])
+            self.assertEqual(args[args.index("--model") + 1], "gpt-6.1-terra")
+            calls.append(output.name)
+            output.write_text('{"correct":true}', encoding="utf8")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = Path(tmp)
+            binary = directory / "bykit.exe"
+            binary.touch()
+            with (
+                patch.object(record_ai.sys, "platform", "win32"),
+                patch.object(record_ai.subprocess, "run", side_effect=run),
+            ):
+                for _ in range(2):
+                    record_ai.live(directory, binary, hashlib.sha256(b"").hexdigest(), quick=True)
+        self.assertEqual(len(calls), 16)
+        self.assertEqual(calls[:4], [
+            "1-raw-lookup.json", "1-new-lookup.json", "1-new-trace.json", "1-raw-trace.json"
+        ])
+
+    def test_quick_evidence_is_separate_and_keeps_full_reference_and_debt(self):
+        ai = guard.load(guard.ROOT / "bench/results/ai/0.4.33.quick.json")
+        full = guard.load(guard.ROOT / f"bench/results/ai/{guard.DEV_AI}.json")
+        guard.check_quick_0433(ai, full)
+        with self.assertRaises(ValueError):
+            guard.ai_rows({}, ai, ai["version"], ai["binary"])
+        prev = {**self.new, "quickAI": ai, "aiReference": guard.DEV_AI,
+                "nextRelease": [{"case": "search", "metric": "tokens", "target": 100}]}
+        restored = guard.restore_full_reference(prev)
+        self.assertEqual(restored["ai"], full)
+        self.assertEqual(len(restored["rows"]), len(prev["rows"]) + 36)
+        self.assertEqual(restored["nextRelease"], prev["nextRelease"])
+        self.assertEqual(guard.preflight(restored, self.new)["losses"][0]["decision"], "overdue")
+        for field, value in [("rounds", 2), ("binary", "0"*64), ("fixture", "0"*64)]:
+            with self.assertRaises(ValueError):
+                guard.check_quick_0433({**ai, field: value}, full)
+        for arm, column, value in [("raw", 5, 1), ("new", 6, 0), ("new", 7, 1), ("raw", 8, 1)]:
+            broken = copy.deepcopy(ai)
+            broken["cases"][record_ai.QUICK_MODEL]["sql"][arm][0][column] = value
+            with self.assertRaises(ValueError):
+                guard.check_quick_0433(broken, full)
+
+    def test_0433_waivers_exactly_match_archived_preflight(self):
+        d = guard.load(guard.ROOT / "bench/results/candidates/0.4.33/e0a11dc/preflight.json")
+        policy = guard.load(guard.ROOT / "bench/exceptions/v0.4.33.json")
+        expected = {(r["case"], r["metric"]): r["after"] for r in d["losses"]
+                    if r["decision"] == "blocked"}
+        self.assertEqual(len(expected), 327)
+        self.assertEqual(len(policy["exceptions"]), len(expected))
+        for row in policy["exceptions"]:
+            self.assertNotIn(row["metric"], guard.HARD)
+            self.assertEqual(expected[(row["case"], row["metric"])], row["maximum"])
+
     def test_same_host_fixtures_cannot_approve_a_stable_release(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "paired.json"

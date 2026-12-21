@@ -224,6 +224,9 @@ jobs:
               previous=$(gh api "repos/$GH_REPO/releases/latest" --jq .tag_name)
               printf 'Full changelog: https://github.com/%s/compare/%s...%s\n' "$GH_REPO" "$previous" "$TAG" > "$notes"
             fi
+            if [[ "$TAG" == v0.4.33 ]]; then
+              printf '\n## Benchmark scope\n\nThis release uses 16 paired Terra prompts across eight tasks. The full 128-prompt comparison was skipped. The machine preflight exceeded limits in 190 of 391 cases. All 327 exceptions retain their original targets for the next release. See the [measurements and limitations](https://github.com/%s/blob/%s/bench/release-guard.md#v0433).\n' "$GH_REPO" "$TAG" >> "$notes"
+            fi
             gh release create "$TAG" --verify-tag --notes-file "$notes" bykit-* server.json SHA256SUMS
           fi
 

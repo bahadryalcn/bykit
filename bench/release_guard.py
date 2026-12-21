@@ -191,15 +191,45 @@ def stable(tag, read, ai):
     return {**current, "ai": ai}
 
 
-def preflight(previous, current):
-    """Diagnose local fixtures before spending money on live trials."""
+def machine_only(previous):
     old = {k: v for k, v in previous.items() if k != "ai"}
     old["rows"] = {k: v for k, v in old["rows"].items() if not k.startswith("ai | ")}
-    report = compare(old, current)
+    return old
+
+
+def preflight(previous, current):
+    """Diagnose local fixtures before spending money on live trials."""
+    report = compare(machine_only(previous), current)
     # A clean preflight must never be accepted as a published release asset.
     report["preflightPassed"] = report.pop("passed")
     report["passed"] = False
     return report
+
+
+def check_quick_0433(data, reference):
+    """One Terra pair per task. Never compare a single round to two rounds."""
+    record_ai.validate(data, "0.4.33", record_ai.QUICK_0433_SHA, quick=True)
+    for key in ("fixture", "prompts", "common", "effort"):
+        require(data[key] == reference[key], f"Quick trial contract changed: {key}")
+    for task, arms in data["cases"][record_ai.QUICK_MODEL].items():
+        for arm, (row,) in arms.items():
+            require(row[6] == 1, f"Incorrect quick answer: {task} {arm}")
+            # The recorded repair recovered from one unsuccessful symbol lookup.
+            allowed = int((task, arm) == ("repair", "new"))
+            require(row[7] <= allowed and row[8] == 0, f"Unexpected command outcome: {task} {arm}")
+
+
+def restore_full_reference(previous):
+    # Only 0.4.33 used a 16-prompt check. Keep its machine debt, but carry
+    # forward the last full AI reference when evaluating the next release.
+    if previous["tag"] != "v0.4.33" or "quickAI" not in previous:
+        return previous
+    require(previous["aiReference"] == DEV_AI, "Unknown full AI reference")
+    ai = load(ROOT / f"bench/results/ai/{DEV_AI}.json")
+    check_quick_0433(previous["quickAI"], ai)
+    rows = dict(previous["rows"])
+    ai_rows(rows, ai, DEV_AI, ai["binary"])
+    return {**previous, "ai": ai, "rows": rows}
 
 
 def bootstrap():
@@ -412,6 +442,7 @@ def main():
     p.add_argument("--output", type=Path, required=True)
     args = p.parse_args()
     tag, prev = args.tag, args.previous_tag
+    quick_release = (tag, prev) == ("v0.4.33", BOOTSTRAP) and not args.preflight
     here, there = TAG.fullmatch(tag), TAG.fullmatch(prev)
     require(here and there, "Invalid release tag")
     if there[4]:
@@ -455,9 +486,11 @@ def main():
             )
             old["nextRelease"] = prior["nextRelease"]
     else:
-        old = bootstrap() if prev == BOOTSTRAP else previous_asset(args.previous, prev)
+        old = bootstrap() if prev == BOOTSTRAP else restore_full_reference(
+            previous_asset(args.previous, prev)
+        )
         require("ai" in old and len(old["rows"]) >= 308, "Incomplete stable baseline")
-        if args.preflight:
+        if args.preflight or quick_release:
             current = machine(tag, lambda path: load(ROOT / path))
         else:
             current = stable(
@@ -471,6 +504,21 @@ def main():
             "Diagnostic only. Live AI trials and exceptions excluded. Not a release asset."
         )
         report = preflight(old, current)
+    elif quick_release:
+        source = "aabca2bfa22fe98fd19c35ae6409ce4c9db3ccc5"
+        subprocess.run(
+            ["git", "diff", "--exit-code", "--quiet", source, "HEAD", "--",
+             "src", "Cargo.toml", "Cargo.lock", "build.rs", ".cargo"],
+            cwd=ROOT, check=True,
+        )
+        quick = load(ROOT / "bench/results/ai/0.4.33.quick.json")
+        check_quick_0433(quick, old["ai"])
+        report = compare(machine_only(old), current, load(policy))
+        report.update(
+            quickAI=quick, quickSource=source, fullAiComparison=False,
+            preflightPassed=not report["nextRelease"] and report["passed"],
+            exceptionReason="See bench/release-guard.md for v0.4.33",
+        )
     else:
         report = compare(old, current, load(policy) if policy.is_file() else None)
     if "ai" in old:

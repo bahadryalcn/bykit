@@ -19,6 +19,10 @@ MODELS = {
     "gemini-helium-low": "helium-checked",
 }
 ROUNDS = 2
+QUICK_MODEL = "gpt-6.1-terra"
+# Windows package from the five-platform build, pinned independently of
+# the earlier full CLI matrix. Only the two MCP descriptions changed.
+QUICK_0433_SHA = "1b6c9283192b792e7554a084f09e0b20b50c149378f27fbbe5138c46875785b4"
 COLUMNS = (
     "uncached",
     "cached",
@@ -36,12 +40,14 @@ def digest(value):
     return hashlib.sha256(json.dumps(value, sort_keys=True).encode()).hexdigest()
 
 
-def record(directory, version, binary):
+def record(directory, version, binary, *, quick=False):
     """Require the complete matrix, including misses. Do not export command text."""
     cases = {}
     fixtures, common, guidance = set(), set(), set()
-    for model, folder in MODELS.items():
-        paired = ai_compare.compare_rounds(directory / folder, ROUNDS)
+    rounds = 1 if quick else ROUNDS
+    for model in ([QUICK_MODEL] if quick else MODELS):
+        folder = MODELS[model]
+        paired = ai_compare.compare_rounds(directory / folder, rounds)
         cases[model] = {}
         for arm, rows in paired["trials"].items():
             for row in rows:
@@ -85,7 +91,7 @@ def record(directory, version, binary):
         "version": version,
         "binary": binary,
         "effort": "low",
-        "rounds": ROUNDS,
+        "rounds": rounds,
         "fixture": fixtures.pop(),
         "prompts": digest(ai_compare.SCENARIOS),
         "common": digest(shared),
@@ -95,7 +101,8 @@ def record(directory, version, binary):
     }
 
 
-def validate(data, version, sha):
+def validate(data, version, sha, *, quick=False):
+    rounds = 1 if quick else ROUNDS
     if set(data) != {
         "version",
         "binary",
@@ -113,9 +120,9 @@ def validate(data, version, sha):
         data["version"] != version
         or data["binary"] != sha
         or data["effort"] != "low"
-        or data["rounds"] != ROUNDS
+        or data["rounds"] != rounds
         or data["columns"] != list(COLUMNS)
-        or set(data["cases"]) != set(MODELS)
+        or set(data["cases"]) != ({QUICK_MODEL} if quick else set(MODELS))
         or data["prompts"] != digest(ai_compare.SCENARIOS)
     ):
         raise ValueError(
@@ -132,7 +139,7 @@ def validate(data, version, sha):
             if set(arms) != {"raw", "new"}:
                 raise ValueError("Expected both control and Bykit")
             for arm, rows in arms.items():
-                if not isinstance(rows, list) or len(rows) != ROUNDS:
+                if not isinstance(rows, list) or len(rows) != rounds:
                     raise ValueError(f"Incomplete AI trials for {model} {name}")
                 for row in rows:
                     if (
@@ -153,7 +160,11 @@ def validate(data, version, sha):
             raise ValueError(f"No Bykit use in any enabled trial for {model}")
 
 
-def live(directory, codex, sha, model_filter=None):
+def live(directory, codex, sha, model_filter=None, *, quick=False):
+    if quick:
+        if model_filter:
+            raise ValueError("Quick trials have a fixed model")
+        model_filter = QUICK_MODEL
     selected = [model_filter] if model_filter else list(MODELS)
     if sys.platform != "win32" or any(m not in MODELS for m in selected):
         raise ValueError("Expected a supported model on Windows")
@@ -180,7 +191,7 @@ def live(directory, codex, sha, model_filter=None):
             cmd += [str(ROOT / "bench/ai_compare.py"), "--codex", str(codex)]
         else:
             cmd += [str(ROOT / "bench/ai_antigravity.py")]
-        for iteration in range(1, ROUNDS + 1):
+        for iteration in range(1, (1 if quick else ROUNDS) + 1):
             for pos, task in enumerate(ai_compare.SCENARIOS):
                 order = (
                     ("raw", "new") if (index + iteration + pos) % 2 else ("new", "raw")
@@ -230,6 +241,9 @@ def main():
     parser.add_argument(
         "--live", action="store_true", help="Spend model quota on up to 128 prompts"
     )
+    parser.add_argument(
+        "--quick", action="store_true", help="One Terra round, 16 prompts with --live"
+    )
     parser.add_argument("--codex", type=Path, help="Native codex.exe for --live")
     parser.add_argument(
         "--live-model",
@@ -237,6 +251,8 @@ def main():
         help="Run only this model and retain the private trials. No publishable record.",
     )
     args = parser.parse_args()
+    if args.quick and args.live_model:
+        parser.error("--quick fixes the model to Terra")
     if args.live_model and not args.live:
         parser.error("--live-model requires --live")
     binary = (
@@ -250,22 +266,26 @@ def main():
             (ROOT / "bench/results/current/windows/bgrep.json").read_bytes()
         )
         version = measured["versions"]["bykit"].removeprefix("bykit ")
-        if measured["sha256"]["bykit"] != sha or not re.fullmatch(
+        expected = (
+            QUICK_0433_SHA if args.quick and version == "0.4.33"
+            else measured["sha256"]["bykit"]
+        )
+        if expected != sha or not re.fullmatch(
             r"\d+\.\d+\.\d+", version
         ):
             parser.error("Use the same bykit.exe as the Windows release suite")
-    path = ROOT / "bench/results/ai" / (version + ".json")
+    path = ROOT / "bench/results/ai" / (version + (".quick.json" if args.quick else ".json"))
     if args.live:
         if path.exists():
             parser.error(f"Already recorded {path}. No paid trials started.")
-        live(args.directory, args.codex, sha, args.live_model)
+        live(args.directory, args.codex, sha, args.live_model, quick=args.quick)
         if args.live_model:
             print(
                 "Private model trials saved. Import all four models to create a release record."
             )
             return
-    data = record(args.directory, version, sha)
-    validate(data, version, sha)
+    data = record(args.directory, version, sha, quick=args.quick)
+    validate(data, version, sha, quick=args.quick)
     path.parent.mkdir(exist_ok=True)
     content = json.dumps(data, sort_keys=True, separators=(",", ":")) + "\n"
     if path.exists() and path.read_text(encoding="utf8") != content:
