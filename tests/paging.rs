@@ -550,6 +550,89 @@ fn read_default_gives_page_count_and_page_reads_whole_file() {
     assert!(second.contains(&format!("page 2/{pages}")));
 }
 
+/// 100 lines whose numbered view has exactly `numbered` characters.
+fn numbered_file(numbered: usize, c: char, eol: &str) -> String {
+    // "1: " to "100: " and the newlines between the lines.
+    let body = numbered - 392 - 99;
+    (0..100)
+        .map(|i| {
+            let len = body / 100 + usize::from(i < body % 100);
+            format!("{}{eol}", c.to_string().repeat(len))
+        })
+        .collect()
+}
+
+#[test]
+fn read_prints_a_file_a_little_over_the_page_whole() {
+    // The default page is 4,000 characters; a numbered file under 5,000 prints whole.
+    for (c, eol) in [('x', "\n"), ('界', "\n"), ('x', "\r\n")] {
+        let s = Sandbox::new();
+        // Numbered and over one page, but raw and under it: printed as it is, unnumbered.
+        s.write("small.txt", numbered_file(4200, c, eol));
+        assert_eq!(
+            s.output(&["read", "small.txt"]).replace('\r', ""),
+            numbered_file(4200, c, "\n")
+        );
+        for size in [4600, 4999] {
+            s.write("near.txt", numbered_file(size, c, eol));
+            let out = s.output(&["read", "near.txt"]);
+            assert!(out.starts_with(&format!("1: {c}")), "{size}: {out}");
+            assert_eq!(out.lines().count(), 100, "{size}: {out}");
+            assert_eq!(out.chars().count(), size + 1, "{size}");
+        }
+        s.write("over.txt", numbered_file(5000, c, eol));
+        let out = s.output(&["read", "over.txt"]);
+        assert!(out.starts_with("Outline:"), "{out}");
+        assert!(out.contains("full text: --page 1 (2 pages)"), "{out}");
+    }
+}
+
+#[test]
+fn read_fit_slack_leaves_chosen_views_and_limits_alone() {
+    let s = Sandbox::new();
+    s.write("near.txt", numbered_file(4999, 'x', "\n"));
+    // --budget is a hard limit; the file itself has 4,608 characters.
+    let out = s.output(&["read", "near.txt", "--budget", "4500"]);
+    assert!(out.starts_with("Outline:"), "{out}");
+    assert!(out.chars().count() <= 4500, "{out}");
+    let out = s.output(&["read", "near.txt", "--budget", "4700"]);
+    assert_eq!(out, numbered_file(4999, 'x', "\n"));
+    for args in [
+        &["--page", "1"][..],
+        &["--line-numbers"],
+        &["--no-line-numbers"],
+    ] {
+        let out = s.output(&[&["read", "near.txt"][..], args].concat());
+        assert!(out.contains("next: --page 2"), "{args:?}: {out}");
+    }
+    let out = s.output(&["read", "near.txt", "--json"]);
+    let value: Value = serde_json::from_str(&out).unwrap();
+    assert!(value["output"].as_str().unwrap().starts_with("Outline:"));
+}
+
+#[test]
+fn pages_of_a_larger_file_still_cover_every_line_once() {
+    let s = Sandbox::new();
+    let text: String = (1..=130)
+        .map(|i| format!("row {i:03} {}\n", "x".repeat(40)))
+        .collect();
+    s.write("big.txt", text);
+    let overview = s.output(&["read", "big.txt"]);
+    assert!(
+        overview.contains("full text: --page 1 (2 pages)"),
+        "{overview}"
+    );
+    let pages = [1, 2].map(|page| s.output(&["read", "big.txt", "--page", &page.to_string()]));
+    let rows: Vec<_> = pages
+        .iter()
+        .flat_map(|page| page.lines())
+        .filter_map(|line| line.split_once(": row "))
+        .map(|(number, _)| number.parse::<usize>().unwrap())
+        .collect();
+    assert_eq!(rows, (1..=130).collect::<Vec<_>>());
+    s.stderr(&["read", "big.txt", "--page", "3"], 2);
+}
+
 #[test]
 fn json_output_has_page_pages_total() {
     let s = Sandbox::new();

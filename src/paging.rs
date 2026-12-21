@@ -433,14 +433,17 @@ fn overview_footer(overview: &Overview, last: usize) -> String {
     footer
 }
 
-/// The pages of numbered file lines (`FileLines` of `total` lines) at `opts`.
+/// The pages of numbered file lines (`FileLines` of `total` lines) at `opts`. `--page N`
+/// has no slack, so neither has this count.
 pub fn page_count(text: &str, total: usize, opts: &Opts) -> usize {
     let body = Body {
         text: text.to_owned(),
         file_lines: Some(FileLines { total, note: None }),
         ..Default::default()
     };
-    layout(&body, opts, &lines_of(&body)).pages.len()
+    layout_at(&body, opts.budget, opts.json, &lines_of(&body))
+        .pages
+        .len()
 }
 
 pub fn approx_chars(chars: usize) -> String {

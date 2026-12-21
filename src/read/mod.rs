@@ -797,6 +797,14 @@ fn read_as(
         if text.len() <= opts.budget || text.chars().nth(opts.budget).is_none() {
             return Ok(Body::text(text));
         }
+        // A file a little over the page prints whole: an outline and a second call for the
+        // rest would cost more.
+        if opts.slack > 0 {
+            let whole = source_lines(text.lines(), 0, true);
+            if paging::fits_plain(&whole, opts.budget.saturating_add(opts.slack), false) {
+                return Ok(Body::text(whole));
+            }
+        }
     }
     let lines: Vec<_> = text.lines().collect();
     let places = places(&lines, extension);

@@ -2090,6 +2090,23 @@ fn read_command(args: &ReadArgs, opts: &Opts) -> Result<Body> {
     Ok(read::clip_body(body, *chars, opts.all || *tag, opts))
 }
 
+/// Whether `bykit read` shows one file with no option that chooses a view.
+fn default_view(args: &ReadArgs) -> bool {
+    let specs = read::specs(&args.paths);
+    matches!(specs.as_slice(), [(_, None)])
+        && args.lines.is_none()
+        && args.start.is_none()
+        && args.end.is_none()
+        && args.symbol.is_none()
+        && args.at.is_none()
+        && args.around.is_none()
+        && !args.outline
+        && !args.tag
+        && !args.line_numbers
+        && !args.no_line_numbers
+        && !args.compact
+}
+
 /// Whether `bykit read` was given an explicit line range (`--lines` or `FILE:A-B`) or
 /// `--outline`: a view the agent chose.
 fn chosen_view(command: &Command) -> bool {
@@ -2483,11 +2500,17 @@ fn execute(cli: &Cli, start: Instant, invocation: &mut governance::Invocation) -
         budget
     };
     // Half a page more prints a search or outline whole: the call for the rest would cost more.
+    // A file in its default view gets a quarter.
     let slack = match &cli.command {
         Command::Find(_) | Command::Read(ReadArgs { outline: true, .. })
             if cli.budget.is_none() =>
         {
             budget / 2
+        }
+        Command::Read(args)
+            if cli.budget.is_none() && cli.page.is_none() && !cli.json && default_view(args) =>
+        {
+            budget / 4
         }
         _ => 0,
     };
