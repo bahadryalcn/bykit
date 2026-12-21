@@ -2,10 +2,51 @@
 
 ## What does a whole task cost?
 
-The [model session trial](../bench/results/agent-trials/2026-12-15-candidate/README.md)
-starts with the same prompts and checks final answers, native token counts, cache
-reads and tool choices. The command matrix below measures a narrower cost. Its
-percentages cannot be applied to a whole model session.
+The command matrix below measures command output: the tokens in a command and
+what it prints. Its percentages, including the matched median, are not session
+savings and cannot be applied to a whole model session.
+
+The Bykit <!--bench:session.version-->0.4.33<!--/bench--> session check ran eight
+short tasks once with Bykit and once without on Terra 6.1 at low effort. Totals
+include cache reads.
+
+<!--bench:docs-session-->
+
+| Task | Total without | Total with | Uncached + output without | Uncached + output with |
+| --- | ---: | ---: | ---: | ---: |
+| Find failed orders in a log | 44,439 | 30,649 | 18,809 | 4,963 |
+| Trace a tax calculation | 50,927 | 31,072 | 7,567 | 5,354 |
+| Fix tax code and run tests | 47,617 | 79,389 | 6,098 | 6,166 |
+| Query a database | 45,986 | 46,217 | 5,201 | 5,179 |
+| Read two pricing settings | 30,548 | 30,677 | 4,914 | 4,971 |
+| Read three config files | 30,475 | 30,618 | 4,891 | 4,964 |
+| Inspect one function | 30,671 | 30,726 | 5,046 | 5,014 |
+| Count matches in the source tree | 30,664 | 30,601 | 5,029 | 4,928 |
+| All eight tasks | 311,327 | 309,949 | 57,555 | 41,539 |
+
+<!--/bench-->
+
+Total tokens came out <!--bench:session.total-change-->0.44% fewer<!--/bench--> with Bykit.
+Tool calls were <!--bench:session.raw.tools-->11<!--/bench--> without and <!--bench:session.new.tools-->12<!--/bench--> with,
+and wall time <!--bench:session.raw.time-->73.9 s<!--/bench--> and <!--bench:session.new.time-->79.1 s<!--/bench-->.
+Both sides answered <!--bench:session.new.correct-->8/8<!--/bench--> correctly. The log and code trace tasks
+gained clearly, the repair task used <!--bench:session.repair.added-->31,772<!--/bench--> more tokens with
+Bykit, and the other five differed by <!--bench:session.rest.max-->231<!--/bench--> tokens or less.
+The log task alone accounts for <!--bench:session.log-share-->86%<!--/bench--> of the uncached saving.
+
+This is one model, short tasks and one run per condition. It does not predict
+typical savings, speed or billing, and general session-level savings are not yet
+demonstrated. See the [numeric record](../bench/results/ai/0.4.33.quick.json),
+the [release check](../bench/release-guard.md#v0433) and the
+[earlier session trial](../bench/results/agent-trials/2026-12-15-candidate/README.md).
+
+### When Bykit helps, and when it does not
+
+Bykit helps when the plain command would print far more than the agent needs: a
+large log or test run, tracing a symbol to its definition and callers, or a wide
+search across many files. It gains nothing when the agent would finish with one
+short command anyway. Extra or failed calls can cost more than the shorter output
+saves.
 
 ## Read the matrix
 

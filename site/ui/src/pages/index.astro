@@ -152,7 +152,7 @@ import { Button, Card, Kpi, KpiTitle } from "panelui-web";
             <div class="terminal-command"><span aria-hidden="true">$</span> <code>bykit run -- python fake_test.py</code></div>
             <img class="log-diagram" src="assets/test-log.svg" width="720" height="252" alt="Bykit extracts the assertion, type error and timeout from a synthetic test run.">
             <p class="token-pair">Full log <b><!--bench:log.other.tokens-->108,044<!--/bench--></b> <span>Summary <b><!--bench:log.bykit.tokens-->161<!--/bench--></b> tokens</span></p>
-            <p><strong class="log-saving"><!--bench:log.reduction-->99.85%<!--/bench--> fewer tokens</strong> in this synthetic Windows example.</p>
+            <p><strong class="log-saving"><!--bench:log.reduction-->99.85%<!--/bench--> fewer tokens</strong> of command output in this synthetic Windows example.</p>
             <details class="output-detail">
               <summary>See commands and sample output</summary>
               <div class="terminal-streams" role="group" aria-label="Same test fixture through two commands">
@@ -409,7 +409,7 @@ Error: Test timed out…
       <section class="evidence content-width" id="benchmarks" aria-labelledby="evidence-title">
         <div class="section-heading">
           <h2 id="evidence-title">How much does it save?</h2>
-          <p><!--bench:windows.count-->74<!--/bench--> comparisons on Windows 11. Each compares Bykit with another tool that passed the same check. Differences under 4% count as similar.</p>
+          <p><!--bench:windows.count-->74<!--/bench--> comparisons on Windows 11. Each compares Bykit with another tool that passed the same check. Differences under 4% count as similar. These counts measure command output, not what an AI session costs.</p>
         </div>
         <ul class="preview-totals" aria-label="How often the Bykit value was lower, similar or higher">
           <!--bench:preview-overview-->
@@ -419,9 +419,15 @@ Error: Test timed out…
           <li><strong>Peak memory</strong><span><b>62 lower</b> · 9 similar · 3 higher</span></li>
           <!--/bench-->
         </ul>
+        <div class="session-limits">
+          <h3>Whole AI sessions</h3>
+          <p>In the Bykit <!--bench:session.version-->0.4.33<!--/bench--> session check, eight short tasks used <!--bench:session.raw.total-->311,327<!--/bench--> total tokens without Bykit and <!--bench:session.new.total-->309,949<!--/bench--> with it, <!--bench:session.total-change-->0.44% fewer<!--/bench-->. That was one model (Terra 6.1, low effort) and one run per task, so it does not predict your sessions. <a href="/benchmarks.html#agent-trials">See all eight tasks, including the repair task that used more</a>.</p>
+          <h3>When Bykit helps, and when it does not</h3>
+          <p>It helps when the plain command would print far more than the agent needs: a large log or test run, tracing a symbol to its callers, or a wide search. It gains nothing when the agent would finish with one short command anyway. General session-level savings are not yet demonstrated.</p>
+        </div>
         <details class="output-detail">
           <summary>See example commands, trade-offs and timings</summary>
-          <p class="comparison-note"><a href="benchmarks.html?run=windows#matrix">Explore Windows results</a> · Examples below also show optional modes. Tokens include command and output. Times are medians of seven runs.</p>
+          <p class="comparison-note"><a href="benchmarks.html?run=windows#matrix">Explore Windows results</a> · Examples below also show optional modes. Tokens include command and output, not session cost. Times are medians of seven runs.</p>
           <div class="table-scroll" tabindex="0" role="region" aria-label="Bykit compared with other tools">
             <table role="table">
               <caption class="sr-only">Complete results comparing Bykit with rival agent tools and standard CLIs</caption>
@@ -467,7 +473,7 @@ Error: Test timed out…
             <div class="kpi-card spotlight-card" data-spotlight data-reveal>
               <Kpi data-metric=""><KpiTitle>Matched outputs</KpiTitle></Kpi>
               <span class="kpi-value accent-green"><!--bench:matched.median-->15.9%<!--/bench--></span>
-              <span class="kpi-label">Median token savings across <!--bench:matched.count-->220<!--/bench--> verified pairs on all platforms. Log summaries are excluded.</span>
+              <span class="kpi-label">Median savings in command output tokens, not session cost, across <!--bench:matched.count-->220<!--/bench--> verified pairs on all platforms. Log summaries are excluded.</span>
             </div>
           </div>
         </section>

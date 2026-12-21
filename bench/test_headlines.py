@@ -37,10 +37,12 @@ class HeadlineTests(unittest.TestCase):
             ("site/llms.txt", "Benchmark explorer ({rows} rows"),
             ("site/ui/src/pages/benchmarks.astro", "CLIs across {rows} benchmark rows"),
             ("site/ui/src/pages/benchmarks.astro", '"dateModified": "{measured-at}"'),
+            ("README.md", "| Uncached input plus output | {session.raw.fresh} | {session.new.fresh} |"),
+            ("site/llms.txt", "{session.new.total} with Bykit"),
         ]
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            for path in H.FILES + [H.DATA, H.RUN_SAMPLE]:
+            for path in H.FILES + [H.DATA, H.RUN_SAMPLE, H.SESSION]:
                 (root / path).parent.mkdir(parents=True, exist_ok=True)
                 shutil.copyfile(ROOT / path, root / path)
             self.assertEqual(H.stale_pages(root, H.DATA), [])
@@ -84,6 +86,20 @@ class HeadlineTests(unittest.TestCase):
         sample["outcomes"]["longer"]["runs"] += 1
         with self.assertRaisesRegex(H.HeadlineError, "Inconsistent log replay"):
             H.readme_runs(sample)
+
+    def test_session_figures_come_from_the_record_and_keep_the_loss(self):
+        record = json.loads((ROOT / H.SESSION).read_bytes())
+        values = H.session_figures(record)
+        self.assertEqual([values[f"session.{arm}.total"] for arm in ("raw", "new")], ["311,327", "309,949"])
+        self.assertEqual([values[f"session.{arm}.fresh"] for arm in ("raw", "new")], ["57,555", "41,539"])
+        self.assertEqual(values["session.total-change"], "0.44% fewer")
+        self.assertEqual(values["session.log-share"], "86%")
+        self.assertEqual(values["session.repair.added"], "31,772")
+        self.assertEqual(len(values["session-rows"]), 9)
+        self.assertIn("31,772 more", values["session-rows"][2])
+        record["cases"]["gpt-6.1-terra"]["repair"]["new"][0][1] = 0
+        with self.assertRaisesRegex(H.HeadlineError, "no longer matches"):
+            H.session_figures(record)
 
     def test_log_summary_cannot_enter_rankings(self):
         data = copy.deepcopy(DATA)

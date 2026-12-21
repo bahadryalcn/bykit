@@ -557,6 +557,10 @@ img { display: block; max-inline-size: 100%; }
 .mobile-label { display: none; }
 .comparison-subhead { margin-block: 1.8rem 0.25rem; font-size: 1.05rem; font-weight: 640; letter-spacing: -0.02em; }
 .comparison-note { margin-block: 0.75rem 1.3rem; color: var(--muted); font-size: 0.84rem; }
+.session-limits { max-inline-size: 70ch; margin-block: 1.6rem; }
+.session-limits h3 { margin-block: 1.4rem 0.4rem; font-size: 1.05rem; }
+.session-limits p { margin: 0; color: var(--muted); font-size: 0.92rem; line-height: 1.6; }
+.session-limits a { color: var(--text); text-decoration: underline; text-underline-offset: 0.2em; }
 .preview-totals {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 15rem), 1fr));

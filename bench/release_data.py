@@ -138,6 +138,8 @@ def publish(check):
         for path in ("site/benchmarks.js", "site/site.js", "site/ui/src/pages/index.astro", "site/ui/src/pages/benchmarks.astro",
                      "site/llms.txt", "site/install.sh", "site/install.ps1"):
             text = files.get(path) or (ROOT / path).read_text(encoding="utf-8")
+            # A dated AI session record keeps the version it was measured with.
+            text = re.sub(r"Bykit (?:<!--bench:session\.version-->)?[\d.]+(?:<!--/bench-->)? session check", "", text)
             # A loopback address in a CLI example is not a package version.
             for found in re.findall(r"(?<![\w.])0\.\d+\.\d+\b", text):
                 if found != version:

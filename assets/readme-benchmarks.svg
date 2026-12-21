@@ -4,7 +4,7 @@
 <rect width="900" height="336" rx="16" fill="#101115"/>
 <g font-family="Arial, Helvetica, sans-serif" fill="#f8fafc">
 <rect x="26" y="25" width="6" height="22" rx="3" fill="#ff5047"/>
-<text x="44" y="45" font-size="25" font-weight="700">Tokens per task</text>
+<text x="44" y="45" font-size="25" font-weight="700">Tokens per command</text>
 <text x="874" y="44" text-anchor="end" font-size="17" fill="#c2c8d2">Windows · command + output</text>
 <g font-size="16" font-weight="700" fill="#bcc3d0">
 <text x="26" y="82">TASK</text><text x="236" y="82">VS</text>

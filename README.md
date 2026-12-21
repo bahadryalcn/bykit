@@ -9,6 +9,8 @@
 
 **Bykit is an open-source command-line tool and MCP server for AI coding agents.** It runs locally, summarizes long test logs and extracts specific functions, Git changes or database rows. That leaves more room in the context window for Claude Code, Codex and Cursor to work on your code.
 
+The token percentages in this README measure command output unless they say otherwise. What a [whole AI session](#what-about-a-whole-session) uses is a different number.
+
 <p align="center">
   <a href="https://bykit.bycoda.codes/"><strong>Website</strong></a> ·
   <a href="#install"><strong>Install</strong></a> ·
@@ -38,7 +40,35 @@ Use Node.js 18+ in a project with a test script, or replace `npm test` with your
 
 ## Benchmarks
 
-**<!--bench:matched.median-->15.9%<!--/bench--> fewer tokens at the median** across <!--bench:matched.count-->220<!--/bench--> verified command pairs on Windows, macOS and Linux. Both commands in each pair passed the same result check. Counts include the command and its output.
+**<!--bench:matched.median-->15.9%<!--/bench--> fewer tokens of command output at the median** across <!--bench:matched.count-->220<!--/bench--> verified command pairs on Windows, macOS and Linux. Both commands in each pair passed the same result check. Counts include the command and its output.
+
+This is not what you save in an AI session. Prompts, tool schemas, model replies, cache reads and retries are not in these counts.
+
+### What about a whole session?
+
+<!--bench:readme-session-->
+
+In the Bykit 0.4.33 session check, Terra 6.1 at low effort ran eight short tasks once with Bykit and once without.
+
+| Eight tasks | Without Bykit | With Bykit |
+| --- | ---: | ---: |
+| Total tokens, cache reads included | 311,327 | 309,949 |
+| Uncached input plus output | 57,555 | 41,539 |
+| Tool calls | 11 | 12 |
+| Wall time | 73.9 s | 79.1 s |
+| Correct answers | 8/8 | 8/8 |
+
+Total tokens came out 0.44% fewer with Bykit. The log task went from 44,439 to 30,649 and the code trace from 50,927 to 31,072. The repair task used 31,772 more. The other five tasks differed by 231 tokens or less. The log task alone accounts for 86% of the uncached saving. This is one model, short tasks and one run each. It records what happened and does not predict your sessions.
+
+[All eight tasks](https://bykit.bycoda.codes/benchmarks.html#agent-trials) · [Numeric record](bench/results/ai/0.4.33.quick.json) · [How it was run](bench/release-guard.md#v0433)
+
+<!--/bench-->
+
+### When Bykit helps, and when it does not
+
+Bykit helps when the plain command would print far more than the agent needs: a large log or test run, tracing a symbol to its definition and callers, or a wide search across many files. It gains nothing when the agent would finish with one short command anyway, such as reading a small config file. Extra calls can cost more than they save. In the repair task above, the agent made more tool calls with Bykit, and one of them failed. General savings across whole sessions are not yet demonstrated.
+
+### Command output by task
 
 [![Windows token counts for search, package scripts, SQLite, diff stats and one patch. See the data table below.](assets/readme-benchmarks.svg)](https://bykit.bycoda.codes/benchmarks.html#by-command)
 
@@ -92,11 +122,11 @@ In [this Windows and macOS sample](site/assets/run-sample.json) (Bykit 0.4.30, 2
 
 [![Bykit groups three failures from 5,000 synthetic tests and saves the full log locally.](site/assets/test-log.svg)](https://bykit.bycoda.codes/)
 
-In this [synthetic Windows example](bench/results/current/windows/log.json), the summary used <!--bench:log.reduction-->99.85%<!--/bench--> fewer tokens than the full log. It kept the three errors, test names, totals and exit code.
+In this [synthetic Windows example](bench/results/current/windows/log.json), the summary used <!--bench:log.reduction-->99.85%<!--/bench--> fewer tokens than the full log. It kept the three errors, test names, totals and exit code. This compares the output of two commands, not two AI sessions.
 
 </details>
 
-**[Full agent sessions](bench/results/agent-trials/2026-12-15-candidate/README.md)** · In one trial, all five comparable sessions with the SQL guide used more total tokens than the controls without Bykit. [Later SQL trials](bench/results/agent-trials/2026-12-16-terra-hydrogen-profile/README.md) recorded fewer model calls, but tool choice and cache hits varied. These small samples cannot predict a change in your bill.
+**[Earlier agent session trials](bench/results/agent-trials/2026-12-15-candidate/README.md)** · In one trial, all five comparable sessions with the SQL guide used more total tokens than the controls without Bykit. [Later SQL trials](bench/results/agent-trials/2026-12-16-terra-hydrogen-profile/README.md) recorded fewer model calls, but tool choice and cache hits varied. These small samples cannot predict a change in your bill.
 
 ## CLI and MCP examples
 

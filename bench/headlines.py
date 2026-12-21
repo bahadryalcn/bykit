@@ -12,6 +12,9 @@ reaches a page in one of two ways:
 - Through a pattern, where a comment cannot go (HTML attributes, JSON-LD, llms.txt): PATTERNS
   names the file, a regular expression whose first group is the figure, and how often it occurs.
 
+Command figures measure output only. Whole-session figures (session.*) come from the dated
+record of paired AI trials named by SESSION, and keep their own version.
+
 The homepage ranks only pairs with the same verified output. The terminal
 illustration separately quotes the full log and filtered summary without a ratio.
 """
@@ -31,6 +34,13 @@ import contracts
 ROOT = Path(__file__).resolve().parent.parent
 DATA = "site/assets/benchmark-data.json"
 RUN_SAMPLE = "site/assets/run-sample.json"
+SESSION = "bench/results/ai/0.4.33.quick.json"
+SESSION_MODEL = ("gpt-6.1-terra", "Terra 6.1")
+# Task key in the record, and the name the pages give it.
+SESSION_TASKS = (("log", "Find failed orders in a log"), ("trace", "Trace a tax calculation"),
+                 ("repair", "Fix tax code and run tests"), ("sql", "Query a database"),
+                 ("lookup", "Read two pricing settings"), ("files", "Read three config files"),
+                 ("symbol", "Inspect one function"), ("count", "Count matches in the source tree"))
 MARKER = re.compile(r"<!--bench:([\w.-]+)-->(.*?)<!--/bench-->", re.S)
 
 CHECKED = "Usual tools"
@@ -63,12 +73,29 @@ COMPARISONS = {key: ("windows", CHECKED, workload, scale, ours, other)
 STARTUP = ("windows", "Usual tools", "Floor: process startup alone", None, "bykit --version")
 SCRIPTS = ("windows", "python")
 README_EXAMPLES = [(task, label, key) for key, task, *_, label in EXAMPLES]
+README_SESSION = """
+In the Bykit {session.version} session check, {session.model} at low effort ran eight short tasks once with Bykit and once without.
+
+| Eight tasks | Without Bykit | With Bykit |
+| --- | ---: | ---: |
+| Total tokens, cache reads included | {session.raw.total} | {session.new.total} |
+| Uncached input plus output | {session.raw.fresh} | {session.new.fresh} |
+| Tool calls | {session.raw.tools} | {session.new.tools} |
+| Wall time | {session.raw.time} | {session.new.time} |
+| Correct answers | {session.raw.correct} | {session.new.correct} |
+
+Total tokens came out {session.total-change} with Bykit. The log task went from {session.log.raw} to {session.log.new} and the code trace from {session.trace.raw} to {session.trace.new}. The repair task used {session.repair.added} more. The other five tasks differed by {session.rest.max} tokens or less. The log task alone accounts for {session.log-share} of the uncached saving. This is one model, short tasks and one run each. It records what happened and does not predict your sessions.
+
+[All eight tasks](https://bykit.bycoda.codes/benchmarks.html#agent-trials) · [Numeric record](bench/results/ai/0.4.33.quick.json) · [How it was run](bench/release-guard.md#v0433)
+"""
 LLMS_HIGHLIGHTS = """\
 ## Verified Benchmark Highlights (Windows 11 x64, tiktoken o200k_base)
 
 Bykit {version} printed {log.bykit.tokens} tokens including the command vs {log.other.tokens} for the direct command ({log.reduction} fewer) on a synthetic 5,000-test log. The summary kept all three failures and totals. This is a different output and is excluded from rankings.
 
-Across all platforms, the median token saving was {matched.median} across {matched.count} verified pairs.
+Across all platforms, the median saving in command output was {matched.median} across {matched.count} verified pairs. It is not a session saving: prompts, tool schemas, model replies and cache reads are not counted. The command figures below have the same limit.
+
+Whole AI sessions, Bykit {session.version} session check: {session.model} at low effort ran eight short tasks once with Bykit and once without. Total tokens including cache reads were {session.raw.total} without and {session.new.total} with Bykit ({session.total-change}). Uncached input plus output was {session.raw.fresh} and {session.new.fresh}, and {session.log-share} of that difference came from the log task. Tool calls were {session.raw.tools} and {session.new.tools}, wall time {session.raw.time} and {session.new.time}, and both sides answered {session.new.correct} correctly. The repair task used {session.repair.added} more tokens with Bykit. This is one model, short tasks and one run each, not a prediction. General session-level savings are not yet demonstrated.
 
 Windows release build compared with other tools. Median wall time over seven timed runs. Tokens include command and output.
 
@@ -96,14 +123,22 @@ PATTERNS = [
 ]
 # Markers each file must keep, so that deleting one cannot leave a figure unchecked.
 REQUIRED_MARKERS = {
-    "README.md": {"version", "readme-examples", "readme-runs", "rows", "log.reduction", "matched.count", "matched.median"},
-    "site/ui/src/pages/benchmarks.astro": {"version", "perf.rows", "perf.count", "matched.count", "matched.median"},
+    "README.md": {"version", "readme-examples", "readme-runs", "readme-session", "rows", "log.reduction", "matched.count",
+                  "matched.median"},
+    "docs/benchmarks.md": {"version", "docs-session"},
+    "site/ui/src/components/AgentTrials.astro": {"session.version", "session-rows", "session.log-share",
+                                                 "session.raw.tools", "session.new.tools",
+                                                 "session.raw.time", "session.new.time"},
+    "site/ui/src/pages/benchmarks.astro": {"version", "perf.rows", "perf.count", "matched.count", "matched.median",
+                                           "session.total-change"},
     "site/ui/src/pages/index.astro": {"windows.count", "site-examples", "preview-overview", "rows", "diff.fewer-tokens", "log.bykit.tokens", "log.other.tokens",
                         "log.bykit.time", "log.other.time", "scripts.less-cpu", "scripts.less-memory",
-                        "scripts.pairs", "sqlite.less-time", "startup", "log.reduction", "matched.count", "matched.median"},
+                        "scripts.pairs", "sqlite.less-time", "startup", "log.reduction", "matched.count", "matched.median",
+                        "session.version", "session.raw.total", "session.new.total", "session.total-change"},
 }
 README_CHART = "assets/readme-benchmarks.svg"
-FILES = ["README.md", README_CHART, "site/ui/src/pages/index.astro", "site/ui/src/pages/benchmarks.astro", "site/llms.txt", "site/sitemap.xml", "docs/benchmarks.md"]
+FILES = ["README.md", README_CHART, "site/ui/src/pages/index.astro", "site/ui/src/pages/benchmarks.astro",
+         "site/ui/src/components/AgentTrials.astro", "site/llms.txt", "site/sitemap.xml", "docs/benchmarks.md"]
 
 
 class HeadlineError(Exception):
@@ -211,6 +246,67 @@ def readme_runs(sample):
     ]
 
 
+def session_figures(record):
+    """Whole AI sessions, one paired run per task. Totals include cache reads."""
+    model, model_name = SESSION_MODEL
+    cases = record["cases"].get(model, {})
+    if (record["rounds"] != 1 or record["effort"] != "low" or set(record["cases"]) != {model}
+            or set(cases) != {key for key, _ in SESSION_TASKS}):
+        raise HeadlineError("The session record is not the eight-task, one-round check the text describes")
+    runs = {}
+    for key, _ in SESSION_TASKS:
+        for arm in ("raw", "new"):
+            (row,) = cases[key][arm]
+            run = dict(zip(record["columns"], row))
+            run["fresh"] = run["uncached"] + run["output"]
+            run["total"] = run["fresh"] + run["cached"]
+            runs[key, arm] = run
+    total = {arm: {name: sum(runs[key, arm][name] for key, _ in SESSION_TASKS)
+                   for name in ("total", "fresh", "tools", "wallMs", "correct")} for arm in ("raw", "new")}
+    delta = {key: runs[key, "new"]["total"] - runs[key, "raw"]["total"] for key, _ in SESSION_TASKS}
+    saved = total["raw"]["fresh"] - total["new"]["fresh"]
+    if not (delta["log"] < 0 and delta["trace"] < 0 and delta["repair"] > 0 and saved > 0
+            and runs["repair", "new"]["failedCommands"] > 0
+            and total["new"]["total"] < total["raw"]["total"]):
+        raise HeadlineError("The session record no longer matches the gains and the loss the text describes")
+    change = 100 * (1 - total["new"]["total"] / total["raw"]["total"])
+    log_saved = runs["log", "raw"]["fresh"] - runs["log", "new"]["fresh"]
+    values = {
+        "session.version": record["version"], "session.model": model_name,
+        "session.total-change": f"{fixed(change, 2)}% fewer",
+        "session.log-share": f"{fixed(100 * log_saved / saved)}%",
+        "session.repair.added": f"{delta['repair']:,}",
+        "session.rest.max": f"{max(abs(v) for k, v in delta.items() if k not in ('log', 'trace', 'repair')):,}",
+    }
+    for arm in ("raw", "new"):
+        values[f"session.{arm}.total"] = f"{total[arm]['total']:,}"
+        values[f"session.{arm}.fresh"] = f"{total[arm]['fresh']:,}"
+        values[f"session.{arm}.tools"] = f"{total[arm]['tools']:,}"
+        values[f"session.{arm}.time"] = f"{fixed(total[arm]['wallMs'] / 1000, 1)} s"
+        values[f"session.{arm}.correct"] = f"{total[arm]['correct']}/{len(SESSION_TASKS)}"
+        for key in ("log", "trace"):
+            values[f"session.{key}.{arm}"] = f"{runs[key, arm]['total']:,}"
+
+    def words(difference):
+        return f"{abs(difference):,} {'fewer' if difference < 0 else 'more'}"
+
+    def cell(run):
+        return f"<td>{run['total']:,}<small>{run['fresh']:,} uncached + output</small></td>"
+
+    values["session-rows"] = [
+        f'<tr><th scope="row">{label}</th>{cell(runs[key, "raw"])}{cell(runs[key, "new"])}'
+        f'<td>{words(delta[key])}</td></tr>' for key, label in SESSION_TASKS
+    ] + [f'<tr><th scope="row">All eight tasks</th>{cell(total["raw"])}{cell(total["new"])}'
+         f'<td>{words(total["new"]["total"] - total["raw"]["total"])}</td></tr>']
+    values["docs-session"] = ["", "| Task | Total without | Total with | Uncached + output without | Uncached + output with |",
+                              "| --- | ---: | ---: | ---: | ---: |"] + [
+        f"| {label} | {a['total']:,} | {b['total']:,} | {a['fresh']:,} | {b['fresh']:,} |"
+        for label, a, b in [(label, runs[key, "raw"], runs[key, "new"]) for key, label in SESSION_TASKS]
+        + [("All eight tasks", total["raw"], total["new"])]] + [""]
+    values["readme-session"] = fill(README_SESSION, values).split("\n")
+    return values
+
+
 def figures(data, root=ROOT):
     rows = data["rows"]
     values = {"version": data["bykitVersion"], "rows": f"{len(rows):,}", "measured-at": data["measuredAt"]}
@@ -273,6 +369,7 @@ def figures(data, root=ROOT):
     values["readme-examples"] = readme_examples(values)
     values["readme-runs"] = readme_runs(json.loads((root / RUN_SAMPLE).read_bytes()))
     values["site-examples"] = site_examples(values)
+    values.update(session_figures(json.loads((root / SESSION).read_bytes())))
     values["llms-highlights"] = fill(LLMS_HIGHLIGHTS, values).split("\n")
     return values
 
@@ -350,7 +447,7 @@ def readme_chart(values):
         '<rect width="900" height="336" rx="16" fill="#101115"/>',
         '<g font-family="Arial, Helvetica, sans-serif" fill="#f8fafc">',
         '<rect x="26" y="25" width="6" height="22" rx="3" fill="#ff5047"/>',
-        '<text x="44" y="45" font-size="25" font-weight="700">Tokens per task</text>',
+        '<text x="44" y="45" font-size="25" font-weight="700">Tokens per command</text>',
         '<text x="874" y="44" text-anchor="end" font-size="17" fill="#c2c8d2">Windows · command + output</text>',
         '<g font-size="16" font-weight="700" fill="#bcc3d0">',
         '<text x="26" y="82">TASK</text><text x="236" y="82">VS</text>',

@@ -54,7 +54,7 @@ import { version } from "../commands.mjs";
         <SignalBackdrop />
         <div>
           <h1 id="bench-title">Compare tools by task</h1>
-          <p>Bykit <!--bench:version-->0.4.33<!--/bench--> used <!--bench:matched.median-->15.9%<!--/bench--> fewer tokens at the median across <!--bench:matched.count-->220<!--/bench--> verified pairs.<span class="bench-more"> See results <a href="#by-command">by command</a> or explore <a href="#run-logs">real run logs</a>.</span></p>
+          <p>Bykit <!--bench:version-->0.4.33<!--/bench--> used <!--bench:matched.median-->15.9%<!--/bench--> fewer tokens at the median across <!--bench:matched.count-->220<!--/bench--> verified pairs. That is command output, not session cost: <a href="#agent-trials">eight whole AI tasks</a> used <!--bench:session.total-change-->0.44% fewer<!--/bench--> total tokens with Bykit, one run each.<span class="bench-more"> See results <a href="#by-command">by command</a> or explore <a href="#run-logs">real run logs</a>.</span></p>
         </div>
         <aside class="bench-run" aria-label="Benchmark dataset">
           <dl id="run-metadata" hidden>
@@ -288,7 +288,7 @@ import { version } from "../commands.mjs";
                   <h3 id="rings-title">How often Bykit used less</h3>
                   <p>Each pair compares the preselected Bykit command with another tool that passed the same check on the same platform, suite, size and output scope. Identical pairs repeated across suites count once by fixed suite priority, independent of performance. Values within a factor of 1.04 count as similar and stay in the total.</p>
                 </div>
-                <p class="viz-figure"><strong id="rings-value"></strong><span>median token savings per pair</span></p>
+                <p class="viz-figure"><strong id="rings-value"></strong><span>median command output tokens saved per pair</span></p>
               </header>
               <div class="ring-layout">
                 <div class="ring-plot" id="ring-plot"></div>

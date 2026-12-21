@@ -19,6 +19,10 @@
 - [Local log replays](https://bykit.bycoda.codes/benchmarks.html#run-logs) compare output tokens from saved logs and summaries. [Aggregate data](https://bykit.bycoda.codes/assets/run-sample.json) excludes prompts, retries and billing.
 - [Browser, worker and individual command timings](https://bykit.bycoda.codes/benchmarks.html#sessions) with test conditions and samples.
 
+## When Bykit helps, and when it does not
+
+Bykit helps when the plain command would print far more than the agent needs: a large log or test run, tracing a symbol to its definition and callers, or a wide search across many files. It gains nothing when the agent would finish with one short command anyway. Extra or failed calls can cost more than the shorter output saves. General session-level savings are not yet demonstrated.
+
 ## Choosing a command
 
 1. To check an installation, run `bykit --version`, then `bykit capabilities --json`. The installed binary may differ from the website. Use `bykit COMMAND --help` for its exact flags.
@@ -76,7 +80,9 @@ Bykit sends no telemetry. Ordinary commands run on demand. Stdio workers, named 
 
 Bykit 0.4.33 printed 161 tokens including the command vs 108,044 for the direct command (99.85% fewer) on a synthetic 5,000-test log. The summary kept all three failures and totals. This is a different output and is excluded from rankings.
 
-Across all platforms, the median token saving was 15.9% across 220 verified pairs.
+Across all platforms, the median saving in command output was 15.9% across 220 verified pairs. It is not a session saving: prompts, tool schemas, model replies and cache reads are not counted. The command figures below have the same limit.
+
+Whole AI sessions, Bykit 0.4.33 session check: Terra 6.1 at low effort ran eight short tasks once with Bykit and once without. Total tokens including cache reads were 311,327 without and 309,949 with Bykit (0.44% fewer). Uncached input plus output was 57,555 and 41,539, and 86% of that difference came from the log task. Tool calls were 11 and 12, wall time 73.9 s and 79.1 s, and both sides answered 8/8 correctly. The repair task used 31,772 more tokens with Bykit. This is one model, short tasks and one run each, not a prediction. General session-level savings are not yet demonstrated.
 
 Windows release build compared with other tools. Median wall time over seven timed runs. Tokens include command and output.
 
