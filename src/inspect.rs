@@ -1,5 +1,5 @@
 use crate::{
-    files, impact, input,
+    files, impact, input, names,
     paging::{Body, Opts},
     read, Result,
 };
@@ -17,6 +17,7 @@ Examples:
   bykit inspect computeTax -d src config
   bykit inspect Engine.run src tests -g '!*.generated.ts'
   bykit inspect parse_command --all
+  bykit inspect pricing -d       # no such declaration: shows the file pricing.*
 
 Calls and references are lexical estimates. Imports belong to the declaring file.
 Narrow ambiguous names with Owner.name or a path. Use --all for full sections.";
@@ -82,6 +83,32 @@ fn import_line(line: &str) -> bool {
             && (s.contains("require(") || s.contains("readFileSync(")))
 }
 
+/// The import statements of `lines` outside `skip`, each with its index, a braced one joined.
+fn imports(lines: &[&str], skip: std::ops::Range<usize>) -> Vec<(usize, String)> {
+    let mut imports = Vec::new();
+    let mut i = 0;
+    while i < lines.len() {
+        let start = i;
+        i += 1;
+        if skip.contains(&start) || !import_line(lines[start]) {
+            continue;
+        }
+        let mut line = lines[start].trim().to_owned();
+        if line.contains('{') && !line.contains('}') {
+            while i < lines.len() && i - start < 32 && !skip.contains(&i) {
+                line.push(' ');
+                line.push_str(lines[i].trim());
+                i += 1;
+                if line.contains('}') {
+                    break;
+                }
+            }
+        }
+        imports.push((start, line));
+    }
+    imports
+}
+
 fn show_body(out: &mut String, hit: &Hit, all: bool, scope: &[(PathBuf, String)]) -> Result<()> {
     let path = Path::new(&hit.path);
     let source = files::load_text(path)?;
@@ -115,28 +142,13 @@ fn show_body(out: &mut String, hit: &Hit, all: bool, scope: &[(PathBuf, String)]
             )
         })
         .collect();
-    let mut imports = Vec::new();
-    let mut i = 0;
-    while i < lines.len() {
-        let start = i;
-        i += 1;
-        if (span.first..span.end).contains(&start) || !import_line(lines[start]) {
-            continue;
-        }
-        let mut line = lines[start].trim().to_owned();
-        if line.contains('{') && !line.contains('}') {
-            while i < lines.len() && i - start < 32 && !(span.first..span.end).contains(&i) {
-                line.push(' ');
-                line.push_str(lines[i].trim());
-                i += 1;
-                if line.contains('}') {
-                    break;
-                }
-            }
-        }
-        let relevant = line.split(split).any(|word| words.contains(word));
-        imports.push((!relevant, start, line));
-    }
+    let mut imports: Vec<_> = imports(&lines, span.first..span.end)
+        .into_iter()
+        .map(|(start, line)| {
+            let relevant = line.split(split).any(|word| words.contains(word));
+            (!relevant, start, line)
+        })
+        .collect();
     imports.sort_by_key(|item| item.0);
     let relevant_count = imports.iter().take_while(|entry| !entry.0).count();
     let mut context = String::new();
@@ -163,6 +175,26 @@ fn show_body(out: &mut String, hit: &Hit, all: bool, scope: &[(PathBuf, String)]
     Ok(())
 }
 
+/// How many files a name without a declaration lists.
+const FILES_SHOWN: usize = 5;
+
+/// The source files in the scanned scope that are named `name`, for a name without an owner
+/// that nothing declares.
+fn files_named<'a>(scope: &'a [(PathBuf, String)], name: &str) -> Vec<&'a (PathBuf, String)> {
+    if name.contains('.') || name.contains("::") {
+        return Vec::new();
+    }
+    let name = names::composed(name);
+    scope
+        .iter()
+        .filter(|(path, _)| {
+            path.file_stem()
+                .is_some_and(|stem| names::composed(&stem.to_string_lossy()) == name)
+                && read::is_source(path)
+        })
+        .collect()
+}
+
 pub fn run(args: &Args, opts: &Opts, deadline: Option<Duration>) -> Result<Body> {
     let started = Instant::now();
     // Request impact's structured results independent of the final page budget.
@@ -185,26 +217,69 @@ pub fn run(args: &Args, opts: &Opts, deadline: Option<Duration>) -> Result<Body>
     )?;
     // An unrelated large or unreadable file does not invalidate the local
     // bindings we did find. Keep impact's partial warning in the response.
-    if !args.deps || deadline.is_some_and(|limit| started.elapsed() >= limit) {
-        scope = Vec::new();
-    }
+    let out_of_time = deadline.is_some_and(|limit| started.elapsed() >= limit);
     let fields = body
         .fields
         .take()
         .ok_or_else(|| input("missing symbol impact report"))?;
     let report: Report = serde_json::from_value(serde_json::Value::Object(fields))
         .map_err(|e| input(format!("invalid symbol impact report: {e}")))?;
+    // Only a complete scan can tell that a name is a file and not a declaration.
+    let named = if report.declarations.is_empty() && body.partial.is_none() {
+        files_named(&scope, &args.name)
+    } else {
+        Vec::new()
+    };
+    // The one file to show instead, when it can be read.
+    let file = match named.as_slice() {
+        [file] => files::load_text(&file.0)
+            .ok()
+            .map(|source| (file.0.clone(), file.1.clone(), source)),
+        _ => None,
+    };
+    let named: Vec<String> = match named.len() {
+        0 | 1 => Vec::new(),
+        _ => named.iter().map(|(_, name)| name.clone()).collect(),
+    };
+    if !args.deps || out_of_time {
+        scope = Vec::new();
+    }
     let mut out = format!(
         "impact: {} (heuristic)\n",
         body.summary.as_deref().unwrap_or_default()
     );
+    if file.is_some() {
+        out.clear();
+    }
     if report.depth_capped {
         out.push_str("  dependency traversal capped at depth 4\n");
     }
     match report.declarations.len() {
+        0 if file.is_some() => (),
         0 => writeln!(out, "no declarations for {:?}", args.name).unwrap(),
         1 => (),
         n => writeln!(out, "ambiguous: {n} declarations, narrow by path or owner").unwrap(),
+    }
+    if !named.is_empty() {
+        writeln!(out, "files named {:?}", args.name).unwrap();
+        let shown = if opts.all {
+            named.len()
+        } else {
+            named.len().min(FILES_SHOWN)
+        };
+        for name in &named[..shown] {
+            writeln!(out, "  {name}").unwrap();
+        }
+        if shown < named.len() {
+            writeln!(out, "  +{} more (--all)", named.len() - shown).unwrap();
+        }
+        writeln!(
+            out,
+            "narrow by path: bykit inspect {} {}",
+            args.name,
+            read::quoted(&named[0])
+        )
+        .unwrap();
     }
     body.heads.clear();
     for (label, hits, limit) in [
@@ -281,6 +356,28 @@ pub fn run(args: &Args, opts: &Opts, deadline: Option<Duration>) -> Result<Body>
     }
     if report.truncated_files > 0 {
         out.push_str("additional file groups omitted (--all)\n");
+    }
+    if let Some((path, name, source)) = file {
+        let mut head = format!("no declaration {:?}; file {name}\n", args.name);
+        let mut context = String::new();
+        if !scope.is_empty() {
+            let lines: Vec<_> = source.lines().collect();
+            local::file_context(&mut context, &scope, &path, &lines, &imports(&lines, 0..0));
+        }
+        if !context.is_empty() {
+            context.insert_str(0, "local dependencies (heuristic)\n");
+        }
+        // What the other sections leave of the page, but at least half of it: then they
+        // go on to the next page instead of the file.
+        let used = head.chars().count() + context.chars().count() + out.chars().count();
+        let room = opts.budget.saturating_sub(used).max(opts.budget / 2);
+        head.push_str(&read::inline_view(&path, &source, room, opts.all)?);
+        head.push('\n');
+        head.push_str(&context);
+        out.insert_str(0, &head);
+        // The file answers the call: no count of nothing, and `main` exits with 0.
+        body.summary = None;
+        body.fields = Some(serde_json::Map::from_iter([("file".into(), name.into())]));
     }
     body.text = out;
     Ok(body)

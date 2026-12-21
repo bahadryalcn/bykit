@@ -195,3 +195,177 @@ fn many_calls_are_bounded_and_all_recovers_tail() {
     );
     assert!(output(inspect(&dir, "ping").arg("--all")).contains("x.js:101  ping(99)"));
 }
+
+/// `src/pricing.js` imports `src/tax.js`; nothing declares `pricing`.
+fn pricing() -> TempDir {
+    let dir = tempdir().unwrap();
+    let src = dir.path().join("src");
+    fs::create_dir(&src).unwrap();
+    fs::write(
+        src.join("pricing.js"),
+        "import { computeTax } from './tax.js';\nimport rates from './rates.js';\n\nexport function total(cents) {\n  return cents + computeTax(cents, rates);\n}\n",
+    )
+    .unwrap();
+    fs::write(
+        src.join("tax.js"),
+        "export function computeTax(amount, rates) {\n  return amount * rates.ch;\n}\n",
+    )
+    .unwrap();
+    fs::write(src.join("rates.js"), "export default { ch: 0.081 };\n").unwrap();
+    // Not source files.
+    fs::write(dir.path().join("pricing.md"), "# Notes\n").unwrap();
+    fs::write(dir.path().join("pricing.json"), "{}").unwrap();
+    dir
+}
+
+fn missing(cmd: &mut Command) -> String {
+    String::from_utf8(cmd.assert().code(1).get_output().stderr.clone()).unwrap()
+}
+
+#[test]
+fn a_file_name_without_a_declaration_shows_the_file() {
+    let dir = pricing();
+    let text = output(&mut inspect(&dir, "pricing"));
+    assert!(
+        text.starts_with(
+            "no declaration \"pricing\"; file src/pricing.js\n1: import { computeTax } from './tax.js';\n"
+        ),
+        "{text}"
+    );
+    assert!(text.ends_with("6: }\n"), "{text}");
+    assert!(!text.contains("impact:"), "{text}");
+    let deps = output(inspect(&dir, "pricing").arg("-d"));
+    let (_, context) = deps
+        .split_once("local dependencies (heuristic)\n")
+        .unwrap_or_else(|| panic!("{deps}"));
+    assert_eq!(
+        context,
+        "  src/tax.js:1  export function computeTax(amount, rates) { return amount * rates.ch; }\n  src/rates.js\n"
+    );
+    let json: serde_json::Value =
+        serde_json::from_str(&output(inspect(&dir, "pricing").arg("--json"))).unwrap();
+    assert_eq!(json["file"], "src/pricing.js", "{json}");
+    assert_eq!(json["total"], 0, "{json}");
+    assert!(json["output"].as_str().unwrap().contains("6: }"), "{json}");
+    let json: serde_json::Value =
+        serde_json::from_str(&output(inspect(&dir, "total").arg("--json"))).unwrap();
+    assert!(json.get("file").is_none(), "{json}");
+}
+
+#[test]
+fn references_to_a_file_name_stay_after_the_file() {
+    let dir = pricing();
+    fs::write(
+        dir.path().join("src/main.js"),
+        "pricing(1);\nconst alias = pricing;\n",
+    )
+    .unwrap();
+    let text = output(&mut inspect(&dir, "pricing"));
+    let file = text.find("6: }").unwrap_or_else(|| panic!("{text}"));
+    for part in [
+        "likely call sites",
+        "src/main.js:1",
+        "other references",
+        "src/main.js:2",
+    ] {
+        assert!(text[file..].contains(part), "{part}: {text}");
+    }
+}
+
+#[test]
+fn a_declaration_wins_over_a_file() {
+    let dir = pricing();
+    fs::write(dir.path().join("src/total.js"), "export default 1;\n").unwrap();
+    let text = output(&mut inspect(&dir, "total"));
+    assert!(text.contains("declaration src/pricing.js:4"), "{text}");
+    assert!(!text.contains("src/total.js"), "{text}");
+}
+
+#[test]
+fn several_files_with_the_name_are_listed() {
+    let dir = pricing();
+    for i in 0..7 {
+        let sub = dir.path().join(format!("m{i}"));
+        fs::create_dir(&sub).unwrap();
+        fs::write(sub.join("pricing.ts"), "export default 1;\n").unwrap();
+    }
+    let text = missing(&mut inspect(&dir, "pricing"));
+    for part in [
+        "no declarations for \"pricing\"",
+        "files named \"pricing\"\n  m0/pricing.ts\n",
+        "  +3 more (--all)",
+        "narrow by path: bykit inspect pricing m0/pricing.ts",
+    ] {
+        assert!(text.contains(part), "{part}: {text}");
+    }
+    assert!(!text.contains("export default"), "{text}");
+    assert!(missing(inspect(&dir, "pricing").arg("--all")).contains("src/pricing.js"));
+    let narrowed = output(inspect(&dir, "pricing").arg("m0/pricing.ts"));
+    assert!(narrowed.contains("1: export default 1;"), "{narrowed}");
+}
+
+#[test]
+fn only_an_unqualified_name_in_scope_after_a_complete_scan_finds_a_file() {
+    let dir = pricing();
+    fs::create_dir(dir.path().join("other")).unwrap();
+    fs::write(dir.path().join(".gitignore"), "ignored/\n").unwrap();
+    fs::create_dir(dir.path().join("ignored")).unwrap();
+    fs::write(dir.path().join("ignored/hidden.js"), "export default 1;\n").unwrap();
+    let plain = "impact: 0 declarations, 0 likely call sites, 0 other references (heuristic)\n";
+    for (name, args) in [
+        ("absent", &[][..]),
+        ("Pricing", &[]),
+        ("pricin", &[]),
+        ("hidden", &[]),
+        ("pricing", &["other"]),
+        ("pricing", &["-g", "!pricing.js"]),
+        ("src.pricing", &[]),
+        ("src::pricing", &[]),
+    ] {
+        let text = missing(inspect(&dir, name).args(args));
+        assert!(
+            text.starts_with(plain) && text.contains("no declarations for"),
+            "{name} {args:?}: {text}"
+        );
+        assert!(!text.contains("file"), "{name} {args:?}: {text}");
+    }
+    // A skipped file can hold the declaration.
+    fs::File::create(dir.path().join("large.js"))
+        .unwrap()
+        .set_len(2 * 1024 * 1024)
+        .unwrap();
+    let text = missing(&mut inspect(&dir, "pricing"));
+    assert!(
+        text.contains("skipped") && !text.contains("file src"),
+        "{text}"
+    );
+}
+
+#[test]
+fn a_large_file_shows_its_start_and_the_command_for_the_rest() {
+    let dir = tempdir().unwrap();
+    let mut source = String::from("\n");
+    for i in 0..200 {
+        source.push_str(&format!("// row {i:03} {}\n", "y".repeat(40)));
+    }
+    fs::write(dir.path().join("big.js"), &source).unwrap();
+    fs::write(dir.path().join("use.js"), "use(big);\n").unwrap();
+    let text = output(&mut inspect(&dir, "big"));
+    assert!(text.chars().count() <= 4000, "{text}");
+    assert!(!text.contains("--page"), "{text}");
+    assert!(text.ends_with("use.js:1  use(big);\n"), "{text}");
+    let (_, rest) = text
+        .split_once("rest: bykit read big.js --lines ")
+        .unwrap_or_else(|| panic!("{text}"));
+    let range = rest.lines().next().unwrap();
+    let start: usize = range.strip_suffix(":201").unwrap().parse().unwrap();
+    // Every line before the range is shown whole.
+    for (i, line) in source.lines().enumerate().take(start - 1) {
+        assert!(
+            text.contains(&format!("\n{}: {line}\n", i + 1)),
+            "{i}: {text}"
+        );
+    }
+    let all = output(inspect(&dir, "big").arg("--all"));
+    assert!(all.contains("201: // row 199"), "{all}");
+}

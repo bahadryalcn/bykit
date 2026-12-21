@@ -64,6 +64,13 @@ fn target<'a>(
     matches.next().is_none().then_some(hit)
 }
 
+fn is_script(path: &Path) -> bool {
+    matches!(
+        path.extension().and_then(|v| v.to_str()),
+        Some("js" | "ts" | "jsx" | "tsx" | "mjs" | "cjs")
+    )
+}
+
 pub(super) fn append(
     out: &mut String,
     scope: &[(PathBuf, String)],
@@ -71,12 +78,7 @@ pub(super) fn append(
     import: &str,
     body: &str,
 ) {
-    if out.len() >= CONTEXT_BYTES
-        || !matches!(
-            path.extension().and_then(|v| v.to_str()),
-            Some("js" | "ts" | "jsx" | "tsx" | "mjs" | "cjs")
-        )
-    {
+    if out.len() >= CONTEXT_BYTES || !is_script(path) {
         return;
     }
     let (Some(binding), Some((spec, cwd_relative))) = (BINDING.captures(import), specifier(import))
@@ -162,6 +164,43 @@ pub(super) fn append(
                 .collect::<Vec<_>>()
                 .join(" ");
             push_row(out, format!("  {name}:{}  {snippet}\n", span.line + 1));
+        }
+    }
+}
+
+/// The local modules that a whole file imports: the helpers and settings `append` finds for
+/// an import, else the module's path.
+pub(super) fn file_context(
+    out: &mut String,
+    scope: &[(PathBuf, String)],
+    path: &Path,
+    lines: &[&str],
+    imports: &[(usize, String)],
+) {
+    if !is_script(path) {
+        return;
+    }
+    let body = lines
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| imports.iter().all(|(at, _)| at != i))
+        .map(|(_, line)| *line)
+        .collect::<Vec<_>>()
+        .join("\n");
+    for (_, import) in imports {
+        let before = out.len();
+        append(out, scope, path, import, &body);
+        if out.len() > before {
+            continue;
+        }
+        let Some((spec, false)) = specifier(import) else {
+            continue;
+        };
+        if !spec.starts_with("./") && !spec.starts_with("../") {
+            continue;
+        }
+        if let Some((_, name)) = target(scope, path, spec) {
+            push_row(out, format!("  {name}\n"));
         }
     }
 }

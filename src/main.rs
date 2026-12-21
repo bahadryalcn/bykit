@@ -2593,7 +2593,10 @@ fn execute(cli: &Cli, start: Instant, invocation: &mut governance::Invocation) -
                 | Command::Symbol { .. }
                 | Command::Refs { .. }
                 | Command::Inspect(_)
-                    if body.total == Some(0) =>
+                    // `inspect` has fields only when it shows a file for the name.
+                    if body.total == Some(0)
+                        && !(matches!(cli.command, Command::Inspect(_))
+                            && body.fields.is_some()) =>
                 {
                     reason = Some(if body.partial.is_some() {
                         "partial"

@@ -1145,6 +1145,64 @@ fn auto_source(extension: &str) -> bool {
     outlined(extension) && !matches!(extension, "md" | "mdx" | "markdown")
 }
 
+/// Whether a file with this name is source code that has an outline.
+pub(crate) fn is_source(path: &Path) -> bool {
+    auto_source(&source_extension(path))
+}
+
+/// A file under another command's heading, in `room` characters: whole and numbered when it
+/// fits (or with `all`), else the default view of `read` and the command for the rest.
+pub(crate) fn inline_view(path: &Path, text: &str, room: usize, all: bool) -> Result<String> {
+    let whole = source_lines(text.lines(), 0, true);
+    if all || paging::fits_plain(&whole, room, false) {
+        return Ok(whole);
+    }
+    // Below the file's own size, so `read` answers with its outline and first lines, and
+    // with space for the command that replaces its footer.
+    let name = quoted(&crate::files::display(path));
+    let opts = Opts {
+        budget: room
+            .saturating_sub(name.chars().count() + 40)
+            .min(text.chars().count().saturating_sub(1)),
+        json: false,
+        page: None,
+        all: false,
+        slack: 0,
+    };
+    let body = read(
+        path, None, false, None, None, false, None, None, &opts, None,
+    )?;
+    let body = clip_body(body, None, false, &opts);
+    let view = paging::render(&body, &opts).map_err(input)?.text;
+    let view = view.trim_end();
+    let (view, footer) = view.rsplit_once('\n').unwrap_or((view, ""));
+    // The footer's `--page 1` would name a page of this command.
+    let shown = footer.split(" · ").next().unwrap_or_default();
+    let rest = shown
+        .split_once("lines 1-")
+        .and_then(|(_, range)| range.split_once(" of "))
+        .and_then(|(last, total)| Some((last.parse::<usize>().ok()?, total)));
+    let rest = match rest {
+        // A last line that the page cut comes again, whole.
+        Some((last, total)) => {
+            let line = text.lines().nth(last.saturating_sub(1)).unwrap_or_default();
+            let cut = !view.ends_with(&format!("{last}: {line}"));
+            format!("--lines {}:{total}", last + usize::from(!cut))
+        }
+        None => "--all".into(),
+    };
+    Ok(format!("{view}\n{shown} · rest: bykit read {name} {rest}"))
+}
+
+/// A path as a shell argument.
+pub(crate) fn quoted(path: &str) -> String {
+    if path.contains(' ') {
+        format!("\"{path}\"")
+    } else {
+        path.to_owned()
+    }
+}
+
 /// One-line functions can contain their entire body. Keep their location
 /// and symbol so one long entry cannot crowd out the rest of a preview.
 fn automatic_entry(lines: &[&str], decl: &Decl, extension: &str) -> String {
