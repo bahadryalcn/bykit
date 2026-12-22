@@ -663,3 +663,35 @@ fn passing_tests_are_neither_context_nor_last_lines_below_a_failure() {
         "{text}"
     );
 }
+
+/// A passing test suite often logs the same warning once per module.
+#[test]
+fn a_passing_run_folds_log_lines_that_differ_only_in_their_fields() {
+    let home = tempdir().unwrap();
+    let mut log = String::new();
+    for name in ["billing", "catalog", "orders", "tax", "returns", "support"] {
+        log.push_str(&format!(
+            "[warn] permissions: denied permission=\"{name}:write\" stack=[\"Error: missing permission {name}:write\"]\n"
+        ));
+        log.push_str(&"ok module\n".repeat(4));
+    }
+    // The message is in a field here, or differs before the fields.
+    log.push_str("level=error msg=\"disk is full\" host=a\n");
+    log.push_str("level=error msg=\"lost the database\" host=a\n");
+    log.push_str("ERROR while saving draft id=1\nERROR while saving order id=1\n");
+    log.push_str(&"ok module\n".repeat(20));
+    log.push_str("24 passed, 0 failed\n");
+    let text = printed(home.path(), &[], &log);
+    assert!(text.contains("billing:write"), "{text}");
+    assert!(text.contains("(×6 similar, 4 more in log)"), "{text}");
+    assert_eq!(text.matches("[warn]").count(), 2, "{text}");
+    for kept in [
+        "disk is full",
+        "lost the database",
+        "saving draft",
+        "saving order",
+    ] {
+        assert!(text.contains(kept), "{kept}: {text}");
+    }
+    assert!(text.contains("24 passed, 0 failed"), "{text}");
+}

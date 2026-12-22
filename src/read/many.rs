@@ -1,6 +1,7 @@
 //! `bykit read a.ts:40-90 b.ts:10-30`: inline line ranges and several files in one call.
 use super::{at_revision, line_range, read, read_range};
 use crate::{
+    input,
     paging::{Body, Opts},
     Result,
 };
@@ -60,6 +61,75 @@ pub fn specs(paths: &[PathBuf]) -> Vec<(PathBuf, Option<String>)> {
         specs.push(split_spec(arg));
     }
     specs
+}
+
+/// Whether the argument is a file pattern, not the name of an existing file.
+pub fn is_pattern(path: &Path) -> bool {
+    path.to_str().is_some_and(|text| text.contains(WILDCARDS)) && !path.exists()
+}
+
+const WILDCARDS: [char; 4] = ['*', '?', '[', '{'];
+
+/// Replaces each file pattern by the files it matches, as a shell does: PowerShell and cmd
+/// pass `src/*/index.ts` on as it is. `*` stays inside one folder and `**` crosses folders.
+/// Ignored files are left out.
+pub fn matched(specs: Vec<(PathBuf, Option<String>)>) -> Result<Vec<(PathBuf, Option<String>)>> {
+    let mut files = Vec::new();
+    for (path, range) in specs {
+        if !is_pattern(&path) {
+            files.push((path, range));
+            continue;
+        }
+        let found = files_like(&path)?;
+        if found.is_empty() {
+            return Err(
+                input(format!("no file matches {}", crate::files::display(&path)))
+                    .with_reason("not_found"),
+            );
+        }
+        files.extend(found.into_iter().map(|file| (file, range.clone())));
+    }
+    Ok(files)
+}
+
+fn files_like(pattern: &Path) -> Result<Vec<PathBuf>> {
+    let text = pattern.to_string_lossy();
+    // Only on Windows is `\\` a separator and no escape.
+    let text = if cfg!(windows) {
+        text.replace('\\', "/")
+    } else {
+        text.into_owned()
+    };
+    let text = text.strip_prefix("./").unwrap_or(&text);
+    let wild = text.find(WILDCARDS).unwrap_or(text.len());
+    // The folder before the first wildcard, with its `/`.
+    let (folder, rest) = text.split_at(text[..wild].rfind('/').map_or(0, |at| at + 1));
+    let matcher = globset::GlobBuilder::new(&crate::names::composed(rest))
+        .literal_separator(true)
+        .build()
+        .map_err(|err| input(err.to_string()))?
+        .compile_matcher();
+    let root = Path::new(if folder.is_empty() { "." } else { folder });
+    // `{a/b,c}` can hold separators too, so this is the deepest a match can be.
+    let depth = (!rest.contains("**")).then(|| rest.split('/').count());
+    let mut found: Vec<PathBuf> = ignore::WalkBuilder::new(root)
+        .require_git(false)
+        .hidden(false)
+        .max_depth(depth)
+        .filter_entry(|entry| entry.file_name() != ".git")
+        .build()
+        .flatten()
+        .filter(|entry| entry.path().is_file())
+        .filter_map(|entry| {
+            let inside = entry.path().strip_prefix(root).ok()?;
+            let name = crate::names::composed(&inside.to_string_lossy()).into_owned();
+            matcher
+                .is_match(name)
+                .then(|| Path::new(folder).join(inside))
+        })
+        .collect();
+    found.sort();
+    Ok(found)
 }
 
 /// `A:B` or `A-B` as `A:B`, for an argument that is no existing path.

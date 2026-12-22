@@ -2022,7 +2022,11 @@ fn read_command(args: &ReadArgs, opts: &Opts) -> Result<Body> {
         )),
     };
     let lines = &lines.clone().or(spelled);
-    let specs = read::specs(paths);
+    let mut specs = read::specs(paths);
+    // A pattern names files of today, which an older revision may not have.
+    if rev.is_none() {
+        specs = read::matched(specs)?;
+    }
     let inline = specs.iter().any(|(_, range)| range.is_some());
     if inline {
         let other = [
@@ -2091,7 +2095,7 @@ fn read_command(args: &ReadArgs, opts: &Opts) -> Result<Body> {
 /// Whether `bykit read` shows one file with no option that chooses a view.
 fn default_view(args: &ReadArgs) -> bool {
     let specs = read::specs(&args.paths);
-    matches!(specs.as_slice(), [(_, None)])
+    matches!(specs.as_slice(), [(path, None)] if !read::is_pattern(path))
         && args.lines.is_none()
         && args.start.is_none()
         && args.end.is_none()
@@ -2117,7 +2121,7 @@ fn chosen_view(command: &Command) -> bool {
                 || read::specs(&args.paths)
                     .iter()
                     .enumerate()
-                    .any(|(at, (_, range))| range.is_some() || at > 0)
+                    .any(|(at, (path, range))| range.is_some() || at > 0 || read::is_pattern(path))
         }
         _ => false,
     }

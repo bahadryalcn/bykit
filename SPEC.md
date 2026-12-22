@@ -817,6 +817,10 @@ HEAD, or a range past the end of the file). An untracked file has `0 commits`. `
   The same stream backs every page, without a single-file overview.
   `--symbol`, `--at` and `--around`
   take one file. `--tag` needs a range for every file.
+- A pattern (`bykit read 'src/*/index.ts'`, also with a range behind it) reads the files it
+  matches, because PowerShell and cmd do not expand it. `*` stays inside one folder, `**`
+  crosses folders, ignored files are left out, and no match exits 2. A name that exists as
+  written is no pattern, and `--rev` takes names only.
 - With a line range (`--lines` or inline) or `--outline` and no `--budget`, the page size is
   at least 16,000 characters, so the chosen range or outline is not cut at the default
   4,000. An outline then fits whole up to 24,000 (see paging); a 5,500-line file with 260
@@ -2212,7 +2216,9 @@ like "error handling" are not hits. A passing test line (`ok …`, `✔`, `✓`,
 Hits that differ only in digits print once with `(×N similar)`;
 the first five distinct folded hits of each group still print as bare lines (no context)
 so a handful of failing test names stay visible, and when more are folded the count reads
-`(×N similar, M more in log)`. When every folded hit prints as such a line, the count is
+`(×N similar, M more in log)`. After exit code 0, log lines with the same message before
+their fields (`[warn] db: slow query ms=812 table=users`) also fold: the first two print,
+the rest are counted. When every folded hit prints as such a line, the count is
 left out. Identical repeats are only counted. A folded hit is still
 the preceding context of the next distinct hit, so a new error message keeps its `FAIL …`
 header.

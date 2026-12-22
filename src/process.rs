@@ -1263,10 +1263,19 @@ fn execute(
                     // In structured logs the changing digits outside the timestamp and
                     // tracing fields can be a status, object ID or source location.
                     let key = diagnostic_key(&line);
+                    // After success only the message counts, not the fields behind it.
+                    let message = (code == 0).then(|| message_before_fields(&key)).flatten();
                     let fold_numbers = matches!(key, std::borrow::Cow::Borrowed(_))
                         && !line.contains('=')
                         && !line.contains("\":");
-                    let key = if fold_numbers {
+                    let most = match message {
+                        Some(_) => 1,
+                        None if fold_numbers => MAX_VARIANTS,
+                        None => 0,
+                    };
+                    let key = if let Some(message) = message {
+                        format!("{message}\0")
+                    } else if fold_numbers {
                         line.chars().filter(|c| !c.is_ascii_digit()).collect()
                     } else {
                         key.into_owned()
@@ -1278,7 +1287,7 @@ fn execute(
                         let block = &mut blocks[tier][first];
                         block.similar += 1;
                         block.later &= later;
-                        if fold_numbers && block.variants.len() < MAX_VARIANTS {
+                        if block.variants.len() < most {
                             let first_text = block.lines.iter().find(|(i, _)| *i == block.hit);
                             if first_text.is_none_or(|(_, text)| *text != line)
                                 && block.variants.iter().all(|(_, text)| *text != line)
@@ -2668,6 +2677,20 @@ fn log_query(paths: &[PathBuf], query: &str, stdin: bool) -> Result<crate::pagin
         }
     }
     Ok(ranker.finish())
+}
+
+/// `[warn] permissions: denied` of `[warn] permissions: denied user=7 stack=["…"]`. None if
+/// less than two words are before the first field: then the message is in a field itself.
+fn message_before_fields(line: &str) -> Option<&str> {
+    static FIELD: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    let field = FIELD.get_or_init(|| {
+        regex::Regex::new(r"(?-u)[ \t]+[A-Za-z_][A-Za-z0-9_.-]*=").expect("log field")
+    });
+    let message = &line[..field.find(line)?.start()];
+    let words = message
+        .split(|c: char| !c.is_alphabetic())
+        .filter(|word| word.chars().nth(1).is_some());
+    (words.take(2).count() == 2).then_some(message)
 }
 
 /// Ignore only log metadata when comparing diagnostics. Keep the keys and separators so a

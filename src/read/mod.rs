@@ -1476,7 +1476,7 @@ mod scan;
 #[cfg(test)]
 pub(crate) use blocks::Block;
 pub(crate) use blocks::{enclosing_blocks, BlockAt};
-pub use many::{read_many, specs, RANGE_BUDGET};
+pub use many::{is_pattern, matched, read_many, specs, RANGE_BUDGET};
 use outline::declarations;
 #[cfg(test)]
 use scan::element;

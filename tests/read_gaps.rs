@@ -748,3 +748,52 @@ fn huge_broken_files_are_read_in_linear_time() {
         assert_eq!(code, 0, "{start}");
     }
 }
+
+/// PowerShell and cmd pass `src/*/index.ts` on as it is.
+#[test]
+fn a_pattern_reads_the_files_it_matches() {
+    let s = Sandbox::new();
+    for folder in ["src/a", "src/b", "src/b/deep", "skipped/c"] {
+        fs::create_dir_all(s.root.path().join(folder)).unwrap();
+    }
+    s.write(".gitignore", "skipped/\n");
+    s.write("src/a/index.ts", "one\ntwo\n");
+    s.write("src/b/index.ts", "three\nfour\n");
+    s.write("src/b/deep/index.ts", "five\nsix\n");
+    s.write("src/b/other.ts", "seven\n");
+    s.write("skipped/c/index.ts", "eight\n");
+    s.write("[id].ts", "nine\n");
+    let sep = if cfg!(windows) { "\\" } else { "/" };
+    let both = "==> src/a/index.ts <==\none\ntwo\n\n==> src/b/index.ts <==\nthree\nfour\n";
+    for pattern in ["src/*/index.ts", "./src/*/index.ts", "src/{a,b}/index.ts"] {
+        assert_eq!(s.read(&[pattern]), (0, both.to_owned()), "{pattern}");
+    }
+    assert_eq!(
+        s.read(&[&["src", "*", "index.ts"].join(sep)]),
+        (0, both.to_owned())
+    );
+    let (code, all) = s.read(&["src/**/index.ts"]);
+    assert_eq!((code, all.matches("==> ").count()), (0, 3), "{all}");
+    let (code, all) = s.read(&["*/*/index.ts"]);
+    assert_eq!((code, all.matches("==> ").count()), (0, 2), "{all}");
+    // One match reads as that file does, and a range counts for every match.
+    assert_eq!(s.read(&["src/a/*.ts"]), s.read(&["src/a/index.ts"]));
+    let (code, ranges) = s.read(&["src/*/index.ts:2-2"]);
+    assert_eq!(code, 0, "{ranges}");
+    assert!(
+        ranges.contains("two") && ranges.contains("four"),
+        "{ranges}"
+    );
+    assert!(
+        !ranges.contains("one") && !ranges.contains("three"),
+        "{ranges}"
+    );
+    // A name that exists as written is no pattern.
+    assert_eq!(s.read(&["[id].ts"]), (0, "nine\n".to_owned()));
+    let (code, missing) = s.read(&["src/*/none.ts"]);
+    assert_eq!(code, 2, "{missing}");
+    assert!(
+        missing.contains("no file matches src/*/none.ts"),
+        "{missing}"
+    );
+}
