@@ -173,6 +173,15 @@ pub(crate) const CLAUDE_MATCHER: &str = "Bash|PowerShell|Grep";
 pub(crate) const CLAUDE_LEGACY_MATCHERS: &[&str] =
     &["Bash", "Bash|PowerShell", "Bash|PowerShell|Grep|Glob"];
 
+/// The events one agent's entry is registered for: Claude Code also gets `PostToolUse`.
+pub(crate) fn events(name: &str, event: &'static str) -> Vec<&'static str> {
+    if name == "claude" {
+        vec![event, "PostToolUse"]
+    } else {
+        vec![event]
+    }
+}
+
 fn spec(agent: Agent) -> Spec {
     let pre_bash = Kind::Json {
         event: "PreToolUse",
@@ -339,9 +348,14 @@ pub fn print(agent: Agent) -> Result<String> {
         }))?);
     }
     match spec.kind {
-        Kind::Json { event, .. } => Ok(serde_json::to_string_pretty(
-            &json!({"hooks": {event: [group(&spec).expect("JSON hook")]}}),
-        )?),
+        Kind::Json { event, .. } => {
+            let group = group(&spec).expect("JSON hook");
+            let hooks: Map<String, Value> = events(spec.name, event)
+                .into_iter()
+                .map(|event| (event.to_owned(), json!([group])))
+                .collect();
+            Ok(serde_json::to_string_pretty(&json!({ "hooks": hooks }))?)
+        }
         Kind::Plugin => Ok(PLUGIN.trim_end().into()),
     }
 }
@@ -519,9 +533,23 @@ pub(crate) fn plan_into(
     } else {
         Document::new("{}".into())
     };
-    let changed = apply_json_hook(&spec, event, &group, &mut doc.text, install)?;
+    let changed = apply_events(&spec, event, &group, &mut doc.text, install)?;
     if changed || had_entry {
         writes.insert(path, doc);
+    }
+    Ok(changed)
+}
+
+fn apply_events(
+    spec: &Spec,
+    event: &'static str,
+    group: &Value,
+    text: &mut String,
+    install: bool,
+) -> Result<bool> {
+    let mut changed = false;
+    for event in events(spec.name, event) {
+        changed |= apply_json_hook(spec, event, group, text, install)?;
     }
     Ok(changed)
 }
@@ -619,7 +647,7 @@ fn plan(root: &Path, spec: &Spec, path: &Path, install: bool) -> Result<Change> 
     } else {
         Document::new("{}".into())
     };
-    if !apply_json_hook(spec, event, &group, &mut doc.text, install)? {
+    if !apply_events(spec, event, &group, &mut doc.text, install)? {
         return Ok(Change::Same);
     }
     Ok(Change::Write(doc))
@@ -684,6 +712,7 @@ fn hook_health(root: &Path, spec: &Spec) -> Result<(bool, &'static str)> {
         return Err(input("expected a hook configuration file"));
     }
     let text = fs::read_to_string(&path)?;
+    let (mut incomplete, mut orphan) = (false, false);
     let (matches, stale) = match spec.kind {
         Kind::Json { event, matcher } => {
             let settings: Value = serde_json::from_str(&text).map_err(|e| input(e.to_string()))?;
@@ -713,30 +742,43 @@ fn hook_health(root: &Path, spec: &Spec) -> Result<(bool, &'static str)> {
             if !settings.is_object() || settings.get("hooks").is_some_and(|v| !v.is_object()) {
                 return Err(input("expected hook settings object"));
             }
-            let Some(groups) = settings["hooks"].get(event) else {
-                return Ok((false, "missing"));
-            };
-            let groups = groups
-                .as_array()
-                .ok_or_else(|| input("expected hook groups"))?;
             let command = format!("bykit hook {}", spec.name);
-            let mut matches = 0;
-            let mut stale = false;
-            for group in groups {
-                let entries = group["hooks"]
-                    .as_array()
-                    .ok_or_else(|| input("expected hooks"))?;
-                for entry in entries {
-                    if entry["command"] == command {
-                        if group["matcher"] == matcher && entry["type"] == "command" {
-                            matches += 1;
-                        } else {
-                            stale = true;
+            // Per event: the entries as expected, and whether another shape of one exists.
+            let mut found = Vec::new();
+            for event in events(spec.name, event) {
+                let mut matches = 0;
+                let mut stale = false;
+                if let Some(groups) = settings["hooks"].get(event) {
+                    let groups = groups
+                        .as_array()
+                        .ok_or_else(|| input("expected hook groups"))?;
+                    for group in groups {
+                        let entries = group["hooks"]
+                            .as_array()
+                            .ok_or_else(|| input("expected hooks"))?;
+                        for entry in entries {
+                            if entry["command"] == command {
+                                if group["matcher"] == matcher && entry["type"] == "command" {
+                                    matches += 1;
+                                } else {
+                                    stale = true;
+                                }
+                            }
                         }
                     }
                 }
+                found.push((matches, stale));
             }
-            (matches, stale)
+            let (matches, mut stale) = found[0];
+            let mut duplicate = false;
+            // A later event that is missing or different makes the install an outdated one.
+            for &(count, other) in &found[1..] {
+                stale |= other;
+                duplicate |= count > 1;
+                incomplete |= count == 0 && matches > 0;
+                orphan |= count > 0 && matches == 0;
+            }
+            (if duplicate { 2 } else { matches }, stale || orphan)
         }
         Kind::Plugin => (usize::from(text.starts_with(PLUGIN_MARKER)), false),
     };
@@ -744,6 +786,7 @@ fn hook_health(root: &Path, spec: &Spec) -> Result<(bool, &'static str)> {
         0 if stale => "outdated",
         0 => "missing",
         _ if stale || matches > 1 => "duplicate",
+        _ if incomplete => "outdated",
         _ if hook_disabled() => "disabled",
         _ if !bykit_on_path() => "binary_missing",
         _ => "configured",
@@ -835,7 +878,8 @@ fn resolve_rewrite_bin(self_exe: bool, powershell: bool) -> Option<String> {
     }
 }
 
-/// Answers one hook event from `agent` on stdin. Prints JSON only when it rewrites a command.
+/// Answers one hook event from `agent` on stdin. Prints JSON only when it rewrites a command,
+/// redirects it or shortens its output.
 pub fn handle(agent: Agent, self_exe: bool) -> Result<()> {
     let stdin = std::io::stdin();
     // A host sends the event through a pipe. At a terminal a person typed the handler's
@@ -859,6 +903,9 @@ pub fn handle(agent: Agent, self_exe: bool) -> Result<()> {
             if agent == Agent::Antigravity && event.get("hookEventName").is_some() {
                 return antigravity_reply(&event, self_exe, started);
             }
+            if agent == Agent::Claude && event["hook_event_name"] == "PostToolUse" {
+                return compact_reply(&event, started);
+            }
             let (response, outcome) = if let Some(reply) = rewrite_reply(agent, &event, self_exe) {
                 (Some(reply), "rewrite")
             } else if let Some(reply) = strict_reply(agent, &event) {
@@ -867,7 +914,7 @@ pub fn handle(agent: Agent, self_exe: bool) -> Result<()> {
                 (None, passthrough(agent, &event)?)
             };
             if let Some(cwd) = checked_cwd(&event) {
-                crate::stats::hook(spec(agent).name, outcome, started.elapsed(), cwd);
+                crate::stats::hook(spec(agent).name, outcome, started.elapsed(), cwd, None);
             }
             response
         });
@@ -875,6 +922,16 @@ pub fn handle(agent: Agent, self_exe: bool) -> Result<()> {
         println!("{response}");
     }
     Ok(())
+}
+
+/// Claude Code's `PostToolUse`: shorter output for the model. Only a change is logged.
+fn compact_reply(event: &Value, started: std::time::Instant) -> Option<Value> {
+    let compacted = crate::compact::reply(event)?;
+    if let Some(cwd) = checked_cwd(event) {
+        let sizes = Some((compacted.raw, compacted.shown));
+        crate::stats::hook("claude", "compact_output", started.elapsed(), cwd, sizes);
+    }
+    Some(compacted.reply)
 }
 
 /// What `bykit hook <agent>` says to a person at a terminal.
@@ -982,7 +1039,7 @@ fn antigravity_reply(event: &Value, self_exe: bool, started: std::time::Instant)
         } else {
             (None, classify_command(raw, cfg!(windows)))
         };
-    crate::stats::hook("antigravity", outcome, started.elapsed(), cwd);
+    crate::stats::hook("antigravity", outcome, started.elapsed(), cwd, None);
     response
 }
 

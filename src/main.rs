@@ -5,6 +5,7 @@ mod batch;
 mod cache;
 mod capture;
 mod checks;
+mod compact;
 mod config;
 mod context;
 #[cfg(feature = "daemon")]
@@ -1085,6 +1086,13 @@ struct FindArgs {
         conflicts_with_all = ["files", "count"]
     )]
     before_context: Option<u8>,
+}
+
+impl FindArgs {
+    /// Whether the result is the matching lines, not file names or counts.
+    fn matching_lines(&self) -> bool {
+        !self.files && !self.count
+    }
 }
 
 #[derive(Args)]
@@ -2502,8 +2510,15 @@ fn execute(cli: &Cli, start: Instant, invocation: &mut governance::Invocation) -
         budget
     };
     // Half a page more prints a search or outline whole: the call for the rest would cost more.
-    // A file in its default view gets a quarter.
+    // A file in its default view gets a quarter. With no size asked for anywhere, matching
+    // lines and such a file print whole up to `WHOLE_CHARS`.
+    let default_size = cli.budget.is_none()
+        && cli.page.is_none()
+        && !cli.json
+        && !loaded.as_ref().is_ok_and(|c| c.explicit_budget);
+    let whole = paging::WHOLE_CHARS.saturating_add(1).saturating_sub(budget);
     let slack = match &cli.command {
+        Command::Find(args) if default_size && args.matching_lines() => whole.max(budget / 2),
         Command::Find(_) | Command::Read(ReadArgs { outline: true, .. })
             if cli.budget.is_none() =>
         {
@@ -2512,7 +2527,12 @@ fn execute(cli: &Cli, start: Instant, invocation: &mut governance::Invocation) -
         Command::Read(args)
             if cli.budget.is_none() && cli.page.is_none() && !cli.json && default_view(args) =>
         {
-            budget / 4
+            // A folder is listed like any outline.
+            if default_size && std::path::Path::new(&args.paths[0]).is_file() {
+                whole.max(budget / 4)
+            } else {
+                budget / 4
+            }
         }
         _ => 0,
     };

@@ -11,7 +11,8 @@ Use only one Bykit integration per project.
 
 The MCP server provides eight read-only tools. The PreToolUse hook receives
 Bash, PowerShell and Grep requests. It can rewrite simple commands or redirect
-supported searches. The host retains control of execution permissions.
+supported searches. The PostToolUse hook shortens their output without
+dropping lines. The host retains control of execution permissions.
 
 Bykit processes requests locally. Results go back to Claude Code. Bykit
 can store usage counts and command output logs on the machine. Set

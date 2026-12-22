@@ -372,15 +372,15 @@ fn find_and_outline_print_a_result_whole_within_half_a_page_more() {
     // --budget is a hard page size.
     let text = s.output(&["find", "needle", ".", "--budget", "4000"]);
     assert!(text.contains("page 1/2"), "{text}");
-    // Twice the page does not fit: it pages at 4,000 with the index first.
-    for index in 100..200 {
+    // About 15,000 characters do not fit: it pages at 4,000 with the index first.
+    for index in 100..300 {
         s.write(
             &format!("src/f{index:03}.txt"),
             "the needle is here\nand again a needle\n",
         );
     }
     let text = s.output(&["find", "needle", "."]);
-    assert!(text.starts_with("400 matches in 200 files"), "{text}");
+    assert!(text.starts_with("600 matches in 300 files"), "{text}");
     assert!(text.contains("page 1/"), "{text}");
     assert!(text.chars().count() <= 4000);
 
@@ -562,29 +562,72 @@ fn numbered_file(numbered: usize, c: char, eol: &str) -> String {
         .collect()
 }
 
+/// A file of exactly `chars` characters, in lines of 100.
+fn sized_file(chars: usize, c: char, eol: &str) -> String {
+    let line = 100 - eol.len();
+    let mut text = format!("{}{eol}", c.to_string().repeat(line)).repeat(chars / 100);
+    text.push_str(&c.to_string().repeat(chars % 100));
+    text
+}
+
 #[test]
-fn read_prints_a_file_a_little_over_the_page_whole() {
-    // The default page is 4,000 characters; a numbered file under 5,000 prints whole.
+fn read_prints_a_file_of_up_to_12_000_characters_whole() {
+    // Characters, not bytes, and the file as it is: no line numbers.
     for (c, eol) in [('x', "\n"), ('界', "\n"), ('x', "\r\n")] {
         let s = Sandbox::new();
-        // Numbered and over one page, but raw and under it: printed as it is, unnumbered.
-        s.write("small.txt", numbered_file(4200, c, eol));
-        assert_eq!(
-            s.output(&["read", "small.txt"]).replace('\r', ""),
-            numbered_file(4200, c, "\n")
-        );
-        for size in [4600, 4999] {
-            s.write("near.txt", numbered_file(size, c, eol));
+        for size in [4600, 11_999, 12_000] {
+            let text = sized_file(size, c, eol);
+            s.write("near.txt", &text);
             let out = s.output(&["read", "near.txt"]);
-            assert!(out.starts_with(&format!("1: {c}")), "{size}: {out}");
-            assert_eq!(out.lines().count(), 100, "{size}: {out}");
-            assert_eq!(out.chars().count(), size + 1, "{size}");
+            assert_eq!(
+                out.replace('\r', "").trim_end(),
+                text.replace('\r', "").trim_end(),
+                "{size}"
+            );
         }
-        s.write("over.txt", numbered_file(5000, c, eol));
+        // The text counts as shown: a CRLF is one character.
+        let over = if eol == "\n" { 12_001 } else { 12_200 };
+        s.write("over.txt", sized_file(over, c, eol));
         let out = s.output(&["read", "over.txt"]);
         assert!(out.starts_with("Outline:"), "{out}");
-        assert!(out.contains("full text: --page 1 (2 pages)"), "{out}");
+        assert!(out.contains("full text: --page 1 ("), "{out}");
+        assert!(out.chars().count() <= 4000);
+        // A size someone asked for keeps its meaning.
+        for args in [&["--budget", "4000"][..], &["--page", "1"]] {
+            let out = s.output(&[&["read", "near.txt"][..], args].concat());
+            assert!(out.chars().count() <= 4000, "{args:?}");
+        }
     }
+}
+
+#[test]
+fn find_prints_up_to_12_000_characters_whole() {
+    // Path, line number and text of 100 matching lines, `size` characters in all.
+    let found = |size: usize| {
+        let s = Sandbox::new();
+        // "a.txt\n", then "N: " and a newline for each line but the last.
+        let body = size - 6 - 392 - 99;
+        let text: String = (0..100)
+            .map(|i| {
+                let len = body / 100 + usize::from(i < body % 100);
+                format!("needle{}\n", "x".repeat(len - 6))
+            })
+            .collect();
+        s.write("a.txt", text);
+        let out = s.output(&["find", "needle", "a.txt"]);
+        let json = s.output(&["find", "needle", "a.txt", "--json"]);
+        let json: Value = serde_json::from_str(&json).unwrap();
+        assert!(json["pages"].as_u64().unwrap() > 1, "{json}");
+        let budget = s.output(&["find", "needle", "a.txt", "--budget", "4000"]);
+        assert!(budget.contains("page 1/"), "{budget}");
+        out
+    };
+    let out = found(11_990);
+    assert!(!out.contains("page 1/"), "{out}");
+    assert!(out.chars().count() > 11_900, "{}", out.chars().count());
+    let out = found(12_100);
+    assert!(out.contains("page 1/"), "{out}");
+    assert!(out.chars().count() <= 4000);
 }
 
 #[test]
@@ -613,24 +656,25 @@ fn read_fit_slack_leaves_chosen_views_and_limits_alone() {
 #[test]
 fn pages_of_a_larger_file_still_cover_every_line_once() {
     let s = Sandbox::new();
-    let text: String = (1..=130)
+    let text: String = (1..=270)
         .map(|i| format!("row {i:03} {}\n", "x".repeat(40)))
         .collect();
     s.write("big.txt", text);
     let overview = s.output(&["read", "big.txt"]);
     assert!(
-        overview.contains("full text: --page 1 (2 pages)"),
+        overview.contains("full text: --page 1 (4 pages)"),
         "{overview}"
     );
-    let pages = [1, 2].map(|page| s.output(&["read", "big.txt", "--page", &page.to_string()]));
+    let pages =
+        [1, 2, 3, 4].map(|page| s.output(&["read", "big.txt", "--page", &page.to_string()]));
     let rows: Vec<_> = pages
         .iter()
         .flat_map(|page| page.lines())
         .filter_map(|line| line.split_once(": row "))
         .map(|(number, _)| number.parse::<usize>().unwrap())
         .collect();
-    assert_eq!(rows, (1..=130).collect::<Vec<_>>());
-    s.stderr(&["read", "big.txt", "--page", "3"], 2);
+    assert_eq!(rows, (1..=270).collect::<Vec<_>>());
+    s.stderr(&["read", "big.txt", "--page", "5"], 2);
 }
 
 #[test]

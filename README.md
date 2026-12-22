@@ -263,6 +263,8 @@ Run `bykit setup --dry-run` inside a repo to preview changes. Run `bykit setup` 
 
 `bykit setup` registers MCP tools, installs supported hooks and adds a marked instruction block (`<!-- bykit:start --> ... <!-- bykit:end -->`). For Claude Code it adds the MCP server only with `--mcp`, because a registered server costs about 870 tokens in every model turn. An entry that is already there is kept. It backs up existing files to the local Bykit state directory and prints the paths it creates or updates. The agent chooses which tool to call.
 
+For Claude Code the hook also shortens long shell and `Grep` output before the model reads it: repeated folders and file names are written once, and every path, line number and text stays.
+
 In Codex, open `/hooks` after installation or a hook change. Review the Bykit command under `PreToolUse` (`Bash`) before trusting it. [Codex](https://developers.openai.com/codex/hooks/) sends `exec_command` as `Bash` and skips hooks awaiting review. The CLI and MCP tools work independently of hook approval.
 
 **Global setup** applies across projects. The shell and PowerShell installers run it automatically unless `BYKIT_NO_SETUP=1`. For Cargo and standalone binaries, run it once.

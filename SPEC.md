@@ -35,7 +35,10 @@ script/heredoc.
   calls. Without `--budget`, `find` and `read --outline` print a result whole when it fits
   in half a page more than the page size (6,000 characters for `find`, 24,000 for an
   outline): cutting it so close to its end would save less than the call for the rest
-  costs. `--all` disables the budget and paging:
+  costs. With no size asked for (no `--budget`, `--page`, `--json` or config `budget`),
+  the matching lines of `find` (not `--files` or `--count`) and a file read without a
+  chosen view print whole up to 12,000 characters; a larger result pages at the usual
+  size. MCP tools and `batch` keep their own limits. `--all` disables the budget and paging:
   the first line is a header (`412 matches in 63 files, ~38,000 chars` for find,
   `~38,000 chars` for the others; omitted under `--json`) followed by the full output.
   `--all` conflicts with `--page` (exit 2). `run`, `check`, `ask` and plain `mv` do not page
@@ -825,7 +828,8 @@ HEAD, or a range past the end of the file). An untracked file has `0 commits`. `
   at least 16,000 characters, so the chosen range or outline is not cut at the default
   4,000. An outline then fits whole up to 24,000 (see paging); a 5,500-line file with 260
   declarations has an outline of about 15,000 characters.
-- default: whole file if within budget, otherwise the outline plus first lines; the
+- default: whole file if it has at most 12,000 characters (see paging; with `--budget`,
+  if within budget), unnumbered, otherwise the outline plus first lines; the
   footer gives the total page count (`outline + first lines · 7 pages · full text: --page 1`).
 - Use `--line-numbers` to show source line numbers or `--no-line-numbers` to hide them.
   Choose at most one. With neither flag, short whole files and whole-file `--all` reads
@@ -1013,7 +1017,7 @@ When `.claude/` or `CLAUDE.md` exists, install it under `.claude/skills/bykit/SK
 ### `bykit hook install` and `bykit hook uninstall`
 
 Opt in to a Bash hook in this Git repository. Without an agent flag the target is Claude Code
-(`.claude/settings.local.json`, PreToolUse), as in earlier versions. Choose agents with
+(`.claude/settings.local.json`, PreToolUse and PostToolUse), as in earlier versions. Choose agents with
 `--agent AGENT` (repeatable: `claude`, `codex`, `gemini`, `opencode`, `grok`, `antigravity`,
 `all`) or the flags `--claude`, `--codex`, `--gemini`, `--opencode`, `--grok`,
 `--antigravity` and `--all`. In `hook install`, `hook uninstall` and `hook status`, `--all`
@@ -1022,7 +1026,7 @@ printed and `--json` reports `"page": 1`:
 
 | Agent | Project file | Registration |
 |---|---|---|
-| Claude Code | `.claude/settings.local.json` | `hooks.PreToolUse` matcher `Bash\|PowerShell\|Grep`, `bykit hook claude`. Strict mode redirects supported `Grep` file-list searches to `bykit_find`. Filename globs stay native. Setup upgrades earlier matchers in place. |
+| Claude Code | `.claude/settings.local.json` | `hooks.PreToolUse` and `hooks.PostToolUse`, each matcher `Bash\|PowerShell\|Grep`, `bykit hook claude`. Strict mode redirects supported `Grep` file-list searches to `bykit_find`. Filename globs stay native. Setup upgrades earlier matchers in place and adds a missing `PostToolUse` entry; until then `doctor` reports the hook as `outdated`. |
 | Codex | `.codex/hooks.json` | `hooks.PreToolUse` matcher `Bash`, `bykit hook codex` |
 | Gemini CLI | `.gemini/settings.json` | `hooks.BeforeTool` matcher `run_shell_command`, `bykit hook gemini` |
 | OpenCode | `.opencode/plugins/bykit.js` | plugin on `tool.execute.before` that calls `bykit hook opencode` |
@@ -1067,6 +1071,31 @@ outside-sandbox calls keep their original input. Strict redirects return a denia
 with a suggested tool. Rewrites use `hookSpecificOutput.updatedInput` for PreToolUse hosts,
 `hookSpecificOutput.tool_input` for Gemini CLI BeforeTool, and `{"command": ...}` for the
 OpenCode plugin.
+
+#### Claude Code output compaction (`PostToolUse`)
+
+Most shell commands are compound and stay as written, so `bykit hook claude` shortens what
+the model sees after `Bash` and `PowerShell` (`stdout`) and `Grep` in content mode
+(`content`). It replies with `hookSpecificOutput.updatedToolOutput`: the `tool_response`
+with that one field changed. Every path, line number and text stays, in order:
+
+- Terminal escapes and the `\r` of `\r\n` are removed.
+- At least 6 neighbouring lines that are each one path with a folder become
+  `folder/ name name name`, one line per run of the same folder. Only when the command runs
+  `git ls-files`, `git diff|show|log --name-only`, `find`, `fd`, `ls`, `Get-ChildItem`
+  (`gci`), `rg --files`, or `rg`, `grep`, `git grep` with `-l`. A run with a space or quote
+  in any path stays as it is.
+- Two or more neighbouring `PATH:LINE:TEXT` lines of one path become a `PATH` line and
+  `LINE:TEXT` lines; `PATH-LINE-TEXT` context lines join the group. A blank line separates
+  a group from a following line of another kind. For shell tools only when the command runs
+  `grep`, `rg`, `git grep`, `Select-String` or `findstr`; for `Grep` always.
+
+Text printed from a file therefore keeps its lines. A command with `<<` gets the first
+step only. The hook replies only when it saves at least 200 characters and 5%, and prints
+nothing for any other shape, `interrupted`, `isImage`, output that Claude Code saved to a
+file, input over 256 KiB or invalid JSON. Other fields of the result pass through. `BYKIT_DISABLE_HOOK` turns it off. A reply is logged
+as hook outcome `compact_output` with `rawBytes` and `outBytes`.
+
 `bykit hook <agent>` is that handler: the host starts it with the event on stdin (a pipe or a
 file). Typed at a terminal it reads nothing, prints an error that names
 `bykit hook install --agent <agent>` and exits 2.
@@ -1127,7 +1156,7 @@ A host that already provides these instructions can set `BYKIT_HOST_GUIDED=1`
 in its provider and MCP child processes. This omits the default MCP
 `initialize.instructions` string and the Antigravity `SessionStart` reminder.
 The specialized guides for `--batch-only` and `--browser` remain available.
-Tool schemas, root validation, permissions and `PreToolUse` behavior are unchanged.
+Tool schemas, root validation, permissions and hook behavior are unchanged.
 Leave the variable unset for ordinary standalone use.
 
 Project `setup` migrates an exact standalone `init` block in place. Modified text
@@ -1167,8 +1196,8 @@ still count). `reason` is present on nonzero exits and contains a short category
 `find` with no matches records `no_matches` (exit 1). An incomplete scan for `find` (exit 1)
 or `json --unused-in` records `partial`. Other errors are classified before any config warning
 is put above them. No file contents, paths, or arguments are logged.
-Hook outcomes count rewrites, redirects, commands already using Bykit and
-pass-through categories. A pass-through may be intentional. Agent names come
+Hook outcomes count rewrites, redirects, shortened outputs (`compact_output`), commands
+already using Bykit and pass-through categories. A pass-through may be intentional. Agent names come
 from the hook protocol, a recognized `BYKIT_AGENT` value or a single recognized
 host environment marker. Unattributed measurements use `unknown`. For measured
 runs, saved bytes equal raw output bytes minus printed bytes and may be negative.

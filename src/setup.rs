@@ -1215,9 +1215,13 @@ fn plan_global_hook(
         } => {
             let shown = format!("~/{}", target.path);
             let command = format_hook_command(binary, agent);
-            plan_global_json_hook(
-                &path, &shown, event, matcher, agent, &command, install, writes,
-            )
+            let mut changed = false;
+            for event in hook::events(agent, event) {
+                changed |= plan_global_json_hook(
+                    &path, &shown, event, matcher, agent, &command, install, writes,
+                )?;
+            }
+            Ok(changed)
         }
         GlobalHookKind::TomlPreToolUse { agent } => {
             let shown = format!("~/{}", target.path);

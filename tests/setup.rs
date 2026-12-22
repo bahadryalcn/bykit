@@ -546,6 +546,8 @@ fn doctor_reports_shared_disabled_duplicate_and_stale_hooks() {
     let project = Project::new();
     project.write(".claude/settings.local.json", r#"{"hooks":{"PreToolUse":[
         {"matcher":"Bash|PowerShell|Grep","hooks":[{"type":"command","command":"something else"},{"type":"command","command":"bykit hook claude","timeout":10}]}
+    ],"PostToolUse":[
+        {"matcher":"Bash|PowerShell|Grep","hooks":[{"type":"command","command":"bykit hook claude"}]}
     ]}}"#);
     project.write(".codex/hooks.json", r#"{"hooks":{"PreToolUse":[
         {"matcher":"Bash","hooks":[{"type":"command","command":"bykit hook codex"},{"type":"command","command":"bykit hook codex"}]}
@@ -1990,4 +1992,60 @@ fn project_claude_hook_upgrades_legacy_matchers_without_duplicates_and_uninstall
             "{legacy}"
         );
     }
+}
+
+/// An install from before the `PostToolUse` entry gets it from a second setup, in a project and
+/// in the home folder; foreign hooks stay, and uninstall removes both entries.
+#[test]
+fn claude_setup_adds_the_post_tool_use_entry_to_an_older_install() {
+    let bykit = json!({"matcher": CLAUDE_MATCHER, "hooks": [{"type": "command", "command": "bykit hook claude"}]});
+    let user = json!({"matcher": "Bash", "hooks": [{"type": "command", "command": "user-hook"}]});
+    let older = json!({"hooks": {"PreToolUse": [user, bykit], "PostToolUse": [user]}});
+    let newer = json!({"hooks": {"PreToolUse": [user, bykit], "PostToolUse": [user, bykit]}});
+    let without = json!({"hooks": {"PreToolUse": [user], "PostToolUse": [user]}});
+    let text = serde_json::to_string_pretty(&older).unwrap();
+
+    let env = GlobalEnv::new();
+    env.write_home(".claude.json", "{}");
+    env.write_home(".claude/settings.json", &text);
+    env.setup(&["--global", "--agent", "claude"]);
+    assert_eq!(env.json_home(".claude/settings.json"), newer);
+    let before = env.read_home(".claude/settings.json");
+    env.setup(&["--global", "--agent", "claude"]);
+    assert_eq!(env.read_home(".claude/settings.json"), before);
+    env.setup(&["--global", "--agent", "claude", "--uninstall"]);
+    assert_eq!(env.json_home(".claude/settings.json"), without);
+
+    const PATH: &str = ".claude/settings.local.json";
+    let project = Project::new();
+    project.write(PATH, &text);
+    let doctor = || {
+        let out = project.bykit().args(["doctor", "--json"]).output().unwrap();
+        let report: Value = serde_json::from_slice(&out.stdout).unwrap();
+        report["hooks"]["claude"].clone()
+    };
+    assert_eq!(doctor()["health"], "outdated");
+    assert_eq!(doctor()["installed"], true);
+    let setup = |extra: &[&str]| {
+        project
+            .bykit()
+            .args([
+                "setup",
+                "--agent",
+                "claude",
+                "--no-instructions",
+                "--no-skill",
+            ])
+            .args(extra)
+            .assert()
+            .success();
+    };
+    setup(&[]);
+    assert_eq!(project.json(PATH), newer);
+    assert_ne!(doctor()["health"], "outdated");
+    let before = project.read(PATH);
+    setup(&[]);
+    assert_eq!(project.read(PATH), before);
+    setup(&["--uninstall"]);
+    assert_eq!(project.json(PATH), without);
 }

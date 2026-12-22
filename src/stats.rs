@@ -395,7 +395,8 @@ pub(crate) struct BatchMetrics {
 pub enum Measurement {
     Mcp(Option<&'static str>, Option<BatchMetrics>),
     Run(RunOutput, usize),
-    Hook(&'static str, &'static str),
+    /// The agent, the outcome and, for shortened output, its bytes before and after.
+    Hook(&'static str, &'static str, Option<(u64, usize)>),
 }
 
 pub(crate) fn known_agent(value: &str) -> Option<&'static str> {
@@ -646,7 +647,13 @@ fn resolve_agent(mcp_client: Option<&'static str>) -> Option<&'static str> {
         .or_else(agent_from_parent)
 }
 
-pub fn hook(agent: &'static str, outcome: &'static str, elapsed: Duration, cwd: &std::path::Path) {
+pub fn hook(
+    agent: &'static str,
+    outcome: &'static str,
+    elapsed: Duration,
+    cwd: &std::path::Path,
+    sizes: Option<(u64, usize)>,
+) {
     // Never apply the host's consent to an event from a different project. Antigravity starts
     // the hook outside the workspace, so move there: consent and the hash then come from the
     // project the event names.
@@ -671,7 +678,7 @@ pub fn hook(agent: &'static str, outcome: &'static str, elapsed: Duration, cwd: 
         None,
         None,
         None,
-        Some(Measurement::Hook(agent, outcome)),
+        Some(Measurement::Hook(agent, outcome, sizes)),
     );
 }
 
@@ -703,6 +710,7 @@ pub fn log(
             (h ^ u64::from(b)).wrapping_mul(0x100000001b3)
         });
         let mut batch = None;
+        let mut hook_sizes = None;
         let (run_output, out_bytes, agent, hook_outcome) = match measurement {
             Some(Measurement::Mcp(client, counts)) => {
                 batch = counts;
@@ -711,8 +719,10 @@ pub fn log(
             Some(Measurement::Run(run, bytes)) => {
                 (Some(run), Some(bytes), resolve_agent(None), None)
             }
-            Some(Measurement::Hook(agent, outcome)) => {
-                (None, None, known_agent(agent), Some(outcome.to_owned()))
+            Some(Measurement::Hook(agent, outcome, sizes)) => {
+                hook_sizes = sizes;
+                let shown = sizes.map(|(_, shown)| shown);
+                (None, shown, known_agent(agent), Some(outcome.to_owned()))
             }
             None => (None, None, resolve_agent(None), None),
         };
@@ -732,7 +742,9 @@ pub fn log(
             reason: reason.map(str::to_owned),
             timeout_phase: timeout_phase.map(str::to_owned),
             v: Some(env!("CARGO_PKG_VERSION").into()),
-            raw_bytes: run_output.map(|data| data.raw_bytes),
+            raw_bytes: run_output
+                .map(|data| data.raw_bytes)
+                .or(hook_sizes.map(|(raw, _)| raw)),
             summary_kind: run_output.map(|data| data.summary_kind),
         };
         let mut line = serde_json::to_vec(&entry)?;

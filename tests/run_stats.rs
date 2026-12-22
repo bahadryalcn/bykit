@@ -546,3 +546,28 @@ fn spawn_failure_has_no_measurement_and_stats_remain_best_effort() {
     fs::create_dir(s.log_path()).unwrap();
     assert!(s.run("plain", &[]).status.success());
 }
+
+#[test]
+fn a_shortened_tool_output_is_logged_with_its_sizes() {
+    let s = Sandbox::new();
+    let lines: String = (1..=30)
+        .map(|n| format!("src/modules/billing/view.js:{n}:value\n"))
+        .collect();
+    for stdout in [lines.as_str(), "short"] {
+        let event = json!({"cwd":s.0.path(),"hook_event_name":"PostToolUse","tool_name":"Bash",
+            "tool_input":{"command":"grep -rn value ."},
+            "tool_response":{"stdout":stdout,"stderr":"","interrupted":false,"isImage":false}});
+        s.cmd()
+            .args(["hook", "claude"])
+            .write_stdin(event.to_string())
+            .assert()
+            .success();
+    }
+    // One record: the unchanged output is not logged.
+    let row: Value = serde_json::from_str(&s.stats_log()).unwrap();
+    assert_eq!(row["cmd"], "hook");
+    assert_eq!(row["agent"], "claude");
+    assert_eq!(row["hookOutcome"], "compact_output");
+    assert_eq!(row["rawBytes"], lines.len());
+    assert!(row["outBytes"].as_u64().unwrap() < lines.len() as u64);
+}

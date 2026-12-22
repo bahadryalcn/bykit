@@ -341,7 +341,11 @@ fn install_creates_missing_settings_and_uninstall_prunes_empty_containers() {
             if agent == "antigravity" {
                 json!({"bykit": {event: [bykit_group(agent, matcher)], "SessionStart": [{"type":"command","command":"bykit hook antigravity"}]}})
             } else {
-                json!({"hooks": {event: [bykit_group(agent, matcher)]}})
+                let mut hooks = json!({event: [bykit_group(agent, matcher)]});
+                if agent == "claude" {
+                    hooks["PostToolUse"] = hooks[event].clone();
+                }
+                json!({ "hooks": hooks })
             },
             "{agent}"
         );
@@ -3244,4 +3248,79 @@ fn claude_hook_rewrites_common_safe_commands_and_leaves_compound_untouched() {
         let out = run(command);
         assert!(out.is_empty(), "must not rewrite: {command}: {out}");
     }
+}
+
+fn post_event(project: &Project, tool: &str, command: &str, response: Value) -> Value {
+    json!({
+        "hook_event_name": "PostToolUse",
+        "cwd": project.path(),
+        "tool_name": tool,
+        "tool_input": {"command": command},
+        "tool_response": response,
+    })
+}
+
+#[test]
+fn claude_post_tool_use_shortens_bash_powershell_and_grep_output() {
+    let project = Project::new();
+    let lines: String = (1..=30)
+        .map(|n| format!("src/modules/billing/view.js:{n}:value\r\n"))
+        .collect();
+    let grouped: String = (1..=30).map(|n| format!("{n}:value\n")).collect();
+    let grouped = format!("src/modules/billing/view.js\n{grouped}");
+    let bash = json!({"stdout": lines, "stderr": "", "interrupted": false, "isImage": false,
+        "noOutputExpected": false});
+    let powershell =
+        json!({"stdout": lines, "stderr": "w", "interrupted": false, "isImage": false});
+    let grep = json!({"mode": "content", "numFiles": 0, "filenames": [], "content": lines,
+        "numLines": 30, "totalLines": 30});
+    for (tool, command, field, response) in [
+        ("Bash", "cd x && grep -rn value src", "stdout", &bash),
+        (
+            "PowerShell",
+            "Select-String value src\\*",
+            "stdout",
+            &powershell,
+        ),
+        ("Grep", "", "content", &grep),
+    ] {
+        let out = handle_env(
+            &project,
+            "claude",
+            &post_event(&project, tool, command, response.clone()),
+            &[],
+        );
+        let out: Value = serde_json::from_str(&out).unwrap();
+        let mut expected = response.clone();
+        expected[field] = grouped.clone().into();
+        assert_eq!(
+            out,
+            json!({"hookSpecificOutput": {"hookEventName": "PostToolUse",
+                "updatedToolOutput": expected}}),
+            "{tool}"
+        );
+    }
+    let event = post_event(&project, "Bash", "grep -rn value src", bash.clone());
+    let off = [("BYKIT_DISABLE_HOOK", "1")];
+    assert_eq!(handle_env(&project, "claude", &event, &off), "");
+    // Only Claude Code has this event.
+    assert_eq!(handle_env(&project, "codex", &event, &[]), "");
+    for response in [
+        json!("Exit code 1"),
+        json!({"stdout": lines}),
+        json!({"stdout": lines, "stderr": "", "interrupted": true, "isImage": false}),
+        json!({"stdout": lines, "stderr": "", "interrupted": false, "isImage": true}),
+        json!({"stdout": lines, "stderr": "", "interrupted": false, "isImage": false,
+            "persistedOutputPath": "x"}),
+        json!({"stdout": "short", "stderr": "", "interrupted": false, "isImage": false}),
+    ] {
+        let event = post_event(&project, "Bash", "grep -rn value src", response.clone());
+        assert_eq!(
+            handle_env(&project, "claude", &event, &[]),
+            "",
+            "{response}"
+        );
+    }
+    let event = post_event(&project, "Read", "grep", bash);
+    assert_eq!(handle_env(&project, "claude", &event, &[]), "");
 }

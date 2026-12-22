@@ -2,6 +2,10 @@ use crate::output::Rendered;
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
 
+/// At the default page size, matching lines of `find` and a file read without a chosen view
+/// print whole up to this many characters: a call for the rest costs more.
+pub const WHOLE_CHARS: usize = 12_000;
+
 /// Paging options shared by every command.
 pub struct Opts {
     pub budget: usize,
