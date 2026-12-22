@@ -36,7 +36,7 @@ Bykit sends no telemetry. Ordinary commands run on demand. Stdio workers, named 
 
 [Bycoda](https://bycoda.codes/en/) installs Bykit for its agents. The same binary runs on its own with Claude Code, OpenAI Codex, Cursor, OpenCode and any terminal coding agent.
 
-## Core Commands (Bykit 0.4.33)
+## Core Commands (Bykit 0.4.34)
 
 - `bykit mv SRC DST [--refs]`: Move a file or directory and optionally list references to the old path.
 - `bykit ask [--file REQ.json]`: Send a JSON request to a configured helper and return its JSON answer.

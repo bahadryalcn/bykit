@@ -142,8 +142,7 @@ const READ_FILES: &str = "Files: bykit read A 'D/*/F'";
 const REPLACE: &str = "Bulk: bykit replace OLD NEW PATH --apply";
 const RUN: &str = "bykit run -- CMD";
 
-const CLAUDE_MCP_NOTE: &str =
-    "note: claude uses the bykit CLI; --mcp also adds the MCP server (about 870 tokens per model turn)";
+const CLAUDE_MCP_NOTE: &str = "Claude MCP is optional: --mcp";
 
 // A host with no native instruction file can reuse the same commands in a smaller prompt.
 fn host_instructions() -> Value {

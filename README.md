@@ -167,7 +167,7 @@ For an MCP client that supports `mcpServers`, this pinned configuration starts B
   "mcpServers": {
     "bykit": {
       "command": "npx",
-      "args": ["-y", "bykit@0.4.33", "mcp"]
+      "args": ["-y", "bykit@0.4.34", "mcp"]
     }
   }
 }
@@ -205,7 +205,7 @@ For one-off use, see [Try it](#try-it). The package includes the CLI and `bykit 
 To install the exact GitHub release directly, use:
 
 ```sh
-npm install -g https://github.com/bahadryalcn/bykit/releases/download/v0.4.33/bykit-0.4.33.tgz
+npm install -g https://github.com/bahadryalcn/bykit/releases/download/v0.4.34/bykit-0.4.34.tgz
 ```
 
 macOS and Linux:
@@ -318,7 +318,7 @@ To use the release archive instead of the npm package, configure this pinned, sc
   "mcpServers": {
     "bykit": {
       "command": "npx",
-      "args": ["-y", "https://github.com/bahadryalcn/bykit/releases/download/v0.4.33/bykit-mcp-0.4.33.tgz"]
+      "args": ["-y", "https://github.com/bahadryalcn/bykit/releases/download/v0.4.34/bykit-mcp-0.4.34.tgz"]
     }
   }
 }
@@ -332,9 +332,9 @@ checks the MCPB against the release checksums before copying the binaries.
 To reproduce the archive from the repository root with Python 3.12:
 
 ```sh
-gh release download v0.4.33 -p 'bykit-v0.4.33.mcpb' -p SHA256SUMS -D target/grok-release
-python3 .github/scripts/build-npx.py target/grok-release/bykit-v0.4.33.mcpb
-python3 .github/scripts/test-npx.py target/grok-release/bykit-mcp-0.4.33.tgz
+gh release download v0.4.34 -p 'bykit-v0.4.34.mcpb' -p SHA256SUMS -D target/grok-release
+python3 .github/scripts/build-npx.py target/grok-release/bykit-v0.4.34.mcpb
+python3 .github/scripts/test-npx.py target/grok-release/bykit-mcp-0.4.34.tgz
 ```
 
 By default `bykit mcp` exposes eight read-only tools. Use `bykit mcp --batch-only` to expose only `bykit_batch` with all seven request types. Opt into `bykit mcp --browser` to expose `bykit_page` for isolated headless `http(s)` sessions (see [docs/browser-mcp.md](docs/browser-mcp.md)). Measure startup with `python bench/mcp_startup.py bykit`.

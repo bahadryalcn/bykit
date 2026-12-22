@@ -673,7 +673,7 @@ fn setup_preserves_customized_bykit_mcp_entries() {
 
 #[test]
 fn claude_gets_an_mcp_entry_only_with_mcp() {
-    const NOTE: &str = "--mcp also adds the MCP server";
+    const NOTE: &str = "Claude MCP is optional: --mcp";
     let entry = json!({"command": "bykit", "args": ["mcp"]});
     let args = ["--agent", "claude", "--agent", "cursor", "--no-skill"];
 
@@ -735,7 +735,7 @@ fn global_claude_gets_an_mcp_entry_only_with_mcp() {
     env.mkdir_home(".claude");
     env.mkdir_home(".codex");
     let out = env.setup(&["--global"]);
-    assert!(out.contains("--mcp also adds the MCP server"), "{out}");
+    assert!(out.contains("Claude MCP is optional: --mcp"), "{out}");
     assert!(!env.exists_home(".claude.json"));
     assert!(env
         .read_home(".codex/config.toml")
