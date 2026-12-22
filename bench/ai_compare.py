@@ -509,6 +509,18 @@ def fixture_dir():
         shutil.rmtree(path)
 
 
+def installed_instructions(exe, base, env):
+    """The AGENTS.md text that `bykit setup --global` writes for Codex, without its hook and MCP entry."""
+    home = base / "setup"
+    (home / ".codex").mkdir(parents=True)
+    env = dict(env, HOME=str(home), USERPROFILE=str(home), LOCALAPPDATA=str(home / "state"),
+               XDG_STATE_HOME=str(home / "state"), BYKIT_STATS="off")
+    env.pop("CODEX_HOME", None)
+    subprocess.run([exe, "setup", "--global", "--agent", "codex", "--no-hooks", "--no-mcp"],
+                   cwd=home, env=env, check=True, stdout=subprocess.DEVNULL)
+    return (home / ".codex/AGENTS.md").read_text(encoding="utf8")
+
+
 @contextmanager
 def isolated_home(env):
     # Keep the active login inside its existing private directory. No config, history,
@@ -559,15 +571,18 @@ def run(args, suite=None):
             exe.parent.mkdir()
             shutil.copy2(binary, exe)
             env["PATH"] = str(exe.parent) + os.pathsep + env["PATH"]
-            guidance += (
-                "\n"
-                + json.loads(
-                    subprocess.check_output(
-                        [exe, "setup", "--print-instructions"],
-                        env=dict(env, BYKIT_STATS="off"),
-                    )
-                )["owner"]
-            )
+            if getattr(args, "installed", False):
+                guidance += "\n" + installed_instructions(exe, base, env)
+            else:
+                guidance += (
+                    "\n"
+                    + json.loads(
+                        subprocess.check_output(
+                            [exe, "setup", "--print-instructions"],
+                            env=dict(env, BYKIT_STATS="off"),
+                        )
+                    )["owner"]
+                )
         skill = (Path.home() / ".agents/skills/bykit/SKILL.md").as_posix()
         settings = [
             "--disable",

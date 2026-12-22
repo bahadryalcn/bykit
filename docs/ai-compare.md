@@ -226,7 +226,9 @@ test writes those files into an empty home, and the runner passes them on with
 registers the MCP server gets it through `--mcp-config`.
 Both arms then run without `--safe-mode` and with `ToolSearch`. `--restricted`
 still ignores the settings of the user and the project. `bykitCalls` leaves the
-hook out. `hookOutcomes` counts what it did.
+hook out. `hookOutcomes` counts what it did. For `gpt-*` models `--installed`
+gives the `AGENTS.md` text that setup writes instead of the shorter host hint.
+Their hook, which each user has to trust first, and MCP entry stay out.
 
 Containment on Windows is weaker than in the Codex runner:
 

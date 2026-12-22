@@ -337,18 +337,22 @@ class TrialTests(unittest.TestCase):
                 patch.object(subprocess, "run", side_effect=run),
                 patch.object(subprocess, "check_output", side_effect=output),
                 patch.object(ai_compare, "timed_exec", side_effect=model),
+                patch.object(ai_compare, "installed_instructions", return_value="Bykit first."),
                 contextlib.redirect_stdout(io.StringIO()),
             ):
-                for enabled in (False, True):
+                for enabled, installed in ((False, True), (True, False), (True, True)):
                     slot = {"model": "gpt-6.1-terra", "round": 1, "task": "triage",
                             "arm": "new" if enabled else "raw"}
-                    path = tmp / f"{slot['arm']}.json"
-                    plan = {"effort": "low", "suite": fixture.VERSION,
+                    path = tmp / f"{slot['arm']}-{installed}.json"
+                    plan = {"effort": "low", "suite": fixture.VERSION, "installed": installed,
                             "binary": hashlib.sha256(binary.read_bytes()).hexdigest()}
                     ai_long.trial(slot, plan, binary, tmp / "codex.exe", path)
                     record = json.loads(path.read_text(encoding="utf8"))
                     self.assertTrue(record["correct"], record["gradeReason"])
                     self.assertEqual((record["calls"], record["total"]), (2, 100))
+                    added = record["guidance"].removeprefix(ai_compare.COMMON_GUIDANCE)
+                    self.assertEqual(added, "" if not enabled else
+                                     "\nBykit first." if installed else "\nUse bykit.")
                     ai_long.check_record(record, slot, plan, {})
 
 
