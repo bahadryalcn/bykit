@@ -188,11 +188,13 @@ def values(record, cached_weight, output_weight):
 
 
 def interval(strata, metric, seed=SEED, resamples=RESAMPLES):
-    """95% interval of sum(new)/sum(raw)-1. Pairs are resampled within each task."""
-    rng = random.Random(seed)
-    columns = [[(raw[metric], new[metric]) for raw, new in pairs] for pairs in strata if pairs]
-    if not columns:
+    """95% interval of sum(new)/sum(raw)-1. Pairs are resampled within each task.
+
+    None while a task has fewer than two pairs: resampling one pair always returns that pair."""
+    if any(len(pairs) < 2 for pairs in strata):
         return None
+    rng = random.Random(seed)
+    columns = [[(raw[metric], new[metric]) for raw, new in pairs] for pairs in strata]
     changes = []
     for _ in range(resamples):
         raw_sum = new_sum = 0
@@ -235,7 +237,7 @@ def report(directory, cached_weight=CACHED_WEIGHT, output_weight=OUTPUT_WEIGHT, 
     plan = json.loads((directory / "plan.json").read_text(encoding="utf8"))
     fixtures, records = {}, {}
     counts = {(m, arm): dict(attempts=0, failedAttempts=0, completed=0, correct=0, toolCalls=0,
-                             failedCommands=0, bykitCalls=0, **{k: 0 for k in METRICS})
+                             failedCommands=0, bykitCalls=0, bykitPrompts=0, **{k: 0 for k in METRICS})
               for m in plan["models"] for arm in ARMS}
     for slot in slots(plan):
         count = counts[slot["model"], slot["arm"]]
@@ -252,6 +254,7 @@ def report(directory, cached_weight=CACHED_WEIGHT, output_weight=OUTPUT_WEIGHT, 
         count["toolCalls"] += record.get("calls", record["toolCalls"])
         count["failedCommands"] += sum(c not in (None, 0) for c in ai_compare.command_results(record)[1] or [])
         count["bykitCalls"] += len(record["bykitCalls"])
+        count["bykitPrompts"] += bool(record["bykitCalls"])
         for key, value in values(record, cached_weight, output_weight).items():
             count[key] += value
 
@@ -294,12 +297,16 @@ def report(directory, cached_weight=CACHED_WEIGHT, output_weight=OUTPUT_WEIGHT, 
         if not change or change["total"] > -MINIMUM_SAVING:
             why.append("aggregate total-token saving below 5%"
                        + (f" (change {change['total']:+.1%})" if change else ""))
-        if not bounds["total"] or bounds["total"][0] <= 0 <= bounds["total"][1]:
+        if not bounds["total"]:
+            why.append("no 95% interval with fewer than 2 pairs per task")
+        elif bounds["total"][0] <= 0 <= bounds["total"][1]:
             why.append("95% interval includes zero")
         if arms["new"]["correctRate"] < arms["raw"]["correctRate"]:
             why.append("correctness is lower with Bykit (failed attempts count as incorrect)")
-        if not arms["new"]["bykitCalls"]:
-            why.append("Bykit was never called")
+        # Without calls the difference is only the spread between runs: a Haiku round
+        # without one Bykit call was 10% below its control.
+        if 2 * arms["new"]["bykitPrompts"] < arms["new"]["completed"] or not arms["new"]["bykitCalls"]:
+            why.append(f"Bykit was called in {arms['new']['bykitPrompts']} of {arms['new']['completed']} prompts")
         reasons += [f"{model}: {text}" for text in why]
         models[model] = {"arms": arms, "tasks": tasks, "change": change, "interval95": bounds,
                          "missingPairs": missing}
@@ -327,8 +334,11 @@ def summary(result):
                          f"{c['toolCalls']:>11} {c['total']:>12,} {c['uncachedPlusOutput']:>13,} {c['weighted']:>12,.0f}")
         if data["change"]:
             for key in METRICS:
-                low, high = data["interval95"][key]
-                lines.append(f"  change {key}: {data['change'][key]:+.1%} (95% {low:+.1%} to {high:+.1%})")
+                bounds = data["interval95"][key]
+                spread = f"95% {bounds[0]:+.1%} to {bounds[1]:+.1%}" if bounds else "no interval: fewer than 2 pairs per task"
+                lines.append(f"  change {key}: {data['change'][key]:+.1%} ({spread})")
+            new = data["arms"]["new"]
+            lines.append(f"  Bykit was called in {new['bykitPrompts']} of {new['completed']} prompts of its arm")
         for task, row in data["tasks"].items():
             if row["pairs"]:
                 mean = sum(row["differences"]["total"]) / row["pairs"]

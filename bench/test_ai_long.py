@@ -258,6 +258,18 @@ class RunnerTests(unittest.TestCase):
         self.assertFalse(claim["allowed"])
         self.assertIn("gpt-6.3-astra: 1 pairs missing", claim["reasons"])
 
+    def test_one_round_has_no_interval_and_unused_bykit_blocks_the_claim(self):
+        self.assertIsNone(ai_long.interval([[({"total": 100}, {"total": 90})]] * 6, "total", resamples=10))
+        self.run_all(0.10)
+        for path in self.directory.glob("gpt-6.1-terra/*-new-*.json"):
+            if "-audit" not in path.name:
+                record = json.loads(path.read_text(encoding="utf8"))
+                record["bykitCalls"] = []
+                path.write_text(json.dumps(record), encoding="utf8")
+        result = self.result()
+        self.assertIn("gpt-6.1-terra: Bykit was called in 5 of 30 prompts", result["claim"]["reasons"])
+        self.assertIn("Bykit was called in 30 of 30 prompts", ai_long.summary(result))
+
     def test_noisy_zero_effect_interval_includes_zero(self):
         strata = [[({"total": 100}, {"total": n}) for n in (80, 90, 110, 120, 100)]] * 6
         low, high = ai_long.interval(strata, "total", resamples=500)

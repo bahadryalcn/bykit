@@ -183,7 +183,8 @@ pairs within each task (fixed seed).
 
 `claim.allowed` is true only if every model saves at least 5% of total tokens
 in aggregate, the interval excludes zero, correctness is no lower, no pair is
-missing, all six tasks ran with at least five pairs each and Bykit was called.
+missing, all six tasks ran with at least five pairs each and Bykit was called
+in at least half of the prompts of its arm.
 Otherwise the report lists why not. A one-round pilot can never allow a claim.
 
 ## Claude Code runner
