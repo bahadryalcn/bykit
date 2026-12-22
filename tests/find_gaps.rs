@@ -160,6 +160,32 @@ fn language_counts_include_js_modules_without_extra_scans() {
 }
 
 #[test]
+fn repeated_patterns_without_count_find_lines_with_any_of_them() {
+    let s = Sandbox::new();
+    s.write("a.js", "const alpha = 1;\nconst Beta = 2;\nf(x);\nBETA\n");
+    let (code, text) = s.run(&["find", "-e", "alpha", "-e", "Beta", "."]);
+    assert_eq!(code, 0, "{text}");
+    assert_eq!(text, "a.js\n1: const alpha = 1;\n2: const Beta = 2;\n");
+    // -F keeps each pattern as text.
+    let (code, text) = s.run(&["find", "-F", "-e", "f(x)", "-e", "alpha =", "."]);
+    assert_eq!(code, 0, "{text}");
+    assert!(
+        text.contains("1: const alpha") && text.contains("3: f(x);") && !text.contains("2:"),
+        "{text}"
+    );
+    // An inline flag holds for its own pattern.
+    let (_, text) = s.run(&["find", "-e", "(?i)ALPHA", "-e", "Beta", "."]);
+    assert!(
+        text.contains("1: const alpha") && text.contains("2: const Beta") && !text.contains("4:"),
+        "{text}"
+    );
+    let (code, text) = s.run(&["find", "-l", "-e", "alpha", "-e", "nothing"]);
+    assert_eq!((code, text.as_str()), (0, "a.js\n"));
+    assert_eq!(s.run(&["find", "-e", "none", "-e", "nothing"]).0, 1);
+    assert_eq!(s.run(&["find", "-e", "alpha", "-e", "["]).0, 2);
+}
+
+#[test]
 fn a_type_can_be_an_extension() {
     let s = Sandbox::new();
     for name in ["a.rs", "b.jsx", "c.js", "d.mjs", "e.txt"] {
@@ -228,7 +254,6 @@ fn repeated_patterns_validate_and_report_partial_counts() {
     let (code, text) = s.run(&["find", "-c", "-e", "no", "-e", "none", "a"]);
     assert_eq!(code, 1, "{text}");
     assert_eq!(text.matches("0 files, 0 lines").count(), 2);
-    assert_eq!(s.run(&["find", "-e", "ok", "-e", "no"]).0, 2);
     assert_eq!(s.run(&["find", "-c", "-e", "ok", "-e", "["]).0, 2);
     let mut many = vec!["find", "-c"];
     for _ in 0..33 {

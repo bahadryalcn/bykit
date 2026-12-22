@@ -1002,7 +1002,7 @@ struct FindArgs {
     pattern: Option<String>,
     /// Files, directories or globs (default: everything here)
     paths: Vec<PathBuf>,
-    /// Treat positional arguments as paths. Repeat with -c for file, line and match totals per pattern
+    /// Treat positional arguments as paths. Repeat to find lines with any of them, or with -c for totals per pattern
     #[arg(
         short = 'e',
         long = "pattern",
@@ -1776,14 +1776,17 @@ fn run(
                 None => (pattern.as_deref().unwrap_or_default(), paths.clone()),
             };
             paths.extend(path_flag.iter().cloned());
+            // As in rg, repeated patterns without `--count` find a line with any of them.
+            let any =
+                (pattern_flag.len() > 1 && !count).then(|| search::any_of(pattern_flag, *literal));
             let context = context.unwrap_or(if *enclosing { enclosing::WINDOW } else { 0 });
             let query = search::Query {
-                pattern,
+                pattern: any.as_deref().unwrap_or(pattern),
                 paths: &paths,
                 globs: glob,
                 types,
                 ignore_case: *ignore_case,
-                literal: *literal,
+                literal: *literal && any.is_none(),
                 files: *files,
                 count: *count,
                 chars: *chars,
@@ -1793,12 +1796,7 @@ fn run(
                 deadline: (!cli.all).then(scan_deadline),
                 max: *max,
             };
-            if pattern_flag.len() > 1 {
-                if !count {
-                    return Err(input(
-                        "multiple -e patterns require --count (use 'A|B' for matching lines)",
-                    ));
-                }
+            if pattern_flag.len() > 1 && *count {
                 search::count_patterns(&query, pattern_flag)
             } else if *enclosing {
                 search::search_enclosing(&query)

@@ -1224,6 +1224,24 @@ impl Pattern<'_> {
 }
 
 /// What `find` searches for and what it shows.
+/// One regular expression for a line that matches any of `patterns`.
+pub fn any_of(patterns: &[String], literal: bool) -> String {
+    let parts: Vec<String> = patterns
+        .iter()
+        .map(|pattern| {
+            if literal {
+                regex::escape(pattern)
+            } else if pattern.contains("(?") {
+                // An inline flag such as `(?i)` holds for its own pattern only.
+                format!("(?:{pattern})")
+            } else {
+                pattern.clone()
+            }
+        })
+        .collect();
+    parts.join("|")
+}
+
 pub struct Query<'a> {
     pub pattern: &'a str,
     pub paths: &'a [PathBuf],

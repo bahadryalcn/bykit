@@ -580,6 +580,7 @@ Ripgrep-style search (respect `.gitignore`, `--glob`, `--type`, `-i`, `--regex`
 default literal off/on as in rg: pattern is a regex). Output grouped by file:
 `path` then `line: text` (each text clipped to 200 chars), as `rg --heading` prints it. `--files` lists matching
 files only. A single `--count` pattern gives matching lines per file.
+Repeated `-e` patterns without `--count` find the lines that match any of them, as in rg.
 With two to 32 patterns, `bykit find -c -e P -e Q -- PATH` shares one directory walk
 and reads each file once. Totals follow argument order. A line matching both
 patterns counts once for each. Two non-overlapping hits of one pattern on that
