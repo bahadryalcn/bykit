@@ -42,7 +42,7 @@ class HeadlineTests(unittest.TestCase):
         ]
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            for path in H.FILES + [H.DATA, H.RUN_SAMPLE, H.SESSION]:
+            for path in H.FILES + [H.DATA, H.RUN_SAMPLE, H.SESSION, H.PREVIOUS_SESSION]:
                 (root / path).parent.mkdir(parents=True, exist_ok=True)
                 shutil.copyfile(ROOT / path, root / path)
             self.assertEqual(H.stale_pages(root, H.DATA), [])
@@ -88,18 +88,21 @@ class HeadlineTests(unittest.TestCase):
             H.readme_runs(sample)
 
     def test_session_figures_come_from_the_record_and_keep_the_loss(self):
-        record = json.loads((ROOT / H.SESSION).read_bytes())
-        values = H.session_figures(record)
-        self.assertEqual([values[f"session.{arm}.total"] for arm in ("raw", "new")], ["311,327", "309,949"])
-        self.assertEqual([values[f"session.{arm}.fresh"] for arm in ("raw", "new")], ["57,555", "41,539"])
-        self.assertEqual(values["session.total-change"], "0.44% fewer")
-        self.assertEqual(values["session.log-share"], "86%")
-        self.assertEqual(values["session.repair.added"], "31,772")
+        record, previous = (json.loads((ROOT / path).read_bytes()) for path in (H.SESSION, H.PREVIOUS_SESSION))
+        values = H.session_figures(record, previous)
+        self.assertEqual([values[f"session.{arm}.total"] for arm in ("raw", "new")], ["340,263", "311,619"])
+        self.assertEqual([values[f"session.{arm}.fresh"] for arm in ("raw", "new")], ["56,038", "42,417"])
+        self.assertEqual(values["session.total-change"], "8.42% fewer")
+        self.assertEqual(values["session.log-share"], "all")
+        # The weaker result of the release before stays next to it.
+        self.assertEqual(values["session.previous.total-change"], "0.44% fewer")
+        self.assertEqual(values["session.previous.repair.added"], "31,772")
+        self.assertIn("0.44% fewer", "\n".join(values["readme-session"]))
         self.assertEqual(len(values["session-rows"]), 9)
-        self.assertIn("31,772 more", values["session-rows"][2])
-        record["cases"]["gpt-6.1-terra"]["repair"]["new"][0][1] = 0
+        self.assertIn("16,124 fewer", values["session-rows"][2])
+        record["cases"]["gpt-6.1-terra"]["repair"]["new"][0][1] = 90_000
         with self.assertRaisesRegex(H.HeadlineError, "no longer matches"):
-            H.session_figures(record)
+            H.session_figures(record, previous)
 
     def test_log_summary_cannot_enter_rankings(self):
         data = copy.deepcopy(DATA)

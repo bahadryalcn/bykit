@@ -65,7 +65,7 @@ class ReleaseChecks(unittest.TestCase):
     def test_quick_evidence_is_separate_and_keeps_full_reference_and_debt(self):
         ai = guard.load(guard.ROOT / "bench/results/ai/0.4.33.quick.json")
         full = guard.load(guard.ROOT / f"bench/results/ai/{guard.DEV_AI}.json")
-        guard.check_quick_0433(ai, full)
+        guard.check_quick(ai, full, "v0.4.33", None)
         with self.assertRaises(ValueError):
             guard.ai_rows({}, ai, ai["version"], ai["binary"])
         prev = {**self.new, "quickAI": ai, "aiReference": guard.DEV_AI,
@@ -77,12 +77,12 @@ class ReleaseChecks(unittest.TestCase):
         self.assertEqual(guard.preflight(restored, self.new)["losses"][0]["decision"], "overdue")
         for field, value in [("rounds", 2), ("binary", "0"*64), ("fixture", "0"*64)]:
             with self.assertRaises(ValueError):
-                guard.check_quick_0433({**ai, field: value}, full)
+                guard.check_quick({**ai, field: value}, full, "v0.4.33", None)
         for arm, column, value in [("raw", 5, 1), ("new", 6, 0), ("new", 7, 1), ("raw", 8, 1)]:
             broken = copy.deepcopy(ai)
             broken["cases"][record_ai.QUICK_MODEL]["sql"][arm][0][column] = value
             with self.assertRaises(ValueError):
-                guard.check_quick_0433(broken, full)
+                guard.check_quick(broken, full, "v0.4.33", None)
 
     def test_0433_waivers_exactly_match_archived_preflight(self):
         d = guard.load(guard.ROOT / "bench/results/candidates/0.4.33/e0a11dc/preflight.json")
@@ -90,6 +90,17 @@ class ReleaseChecks(unittest.TestCase):
         expected = {(r["case"], r["metric"]): r["after"] for r in d["losses"]
                     if r["decision"] == "blocked"}
         self.assertEqual(len(expected), 327)
+        self.assertEqual(len(policy["exceptions"]), len(expected))
+        for row in policy["exceptions"]:
+            self.assertNotIn(row["metric"], guard.HARD)
+            self.assertEqual(expected[(row["case"], row["metric"])], row["maximum"])
+
+    def test_0434_exceptions_exactly_match_archived_preflight(self):
+        d = guard.load(guard.ROOT / "bench/results/candidates/0.4.34/d45fd4d/preflight.json")
+        policy = guard.load(guard.ROOT / "bench/exceptions/v0.4.34.json")
+        expected = {(r["case"], r["metric"]): r["after"] for r in d["losses"]
+                    if r["decision"] in guard.BLOCKING}
+        self.assertEqual(len(expected), 493)
         self.assertEqual(len(policy["exceptions"]), len(expected))
         for row in policy["exceptions"]:
             self.assertNotIn(row["metric"], guard.HARD)
@@ -218,7 +229,7 @@ class ReleaseChecks(unittest.TestCase):
         passed = guard.compare(self.old, self.new, allow())
         self.assertEqual(passed["nextRelease"][0]["target"], 100)
         self.assertTrue(passed["passed"])
-        retry = release("v0.4.34", 101)
+        retry = release("v0.4.35", 101)
         overdue = guard.compare(passed, retry)
         self.assertFalse(overdue["passed"])
         self.assertEqual(overdue["losses"][0]["decision"], "overdue")
@@ -226,9 +237,29 @@ class ReleaseChecks(unittest.TestCase):
             guard.compare(
                 passed, retry, {**allow(), "previous": "v0.4.33", "tag": retry["tag"]}
             )
-        fixed = guard.compare(passed, release("v0.4.34", 100))
+        fixed = guard.compare(passed, release("v0.4.35", 100))
         self.assertTrue(fixed["passed"])
         self.assertEqual(fixed["nextRelease"], [])
+
+    def test_only_0434_may_defer_an_inherited_target_and_never_a_quality_loss(self):
+        passed = guard.compare(self.old, self.new, allow())
+        policy = {**allow(), "previous": "v0.4.33", "tag": "v0.4.34"}
+        again = guard.compare(passed, release("v0.4.34", 101), policy)
+        self.assertTrue(again["passed"])
+        # The target of the first release stays, and the next one has to meet it.
+        self.assertEqual(again["nextRelease"][0]["target"], 100)
+        self.assertEqual(again["nextRelease"][0]["since"], "v0.4.32")
+        self.assertFalse(guard.compare(again, release("v0.4.35", 101))["passed"])
+        with self.assertRaises(ValueError):
+            guard.compare(again, release("v0.4.35", 101),
+                          {**policy, "previous": "v0.4.34", "tag": "v0.4.35"})
+        # Over its limit, or a lost check: no exception.
+        with self.assertRaises(ValueError):
+            guard.compare(passed, release("v0.4.34", 111), policy)
+        before = release("v0.4.33", correct=2)
+        policy["exceptions"][0].update(metric="correct", maximum=2)
+        with self.assertRaises(ValueError):
+            guard.compare(before, release("v0.4.34", correct=1), policy)
 
     def test_invalid_or_blanket_exception_cannot_publish(self):
         for field, value in [

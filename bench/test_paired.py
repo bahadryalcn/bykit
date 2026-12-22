@@ -130,9 +130,13 @@ class PairedDecisions(unittest.TestCase):
         self.assertEqual(repaid["losses"][0]["before"], 100.0)
         later = guard.compare(repaid, release("v0.4.35", medianMs=140.0))
         self.assertEqual(later["losses"][0]["since"], "v0.4.32")
-        # An unchanged loss cannot be waived again, proven or not.
-        with self.assertRaises(ValueError):
-            guard.compare(accepted, retry, {**policy, "tag": "v0.4.34", "previous": "v0.4.33"})
+        # An unchanged loss cannot be waived again, proven or not. The owner allowed
+        # that once, for v0.4.34 (see bench/release-guard.md).
+        for tag in ("v0.4.35", "v0.5.0"):
+            self.assertNotEqual(tag, guard.DEFER_AGAIN)
+            with self.assertRaises(ValueError):
+                guard.compare(accepted, release(tag, medianMs=140.0),
+                              {**policy, "tag": tag, "previous": "v0.4.33"})
 
     def test_strict_gates_ignore_paired_timing(self):
         for metric, value in [("tokens", 101), ("samples", 6)]:

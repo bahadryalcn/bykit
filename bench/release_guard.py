@@ -17,6 +17,23 @@ import record_ai
 ROOT = Path(__file__).resolve().parents[1]
 BOOTSTRAP = "v0.4.32"
 DEV_AI = "dev-cabddb9ace92"
+# Releases the owner approved with one Terra round (16 prompts) instead of the full
+# comparison. `source` has the measured runtime sources. `failed` lists the commands
+# that did not succeed in the recorded trials. See bench/release-guard.md.
+QUICK = {
+    "v0.4.33": {
+        "previous": BOOTSTRAP,
+        "source": "aabca2bfa22fe98fd19c35ae6409ce4c9db3ccc5",
+        "failed": {("repair", "new"): 1},
+    },
+    "v0.4.34": {
+        "previous": "v0.4.33",
+        "source": "d45fd4d4b1dd6a8878e41d0a2003a10cb4184608",
+        "failed": {},
+    },
+}
+# The one release that may defer a target it inherited from the release before.
+DEFER_AGAIN = "v0.4.34"
 TAG = re.compile(r"v(\d+)\.(\d+)\.(\d+)(?:-preview\.([1-9]\d*))?")
 HIGHER_BETTER = {
     "complete",
@@ -229,27 +246,28 @@ def preflight(previous, current, paired=None, *, cross_day=True):
     return report
 
 
-def check_quick_0433(data, reference):
+def check_quick(data, reference, tag, sha):
     """One Terra pair per task. Never compare a single round to two rounds."""
-    record_ai.validate(data, "0.4.33", record_ai.QUICK_0433_SHA, quick=True)
+    if tag == "v0.4.33":
+        sha = record_ai.QUICK_0433_SHA
+    record_ai.validate(data, tag[1:], sha, quick=True)
     for key in ("fixture", "prompts", "common", "effort"):
         require(data[key] == reference[key], f"Quick trial contract changed: {key}")
     for task, arms in data["cases"][record_ai.QUICK_MODEL].items():
         for arm, (row,) in arms.items():
             require(row[6] == 1, f"Incorrect quick answer: {task} {arm}")
-            # The recorded repair recovered from one unsuccessful symbol lookup.
-            allowed = int((task, arm) == ("repair", "new"))
+            allowed = QUICK[tag]["failed"].get((task, arm), 0)
             require(row[7] <= allowed and row[8] == 0, f"Unexpected command outcome: {task} {arm}")
 
 
 def restore_full_reference(previous):
-    # Only 0.4.33 used a 16-prompt check. Keep its machine debt, but carry
-    # forward the last full AI reference when evaluating the next release.
-    if previous["tag"] != "v0.4.33" or "quickAI" not in previous:
+    # After a 16-prompt check, keep its machine debt, but carry forward the
+    # last full AI reference when evaluating the next release.
+    if previous["tag"] not in QUICK or "quickAI" not in previous:
         return previous
     require(previous["aiReference"] == DEV_AI, "Unknown full AI reference")
     ai = load(ROOT / f"bench/results/ai/{DEV_AI}.json")
-    check_quick_0433(previous["quickAI"], ai)
+    check_quick(previous["quickAI"], ai, previous["tag"], previous.get("windowsBinary"))
     rows = dict(previous["rows"])
     ai_rows(rows, ai, DEV_AI, ai["binary"])
     return {**previous, "ai": ai, "rows": rows}
@@ -508,9 +526,11 @@ def compare(old, current, policy=None, *, paired=None, cross_day=True, release=T
                 decision = "overdue"
             elif metric not in HARD and noise(case, metric, before, value):
                 decision = "withinNoise"
+            again = current["tag"] == DEFER_AGAIN
             if (
-                decision in ("blocked", "confirmed", "unresolved", "needsPaired")
-                and key not in prior
+                decision in BLOCKING
+                and decision != "missing"
+                and (key not in prior or again)
                 and metric not in HARD
                 and key in accepted
                 and value <= accepted[key]["maximum"]
@@ -637,7 +657,7 @@ def main():
     p.add_argument("--output", type=Path, required=True)
     args = p.parse_args()
     tag, prev = args.tag, args.previous_tag
-    quick_release = (tag, prev) == ("v0.4.33", BOOTSTRAP) and not args.preflight
+    quick_release = QUICK.get(tag, {}).get("previous") == prev and not args.preflight
     here, there = TAG.fullmatch(tag), TAG.fullmatch(prev)
     require(here and there, "Invalid release tag")
     if there[4]:
@@ -714,19 +734,19 @@ def main():
         )
         report = preflight(old, current, paired, cross_day=cross_day)
     elif quick_release:
-        source = "aabca2bfa22fe98fd19c35ae6409ce4c9db3ccc5"
+        source = QUICK[tag]["source"]
         subprocess.run(
             ["git", "diff", "--exit-code", "--quiet", source, "HEAD", "--",
              "src", "Cargo.toml", "Cargo.lock", "build.rs", ".cargo"],
             cwd=ROOT, check=True,
         )
-        quick = load(ROOT / "bench/results/ai/0.4.33.quick.json")
-        check_quick_0433(quick, old["ai"])
+        quick = load(ROOT / f"bench/results/ai/{tag[1:]}.quick.json")
+        check_quick(quick, old["ai"], tag, current["windowsBinary"])
         report = compare(machine_only(old), current, load(policy), paired=paired)
         report.update(
             quickAI=quick, quickSource=source, fullAiComparison=False,
             preflightPassed=not report["nextRelease"] and report["passed"],
-            exceptionReason="See bench/release-guard.md for v0.4.33",
+            exceptionReason=f"See bench/release-guard.md for {tag}",
         )
     else:
         report = compare(

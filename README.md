@@ -48,19 +48,21 @@ This is not what you save in an AI session. Prompts, tool schemas, model replies
 
 <!--bench:readme-session-->
 
-In the Bykit 0.4.33 session check, Terra 6.1 at low effort ran eight short tasks once with Bykit and once without.
+In the Bykit 0.4.34 session check, Terra 6.1 at low effort ran eight short tasks once with Bykit and once without.
 
 | Eight tasks | Without Bykit | With Bykit |
 | --- | ---: | ---: |
-| Total tokens, cache reads included | 311,327 | 309,949 |
-| Uncached input plus output | 57,555 | 41,539 |
-| Tool calls | 11 | 12 |
-| Wall time | 73.9 s | 79.1 s |
+| Total tokens, cache reads included | 340,263 | 311,619 |
+| Uncached input plus output | 56,038 | 42,417 |
+| Tool calls | 13 | 12 |
+| Wall time | 72.8 s | 78.4 s |
 | Correct answers | 8/8 | 8/8 |
 
-Total tokens came out 0.44% fewer with Bykit. The log task went from 44,439 to 30,649 and the code trace from 50,927 to 31,072. The repair task used 31,772 more. The other five tasks differed by 231 tokens or less. The log task alone accounts for 86% of the uncached saving. This is one model, short tasks and one run each. It records what happened and does not predict your sessions.
+Total tokens came out 8.42% fewer with Bykit. The log task went from 44,313 to 30,713 and the repair task from 63,856 to 47,732. The other six tasks differed by 469 tokens or less. The log task accounts for all of the uncached saving.
 
-[All eight tasks](https://bykit.bycoda.codes/benchmarks.html#agent-trials) · [Numeric record](bench/results/ai/0.4.33.quick.json) · [How it was run](bench/release-guard.md#v0433)
+The same check on Bykit 0.4.33 came out 0.44% fewer. There the repair task used 31,772 more tokens with Bykit. One run per task varies that much, so neither figure predicts your sessions.
+
+[All eight tasks](https://bykit.bycoda.codes/benchmarks.html#agent-trials) · [Numeric record](bench/results/ai/0.4.34.quick.json) · [How it was run](bench/release-guard.md#v0434)
 
 <!--/bench-->
 

@@ -82,7 +82,7 @@ Bykit 0.4.34 printed 162 tokens including the command vs 108,044 for the direct 
 
 Across all platforms, the median saving in command output was 15.9% across 220 verified pairs. It is not a session saving: prompts, tool schemas, model replies and cache reads are not counted. The command figures below have the same limit.
 
-Whole AI sessions, Bykit 0.4.33 session check: Terra 6.1 at low effort ran eight short tasks once with Bykit and once without. Total tokens including cache reads were 311,327 without and 309,949 with Bykit (0.44% fewer). Uncached input plus output was 57,555 and 41,539, and 86% of that difference came from the log task. Tool calls were 11 and 12, wall time 73.9 s and 79.1 s, and both sides answered 8/8 correctly. The repair task used 31,772 more tokens with Bykit. This is one model, short tasks and one run each, not a prediction. General session-level savings are not yet demonstrated.
+Whole AI sessions, Bykit 0.4.34 session check: Terra 6.1 at low effort ran eight short tasks once with Bykit and once without. Total tokens including cache reads were 340,263 without and 311,619 with Bykit (8.42% fewer). Uncached input plus output was 56,038 and 42,417, and the log task accounts for all of that difference. Tool calls were 13 and 12, wall time 72.8 s and 78.4 s, and both sides answered 8/8 correctly. The same check on Bykit 0.4.33 came out 0.44% fewer, with 31,772 more tokens in the repair task. One run per task varies that much, so neither figure is a prediction. General session-level savings are not yet demonstrated.
 
 Windows release build compared with other tools. Median wall time over seven timed runs. Tokens include command and output.
 

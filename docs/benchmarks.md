@@ -6,7 +6,7 @@ The command matrix below measures command output: the tokens in a command and
 what it prints. Its percentages, including the matched median, are not session
 savings and cannot be applied to a whole model session.
 
-The Bykit <!--bench:session.version-->0.4.33<!--/bench--> session check ran eight
+The Bykit <!--bench:session.version-->0.4.34<!--/bench--> session check ran eight
 short tasks once with Bykit and once without on Terra 6.1 at low effort. Totals
 include cache reads.
 
@@ -14,30 +14,33 @@ include cache reads.
 
 | Task | Total without | Total with | Uncached + output without | Uncached + output with |
 | --- | ---: | ---: | ---: | ---: |
-| Find failed orders in a log | 44,439 | 30,649 | 18,809 | 4,963 |
-| Trace a tax calculation | 50,927 | 31,072 | 7,567 | 5,354 |
-| Fix tax code and run tests | 47,617 | 79,389 | 6,098 | 6,166 |
-| Query a database | 45,986 | 46,217 | 5,201 | 5,179 |
-| Read two pricing settings | 30,548 | 30,677 | 4,914 | 4,971 |
-| Read three config files | 30,475 | 30,618 | 4,891 | 4,964 |
-| Inspect one function | 30,671 | 30,726 | 5,046 | 5,014 |
-| Count matches in the source tree | 30,664 | 30,601 | 5,029 | 4,928 |
-| All eight tasks | 311,327 | 309,949 | 57,555 | 41,539 |
+| Find failed orders in a log | 44,313 | 30,713 | 18,746 | 4,995 |
+| Trace a tax calculation | 63,776 | 64,245 | 6,100 | 6,237 |
+| Fix tax code and run tests | 63,856 | 47,732 | 6,164 | 6,110 |
+| Query a database | 46,250 | 46,199 | 5,310 | 5,151 |
+| Read two pricing settings | 30,388 | 30,643 | 4,817 | 4,954 |
+| Read three config files | 30,543 | 30,728 | 4,910 | 5,025 |
+| Inspect one function | 30,505 | 30,620 | 4,963 | 4,942 |
+| Count matches in the source tree | 30,632 | 30,739 | 5,028 | 5,003 |
+| All eight tasks | 340,263 | 311,619 | 56,038 | 42,417 |
 
 <!--/bench-->
 
-Total tokens came out <!--bench:session.total-change-->0.44% fewer<!--/bench--> with Bykit.
-Tool calls were <!--bench:session.raw.tools-->11<!--/bench--> without and <!--bench:session.new.tools-->12<!--/bench--> with,
-and wall time <!--bench:session.raw.time-->73.9 s<!--/bench--> and <!--bench:session.new.time-->79.1 s<!--/bench-->.
-Both sides answered <!--bench:session.new.correct-->8/8<!--/bench--> correctly. The log and code trace tasks
-gained clearly, the repair task used <!--bench:session.repair.added-->31,772<!--/bench--> more tokens with
-Bykit, and the other five differed by <!--bench:session.rest.max-->231<!--/bench--> tokens or less.
-The log task alone accounts for <!--bench:session.log-share-->86%<!--/bench--> of the uncached saving.
+Total tokens came out <!--bench:session.total-change-->8.42% fewer<!--/bench--> with Bykit.
+Tool calls were <!--bench:session.raw.tools-->13<!--/bench--> without and <!--bench:session.new.tools-->12<!--/bench--> with,
+and wall time <!--bench:session.raw.time-->72.8 s<!--/bench--> and <!--bench:session.new.time-->78.4 s<!--/bench-->.
+Both sides answered <!--bench:session.new.correct-->8/8<!--/bench--> correctly. The log and repair tasks
+gained clearly, and the other six differed by <!--bench:session.rest.max-->469<!--/bench--> tokens or less.
+The log task accounts for <!--bench:session.log-share-->all<!--/bench--> of the uncached saving.
+
+The same check on Bykit <!--bench:session.previous.version-->0.4.33<!--/bench--> came out <!--bench:session.previous.total-change-->0.44% fewer<!--/bench-->.
+There the repair task used <!--bench:session.previous.repair.added-->31,772<!--/bench--> more tokens with Bykit. One
+run per task varies that much.
 
 This is one model, short tasks and one run per condition. It does not predict
 typical savings, speed or billing, and general session-level savings are not yet
-demonstrated. See the [numeric record](../bench/results/ai/0.4.33.quick.json),
-the [release check](../bench/release-guard.md#v0433) and the
+demonstrated. See the [numeric record](../bench/results/ai/0.4.34.quick.json),
+the [release check](../bench/release-guard.md#v0434) and the
 [earlier session trial](../bench/results/agent-trials/2026-12-15-candidate/README.md).
 
 ### When Bykit helps, and when it does not

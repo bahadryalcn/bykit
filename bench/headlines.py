@@ -34,7 +34,9 @@ import contracts
 ROOT = Path(__file__).resolve().parent.parent
 DATA = "site/assets/benchmark-data.json"
 RUN_SAMPLE = "site/assets/run-sample.json"
-SESSION = "bench/results/ai/0.4.33.quick.json"
+SESSION = "bench/results/ai/0.4.34.quick.json"
+# The same check on the release before. It shows how much one run per task varies.
+PREVIOUS_SESSION = "bench/results/ai/0.4.33.quick.json"
 SESSION_MODEL = ("gpt-6.1-terra", "Terra 6.1")
 # Task key in the record, and the name the pages give it.
 SESSION_TASKS = (("log", "Find failed orders in a log"), ("trace", "Trace a tax calculation"),
@@ -84,9 +86,11 @@ In the Bykit {session.version} session check, {session.model} at low effort ran 
 | Wall time | {session.raw.time} | {session.new.time} |
 | Correct answers | {session.raw.correct} | {session.new.correct} |
 
-Total tokens came out {session.total-change} with Bykit. The log task went from {session.log.raw} to {session.log.new} and the code trace from {session.trace.raw} to {session.trace.new}. The repair task used {session.repair.added} more. The other five tasks differed by {session.rest.max} tokens or less. The log task alone accounts for {session.log-share} of the uncached saving. This is one model, short tasks and one run each. It records what happened and does not predict your sessions.
+Total tokens came out {session.total-change} with Bykit. The log task went from {session.log.raw} to {session.log.new} and the repair task from {session.repair.raw} to {session.repair.new}. The other six tasks differed by {session.rest.max} tokens or less. The log task accounts for {session.log-share} of the uncached saving.
 
-[All eight tasks](https://bykit.bycoda.codes/benchmarks.html#agent-trials) · [Numeric record](bench/results/ai/0.4.33.quick.json) · [How it was run](bench/release-guard.md#v0433)
+The same check on Bykit {session.previous.version} came out {session.previous.total-change}. There the repair task used {session.previous.repair.added} more tokens with Bykit. One run per task varies that much, so neither figure predicts your sessions.
+
+[All eight tasks](https://bykit.bycoda.codes/benchmarks.html#agent-trials) · [Numeric record](bench/results/ai/0.4.34.quick.json) · [How it was run](bench/release-guard.md#v0434)
 """
 LLMS_HIGHLIGHTS = """\
 ## Verified Benchmark Highlights (Windows 11 x64, tiktoken o200k_base)
@@ -95,7 +99,7 @@ Bykit {version} printed {log.bykit.tokens} tokens including the command vs {log.
 
 Across all platforms, the median saving in command output was {matched.median} across {matched.count} verified pairs. It is not a session saving: prompts, tool schemas, model replies and cache reads are not counted. The command figures below have the same limit.
 
-Whole AI sessions, Bykit {session.version} session check: {session.model} at low effort ran eight short tasks once with Bykit and once without. Total tokens including cache reads were {session.raw.total} without and {session.new.total} with Bykit ({session.total-change}). Uncached input plus output was {session.raw.fresh} and {session.new.fresh}, and {session.log-share} of that difference came from the log task. Tool calls were {session.raw.tools} and {session.new.tools}, wall time {session.raw.time} and {session.new.time}, and both sides answered {session.new.correct} correctly. The repair task used {session.repair.added} more tokens with Bykit. This is one model, short tasks and one run each, not a prediction. General session-level savings are not yet demonstrated.
+Whole AI sessions, Bykit {session.version} session check: {session.model} at low effort ran eight short tasks once with Bykit and once without. Total tokens including cache reads were {session.raw.total} without and {session.new.total} with Bykit ({session.total-change}). Uncached input plus output was {session.raw.fresh} and {session.new.fresh}, and the log task accounts for {session.log-share} of that difference. Tool calls were {session.raw.tools} and {session.new.tools}, wall time {session.raw.time} and {session.new.time}, and both sides answered {session.new.correct} correctly. The same check on Bykit {session.previous.version} came out {session.previous.total-change}, with {session.previous.repair.added} more tokens in the repair task. One run per task varies that much, so neither figure is a prediction. General session-level savings are not yet demonstrated.
 
 Windows release build compared with other tools. Median wall time over seven timed runs. Tokens include command and output.
 
@@ -128,7 +132,9 @@ REQUIRED_MARKERS = {
     "docs/benchmarks.md": {"version", "docs-session"},
     "site/ui/src/components/AgentTrials.astro": {"session.version", "session-rows", "session.log-share",
                                                  "session.raw.tools", "session.new.tools",
-                                                 "session.raw.time", "session.new.time"},
+                                                 "session.raw.time", "session.new.time",
+                                                 "session.previous.version", "session.previous.total-change",
+                                                 "session.previous.repair.added"},
     "site/ui/src/pages/benchmarks.astro": {"version", "perf.rows", "perf.count", "matched.count", "matched.median",
                                            "session.total-change"},
     "site/ui/src/pages/index.astro": {"windows.count", "site-examples", "preview-overview", "rows", "diff.fewer-tokens", "log.bykit.tokens", "log.other.tokens",
@@ -246,37 +252,30 @@ def readme_runs(sample):
     ]
 
 
-def session_figures(record):
+def session_figures(record, previous):
     """Whole AI sessions, one paired run per task. Totals include cache reads."""
-    model, model_name = SESSION_MODEL
-    cases = record["cases"].get(model, {})
-    if (record["rounds"] != 1 or record["effort"] != "low" or set(record["cases"]) != {model}
-            or set(cases) != {key for key, _ in SESSION_TASKS}):
-        raise HeadlineError("The session record is not the eight-task, one-round check the text describes")
-    runs = {}
-    for key, _ in SESSION_TASKS:
-        for arm in ("raw", "new"):
-            (row,) = cases[key][arm]
-            run = dict(zip(record["columns"], row))
-            run["fresh"] = run["uncached"] + run["output"]
-            run["total"] = run["fresh"] + run["cached"]
-            runs[key, arm] = run
-    total = {arm: {name: sum(runs[key, arm][name] for key, _ in SESSION_TASKS)
-                   for name in ("total", "fresh", "tools", "wallMs", "correct")} for arm in ("raw", "new")}
-    delta = {key: runs[key, "new"]["total"] - runs[key, "raw"]["total"] for key, _ in SESSION_TASKS}
+    total, runs, delta = session_totals(record)
+    before, _, before_delta = session_totals(previous)
     saved = total["raw"]["fresh"] - total["new"]["fresh"]
-    if not (delta["log"] < 0 and delta["trace"] < 0 and delta["repair"] > 0 and saved > 0
-            and runs["repair", "new"]["failedCommands"] > 0
-            and total["new"]["total"] < total["raw"]["total"]):
+    rest = max(abs(v) for k, v in delta.items() if k not in ("log", "repair"))
+    if not (delta["log"] < 0 and delta["repair"] < 0 and rest < 1000 and saved > 0
+            and not any(run["failedCommands"] for run in runs.values())
+            and total["new"]["total"] < total["raw"]["total"]
+            and before_delta["repair"] > 0 and before["new"]["total"] < before["raw"]["total"]):
         raise HeadlineError("The session record no longer matches the gains and the loss the text describes")
-    change = 100 * (1 - total["new"]["total"] / total["raw"]["total"])
-    log_saved = runs["log", "raw"]["fresh"] - runs["log", "new"]["fresh"]
+
+    def change(sums):
+        return f"{fixed(100 * (1 - sums['new']['total'] / sums['raw']['total']), 2)}% fewer"
+
+    share = 100 * (runs["log", "raw"]["fresh"] - runs["log", "new"]["fresh"]) / saved
     values = {
-        "session.version": record["version"], "session.model": model_name,
-        "session.total-change": f"{fixed(change, 2)}% fewer",
-        "session.log-share": f"{fixed(100 * log_saved / saved)}%",
-        "session.repair.added": f"{delta['repair']:,}",
-        "session.rest.max": f"{max(abs(v) for k, v in delta.items() if k not in ('log', 'trace', 'repair')):,}",
+        "session.version": record["version"], "session.model": SESSION_MODEL[1],
+        "session.total-change": change(total),
+        "session.log-share": "all" if share >= 99.5 else f"{fixed(share)}%",
+        "session.rest.max": f"{rest:,}",
+        "session.previous.version": previous["version"],
+        "session.previous.total-change": change(before),
+        "session.previous.repair.added": f"{before_delta['repair']:,}",
     }
     for arm in ("raw", "new"):
         values[f"session.{arm}.total"] = f"{total[arm]['total']:,}"
@@ -284,7 +283,7 @@ def session_figures(record):
         values[f"session.{arm}.tools"] = f"{total[arm]['tools']:,}"
         values[f"session.{arm}.time"] = f"{fixed(total[arm]['wallMs'] / 1000, 1)} s"
         values[f"session.{arm}.correct"] = f"{total[arm]['correct']}/{len(SESSION_TASKS)}"
-        for key in ("log", "trace"):
+        for key in ("log", "repair"):
             values[f"session.{key}.{arm}"] = f"{runs[key, arm]['total']:,}"
 
     def words(difference):
@@ -305,6 +304,27 @@ def session_figures(record):
         + [("All eight tasks", total["raw"], total["new"])]] + [""]
     values["readme-session"] = fill(README_SESSION, values).split("\n")
     return values
+
+
+def session_totals(record):
+    """Sums per arm, every run, and the change in total tokens per task."""
+    model, _ = SESSION_MODEL
+    cases = record["cases"].get(model, {})
+    if (record["rounds"] != 1 or record["effort"] != "low" or set(record["cases"]) != {model}
+            or set(cases) != {key for key, _ in SESSION_TASKS}):
+        raise HeadlineError("The session record is not the eight-task, one-round check the text describes")
+    runs = {}
+    for key, _ in SESSION_TASKS:
+        for arm in ("raw", "new"):
+            (row,) = cases[key][arm]
+            run = dict(zip(record["columns"], row))
+            run["fresh"] = run["uncached"] + run["output"]
+            run["total"] = run["fresh"] + run["cached"]
+            runs[key, arm] = run
+    total = {arm: {name: sum(runs[key, arm][name] for key, _ in SESSION_TASKS)
+                   for name in ("total", "fresh", "tools", "wallMs", "correct")} for arm in ("raw", "new")}
+    delta = {key: runs[key, "new"]["total"] - runs[key, "raw"]["total"] for key, _ in SESSION_TASKS}
+    return total, runs, delta
 
 
 def figures(data, root=ROOT):
@@ -369,7 +389,7 @@ def figures(data, root=ROOT):
     values["readme-examples"] = readme_examples(values)
     values["readme-runs"] = readme_runs(json.loads((root / RUN_SAMPLE).read_bytes()))
     values["site-examples"] = site_examples(values)
-    values.update(session_figures(json.loads((root / SESSION).read_bytes())))
+    values.update(session_figures(*(json.loads((root / path).read_bytes()) for path in (SESSION, PREVIOUS_SESSION))))
     values["llms-highlights"] = fill(LLMS_HIGHLIGHTS, values).split("\n")
     return values
 
