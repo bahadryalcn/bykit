@@ -142,14 +142,14 @@ class ClaudeTests(unittest.TestCase):
         self.binary.write_bytes(b"not a real executable")
         self.number = 0
 
-    def trial(self, events=None, enabled=False, suite=None, task="echo", **scenario):
+    def trial(self, events=None, enabled=False, suite=None, task="echo", installed=False, **scenario):
         self.number += 1
         (self.tmp / "scenario.json").write_text(json.dumps(scenario))
         (self.tmp / "stream.jsonl").write_text(
             "".join(json.dumps(e) + "\n" for e in (stream() if events is None else events)))
         output = self.tmp / f"{self.number}.json"
         args = SimpleNamespace(task=task, model=MODEL, effort="low", live=True, output=output,
-                               binary=self.binary if enabled else None, codex=None)
+                               binary=self.binary if enabled else None, codex=None, installed=installed)
         real_output = subprocess.check_output
 
         def check_output(command, *a, **kw):
@@ -160,6 +160,7 @@ class ClaudeTests(unittest.TestCase):
         with (
             patch.object(ai_claude, "claude_command", return_value=[sys.executable, str(self.tmp / "fake.py")]),
             patch.object(subprocess, "check_output", side_effect=check_output),
+            patch.object(ai_claude, "install_files", return_value=("Bykit first.", '{"hooks": {}}', '{"mcpServers": {}}')),
             patch.dict(os.environ, {"FAKE_DIR": str(self.tmp), "CLAUDE_CODE_SESSION_ID": "parent",
                                     "ANTHROPIC_MODEL": "other", "ANTHROPIC_API_KEY": "k",
                                     "BYKIT_STATS": "off"}),
@@ -278,6 +279,32 @@ class ClaudeTests(unittest.TestCase):
         self.assertEqual(env["ANTHROPIC_API_KEY"], "k", "the existing login is left alone")
         self.assertEqual(env["CLAUDE_CODE_DISABLE_AUTO_MEMORY"], "1")
         self.assertEqual(env["BYKIT_STATS"], "on")
+
+    def test_an_installed_trial_gives_bykit_as_setup_does(self):
+        tools = [*init()["tools"], "ToolSearch"]
+        control = self.trial(stream(first=init(tools=tools)), installed=True)
+        raw = self.seen()
+        first = init(tools=[*tools, "mcp__bykit__bykit_read"],
+                     mcp_servers=[{"name": "bykit", "status": "connected"}])
+        enabled = self.trial(stream(first=first), enabled=True, installed=True, stats=[
+            {"cmd": "hook", "ms": 1, "hookOutcome": "rewrite"}, {"cmd": "read", "ms": 2},
+            {"cmd": "hook", "ms": 1, "hookOutcome": "pass_compound"}])
+        new = self.seen()
+        self.assertEqual((enabled["bykitCalls"], enabled["bykitCallMs"]), (["read"], [2]))
+        self.assertEqual(enabled["hookOutcomes"], {"rewrite": 1, "pass_compound": 1})
+        self.assertEqual((control["bykitCalls"], control["setup"]), ([], None))
+        self.assertEqual(control["guidance"], enabled["guidance"], "the block is in CLAUDE.md, not here")
+        self.assertIn('{"hooks": {}}', new["argv"])
+        self.assertIn('{"mcpServers": {}}', new["argv"])
+        self.assertNotIn("bykit", json.dumps(raw["argv"]).lower())
+        for seen in (raw, new):
+            self.assertNotIn("--safe-mode", seen["argv"])
+            self.assertIn("--restricted", seen["argv"])
+        # A control with the server, or an install without it, is not what it claims to be.
+        with self.assertRaisesRegex(RuntimeError, "Context"):
+            self.trial(stream(first=first), installed=True)
+        with self.assertRaisesRegex(RuntimeError, "Bykit MCP server"):
+            self.trial(stream(first=init(tools=tools)), enabled=True, installed=True)
 
     def test_wrong_answer_is_kept_as_incorrect(self):
         record = self.trial(stream(answer="I fixed it."), edit="changed")

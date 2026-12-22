@@ -219,6 +219,14 @@ tool. A trial is rejected if its `init` event lists another tool, an MCP server,
 a skill, a slash command, a memory path, a plugin that does not ship inside
 Claude Code, or anything naming Bykit, and if a control tool call names it.
 
+With `--installed` the enabled arm has what a user has after `bykit setup
+--global`: the `CLAUDE.md` block, the `PreToolUse` hook and the MCP server. The
+binary under test writes those files into an empty home, and the runner passes
+them on with `--settings`, `--mcp-config` and the state directory's `CLAUDE.md`.
+Both arms then run without `--safe-mode` and with `ToolSearch`. `--restricted`
+still ignores the settings of the user and the project. `bykitCalls` leaves the
+hook out. `hookOutcomes` counts what it did.
+
 Containment on Windows is weaker than in the Codex runner:
 
 - Read, Edit, Write, Glob and Grep are limited to the fixture and the state

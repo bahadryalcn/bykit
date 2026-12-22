@@ -56,8 +56,28 @@ def clean_environment(env):
             if k.upper() in LOGIN or not k.upper().startswith(DROPPED)}
 
 
-def command(claude, model, effort, state, guidance):
-    """The same for both arms, apart from the guidance and the private paths."""
+def install_files(exe, base, env):
+    """CLAUDE.md, hook settings and MCP config as `bykit setup --global` writes them for a user."""
+    home = base / "setup"
+    (home / ".claude").mkdir(parents=True)
+    env = {k: v for k, v in env.items() if k.upper() not in LOGIN}
+    env.update(HOME=str(home), USERPROFILE=str(home), LOCALAPPDATA=str(home / "state"),
+               XDG_STATE_HOME=str(home / "state"), BYKIT_STATS="off")
+    subprocess.run([exe, "setup", "--global", "--agent", "claude"], cwd=home, env=env, check=True,
+                   stdout=subprocess.DEVNULL)
+    return ((home / ".claude/CLAUDE.md").read_text(encoding="utf8"),
+            (home / ".claude/settings.json").read_text(encoding="utf8"),
+            (home / ".claude.json").read_text(encoding="utf8"))
+
+
+def command(claude, model, effort, state, guidance, installed=False, setup=None):
+    """The same for both arms, apart from the guidance, the private paths and `setup`.
+
+    `installed` lets CLAUDE.md, hooks and MCP servers load. `--restricted` still ignores the
+    settings of the user and the project, so only what `setup` holds is there.
+    """
+    more = ["ToolSearch"] if installed else []
+    loaded = ["--settings", setup[1], "--mcp-config", setup[2]] if setup else []
     return [
         *claude, "-p",
         "--model", model,
@@ -67,7 +87,7 @@ def command(claude, model, effort, state, guidance):
         # Final output tokens are only in these events.
         "--include-partial-messages",
         # No CLAUDE.md, settings, hooks, skills, plugins, MCP servers or commands.
-        "--safe-mode",
+        *([] if installed else ["--safe-mode"]),
         "--setting-sources", "",
         "--strict-mcp-config",
         "--disable-slash-commands",
@@ -75,12 +95,13 @@ def command(claude, model, effort, state, guidance):
         "--no-chrome",
         # File tools stay inside the fixture and state. Shell commands cannot be confined.
         "--restricted",
-        "--tools", ",".join(TOOLS),
-        "--allowedTools", ",".join(SHELLS),
+        "--tools", ",".join([*TOOLS, *more]),
+        "--allowedTools", ",".join([*SHELLS, *more, *(["mcp__bykit"] if setup else [])]),
         "--permission-mode", "acceptEdits",
         "--permission-prompts", "none",
         "--add-dir", str(state),
         "--append-system-prompt", guidance,
+        *loaded,
     ]
 
 
@@ -127,11 +148,19 @@ def find_init(events):
     return next((e for e in events if e["type"] == "system" and e.get("subtype") == "init"), None)
 
 
-def check_init(init):
+def check_init(init, installed=False, bykit=False):
+    """`installed` allows ToolSearch, and with `bykit` also exactly the Bykit MCP server."""
     if not init:
         raise RuntimeError("Context cannot be verified: no init event")
     problems = []
-    if not init.get("tools") or not set(init["tools"]) <= set(TOOLS):
+    init = dict(init)
+    if installed and bykit:
+        servers = [(s.get("name"), s.get("status")) for s in init.get("mcp_servers") or []]
+        if servers != [("bykit", "connected")]:
+            problems.append(f"Bykit MCP server {servers}")
+        init["mcp_servers"] = []
+        init["tools"] = [t for t in init.get("tools") or [] if not t.startswith("mcp__bykit__")]
+    if not init.get("tools") or not set(init["tools"]) <= {*TOOLS, *(["ToolSearch"] if installed else [])}:
         problems.append(f"tools {init.get('tools')}")
     problems += [f"{key} {init[key]}" for key in ("mcp_servers", "skills", "slash_commands", "memory_paths")
                  if init.get(key)]
@@ -144,7 +173,7 @@ def check_init(init):
         raise RuntimeError(f"Context is not isolated: {'; '.join(problems)}"[:600])
 
 
-def execute(cmd, prompt, root, env, stream, errors, timeout):
+def execute(cmd, prompt, root, env, stream, errors, timeout, check=check_init):
     """Run the CLI to completion, stopping early if its context is not isolated."""
     deadline = time.monotonic() + timeout
     # "x": the stream of a paid attempt is never overwritten.
@@ -164,7 +193,7 @@ def execute(cmd, prompt, root, env, stream, errors, timeout):
                 except subprocess.TimeoutExpired:
                     pass
                 if not checked and (init := find_init(read_events(stream))):
-                    check_init(init)
+                    check(init)
                     checked = True
         finally:
             tree.kill()
@@ -235,6 +264,7 @@ def run(args, suite=None):
     if args.output.exists() or not args.live:
         raise ValueError("Use --live and a fresh output path")
     binary = args.binary.resolve(strict=True) if args.binary else None
+    installed, setup = getattr(args, "installed", False), None
     claude = claude_command()
     prompt = suite.PROMPTS[args.task] if suite else ai_compare.LIVE_TASKS[args.task]
     env = clean_environment(os.environ)
@@ -268,6 +298,8 @@ def run(args, suite=None):
             DISABLE_AUTOUPDATER="1",
             **(suite.ENV if suite else {}),
         )
+        if installed:
+            env["CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD"] = "1"
         stats = state / "bykit/stats.jsonl"
         guidance = ai_compare.COMMON_GUIDANCE
         if binary:
@@ -277,13 +309,18 @@ def run(args, suite=None):
             exe.parent.mkdir()
             shutil.copy2(binary, exe)
             env["PATH"] = str(exe.parent) + os.pathsep + env["PATH"]
-            guidance += "\n" + json.loads(subprocess.check_output(
-                [exe, "setup", "--print-instructions"], env=dict(env, BYKIT_STATS="off")))["owner"]
+            if installed:
+                setup = install_files(exe, base, env)
+                (state / "CLAUDE.md").write_text(setup[0], encoding="utf8")
+            else:
+                guidance += "\n" + json.loads(subprocess.check_output(
+                    [exe, "setup", "--print-instructions"], env=dict(env, BYKIT_STATS="off")))["owner"]
+        check = lambda init: check_init(init, installed, bool(binary))
         stream = args.output.with_suffix(".stream.jsonl")
         errors = base / "stderr.txt"
         start = time.monotonic_ns()
-        code = execute(command(claude, args.model, args.effort, state, guidance), prompt, root, env,
-                       stream, errors, suite.TIMEOUT if suite else 300)
+        code = execute(command(claude, args.model, args.effort, state, guidance, installed, setup), prompt,
+                       root, env, stream, errors, suite.TIMEOUT if suite else 300, check)
         wall = (time.monotonic_ns() - start) // 1_000_000
         events = read_events(stream)
         result = next((e for e in reversed(events) if e["type"] == "result"), None)
@@ -291,7 +328,7 @@ def run(args, suite=None):
             detail = (result or {}).get("result") or errors.read_text(errors="replace")
             raise RuntimeError(f"CLI exited {code}, {(result or {}).get('subtype')}: {str(detail)[:300]}")
         init = find_init(events)
-        check_init(init)
+        check(init)
         usage, side, every, responses = session_usage(events, result, args.model)
         if binary:
             if exe.is_symlink() or exe.read_bytes() != binary.read_bytes():
@@ -300,6 +337,9 @@ def run(args, suite=None):
         calls = tool_calls(events)
         shells = [(use["input"], out) for use, out in calls if use["name"] in SHELLS]
         rows = [json.loads(line) for line in stats.read_bytes().splitlines()] if stats.is_file() else []
+        # The hook runs before every shell call, used or not. A call it rewrote has its own row.
+        hooks = [row for row in rows if row["cmd"] == "hook"]
+        rows = [row for row in rows if row["cmd"] != "hook"]
         bykit_calls = [row["cmd"] for row in rows]
         inputs = json.dumps([use["input"] for use, _ in calls]).lower()
         if not binary and (bykit_calls or "bykit" in inputs):
@@ -335,6 +375,9 @@ def run(args, suite=None):
             task=args.task,
             prompt=prompt,
             guidance=guidance,
+            installed=installed,
+            setup=setup,
+            hookOutcomes=dict(Counter(row.get("hookOutcome") for row in hooks)),
             seconds=round(wall / 1000, 3),
             sqlRuntime="staged" if os.name == "nt" and args.task == "sql" else None,
             cleanContext=True,
@@ -369,6 +412,8 @@ if __name__ == "__main__":
     parser.add_argument("--model", default="claude-haiku-5-5")
     parser.add_argument("--effort", choices=("low", "medium"), default="low")
     parser.add_argument("--binary", type=Path)
+    parser.add_argument("--installed", action="store_true",
+                        help="Give Bykit as a real install does: CLAUDE.md, hook and MCP server")
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--live", action="store_true", required=True, help="Spend model quota on one prompt")
     run(parser.parse_args())

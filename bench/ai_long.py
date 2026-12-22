@@ -128,6 +128,7 @@ def trial(slot, plan, binary, codex, output):
     args = SimpleNamespace(
         task=slot["task"], model=slot["model"], effort=plan["effort"],
         binary=binary if slot["arm"] == "new" else None, output=output, codex=codex, live=True,
+        installed=plan.get("installed", False),
     )
     if slot["model"].startswith("gemini-"):
         import ai_antigravity
@@ -362,6 +363,8 @@ def main(argv=None):
     p.add_argument("--only-arm", choices=ARMS, help="Run one arm now, to check a change before paying for pairs")
     p.add_argument("--task", action="append", choices=fixture.TASKS, help="Pilot subset. Default: all six")
     p.add_argument("--effort", choices=("low", "medium"), default="low")
+    p.add_argument("--installed", action="store_true",
+                   help="Claude models only: CLAUDE.md, hook and MCP server as `bykit setup --global` writes them")
     p.add_argument("--binary", type=Path, help="Bykit executable for the enabled arm")
     p.add_argument("--codex", type=Path, help="Native codex executable for gpt-* models")
     p.add_argument("--cached-weight", type=float, default=CACHED_WEIGHT)
@@ -383,6 +386,10 @@ def main(argv=None):
         "tasks": [t for t in fixture.TASKS if not args.task or t in args.task],
         "effort": args.effort,
     }
+    if args.installed:
+        if not all(m.startswith("claude-") for m in plan["models"]):
+            p.error("--installed needs explicit claude-* models only")
+        plan["installed"] = True
     if set(args.only_model or ()) - set(plan["models"]):
         p.error("--only-model must name a model of the plan")
     if not args.live:
