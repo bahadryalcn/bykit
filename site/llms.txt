@@ -78,7 +78,7 @@ Bykit sends no telemetry. Ordinary commands run on demand. Stdio workers, named 
 
 ## Verified Benchmark Highlights (Windows 11 x64, tiktoken o200k_base)
 
-Bykit 0.4.33 printed 161 tokens including the command vs 108,044 for the direct command (99.85% fewer) on a synthetic 5,000-test log. The summary kept all three failures and totals. This is a different output and is excluded from rankings.
+Bykit 0.4.34 printed 162 tokens including the command vs 108,044 for the direct command (99.85% fewer) on a synthetic 5,000-test log. The summary kept all three failures and totals. This is a different output and is excluded from rankings.
 
 Across all platforms, the median saving in command output was 15.9% across 220 verified pairs. It is not a session saving: prompts, tool schemas, model replies and cache reads are not counted. The command figures below have the same limit.
 
@@ -86,10 +86,10 @@ Whole AI sessions, Bykit 0.4.33 session check: Terra 6.1 at low effort ran eight
 
 Windows release build compared with other tools. Median wall time over seven timed runs. Tokens include command and output.
 
-- **Per-file additions and deletions across 60 paths:** Bykit 696 tokens (61.3 ms), Git --numstat 824 tokens (56.0 ms).
-- **One unified patch:** Bykit 242 tokens (30.3 ms), Git 234 tokens (29.5 ms).
-- **Read one TypeScript method:** Bykit 442 tokens (11.3 ms), Python 485 tokens (30.1 ms).
-- **Table names and counts:** Bykit 23 tokens (24.0 ms), SQLite CLI 46 tokens (41.8 ms).
+- **Per-file additions and deletions across 60 paths:** Bykit 696 tokens (62.9 ms), Git --numstat 824 tokens (46.4 ms).
+- **One unified patch:** Bykit 242 tokens (40.9 ms), Git 234 tokens (25.4 ms).
+- **Read one TypeScript method:** Bykit 442 tokens (13.2 ms), Python 485 tokens (34.2 ms).
+- **Table names and counts:** Bykit 23 tokens (26.3 ms), SQLite CLI 46 tokens (47.6 ms).
 
 Full logs, excerpts, source files, partial output checks and timing-only runs are excluded from rankings.
 

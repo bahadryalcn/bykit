@@ -72,7 +72,7 @@ Bykit helps when the plain command would print far more than the agent needs: a 
 
 [![Windows token counts for search, package scripts, SQLite, diff stats and one patch. See the data table below.](assets/readme-benchmarks.svg)](https://bykit.bycoda.codes/benchmarks.html#by-command)
 
-For 1,600 matches in 800 files, Bykit <!--bench:version-->0.4.33<!--/bench--> used **<!--bench:search.bykit.tokens-->28,357<!--/bench--> tokens** and ripgrep used **<!--bench:search.other.tokens-->41,738<!--/bench-->**. Git used fewer tokens for one complete patch. Each row has its own scale.
+For 1,600 matches in 800 files, Bykit <!--bench:version-->0.4.34<!--/bench--> used **<!--bench:search.bykit.tokens-->28,357<!--/bench--> tokens** and ripgrep used **<!--bench:search.other.tokens-->41,738<!--/bench-->**. Git used fewer tokens for one complete patch. Each row has its own scale.
 
 [All <!--bench:rows-->865<!--/bench--> rows](https://bykit.bycoda.codes/benchmarks.html#matrix) · [CLI vs MCP](https://bykit.bycoda.codes/benchmarks.html#mcp) · [Methodology](docs/benchmarks.md) · [Download JSON](site/assets/benchmark-data.json)
 
@@ -85,16 +85,16 @@ Each row compares the same workload on Windows 11 x64. Tokens include the comman
 
 | Workload | Comparison tool | Bykit tokens | Other tokens | Bykit time | Other time |
 | --- | --- | ---: | ---: | ---: | ---: |
-| Find 1,600 matches in 800 files | ripgrep | 28,357 | 41,738 | 38.50 ms | 39.00 ms |
-| Read the scripts in package.json | Node.js | 65 | 78 | 9.74 ms | 43.97 ms |
-| Read a method with line numbers | Python | 442 | 485 | 11.28 ms | 30.12 ms |
-| Read a method with --no-line-numbers | Python | 441 | 485 | 10.90 ms | 30.12 ms |
-| Count rows in each SQLite table | SQLite CLI | 23 | 46 | 23.99 ms | 41.82 ms |
-| Count added and removed lines in 60 files | Git | 696 | 824 | 61.30 ms | 56.01 ms |
-| Read one unified patch | Git | 242 | 234 | 30.32 ms | 29.51 ms |
-| Replace text in 800 files with a report | Python in place | 21 | 66 | 532.76 ms | 491.46 ms |
-| Replace text in 800 files with a report | Python temp + fsync | 21 | 93 | 532.76 ms | 1,425.82 ms |
-| Replace text in 800 files with --quiet | Python in place | 23 | 66 | 542.88 ms | 491.46 ms |
+| Find 1,600 matches in 800 files | ripgrep | 28,357 | 41,738 | 41.52 ms | 44.68 ms |
+| Read the scripts in package.json | Node.js | 65 | 78 | 10.66 ms | 49.44 ms |
+| Read a method with line numbers | Python | 442 | 485 | 13.24 ms | 34.18 ms |
+| Read a method with --no-line-numbers | Python | 441 | 485 | 13.12 ms | 34.18 ms |
+| Count rows in each SQLite table | SQLite CLI | 23 | 46 | 26.28 ms | 47.55 ms |
+| Count added and removed lines in 60 files | Git | 696 | 824 | 62.88 ms | 46.36 ms |
+| Read one unified patch | Git | 242 | 234 | 40.85 ms | 25.42 ms |
+| Replace text in 800 files with a report | Python in place | 21 | 66 | 668.85 ms | 495.32 ms |
+| Replace text in 800 files with a report | Python temp + fsync | 21 | 93 | 668.85 ms | 1,885.52 ms |
+| Replace text in 800 files with --quiet | Python in place | 23 | 66 | 642.66 ms | 495.32 ms |
 
 <!--/bench-->
 
