@@ -958,6 +958,8 @@ pub struct Filter {
     pub tail: Option<usize>,
 }
 
+/// `answer`: the budget for output that is what was asked for, such as printed files.
+#[allow(clippy::too_many_arguments)]
 pub fn run(
     args: &[String],
     timeout: u64,
@@ -966,12 +968,14 @@ pub fn run(
     all: bool,
     filter: Option<&Filter>,
     run_output: &mut Option<RunOutput>,
+    answer: usize,
 ) -> Result<String> {
     execute(
         args,
         timeout,
         grace,
         budget,
+        answer,
         all,
         crate::output::json_flag(),
         filter,
@@ -992,7 +996,7 @@ pub(crate) fn run_with_format(
     run_output: &mut Option<RunOutput>,
 ) -> Result<String> {
     execute(
-        args, timeout, grace, budget, all, json, None, run_output, true,
+        args, timeout, grace, budget, budget, all, json, None, run_output, true,
     )
 }
 
@@ -1003,6 +1007,7 @@ fn execute(
     timeout: u64,
     grace: Option<u64>,
     budget: usize,
+    answer: usize,
     all: bool,
     json: bool,
     filter: Option<&Filter>,
@@ -1040,6 +1045,7 @@ fn execute(
             *run_output = Some(RunOutput {
                 raw_bytes: meta.len(),
                 summary_kind: SummaryKind::Unavailable,
+                answered: false,
             });
         }
     }
@@ -1098,9 +1104,24 @@ fn execute(
         Ok(fits.then_some(text))
     };
     // The lines of a search or listing are its answer.
-    if code == 0 && is_listing_command(args) {
+    if code == 0 && crate::prints::is_listing_command(args) {
         if let Some(text) = whole_output()? {
             return done(text, SummaryKind::Plain, true);
+        }
+    }
+    if code == 0
+        && !json
+        && !exit.timed_out
+        && exit.interrupted.is_none()
+        && crate::prints::prints_files(args)
+    {
+        if let Some((text, whole)) = answer_lines(&reader, &path, &exit, timeout, answer, keep_log)?
+        {
+            if let Some(data) = run_output {
+                data.answered = true;
+            }
+            let path = (keep_log || !whole).then_some(path.as_path());
+            return finish(text, path, exit, timeout, run_output, SummaryKind::Plain);
         }
     }
     let scanned = if is_gh_log_command(args) {
@@ -1565,6 +1586,90 @@ fn execute(
         }
     }
     done(selected, kind, whole)
+}
+
+/// The output of a command that prints files: all of it, or its first lines and the command
+/// for the rest; `true` when all. Nothing when it shows better as any other output: its first
+/// line alone is too long, it may hold a credential, or `bykit read` cannot read the log.
+fn answer_lines(
+    reader: &fs::File,
+    path: &Path,
+    exit: &Exit,
+    timeout: u64,
+    budget: usize,
+    keep_log: bool,
+) -> Result<Option<(String, bool)>> {
+    // A character takes at most four bytes, so what is past this can never be printed.
+    let most = (budget as u64).saturating_mul(4);
+    let mut bytes = Vec::new();
+    decode_log(rewind(reader)?)?
+        .take(most + 1)
+        .read_to_end(&mut bytes)?;
+    let complete = bytes.len() as u64 <= most;
+    let mut text = log_text(bytes);
+    if complete {
+        text = without_blank_end(text);
+        let end = command_footer(keep_log.then_some(path), exit, timeout);
+        if text.chars().count() + end.chars().count() < budget {
+            let shown = !text.contains('\0') && !crate::runners::may_hold_credentials(&text);
+            return Ok(shown.then_some((text, true)));
+        }
+    }
+    if !is_text(&mut decode_log(rewind(reader)?)?)? {
+        return Ok(None);
+    }
+    let total = scan_log(reader, false)?.0;
+    let name = crate::read::quoted(&crate::files::display(path));
+    let hint = |last: usize| {
+        format!(
+            "lines 1-{last} of {total} · rest: bykit read {name} --lines {}:{total}\n",
+            last + 1
+        )
+    };
+    let footer = command_footer(Some(path), exit, timeout);
+    let room = budget.saturating_sub(footer.chars().count() + hint(total).chars().count() + 1);
+    let (mut used, mut end, mut shown) = (0, 0, 0);
+    // Only whole lines, and at least one is left for the rest.
+    for line in text.split_inclusive('\n') {
+        used += line.chars().count();
+        if used > room || shown + 1 >= total || !line.ends_with('\n') {
+            break;
+        }
+        end += line.len();
+        shown += 1;
+    }
+    text.truncate(end);
+    if shown == 0 || crate::runners::may_hold_credentials(&text) {
+        return Ok(None);
+    }
+    text.push_str(&hint(shown));
+    Ok(Some((text, false)))
+}
+
+/// Whether the log is UTF-8 without NUL bytes, read a piece at a time.
+fn is_text(log: &mut impl Read) -> std::io::Result<bool> {
+    let mut piece = [0; 16 * 1024];
+    let mut held = 0;
+    loop {
+        let read = match log.read(&mut piece[held..]) {
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+            result => result?,
+        };
+        if read == 0 {
+            return Ok(held == 0);
+        }
+        let filled = held + read;
+        if piece[held..filled].contains(&0) {
+            return Ok(false);
+        }
+        // A character cut at the end of this piece is checked with the next one.
+        held = match std::str::from_utf8(&piece[..filled]) {
+            Ok(_) => 0,
+            Err(error) if error.error_len().is_none() => filled - error.valid_up_to(),
+            Err(_) => return Ok(false),
+        };
+        piece.copy_within(filled - held..filled, 0);
+    }
 }
 
 /// Returns the whole failing log unchanged (with trailing blank lines trimmed) when every line
@@ -2094,39 +2199,6 @@ fn command_footer(path: Option<&Path>, exit: &Exit, timeout: u64) -> String {
             String::new()
         }
     )
-}
-
-/// A search or listing program run directly, not through a shell.
-fn is_listing_command(args: &[String]) -> bool {
-    let [program, rest @ ..] = args else {
-        return false;
-    };
-    let name = Path::new(program)
-        .file_name()
-        .and_then(|name| name.to_str())
-        .unwrap_or_default();
-    let name = if cfg!(windows) {
-        name.to_ascii_lowercase()
-    } else {
-        name.to_owned()
-    };
-    match name.strip_suffix(".exe").unwrap_or(&name) {
-        "rg" | "grep" | "ls" | "find" | "fd" | "dir" => true,
-        "git" => {
-            let mut rest = rest.iter();
-            while let Some(arg) = rest.next() {
-                match arg.as_str() {
-                    "-C" | "-c" => {
-                        rest.next();
-                    }
-                    flag if flag.starts_with('-') => {}
-                    command => return matches!(command, "grep" | "ls-files"),
-                }
-            }
-            false
-        }
-        _ => false,
-    }
 }
 
 /// `text` without its trailing blank lines; the other lines stay as they are.

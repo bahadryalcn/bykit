@@ -39,6 +39,7 @@ mod page;
 mod paging;
 mod patch;
 mod port;
+mod prints;
 mod process;
 mod read;
 mod refs;
@@ -1635,10 +1636,19 @@ fn run(
                 cli.all,
                 None,
                 run_output,
+                command_budget,
             )
             .map(Body::text)
         }
-        Command::Run(args) => args.run(command_budget, cli.all, run_output),
+        Command::Run(args) => {
+            // Printed files get the page of a read, unless a size was asked for.
+            let answer = if cli.budget.is_none() && !config.explicit_budget {
+                command_budget + read::RANGE_BUDGET.saturating_sub(budget)
+            } else {
+                command_budget
+            };
+            args.run(command_budget, answer, cli.all, run_output)
+        }
         Command::Edit {
             file,
             show,
@@ -2655,7 +2665,13 @@ fn execute(cli: &Cli, start: Instant, invocation: &mut governance::Invocation) -
             (Body::text(text), e.code, true)
         }
     };
-    let everything = if cli.all { usize::MAX } else { budget };
+    let everything = if cli.all {
+        usize::MAX
+    } else if default_size && run_output.as_ref().is_some_and(|run| run.answered) {
+        budget.max(read::RANGE_BUDGET)
+    } else {
+        budget
+    };
     let mut note = None;
     let rendered = if command_output {
         let text = if cli.all && !cli.json {

@@ -2290,10 +2290,21 @@ contain additional hits, and when the diagnostic block limit omits hits. The war
 not mean that text was not checked.
 
 A command that exits 0 with no diagnostics prints whole when its output, without trailing
-blank lines, has at most 40 lines and 2,000 characters and fits the budget. A search or
-listing program run directly (`rg`, `grep`, `git grep`, `git ls-files`, `ls`, `find`, `fd`,
-`dir`, also as `.exe` or by path; not through a shell) that exits 0 prints whole whenever it
-fits the budget. When such a success leaves lines out, `last N of T lines:` comes before the
+blank lines, has at most 40 lines and 2,000 characters and fits the budget.
+
+A command that only prints, searches or lists files is treated differently when it exits 0:
+`rg`, `grep`, `git grep`, `git ls-files`, `ls`, `find`, `fd`, `dir`, `cat`, `bat`, `type`, `head`, `tail`,
+`nl`, `jq`, `wc`, `sed -n` that only prints, `git show REV:PATH` and `git cat-file -p` (also as
+`.exe` or by path), and a `powershell`/`pwsh -Command` or `bash`/`sh`/`zsh -c` script in which
+every command is a known one of this kind and at least one reads, searches or lists. A script
+with anything unknown, a redirect into a file or an unclosed quote is not. Its output prints
+whole up to 16,000 characters, or up to the budget that was asked for (`--budget` or config).
+A longer one prints its first whole lines and `lines 1-A of N · rest: bykit read LOG --lines
+B:N`. It shows like any other output when its first line alone is too long, when it may hold a
+credential, or when it is too long and its log is not UTF-8 text. `--json` output keeps the
+usual rules, except that a search or listing program run directly prints whole when it fits.
+
+When any other success leaves lines out, `last N of T lines:` comes before the
 last lines. `output shortened:` comes there instead when a count would mislead (progress
 redraws, NUL separators, only blank lines at the end) or a line is only clipped.
 

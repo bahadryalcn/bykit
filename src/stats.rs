@@ -140,6 +140,8 @@ impl SummaryKind {
 pub struct RunOutput {
     pub raw_bytes: u64,
     pub summary_kind: SummaryKind,
+    /// The output was shown as the answer of a command that prints files.
+    pub answered: bool,
 }
 
 /// Failure categories for every command but `edit`, checked in order against the first

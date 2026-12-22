@@ -163,6 +163,7 @@ pub fn run(
             let total = measured.get_or_insert(RunOutput {
                 raw_bytes: 0,
                 summary_kind: one.summary_kind,
+                answered: false,
             });
             total.raw_bytes = total.raw_bytes.saturating_add(one.raw_bytes);
             if outcome.failed() && !kind_of_failure {

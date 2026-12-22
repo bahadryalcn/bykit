@@ -88,6 +88,7 @@ impl RunArgs {
     pub fn run(
         &self,
         budget: usize,
+        answer: usize,
         all: bool,
         run_output: &mut Option<RunOutput>,
     ) -> Result<Body> {
@@ -113,6 +114,7 @@ impl RunArgs {
             all,
             filter.as_ref(),
             run_output,
+            answer,
         )
         .map(Body::text)
     }

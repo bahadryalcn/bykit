@@ -382,8 +382,13 @@ fn a_search_or_listing_prints_whole_when_it_fits_the_budget() {
         assert!(out.ends_with("warning 60\nexit: 0\n"), "{name}: {out}");
         assert!(!out.contains("log: "), "{name}: {out}");
     }
+    // Over the budget: its first lines.
     let out = run_as("rg", &["--budget", "400"], 60);
-    assert!(!out.contains("row 1\n") && out.contains("log: "), "{out}");
+    assert!(
+        out.contains(": error: row 1\n") && !out.contains("row 60") && out.contains("log: "),
+        "{out}"
+    );
+    assert!(out.chars().count() <= 400, "{out}");
     // Any other program: a merged count of both streams and the libtest heading.
     let out = run_as("lister", &[], 0);
     assert!(out.contains("running 1 test"), "{out}");
@@ -424,4 +429,112 @@ fn git_listings_print_whole() {
         assert!(out.ends_with("file199.txt\nexit: 0\n"), "{out}");
         assert_eq!(out.lines().count(), 101, "{out}");
     }
+}
+
+/// `bykit run FLAGS -- COMMAND` in `dir`.
+fn bykit_in(dir: &std::path::Path, flags: &[&str], command: &[&str]) -> std::process::Output {
+    cargo_bin_cmd!("bykit")
+        .current_dir(dir)
+        .env("APPDATA", dir)
+        .env("LOCALAPPDATA", dir)
+        .env("XDG_STATE_HOME", dir)
+        .env("XDG_CONFIG_HOME", dir)
+        .env("HOME", dir)
+        .env("BYKIT_STATS", "off")
+        .env_remove("BYKIT_RUN_LOG_MAX_AGE_DAYS")
+        .timeout(Duration::from_secs(60))
+        .arg("run")
+        .args(flags)
+        .arg("--")
+        .args(command)
+        .output()
+        .unwrap()
+}
+
+/// A shell script that prints `file`, after `before` in the same script.
+fn print_file(before: &str, file: &str) -> Vec<String> {
+    let words: &[&str] = if cfg!(windows) {
+        &["powershell", "-NoProfile", "-NonInteractive", "-Command"]
+    } else {
+        &["sh", "-c"]
+    };
+    let mut command: Vec<String> = words.iter().map(|w| w.to_string()).collect();
+    command.push(format!("{before}cat {file}"));
+    command
+}
+
+fn printed(flags: &[&str], before: &str, content: &str) -> (tempfile::TempDir, String) {
+    // A space in the path of the log, which the hint must still name.
+    let home = tempfile::Builder::new().prefix("a b ").tempdir().unwrap();
+    fs::write(home.path().join("source.txt"), content).unwrap();
+    let command = print_file(before, "source.txt");
+    let command: Vec<&str> = command.iter().map(String::as_str).collect();
+    let output = bykit_in(home.path(), flags, &command);
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    let out = String::from_utf8(output.stdout)
+        .unwrap()
+        .replace("\r\n", "\n");
+    (home, out)
+}
+
+fn source(lines: usize) -> String {
+    (1..=lines)
+        .map(|i| format!("    throw new Error(`failed {i}`);\n"))
+        .collect()
+}
+
+#[test]
+fn printed_files_show_whole_up_to_a_read_page() {
+    let content = source(300);
+    assert!(content.len() > 4_000);
+    let (_home, out) = printed(&[], "", &content);
+    assert_eq!(out, format!("{content}exit: 0\n"));
+    // A budget that was asked for stays.
+    let (_home, out) = printed(&["--budget", "2000"], "", &content);
+    assert!(out.chars().count() <= 2000, "{out}");
+    assert!(
+        out.starts_with("    throw new Error(`failed 1`);\n"),
+        "{out}"
+    );
+    assert!(out.contains(" of 300 · rest: bykit read "), "{out}");
+}
+
+#[test]
+fn a_long_printed_file_gives_its_first_lines_and_a_command_for_the_rest() {
+    let content = source(2000);
+    let (home, out) = printed(&[], "", &content);
+    assert!(out.chars().count() <= 16_000, "{}", out.len());
+    let (shown, end) = out.split_once("lines 1-").unwrap();
+    assert!(content.starts_with(shown), "{shown}");
+    let last = shown.lines().count();
+    assert!(last > 300);
+    let mut end = end.lines();
+    let hint = end.next().unwrap();
+    let start = format!("{last} of 2000 · rest: bykit read \"");
+    assert!(hint.starts_with(&start), "{hint}");
+    assert!(end.next().unwrap().starts_with("log: "), "{out}");
+    assert_eq!(end.next(), Some("exit: 0"));
+    // The command as printed, with its quoted path.
+    let (_, rest) = hint.split_once("bykit read \"").unwrap();
+    let (log, range) = rest.split_once("\" --lines ").unwrap();
+    assert_eq!(range, format!("{}:2000", last + 1));
+    let read = cargo_bin_cmd!("bykit")
+        .current_dir(home.path())
+        .env("BYKIT_STATS", "off")
+        .args(["read", log, "--lines", range])
+        .output()
+        .unwrap();
+    let read = String::from_utf8(read.stdout).unwrap();
+    assert!(read.contains(&format!("failed {}`", last + 1)), "{read}");
+}
+
+#[test]
+fn scripts_that_do_more_and_credentials_show_as_before() {
+    let content = source(300);
+    let (_home, out) = printed(&[], "echo start; unknown-program-x 2>&1; ", &content);
+    assert!(!out.contains("failed 150`"), "{out}");
+    assert!(out.contains("log: "), "{out}");
+    let secret = format!("{content}password = \"hunter2hunter2\"\n{content}");
+    let (_home, out) = printed(&[], "", &secret);
+    assert!(out.contains("log: ") && !out.contains("rest: "), "{out}");
 }
