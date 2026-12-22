@@ -1145,7 +1145,8 @@ disk (unpaged and unwrapped).
 derived from the managed block. Hosts can use these when the provider has no managed
 instructions. The command requires no agent or repository and works in read-only mode.
 The block recommends `bykit find NAME FILE` for a single line,
-`bykit read FILE -s NAME` for a full definition and `bykit read A B` for two known files.
+`bykit read FILE -s NAME` for a full definition and `bykit read A 'D/*/F'` for several files
+or a pattern.
 Both host hints include `bykit sql DB --discover` or one SQL query,
 `bykit diff --tree` for tracked paths and `bykit log FILE` for error triage.
 Repeat `-e` with `-c` for independent counts.

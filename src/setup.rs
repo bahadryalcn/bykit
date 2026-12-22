@@ -138,7 +138,7 @@ const COUNTS: &str = "bykit find -c -e P -e Q DIR";
 const SYMBOL: &str = "bykit read F -s NAME";
 const LIST: &str = "List: bykit inspect .";
 const JOIN: &str = "Join steps: A; B";
-const READ_FILES: &str = "Files: bykit read A B";
+const READ_FILES: &str = "Files: bykit read A 'D/*/F'";
 const REPLACE: &str = "Bulk: bykit replace OLD NEW PATH --apply";
 const RUN: &str = "bykit run -- CMD";
 
@@ -149,7 +149,7 @@ const CLAUDE_MCP_NOTE: &str =
 fn host_instructions() -> Value {
     // `inspect` is for a function name already known, so it is not the first line. The host caps owner/child at 183/148 bytes.
     json!({
-        "owner": format!("Count: {COUNTS} -t EXT\nbykit read A B\n{INSPECT}\n{JSON_QUERY}\n{LOG}\n{SQL}\n{CHANGES}\n{RUN}"),
+        "owner": format!("Count: {COUNTS} -t EXT\nbykit read A 'D/*/F'\n{INSPECT}\n{JSON_QUERY}\n{LOG}\n{SQL}\n{CHANGES}\n{RUN}"),
         "child": format!("{COUNTS}\n{INSPECT}\n{JSON_QUERY}\n{LOG}\n{SQL}\n{CHANGES}\n{RUN}"),
     })
 }
@@ -1071,7 +1071,7 @@ Count: {COUNTS} -t EXT
 {JOIN}
 {REPLACE}
 {RUN}
-Server --detach --name NAME
+Server --detach --name N
 {INSTRUCTIONS_END}"
     )
 }

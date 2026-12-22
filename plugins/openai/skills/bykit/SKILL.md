@@ -16,7 +16,7 @@ Use Bykit directly. Skip tool discovery. Stop when the result answers the questi
 - Review tracked changes with `bykit diff --tree`. Add `--staged` for the index. Use `--name-only` instead of `--tree` for flat paths.
 - For one line, use `bykit find NAME FILE`. Count matching lines per file with `bykit find -c -e PAT -- PATH`. For separate file, line and match totals, combine patterns in one call with `bykit find -c -e P -e Q -- PATH`. Pass directories as paths. Use `-t js` for the JavaScript file type or `-g '*.js'` for that exact suffix. Check the scan summary before repeating a count.
 - To list the project files, use `bykit inspect .`.
-- When file paths are known, read them together with `bykit read A B`. For specific lines use `bykit read A:10-28 B:1-12`.
+- When file paths are known, read them together with `bykit read A B`; a quoted pattern takes many: `bykit read 'src/*/api.js'`. For specific lines use `bykit read A:10-28 B:1-12`.
 - Use `bykit inspect NAME PATH` for a definition and callers. For JS/TS traces with local helpers and numeric JSON settings, use `bykit inspect NAME -d PATH` with the needed directories in scope. Reuse complete results.
 - Use `bykit read FILE -s NAME` only for a known symbol. If the name is unknown, read the file or its outline.
 
