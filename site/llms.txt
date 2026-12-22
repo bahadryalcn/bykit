@@ -69,7 +69,7 @@ Bykit sends no telemetry. Ordinary commands run on demand. Stdio workers, named 
 - `bykit batch [--file PLAN.json]`: Run read, symbol, json, find, sql, log and diff queries together and return results in request order.
 - `bykit mcp [--batch-only | --browser]`: Serve read-only tools over stdio. Opt into --browser to add bykit_page for browser actions in isolated sessions.
 - `bykit daemon --stdio [--idle-seconds N] [--memory-mib N]`: Reuse one process for read, find, symbol, json and diff queries. Files are read afresh. The worker exits after 600 idle seconds or when resident memory exceeds 32 MiB after a reply, by default.
-- `bykit setup [--global] [--dry-run | --uninstall]`: Connect agents through MCP, hooks and instructions. Preview changes with --dry-run.
+- `bykit setup [--global] [--dry-run | --uninstall]`: Connect agents through MCP, hooks and instructions. Claude Code gets the MCP server only with --mcp. Preview changes with --dry-run.
 - `bykit init --skill`: Add starter configuration and the project skill.
 - `bykit hook install|uninstall|status`: Manage shell hooks for supported agents.
 - `bykit doctor`: Check the installation and active policy.

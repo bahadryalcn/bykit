@@ -17,7 +17,7 @@ bykit map --depth 2
 bykit read README.md:1-20
 ```
 
-When npm permits install scripts, a direct global install runs `bykit setup --global` for detected agents. This adds MCP connections, supported hooks and marked instructions. Start a new agent session to load them. If scripts were blocked or you installed an agent later, run `bykit setup --global`.
+When npm permits install scripts, a direct global install runs `bykit setup --global` for detected agents. This adds MCP connections, supported hooks and marked instructions. Claude Code uses the CLI and gets an MCP connection only with `bykit setup --global --mcp`. Start a new agent session to load them. If scripts were blocked or you installed an agent later, run `bykit setup --global`.
 
 For CLI only, use `npm install -g --ignore-scripts bykit` or set `BYKIT_NO_SETUP=1` before installation. Local dependencies and one-off runs such as `npx -y bykit --help` skip setup. To remove agent settings, run `bykit setup --global --uninstall` before uninstalling the package.
 

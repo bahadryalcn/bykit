@@ -36,11 +36,14 @@ def check_setup(package, root, env):
             assert rules.read_text() == "Existing rules\n" and not (home / ".claude.json").exists()
             assert json.loads(settings.read_text()) == {"unrelated": True}
     assert rules.read_text().startswith("Existing rules") and rules.read_text().count("bykit:start") == 1
-    server = json.loads((home / ".claude.json").read_text())["mcpServers"]["bykit"]
-    assert Path(server["command"]).is_file() and server["args"] == ["mcp"]
+    # Claude gets the hook and no MCP server.
+    assert not (home / ".claude.json").exists()
     config = json.loads(settings.read_text())
-    assert config["unrelated"] and "hook claude" in config["hooks"]["PreToolUse"][0]["hooks"][0]["command"]
-    subprocess.run([server["command"], "setup", "--global", "--uninstall"], cwd=home,
+    hook = config["hooks"]["PreToolUse"][0]["hooks"][0]["command"]
+    assert config["unrelated"] and "hook claude" in hook
+    binary = hook.split(" hook claude")[0].strip('"')
+    assert Path(binary).is_file()
+    subprocess.run([binary, "setup", "--global", "--uninstall"], cwd=home,
                    check=True, env=env, timeout=30)
     assert "bykit:start" not in rules.read_text()
     assert json.loads(settings.read_text()) == {"unrelated": True}

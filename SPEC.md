@@ -1071,7 +1071,7 @@ OpenCode plugin.
 file). Typed at a terminal it reads nothing, prints an error that names
 `bykit hook install --agent <agent>` and exits 2.
 
-### `bykit setup [--global] [--binary PATH] [--agent A]... [--all] [--dry-run] [--uninstall] [--print] [--no-hooks] [--no-mcp] [--no-instructions] [--no-skill]`
+### `bykit setup [--global] [--binary PATH] [--agent A]... [--all] [--dry-run] [--uninstall] [--print] [--no-hooks] [--mcp] [--no-mcp] [--no-instructions] [--no-skill]`
 
 Configure MCP servers, Bash hooks, marked agent instructions (`<!-- bykit:start --> ... <!-- bykit:end -->`), and (in project scope) starter skill/init files in one atomic step.
 Target agents are selected with `--agent` (`claude`, `codex`, `gemini`, `cursor`, `opencode`,
@@ -1087,6 +1087,11 @@ agent, not global `--all`).
   `$HOME` / `%USERPROFILE%`. In auto-detect mode (no explicit `--agent` or `--all`), a single
   malformed agent config is skipped with a note so other detected agents still succeed. `--binary PATH`
   overrides the executable written into MCP and hook entries (and passes `--self` to global hooks).
+
+Claude Code uses the CLI, and a registered MCP server costs about 870 tokens in every model
+turn. So setup adds Claude's `bykit` MCP entry only with `--mcp` (refused with `--no-mcp`), and
+otherwise prints a `note:`. An existing `bykit` entry is still kept and refreshed, `--uninstall`
+removes it, and `--print` is unaffected. Other agents get their MCP entry by default.
 
 MCP, hook, and marked instruction targets:
 

@@ -57,7 +57,10 @@ def clean_environment(env):
 
 
 def install_files(exe, base, env):
-    """CLAUDE.md, hook settings and MCP config as `bykit setup --global` writes them for a user."""
+    """CLAUDE.md, hook settings and MCP config as `bykit setup --global` writes them for a user.
+
+    The MCP config is None when setup registers no server.
+    """
     home = base / "setup"
     (home / ".claude").mkdir(parents=True)
     env = {k: v for k, v in env.items() if k.upper() not in LOGIN}
@@ -65,9 +68,10 @@ def install_files(exe, base, env):
                XDG_STATE_HOME=str(home / "state"), BYKIT_STATS="off")
     subprocess.run([exe, "setup", "--global", "--agent", "claude"], cwd=home, env=env, check=True,
                    stdout=subprocess.DEVNULL)
+    mcp = home / ".claude.json"
     return ((home / ".claude/CLAUDE.md").read_text(encoding="utf8"),
             (home / ".claude/settings.json").read_text(encoding="utf8"),
-            (home / ".claude.json").read_text(encoding="utf8"))
+            mcp.read_text(encoding="utf8") if mcp.is_file() else None)
 
 
 def command(claude, model, effort, state, guidance, installed=False, setup=None):
@@ -77,7 +81,9 @@ def command(claude, model, effort, state, guidance, installed=False, setup=None)
     settings of the user and the project, so only what `setup` holds is there.
     """
     more = ["ToolSearch"] if installed else []
-    loaded = ["--settings", setup[1], "--mcp-config", setup[2]] if setup else []
+    mcp = bool(setup and setup[2])
+    loaded = ["--settings", setup[1]] if setup else []
+    loaded += ["--mcp-config", setup[2]] if mcp else []
     return [
         *claude, "-p",
         "--model", model,
@@ -96,7 +102,7 @@ def command(claude, model, effort, state, guidance, installed=False, setup=None)
         # File tools stay inside the fixture and state. Shell commands cannot be confined.
         "--restricted",
         "--tools", ",".join([*TOOLS, *more]),
-        "--allowedTools", ",".join([*SHELLS, *more, *(["mcp__bykit"] if setup else [])]),
+        "--allowedTools", ",".join([*SHELLS, *more, *(["mcp__bykit"] if mcp else [])]),
         "--permission-mode", "acceptEdits",
         "--permission-prompts", "none",
         "--add-dir", str(state),
@@ -148,13 +154,13 @@ def find_init(events):
     return next((e for e in events if e["type"] == "system" and e.get("subtype") == "init"), None)
 
 
-def check_init(init, installed=False, bykit=False):
-    """`installed` allows ToolSearch, and with `bykit` also exactly the Bykit MCP server."""
+def check_init(init, installed=False, mcp=False):
+    """`installed` allows ToolSearch, and with `mcp` also exactly the Bykit MCP server."""
     if not init:
         raise RuntimeError("Context cannot be verified: no init event")
     problems = []
     init = dict(init)
-    if installed and bykit:
+    if installed and mcp:
         servers = [(s.get("name"), s.get("status")) for s in init.get("mcp_servers") or []]
         if servers != [("bykit", "connected")]:
             problems.append(f"Bykit MCP server {servers}")
@@ -315,7 +321,7 @@ def run(args, suite=None):
             else:
                 guidance += "\n" + json.loads(subprocess.check_output(
                     [exe, "setup", "--print-instructions"], env=dict(env, BYKIT_STATS="off")))["owner"]
-        check = lambda init: check_init(init, installed, bool(binary))
+        check = lambda init: check_init(init, installed, bool(setup and setup[2]))
         stream = args.output.with_suffix(".stream.jsonl")
         errors = base / "stderr.txt"
         start = time.monotonic_ns()
@@ -413,7 +419,7 @@ if __name__ == "__main__":
     parser.add_argument("--effort", choices=("low", "medium"), default="low")
     parser.add_argument("--binary", type=Path)
     parser.add_argument("--installed", action="store_true",
-                        help="Give Bykit as a real install does: CLAUDE.md, hook and MCP server")
+                        help="Give Bykit as a real install does: CLAUDE.md and hook")
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--live", action="store_true", required=True, help="Spend model quota on one prompt")
     run(parser.parse_args())

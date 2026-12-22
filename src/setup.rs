@@ -42,6 +42,9 @@ pub struct Args {
     /// Skip installing or removing Bash hooks
     #[arg(long)]
     pub no_hooks: bool,
+    /// Also register the MCP server for Claude, which uses the CLI without it
+    #[arg(long, conflicts_with = "no_mcp")]
+    pub mcp: bool,
     /// Skip installing or removing MCP server configuration
     #[arg(long)]
     pub no_mcp: bool,
@@ -133,9 +136,14 @@ const CHANGES: &str = "bykit diff --tree";
 const LOG: &str = "bykit log F.log";
 const COUNTS: &str = "bykit find -c -e P -e Q DIR";
 const SYMBOL: &str = "bykit read F -s NAME";
+const LIST: &str = "List: bykit inspect .";
+const JOIN: &str = "Join steps: A; B";
 const READ_FILES: &str = "Files: bykit read A B";
 const REPLACE: &str = "Bulk: bykit replace OLD NEW PATH --apply";
 const RUN: &str = "bykit run -- CMD";
+
+const CLAUDE_MCP_NOTE: &str =
+    "note: claude uses the bykit CLI; --mcp also adds the MCP server (about 870 tokens per model turn)";
 
 // A host with no native instruction file can reuse the same commands in a smaller prompt.
 fn host_instructions() -> Value {
@@ -571,6 +579,26 @@ fn resolve_agents(root: &Path, args: &Args) -> Result<Vec<Agent>> {
     Ok(detected)
 }
 
+// Claude calls the CLI, and a registered MCP server costs tokens in every model turn. So only
+// `--mcp` adds Claude's entry. One that is already there is kept, and `--uninstall` removes it.
+fn wants_mcp(args: &Args, root: &Path, agent: Agent) -> bool {
+    if args.no_mcp {
+        return false;
+    }
+    if agent != Agent::Claude || args.mcp || args.uninstall {
+        return true;
+    }
+    let target = if args.global {
+        agent.global_mcp_target(root)
+    } else {
+        agent.mcp_target()
+    };
+    target
+        .and_then(|target| Document::load(&root.join(target.path)).ok())
+        .and_then(|doc| serde_json::from_str::<Value>(&doc.text).ok())
+        .is_some_and(|settings| settings["mcpServers"].get("bykit").is_some())
+}
+
 pub fn run(args: &Args, invocation: &mut crate::governance::Invocation) -> Result<String> {
     if args.print || args.print_instructions {
         return print(args);
@@ -583,6 +611,8 @@ pub fn run(args: &Args, invocation: &mut crate::governance::Invocation) -> Resul
     let binary = resolve_binary(args.binary.as_deref())?;
     let agents = resolve_agents(&root, args)?;
     let install = !args.uninstall;
+    let claude_mcp_skipped =
+        !args.no_mcp && agents.contains(&Agent::Claude) && !wants_mcp(args, &root, Agent::Claude);
 
     // Pre-check candidate hook & MCP paths against governance before reading/modifying anything.
     let mut candidate_paths: BTreeSet<PathBuf> = BTreeSet::new();
@@ -666,7 +696,7 @@ pub fn run(args: &Args, invocation: &mut crate::governance::Invocation) -> Resul
                         )?;
                     }
                 }
-                if !args.no_mcp {
+                if wants_mcp(args, &root, agent) {
                     if let Some(target) = agent.global_mcp_target(&root) {
                         plan_mcp(
                             &root,
@@ -746,8 +776,8 @@ pub fn run(args: &Args, invocation: &mut crate::governance::Invocation) -> Resul
             }
         }
 
-        if !args.no_mcp {
-            for &agent in &agents {
+        for &agent in &agents {
+            if wants_mcp(args, &root, agent) {
                 let target = if args.global {
                     agent.global_mcp_target(&root)
                 } else {
@@ -853,7 +883,10 @@ pub fn run(args: &Args, invocation: &mut crate::governance::Invocation) -> Resul
         }
         lines.extend(notes);
         if lines.is_empty() {
-            return Ok("Already configured; no changes (dry run)".into());
+            lines.push("Already configured; no changes (dry run)".into());
+        }
+        if claude_mcp_skipped {
+            lines.push(CLAUDE_MCP_NOTE.into());
         }
         return Ok(lines.join("\n"));
     }
@@ -910,12 +943,13 @@ pub fn run(args: &Args, invocation: &mut crate::governance::Invocation) -> Resul
         lines.push("Codex skips untrusted hooks. Review Bykit PreToolUse (Bash) in /hooks.".into());
     }
     lines.extend(notes);
-
     if lines.is_empty() {
-        Ok("Already configured; no changes".into())
-    } else {
-        Ok(lines.join("\n"))
+        lines.push("Already configured; no changes".into());
     }
+    if claude_mcp_skipped {
+        lines.push(CLAUDE_MCP_NOTE.into());
+    }
+    Ok(lines.join("\n"))
 }
 
 fn rel_display(root: &Path, path: &Path) -> String {
@@ -1026,6 +1060,7 @@ pub(crate) fn rendered_instruction_block() -> String {
 {SQL}
 {LOG}
 {CHANGES}
+{LIST}
 {READ_FILES}
 {INSPECT}
 {JSON_QUERY}
@@ -1033,7 +1068,7 @@ No key = all. / literal.
 bykit find NAME FILE
 Count: {COUNTS} -t EXT
 {SYMBOL}
-2+ independent: loaded bykit_batch
+{JOIN}
 {REPLACE}
 {RUN}
 Server --detach --name NAME

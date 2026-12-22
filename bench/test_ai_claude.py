@@ -142,7 +142,8 @@ class ClaudeTests(unittest.TestCase):
         self.binary.write_bytes(b"not a real executable")
         self.number = 0
 
-    def trial(self, events=None, enabled=False, suite=None, task="echo", installed=False, **scenario):
+    def trial(self, events=None, enabled=False, suite=None, task="echo", installed=False,
+              mcp='{"mcpServers": {}}', **scenario):
         self.number += 1
         (self.tmp / "scenario.json").write_text(json.dumps(scenario))
         (self.tmp / "stream.jsonl").write_text(
@@ -160,7 +161,7 @@ class ClaudeTests(unittest.TestCase):
         with (
             patch.object(ai_claude, "claude_command", return_value=[sys.executable, str(self.tmp / "fake.py")]),
             patch.object(subprocess, "check_output", side_effect=check_output),
-            patch.object(ai_claude, "install_files", return_value=("Bykit first.", '{"hooks": {}}', '{"mcpServers": {}}')),
+            patch.object(ai_claude, "install_files", return_value=("Bykit first.", '{"hooks": {}}', mcp)),
             patch.dict(os.environ, {"FAKE_DIR": str(self.tmp), "CLAUDE_CODE_SESSION_ID": "parent",
                                     "ANTHROPIC_MODEL": "other", "ANTHROPIC_API_KEY": "k",
                                     "BYKIT_STATS": "off"}),
@@ -305,6 +306,18 @@ class ClaudeTests(unittest.TestCase):
             self.trial(stream(first=first), installed=True)
         with self.assertRaisesRegex(RuntimeError, "Bykit MCP server"):
             self.trial(stream(first=init(tools=tools)), enabled=True, installed=True)
+
+    def test_an_install_without_an_mcp_config_has_no_server(self):
+        tools = [*init()["tools"], "ToolSearch"]
+        record = self.trial(stream(first=init(tools=tools)), enabled=True, installed=True, mcp=None)
+        argv = self.seen()["argv"]
+        self.assertIsNone(record["setup"][2])
+        self.assertIn('{"hooks": {}}', argv)
+        self.assertNotIn("--mcp-config", argv)
+        self.assertNotIn("mcp__bykit", " ".join(argv))
+        server = init(tools=tools, mcp_servers=[{"name": "bykit", "status": "connected"}])
+        with self.assertRaisesRegex(RuntimeError, "Context"):
+            self.trial(stream(first=server), enabled=True, installed=True, mcp=None)
 
     def test_wrong_answer_is_kept_as_incorrect(self):
         record = self.trial(stream(answer="I fixed it."), edit="changed")

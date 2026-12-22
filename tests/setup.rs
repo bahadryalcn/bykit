@@ -152,7 +152,14 @@ fn dry_run_writes_nothing_and_creates_no_backups() {
     let project = Project::new();
     project.write(".mcp.json", r#"{"mcpServers":{"other":{"command":"x"}}}"#);
 
-    let out = project.setup(&["--agent", "claude", "--agent", "codex", "--dry-run"]);
+    let out = project.setup(&[
+        "--agent",
+        "claude",
+        "--agent",
+        "codex",
+        "--mcp",
+        "--dry-run",
+    ]);
     assert!(out.contains("would update .mcp.json"), "{out}");
     assert!(out.contains("would create .codex/config.toml"), "{out}");
     assert!(
@@ -179,6 +186,7 @@ fn install_is_idempotent_and_backs_up_preexisting_files_outside_repo() {
 
     let first = project.setup(&[
         "--agent", "claude", "--agent", "codex", "--agent", "cursor", "--agent", "opencode",
+        "--mcp",
     ]);
     assert!(first.contains("backup: "), "expected backup line: {first}");
     assert!(first.contains("Review Bykit PreToolUse (Bash) in /hooks"));
@@ -219,6 +227,7 @@ fn install_is_idempotent_and_backs_up_preexisting_files_outside_repo() {
     // Second run is idempotent and makes no changes.
     let second = project.setup(&[
         "--agent", "claude", "--agent", "codex", "--agent", "cursor", "--agent", "opencode",
+        "--mcp",
     ]);
     assert!(
         second.contains("Already configured; no changes"),
@@ -259,6 +268,7 @@ fn uninstall_removes_only_bykit_entries_and_preserves_foreign_keys() {
 
     project.setup(&[
         "--agent", "claude", "--agent", "codex", "--agent", "cursor", "--agent", "opencode",
+        "--mcp",
     ]);
 
     project.setup(&[
@@ -580,7 +590,7 @@ fn auto_detection_and_doctor_mcp_status() {
 
     // Create .claude marker -> auto-detects Claude.
     fs::create_dir(project.path().join(".claude")).unwrap();
-    project.setup(&[]);
+    project.setup(&["--mcp"]);
     assert!(project.exists(".mcp.json"));
     assert!(project.exists(".claude/settings.local.json"));
 
@@ -657,6 +667,82 @@ fn setup_preserves_customized_bykit_mcp_entries() {
     let after_json: Value = serde_json::from_str(&project.read(".mcp.json")).unwrap();
     assert_eq!(after_json, custom_json);
     assert_eq!(project.read(".codex/config.toml"), custom_toml);
+}
+
+#[test]
+fn claude_gets_an_mcp_entry_only_with_mcp() {
+    const NOTE: &str = "--mcp also adds the MCP server";
+    let entry = json!({"command": "bykit", "args": ["mcp"]});
+    let args = ["--agent", "claude", "--agent", "cursor", "--no-skill"];
+
+    let project = Project::new();
+    let dry = project.setup(&[&args[..], &["--dry-run"]].concat());
+    assert!(dry.contains(NOTE) && !dry.contains(".mcp.json"), "{dry}");
+    let first = project.setup(&args);
+    assert!(first.contains(NOTE), "{first}");
+    assert!(!project.exists(".mcp.json"));
+    assert_eq!(
+        project.json(".cursor/mcp.json")["mcpServers"]["bykit"],
+        entry
+    );
+    let again = project.setup(&args);
+    assert!(again.contains("Already configured; no changes"), "{again}");
+    assert!(again.contains(NOTE), "{again}");
+    let dry = project.setup(&[&args[..], &["--dry-run"]].concat());
+    assert!(
+        dry.contains("Already configured; no changes (dry run)"),
+        "{dry}"
+    );
+    let none = project.setup(&[&args[..], &["--no-mcp"]].concat());
+    assert!(!none.contains(NOTE), "{none}");
+
+    // A file with only other servers gets no entry.
+    let other = r#"{"mcpServers":{"other":{"command":"x"}}}"#;
+    project.write(".mcp.json", other);
+    project.setup(&args);
+    assert_eq!(project.read(".mcp.json"), other);
+
+    let added = project.setup(&[&args[..], &["--mcp"]].concat());
+    assert!(!added.contains(NOTE), "{added}");
+    assert_eq!(project.json(".mcp.json")["mcpServers"]["bykit"], entry);
+
+    // An entry that is there is kept, refreshed for a new binary and removed by uninstall.
+    let kept = project.setup(&args);
+    assert!(kept.contains("Already configured; no changes"), "{kept}");
+    assert!(!kept.contains(NOTE), "{kept}");
+    project.setup(&[&args[..], &["--binary", "/opt/bykit"]].concat());
+    assert_eq!(
+        project.json(".mcp.json")["mcpServers"]["bykit"]["command"],
+        "/opt/bykit"
+    );
+    project.setup(&[&args[..], &["--uninstall"]].concat());
+    assert!(project.json(".mcp.json")["mcpServers"]
+        .get("bykit")
+        .is_none());
+
+    project
+        .bykit()
+        .args(["setup", "--agent", "claude", "--mcp", "--no-mcp"])
+        .assert()
+        .code(2);
+}
+
+#[test]
+fn global_claude_gets_an_mcp_entry_only_with_mcp() {
+    let env = GlobalEnv::new();
+    env.mkdir_home(".claude");
+    env.mkdir_home(".codex");
+    let out = env.setup(&["--global"]);
+    assert!(out.contains("--mcp also adds the MCP server"), "{out}");
+    assert!(!env.exists_home(".claude.json"));
+    assert!(env
+        .read_home(".codex/config.toml")
+        .contains("[mcp_servers.bykit]"));
+
+    env.setup(&["--global", "--mcp"]);
+    assert!(env.json_home(".claude.json")["mcpServers"]["bykit"].is_object());
+    env.setup(&["--global", "--uninstall"]);
+    assert!(env.json_home(".claude.json").get("mcpServers").is_none());
 }
 
 struct GlobalEnv {
@@ -754,7 +840,7 @@ fn global_auto_detects_installed_agents_outside_git_repo() {
     env.mkdir_home(".codeium/windsurf");
     env.mkdir_home(".gemini/antigravity");
 
-    let first = env.setup(&["--global"]);
+    let first = env.setup(&["--global", "--mcp"]);
     assert!(first.contains("~/.claude.json"), "{first}");
     assert!(first.contains("~/.claude/settings.json"), "{first}");
     assert!(first.contains("~/.cursor/mcp.json"), "{first}");
@@ -812,7 +898,7 @@ fn global_auto_detects_installed_agents_outside_git_repo() {
     assert!(!env.exists_home(".grok/settings.json"));
 
     // Second run is idempotent with no changes and no backup.
-    let second = env.setup(&["--global"]);
+    let second = env.setup(&["--global", "--mcp"]);
     assert!(
         second.contains("Already configured; no changes"),
         "{second}"
@@ -826,7 +912,7 @@ fn global_dry_run_writes_nothing_and_creates_no_backups() {
     env.write_home(".claude.json", r#"{"keep": true}"#);
     env.write_home(".codex/config.toml", "# note\nmodel = \"o3\"\n");
 
-    let out = env.setup(&["--global", "--all", "--dry-run"]);
+    let out = env.setup(&["--global", "--all", "--mcp", "--dry-run"]);
     assert!(out.contains("would update ~/.claude.json"), "{out}");
     assert!(
         out.contains("would create ~/.claude/settings.json"),
@@ -976,7 +1062,7 @@ fn global_all_installs_idempotently_and_uninstalls_preserving_foreign_state_with
         .unwrap(),
     );
 
-    let first = env.setup(&["--global", "--all"]);
+    let first = env.setup(&["--global", "--all", "--mcp"]);
     let backup_line = first
         .lines()
         .find(|line| line.starts_with("backup: "))
@@ -1067,7 +1153,7 @@ fn global_all_installs_idempotently_and_uninstalls_preserving_foreign_state_with
     assert!(grok_toml.contains("[mcp_servers.other]"), "{grok_toml}");
     assert!(grok_toml.contains("[mcp_servers.bykit]"), "{grok_toml}");
     assert!(grok_toml.contains("bykit hook grok"), "{grok_toml}");
-    assert!(env.read_home(".grok/AGENTS.md").contains("bykit_batch"));
+    assert!(env.read_home(".grok/AGENTS.md").contains("bykit inspect ."));
 
     assert_eq!(
         env.json_home(".gemini/config/mcp_config.json")["mcpServers"]["bykit"],
@@ -1099,7 +1185,7 @@ fn global_all_installs_idempotently_and_uninstalls_preserving_foreign_state_with
     let claude_before = env.read_home(".claude.json");
     let gemini_before = env.read_home(".gemini/settings.json");
     let codex_before = env.read_home(".codex/config.toml");
-    let second = env.setup(&["--global", "--all"]);
+    let second = env.setup(&["--global", "--all", "--mcp"]);
     assert!(
         second.contains("Already configured; no changes"),
         "{second}"
@@ -1272,7 +1358,7 @@ fn global_custom_binary_configures_all_agents_and_uninstalls_cleanly() {
         .unwrap(),
     );
 
-    let first = env.setup(&["--global", "--all", "--binary", custom_raw]);
+    let first = env.setup(&["--global", "--all", "--mcp", "--binary", custom_raw]);
     assert!(first.contains("~/.claude.json"), "{first}");
 
     let std_mcp = json!({"command": custom_norm, "args": ["mcp"]});
@@ -1306,7 +1392,7 @@ fn global_custom_binary_configures_all_agents_and_uninstalls_cleanly() {
     );
 
     // Second run with the same --binary is idempotent.
-    let second = env.setup(&["--global", "--all", "--binary", custom_raw]);
+    let second = env.setup(&["--global", "--all", "--mcp", "--binary", custom_raw]);
     assert!(
         second.contains("Already configured; no changes"),
         "{second}"
@@ -1314,7 +1400,7 @@ fn global_custom_binary_configures_all_agents_and_uninstalls_cleanly() {
 
     // Changing --binary updates existing standard bykit MCP and hook entries in place.
     let updated_bin = "C:/Users/Alice Smith/.bycoda-prod/bin/bykit.exe";
-    let moved = env.setup(&["--global", "--all", "--binary", updated_bin]);
+    let moved = env.setup(&["--global", "--all", "--mcp", "--binary", updated_bin]);
     assert!(moved.contains("~/.claude.json"), "{moved}");
     assert_eq!(
         env.json_home(".claude.json")["mcpServers"]["bykit"],
@@ -1351,7 +1437,14 @@ fn global_custom_binary_configures_all_agents_and_uninstalls_cleanly() {
     // Reject invalid --binary containing shell-unsafe quotes or control chars.
     let bad = env
         .bykit()
-        .args(["setup", "--global", "--all", "--binary", "bad\"path"])
+        .args([
+            "setup",
+            "--global",
+            "--all",
+            "--mcp",
+            "--binary",
+            "bad\"path",
+        ])
         .output()
         .unwrap();
     assert_eq!(bad.status.code(), Some(2), "{bad:?}");
@@ -1367,7 +1460,7 @@ fn global_auto_detect_skips_one_malformed_agent_and_configures_others() {
         "{\n  // comment\n  \"theme\": \"dark\"\n}\n",
     );
 
-    let out = env.setup(&["--global"]);
+    let out = env.setup(&["--global", "--mcp"]);
     assert!(out.contains("~/.claude.json"), "{out}");
     assert!(out.contains("note: skipped opencode:"), "{out}");
     assert_eq!(
@@ -1411,13 +1504,16 @@ fn global_instructions_install_upgrade_preserve_foreign_and_uninstall() {
     assert!(claude_md.contains("bykit find -c -e P -e Q DIR"));
     assert!(claude_md.contains("Skip tool search. Stop when done."));
     assert!(claude_md.contains("No key = all. / literal."));
-    assert!(claude_md.contains("Files: bykit read A B\nbykit inspect FN -d\n"));
+    assert!(
+        claude_md.contains("List: bykit inspect .\nFiles: bykit read A B\nbykit inspect FN -d\n")
+    );
     assert!(!claude_md.contains("Code 1st"));
     assert!(claude_md.len() <= 450, "len={}", claude_md.len());
     let files = claude_md.find("Files: bykit read A B").unwrap();
     let body = claude_md.find("bykit read F -s NAME").unwrap();
     assert!(files < json && json < search && search < body);
-    assert!(claude_md.contains("2+ independent: loaded bykit_batch"));
+    assert!(claude_md.contains("Join steps: A; B\n"));
+    assert!(!claude_md.contains("bykit_batch"));
     assert!(claude_md.find("bykit sql DB --discover or 1 SQL").unwrap() < files);
     assert!(claude_md.contains("bykit diff --tree"));
     assert!(claude_md.find("bykit log F.log").unwrap() < files);
@@ -1477,7 +1573,7 @@ fn global_no_instructions_and_dangling_marker_handling() {
     env.write_home(".claude.json", r#"{"numStartups": 1}"#);
     env.write_home(".codex/config.toml", "model = \"o3\"\n");
 
-    let out = env.setup(&["--global", "--no-instructions"]);
+    let out = env.setup(&["--global", "--mcp", "--no-instructions"]);
     assert!(out.contains("~/.claude.json"), "{out}");
     assert!(!env.exists_home(".claude/CLAUDE.md"));
     assert!(!env.exists_home(".codex/AGENTS.md"));
@@ -1511,8 +1607,8 @@ fn project_only_setup_manages_marked_instructions_and_uninstalls_cleanly() {
     );
     // Codex + OpenCode both target AGENTS.md; the block must appear exactly once.
     assert_eq!(agents_md.matches("<!-- bykit:start -->").count(), 1);
-    assert!(project.read("CLAUDE.md").contains("bykit_batch"));
-    assert!(project.read("GEMINI.md").contains("bykit_batch"));
+    assert!(project.read("CLAUDE.md").contains("Join steps: A; B"));
+    assert!(project.read("GEMINI.md").contains("Join steps: A; B"));
 
     // Idempotent second run.
     let second = project.setup(&[
@@ -1562,7 +1658,13 @@ fn project_claude_md_importing_agents_md_is_not_duplicated() {
 #[test]
 fn project_no_instructions_leaves_markdown_untouched() {
     let project = Project::new();
-    let out = project.setup(&["--agent", "claude", "--no-instructions", "--no-skill"]);
+    let out = project.setup(&[
+        "--agent",
+        "claude",
+        "--mcp",
+        "--no-instructions",
+        "--no-skill",
+    ]);
     assert!(out.contains(".mcp.json"), "{out}");
     assert!(!project.exists("CLAUDE.md"));
 }

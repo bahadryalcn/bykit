@@ -364,7 +364,7 @@ def main(argv=None):
     p.add_argument("--task", action="append", choices=fixture.TASKS, help="Pilot subset. Default: all six")
     p.add_argument("--effort", choices=("low", "medium"), default="low")
     p.add_argument("--installed", action="store_true",
-                   help="Claude models only: CLAUDE.md, hook and MCP server as `bykit setup --global` writes them")
+                   help="Claude models only: CLAUDE.md and hook as `bykit setup --global` writes them")
     p.add_argument("--binary", type=Path, help="Bykit executable for the enabled arm")
     p.add_argument("--codex", type=Path, help="Native codex executable for gpt-* models")
     p.add_argument("--cached-weight", type=float, default=CACHED_WEIGHT)

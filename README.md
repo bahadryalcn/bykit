@@ -184,7 +184,7 @@ npm install -g bykit --allow-scripts=bykit
 bykit --version
 ```
 
-When npm permits install scripts, a direct global install configures detected agents. Start a new agent session to load the MCP tools, supported hooks and instructions. If scripts were blocked or you added an agent later, run `bykit setup --global`. Local dependencies and `npx` skip setup.
+When npm permits install scripts, a direct global install configures detected agents. Start a new agent session to load the MCP tools, supported hooks and instructions. Claude Code uses the CLI and gets the MCP server only with `--mcp`. If scripts were blocked or you added an agent later, run `bykit setup --global`. Local dependencies and `npx` skip setup.
 
 For CLI only, set `BYKIT_NO_SETUP=1` before installation or use `npm install -g --ignore-scripts bykit`. To remove agent settings, run `bykit setup --global --uninstall` before removing Bykit.
 
@@ -261,7 +261,7 @@ Run `bykit setup --dry-run` inside a repo to preview changes. Run `bykit setup` 
 <details>
 <summary>Project and global setup, backups and uninstall</summary>
 
-`bykit setup` registers MCP tools, installs supported hooks and adds a marked instruction block (`<!-- bykit:start --> ... <!-- bykit:end -->`). It backs up existing files to the local Bykit state directory and prints the paths it creates or updates. The agent chooses which tool to call.
+`bykit setup` registers MCP tools, installs supported hooks and adds a marked instruction block (`<!-- bykit:start --> ... <!-- bykit:end -->`). For Claude Code it adds the MCP server only with `--mcp`, because a registered server costs about 870 tokens in every model turn. An entry that is already there is kept. It backs up existing files to the local Bykit state directory and prints the paths it creates or updates. The agent chooses which tool to call.
 
 In Codex, open `/hooks` after installation or a hook change. Review the Bykit command under `PreToolUse` (`Bash`) before trusting it. [Codex](https://developers.openai.com/codex/hooks/) sends `exec_command` as `Bash` and skips hooks awaiting review. The CLI and MCP tools work independently of hook approval.
 
@@ -301,7 +301,7 @@ Opt-out flags work in both modes: `--no-instructions`, `--no-hooks`, `--no-mcp`,
 The Cursor plugin provides the MCP server and skill. Both Cursor and Claude Code
 require the `bykit` executable on PATH.
 
-With Bykit installed on your PATH, Claude Code can also load the skill, MCP server and hooks from this checkout using `claude --plugin-dir .`. Choose one setup method to avoid duplicate hooks. The marketplace installs the [standalone plugin](plugins/bykit) and requires Node.js on PATH. For a native setup without a launcher, use `bykit setup --agent claude`.
+With Bykit installed on your PATH, Claude Code can also load the skill, MCP server and hooks from this checkout using `claude --plugin-dir .`. Choose one setup method to avoid duplicate hooks. The marketplace installs the [standalone plugin](plugins/bykit) and requires Node.js on PATH. For a native setup without a launcher, use `bykit setup --agent claude --mcp`.
 
 ```text
 /plugin install bykit --marketplace bahadryalcn/bykit
