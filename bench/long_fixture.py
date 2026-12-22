@@ -1181,11 +1181,15 @@ def expected(task):
 
 def parse_answer(answer):
     fence = re.fullmatch(r"\s*`{3}(?:json)?\s*(.*?)\s*`{3}\s*", answer, re.DOTALL | re.IGNORECASE)
-    try:
-        value = json.loads(fence[1] if fence else answer)
-    except ValueError:
-        return None
-    return value if isinstance(value, dict) else None
+    text = (fence[1] if fence else answer).strip()
+    # The prompt says to finish with JSON, so a sentence on the lines above it is no wrong answer.
+    for part in (text, text.splitlines()[-1] if text else ""):
+        try:
+            value = json.loads(part)
+        except ValueError:
+            continue
+        return value if isinstance(value, dict) else None
+    return None
 
 
 def grade(task, answer, root, before, after):

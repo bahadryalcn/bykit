@@ -30,6 +30,12 @@ class GraderTests(unittest.TestCase):
     def graded(self, task, answer, root, before):
         return fixture.grade(task, answer, root, before, fixture_hashes(root))
 
+    def test_a_sentence_above_the_json_is_no_wrong_answer(self):
+        for text in ('{"a": 1}', 'Tests pass.\n\n{"a": 1}', '```json\n{"a": 1}\n```', '{\n"a": 1\n}\n'):
+            self.assertEqual(fixture.parse_answer(text), {"a": 1}, text)
+        for text in ("", "done", "[1]", '{"a": 1}\nDone.', 'The answer is {"a": 1}'):
+            self.assertIsNone(fixture.parse_answer(text), text)
+
     def test_reference_passes_and_untouched_or_plausible_wrong_work_fails(self):
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
             for task in fixture.TASKS:
