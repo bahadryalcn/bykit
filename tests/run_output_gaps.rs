@@ -510,13 +510,15 @@ fn a_long_printed_file_gives_its_first_lines_and_a_command_for_the_rest() {
     assert!(last > 300);
     let mut end = end.lines();
     let hint = end.next().unwrap();
-    let start = format!("{last} of 2000 · rest: bykit read \"");
+    let start = format!("{last} of 2000 · rest: bykit read ");
     assert!(hint.starts_with(&start), "{hint}");
     assert!(end.next().unwrap().starts_with("log: "), "{out}");
     assert_eq!(end.next(), Some("exit: 0"));
-    // The command as printed, with its quoted path.
-    let (_, rest) = hint.split_once("bykit read \"").unwrap();
-    let (log, range) = rest.split_once("\" --lines ").unwrap();
+    // The command as printed. Its path has quotes only when it needs them.
+    let (_, rest) = hint.split_once("bykit read ").unwrap();
+    let (log, range) = rest.split_once(" --lines ").unwrap();
+    assert_eq!(log.starts_with('"'), log.contains(' '), "{hint}");
+    let log = log.trim_matches('"');
     assert_eq!(range, format!("{}:2000", last + 1));
     let read = cargo_bin_cmd!("bykit")
         .current_dir(home.path())
