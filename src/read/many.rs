@@ -7,6 +7,53 @@ use crate::{
 };
 use std::path::{Path, PathBuf};
 
+/// A file and its line range.
+pub type Spec = (PathBuf, Option<String>);
+
+/// Heads the output when some of the given files could not be read. The command then fails.
+pub const NOT_READ: &str = "not read: ";
+
+/// A given path that shows nothing.
+pub struct Unread {
+    path: String,
+    why: String,
+    error: crate::Error,
+}
+
+impl Unread {
+    fn new(path: &Path, rev: Option<&str>, error: crate::Error) -> Self {
+        let shown = crate::files::display(path);
+        let why = if rev.is_none() && !path.exists() {
+            "no such file".into()
+        } else {
+            let message = error.message.as_str();
+            message
+                .strip_prefix(&format!("{shown}: "))
+                .unwrap_or(message)
+                .to_owned()
+        };
+        Self {
+            path: shown,
+            why,
+            error,
+        }
+    }
+}
+
+/// One error for paths that all failed, each message once.
+pub fn unread_error(unread: Vec<Unread>) -> crate::Error {
+    let mut errors = unread.into_iter().map(|file| file.error);
+    let mut first = errors.next().unwrap_or_else(|| input("no files"));
+    let mut seen = vec![first.message.clone()];
+    for error in errors {
+        if !seen.contains(&error.message) {
+            seen.push(error.message);
+        }
+    }
+    first.message = seen.join("\n");
+    first
+}
+
 /// The default page size of a read with an explicit line range and no `--budget`: a range
 /// the agent chose should not be cut at the general 4,000 characters.
 pub const RANGE_BUDGET: usize = 16_000;
@@ -72,9 +119,10 @@ const WILDCARDS: [char; 4] = ['*', '?', '[', '{'];
 
 /// Replaces each file pattern by the files it matches, as a shell does: PowerShell and cmd
 /// pass `src/*/index.ts` on as it is. `*` stays inside one folder and `**` crosses folders.
-/// Ignored files are left out.
-pub fn matched(specs: Vec<(PathBuf, Option<String>)>) -> Result<Vec<(PathBuf, Option<String>)>> {
+/// Ignored files are left out. The second list has the patterns without a match.
+pub fn matched(specs: Vec<Spec>) -> Result<(Vec<Spec>, Vec<Unread>)> {
     let mut files = Vec::new();
+    let mut missed = Vec::new();
     for (path, range) in specs {
         if !is_pattern(&path) {
             files.push((path, range));
@@ -82,14 +130,17 @@ pub fn matched(specs: Vec<(PathBuf, Option<String>)>) -> Result<Vec<(PathBuf, Op
         }
         let found = files_like(&path)?;
         if found.is_empty() {
-            return Err(
-                input(format!("no file matches {}", crate::files::display(&path)))
-                    .with_reason("not_found"),
-            );
+            let shown = crate::files::display(&path);
+            missed.push(Unread {
+                error: input(format!("no file matches {shown}")).with_reason("not_found"),
+                why: "no file matches".into(),
+                path: shown,
+            });
+            continue;
         }
         files.extend(found.into_iter().map(|file| (file, range.clone())));
     }
-    Ok(files)
+    Ok((files, missed))
 }
 
 fn files_like(pattern: &Path) -> Result<Vec<PathBuf>> {
@@ -142,9 +193,12 @@ fn bare_range(arg: &Path) -> Option<String> {
 
 /// One stable, paged stream for several files. Never mix a single-file
 /// overview on the first page with full source on the following pages.
+/// A file that cannot be read does not hide the others: the first line names it, together with
+/// the `unread` patterns without a match.
 #[allow(clippy::too_many_arguments)]
 pub fn read_many(
-    specs: &[(PathBuf, Option<String>)],
+    specs: &[Spec],
+    mut unread: Vec<Unread>,
     lines: Option<&str>,
     tag: bool,
     outline: bool,
@@ -161,17 +215,25 @@ pub fn read_many(
         if let Some(range) = inline.as_deref().or(lines) {
             last_unnumbered = numbers == Some(false);
             let (start, end) = line_range(range)?;
-            let snapshot = rev.map(|rev| at_revision(path, rev)).transpose()?;
-            let text = read_range(
+            let snapshot = match rev.map(|rev| at_revision(path, rev)).transpose() {
+                Ok(snapshot) => snapshot,
+                Err(error) => {
+                    unread.push(Unread::new(path, rev, error));
+                    continue;
+                }
+            };
+            let body = read_range(
                 path,
                 (start, end),
                 tag,
                 snapshot.as_ref(),
                 numbers.unwrap_or(true),
                 false,
-            )?
-            .text;
-            parts.push(format!("==> {shown}:{start}-{end} <==\n{text}"));
+            );
+            match body {
+                Ok(body) => parts.push(format!("==> {shown}:{start}-{end} <==\n{}", body.text)),
+                Err(error) => unread.push(Unread::new(path, rev, error)),
+            }
         } else {
             // An explicit source format skips the standalone overview. Let
             // the outer pager bound the combined text, including headers.
@@ -181,9 +243,15 @@ pub fn read_many(
                 Some(numbers.unwrap_or(false))
             };
             last_unnumbered = numbers == Some(false);
-            let body = read(
+            let body = match read(
                 path, None, false, None, None, outline, pattern, rev, opts, numbers,
-            )?;
+            ) {
+                Ok(body) => body,
+                Err(error) => {
+                    unread.push(Unread::new(path, rev, error));
+                    continue;
+                }
+            };
             let text = if outline && body.text.is_empty() {
                 "0 declarations".to_owned()
             } else {
@@ -193,16 +261,31 @@ pub fn read_many(
             partial.extend(body.partial);
         }
     }
+    if parts.is_empty() && !unread.is_empty() {
+        return Err(unread_error(unread));
+    }
     let mut text = parts.join("\n\n");
     // A final blank source line needs its own terminator before paging.
     if last_unnumbered && text.ends_with('\n') {
         text.push('\n');
     }
-    Ok(Body {
+    let mut body = Body {
         text,
         partial: (!partial.is_empty()).then(|| partial.join(" · ")),
         ..Default::default()
-    })
+    };
+    if !unread.is_empty() {
+        let named = |file: &Unread| format!("{} ({})", file.path, file.why);
+        let names: Vec<String> = unread.iter().map(named).collect();
+        body.summary = Some(format!("{NOT_READ}{}", names.join(", ")));
+        body.summary_first = true;
+        let paths: Vec<&str> = unread.iter().map(|file| file.path.as_str()).collect();
+        body.fields = Some(serde_json::Map::from_iter([
+            ("partial".into(), true.into()),
+            ("notRead".into(), paths.into()),
+        ]));
+    }
+    Ok(body)
 }
 
 #[cfg(test)]

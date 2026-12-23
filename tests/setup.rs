@@ -35,7 +35,7 @@ fn host_guidance_is_a_read_only_subset_of_installed_instructions() {
     }
     let owner = guidance["owner"].as_str().unwrap();
     assert!(owner.starts_with(
-        "Count: bykit find -c -e P -e Q DIR -t EXT\nbykit read A 'D/*/F'\nbykit inspect FN -d\n"
+        "Count: bykit find -c -e P -e Q DIR -t EXT\nbykit read F 'D/*/F'\nbykit inspect FN -d\n"
     ));
     assert!(owner.contains("bykit sql DB --discover or 1 SQL\nbykit diff --tree"));
     p.bykit()
@@ -1507,10 +1507,10 @@ fn global_instructions_install_upgrade_preserve_foreign_and_uninstall() {
     assert!(claude_md.contains("Skip tool search. Stop when done."));
     assert!(claude_md.contains("No key = all. / literal."));
     assert!(claude_md
-        .contains("List: bykit inspect .\nFiles: bykit read A 'D/*/F'\nbykit inspect FN -d\n"));
+        .contains("List: bykit inspect .\nFiles: bykit read F 'D/*/F'\nbykit inspect FN -d\n"));
     assert!(!claude_md.contains("Code 1st"));
     assert!(claude_md.len() <= 450, "len={}", claude_md.len());
-    let files = claude_md.find("Files: bykit read A 'D/*/F'").unwrap();
+    let files = claude_md.find("Files: bykit read F 'D/*/F'").unwrap();
     let body = claude_md.find("bykit read F -s NAME").unwrap();
     assert!(files < json && json < search && search < body);
     assert!(claude_md.contains("Join steps: A; B\n"));

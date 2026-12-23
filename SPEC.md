@@ -820,9 +820,13 @@ HEAD, or a range past the end of the file). An untracked file has `0 commits`. `
   The same stream backs every page, without a single-file overview.
   `--symbol`, `--at` and `--around`
   take one file. `--tag` needs a range for every file.
+- When some of several paths cannot be read, the others are printed. The first line of every
+  page names the rest, such as `not read: A (no such file), src (is a directory; ...)`, and
+  the exit code is 1. `--json` adds `"partial": true` and `notRead`, the list of these paths.
+  When no path can be read, one error names them all.
 - A pattern (`bykit read 'src/*/index.ts'`, also with a range behind it) reads the files it
   matches, because PowerShell and cmd do not expand it. `*` stays inside one folder, `**`
-  crosses folders, ignored files are left out, and no match exits 2. A name that exists as
+  crosses folders, ignored files are left out, and a lone pattern without a match exits 2. A name that exists as
   written is no pattern, and `--rev` takes names only.
 - With a line range (`--lines` or inline) or `--outline` and no `--budget`, the page size is
   at least 16,000 characters, so the chosen range or outline is not cut at the default
@@ -1145,7 +1149,7 @@ disk (unpaged and unwrapped).
 derived from the managed block. Hosts can use these when the provider has no managed
 instructions. The command requires no agent or repository and works in read-only mode.
 The block recommends `bykit find NAME FILE` for a single line,
-`bykit read FILE -s NAME` for a full definition and `bykit read A 'D/*/F'` for several files
+`bykit read FILE -s NAME` for a full definition and `bykit read F 'D/*/F'` for several files
 or a pattern.
 Both host hints include `bykit sql DB --discover` or one SQL query,
 `bykit diff --tree` for tracked paths and `bykit log FILE` for error triage.

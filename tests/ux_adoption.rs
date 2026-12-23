@@ -120,6 +120,61 @@ fn several_files_each_get_a_section() {
 }
 
 #[test]
+fn a_wrong_path_does_not_hide_the_other_files() {
+    let s = Sandbox::new();
+    s.write("a.txt", "one\n");
+    s.write("src/b.txt", "two\n");
+    // The wrong path first, last, as a folder and as a pattern without a match.
+    let (code, text) = s.run(&["read", "A", "src/*.txt"], None);
+    assert_eq!(code, 1, "{text}");
+    assert_eq!(text, "not read: A (no such file)\n==> src/b.txt <==\ntwo\n");
+    let (code, text) = s.run(&["read", "a.txt", ".", "no/*.txt", "src/b.txt:1-1"], None);
+    assert_eq!(code, 1, "{text}");
+    assert_eq!(
+        text,
+        "not read: no/*.txt (no file matches), . (is a directory; use --outline to list its declarations)\n\
+         ==> a.txt <==\none\n\n==> src/b.txt:1-1 <==\n1: two\n"
+    );
+    let (code, text) = s.run(&["read", "a.txt", "gone.txt", "--json"], None);
+    assert_eq!(code, 1, "{text}");
+    let json: serde_json::Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(json["partial"], true, "{text}");
+    assert_eq!(json["notRead"], serde_json::json!(["gone.txt"]), "{text}");
+    // Every page names it, so a later page cannot look complete.
+    s.write("a.txt", &numbered(800));
+    for page in ["1", "2"] {
+        let args = [
+            "read", "a.txt", "gone.txt", "--budget", "400", "--page", page,
+        ];
+        let (code, text) = s.run(&args, None);
+        assert_eq!(code, 1, "{text}");
+        assert!(
+            text.starts_with("not read: gone.txt (no such file)\n"),
+            "{text}"
+        );
+    }
+    // Nothing to show is an error that names every path once.
+    let (code, text) = s.run(&["read", "gone.txt", "no/*.txt"], None);
+    assert_ne!(code, 0, "{text}");
+    assert!(text.starts_with("error: "), "{text}");
+    assert_eq!(
+        (
+            text.matches("gone.txt").count(),
+            text.matches("no/*.txt").count()
+        ),
+        (1, 1),
+        "{text}"
+    );
+    // A bad option is not a problem of one file.
+    let (code, text) = s.run(
+        &["read", "a.txt", "src/b.txt", "--outline", "--match", "("],
+        None,
+    );
+    assert_eq!(code, 2, "{text}");
+    assert_eq!(text.matches("unclosed group").count(), 1, "{text}");
+}
+
+#[test]
 fn several_files_with_outline() {
     let s = Sandbox::new();
     s.write("a.rs", "fn alpha() {}\n");

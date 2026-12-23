@@ -2042,8 +2042,12 @@ fn read_command(args: &ReadArgs, opts: &Opts) -> Result<Body> {
     let lines = &lines.clone().or(spelled);
     let mut specs = read::specs(paths);
     // A pattern names files of today, which an older revision may not have.
+    let mut unread = Vec::new();
     if rev.is_none() {
-        specs = read::matched(specs)?;
+        (specs, unread) = read::matched(specs)?;
+    }
+    if specs.is_empty() && !unread.is_empty() {
+        return Err(read::unread_error(unread));
     }
     let inline = specs.iter().any(|(_, range)| range.is_some());
     if inline {
@@ -2065,7 +2069,7 @@ fn read_command(args: &ReadArgs, opts: &Opts) -> Result<Body> {
             "--tag needs a line range: --lines A:B or FILE:A-B for every file",
         ));
     }
-    if let [(path, range)] = specs.as_slice() {
+    if let ([(path, range)], true) = (specs.as_slice(), unread.is_empty()) {
         if let Some(needle) = around {
             let chars = chars.unwrap_or(read::AROUND_CHARS);
             return read::around(path, needle, chars, rev.as_deref(), numbers).map(Body::text);
@@ -2099,6 +2103,7 @@ fn read_command(args: &ReadArgs, opts: &Opts) -> Result<Body> {
     }
     let body = read::read_many(
         &specs,
+        unread,
         lines.as_deref(),
         *tag,
         *outline,
@@ -2637,6 +2642,15 @@ fn execute(cli: &Cli, start: Instant, invocation: &mut governance::Invocation) -
                     } else {
                         "no_matches"
                     });
+                    1
+                }
+                Command::Read(_)
+                    if body
+                        .summary
+                        .as_deref()
+                        .is_some_and(|note| note.contains(read::NOT_READ)) =>
+                {
+                    reason = Some("not_found");
                     1
                 }
                 Command::Json(_) if body.partial.is_some() => {
