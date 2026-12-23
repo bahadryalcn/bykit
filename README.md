@@ -66,6 +66,23 @@ The same check on Bykit 0.4.33 came out 0.44% fewer. There the repair task used 
 
 <!--/bench-->
 
+<!--bench:readme-long-->
+
+Claude ran a longer check on Bykit 0.4.34: six tasks in a generated project with sixteen modules, at low effort. Each ran once with Bykit as `bykit setup --global` installs it and once without.
+
+| Six long tasks | Without Bykit | With Bykit | Change |
+| --- | ---: | ---: | ---: |
+| Haiku 5.5 | 1,055,933 | 836,528 | 20.8% fewer |
+| Sonnet 5.6 | 602,483 | 633,467 | 5.1% more |
+| Opus 5.6 | 552,904 | 498,982 | 9.8% fewer |
+| All three | 2,211,320 | 1,968,977 | 11.0% fewer |
+
+These are total tokens, cache reads included. Both sides answered all 18 correctly. Sonnet 5.6 used more tokens with Bykit. Single tasks ranged from 49.0% fewer to 44.7% more, and the largest saving came from a run in which the model never called Bykit itself. One run per task cannot prove a saving.
+
+[Numeric record](bench/results/ai/0.4.34.claude-long.json) · [Tasks and scoring](docs/ai-compare.md#long-sessions)
+
+<!--/bench-->
+
 ### When Bykit helps, and when it does not
 
 Bykit helps when the plain command would print far more than the agent needs: a large log or test run, tracing a symbol to its definition and callers, or a wide search across many files. It gains nothing when the agent would finish with one short command anyway, such as reading a small config file. Extra calls can cost more than they save. In the repair task above, the agent made more tool calls with Bykit, and one of them failed. General savings across whole sessions are not yet demonstrated.

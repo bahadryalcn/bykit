@@ -38,6 +38,10 @@ SESSION = "bench/results/ai/0.4.34.quick.json"
 # The same check on the release before. It shows how much one run per task varies.
 PREVIOUS_SESSION = "bench/results/ai/0.4.33.quick.json"
 SESSION_MODEL = ("gpt-6.1-terra", "Terra 6.1")
+# Six longer tasks on Claude, written by ai_long.py --report --save.
+LONG_SESSION = "bench/results/ai/0.4.34.claude-long.json"
+LONG_MODELS = (("claude-haiku-5-5", "Haiku 5.5"), ("claude-sonnet-5-6", "Sonnet 5.6"), ("claude-opus-5-6", "Opus 5.6"))
+LONG_TASKS = {"repair", "migrate", "regression", "config", "triage", "audit"}
 # Task key in the record, and the name the pages give it.
 SESSION_TASKS = (("log", "Find failed orders in a log"), ("trace", "Trace a tax calculation"),
                  ("repair", "Fix tax code and run tests"), ("sql", "Query a database"),
@@ -92,6 +96,15 @@ The same check on Bykit {session.previous.version} came out {session.previous.to
 
 [All eight tasks](https://bykit.bycoda.codes/benchmarks.html#agent-trials) · [Numeric record](bench/results/ai/0.4.34.quick.json) · [How it was run](bench/release-guard.md#v0434)
 """
+README_LONG = """
+Claude ran a longer check on Bykit {long.version}: six tasks in a generated project with sixteen modules, at low effort. Each ran once with Bykit as `bykit setup --global` installs it and once without.
+
+{long-table}
+
+These are total tokens, cache reads included. Both sides answered {long.correct} correctly. {long.more} used more tokens with Bykit. Single tasks ranged from {long.best} to {long.worst}, and the largest saving came from a run in which the model never called Bykit itself. One run per task cannot prove a saving.
+
+[Numeric record](bench/results/ai/0.4.34.claude-long.json) · [Tasks and scoring](docs/ai-compare.md#long-sessions)
+"""
 LLMS_HIGHLIGHTS = """\
 ## Verified Benchmark Highlights (Windows 11 x64, tiktoken o200k_base)
 
@@ -100,6 +113,8 @@ Bykit {version} printed {log.bykit.tokens} tokens including the command vs {log.
 Across all platforms, the median saving in command output was {matched.median} across {matched.count} verified pairs. It is not a session saving: prompts, tool schemas, model replies and cache reads are not counted. The command figures below have the same limit.
 
 Whole AI sessions, Bykit {session.version} session check: {session.model} at low effort ran eight short tasks once with Bykit and once without. Total tokens including cache reads were {session.raw.total} without and {session.new.total} with Bykit ({session.total-change}). Uncached input plus output was {session.raw.fresh} and {session.new.fresh}, and the log task accounts for {session.log-share} of that difference. Tool calls were {session.raw.tools} and {session.new.tools}, wall time {session.raw.time} and {session.new.time}, and both sides answered {session.new.correct} correctly. The same check on Bykit {session.previous.version} came out {session.previous.total-change}, with {session.previous.repair.added} more tokens in the repair task. One run per task varies that much, so neither figure is a prediction. General session-level savings are not yet demonstrated.
+
+Longer Claude sessions, Bykit {long.version}: six tasks in a generated project with sixteen modules ran once with Bykit and once without on each model at low effort. Total tokens with Bykit came out {long.haiku.change} on Haiku 5.5, {long.sonnet.change} on Sonnet 5.6 and {long.opus.change} on Opus 5.6. Both sides answered {long.correct} correctly. Single tasks ranged from {long.best} to {long.worst}. One run per task cannot prove a saving.
 
 Windows release build compared with other tools. Median wall time over seven timed runs. Tokens include command and output.
 
@@ -127,20 +142,23 @@ PATTERNS = [
 ]
 # Markers each file must keep, so that deleting one cannot leave a figure unchecked.
 REQUIRED_MARKERS = {
-    "README.md": {"version", "readme-examples", "readme-runs", "readme-session", "rows", "log.reduction", "matched.count",
+    "README.md": {"version", "readme-examples", "readme-runs", "readme-session", "readme-long", "rows", "log.reduction", "matched.count",
                   "matched.median"},
-    "docs/benchmarks.md": {"version", "docs-session"},
+    "docs/benchmarks.md": {"version", "docs-session", "docs-long", "long.best", "long.worst"},
     "site/ui/src/components/AgentTrials.astro": {"session.version", "session-rows", "session.log-share",
                                                  "session.raw.tools", "session.new.tools",
                                                  "session.raw.time", "session.new.time",
                                                  "session.previous.version", "session.previous.total-change",
-                                                 "session.previous.repair.added"},
+                                                 "session.previous.repair.added",
+                                                 "long.version", "long-rows", "long.correct", "long.more",
+                                                 "long.best", "long.worst"},
     "site/ui/src/pages/benchmarks.astro": {"version", "perf.rows", "perf.count", "matched.count", "matched.median",
                                            "session.total-change"},
     "site/ui/src/pages/index.astro": {"windows.count", "site-examples", "preview-overview", "rows", "diff.fewer-tokens", "log.bykit.tokens", "log.other.tokens",
                         "log.bykit.time", "log.other.time", "scripts.less-cpu", "scripts.less-memory",
                         "scripts.pairs", "sqlite.less-time", "startup", "log.reduction", "matched.count", "matched.median",
-                        "session.version", "session.raw.total", "session.new.total", "session.total-change"},
+                        "session.version", "session.raw.total", "session.new.total", "session.total-change",
+                        "long.version", "long.haiku.change", "long.sonnet.change", "long.opus.change"},
 }
 README_CHART = "assets/readme-benchmarks.svg"
 FILES = ["README.md", README_CHART, "site/ui/src/pages/index.astro", "site/ui/src/pages/benchmarks.astro",
@@ -306,6 +324,51 @@ def session_figures(record, previous):
     return values
 
 
+def long_figures(record):
+    """Six longer Claude tasks, one paired run each. The text names the model that lost."""
+    if (record["rounds"] != 1 or record["effort"] != "low" or not record["installed"] or record["failedAttempts"]
+            or set(record["cases"]) != {key for key, _ in LONG_MODELS}
+            or any(set(tasks) != LONG_TASKS for tasks in record["cases"].values())):
+        raise HeadlineError("The long record is not the six-task, one-round Claude check the text describes")
+
+    def words(raw, new):
+        change = 100 * (new / raw - 1)
+        return f"{fixed(abs(change), 1)}% {'more' if change > 0 else 'fewer'}"
+
+    totals, pairs, correct = {}, [], {"raw": 0, "new": 0}
+    for model, _ in LONG_MODELS:
+        for tasks in record["cases"][model].values():
+            run = {}
+            for arm in ("raw", "new"):
+                (row,) = tasks[arm]
+                run[arm] = dict(zip(record["columns"], row))
+                run[arm]["total"] = run[arm]["uncached"] + run[arm]["cached"] + run[arm]["output"]
+                correct[arm] += run[arm]["correct"]
+                for key in ("total", "wallMs"):
+                    totals[model, arm, key] = totals.get((model, arm, key), 0) + run[arm][key]
+            pairs.append((run["new"]["total"] / run["raw"]["total"], run))
+    best, worst = (pick(pairs, key=lambda pair: pair[0])[1] for pick in (min, max))
+    more = [name for model, name in LONG_MODELS if totals[model, "new", "total"] > totals[model, "raw", "total"]]
+    if len(more) != 1 or best["new"]["bykit"] or set(correct.values()) != {len(pairs)}:
+        raise HeadlineError("The long record no longer matches the loss and the caveats the text describes")
+    rows = [(name, *(totals[model, arm, "total"] for arm in ("raw", "new"))) for model, name in LONG_MODELS]
+    rows.append(("All three", *(sum(row[i] for row in rows) for i in (1, 2))))
+    values = {
+        "long.version": record["version"], "long.more": more[0], "long.correct": f"all {len(pairs)}",
+        "long.best": words(best["raw"]["total"], best["new"]["total"]),
+        "long.worst": words(worst["raw"]["total"], worst["new"]["total"]),
+        "long-rows": [f'<tr><th scope="row">{name}</th><td>{raw:,}</td><td>{new:,}</td><td>{words(raw, new)}</td></tr>'
+                      for name, raw, new in rows],
+    }
+    for name, raw, new in rows[:-1]:
+        values[f"long.{name.split()[0].lower()}.change"] = words(raw, new)
+    table = ["| Six long tasks | Without Bykit | With Bykit | Change |", "| --- | ---: | ---: | ---: |"] + [
+        f"| {name} | {raw:,} | {new:,} | {words(raw, new)} |" for name, raw, new in rows]
+    values["docs-long"] = ["", *table, ""]
+    values["readme-long"] = fill(README_LONG, {**values, "long-table": "\n".join(table)}).split("\n")
+    return values
+
+
 def session_totals(record):
     """Sums per arm, every run, and the change in total tokens per task."""
     model, _ = SESSION_MODEL
@@ -390,6 +453,7 @@ def figures(data, root=ROOT):
     values["readme-runs"] = readme_runs(json.loads((root / RUN_SAMPLE).read_bytes()))
     values["site-examples"] = site_examples(values)
     values.update(session_figures(*(json.loads((root / path).read_bytes()) for path in (SESSION, PREVIOUS_SESSION))))
+    values.update(long_figures(json.loads((root / LONG_SESSION).read_bytes())))
     values["llms-highlights"] = fill(LLMS_HIGHLIGHTS, values).split("\n")
     return values
 

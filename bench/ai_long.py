@@ -3,6 +3,7 @@
     python bench/ai_long.py --output DIR                     # plan and prompt count
     python bench/ai_long.py --output DIR --live ...          # paid, resumable
     python bench/ai_long.py --output DIR --report            # offline, from DIR
+    python bench/ai_long.py --output DIR --report --save F   # counters only, for publishing
 
 Six tasks on a generated sixteen-module project (long_fixture.py). Every
 attempt stays in DIR, including failures and wrong answers. See
@@ -15,6 +16,7 @@ import hashlib
 import json
 import random
 import shutil
+import subprocess
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -350,6 +352,33 @@ def summary(result):
     return "\n".join(lines)
 
 
+PUBLIC_COLUMNS = ("uncached", "cached", "output", "wallMs", "turns", "tools", "bykit", "correct", "failedCommands")
+
+
+def public_record(directory, version):
+    """Counters of a finished plan: no prompts, answers, commands or paths."""
+    plan = json.loads((directory / "plan.json").read_text(encoding="utf8"))
+    report(directory, resamples=1)  # rejects altered or mixed records
+    cases, failed, clients = {}, 0, set()
+    for slot in slots(plan):
+        record = completed(directory, slot)
+        if not record:
+            raise ValueError("The plan is not finished: {model} round {round} {arm} {task}".format(**slot))
+        failed += sum(r is None for _, r in attempts(directory, slot))
+        clients.add(record.get("claudeVersion"))
+        row = [record["uncachedInput"], record["cached_input_tokens"], record["output_tokens"],
+               round(1000 * record["seconds"]), record["responses"], record.get("calls", record["toolCalls"]),
+               len(record["bykitCalls"]), int(record["correct"]),
+               sum(c not in (None, 0) for c in ai_compare.command_results(record)[1] or [])]
+        cases.setdefault(slot["model"], {}).setdefault(slot["task"], {}).setdefault(slot["arm"], []).append(row)
+    return {
+        "version": version, "suite": plan["suite"], "rounds": plan["rounds"], "effort": plan["effort"],
+        "installed": plan.get("installed", False), "binary": plan["binary"],
+        "clients": sorted(c for c in clients if c), "failedAttempts": failed,
+        "columns": list(PUBLIC_COLUMNS), "cases": cases,
+    }
+
+
 def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--output", type=Path, required=True, help="Private trial directory")
@@ -368,13 +397,22 @@ def main(argv=None):
                         "the AGENTS.md text for gpt-*")
     p.add_argument("--binary", type=Path, help="Bykit executable for the enabled arm")
     p.add_argument("--codex", type=Path, help="Native codex executable for gpt-* models")
+    p.add_argument("--save", type=Path, metavar="FILE",
+                   help="With --report: write the counters of a finished plan, without prompts or paths")
     p.add_argument("--cached-weight", type=float, default=CACHED_WEIGHT)
     p.add_argument("--output-weight", type=float, default=OUTPUT_WEIGHT)
     args = p.parse_args(argv)
+    if args.save and not args.report:
+        p.error("--save needs --report")
     if args.report:
         result = report(args.output, args.cached_weight, args.output_weight)
         (args.output / "summary.json").write_text(json.dumps(result, indent=2) + "\n", encoding="utf8")
         print(summary(result))
+        if args.save:
+            binary = next(args.output.glob("bykit*")).resolve()
+            version = subprocess.check_output([binary, "--version"], text=True).split()[1]
+            args.save.write_text(json.dumps(public_record(args.output, version), sort_keys=True,
+                                            separators=(",", ":")) + "\n", encoding="utf8", newline="\n")
         return 0
     if args.rounds is not None and args.rounds < 1:
         p.error("--rounds must be positive")

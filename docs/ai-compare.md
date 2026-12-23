@@ -140,7 +140,8 @@ change across call sites), `regression` (find the commit in Git history and fix
 it), `config` (effective values through layered settings), `triage` (a noisy
 failing test run with three causes) and `audit` (write handlers without a
 permission check). The tasks are designed for roughly 15 to 40 tool calls.
-Check the recorded counts in a pilot; no model has run them yet.
+In the one
+round on [Claude](benchmarks.md#longer-tasks-on-claude) the models needed 2 to 15.
 
 The harness grades each trial with its own checks: behaviour compared with a
 correct copy of the project, the test suite, protected files and, for the two
@@ -164,6 +165,7 @@ python bench/ai_long.py --output target/ai-long/full --live --rounds 10 `
     --model gpt-6.1-terra --model gpt-6.3-astra `
     --binary target/release/bykit.exe --codex "$env:CODEX_EXE"
 python bench/ai_long.py --output target/ai-long/full --report
+python bench/ai_long.py --output target/ai-long/full --report --save record.json   # counters only
 ```
 
 Each pair runs back to back and the starting arm alternates. Run the same

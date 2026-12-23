@@ -276,6 +276,26 @@ class RunnerTests(unittest.TestCase):
         self.assertIn("gpt-6.1-terra: Bykit was called in 5 of 30 prompts", result["claim"]["reasons"])
         self.assertIn("Bykit was called in 30 of 30 prompts", ai_long.summary(result))
 
+    def test_public_record_holds_counters_only_and_needs_a_finished_plan(self):
+        def runner(slot, plan, binary, codex, output):
+            record = dict(fake_record(slot, plan, 1000), seconds=1.5, responses=3, claudeVersion="2.1.0",
+                          answer="secret answer", commands=["cat C:/Users/someone/x"], exitCodes=[1])
+            output.write_text(json.dumps(record), encoding="utf8")
+
+        ai_long.live(self.directory, self.plan, None, None, runner, through=4)
+        with self.assertRaisesRegex(ValueError, "not finished"):
+            ai_long.public_record(self.directory, "1.2.3")
+        ai_long.live(self.directory, self.plan, None, None, runner)
+        data = ai_long.public_record(self.directory, "1.2.3")
+        self.assertEqual((data["version"], data["clients"], data["failedAttempts"]), ("1.2.3", ["2.1.0"], 0))
+        rows = data["cases"]["gpt-6.1-terra"]["audit"]
+        self.assertEqual((len(rows["raw"]), len(rows["new"])), (5, 5))
+        self.assertEqual(dict(zip(data["columns"], rows["new"][0])), {
+            "uncached": 400, "cached": 500, "output": 100, "wallMs": 1500, "turns": 3, "tools": 20,
+            "bykit": 1, "correct": 1, "failedCommands": 1})
+        for private in ("secret", "Users", fixture.PROMPTS["audit"][:30]):
+            self.assertNotIn(private, json.dumps(data))
+
     def test_noisy_zero_effect_interval_includes_zero(self):
         strata = [[({"total": 100}, {"total": n}) for n in (80, 90, 110, 120, 100)]] * 6
         low, high = ai_long.interval(strata, "total", resamples=500)

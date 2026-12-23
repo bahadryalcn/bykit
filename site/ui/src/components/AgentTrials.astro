@@ -47,6 +47,30 @@ const max = Math.max(...Object.values(trial.measurements).flatMap(({ raw, new: e
     <a data-umami-event="github_click" href="https://github.com/bahadryalcn/bykit/blob/main/bench/results/ai/0.4.34.quick.json">See the numeric record</a>
   </div>
   <div class="method">
+    <h3>Longer tasks on Claude</h3>
+    <p>Windows 11 · low effort · Bykit <!--bench:long.version-->0.4.34<!--/bench--> as <code>bykit setup --global</code> installs it. Six tasks in a generated project with sixteen modules, one run per condition. Total tokens include cache reads.</p>
+  </div>
+  <div class="bench-scroll" tabindex="0" role="region" aria-label="Session tokens on Claude with and without Bykit">
+    <table class="bench-table session-table">
+      <caption class="sr-only">Session tokens for six longer tasks on three Claude models</caption>
+      <thead>
+        <tr><th scope="col">Model</th><th scope="col">Without Bykit</th><th scope="col">With Bykit</th><th scope="col">Total with Bykit</th></tr>
+      </thead>
+      <tbody>
+        <!--bench:long-rows-->
+        <tr><th scope="row">Haiku 5.5</th><td>1,055,933</td><td>836,528</td><td>20.8% fewer</td></tr>
+        <tr><th scope="row">Sonnet 5.6</th><td>602,483</td><td>633,467</td><td>5.1% more</td></tr>
+        <tr><th scope="row">Opus 5.6</th><td>552,904</td><td>498,982</td><td>9.8% fewer</td></tr>
+        <tr><th scope="row">All three</th><td>2,211,320</td><td>1,968,977</td><td>11.0% fewer</td></tr>
+        <!--/bench-->
+      </tbody>
+    </table>
+  </div>
+  <div class="method">
+    <p>Both sides answered <!--bench:long.correct-->all 18<!--/bench--> correctly. <!--bench:long.more-->Sonnet 5.6<!--/bench--> used more tokens with Bykit. Single tasks ranged from <!--bench:long.best-->49.0% fewer<!--/bench--> to <!--bench:long.worst-->44.7% more<!--/bench-->, and the largest saving came from a run in which the model never called Bykit itself. One run per task cannot prove a saving.</p>
+    <a data-umami-event="github_click" href="https://github.com/bahadryalcn/bykit/blob/main/bench/results/ai/0.4.34.claude-long.json">See the numeric record</a>
+  </div>
+  <div class="method">
     <h3>When Bykit helps, and when it does not</h3>
     <p>It helps when the plain command would print far more than the agent needs: a large log or test run, tracing a symbol to its callers, or a wide search. It gains nothing when the agent would finish with one short command anyway. General session-level savings are not yet demonstrated.</p>
   </div>

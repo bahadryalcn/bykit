@@ -43,6 +43,37 @@ demonstrated. See the [numeric record](../bench/results/ai/0.4.34.quick.json),
 the [release check](../bench/release-guard.md#v0434) and the
 [earlier session trial](../bench/results/agent-trials/2026-12-15-candidate/README.md).
 
+### Longer tasks on Claude
+
+Six tasks in a generated project with sixteen modules ran once with Bykit
+<!--bench:long.version-->0.4.34<!--/bench--> as `bykit setup --global` installs it and once without, at low effort
+on Claude Code 2.1.354. The table shows total tokens, cache reads included.
+
+<!--bench:docs-long-->
+
+| Six long tasks | Without Bykit | With Bykit | Change |
+| --- | ---: | ---: | ---: |
+| Haiku 5.5 | 1,055,933 | 836,528 | 20.8% fewer |
+| Sonnet 5.6 | 602,483 | 633,467 | 5.1% more |
+| Opus 5.6 | 552,904 | 498,982 | 9.8% fewer |
+| All three | 2,211,320 | 1,968,977 | 11.0% fewer |
+
+<!--/bench-->
+
+Both sides answered <!--bench:long.correct-->all 18<!--/bench--> correctly. Single tasks ranged from
+<!--bench:long.best-->49.0% fewer<!--/bench--> to <!--bench:long.worst-->44.7% more<!--/bench--> with Bykit. The largest saving came from a run in which
+the model never called Bykit itself; the installed hook only shortened one result.
+
+Part of the loss on Sonnet has a known cause. In three of its six tasks it gave
+`bykit read` one wrong path next to valid ones, and that version then printed
+only the error.
+
+One run per task cannot prove a saving. An earlier round on a development build,
+which also registered the MCP server, came out 12.6% more on Haiku 5.5, 0.6% fewer
+on Sonnet 5.6 and 7.4% fewer on Opus 5.6. See the
+[numeric record](../bench/results/ai/0.4.34.claude-long.json) and the
+[tasks and scoring](ai-compare.md#long-sessions).
+
 ### When Bykit helps, and when it does not
 
 Bykit helps when the plain command would print far more than the agent needs: a

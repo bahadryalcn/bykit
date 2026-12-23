@@ -39,10 +39,11 @@ class HeadlineTests(unittest.TestCase):
             ("site/ui/src/pages/benchmarks.astro", '"dateModified": "{measured-at}"'),
             ("README.md", "| Uncached input plus output | {session.raw.fresh} | {session.new.fresh} |"),
             ("site/llms.txt", "{session.new.total} with Bykit"),
+            ("site/ui/src/components/AgentTrials.astro", "{long.sonnet.change}</td>"),
         ]
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            for path in H.FILES + [H.DATA, H.RUN_SAMPLE, H.SESSION, H.PREVIOUS_SESSION]:
+            for path in H.FILES + [H.DATA, H.RUN_SAMPLE, H.SESSION, H.PREVIOUS_SESSION, H.LONG_SESSION]:
                 (root / path).parent.mkdir(parents=True, exist_ok=True)
                 shutil.copyfile(ROOT / path, root / path)
             self.assertEqual(H.stale_pages(root, H.DATA), [])
@@ -103,6 +104,22 @@ class HeadlineTests(unittest.TestCase):
         record["cases"]["gpt-6.1-terra"]["repair"]["new"][0][1] = 90_000
         with self.assertRaisesRegex(H.HeadlineError, "no longer matches"):
             H.session_figures(record, previous)
+
+    def test_long_claude_figures_name_the_model_that_lost(self):
+        record = json.loads((ROOT / H.LONG_SESSION).read_bytes())
+        values = H.long_figures(record)
+        self.assertEqual([values[f"long.{name}.change"] for name in ("haiku", "sonnet", "opus")],
+                         ["20.8% fewer", "5.1% more", "9.8% fewer"])
+        self.assertEqual((values["long.best"], values["long.worst"]), ("49.0% fewer", "44.7% more"))
+        self.assertIn("| All three | 2,211,320 | 1,968,977 | 11.0% fewer |", values["docs-long"])
+        self.assertIn("Sonnet 5.6 used more tokens with Bykit", "\n".join(values["readme-long"]))
+        for change in (lambda r: r["cases"]["claude-sonnet-5-6"]["triage"]["new"][0].__setitem__(1, 1000),
+                       lambda r: r["cases"]["claude-opus-5-6"]["audit"]["new"][0].__setitem__(7, 0),
+                       lambda r: r["cases"].pop("claude-haiku-5-5")):
+            altered = copy.deepcopy(record)
+            change(altered)
+            with self.assertRaises(H.HeadlineError):
+                H.long_figures(altered)
 
     def test_log_summary_cannot_enter_rankings(self):
         data = copy.deepcopy(DATA)
