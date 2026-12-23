@@ -1037,14 +1037,18 @@ printed and `--json` reports `"page": 1`:
 | Claude Code | `.claude/settings.local.json` | `hooks.PreToolUse` and `hooks.PostToolUse`, each matcher `Bash\|PowerShell\|Grep`, `bykit hook claude`. Strict mode redirects supported `Grep` file-list searches to `bykit_find`. Filename globs stay native. Setup upgrades earlier matchers in place and adds a missing `PostToolUse` entry; until then `doctor` reports the hook as `outdated`. |
 | Codex | `.codex/hooks.json` | `hooks.PreToolUse` matcher `Bash`, `bykit hook codex` |
 | Gemini CLI | `.gemini/settings.json` | `hooks.BeforeTool` matcher `run_shell_command`, `bykit hook gemini` |
-| OpenCode | `.opencode/plugins/bykit.js` | plugin on `tool.execute.before` that calls `bykit hook opencode` |
-| Grok | `.grok/settings.json` | `hooks.PreToolUse` matcher `Bash`, `bykit hook grok` |
+| OpenCode | `.opencode/plugins/bykit.js` | plugin that calls `bykit hook opencode`: `server` with `tool.execute.before` (tool `bash`) for OpenCode 1, `setup` with `execute.before` (tool `shell`) for OpenCode 2 |
+| Grok | `.grok/hooks/bykit.json` | `hooks.PreToolUse` matcher `Bash`, `bykit hook grok` |
 | Antigravity | `.agents/hooks.json` | named `bykit` group with `SessionStart` and `PreToolUse` matcher `run_command`, `bykit hook antigravity` |
 
 Antigravity receives a short `injectSteps` reminder at session start. For supported
 `run_command` calls, the hook returns only `overwrite.CommandLine`. It preserves native
 reads and edits and skips daemon commands, sandbox bypasses and unknown arguments.
 Setup preserves disabled groups and removes only Bykit's old `Bash` hook when migrating.
+
+Grok sends its own field names (`toolName: run_terminal_command`, `toolInput`); the hook reads
+both these and Claude Code's names. Grok does not read the project file `.grok/settings.json`
+that earlier versions wrote, so install and uninstall remove Bykit's entry from it.
 
 Install adds Bykit's entry once; a second install changes nothing. Uninstall removes only that
 entry, drops the `hooks` containers it leaves empty, and preserves every other key and hook.
@@ -1056,12 +1060,12 @@ Both commands honor `BYKIT_READ_ONLY`, protected paths and the events log.
 `installed`, `not installed` or `unreadable`; `bykit doctor` shows the same under `hooks`.
 Bykit must be on the agent's PATH.
 
-The hook rewrites literal `npm test`, `cat FILE`, `grep [-F] WORD FILE`,
+The hook rewrites literal `npm test`, `node --test`, `cat FILE`, `grep [-F] WORD FILE`,
 `head -n N FILE` (also `-N` and `-nN`) and `sed -n 'A,Bp' FILE` into compact Bykit commands.
 For two to eight verified text files, `cat` becomes `bykit read --all -- FILE...`.
 Hook statistics classify the invocation after a literal `cd DIR &&` even if the
 directory is outside the permitted rewrite root. On Windows,
-Codex and Antigravity also recognize literal `Get-Content FILE -TotalCount N` (including
+Codex, Grok, Antigravity and OpenCode 2 under PowerShell also recognize literal `Get-Content FILE -TotalCount N` (including
 `-Path` and `-LiteralPath` forms). File reads use bounded text checks before rewriting.
 A plain `curl [-s] [-S] URL` GET (including `-sS`, `--silent`, or `--show-error`)
 with exactly one literal URL that

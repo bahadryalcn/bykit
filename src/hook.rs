@@ -108,7 +108,7 @@ pub struct Targets {
     /// OpenCode (.opencode/plugins/bykit.js)
     #[arg(long)]
     opencode: bool,
-    /// Grok (.grok/settings.json)
+    /// Grok (.grok/hooks/bykit.json)
     #[arg(long)]
     grok: bool,
     /// Antigravity (.agents/hooks.json)
@@ -221,7 +221,7 @@ fn spec(agent: Agent) -> Spec {
         Agent::Grok => Spec {
             name: "grok",
             label: "Grok",
-            path: ".grok/settings.json",
+            path: ".grok/hooks/bykit.json",
             kind: pre_bash,
         },
         Agent::Antigravity => Spec {
@@ -239,35 +239,53 @@ fn spec(agent: Agent) -> Spec {
 
 const MAX_INPUT: u64 = 256 * 1024;
 const PLUGIN_MARKER: &str = "// bykit hook plugin";
-const PLUGIN: &str = r#"// bykit hook plugin: rewrites simple bash commands into compact bykit commands.
+const PLUGIN: &str = r#"// bykit hook plugin: rewrites simple shell commands into compact bykit commands.
 // Managed by `bykit hook install --opencode`; `bykit hook uninstall --opencode` removes it.
 import { spawnSync } from "node:child_process";
 import path from "node:path";
 
-export const BykitHook = async ({ directory }) => ({
+// Changes args.command in place. Throwing blocks the call with a reason.
+const apply = (directory, call, args) => {
+  if (typeof args?.command !== "string") return;
+  if (args.workdir != null && typeof args.workdir !== "string") return;
+  const cwd = path.resolve(directory, typeof args.workdir === "string" ? args.workdir : ".");
+  const result = spawnSync("bykit", ["hook", "opencode"], {
+    input: JSON.stringify({
+      ...call, cwd, command: args.command, tool_input: { ...args, workdir: cwd },
+    }),
+    encoding: "utf8",
+    timeout: 5000,
+    windowsHide: true,
+  });
+  if (result.status !== 0 || !result.stdout) return;
+  let reply;
+  try {
+    reply = JSON.parse(result.stdout);
+  } catch {
+    return;
+  }
+  if (typeof reply?.deny === "string") throw new Error(reply.deny);
+  if (typeof reply?.command === "string") args.command = reply.command;
+};
+
+// OpenCode 1
+const server = async ({ directory }) => ({
   "tool.execute.before": async (input, output) => {
-    const args = output?.args;
-    if (input?.tool !== "bash" || typeof args?.command !== "string") return;
-    if (args.workdir != null && typeof args.workdir !== "string") return;
-    const cwd = path.resolve(directory, typeof args.workdir === "string" ? args.workdir : ".");
-    const result = spawnSync("bykit", ["hook", "opencode"], {
-      input: JSON.stringify({
-        ...input, cwd, command: args.command, tool_input: { ...args, workdir: cwd },
-      }),
-      encoding: "utf8",
-      timeout: 5000,
-    });
-    if (result.status !== 0 || !result.stdout) return;
-    let reply;
-    try {
-      reply = JSON.parse(result.stdout);
-    } catch {
-      return;
-    }
-    if (typeof reply?.deny === "string") throw new Error(reply.deny);
-    if (typeof reply?.command === "string") args.command = reply.command;
+    if (input?.tool === "bash") apply(directory, { tool: "bash" }, output?.args);
   },
 });
+
+// OpenCode 2 names the tool `shell` and says in its description which shell runs it.
+const setup = async (ctx) => {
+  const directory = ctx.location?.directory ?? process.cwd();
+  await ctx.tool.hook("execute.before", (event) => {
+    if (event?.tool !== "shell") return;
+    const shell = /\busing ([\w.-]+)\. /.exec(event.info?.description ?? "")?.[1];
+    apply(directory, { tool: "shell", shell }, event.input);
+  });
+};
+
+export default { id: "bykit", server, setup };
 "#;
 
 // Antigravity's native hooks.json is a map of named definitions. Keep the
@@ -397,18 +415,21 @@ pub fn configure(
     let mut removals = Vec::new();
     let mut lines = Vec::new();
     for (spec, path) in specs.iter().zip(&paths) {
-        if spec.name == "antigravity" && root.join(".antigravity/hooks.json").is_file() {
-            invocation.check_paths([root.join(".antigravity/hooks.json").as_path()])?;
-            remove_legacy_antigravity(&root, &mut writes)?;
+        let mut cleaned = None;
+        if let Some(old) = legacy_path(spec.name).filter(|old| root.join(old).is_file()) {
+            invocation.check_paths([root.join(old).as_path()])?;
+            if remove_legacy(&root, spec.name, &mut writes)? {
+                cleaned = Some(old);
+            }
         }
         let line = match plan(&root, spec, path, install)? {
-            Change::Same => {
-                if install {
-                    format!("Bykit Bash hook already installed for {}", spec.label)
-                } else {
-                    format!("No Bykit Bash hook installed for {}", spec.label)
-                }
+            Change::Same if install => {
+                format!("Bykit Bash hook already installed for {}", spec.label)
             }
+            Change::Same => match cleaned {
+                Some(old) => format!("Removed Bykit Bash hook in {old}"),
+                None => format!("No Bykit Bash hook installed for {}", spec.label),
+            },
             Change::Write(doc) => {
                 writes.insert(path.clone(), doc);
                 format!(
@@ -474,23 +495,39 @@ pub(crate) fn path_for(root: &Path, agent: Agent) -> PathBuf {
     root.join(spec(agent).path)
 }
 
-fn remove_legacy_antigravity(root: &Path, writes: &mut BTreeMap<PathBuf, Document>) -> Result<()> {
+/// The project file an earlier Bykit version wrote for this agent. The agent does not read it.
+pub(crate) fn legacy_path(name: &str) -> Option<&'static str> {
+    match name {
+        "antigravity" => Some(".antigravity/hooks.json"),
+        "grok" => Some(".grok/settings.json"),
+        _ => None,
+    }
+}
+
+/// Plans the removal of Bykit's own entry from the older file. True if there was one.
+fn remove_legacy(
+    root: &Path,
+    name: &'static str,
+    writes: &mut BTreeMap<PathBuf, Document>,
+) -> Result<bool> {
+    let Some(path) = legacy_path(name).filter(|path| root.join(path).is_file()) else {
+        return Ok(false);
+    };
     let legacy = Spec {
-        path: ".antigravity/hooks.json",
+        name,
+        label: name,
+        path,
         kind: Kind::Json {
             event: "PreToolUse",
             matcher: "Bash",
         },
-        ..spec(Agent::Antigravity)
     };
-    let path = root.join(legacy.path);
-    if !path.is_file() {
-        return Ok(());
-    }
+    let path = root.join(path);
     if let Change::Write(doc) = plan(root, &legacy, &path, false)? {
         writes.insert(path, doc);
+        return Ok(true);
     }
-    Ok(())
+    Ok(false)
 }
 
 /// Plan one agent's hook change into an in-memory map of pending documents, reusing any
@@ -504,11 +541,9 @@ pub(crate) fn plan_into(
 ) -> Result<bool> {
     let spec = spec(agent);
     let path = root.join(spec.path);
-    if agent == Agent::Antigravity {
-        remove_legacy_antigravity(root, writes)?;
-    }
+    let cleaned = remove_legacy(root, spec.name, writes)?;
     if !install && !writes.contains_key(&path) && !path.exists() {
-        return Ok(false);
+        return Ok(cleaned);
     }
     guard(root, &path)?;
     let Kind::Json { event, .. } = spec.kind else {
@@ -900,6 +935,11 @@ pub fn handle(agent: Agent, self_exe: bool) -> Result<()> {
         .filter(|read| (*read as u64) <= MAX_INPUT)
         .and_then(|_| serde_json::from_slice(&bytes).ok())
         .and_then(|event: Value| {
+            let event = if agent == Agent::Grok {
+                grok_event(event)?
+            } else {
+                event
+            };
             if agent == Agent::Antigravity && event.get("hookEventName").is_some() {
                 return antigravity_reply(&event, self_exe, started);
             }
@@ -943,10 +983,47 @@ fn typed(agent: Agent) -> crate::Error {
     ))
 }
 
+/// Grok's own event in the field names of Claude Code's protocol, which the rest of this file reads.
+fn grok_event(mut event: Value) -> Option<Value> {
+    let Some(name) = event["toolName"].as_str() else {
+        return Some(event);
+    };
+    // `updatedInput` replaces the whole input, so a shortened copy must never be sent back.
+    if event["toolInputTruncated"] == true {
+        return None;
+    }
+    let name = match name {
+        "run_terminal_command" | "run_terminal_cmd" => "Bash",
+        other => other,
+    }
+    .to_owned();
+    let input = event["toolInput"].take();
+    if event["hook_event_name"].is_null() && event["hookEventName"] == "pre_tool_use" {
+        event["hook_event_name"] = "PreToolUse".into();
+    }
+    event["tool_name"] = name.into();
+    event["tool_input"] = input;
+    Some(event)
+}
+
+/// OpenCode 1 calls its shell tool `bash`, OpenCode 2 `shell`.
+fn opencode_shell(event: &Value) -> bool {
+    event["tool"] == "bash" || event["tool"] == "shell"
+}
+
+/// The shell that runs the command, as far as the event or the host tells.
+fn runs_powershell(agent: Agent, event: &Value) -> bool {
+    match agent {
+        Agent::Opencode => matches!(event["shell"].as_str(), Some("pwsh" | "powershell")),
+        Agent::Codex | Agent::Grok | Agent::Antigravity => cfg!(windows),
+        _ => event["tool_name"] == "PowerShell",
+    }
+}
+
 /// Classify potential coverage gaps, never assume a passthrough could safely be rewritten.
 fn passthrough(agent: Agent, event: &Value) -> Option<&'static str> {
     let command = match agent {
-        Agent::Opencode if event["tool"] == "bash" => event["command"].as_str()?,
+        Agent::Opencode if opencode_shell(event) => event["command"].as_str()?,
         Agent::Gemini
             if event["hook_event_name"] == "BeforeTool"
                 && event["tool_name"] == "run_shell_command" =>
@@ -965,9 +1042,7 @@ fn passthrough(agent: Agent, event: &Value) -> Option<&'static str> {
     };
     // Classify the actual invocation even when cd leaves the allowed rewrite
     // root. This is telemetry only. Never use it to authorize a rewrite.
-    let powershell = event["tool_name"] == "PowerShell"
-        || (cfg!(windows) && matches!(agent, Agent::Codex | Agent::Antigravity));
-    Some(classify_command(command, powershell))
+    Some(classify_command(command, runs_powershell(agent, event)))
 }
 
 fn classify_command(command: &str, powershell: bool) -> &'static str {
@@ -986,6 +1061,7 @@ fn classify_command(command: &str, powershell: bool) -> &'static str {
         {
             "pass_test"
         }
+        "node" if command.split_whitespace().nth(1) == Some("--test") => "pass_test",
         "pytest" | "vitest" | "jest" => "pass_test",
         "bykit" => "already_bykit",
         _ => "pass_other",
@@ -1057,12 +1133,16 @@ fn rewrite_reply(agent: Agent, event: &Value, self_exe: bool) -> Option<Value> {
     let cwd = checked_cwd(event)?;
     match agent {
         Agent::Opencode => {
-            if event["tool"] != "bash" {
+            if !opencode_shell(event) || event["shell"] == "cmd" {
                 return None;
             }
-            Some(
-                json!({"command": rewrite(event["command"].as_str()?, cwd, false, None, self_exe)?}),
-            )
+            let powershell = runs_powershell(agent, event);
+            let command = rewrite(event["command"].as_str()?, cwd, powershell, None, self_exe)?;
+            // A quoted program path is a call in bash and only a string in PowerShell.
+            if event["tool"] == "shell" && event["shell"].is_null() && command.starts_with('"') {
+                return None;
+            }
+            Some(json!({ "command": command }))
         }
         Agent::Gemini => {
             if event["hook_event_name"] != "BeforeTool" || event["tool_name"] != "run_shell_command"
@@ -1080,9 +1160,9 @@ fn rewrite_reply(agent: Agent, event: &Value, self_exe: bool) -> Option<Value> {
                 return None;
             }
             let mut input = event["tool_input"].as_object()?.clone();
-            // These hosts use PowerShell on Windows. Only explicit cmdlet forms get
-            // PowerShell parsing; POSIX commands keep their strict word grammar.
-            let powershell = cfg!(windows) && matches!(agent, Agent::Codex | Agent::Antigravity);
+            // Only explicit cmdlet forms get PowerShell parsing; POSIX commands keep their
+            // strict word grammar.
+            let powershell = runs_powershell(agent, event);
             let timeout = matches!(agent, Agent::Claude)
                 .then(|| input.get("timeout").and_then(Value::as_u64))
                 .flatten();
@@ -1114,7 +1194,7 @@ fn strict_reply(agent: Agent, event: &Value) -> Option<Value> {
     }
     match agent {
         Agent::Opencode => {
-            if event["tool"] != "bash" {
+            if !opencode_shell(event) {
                 return None;
             }
             let reason = strict_redirect(event["command"].as_str()?)?;
@@ -2140,6 +2220,7 @@ enum TestRunner {
     Generic,
     Cargo,
     Go,
+    Node,
 }
 
 /// A one-shot test run: a known runner, optionally through `npx`, `pnpm exec`, `yarn` or
@@ -2165,6 +2246,7 @@ fn test_run(words: &[&str]) -> bool {
         }
         ["cargo", "test", rest @ ..] => (TestRunner::Cargo, rest),
         ["go", "test", rest @ ..] => (TestRunner::Go, rest),
+        ["node", "--test", rest @ ..] => (TestRunner::Node, rest),
         ["npx" | "yarn", "vitest", "run", rest @ ..]
         | ["pnpm", "exec", "vitest", "run", rest @ ..]
         | ["vitest", "run", rest @ ..] => (TestRunner::Generic, rest),
@@ -2216,6 +2298,15 @@ fn test_run(words: &[&str]) -> bool {
                         && !val.starts_with('-')
                 }
                 TestRunner::Cargo => flag == "--test-threads" && positive_digits(val).is_some(),
+                TestRunner::Node => {
+                    matches!(
+                        flag,
+                        "--test-name-pattern"
+                            | "--test-skip-pattern"
+                            | "--test-concurrency"
+                            | "--test-timeout"
+                    ) && !val.is_empty()
+                }
                 TestRunner::Generic => {
                     matches!(
                         flag,
@@ -2229,6 +2320,13 @@ fn test_run(words: &[&str]) -> bool {
                 continue;
             }
             return false;
+        }
+        if kind == TestRunner::Node {
+            if word != "--test-only" {
+                return false;
+            }
+            index += 1;
+            continue;
         }
         if kind == TestRunner::Go {
             match word {

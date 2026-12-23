@@ -19,7 +19,7 @@ const JSON_AGENTS: [(&str, &str, &str, &str); 5] = [
         "BeforeTool",
         "run_shell_command",
     ),
-    ("grok", ".grok/settings.json", "PreToolUse", "Bash"),
+    ("grok", ".grok/hooks/bykit.json", "PreToolUse", "Bash"),
     (
         "antigravity",
         ".agents/hooks.json",
@@ -366,6 +366,7 @@ fn opencode_plugin_is_idempotent_and_never_overwrites_a_user_file() {
     let plugin = project.read(PLUGIN);
     assert!(plugin.starts_with("// bykit hook plugin"));
     assert!(plugin.contains("tool.execute.before"));
+    assert!(plugin.contains(r#"ctx.tool.hook("execute.before""#));
     let again = project.hook(&["install", "--opencode"]);
     assert!(again.contains("already installed"), "{again}");
     assert_eq!(project.read(PLUGIN), plugin);
@@ -408,7 +409,7 @@ fn default_target_stays_claude_and_flags_combine() {
     ]);
     assert!(project.exists(".codex/hooks.json"));
     assert!(project.exists(".gemini/settings.json"));
-    assert!(!project.exists(".grok/settings.json"));
+    assert!(!project.exists(".grok/hooks/bykit.json"));
     project.hook(&["uninstall"]);
     assert_eq!(project.json(".claude/settings.local.json"), json!({}));
     assert!(project
@@ -429,13 +430,13 @@ fn status_lists_all_agents_and_respects_filters() {
             "codex: not installed (.codex/hooks.json)",
             "gemini: not installed (.gemini/settings.json)",
             "opencode: installed (.opencode/plugins/bykit.js)",
-            "grok: installed (.grok/settings.json)",
+            "grok: installed (.grok/hooks/bykit.json)",
             "antigravity: not installed (.agents/hooks.json)",
         ]
     );
     assert_eq!(
         project.hook(&["status", "--grok"]).trim(),
-        "grok: installed (.grok/settings.json)"
+        "grok: installed (.grok/hooks/bykit.json)"
     );
 }
 
@@ -484,7 +485,7 @@ fn protected_path_for_one_agent_leaves_every_agent_untouched() {
 #[test]
 fn invalid_settings_abort_before_any_agent_is_written() {
     let project = Project::new();
-    project.write(".grok/settings.json", "[1, 2]");
+    project.write(".grok/hooks/bykit.json", "[1, 2]");
     let output = project
         .bykit()
         .args(["hook", "install", "--all"])
@@ -493,7 +494,7 @@ fn invalid_settings_abort_before_any_agent_is_written() {
     assert!(!output.status.success());
     assert!(all_output(&output).contains("must be a JSON object"));
     assert!(!project.exists(".claude/settings.local.json"));
-    assert_eq!(project.read(".grok/settings.json"), "[1, 2]");
+    assert_eq!(project.read(".grok/hooks/bykit.json"), "[1, 2]");
 }
 
 #[test]
@@ -567,6 +568,163 @@ fn antigravity_project_migrates_only_its_legacy_bash_handler() {
         serde_json::from_str::<Value>(&project.read(new)).unwrap(),
         json!({"other":{"enabled":false}})
     );
+}
+
+#[test]
+fn grok_project_hook_moves_out_of_the_file_grok_does_not_read() {
+    let project = Project::new();
+    let old = ".grok/settings.json";
+    let new = ".grok/hooks/bykit.json";
+    let mut settings = user_settings("PreToolUse");
+    settings["hooks"]["PreToolUse"]
+        .as_array_mut()
+        .unwrap()
+        .push(bykit_group("grok", "Bash"));
+    project.write(old, &settings.to_string());
+    project.hook(&["install", "--grok"]);
+    assert_eq!(project.json(old), user_settings("PreToolUse"));
+    assert_eq!(
+        project.json(new),
+        json!({"hooks": {"PreToolUse": [bykit_group("grok", "Bash")]}})
+    );
+    project.hook(&["uninstall", "--grok"]);
+    assert_eq!(project.json(new), json!({}));
+
+    // An uninstall also finds an entry that only the older file has.
+    fs::remove_file(project.path().join(new)).unwrap();
+    project.write(old, &settings.to_string());
+    let out = project.hook(&["uninstall", "--grok"]);
+    assert_eq!(out.trim(), "Removed Bykit Bash hook in .grok/settings.json");
+    assert_eq!(project.json(old), user_settings("PreToolUse"));
+}
+
+#[test]
+fn grok_events_in_their_own_field_names_are_read() {
+    let project = Project::new();
+    project.write("sample.txt", "hello\n");
+    let event = json!({
+        "hookEventName": "pre_tool_use", "hook_event_name": "PreToolUse", "sessionId": "s",
+        "cwd": project.path(), "workspaceRoot": project.path(), "permissionMode": "default",
+        "toolName": "run_terminal_command", "toolInputTruncated": false,
+        "toolInput": {"command": "cat sample.txt", "description": "d", "block_until_ms": 5}
+    });
+    let reply = |event: &Value| handle(&project, "grok", event.clone());
+    assert_eq!(
+        serde_json::from_str::<Value>(&reply(&event)).unwrap(),
+        json!({"hookSpecificOutput": {"hookEventName": "PreToolUse", "updatedInput":
+            {"command": "bykit read -- sample.txt", "description": "d", "block_until_ms": 5}}})
+    );
+    let mut denied = event.clone();
+    denied["toolInput"]["command"] = json!("sqlite3 app.db \".tables\"");
+    let denied: Value = serde_json::from_str(&reply(&denied)).unwrap();
+    assert_eq!(denied["hookSpecificOutput"]["permissionDecision"], "deny");
+    // A shortened input must not be sent back as the whole input.
+    for (field, value) in [
+        ("toolInputTruncated", json!(true)),
+        ("toolName", json!("read_file")),
+        ("permissionMode", json!("plan")),
+        ("hook_event_name", json!("PostToolUse")),
+    ] {
+        let mut other = event.clone();
+        other[field] = value;
+        assert_eq!(reply(&other), "", "{field}");
+    }
+}
+
+#[test]
+fn opencode_2_shell_events_follow_the_shell_that_runs_them() {
+    let project = Project::new();
+    project.write("sample.txt", "hello\n");
+    let reply = |shell: Value, command: &str| {
+        let out = handle(
+            &project,
+            "opencode",
+            json!({"tool":"shell","shell":shell,"cwd":project.path(),"command":command}),
+        );
+        if out.is_empty() {
+            return None;
+        }
+        let reply: Value = serde_json::from_str(&out).unwrap();
+        reply["command"].as_str().map(str::to_owned)
+    };
+    for shell in [json!("pwsh"), json!("bash"), Value::Null] {
+        assert_eq!(
+            reply(shell.clone(), "cat sample.txt").as_deref(),
+            Some("bykit read -- sample.txt"),
+            "{shell}"
+        );
+    }
+    let cmdlet = "Get-Content sample.txt -TotalCount 2";
+    assert!(reply(json!("pwsh"), cmdlet).is_some());
+    assert_eq!(reply(json!("bash"), cmdlet), None);
+    // cmd.exe reads neither single quotes nor `;` like the other shells.
+    assert_eq!(reply(json!("cmd"), "cat sample.txt"), None);
+}
+
+/// Loads the plugin as OpenCode 1 and 2 do. Skipped where Node.js is missing.
+#[test]
+fn opencode_plugin_works_with_both_plugin_interfaces() {
+    let run = |project: &Project, args: &[&str]| {
+        let bin = Path::new(env!("CARGO_BIN_EXE_bykit")).parent().unwrap();
+        let path = std::env::var_os("PATH").unwrap_or_default();
+        let paths = std::iter::once(bin.to_path_buf()).chain(std::env::split_paths(&path));
+        std::process::Command::new("node")
+            .args(args)
+            .current_dir(project.path())
+            .env("PATH", std::env::join_paths(paths).unwrap())
+            .env("BYKIT_STATS", "off")
+            .output()
+    };
+    let project = Project::new();
+    if run(&project, &["--version"]).is_err() {
+        return;
+    }
+    project.write("sample.txt", "hello\n");
+    let plugin = project.hook(&["print", "--agent", "opencode"]);
+    project.write("plugin.mjs", &plugin);
+    project.write(
+        "check.mjs",
+        r#"
+import * as module from "./plugin.mjs";
+const plugin = module.default;
+const out = { exports: Object.keys(module), id: plugin.id };
+const directory = process.cwd();
+const deny = 'sqlite3 app.db ".tables"';
+const caught = async (work) => { try { await work(); } catch (error) { return error.message; } };
+
+const one = (await plugin.server({ directory }))["tool.execute.before"];
+const args = { command: "cat sample.txt" };
+await one({ tool: "bash" }, { args });
+out.one = args.command;
+out.oneDeny = await caught(() => one({ tool: "bash" }, { args: { command: deny } }));
+
+let hook;
+await plugin.setup({ location: { directory }, tool: { hook: async (name, call) => { hook = [name, call]; } } });
+const event = (tool, command) => ({
+  tool, input: { command },
+  info: { description: "Execute a shell command. Commands run on Windows using pwsh. Quote paths." },
+});
+const shell = event("shell", "Get-Content sample.txt -TotalCount 1");
+await hook[1](shell);
+const other = event("read", "cat sample.txt");
+await hook[1](other);
+out.two = [hook[0], shell.input.command, other.input.command];
+out.twoDeny = await caught(() => hook[1](event("shell", deny)));
+console.log(JSON.stringify(out));
+"#,
+    );
+    let output = run(&project, &["check.mjs"]).unwrap();
+    assert!(output.status.success(), "{}", all_output(&output));
+    let out: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(out["exports"], json!(["default"]));
+    assert_eq!(out["id"], "bykit");
+    assert_eq!(out["one"], "bykit read -- sample.txt");
+    assert_eq!(out["oneDeny"], SQL_REASON);
+    assert_eq!(out["two"][0], "execute.before");
+    let command = out["two"][1].as_str().unwrap();
+    assert!(command.starts_with("bykit read "), "{command}");
+    assert_eq!(out["two"][2], "cat sample.txt");
+    assert_eq!(out["twoDeny"], SQL_REASON);
 }
 
 #[test]
@@ -3206,6 +3364,11 @@ fn claude_hook_rewrites_common_safe_commands_and_leaves_compound_untouched() {
             "bykit run -- go test -v -run TestAuth ./pkg/...",
         ),
         ("jest src/a.test.ts", "bykit run -- jest src/a.test.ts"),
+        ("node --test", "bykit run -- node --test"),
+        (
+            "node --test --test-name-pattern='adds up' sub/a.test.js",
+            "bykit run -- node --test --test-name-pattern='adds up' sub/a.test.js",
+        ),
         ("npm run test", "bykit run -- npm run test"),
         (
             "cargo clippy --workspace --all-targets --locked -- -D warnings",
@@ -3242,6 +3405,11 @@ fn claude_hook_rewrites_common_safe_commands_and_leaves_compound_untouched() {
         "jest --watch",
         "jest --watchAll",
         "jest -u",
+        "node --test --watch",
+        "node --test --inspect-brk",
+        "node --test --test-reporter=tap",
+        "node --test --test-update-snapshots",
+        "node sub/a.test.js",
         "go test ./... | jq .",
         "rm -rf sub",
     ] {

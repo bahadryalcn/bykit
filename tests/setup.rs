@@ -553,7 +553,7 @@ fn doctor_reports_shared_disabled_duplicate_and_stale_hooks() {
         {"matcher":"Bash","hooks":[{"type":"command","command":"bykit hook codex"},{"type":"command","command":"bykit hook codex"}]}
     ]}}"#);
     project.write(
-        ".grok/settings.json",
+        ".grok/hooks/bykit.json",
         r#"{"hooks":{"PreToolUse":[
         {"matcher":"Other","hooks":[{"type":"command","command":"bykit hook grok"}]}
     ]}}"#,

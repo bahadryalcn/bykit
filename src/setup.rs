@@ -635,11 +635,13 @@ pub fn run(args: &Args, invocation: &mut crate::governance::Invocation) -> Resul
                 candidate_paths.insert(root.join(target.path));
             }
         }
-        if agent == Agent::Antigravity
-            && !args.no_hooks
-            && root.join(".antigravity/hooks.json").is_file()
-        {
-            candidate_paths.insert(root.join(".antigravity/hooks.json"));
+        if !args.no_hooks {
+            if let Some(old) = hook::legacy_path(agent.name()) {
+                let old = root.join(old);
+                if old.is_file() {
+                    candidate_paths.insert(old);
+                }
+            }
         }
         if args.global {
             if agent == Agent::Grok && root.join(".grok/settings.json").is_file() {
