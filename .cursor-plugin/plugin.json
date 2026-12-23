@@ -9,6 +9,6 @@
   "repository": "https://github.com/bahadryalcn/bykit",
   "license": "MIT",
   "logo": "site/assets/bykit-icon-512.png",
-  "mcpServers": ".mcp.json",
+  "mcpServers": ".cursor-plugin/mcp.json",
   "hooks": ".cursor-plugin/hooks.json"
 }
