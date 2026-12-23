@@ -33,6 +33,10 @@ const BATCH_INSTRUCTIONS: &str =
 /// Most requests one `bykit_batch` call runs.
 const MAX_BATCH: usize = 32;
 
+/// Antigravity hides an answer of about 10,000 characters or more from the model and names a file
+/// instead (7,561 were shown and 13,287 were not in CLI 1.6.3). A page of this size is shown.
+const ANTIGRAVITY_BUDGET: usize = 8_000;
+
 /// Added to the instructions by `--browser`.
 const BROWSER_INSTRUCTIONS: &str = " bykit_page drives an isolated headless browser: http(s) url, ordered actions, waits and expects; output changes returns @refs, then only what changed.";
 
@@ -1069,6 +1073,11 @@ fn handle_message(
                 None
             };
             let start = Instant::now();
+            let budget = if budget == usize::MAX && connection.client == Some("antigravity") {
+                ANTIGRAVITY_BUDGET
+            } else {
+                budget
+            };
             let arguments = request["params"].get("arguments");
             let (result, call) = tool.call(arguments, budget, sessions, connection);
             let page = arguments

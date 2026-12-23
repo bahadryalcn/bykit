@@ -2097,6 +2097,20 @@ pub(crate) fn mcp_search(
     auto_paginate: bool,
     batch_item: bool,
 ) -> Result<McpSearch> {
+    // A bare `*` is no regex. Without `files` it can only ask for the file list.
+    let listing = Query {
+        files: true,
+        ..*query
+    };
+    let query = if !query.files
+        && !query.count
+        && !query.literal
+        && matches!(query.pattern, "*" | "**" | "**/*")
+    {
+        &listing
+    } else {
+        query
+    };
     if page == Some(0) {
         return Err(input(
             "Invalid argument: page (expected a positive integer)",

@@ -766,8 +766,9 @@ fn file_listing_accepts_star_and_globs_without_changing_literal_search() {
         literal.contains("star.ts") && !literal.contains("empty.ts"),
         "{literal}"
     );
+    // No regex starts with `*`; other broken patterns stay errors.
     assert_eq!(
-        server.call("bykit_find", json!({"pattern":"*"}))["isError"],
+        server.call("bykit_find", json!({"pattern":"*2"}))["isError"],
         true
     );
     server.stop();
@@ -1794,6 +1795,93 @@ fn dir_to_file_uri(dir: &Path) -> String {
     } else {
         format!("file:///{normalized}")
     }
+}
+
+/// Antigravity shows the model nothing of an answer over about 10,000 characters.
+#[test]
+fn antigravity_gets_pages_it_can_show_and_other_clients_keep_whole_answers() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let home = root.to_str().unwrap();
+    let envs = [("APPDATA", home), ("XDG_CONFIG_HOME", home), ("HOME", home)];
+    let line = |file: usize, n: usize| format!("needle {file:02} {n:03} {}", "x".repeat(60));
+    for file in 0..5 {
+        let text: Vec<_> = (0..60).map(|n| line(file, n)).collect();
+        fs::write(root.join(format!("part{file}.txt")), text.join("\n")).unwrap();
+    }
+    let find = json!({"cmd": "find", "pattern": "needle", "paths": ["."]});
+    let batch = json!({"requests": [{"cmd": "read", "path": "part0.txt", "lines": "1:2"}, find]});
+    let start = |client: &str, args: &[&str]| {
+        let mut server = Server::start_with_args(root, &envs, args);
+        server.send(json!({"jsonrpc": "2.0", "id": 0, "method": "initialize",
+            "params": {"clientInfo": {"name": client, "version": "1"}}}));
+        server
+    };
+
+    let mut server = start("antigravity-client", &[]);
+    let first = server.text("bykit_batch", batch.clone());
+    assert!(first.chars().count() <= 8_000, "{}", first.len());
+    assert!(first.contains(&line(0, 0)), "{first}");
+    let pages: usize = first
+        .rsplit_once("page 1/")
+        .and_then(|(_, rest)| rest.split(' ').next()?.parse().ok())
+        .unwrap();
+    let mut all = first;
+    for page in 2..=pages {
+        let mut next = batch.clone();
+        next["page"] = json!(page);
+        let text = server.text("bykit_batch", next);
+        assert!(text.chars().count() <= 8_000, "{}", text.len());
+        all.push_str(&text);
+    }
+    for file in 0..5 {
+        for n in 0..60 {
+            assert!(all.contains(&line(file, n)), "part{file} line {n}");
+        }
+    }
+    // A short answer stays as it is.
+    let short = server.text("bykit_read", json!({"path": "part1.txt", "lines": "1:3"}));
+    assert!(!short.contains("page 1/"), "{short}");
+    server.stop();
+
+    let mut server = start("codex-mcp-client", &[]);
+    let whole = server.text("bykit_batch", batch.clone());
+    assert!(whole.contains(&line(4, 59)) && !whole.contains("page 1/"));
+    server.stop();
+
+    // A size the user asked for wins.
+    let mut server = start("antigravity-client", &["--budget", "200000"]);
+    let whole = server.text("bykit_batch", batch);
+    assert!(whole.contains(&line(4, 59)) && !whole.contains("page 1/"));
+    server.stop();
+}
+
+#[test]
+fn a_bare_star_lists_files_without_the_files_flag() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    fs::create_dir(root.join("src")).unwrap();
+    fs::write(root.join("src/a.js"), "2 * 3\n").unwrap();
+    fs::write(root.join("src/b.js"), "").unwrap();
+    let home = root.to_str().unwrap();
+    let mut server = Server::start(root, &[("APPDATA", home), ("XDG_CONFIG_HOME", home)]);
+    for pattern in ["*", "**", "**/*"] {
+        let direct = server.text("bykit_find", json!({"pattern": pattern, "paths": ["src"]}));
+        assert_eq!(direct, "src/a.js\nsrc/b.js", "{pattern}");
+        let batch = server.text(
+            "bykit_batch",
+            json!({"requests": [{"cmd": "find", "pattern": pattern, "paths": ["src"]}]}),
+        );
+        assert!(batch.contains("src/a.js\nsrc/b.js"), "{batch}");
+    }
+    // A literal star is still a search in the text.
+    let literal = json!({"pattern": "*", "paths": ["src"], "literal": true});
+    let literal = server.text("bykit_find", literal);
+    assert!(
+        literal.contains("2 * 3") && !literal.contains("b.js"),
+        "{literal}"
+    );
+    server.stop();
 }
 
 #[test]

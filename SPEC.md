@@ -151,6 +151,9 @@ plus `--cwd` guidance.
 `bykit_batch`. These tools provide read-only operations (`readOnlyHint`). Tool
 results carry one text content item and an `isError` flag. MCP has no default
 general character budget. Tool-specific scan, line and file limits still apply.
+Antigravity is the exception: it hides an answer of about 10,000 characters or
+more from the model, so its client gets pages of up to 8,000 characters unless a
+budget is set.
 Set `--budget` or configure `budget` explicitly to page long multiline results
 using the CLI's page boundaries and footer. Pass the next
 page as `"page": N` in the same tool arguments. A single long line can still end
@@ -195,7 +198,8 @@ remain errors on direct searches with no results. For a known
 definition, use `bykit_symbol` with
 `{"name":"parse_since","paths":["src"],"body":true}`.
 In `bykit_find` or a batch `find`, `"files":true,"pattern":"*"` (or `**`/`**/*`) lists
-paths, including empty files. When `"files":true` and not in literal/fixed mode,
+paths, including empty files. These three patterns list paths without `files` too, except
+with `count` or in literal/fixed mode, because they are no regex. When `"files":true` and not in literal/fixed mode,
 invalid-regex filename globs such as `*sample*`, `*relation*`, `*relationship*`, or
 `*.ts` are automatically treated as path globs (intersected with any explicit `"glob"`
 filters while preserving `.gitignore`, path roots, valid regexes, and literal/fixed
