@@ -130,7 +130,10 @@ jobs:
             arch=macos-arm64
             digest=703ec8375514d3df9766e55b6d1fb4808be2fe4a436f2adfa0be6fab77621880
           fi
-          curl -fsSL --retry 3 "https://blood-lang.org/releases/bgrep/v0.1.7/bgrep-0.1.7-$arch.tar.gz" -o pkg.tgz
+          # The vendor removed 0.1.7 on or before 2026-12-24. The archived copy has the same digest.
+          url="https://blood-lang.org/releases/bgrep/v0.1.7/bgrep-0.1.7-$arch.tar.gz"
+          curl -fsSL --retry 3 "$url" -o pkg.tgz ||
+            curl -fsSL --retry 5 --retry-all-errors "https://web.archive.org/web/20261211122354id_/$url" -o pkg.tgz
           echo "$digest  pkg.tgz" | shasum -a 256 -c -
           tar -xzf pkg.tgz bgrep
           cd "$GITHUB_WORKSPACE"
