@@ -258,9 +258,11 @@ def measure_builds(arms, env, runs, warmup, once):
                     if out not in counted:
                         counted[out] = T(out)
                     found.append(counted[out])
+            if a.skip:  # the candidate or another tool failed before the earlier builds ran
+                break
             for tag in [tag for tag in a.builds if codes[tag] != a.rc]:
                 del a.builds[tag]
-            if a.skip or not a.builds:
+            if not a.builds:
                 break
         if not a.times and not a.skip:  # no earlier build has this command
             a.times = [a.cold]

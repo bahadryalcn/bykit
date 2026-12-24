@@ -170,9 +170,17 @@ A paired measurement on one host answers it.
 | `notReproduced` | Two qualifying paired runs, at most one over the floors | no |
 
 A p90 or p95 verdict needs at least 100 observations per executable in each
-run, other metrics at least 10. Token counts, coverage, sample counts, correct
-answers, failed commands, tool calls and missing cases are decided from the
-reports as before. Model wall time cannot be paired and also stays as before.
+run, other metrics at least 10. Coverage, sample counts, correct answers,
+failed commands, tool calls and missing cases are decided from the reports as
+before. Model wall time cannot be paired and also stays as before.
+
+Token counts are decided from the reports too, with one exception since
+0.4.35. `bykit run --`, `shot` and `serve` print a random log name, a port or
+a temporary path, so the same executable differs by a few tokens between two
+runs. For these three commands an excess asks for paired runs like a time does.
+It is `confirmed` if the average count over at least 10 calls per executable
+is higher by half a token or more in both runs. That limit is stricter than
+one token in a report, and no other token count gets this treatment.
 
 Each case is compared with the release that set its reference value, shown as
 `since`. That is usually the previous release. A value kept from noise or from
@@ -187,6 +195,18 @@ and the measured candidate, on the platform of the flagged cases.
 ```powershell
 python bench/paired_run.py fixtures --reference "$old" --candidate target/release/bykit.exe --reference-tag v0.4.33 --tag v0.4.34 --output bench/results/paired/v0.4.34/windows-fixtures-1.json
 python bench/paired_run.py usual --reference "$old" --candidate target/release/bykit.exe --reference-tag v0.4.33 --tag v0.4.34 --output bench/results/paired/v0.4.34/windows-usual-1.json -- --browser "$chrome" --new-modes
+```
+
+Since 0.4.35 one pass can cover every earlier release that set a target.
+`--references` names them and writes one file for each, with the tag added to
+the name. For usual tools, agent tools and the extra suites the executable then
+changes at every call, so load on the host reaches all of them alike. The
+order turns around every round. A case stops after 100 rounds, or after four
+minutes once it has 12. **Refresh benchmarks** does this for Linux and macOS
+in the job `interleaved`, with the same build that the reports use.
+
+```powershell
+python bench/paired_run.py usual --candidate target/release/bykit.exe --tag v0.4.35 --references v0.4.32="$old32" v0.4.33="$old33" v0.4.34="$old34" --output bench/results/paired/v0.4.35/windows-usual-1.json -- --browser "$chrome" --new-modes
 ```
 
 | Cases | Harness | Arguments after `--` |

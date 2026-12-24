@@ -243,6 +243,28 @@ class PairedRunner(unittest.TestCase):
         self.assertEqual((len(arms[0].times), list(arms[0].builds), len(arms[0].builds["v1"][0])), (4, ["v1"], 4))
         self.assertEqual((len(arms[1].times), arms[1].builds), (1, {}))
 
+    def test_a_failed_candidate_ends_its_row_and_the_next_command_runs(self):
+        import subprocess
+
+        import benchenv as E
+        import compare as C
+
+        def once(arm, env):
+            command = E._with_build(arm.steps)
+            if command[1] == "serve":
+                raise subprocess.TimeoutExpired(command, 10)
+            return 0.001, "out", 0
+
+        saved = E.REFERENCES, E._candidate
+        E.REFERENCES, E._candidate = {"v1": "old"}, "new"
+        try:
+            arms = [C.Arm("bykit serve", 1, ["new", "serve"]), C.Arm("bykit find", 1, ["new", "find"])]
+            C.measure(arms, {}, 2, 1, once)
+        finally:
+            E.REFERENCES, E._candidate = saved
+        self.assertEqual((arms[0].skip, arms[1].skip), ("failed: TimeoutExpired", ""))
+        self.assertEqual(len(arms[1].builds["v1"][0]), 2)
+
     def test_one_pass_gives_one_record_per_earlier_release(self):
         def run(command, check, env):
             name = command[command.index("--bykit") + 1]
