@@ -1,5 +1,5 @@
-//! Lossless compaction of what Claude Code's model sees after Bash, PowerShell and Grep calls:
-//! every path, line number and text stays, in the original order.
+//! Lossless compaction of what the model sees after shell and search calls (Claude Code, Grok,
+//! OpenCode): every path, line number and text stays, in the original order.
 
 use crate::runners::strip_ansi;
 use serde_json::{json, Value};
@@ -38,22 +38,58 @@ pub fn reply(event: &Value) -> Option<Compacted> {
         _ => return None,
     };
     let text = response.get(field)?.as_str()?;
-    let short = compact(text, command)?;
+    let short = compact(text, command.map_or((false, true), programs))?;
     let (raw, shown) = (text.len() as u64, short.len());
     let mut output = response.clone();
     output.insert(field.into(), short.into());
-    Some(Compacted {
+    Some(updated(output.into(), raw, shown))
+}
+
+fn updated(output: Value, raw: u64, shown: usize) -> Compacted {
+    Compacted {
         reply: json!({"hookSpecificOutput": {
             "hookEventName": "PostToolUse",
             "updatedToolOutput": output,
         }}),
         raw,
         shown,
+    }
+}
+
+/// Grok's `PostToolUse` for its shell tool. A string replaces the text its model reads.
+pub fn grok(event: &Value) -> Option<Compacted> {
+    if event["tool_name"] != "Bash" || event["isBackgrounded"] == true {
+        return None;
+    }
+    let result = &event["toolResult"];
+    // A result that is too large for the event arrives as the model's text itself.
+    let text = result
+        .as_str()
+        .or_else(|| result["output_for_prompt"].as_str())?;
+    let short = compact(text, programs(event["tool_input"]["command"].as_str()?))?;
+    let (raw, shown) = (text.len() as u64, short.len());
+    Some(updated(short.into(), raw, shown))
+}
+
+/// What the OpenCode plugin sends after a call: the model's text in `output`.
+pub fn opencode(event: &Value) -> Option<Compacted> {
+    let text = event["output"].as_str()?;
+    let kind = if event["tool"] == "glob" {
+        (true, false)
+    } else {
+        programs(event["command"].as_str()?)
+    };
+    let short = compact(text, kind)?;
+    let (raw, shown) = (text.len() as u64, short.len());
+    Some(Compacted {
+        reply: json!({ "output": short }),
+        raw,
+        shown,
     })
 }
 
-/// `command` is the shell command; `None` is the Grep tool, whose output is search results.
-fn compact(text: &str, command: Option<&str>) -> Option<String> {
+/// `lists` and `searches` say what the output can hold: paths, search results or both.
+fn compact(text: &str, (lists, searches): (bool, bool)) -> Option<String> {
     // A shorter text cannot save enough.
     if text.len() < MIN_SAVED {
         return None;
@@ -66,7 +102,6 @@ fn compact(text: &str, command: Option<&str>) -> Option<String> {
             line.pop();
         }
     }
-    let (lists, searches) = command.map_or((false, true), programs);
     if lists {
         lines = group_paths(lines);
     }
@@ -462,12 +497,12 @@ mod tests {
     #[test]
     fn source_text_without_a_search_keeps_its_lines() {
         let text = results("a", 60);
-        let shown = compact(&text, Some("cat a.txt"));
+        let shown = compact(&text, programs("cat a.txt"));
         // Only the carriage returns go, and 60 of them are not enough.
         assert_eq!(shown, None);
         let text = results("a", 260);
         assert_eq!(
-            compact(&text, Some("cat a.txt")).unwrap(),
+            compact(&text, programs("cat a.txt")).unwrap(),
             text.replace('\r', "")
         );
     }
@@ -475,17 +510,21 @@ mod tests {
     #[test]
     fn a_reply_needs_enough_saving() {
         let long = results("src/modules/billing/view.js", 20);
-        let shown = compact(&format!("\x1b[32m{long}\x1b[0m"), Some("grep -rn value .")).unwrap();
+        let shown = compact(
+            &format!("\x1b[32m{long}\x1b[0m"),
+            programs("grep -rn value ."),
+        )
+        .unwrap();
         assert!(
             shown.starts_with("src/modules/billing/view.js\n1:value\n2:value\n"),
             "{shown}"
         );
         assert!(!shown.contains(['\r', '\x1b']), "{shown}");
         let few = results("src/modules/billing/view.js", 5);
-        assert_eq!(compact(&few, Some("grep -rn value .")), None);
+        assert_eq!(compact(&few, programs("grep -rn value .")), None);
         // Enough characters, but under five percent.
         let padded = format!("{long}{}", "x".repeat(20_000));
-        assert_eq!(compact(&padded, Some("grep -rn value .")), None);
+        assert_eq!(compact(&padded, programs("grep -rn value .")), None);
     }
 
     #[test]

@@ -173,9 +173,9 @@ pub(crate) const CLAUDE_MATCHER: &str = "Bash|PowerShell|Grep";
 pub(crate) const CLAUDE_LEGACY_MATCHERS: &[&str] =
     &["Bash", "Bash|PowerShell", "Bash|PowerShell|Grep|Glob"];
 
-/// The events one agent's entry is registered for: Claude Code also gets `PostToolUse`.
+/// The events one agent's entry is registered for: Claude Code and Grok also get `PostToolUse`.
 pub(crate) fn events(name: &str, event: &'static str) -> Vec<&'static str> {
-    if name == "claude" {
+    if matches!(name, "claude" | "grok") {
         vec![event, "PostToolUse"]
     } else {
         vec![event]
@@ -244,34 +244,48 @@ const PLUGIN: &str = r#"// bykit hook plugin: rewrites simple shell commands int
 import { spawnSync } from "node:child_process";
 import path from "node:path";
 
-// Changes args.command in place. Throwing blocks the call with a reason.
-const apply = (directory, call, args) => {
-  if (typeof args?.command !== "string") return;
-  if (args.workdir != null && typeof args.workdir !== "string") return;
-  const cwd = path.resolve(directory, typeof args.workdir === "string" ? args.workdir : ".");
+const ask = (event) => {
   const result = spawnSync("bykit", ["hook", "opencode"], {
-    input: JSON.stringify({
-      ...call, cwd, command: args.command, tool_input: { ...args, workdir: cwd },
-    }),
+    input: JSON.stringify(event),
     encoding: "utf8",
     timeout: 5000,
     windowsHide: true,
   });
   if (result.status !== 0 || !result.stdout) return;
-  let reply;
   try {
-    reply = JSON.parse(result.stdout);
+    return JSON.parse(result.stdout);
   } catch {
     return;
   }
+};
+
+// Changes args.command in place. Throwing blocks the call with a reason.
+const before = (directory, call, args) => {
+  if (typeof args?.command !== "string") return;
+  if (args.workdir != null && typeof args.workdir !== "string") return;
+  const cwd = path.resolve(directory, typeof args.workdir === "string" ? args.workdir : ".");
+  const reply = ask({
+    ...call, cwd, command: args.command, tool_input: { ...args, workdir: cwd },
+  });
   if (typeof reply?.deny === "string") throw new Error(reply.deny);
   if (typeof reply?.command === "string") args.command = reply.command;
+};
+
+// The same output in fewer characters, or the text as it is. Short texts cannot save enough.
+const after = (directory, tool, args, text) => {
+  if (typeof text !== "string" || text.length < 200) return text;
+  const reply = ask({ tool, cwd: directory, command: args?.command, output: text });
+  return typeof reply?.output === "string" ? reply.output : text;
 };
 
 // OpenCode 1
 const server = async ({ directory }) => ({
   "tool.execute.before": async (input, output) => {
-    if (input?.tool === "bash") apply(directory, { tool: "bash" }, output?.args);
+    if (input?.tool === "bash") before(directory, { tool: "bash" }, output?.args);
+  },
+  "tool.execute.after": async (input, output) => {
+    if (input?.tool !== "bash" && input?.tool !== "glob") return;
+    if (output) output.output = after(directory, input.tool, input.args, output.output);
   },
 });
 
@@ -281,7 +295,15 @@ const setup = async (ctx) => {
   await ctx.tool.hook("execute.before", (event) => {
     if (event?.tool !== "shell") return;
     const shell = /\busing ([\w.-]+)\. /.exec(event.info?.description ?? "")?.[1];
-    apply(directory, { tool: "shell", shell }, event.input);
+    before(directory, { tool: "shell", shell }, event.input);
+  });
+  await ctx.tool.hook("execute.after", (event) => {
+    if (event?.tool !== "shell" && event?.tool !== "glob") return;
+    const parts = event.result?.content;
+    if (event.status !== "completed" || !Array.isArray(parts)) return;
+    for (const part of parts) {
+      if (part?.type === "text") part.text = after(directory, event.tool, event.input, part.text);
+    }
   });
 };
 
@@ -943,8 +965,16 @@ pub fn handle(agent: Agent, self_exe: bool) -> Result<()> {
             if agent == Agent::Antigravity && event.get("hookEventName").is_some() {
                 return antigravity_reply(&event, self_exe, started);
             }
-            if agent == Agent::Claude && event["hook_event_name"] == "PostToolUse" {
-                return compact_reply(&event, started);
+            if event["hook_event_name"] == "PostToolUse"
+                || (agent == Agent::Opencode && event["output"].is_string())
+            {
+                let compacted = match agent {
+                    Agent::Claude => crate::compact::reply(&event)?,
+                    Agent::Grok => crate::compact::grok(&event)?,
+                    Agent::Opencode => crate::compact::opencode(&event)?,
+                    _ => return None,
+                };
+                return Some(compact_reply(agent, &event, compacted, started));
             }
             let (response, outcome) = if let Some(reply) = rewrite_reply(agent, &event, self_exe) {
                 (Some(reply), "rewrite")
@@ -964,14 +994,19 @@ pub fn handle(agent: Agent, self_exe: bool) -> Result<()> {
     Ok(())
 }
 
-/// Claude Code's `PostToolUse`: shorter output for the model. Only a change is logged.
-fn compact_reply(event: &Value, started: std::time::Instant) -> Option<Value> {
-    let compacted = crate::compact::reply(event)?;
+/// Shorter output for the model after a call. Only a change is logged.
+fn compact_reply(
+    agent: Agent,
+    event: &Value,
+    compacted: crate::compact::Compacted,
+    started: std::time::Instant,
+) -> Value {
     if let Some(cwd) = checked_cwd(event) {
         let sizes = Some((compacted.raw, compacted.shown));
-        crate::stats::hook("claude", "compact_output", started.elapsed(), cwd, sizes);
+        let name = spec(agent).name;
+        crate::stats::hook(name, "compact_output", started.elapsed(), cwd, sizes);
     }
-    Some(compacted.reply)
+    compacted.reply
 }
 
 /// What `bykit hook <agent>` says to a person at a terminal.
@@ -2646,7 +2681,33 @@ fn strip_leading_timeout<'a, 'b>(
     Some((secs, inner, inner_parsed))
 }
 
-fn rewrite_run(command: &str, powershell: bool, timeout: Option<u64>) -> Option<String> {
+/// Whether the command is, word for word, what `npm test` runs in this folder. A package that
+/// says `"test": "node scripts/test.js"` makes that file a test run whatever its name is.
+fn project_test_script(command: &str, words: &[&str], cwd: &Path) -> bool {
+    const MAX_PACKAGE: u64 = 256 * 1024;
+    let [program, rest @ ..] = words else {
+        return false;
+    };
+    // Other first words can be shell built-ins, which `bykit run` cannot start.
+    if !matches!(*program, "node" | "bun" | "deno" | "tsx" | "npx")
+        || rest.iter().any(|word| forbidden_test_flag(word))
+    {
+        return false;
+    }
+    let mut text = String::new();
+    fs::File::open(cwd.join("package.json"))
+        .is_ok_and(|file| file.take(MAX_PACKAGE).read_to_string(&mut text).is_ok())
+        && serde_json::from_str::<Value>(&text).is_ok_and(|package| {
+            package["scripts"]["test"].as_str().map(str::trim) == Some(command.trim())
+        })
+}
+
+fn rewrite_run(
+    command: &str,
+    cwd: &Path,
+    powershell: bool,
+    timeout: Option<u64>,
+) -> Option<String> {
     let parsed = literal_words(command, powershell, false)?;
     if parsed
         .first()
@@ -2661,7 +2722,7 @@ fn rewrite_run(command: &str, powershell: bool, timeout: Option<u64>) -> Option<
             (None, command, parsed.as_slice())
         };
     let words: Vec<_> = run_parsed.iter().map(|&(value, _)| value).collect();
-    (test_run(&words) || lint_or_typecheck_run(&words))
+    (test_run(&words) || lint_or_typecheck_run(&words) || project_test_script(run_cmd, &words, cwd))
         .then(|| format_test_run(run_cmd, timeout, explicit_timeout))
 }
 
@@ -2812,7 +2873,7 @@ fn rewrite_claude_powershell(
             if name == "timeout" {
                 return None;
             }
-            rewrite_run(command, true, timeout)?
+            rewrite_run(command, cwd, true, timeout)?
         }
     };
     let bin = resolve_rewrite_bin(self_exe, true)?;
@@ -3027,7 +3088,12 @@ fn grep_sink_pattern(stage: &str, powershell: bool) -> Option<String> {
 
 /// `TEST [2>&1] | grep [-E|-i|-F] PATTERN [| head|tail -n N]` as
 /// `bykit run --grep PATTERN [--head|--tail N] -- TEST`.
-fn rewrite_test_grep(command: &str, powershell: bool, timeout: Option<u64>) -> Option<String> {
+fn rewrite_test_grep(
+    command: &str,
+    cwd: &Path,
+    powershell: bool,
+    timeout: Option<u64>,
+) -> Option<String> {
     let stages = split_pipes(command)?;
     let (left, grep, sink) = match stages.as_slice() {
         [left, grep] => (*left, *grep, None),
@@ -3035,7 +3101,7 @@ fn rewrite_test_grep(command: &str, powershell: bool, timeout: Option<u64>) -> O
         _ => return None,
     };
     let pattern = grep_sink_pattern(grep, powershell)?;
-    let run = rewrite_run(strip_stderr_merge(left)?, powershell, timeout)?;
+    let run = rewrite_run(strip_stderr_merge(left)?, cwd, powershell, timeout)?;
     let rest = run.strip_prefix("bykit run ")?;
     let limit = sink
         .map(|(flag, count)| format!(" {flag} {count}"))
@@ -3156,8 +3222,8 @@ fn rewrite_piped(
 
     // 1. Test / lint / typecheck run with `[2>&1] | tail|head -n N|-N`
     if parse_test_truncation_sink(raw_right) {
-        if let Some(rewritten) =
-            strip_stderr_merge(raw_left).and_then(|left| rewrite_run(left, powershell, timeout))
+        if let Some(rewritten) = strip_stderr_merge(raw_left)
+            .and_then(|left| rewrite_run(left, cwd, powershell, timeout))
         {
             return Some(rewritten);
         }
@@ -3630,13 +3696,13 @@ fn rewrite_single(
     timeout: Option<u64>,
     from_cd: bool,
 ) -> Option<String> {
-    if let Some(rewritten) = rewrite_test_grep(command, powershell, timeout) {
+    if let Some(rewritten) = rewrite_test_grep(command, cwd, powershell, timeout) {
         return Some(rewritten);
     }
     if let Some(rewritten) = rewrite_piped(command, cwd, powershell, timeout, from_cd) {
         return Some(rewritten);
     }
-    if let Some(rewritten) = rewrite_run(command, powershell, timeout) {
+    if let Some(rewritten) = rewrite_run(command, cwd, powershell, timeout) {
         return Some(rewritten);
     }
     // Not in `rewrite_readonly_single`: a `;` chain of requests stays as it is.

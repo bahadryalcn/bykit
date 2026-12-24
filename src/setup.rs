@@ -1227,7 +1227,12 @@ fn plan_global_hook(
         GlobalHookKind::TomlPreToolUse { agent } => {
             let shown = format!("~/{}", target.path);
             let command = format_hook_command(binary, agent);
-            plan_global_toml_hook(&path, &shown, agent, &command, install, writes)
+            let mut changed = false;
+            for event in hook::events(agent, "PreToolUse") {
+                changed |=
+                    plan_global_toml_hook(&path, &shown, event, agent, &command, install, writes)?;
+            }
+            Ok(changed)
         }
         GlobalHookKind::OpencodePlugin => {
             plan_global_opencode_plugin(home, &path, binary, install, writes, removals)
@@ -1264,6 +1269,7 @@ fn is_bykit_hook_entry(item: &Value, agent: &str) -> bool {
 fn plan_global_toml_hook(
     path: &Path,
     shown: &str,
+    event: &str,
     agent: &str,
     command: &str,
     install: bool,
@@ -1295,18 +1301,18 @@ fn plan_global_toml_hook(
         else {
             return Err(input(format!("{shown}: hooks must be a table")));
         };
-        if !hooks_tbl.contains_key("PreToolUse") {
+        if !hooks_tbl.contains_key(event) {
             hooks_tbl.insert(
-                "PreToolUse",
+                event,
                 toml_edit::Item::ArrayOfTables(toml_edit::ArrayOfTables::new()),
             );
         }
         let Some(groups) = hooks_tbl
-            .get_mut("PreToolUse")
+            .get_mut(event)
             .and_then(toml_edit::Item::as_array_of_tables_mut)
         else {
             return Err(input(format!(
-                "{shown}: hooks.PreToolUse must be an array of tables"
+                "{shown}: hooks.{event} must be an array of tables"
             )));
         };
 
@@ -1353,10 +1359,10 @@ fn plan_global_toml_hook(
                 return Err(input(format!("{shown}: hooks must be a table")));
             };
             let mut remove_event = false;
-            if let Some(event_item) = hooks_tbl.get_mut("PreToolUse") {
+            if let Some(event_item) = hooks_tbl.get_mut(event) {
                 let Some(groups) = event_item.as_array_of_tables_mut() else {
                     return Err(input(format!(
-                        "{shown}: hooks.PreToolUse must be an array of tables"
+                        "{shown}: hooks.{event} must be an array of tables"
                     )));
                 };
                 let mut kept_groups = toml_edit::ArrayOfTables::new();
@@ -1401,7 +1407,7 @@ fn plan_global_toml_hook(
                 }
             }
             if remove_event {
-                hooks_tbl.remove("PreToolUse");
+                hooks_tbl.remove(event);
             }
             if hooks_tbl.is_empty() {
                 remove_hooks_table = true;

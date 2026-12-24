@@ -1042,8 +1042,8 @@ printed and `--json` reports `"page": 1`:
 | Claude Code | `.claude/settings.local.json` | `hooks.PreToolUse` and `hooks.PostToolUse`, each matcher `Bash\|PowerShell\|Grep`, `bykit hook claude`. Strict mode redirects supported `Grep` file-list searches to `bykit_find`. Filename globs stay native. Setup upgrades earlier matchers in place and adds a missing `PostToolUse` entry; until then `doctor` reports the hook as `outdated`. |
 | Codex | `.codex/hooks.json` | `hooks.PreToolUse` matcher `Bash`, `bykit hook codex` |
 | Gemini CLI | `.gemini/settings.json` | `hooks.BeforeTool` matcher `run_shell_command`, `bykit hook gemini` |
-| OpenCode | `.opencode/plugins/bykit.js` | plugin that calls `bykit hook opencode`: `server` with `tool.execute.before` (tool `bash`) for OpenCode 1, `setup` with `execute.before` (tool `shell`) for OpenCode 2 |
-| Grok | `.grok/hooks/bykit.json` | `hooks.PreToolUse` matcher `Bash`, `bykit hook grok` |
+| OpenCode | `.opencode/plugins/bykit.js` | plugin that calls `bykit hook opencode`: `server` with `tool.execute.before` and `.after` (tool `bash`) for OpenCode 1, `setup` with `execute.before` and `.after` (tool `shell`) for OpenCode 2 |
+| Grok | `.grok/hooks/bykit.json` | `hooks.PreToolUse` and `hooks.PostToolUse` matcher `Bash`, `bykit hook grok` |
 | Antigravity | `.agents/hooks.json` | named `bykit` group with `SessionStart` and `PreToolUse` matcher `run_command`, `bykit hook antigravity` |
 
 Antigravity receives a short `injectSteps` reminder at session start. For supported
@@ -1067,6 +1067,8 @@ Bykit must be on the agent's PATH.
 
 The hook rewrites literal `npm test`, `node --test`, `cat FILE`, `grep [-F] WORD FILE`,
 `head -n N FILE` (also `-N` and `-nN`) and `sed -n 'A,Bp' FILE` into compact Bykit commands.
+A `node`, `bun`, `deno`, `tsx` or `npx` command that is word for word `scripts.test` of the
+`package.json` in its folder is a test run too: it is what `npm test` runs.
 For two to eight verified text files, `cat` becomes `bykit read --all -- FILE...`.
 Hook statistics classify the invocation after a literal `cd DIR &&` even if the
 directory is outside the permitted rewrite root. On Windows,
@@ -1089,7 +1091,7 @@ with a suggested tool. Rewrites use `hookSpecificOutput.updatedInput` for PreToo
 `hookSpecificOutput.tool_input` for Gemini CLI BeforeTool, and `{"command": ...}` for the
 OpenCode plugin.
 
-#### Claude Code output compaction (`PostToolUse`)
+#### Output compaction after a call (`PostToolUse`)
 
 Most shell commands are compound and stay as written, so `bykit hook claude` shortens what
 the model sees after `Bash` and `PowerShell` (`stdout`) and `Grep` in content mode
@@ -1112,6 +1114,12 @@ step only. The hook replies only when it saves at least 200 characters and 5%, a
 nothing for any other shape, `interrupted`, `isImage`, output that Claude Code saved to a
 file, input over 256 KiB or invalid JSON. Other fields of the result pass through. `BYKIT_DISABLE_HOOK` turns it off. A reply is logged
 as hook outcome `compact_output` with `rawBytes` and `outBytes`.
+
+Grok and OpenCode get the same for their shell tool, OpenCode also for `glob`. Grok's model
+reads a text with its own `exit: N` line, so the reply is that text as a string
+(`updatedToolOutput`). The OpenCode plugin sends the text in `output`, takes `{"output": ...}`
+back, and does not call Bykit for a text under 200 characters. Codex and Gemini CLI get no such
+entry. Antigravity's `PostToolUse` does not tell the hook what the tool printed.
 
 `bykit hook <agent>` is that handler: the host starts it with the event on stdin (a pipe or a
 file). Typed at a terminal it reads nothing, prints an error that names

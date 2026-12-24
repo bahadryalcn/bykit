@@ -256,6 +256,18 @@ impl Project {
         );
         String::from_utf8_lossy(&output.stdout).into_owned()
     }
+
+    /// What the hook of `agent` answers to one event.
+    fn event(&self, agent: &str, event: &Value) -> String {
+        let output = self
+            .bykit()
+            .args(["hook", agent])
+            .write_stdin(event.to_string())
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{}", all_output(&output));
+        String::from_utf8(output.stdout).unwrap()
+    }
 }
 
 fn all_output(output: &std::process::Output) -> String {
@@ -342,7 +354,7 @@ fn install_creates_missing_settings_and_uninstall_prunes_empty_containers() {
                 json!({"bykit": {event: [bykit_group(agent, matcher)], "SessionStart": [{"type":"command","command":"bykit hook antigravity"}]}})
             } else {
                 let mut hooks = json!({event: [bykit_group(agent, matcher)]});
-                if agent == "claude" {
+                if matches!(agent, "claude" | "grok") {
                     hooks["PostToolUse"] = hooks[event].clone();
                 }
                 json!({ "hooks": hooks })
@@ -585,7 +597,10 @@ fn grok_project_hook_moves_out_of_the_file_grok_does_not_read() {
     assert_eq!(project.json(old), user_settings("PreToolUse"));
     assert_eq!(
         project.json(new),
-        json!({"hooks": {"PreToolUse": [bykit_group("grok", "Bash")]}})
+        json!({"hooks": {
+            "PreToolUse": [bykit_group("grok", "Bash")],
+            "PostToolUse": [bykit_group("grok", "Bash")]
+        }})
     );
     project.hook(&["uninstall", "--grok"]);
     assert_eq!(project.json(new), json!({}));
@@ -692,14 +707,32 @@ const directory = process.cwd();
 const deny = 'sqlite3 app.db ".tables"';
 const caught = async (work) => { try { await work(); } catch (error) { return error.message; } };
 
-const one = (await plugin.server({ directory }))["tool.execute.before"];
+const listing = Array.from({ length: 40 }, (_, n) => `${directory}/src/modules/file${n}.js\n`).join("");
+const hooksOne = await plugin.server({ directory });
+const one = hooksOne["tool.execute.before"];
+const seen = { output: listing };
+await hooksOne["tool.execute.after"]({ tool: "glob", args: { pattern: "*" } }, seen);
+out.oneAfter = [listing.length, seen.output];
+const kept = { output: listing };
+await hooksOne["tool.execute.after"]({ tool: "bash", args: { command: "cat list.txt" } }, kept);
+out.oneKept = kept.output === listing;
 const args = { command: "cat sample.txt" };
 await one({ tool: "bash" }, { args });
 out.one = args.command;
 out.oneDeny = await caught(() => one({ tool: "bash" }, { args: { command: deny } }));
 
-let hook;
-await plugin.setup({ location: { directory }, tool: { hook: async (name, call) => { hook = [name, call]; } } });
+const hooks = {};
+await plugin.setup({ location: { directory }, tool: { hook: async (name, call) => { hooks[name] = call; } } });
+const hook = ["execute.before", hooks["execute.before"]];
+const result = (status) => ({
+  tool: "shell", status, input: { command: "Get-ChildItem -Recurse -Name" },
+  result: { content: [{ type: "text", text: listing }] },
+});
+const done = result("completed");
+await hooks["execute.after"](done);
+const failed = result("error");
+await hooks["execute.after"](failed);
+out.twoAfter = [done.result.content[0].text, failed.result.content[0].text === listing];
 const event = (tool, command) => ({
   tool, input: { command },
   info: { description: "Execute a shell command. Commands run on Windows using pwsh. Quote paths." },
@@ -720,11 +753,97 @@ console.log(JSON.stringify(out));
     assert_eq!(out["id"], "bykit");
     assert_eq!(out["one"], "bykit read -- sample.txt");
     assert_eq!(out["oneDeny"], SQL_REASON);
-    assert_eq!(out["two"][0], "execute.before");
+    let after = out["oneAfter"][1].as_str().unwrap();
+    assert!(
+        after.contains("/src/modules/ file0.js file1.js "),
+        "{after}"
+    );
+    assert!(after.len() * 2 < out["oneAfter"][0].as_u64().unwrap() as usize);
+    assert_eq!(out["oneKept"], true);
+    assert_eq!(out["twoAfter"], json!([after, true]));
     let command = out["two"][1].as_str().unwrap();
     assert!(command.starts_with("bykit read "), "{command}");
     assert_eq!(out["two"][2], "cat sample.txt");
     assert_eq!(out["twoDeny"], SQL_REASON);
+}
+
+#[test]
+fn grok_gets_shorter_shell_output_in_the_text_its_model_reads() {
+    let project = Project::new();
+    let paths: String = (0..40)
+        .map(|n| format!("src/modules/billing/file{n}.js\n"))
+        .collect();
+    let event = |command: &str, result: Value| {
+        json!({"hookEventName":"post_tool_use","hook_event_name":"PostToolUse","cwd":project.path(),
+            "toolName":"run_terminal_command","toolInput":{"command":command},"toolResult":result,
+            "toolInputTruncated":false,"isBackgrounded":false})
+    };
+    let text = format!("exit: 0\n{paths}");
+    let result = json!({"type":"Bash","output":[115],"output_for_prompt":text,"exit_code":0});
+    let reply = |event: Value| project.event("grok", &event);
+    for result in [result.clone(), json!(text)] {
+        let out: Value = serde_json::from_str(&reply(event("git ls-files", result))).unwrap();
+        let shown = out["hookSpecificOutput"]["updatedToolOutput"]
+            .as_str()
+            .unwrap();
+        assert!(
+            shown.starts_with("exit: 0\nsrc/modules/billing/ file0.js file1.js "),
+            "{shown}"
+        );
+        assert_eq!(out["hookSpecificOutput"]["hookEventName"], "PostToolUse");
+    }
+    // A printed file keeps its lines, and a background call has no output yet.
+    assert!(reply(event("cat list.txt", result.clone())).is_empty());
+    let mut background = event("git ls-files", result);
+    background["isBackgrounded"] = json!(true);
+    assert!(reply(background).is_empty());
+}
+
+#[test]
+fn the_test_script_of_the_package_is_a_test_run() {
+    let project = Project::new();
+    project.write(
+        "package.json",
+        r#"{"scripts":{"test":"node scripts/test.js --all","start":"node server.js"}}"#,
+    );
+    project.write("sub/package.json", r#"{"scripts":{"test":"echo none"}}"#);
+    project.write(
+        "watch/package.json",
+        r#"{"scripts":{"test":"node t.js --watch"}}"#,
+    );
+    project.write("broken/package.json", "{");
+    let rewrite = |command: &str| {
+        let out = project.event(
+            "claude",
+            &json!({"hook_event_name":"PreToolUse","cwd":project.path(),"tool_name":"Bash",
+                "tool_input":{"command":command}}),
+        );
+        (!out.is_empty()).then(|| {
+            let reply: Value = serde_json::from_str(&out).unwrap();
+            reply["hookSpecificOutput"]["updatedInput"]["command"]
+                .as_str()
+                .unwrap()
+                .to_owned()
+        })
+    };
+    assert_eq!(
+        rewrite("node scripts/test.js --all").as_deref(),
+        Some("bykit run -- node scripts/test.js --all")
+    );
+    assert_eq!(
+        rewrite("node scripts/test.js --all 2>&1 | tail -20").as_deref(),
+        Some("bykit run -- node scripts/test.js --all")
+    );
+    for command in [
+        "node scripts/test.js",
+        "node server.js",
+        "cd sub && echo none",
+        "cd watch && node t.js --watch",
+        "cd broken && node scripts/test.js --all",
+        "node scripts/test.js --all; ls",
+    ] {
+        assert_eq!(rewrite(command), None, "{command}");
+    }
 }
 
 #[test]
