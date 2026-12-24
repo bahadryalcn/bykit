@@ -1128,17 +1128,17 @@ impl Kind {
             Self::Seconds => json!({"type":"integer","minimum":0}),
             Self::Integer(min, max) => json!({"type": "integer", "minimum": min, "maximum": max}),
             // Flat on purpose: one object type whose fields `cmd` selects; no `oneOf`, which
-            // several MCP clients reject. The fields are those of `batch::Request`.
+            // several MCP clients reject. The fields are those of `batch::Request`; an empty list
+            // gets its own message.
             Self::Requests => json!({
                 "type": "array",
-                "minItems": 1,
                 "maxItems": MAX_BATCH,
                 "items": {
                     "type": "object",
                     "additionalProperties": false,
                     "required": ["cmd"],
                     "properties": {
-                        "cmd": {"type": "string", "enum": ["read", "symbol", "json", "find", "sql", "log", "diff", "refs", "impact"]},
+                        "cmd": {"type": "string", "enum": ["read", "symbol", "json", "find", "sql", "log", "diff", "refs", "impact", "inspect"]},
                         "path": {"type": "string"},
                         "paths": {"type": "array", "items": {"type": "string"}},
                         "lines": {"type": "string"},
@@ -1344,11 +1344,11 @@ const TOOLS: &[Tool] = &[
     },
     Tool {
         name: "bykit_batch",
-        description: "requests[].cmd. read: path lines|symbol|at|outline|full line_numbers. \
+        description: "Read-only requests[].cmd. read: path lines|symbol|at|outline|full line_numbers. \
             symbol: name paths body. \
             json: file query keys. \
             find: paths[] glob literal ignore_case context count files:true pattern:* page full. \
-            sql: database CSV/JSONL FROM data schema:true inspect:true profile query=optional table timeout:30s,0=off. \
+            sql: database CSV/JSONL FROM data schema:true inspect:true profile query=optional table timeout. \
             log: paths match|query. \
             diff: cwd paths file staged base. \
             refs: name paths glob. \
@@ -1372,7 +1372,7 @@ impl Tool {
     fn describe(&self, batch_only: bool) -> Value {
         // The full catalog already lists each command's optional fields.
         let description = if self.name == "bykit_batch" && !batch_only {
-            "requests[].cmd read: path find: paths[] inspect/profile CSV/JSONL FROM data refs:name impact:path|symbol"
+            "Read-only requests[].cmd read: path find: paths[] profile CSV/JSONL FROM data refs:name impact:path|symbol"
         } else {
             self.description
         };
@@ -2068,7 +2068,7 @@ mod tests {
         let size = response["result"].to_string().len();
         // Budget serialized schemas separately from initialize instructions.
         // Includes bykit_find `dir` alignment and `refs`/`impact` in `bykit_batch` (<= 5,500 ceiling).
-        assert!(size <= 4_750, "tools/list is {size} bytes");
+        assert!(size <= 4_722, "tools/list is {size} bytes");
     }
 
     /// The field names serde lists in "expected one of `a`, `b`" errors.
@@ -2093,7 +2093,10 @@ mod tests {
             .unwrap()
             .iter()
             .map(|value| value.as_str().unwrap().to_owned())
+            // Stands for a `find`, `read` or `impact` request and has no fields of its own.
+            .filter(|cmd| cmd != "inspect")
             .collect();
+        assert_eq!(item["properties"]["cmd"]["enum"][commands.len()], "inspect");
         let probe = batch::parse_value(&json!([{"cmd": "__probe__"}]))
             .err()
             .unwrap();

@@ -265,6 +265,15 @@ fn validate_item_envelope(item: &serde_json::Value) -> std::result::Result<&'sta
         });
     };
     let Some((canonical_cmd, allowed)) = allowed_fields(cmd_str) else {
+        if matches!(
+            cmd_str,
+            "replace" | "edit" | "write" | "patch" | "mv" | "run" | "exec" | "shell"
+        ) {
+            return Err(format!(
+                "unknown variant `{cmd_str}`: this tool only reads. Use your edit tool or the \
+                 shell: bykit replace OLD NEW PATH --apply, bykit run -- CMD"
+            ));
+        }
         let probe = serde_json::json!({ "cmd": cmd_str });
         return Err(match Request::deserialize(probe) {
             Err(error) => error.to_string(),
@@ -425,7 +434,7 @@ pub(crate) fn normalize_plan(
 ) -> std::result::Result<Cow<'_, Map<String, Value>>, String> {
     if !args.contains_key("requests") && !args.contains_key("calls") {
         if let Some(cmd) = args.get("cmd").and_then(Value::as_str) {
-            if allowed_fields(cmd).is_some() {
+            if cmd == "inspect" || allowed_fields(cmd).is_some() {
                 let mut item = Map::new();
                 let mut outer = Map::new();
                 for (key, value) in args {
@@ -547,32 +556,49 @@ fn best_effort_target(cmd: &str, obj: &serde_json::Map<String, serde_json::Value
     }
 }
 
-/// `bykit inspect PATH` is a CLI command, and models send it here too. A folder gives its file
-/// list, a file its outline. The schema does not offer it.
-fn inspect_request(item: &Value) -> Option<Request> {
-    let fields = item.as_object()?;
-    if fields.get("cmd")? != "inspect"
-        || !fields
-            .keys()
-            .all(|key| matches!(key.as_str(), "cmd" | "path" | "paths"))
-        || (fields.contains_key("path") && fields.contains_key("paths"))
-    {
+/// `inspect` is a CLI command that models send here too. It stands for another request: a folder
+/// gives its file list, a file its outline, and a name what `impact` finds for that symbol.
+fn inspect_as_request(item: &Value) -> Option<Value> {
+    let mut fields = item.as_object()?.clone();
+    if fields.get("cmd")? != "inspect" {
         return None;
     }
-    let paths: Vec<PathBuf> = match fields.get("path").or_else(|| fields.get("paths")) {
-        None => Vec::new(),
-        Some(Value::String(path)) => vec![path.into()],
-        Some(Value::Array(paths)) => paths
-            .iter()
-            .map(|path| path.as_str().map(PathBuf::from))
-            .collect::<Option<_>>()?,
-        Some(_) => return None,
+    if let Some(name) = fields.remove("name") {
+        fields.entry("symbol").or_insert(name);
+    }
+    if fields.contains_key("symbol") {
+        if !fields.contains_key("paths") {
+            if let Some(path) = fields.remove("path") {
+                fields.insert("paths".into(), path);
+            }
+        }
+        fields.insert("cmd".into(), "impact".into());
+        return Some(Value::Object(fields));
+    }
+    let single = match (fields.get("path"), fields.get("paths")) {
+        (Some(Value::String(path)), None) | (None, Some(Value::String(path))) => Some(path.clone()),
+        (None, Some(Value::Array(paths))) if paths.len() == 1 => {
+            paths[0].as_str().map(str::to_owned)
+        }
+        _ => None,
     };
-    let request = match paths.as_slice() {
-        [file] if file.is_file() => json!({"cmd": "read", "path": file, "outline": true}),
-        _ => json!({"cmd": "find", "pattern": "*", "files": true, "paths": paths}),
-    };
-    Request::deserialize(request).ok()
+    match single {
+        Some(file) if Path::new(&file).is_file() => {
+            fields.remove("paths");
+            fields.insert("cmd".into(), "read".into());
+            fields.insert("path".into(), file.into());
+            if !fields.contains_key("full") {
+                fields.insert("outline".into(), true.into());
+            }
+        }
+        _ => {
+            fields.remove("outline");
+            fields.insert("cmd".into(), "find".into());
+            fields.insert("files".into(), true.into());
+            fields.entry("pattern").or_insert_with(|| "*".into());
+        }
+    }
+    Some(Value::Object(fields))
 }
 
 fn parse_mcp_item(item: &serde_json::Value) -> std::result::Result<Step, String> {
@@ -580,8 +606,8 @@ fn parse_mcp_item(item: &serde_json::Value) -> std::result::Result<Step, String>
     if let Ok(request) = Request::deserialize(item) {
         return Ok(Step::Valid(request));
     }
-    if let Some(request) = inspect_request(item) {
-        return Ok(Step::Valid(request));
+    if let Some(request) = inspect_as_request(item) {
+        return parse_mcp_item(&request);
     }
     let cmd = validate_item_envelope(item)?;
     let obj = item.as_object().expect("validated object");

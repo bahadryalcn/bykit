@@ -185,8 +185,8 @@ Conflicting values return an argument error for that operation. Independent
 items in the same MCP batch still run.
 
 `bykit_batch` takes `requests`, an array of 1 to 32 objects with the fields of
-a `bykit batch` plan line: `cmd` (`read`, `symbol`, `json`, `find`, `sql`, `diff` or `log`) and that
-command's fields. A paged batch starts with an item index when space allows.
+a `bykit batch` plan line: `cmd` (`read`, `symbol`, `json`, `find`, `sql`, `diff`, `log`, `refs` or
+`impact`) and that command's fields. `inspect` is an MCP-only `cmd` (see below). A paged batch starts with an item index when space allows.
 An invalid list (empty, more than 32 requests, an unknown command, a field outside
 the shared schema, or no parseable items) returns `isError: true` and runs nothing.
 A known field used on the wrong command fails only that item if any item parses. An empty list
@@ -202,7 +202,9 @@ paths, including empty files. These three patterns list paths without `files` to
 with `count` or in literal/fixed mode, because they are no regex. So does a `find` with only
 places (`paths`, `glob`) and no pattern. A pattern that matches every line, such as `.`, gives the
 list too when its text would be over 20,000 characters, and the first line says so. A batch
-`{"cmd":"inspect","path":P}` lists a folder or outlines a file; the schema does not offer it.
+`{"cmd":"inspect","path":P}` lists a folder or outlines a file. With `symbol` or `name` it does
+what `impact` does for that symbol. An edit or run command such as `replace` rejects the batch
+with a line that names the shell command.
 Lists of six or more files print one line per folder, `folder/ name name`, unless a path has a
 space or quote; `"full":true` prints one path per line. When `"files":true` and not in literal/fixed mode,
 invalid-regex filename globs such as `*sample*`, `*relation*`, `*relationship*`, or

@@ -44,7 +44,7 @@ fn batch_only_lists_and_accepts_only_batch() {
     assert!(instructions.len() <= 85, "{instructions}");
     let size = replies[1]["result"].to_string().len();
     // Keep all command-specific fields within the previous nine-command catalog.
-    assert!(size <= 1_984, "batch-only tools/list is {size} bytes");
+    assert!(size <= 1_976, "batch-only tools/list is {size} bytes");
     let tools = replies[1]["result"]["tools"].as_array().unwrap();
     assert_eq!(tools.len(), 1);
     assert_eq!(tools[0]["name"], "bykit_batch");
@@ -177,7 +177,7 @@ fn serves_tools_over_stdio() {
     assert_eq!(responses[0]["id"], 2);
     let tools = responses[0]["result"]["tools"].as_array().unwrap();
     let size = responses[0]["result"].to_string().len();
-    assert!(size <= 4_850, "full tools/list is {size} bytes");
+    assert!(size <= 4_722, "full tools/list is {size} bytes");
     assert!(tools
         .iter()
         .all(|tool| tool["annotations"]["readOnlyHint"] == true));
@@ -190,10 +190,10 @@ fn serves_tools_over_stdio() {
             for hint in ["CSV", "JSONL", "FROM data"] {
                 assert!(description.contains(hint), "{description}");
             }
-            assert!(description.contains("inspect"), "{description}");
             assert!(description.contains("profile"), "{description}");
         }
         if *name == "bykit_sql" {
+            assert!(description.contains("inspect"), "{description}");
             assert_eq!(
                 tool["inputSchema"]["properties"]["profile"]["type"],
                 "boolean"
@@ -353,6 +353,8 @@ fn assert_batch_shape(tool: &Value) {
         assert!(hint.contains(key), "{hint}");
     }
     assert!(!hint.contains("calls"));
+    // The guide names `bykit replace`; models sent it here and lost a turn.
+    assert!(hint.starts_with("Read-only"), "{hint}");
     let schema = &tool["inputSchema"];
     assert_eq!(schema["required"], json!(["requests"]));
     assert!(schema["properties"].get("calls").is_none());
@@ -1610,7 +1612,9 @@ fn batch_runs_sql_and_log_beside_reads_and_isolates_failures() {
     assert_eq!(item["additionalProperties"], false);
     assert_eq!(
         item["properties"]["cmd"]["enum"],
-        json!(["read", "symbol", "json", "find", "sql", "log", "diff", "refs", "impact"])
+        json!([
+            "read", "symbol", "json", "find", "sql", "log", "diff", "refs", "impact", "inspect"
+        ])
     );
     for field in [
         "database", "query", "schema", "inspect", "profile", "timeout", "paths", "match", "cwd",
@@ -1922,8 +1926,36 @@ fn requests_for_a_file_list_get_one() {
     assert_eq!(text.matches(list).count(), 3, "{text}");
     assert!(text.contains("1: function one()"), "{text}");
     assert!(text.contains("notes.md"), "{text}");
-    let wrong = batch(json!([{"cmd": "inspect", "path": "src", "depth": 2}]));
-    assert_eq!(server.call("bykit_batch", wrong)["isError"], true);
+    // A name gives its declaration and callers. A field of another command fails that item only.
+    let named = server.text(
+        "bykit_batch",
+        batch(
+            json!([{"cmd": "inspect", "name": "one"}, {"cmd": "inspect", "symbol": "one", "path": "src"},
+            {"cmd": "inspect", "path": "src", "depth": 2}]),
+        ),
+    );
+    assert!(named.contains("src/deep/one.js:1"), "{named}");
+    assert!(
+        named.contains("=== [2] impact one ===\nIdentical output"),
+        "{named}"
+    );
+    assert!(named.contains("=== [3] find * ===\nerror: "), "{named}");
+    let unknown = batch(json!([{"cmd": "inspect", "path": "src", "extra": 1}]));
+    let unknown = server.call("bykit_batch", unknown);
+    assert_eq!(unknown["isError"], true);
+    assert!(
+        unknown.to_string().contains("unknown field `extra`"),
+        "{unknown}"
+    );
+    // An edit is refused with the way to do it.
+    let edit = batch(json!([{"cmd": "replace", "path": "notes.md", "pattern": "short"}]));
+    let edit = server.call("bykit_batch", edit);
+    assert_eq!(edit["isError"], true);
+    let edit = edit["content"][0]["text"].as_str().unwrap();
+    assert!(
+        edit.contains("only reads") && edit.contains("bykit replace OLD NEW"),
+        "{edit}"
+    );
 
     // One path per line on request, and when a name has a space.
     let full = json!({"pattern": "*", "files": true, "full": true, "paths": ["src"]});
