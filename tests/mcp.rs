@@ -1885,6 +1885,69 @@ fn a_bare_star_lists_files_without_the_files_flag() {
 }
 
 #[test]
+fn requests_for_a_file_list_get_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    fs::create_dir_all(root.join("src/deep")).unwrap();
+    let body = "const value = 'a line of source text';\n".repeat(100);
+    for name in ["a", "b", "c", "d", "e", "f", "g", "h"] {
+        fs::write(root.join(format!("src/{name}.js")), &body).unwrap();
+    }
+    fs::write(root.join("src/deep/one.js"), "function one() {}\n").unwrap();
+    fs::write(root.join("notes.md"), "# Notes\nshort\n").unwrap();
+    let list = "src/ a.js b.js c.js d.js e.js f.js g.js h.js\nsrc/deep/one.js";
+    let mut server = Server::start(root, &[]);
+
+    // A pattern that matches every line of many files is a wish to see the files.
+    let all = server.text("bykit_find", json!({"pattern": ".", "paths": ["src"]}));
+    let (note, files) = all.split_once('\n').unwrap();
+    assert!(note.starts_with("`.` matches every line"), "{note}");
+    assert_eq!(files, list);
+    // A small result stays what was asked for, and so do other searches.
+    let small = server.text("bykit_find", json!({"pattern": ".", "paths": ["notes.md"]}));
+    assert_eq!(small, "notes.md\n1: # Notes\n2: short");
+    let search = server.text("bykit_find", json!({"pattern": "source", "paths": ["src"]}));
+    assert!(!search.contains("matches every line"), "{search}");
+
+    // No pattern, and the CLI command `inspect`.
+    assert_eq!(server.text("bykit_find", json!({"paths": ["src"]})), list);
+    let batch = |requests: Value| json!({ "requests": requests });
+    let text = server.text(
+        "bykit_batch",
+        batch(
+            json!([{"cmd": "find", "paths": ["src/**/*"]}, {"cmd": "inspect", "path": "src"},
+            {"cmd": "inspect", "path": "src/deep/one.js"}, {"cmd": "inspect"}]),
+        ),
+    );
+    assert_eq!(text.matches(list).count(), 3, "{text}");
+    assert!(text.contains("1: function one()"), "{text}");
+    assert!(text.contains("notes.md"), "{text}");
+    let wrong = batch(json!([{"cmd": "inspect", "path": "src", "depth": 2}]));
+    assert_eq!(server.call("bykit_batch", wrong)["isError"], true);
+
+    // One path per line on request, and when a name has a space.
+    let full = json!({"pattern": "*", "files": true, "full": true, "paths": ["src"]});
+    assert!(server
+        .text("bykit_find", full)
+        .starts_with("src/a.js\nsrc/b.js\n"));
+    fs::write(root.join("src/two words.js"), "").unwrap();
+    let spaced = server.text("bykit_find", json!({"paths": ["src"]}));
+    assert!(spaced.contains("src/a.js\nsrc/b.js\n"), "{spaced}");
+    server.stop();
+}
+
+/// The paths of a list line: `folder/ name name`, or one path.
+fn listed_paths(line: &str) -> Vec<String> {
+    match line.split_once("/ ") {
+        Some((folder, names)) => names
+            .split(' ')
+            .map(|name| format!("{folder}/{name}"))
+            .collect(),
+        None => vec![line.to_owned()],
+    }
+}
+
+#[test]
 fn large_file_listings_paginate_deterministically_and_keep_batch_siblings_visible() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
@@ -1926,7 +1989,7 @@ fn large_file_listings_paginate_deterministically_and_keep_batch_siblings_visibl
         .unwrap()
         .parse()
         .unwrap();
-    assert!(total_pages >= 4, "expected >=4 pages, got {total_pages}");
+    assert!(total_pages >= 3, "expected >=3 pages, got {total_pages}");
 
     let mut recovered = Vec::new();
     for p in 1..=total_pages {
@@ -1950,7 +2013,7 @@ fn large_file_listings_paginate_deterministically_and_keep_batch_siblings_visibl
             0
         };
         for &line in &lines[start_idx..lines.len() - 1] {
-            recovered.push(line.to_owned());
+            recovered.extend(listed_paths(line));
         }
     }
     assert_eq!(recovered.len(), expected.len());
@@ -2016,7 +2079,7 @@ fn large_file_listings_paginate_deterministically_and_keep_batch_siblings_visibl
             1
         };
         for &line in &lines[start_idx..lines.len() - 1] {
-            batch_recovered.push(line.to_owned());
+            batch_recovered.extend(listed_paths(line));
         }
     }
     assert_eq!(batch_recovered, expected);
@@ -4532,7 +4595,7 @@ fn batch_isolates_alias_conflicts_and_bad_args_preserving_siblings_order_page_an
     // 4. Paging stays accurate alongside canonicalization and isolated sibling errors.
     let many = root.join("many");
     fs::create_dir_all(&many).unwrap();
-    for i in 0..220 {
+    for i in 0..700 {
         fs::write(many.join(format!("item_{i:03}.txt")), "hit\n").unwrap();
     }
     let top_paged = server.text(
@@ -4543,7 +4606,7 @@ fn batch_isolates_alias_conflicts_and_bad_args_preserving_siblings_order_page_an
         }),
     );
     assert!(
-        top_paged.contains("page 2/") && top_paged.contains("item_200.txt"),
+        top_paged.contains("page 2/") && top_paged.contains("item_690.txt"),
         "{top_paged}"
     );
     let sibling_paged = server.text(
@@ -4560,7 +4623,7 @@ fn batch_isolates_alias_conflicts_and_bad_args_preserving_siblings_order_page_an
             "=== [1] json meta.json ===\nerror: Invalid argument: conflicting file and path values"
         ) && sibling_paged.contains("=== [2] find * ===")
             && sibling_paged.contains("page 2/")
-            && sibling_paged.contains("item_200.txt"),
+            && sibling_paged.contains("item_690.txt"),
         "{sibling_paged}"
     );
     server.stop();
@@ -4930,7 +4993,12 @@ fn bykit_find_schema_exposes_dir_and_allows_files_without_pattern() {
     );
     assert!(files.contains("widget.rs"), "{files}");
 
-    let missing_pattern = server.call("bykit_find", json!({"dir": "src"}));
+    // Only a place: the file list. Another field shows that a pattern was meant.
+    assert_eq!(
+        server.text("bykit_find", json!({"dir": "src"})),
+        "src/widget.rs"
+    );
+    let missing_pattern = server.call("bykit_find", json!({"dir": "src", "ignore_case": true}));
     assert_eq!(missing_pattern["isError"], true, "{missing_pattern}");
     assert!(missing_pattern["content"][0]["text"]
         .as_str()

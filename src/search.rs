@@ -2057,14 +2057,61 @@ fn matches_file_glob(matcher: &GlobMatcher, path: &Path, abs_dirs: &[PathBuf]) -
             .is_some_and(|name| matcher.is_match(Path::new(name)))
 }
 
+/// One line of a file list: its text, characters and number of files.
+struct ListRow {
+    text: String,
+    chars: usize,
+    files: usize,
+}
+
+/// The files of one folder on one line, `folder/ name name`, as `inspect` prints them.
+/// A short or `full` list, or one with a space or quote in a path, keeps one path per line.
+fn list_rows(paths: &[(String, usize)], full: bool) -> Vec<ListRow> {
+    const MIN_FILES: usize = 6;
+    const ROW_CHARS: usize = 1_000;
+    let one = |(path, chars): &(String, usize)| ListRow {
+        text: path.clone(),
+        chars: *chars,
+        files: 1,
+    };
+    let ambiguous = |c: char| c.is_whitespace() || c == '\'' || c == '"';
+    if full || paths.len() < MIN_FILES || paths.iter().any(|(path, _)| path.contains(ambiguous)) {
+        return paths.iter().map(one).collect();
+    }
+    let mut rows: Vec<ListRow> = Vec::new();
+    let mut open = HashMap::<&str, usize>::new();
+    for item in paths {
+        let (path, chars) = item;
+        let folder = path.rfind('/').map_or("", |end| &path[..=end]);
+        let row = open.get(folder).map(|&at| &mut rows[at]);
+        match row.filter(|row| !folder.is_empty() && row.chars < ROW_CHARS) {
+            Some(row) => {
+                if row.files == 1 {
+                    row.text.insert(folder.len(), ' ');
+                    row.chars += 1;
+                }
+                row.text.push(' ');
+                row.text.push_str(&path[folder.len()..]);
+                row.chars += 1 + chars - char_len(folder);
+                row.files += 1;
+            }
+            None => {
+                open.insert(folder, rows.len());
+                rows.push(one(item));
+            }
+        }
+    }
+    rows
+}
+
 fn file_list_pages(
-    paths: &[(String, usize)],
+    rows: &[ListRow],
     first_char_cap: usize,
     later_char_cap: usize,
 ) -> Vec<(usize, usize)> {
     let mut pages = Vec::new();
     let mut i = 0;
-    while i < paths.len() {
+    while i < rows.len() {
         let cap = if pages.is_empty() {
             first_char_cap
         } else {
@@ -2073,8 +2120,8 @@ fn file_list_pages(
         let start = i;
         let mut used_chars = 0usize;
         let mut used_lines = 0usize;
-        while i < paths.len() {
-            let line_chars = paths[i].1;
+        while i < rows.len() {
+            let line_chars = rows[i].chars;
             let extra = usize::from(used_lines > 0);
             if used_lines > 0
                 && (used_lines >= FILE_LIST_PAGE_LINES || used_chars + extra + line_chars > cap)
@@ -2088,6 +2135,16 @@ fn file_list_pages(
         pages.push((start, i));
     }
     pages
+}
+
+/// More text than this from a pattern that matches every line is a file list instead.
+const MATCH_ALL_CHARS: usize = 20_000;
+
+/// Models ask for `.` when they want to see which files there are.
+fn matches_every_line(query: &Query) -> bool {
+    !query.count
+        && !query.literal
+        && matches!(query.pattern, "" | "." | ".*" | ".+" | "^" | "$" | "^.*$")
 }
 
 pub(crate) fn mcp_search(
@@ -2174,6 +2231,26 @@ pub(crate) fn mcp_search(
 
     if !effective_query.files {
         let body = search_view_filtered(&effective_query, false, include)?;
+        if matches_every_line(query) && body.text.len() > MATCH_ALL_CHARS {
+            let mut list = mcp_search(
+                &Query {
+                    pattern: "*",
+                    files: true,
+                    ..*query
+                },
+                None,
+                false,
+                auto_paginate,
+                batch_item,
+            )?;
+            list.body.text = format!(
+                "`{}` matches every line of these files ({} characters), so this is their list (files:true gives it too):\n{}",
+                query.pattern,
+                body.text.len(),
+                list.body.text
+            );
+            return Ok(list);
+        }
         return Ok(McpSearch { body, saved: 0 });
     }
 
@@ -2233,22 +2310,25 @@ pub(crate) fn mcp_search(
         .collect();
     let total_path_chars = path_chars_sum + total.saturating_sub(1);
 
+    let rows = list_rows(&paths, full);
+    let row_chars = rows.iter().map(|row| row.chars + 1).sum::<usize>();
+
     let needs_paging =
-        !full && (total > FILE_LIST_PAGE_LINES || total_path_chars > FILE_LIST_PAGE_CHARS);
+        !full && (rows.len() > FILE_LIST_PAGE_LINES || row_chars > FILE_LIST_PAGE_CHARS);
 
     if total == 0 || !needs_paging {
         if let Some(p) = page.filter(|&p| p > 1) {
             return Err(input(format!("page {p} out of range (1 page)")));
         }
         let mut text = String::with_capacity(
-            total_path_chars + total + missing_line.as_ref().map_or(0, |l| l.len() + 1) + 16,
+            row_chars + missing_line.as_ref().map_or(0, |l| l.len() + 1) + 16,
         );
         if let Some(line) = &missing_line {
             text.push_str(line);
             text.push('\n');
         }
-        for (name, _) in &paths {
-            text.push_str(name);
+        for row in &rows {
+            text.push_str(&row.text);
             text.push('\n');
         }
         if total == 0 && partial_joined.is_some() {
@@ -2269,7 +2349,7 @@ pub(crate) fn mcp_search(
                 partial: partial_joined,
                 ..Default::default()
             },
-            saved: 0,
+            saved: (total_path_chars + 1).saturating_sub(row_chars),
         });
     }
 
@@ -2286,7 +2366,7 @@ pub(crate) fn mcp_search(
         .saturating_sub(index_chars + missing_chars + footer_reserve)
         .max(500);
     let later_cap = FILE_LIST_PAGE_CHARS.saturating_sub(footer_reserve).max(500);
-    let pages = file_list_pages(&paths, first_cap, later_cap);
+    let pages = file_list_pages(&rows, first_cap, later_cap);
     let page_num = page.unwrap_or(1);
     if page_num > pages.len() {
         return Err(input(format!(
@@ -2306,17 +2386,23 @@ pub(crate) fn mcp_search(
         text.push('\n');
     }
     let mut shown_chars = 0usize;
-    for (offset, (name, name_chars)) in paths[start..end].iter().enumerate() {
+    for (offset, row) in rows[start..end].iter().enumerate() {
         if offset > 0 {
             text.push('\n');
             shown_chars += 1;
         }
-        text.push_str(name);
-        shown_chars += *name_chars;
+        text.push_str(&row.text);
+        shown_chars += row.chars;
     }
+    let files = |rows: &[ListRow]| rows.iter().map(|row| row.files).sum::<usize>();
+    let before = files(&rows[..start]);
     let mut footer_parts = vec![
         format!("page {page_num}/{}", pages.len()),
-        format!("items {}-{} of {summary}", start + 1, end),
+        format!(
+            "items {}-{} of {summary}",
+            before + 1,
+            before + files(&rows[start..end])
+        ),
     ];
     if let Some(note) = &partial_joined {
         footer_parts.push(note.clone());
@@ -4654,15 +4740,16 @@ mod claim_tests {
             .saturating_sub(char_len(&index_text) + 1 + 180)
             .max(500);
         let later_cap = FILE_LIST_PAGE_CHARS.saturating_sub(180).max(500);
-        let pages = file_list_pages(&paths, first_cap, later_cap);
+        let rows = list_rows(&paths, false);
+        let pages = file_list_pages(&rows, first_cap, later_cap);
 
-        assert!(pages.len() > 100);
+        assert!(pages.len() > 100, "{}", pages.len());
         let (first_start, first_end) = pages[0];
         assert_eq!(first_start, 0);
         assert!(first_end > 0 && first_end <= FILE_LIST_PAGE_LINES);
-        let page1_paths_chars: usize = paths[first_start..first_end]
+        let page1_paths_chars: usize = rows[first_start..first_end]
             .iter()
-            .map(|(_, c)| *c + 1)
+            .map(|row| row.chars + 1)
             .sum();
         let page1_total_chars = char_len(&index_text) + 1 + page1_paths_chars + 120;
         assert!(
@@ -4679,6 +4766,19 @@ mod claim_tests {
             assert!(end - start <= FILE_LIST_PAGE_LINES);
             cursor = end;
         }
-        assert_eq!(cursor, TOTAL);
+        assert_eq!(cursor, rows.len());
+        let mut listed = Vec::new();
+        for row in &rows {
+            assert_eq!(row.chars, char_len(&row.text));
+            let (folder, names) = match row.text.split_once(' ') {
+                Some((folder, names)) => (folder, names),
+                None => ("", row.text.as_str()),
+            };
+            listed.extend(names.split(' ').map(|name| format!("{folder}{name}")));
+        }
+        let mut expected: Vec<&String> = paths.iter().map(|(path, _)| path).collect();
+        expected.sort();
+        listed.sort();
+        assert!(listed.iter().eq(expected));
     }
 }

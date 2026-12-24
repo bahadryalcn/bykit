@@ -4,7 +4,7 @@ use crate::{
     process, read, refs, scan_deadline, search, sql, Result,
 };
 use serde::{Deserialize, Serialize};
-use serde_json::{Map, Value};
+use serde_json::{json, Map, Value};
 use std::{
     borrow::Cow,
     io::{self, Read, Write},
@@ -336,9 +336,16 @@ pub(crate) fn normalize_fields<'a>(
         let single = map.remove("glob").expect("glob present");
         map.insert("glob".into(), Value::Array(vec![single]));
     }
+    // Only places and no pattern: a request for the file list.
+    let places = |key: &String| {
+        matches!(
+            key.as_str(),
+            "cmd" | "path" | "paths" | "root" | "dir" | "glob" | "page" | "full"
+        )
+    };
     if cmd == "find"
-        && fields.get("files").and_then(Value::as_bool) == Some(true)
         && !fields.contains_key("pattern")
+        && (fields.get("files").and_then(Value::as_bool) == Some(true) || fields.keys().all(places))
     {
         result
             .to_mut()
@@ -540,9 +547,40 @@ fn best_effort_target(cmd: &str, obj: &serde_json::Map<String, serde_json::Value
     }
 }
 
+/// `bykit inspect PATH` is a CLI command, and models send it here too. A folder gives its file
+/// list, a file its outline. The schema does not offer it.
+fn inspect_request(item: &Value) -> Option<Request> {
+    let fields = item.as_object()?;
+    if fields.get("cmd")? != "inspect"
+        || !fields
+            .keys()
+            .all(|key| matches!(key.as_str(), "cmd" | "path" | "paths"))
+        || (fields.contains_key("path") && fields.contains_key("paths"))
+    {
+        return None;
+    }
+    let paths: Vec<PathBuf> = match fields.get("path").or_else(|| fields.get("paths")) {
+        None => Vec::new(),
+        Some(Value::String(path)) => vec![path.into()],
+        Some(Value::Array(paths)) => paths
+            .iter()
+            .map(|path| path.as_str().map(PathBuf::from))
+            .collect::<Option<_>>()?,
+        Some(_) => return None,
+    };
+    let request = match paths.as_slice() {
+        [file] if file.is_file() => json!({"cmd": "read", "path": file, "outline": true}),
+        _ => json!({"cmd": "find", "pattern": "*", "files": true, "paths": paths}),
+    };
+    Request::deserialize(request).ok()
+}
+
 fn parse_mcp_item(item: &serde_json::Value) -> std::result::Result<Step, String> {
     // Normal plans need neither a cloned map nor a second field validation.
     if let Ok(request) = Request::deserialize(item) {
+        return Ok(Step::Valid(request));
+    }
+    if let Some(request) = inspect_request(item) {
         return Ok(Step::Valid(request));
     }
     let cmd = validate_item_envelope(item)?;

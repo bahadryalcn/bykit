@@ -2501,12 +2501,12 @@ mod tests {
         assert_eq!(find["inputSchema"]["properties"]["dir"]["type"], "string");
         assert!(find["inputSchema"].get("required").is_none());
 
-        // Without files:true, omitting pattern still returns Missing argument: pattern.
+        // Another field than a place shows that a pattern was meant.
         let call = json!({
             "jsonrpc": "2.0",
             "id": 2,
             "method": "tools/call",
-            "params": {"name": "bykit_find", "arguments": {"dir": "."}}
+            "params": {"name": "bykit_find", "arguments": {"dir": ".", "ignore_case": true}}
         });
         let resp = handle(call.to_string().as_bytes(), 4000, false).unwrap();
         assert_eq!(resp["result"]["isError"], true);

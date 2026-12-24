@@ -199,7 +199,12 @@ definition, use `bykit_symbol` with
 `{"name":"parse_since","paths":["src"],"body":true}`.
 In `bykit_find` or a batch `find`, `"files":true,"pattern":"*"` (or `**`/`**/*`) lists
 paths, including empty files. These three patterns list paths without `files` too, except
-with `count` or in literal/fixed mode, because they are no regex. When `"files":true` and not in literal/fixed mode,
+with `count` or in literal/fixed mode, because they are no regex. So does a `find` with only
+places (`paths`, `glob`) and no pattern. A pattern that matches every line, such as `.`, gives the
+list too when its text would be over 20,000 characters, and the first line says so. A batch
+`{"cmd":"inspect","path":P}` lists a folder or outlines a file; the schema does not offer it.
+Lists of six or more files print one line per folder, `folder/ name name`, unless a path has a
+space or quote; `"full":true` prints one path per line. When `"files":true` and not in literal/fixed mode,
 invalid-regex filename globs such as `*sample*`, `*relation*`, `*relationship*`, or
 `*.ts` are automatically treated as path globs (intersected with any explicit `"glob"`
 filters while preserving `.gitignore`, path roots, valid regexes, and literal/fixed
