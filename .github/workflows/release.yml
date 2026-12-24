@@ -228,6 +228,8 @@ jobs:
               printf '\n## Benchmark scope\n\nThis release uses 16 paired Terra prompts across eight tasks. The full 128-prompt comparison was skipped. The machine preflight exceeded limits in 190 of 391 cases. All 327 exceptions retain their original targets for the next release. See the [measurements and limitations](https://github.com/%s/blob/%s/bench/release-guard.md#v0433).\n' "$GH_REPO" "$TAG" >> "$notes"
             elif [[ "$TAG" == v0.4.34 ]]; then
               printf '\n## Benchmark scope\n\nThis release uses 16 paired Terra prompts across eight tasks. The full 128-prompt comparison was skipped. The machine preflight exceeded limits in 253 of 391 cases. All 493 exceptions retain their original targets for the next release. See the [measurements and limitations](https://github.com/%s/blob/%s/bench/release-guard.md#v0434).\n' "$GH_REPO" "$TAG" >> "$notes"
+            elif [[ "$TAG" == v0.4.35 ]]; then
+              printf '\n## Benchmark scope\n\nThis release uses 16 paired Terra prompts across eight tasks. The full 128-prompt comparison was skipped. In 95 of 391 cases a measurement exceeded a limit and side-by-side runs did not clear it. Most of these cases, on Linux and macOS, were not repeated side by side. All 180 exceptions retain their original targets for the next release. See the [measurements and limitations](https://github.com/%s/blob/%s/bench/release-guard.md#v0435).\n' "$GH_REPO" "$TAG" >> "$notes"
             fi
             gh release create "$TAG" --verify-tag --notes-file "$notes" bykit-* server.json SHA256SUMS
           fi

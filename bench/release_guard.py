@@ -31,9 +31,14 @@ QUICK = {
         "source": "d45fd4d4b1dd6a8878e41d0a2003a10cb4184608",
         "failed": {},
     },
+    "v0.4.35": {
+        "previous": "v0.4.34",
+        "source": "174af13375a93383875755cb130719b9490f2527",
+        "failed": {("sql", "raw"): 1},
+    },
 }
-# The one release that may defer a target it inherited from the release before.
-DEFER_AGAIN = "v0.4.34"
+# The releases that may defer a target they inherited from the release before. The owner allowed each one.
+DEFER_AGAIN = {"v0.4.34", "v0.4.35"}
 TAG = re.compile(r"v(\d+)\.(\d+)\.(\d+)(?:-preview\.([1-9]\d*))?")
 HIGHER_BETTER = {
     "complete",
@@ -535,7 +540,7 @@ def compare(old, current, policy=None, *, paired=None, cross_day=True, release=T
                 decision = "overdue"
             elif metric not in HARD and noise(case, metric, before, value):
                 decision = "withinNoise"
-            again = current["tag"] == DEFER_AGAIN
+            again = current["tag"] in DEFER_AGAIN
             if (
                 decision in BLOCKING
                 and decision != "missing"

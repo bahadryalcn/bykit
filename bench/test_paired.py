@@ -131,9 +131,9 @@ class PairedDecisions(unittest.TestCase):
         later = guard.compare(repaid, release("v0.4.35", medianMs=140.0))
         self.assertEqual(later["losses"][0]["since"], "v0.4.32")
         # An unchanged loss cannot be waived again, proven or not. The owner allowed
-        # that once, for v0.4.34 (see bench/release-guard.md).
-        for tag in ("v0.4.35", "v0.5.0"):
-            self.assertNotEqual(tag, guard.DEFER_AGAIN)
+        # that for v0.4.34 and v0.4.35 (see bench/release-guard.md).
+        for tag in ("v0.4.36", "v0.5.0"):
+            self.assertNotIn(tag, guard.DEFER_AGAIN)
             with self.assertRaises(ValueError):
                 guard.compare(accepted, release(tag, medianMs=140.0),
                               {**policy, "tag": tag, "previous": "v0.4.33"})

@@ -7,6 +7,49 @@ the check before GitHub, npm, Homebrew or registry publication. A failed
 comparison leaves a workflow artifact for diagnosis. Missing or invalid
 evidence stops publication even if no comparison can be produced.
 
+## v0.4.35
+
+This is the third release in a row that uses the **16-prompt check** and
+bounded exceptions. The owner approved both for this version only. Terra 6.1
+at low effort ran eight tasks once with Bykit and once without, alternating
+which arm ran first. All 16 answers were correct. The control had no Bykit
+calls and one failed command. The enabled arm made eleven, at least one per
+task, and none failed.
+
+| Eight tasks | Control | Bykit |
+| --- | ---: | ---: |
+| Total tokens including cache reads | 340,041 | 308,822 |
+| Uncached input plus output | 57,441 | 42,319 |
+| Wall time | 78.579 s | 70.030 s |
+| Tool calls | 13 | 12 |
+
+Two tasks made up the difference. The log task used 13,858 fewer tokens
+because of a shorter result. The database task used 15,759 fewer, because the
+first command of the control failed on its quotes and cost an extra call. The
+other six stayed within 1,393 tokens of the control. This is a single round
+with one model, so it measures neither billing nor typical savings. The same
+check on 0.4.34 found 8.42%, with the repair task in place of the database
+task. The [numeric record](results/ai/0.4.35.quick.json) has every task.
+
+**The machine preflight failed.** 95 of 391 cases have a measurement over a
+limit that side-by-side runs did not clear, 180 in all. No case lost correct
+answers, coverage or samples. Of the 493 targets due from 0.4.34, 423 are met
+or were not reproduced and 70 stay open. The
+[180 bounded exceptions](exceptions/v0.4.35.json) keep every original target
+due at the next stable release.
+
+| Open measurement | Linux | macOS | Windows |
+| --- | ---: | ---: | ---: |
+| Not repeated side by side, or too few calls | 105 | 41 | 26 |
+| Over the limit in both runs | 0 | 0 | 8 |
+
+0.4.35 ran side by side with 0.4.32, 0.4.33 and 0.4.34, call by call for most
+commands. The [evidence](results/candidates/0.4.35/174af13/README.md) covers
+Windows, the usual commands and searches on Linux and the searches on macOS,
+twice each. 523 measurements over a limit between the reports did not come
+back there. The remaining Linux and macOS runs were stopped, so a
+slowdown in those cases cannot be ruled out.
+
 ## v0.4.34
 
 This is the second release in a row that uses the **16-prompt check** and
@@ -82,7 +125,7 @@ original target due at the next stable release. The
 reproduce every loss, but some latency regressions remain unresolved.
 
 The asset stores this run under `quickAI`. The full 128-prompt comparison
-was skipped. 0.4.34 did the same. The next full comparison retains the last full development
+was skipped. 0.4.34 and 0.4.35 did the same. The next full comparison retains the last full development
 reference and the machine targets in `nextRelease`. To import the private
 trials offline, run `python bench/record_ai.py DIRECTORY --quick`.
 Only adding `--live --codex PATH` spends quota, up to 16 prompts with
@@ -287,7 +330,7 @@ for the exact pair of tags. Copy the case and metric from `losses`. Include
 a numeric upper limit, the reason and a concrete repair plan. Reviewers
 must assess the justification. Automation checks scope, fields and limits.
 An exception can cover a `confirmed` or `unresolved` excess, never an
-`overdue` one. v0.4.34 is the only release that may defer an `overdue` target. Its limit applies to the value in the release report. An
+`overdue` one. v0.4.34 and v0.4.35 are the only releases that may defer an `overdue` target. Its limit applies to the value in the release report. An
 exception for a case that paired runs did not reproduce is unused and fails.
 An illustrative entry follows.
 
@@ -307,4 +350,4 @@ An illustrative entry follows.
 
 The asset records the original target in `nextRelease`. The next release
 in that channel must restore it or improve on it. An unchanged loss cannot
-be waived again, except in v0.4.34, where the owner allowed it once. Wildcards, unused exceptions and excess losses fail the check.
+be waived again, except in v0.4.34 and v0.4.35, where the owner allowed it each time. Wildcards, unused exceptions and excess losses fail the check.

@@ -106,6 +106,17 @@ class ReleaseChecks(unittest.TestCase):
             self.assertNotIn(row["metric"], guard.HARD)
             self.assertEqual(expected[(row["case"], row["metric"])], row["maximum"])
 
+    def test_0435_exceptions_exactly_match_archived_preflight(self):
+        d = guard.load(guard.ROOT / "bench/results/candidates/0.4.35/174af13/preflight.json")
+        policy = guard.load(guard.ROOT / "bench/exceptions/v0.4.35.json")
+        expected = {(r["case"], r["metric"]): r["after"] for r in d["losses"]
+                    if r["decision"] in guard.BLOCKING}
+        self.assertEqual(len(expected), 180)
+        self.assertEqual(len(policy["exceptions"]), len(expected))
+        for row in policy["exceptions"]:
+            self.assertNotIn(row["metric"], guard.HARD)
+            self.assertEqual(expected[(row["case"], row["metric"])], row["maximum"])
+
     def test_same_host_fixtures_cannot_approve_a_stable_release(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "paired.json"
@@ -229,7 +240,7 @@ class ReleaseChecks(unittest.TestCase):
         passed = guard.compare(self.old, self.new, allow())
         self.assertEqual(passed["nextRelease"][0]["target"], 100)
         self.assertTrue(passed["passed"])
-        retry = release("v0.4.35", 101)
+        retry = release("v0.4.36", 101)
         overdue = guard.compare(passed, retry)
         self.assertFalse(overdue["passed"])
         self.assertEqual(overdue["losses"][0]["decision"], "overdue")
@@ -237,11 +248,11 @@ class ReleaseChecks(unittest.TestCase):
             guard.compare(
                 passed, retry, {**allow(), "previous": "v0.4.33", "tag": retry["tag"]}
             )
-        fixed = guard.compare(passed, release("v0.4.35", 100))
+        fixed = guard.compare(passed, release("v0.4.36", 100))
         self.assertTrue(fixed["passed"])
         self.assertEqual(fixed["nextRelease"], [])
 
-    def test_only_0434_may_defer_an_inherited_target_and_never_a_quality_loss(self):
+    def test_only_0434_and_0435_may_defer_an_inherited_target_and_never_a_quality_loss(self):
         passed = guard.compare(self.old, self.new, allow())
         policy = {**allow(), "previous": "v0.4.33", "tag": "v0.4.34"}
         again = guard.compare(passed, release("v0.4.34", 101), policy)
@@ -250,9 +261,11 @@ class ReleaseChecks(unittest.TestCase):
         self.assertEqual(again["nextRelease"][0]["target"], 100)
         self.assertEqual(again["nextRelease"][0]["since"], "v0.4.32")
         self.assertFalse(guard.compare(again, release("v0.4.35", 101))["passed"])
+        third = guard.compare(again, release("v0.4.35", 101), {**policy, "previous": "v0.4.34", "tag": "v0.4.35"})
+        self.assertEqual(third["nextRelease"][0]["since"], "v0.4.32")
         with self.assertRaises(ValueError):
-            guard.compare(again, release("v0.4.35", 101),
-                          {**policy, "previous": "v0.4.34", "tag": "v0.4.35"})
+            guard.compare(third, release("v0.4.36", 101),
+                          {**policy, "previous": "v0.4.35", "tag": "v0.4.36"})
         # Over its limit, or a lost check: no exception.
         with self.assertRaises(ValueError):
             guard.compare(passed, release("v0.4.34", 111), policy)

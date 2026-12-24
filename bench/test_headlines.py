@@ -91,16 +91,16 @@ class HeadlineTests(unittest.TestCase):
     def test_session_figures_come_from_the_record_and_keep_the_loss(self):
         record, previous = (json.loads((ROOT / path).read_bytes()) for path in (H.SESSION, H.PREVIOUS_SESSION))
         values = H.session_figures(record, previous)
-        self.assertEqual([values[f"session.{arm}.total"] for arm in ("raw", "new")], ["340,263", "311,619"])
-        self.assertEqual([values[f"session.{arm}.fresh"] for arm in ("raw", "new")], ["56,038", "42,417"])
-        self.assertEqual(values["session.total-change"], "8.42% fewer")
-        self.assertEqual(values["session.log-share"], "all")
+        self.assertEqual([values[f"session.{arm}.total"] for arm in ("raw", "new")], ["340,041", "308,822"])
+        self.assertEqual([values[f"session.{arm}.fresh"] for arm in ("raw", "new")], ["57,441", "42,319"])
+        self.assertEqual(values["session.total-change"], "9.18% fewer")
+        self.assertEqual(values["session.log-share"], "92%")
         # The weaker result of the release before stays next to it.
-        self.assertEqual(values["session.previous.total-change"], "0.44% fewer")
-        self.assertEqual(values["session.previous.repair.added"], "31,772")
-        self.assertIn("0.44% fewer", "\n".join(values["readme-session"]))
+        self.assertEqual(values["session.previous.total-change"], "8.42% fewer")
+        self.assertEqual(values["session.previous.repair.saved"], "16,124")
+        self.assertIn("8.42% fewer", "\n".join(values["readme-session"]))
         self.assertEqual(len(values["session-rows"]), 9)
-        self.assertIn("16,124 fewer", values["session-rows"][2])
+        self.assertIn("15,759 fewer", values["session-rows"][3])
         record["cases"]["gpt-6.1-terra"]["repair"]["new"][0][1] = 90_000
         with self.assertRaisesRegex(H.HeadlineError, "no longer matches"):
             H.session_figures(record, previous)
