@@ -186,6 +186,53 @@ class untracked:
         _usage, _run_job, _run_tracker = self.saved
 
 
+# ------------------------------------------------------------------ several builds in turn
+# paired_run.py names earlier Bykit builds here as {"v0.4.32": path}. compare.measure() then runs every
+# Bykit command with each of them too, one call after the other, so that all of them see the same load.
+REFERENCES = json.loads(os.environ.get("BYKIT_BENCH_REFERENCES") or "{}")
+_candidate = None    # the executable the harness was started with
+_build = None        # the earlier build that takes its place now
+_named = False       # whether a command named the candidate since the last take_named()
+
+
+def set_candidate(path):
+    global _candidate
+    _candidate = str(path)
+
+
+class build:
+    """with build(path): commands that name the candidate start this executable instead."""
+    def __init__(self, path):
+        self.path = path
+
+    def __enter__(self):
+        global _build
+        self.saved, _build = _build, self.path
+
+    def __exit__(self, *exc):
+        global _build
+        _build = self.saved
+
+
+def take_named():
+    global _named
+    found, _named = _named, False
+    return found
+
+
+def _with_build(cmd):
+    global _named
+    if not REFERENCES or not _candidate:
+        return cmd
+    parts = [cmd] if isinstance(cmd, str) else [str(part) for part in cmd]
+    for text in {_candidate, _candidate.replace("\\", "/")}:
+        if any(text in part for part in parts):
+            _named = True
+            if _build:
+                parts = [part.replace(text, _build.replace("\\", "/") if "/" in text else _build) for part in parts]
+    return parts[0] if isinstance(cmd, str) else parts
+
+
 def add_usage(cpu, peak):
     if _usage is not None and cpu is not None:
         _usage[0] += cpu
@@ -229,6 +276,7 @@ if WIN:
 
     def popen(cmd, **kw):
         """subprocess.Popen whose process tree runs in a job object: the open run's, else its own."""
+        cmd = _with_build(cmd)
         real, box = _winapi.CreateProcess, {}
 
         def create(app, line, pattrs, tattrs, inherit, flags, *rest):
@@ -299,6 +347,7 @@ else:
 
     def popen(cmd, **kw):
         """subprocess.Popen that records CPU time and peak memory (see usage above)."""
+        cmd = _with_build(cmd)
         tracker = _run_tracker or _Tracker()
         kw["env"] = dict(os.environ if kw.get("env") is None else kw["env"], **{_TAG: tracker.tag})
         out = None
@@ -817,10 +866,18 @@ def raw_samples(arm):
     """Per-run values of one arm, only when paired_run.py asks for them."""
     if os.environ.get("BYKIT_BENCH_SAMPLES") != "1":
         return None
+    values = samples(arm.times, arm.cpus, arm.peaks, getattr(arm, "tokens", []))
+    if getattr(arm, "builds", None):
+        values["builds"] = {tag: samples(*found) for tag, found in arm.builds.items()}
+    return values
+
+
+def samples(times, cpus, peaks, tokens=()):
     values = {
-        "ms": [round(t * 1000, 3) for t in arm.times],
-        "cpuMs": [round(t * 1000, 3) for t in arm.cpus],
-        "peakMb": [round(b / 2**20, 3) for b in arm.peaks],
+        "ms": [round(t * 1000, 3) for t in times],
+        "cpuMs": [round(t * 1000, 3) for t in cpus],
+        "peakMb": [round(b / 2**20, 3) for b in peaks],
+        "tokens": list(tokens),
     }
     return {key: found for key, found in values.items() if found}
 

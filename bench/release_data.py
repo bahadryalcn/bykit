@@ -141,6 +141,7 @@ def publish(check):
             # A dated AI session record keeps the version it was measured with.
             text = re.sub(r"Bykit (?:<!--bench:session\.(?:previous\.)?version-->)?[\d.]+(?:<!--/bench-->)? "
                           r"(?:session check|came out)", "", text)
+            text = re.sub(r"<!--bench:long\.version-->[\d.]+<!--/bench-->|Longer Claude sessions, Bykit [\d.]+", "", text)
             # A loopback address in a CLI example is not a package version.
             for found in re.findall(r"(?<![\w.])0\.\d+\.\d+\b", text):
                 if found != version:

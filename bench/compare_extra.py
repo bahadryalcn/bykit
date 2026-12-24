@@ -320,6 +320,8 @@ def main():
         parser.error("--before requires --bgrep")
     if args.runs < 1 or (args.playwright_cli and not args.browser):
         parser.error("Use at least one timed run and pass --browser with --playwright-cli")
+    args.bykit = str(Path(args.bykit).resolve(strict=True))
+    E.set_candidate(args.bykit)
     ws = Path(E.temp_dir("extra-rivals-"))
     env = R.make_env()
     # Tool history must not become untracked input to the next diff.

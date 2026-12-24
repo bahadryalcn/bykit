@@ -7,6 +7,16 @@
 Blocks alternate which executable goes first. Every timed run is kept. The
 guard needs two such files per flagged case, so run it a second time into
 another file. Arguments after `--` go to the harness. No model is called.
+
+With --references, one pass covers several earlier releases and writes one
+file for each, with its tag added to the name:
+
+    python bench/paired_run.py usual --candidate NEW --tag v0.4.35 \\
+        --references v0.4.32=OLD32 v0.4.34=OLD34 \\
+        --output bench/results/paired/v0.4.35/windows-usual-1.json
+
+The comparison harnesses then switch the executable at every single call, so
+load on the host reaches all of them alike. The others alternate small blocks.
 """
 
 import argparse
@@ -55,13 +65,13 @@ def command(harness, binary, runs, folder, extra):
     return cmd + extra
 
 
-def observations(harness, folder):
+def observations(harness, folder, partial=False):
     """{guard case: {observation: values}} from one harness report."""
     path = folder / "report.json"
     data = json.loads(path.read_text(encoding="utf-8-sig"))
     if harness == "fixtures":
-        guard.require(all(r["passed"] for r in data["benchmarks"]), "A fixture failed")
-        return {"perf | " + r["name"]: {"ms": r["timesMs"]} for r in data["benchmarks"]}
+        guard.require(partial or all(r["passed"] for r in data["benchmarks"]), "A fixture failed")
+        return {"perf | " + r["name"]: {"ms": r["timesMs"]} for r in data["benchmarks"] if r["passed"]}
     if harness == "sessions":
         return {
             f"session | {category} | {name} | {column}": {"ms": values}
@@ -103,6 +113,46 @@ def measure(harness, binaries, blocks, runs, extra, run=subprocess.run):
     return order, {case: sides for case, sides in cases.items() if set(sides) == set(guard.SIDES)}
 
 
+def interleaved(harness, candidate, references, runs, blocks, extra, run=subprocess.run):
+    """{tag: (order, cases)} from one pass over the candidate and all references."""
+    tags = list(references)
+    env = dict(os.environ, BYKIT_BENCH_SAMPLES="1")
+    if harness in SUITES or harness == "extra":
+        env["BYKIT_BENCH_REFERENCES"] = json.dumps({tag: str(path) for tag, path in references.items()})
+        with tempfile.TemporaryDirectory() as folder:
+            folder = Path(folder)
+            run(command(harness, candidate, runs, folder, extra), check=True, env=env)
+            found = observations(harness, folder)
+        # compare.measure_builds() starts with the candidate and turns the order around every round.
+        order = [side for i in range(runs) for side in (guard.SIDES[::-1] if i % 2 == 0 else guard.SIDES)]
+        result = {}
+        for tag in tags:
+            cases = {}
+            for case, raw in found.items():
+                earlier = (raw.get("builds") or {}).get(tag)
+                if earlier:
+                    cases[case] = {"candidate": {k: v for k, v in raw.items() if k != "builds"}, "reference": earlier}
+            result[tag] = order, cases
+        return result
+    pooled = {side: {} for side in (None, *tags)}
+    sequence = []
+    for block in range(blocks):
+        for side in (None, *tags) if block % 2 == 0 else (*reversed(tags), None):
+            with tempfile.TemporaryDirectory() as folder:
+                folder = Path(folder)
+                binary = references[side] if side else candidate
+                # An earlier release can lack what a newer fixture checks. Its report is still written.
+                run(command(harness, binary, runs, folder, extra), check=side is None, env=env)
+                for case, values in observations(harness, folder, partial=side is not None).items():
+                    for key, found in values.items():
+                        pooled[side].setdefault(case, {}).setdefault(key, []).extend(found)
+            sequence.append(side)
+    return {tag: (["reference" if side else "candidate" for side in sequence if side in (None, tag)],
+                  {case: {"candidate": values, "reference": pooled[tag][case]}
+                   for case, values in pooled[None].items() if case in pooled[tag]})
+            for tag in tags}
+
+
 def main(argv=None):
     argv = list(sys.argv[1:] if argv is None else argv)
     extra = []
@@ -111,9 +161,10 @@ def main(argv=None):
         argv, extra = argv[:split], argv[split + 1:]
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("harness", choices=HARNESSES)
-    p.add_argument("--reference", type=Path, required=True, help="Published executable of --reference-tag")
+    p.add_argument("--reference", type=Path, help="Published executable of --reference-tag")
     p.add_argument("--candidate", type=Path, required=True, help="The measured release candidate")
-    p.add_argument("--reference-tag", required=True)
+    p.add_argument("--reference-tag")
+    p.add_argument("--references", nargs="+", metavar="TAG=PATH", help="Published executables, measured in one pass")
     p.add_argument("--tag", required=True)
     p.add_argument("--blocks", type=int, default=4, help="Even number of alternating blocks")
     p.add_argument("--runs", type=int, help="Timed runs per block, where the harness takes it")
@@ -121,44 +172,51 @@ def main(argv=None):
     args = p.parse_args(argv)
     if args.blocks < 2 or args.blocks % 2:
         p.error("--blocks must be an even number, at least 2")
-    if args.output.exists():
+    if bool(args.references) == bool(args.reference and args.reference_tag):
+        p.error("Give --reference with --reference-tag, or --references")
+    several = args.references is not None
+    named = dict(item.split("=", 1) for item in args.references) if several else {args.reference_tag: args.reference}
+    outputs = {tag: args.output.with_name(f"{args.output.stem}-{tag}.json") if several else args.output for tag in named}
+    if any(path.exists() for path in outputs.values()):
         p.error("Keep every run. Use a new output path")
-    binaries = {
-        "reference": args.reference.resolve(strict=True),
-        "candidate": args.candidate.resolve(strict=True),
-    }
+    binaries = {tag: Path(path).resolve(strict=True) for tag, path in {**named, args.tag: args.candidate}.items()}
     versions = {}
-    for side, tag in (("reference", args.reference_tag), ("candidate", args.tag)):
-        versions[side] = subprocess.check_output([binaries[side], "--version"], text=True).strip()
-        if versions[side] != "bykit " + tag[1:]:
-            p.error(f"The {side} executable reports {versions[side]!r}, not {tag}")
-    digests = {side: hashlib.sha256(path.read_bytes()).hexdigest() for side, path in binaries.items()}
+    for tag, path in binaries.items():
+        versions[tag] = subprocess.check_output([path, "--version"], text=True).strip()
+        if versions[tag] != "bykit " + tag[1:]:
+            p.error(f"The {tag} executable reports {versions[tag]!r}")
+    digests = {tag: hashlib.sha256(path.read_bytes()).hexdigest() for tag, path in binaries.items()}
     # The guard compares this commit's runtime sources with the released ones.
     if subprocess.run(["git", "diff", "--quiet", "HEAD", "--", *guard.RUNTIME_SOURCES],
                       cwd=guard.ROOT).returncode:
         p.error("Commit the runtime sources of the candidate first")
     source = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=guard.ROOT, text=True).strip()
     started = dt.datetime.now(dt.timezone.utc).isoformat()
-    order, cases = measure(args.harness, binaries, args.blocks, args.runs or HARNESSES[args.harness][1],
-                           extra)
-    guard.require(cases, "No Bykit case was measured on both sides")
-    for side, path in binaries.items():
-        guard.require(hashlib.sha256(path.read_bytes()).hexdigest() == digests[side],
-                      f"The {side} executable changed during the run")
-    record = {
-        "format": guard.PAIRED_FORMAT, "platform": PLATFORM[sys.platform], "harness": args.harness,
-        "tag": args.tag, "reference": args.reference_tag,
-        "version": versions["candidate"], "referenceVersion": versions["reference"],
-        "binary": digests["candidate"], "referenceBinary": digests["reference"],
-        "source": source, "run": uuid.uuid4().hex, "startedAt": started, "order": order,
-        "environment": {"system": platform.system(), "arch": platform.machine(), "cpus": os.cpu_count()},
-        "cases": cases,
-    }
-    args.output.parent.mkdir(parents=True, exist_ok=True)
-    args.output.write_text(json.dumps(record, sort_keys=True, separators=(",", ":"), allow_nan=False) + "\n",
-                           encoding="utf8", newline="\n")
-    print(f"{len(cases)} cases, {args.blocks} alternating blocks: {args.output}")
-
+    runs = args.runs or (100 if several and args.harness in (*SUITES, "extra") else HARNESSES[args.harness][1])
+    if several:
+        found = interleaved(args.harness, binaries[args.tag], {tag: binaries[tag] for tag in named}, runs,
+                            args.blocks, extra)
+    else:
+        sides = {"reference": binaries[args.reference_tag], "candidate": binaries[args.tag]}
+        found = {args.reference_tag: measure(args.harness, sides, args.blocks, runs, extra)}
+    for tag, path in binaries.items():
+        guard.require(hashlib.sha256(path.read_bytes()).hexdigest() == digests[tag],
+                      f"The {tag} executable changed during the run")
+    for tag, (order, cases) in found.items():
+        guard.require(cases, f"No Bykit case was measured with both {tag} and the candidate")
+        record = {
+            "format": guard.PAIRED_FORMAT, "platform": PLATFORM[sys.platform], "harness": args.harness,
+            "tag": args.tag, "reference": tag,
+            "version": versions[args.tag], "referenceVersion": versions[tag],
+            "binary": digests[args.tag], "referenceBinary": digests[tag],
+            "source": source, "run": uuid.uuid4().hex, "startedAt": started, "order": order,
+            "environment": {"system": platform.system(), "arch": platform.machine(), "cpus": os.cpu_count()},
+            "cases": cases,
+        }
+        outputs[tag].parent.mkdir(parents=True, exist_ok=True)
+        outputs[tag].write_text(json.dumps(record, sort_keys=True, separators=(",", ":"), allow_nan=False) + "\n",
+                                encoding="utf8", newline="\n")
+        print(f"{len(cases)} cases: {outputs[tag]}")
 
 if __name__ == "__main__":
     if hasattr(sys.stdout, "reconfigure"):

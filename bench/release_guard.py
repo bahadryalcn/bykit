@@ -63,7 +63,11 @@ PAIRED = {
     "peakMb": ("peakMb", 10),
     "p90Ms": ("ms", 100),
     "p95Ms": ("ms", 100),
+    "tokens": ("tokens", 10),
 }
+# The output of these commands holds a random log name, a port or a temp path, so its token count
+# moves by a few between two runs of one build. Any other token count is decided from the reports.
+VARYING = re.compile(r" \| bykit (?:run --|shot |serve\b)")
 PAIRED_FORMAT = "bykit-paired-1"
 SIDES = ("reference", "candidate")
 BLOCKING = ("missing", "blocked", "overdue", "confirmed", "unresolved", "needsPaired")
@@ -307,9 +311,13 @@ def noise(case, metric, before, after):
     return False
 
 
+def pairable(case, metric):
+    return metric in PAIRED and (metric != "tokens" or case.startswith("cli | ") and bool(VARYING.search(case)))
+
+
 def statistic(metric, values):
     """The same definitions as the harnesses that publish these metrics."""
-    if metric == "cpuMs":
+    if metric in ("cpuMs", "tokens"):
         return statistics.fmean(values)
     ordered = sorted(values)
     if metric == "p90Ms":
@@ -343,7 +351,8 @@ def judge(paired, case, metric, reference):
                 "reference": round(values[0], 3),
                 "candidate": round(values[1], 3),
                 "observations": [len(before), len(after)],
-                "excess": not noise(case, metric, *values),
+                # Half a token on average over the runs is no token.
+                "excess": values[1] - values[0] >= 0.5 if metric == "tokens" else not noise(case, metric, *values),
             }
         )
     if len(runs) < 2:
@@ -511,7 +520,7 @@ def compare(old, current, policy=None, *, paired=None, cross_day=True, release=T
             runs = []
             if value is None:
                 decision = "missing"
-            elif cross_day and metric in PAIRED:
+            elif cross_day and pairable(case, metric):
                 if key not in prior and noise(case, metric, before, value):
                     decision = "withinNoise"
                 else:

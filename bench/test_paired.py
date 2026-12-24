@@ -198,7 +198,63 @@ class EvidenceChecks(unittest.TestCase):
         guard.check_independence(pair(times(100), times(100)))
 
 
+    def test_only_varying_output_gets_its_token_count_from_paired_runs(self):
+        case = "cli | windows | Usual tools | large | Tests | Filtered diagnostics | bykit run -- pytest"
+        old = {"tag": "v0.4.34", "rows": {case: {"tokens": 100}}}
+        new = {"tag": "v0.4.35", "rows": {case: {"tokens": 102}}}
+
+        def runs(before, after):
+            found = pair([1.0], [1.0], reference="v0.4.34", tag="v0.4.35", case=case)
+            for i, data in enumerate(found):
+                data["cases"][case] = {"reference": {"tokens": before + [100 + i]}, "candidate": {"tokens": after + [100 + i]}}
+            return found
+
+        same = guard.compare(old, new, paired=runs([100, 101, 102] * 10, [102, 101, 100] * 10))
+        self.assertEqual(decisions(same), {"tokens": "notReproduced"})
+        more = guard.compare(old, new, paired=runs([100, 101, 102] * 10, [101, 102, 103] * 10))
+        self.assertEqual(decisions(more), {"tokens": "confirmed"})
+        self.assertEqual(decisions(guard.compare(old, new)), {"tokens": "unresolved"})
+        # A command whose output is always the same is still decided from the reports.
+        fixed = [{"tag": tag, "rows": {CASE: {"tokens": n}}} for tag, n in (("v0.4.34", 100), ("v0.4.35", 101))]
+        self.assertEqual(decisions(guard.compare(*fixed)), {"tokens": "blocked"})
+
+
 class PairedRunner(unittest.TestCase):
+    def test_every_call_switches_the_build_and_other_tools_run_once(self):
+        import benchenv as E
+        import compare as C
+
+        calls = []
+
+        def once(arm, env):
+            command = E._with_build(arm.steps)
+            calls.append(command[0])
+            return 0.001 * len(calls), "out", 2 if command[0] == "no-such-command" else 0
+
+        saved = E.REFERENCES, E._candidate
+        E.REFERENCES, E._candidate = {"v1": "old", "v2": "no-such-command"}, "new"
+        try:
+            arms = [C.Arm("bykit", 1, ["new", "find"]), C.Arm("rg", 1, ["rg", "find"])]
+            C.measure(arms, {}, 4, 1, once)
+        finally:
+            E.REFERENCES, E._candidate = saved
+        # A warmup with every build, then rounds that turn around. "v2" lacks the command.
+        self.assertEqual(calls, ["new", "old", "no-such-command", "old", "new", "new", "old", "old", "new", "new", "old", "rg"])
+        self.assertEqual((len(arms[0].times), list(arms[0].builds), len(arms[0].builds["v1"][0])), (4, ["v1"], 4))
+        self.assertEqual((len(arms[1].times), arms[1].builds), (1, {}))
+
+    def test_one_pass_gives_one_record_per_earlier_release(self):
+        def run(command, check, env):
+            name = command[command.index("--bykit") + 1]
+            report = {"benchmarks": [{"name": "find", "passed": True, "timesMs": [1.0]},
+                                     {"name": "new", "passed": name != "old1", "timesMs": [1.0]}]}
+            Path(command[command.index("--json") + 1]).write_text(json.dumps(report), encoding="utf8")
+
+        found = paired_run.interleaved("fixtures", "new", {"v1": "old1", "v2": "old2"}, 1, 2, [], run)
+        self.assertEqual(found["v1"][0], ["candidate", "reference", "reference", "candidate"])
+        self.assertEqual([sorted(found[tag][1]) for tag in ("v1", "v2")], [["perf | find"], ["perf | find", "perf | new"]])
+        self.assertEqual(len(found["v2"][1]["perf | new"]["reference"]["ms"]), 2)
+
     def test_blocks_alternate_and_every_observation_is_pooled(self):
         calls = []
 

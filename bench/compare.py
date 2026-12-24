@@ -158,6 +158,8 @@ def measure(arms, env, runs, warmup, once=None, probed=(), *, mirrored=False):
     """Interleaved runs. An arm that cannot start, or hangs, keeps its row with the reason.
     probed: arms E.missing_feature already ran once; every other arm gets one extra warmup for it."""
     once = once or run_once
+    if E.REFERENCES:
+        return measure_builds(arms, env, runs, max(1, warmup), once)
     arms = [a for a in arms if not a.skip]
     for i in range(-1 if probed else 0, warmup + runs):
         order = round_order(arms, i - warmup if mirrored else i, mirrored)
@@ -194,6 +196,74 @@ def measure(arms, env, runs, warmup, once=None, probed=(), *, mirrored=False):
             if a.check:
                 with E.untracked():
                     a.found.append(a.check())
+    return arms
+
+
+# In a run with several builds: a command this slow stops early, with enough samples for a median.
+BUILD_SECONDS, BUILD_ROUNDS = 240, 12
+
+
+def measure_builds(arms, env, runs, warmup, once):
+    """Every Bykit command with the candidate and with each earlier build, one call after the other.
+    The order turns around every round. Other tools run once, to fill their rows. An earlier build
+    that ends with another exit code has no such command and gets no samples."""
+    sides = [None, *E.REFERENCES]
+    counted = {}
+    for a in [a for a in arms if not a.skip]:
+        a.tokens, a.builds, codes = [], {tag: ([], [], [], []) for tag in E.REFERENCES}, {}
+        started = time.monotonic()
+        for i in range(-warmup, runs):
+            if i >= BUILD_ROUNDS and time.monotonic() - started > BUILD_SECONDS:
+                break
+            for tag in sides if (i + warmup) % 2 == 0 else sides[::-1]:  # the first round starts with the candidate
+                if tag and tag not in a.builds:
+                    continue
+                if a.before:
+                    with E.untracked():
+                        a.before()
+                E.take_named()
+                E.usage_begin()
+                try:
+                    with E.build(E.REFERENCES.get(tag)):
+                        t, out, rc = once(a, env)
+                except (subprocess.TimeoutExpired, OSError) as e:
+                    if tag:
+                        del a.builds[tag]
+                        continue
+                    a.skip = f"failed: {type(e).__name__}"
+                    break
+                finally:
+                    cpu, peak = E.usage_end()
+                if tag is None:
+                    a.cold = t if a.cold is None else a.cold
+                    a.out, a.rc = out, rc
+                    a.exits.append(rc)
+                    if a.validate:
+                        a.valid.append(rc == 0 and a.validate(out.replace("\r\n", "\n").removesuffix("\r")))
+                    if a.check:
+                        with E.untracked():
+                            a.found.append(a.check())
+                    if not E.take_named():  # another tool
+                        a.times, a.builds = [t], {}
+                        a.cpus, a.peaks = ([cpu], [peak]) if cpu is not None else ([], [])
+                        break
+                else:
+                    codes[tag] = rc
+                if i >= 0:
+                    times, cpus, peaks, found = a.builds[tag] if tag else (a.times, a.cpus, a.peaks, a.tokens)
+                    times.append(t)
+                    if cpu is not None:
+                        cpus.append(cpu)
+                        peaks.append(peak)
+                    if out not in counted:
+                        counted[out] = T(out)
+                    found.append(counted[out])
+            for tag in [tag for tag in a.builds if codes[tag] != a.rc]:
+                del a.builds[tag]
+            if a.skip or not a.builds:
+                break
+        if not a.times and not a.skip:  # no earlier build has this command
+            a.times = [a.cold]
     return arms
 
 
@@ -1182,7 +1252,7 @@ def task_port(ws, bk, env, rep, runs, warm):
     rows = rep.table(f"Who is listening on port {port}?", arms, lambda a: "PID found" if pid in a.out else "no PID")
 
     # --kill: a fresh listener per run, started untimed
-    kr = max(3, min(runs, 8))
+    kr = max(3, min(runs, 25 if E.REFERENCES else 8))
     kill_bykit = lambda p: [bk, "port", str(p), "--kill"]
     kill_ps = lambda p: ["powershell", "-NoProfile", "-c",
                          f"Get-NetTCPConnection -LocalPort {p} -State Listen | ForEach-Object {{ Stop-Process -Id $_.OwningProcess -Force }}"]
@@ -1250,7 +1320,7 @@ console.error('widget failed: missing token');</script></body></html>""", encodi
 def task_serve(ws, bk, env, rep, runs):
     site = ws / "site"
     make_site(site)
-    sr = max(3, min(runs, 10))
+    sr = max(3, min(runs, 25 if E.REFERENCES else 10))
     (ws / "server.cjs").write_text(newline="", data=NODE_SERVER, encoding="utf-8")
     defs = [
         ("bykit serve", T("bykit serve site --port 8080"), lambda port: [bk, "serve", str(site), "--port", str(port)], ""),
@@ -1295,7 +1365,7 @@ def task_serve(ws, bk, env, rep, runs):
 
 def task_wait(bk, env, rep, runs):
     """A server that starts answering 0.7 s after it was launched; one wait command per run."""
-    delay, wr = 0.7, max(3, min(runs, 10))
+    delay, wr = 0.7, max(3, min(runs, 25 if E.REFERENCES else 10))
     code = (f"import sys,time,socketserver,http.server as h\ntime.sleep({delay})\n"
             "class H(h.BaseHTTPRequestHandler):\n    def do_GET(s):\n"
             "        s.send_response(200);s.send_header('Content-Length','2');s.end_headers();s.wfile.write(b'ok')\n"
@@ -1416,7 +1486,7 @@ def task_browser(ws, bk, env, rep, runs, chosen=None):
                      "without --browser, bykit and Playwright each pick a browser (see the environment line)")
     site = ws / "site"
     make_site(site)
-    br = max(3, min(runs, 5))
+    br = max(3, min(runs, 25 if E.REFERENCES else 5))
     rows = []
     srv, url = start_site(bk, site, env)
     try:
@@ -1497,6 +1567,7 @@ def main():
     E.exit_on_signals()
     bk = R.find_bykit(a.bykit)
     os.environ["BYKIT"] = bk
+    E.set_candidate(bk)
     env = R.make_env()
     pairs = only is not None and "replace_pairs" in only
     if pairs:
@@ -1565,7 +1636,7 @@ def main():
             r["replace_pairs"] = task_replace(ws, info, bk, env, rep, a.runs, a.warmup,
                                               settle=5.0 if big and WIN else 0.0, pairs=True)
         if want("replace"):
-            r["replace"] = task_replace(ws, info, bk, env, rep, min(a.runs, 8) if big else a.runs, 1 if big else a.warmup,
+            r["replace"] = task_replace(ws, info, bk, env, rep, min(a.runs, BUILD_ROUNDS if E.REFERENCES else 8) if big else a.runs, 1 if big else a.warmup,
                                         settle=5.0 if big and WIN else 0.0, quiet=a.new_modes)
         if want("diff"):
             r["diff"] = task_diff(ws, info, bk, env, rep, a.runs, a.warmup, sc, names=a.new_modes)

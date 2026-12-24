@@ -522,20 +522,32 @@ def t_browser(ws, bk, ab, browser, env, rep, runs):
                  ("screenshot #card", ["screenshot", "#card", str(adir / "warm.png")],
                   [bk, "shot", "--session", "benchwarm", "--out", str(bdir / "warm.png"), "--selector", "#card"]))
         lat, warm_runs, samples = {}, max(30, runs), {}
+        # Every build keeps its own session open (see E.REFERENCES).
+        own = lambda cmd, tag: [f"benchwarm-{tag}" if tag and part == "benchwarm" else part for part in cmd]
         try:
             if not ab_skip:
                 E.run_capture([ab, "open", url], 120, env=e)
-            E.run_capture(sess + [url], 120, env=env)
+            for tag in (None, *E.REFERENCES):
+                with E.build(E.REFERENCES.get(tag)):
+                    E.run_capture(own(sess, tag) + [url], 120, env=env)
             for name, acmd, bcmd in calls:
                 va, vb, ok = [], [], {"a": True, "b": True}
+                earlier = {tag: [] for tag in E.REFERENCES}
                 for i in range(warm_runs + 2):
-                    for who in (("a", "b") if i % 2 == 0 else ("b", "a")):
-                        if who == "a" and ab_skip:
+                    for who in (("a", "b", *E.REFERENCES) if i % 2 == 0 else (*reversed(E.REFERENCES), "b", "a")):
+                        if (who == "a" and ab_skip) or (who not in ok and who not in earlier):
                             continue
-                        cmd, cmd_env = ([ab, *acmd], e) if who == "a" else (bcmd, env)
-                        t0 = time.perf_counter()
-                        r = E.run_capture(cmd, 120, env=cmd_env)
-                        dt = time.perf_counter() - t0
+                        cmd, cmd_env = ([ab, *acmd], e) if who == "a" else (own(bcmd, who if who in earlier else None), env)
+                        with E.build(E.REFERENCES.get(who)):
+                            t0 = time.perf_counter()
+                            r = E.run_capture(cmd, 120, env=cmd_env)
+                            dt = time.perf_counter() - t0
+                        if who in earlier:
+                            if r.returncode:
+                                del earlier[who]
+                            elif i >= 2:
+                                earlier[who].append(dt)
+                            continue
                         ok[who] = ok[who] and r.returncode == 0
                         if i >= 2:
                             (va if who == "a" else vb).append(dt)
@@ -543,13 +555,17 @@ def t_browser(ws, bk, ab, browser, env, rep, runs):
                 lat[name] = ("skipped: " + ab_skip if ab_skip else statistics.median(va) if ok["a"] else failed,
                              statistics.median(vb) if ok["b"] else failed)
                 if ok["b"] and os.environ.get("BYKIT_BENCH_SAMPLES") == "1":
-                    samples[name] = {"ms": [round(t * 1000, 3) for t in vb]}
+                    samples[name] = E.samples(vb, [], [])
+                    if E.REFERENCES:
+                        samples[name]["builds"] = {tag: E.samples(v, [], []) for tag, v in earlier.items()}
         finally:
             try:
                 if not ab_skip:
                     E.run_capture([ab, "close"], 60, env=e)
             finally:
-                E.run_capture(sess + ["--close"], 60, env=env)
+                for tag in (None, *E.REFERENCES):
+                    with E.build(E.REFERENCES.get(tag)):
+                        E.run_capture(own(sess, tag) + ["--close"], 60, env=env)
                 E.wait_gone("__session-watch bench")
         rep.title("Per-call latency once the page is open (agent-browser daemon / bykit session warm)",
                   f"{warm_runs} runs per call after 2 warmups, the two tools alternating.")
@@ -627,6 +643,7 @@ def main():
         a.browser = chrome if E.WIN and Path(chrome).is_file() else E.find_browser()
     C.RG = C.which("rg")
     bk = R.find_bykit(a.bykit)
+    E.set_candidate(bk)
     state = E.temp_dir("rival-state-")
     env = R.make_env()
     rtk_version, SKIP["rtk"] = rival_version(a.rtk, "--rtk")
