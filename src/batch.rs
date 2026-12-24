@@ -4,7 +4,7 @@ use crate::{
     process, read, refs, scan_deadline, search, sql, Result,
 };
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Map, Value};
+use serde_json::{Map, Value};
 use std::{
     borrow::Cow,
     io::{self, Read, Write},
