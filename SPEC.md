@@ -2404,6 +2404,10 @@ folder (copy the database, with its -wal file if there is one)` and exits 1; onl
 whose header says WAL gets that. bykit uses normal SQLite locking for live databases.
 
 A statement SQLite reports as able to write is refused before it runs (exit 2).
+`PRAGMA` reads what the database holds, such as `journal_mode`, `user_version`, `page_size`,
+`auto_vacuum` or `table_info(T)`. A setting that each connection has for itself, such as
+`foreign_keys` or `synchronous`, is refused with that reason: the value of bykit's own
+connection says nothing about the program that uses the database.
 Each call takes one statement. Whitespace, comments and empty semicolons can
 follow its final `;`. An unfinished block comment after it or another statement
 gives exit 2. Each query defaults to a 30 s deadline (exit 1 on timeout).
@@ -2416,7 +2420,9 @@ database (bykit sql never writes)`.
   If SQLite still reports a lock, the error suggests retrying after the other transaction finishes.
 - no query: `N tables and views` (a single one by its kind: `1 table` or `1 view`), then
   `name  R rows` (`1 row`) per table/view; a table
-  too slow to count shows `rows not counted (too slow)` instead of failing the listing.
+  too slow to count shows `rows not counted (too slow)` instead of failing the listing, and
+  one that cannot be read, such as a view of a table that is gone, `rows not counted (REASON)`.
+  Only when none could be counted is it an error.
 - `--schema [table]`: CREATE statements, one per line in name and type order. A
   named table includes its explicit indexes and triggers. A named view still
   shows its CREATE statement and any triggers it owns.

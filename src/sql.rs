@@ -153,6 +153,7 @@ unsafe extern "C" fn read_only_authorizer(
                         | "user_version"
                         | "application_id"
                         | "data_version"
+                        | "auto_vacuum"
                 );
             if allowed_inspection || allowed_getter {
                 ffi::SQLITE_OK
@@ -185,6 +186,22 @@ unsafe extern "C" fn sql_floor(
             _ => ffi::sqlite3_result_null(context),
         }
     }
+}
+
+/// The name in a `PRAGMA NAME` that reads a setting which every connection has for itself.
+fn connection_setting(sql: &str) -> Option<&str> {
+    let sql = sql.trim().trim_end_matches(';').trim_end();
+    let word = sql.get(..6)?;
+    let name = sql[6..].trim_start();
+    let name = name.rsplit('.').next().unwrap_or(name);
+    let settings = "automatic_index busy_timeout cache_size foreign_keys locking_mode mmap_size \
+                    query_only recursive_triggers secure_delete synchronous temp_store \
+                    wal_autocheckpoint";
+    (word.eq_ignore_ascii_case("pragma")
+        && settings
+            .split_ascii_whitespace()
+            .any(|setting| setting.eq_ignore_ascii_case(name)))
+    .then_some(name)
 }
 
 fn result_too_large() -> Error {
@@ -328,6 +345,16 @@ impl Database {
     /// Enforce an allowlist SQLite authorizer so user SQL can never mutate state,
     /// attach external files, or toggle mutating PRAGMAs (even on in-memory CSV/JSONL DBs).
     fn lock_read_only(&self) -> Result<()> {
+        // A virtual table such as an R*Tree prepares its own writes when it is first used, and
+        // the authorizer would refuse them. So each one is used once before, which writes
+        // nothing. One that cannot be used says so when it is read.
+        let (_, tables) = self.rows(
+            "SELECT name FROM sqlite_schema WHERE type = 'table' AND sql LIKE 'create virtual %'",
+            usize::MAX,
+        )?;
+        for table in tables {
+            let _ = self.prepare(&format!("SELECT 1 FROM {} LIMIT 0", quoted(&table[0])));
+        }
         // SAFETY: valid connection handle and extern "C" callback.
         let code = unsafe {
             ffi::sqlite3_set_authorizer(
@@ -510,6 +537,12 @@ impl Database {
         };
         let prepared = Statement(statement);
         if code == ffi::SQLITE_AUTH {
+            // The value of this connection would say nothing about the program's own.
+            if let Some(name) = connection_setting(sql) {
+                return Err(input(format!(
+                    "{name} is set by each connection and not stored in the database: see where the program opens it"
+                )));
+            }
             return Err(input(
                 "read-only: the statement could change the database (bykit sql never writes)",
             ));
@@ -523,8 +556,14 @@ impl Database {
         // SAFETY: `tail` points into `text`, which is still alive.
         let rest = unsafe { CStr::from_ptr(tail) }.to_string_lossy();
         check_tail(&rest)?;
+        // SQLite does not call `PRAGMA journal_mode` a read, also without a value. Of the
+        // pragmas, the authorizer only lets those through that read.
+        let pragma = sql
+            .trim_start()
+            .get(..6)
+            .is_some_and(|word| word.eq_ignore_ascii_case("pragma"));
         // SAFETY: valid prepared statement.
-        if unsafe { ffi::sqlite3_stmt_readonly(statement) } == 0 {
+        if !pragma && unsafe { ffi::sqlite3_stmt_readonly(statement) } == 0 {
             return Err(input(
                 "read-only: the statement could change the database (bykit sql never writes)",
             ));
@@ -787,6 +826,7 @@ pub fn run(
             [only] => format!("1 {}", only[1]),
             _ => format!("{} tables and views", names.len()),
         }];
+        let (mut counted, mut problem) = (names.is_empty(), None);
         for row in names {
             let kind = if row[1] == "view" { " (view)" } else { "" };
             // A table too large (or a view too slow) to count is listed, not fatal.
@@ -794,16 +834,28 @@ pub fn run(
                 &format!("SELECT count(*) FROM {}", quoted(&row[0])),
                 CELL_CHARS,
             ) {
-                Ok((_, count)) => count[0][0]
-                    .parse()
-                    .map(rows_label)
-                    .unwrap_or_else(|_| format!("{} rows", count[0][0])),
+                Ok((_, count)) => {
+                    counted = true;
+                    count[0][0]
+                        .parse()
+                        .map(rows_label)
+                        .unwrap_or_else(|_| format!("{} rows", count[0][0]))
+                }
                 Err(Error { message, .. }) if message.contains("deadline") => {
+                    counted = true;
                     "rows not counted (too slow)".into()
                 }
-                Err(error) => return Err(error),
+                // A view of a table that is gone must not hide the others.
+                Err(error) => {
+                    let count = format!("rows not counted ({})", error.message);
+                    problem.get_or_insert(error);
+                    count
+                }
             };
             lines.push(format!("{}{kind}  {count}", row[0]));
+        }
+        if let (false, Some(error)) = (counted, problem) {
+            return Err(error);
         }
         return Ok(lines.join("\n"));
     };

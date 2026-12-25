@@ -154,3 +154,74 @@ fn a_wal_database_that_is_being_written_shows_what_only_its_wal_file_holds() {
     assert_eq!(code, 0, "{text}");
     assert!(text.contains("\n3\n"), "{text}");
 }
+
+#[test]
+fn settings_are_read_and_never_set() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("a.db");
+    Connection::open(&path).exec("PRAGMA journal_mode = WAL; CREATE TABLE a(x)");
+    let db = path.to_str().unwrap();
+    for (query, value) in [
+        ("PRAGMA journal_mode", "wal"),
+        ("pragma main.auto_vacuum;", "0"),
+        ("PRAGMA encoding", "UTF-8"),
+    ] {
+        let (code, out) = bykit(&["sql", db, query]);
+        assert_eq!(code, 0, "{query}: {out}");
+        assert_eq!(out.lines().nth(1), Some(value), "{query}: {out}");
+    }
+    // Bykit's own connection has another value than the program's.
+    let (code, out) = bykit(&["sql", db, "PRAGMA foreign_keys;"]);
+    assert_eq!(code, 2, "{out}");
+    assert!(
+        out.contains("foreign_keys is set by each connection"),
+        "{out}"
+    );
+    let before = std::fs::read(&path).unwrap();
+    for query in [
+        "PRAGMA journal_mode = DELETE",
+        "PRAGMA journal_mode(delete)",
+        "PRAGMA foreign_keys = 1",
+        "PRAGMA user_version = 7",
+        "PRAGMA wal_checkpoint",
+        "PRAGMA optimize",
+        "PRAGMA incremental_vacuum",
+    ] {
+        let (code, out) = bykit(&["sql", db, query]);
+        assert_eq!(code, 2, "{query}: {out}");
+        assert!(out.contains("read-only"), "{query}: {out}");
+    }
+    assert_eq!(std::fs::read(&path).unwrap(), before);
+}
+
+#[test]
+fn a_virtual_table_is_read_and_a_broken_view_hides_nothing() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("a.db");
+    let connection = Connection::open(&path);
+    connection.exec(
+        "CREATE TABLE a(x); INSERT INTO a VALUES (1), (2);
+         CREATE VIRTUAL TABLE area USING rtree(id, x0, x1);
+         INSERT INTO area VALUES (7, 0, 5);
+         CREATE TABLE gone(x); CREATE VIEW lost AS SELECT * FROM gone; DROP TABLE gone",
+    );
+    drop(connection);
+    let db = path.to_str().unwrap();
+    let (code, out) = bykit(&["sql", db]);
+    assert_eq!(code, 0, "{out}");
+    assert!(out.contains("a  2 rows\narea  1 row\n"), "{out}");
+    assert!(
+        out.contains("lost (view)  rows not counted (no such table: main.gone)"),
+        "{out}"
+    );
+    let (code, out) = bykit(&["sql", db, "SELECT id FROM area"]);
+    assert_eq!((code, out.as_str()), (0, "id\n7\n1 row\n"));
+    for query in [
+        "DELETE FROM area",
+        "INSERT INTO area_node VALUES (1, x'00')",
+    ] {
+        let (code, out) = bykit(&["sql", db, query]);
+        assert_eq!(code, 2, "{query}: {out}");
+        assert!(out.contains("read-only"), "{query}: {out}");
+    }
+}
