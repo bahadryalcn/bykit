@@ -921,7 +921,6 @@ fn close_tab(name: &str, tab: &str, timeout: Duration) -> Result<String> {
     })
 }
 
-/// Make a just-launched browser the session's: pick its tab, record it, start the watcher.
 /// Give the window of a new session the default `--size` of `page` and `shot`. A call's
 /// viewport override ends with its connection; from another window size, each call resized
 /// the page twice, and a screenshot soon after another one waited a frame for that. Best
@@ -935,6 +934,7 @@ fn size_window(browser: &mut Browser, target: &str) {
     let _ = browser.call(None, "Browser.setContentsSize", size);
 }
 
+/// Make a just-launched browser the session's: pick its tab, record it, start the watcher.
 fn adopt(name: &str, dir: &Path, browser: &mut Browser, pid: u32, started: u64) -> Result<State> {
     // The browser's own first tab, so a session really has one tab.
     let started_tab = page_targets(browser)
