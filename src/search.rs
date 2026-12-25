@@ -2563,7 +2563,7 @@ pub(crate) fn mcp_search(
     };
 
     if !effective_query.files {
-        let body = search_view_filtered(&effective_query, false, include)?;
+        let body = search_view_filtered(&effective_query, false, false, include)?;
         if matches_every_line(query) && body.text.len() > MATCH_ALL_CHARS {
             let mut list = mcp_search(
                 &Query {
@@ -2588,7 +2588,7 @@ pub(crate) fn mcp_search(
     }
 
     if !auto_paginate && page.is_none() {
-        let body = search_view_filtered(&effective_query, false, include)?;
+        let body = search_view_filtered(&effective_query, false, false, include)?;
         return Ok(McpSearch { body, saved: 0 });
     }
 
@@ -2776,13 +2776,62 @@ pub fn search_enclosing(query: &Query) -> Result<Body> {
     search_view(query, true)
 }
 
+/// As `search`, but a name with few matches, one of them its declaration, comes with the
+/// declarations around the matches: an agent reads them in its next call anyway, and that
+/// call sends the whole conversation again.
+pub fn search_name(query: &Query) -> Result<Body> {
+    search_view_filtered(query, false, true, |_| true)
+}
+
+/// Most matches and characters of a `search_name` answer with declarations.
+const NAME_MATCHES: usize = 6;
+const NAME_CHARS: usize = 1500;
+
+/// Whether `pattern` can only be the name of something in code.
+pub fn is_name(pattern: &str) -> bool {
+    pattern.len() >= 3
+        && !pattern.starts_with(|c: char| c.is_ascii_digit())
+        && pattern.bytes().all(is_ident_byte)
+}
+
+/// The declarations around `hits`, by file, if they are short and one of them declares `name`.
+fn declared(
+    name: &str,
+    hits: &[Hit],
+    cwd: Option<&Path>,
+    chars: usize,
+) -> Option<Vec<crate::enclosing::Shown>> {
+    if hits.iter().map(|hit| hit.matches).sum::<usize>() > NAME_MATCHES {
+        return None;
+    }
+    let mut found = false;
+    let mut left = NAME_CHARS;
+    let mut all = Vec::with_capacity(hits.len());
+    for hit in hits {
+        if hit.binary {
+            return None;
+        }
+        let mut path = String::new();
+        push_display_path(&mut path, &hit.path, cwd);
+        let lines = hit.shown.lines().map(str::to_owned).collect();
+        let shown = crate::enclosing::show(&hit.path, &path, lines, 0, 0, chars);
+        for line in &shown.lines {
+            left = left.checked_sub(line.len() + 1)?;
+        }
+        found |= shown.declares.iter().any(|declared| declared == name);
+        all.push(shown);
+    }
+    found.then_some(all)
+}
+
 fn search_view(query: &Query, enclosing: bool) -> Result<Body> {
-    search_view_filtered(query, enclosing, |_| true)
+    search_view_filtered(query, enclosing, false, |_| true)
 }
 
 fn search_view_filtered(
     query: &Query,
     enclosing: bool,
+    name: bool,
     include: impl Fn(&Path) -> bool + Sync,
 ) -> Result<Body> {
     let &Query {
@@ -2890,6 +2939,10 @@ fn search_view_filtered(
         text.push_str(")\n");
         lines += 1;
     }
+    let mut declared = name
+        .then(|| declared(query.pattern, &hits, cwd.as_deref(), chars))
+        .flatten()
+        .map(Vec::into_iter);
     for hit in hits {
         let name_start = text.len();
         push_display_path(&mut text, &hit.path, cwd.as_deref());
@@ -2915,16 +2968,19 @@ fn search_view_filtered(
         }
         text.push('\n');
         lines += 1;
-        if enclosing {
-            let hit_lines: Vec<String> = hit.shown.lines().map(str::to_owned).collect();
-            let shown = crate::enclosing::show(
-                &hit.path,
-                &text[name_start..name_end],
-                hit_lines,
-                query.before,
-                query.after,
-                chars,
-            );
+        let short = declared.as_mut().and_then(Iterator::next);
+        if enclosing || short.is_some() {
+            let shown = short.unwrap_or_else(|| {
+                let hit_lines: Vec<String> = hit.shown.lines().map(str::to_owned).collect();
+                crate::enclosing::show(
+                    &hit.path,
+                    &text[name_start..name_end],
+                    hit_lines,
+                    query.before,
+                    query.after,
+                    chars,
+                )
+            });
             units.extend(shown.starts.into_iter().map(|at| at + lines));
             clipped |= shown.clipped;
             lines += shown.lines.len();
@@ -2932,7 +2988,7 @@ fn search_view_filtered(
                 text.push_str(&line);
                 text.push('\n');
             }
-            if shown.context_only {
+            if shown.context_only && enclosing {
                 text.push_str("(declaration unavailable; showing matching lines and context)\n");
                 lines += 1;
             }

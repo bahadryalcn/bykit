@@ -215,3 +215,35 @@ fn a_large_file_keeps_the_exact_matches_instead_of_scanning_declarations() {
         "big.rs\n2:     needle();\n(declaration unavailable; showing matching lines and context)\n"
     );
 }
+
+#[test]
+fn a_name_with_few_matches_comes_with_its_declaration() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    std::fs::write(root.join("tax.js"), "// rates\nfunction taxOf(cents, region) {\n  const rate = region === 'EU' ? 21 : 0;\n  return cents * rate / 100;\n}\nmodule.exports = { taxOf };\n").unwrap();
+    std::fs::write(root.join("order.js"), "const { taxOf } = require('./tax');\nfunction total(subtotal) {\n  const tax = taxOf(subtotal, 'EU');\n  return subtotal + tax;\n}\n").unwrap();
+    let find = |args: &[&str]| {
+        let out = std::process::Command::new(env!("CARGO_BIN_EXE_bykit"))
+            .arg("find")
+            .args(args)
+            .current_dir(root)
+            .env("BYKIT_STATS", "off")
+            .output()
+            .unwrap();
+        String::from_utf8(out.stdout).unwrap()
+    };
+    let shown = find(&["taxOf", "."]);
+    assert!(shown.contains("return cents * rate / 100;"), "{shown}");
+    assert!(shown.contains("2- function total(subtotal) {"), "{shown}");
+    // Only a use, or a view that was asked for: the bare lines.
+    for args in [
+        &["taxOf", "order.js"][..],
+        &["subtotal", "."],
+        &["taxOf", ".", "-C", "0"],
+        &["taxOf", ".", "--all"],
+        &["taxOf\\(", "."],
+    ] {
+        let shown = find(args);
+        assert!(!shown.contains("- "), "{args:?}: {shown}");
+    }
+}

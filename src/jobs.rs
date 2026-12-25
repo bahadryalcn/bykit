@@ -5,6 +5,7 @@ use crate::{
 use clap::{ArgGroup, Args};
 use serde::{Deserialize, Serialize};
 use std::{
+    borrow::Cow,
     collections::VecDeque,
     env, fs, io,
     io::BufRead,
@@ -107,7 +108,7 @@ impl RunArgs {
         }
         let filter = run_filter(self.grep.as_deref(), self.head, self.tail, all)?;
         process::run(
-            &self.command,
+            &without_shell_escapes(&self.command),
             self.foreground_timeout(),
             self.grace,
             budget,
@@ -118,6 +119,41 @@ impl RunArgs {
         )
         .map(Body::text)
     }
+}
+
+/// `node -e 'f(\"a\")'` in PowerShell 7 and POSIX shells hands the backslashes to the program.
+/// The first `\"` stands outside of every string, comment and regular expression there, where
+/// neither JavaScript nor Python can read it, so the code cannot run as given.
+fn without_shell_escapes(command: &[String]) -> Cow<'_, [String]> {
+    let [program, flag, code, ..] = command else {
+        return Cow::Borrowed(command);
+    };
+    let name = Path::new(program)
+        .file_stem()
+        .and_then(|stem| stem.to_str());
+    let known = match name {
+        Some("node") => matches!(flag.as_str(), "-e" | "--eval" | "-p" | "--print" | "-pe"),
+        Some("python" | "python3" | "py") => flag == "-c",
+        _ => false,
+    };
+    let escaped = known
+        && code
+            .split_once("\\\"")
+            .is_some_and(|(before, _)| !before.contains(['"', '\'', '`', '/', '#', '<', '\\']))
+        && code.match_indices('"').all(|(at, _)| {
+            code[..at]
+                .bytes()
+                .rev()
+                .take_while(|&byte| byte == b'\\')
+                .count()
+                == 1
+        });
+    if !escaped {
+        return Cow::Borrowed(command);
+    }
+    let mut command = command.to_vec();
+    command[2] = command[2].replace("\\\"", "\"");
+    Cow::Owned(command)
 }
 
 #[derive(Deserialize, Serialize)]
@@ -545,6 +581,35 @@ fn read_lines(path: &Path, filter: Option<&process::Filter>) -> io::Result<Strin
 
 #[cfg(test)]
 mod tests {
+    use super::without_shell_escapes;
+
+    #[test]
+    fn code_with_escaped_quotes_runs_as_meant_only_when_it_cannot_run_as_given() {
+        let run = |program: &str, flag: &str, code: &str| {
+            let command = [program, flag, code].map(str::to_owned);
+            without_shell_escapes(&command)[2].clone()
+        };
+        assert_eq!(
+            run("node", "-e", r#"f(require(\"./a\").b, \"EU\")"#),
+            r#"f(require("./a").b, "EU")"#
+        );
+        assert_eq!(run("python", "-c", r#"print(\"a\")"#), r#"print("a")"#);
+        // Valid as given, or not certain.
+        for code in [
+            r#"f("a\"b")"#,
+            r#"f('\"a\"')"#,
+            r#"f(`\"a\"`)"#,
+            r#"/\"a\"/.test(x)"#,
+            r#"f(\"a\\\"b\")"#,
+            r#"f(\"a", 1)"#,
+            r"f(1)",
+        ] {
+            assert_eq!(run("node", "-e", code), code);
+        }
+        assert_eq!(run("bash", "-c", r#"echo \"a\""#), r#"echo \"a\""#);
+        assert_eq!(run("node", "x.js", r#"f(\"a\")"#), r#"f(\"a\")"#);
+    }
+
     use super::RunArgs;
     use clap::Parser;
 

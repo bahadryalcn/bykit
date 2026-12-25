@@ -1908,6 +1908,9 @@ fn run(
             } else {
                 (!count).then(|| search::any_of(pattern_flag, *literal))
             };
+            // `-C 0` asks for the bare lines.
+            let context_unset =
+                context.is_none() && before_context.is_none() && after_context.is_none();
             let context = context.unwrap_or(if *enclosing { enclosing::WINDOW } else { 0 });
             let query = search::Query {
                 pattern: any.as_deref().unwrap_or(pattern),
@@ -1936,6 +1939,15 @@ fn run(
                 search::count_patterns(&query, pattern_flag)
             } else if *enclosing {
                 search::search_enclosing(&query)
+            } else if !(*files || *count || *ignore_case || *as_grep || *as_rg)
+                && !(cli.all || cli.json)
+                && max.is_none()
+                && any.is_none()
+                && (query.before, query.after) == (0, 0)
+                && context_unset
+                && search::is_name(pattern)
+            {
+                search::search_name(&query)
             } else {
                 search::search(&query)
             }

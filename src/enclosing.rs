@@ -22,6 +22,8 @@ pub struct Shown {
     /// A shown line was longer than the width.
     pub clipped: bool,
     pub context_only: bool,
+    /// The names of the declarations that `lines` show, the outer ones.
+    pub declares: Vec<String>,
 }
 
 /// One part of the output: a declaration with its matches, or lines around matches outside of
@@ -69,6 +71,7 @@ pub fn show(
             starts,
             clipped: false,
             context_only: true,
+            declares: Vec::new(),
         };
     };
     let lines: Vec<&str> = text.lines().collect();
@@ -79,6 +82,7 @@ pub fn show(
             starts: vec![],
             clipped: false,
             context_only: true,
+            declares: Vec::new(),
         };
     }
     let blocks = read::enclosing_blocks(&lines, path, &hits);
@@ -100,6 +104,10 @@ pub fn show(
         starts: out.starts,
         clipped: out.clipped,
         context_only: false,
+        declares: units
+            .into_iter()
+            .filter_map(|unit| Some(unit.decl?.1))
+            .collect(),
     }
 }
 

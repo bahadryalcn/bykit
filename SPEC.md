@@ -672,6 +672,10 @@ context after the last kept match stays, the context before the first dropped on
 `--enclosing` shows the declaration around a match where the language can be scanned.
 Long declarations keep the lines near the match and a command for the complete range.
 Files larger than 256 KiB use ordinary matches and context.
+Without options that change the view, a pattern that is a plain name (3 or more ASCII
+letters, digits or `_`) with at most 6 matches gets the same view when one match lies in
+the declaration of that name and the lines take at most 1,500 characters. `-C 0`, `--all`,
+`--json`, `--max` and `-i` keep the bare lines.
 
 - `-C N`/`--context N` (0 to 200, default 0; not with `--files` or `--count`, else exit 2)
   also shows the N lines before and after each match as `41- text` (a match is
@@ -1932,7 +1936,8 @@ below its header, and a TOML root without values above the first header's commen
 2. After `unknown check: NAME`, a second line lists the configured names, sorted (`checks: a,
 b`; the first 20, then `and N more`), or says that no checks are configured. Runs from invocation directory, with inherited environment and closed stdin.
 `run` executes its argument vector directly (no implicit shell); shell syntax requires
-an explicit shell command. Windows PATH resolution supports `.exe/.com/.cmd/.bat`.
+an explicit shell command. In `node -e CODE` and `python -c CODE`, quotes that all arrive as
+`\"` lose the backslash when the first one stands where the language cannot read it. Windows PATH resolution supports `.exe/.com/.cmd/.bat`.
 
 `run --detach` starts a background job without a foreground timeout. It closes stdin,
 redirects stdout and stderr to one file in bykit's log directory, and returns
