@@ -3148,8 +3148,12 @@ idle clock, ownership checks; it starts the session when none is live) and its d
 With URL that tab navigates there first, as `page --session NAME URL` does; without URL the
 current page is captured with no reload (a session with no page yet: exit 2, as for
 `page`). Each file sets its size and theme on the tab; the last one stays in effect until
-the next call sets its own (`page` re-applies `--size`/`--theme` on every call). Without
-`--session`, `shot` is unchanged.
+the next call sets its own (`page` re-applies `--size`/`--theme` on every call). The
+viewport override itself ends with each call. Between calls the page has the size of the
+session window, which a new session sets to 1280×900 (`Browser.setContentsSize`; a browser
+without it keeps its own size). At that size a call resizes nothing, so a screenshot right
+after another does not wait for the page to be resized back. Without `--session`, `shot` is
+unchanged.
 
 #### Output of `shot URL` (all modes)
 With one file: `path: W×H px` (plus the `· CSS at …` box with `--selector`). With two or

@@ -1213,3 +1213,39 @@ fn a_session_killed_with_the_callers_job_relaunches() {
     assert!(text.lines().next().unwrap().ends_with(" (new)"), "{text}");
     assert_ne!(guard.pid(), first);
 }
+
+/// A viewport override ends with the call that set it. With another window size behind it,
+/// each call resized the page twice, and the next screenshot waited for the way back.
+#[test]
+fn calls_at_the_default_size_do_not_resize_the_session_page() {
+    if !browser_available() {
+        return;
+    }
+    let guard = Guard::new("window");
+    fs::write(
+        guard.dir.path().join("page.html"),
+        r#"<!doctype html><script>window.seen=[];
+addEventListener('resize',()=>seen.push(innerWidth+'x'+innerHeight))</script><p id=msg>hello</p>"#,
+    )
+    .unwrap();
+    // Two frames, so that a pending resize has reached the page.
+    let read = "new Promise(done => requestAnimationFrame(() => requestAnimationFrame(() => \
+                done(`${innerWidth}x${innerHeight} ${seen.join()}`))))";
+    let later = || std::thread::sleep(Duration::from_millis(200));
+    let (code, text, _) = guard.page(&[&guard.url(), "--eval", read]);
+    assert_eq!(code, 0, "{text}");
+    for _ in 0..2 {
+        later();
+        let (code, text, _) = guard.page(&["--eval", read]);
+        assert_eq!(code, 0, "{text}");
+        assert_eq!(text.lines().last(), Some("1280x900 "), "{text}");
+    }
+    // A tab of its own starts at the same size.
+    let url = guard.url();
+    let (code, text, _) = guard.page(&["--tab", "other", &url, "--eval", read]);
+    assert_eq!(code, 0, "{text}");
+    later();
+    let (code, text, _) = guard.page(&["--tab", "other", "--eval", read]);
+    assert_eq!(code, 0, "{text}");
+    assert_eq!(text.lines().last(), Some("1280x900 "), "{text}");
+}

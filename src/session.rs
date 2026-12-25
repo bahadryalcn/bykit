@@ -922,6 +922,19 @@ fn close_tab(name: &str, tab: &str, timeout: Duration) -> Result<String> {
 }
 
 /// Make a just-launched browser the session's: pick its tab, record it, start the watcher.
+/// Give the window of a new session the default `--size` of `page` and `shot`. A call's
+/// viewport override ends with its connection; from another window size, each call resized
+/// the page twice, and a screenshot soon after another one waited a frame for that. Best
+/// effort: an older browser cannot do it and only stays slower.
+fn size_window(browser: &mut Browser, target: &str) {
+    let target = json!({"targetId": target});
+    let Ok(window) = browser.call(None, "Browser.getWindowForTarget", target) else {
+        return;
+    };
+    let size = json!({"windowId": window["windowId"], "width": 1280, "height": 900});
+    let _ = browser.call(None, "Browser.setContentsSize", size);
+}
+
 fn adopt(name: &str, dir: &Path, browser: &mut Browser, pid: u32, started: u64) -> Result<State> {
     // The browser's own first tab, so a session really has one tab.
     let started_tab = page_targets(browser)
@@ -932,6 +945,7 @@ fn adopt(name: &str, dir: &Path, browser: &mut Browser, pid: u32, started: u64) 
         Some(target) => target,
         None => new_tab(browser)?,
     };
+    size_window(browser, &target);
     let state = State {
         pid,
         started,
@@ -1299,6 +1313,35 @@ mod tests {
         assert!(error
             .message
             .starts_with("browser exited before it was ready; "));
+    }
+
+    #[test]
+    fn a_new_session_window_gets_the_default_size() {
+        use crate::capture::tests::{fake_browser, result};
+        for old in [false, true] {
+            let (mut browser, calls) =
+                fake_browser(Duration::from_secs(5), OnDialog::Dismiss, move |call| {
+                    if old {
+                        let error = json!({"message": "method not found"});
+                        return vec![json!({"id": call["id"], "error": error})];
+                    }
+                    vec![result(call, json!({"windowId": 7}))]
+                });
+            size_window(&mut browser, "page");
+            drop(browser);
+            let calls = calls.join().unwrap();
+            assert_eq!(calls[0]["method"], "Browser.getWindowForTarget");
+            assert_eq!(calls[0]["params"], json!({"targetId": "page"}));
+            if old {
+                assert_eq!(calls.len(), 1);
+            } else {
+                assert_eq!(calls[1]["method"], "Browser.setContentsSize");
+                assert_eq!(
+                    calls[1]["params"],
+                    json!({"windowId": 7, "width": 1280, "height": 900})
+                );
+            }
+        }
     }
 
     #[test]

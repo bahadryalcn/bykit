@@ -41,7 +41,7 @@ fn reply(socket: &mut Socket, message: &Value) -> tungstenite::Result<()> {
 /// A connection that can be used for `timeout`, to a browser that answers each call
 /// with the messages from `answers`. Its thread returns all calls that it read, once
 /// the connection is closed.
-fn fake_browser(
+pub(crate) fn fake_browser(
     timeout: Duration,
     on_dialog: OnDialog,
     mut answers: impl FnMut(&Value) -> Vec<Value> + Send + 'static,
