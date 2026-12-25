@@ -148,10 +148,16 @@ def interleaved(harness, candidate, references, runs, blocks, extra, run=subproc
             with tempfile.TemporaryDirectory() as folder:
                 folder = Path(folder)
                 binary = references[side] if side else candidate
+                line = command(harness, binary, runs, folder, extra)
+                done = run(line, check=False, env=env)
+                if not (folder / "report.json").exists():
+                    # One failed probe on a busy host must not cost all blocks before it.
+                    print(f"{side or 'candidate'}: exit {done.returncode} without a report, measured once more", flush=True)
+                    done = run(line, check=True, env=env)
                 # An earlier release can lack what a newer fixture checks. Its report is still written.
-                done = run(command(harness, binary, runs, folder, extra),
-                           check=side is None and failed is None, env=env)
-                if side is None and failed is not None and done.returncode:
+                if side is None and done.returncode:
+                    if failed is None:
+                        raise subprocess.CalledProcessError(done.returncode, line)
                     failed.append(done.returncode)
                 for case, values in observations(harness, folder, partial=side is not None or failed is not None).items():
                     for key, found in values.items():

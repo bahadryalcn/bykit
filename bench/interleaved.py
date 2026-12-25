@@ -86,6 +86,10 @@ PARTS = {
     "linux-network": [agents("network", "small", True)],
 }
 
+# The two longest parts leave out the release that no target or kept value of their cases comes
+# from (`since` in the last benchmark asset). Look again after each release.
+UNUSED = {"windows-network": "v0.4.34", "windows-replace": "v0.4.33"}
+
 
 def first(pattern, folder):
     found = sorted(path for path in Path(folder).rglob(pattern) if path.is_file())
@@ -172,7 +176,7 @@ def main(argv=None):
     candidate = (args.candidate or ROOT / "target" / "release" / f"bykit{exe}").resolve(strict=True)
     tag = "v" + subprocess.check_output([candidate, "--version"], text=True).split()[1]
     references = {old: (ROOT / "earlier" / old / f"bykit{exe}").resolve(strict=True)
-                  for old in os.environ["REFERENCES"].split()}
+                  for old in os.environ["REFERENCES"].split() if old != UNUSED.get(args.part)}
     tools = Path(os.environ.get("TOOLS", "")).resolve()
     out = Path(os.environ.get("OUT") or ROOT / "bench-out")
     base = dict(os.environ, PYTHONUTF8="1")

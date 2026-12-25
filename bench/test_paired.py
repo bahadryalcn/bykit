@@ -6,6 +6,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from types import SimpleNamespace
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -271,6 +272,7 @@ class PairedRunner(unittest.TestCase):
             report = {"benchmarks": [{"name": "find", "passed": True, "timesMs": [1.0]},
                                      {"name": "new", "passed": name != "old1", "timesMs": [1.0]}]}
             Path(command[command.index("--json") + 1]).write_text(json.dumps(report), encoding="utf8")
+            return SimpleNamespace(returncode=int(name == "old1"))
 
         found = paired_run.interleaved("fixtures", "new", {"v1": "old1", "v2": "old2"}, 1, 2, [], run)
         self.assertEqual(found["v1"][0], ["candidate", "reference", "reference", "candidate"])

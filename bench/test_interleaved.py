@@ -2,6 +2,7 @@
 import json
 import os
 from pathlib import Path
+import subprocess
 import tempfile
 import unittest
 from unittest import mock
@@ -63,6 +64,9 @@ class Parts(unittest.TestCase):
             self.assertIn("fromJSON(needs.plan.outputs.%s)" % name, text)
             self.assertIn("%s: ${{ steps.plan.outputs.%s }}" % (name, name), text)
         self.assertEqual(interleaved.plan("all")["parts"], list(interleaved.PARTS))
+
+    def test_a_part_that_leaves_out_a_release_exists(self):
+        self.assertLessEqual(set(interleaved.UNUSED), set(interleaved.PARTS))
 
     def test_a_plan_for_one_platform(self):
         plan = interleaved.plan("windows")
@@ -137,6 +141,32 @@ class Kept(unittest.TestCase):
         failed = []
         found = paired_run.interleaved("fixtures", "new", {"v1": "old"}, 1, 2, [], run, failed)
         self.assertEqual((sorted(found["v1"][1]), len(failed)), (["perf | find"], 2))
+
+    def test_a_block_without_a_report_is_measured_once_more(self):
+        calls = []
+
+        def run(command, check, env, broken):
+            calls.append((command[command.index("--bykit") + 1], check))
+            if len(calls) in broken:
+                if check:
+                    raise subprocess.CalledProcessError(1, command)
+                return mock.Mock(returncode=1)
+            report = {"benchmarks": [{"name": "find", "passed": True, "timesMs": [1.0]}]}
+            Path(command[command.index("--json") + 1]).write_text(json.dumps(report), encoding="utf8")
+            return mock.Mock(returncode=0)
+
+        def measure(*broken):
+            calls.clear()
+            with mock.patch("builtins.print"):
+                return paired_run.interleaved("fixtures", "new", {"v1": "old"}, 1, 2, [],
+                                              lambda *a, **k: run(*a, **k, broken=broken))
+
+        order, cases = measure(2)["v1"]
+        self.assertEqual(calls, [("new", False), ("old", False), ("old", True), ("old", False), ("new", False)])
+        self.assertEqual((order, len(cases["perf | find"]["reference"]["ms"])),
+                         (["candidate", "reference", "reference", "candidate"], 2))
+        with self.assertRaises(subprocess.CalledProcessError):
+            measure(2, 3)
 
     def test_the_process_startup_row_gets_its_samples(self):
         with tempfile.TemporaryDirectory() as tmp:
