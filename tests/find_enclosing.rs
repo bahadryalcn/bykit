@@ -241,6 +241,8 @@ fn a_name_with_few_matches_comes_with_its_declaration() {
         &["subtotal", "."],
         &["taxOf", ".", "-C", "0"],
         &["taxOf", ".", "--all"],
+        &["taxOf", ".", "-F"],
+        &["taxOf", ".", "--budget", "200"],
         &["taxOf\\(", "."],
     ] {
         let shown = find(args);

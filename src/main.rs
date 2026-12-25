@@ -1939,7 +1939,7 @@ fn run(
                 search::count_patterns(&query, pattern_flag)
             } else if *enclosing {
                 search::search_enclosing(&query)
-            } else if !(*files || *count || *ignore_case || *as_grep || *as_rg)
+            } else if !(*files || *count || *ignore_case || *literal || *as_grep || *as_rg)
                 && !(cli.all || cli.json)
                 && max.is_none()
                 && any.is_none()
@@ -1947,7 +1947,7 @@ fn run(
                 && context_unset
                 && search::is_name(pattern)
             {
-                search::search_name(&query)
+                search::search_name(&query, command_budget)
             } else {
                 search::search(&query)
             }

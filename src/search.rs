@@ -2563,7 +2563,7 @@ pub(crate) fn mcp_search(
     };
 
     if !effective_query.files {
-        let body = search_view_filtered(&effective_query, false, false, include)?;
+        let body = search_view_filtered(&effective_query, false, None, include)?;
         if matches_every_line(query) && body.text.len() > MATCH_ALL_CHARS {
             let mut list = mcp_search(
                 &Query {
@@ -2588,7 +2588,7 @@ pub(crate) fn mcp_search(
     }
 
     if !auto_paginate && page.is_none() {
-        let body = search_view_filtered(&effective_query, false, false, include)?;
+        let body = search_view_filtered(&effective_query, false, None, include)?;
         return Ok(McpSearch { body, saved: 0 });
     }
 
@@ -2778,9 +2778,9 @@ pub fn search_enclosing(query: &Query) -> Result<Body> {
 
 /// As `search`, but a name with few matches, one of them its declaration, comes with the
 /// declarations around the matches: an agent reads them in its next call anyway, and that
-/// call sends the whole conversation again.
-pub fn search_name(query: &Query) -> Result<Body> {
-    search_view_filtered(query, false, true, |_| true)
+/// call sends the whole conversation again. They never take more than a page of `budget`.
+pub fn search_name(query: &Query, budget: usize) -> Result<Body> {
+    search_view_filtered(query, false, Some(budget.min(NAME_CHARS)), |_| true)
 }
 
 /// Most matches and characters of a `search_name` answer with declarations.
@@ -2800,12 +2800,12 @@ fn declared(
     hits: &[Hit],
     cwd: Option<&Path>,
     chars: usize,
+    mut left: usize,
 ) -> Option<Vec<crate::enclosing::Shown>> {
     if hits.iter().map(|hit| hit.matches).sum::<usize>() > NAME_MATCHES {
         return None;
     }
     let mut found = false;
-    let mut left = NAME_CHARS;
     let mut all = Vec::with_capacity(hits.len());
     for hit in hits {
         if hit.binary {
@@ -2815,6 +2815,7 @@ fn declared(
         push_display_path(&mut path, &hit.path, cwd);
         let lines = hit.shown.lines().map(str::to_owned).collect();
         let shown = crate::enclosing::show(&hit.path, &path, lines, 0, 0, chars);
+        left = left.checked_sub(path.len() + 1)?;
         for line in &shown.lines {
             left = left.checked_sub(line.len() + 1)?;
         }
@@ -2825,13 +2826,13 @@ fn declared(
 }
 
 fn search_view(query: &Query, enclosing: bool) -> Result<Body> {
-    search_view_filtered(query, enclosing, false, |_| true)
+    search_view_filtered(query, enclosing, None, |_| true)
 }
 
 fn search_view_filtered(
     query: &Query,
     enclosing: bool,
-    name: bool,
+    name: Option<usize>,
     include: impl Fn(&Path) -> bool + Sync,
 ) -> Result<Body> {
     let &Query {
@@ -2940,8 +2941,7 @@ fn search_view_filtered(
         lines += 1;
     }
     let mut declared = name
-        .then(|| declared(query.pattern, &hits, cwd.as_deref(), chars))
-        .flatten()
+        .and_then(|room| declared(query.pattern, &hits, cwd.as_deref(), chars, room))
         .map(Vec::into_iter);
     for hit in hits {
         let name_start = text.len();

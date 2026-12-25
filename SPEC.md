@@ -674,8 +674,8 @@ Long declarations keep the lines near the match and a command for the complete r
 Files larger than 256 KiB use ordinary matches and context.
 Without options that change the view, a pattern that is a plain name (3 or more ASCII
 letters, digits or `_`) with at most 6 matches gets the same view when one match lies in
-the declaration of that name and the lines take at most 1,500 characters. `-C 0`, `--all`,
-`--json`, `--max` and `-i` keep the bare lines.
+the declaration of that name and the lines take at most 1,500 characters and fit on a page.
+`-C 0`, `-F`, `--all`, `--json`, `--max` and `-i` keep the bare lines.
 
 - `-C N`/`--context N` (0 to 200, default 0; not with `--files` or `--count`, else exit 2)
   also shows the N lines before and after each match as `41- text` (a match is
