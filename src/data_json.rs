@@ -254,7 +254,17 @@ pub fn parse_jsonc(text: &str) -> std::result::Result<Value, json5::Error> {
     // `json5` refuses integers beyond 64 bits, so it checks the text with each number as 0.
     let mut checked = text.to_owned();
     blank_numbers(&root, &mut checked);
-    json5::from_str::<IgnoredAny>(&checked)?;
+    if let Err(error) = json5::from_str::<IgnoredAny>(&checked) {
+        // The message can quote the line, which has to show the numbers of the file. An error
+        // at another place is only about an integer that is too large for `json5`.
+        let json5::Error::Message { location, .. } = &error;
+        return Err(match json5::from_str::<IgnoredAny>(text) {
+            Err(json5::Error::Message { msg, location: at }) if at == *location => {
+                json5::Error::Message { msg, location: at }
+            }
+            _ => error,
+        });
+    }
     value(text, &root).or_else(|_| json5::from_str(text))
 }
 
@@ -828,10 +838,14 @@ fn follows(before: (&str, &Node), after: (&str, &Node), changes: &[Change]) -> b
     let mut places = HashMap::new();
     let mut inside: HashMap<usize, Vec<Change>> = HashMap::new();
     let mut added: Vec<(&str, &Value)> = Vec::new();
+    let mut gone: HashSet<&str> = HashSet::new();
     for (path, value) in changes {
         let Some((first, rest)) = path.split_first() else {
             return false;
         };
+        if let (Part::Key(key), [], None) = (first, rest, value) {
+            gone.insert(key);
+        }
         let at = place(old_text, old, first, &mut places, changes.len());
         match (at, first, value) {
             // The elements after it move, so another index may mean another one.
@@ -851,6 +865,10 @@ fn follows(before: (&str, &Node), after: (&str, &Node), changes: &[Change]) -> b
         let changes = inside.get(&at).map(Vec::as_slice);
         if let Some([([], None)]) = changes {
             continue;
+        }
+        // One more of a key that is deleted: every one has to go, which the values tell.
+        if !gone.is_empty() && item.key(old_text).is_ok_and(|key| gone.contains(&*key)) {
+            return false;
         }
         let Some(other) = others.next() else {
             return false;
@@ -1011,6 +1029,32 @@ mod tests {
             assert!(!follows_text(before, &wrong, &edits), "{wrong}");
         }
         assert!(!follows_text(before, &after_gone, &gone[..1]));
+        let twice = [(key(&["a"]), None)];
+        assert_eq!(
+            apply(r#"{"a":1,"b":3,"a":2}"#, &twice).unwrap(),
+            r#"{"b":3}"#
+        );
+        assert!(!follows_text(r#"{"a":1,"a":2}"#, r#"{"a":1}"#, &twice));
+    }
+
+    #[test]
+    fn a_jsonc_error_quotes_the_file_as_it_is() {
+        for (text, line) in [
+            ("{\n  \"id\": 12345678,\n  : 1\n}", "  : 1"),
+            ("{\"a\": 12345, : 1}", "{\"a\": 12345, : 1}"),
+            (
+                "{\"a\": 12345678901234567890123, : 2}",
+                "12345678901234567890123, : 2}",
+            ),
+            (
+                "{\"id\": 12345678, \"s\": \"\\x4\"}",
+                "12345678, \"s\": \"\\x4\"}",
+            ),
+        ] {
+            let error = parse_jsonc(text).unwrap_err().to_string();
+            assert!(error.contains(line), "{error}");
+        }
+        assert!(parse_jsonc("{a: 12345678901234567890123, /* c */ b: 1.50,}").is_ok());
     }
 
     #[test]
