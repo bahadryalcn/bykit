@@ -178,8 +178,7 @@ Raw patch:
   *** create src/new.ts    (new file; content verbatim until the next `*** ` line)
   *** delete src/old.ts    (remove an existing file; no body lines)
 A hunk's old text (context + `-`) must occur exactly once: add context to make it unique.
-Copy whole lines. A cut first or last line matches only when the old text is unique and that line is context or
-replaced. An empty line in a hunk is a blank context line. Fragment text has no trailing
+Copy whole lines, also the last one: a `-` line that is cut off does not match. An empty line in a hunk is a blank context line. Fragment text has no trailing
 newline (add an empty line before the marker for one); only exact marker lines count inside.
 Consecutive fragments need only one closing `@@ end`: an `@@ old` after `@@ new` starts the next.
 
@@ -300,7 +299,7 @@ fn literal_note(command: &Command) -> Option<String> {
     };
     let broken: Vec<&str> = patterns
         .iter()
-        .filter(|pattern| search::not_a_regex(pattern))
+        .filter(|pattern| search::not_a_regex(pattern) || search::broken_choice(pattern).is_some())
         .map(|pattern| pattern.as_str())
         .collect();
     match broken.as_slice() {
@@ -1870,8 +1869,12 @@ fn run(
             }
             paths.extend(path_flag.iter().cloned());
             // As in rg, repeated patterns without `--count` find a line with any of them.
-            let any =
-                (pattern_flag.len() > 1 && !count).then(|| search::any_of(pattern_flag, *literal));
+            let any = if pattern_flag.len() < 2 {
+                let parts = (!literal).then(|| search::broken_choice(pattern)).flatten();
+                parts.map(|parts| search::any_of(&parts, false))
+            } else {
+                (!count).then(|| search::any_of(pattern_flag, *literal))
+            };
             let context = context.unwrap_or(if *enclosing { enclosing::WINDOW } else { 0 });
             let query = search::Query {
                 pattern: any.as_deref().unwrap_or(pattern),
@@ -2103,7 +2106,10 @@ fn json_each(pattern: &std::path::Path, query: Option<&str>, keys: bool) -> Resu
     }
     let failed = errors.len();
     if failed == files.len() {
-        if let Some(error) = errors.into_iter().next() {
+        if let Some(mut error) = errors.into_iter().next() {
+            if failed > 1 {
+                error.message = format!("no file has an answer\n{}", parts.join("\n"));
+            }
             return Err(error);
         }
     }

@@ -1231,9 +1231,30 @@ impl Pattern<'_> {
 }
 
 /// Whether `pattern` is no regular expression at all, such as `use(` or `foo[`, so the text
-/// itself is meant. Lookaround and backreferences show that a regex was meant: those stay
-/// errors.
+/// itself is meant. Lookaround, backreferences and a `|` show that a regex was meant: those
+/// stay errors.
 pub fn not_a_regex(pattern: &str) -> bool {
+    broken(pattern) && !pattern.contains('|')
+}
+
+/// The parts of a pattern such as `foo(|bar(`, where only the brackets that end a part are not
+/// closed, so each part is meant as it stands. `\|` is the same `|` in the syntax of `grep`.
+pub fn broken_choice(pattern: &str) -> Option<Vec<String>> {
+    if !pattern.contains('|') || !broken(pattern) {
+        return None;
+    }
+    let parts: Vec<String> = pattern
+        .replace(r"\|", "|")
+        .split('|')
+        .map(str::to_owned)
+        .collect();
+    let clear =
+        |part: &String| !part.is_empty() && (!broken(part) || part.ends_with(['(', '[', '{']));
+    parts.iter().all(clear).then_some(parts)
+}
+
+/// Whether `pattern` cannot be parsed, for another reason than a feature that is missing here.
+fn broken(pattern: &str) -> bool {
     use regex_syntax::ast::{parse::Parser, ErrorKind};
     match Parser::new().parse(pattern) {
         Err(error) => !matches!(

@@ -517,8 +517,8 @@ fn a_long_printed_file_gives_its_first_lines_and_a_command_for_the_rest() {
     // The command as printed. Its path has quotes only when it needs them.
     let (_, rest) = hint.split_once("bykit read ").unwrap();
     let (log, range) = rest.split_once(" --lines ").unwrap();
-    assert_eq!(log.starts_with('\''), log.contains(' '), "{hint}");
-    let log = log.trim_matches('\'');
+    assert_eq!(log.starts_with('"'), log.contains(' '), "{hint}");
+    let log = log.trim_matches('"');
     assert_eq!(range, format!("{}:2000", last + 1));
     let read = cargo_bin_cmd!("bykit")
         .current_dir(home.path())

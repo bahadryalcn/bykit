@@ -846,6 +846,11 @@ fn a_pattern_reads_one_key_of_every_file() {
     assert_eq!(code, 1, "{text}");
     assert!(text.contains("config/a.json"), "{text}");
     assert!(text.contains("config/b.json: error"), "{text}");
+    // Each file's error, not only the first.
+    let (code, text) = run(&["config/*.json", "absent"]);
+    assert_ne!(code, 0, "{text}");
+    assert!(text.contains("config/a.json: error"), "{text}");
+    assert!(text.contains("config/b.json: error"), "{text}");
     let (code, text) = run(&["none/*.json", "name"]);
     assert_eq!(code, 2, "{text}");
     assert!(text.contains("no file matches none/*.json"), "{text}");

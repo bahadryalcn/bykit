@@ -358,24 +358,10 @@ fn a_fragment_without_any_end_still_fails() {
 }
 
 #[test]
-fn a_hunk_may_cut_the_ends_of_its_first_and_last_line_when_the_text_is_unique() {
+fn a_hunk_may_cut_what_cannot_change_its_meaning() {
     let s = Sandbox::new();
     let file = "fn a() {\n    let total = read(x);\n    done(); // keep\n}\n";
-    // Both ends are removed lines with a replacement: what they lack stays around it.
-    s.write("a.rs", file);
-    let (code, text) =
-        s.edit("*** a.rs\n-total = read(x);\n-    done();\n+sum = read(y);\n+    stop();\n");
-    assert_eq!(code, 0, "{text}");
-    assert_eq!(
-        s.read("a.rs"),
-        "fn a() {\n    let sum = read(y);\n    stop(); // keep\n}\n"
-    );
-    assert!(
-        text.contains("a.rs:2-3  +2 -2 lines (part of the line)"),
-        "{text}"
-    );
-
-    // A cut context line stays whole.
+    // A context line at either end places the hunk and stays whole.
     s.write("a.rs", file);
     let (code, text) =
         s.edit("*** a.rs\n total = read(x);\n-    done(); // keep\n+    stop(); // keep\n");
@@ -385,12 +371,17 @@ fn a_hunk_may_cut_the_ends_of_its_first_and_last_line_when_the_text_is_unique() 
         text.contains("a.rs:3  +1 -1 lines (part of the line)"),
         "{text}"
     );
-
-    // One line may lack both ends.
     s.write("a.rs", file);
-    let (code, text) = s.edit("*** a.rs\n-read(x)\n+read(z)\n");
+    let (code, text) =
+        s.edit("*** a.rs\n-    let total = read(x);\n+    let total = 1;\n     done();\n");
     assert_eq!(code, 0, "{text}");
-    assert_eq!(s.read("a.rs"), file.replace("read(x)", "read(z)"));
+    assert_eq!(s.read("a.rs"), file.replace("read(x)", "1"));
+
+    // The replacement of a line without its indentation gets it.
+    s.write("a.rs", file);
+    let (code, text) = s.edit("*** a.rs\n-done(); // keep\n+stop();\n");
+    assert_eq!(code, 0, "{text}");
+    assert_eq!(s.read("a.rs"), file.replace("done(); // keep", "stop();"));
 
     // A whole line says nothing extra.
     s.write("a.rs", file);
@@ -404,14 +395,14 @@ fn cut_hunks_keep_line_ends_and_follow_each_other() {
     let s = Sandbox::new();
     s.write(
         "a.ts",
-        "const a = 1;\r\nconst b = 2;\r\nconst c = 3;\r\nconst d = 4;",
+        "f {\r\n  a = 1;\r\n\tb = 2;\r\n  c = 3;\r\n  d = 4;",
     );
     let (code, text) =
-        s.edit("*** a.ts\n-a = 1;\n+a = 10;\n@@\n-b = 2;\n+b = 20;\n@@\n-d = 4\n+d = 40\n");
+        s.edit("*** a.ts\n-a = 1;\n+a = 10;\n@@\n-b = 2;\n+b = 20;\n@@\n-d = 4;\n+d = 40;\n");
     assert_eq!(code, 0, "{text}");
     assert_eq!(
         s.read("a.ts"),
-        "const a = 10;\r\nconst b = 20;\r\nconst c = 3;\r\nconst d = 40;"
+        "f {\r\n  a = 10;\r\n\tb = 20;\r\n  c = 3;\r\n  d = 40;"
     );
     assert_eq!(text.matches("(part of the line)").count(), 2, "{text}");
 }
@@ -419,27 +410,56 @@ fn cut_hunks_keep_line_ends_and_follow_each_other() {
 #[test]
 fn a_cut_line_that_is_not_certain_stays_an_error() {
     let s = Sandbox::new();
-    let file = "let x = 10;\nif ready {\n    go(1);\n}\nif ready {\n    go(2);\n}\n";
-    s.write("a.rs", file);
-    for patch in [
-        // Removed without a replacement.
-        "*** a.rs\n-x = 10;\n if ready {\n",
-        // The text occurs twice.
-        "*** a.rs\n-ready\n+set\n",
-        // The cut splits a word or a number: `10` is not `1`.
-        "*** a.rs\n-let x = 1\n+let x = 2\n",
-        // Other spacing, other case.
-        "*** a.rs\n-X = 10;\n+x = 2;\n",
-        "*** a.rs\n-x  = 10;\n+x = 2;\n",
+    for (file, patch) in [
+        // The same patch once more: the rest of the line would come twice.
+        ("    return a + b\n", "-    return a\n+    return a + b\n"),
+        ("import x as y\n", "-import x\n+import x as y\n"),
+        (
+            "retries = 3  # max\n",
+            "-retries = 3\n+retries = 3  # max\n",
+        ),
+        // Whether the rest should stay is not said.
+        ("x = foo(a, b)\n", "-x = foo(\n+x = bar(c)\n"),
+        ("let total = read(x);\n", "-read(x)\n+read(z)\n"),
+        ("x = 1.5\n", "-x = 1\n+x = 2\n"),
+        ("x = a-b\n", "-x = a\n+x = c\n"),
+        ("v = $foo\n", "-foo\n+bar\n"),
+        ("a = -5\n", "--5\n+-6\n"),
+        // The new lines have an indentation, or it is not known how many lack it.
+        ("f:\n    return x\n", "-return x\n+    return y\n"),
+        ("f:\n    x = 1\n", "-x = 1\n+y = 0\n+x = 2\n"),
+        ("\t\tfoo()\n", "-\tfoo()\n+\tbar()\n"),
+        ("f:\n    x = 1\n", "-x = 1\n"),
+        ("f:\n    x = 1\n", "-x = 1\n+\n"),
+        // One cut context line alone is no place for a new line.
+        ("max = 1\n", " x = 1\n+y = 2\n"),
+        ("f:\n    x = 1\n", " x = 1\n+y = 2\n"),
+        ("f:\n    x = 1\n", "+y = 2\n x = 1\n"),
+        // Something is added beyond the cut line, or the cut splits a word.
+        ("a\nfoo(b, c)\n", " a\n foo(\n+  d\n"),
+        ("if a: b()\nc\n", "+d\n b()\n c\n"),
+        ("a\nx = 10\n", "-a\n+b\n x = 1\n"),
+        ("max = 1\nb\n", " x = 1\n-b\n+c\n"),
+        // The text occurs twice, or with other spacing or case.
+        ("  a();\n  a();\n", "-a();\n+b();\n"),
+        ("  a = 1;\n", "-a  = 1;\n+b;\n"),
+        ("  a = 1;\n", "-A = 1;\n+b;\n"),
         // A blank context line is no part of another line.
-        "*** a.rs\n \n-if ready {\n-    go(1);\n+go();\n",
+        ("x\nif a {\n    b();\n}\n", " \n-if a {\n-    b();\n+c();\n"),
         // Only the first line may lack a start, only the last one an end.
-        "*** a.rs\n if ready\n-    go(1);\n+    go(3);\n",
+        ("if a {\n    b();\n}\n", " if a\n-    b();\n+    c();\n"),
     ] {
-        let (code, text) = s.edit(patch);
-        assert_eq!(code, 2, "{patch:?}: {text}");
+        s.write("a.txt", file);
+        let (code, text) = s.edit(&format!("*** a.txt\n{patch}"));
+        assert_eq!(code, 2, "{file:?} {patch:?}: {text}");
         assert!(text.contains("hunk matched"), "{patch:?}: {text}");
-        assert_eq!(s.read("a.rs"), file, "{patch:?}");
+        assert_eq!(s.read("a.txt"), file, "{patch:?}");
+        // The same rules in the other formats.
+        let (code, text) = s.edit(&format!(
+            "*** Begin Patch\n*** Update File: a.txt\n{patch}*** End Patch\n"
+        ));
+        assert_eq!(code, 2, "{file:?} {patch:?}: {text}");
+        assert_eq!(s.read("a.txt"), file, "{patch:?}");
     }
 }
 

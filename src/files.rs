@@ -2429,61 +2429,61 @@ fn apply(
 type Splices = Vec<(Range<usize>, String)>;
 
 /// For a hunk whose whole lines are not in `text`: the first line of its old text, when that
-/// text is there exactly once but for the start of its first line or the end of its last one.
-/// With it, the new lines with what a removed line lacks. A context line stays whole anyway;
-/// a removed one needs an added line at the same end of the hunk to carry the rest.
+/// text is there exactly once and what the hunk leaves out cannot change what is meant. With
+/// it, the new lines. A context line at either end may be a part of its line if other lines
+/// place the hunk and nothing is added beyond it. A removed first line may lack its indentation,
+/// which its one replacement then gets. A removed line that lacks more is never taken:
+/// `-return a` and `+return a + b` on `return a + b` would double the rest.
 fn cut_ends(
     text: &str,
     old: &[String],
     new: &[String],
     kept: &[(usize, usize)],
 ) -> Option<(usize, Vec<String>)> {
-    let joined = old.join("\n");
-    if joined.is_empty() {
-        return None;
-    }
-    let [at] = occurrences(text, &joined)[..] else {
+    let [at] = occurrences(text, &old.join("\n"))[..] else {
         return None;
     };
-    let end = at + joined.len();
+    let end = at + old.iter().map(|line| line.len() + 1).sum::<usize>() - 1;
     let start = text[..at].rfind('\n').map_or(0, |n| n + 1);
     let stop = text[end..].find('\n').map_or(text.len(), |n| end + n);
     let (before, after) = (&text[start..at], &text[end..stop]);
-    // An extra `\r` has its own hint.
-    if !after.is_empty() && after.bytes().all(|b| b == b'\r') {
-        return None;
-    }
     let word = |c: char| c.is_alphanumeric() || c == '_';
-    // `x = 1` is no part of `x = 10`: a cut inside a word or number is not certain.
+    // `x = 1` is no part of `x = 10`.
     let splits = |a: &str, b: &str| {
         a.chars().next_back().is_some_and(word) && b.chars().next().is_some_and(word)
     };
-    let removed = |line: usize| !kept.iter().any(|&(i, _)| i == line);
-    let added = |line: usize| !kept.iter().any(|&(_, j)| j == line);
-    let last = old.len() - 1;
+    let indented = |line: &str| line.trim().is_empty() || line.starts_with(char::is_whitespace);
+    let (first, last) = (old.first()?, old.last()?);
     let mut new = new.to_vec();
     if !before.is_empty() {
-        // A blank line is no part of a longer one.
-        if old[0].trim().is_empty() {
-            return None;
-        }
-        if removed(0) {
-            if splits(before, &old[0]) || new.is_empty() || !added(0) {
+        if kept.first() == Some(&(0, 0)) {
+            if old.len() < 2 || first.trim().is_empty() || splits(before, first) {
+                return None;
+            }
+        } else {
+            let removes = kept.first().is_none_or(|&(line, _)| line > 0);
+            let added = kept.first().map_or(new.len(), |&(_, line)| line);
+            if !removes
+                || added != 1
+                || !before.trim().is_empty()
+                || indented(first)
+                || indented(&new[0])
+            {
                 return None;
             }
             new[0].insert_str(0, before);
         }
     }
-    if !after.is_empty() {
-        if old[last].trim().is_empty() {
-            return None;
-        }
-        if removed(last) {
-            if splits(&old[last], after) || new.is_empty() || !added(new.len() - 1) {
-                return None;
-            }
-            new.last_mut()?.push_str(after);
-        }
+    // An extra `\r` has its own hint.
+    let whole = after.is_empty();
+    if !whole
+        && (after.bytes().all(|b| b == b'\r')
+            || kept.last() != Some(&(old.len() - 1, new.len().wrapping_sub(1)))
+            || old.len() < 2
+            || last.trim().is_empty()
+            || splits(last, after))
+    {
+        return None;
     }
     Some((text[..at].matches('\n').count(), new))
 }

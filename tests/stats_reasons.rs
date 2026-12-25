@@ -94,7 +94,7 @@ fn real_errors_of_each_family_get_a_reason() {
         (&["find", "absent", "src"], "partial"),
         (&["json", "a.json", "--unused-in", "src"], "partial"),
         (&["json", "a.json", "a["], "path_syntax"),
-        (&["find", "(", ".", "--regex"], "path_syntax"),
+        (&["find", "(?=a)", ".", "--regex"], "path_syntax"),
         (&["json", "a.json", "a.zz"], "not_found"),
         (&["json", "a.json", "a.b[5]"], "not_found"),
         (&["read", "a.txt", "--around", "zzz"], "not_found"),

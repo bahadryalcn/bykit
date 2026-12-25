@@ -818,8 +818,8 @@ fn printed_commands_quote_what_a_shell_would_change() {
         let text = String::from_utf8_lossy(&output.stdout).into_owned();
         let shown = match name {
             "plain.ts" => name.to_owned(),
-            "it's.ts" => format!("\"{name}\""),
-            _ => format!("'{name}'"),
+            "$a.ts" => format!("'{name}'"),
+            _ => format!("\"{name}\""),
         };
         assert!(
             text.contains(&format!("rest: bykit read {shown} --lines ")),

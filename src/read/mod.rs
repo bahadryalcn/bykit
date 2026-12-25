@@ -1196,15 +1196,13 @@ pub(crate) fn inline_view(path: &Path, text: &str, room: usize, all: bool) -> Re
     Ok(format!("{view}\n{shown} · rest: bykit read {name} {rest}"))
 }
 
-/// A path as a shell argument, quoted when a POSIX shell or PowerShell would change it.
+/// A path as a shell argument, quoted when a POSIX shell or PowerShell would change it. Double
+/// quotes come first, as `cmd` knows no others.
 pub(crate) fn quoted(path: &str) -> String {
     let changed = |c: char| c.is_whitespace() || "()$&;'\"[]{}*?!`|<>,".contains(c);
     if !path.starts_with(['#', '~', '@']) && !path.contains(changed) {
         path.to_owned()
-    } else if !path.contains('\'') {
-        format!("'{path}'")
     } else if !path.contains(['"', '$', '`', '!', '\\']) {
-        // Both shells read this the same way.
         format!("\"{path}\"")
     } else {
         format!("'{}'", path.replace('\'', r"'\''"))

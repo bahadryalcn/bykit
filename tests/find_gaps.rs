@@ -1005,6 +1005,16 @@ fn a_pattern_that_is_no_regular_expression_is_searched_as_text() {
     let (code, out) = s.run(&["find", "-c", "-e", "useThing(", "-e", "plain", "a.ts"]);
     assert_eq!(code, 0, "{out}");
     assert!(out.contains("\"useThing(\": 1 file, 1 line"), "{out}");
+    // Brackets that only end a part of an alternation leave no doubt either.
+    for pattern in ["useThing(|absent(", r"absent|foo[", r"useThing(\|plain"] {
+        let (code, out) = s.run(&["find", pattern, "a.ts"]);
+        assert_eq!(code, 0, "{pattern}: {out}");
+        assert!(out.contains(NOTE), "{pattern}: {out}");
+        assert_eq!(s.run(&["find", "-c", pattern, "a.ts"]).0, 0);
+    }
+    for pattern in ["useThing(1|plain", "(foo|bar("] {
+        assert_eq!(s.run(&["find", pattern]).0, 2, "{pattern}");
+    }
     // A valid pattern, -F, lookaround and backreferences stay as they were.
     for args in [
         &["find", "plain"][..],

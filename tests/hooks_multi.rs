@@ -1673,7 +1673,7 @@ fn grep_rewrites_safe_flags_and_rejects_unsafe_forms() {
         "grep -i --ignore-case -r foo src",
         // Invalid/out-of-range context
         "grep -rn -C 201 foo src",
-        "grep -rnC21 foo src",
+        "grep -rnC201 foo src",
         "grep -rn -C -1 foo src",
         "grep -rn -C",
         // Stdin or omitted path without -r
