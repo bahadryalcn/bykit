@@ -185,8 +185,8 @@ fn token_patterns() -> &'static [(Regex, &'static str)] {
     PATTERNS.get_or_init(|| {
         [
             (
-                r"(?i)\b(bearer|basic|token)\s+[A-Za-z0-9\-._~+/]{8,}=*",
-                "$1 [redacted]",
+                r"(?i)\b(bearer|basic|token)\s+(?:(authenticat|authoriz|credential|endpoint|exchange|expir|generat|introspect|mismatch|provid|refresh|requir|signature|validat|verif)([a-z]*)\b|[A-Za-z0-9\-._~+/]{8,}=*)",
+                "",
             ),
             (
                 r"\beyJ[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]*",
@@ -203,9 +203,10 @@ fn token_patterns() -> &'static [(Regex, &'static str)] {
 /// broken or escaped value ends. Only top-level records go through the JSON parser.
 fn redact_text(text: &str) -> String {
     let text = redact_tokens(text);
-    if !text.contains("://") {
+    if !text.contains("//") {
         return text;
     }
+    let text = hide_logins(&text);
     static URL: OnceLock<Regex> = OnceLock::new();
     let url = URL.get_or_init(|| {
         Regex::new(r#"[A-Za-z][A-Za-z0-9+.-]*://[^\s"'<>]+"#).expect("url in a text")
@@ -226,14 +227,79 @@ fn redact_tokens(text: &str) -> String {
     let mut text = text.to_owned();
     for (pattern, with) in token_patterns() {
         if pattern.is_match(&text) {
-            text = pattern.replace_all(&text, *with).into_owned();
+            let hidden = |found: &regex::Captures<'_>| match found.get(1) {
+                // `Token signature is wrong` names no token.
+                _ if found.get(2).is_some() => found[0].to_owned(),
+                Some(scheme) => format!("{} {REDACTED}", scheme.as_str()),
+                None => (*with).to_owned(),
+            };
+            text = pattern.replace_all(&text, hidden).into_owned();
         }
     }
     text
 }
 
+/// Every `//user:password@` hidden, also in an address inside another one.
+fn hide_logins(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(at) = rest.find("//") {
+        let (before, after) = rest.split_at(at + 2);
+        out.push_str(before);
+        rest = after;
+        let ends = |c: char| c.is_whitespace() || matches!(c, '"' | '\'');
+        let end = after.find(ends).unwrap_or(after.len());
+        let end = after[..end].find("//").unwrap_or(end);
+        let address = &after[..end];
+        let host = &address[..address.find(['/', '?', '#']).unwrap_or(end)];
+        // `[::1]:80` is an address of its own.
+        let port = match host.strip_prefix('[') {
+            Some(rest) => rest.rsplit_once(':'),
+            None => host.split_once(':'),
+        };
+        let login = match (host.rfind('@'), port) {
+            (Some(at), colon) => (colon.is_some() || before.ends_with("://")).then_some(at),
+            // A password can hold a `/`, but `localhost:3000/@scope` has a port.
+            (None, Some((_, port))) if !port.bytes().all(|b| b.is_ascii_digit()) => {
+                address.rfind('@')
+            }
+            _ => None,
+        };
+        if let Some(at) = login.filter(|&at| at > 0) {
+            out.push_str(REDACTED);
+            rest = &after[at..];
+        }
+    }
+    out + rest
+}
+
+/// Whether a text of an answer can hold a secret that no other rule finds.
+fn may_hold_secret(text: &str) -> bool {
+    static SECRET: OnceLock<Regex> = OnceLock::new();
+    let named = SECRET.get_or_init(|| {
+        Regex::new(r#"(?i)(passw(or)?d|passphrase|pwd|secret|key|token|credential|sig)[\w-]*["']?\s*[=:]\s*\S"#)
+            .expect("constant regex")
+    });
+    let key = |word: &str| {
+        word.len() >= 16
+            && word.bytes().any(|b| b.is_ascii_digit())
+            && word.bytes().any(|b| b.is_ascii_alphabetic())
+            // An ID such as 123e4567-e89b-12d3-a456-426614174000.
+            && !(word.len() == 36 && word.split('-').map(str::len).eq([8, 4, 4, 4, 12]))
+    };
+    named.is_match(text)
+        || text
+            .split(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '-' | '_')))
+            .any(key)
+}
+
 /// A URL with its credentials and secret-looking query values hidden.
 fn redact_url(url: &str) -> String {
+    // `#access_token=...` is how some logins hand over a token.
+    let (url, fragment) = match url.split_once('#') {
+        Some((url, fragment)) => (url, Some(fragment)),
+        None => (url, None),
+    };
     let (before, query) = match url.split_once('?') {
         Some((before, query)) => (before, Some(query)),
         None => (url, None),
@@ -248,26 +314,30 @@ fn redact_url(url: &str) -> String {
         }
         None => before.to_owned(),
     };
-    if let Some(query) = query {
-        let (query, fragment) = match query.split_once('#') {
-            Some((query, fragment)) => (query, Some(fragment)),
-            None => (query, None),
-        };
-        let pairs: Vec<String> = query
+    let secret = |name: &str| {
+        let name = percent_decode(name);
+        secret_name(&name)
+            || ["key", "sig", "pwd"]
+                .iter()
+                .any(|word| name.eq_ignore_ascii_case(word))
+    };
+    let pairs = |text: &str| {
+        let pairs: Vec<String> = text
             .split('&')
             .map(|pair| match pair.split_once('=') {
-                Some((name, _)) if secret_name(name) || name.eq_ignore_ascii_case("key") => {
-                    format!("{name}={REDACTED}")
-                }
+                Some((name, _)) if secret(name) => format!("{name}={REDACTED}"),
                 _ => pair.to_owned(),
             })
             .collect();
+        pairs.join("&")
+    };
+    if let Some(query) = query {
         out.push('?');
-        out.push_str(&pairs.join("&"));
-        if let Some(fragment) = fragment {
-            out.push('#');
-            out.push_str(fragment);
-        }
+        out.push_str(&pairs(query));
+    }
+    if let Some(fragment) = fragment {
+        out.push('#');
+        out.push_str(&pairs(fragment));
     }
     redact_tokens(&out)
 }
@@ -296,7 +366,7 @@ fn redact_header(name: &str, value: &str) -> String {
             Some((scheme, _)) => format!("{scheme} {REDACTED}"),
             None => REDACTED.into(),
         },
-        "location" | "content-location" | "refresh" | "link" => redact_url(value),
+        "location" | "content-location" | "refresh" | "link" => redact_url(&hide_logins(value)),
         _ if secret_name(name) => REDACTED.into(),
         _ => redact_text(value),
     }
@@ -945,7 +1015,7 @@ fn json_field(value: &Value, error: bool) -> String {
             clip_chars(&format!("{{ {} }}", fields.join(", ")), 2 * TEXT_CHARS)
         }
         Value::Bool(_) | Value::Number(_) => value.to_string(),
-        Value::String(text) if error && text != REDACTED => {
+        Value::String(text) if error && text != REDACTED && !may_hold_secret(text) => {
             clip_chars(&value.to_string(), TEXT_CHARS)
         }
         _ => clip_chars(&json_value_shape(value, 0), 120),
@@ -1403,6 +1473,54 @@ mod tests {
             .unwrap_err()
             .message
             .contains("METHOD comes before URL"));
+    }
+
+    #[test]
+    fn texts_lose_every_form_of_a_login_and_keep_their_words() {
+        for (text, shown) in [
+            (
+                "no http://h1,http://u:S9@h2 up",
+                "no http://h1,http://[redacted]@h2 up",
+            ),
+            (
+                "at http://a/login?next=http://u:S9@h2/x",
+                "at http://a/login?next=http://[redacted]@h2/x",
+            ),
+            ("postgres://app:S9?a/b@db/x", "postgres://[redacted]@db/x"),
+            ("//app:S9@h/x", "//[redacted]@h/x"),
+            ("https://key9@h/x", "https://[redacted]@h/x"),
+            (
+                "http://h/cb#access_token=S9&a=1",
+                "http://h/cb#access_token=[redacted]&a=1",
+            ),
+            (
+                "http://h/?api%5Fkey=S9&sig=S9&b=2",
+                "http://h/?api%5Fkey=[redacted]&sig=[redacted]&b=2",
+            ),
+        ] {
+            assert_eq!(redact_text(text), shown);
+        }
+        for text in [
+            "http://localhost:4873/@scope/pkg is missing",
+            "https://registry.npmjs.org/@scope/pkg?a=1#readme",
+            "http://[::1]:80/a@b",
+            "//@ts-ignore",
+            "see //host/share or mail a@b.c",
+            "Token signature verification failed",
+            "Bearer authentication required",
+        ] {
+            assert_eq!(redact_text(text), text);
+        }
+        for text in ["Password=x;", "key sk-live-FakeKey9zz", "token: abc"] {
+            assert!(may_hold_secret(text), "{text}");
+        }
+        for text in [
+            "duplicate key value violates unique constraint \"users_email_key\"",
+            "order 123e4567-e89b-12d3-a456-426614174000 is missing",
+            "column \"a\" of relation \"b\" does not exist",
+        ] {
+            assert!(!may_hold_secret(text), "{text}");
+        }
     }
 
     #[test]

@@ -552,12 +552,14 @@ whole file content
   If an `@@ old` ends it instead, the call exits 2 (``line N: `*** PATH` is inside the new
   text of a fragment: …``). Usually the `@@ end` before the next file is missing.
 - A hunk (not of a unified diff) whose whole lines are not in the file still applies when its
-  old text, joined, is in the file exactly once, only the first line lacking a start and only
-  the last one an end. Each such line is a context line, which stays whole, or a removed line
-  with an added line at the same end of the hunk, which gets what the old line lacked (as a
-  fragment would). A removed line must not be cut inside a word or number (`x = 1` is not in
-  `x = 10`), a blank line is no part of a line, and an extra `\r` keeps its own error. The
-  changed place says ` (part of the line)`; in JSON the place has `"partOfLine": true`.
+  old text, joined, is in the file exactly once and what it leaves out cannot change what is
+  meant. A context line at the start may lack its start and one at the end its end, if the hunk
+  has another old line, nothing is added beyond the cut line, and the cut splits no word or
+  number (`x = 1` is not in `x = 10`); it stays whole. A removed first line may lack its
+  indentation if exactly one unindented line replaces it, which then gets the indentation. A
+  removed line that lacks anything else is an error, as `-return a` with `+return a + b` on
+  `return a + b` would double the rest. The changed place says ` (part of the line)`; in JSON
+  the place has `"partOfLine": true`.
 - Otherwise, if every line of an anchor or hunk is in the file but the first or last one only
   as a part of its line, the error says what else that line has, e.g. `line 8 of the file goes on
   with " = read();"`.
@@ -613,8 +615,9 @@ default literal off/on as in rg: pattern is a regex). Output grouped by file:
 files only. A single `--count` pattern gives matching lines per file, also with `--files`.
 A pattern that is no valid regular expression (`useThing(`, `foo[`) is searched as text, with
 the exit codes of a literal search and on stderr `note: not a regular expression, searched
-literally`; each `-e` pattern is judged on its own. Lookaround, backreferences and too large
-expressions stay errors, and `replace --regex` stays strict. `--type` also takes a comma list
+literally`; each `-e` pattern is judged on its own, and so are the parts of an alternation in
+which only brackets at the end of a part are open (`foo(|bar(`). Lookaround, backreferences,
+other broken alternations and too large expressions stay errors, and `replace --regex` stays strict. `--type` also takes a comma list
 (`-t ts,tsx`). An argument that starts with `--` and holds a character that no flag has
 (`--font-sans|--font-ui:`) is the pattern.
 Repeated `-e` patterns without `--count` find the lines that match any of them, as in rg.
@@ -887,8 +890,8 @@ HEAD, or a range past the end of the file). An untracked file has `0 commits`. `
   line (`not read: …`) and the exit code is 1.
 - A folder of a file pattern that exists as written is read as a folder, not as a pattern
   (`app/[id]/*.ts`).
-- Paths in printed commands are in single quotes when a POSIX shell or PowerShell would change
-  them.
+- Paths in printed commands are quoted when a POSIX shell or PowerShell would change them, in
+  double quotes unless the path holds a character that keeps its meaning there.
 - `--symbol NAME` and `--at LINE` put the declaration's 1-based inclusive `A:B` range
   above its unnumbered source, unless a line-number flag chooses another format:
   `--line-numbers` numbers every line and `--no-line-numbers` drops the heading too.
@@ -1140,10 +1143,12 @@ with that one field changed. Every path, line number and text stays, in order:
   (`gci`), `rg --files`, or `rg`, `grep`, `git grep` with `-l`, and nothing in the command
   prints the lines of a file (`cat .gitignore; find src` stays as it is, as those lines can look
   like paths). Filters behind a `|`, redirections, `$(...)`, groups and PowerShell blocks are
-  understood; a program the hook does not know counts as one that prints lines. A run with a
+  understood; a program the hook does not know counts as one that prints lines. So do a patch
+  (`git show`, `git log -p`), the `.Line` of a `Select-String` result, and a printed variable
+  that holds the output of such a command. A run with a
   space or quote in any path stays as it is.
 - Two or more neighbouring `PATH:LINE:TEXT` lines of one path become a `PATH` line and
-  `LINE:TEXT` lines; `PATH-LINE-TEXT` context lines join the group. A blank line separates
+  `LINE:TEXT` lines, if the command prints no other lines or the path has a folder or an extension; `PATH-LINE-TEXT` context lines join the group. A blank line separates
   a group from a following line of another kind. For shell tools only when the command runs
   `grep`, `rg`, `git grep`, `Select-String` or `findstr`; for `Grep` always.
 
@@ -1662,7 +1667,8 @@ the terminal, echo can stay off (`stty sane` or `reset` restores it on Unix).
 
 FILE can be a pattern for a query or `--keys` (`bykit json 'config/*.json' name`): each file
 answers as `FILE: value`, or under `==> FILE <==` when it takes several lines. A file without
-the path shows `FILE: error: …` and the exit code is 1.
+the path shows `FILE: error: …` and the exit code is 1; when all fail, these lines are the
+error.
 
 `bykit json FILE [FILES...] --check` validates the supported formats without printing
 their contents. It reports invalid or unreadable files and exits 1 if any fail.
@@ -3409,7 +3415,8 @@ refused (exit 2) for methods other than GET, HEAD and OPTIONS.
 A JSON body longer than 4 KiB is shown as its shape: the type of each top-level key (at most
 16), or of the elements with two samples. Numbers and flags show their value, and in an answer
 of 400 or above short texts do too, also those one level down (`error: {"message": ...}`), as
-they say what went wrong. `--all` prints the whole body
+they say what went wrong. A text that may hold a secret (`key=...`, a long mix of letters and
+digits) is shown as `string`. `--all` prints the whole body
 instead, and `--budget N` pages it.
 
 A text body longer than 4 KiB as shown (pretty-printed and redacted) is also saved to
@@ -3427,7 +3434,7 @@ whose names contain token, secret, password, apikey, session, cookie, credential
 or auth(orization) are `[redacted]`; URLs in `location`, `content-location`, `link` and
 `refresh` lose `user:pass@` and secret-looking query values; JSON values under such keys,
 `Bearer`/`Basic`/`Token` credentials and JWTs in text are replaced by `[redacted]`, and so are
-the login and the secret query values of an address inside a text.
+the login and the secret query or fragment values of an address inside a text.
 
 Exit 0 for any complete status line and headers, whatever the status. Exit 1: connection
 refused (`cannot connect to 127.0.0.1:5173: connection refused`), no answer before the
