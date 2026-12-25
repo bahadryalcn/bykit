@@ -560,6 +560,12 @@ whole file content
 Repository-wide literal (default) or `--regex` replacement, respecting `.gitignore`.
 With `--code-only`, a lexical scanner skips matches in comments and string literals
 for recognized file types. Other file types still receive ordinary text replacement.
+The scanner knows the raw, multi-line and doubled quotes of each language, regular
+expressions in JavaScript, and the text between JSX tags, where a quote is an apostrophe. A
+quote that is not closed on its line, in a language whose strings end there, starts no string.
+A shell here-document is read as a script of its own, so its comments and strings are skipped
+and the rest is replaced, together with both delimiters. A YAML block (`run: |`) is read the
+same way.
 Limit the paths or globs to the intended sources and review the dry run before applying.
 Default is a dry run: print `N matches in M files (dry run)` (`1 match in 1 file (dry run)`)
 and the first matches per file within budget, each file headed `path (N matches)`

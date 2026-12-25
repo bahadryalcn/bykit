@@ -1,4 +1,6 @@
 mod fast;
+mod js_spans;
+mod shell_spans;
 
 use crate::{
     failed,
@@ -2732,7 +2734,9 @@ fn read_into(path: &Path, buf: &mut Vec<u8>) -> std::io::Result<()> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum CodeLang {
     Rust,
-    JsTs,
+    JsTs {
+        jsx: bool,
+    },
     Go,
     CSharp,
     CFamily {
@@ -2740,6 +2744,8 @@ enum CodeLang {
         triple_double: bool,
         triple_single: bool,
         line_comments: bool,
+        /// An unclosed quote hides the rest of its line, as strings may go on in the next one.
+        open_quotes: bool,
     },
     Python,
     Toml,
@@ -2755,39 +2761,52 @@ impl CodeLang {
         let ext = path.extension()?.to_str()?.to_ascii_lowercase();
         match ext.as_str() {
             "rs" => Some(Self::Rust),
-            "js" | "mjs" | "cjs" | "jsx" | "ts" | "mts" | "cts" | "tsx" => Some(Self::JsTs),
+            "js" | "mjs" | "cjs" | "jsx" | "tsx" => Some(Self::JsTs { jsx: true }),
+            "ts" | "mts" | "cts" => Some(Self::JsTs { jsx: false }),
             "go" => Some(Self::Go),
             "cs" => Some(Self::CSharp),
-            "c" | "h" | "cc" | "cpp" | "cxx" | "hpp" | "hh" | "hxx" | "scss" | "less" | "php"
-            | "zig" | "proto" | "jsonc" => Some(Self::CFamily {
+            "c" | "h" | "cc" | "cpp" | "cxx" | "hpp" | "hh" | "hxx" | "scss" | "less" | "zig"
+            | "proto" | "jsonc" => Some(Self::CFamily {
                 nested_block_comments: false,
                 triple_double: false,
                 triple_single: false,
                 line_comments: true,
+                open_quotes: false,
+            }),
+            "php" => Some(Self::CFamily {
+                nested_block_comments: false,
+                triple_double: false,
+                triple_single: false,
+                line_comments: true,
+                open_quotes: true,
             }),
             "css" => Some(Self::CFamily {
                 nested_block_comments: false,
                 triple_double: false,
                 triple_single: false,
                 line_comments: false,
+                open_quotes: false,
             }),
             "java" | "scala" => Some(Self::CFamily {
                 nested_block_comments: false,
                 triple_double: true,
                 triple_single: false,
                 line_comments: true,
+                open_quotes: false,
             }),
             "kt" | "kts" | "swift" => Some(Self::CFamily {
                 nested_block_comments: true,
                 triple_double: true,
                 triple_single: false,
                 line_comments: true,
+                open_quotes: false,
             }),
             "dart" => Some(Self::CFamily {
                 nested_block_comments: false,
                 triple_double: true,
                 triple_single: true,
                 line_comments: true,
+                open_quotes: false,
             }),
             "py" | "pyi" | "pyw" => Some(Self::Python),
             "toml" => Some(Self::Toml),
@@ -2846,33 +2865,72 @@ fn scan_block_comment(bytes: &[u8], start: usize, nested: bool) -> usize {
     i
 }
 
-fn scan_quoted(
-    text: &str,
-    start: usize,
-    quote: u8,
-    backslash_escape: bool,
-    doubled_escape: bool,
+/// How a quoted string goes on until its closing quote.
+#[derive(Clone, Copy)]
+struct Quote {
+    /// A backslash escapes the next character.
+    backslash: bool,
+    /// Two quotes stand for one.
+    doubled: bool,
+    /// The string may go over several lines.
     multiline: bool,
-) -> usize {
-    let bytes = text.as_bytes();
-    let mut i = start + 1;
-    while i < bytes.len() {
-        let b = bytes[i];
-        if backslash_escape && b == b'\\' {
-            i = skip_escape(text, i);
-        } else if b == quote {
-            if doubled_escape && bytes.get(i + 1) == Some(&quote) {
-                i += 2;
-            } else {
-                return i + 1;
-            }
-        } else if !multiline && (b == b'\n' || b == b'\r') {
-            return i;
-        } else {
-            i += 1;
+}
+
+impl Quote {
+    const LINE: Self = Self::new(true, false, false);
+    const RAW_LINE: Self = Self::new(false, false, false);
+    const LINES: Self = Self::new(true, false, true);
+    const RAW_LINES: Self = Self::new(false, false, true);
+    const DOUBLED: Self = Self::new(false, true, true);
+
+    const fn new(backslash: bool, doubled: bool, multiline: bool) -> Self {
+        Self {
+            backslash,
+            doubled,
+            multiline,
         }
     }
-    bytes.len()
+
+    /// The end of the string whose opening quote is at `start`. `None` if it is never closed:
+    /// then the quote is an apostrophe or another sign, and what follows is no string.
+    fn end(self, text: &str, start: usize, quote: u8) -> Option<usize> {
+        let bytes = text.as_bytes();
+        let mut i = start + 1;
+        while i < bytes.len() {
+            let b = bytes[i];
+            if self.backslash && b == b'\\' {
+                i = skip_escape(text, i);
+            } else if b == quote {
+                if self.doubled && bytes.get(i + 1) == Some(&quote) {
+                    i += 2;
+                } else {
+                    return Some(i + 1);
+                }
+            } else if !self.multiline && (b == b'\n' || b == b'\r') {
+                return None;
+            } else {
+                i += 1;
+            }
+        }
+        None
+    }
+}
+
+/// Adds the string with its opening quote at `start` and a prefix from `from`, and returns
+/// where to go on.
+fn quoted(
+    text: &str,
+    spans: &mut Vec<std::ops::Range<usize>>,
+    from: usize,
+    start: usize,
+    quote: u8,
+    rules: Quote,
+) -> usize {
+    let Some(end) = rules.end(text, start, quote) else {
+        return start + 1;
+    };
+    spans.push(from..end);
+    end
 }
 
 fn scan_triple_quoted(text: &str, start: usize, quote: u8, backslash_escape: bool) -> usize {
@@ -2999,86 +3057,17 @@ fn try_lua_long_bracket(bytes: &[u8], i: usize) -> Option<usize> {
     Some(bytes.len())
 }
 
-fn scan_js_template_part(
-    text: &str,
-    span_start: usize,
-    scan_from: usize,
-    spans: &mut Vec<std::ops::Range<usize>>,
-    template_braces: &mut Vec<usize>,
-) -> usize {
-    let bytes = text.as_bytes();
-    let mut i = scan_from;
-    while i < bytes.len() {
-        match bytes[i] {
-            b'\\' => i = skip_escape(text, i),
-            b'`' => {
-                spans.push(span_start..i + 1);
-                return i + 1;
-            }
-            b'$' if bytes.get(i + 1) == Some(&b'{') => {
-                if i > span_start {
-                    spans.push(span_start..i);
-                }
-                template_braces.push(0);
-                return i + 2;
-            }
-            _ => i += 1,
-        }
-    }
-    if bytes.len() > span_start {
-        spans.push(span_start..bytes.len());
-    }
-    bytes.len()
-}
-
-// Division follows a value. A regex can start an expression.
-fn js_regex_end(text: &str, i: usize) -> Option<usize> {
-    let prev = text[..i].trim_end();
-    let word = prev
-        .rsplit(|c: char| !c.is_alphanumeric() && c != '_' && c != '$')
-        .next()?;
-    if !(prev.is_empty()
-        || prev.ends_with([
-            '=', '(', '[', '{', ',', ':', ';', '!', '?', '&', '|', '^', '~', '%', '*', '<', '>',
-        ])
-        || (prev.ends_with(['+', '-']) && !prev.ends_with("++") && !prev.ends_with("--"))
-        || matches!(
-            word,
-            "return"
-                | "case"
-                | "throw"
-                | "yield"
-                | "await"
-                | "typeof"
-                | "void"
-                | "delete"
-                | "in"
-                | "of"
-        ))
-    {
-        return None;
-    }
-    let b = text.as_bytes();
-    let mut class = false;
-    let mut escaped = false;
-    for (offset, &ch) in b[i + 1..].iter().enumerate() {
-        match ch {
-            b'\n' | b'\r' => return None,
-            _ if escaped => escaped = false,
-            b'\\' => escaped = true,
-            b'[' => class = true,
-            b']' => class = false,
-            b'/' if !class => {
-                let mut end = i + offset + 2;
-                while b.get(end).is_some_and(u8::is_ascii_alphabetic) {
-                    end += 1;
-                }
-                return Some(end);
-            }
-            _ => {}
-        }
-    }
-    None
+/// Whether the `'` at `i` separates digits, as in the C++ number `1'000`.
+fn in_number(bytes: &[u8], i: usize) -> bool {
+    // No number is longer.
+    let from = i.saturating_sub(64);
+    let start = bytes[from..i]
+        .iter()
+        .rposition(|b| !is_ident_byte(*b) && *b != b'\'')
+        .map_or(from, |at| from + at + 1);
+    start < i
+        && bytes[start].is_ascii_digit()
+        && bytes.get(i + 1).is_some_and(u8::is_ascii_hexdigit)
 }
 
 // Nested f-strings and format fields share a stack to avoid recursion.
@@ -3107,15 +3096,21 @@ fn py_fstring(b: &[u8], i: usize) -> Option<(u8, usize, usize)> {
 
 /// Computes sorted, non-overlapping byte spans covering strings and comments in `text`.
 fn non_code_spans(text: &str, lang: CodeLang) -> Vec<std::ops::Range<usize>> {
+    match lang {
+        CodeLang::JsTs { jsx } => return js_spans::spans(text, jsx),
+        CodeLang::Shell => return shell_spans::shell(text),
+        CodeLang::Yaml => return shell_spans::yaml(text),
+        _ => {}
+    }
     let bytes = text.as_bytes();
     let len = bytes.len();
     let mut spans = Vec::new();
     let mut i = 0usize;
     let mut py = Vec::new();
-    let mut template_braces: Vec<usize> = Vec::new();
 
     while i < len {
         match lang {
+            CodeLang::JsTs { .. } | CodeLang::Shell | CodeLang::Yaml => return spans,
             CodeLang::Rust => match bytes[i] {
                 b'/' if bytes.get(i + 1) == Some(&b'/') => {
                     let end = scan_line_comment(bytes, i + 2);
@@ -3135,9 +3130,7 @@ fn non_code_spans(text: &str, lang: CodeLang) -> Vec<std::ops::Range<usize>> {
                         && (i == 0 || !is_ident_byte(bytes[i - 1]))
                         && bytes.get(i + 1) == Some(&b'"')
                     {
-                        let end = scan_quoted(text, i + 1, b'"', true, false, true);
-                        spans.push(i..end);
-                        i = end;
+                        i = quoted(text, &mut spans, i, i + 1, b'"', Quote::LINES);
                     } else if bytes[i] == b'b'
                         && (i == 0 || !is_ident_byte(bytes[i - 1]))
                         && bytes.get(i + 1) == Some(&b'\'')
@@ -3153,72 +3146,13 @@ fn non_code_spans(text: &str, lang: CodeLang) -> Vec<std::ops::Range<usize>> {
                     }
                 }
                 b'"' => {
-                    let end = scan_quoted(text, i, b'"', true, false, true);
-                    spans.push(i..end);
-                    i = end;
+                    i = quoted(text, &mut spans, i, i, b'"', Quote::LINES);
                 }
                 b'\'' => {
                     if let Some(end) = try_rust_char_literal(text, i) {
                         spans.push(i..end);
                         i = end;
                     } else {
-                        i += 1;
-                    }
-                }
-                _ => i += 1,
-            },
-            CodeLang::JsTs => match bytes[i] {
-                b'/' if bytes.get(i + 1) == Some(&b'/') => {
-                    let end = scan_line_comment(bytes, i + 2);
-                    spans.push(i..end);
-                    i = end;
-                }
-                b'/' if bytes.get(i + 1) == Some(&b'*') => {
-                    let end = scan_block_comment(bytes, i, false);
-                    spans.push(i..end);
-                    i = end;
-                }
-                b'/' => {
-                    if let Some(end) = js_regex_end(text, i) {
-                        spans.push(i..end);
-                        i = end;
-                    } else {
-                        i += 1;
-                    }
-                }
-                b'"' => {
-                    let end = scan_quoted(text, i, b'"', true, false, false);
-                    spans.push(i..end);
-                    i = end;
-                }
-                b'\'' => {
-                    let end = scan_quoted(text, i, b'\'', true, false, false);
-                    spans.push(i..end);
-                    i = end;
-                }
-                b'`' => {
-                    i = scan_js_template_part(text, i, i + 1, &mut spans, &mut template_braces);
-                }
-                b'{' if !template_braces.is_empty() => {
-                    if let Some(depth) = template_braces.last_mut() {
-                        *depth += 1;
-                    }
-                    i += 1;
-                }
-                b'}' if !template_braces.is_empty() => {
-                    if template_braces.last() == Some(&0) {
-                        template_braces.pop();
-                        i = scan_js_template_part(
-                            text,
-                            i + 1,
-                            i + 1,
-                            &mut spans,
-                            &mut template_braces,
-                        );
-                    } else {
-                        if let Some(depth) = template_braces.last_mut() {
-                            *depth -= 1;
-                        }
                         i += 1;
                     }
                 }
@@ -3236,19 +3170,13 @@ fn non_code_spans(text: &str, lang: CodeLang) -> Vec<std::ops::Range<usize>> {
                     i = end;
                 }
                 b'"' => {
-                    let end = scan_quoted(text, i, b'"', true, false, false);
-                    spans.push(i..end);
-                    i = end;
+                    i = quoted(text, &mut spans, i, i, b'"', Quote::LINE);
                 }
                 b'\'' => {
-                    let end = scan_quoted(text, i, b'\'', true, false, false);
-                    spans.push(i..end);
-                    i = end;
+                    i = quoted(text, &mut spans, i, i, b'\'', Quote::LINE);
                 }
                 b'`' => {
-                    let end = scan_quoted(text, i, b'`', false, false, true);
-                    spans.push(i..end);
-                    i = end;
+                    i = quoted(text, &mut spans, i, i, b'`', Quote::RAW_LINES);
                 }
                 _ => i += 1,
             },
@@ -3264,19 +3192,28 @@ fn non_code_spans(text: &str, lang: CodeLang) -> Vec<std::ops::Range<usize>> {
                     i = end;
                 }
                 b'@' if bytes.get(i + 1) == Some(&b'"') => {
-                    let end = scan_quoted(text, i + 1, b'"', false, true, true);
-                    spans.push(i..end);
-                    i = end;
+                    i = quoted(text, &mut spans, i, i + 1, b'"', Quote::DOUBLED);
+                }
+                b'@' if bytes[i + 1..].starts_with(b"$\"") => {
+                    i = quoted(text, &mut spans, i, i + 2, b'"', Quote::DOUBLED);
+                }
+                // A raw string ends at as many quotes as it starts with.
+                b'"' if bytes[i..].starts_with(b"\"\"\"") => {
+                    let quotes = bytes[i..].iter().take_while(|b| **b == b'"').count();
+                    let inner = i + quotes;
+                    if let Some(at) = text[inner..].find(&text[i..inner]) {
+                        let end = inner + at + quotes;
+                        spans.push(i..end);
+                        i = end;
+                    } else {
+                        i = inner;
+                    }
                 }
                 b'"' => {
-                    let end = scan_quoted(text, i, b'"', true, false, false);
-                    spans.push(i..end);
-                    i = end;
+                    i = quoted(text, &mut spans, i, i, b'"', Quote::LINE);
                 }
                 b'\'' => {
-                    let end = scan_quoted(text, i, b'\'', true, false, false);
-                    spans.push(i..end);
-                    i = end;
+                    i = quoted(text, &mut spans, i, i, b'\'', Quote::LINE);
                 }
                 _ => i += 1,
             },
@@ -3285,6 +3222,7 @@ fn non_code_spans(text: &str, lang: CodeLang) -> Vec<std::ops::Range<usize>> {
                 triple_double,
                 triple_single,
                 line_comments,
+                open_quotes,
             } => match bytes[i] {
                 b'/' if line_comments && bytes.get(i + 1) == Some(&b'/') => {
                     let end = scan_line_comment(bytes, i + 2);
@@ -3313,15 +3251,16 @@ fn non_code_spans(text: &str, lang: CodeLang) -> Vec<std::ops::Range<usize>> {
                     spans.push(i..end);
                     i = end;
                 }
-                b'"' => {
-                    let end = scan_quoted(text, i, b'"', true, false, false);
+                b'\'' if in_number(bytes, i) => i += 1,
+                quote @ (b'"' | b'\'')
+                    if open_quotes && Quote::LINE.end(text, i, quote).is_none() =>
+                {
+                    let end = scan_line_comment(bytes, i + 1);
                     spans.push(i..end);
                     i = end;
                 }
-                b'\'' => {
-                    let end = scan_quoted(text, i, b'\'', true, false, false);
-                    spans.push(i..end);
-                    i = end;
+                quote @ (b'"' | b'\'') => {
+                    i = quoted(text, &mut spans, i, i, quote, Quote::LINE);
                 }
                 _ => i += 1,
             },
@@ -3406,14 +3345,10 @@ fn non_code_spans(text: &str, lang: CodeLang) -> Vec<std::ops::Range<usize>> {
                     i = end;
                 }
                 b'"' => {
-                    let end = scan_quoted(text, i, b'"', true, false, false);
-                    spans.push(i..end);
-                    i = end;
+                    i = quoted(text, &mut spans, i, i, b'"', Quote::LINE);
                 }
                 b'\'' => {
-                    let end = scan_quoted(text, i, b'\'', true, false, false);
-                    spans.push(i..end);
-                    i = end;
+                    i = quoted(text, &mut spans, i, i, b'\'', Quote::LINE);
                 }
                 _ => i += 1,
             },
@@ -3434,37 +3369,10 @@ fn non_code_spans(text: &str, lang: CodeLang) -> Vec<std::ops::Range<usize>> {
                     i = end;
                 }
                 b'"' => {
-                    let end = scan_quoted(text, i, b'"', true, false, false);
-                    spans.push(i..end);
-                    i = end;
+                    i = quoted(text, &mut spans, i, i, b'"', Quote::LINE);
                 }
                 b'\'' => {
-                    let end = scan_quoted(text, i, b'\'', false, false, false);
-                    spans.push(i..end);
-                    i = end;
-                }
-                _ => i += 1,
-            },
-            CodeLang::Shell => match bytes[i] {
-                b'#' if i == 0
-                    || matches!(
-                        bytes[i - 1],
-                        b' ' | b'\t' | b'\n' | b'\r' | b';' | b'&' | b'|' | b'(' | b')'
-                    ) =>
-                {
-                    let end = scan_line_comment(bytes, i + 1);
-                    spans.push(i..end);
-                    i = end;
-                }
-                b'"' => {
-                    let end = scan_quoted(text, i, b'"', true, false, true);
-                    spans.push(i..end);
-                    i = end;
-                }
-                b'\'' => {
-                    let end = scan_quoted(text, i, b'\'', false, false, true);
-                    spans.push(i..end);
-                    i = end;
+                    i = quoted(text, &mut spans, i, i, b'\'', Quote::RAW_LINE);
                 }
                 _ => i += 1,
             },
@@ -3475,32 +3383,10 @@ fn non_code_spans(text: &str, lang: CodeLang) -> Vec<std::ops::Range<usize>> {
                     i = end;
                 }
                 b'"' => {
-                    let end = scan_quoted(text, i, b'"', true, false, true);
-                    spans.push(i..end);
-                    i = end;
+                    i = quoted(text, &mut spans, i, i, b'"', Quote::LINES);
                 }
                 b'\'' => {
-                    let end = scan_quoted(text, i, b'\'', true, false, true);
-                    spans.push(i..end);
-                    i = end;
-                }
-                _ => i += 1,
-            },
-            CodeLang::Yaml => match bytes[i] {
-                b'#' if i == 0 || matches!(bytes[i - 1], b' ' | b'\t' | b'\n' | b'\r') => {
-                    let end = scan_line_comment(bytes, i + 1);
-                    spans.push(i..end);
-                    i = end;
-                }
-                b'"' => {
-                    let end = scan_quoted(text, i, b'"', true, false, true);
-                    spans.push(i..end);
-                    i = end;
-                }
-                b'\'' => {
-                    let end = scan_quoted(text, i, b'\'', false, true, true);
-                    spans.push(i..end);
-                    i = end;
+                    i = quoted(text, &mut spans, i, i, b'\'', Quote::LINES);
                 }
                 _ => i += 1,
             },
@@ -3516,14 +3402,10 @@ fn non_code_spans(text: &str, lang: CodeLang) -> Vec<std::ops::Range<usize>> {
                     i = end;
                 }
                 b'\'' => {
-                    let end = scan_quoted(text, i, b'\'', false, true, true);
-                    spans.push(i..end);
-                    i = end;
+                    i = quoted(text, &mut spans, i, i, b'\'', Quote::DOUBLED);
                 }
                 b'"' => {
-                    let end = scan_quoted(text, i, b'"', false, true, true);
-                    spans.push(i..end);
-                    i = end;
+                    i = quoted(text, &mut spans, i, i, b'"', Quote::DOUBLED);
                 }
                 _ => i += 1,
             },
@@ -3547,14 +3429,10 @@ fn non_code_spans(text: &str, lang: CodeLang) -> Vec<std::ops::Range<usize>> {
                     }
                 }
                 b'"' => {
-                    let end = scan_quoted(text, i, b'"', true, false, false);
-                    spans.push(i..end);
-                    i = end;
+                    i = quoted(text, &mut spans, i, i, b'"', Quote::LINE);
                 }
                 b'\'' => {
-                    let end = scan_quoted(text, i, b'\'', true, false, false);
-                    spans.push(i..end);
-                    i = end;
+                    i = quoted(text, &mut spans, i, i, b'\'', Quote::LINE);
                 }
                 _ => i += 1,
             },
@@ -3962,7 +3840,7 @@ mod line_list_tests {
             "const c = `prefix foo ${foo + `inner foo ${foo}`} suffix foo`;\n",
             "export const out = foo;\n",
         );
-        let spans = non_code_spans(src, CodeLang::JsTs);
+        let spans = non_code_spans(src, CodeLang::JsTs { jsx: false });
         let mut doc = Document::new(src.into());
         let matcher = ReplaceMatcher::new("foo", "bar", false).unwrap();
         let (count, _, _) =
@@ -3982,7 +3860,7 @@ mod line_list_tests {
     fn regex_literals_division_and_interpolated_python() {
         for (lang, src, expected) in [
             (
-                CodeLang::JsTs,
+                CodeLang::JsTs { jsx: true },
                 r"const x = /foo[a/b]\/foo/gi; foo / foo / 2; return /foo/;",
                 r"const x = /foo[a/b]\/foo/gi; bar / bar / 2; return /foo/;",
             ),
@@ -4010,6 +3888,123 @@ mod line_list_tests {
             )
             .unwrap();
             assert_eq!(doc.text, expected);
+        }
+    }
+
+    #[test]
+    fn an_apostrophe_in_text_hides_no_code() {
+        let path = |name: &str| CodeLang::from_path(std::path::Path::new(name)).unwrap();
+        for (name, text, expected) in [
+            (
+                "a.yml",
+                "title: Don't panic\nfoo: 'it''s foo' # foo\nn: \"foo\n  foo\"\nfoo: [ 'foo', foo ]\n",
+                "title: Don't panic\nbar: 'it''s foo' # foo\nn: \"foo\n  foo\"\nbar: [ 'foo', bar ]\n",
+            ),
+            (
+                "a.yaml",
+                "run: |\n  don't foo\n  echo 'foo' foo \"foo\"\n'foo': !t 'foo\n  foo'\nfoo: x\n",
+                "run: |\n  don't bar\n  echo 'foo' bar \"foo\"\n'foo': !t 'foo\n  foo'\nbar: x\n",
+            ),
+            (
+                "a.sh",
+                "echo it\\'s foo\nx=$'it\\'s foo' foo\ncat <<-'EOF' | f 'foo'\n\tDon't\n\tEOF\nfoo 'foo\nfoo' $((1<<2)) foo\n",
+                "echo it\\'s bar\nx=$'it\\'s foo' bar\ncat <<-'EOF' | f 'foo'\n\tDon't\n\tEOF\nbar 'foo\nfoo' $((1<<2)) bar\n",
+            ),
+            // A block of YAML is a script most of the time.
+            (
+                "a.yml",
+                "- run: |  # foo\n    cut -d'/' -f3 foo | sed 's/a/foo/'\n    y=$a'/'; foo 'foo'\n  foo: x\n",
+                "- run: |  # foo\n    cut -d'/' -f3 bar | sed 's/a/foo/'\n    y=$a'/'; bar 'foo'\n  bar: x\n",
+            ),
+            (
+                "a.yml",
+                "run: >-\n  [ \"$(node -p \"require('./${f}').foo\")\" = \"${v}\" ] || { echo foo \"foo\"; }\nfoo: 1\n",
+                "run: >-\n  [ \"$(node -p \"require('./${f}').foo\")\" = \"${v}\" ] || { echo bar \"foo\"; }\nbar: 1\n",
+            ),
+            (
+                "a.yml",
+                "a:\n  - |\n    jq '\n    foo '\n\n    foo --body \"done\n    foo\"\n    cat <<X\n    it's\n    X\n    foo 'foo'\n  - foo\n",
+                "a:\n  - |\n    jq '\n    foo '\n\n    bar --body \"done\n    foo\"\n    cat <<X\n    it's\n    X\n    bar 'foo'\n  - bar\n",
+            ),
+            (
+                "a.yml",
+                "run: cut -d'/' -f foo | sed 's/foo/'\nt: users' foo, John's foo\nx: a | b > foo\n",
+                "run: cut -d'/' -f bar | sed 's/foo/'\nt: users' bar, John's bar\nx: a | b > bar\n",
+            ),
+            (
+                "a.sh",
+                "cat <<'!'\nit's\n!\nfoo\necho 'foo' foo\ncat <<'  END'\n'\n  END\nfoo\n",
+                "cat <<'!'\nit's\n!\nbar\necho 'foo' bar\ncat <<'  END'\n'\n  END\nbar\n",
+            ),
+            (
+                "a.sh",
+                "x=$((a << n)); y='foo'\necho 'foo' # foo\nn\n((foo<<1)); (foo; b) 'foo'\n",
+                "x=$((a << n)); y='foo'\necho 'foo' # foo\nn\n((bar<<1)); (bar; b) 'foo'\n",
+            ),
+            (
+                "a.sh",
+                "git commit -m \"$(cat <<'EOF'\nit's \"foo\" foo\nEOF\n)\" foo\necho \"foo $(foo \"foo\" (foo)) foo\" foo\n",
+                "git commit -m \"$(cat <<'EOF'\nit's \"foo\" bar\nEOF\n)\" bar\necho \"foo $(bar \"foo\" (bar)) foo\" bar\n",
+            ),
+            (
+                "a.sh",
+                "echo \"foo $(foo\" foo\necho 'foo' \"foo\" foo\n",
+                "echo \"foo $(foo\" bar\necho 'foo' \"foo\" bar\n",
+            ),
+            (
+                "a.cpp",
+                "int a = 1'000 + foo; auto h = 0xAB'CD; char c = 'f', d = L'f'; foo(\"foo\");",
+                "int a = 1'000 + bar; auto h = 0xAB'CD; char c = 'f', d = L'f'; bar(\"foo\");",
+            ),
+            (
+                "a.cs",
+                "var a = \"\"\"\n  \"foo\" foo\n  \"\"\"; foo(\"\"); b = $@\"foo\\\"; c = @$\"foo\\\"; foo();",
+                "var a = \"\"\"\n  \"foo\" foo\n  \"\"\"; bar(\"\"); b = $@\"foo\\\"; c = @$\"foo\\\"; bar();",
+            ),
+            (
+                "a.rb",
+                "foo 'foo'\n# foo\n?' ; foo\n",
+                "bar 'foo'\n# foo\n?' ; bar\n",
+            ),
+            (
+                "a.php",
+                "$a = 'foo\nfoo'; foo\nfoo",
+                "$a = 'foo\nbar'; foo\nbar",
+            ),
+        ] {
+            let mut doc = Document::new(text.into());
+            let matcher = ReplaceMatcher::new("foo", "bar", false).unwrap();
+            let spans = non_code_spans(text, path(name));
+            apply_to_doc(&mut doc, &matcher, "bar", false, false, 100, &spans).unwrap();
+            assert_eq!(doc.text, expected, "{name}");
+        }
+    }
+
+    #[test]
+    fn code_only_stays_fast_on_odd_texts() {
+        for (name, part) in [
+            ("a.sh", "echo $((1<<n)) foo\n"),
+            ("a.sh", "cat <<n\n"),
+            ("a.sh", "\"$("),
+            ("a.sh", "(("),
+            ("a.sh", "a'b"),
+            ("a.yml", "a'b"),
+            ("a.yml", ": | "),
+            ("a.yml", "- \"x\" y\n"),
+            ("a.yml", "a: |\n  \"$(\n"),
+            ("a.cpp", "1'"),
+            ("a.tsx", "x = <a>{"),
+            ("a.tsx", "(<a<"),
+            ("a.ts", "=/["),
+            ("a.ts", "(/"),
+            ("a.tsx", "(<a b={/["),
+        ] {
+            let text = part.repeat(500_000 / part.len());
+            let lang = CodeLang::from_path(std::path::Path::new(name)).unwrap();
+            let started = std::time::Instant::now();
+            non_code_spans(&text, lang);
+            let took = started.elapsed();
+            assert!(took.as_secs() < 10, "{name} {part:?}: {took:?}");
         }
     }
 
