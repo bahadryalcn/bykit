@@ -109,7 +109,7 @@ When several suites report the same pair, we use the first suite in this order r
 | Logs, tests and browser | Selected facts, PNG counts and unchecked latency cannot establish the same response. These are reference data. |
 | MCP and CLI | Each batch item must match its own CLI output in order. Transport headings and navigation footers count toward tokens. Warm server timings exclude server startup. |
 
-The source for this page is [Bykit <!--bench:version-->0.4.35<!--/bench-->](../bench/results/current/). The Windows, Linux and macOS runs use the same release version. Compare tools within a single host. Hardware, file systems and background work vary. CLI timings use seven interleaved trials after two warmups, with one warmup for the large write. The full-line bgrep suite uses 15 timed trials. Browser and test runner counts vary by case.
+The source for this page is [Bykit <!--bench:version-->0.4.36<!--/bench-->](../bench/results/current/). The Windows, Linux and macOS runs use the same release version. Compare tools within a single host. Hardware, file systems and background work vary. CLI timings use seven interleaved trials after two warmups, with one warmup for the large write. The full-line bgrep suite uses 15 timed trials. Browser and test runner counts vary by case.
 
 The log example checks that all three failures, the totals and the exit code survive in nine trials. Its token reduction describes a summary of a synthetic 5,000-test log. The full log and the summary serve different purposes and do not enter the matched median. The matrix includes every partial or skipped command from the current reports. Historical agent sessions are excluded.
 
