@@ -75,6 +75,18 @@ class Parts(unittest.TestCase):
         self.assertTrue(plan["parts"] and all(part.startswith("windows-") for part in plan["parts"]))
         self.assertEqual([len(interleaved.plan(name)["reports"]) for name in ("all", "linux", "macos")], [2, 1, 1])
 
+    def test_parts_measured_again_need_no_build_and_get_new_names(self):
+        plan = interleaved.plan("windows", "fixtures|replace", again=True)
+        self.assertEqual((plan["builds"], plan["reports"]), ([], []))
+        self.assertEqual(plan["parts"], ["windows-replace", "windows-fixtures"])
+        self.assertFalse(set(plan["runs"]) & set(interleaved.plan("windows")["runs"]))
+        with self.assertRaises(SystemExit):
+            interleaved.plan("linux", "fixtures")
+
+    def test_the_fixtures_with_half_of_the_rounds_reach_a_p95(self):
+        runs = interleaved.PARTS["windows-fixtures"][0]["runs"]
+        self.assertGreaterEqual(4 * (runs // 2), paired_run.guard.PAIRED["p95Ms"][1])
+
     def test_full_rounds_and_the_peak_pass(self):
         item = interleaved.usual("port", "small", True)
         _, env = interleaved.command(item, "linux-x", 1, {"v1": "old"}, "v2", "new", "out", ["--only", "port"])

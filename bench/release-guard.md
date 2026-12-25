@@ -257,7 +257,15 @@ stop a command after two minutes. Download the Windows executable from the
 `refresh-windows.ps1 -ExpectedSha256`. The Windows-only small tools
 are not part of the job. To measure one platform again, dispatch the workflow on
 the branch with `platform`. Each run makes its own build, so all files of a platform
-must come from the same run. Fetch the paired files and see the open targets with:
+must come from the same build. To measure parts of a run again, for example one that
+ran out of time, dispatch with `build_run` (that run's id) and `parts`:
+
+```sh
+gh workflow run refresh-benchmarks.yml --ref BRANCH -f platform=windows -f build_run=RUN_ID -f parts='fixtures|replace'
+```
+
+It takes the builds of that run, checks that the runtime sources are the same, and
+numbers the new files 3 and 4. Fetch the paired files and see the open targets with:
 
 ```sh
 python bench/collect_paired.py RUN_ID --previous target/bykit-v0.4.35-benchmarks.json

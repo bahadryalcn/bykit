@@ -11,9 +11,18 @@ on:
         type: choice
         options: [all, linux, macos, windows]
         default: all
+      parts:
+        description: Only the interleaved parts that this expression matches (e.g. fixtures|replace)
+        type: string
+        required: false
+      build_run:
+        description: Measure those parts again with the builds of this earlier run
+        type: string
+        required: false
   push:
     branches: ['bench-refresh/**']
 permissions:
+  actions: read
   contents: read
 jobs:
   paired:
@@ -74,6 +83,7 @@ jobs:
       builds: ${{ steps.plan.outputs.builds }}
       reports: ${{ steps.plan.outputs.reports }}
       parts: ${{ steps.plan.outputs.parts }}
+      runs: ${{ steps.plan.outputs.runs }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
@@ -81,11 +91,26 @@ jobs:
       - id: plan
         env:
           PLATFORM: ${{ inputs.platform || 'all' }}
-        run: python3 bench/interleaved.py --plan "$PLATFORM" >> "$GITHUB_OUTPUT"
+          PARTS: ${{ inputs.parts }}
+          BUILD_RUN: ${{ inputs.build_run }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          again=()
+          if [[ -n "$BUILD_RUN" ]]; then
+            again=(--again)
+            # The files name this commit as their source, so the build must come from the same sources.
+            sha=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$BUILD_RUN" --jq .head_sha)
+            git fetch --quiet --depth 1 origin "$sha"
+            git diff --exit-code --stat "$sha" HEAD -- src Cargo.toml Cargo.lock build.rs .cargo
+          fi
+          python3 bench/interleaved.py --plan "$PLATFORM" --parts "$PARTS" "${again[@]}" > plan.txt
+          cat plan.txt >> "$GITHUB_OUTPUT"
 
   # One build for the reports and for the side-by-side runs: the release check compares its digest.
   build:
     needs: plan
+    if: needs.plan.outputs.builds != '[]'
     strategy:
       fail-fast: false
       matrix:
@@ -184,13 +209,14 @@ jobs:
   # twice, in two jobs. bench/interleaved.py says what a part measures.
   interleaved:
     needs: [plan, build]
+    if: ${{ !cancelled() && needs.plan.result == 'success' && (needs.build.result == 'success' || needs.plan.outputs.builds == '[]') }}
     strategy:
       fail-fast: false
       matrix:
-        run: [1, 2]
+        run: ${{ fromJSON(needs.plan.outputs.runs) }}
         part: ${{ fromJSON(needs.plan.outputs.parts) }}
     runs-on: ${{ startsWith(matrix.part, 'windows-') && 'windows-latest' || startsWith(matrix.part, 'macos-') && 'macos-latest' || 'ubuntu-latest' }}
-    timeout-minutes: 60
+    timeout-minutes: 100
     env:
       PART: ${{ matrix.part }}
       OUT: ${{ github.workspace }}/bench-out
@@ -211,6 +237,8 @@ jobs:
         with:
           name: build-${{ startsWith(matrix.part, 'windows-') && 'windows' || startsWith(matrix.part, 'macos-') && 'macos' || 'linux' }}
           path: target/release
+          run-id: ${{ inputs.build_run || github.run_id }}
+          github-token: ${{ github.token }}
       - name: Install comparison tools
         run: bash .github/scripts/bench-tools.sh
       - name: Fetch the earlier releases
@@ -234,7 +262,7 @@ jobs:
              if [[ "$PLATFORM" == windows ]]; then python -m zipfile -e "$archive" .; else tar -xzf "$archive" bykit; fi)
           done
       - name: Measure all builds in turn
-        timeout-minutes: 50
+        timeout-minutes: 90
         env:
           RUN: ${{ matrix.run }}
         run: TOOLS="$RUNNER_TEMP/tools" python bench/interleaved.py "$PART" "$RUN"
