@@ -1141,7 +1141,7 @@ file). Typed at a terminal it reads nothing, prints an error that names
 Configure MCP servers, Bash hooks, marked agent instructions (`<!-- bykit:start --> ... <!-- bykit:end -->`), and (in project scope) starter skill/init files in one atomic step.
 Target agents are selected with `--agent` (`claude`, `codex`, `gemini`, `cursor`, `opencode`,
 `grok`, `antigravity`, `windsurf`, `hermes`, `pi`, `omp`, `all`) or `--all` (which means every
-agent, not global `--all`).
+agent, not global `--all`; next to an `--agent` it adds nothing).
 
 - **Project-only mode (default, no `--global`):** runs inside a Git repository and never writes to
   user-global home directories. Without `--agent` or `--all`, detects project markers (`.claude/` or

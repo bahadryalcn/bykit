@@ -909,6 +909,18 @@ fn global_auto_detects_installed_agents_outside_git_repo() {
 }
 
 #[test]
+fn a_named_agent_wins_over_all() {
+    let env = GlobalEnv::new();
+    let out = env.setup(&["--global", "--agent", "claude", "--all", "--dry-run"]);
+    assert!(out.contains("~/.claude/settings.json"), "{out}");
+    for other in [".codex", ".gemini", ".cursor", ".hermes"] {
+        assert!(!out.contains(other), "{out}");
+    }
+    let every = env.setup(&["--global", "--agent", "all", "--dry-run"]);
+    assert!(every.contains(".hermes"), "{every}");
+}
+
+#[test]
 fn global_dry_run_writes_nothing_and_creates_no_backups() {
     let env = GlobalEnv::new();
     env.write_home(".claude.json", r#"{"keep": true}"#);

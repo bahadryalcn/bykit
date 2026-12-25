@@ -15,10 +15,10 @@ use std::{
 
 #[derive(clap::Args, Default)]
 pub struct Args {
-    /// Target agent; repeat it or use `all`
+    /// Target agent; repeat it, or use `all` (or only `--all`) for every one
     #[arg(long = "agent", value_enum, value_name = "AGENT")]
     pub agents: Vec<Agent>,
-    /// Configure every supported agent (populated from `--all`)
+    /// Without `--agent`: every supported agent (populated from `--all`)
     #[arg(skip)]
     pub all: bool,
     /// Configure user-global agent configs under your home directory (works outside Git repos)
@@ -378,7 +378,7 @@ pub fn print(args: &Args) -> Result<String> {
     if args.uninstall {
         return Err(input("setup --print cannot be combined with --uninstall"));
     }
-    if args.all || args.agents.len() != 1 || args.agents[0] == Agent::All {
+    if args.agents.len() != 1 || args.agents[0] == Agent::All {
         return Err(input(
             "setup --print requires one --agent (claude, codex, gemini, cursor, opencode, grok, antigravity, windsurf, hermes)",
         ));
@@ -552,7 +552,8 @@ fn detect_global_agents(home: &Path) -> Vec<Agent> {
 }
 
 fn resolve_agents(root: &Path, args: &Args) -> Result<Vec<Agent>> {
-    if args.all || args.agents.contains(&Agent::All) {
+    // Elsewhere `--all` means "print everything", so it must not widen a named agent.
+    if args.agents.contains(&Agent::All) || (args.all && args.agents.is_empty()) {
         return Ok(CONCRETE_AGENTS.to_vec());
     }
     if !args.agents.is_empty() {
