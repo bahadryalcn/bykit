@@ -1109,9 +1109,12 @@ with that one field changed. Every path, line number and text stays, in order:
 - Terminal escapes and the `\r` of `\r\n` are removed.
 - At least 6 neighbouring lines that are each one path with a folder become
   `folder/ name name name`, one line per run of the same folder. Only when the command runs
-  `git ls-files`, `git diff|show|log --name-only`, `find`, `fd`, `ls`, `Get-ChildItem`
-  (`gci`), `rg --files`, or `rg`, `grep`, `git grep` with `-l`. A run with a space or quote
-  in any path stays as it is.
+  `git ls-files`, `git diff|show|log --name-only`, `find`, `fd`, `ls`, `dir`, `Get-ChildItem`
+  (`gci`), `rg --files`, or `rg`, `grep`, `git grep` with `-l`, and nothing in the command
+  prints the lines of a file (`cat .gitignore; find src` stays as it is, as those lines can look
+  like paths). Filters behind a `|`, redirections, `$(...)`, groups and PowerShell blocks are
+  understood; a program the hook does not know counts as one that prints lines. A run with a
+  space or quote in any path stays as it is.
 - Two or more neighbouring `PATH:LINE:TEXT` lines of one path become a `PATH` line and
   `LINE:TEXT` lines; `PATH-LINE-TEXT` context lines join the group. A blank line separates
   a group from a following line of another kind. For shell tools only when the command runs

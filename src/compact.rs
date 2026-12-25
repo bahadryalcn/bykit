@@ -114,73 +114,277 @@ fn compact(text: &str, (lists, searches): (bool, bool)) -> Option<String> {
     (saved >= MIN_SAVED && saved * 20 >= before).then_some(short)
 }
 
-/// The words of each simple command, without what the quotes hold apart.
-fn segments(command: &str) -> Vec<Vec<String>> {
-    let mut segments = vec![Vec::new()];
-    let mut word = String::new();
-    let mut quote = None;
-    let mut chars = command.chars().peekable();
-    while let Some(c) = chars.next() {
-        if c == '\\' && quote != Some('\'') {
-            if let Some(next) = chars.next_if(|n| "\"';|&()\r\n".contains(*n)) {
-                if !matches!(next, '\r' | '\n') {
-                    word.push(next);
+/// One command of a script.
+#[derive(Default)]
+struct Simple {
+    /// It reads the output of the one before.
+    piped: bool,
+    /// What it prints goes into a word of another command or into a file.
+    hidden: bool,
+    /// It starts with a quoted text, which PowerShell prints.
+    quoted: bool,
+    words: Vec<String>,
+}
+
+impl Simple {
+    /// Whether a `$(...)` in the word that comes next is printed, as by `echo`.
+    fn shows_words(&self, word: &str) -> bool {
+        match self.words.get(command_word(&self.words)) {
+            Some(first) => matches!(
+                program(first).as_str(),
+                "echo" | "printf" | "write-host" | "write-output" | "write"
+            ),
+            None => self.quoted || (self.words.is_empty() && word.is_empty()),
+        }
+    }
+}
+
+/// The commands of a script in the syntax that shells and PowerShell share.
+struct Script<'a> {
+    chars: std::iter::Peekable<std::str::Chars<'a>>,
+    commands: Vec<Simple>,
+    /// A command or a loop reads a file with `<`.
+    reads_file: bool,
+}
+
+impl Script<'_> {
+    /// `None` if it nests too deeply.
+    fn read(command: &str) -> Option<Script<'_>> {
+        let mut script = Script {
+            chars: command.chars().peekable(),
+            commands: Vec::new(),
+            reads_file: false,
+        };
+        script.commands_until_end(false, false, 0)?;
+        Some(script)
+    }
+
+    fn end_word(word: &mut String, now: &mut Simple) {
+        if !word.is_empty() {
+            now.words.push(std::mem::take(word));
+        }
+    }
+
+    fn end_command(&mut self, word: &mut String, now: &mut Simple, hidden: bool) {
+        Self::end_word(word, now);
+        if !now.words.is_empty() {
+            let next = Simple {
+                hidden,
+                ..Default::default()
+            };
+            self.commands.push(std::mem::replace(now, next));
+        }
+    }
+
+    /// Skips to the end of `open` brackets, past quoted texts.
+    fn skip(&mut self, mut open: usize, (start, end): (char, char)) {
+        let mut quote = None;
+        for c in self.chars.by_ref() {
+            match quote {
+                Some(q) if c == q => quote = None,
+                Some(_) => {}
+                None if c == '\'' || c == '"' => quote = Some(c),
+                None if c == start => open += 1,
+                None if c == end => {
+                    open -= 1;
+                    if open == 0 {
+                        return;
+                    }
+                }
+                None => {}
+            }
+        }
+    }
+
+    /// `{a,b}` or `{}` in a word, and no block of commands.
+    fn braces(&mut self) -> Option<String> {
+        let mut text = String::from("{");
+        for c in self.chars.clone().take(256) {
+            if c.is_whitespace() || c == ';' {
+                return None;
+            }
+            text.push(c);
+            if c == '}' {
+                self.chars.nth(text.chars().count() - 2);
+                return Some(text);
+            }
+        }
+        None
+    }
+
+    /// Reads to the end, or with `inner` to the `)` of a `$(...)`.
+    fn commands_until_end(&mut self, inner: bool, hidden: bool, depth: usize) -> Option<()> {
+        if depth > 8 {
+            return None;
+        }
+        let mut now = Simple {
+            hidden,
+            ..Default::default()
+        };
+        let mut word = String::new();
+        let mut quote = None;
+        let mut groups = 0usize;
+        while let Some(c) = self.chars.next() {
+            if c == '\\' && quote != Some('\'') {
+                if let Some(next) = self.chars.next_if(|n| "\"';|&()<>\r\n".contains(*n)) {
+                    if !matches!(next, '\r' | '\n') {
+                        word.push(next);
+                    }
+                    continue;
+                }
+            }
+            if c == '$' && quote != Some('\'') && self.chars.next_if_eq(&'(').is_some() {
+                if self.chars.next_if_eq(&'(').is_some() {
+                    self.skip(2, ('(', ')'));
+                } else {
+                    let hidden = hidden || !now.shows_words(&word);
+                    self.commands_until_end(true, hidden, depth + 1)?;
+                }
+                word.push_str("$()");
+                continue;
+            }
+            if let Some(open) = quote {
+                if c == open {
+                    quote = None;
+                } else {
+                    word.push(c);
                 }
                 continue;
             }
-        }
-        if let Some(open) = quote {
-            if c == open {
-                quote = None;
-            } else {
-                word.push(c);
-            }
-            continue;
-        }
-        match c {
-            '\'' | '"' => quote = Some(c),
-            '#' if word.is_empty() => while chars.next_if(|n| *n != '\n').is_some() {},
-            ' ' | '\t' | '\r' | '\n' | ';' | '|' | '&' | '(' | ')' | '{' | '}' | '`' => {
-                let words: &mut Vec<String> = segments.last_mut().expect("never empty");
-                if !word.is_empty() {
-                    words.push(std::mem::take(&mut word));
+            match c {
+                '\'' | '"' => {
+                    now.quoted |= word.is_empty() && now.words.is_empty();
+                    quote = Some(c);
                 }
-                if !matches!(c, ' ' | '\t' | '\r') && !words.is_empty() {
-                    segments.push(Vec::new());
+                '#' if word.is_empty() => while self.chars.next_if(|n| *n != '\n').is_some() {},
+                // PowerShell goes on in the next line.
+                '`' if matches!(self.chars.peek(), Some('\r' | '\n')) => {
+                    while self.chars.next_if(|n| matches!(n, '\r' | '\n')).is_some() {}
+                    Self::end_word(&mut word, &mut now);
                 }
+                '>' if matches!(word.as_str(), "" | "1" | "&" | "*") => {
+                    now.hidden |= self.chars.peek() != Some(&'&');
+                    word.push(c);
+                }
+                '<' if word.is_empty() && self.chars.peek() != Some(&'(') => {
+                    let from: String = self
+                        .chars
+                        .clone()
+                        .skip_while(|c| *c == ' ')
+                        .take(9)
+                        .collect();
+                    self.reads_file |= from != "/dev/null";
+                    word.push(c);
+                }
+                '&' if word.ends_with(['>', '<']) || self.chars.peek() == Some(&'>') => {
+                    word.push(c);
+                }
+                '|' if word.ends_with('>') => word.push(c),
+                '(' if word.ends_with(['<', '>']) => {
+                    self.commands_until_end(true, true, depth + 1)?;
+                    word.push_str("()");
+                }
+                // The arguments of a method, or a list.
+                '(' if !matches!(word.as_str(), "" | "@") => {
+                    self.skip(1, ('(', ')'));
+                    word.push_str("()");
+                }
+                ')' if inner && groups == 0 => {
+                    self.end_command(&mut word, &mut now, hidden);
+                    return Some(());
+                }
+                '(' => {
+                    word.clear();
+                    groups += 1;
+                    self.end_command(&mut word, &mut now, hidden);
+                }
+                ')' => {
+                    groups = groups.saturating_sub(1);
+                    self.end_command(&mut word, &mut now, hidden);
+                    // `(Get-Item x).FullName`
+                    if self.chars.peek() == Some(&'.') {
+                        let member = |c: &char| c.is_alphanumeric() || matches!(c, '.' | '_');
+                        while self.chars.next_if(member).is_some() {}
+                        if self.chars.next_if_eq(&'(').is_some() {
+                            self.skip(1, ('(', ')'));
+                        }
+                    }
+                }
+                '{' if word.ends_with('$') => {
+                    self.skip(1, ('{', '}'));
+                    word.push_str("{}");
+                }
+                '{' => match self.braces() {
+                    Some(text) => word.push_str(&text),
+                    None => self.end_command(&mut word, &mut now, hidden),
+                },
+                ' ' | '\t' | '\r' => Self::end_word(&mut word, &mut now),
+                '|' => {
+                    let or = self.chars.next_if_eq(&'|').is_some();
+                    self.chars.next_if_eq(&'&');
+                    self.end_command(&mut word, &mut now, hidden);
+                    now.piped = !or;
+                }
+                '\n' | ';' | '&' | '}' | '`' => self.end_command(&mut word, &mut now, hidden),
+                _ => word.push(c),
             }
-            _ => word.push(c),
         }
+        self.end_command(&mut word, &mut now, hidden);
+        Some(())
     }
-    if !word.is_empty() {
-        segments.last_mut().expect("never empty").push(word);
-    }
-    segments
 }
 
-/// Whether the command runs a program that lists paths, and one that searches text.
+/// The name of a program without its folder, `.exe` and a block written right behind it.
+fn program(word: &str) -> String {
+    let name = word.rsplit(['/', '\\']).next().unwrap_or(word);
+    let name = name.split('{').next().unwrap_or(name).to_ascii_lowercase();
+    match name.strip_suffix(".exe") {
+        Some(name) => name.to_owned(),
+        None => name,
+    }
+}
+
+/// Whether all that the command prints is lists of paths, apart from search results and
+/// headings, and whether it runs a program that searches text. A printed file can hold lines
+/// that look like paths, and those must stay as they are.
 fn programs(command: &str) -> (bool, bool) {
     // A heredoc body is data, and its words are no commands.
     if command.contains("<<") {
         return (false, false);
     }
-    let (mut lists, mut searches) = (false, false);
-    for words in segments(command) {
-        let mut starts = vec![command_word(&words)];
+    let Some(script) = Script::read(command) else {
+        return (false, false);
+    };
+    let (mut lists, mut searches, mut prints) = (false, false, script.reads_file);
+    for Simple {
+        piped,
+        hidden,
+        quoted,
+        words,
+    } in script.commands
+    {
+        if hidden {
+            continue;
+        }
+        let word = command_word(&words);
+        let filter = piped && !words[..word].iter().any(|w| w == "xargs");
+        // `env` alone prints the variables.
+        prints |= word == words.len() && words.last().is_some_and(|w| w == "env");
+        let mut starts = vec![word];
         starts.extend(
             (0..words.len())
                 .filter(|&i| matches!(words[i].as_str(), "-exec" | "-execdir"))
-                .map(|i| i + 1),
+                .map(|i| i + 1)
+                .take(16),
         );
         for start in starts {
             let Some(first) = words.get(start) else {
                 continue;
             };
-            let name = first.rsplit(['/', '\\']).next().unwrap_or(first);
-            let name = name.to_ascii_lowercase();
-            let name = name.strip_suffix(".exe").unwrap_or(&name);
+            let filter = filter && start == word;
+            let name = program(first);
             let args = &words[start + 1..];
-            let long = |flag: &str| args.iter().any(|a| a == flag);
+            let long = |flags: &[&str]| args.iter().any(|a| flags.contains(&a.as_str()));
             let short = |flag: char| {
                 args.iter().take_while(|a| *a != "--").any(|a| {
                     a.strip_prefix('-').is_some_and(|f| {
@@ -188,38 +392,118 @@ fn programs(command: &str) -> (bool, bool) {
                     })
                 })
             };
-            let only_names = || short('l') || long("--files-with-matches");
-            match name {
-                "find" | "fd" | "ls" | "get-childitem" | "gci" => lists = true,
+            let operand = |a: &&String| !a.starts_with('-') && !a.starts_with("2>");
+            let operands = || args.iter().filter(operand).count();
+            let only_names = || short('l') || long(&["--files-with-matches"]);
+            // A result with a line number or a count is no line as the file has it.
+            let numbered =
+                || "nc".contains(short) || long(&["--line-number", "--count", "--count-matches"]);
+            match name.as_str() {
+                "find" | "fd" | "ls" | "dir" | "get-childitem" | "gci" => lists = true,
                 "rg" => {
                     searches = true;
-                    lists |= only_names() || long("--files");
+                    let names = short('H')
+                        || long(&["--with-filename"])
+                        || (operands() < 2 && !short('I') && !long(&["--no-filename"]));
+                    let files = only_names() || long(&["--files"]);
+                    prints |= !(filter || files || numbered() || names);
+                    lists |= files;
                 }
-                "grep" => {
+                "grep" | "egrep" | "fgrep" => {
                     searches = true;
+                    let names = ("rRH".contains(short)
+                        || long(&["--recursive", "--with-filename"]))
+                        && !short('h')
+                        && !long(&["--no-filename"]);
+                    let quiet = only_names() || "Lq".contains(short) || long(&["--quiet"]);
+                    prints |= !(filter || quiet || numbered() || names);
                     lists |= only_names();
                 }
-                "select-string" | "findstr" => searches = true,
+                "select-string" | "sls" => {
+                    searches = true;
+                    prints |= !filter && args.iter().any(|a| a.eq_ignore_ascii_case("-raw"));
+                }
+                "findstr" => {
+                    searches = true;
+                    let option =
+                        |a: &String| ["/n", "/m", "/s"].contains(&a.to_ascii_lowercase().as_str());
+                    prints |= !filter && !args.iter().any(option);
+                }
                 "git" => {
                     let mut at = 0;
                     while args.get(at).is_some_and(|a| a.starts_with('-')) {
                         at += 1 + usize::from(args[at] == "-C" || args[at] == "-c");
                     }
-                    match args.get(at).map(String::as_str) {
-                        Some("ls-files") => lists = true,
-                        Some("diff" | "show" | "log") => lists |= long("--name-only"),
-                        Some("grep") => {
-                            searches = true;
-                            lists |= only_names() || long("--name-only");
+                    match args.get(at).map_or("", String::as_str) {
+                        "ls-files" => lists = true,
+                        "diff" | "show" | "log" if long(&["--name-only"]) => lists = true,
+                        // These lines hold a space or a tab.
+                        "diff" | "show" | "log" => {
+                            prints |= !long(&["--stat", "--numstat", "--name-status", "--oneline"]);
                         }
-                        _ => {}
+                        "grep" => {
+                            searches = true;
+                            lists |= only_names() || long(&["--name-only"]);
+                            prints |= short('h') && !numbered();
+                        }
+                        action => {
+                            let quiet =
+                                "add branch checkout clean clone commit fetch init merge mv \
+                                         pull push rebase remote reset restore rev-parse rm stash \
+                                         status switch tag worktree";
+                            prints |= !quiet.split_ascii_whitespace().any(|name| name == action);
+                        }
                     }
                 }
-                _ => {}
+                "cat" | "type" => prints |= !filter || operands() > 0,
+                name if filter && filters(name) => {}
+                // A text on its own, as PowerShell prints it.
+                _ if quoted && words.len() == 1 && first.contains(' ') => {
+                    prints |= first.contains(['/', '\\']);
+                }
+                name => prints |= !is_quiet(name, args),
             }
         }
     }
-    (lists, searches)
+    (lists && !prints, searches)
+}
+
+/// Whether a program after a `|` prints what it reads, and no file.
+fn filters(name: &str) -> bool {
+    let names = "sort uniq head tail sed awk gawk cut tr wc nl column fmt rev tac tee less more \
+                 jq perl select-object select where-object where ? sort-object foreach-object \
+                 foreach % format-table ft format-list fl format-wide out-string out-host \
+                 out-null measure-object measure group-object group get-unique tee-object \
+                 split-path resolve-path convert-path get-item";
+    names.split_ascii_whitespace().any(|known| known == name)
+}
+
+/// Whether a command prints nothing, or only what holds no line of a file.
+fn is_quiet(name: &str, args: &[String]) -> bool {
+    let first = args.first().map(String::as_str);
+    match name {
+        // All variables.
+        "set" | "export" | "declare" => !matches!(first, None | Some("-p")),
+        // `$files.Count` or `$x = 1`, but `$TOOL file` runs a program.
+        _ if name.starts_with('$') => {
+            first.is_none_or(|word| word.starts_with(['-', '=', '+']) || word == "in")
+        }
+        _ if name.starts_with('[') && name.len() > 2 => {
+            !name.contains("::read") && !name.contains("::write")
+        }
+        _ => {
+            let names = "cd pushd popd set-location sl push-location pop-location pwd \
+                         get-location echo printf write-host write-output unset local read for \
+                         foreach done fi case esac in function param try catch finally switch \
+                         break continue exit return true false : test [ [[ source . alias shopt \
+                         trap shift let mkdir rm cp mv ln touch chmod chown sleep wait clear \
+                         cls new-item remove-item copy-item move-item rename-item start-sleep \
+                         test-path resolve-path split-path join-path out-null date whoami \
+                         hostname uname basename dirname realpath readlink which where whereis \
+                         du df stat file wc tree get-date";
+            names.split_ascii_whitespace().any(|known| known == name)
+        }
+    }
 }
 
 /// The index of the program in a simple command, past assignments, keywords and wrappers.
@@ -227,14 +511,15 @@ fn command_word(words: &[String]) -> usize {
     let mut at = 0;
     while let Some(word) = words.get(at) {
         match word.as_str() {
-            "do" | "then" | "else" | "elif" | "if" | "while" | "until" | "!" | "time"
-            | "command" | "exec" | "nohup" | "sudo" | "env" => at += 1,
+            "do" | "then" | "else" | "elif" | "elseif" | "if" | "while" | "until" | "!"
+            | "time" | "command" | "exec" | "nohup" | "sudo" | "env" => at += 1,
             "xargs" | "timeout" | "nice" => {
                 at += 1;
-                while words.get(at).is_some_and(|w| {
-                    w.starts_with('-') || w.starts_with(|c: char| c.is_ascii_digit())
-                }) {
-                    at += 1;
+                while let Some(option) = words
+                    .get(at)
+                    .filter(|w| w.starts_with('-') || w.starts_with(|c: char| c.is_ascii_digit()))
+                {
+                    at += 1 + usize::from(matches!(option.as_str(), "-I" | "-d"));
                 }
             }
             // `$files = Get-ChildItem`
@@ -331,11 +616,16 @@ fn match_path(line: &str) -> Option<&str> {
     (!number && !context).then_some(path)
 }
 
-/// Whether `line` is a `PATH-LINE-TEXT` context line of `path`.
+/// Whether `line` is a `PATH-LINE-TEXT` context line of `path`, and no match in another file
+/// such as `app-2026-12-01.log` next to `app`, whose longer name has an extension.
 fn context_of(line: &str, path: &str) -> bool {
     line.strip_prefix(path)
         .and_then(|rest| rest.strip_prefix('-'))
         .is_some_and(|rest| numbered(rest, '-'))
+        && match_path(line).is_none_or(|own| {
+            let rest = own.get(path.len()..).unwrap_or_default();
+            !rest.contains('.') || own.contains([' ', '\t', '"', '\''])
+        })
 }
 
 /// Writes neighbouring results of one file under its path, like `rg --heading`.
@@ -445,6 +735,21 @@ mod tests {
     }
 
     #[test]
+    fn a_match_in_a_file_with_a_longer_name_is_no_context_line() {
+        let text = "logs/app:1:x\nlogs/app-2026-12-01.log:3:y\nlogs/app:2:z";
+        assert_eq!(matches(text), text);
+        assert_eq!(
+            matches("app:1:x\napp-2-y\napp-2026-1.log:3:y\napp-2026-1.log:4:z"),
+            "app\n1:x\n2-y\napp-2026-1.log\n3:y\n4:z"
+        );
+        // A context line that holds what looks like a match.
+        assert_eq!(
+            matches("a.js:12:x\na.js-13-host:8080:x\na.js:14:x"),
+            "a.js\n12:x\n13-host:8080:x\n14:x"
+        );
+    }
+
+    #[test]
     fn a_line_of_another_kind_is_kept_apart_from_a_group() {
         assert_eq!(
             matches("a:1:x\na:2:y\nDone\na:1:x\na:2:y\nb:1:z\nb:2:z"),
@@ -481,10 +786,114 @@ mod tests {
                 (true, true),
             ),
             ("ls src | xargs -n 1 grep -n x", (true, true)),
+            // A file that is printed as well may hold lines that look like paths.
+            ("cat .gitignore; find packages -type f", (false, false)),
+            ("find . -name '*.txt' | xargs cat", (false, false)),
+            ("find . -name '*.txt' -exec cat {} +", (false, false)),
+            ("for f in a b; do cat $f; done; rg --files", (false, true)),
+            ("grep dist .gitignore; ls -R", (false, true)),
+            ("git show HEAD:list; git ls-files", (false, false)),
+            (
+                "cd x && echo '== a' && find a | sort | head -50 || true",
+                (true, false),
+            ),
             ("$f = Get-ChildItem -r; $f | Select-String x", (true, true)),
             ("cat <<EOF\ngrep\nEOF", (false, false)),
         ] {
             assert_eq!(programs(command), expected, "{command}");
+        }
+    }
+
+    #[test]
+    fn a_command_that_only_lists_paths_is_known_in_every_form() {
+        for command in [
+            "find packages -type f 2>&1 | head -50",
+            "find packages -type f 2>&1",
+            "ls -R packages 2>/dev/null",
+            "find a -type f; echo done 1>&2",
+            "npm run build &>/dev/null; ls -R dist",
+            "npm run build > build.log 2>&1 && ls -R dist",
+            "find ${DIR} -type f",
+            "find ${DIR:-a b} -type f",
+            "find src/{a,b} -type f",
+            "ls -R packages/{a,b}",
+            "find $(pwd) -type f",
+            "cd \"$(git rev-parse --show-toplevel)\" && ls -R",
+            "echo \"$(date) $((1 + 2)) $(ls | wc -l)\"; ls -R",
+            "x=$(cat list.txt); ls -R",
+            "arr=(a b); ls -R \"${arr[@]}\"",
+            "for f in $(cat list.txt); do ls -d $f/*; done",
+            "(cd x && find packages -type f) | sort",
+            "{ find a; find b; } | sort -u",
+            "(find a; find b) |\n  sort",
+            "pwd; du -sh .; wc -l x; ls -R",
+            "source .venv/bin/activate && ls -R",
+            ". ./env.sh; ls -R",
+            "git status --short; git log --oneline -5; git ls-files",
+            "git fetch -q && git ls-files",
+            "git add -A && git diff --cached --name-only",
+            "grep -q x a.txt && ls -R",
+            "find . -name '*.rs' | xargs -I {} dirname {}",
+            "find . -type f -exec basename {} \\;",
+            "gci -r -n 2>&1",
+            "(Get-ChildItem -Recurse -File).FullName",
+            "(Get-ChildItem -Recurse -File).FullName.Replace('(', '')",
+            "Get-ChildItem -Recurse `\r\n  -Filter *.rs",
+            "Set-Location x; gci -r | % { $_.FullName }",
+            "gci -r | %{$_.FullName} | Out-String",
+            "gci -r | ForEach-Object { Resolve-Path $_ -Relative }",
+            "gci -r | Where-Object {$_.Length -gt 3} | Select-Object -ExpandProperty FullName",
+            "foreach ($f in $dirs) { Get-ChildItem $f -Name }",
+            "if (Test-Path x) { gci x -r -n } else { 'not there' }",
+            "[Console]::OutputEncoding = [Text.Encoding]::UTF8; gci -r -n",
+        ] {
+            assert!(programs(command).0, "{command}");
+        }
+    }
+
+    #[test]
+    fn a_command_that_also_prints_a_file_is_no_list() {
+        for command in [
+            "ls; grep -rh packages .gitignore .dockerignore",
+            "ls; git grep -h packages",
+            "ls; git diff .gitignore",
+            "ls; findstr packages .gitignore",
+            "ls; echo \"$(cat .gitignore)\"",
+            "ls; printf '%s\\n' \"$(<notes.txt)\"",
+            "ls; while read -r l; do echo \"$l\"; done < .gitignore",
+            "ls | cat .gitignore",
+            "ls; rg -r x . notes.txt",
+            "ls; rg -I x src notes",
+            "find . | parallel cat",
+            "find . -name x.sh | bash",
+            "ls; $CAT notes.txt",
+            "ls; \"$TOOL\" dump",
+            "ls; set",
+            "ls; env",
+            "ls; export -p",
+            "gci; \"$(Get-Content notes.txt -Raw)\"",
+            "gci; $(Get-Content notes.txt -Raw)",
+            "gci; @(Get-Content notes.txt)",
+            "gci; Select-String -Path x -Pattern . -Raw",
+            "gci; [IO.File]::ReadAllText('x')",
+            "ls; bash -c 'cat x'",
+            "ls; head -50 x",
+            "ls; (cat x) | sort",
+            "ls; { cat x; } 2>&1",
+            "ls; cat x 2>/dev/null",
+            "ls && (cd a && sed -n 1,5p x)",
+        ] {
+            assert!(!programs(command).0, "{command}");
+        }
+        // Nested too deeply to be read.
+        assert_eq!(
+            programs(&format!("ls {}", "$(".repeat(50_000))),
+            (false, false)
+        );
+        for part in ["{", "{(\"'`|", "$x(", "-exec ", "a|"] {
+            let started = std::time::Instant::now();
+            programs(&format!("ls {}", part.repeat(60_000)));
+            assert!(started.elapsed().as_secs() < 5, "{part}");
         }
     }
 
