@@ -16,7 +16,11 @@ use fast::{
 use globset::{Glob, GlobBuilder, GlobMatcher, GlobSet, GlobSetBuilder};
 use grep_regex::{ErrorKind, RegexMatcherBuilder};
 use grep_searcher::{Searcher, Sink, SinkContext, SinkFinish, SinkMatch};
-use ignore::{types::TypesBuilder, WalkBuilder, WalkState};
+use ignore::{
+    overrides::{Override, OverrideBuilder},
+    types::TypesBuilder,
+    WalkBuilder, WalkState,
+};
 use regex::RegexBuilder;
 use std::{
     borrow::Cow,
@@ -41,6 +45,8 @@ pub struct Skipped {
     rules: BTreeMap<(PathBuf, u64), String>,
     /// The resolved directories at or below a search root whose ignore rules are broken.
     dirs: BTreeSet<PathBuf>,
+    /// What `grep -r` would have searched, too.
+    unlike_grep: Vec<String>,
 }
 
 impl Skipped {
@@ -135,6 +141,7 @@ impl Skipped {
                 clip(reason)
             ));
         }
+        notes.extend(self.unlike_grep.iter().cloned());
         (!notes.is_empty()).then(|| notes.join(" · "))
     }
 }
@@ -201,35 +208,22 @@ struct WalkPlan {
     selected: Option<ignore::types::Types>,
     existing_paths: Vec<PathBuf>,
     scope: Scope,
+    /// The globs of a rewritten `rg`, with the meaning they have there.
+    overrides: Option<Override>,
+    /// For a rewritten `grep -r`: every path that the walk came to, and whether it is a folder.
+    seen: Option<Mutex<Vec<(PathBuf, bool)>>>,
 }
 
 /// Which files a walk leaves out. By default: what ignore files name, and `.git`.
 #[derive(Clone, Copy, Default)]
 pub struct Scope {
-    /// Search what a rewritten `grep -r` promises: see `as_grep`.
+    /// For a rewritten `grep -r`: name the binary files that match and the paths that were
+    /// not searched.
     pub grep: bool,
-    /// Leave out what plain `rg` does: hidden files too, and `.gitignore` only in a Git
-    /// repository.
+    /// For a rewritten `rg`: its rules for hidden files, ignore files and globs.
     pub rg: bool,
     /// Read no ignore files.
     pub no_ignore: bool,
-}
-
-/// Hidden as ripgrep sees it: a name with a leading dot, or the Windows attribute.
-fn is_hidden(entry: &ignore::DirEntry) -> bool {
-    if entry.file_name().to_string_lossy().starts_with('.') {
-        return true;
-    }
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::MetadataExt;
-        const HIDDEN: u32 = 2;
-        entry
-            .metadata()
-            .is_ok_and(|meta| meta.file_attributes() & HIDDEN != 0)
-    }
-    #[cfg(not(windows))]
-    false
 }
 
 impl WalkPlan {
@@ -350,7 +344,25 @@ impl WalkPlan {
             selected,
             existing_paths,
             scope: Scope::default(),
+            overrides: None,
+            seen: None,
         })
+    }
+
+    /// The plan of a search, whose scope can change what the globs mean and what is walked.
+    fn of(query: &Query, paths: &[PathBuf]) -> Result<Self> {
+        let scope = query.scope;
+        let mut plan = Self::new(paths, if scope.rg { &[] } else { query.globs }, query.types)?;
+        plan.scope = scope;
+        plan.seen = scope.grep.then(Mutex::default);
+        if scope.rg && !query.globs.is_empty() {
+            let mut builder = OverrideBuilder::new(".");
+            for glob in query.globs {
+                builder.add(glob).map_err(|e| input(e.to_string()))?;
+            }
+            plan.overrides = Some(builder.build().map_err(|e| input(e.to_string()))?);
+        }
+        Ok(plan)
     }
 
     fn builder(&self, root: &Path) -> WalkBuilder {
@@ -358,24 +370,18 @@ impl WalkPlan {
         // Dot directories such as .agents, .github and .claude hold real project files;
         // only the Git directory itself is skipped. .gitignore still applies.
         let scope = self.scope;
-        // As in rg, a glob that names a hidden file or folder brings it back.
-        let named = scope.rg.then(|| self.filters.clone());
         builder
             .require_git(scope.rg)
-            .hidden(false)
+            .hidden(scope.rg)
+            // `grep -r` reads `.git`, too.
             .filter_entry(move |entry| {
-                // `grep -r` reads `.git`, too.
-                ((scope.grep && scope.no_ignore) || entry.file_name() != ".git")
-                    && named.as_ref().is_none_or(|globs| {
-                        entry.depth() == 0
-                            || !is_hidden(entry)
-                            || globs
-                                .as_ref()
-                                .is_some_and(|g| g.is_match(Path::new(entry.file_name())))
-                    })
+                (scope.grep && scope.no_ignore) || entry.file_name() != ".git"
             });
         if scope.rg {
             builder.add_custom_ignore_filename(".rgignore");
+        }
+        if let Some(overrides) = &self.overrides {
+            builder.overrides(overrides.clone());
         }
         if scope.no_ignore {
             builder
@@ -406,7 +412,8 @@ impl WalkPlan {
             }
         }
         if let Some(filters) = &self.filters {
-            if !filters.is_match(&name)
+            // The globs of `grep --include` are for the name alone.
+            if (self.scope.grep || !filters.is_match(&name))
                 && !name
                     .file_name()
                     .is_some_and(|n| filters.is_match(Path::new(n)))
@@ -489,6 +496,12 @@ fn collect_walk_with_len<T: Send, F: FnMut(&Path, Option<u64>) -> Result<Option<
         if let (Some(below), Some(e)) = (below, entry.error()) {
             below.lock().unwrap().add_rules(entry.path(), e);
         }
+        if let Some(seen) = &plan.seen {
+            if let Some(kind) = entry.file_type().filter(|kind| !kind.is_symlink()) {
+                let path = entry.path().to_path_buf();
+                seen.lock().unwrap().push((path, kind.is_dir()));
+            }
+        }
         if !entry.file_type().is_some_and(|t| t.is_file()) {
             return Ok(None);
         }
@@ -552,6 +565,8 @@ struct Hit {
     matches: usize,
     /// Packed shown lines (each terminated with `\n`); empty for `--files` / `--count`.
     shown: String,
+    /// A line in binary data matches, too. It counts as one match and is not shown.
+    binary: bool,
 }
 
 #[derive(Default)]
@@ -1368,101 +1383,70 @@ pub struct Query<'a> {
     pub scope: Scope,
 }
 
-/// Skipped paths that the note of `as_grep` names; the rest are counted.
+/// How the line about a binary file with a match starts, as in grep.
+const BINARY: &str = "Binary file ";
+/// Skipped paths that the note about a rewritten `grep -r` names; the rest are counted.
 const SKIPPED_NAMED: usize = 5;
 
-/// Brings the result of `find` in line with a `grep -r` that was rewritten into it: names
-/// the binary files that match, as grep does, and says which paths were not searched.
-pub fn as_grep(query: &Query, mut body: Body) -> Result<Body> {
-    let paths: Vec<PathBuf> = query
-        .paths
-        .iter()
-        .filter(|path| !is_missing(path))
-        .cloned()
-        .collect();
-    if paths.is_empty() && !query.paths.is_empty() {
-        return Ok(body);
-    }
-    let clipped = AtomicBool::new(false);
-    let prepared = PreparedSearch::new(query, &clipped)?;
-    let regex = prepared
-        .exact_regex()
-        .ok_or_else(|| input("cannot compile expression for binary files"))?;
-    // UTF-16 with its mark is text to `find`, though it holds NUL bytes.
-    let binary_match = |path: &Path| {
-        std::fs::read(path).is_ok_and(|bytes| {
-            memchr::memchr(0, &bytes).is_some()
-                && !bytes.starts_with(&[0xff, 0xfe])
-                && !bytes.starts_with(&[0xfe, 0xff])
-                && has_match(regex, &bytes)
-        })
+/// What `grep -r` would have searched and the walk of `plan`, which has ended, did not: the
+/// ignored paths and the links. `in_git` tells whether a file directly in `.git` holds a match.
+fn unlike_grep(plan: &WalkPlan, in_git: impl Fn(&Path) -> bool + Sync) -> Vec<String> {
+    let Some(seen) = &plan.seen else {
+        return Vec::new();
     };
-    let mut plan = WalkPlan::new(&paths, query.globs, query.types)?;
-    plan.scope = query.scope;
-    let (mut seen, mut folders, mut files) = (HashSet::new(), Vec::new(), Vec::new());
-    for (root, _) in &plan.roots {
-        for entry in plan.builder(root).build().flatten() {
-            let Some(kind) = entry.file_type() else {
-                continue;
-            };
-            let path = entry.into_path();
-            if kind.is_symlink() {
-                continue;
-            }
-            seen.insert(path.clone());
-            if kind.is_dir() {
-                folders.push(path);
-            } else if plan.accepts(&path, path.strip_prefix(".").unwrap_or(&path)) {
-                files.push(path);
-            }
-        }
-    }
+    let seen = std::mem::take(&mut *seen.lock().unwrap());
+    let folders: Vec<&Path> = seen
+        .iter()
+        .filter(|(_, folder)| *folder)
+        .map(|(path, _)| path.as_path())
+        .collect();
+    let known: HashSet<&Path> = seen.iter().map(|(path, _)| path.as_path()).collect();
     let name = |path: &Path| display(path.strip_prefix(".").unwrap_or(path));
-    let (mut skipped, mut links) = (BTreeSet::new(), BTreeSet::new());
-    for folder in &folders {
+    let found = in_parallel(folders, |folder| {
+        let (mut skipped, mut links) = (Vec::new(), Vec::new());
+        let mut searched = false;
         for child in std::fs::read_dir(folder).into_iter().flatten().flatten() {
             let (path, Ok(kind)) = (child.path(), child.file_type()) else {
                 continue;
             };
-            if seen.contains(&path) {
+            if known.contains(path.as_path()) {
+                searched = true;
                 continue;
             }
             if kind.is_symlink() {
-                links.insert(name(&path));
+                links.push(name(&path));
             } else if child.file_name() == ".git" {
-                // In nearly every repository, so it is named only when it holds a match.
-                if git_has_match(&path, regex) {
-                    skipped.insert(format!("{}/", name(&path)));
+                // In nearly every repository and often large, so only its own few files are
+                // looked at, without the list of file names in `index`.
+                let files = std::fs::read_dir(&path).into_iter().flatten().flatten();
+                if files
+                    .filter(|file| file.file_name() != "index")
+                    .filter(|file| {
+                        file.metadata()
+                            .is_ok_and(|m| m.is_file() && m.len() < 1 << 20)
+                    })
+                    .any(|file| in_git(&file.path()))
+                {
+                    skipped.push(format!("{}/", name(&path)));
                 }
             } else if kind.is_dir() {
                 if std::fs::read_dir(&path).is_ok_and(|mut inside| inside.next().is_some()) {
-                    skipped.insert(format!("{}/", name(&path)));
+                    skipped.push(format!("{}/", name(&path)));
                 }
             } else if plan.accepts(&path, path.strip_prefix(".").unwrap_or(&path)) {
-                skipped.insert(name(&path));
+                skipped.push(name(&path));
             }
         }
-    }
-    files.sort_unstable();
-    files.dedup();
-    let found = in_parallel(files.iter().collect(), |path| binary_match(path));
-    let binaries: Vec<String> = files
-        .iter()
-        .zip(found)
-        .filter(|(_, found)| *found)
-        .map(|(path, _)| format!("Binary file {} matches", name(path)))
-        .collect();
-    if !binaries.is_empty() {
-        let total = body.total.unwrap_or(0);
-        let mut lines: Vec<&str> = body.text.lines().collect();
-        if total == 0 {
-            lines.retain(|line| *line != "no matches");
+        // One name for a folder of which nothing was searched.
+        let whole = name(folder);
+        if !searched && skipped.len() > 1 && !matches!(whole.as_str(), "" | ".") {
+            skipped = vec![format!("{whole}/")];
         }
-        lines.extend(binaries.iter().map(String::as_str));
-        body.text = lines.join("\n");
-        body.total = Some(total + binaries.len());
-    }
-    let listed = |names: BTreeSet<String>| {
+        (skipped, links)
+    });
+    let listed = |names: Vec<String>| {
+        // Roots that overlap come to a path twice.
+        let names: BTreeSet<String> = names.into_iter().collect();
         let more = names.len().saturating_sub(SKIPPED_NAMED);
         let mut text = names
             .into_iter()
@@ -1474,8 +1458,10 @@ pub fn as_grep(query: &Query, mut body: Body) -> Result<Body> {
         }
         text
     };
-    let mut notes: Vec<String> = body.partial.take().into_iter().collect();
-    if !query.scope.no_ignore && !skipped.is_empty() {
+    let (skipped, links): (Vec<_>, Vec<_>) = found.into_iter().unzip();
+    let (skipped, links) = (skipped.concat(), links.concat());
+    let mut notes = Vec::new();
+    if !plan.scope.no_ignore && !skipped.is_empty() {
         notes.push(format!(
             "not searched, unlike grep: {}; add --no-ignore to include them",
             listed(skipped)
@@ -1487,29 +1473,7 @@ pub fn as_grep(query: &Query, mut body: Body) -> Result<Body> {
             listed(links)
         ));
     }
-    body.partial = (!notes.is_empty()).then(|| notes.join(" · "));
-    Ok(body)
-}
-
-fn has_match(regex: &regex::bytes::Regex, bytes: &[u8]) -> bool {
-    bytes
-        .split(|&byte| byte == b'\n')
-        .any(|line| regex.is_match(line.strip_suffix(b"\r").unwrap_or(line)))
-}
-
-/// Whether a file of the Git directory holds a match. `objects` is compressed, so it is
-/// left out.
-fn git_has_match(path: &Path, regex: &regex::bytes::Regex) -> bool {
-    if path.is_dir() {
-        std::fs::read_dir(path)
-            .into_iter()
-            .flatten()
-            .flatten()
-            .filter(|child| child.file_name() != "objects")
-            .any(|child| git_has_match(&child.path(), regex))
-    } else {
-        std::fs::read(path).is_ok_and(|bytes| has_match(regex, &bytes))
-    }
+    notes
 }
 
 /// The line number and mark of a shown line `12: text` (`:` match, `-` context), if it is one.
@@ -1576,6 +1540,9 @@ struct Lines<'a> {
     last_match: u64,
     /// The last few lines that were not shown, in case a match follows.
     before: VecDeque<(u64, Vec<u8>)>,
+    /// The search came to a NUL byte and went on, and a line after it matches.
+    in_binary: bool,
+    binary: bool,
 }
 
 /// A line without its line break (`\r\n` or `\n`), and without only its `\n`.
@@ -1654,14 +1621,25 @@ impl Sink for Lines<'_> {
         Ok(())
     }
 
+    fn binary_data(&mut self, _: &Searcher, _: u64) -> std::io::Result<bool> {
+        self.in_binary = self.query.scope.grep && !self.query.count && !self.query.files;
+        Ok(true)
+    }
+
     fn matched(&mut self, _: &Searcher, found: &SinkMatch<'_>) -> std::io::Result<bool> {
         let number = found.line_number().unwrap_or_default();
         let line = found.bytes();
         if self.decide && !self.is_match(line) {
-            self.nearby(number, line);
+            if !self.in_binary {
+                self.nearby(number, line);
+            }
             return Ok(true);
         }
         self.matches += 1;
+        if self.in_binary {
+            self.binary = true;
+            return Ok(false);
+        }
         if self.query.count || self.query.files {
             // Only strict callers require valid text when it won't be displayed.
             if self.query.strict {
@@ -1699,6 +1677,9 @@ impl Sink for Lines<'_> {
     }
 
     fn context(&mut self, _: &Searcher, line: &SinkContext<'_>) -> std::io::Result<bool> {
+        if self.in_binary {
+            return Ok(true);
+        }
         self.nearby(line.line_number().unwrap_or_default(), line.bytes());
         Ok(true)
     }
@@ -2028,6 +2009,7 @@ fn scan_files(
                     path: path.to_path_buf(),
                     matches: 1,
                     shown: String::new(),
+                    binary: false,
                 });
             }
         }
@@ -2053,8 +2035,14 @@ fn scan_files(
     if strict || roots.is_empty() {
         roots.append(&mut missing);
     }
-    let mut plan = WalkPlan::new(&roots, query.globs, query.types)?;
-    plan.scope = query.scope;
+    let plan = WalkPlan::of(query, &roots)?;
+    let unlike_grep = || {
+        let ignored = Mutex::new(Skipped::default());
+        unlike_grep(&plan, |path| {
+            search_file(&mut WorkerState::default(), &ignored, path, None)
+                .is_ok_and(|hit| hit.is_some())
+        })
+    };
 
     // Pure file listing (`bykit find --files [DIR]` with omitted pattern): skip opening files
     // and avoid compiling any regex engine.
@@ -2079,6 +2067,7 @@ fn scan_files(
                         path: path.to_path_buf(),
                         matches: 1,
                         shown: String::new(),
+                        binary: false,
                     }))
                 }
             },
@@ -2135,6 +2124,7 @@ fn scan_files(
             }
         }
         early.sort_unstable_by(|a, b| a.path.cmp(&b.path));
+        skipped.lock().unwrap().unlike_grep = unlike_grep();
         if entries.is_empty() {
             return Ok(SearchResults {
                 hits: early,
@@ -2168,6 +2158,7 @@ fn scan_files(
                 }
             },
         )?;
+        skipped.lock().unwrap().unlike_grep = unlike_grep();
     }
     entries.sort_unstable_by(|a, b| a.0.cmp(&b.0));
     if plan.roots.len() > 1 {
@@ -2835,6 +2826,8 @@ fn search_view_filtered(
                 if hit.matches > left {
                     keep_matches_str(&mut hit.shown, left, query.after);
                     hit.matches = left;
+                    // The match in binary data is the last one of its file.
+                    hit.binary = false;
                 }
                 left -= hit.matches;
                 true
@@ -2911,6 +2904,12 @@ fn search_view_filtered(
             text.push('\n');
             continue;
         }
+        if hit.binary && hit.shown.is_empty() {
+            text.insert_str(name_start, BINARY);
+            text.push_str(" matches\n");
+            lines += 1;
+            continue;
+        }
         if paged && !files {
             heads.insert(name.to_owned());
         }
@@ -2939,6 +2938,11 @@ fn search_view_filtered(
             }
         } else if !hit.shown.is_empty() {
             text.push_str(&hit.shown);
+            if hit.binary {
+                text.push_str(BINARY);
+                push_display_path(&mut text, &hit.path, cwd.as_deref());
+                text.push_str(" matches\n");
+            }
         }
     }
     if !units.is_empty() {
@@ -3998,7 +4002,8 @@ fn scan_bytes<'a>(
         let nul = memchr::memchr(0, buf).is_some();
         let Some(raw) = std::str::from_utf8(buf).ok().filter(|_| !nul) else {
             // Not editable as text; a file with a match is reported.
-            let text = String::from_utf8_lossy(buf).replace("\r\n", "\n");
+            let text = buf.strip_prefix(b"\xef\xbb\xbf").unwrap_or(buf);
+            let text = String::from_utf8_lossy(text).replace("\r\n", "\n");
             let spans = lang.map(|l| non_code_spans(&text, l)).unwrap_or_default();
             let why = if nul { "NUL byte" } else { "not UTF-8" };
             return Ok(

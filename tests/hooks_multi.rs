@@ -1644,6 +1644,10 @@ fn grep_rewrites_safe_flags_and_rejects_unsafe_forms() {
             "bykit find -n -e '\\bfoo\\(\\)|\\w+\\s' -- src/",
         ),
         (
+            "grep -rnE '(ab?)+c{2,3}|d{2}' src/",
+            "bykit find -n -e '(ab?)+c{2,3}|d{2}' -- src/",
+        ),
+        (
             "grep -rnE '[[:digit:]]+[^]a-z-]' src/",
             "bykit find -n -e '[[:digit:]]+[^]a-z-]' -- src/",
         ),
@@ -1713,6 +1717,17 @@ fn grep_rewrites_safe_flags_and_rejects_unsafe_forms() {
         "grep -rnE '[\\w]' src/",
         "grep -rnE '[[]' src/",
         "grep -rnE '[a&&b]' src/",
+        // Repetitions that grep reads otherwise: of nothing, lazy, and `{,3}`
+        "grep -rnE 'a|*b' src/",
+        "grep -rnE '*a' src/",
+        "grep -rnE '(+a)' src/",
+        "grep -rnE '(?i)a' src/",
+        "grep -rnE '(?:a)' src/",
+        "grep -rnE 'a+?' src/",
+        "grep -rnE 'a{1}?' src/",
+        "grep -rnE 'a{,3}' src/",
+        "grep -rnE 'a{b}' src/",
+        "grep -rnE 'fn a{' src/",
         "grep -E '\\d+' sample.txt",
         // Non-recursive directory, binary, BOM, missing
         "grep -n foo src",
@@ -3710,7 +3725,9 @@ fn rewritten_run(project: &Project, command: &str, extra: &[&str]) -> (String, i
         .as_str()
         .unwrap()
         .to_owned();
-    let mut words: Vec<&str> = rewritten.split(' ').skip(1).collect();
+    // No word of these commands holds a space.
+    let bare = rewritten.replace('\'', "");
+    let mut words: Vec<&str> = bare.split(' ').skip(1).collect();
     let at = words
         .iter()
         .position(|word| *word == "--")
@@ -3754,6 +3771,19 @@ fn a_rewritten_grep_says_what_it_did_not_search() {
         assert!(all.contains(found), "{found}: {all}");
     }
     assert!(!all.contains("not searched"), "{all}");
+    // A folder of which nothing was searched has one name.
+    project.write("cache/.gitignore", "*\n");
+    project.write("cache/a/b.txt", "needle\n");
+    project.write("cache/c.txt", "needle\n");
+    let (_, _, text) = rewritten_run(&project, "grep -rn needle .", &[]);
+    assert!(text.contains(".git/, cache/, out/, x.log;"), "{text}");
+    fs::remove_dir_all(project.path().join("cache")).unwrap();
+    // Without pages, too.
+    let (_, _, every) = rewritten_run(&project, "grep -rn needle .", &["--all"]);
+    assert!(
+        every.contains("not searched, unlike grep: .git/"),
+        "{every}"
+    );
     // A miss says so, too.
     let (_, code, text) = rewritten_run(&project, "grep -rl absent .", &[]);
     assert_eq!(code, 1, "{text}");
@@ -3761,6 +3791,59 @@ fn a_rewritten_grep_says_what_it_did_not_search() {
         text.contains("not searched, unlike grep: out/, x.log;"),
         "{text}"
     );
+}
+
+#[test]
+fn a_rewritten_grep_treats_binary_files_as_grep_does() {
+    let project = Project::new();
+    project.write("a.bin", "needle\0\nneedle\n");
+    project.write("b.txt", "needle\n");
+    // Text for more than one read, a NUL byte and one more match.
+    let line = "needle or not, this line is text\n";
+    project.write(
+        "c.log",
+        &format!("needle\n{}\0\nneedle\n", "x\n".repeat(200_000)),
+    );
+    project.write("d.bin", &format!("{line}\0"));
+    project.write("e.bin", "nothing\0");
+    let (_, code, text) = rewritten_run(&project, "grep -rn needle .", &[]);
+    assert_eq!(code, 0, "{text}");
+    let found: Vec<&str> = text.lines().filter(|line| line.contains("a.bin")).collect();
+    assert_eq!(found, ["Binary file a.bin matches"], "{text}");
+    assert!(text.contains("b.txt\n1: needle\n"), "{text}");
+    // The text before the NUL byte is shown, as grep does.
+    assert!(
+        text.contains("c.log\n1: needle\nBinary file c.log matches\n"),
+        "{text}"
+    );
+    assert!(text.contains("Binary file d.bin matches"), "{text}");
+    assert!(!text.contains("e.bin"), "{text}");
+    // Lists and counts name them like any other file.
+    let (_, _, text) = rewritten_run(&project, "grep -rl needle .", &[]);
+    assert_eq!(text.lines().next(), Some("a.bin"), "{text}");
+    assert!(
+        text.contains("c.log\nd.bin\n") || text.contains("c.log\nd.bin"),
+        "{text}"
+    );
+    assert!(!text.contains("Binary"), "{text}");
+    let (_, _, text) = rewritten_run(&project, "grep -rc needle .", &[]);
+    for count in ["a.bin: 2", "b.txt: 1", "c.log: 2", "d.bin: 1"] {
+        assert!(text.contains(count), "{count}: {text}");
+    }
+    // In path order, so that `| head` keeps the first ones.
+    let (_, _, text) = rewritten_run(&project, "grep -rn needle . | head -1", &[]);
+    assert!(text.contains("Binary file a.bin matches"), "{text}");
+    assert!(!text.contains("b.txt"), "{text}");
+}
+
+#[test]
+fn a_rewritten_grep_matches_included_names_alone() {
+    let project = Project::new();
+    project.write(".hidden/plain.txt", "needle\n");
+    project.write("sub/.dotted", "needle\n");
+    let (_, _, text) = rewritten_run(&project, "grep -rn needle . --include='.*'", &[]);
+    assert!(text.contains("sub/.dotted"), "{text}");
+    assert!(!text.contains("plain.txt"), "{text}");
 }
 
 #[test]
@@ -3780,9 +3863,23 @@ fn a_rewritten_rg_searches_what_rg_searches() {
             assert!(!text.contains(unread), "{unread}: {text}");
         }
     }
-    // As in rg, a glob that names a hidden file brings it back.
+    // As in rg, a glob brings back a hidden file and an ignored one.
     let (_, _, text) = rewritten_run(&project, "rg -g .env.example needle", &[]);
     assert!(text.contains(".env.example"), "{text}");
+    let (_, _, text) = rewritten_run(&project, "rg -g b.txt needle out", &[]);
+    assert!(text.contains("out/b.txt"), "{text}");
+    // So does an ignore file that names one with `!`.
+    project.write(".gitignore", "out/\n!.env.example\n!.github/\n");
+    let (_, _, text) = rewritten_run(&project, "rg needle", &[]);
+    for found in [".env.example", ".github/ci.yml"] {
+        assert!(text.contains(found), "{found}: {text}");
+    }
+    // A file that is named is searched whatever the glob says, and a binary one stays with rg.
+    let (_, _, text) = rewritten_run(&project, "rg -g no.txt needle src/a.txt", &[]);
+    assert!(text.contains("needle"), "{text}");
+    project.write("data.bin", "needle\0");
+    let event = claude_event(&project, "rg needle data.bin");
+    assert_eq!(handle(&project, "claude", event), "");
     // Outside a Git repository rg does not read `.gitignore`.
     fs::remove_dir(project.path().join(".git")).unwrap();
     let (_, _, text) = rewritten_run(&project, "rg needle", &[]);

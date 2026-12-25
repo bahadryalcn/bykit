@@ -929,3 +929,57 @@ fn members_are_added_and_deleted_in_the_files_own_layout() {
     s.ok(&["--delete", "d"]);
     assert_eq!(s.read(), r#"{"e":0}"#);
 }
+
+#[test]
+fn a_text_cannot_pass_for_a_number() {
+    // What an earlier build marked its numbers with.
+    let text = "{\"a\":1,\"s\":\"\\u0000bykit-number:5\",\"k\":{\"\\u0000bykit-number:z\":1}}";
+    let s = Sandbox::new(text);
+    assert_eq!(s.ok(&["s"]), "\"\\u0000bykit-number:5\"\n");
+    let (code, _) = s.json(&["--expect", "s=5"]);
+    assert_eq!(code, 1);
+    s.ok(&["--set", "a=2"]);
+    assert_eq!(s.read(), text.replace("\"a\":1", "\"a\":2"));
+    s.ok(&["--set", r#"a="\u0000bykit-number:7""#]);
+    assert!(s.read().starts_with(r#"{"a":"\u0000bykit-number:7","#));
+    // Exponents that no counter holds are not 0.
+    let s = Sandbox::new(r#"{"a":1.0}"#);
+    let huge = format!("a=1e{}", "9".repeat(40));
+    let (code, text) = s.json(&["--expect", &huge]);
+    assert_eq!(code, 1, "{text}");
+}
+
+#[test]
+fn many_changes_give_what_one_after_the_other_gives() {
+    let start = "{\n  \"a\": {\"x\": 1, \"y\": [1, 2, {\"z\": 3}]},\n  \"b\": 2,\n  \"c\": {},\n  \"d\": [\n    4\n  ]\n}\n";
+    let changes: [(&str, &str); 15] = [
+        ("--set", "b=3"),
+        ("--set", "a.y[2].z=30"),
+        ("--set", "a.y[2].w=31"),
+        ("--set", "a.y[2].v=32"),
+        ("--set", "a.y[2].w=33"),
+        ("--set", "a.y[0]={\"n\":1}"),
+        ("--set", "a.y[0].n=2"),
+        ("--set", "c.one=1"),
+        ("--set", "c.two=2"),
+        ("--set", "e=5"),
+        ("--set", "f={\"g\":[]}"),
+        ("--set", "f.h=6"),
+        ("--set", "d=7"),
+        ("--set", "a=8"),
+        ("--set", "g=9"),
+    ];
+    for count in 1..=changes.len() {
+        let once = Sandbox::new(start);
+        let args: Vec<&str> = changes[..count].iter().flat_map(|&(a, b)| [a, b]).collect();
+        once.ok(&args);
+        let each = Sandbox::new(start);
+        for &(flag, change) in &changes[..count] {
+            each.ok(&[flag, change]);
+        }
+        assert_eq!(once.read(), each.read(), "{count} changes");
+    }
+    let s = Sandbox::new("{\"a\": 1, \"b\": 2, \"c\": 3, \"d\": 4}");
+    s.ok(&["--delete", "d", "--delete", "b"]);
+    assert_eq!(s.read(), "{\"a\": 1, \"c\": 3}");
+}

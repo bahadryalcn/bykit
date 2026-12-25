@@ -259,4 +259,10 @@ fn files_with_a_match_that_cannot_be_edited_are_named() {
     assert!(reply["output"].as_str().unwrap().contains(why), "{reply}");
     assert_eq!(reply["notChanged"][1]["path"], "nul.dat", "{reply}");
     assert_eq!(reply["notChangedFiles"], 2, "{reply}");
+    // The start of the text comes after the byte order mark.
+    fs::write(t.path().join("mark.txt"), b"\xef\xbb\xbffoo \xe9").unwrap();
+    let args = ["replace", "--regex", "^foo \\S$", "x", "mark.txt"];
+    let output = t.cmd().args(args).output().unwrap();
+    let text = String::from_utf8_lossy(&output.stdout).into_owned();
+    assert!(text.contains("mark.txt (not UTF-8)"), "{text}");
 }

@@ -1912,17 +1912,12 @@ fn run(
                     no_ignore: *no_ignore,
                 },
             };
-            let body = if pattern_flag.len() > 1 && *count {
+            if pattern_flag.len() > 1 && *count {
                 search::count_patterns(&query, pattern_flag)
             } else if *enclosing {
                 search::search_enclosing(&query)
             } else {
                 search::search(&query)
-            }?;
-            if *as_grep {
-                search::as_grep(&query, body)
-            } else {
-                Ok(body)
             }
         }
         Command::Symbol { name, paths, body } => {

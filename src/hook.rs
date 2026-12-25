@@ -1706,6 +1706,17 @@ fn literal_words(mut command: &str, powershell: bool, cmdlet: bool) -> Option<Ve
     }
 }
 
+/// Whether `path` is a file with a NUL byte in its first 64 KB, except UTF-16 with its mark.
+fn starts_binary(path: &Path) -> bool {
+    let mut bytes = Vec::new();
+    path.is_file()
+        && fs::File::open(path)
+            .is_ok_and(|file| file.take(64 * 1024).read_to_end(&mut bytes).is_ok())
+        && bytes.contains(&0)
+        && !bytes.starts_with(b"\xff\xfe")
+        && !bytes.starts_with(b"\xfe\xff")
+}
+
 fn plain_text(cwd: &Path, path: &str) -> bool {
     if path.starts_with('-') || path.contains(':') {
         return false;
@@ -1760,7 +1771,7 @@ fn unquote_word(word: &str) -> &str {
 }
 
 /// Only flags with matching find semantics; reject stdin, unknown flags and conflicts.
-fn rewrite_rg(parsed: &[Word<'_>], max: Option<usize>) -> Option<String> {
+fn rewrite_rg(parsed: &[Word<'_>], cwd: &Path, max: Option<usize>) -> Option<String> {
     let mut flags: Vec<String> = Vec::new();
     let mut seen = std::collections::HashSet::new();
     let mut pattern = None;
@@ -1928,7 +1939,9 @@ fn rewrite_rg(parsed: &[Word<'_>], max: Option<usize>) -> Option<String> {
         } else if pattern.is_none() {
             pattern = Some(original);
         } else {
-            if word == "-" || word.contains(['*', '?', '[', ']']) {
+            // `rg` says that a binary file it is given matches; `find` leaves it out.
+            if word == "-" || word.contains(['*', '?', '[', ']']) || starts_binary(&cwd.join(word))
+            {
                 return None;
             }
             paths.push(original);
@@ -1962,13 +1975,45 @@ fn context_count(value: &str) -> Option<&str> {
 }
 
 /// Whether an extended regex means something else, or nothing, to the Rust regex engine:
-/// back references, escapes such as `\d` and `\t` that grep reads as the plain letter, and
-/// brackets that hold a backslash, a `[` or a set operator, which are literal in grep.
+/// back references, escapes such as `\d` and `\t` that grep reads as the plain letter,
+/// brackets that hold a backslash, a `[` or a set operator, which are literal in grep, a
+/// repetition of nothing (`a|*b`, `(?:a)`), a lazy one (`a+?`) and braces such as `{,3}`.
 fn ere_differs(pattern: &str) -> bool {
+    #[derive(PartialEq)]
+    enum Before {
+        Nothing,
+        Part,
+        Repeat,
+    }
     let bytes = pattern.as_bytes();
     let mut index = 0;
+    let mut before = Before::Nothing;
     while index < bytes.len() {
+        let last = std::mem::replace(&mut before, Before::Part);
         match bytes[index] {
+            b'(' | b'|' | b'^' => {
+                before = Before::Nothing;
+                index += 1;
+            }
+            byte @ (b'*' | b'+' | b'?' | b'{') => {
+                if last == Before::Nothing || last == Before::Repeat && byte == b'?' {
+                    return true;
+                }
+                before = Before::Repeat;
+                index += 1;
+                if byte == b'{' {
+                    let Some(close) = pattern[index..].find('}') else {
+                        return true;
+                    };
+                    let count = &pattern[index..index + close];
+                    let (least, most) = count.split_once(',').unwrap_or((count, "0"));
+                    let number = |n: &str| n.bytes().all(|b| b.is_ascii_digit()) && n.len() < 4;
+                    if least.is_empty() || !number(least) || !number(most) {
+                        return true;
+                    }
+                    index += close + 1;
+                }
+            }
             b'\\' => {
                 let next = bytes.get(index + 1).copied().unwrap_or(b'\\');
                 // `` \` `` and `\'` are the ends of the text to grep.
@@ -3217,7 +3262,7 @@ fn rewrite_piped_readonly(
                 .is_some_and(|(value, original)| value != original)
             {
                 let rewritten = match parsed.first().map(|&(value, _)| value) {
-                    Some("rg") => rewrite_rg(&parsed, Some(max)),
+                    Some("rg") => rewrite_rg(&parsed, cwd, Some(max)),
                     Some("grep") => rewrite_grep(&parsed, cwd, Some(max)),
                     Some("cat") if parsed.len() == 2 && plain_text(cwd, parsed[1].0) => Some(
                         format!("bykit read --all --lines 1:{max} -- {}", parsed[1].1),
@@ -3655,7 +3700,7 @@ fn rewrite_readonly_single(
     };
     match words.as_slice() {
         ["rg", "--files", ..] => rewrite_rg_files(&parsed, cwd),
-        ["rg", ..] => rewrite_rg(&parsed, None),
+        ["rg", ..] => rewrite_rg(&parsed, cwd, None),
         ["grep", ..] => rewrite_grep(&parsed, cwd, None),
         ["git", "diff", ..] | ["git", "--no-pager", "diff", ..] => rewrite_git_diff(&parsed, cwd),
         ["git", "show", ..] => rewrite_git_show(&parsed, cwd, from_cd, None),

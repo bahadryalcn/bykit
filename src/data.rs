@@ -601,6 +601,15 @@ impl Format {
         matches!(self, Self::Json | Self::Jsonc)
     }
 
+    /// Expected values as this format reads them.
+    fn expects(self, expected: &mut [Expectation]) {
+        if !self.json() {
+            for (_, want, _) in expected {
+                *want = data_json::plain(want.take());
+            }
+        }
+    }
+
     /// The changes as this format takes them.
     fn values(self, mutations: &[Mutation]) -> Vec<Mutation> {
         let mut mutations = mutations.to_vec();
@@ -1210,11 +1219,7 @@ pub fn run(
     let mut checked = None;
     if !expect.is_empty() {
         let mut expected = expectations(&value, expect)?;
-        if !format.json() {
-            for (_, want, _) in &mut expected {
-                *want = data_json::plain(want.take());
-            }
-        }
+        format.expects(&mut expected);
         let unmet = unmet(&value, &expected, &name);
         if !unmet.is_empty() {
             return Err(differ(&unmet, expected.len()));
@@ -1483,7 +1488,8 @@ pub fn set_each(
         let (mut document, mut value, format) = load_for_edit(&path, &name)?;
         // Checked against the file as read, before its changes.
         if let Some(at) = expected.iter().position(|(other, _)| *other == name) {
-            let (_, wanted) = expected.remove(at);
+            let (_, mut wanted) = expected.remove(at);
+            format.expects(&mut wanted);
             checked += wanted.len();
             misses.extend(unmet(&value, &wanted, &name));
         }
@@ -1500,10 +1506,11 @@ pub fn set_each(
         }
     }
     // Files that are only checked.
-    for (name, wanted) in &expected {
-        let (_, value, _) = load(&dir.join(name))?;
+    for (name, mut wanted) in expected {
+        let (_, value, format) = load(&dir.join(&name))?;
+        format.expects(&mut wanted);
         checked += wanted.len();
-        misses.extend(unmet(&value, wanted, name));
+        misses.extend(unmet(&value, &wanted, &name));
     }
     if !misses.is_empty() {
         return Err(differ(&misses, checked));

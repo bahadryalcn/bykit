@@ -631,15 +631,21 @@ other broken alternations and too large expressions stay errors, and `replace --
 `.git` stays out. Two hidden flags are set by the Bash hook, so that a rewritten search
 does not quietly differ from the tool it stands in for:
 
-- `--as-grep` (for `grep -r`): a binary file with a match is listed as `Binary file PATH
-  matches`, as grep does, also with `--files` and `--count`. If ignored paths were not
-  searched, the result is `partial` with `not searched, unlike grep: out/, x.log; add
-  --no-ignore to include them` (up to 5 names, then `and N more`); with nothing skipped
-  there is no note. `.git/` is named only when a file in it, outside `objects`, holds a
-  match, and `--no-ignore` then searches it, too. Symbolic links are not followed and are
-  named (`links not followed (search one by naming it): …`).
-- `--as-rg` (for `rg`): hidden files and folders are left out, unless a `--glob` matches
-  their name, `.gitignore` is read only in a Git repository, and `.rgignore` is read.
+- `--as-grep` (for `grep -r`): a match in binary data is shown as `Binary file PATH
+  matches`, in path order and after the matches in the text before it. `--files` and
+  `--count` treat a binary file like any other, as grep does. A `--glob`, which is what
+  `--include` becomes, is for the file name alone. If ignored paths were not searched, the
+  result is `partial` with `not searched, unlike grep: out/, x.log; add --no-ignore to
+  include them` (up to 5 names, then `and N more`; a folder of which nothing was searched
+  has one name); with nothing skipped there is no note. `.git/` is named only when a file
+  directly in it, such as `packed-refs`, holds a match (`index` and files over 1 MB are not
+  looked at), and `--no-ignore` then searches all of it, too. Symbolic links are not
+  followed and are named (`links not followed (search one by naming it): …`). Files are read
+  once and the folders are listed a second time.
+- `--as-rg` (for `rg`): the rules of rg for what is searched. Hidden files and folders are
+  left out unless an ignore file names them with `!`, `--type` selects them or a `--glob`
+  matches; a `--glob` also brings back ignored files and does not apply to files that are
+  named; `.gitignore` is read only in a Git repository, and `.rgignore` is read.
 
 Repeated `-e` patterns without `--count` find the lines that match any of them, as in rg.
 With two to 32 patterns, `bykit find -c -e P -e Q -- PATH` shares one directory walk
@@ -1132,8 +1138,10 @@ For two to eight verified text files, `cat` becomes `bykit read --all -- FILE...
 `grep -r` becomes `bykit find --as-grep`, and `rg` and `rg --files` become `bykit find
 --as-rg` (see `find`).
 A `grep -E` pattern that `find` reads differently stays as written: back references, escapes
-other than `\w \W \s \S \b \B` and punctuation (`\d` is a plain `d` to grep), and brackets
-that hold a backslash, a `[` or a doubled `&`, `~` or `-`.
+other than `\w \W \s \S \b \B` and punctuation (`\d` is a plain `d` to grep), brackets
+that hold a backslash, a `[` or a doubled `&`, `~` or `-`, a repetition of nothing (`a|*b`,
+`(?:a)`), a `?` after another repetition (`a+?`) and braces that are not `{N}`, `{N,}` or
+`{N,M}`. An `rg` command that names a file with a NUL byte in its first 64 KB stays, too.
 `git diff REV` becomes `bykit diff --base REV` only for `HEAD` or `@` with any `~N` and
 `^N` steps: `--base` compares with the merge base, which is REV only when HEAD holds it.
 Other revisions stay as written; ranges (`A..B`, `A...B`) go to `bykit diff` unchanged.
@@ -1827,7 +1835,7 @@ A number is printed as the file writes it, whatever its size or precision
 a whole document and in change and `--expect` lines. A JSON or JSONC number written in a
 `--set` or `--expect` value keeps its text too. `--expect` compares numbers by their exact
 value: `1e5` matches `100000.0`, but `1` does not match `1.0`. YAML and TOML read numbers as
-64-bit.
+64-bit, and so are the values that `--set`, `--expect` and `--expect-each` give for them.
 
 JSON writes change only the edited text: every other byte stays, including compact arrays,
 string escapes and the spelling of numbers. A new member is set off like the last one; a new

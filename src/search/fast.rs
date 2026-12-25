@@ -468,7 +468,12 @@ pub(super) fn build_searcher(query: &Query) -> Searcher {
         .line_number(!query.files && !query.count)
         .before_context(query.before)
         .after_context(query.after)
-        .binary_detection(BinaryDetection::quit(0))
+        // `grep` reads on and says that the file matches.
+        .binary_detection(if query.scope.grep {
+            BinaryDetection::convert(0)
+        } else {
+            BinaryDetection::quit(0)
+        })
         .build()
 }
 
@@ -612,7 +617,7 @@ impl WorkerState {
             Err(e) => return handle_io_error(prepared.query.strict, skipped, path, e),
         };
         // Strict scans must still observe any read error after the first block.
-        let probe = (!prepared.query.strict).then_some(fast);
+        let probe = (!prepared.query.strict && !prepared.query.scope.grep).then_some(fast);
         let len = match self.read_small(&mut file, size_hint, probe) {
             Ok(SmallRead::Fits(len)) => len,
             Ok(SmallRead::TooLarge) => {
@@ -647,6 +652,7 @@ impl WorkerState {
                 path: path.to_path_buf(),
                 matches: lines.matches,
                 shown: lines.shown,
+                binary: lines.binary,
             }));
         }
         let raw = &self.buf[..len];
@@ -682,6 +688,7 @@ impl WorkerState {
             path: path.to_path_buf(),
             matches: lines.matches,
             shown: lines.shown,
+            binary: lines.binary,
         }))
     }
 
@@ -708,6 +715,7 @@ impl WorkerState {
             path: path.to_path_buf(),
             matches: lines.matches,
             shown: lines.shown,
+            binary: lines.binary,
         }))
     }
 }
@@ -725,6 +733,8 @@ fn make_lines<'a>(prepared: &'a PreparedSearch<'a>) -> Lines<'a> {
         last_shown: 0,
         last_match: 0,
         before: VecDeque::new(),
+        in_binary: false,
+        binary: false,
     }
 }
 
@@ -754,11 +764,20 @@ fn scan_slice(
     };
     // Exact `BinaryDetection::quit(0)` parity for files <= 64 KiB:
     // if any NUL byte appears anywhere in the buffer, quit with 0 matches.
-    if has_nul(data) {
-        return Ok(None);
-    }
-
     let query = prepared.query;
+    if has_nul(data) {
+        if !query.scope.grep {
+            return Ok(None);
+        }
+        if !query.files && !query.count {
+            return Ok(Some(Hit {
+                path: path.to_path_buf(),
+                matches: 1,
+                shown: String::new(),
+                binary: true,
+            }));
+        }
+    }
 
     // Mode 1: `--files`
     if query.files {
@@ -771,6 +790,7 @@ fn scan_slice(
             path: path.to_path_buf(),
             matches: 1,
             shown: String::new(),
+            binary: false,
         }));
     }
 
@@ -801,6 +821,7 @@ fn scan_slice(
             path: path.to_path_buf(),
             matches,
             shown: String::new(),
+            binary: false,
         }));
     }
 
@@ -854,6 +875,7 @@ fn scan_slice(
             path: path.to_path_buf(),
             matches,
             shown,
+            binary: false,
         }));
     }
 
@@ -979,6 +1001,7 @@ fn scan_slice(
         path: path.to_path_buf(),
         matches,
         shown,
+        binary: false,
     }))
 }
 
