@@ -9,11 +9,12 @@ use crate::{
     data::{self, slot, Mutation, Part},
     input, Result,
 };
-use serde::de::IgnoredAny;
+use serde::de::{DeserializeSeed, Deserializer, IgnoredAny, MapAccess, SeqAccess, Visitor};
 use serde_json::{Map, Value};
 use std::{
     borrow::Cow,
     collections::{BTreeMap, HashMap, HashSet},
+    fmt,
     hash::{BuildHasher, RandomState},
     ops::Range,
     sync::LazyLock,
@@ -26,19 +27,25 @@ static NUMBER: LazyLock<String> =
 /// The limit of `serde_json`, which the reader here keeps.
 const MAX_DEPTH: usize = 128;
 
-struct Node<'t> {
-    span: Range<usize>,
-    kind: Kind<'t>,
+/// Where a value is. A large file has very many of these, so positions take four bytes.
+struct Node {
+    start: u32,
+    end: u32,
+    kind: Kind,
 }
 
-enum Kind<'t> {
-    Object(Vec<Item<'t>>),
-    Array(Vec<Item<'t>>),
+enum Kind {
+    Object(Vec<Item>),
+    Array(Vec<Item>),
     Leaf,
 }
 
-impl<'t> Node<'t> {
-    fn items(&self) -> &[Item<'t>] {
+impl Node {
+    fn span(&self) -> Range<usize> {
+        self.start as usize..self.end as usize
+    }
+
+    fn items(&self) -> &[Item] {
         match &self.kind {
             Kind::Object(items) | Kind::Array(items) => items,
             Kind::Leaf => &[],
@@ -47,14 +54,51 @@ impl<'t> Node<'t> {
 }
 
 /// One member or element.
-struct Item<'t> {
+struct Item {
     /// Where its key starts, or its value in an array.
-    start: usize,
-    /// The key and where its text ends.
-    key: Option<(Cow<'t, str>, usize)>,
-    value: Node<'t>,
-    /// The comma after it.
-    comma: Option<usize>,
+    start: u32,
+    /// Where the text of its key ends, 0 in an array.
+    key_end: u32,
+    /// The comma after it, 0 for none.
+    comma: u32,
+    /// Whether the key is a quoted string without escapes.
+    plain: bool,
+    value: Node,
+}
+
+impl Item {
+    fn start(&self) -> usize {
+        self.start as usize
+    }
+
+    fn key_end(&self) -> usize {
+        self.key_end as usize
+    }
+
+    fn comma(&self) -> Option<usize> {
+        (self.comma > 0).then_some(self.comma as usize)
+    }
+
+    /// The key as it is written.
+    fn raw_key<'t>(&self, text: &'t str) -> &'t str {
+        text.get(self.start()..self.key_end()).unwrap_or_default()
+    }
+
+    fn key<'t>(&self, text: &'t str) -> Result<Cow<'t, str>> {
+        let raw = self.raw_key(text);
+        if self.plain {
+            return Ok(Cow::Borrowed(&raw[1..raw.len() - 1]));
+        }
+        key_text(raw)
+    }
+
+    fn is(&self, text: &str, key: &str) -> bool {
+        // The length tells most of them apart without a look at the text.
+        if self.plain && self.key_end() - self.start() != key.len() + 2 {
+            return false;
+        }
+        self.key(text).is_ok_and(|found| found == key)
+    }
 }
 
 /// The number as written, when `value` stands for a number that is kept as text.
@@ -121,9 +165,80 @@ fn number(token: &str) -> Option<Value> {
     })
 }
 
+/// Builds a `Value` as `serde_json` does, but stops at a number that it may print differently:
+/// one with a fraction or an exponent, `-0`, or an integer beyond 64 bits.
+struct Reader;
+
+impl<'de> DeserializeSeed<'de> for Reader {
+    type Value = Value;
+
+    fn deserialize<D: Deserializer<'de>>(self, input: D) -> std::result::Result<Value, D::Error> {
+        input.deserialize_any(self)
+    }
+}
+
+impl<'de> Visitor<'de> for Reader {
+    type Value = Value;
+
+    fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        f.write_str("any valid JSON value")
+    }
+
+    fn visit_unit<E>(self) -> std::result::Result<Value, E> {
+        Ok(Value::Null)
+    }
+
+    fn visit_bool<E>(self, value: bool) -> std::result::Result<Value, E> {
+        Ok(value.into())
+    }
+
+    fn visit_i64<E>(self, value: i64) -> std::result::Result<Value, E> {
+        Ok(value.into())
+    }
+
+    fn visit_u64<E>(self, value: u64) -> std::result::Result<Value, E> {
+        Ok(value.into())
+    }
+
+    fn visit_f64<E: serde::de::Error>(self, _: f64) -> std::result::Result<Value, E> {
+        Err(E::custom("not kept as written"))
+    }
+
+    fn visit_str<E>(self, value: &str) -> std::result::Result<Value, E> {
+        Ok(value.into())
+    }
+
+    fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> std::result::Result<Value, A::Error> {
+        let mut items = Vec::new();
+        while let Some(item) = seq.next_element_seed(Reader)? {
+            items.push(item);
+        }
+        Ok(Value::Array(items))
+    }
+
+    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> std::result::Result<Value, A::Error> {
+        let mut members = Map::new();
+        while let Some(key) = map.next_key::<String>()? {
+            members.insert(key, map.next_value_seed(Reader)?);
+        }
+        Ok(Value::Object(members))
+    }
+}
+
+/// The value of `text` in one reading, unless `parse` has to look closer.
+fn read(text: &str) -> Option<Value> {
+    let mut input = serde_json::Deserializer::from_str(text);
+    let value = Reader.deserialize(&mut input).ok()?;
+    input.end().ok()?;
+    Some(value)
+}
+
 /// The value of `text`, a JSON (or with `jsonc`, JSON5) document, with numbers as written.
 /// The errors for invalid text are those of the parser.
 pub fn parse(text: &str) -> std::result::Result<Value, serde_json::Error> {
+    if let Some(value) = read(text) {
+        return Ok(value);
+    }
     serde_json::from_str::<IgnoredAny>(text)?;
     scan(text)
         .and_then(|root| value(text, &root))
@@ -152,12 +267,36 @@ fn blank_numbers(node: &Node, text: &mut String) {
             }
         }
         Kind::Leaf => {
-            if number(&text[node.span.clone()]).is_some() {
-                let zero = format!("{:<1$}", 0, node.span.len());
-                text.replace_range(node.span.clone(), &zero);
+            if number(&text[node.span()]).is_some() {
+                let zero = format!("{:<1$}", 0, node.span().len());
+                text.replace_range(node.span(), &zero);
             }
         }
     }
+}
+
+/// The object in `text` with only those of its members that `keys` name, for a change of
+/// these in a large file. `None` when `parse` has to look at the text.
+pub fn members(text: &str, keys: &[&str]) -> Option<Value> {
+    serde_json::from_str::<IgnoredAny>(text).ok()?;
+    // Half of a surrogate pair, which only the full parser refuses.
+    let half = |start| memchr::memmem::find(text.as_bytes(), start).is_some();
+    if half(b"\\u") && (half(b"\\ud") || half(b"\\uD")) {
+        return None;
+    }
+    let root = scan(text).ok()?;
+    let Kind::Object(items) = &root.kind else {
+        return None;
+    };
+    let (mut places, mut members) = (HashMap::new(), Map::new());
+    for key in keys {
+        let key = (*key).to_owned();
+        let part = Part::Key(key.clone());
+        if let Some(at) = place(text, &root, &part, &mut places, keys.len()) {
+            members.insert(key, value(text, &items[at].value).ok()?);
+        }
+    }
+    Some(Value::Object(members))
 }
 
 /// The members of the object that `text`, already parsed, is, in order. Unlike a map, this
@@ -168,10 +307,7 @@ pub fn entries(text: &str) -> Result<Vec<(String, Value)>> {
     };
     items
         .into_iter()
-        .map(|item| {
-            let (key, _) = item.key.ok_or_else(unclear)?;
-            Ok((key.into_owned(), value(text, &item.value)?))
-        })
+        .map(|item| Ok((item.key(text)?.into_owned(), value(text, &item.value)?)))
         .collect()
 }
 
@@ -251,30 +387,31 @@ fn skip(text: &str, mut at: usize) -> usize {
     }
 }
 
-/// Where the string or bare word at `at` ends.
-fn token_end(text: &str, at: usize) -> usize {
+/// Where the string or bare word at `at` ends, and whether it is a string without escapes.
+fn token_end(text: &str, at: usize) -> (usize, bool) {
     let bytes = text.as_bytes();
     match bytes.get(at) {
         Some(&quote @ (b'"' | b'\'')) => {
-            let mut end = at + 1;
+            let (mut end, mut plain) = (at + 1, true);
             while let Some(found) = bytes
                 .get(end..)
                 .and_then(|rest| memchr::memchr2(quote, b'\\', rest))
             {
                 end += found;
                 if bytes[end] == quote {
-                    return end + 1;
+                    return (end + 1, plain);
                 }
-                end += 2;
+                (end, plain) = (end + 2, false);
             }
-            bytes.len()
+            (bytes.len(), false)
         }
-        _ => text[at..]
-            .find(|c: char| {
+        _ => {
+            let ends = |c: char| {
                 c.is_whitespace()
                     || matches!(c, ',' | ':' | '{' | '}' | '[' | ']' | '/' | '\u{feff}')
-            })
-            .map_or(text.len(), |end| at + end),
+            };
+            (text[at..].find(ends).map_or(text.len(), |n| at + n), false)
+        }
     }
 }
 
@@ -283,21 +420,25 @@ fn unclear() -> crate::Error {
 }
 
 /// The positions of every value in `text`, which a parser has accepted or will check.
-fn scan(text: &str) -> Result<Node<'_>> {
+fn scan(text: &str) -> Result<Node> {
+    if u32::try_from(text.len()).is_err() {
+        return Err(unclear());
+    }
     node(text, skip(text, 0), 0)
 }
 
-fn node(text: &str, at: usize, depth: usize) -> Result<Node<'_>> {
+fn node(text: &str, at: usize, depth: usize) -> Result<Node> {
     let close = match text.as_bytes().get(at) {
         Some(b'{') => b'}',
         Some(b'[') => b']',
         _ => {
-            let end = token_end(text, at);
+            let (end, _) = token_end(text, at);
             if end == at {
                 return Err(unclear());
             }
             return Ok(Node {
-                span: at..end,
+                start: at as u32,
+                end: end as u32,
                 kind: Kind::Leaf,
             });
         }
@@ -309,33 +450,35 @@ fn node(text: &str, at: usize, depth: usize) -> Result<Node<'_>> {
     let mut next = skip(text, at + 1);
     while text.as_bytes().get(next) != Some(&close) {
         let start = next;
-        let mut key = None;
+        let (mut key_end, mut plain) = (0, false);
         if close == b'}' {
-            let end = token_end(text, start);
-            key = Some((key_text(&text[start..end])?, end));
-            let colon = skip(text, end);
+            (key_end, plain) = token_end(text, start);
+            let colon = skip(text, key_end);
             if text.as_bytes().get(colon) != Some(&b':') {
                 return Err(unclear());
             }
             next = skip(text, colon + 1);
         }
         let value = node(text, next, depth + 1)?;
-        next = skip(text, value.span.end);
-        let comma = (text.as_bytes().get(next) == Some(&b',')).then_some(next);
-        if comma.is_some() {
+        next = skip(text, value.end as usize);
+        let mut comma = 0;
+        if text.as_bytes().get(next) == Some(&b',') {
+            comma = next;
             next = skip(text, next + 1);
         } else if text.as_bytes().get(next) != Some(&close) {
             return Err(unclear());
         }
         items.push(Item {
-            start,
-            key,
+            start: start as u32,
+            key_end: key_end as u32,
+            comma: comma as u32,
+            plain,
             value,
-            comma,
         });
     }
     Ok(Node {
-        span: at..next + 1,
+        start: at as u32,
+        end: next as u32 + 1,
         kind: if close == b'}' {
             Kind::Object(items)
         } else {
@@ -382,8 +525,7 @@ fn value(text: &str, node: &Node) -> Result<Value> {
             // As both parsers: of a key that is there twice, the last value counts.
             let mut map = Map::with_capacity(items.len());
             for item in items {
-                let (key, _) = item.key.as_ref().ok_or_else(unclear)?;
-                map.insert(key.to_string(), value(text, &item.value)?);
+                map.insert(item.key(text)?.into_owned(), value(text, &item.value)?);
             }
             Value::Object(map)
         }
@@ -394,7 +536,7 @@ fn value(text: &str, node: &Node) -> Result<Value> {
                 .collect::<Result<_>>()?,
         ),
         Kind::Leaf => {
-            let token = &text[node.span.clone()];
+            let token = &text[node.span()];
             if let Some(plain) = plain_string(token) {
                 return Ok(Value::String(plain.to_owned()));
             }
@@ -436,15 +578,25 @@ fn unit(text: &str) -> Option<&str> {
 }
 
 /// Applies every mutation to the text. Only the text of the changed values, added members and
-/// deleted ones differs.
-pub fn apply(text: &str, mutations: &[Mutation]) -> Result<String> {
-    let mut text = text.to_owned();
-    let mut rest = mutations;
-    while !rest.is_empty() {
-        // One reading of the text serves as many changes as do not touch each other.
-        let (edits, done) = batch(&text, rest)?;
+/// deleted ones differs. The result is read back: it must hold the edited value.
+pub fn apply(before: &str, mutations: &[Mutation]) -> Result<String> {
+    let old = scan(before)?;
+    // One reading of the text serves as many changes as do not touch each other.
+    let (edits, mut done) = batch(before, &old, mutations)?;
+    let mut text = data::splice(before, edits)?;
+    while done < mutations.len() {
+        let (edits, more) = batch(&text, &scan(&text)?, &mutations[done..])?;
         text = data::splice(&text, edits)?;
-        rest = &rest[done..];
+        done += more;
+    }
+    if !only_changed(before, &old, &text, mutations) {
+        let mut value = parse(before)?;
+        for (path, new) in mutations {
+            data::mutate(&mut value, path, new.clone())?;
+        }
+        if !parse(&text).is_ok_and(|after| data::same(&after, &value)) {
+            return Err(input("the edited text would not read as meant"));
+        }
     }
     Ok(text)
 }
@@ -459,20 +611,19 @@ struct Added<'a> {
 }
 
 /// The edits for the first of `mutations`, and how many they are: at least one.
-fn batch(text: &str, mutations: &[Mutation]) -> Result<(Vec<data::Edit>, usize)> {
-    let root = scan(text)?;
+fn batch(text: &str, root: &Node, mutations: &[Mutation]) -> Result<(Vec<data::Edit>, usize)> {
     let unit = unit(text);
     let mut edits: Vec<data::Edit> = Vec::new();
     // Where the replaced values start and end, and the objects with new members.
     let mut replaced: BTreeMap<usize, usize> = BTreeMap::new();
-    let mut added: HashMap<usize, Added> = HashMap::new();
-    let mut places: HashMap<usize, HashMap<&str, usize>> = HashMap::new();
+    let mut added: HashMap<u32, Added> = HashMap::new();
+    let mut places = HashMap::new();
     for (done, (path, new)) in mutations.iter().enumerate() {
         let (last, ancestors) = path.split_last().ok_or_else(unclear)?;
-        let mut node = Some(&root);
+        let mut node = Some(root);
         for part in ancestors {
             node = node.and_then(|node| {
-                let found = place(node, part, &mut places)?;
+                let found = place(text, node, part, &mut places, mutations.len())?;
                 node.items().get(found).map(|item| &item.value)
             });
         }
@@ -501,9 +652,9 @@ fn batch(text: &str, mutations: &[Mutation]) -> Result<(Vec<data::Edit>, usize)>
             }
             return delete_all(text, node, last, mutations, ancestors);
         };
-        if let Some(at) = place(node, last, &mut places) {
+        if let Some(at) = place(text, node, last, &mut places, mutations.len()) {
             let old = &items[at].value;
-            let span = old.span.clone();
+            let span = old.span();
             let inside = added
                 .values()
                 .any(|added| (span.start..span.end).contains(&edits[added.edit].0.start));
@@ -530,9 +681,9 @@ fn batch(text: &str, mutations: &[Mutation]) -> Result<(Vec<data::Edit>, usize)>
             }
             return Ok((vec![first_member(text, node, &key, new, unit)], 1));
         };
-        let end = previous.value.span.end;
-        let margin = margin(text, unit, previous.start);
-        if let Some(added) = added.get_mut(&node.span.start) {
+        let end = previous.value.span().end;
+        let margin = margin(text, unit, previous.start());
+        if let Some(added) = added.get_mut(&node.start) {
             if !added.keys.insert(name) {
                 return again(edits);
             }
@@ -546,16 +697,15 @@ fn batch(text: &str, mutations: &[Mutation]) -> Result<(Vec<data::Edit>, usize)>
             return again(edits);
         }
         // The new member is set off like the last one.
-        let before = &text[..previous.start];
-        let (_, key_end) = previous.key.as_ref().ok_or_else(unclear)?;
-        let colon = &text[*key_end..previous.value.span.start];
+        let before = &text[..previous.start()];
+        let colon = &text[previous.key_end()..previous.value.span().start];
         let lead = match &before[before.trim_end().len()..] {
             "" if items.len() == 1 && colon.ends_with(' ') => " ",
             lead => lead,
         };
         let new = placed(new, unit, margin, lead.contains('\n'));
         added.insert(
-            node.span.start,
+            node.start,
             Added {
                 keys: HashSet::from([name.as_str()]),
                 edit: edits.len(),
@@ -570,8 +720,9 @@ fn batch(text: &str, mutations: &[Mutation]) -> Result<(Vec<data::Edit>, usize)>
 
 /// The edit that puts a member into the empty object `node`.
 fn first_member(text: &str, node: &Node, key: &str, new: &Value, unit: Option<&str>) -> data::Edit {
-    let inside = node.span.start + 1..node.span.end - 1;
-    let outer = margin(text, unit, node.span.start);
+    let Range { start, end } = node.span();
+    let inside = start + 1..end - 1;
+    let outer = margin(text, unit, start);
     let member = match unit {
         Some(unit) => {
             let inner = format!("{outer}{unit}");
@@ -594,14 +745,13 @@ fn delete_all(
 ) -> Result<(Vec<data::Edit>, usize)> {
     let items = node.items();
     let Part::Key(_) = last else {
-        let at = find(node, last).ok_or_else(unclear)?;
-        return Ok((delete(text, &node.span, items, &[at]), 1));
+        let at = find(text, node, last).ok_or_else(unclear)?;
+        return Ok((delete(text, &node.span(), items, &[at]), 1));
     };
     // Every member of a key that is there twice goes, or an earlier one would return.
-    let mut members: HashMap<&str, Vec<usize>> = HashMap::new();
+    let mut members: HashMap<Cow<str>, Vec<usize>> = HashMap::new();
     for (at, item) in items.iter().enumerate() {
-        let (key, _) = item.key.as_ref().ok_or_else(unclear)?;
-        members.entry(key).or_default().push(at);
+        members.entry(item.key(text)?).or_default().push(at);
     }
     let (mut gone, mut done) = (Vec::new(), 0);
     for (path, new) in mutations {
@@ -621,47 +771,116 @@ fn delete_all(
         return Err(unclear());
     }
     gone.sort_unstable();
-    Ok((delete(text, &node.span, items, &gone), done))
+    Ok((delete(text, &node.span(), items, &gone), done))
 }
 
-/// As `find`, with the keys of a large object kept in `places` for the next change.
-fn place<'a>(
-    node: &'a Node<'_>,
+/// As `find`, with the keys of a large object kept in `places` for the next of many `lookups`.
+fn place<'t>(
+    text: &'t str,
+    node: &Node,
     part: &Part,
-    places: &mut HashMap<usize, HashMap<&'a str, usize>>,
+    places: &mut HashMap<u32, HashMap<Cow<'t, str>, usize>>,
+    lookups: usize,
 ) -> Option<usize> {
     let (Kind::Object(items), Part::Key(key)) = (&node.kind, part) else {
-        return find(node, part);
+        return find(text, node, part);
     };
-    if items.len() < 64 {
-        return find(node, part);
+    if items.len() < 64 || lookups < 16 {
+        return find(text, node, part);
     }
-    let keys = places.entry(node.span.start).or_insert_with(|| {
+    let keys = places.entry(node.start).or_insert_with(|| {
         let keys = items.iter().enumerate();
-        keys.filter_map(|(at, item)| Some((item.key.as_ref()?.0.as_ref(), at)))
+        keys.filter_map(|(at, item)| Some((item.key(text).ok()?, at)))
             .collect()
     });
     keys.get(key.as_str()).copied()
 }
 
 /// The position of the member or element `part` names, the last one of a key.
-fn find(node: &Node, part: &Part) -> Option<usize> {
+fn find(text: &str, node: &Node, part: &Part) -> Option<usize> {
     match (&node.kind, part) {
-        (Kind::Object(items), Part::Key(key)) => items
-            .iter()
-            .rposition(|item| item.key.as_ref().is_some_and(|(k, _)| k == key)),
+        (Kind::Object(items), Part::Key(key)) => items.iter().rposition(|item| item.is(text, key)),
         (Kind::Array(items), Part::Index(index)) => slot(items.len(), *index),
         _ => None,
     }
+}
+
+/// Whether `after` is valid and reads as `before`, scanned as `old`, with just `mutations`
+/// made. Told from the texts, without the values of both. `false` also where that is not
+/// simple to tell.
+fn only_changed(before: &str, old: &Node, after: &str, mutations: &[Mutation]) -> bool {
+    let changes: Vec<Change> = mutations
+        .iter()
+        .map(|(path, new)| (path.as_slice(), new.as_ref()))
+        .collect();
+    serde_json::from_str::<IgnoredAny>(after).is_ok()
+        && scan(after).is_ok_and(|new| follows((before, old), (after, &new), &changes))
+}
+
+/// The rest of a path below a container, and what is there afterwards.
+type Change<'a> = (&'a [Part], Option<&'a Value>);
+
+fn follows(before: (&str, &Node), after: (&str, &Node), changes: &[Change]) -> bool {
+    let ((old_text, old), (new_text, new)) = (before, after);
+    if std::mem::discriminant(&old.kind) != std::mem::discriminant(&new.kind) {
+        return false;
+    }
+    let mut places = HashMap::new();
+    let mut inside: HashMap<usize, Vec<Change>> = HashMap::new();
+    let mut added: Vec<(&str, &Value)> = Vec::new();
+    for (path, value) in changes {
+        let Some((first, rest)) = path.split_first() else {
+            return false;
+        };
+        let at = place(old_text, old, first, &mut places, changes.len());
+        match (at, first, value) {
+            // The elements after it move, so another index may mean another one.
+            (Some(_), Part::Index(_), None) if rest.is_empty() && changes.len() > 1 => {
+                return false
+            }
+            (Some(at), ..) => inside.entry(at).or_default().push((rest, *value)),
+            (None, Part::Key(key), Some(value)) if rest.is_empty() => added.push((key, value)),
+            _ => return false,
+        }
+    }
+    let reads = |item: &Item, want: &Value| {
+        value(new_text, &item.value).is_ok_and(|found| data::same(&found, want))
+    };
+    let mut others = new.items().iter();
+    for (at, item) in old.items().iter().enumerate() {
+        let changes = inside.get(&at).map(Vec::as_slice);
+        if let Some([([], None)]) = changes {
+            continue;
+        }
+        let Some(other) = others.next() else {
+            return false;
+        };
+        let kept = item.raw_key(old_text) == other.raw_key(new_text)
+            && match changes {
+                None => old_text[item.value.span()] == new_text[other.value.span()],
+                Some([([], Some(want))]) => reads(other, want),
+                Some(changes) => {
+                    follows((old_text, &item.value), (new_text, &other.value), changes)
+                }
+            };
+        if !kept {
+            return false;
+        }
+    }
+    added.len() == others.len()
+        && added
+            .iter()
+            .zip(others)
+            .all(|((key, want), item)| item.is(new_text, key) && reads(item, want))
 }
 
 /// The edits that take `gone`, in order, out of the container at `span`.
 fn delete(text: &str, span: &Range<usize>, items: &[Item], gone: &[usize]) -> Vec<data::Edit> {
     if gone.len() == items.len() {
         let inside = span.start + 1..span.end - 1;
-        let first = items[0].start;
+        let first = items[0].start();
         let last = &items[items.len() - 1];
-        let end = last.comma.map_or(last.value.span.end, |c| c + 1);
+        let end = last.comma().map_or(last.value.span().end, |c| c + 1);
         let rest = [&text[inside.start..first], &text[end..inside.end]].concat();
         // Nothing but white space around them: `{}`. Comments stay.
         let range = if rest.trim().is_empty() {
@@ -676,18 +895,18 @@ fn delete(text: &str, span: &Range<usize>, items: &[Item], gone: &[usize]) -> Ve
     let mut cuts: Vec<Range<usize>> = Vec::new();
     for &n in gone {
         let item = &items[n];
-        match item.comma {
+        match item.comma() {
             // With its comma and the space up to what follows.
             Some(comma) if n + 1 < items.len() => {
                 let rest = &text[comma + 1..];
-                cuts.push(item.start..comma + 1 + rest.len() - rest.trim_start().len());
+                cuts.push(item.start()..comma + 1 + rest.len() - rest.trim_start().len());
             }
             // The last one: its own text and the comma before it.
             comma => {
-                let end = comma.map_or(item.value.span.end, |c| c + 1);
-                cuts.push(blank(item.start)..end);
+                let end = comma.map_or(item.value.span().end, |c| c + 1);
+                cuts.push(blank(item.start())..end);
                 let before = (0..n).rev().find(|n| !all.contains(n));
-                if let (Some(comma), None) = (before.and_then(|n| items[n].comma), comma) {
+                if let (Some(comma), None) = (before.and_then(|n| items[n].comma()), comma) {
                     cuts.push(comma..comma + 1);
                 }
             }
@@ -702,4 +921,122 @@ fn delete(text: &str, span: &Range<usize>, items: &[Item], gone: &[usize]) -> Ve
         }
     }
     merged.into_iter().map(|cut| (cut, String::new())).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn key(names: &[&str]) -> Vec<Part> {
+        names.iter().map(|n| Part::Key((*n).to_owned())).collect()
+    }
+
+    fn follows_text(before: &str, after: &str, mutations: &[Mutation]) -> bool {
+        only_changed(before, &scan(before).unwrap(), after, mutations)
+    }
+
+    #[test]
+    fn one_reading_gives_the_value_of_the_exact_one() {
+        for text in [
+            r#"{"b": [1, -2, 18446744073709551615], "a": {"x": null, "x": true}, "": "\u00e9\ud83d\ude00"}"#,
+            "[]",
+            " 7 ",
+            r#""text""#,
+        ] {
+            let exact = value(text, &scan(text).unwrap()).unwrap();
+            assert_eq!(read(text), Some(exact), "{text}");
+        }
+        // Left to the exact reading, which keeps their text, or to its errors.
+        for text in [
+            "1.0",
+            "-0",
+            "[1, 1e5]",
+            "18446744073709551616",
+            "1e999",
+            r#""\ud800""#,
+            "[1,]",
+            "1 2",
+            "",
+        ] {
+            assert_eq!(read(text), None, "{text}");
+        }
+    }
+
+    #[test]
+    fn members_are_only_those_named() {
+        let text = r#"{"a": 1.50, "b\u0031": [2], "c": 3, "a": 1e400}"#;
+        let found = members(text, &["b1", "a", "missing"]).unwrap();
+        assert_eq!(render(&found, None), r#"{"b1":[2],"a":1e400}"#);
+        for text in ["[1]", "{", r#"{"a": 1, "b": "\ud800"}"#, r#"{"a": 1,}"#] {
+            assert_eq!(members(text, &["a"]), None, "{text}");
+        }
+        let many: String = (0..100).map(|n| format!("\"k{n}\": {n}, ")).collect();
+        let text = format!("{{{many}\"k7\": \"last\"}}");
+        let names: Vec<String> = (0..40).map(|n| format!("k{n}")).collect();
+        let names: Vec<&str> = names.iter().map(String::as_str).collect();
+        let found = members(&text, &names).unwrap();
+        assert_eq!(found.as_object().unwrap().len(), 40);
+        assert_eq!((&found["k7"], &found["k39"]), (&json!("last"), &json!(39)));
+    }
+
+    #[test]
+    fn an_edit_is_told_from_any_other_change() {
+        let before = r#"{"a": {"b": [1, {"c": 2}], "d": 3}, "e": "x"}"#;
+        let set = |path: &[&str], value: Value| (key(path), Some(value));
+        let edits = [
+            set(&["a", "d"], json!(4)),
+            set(&["e"], json!([1.5, "y"])),
+            set(&["a", "new"], json!({"f": null})),
+            set(&["last"], json!("z")),
+        ];
+        let after = apply(before, &edits).unwrap();
+        assert!(follows_text(before, &after, &edits), "{after}");
+        let gone = [(key(&["a", "b"]), None), (key(&["e"]), None)];
+        let after_gone = apply(before, &gone).unwrap();
+        assert!(follows_text(before, &after_gone, &gone), "{after_gone}");
+        // One change more, one less, another value, another place, or no JSON at all.
+        for wrong in [
+            after.replace("\"c\": 2", "\"c\": 5"),
+            after.replace("\"c\"", "\"C\""),
+            after.replace("1.5", "1.50001"),
+            after.replace("\"last\"", "\"lost\""),
+            after.replace("\"d\": 4", "\"d\": 3"),
+            after.replace("[1, {", "[1, 1, {"),
+            after.replace("\"z\"", "\"z\", \"more\": 1"),
+            after.replacen('}', "", 1),
+            before.to_owned(),
+        ] {
+            assert_ne!(wrong, after);
+            assert!(!follows_text(before, &wrong, &edits), "{wrong}");
+        }
+        assert!(!follows_text(before, &after_gone, &gone[..1]));
+    }
+
+    #[test]
+    fn changes_that_build_on_each_other_are_checked_by_value() {
+        let before = r#"{"a": [1, 2, 3], "b": 1}"#;
+        let at = |index| vec![Part::Key("a".into()), Part::Index(index)];
+        for (edits, want) in [
+            (
+                vec![(at(0), None), (at(1), None)],
+                json!({"a": [2], "b": 1}),
+            ),
+            (
+                vec![
+                    (key(&["n"]), Some(json!({}))),
+                    (key(&["n", "x"]), Some(json!(1))),
+                ],
+                json!({"a": [1, 2, 3], "b": 1, "n": {"x": 1}}),
+            ),
+            (
+                vec![(key(&["b"]), Some(json!(2))), (key(&["b"]), Some(json!(3)))],
+                json!({"a": [1, 2, 3], "b": 3}),
+            ),
+        ] {
+            let after = apply(before, &edits).unwrap();
+            assert!(!follows_text(before, &after, &edits), "{after}");
+            assert_eq!(parse(&after).unwrap(), want);
+        }
+    }
 }

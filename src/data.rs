@@ -682,10 +682,20 @@ fn target(path: &Path) -> PathBuf {
 }
 
 /// `load` for a write; `name` is the file's name in errors. Unlike `load`, it says in the
-/// usual refusal that a YAML file holds several documents.
-fn load_for_edit(path: &Path, name: &str) -> Result<(Document, Value, Format)> {
+/// usual refusal that a YAML file holds several documents. With `only`, the value of a JSON
+/// object may lack root keys that are not named there: a large file is then read much faster.
+fn load_for_edit(
+    path: &Path,
+    name: &str,
+    only: Option<&[&str]>,
+) -> Result<(Document, Value, Format)> {
     let document = Document::load(path)?;
     let format = Format::of(path);
+    if let (Format::Json, Some(only)) = (format, only) {
+        if let Some(value) = data_json::members(&document.text, only) {
+            return Ok((document, value, format));
+        }
+    }
     match format.parse(&document.text) {
         Ok(value) => Ok((document, value, format)),
         Err(_) if format == Format::Yaml && data_yaml::several_documents(&document.text) => {
@@ -991,10 +1001,6 @@ fn apply(
             return Ok((changes, false, lines));
         }
         if format == Format::Json {
-            // Read back as the other formats are: the text must hold the edited value.
-            if !format.parse(&text).is_ok_and(|parsed| same(&parsed, value)) {
-                return Err(refusal(name, "the edited text would not read as meant"));
-            }
             document.text = text;
             return Ok((changes, true, lines));
         }
@@ -1200,7 +1206,7 @@ pub fn run(
     let editing = !set.is_empty() || !delete.is_empty();
     let name = crate::files::display(file);
     let (mut document, mut value, format) = if editing || !expect.is_empty() {
-        load_for_edit(file, &name)?
+        load_for_edit(file, &name, None)?
     } else {
         load(file)?
     };
@@ -1485,10 +1491,17 @@ pub fn set_each(
             )));
         };
         let path = dir.join(&name);
-        let (mut document, mut value, format) = load_for_edit(&path, &name)?;
+        let wanted = expected.iter().position(|(other, _)| *other == name);
+        let mut wanted = wanted.map_or_else(Vec::new, |at| expected.remove(at).1);
+        let mut named: Vec<&str> = entries.keys().map(String::as_str).collect();
+        for (path, ..) in &wanted {
+            if let [Part::Key(key)] = path.as_slice() {
+                named.push(key);
+            }
+        }
+        let (mut document, mut value, format) = load_for_edit(&path, &name, Some(&named))?;
         // Checked against the file as read, before its changes.
-        if let Some(at) = expected.iter().position(|(other, _)| *other == name) {
-            let (_, mut wanted) = expected.remove(at);
+        if !wanted.is_empty() {
             format.expects(&mut wanted);
             checked += wanted.len();
             misses.extend(unmet(&value, &wanted, &name));
