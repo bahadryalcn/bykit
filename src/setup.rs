@@ -136,10 +136,9 @@ const CHANGES: &str = "bykit diff --tree";
 const LOG: &str = "bykit log F.log";
 const COUNTS: &str = "bykit find -c -e RE -e RE DIR";
 const SYMBOL: &str = "bykit read F -s NAME";
-const LIST: &str = "List: bykit inspect .";
-const JOIN: &str = "Join steps: A; B";
-const READ_FILES: &str = "Files: bykit read F 'D/*/F'";
-const REPLACE: &str = "Bulk: bykit replace OLD NEW PATH --apply";
+const JOIN: &str = "Join steps. Function: bykit inspect FN -d; bykit read A B";
+const READ_FILES: &str = "bykit read F 'D/*/F'";
+const REPLACE: &str = "bykit replace OLD NEW PATH --apply";
 const RUN: &str = "bykit run -- CMD";
 
 const CLAUDE_MCP_NOTE: &str = "Claude MCP is optional: --mcp";
@@ -1059,18 +1058,16 @@ pub(crate) fn rendered_instruction_block() -> String {
     format!(
         "{INSTRUCTIONS_START}
 {PRIORITY}
+{JOIN}
 {SQL}
 {LOG}
 {CHANGES}
-{LIST}
 {READ_FILES}
-{INSPECT}
 {JSON_QUERY}
 No key = all. / literal.
 bykit find NAME FILE
 Count: {COUNTS} -t EXT
 {SYMBOL}
-{JOIN}
 {REPLACE}
 {RUN}
 Server --detach --name N

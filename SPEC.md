@@ -1167,6 +1167,20 @@ with a suggested tool. Rewrites use `hookSpecificOutput.updatedInput` for PreToo
 `hookSpecificOutput.tool_input` for Gemini CLI BeforeTool, and `{"command": ...}` for the
 OpenCode plugin.
 
+#### Note for a model that asks for one step per reply
+
+Every reply reads the whole conversation again. When a model asks for two single reads,
+searches, edits or tests in a row, `bykit hook claude` adds one line to the second
+(`hookSpecificOutput.additionalContext` of `PreToolUse`). `bykit hook codex` adds it to the
+first, because Codex models rarely join steps on their own. It says to ask for steps that do
+not need each other's result in one call. A session sees it at most twice, at least 20
+calls apart. Calls less than 1.5 seconds apart count as one reply, and joined steps
+(`A; B`, `A && B`) or another command start the count over. Codex gets it only on a call
+that is not rewritten. The other hosts have no field for the model in that event. For
+Antigravity the `SessionStart` reminder says the same.
+`steps.json` in the state directory holds a hash of up to 16 session ids with counters.
+`BYKIT_STATS=off` or `BYKIT_HOOK_STRICT=0` turns the note off, and nothing is written.
+
 #### Output compaction after a call (`PostToolUse`)
 
 Most shell commands are compound and stay as written, so `bykit hook claude` shortens what

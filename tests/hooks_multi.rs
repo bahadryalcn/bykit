@@ -890,9 +890,8 @@ fn antigravity_native_protocol_preserves_permissions_and_read_before_edit() {
         .unwrap();
     assert!(hint.len() <= 230, "{hint}");
     assert!(hint.contains("bykit CLI without discovery"));
-    assert!(hint.contains("bykit_batch"));
-    assert!(hint.contains(r#""paths":["src"]"#) && hint.contains(r#""path":"README.md""#));
-    assert!(hint.contains(r#"{"requests":["#));
+    // The MCP server is optional, so the reminder names only commands.
+    assert!(hint.contains("bykit read A B; bykit find X DIR") && !hint.contains("batch"));
     assert!(!hint.contains("One lookup, one command"));
     let event = json!({"hookEventName":"PreToolUse","cwd":project.path(),
         "toolCall":{"name":"run_command","args":{"CommandLine":"cat sample.txt","WaitMsBeforeAsync":5000,"IsDaemon":false}}});
@@ -1162,6 +1161,71 @@ fn handler(project: &Project, agent: &str, stdin: std::process::Stdio) -> std::p
         .stdin(stdin)
         .output()
         .unwrap()
+}
+
+#[test]
+fn a_model_that_asks_for_one_step_per_reply_gets_a_note() {
+    let project = Project::new();
+    project.write("sample.txt", "hello\n");
+    let state = tempdir().unwrap();
+    let steps = state.path().join("bykit/steps.json");
+    let state = state.path().to_str().unwrap();
+    let on = [
+        ("BYKIT_STATS", "on"),
+        ("LOCALAPPDATA", state),
+        ("XDG_STATE_HOME", state),
+    ];
+    let ask = |agent: &str, session: &str, command: &str, env: &[(&str, &str)]| {
+        // The call before was long ago, so it belongs to another reply.
+        if let Ok(text) = fs::read_to_string(&steps) {
+            let mut sessions: Value = serde_json::from_str(&text).unwrap();
+            for session in sessions.as_array_mut().unwrap() {
+                session["at"] = 0.into();
+            }
+            fs::write(&steps, sessions.to_string()).unwrap();
+        }
+        let event = json!({"hook_event_name":"PreToolUse","cwd":project.path(),"session_id":session,
+            "tool_name":"Bash","tool_input":{"command":command}});
+        let out = handle_env(&project, agent, &event, &[&on[..], env].concat());
+        serde_json::from_str::<Value>(&out).unwrap_or_default()["hookSpecificOutput"].take()
+    };
+    for agent in ["claude", "codex"] {
+        // Codex models rarely join steps on their own and read it with the first one.
+        if agent == "claude" {
+            let one = ask(agent, agent, "bykit read sample.txt", &[]);
+            assert!(one["additionalContext"].is_null(), "{agent}: {one}");
+        }
+        let two = ask(agent, agent, "bykit find hello . | head -5", &[]);
+        let note = two["additionalContext"].as_str().unwrap();
+        assert!(note.contains("bykit read A B; bykit find X DIR"), "{note}");
+        // The note alone: no decision about the call.
+        assert_eq!(two.as_object().unwrap().len(), 2, "{two}");
+    }
+    // Claude Code takes it with a rewrite. Codex does not document that, so it waits.
+    ask("claude", "claude rewrite", "bykit read sample.txt", &[]);
+    for (agent, noted) in [("claude", true), ("codex", false)] {
+        let reply = ask(agent, &format!("{agent} rewrite"), "cat sample.txt", &[]);
+        assert_eq!(reply["updatedInput"]["command"], "bykit read -- sample.txt");
+        assert_eq!(reply["additionalContext"].is_string(), noted, "{agent}");
+    }
+    let next = ask("codex", "codex rewrite", "bykit read sample.txt", &[]);
+    assert!(next["additionalContext"].is_string(), "{next}");
+    // Joined steps need no advice, and neither does somebody who turned it off.
+    for command in [
+        "bykit read a; bykit read b",
+        "bykit read a && bykit read b",
+        "make all",
+    ] {
+        ask("claude", command, command, &[]);
+        assert!(ask("claude", command, command, &[]).is_null(), "{command}");
+    }
+    for off in [("BYKIT_HOOK_STRICT", "0"), ("BYKIT_STATS", "off")] {
+        ask("claude", off.0, "bykit read a", &[off]);
+        assert!(
+            ask("claude", off.0, "bykit read a", &[off]).is_null(),
+            "{off:?}"
+        );
+    }
 }
 
 #[test]

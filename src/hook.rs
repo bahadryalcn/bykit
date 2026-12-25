@@ -982,6 +982,7 @@ pub fn handle(agent: Agent, self_exe: bool) -> Result<()> {
             } else {
                 (None, passthrough(agent, &event)?)
             };
+            let (response, outcome) = noted(agent, &event, response, outcome);
             if let Some(cwd) = checked_cwd(&event) {
                 crate::stats::hook(spec(agent).name, outcome, started.elapsed(), cwd, None);
             }
@@ -991,6 +992,61 @@ pub fn handle(agent: Agent, self_exe: bool) -> Result<()> {
         println!("{response}");
     }
     Ok(())
+}
+
+/// The reply with a note for a model that asks for one step per reply (see `steps`).
+fn noted(
+    agent: Agent,
+    event: &Value,
+    reply: Option<Value>,
+    outcome: &'static str,
+) -> (Option<Value>, &'static str) {
+    // Denied calls already carry a reason. The note needs a file, so it follows the choice about
+    // statistics, and it is advice, so it follows the one about redirects.
+    if !matches!(agent, Agent::Claude | Agent::Codex)
+        || outcome == "redirect"
+        || crate::stats::opted_out()
+        || !strict_enabled()
+    {
+        return (reply, outcome);
+    }
+    let Some(session) = event["session_id"].as_str() else {
+        return (reply, outcome);
+    };
+    // A subagent has its own conversation under the session of its parent.
+    let session = format!(
+        "{session}{}",
+        event["agent_id"].as_str().unwrap_or_default()
+    );
+    let single = match event["tool_input"]["command"].as_str() {
+        Some(command) => single_step(command, runs_powershell(agent, event)),
+        None => event["tool_name"] == "Grep",
+    };
+    // Codex does not say that a changed command may carry a note, so that call does not count.
+    if agent == Agent::Codex && reply.is_some() {
+        return (reply, outcome);
+    }
+    // Codex models rarely join steps on their own, so they read it with the first single one.
+    let steps = if agent == Agent::Codex { 1 } else { 2 };
+    if !crate::steps::due(&session, single, steps) {
+        return (reply, outcome);
+    }
+    let mut reply =
+        reply.unwrap_or_else(|| json!({"hookSpecificOutput": {"hookEventName": "PreToolUse"}}));
+    reply["hookSpecificOutput"]["additionalContext"] = crate::steps::NOTE.into();
+    (Some(reply), "join_note")
+}
+
+/// One read, search, edit or test, with nothing joined to it. A pipe is still one step.
+fn single_step(command: &str, powershell: bool) -> bool {
+    let command = parse_cd_prefix(command, powershell).map_or(command, |(_, _, rest)| rest);
+    let first = command.split(" | ").next().unwrap_or(command).trim();
+    !command.contains("&&")
+        && !unquoted_operator(command, &[';', '\r', '\n'])
+        && !matches!(
+            classify_command(first, powershell),
+            "pass_compound" | "pass_other"
+        )
 }
 
 /// Shorter output for the model after a call. Only a change is logged.
@@ -1112,7 +1168,7 @@ fn antigravity_reply(event: &Value, self_exe: bool, started: std::time::Instant)
         }
         // The shared CLI card already lives in GEMINI.md. Only add the
         // Antigravity-specific field reminder that avoids schema file lookups.
-        let hint = r#"Use loaded Bykit tools or bykit CLI without discovery. bykit_batch for independent work: {"requests":[{"cmd":"find","pattern":"X","paths":["src"]},{"cmd":"read","path":"README.md","lines":"1:8"}]}. Reuse results."#;
+        let hint = r#"Use bykit CLI without discovery. Every reply rereads the whole conversation: join steps that do not need each other's result in one run_command: bykit read A B; bykit find X DIR; bykit run -- TEST. Reuse results."#;
         return Some(json!({"injectSteps":[{"systemMessage":{"systemMessage":hint}}]}));
     }
     if event["hookEventName"] != "PreToolUse" || event["toolCall"]["name"] != "run_command" {

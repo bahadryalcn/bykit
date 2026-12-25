@@ -1167,7 +1167,9 @@ fn global_all_installs_idempotently_and_uninstalls_preserving_foreign_state_with
     assert!(grok_toml.contains("[mcp_servers.other]"), "{grok_toml}");
     assert!(grok_toml.contains("[mcp_servers.bykit]"), "{grok_toml}");
     assert!(grok_toml.contains("bykit hook grok"), "{grok_toml}");
-    assert!(env.read_home(".grok/AGENTS.md").contains("bykit inspect ."));
+    assert!(env
+        .read_home(".grok/AGENTS.md")
+        .contains("bykit inspect FN -d"));
 
     assert_eq!(
         env.json_home(".gemini/config/mcp_config.json")["mcpServers"]["bykit"],
@@ -1518,19 +1520,20 @@ fn global_instructions_install_upgrade_preserve_foreign_and_uninstall() {
     assert!(claude_md.contains("bykit find -c -e RE -e RE DIR"));
     assert!(claude_md.contains("Skip tool search. Stop when done."));
     assert!(claude_md.contains("No key = all. / literal."));
+    // Joining and the one-call lookup of a function come first.
     assert!(claude_md
-        .contains("List: bykit inspect .\nFiles: bykit read F 'D/*/F'\nbykit inspect FN -d\n"));
+        .contains("Stop when done.\nJoin steps. Function: bykit inspect FN -d; bykit read A B\n"));
     assert!(!claude_md.contains("Code 1st"));
     assert!(claude_md.len() <= 450, "len={}", claude_md.len());
-    let files = claude_md.find("Files: bykit read F 'D/*/F'").unwrap();
+    let files = claude_md.find("bykit read F 'D/*/F'").unwrap();
     let body = claude_md.find("bykit read F -s NAME").unwrap();
     assert!(files < json && json < search && search < body);
-    assert!(claude_md.contains("Join steps: A; B\n"));
+    assert!(claude_md.contains("Join steps. "));
     assert!(!claude_md.contains("bykit_batch"));
     assert!(claude_md.find("bykit sql DB --discover or SQL").unwrap() < files);
     assert!(claude_md.contains("bykit diff --tree"));
     assert!(claude_md.find("bykit log F.log").unwrap() < files);
-    assert!(claude_md.contains("Bulk: bykit replace OLD NEW PATH --apply"));
+    assert!(claude_md.contains("bykit replace OLD NEW PATH --apply"));
     assert!(!claude_md.contains("bykit_sql"));
     assert!(claude_md.contains("bykit run -- CMD"));
     assert!(claude_md.contains("--detach --name N"));
@@ -1620,8 +1623,12 @@ fn project_only_setup_manages_marked_instructions_and_uninstalls_cleanly() {
     );
     // Codex + OpenCode both target AGENTS.md; the block must appear exactly once.
     assert_eq!(agents_md.matches("<!-- bykit:start -->").count(), 1);
-    assert!(project.read("CLAUDE.md").contains("Join steps: A; B"));
-    assert!(project.read("GEMINI.md").contains("Join steps: A; B"));
+    assert!(project
+        .read("CLAUDE.md")
+        .contains("Join steps. Function: bykit inspect FN -d; bykit read A B"));
+    assert!(project
+        .read("GEMINI.md")
+        .contains("Join steps. Function: bykit inspect FN -d; bykit read A B"));
 
     // Idempotent second run.
     let second = project.setup(&[

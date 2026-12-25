@@ -54,6 +54,7 @@ mod shot;
 mod signals;
 mod sql;
 mod stats;
+mod steps;
 mod wait;
 
 use clap::{Args, CommandFactory, Parser, Subcommand};

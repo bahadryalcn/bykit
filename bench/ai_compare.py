@@ -583,10 +583,14 @@ def run(args, suite=None):
                         )
                     )["owner"]
                 )
+        # As after `bykit setup --global` and a hook that the user has trusted.
+        hooked = binary and getattr(args, "hooks", False)
+        if hooked:
+            hook = f'hooks.PreToolUse=[{{matcher="Bash",hooks=[{{type="command",command="{exe.as_posix()} hook codex"}}]}}]'
+            env.update(LOCALAPPDATA=str(state), XDG_STATE_HOME=str(state), BYKIT_STATS="on")
         skill = (Path.home() / ".agents/skills/bykit/SKILL.md").as_posix()
         settings = [
-            "--disable",
-            "hooks",
+            *([] if hooked else ["--disable", "hooks"]),
             "--disable",
             "memories",
             "--disable",
@@ -619,6 +623,7 @@ def run(args, suite=None):
             "--ephemeral",
             "--ignore-user-config",
             "--skip-git-repo-check",
+            *(["--dangerously-bypass-hook-trust", "-c", hook] if hooked else []),
             *settings,
             "-c",
             "developer_instructions=" + json.dumps(guidance),
@@ -667,6 +672,8 @@ def run(args, suite=None):
         if suite:
             report.update(suite.extra(events))
         records = [json.loads(line) for line in stats.read_bytes().splitlines()]
+        hooks = [row.get("hookOutcome") for row in records if row["cmd"] == "hook"]
+        records = [row for row in records if row["cmd"] != "hook"]
         calls = [row["cmd"] for row in records]
         if not binary and (
             calls or any("bykit" in c.lower() for c in report["commands"])
@@ -691,6 +698,7 @@ def run(args, suite=None):
             ).hexdigest(),
             binary=hashlib.sha256(binary.read_bytes()).hexdigest() if binary else None,
             bykitCalls=calls,
+            hookOutcomes=hooks,
         )
         with args.output.open("x", encoding="utf8") as out:
             json.dump(report, out, indent=2)
@@ -713,6 +721,9 @@ if __name__ == "__main__":
     parser.add_argument("--model", default="gpt-6.1-terra")
     parser.add_argument("--effort", choices=("low", "medium"), default="medium")
     parser.add_argument("--binary", type=Path)
+    parser.add_argument("--installed", action="store_true",
+                        help="Give the AGENTS.md text that setup writes")
+    parser.add_argument("--hooks", action="store_true", help="Run the Codex hook as if it was trusted")
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument(
         "--live",

@@ -371,7 +371,7 @@ pub fn reason(cmd: &str, message: &str) -> Option<&'static str> {
 
 /// `BYKIT_STATS=off` (or `0`, `false`, `no`; any case) turns logging off for one process
 /// tree (tests, benchmarks).
-fn opted_out() -> bool {
+pub(crate) fn opted_out() -> bool {
     std::env::var("BYKIT_STATS").is_ok_and(|value| {
         ["off", "0", "false", "no"]
             .iter()

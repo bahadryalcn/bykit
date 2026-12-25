@@ -107,6 +107,13 @@ def run(a, suite=None):
             )
         profile = home / ".gemini"
         profile.mkdir()
+        if binary and a.installed:
+            # What a user has after `bykit setup --global`, without the optional MCP server.
+            for agent in ("gemini", "antigravity"):
+                sp.run([exe, "setup", "--global", "--agent", agent, "--no-mcp"], cwd=home, check=True,
+                       env=dict(env, BYKIT_STATS="off"), stdout=sp.DEVNULL)
+            setup = (profile / "GEMINI.md").read_text(encoding="utf-8")
+            guidance = b.COMMON_GUIDANCE + "\n" + setup
         (profile / "GEMINI.md").write_text(guidance, encoding="utf-8")
         cmd = [
             agy,
@@ -190,6 +197,8 @@ def run(a, suite=None):
             if stats.is_file()
             else []
         )
+        hooks = [row.get("hookOutcome") for row in recs if row["cmd"] == "hook"]
+        recs = [row for row in recs if row["cmd"] != "hook"]
         calls = [row["cmd"] for row in recs]
         metrics = normalize_usage(result["usage"], turns)
         tools = list(steps.values())
@@ -233,6 +242,7 @@ def run(a, suite=None):
             ).hexdigest(),
             binary=hashlib.sha256(binary.read_bytes()).hexdigest() if binary else None,
             bykitCalls=calls,
+            hookOutcomes=hooks,
         )
         if suite:
             report.update(suite.extra([]), calls=len(tools))
@@ -258,5 +268,7 @@ if __name__ == "__main__":
     parser.add_argument("--effort", choices=["low"], required=True)
     parser.add_argument("--task", choices=b.LIVE_TASKS, required=True)
     parser.add_argument("--binary", type=Path)
+    parser.add_argument("--installed", action="store_true",
+                        help="Give the files that setup writes, with the hook")
     parser.add_argument("--output", type=Path, required=True)
     run(parser.parse_args())
