@@ -1952,7 +1952,7 @@ fn rewrite_rg(parsed: &[Word<'_>], max: Option<usize>) -> Option<String> {
 fn context_count(value: &str) -> Option<&str> {
     if !value.is_empty()
         && value.bytes().all(|b| b.is_ascii_digit())
-        && value.parse::<u8>().ok()? <= 20
+        && value.parse::<u8>().ok()? <= 200
     {
         Some(value)
     } else {

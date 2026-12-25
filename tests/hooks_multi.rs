@@ -165,7 +165,7 @@ fn shell_first_search_and_test_rewrites_are_conservative() {
         "rg --replace x needle",
         "rg -e one -e two",
         "rg -m 2 needle",
-        "rg -C 21 needle",
+        "rg -C 201 needle",
         "rg -l -c needle",
         "rg -l -C 2 needle",
         "rg needle -",
@@ -1672,7 +1672,7 @@ fn grep_rewrites_safe_flags_and_rejects_unsafe_forms() {
         "grep -r -R foo src",
         "grep -i --ignore-case -r foo src",
         // Invalid/out-of-range context
-        "grep -rn -C 21 foo src",
+        "grep -rn -C 201 foo src",
         "grep -rnC21 foo src",
         "grep -rn -C -1 foo src",
         "grep -rn -C",

@@ -142,6 +142,7 @@ dependencies = [
  "memchr",
  "png",
  "regex",
+ "regex-syntax",
  "saphyr-parser",
  "serde",
  "serde_json",

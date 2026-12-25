@@ -1234,16 +1234,17 @@ impl Pattern<'_> {
 /// itself is meant. Lookaround and backreferences show that a regex was meant: those stay
 /// errors.
 pub fn not_a_regex(pattern: &str) -> bool {
-    // Without one of these a pattern cannot be wrong, and needs no trial build.
-    pattern.contains(['(', ')', '[', '{', '}', '*', '+', '?', '\\'])
-        && RegexMatcherBuilder::new()
-            .build(pattern)
-            .is_err_and(|error| {
-                let error = error.to_string();
-                error.contains("regex parse error")
-                    && !error.contains("look-around")
-                    && !error.contains("backreferences")
-            })
+    use regex_syntax::ast::{parse::Parser, ErrorKind};
+    match Parser::new().parse(pattern) {
+        Err(error) => !matches!(
+            error.kind(),
+            ErrorKind::UnsupportedLookAround | ErrorKind::UnsupportedBackreference
+        ),
+        // `G:\Projects` asks for a Unicode class, and only the full parser knows the names.
+        Ok(_) => {
+            pattern.to_ascii_lowercase().contains(r"\p") && regex_syntax::parse(pattern).is_err()
+        }
+    }
 }
 
 /// What `find` searches for and what it shows.

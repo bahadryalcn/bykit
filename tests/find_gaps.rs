@@ -987,8 +987,8 @@ fn context_reaches_two_hundred_lines() {
 fn a_pattern_that_is_no_regular_expression_is_searched_as_text() {
     const NOTE: &str = "note: not a regular expression, searched literally";
     let s = Sandbox::new();
-    s.write("a.ts", "useThing(1)\nfoo[0] bar)\nplain\n");
-    for pattern in ["useThing(", "foo["] {
+    s.write("a.ts", "useThing(1)\nfoo[0] bar)\nplain\nG:\\Projects\\a\n");
+    for pattern in ["useThing(", "foo[", r"G:\Projects\a"] {
         let (code, out) = s.run(&["find", pattern]);
         assert_eq!(code, 0, "{pattern}: {out}");
         assert!(out.contains("a.ts\n"), "{out}");
@@ -1006,7 +1006,11 @@ fn a_pattern_that_is_no_regular_expression_is_searched_as_text() {
     assert_eq!(code, 0, "{out}");
     assert!(out.contains("\"useThing(\": 1 file, 1 line"), "{out}");
     // A valid pattern, -F, lookaround and backreferences stay as they were.
-    for args in [&["find", "plain"][..], &["find", "-F", "foo["]] {
+    for args in [
+        &["find", "plain"][..],
+        &["find", "-F", "foo["],
+        &["find", r"\p{Lu}"],
+    ] {
         assert!(!s.run(args).1.contains(NOTE), "{args:?}");
     }
     for pattern in ["use(?=Thing)", r"(o)\1"] {
