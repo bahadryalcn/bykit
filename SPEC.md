@@ -633,7 +633,8 @@ does not quietly differ from the tool it stands in for:
 
 - `--as-grep` (for `grep -r`): a match in binary data is shown as `Binary file PATH
   matches`, in path order and after the matches in the text before it. `--files` and
-  `--count` treat a binary file like any other, as grep does. A `--glob`, which is what
+  `--count` treat a binary file like any other, as grep does; for `--count` a NUL byte ends
+  a line there, as it does in grep. A `--glob`, which is what
   `--include` becomes, is for the file name alone. If ignored paths were not searched, the
   result is `partial` with `not searched, unlike grep: out/, x.log; add --no-ignore to
   include them` (up to 5 names, then `and N more`; a folder of which nothing was searched

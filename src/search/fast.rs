@@ -757,6 +757,19 @@ fn scan_slice(
     prepared: &PreparedSearch<'_>,
     path: &Path,
 ) -> std::io::Result<Option<Hit>> {
+    let query = prepared.query;
+    // `grep -c` ends a line at a NUL in a binary file, as the searcher of the larger files
+    // does. It is done before the first search, because this changes what `^` and `$` match.
+    let converted: Vec<u8>;
+    let data = if query.count && query.scope.grep && has_nul(data) {
+        converted = data
+            .iter()
+            .map(|&b| if b == 0 { b'\n' } else { b })
+            .collect();
+        &converted[..]
+    } else {
+        data
+    };
     // Scan for the first match BEFORE binary detection: non-matching files
     // (typically the vast majority) only touch memory once.
     let Some((first_start, first_end)) = fast.find(data) else {
@@ -764,7 +777,6 @@ fn scan_slice(
     };
     // Exact `BinaryDetection::quit(0)` parity for files <= 64 KiB:
     // if any NUL byte appears anywhere in the buffer, quit with 0 matches.
-    let query = prepared.query;
     if has_nul(data) {
         if !query.scope.grep {
             return Ok(None);

@@ -3838,6 +3838,28 @@ fn a_rewritten_grep_treats_binary_files_as_grep_does() {
 }
 
 #[test]
+fn a_rewritten_grep_counts_lines_that_end_at_a_nul() {
+    let project = Project::new();
+    // Small enough to be read at once, where the lines are counted without the searcher.
+    project.write("a.bin", "a needle\0needle b");
+    project.write("b.bin", "x\0needle\0\0needle\n");
+    for (pattern, counts) in [
+        ("needle", ["a.bin: 2", "b.bin: 2"]),
+        // Only after a NUL byte does a line of these files start with it,
+        ("^needle", ["a.bin: 1", "b.bin: 2"]),
+        // and only before one does a line end with it.
+        ("needle$", ["a.bin: 1", "b.bin: 2"]),
+    ] {
+        let args = ["find", "--as-grep", "-c", "-e", pattern, "--", "."];
+        let output = project.bykit().args(args).output().unwrap();
+        let text = String::from_utf8_lossy(&output.stdout);
+        for count in counts {
+            assert!(text.contains(count), "{pattern} {count}: {text}");
+        }
+    }
+}
+
+#[test]
 fn a_rewritten_grep_matches_included_names_alone() {
     let project = Project::new();
     project.write(".hidden/plain.txt", "needle\n");
