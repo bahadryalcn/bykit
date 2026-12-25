@@ -1728,6 +1728,7 @@ fn grep_rewrites_safe_flags_and_rejects_unsafe_forms() {
         "grep -rnE 'a{,3}' src/",
         "grep -rnE 'a{b}' src/",
         "grep -rnE 'fn a{' src/",
+        "grep -rnE 'a|b)' src/",
         "grep -E '\\d+' sample.txt",
         // Non-recursive directory, binary, BOM, missing
         "grep -n foo src",

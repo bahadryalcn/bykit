@@ -1977,7 +1977,8 @@ fn context_count(value: &str) -> Option<&str> {
 /// Whether an extended regex means something else, or nothing, to the Rust regex engine:
 /// back references, escapes such as `\d` and `\t` that grep reads as the plain letter,
 /// brackets that hold a backslash, a `[` or a set operator, which are literal in grep, a
-/// repetition of nothing (`a|*b`, `(?:a)`), a lazy one (`a+?`) and braces such as `{,3}`.
+/// repetition of nothing (`a|*b`, `(?:a)`), a lazy one (`a+?`), braces such as `{,3}` and a
+/// `)` without its `(`.
 fn ere_differs(pattern: &str) -> bool {
     #[derive(PartialEq)]
     enum Before {
@@ -1988,11 +1989,19 @@ fn ere_differs(pattern: &str) -> bool {
     let bytes = pattern.as_bytes();
     let mut index = 0;
     let mut before = Before::Nothing;
+    let mut open = 0;
     while index < bytes.len() {
         let last = std::mem::replace(&mut before, Before::Part);
         match bytes[index] {
-            b'(' | b'|' | b'^' => {
+            byte @ (b'(' | b'|' | b'^') => {
                 before = Before::Nothing;
+                open += usize::from(byte == b'(');
+                index += 1;
+            }
+            // Without its `(`, a `)` stands for itself in grep.
+            b')' if open == 0 => return true,
+            b')' => {
+                open -= 1;
                 index += 1;
             }
             byte @ (b'*' | b'+' | b'?' | b'{') => {

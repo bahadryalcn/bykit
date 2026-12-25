@@ -1140,8 +1140,8 @@ For two to eight verified text files, `cat` becomes `bykit read --all -- FILE...
 A `grep -E` pattern that `find` reads differently stays as written: back references, escapes
 other than `\w \W \s \S \b \B` and punctuation (`\d` is a plain `d` to grep), brackets
 that hold a backslash, a `[` or a doubled `&`, `~` or `-`, a repetition of nothing (`a|*b`,
-`(?:a)`), a `?` after another repetition (`a+?`) and braces that are not `{N}`, `{N,}` or
-`{N,M}`. An `rg` command that names a file with a NUL byte in its first 64 KB stays, too.
+`(?:a)`), a `?` after another repetition (`a+?`), a `)` without its `(` and braces that are
+not `{N}`, `{N,}` or `{N,M}`. An `rg` command that names a file with a NUL byte in its first 64 KB stays, too.
 `git diff REV` becomes `bykit diff --base REV` only for `HEAD` or `@` with any `~N` and
 `^N` steps: `--base` compares with the merge base, which is REV only when HEAD holds it.
 Other revisions stay as written; ranges (`A..B`, `A...B`) go to `bykit diff` unchanged.
