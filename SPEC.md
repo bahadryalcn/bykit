@@ -3314,7 +3314,9 @@ exit 1 with `killed pid N, but could not kill its children:
 pid A, B still running`. Unix: SIGKILL to the descendants, children first, from the parent
 pids in `/proc/*/stat` (Linux) or libproc (macOS), else from `ps -A -o pid=,ppid=`, with the
 same error for those that refuse the signal, or `could not kill pid N` when the root does),
-then looks again every 10 ms for up to 5 s until the port is free, else exit 1. On success it
+then looks again every 10 ms for up to 5 s until the port is free, else exit 1. macOS first
+waits up to 500 ms of that time for the listeners to end (kqueue `NOTE_EXIT`, registered
+before the signal), then looks after pauses that grow from 1 ms to 10 ms. On success it
 prints one line: `port P: killed pid N NAME and its children, now free` (several listeners:
 `pid N NAME, pid M NAME and their children`). Port 0 exits 2.
 

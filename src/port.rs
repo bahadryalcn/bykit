@@ -46,10 +46,16 @@ pub fn run(port: u16, kill: bool) -> Result<String> {
             .with_reason("port_protected"));
         }
     }
+    // Registered before the signal, so that no exit is missed.
+    #[cfg(target_os = "macos")]
+    let exits = Exits::watch(found.iter().map(|listener| listener.pid));
     for listener in &found {
         kill_tree(listener.pid).map_err(|e| e.with_reason("port_stop_failed"))?;
     }
-    wait_for_free(port, Instant::now() + Duration::from_secs(5), listeners)?;
+    let deadline = Instant::now() + Duration::from_secs(5);
+    #[cfg(target_os = "macos")]
+    exits.wait(deadline.min(Instant::now() + EXIT_EVENT_WAIT));
+    wait_for_free(port, deadline, listeners)?;
     Ok(killed_line(port, &found))
 }
 
@@ -75,11 +81,20 @@ fn killed_line(port: u16, killed: &[Listener]) -> String {
 /// (except the `netstat`/`lsof` fallbacks), so the port is seen free soon after it is.
 const FREE_POLL: Duration = Duration::from_millis(10);
 
+/// The first pause between two looks, doubled up to `FREE_POLL`. On macOS the listeners have
+/// normally ended before the first look, so one that still sees the socket asks again soon.
+const FIRST_POLL: Duration = if cfg!(target_os = "macos") {
+    Duration::from_millis(1)
+} else {
+    FREE_POLL
+};
+
 fn wait_for_free(
     port: u16,
     deadline: Instant,
     mut lookup: impl FnMut(u16) -> Result<Vec<Listener>>,
 ) -> Result<()> {
+    let mut pause = FIRST_POLL;
     loop {
         // While a killed process is torn down its fds close before its socket leaves
         // LISTEN. Retry while the socket is still listed or the lookup itself fails.
@@ -101,7 +116,98 @@ fn wait_for_free(
                 .with_reason("port_lookup"),
             });
         }
-        std::thread::sleep(remaining.min(FREE_POLL));
+        std::thread::sleep(remaining.min(pause));
+        pause = (pause * 2).min(FREE_POLL);
+    }
+}
+
+/// How long `--kill` waits for the exit events before it looks at the port anyway. A process
+/// can free the port and still take long to end.
+#[cfg(target_os = "macos")]
+const EXIT_EVENT_WAIT: Duration = Duration::from_millis(500);
+
+/// macOS: tells when processes have ended (kqueue `NOTE_EXIT`), which the kernel reports
+/// after it has closed their descriptors, for any parent. It only watches: nothing is
+/// signalled through it, and a process that cannot be watched is left to the lookups.
+#[cfg(target_os = "macos")]
+struct Exits {
+    queue: Option<std::os::fd::OwnedFd>,
+    running: usize,
+}
+
+#[cfg(target_os = "macos")]
+impl Exits {
+    fn watch(pids: impl Iterator<Item = u32>) -> Exits {
+        use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+        // SAFETY: kqueue takes no arguments and returns a new descriptor or -1.
+        let raw = unsafe { libc::kqueue() };
+        // SAFETY: a descriptor that nothing else owns.
+        let queue = (raw >= 0).then(|| unsafe { OwnedFd::from_raw_fd(raw) });
+        let mut running = 0;
+        if let Some(queue) = &queue {
+            // A second registration of one pid would replace the first and never be counted.
+            let pids: std::collections::BTreeSet<u32> = pids.collect();
+            for pid in pids {
+                let change = libc::kevent {
+                    ident: pid as libc::uintptr_t,
+                    filter: libc::EVFILT_PROC,
+                    flags: libc::EV_ADD | libc::EV_ONESHOT,
+                    fflags: libc::NOTE_EXIT,
+                    data: 0,
+                    udata: std::ptr::null_mut(),
+                };
+                // SAFETY: one change is read and no event is written. It fails (ESRCH) for a
+                // process that has ended or is ending.
+                let added = unsafe {
+                    libc::kevent(
+                        queue.as_raw_fd(),
+                        &change,
+                        1,
+                        std::ptr::null_mut(),
+                        0,
+                        std::ptr::null(),
+                    )
+                };
+                running += usize::from(added == 0);
+            }
+        }
+        Exits { queue, running }
+    }
+
+    /// Waits until every watched process has ended or `limit` passes; true if all ended.
+    fn wait(mut self, limit: Instant) -> bool {
+        use std::os::fd::AsRawFd;
+        let Some(queue) = &self.queue else {
+            return true;
+        };
+        while self.running > 0 {
+            let left = limit.saturating_duration_since(Instant::now());
+            let timeout = libc::timespec {
+                tv_sec: left.as_secs() as libc::time_t,
+                tv_nsec: left.subsec_nanos() as libc::c_long,
+            };
+            let mut events = std::mem::MaybeUninit::<[libc::kevent; 8]>::uninit();
+            // SAFETY: the kernel writes at most 8 events, which are not read here.
+            let count = unsafe {
+                libc::kevent(
+                    queue.as_raw_fd(),
+                    std::ptr::null(),
+                    0,
+                    events.as_mut_ptr().cast(),
+                    8,
+                    &timeout,
+                )
+            };
+            match usize::try_from(count) {
+                Ok(0) => break,
+                Ok(count) => self.running = self.running.saturating_sub(count),
+                Err(_)
+                    if std::io::Error::last_os_error().kind()
+                        == std::io::ErrorKind::Interrupted => {}
+                Err(_) => break,
+            }
+        }
+        self.running == 0
     }
 }
 
@@ -2037,6 +2143,63 @@ mod tests {
             killed_line(5173, &[listener(42, "node"), listener(43, "")]),
             "port 5173: killed pid 42 node, pid 43 and their children, now free"
         );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn exits_are_seen_as_soon_as_they_happen() {
+        let sleeper = || {
+            std::process::Command::new("sleep")
+                .arg("30")
+                .spawn()
+                .unwrap()
+        };
+        let mut children = [sleeper(), sleeper()];
+        // A process of another parent: the shell ends and leaves it to launchd.
+        let out = std::process::Command::new("sh")
+            .args(["-c", "sleep 30 >/dev/null 2>&1 & echo $!"])
+            .output()
+            .unwrap();
+        let other: u32 = String::from_utf8_lossy(&out.stdout).trim().parse().unwrap();
+        let pids = [children[0].id(), children[1].id(), other, other];
+        let exits = Exits::watch(pids.into_iter());
+        assert_eq!(exits.running, 3);
+        for pid in &pids[..3] {
+            assert!(signal(*pid as i32));
+        }
+        // The children are not waited for yet: a zombie has ended.
+        let start = Instant::now();
+        assert!(exits.wait(start + Duration::from_secs(10)));
+        assert!(start.elapsed() < Duration::from_secs(5));
+        for child in &mut children {
+            child.wait().unwrap();
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_process_already_gone_is_not_waited_for() {
+        let mut child = std::process::Command::new("true").spawn().unwrap();
+        let pid = child.id();
+        child.wait().unwrap();
+        let exits = Exits::watch([pid].into_iter());
+        assert_eq!(exits.running, 0);
+        assert!(exits.wait(Instant::now()));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_process_that_runs_on_is_waited_for_until_the_deadline() {
+        let mut child = std::process::Command::new("sleep")
+            .arg("30")
+            .spawn()
+            .unwrap();
+        let exits = Exits::watch([child.id()].into_iter());
+        let start = Instant::now();
+        assert!(!exits.wait(start + Duration::from_millis(200)));
+        assert!(start.elapsed() >= Duration::from_millis(200));
+        child.kill().unwrap();
+        child.wait().unwrap();
     }
 
     #[cfg(target_os = "macos")]
