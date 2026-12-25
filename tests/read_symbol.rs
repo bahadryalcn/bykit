@@ -2,8 +2,15 @@ use assert_cmd::{cargo::cargo_bin_cmd, Command};
 use serde_json::Value;
 use std::{fs, path::Path};
 
-fn read(root: &Path) -> Command {
+/// Keeps test calls out of the real statistics.
+fn bykit() -> Command {
     let mut command = cargo_bin_cmd!("bykit");
+    command.env("BYKIT_STATS", "off");
+    command
+}
+
+fn read(root: &Path) -> Command {
+    let mut command = bykit();
     command.current_dir(root).args(["read", "sample.py"]);
     command
 }
@@ -55,7 +62,7 @@ impl Notes {
     ] {
         fs::write(root.path().join(path), source.replace('\n', "\r\n")).unwrap();
         for (args, expected) in [(vec!["--outline"], outline), (vec!["--line-numbers", "--symbol", symbol], body)] {
-            cargo_bin_cmd!("bykit")
+            bykit()
                 .current_dir(root.path())
                 .args(["read", path])
                 .args(args)
@@ -81,7 +88,7 @@ fn default_source_views_measure_invisible_text_without_altering_stdout() {
             .stdout(format!("2:3\n{code}\n"))
             .stderr(note);
     }
-    let mut find = cargo_bin_cmd!("bykit");
+    let mut find = bykit();
     find.current_dir(root.path())
         .args(["find", "return", "sample.py"])
         .assert()
@@ -331,7 +338,7 @@ fn numbering_flags_conflict_and_keep_existing_selection_rules() {
     ] {
         read(root.path()).args(args).assert().code(2);
     }
-    cargo_bin_cmd!("bykit")
+    bykit()
         .current_dir(root.path())
         .args([
             "read",
@@ -387,7 +394,7 @@ fn file_and_range_numbering_preserve_blank_lines_and_real_prefixes() {
         .success();
     let json: Value = serde_json::from_slice(&result.get_output().stdout).unwrap();
     assert_eq!(json["output"], "1: alpha\n2: 1: café\n3: ");
-    cargo_bin_cmd!("bykit")
+    bykit()
         .current_dir(root)
         .args([
             "read",
@@ -419,7 +426,7 @@ fn explicit_formatting_for_declarations_and_match_context() {
         .assert()
         .success()
         .stdout("class C:\n def run(self):\n");
-    cargo_bin_cmd!("bykit")
+    bykit()
         .current_dir(root)
         .args([
             "read",
