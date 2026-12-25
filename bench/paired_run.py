@@ -43,7 +43,7 @@ HARNESSES = {
     "usual": ("compare.py", 25),
     "agents": ("compare_rivals.py", 25),
     "extra": ("compare_extra.py", 25),
-    "log": ("check_log.py", None),
+    "log": ("check_log.py", 25),
     "sessions": ("session_results.py", None),
 }
 SUITES = {"usual": "Usual tools", "agents": "Agent tools"}
@@ -58,7 +58,7 @@ def command(harness, binary, runs, folder, extra):
     elif harness in SUITES:
         cmd += ["--runs", str(runs), "--warmup", "2", "--json", str(result),
                 "--out", str(folder / "report.md")]
-    elif harness == "extra":
+    elif harness in ("extra", "log"):
         cmd += ["--runs", str(runs), "--out", str(result)]
     else:
         cmd += ["--out", str(result)]

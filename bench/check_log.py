@@ -17,6 +17,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--bykit", type=Path, required=True)
     parser.add_argument("--out", type=Path, required=True)
+    parser.add_argument("--runs", type=int, default=7)
     args = parser.parse_args()
     binary = str(args.bykit.resolve(strict=True))
     version = E.version([binary, "--version"])
@@ -40,14 +41,16 @@ def main():
             counts[arm].append(C.T(output))
             return result
 
-        C.measure(arms, env, 7, 2, once=checked)
+        C.measure(arms, env, args.runs, 2, once=checked)
         for arm in arms:
-            if arm.skip or len(counts[arm]) != 9:
+            if arm.skip or len(counts[arm]) != args.runs + 2:
                 raise ValueError(arm.skip or "missing run")
-            output = statistics.median(counts[arm][2:])
+            arm.tokens = counts[arm][2:]
+            output = statistics.median(arm.tokens)
             row = record("Log summary", "Generic test log (5,000 tests, 3 failures)", "large",
                          dict(arm=arm.name, written=arm.written, output=output, total=arm.written + output,
-                              correct="9/9 runs", samples=7, validation="test-summary",
+                              correct=f"{args.runs + 2}/{args.runs + 2} runs", samples=args.runs,
+                              validation="test-summary",
                               median=statistics.median(arm.times), p90=max(arm.times),
                               raw=E.raw_samples(arm)))
             rows.append(row)

@@ -3,11 +3,12 @@
     python bench/interleaved.py PART RUN
     python bench/interleaved.py --plan all|PLATFORM   # the job lists of the workflow
     python bench/interleaved.py --plan windows --parts 'fixtures|replace' --again
+    python bench/interleaved.py --plan all --parts 'macos-probe=agents:probe,network:small' --again
 
 Each part is a few calls of paired_run.py, and every call writes its own files,
 so the artifacts of all parts fit in one folder. A part with an open p90 target
 asks for 100 timed rounds. The others stop a slow command after two minutes.
-The job sets REFERENCES, OUT and, for the comparison tools, TOOLS.
+The job sets REFERENCES, OUT, CHOSEN (its input `parts`) and, for the comparison tools, TOOLS.
 """
 
 import argparse
@@ -95,6 +96,19 @@ PARTS = {
 UNUSED = {"windows-network": "v0.4.34", "windows-replace": "v0.4.33"}
 
 
+def custom(text):
+    """Parts named on the spot, `PLATFORM-NAME=HARNESS[:TASKS[:SCALE]]` with spaces between them.
+    They take 100 rounds, for a p90 that only a slow host put over its limit."""
+    found = {}
+    for word in text.split():
+        name, _, spec = word.partition("=")
+        harness, only, scale = (*spec.split(":"), "", "")[:3]
+        if name in PARTS or name.split("-")[0] not in HOSTS or harness not in ("usual", "agents", "log"):
+            sys.exit(f"Not a part: {word}")
+        found[name] = [call(harness, only, scale, True, runs=None if harness == "log" else 100)]
+    return found
+
+
 def first(pattern, folder):
     found = sorted(path for path in Path(folder).rglob(pattern) if path.is_file())
     if not found:
@@ -157,10 +171,12 @@ def command(item, part, run, references, tag, candidate, out, extra, peak=False)
 def plan(platform, parts="", again=False):
     """The matrices of the workflow. The Windows reports are made on the reference PC, not there.
 
-    `again` measures parts with the build of an earlier run: no new build, no reports."""
+    `parts` is an expression that names some of PARTS, or what custom() reads. `again` measures
+    them with the build of an earlier run: no new build, no reports."""
     hosts = [name for name in HOSTS if platform in ("all", name)]
     new = [] if again else hosts
-    chosen = [part for part in PARTS if part.split("-")[0] in hosts and re.search(parts, part)]
+    wanted = custom(parts) if "=" in parts else [part for part in PARTS if re.search(parts, part)]
+    chosen = [part for part in wanted if part.split("-")[0] in hosts]
     if not chosen:
         sys.exit(f"No part of {platform} matches {parts!r}")
     return {"builds": [{"platform": name, "os": HOSTS[name]} for name in new],
@@ -173,14 +189,16 @@ def main(argv=None):
     if argv[:1] == ["--plan"]:
         p = argparse.ArgumentParser()
         p.add_argument("--plan", choices=("all", *HOSTS), required=True)
-        p.add_argument("--parts", default="", help="Only the parts that this expression matches")
+        p.add_argument("--parts", default="", help="Only the parts that this expression matches, or new ones")
         p.add_argument("--again", action="store_true", help="With the build of an earlier run")
         args = p.parse_args(argv)
         for name, jobs in plan(args.plan, args.parts, args.again).items():
             print(f"{name}={json.dumps(jobs)}")
         return
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("part", choices=PARTS)
+    parts = os.environ.get("CHOSEN", "")
+    parts = {**PARTS, **(custom(parts) if "=" in parts else {})}
+    p.add_argument("part", choices=parts)
     p.add_argument("run", type=int, choices=(*RUNS, *AGAIN))
     p.add_argument("--candidate", type=Path, help="Default: target/release/bykit")
     args = p.parse_args(argv)
@@ -196,7 +214,7 @@ def main(argv=None):
     if platform == "windows":  # as in refresh-windows.ps1: Git's grep, sed and bash come first
         base["PATH"] = os.path.join(os.environ["ProgramFiles"], "Git", "usr", "bin") + os.pathsep + base["PATH"]
     failed = []
-    for item in PARTS[args.part]:
+    for item in parts[args.part]:
         for peak in (False, True) if platform == "linux" else (False,):
             cmd, env = command(item, args.part, args.run, references, tag, candidate, out,
                                arguments(item, platform, tools), peak)

@@ -83,6 +83,19 @@ class Parts(unittest.TestCase):
         with self.assertRaises(SystemExit):
             interleaved.plan("linux", "fixtures")
 
+    def test_parts_named_on_the_spot_take_full_rounds(self):
+        text = "macos-probe=agents:probe,network:small windows-log=log"
+        parts = interleaved.custom(text)
+        self.assertEqual(interleaved.plan("all", text, again=True)["parts"], ["macos-probe", "windows-log"])
+        self.assertEqual(interleaved.plan("macos", text, again=True)["parts"], ["macos-probe"])
+        item = parts["macos-probe"][0]
+        self.assertEqual((item["only"], item["scale"], item["full"]), ("probe,network", "small", True))
+        cmd, _ = interleaved.command(parts["windows-log"][0], "windows-log", 3, {"v1": "old"}, "v2", "new", "out", [])
+        self.assertNotIn("--runs", cmd)
+        for wrong in ("macos-browser=usual", "plan9-x=usual", "macos-x=rm"):
+            with self.assertRaises(SystemExit):
+                interleaved.custom(wrong)
+
     def test_the_fixtures_with_half_of_the_rounds_reach_a_p95(self):
         runs = interleaved.PARTS["windows-fixtures"][0]["runs"]
         self.assertGreaterEqual(4 * (runs // 2), paired_run.guard.PAIRED["p95Ms"][1])

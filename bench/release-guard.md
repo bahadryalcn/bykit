@@ -265,7 +265,9 @@ gh workflow run refresh-benchmarks.yml --ref BRANCH -f platform=windows -f build
 ```
 
 It takes the builds of that run, checks that the runtime sources are the same, and
-numbers the new files 3 and 4. Fetch the paired files and see the open targets with:
+numbers the new files 3 and 4. For a p90 that was over its limit without 100 rounds,
+name a part on the spot, such as `-f parts='macos-probe=agents:probe,network:small'`,
+and the releases it is compared with, `-f references='v0.4.34 v0.4.35'`. Fetch the paired files and see the open targets with:
 
 ```sh
 python bench/collect_paired.py RUN_ID --previous target/bykit-v0.4.35-benchmarks.json

@@ -12,7 +12,11 @@ on:
         options: [all, linux, macos, windows]
         default: all
       parts:
-        description: Only the interleaved parts that this expression matches (e.g. fixtures|replace)
+        description: Only the interleaved parts that this expression matches (e.g. fixtures|replace), or new ones (see bench/interleaved.py)
+        type: string
+        required: false
+      references:
+        description: Compare with these releases only
         type: string
         required: false
       build_run:
@@ -220,7 +224,8 @@ jobs:
     env:
       PART: ${{ matrix.part }}
       OUT: ${{ github.workspace }}/bench-out
-      REFERENCES: v0.4.32 v0.4.33 v0.4.34 v0.4.35
+      CHOSEN: ${{ inputs.parts }}
+      REFERENCES: ${{ inputs.references || 'v0.4.32 v0.4.33 v0.4.34 v0.4.35' }}
     defaults:
       run:
         shell: bash
