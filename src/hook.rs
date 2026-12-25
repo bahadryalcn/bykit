@@ -947,12 +947,11 @@ pub fn handle(agent: Agent, self_exe: bool) -> Result<()> {
     if hook_disabled() {
         return Ok(());
     }
-    let started = std::time::Instant::now();
     let mut bytes = Vec::new();
-    let rewritten = stdin
-        .lock()
-        .take(MAX_INPUT + 1)
-        .read_to_end(&mut bytes)
+    let read = stdin.lock().take(MAX_INPUT + 1).read_to_end(&mut bytes);
+    // A host may start the hook long before it sends the event, and waiting is no work.
+    let started = std::time::Instant::now();
+    let rewritten = read
         .ok()
         .filter(|read| (*read as u64) <= MAX_INPUT)
         .and_then(|_| serde_json::from_slice(&bytes).ok())

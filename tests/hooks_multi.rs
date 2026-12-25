@@ -3611,3 +3611,30 @@ fn claude_post_tool_use_shortens_bash_powershell_and_grep_output() {
     let event = post_event(&project, "Read", "grep", bash);
     assert_eq!(handle_env(&project, "claude", &event, &[]), "");
 }
+
+/// Hosts may start the hook before they send the event. That wait is not the hook's time.
+#[test]
+fn waiting_for_the_event_does_not_count_as_hook_time() {
+    use std::io::Write;
+    let dir = tempfile::tempdir().unwrap();
+    let mut hook = std::process::Command::new(env!("CARGO_BIN_EXE_bykit"))
+        .args(["hook", "claude"])
+        .current_dir(dir.path())
+        .env_remove("BYKIT_STATS")
+        .env("LOCALAPPDATA", dir.path())
+        .env("XDG_STATE_HOME", dir.path())
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut stdin = hook.stdin.take().unwrap();
+    std::thread::sleep(std::time::Duration::from_secs(3));
+    let event = json!({"hook_event_name": "PreToolUse", "tool_name": "Bash",
+        "cwd": dir.path(), "tool_input": {"command": "grep -rn needle src"}});
+    stdin.write_all(event.to_string().as_bytes()).unwrap();
+    drop(stdin);
+    assert!(hook.wait().unwrap().success());
+    let log = std::fs::read_to_string(dir.path().join("bykit/stats.jsonl")).unwrap();
+    let record: Value = serde_json::from_str(log.lines().next().unwrap()).unwrap();
+    assert!(record["ms"].as_u64().unwrap() < 2_500, "{log}");
+}
