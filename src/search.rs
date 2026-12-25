@@ -25,7 +25,7 @@ use std::{
     ffi::OsStr,
     path::{Path, PathBuf},
     sync::{
-        atomic::{AtomicBool, AtomicUsize, Ordering},
+        atomic::{AtomicBool, Ordering},
         Mutex,
     },
     time::{Duration, Instant},
@@ -793,6 +793,11 @@ impl Claims {
     fn stopped(&self) -> bool {
         self.0.lock().unwrap_or_else(|e| e.into_inner()).1
     }
+
+    /// How many chunks were handed out.
+    fn claimed(&self) -> usize {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).0
+    }
 }
 
 /// What can be next to a place in the text: no character (0), a line break, another
@@ -1518,6 +1523,8 @@ struct SearchResults {
     missing: Vec<PathBuf>,
     skipped: Skipped,
     timed_out: bool,
+    /// The first file in path order that a stopped scan did not search.
+    unsearched: Option<PathBuf>,
     clipped: bool,
 }
 
@@ -1550,6 +1557,24 @@ fn explicit_files<'a>(query: &'a Query<'_>) -> Option<Vec<(&'a Path, u64)>> {
     Some(files)
 }
 
+/// What the walk did with a file it came to: a hit, or left for the scan in path order.
+enum Met {
+    Hit(Hit),
+    Left(PathBuf, Option<u64>),
+}
+
+/// Whether no file is below two of these folders, so none can be found twice.
+fn apart(roots: &[(PathBuf, bool)]) -> bool {
+    let mut folders: Vec<&Path> = roots
+        .iter()
+        .map(|(path, _)| path.strip_prefix(".").unwrap_or(path))
+        .collect();
+    // Paths sort by component, so a folder comes right before what is below it.
+    folders.sort_unstable();
+    roots.iter().all(|&(_, directory)| directory)
+        && folders.windows(2).all(|two| !two[1].starts_with(two[0]))
+}
+
 fn scan(query: &Query, include: impl Fn(&Path) -> bool + Sync) -> Result<SearchResults> {
     let clipped = AtomicBool::new(false);
     let prepared = (!(query.files && query.pattern.is_empty()))
@@ -1572,9 +1597,37 @@ const MAX_PATTERNS: usize = 32;
 struct PatternCount<'a> {
     regex: &'a regex::bytes::Regex,
     names_cr: bool,
-    files: AtomicUsize,
-    lines: AtomicUsize,
-    occurrences: AtomicUsize,
+}
+
+/// What one file adds to the counts: whether it is binary, and the pattern, lines and matches of
+/// each pattern that it holds.
+type Counted = (bool, Vec<(usize, usize, usize)>);
+
+#[derive(Default)]
+struct PatternTotals {
+    /// Files, lines and matches of each pattern.
+    patterns: [(usize, usize, usize); MAX_PATTERNS],
+    scanned: usize,
+    binary: usize,
+    /// With a deadline: the walk may count files that come after the first one that is left
+    /// unsearched, and those must not be in the totals.
+    files: Vec<(PathBuf, Counted)>,
+}
+
+impl PatternTotals {
+    fn add(&mut self, (binary, found): Counted) {
+        *if binary {
+            &mut self.binary
+        } else {
+            &mut self.scanned
+        } += 1;
+        for (pattern, lines, matches) in found {
+            let total = &mut self.patterns[pattern];
+            total.0 += 1;
+            total.1 += lines;
+            total.2 += matches;
+        }
+    }
 }
 
 struct CountLines<'a> {
@@ -1629,28 +1682,34 @@ pub fn count_patterns(query: &Query, patterns: &[String]) -> Result<Body> {
                     .exact_regex()
                     .ok_or_else(|| input("cannot compile expression for counting"))?,
                 names_cr: search.names_cr,
-                files: AtomicUsize::new(0),
-                lines: AtomicUsize::new(0),
-                occurrences: AtomicUsize::new(0),
             })
         })
         .collect::<Result<Vec<_>>>()?;
     let every_line = RegexMatcherBuilder::new()
         .build("")
         .expect("empty regular expression");
-    let scanned = AtomicUsize::new(0);
-    let binary = AtomicUsize::new(0);
+    let totals = Mutex::new(PatternTotals::default());
     let result = scan_files(
         query,
         |_| true,
         |state, skipped, path, _| {
-            if let Some(is_binary) = state.count_file(&counts, &every_line, skipped, path)? {
-                let counter = if is_binary { &binary } else { &scanned };
-                counter.fetch_add(1, Ordering::Relaxed);
+            if let Some(counted) = state.count_file(&counts, &every_line, skipped, path)? {
+                let mut totals = totals.lock().unwrap_or_else(|e| e.into_inner());
+                if query.deadline.is_some() {
+                    totals.files.push((path.to_path_buf(), counted));
+                } else {
+                    totals.add(counted);
+                }
             }
             Ok(None)
         },
     )?;
+    let mut totals = totals.into_inner().unwrap_or_else(|e| e.into_inner());
+    for (path, counted) in std::mem::take(&mut totals.files) {
+        if result.unsearched.as_ref().is_none_or(|first| path < *first) {
+            totals.add(counted);
+        }
+    }
     let mut partial = Vec::new();
     if result.timed_out {
         partial.push(stopped(query.deadline));
@@ -1672,10 +1731,7 @@ pub fn count_patterns(query: &Query, patterns: &[String]) -> Result<Body> {
         text.push(format!("Partial counts: {}", partial.join(" · ")));
     }
     let mut matched = 0;
-    for (pattern, count) in patterns.iter().zip(counts) {
-        let files = count.files.into_inner();
-        let lines = count.lines.into_inner();
-        let occurrences = count.occurrences.into_inner();
+    for (pattern, (files, lines, occurrences)) in patterns.iter().zip(totals.patterns) {
         matched += usize::from(files > 0);
         text.push(format!(
             "{pattern:?}: {}, {}, {}",
@@ -1691,8 +1747,8 @@ pub fn count_patterns(query: &Query, patterns: &[String]) -> Result<Body> {
         total: Some(matched),
         fields: Some(serde_json::Map::from_iter([
             ("counts".into(), rows.into()),
-            ("scannedFiles".into(), scanned.into_inner().into()),
-            ("binaryFiles".into(), binary.into_inner().into()),
+            ("scannedFiles".into(), totals.scanned.into()),
+            ("binaryFiles".into(), totals.binary.into()),
         ])),
         partial: (!partial.is_empty()).then(|| partial.join(" · ")),
         ..Default::default()
@@ -1708,7 +1764,7 @@ fn scan_files(
     let &Query {
         files,
         strict,
-        deadline,
+        mut deadline,
         ..
     } = query;
     let pure_file_list = files && query.pattern.is_empty();
@@ -1737,6 +1793,7 @@ fn scan_files(
             missing: Vec::new(),
             skipped: skipped.into_inner().unwrap(),
             timed_out: false,
+            unsearched: None,
             clipped: false,
         });
     }
@@ -1791,34 +1848,59 @@ fn scan_files(
             missing,
             skipped: skipped.into_inner().expect("skipped lock"),
             timed_out: false,
+            unsearched: None,
             clipped: false,
         });
     }
 
-    // Without a deadline, strict error ordering, or overlapping roots, search files directly
-    // during the walk so small and large repos alike avoid a second thread pool and sorting
-    // non-matching paths.
-    if deadline.is_none() && !strict && plan.roots.len() == 1 {
-        let workers = plan.search_workers(true);
-        let mut hits =
-            collect_walk_with_len(&plan, Some(&skipped), Some(&skipped), workers, || {
+    // Search files while the walk finds them, which needs one pool of threads instead of two
+    // and does not sort paths without a match. Strict error ordering and overlapping roots
+    // need the whole list first. With a deadline, the walk stops searching after a quarter of
+    // it and only lists the rest for the scan in path order below.
+    let mut early = Vec::new();
+    let mut entries: Vec<(PathBuf, Option<u64>)> = Vec::new();
+    let listed = strict || !(plan.roots.len() == 1 || apart(&plan.roots));
+    if !listed {
+        let started = Instant::now();
+        let until = deadline.map(|limit| limit / 4);
+        // What the walk spends on searching, the scan below no longer has.
+        deadline = deadline.map(|limit| limit - limit / 4);
+        let met = collect_walk_with_len(
+            &plan,
+            Some(&skipped),
+            Some(&skipped),
+            plan.search_workers(true),
+            || {
                 let mut state = WorkerState::default();
                 let (search_file, include, skipped) = (&search_file, &include, &skipped);
                 move |path: &Path, size_hint: Option<u64>| {
                     if !include(path) {
                         return Ok(None);
                     }
-                    search_file(&mut state, skipped, path, size_hint)
+                    if until.is_some_and(|until| started.elapsed() >= until) {
+                        return Ok(Some(Met::Left(path.to_path_buf(), size_hint)));
+                    }
+                    Ok(search_file(&mut state, skipped, path, size_hint)?.map(Met::Hit))
                 }
-            })?;
-        hits.sort_unstable_by(|a, b| a.path.cmp(&b.path));
-        return Ok(SearchResults {
-            hits,
-            missing,
-            skipped: skipped.into_inner().unwrap(),
-            timed_out: false,
-            clipped: false,
-        });
+            },
+        )?;
+        for met in met {
+            match met {
+                Met::Hit(hit) => early.push(hit),
+                Met::Left(path, size_hint) => entries.push((path, size_hint)),
+            }
+        }
+        early.sort_unstable_by(|a, b| a.path.cmp(&b.path));
+        if entries.is_empty() {
+            return Ok(SearchResults {
+                hits: early,
+                missing,
+                skipped: skipped.into_inner().unwrap(),
+                timed_out: false,
+                unsearched: None,
+                clipped: false,
+            });
+        }
     }
 
     let workers = if strict {
@@ -1826,21 +1908,23 @@ fn scan_files(
     } else {
         plan.search_workers(false)
     };
-    let mut entries: Vec<(PathBuf, Option<u64>)> = collect_walk_with_len(
-        &plan,
-        (!strict).then_some(&skipped),
-        Some(&skipped),
-        workers,
-        || {
-            let include = &include;
-            move |path: &Path, size_hint: Option<u64>| {
-                if !include(path) {
-                    return Ok(None);
+    if listed {
+        entries = collect_walk_with_len(
+            &plan,
+            (!strict).then_some(&skipped),
+            Some(&skipped),
+            workers,
+            || {
+                let include = &include;
+                move |path: &Path, size_hint: Option<u64>| {
+                    if !include(path) {
+                        return Ok(None);
+                    }
+                    Ok(Some((path.to_path_buf(), size_hint)))
                 }
-                Ok(Some((path.to_path_buf(), size_hint)))
-            }
-        },
-    )?;
+            },
+        )?;
+    }
     entries.sort_unstable_by(|a, b| a.0.cmp(&b.0));
     if plan.roots.len() > 1 {
         entries.dedup_by(|a, b| a.0 == b.0);
@@ -1913,11 +1997,22 @@ fn scan_files(
     for (_, result) in results {
         hits.extend(result?);
     }
+    let timed_out = claims.stopped();
+    let unsearched = timed_out.then(|| entries[claims.claimed() * CHUNK].0.clone());
+    if !early.is_empty() {
+        // The walk also searched files after the first one that was never searched.
+        if let Some(first) = &unsearched {
+            early.retain(|hit| hit.path < *first);
+        }
+        hits.append(&mut early);
+        hits.sort_unstable_by(|a, b| a.path.cmp(&b.path));
+    }
     Ok(SearchResults {
         hits,
         missing,
         skipped: skipped.into_inner().unwrap(),
-        timed_out: claims.stopped(),
+        timed_out,
+        unsearched,
         clipped: false,
     })
 }
@@ -2474,6 +2569,7 @@ fn search_view_filtered(
         skipped,
         timed_out,
         mut clipped,
+        ..
     } = scan(query, include)?;
     let found = if files {
         hits.len()

@@ -567,7 +567,7 @@ impl WorkerState {
         every_line: &grep_regex::RegexMatcher,
         skipped: &Mutex<Skipped>,
         path: &Path,
-    ) -> Result<Option<bool>> {
+    ) -> Result<Option<super::Counted>> {
         let searcher = self.searcher.get_or_insert_with(|| {
             SearcherBuilder::new()
                 .line_number(false)
@@ -588,14 +588,10 @@ impl WorkerState {
             handle_io_error(false, skipped, path, e)?;
             return Ok(None);
         }
-        for (count, (lines, occurrences)) in counts.iter().zip(sink.hits) {
-            if lines > 0 {
-                count.files.fetch_add(1, Ordering::Relaxed);
-                count.lines.fetch_add(lines, Ordering::Relaxed);
-                count.occurrences.fetch_add(occurrences, Ordering::Relaxed);
-            }
-        }
-        Ok(Some(sink.binary))
+        let found = sink.hits[..counts.len()].iter().enumerate();
+        let found = found.filter(|(_, (lines, _))| *lines > 0);
+        let found = found.map(|(pattern, &(lines, matches))| (pattern, lines, matches));
+        Ok(Some((sink.binary, found.collect())))
     }
 
     pub(super) fn search_file(

@@ -1359,8 +1359,10 @@ of the response. No session scan runs on CLI or MCP calls.
 
 `find` enumerates ignored-aware paths with `ignore::WalkBuilder::build_parallel`,
 sorts/deduplicates paths, then searches sorted batches of 64 files with up to eight
-workers and `grep-searcher` per file. Enumeration completes before content scanning
-so ordering is deterministic. Content scanning runs to the end so the total is known:
+workers and `grep-searcher` per file. One folder, or several of which none holds another,
+is searched while it is walked, for the first quarter of the scan deadline; after that the
+walk only lists, and the files it has not searched follow in sorted batches. The results are
+in path order either way. Content scanning runs to the end so the total is known:
 every matching line of every file is collected, then paged. `--files` stops at a
 file's first match; `--count` counts all matching lines. Binary files stop at NUL;
 BOM-marked UTF-16 is decoded by grep-searcher.
@@ -1372,7 +1374,8 @@ explicit pages or budgets, `--all`, `--json`, MCP and batch omit this note.
 
 The early stop on budget is gone; it is replaced by a 2-second scan deadline, checked
 between batches (the first batch always completes). `--all` has no deadline. If the
-deadline is hit, results and page count cover only what was scanned and the footer
+deadline is hit, results and page count cover only the first files in path order, up to the
+first one that was not scanned, and the footer
 says `page 1/≥7 · <summary> · scan stopped after 2s, narrow the query` (JSON adds
 `"partial": true`). The `≥` also appears when unreadable paths or broken ignore rules were skipped. Tests shorten the deadline with `BYKIT_SCAN_DEADLINE_MS`; it is not
 a user setting.

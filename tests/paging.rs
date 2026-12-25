@@ -730,3 +730,78 @@ fn stats_record_requested_page() {
     );
     assert!(!log.contains("pkg/"));
 }
+
+/// The walk searches files as it finds them and stops doing so early. Whatever the deadline
+/// leaves out, the files shown are the first ones in path order, each once.
+#[test]
+fn a_stopped_scan_shows_the_first_files_in_path_order() {
+    let s = Sandbox::new();
+    let mut every = Vec::new();
+    for folder in ["a", "a/deep", "b", "c-d", "c"] {
+        for index in 0..120 {
+            let path = format!("{folder}/f{index:03}.txt");
+            s.write(
+                &path,
+                if index % 7 == 0 {
+                    "needle hay\n"
+                } else {
+                    "needle\n"
+                },
+            );
+            every.push(path);
+        }
+    }
+    every.sort_by(|a, b| std::path::Path::new(a).cmp(std::path::Path::new(b)));
+    for roots in [
+        &["."][..],
+        &["a", "b", "c", "c-d"],
+        &["a", "a/deep", "b", "c", "c-d", "./b"],
+    ] {
+        for limit in ["0", "4", "12", "40", "60000"] {
+            let mut args = vec!["find", "needle"];
+            args.extend(roots);
+            args.extend(["--files", "--json", "--budget", "1000000"]);
+            let out = s
+                .cmd()
+                .env("BYKIT_SCAN_DEADLINE_MS", limit)
+                .args(&args)
+                .output()
+                .unwrap();
+            let value: Value = serde_json::from_slice(&out.stdout).unwrap();
+            // A stopped scan adds a line that says so.
+            let shown: Vec<&str> = value["output"]
+                .as_str()
+                .unwrap()
+                .lines()
+                .filter(|line| line.ends_with(".txt"))
+                .collect();
+            assert!(shown.len() >= 64, "{limit} {}", shown.len());
+            assert_eq!(shown, every[..shown.len()], "{limit} {roots:?}");
+            assert_eq!(
+                value["partial"] == true,
+                shown.len() < every.len(),
+                "{limit}"
+            );
+            let mut args = vec!["find", "-c", "-e", "needle", "-e", "hay", "--json"];
+            args.extend(roots);
+            let out = s
+                .cmd()
+                .env("BYKIT_SCAN_DEADLINE_MS", limit)
+                .args(&args)
+                .output()
+                .unwrap();
+            let value: Value = serde_json::from_slice(&out.stdout).unwrap();
+            let scanned = value["scannedFiles"].as_u64().unwrap() as usize;
+            let hay = every[..scanned].iter().filter(|path| {
+                let index: usize = path[path.len() - 7..path.len() - 4].parse().unwrap();
+                index.is_multiple_of(7)
+            });
+            assert_eq!(value["counts"][0]["files"], scanned, "{limit} {roots:?}");
+            assert_eq!(
+                value["counts"][1]["files"],
+                hay.count(),
+                "{limit} {roots:?}"
+            );
+        }
+    }
+}
