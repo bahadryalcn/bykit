@@ -113,15 +113,22 @@ def measure(harness, binaries, blocks, runs, extra, run=subprocess.run):
     return order, {case: sides for case, sides in cases.items() if set(sides) == set(guard.SIDES)}
 
 
-def interleaved(harness, candidate, references, runs, blocks, extra, run=subprocess.run):
-    """{tag: (order, cases)} from one pass over the candidate and all references."""
+def interleaved(harness, candidate, references, runs, blocks, extra, run=subprocess.run, failed=None):
+    """{tag: (order, cases)} from one pass over the candidate and all references.
+
+    With a `failed` list, a harness that exits 1 after writing its report does not end
+    the pass: what it measured is kept and its exit code is added to the list."""
     tags = list(references)
     env = dict(os.environ, BYKIT_BENCH_SAMPLES="1")
     if harness in SUITES or harness == "extra":
         env["BYKIT_BENCH_REFERENCES"] = json.dumps({tag: str(path) for tag, path in references.items()})
         with tempfile.TemporaryDirectory() as folder:
             folder = Path(folder)
-            run(command(harness, candidate, runs, folder, extra), check=True, env=env)
+            done = run(command(harness, candidate, runs, folder, extra), check=failed is None, env=env)
+            if failed is not None and done.returncode:
+                if not (folder / "report.json").exists():
+                    raise subprocess.CalledProcessError(done.returncode, done.args)
+                failed.append(done.returncode)
             found = observations(harness, folder)
         # compare.measure_builds() starts with the candidate and turns the order around every round.
         order = [side for i in range(runs) for side in (guard.SIDES[::-1] if i % 2 == 0 else guard.SIDES)]
@@ -142,8 +149,11 @@ def interleaved(harness, candidate, references, runs, blocks, extra, run=subproc
                 folder = Path(folder)
                 binary = references[side] if side else candidate
                 # An earlier release can lack what a newer fixture checks. Its report is still written.
-                run(command(harness, binary, runs, folder, extra), check=side is None, env=env)
-                for case, values in observations(harness, folder, partial=side is not None).items():
+                done = run(command(harness, binary, runs, folder, extra),
+                           check=side is None and failed is None, env=env)
+                if side is None and failed is not None and done.returncode:
+                    failed.append(done.returncode)
+                for case, values in observations(harness, folder, partial=side is not None or failed is not None).items():
                     for key, found in values.items():
                         pooled[side].setdefault(case, {}).setdefault(key, []).extend(found)
             sequence.append(side)
@@ -191,11 +201,11 @@ def main(argv=None):
                       cwd=guard.ROOT).returncode:
         p.error("Commit the runtime sources of the candidate first")
     source = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=guard.ROOT, text=True).strip()
-    started = dt.datetime.now(dt.timezone.utc).isoformat()
+    started, failed = dt.datetime.now(dt.timezone.utc).isoformat(), []
     runs = args.runs or (100 if several and args.harness in (*SUITES, "extra") else HARNESSES[args.harness][1])
     if several:
         found = interleaved(args.harness, binaries[args.tag], {tag: binaries[tag] for tag in named}, runs,
-                            args.blocks, extra)
+                            args.blocks, extra, failed=failed)
     else:
         sides = {"reference": binaries[args.reference_tag], "candidate": binaries[args.tag]}
         found = {args.reference_tag: measure(args.harness, sides, args.blocks, runs, extra)}
@@ -217,6 +227,8 @@ def main(argv=None):
         outputs[tag].write_text(json.dumps(record, sort_keys=True, separators=(",", ":"), allow_nan=False) + "\n",
                                 encoding="utf8", newline="\n")
         print(f"{len(cases)} cases: {outputs[tag]}")
+    if failed:
+        sys.exit("A harness failed. The files hold only what it measured.")
 
 if __name__ == "__main__":
     if hasattr(sys.stdout, "reconfigure"):

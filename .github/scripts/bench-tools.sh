@@ -1,13 +1,39 @@
 #!/usr/bin/env bash
-# The comparison tools of the Linux and macOS benchmark jobs, at fixed versions and digests.
-# Expects PLATFORM (linux or macos), RUNNER_TEMP, GITHUB_PATH and OUT from the job.
+# The comparison tools of the benchmark jobs, at fixed versions and digests.
+# Expects PLATFORM (linux, macos or windows), RUNNER_TEMP, GITHUB_PATH and OUT from the job.
+# Windows gets only what the Bykit rows of its paired runs need: no rival but bgrep and Playwright CLI.
 set -euo pipefail
 mkdir -p "$OUT" "$RUNNER_TEMP/tools"
 cd "$RUNNER_TEMP/tools"
-python3 -m venv venv
-venv/bin/pip install tiktoken==0.12.0 pytest==9.0.0 playwright==1.65.2 PyYAML==6.0.2 tomlkit==0.15.3 tomli-w==1.2.0
+packages=(tiktoken==0.12.0 pytest==9.0.0 PyYAML==6.0.2 tomlkit==0.15.3 tomli-w==1.2.0)
+modules=(tsrs@7.1.0 typescript@5.9.2 eslint@9.36.0 vitest@5.1.0 jest@30.5.2)
 echo '{"name":"bench-tools","private":true}' > package.json
-npm install --ignore-scripts --no-audit --no-fund --save-exact agent-browser@0.45.0 tsrs@7.1.0 typescript@5.9.2 eslint@9.36.0 vitest@5.1.0 jest@30.5.2
+if [[ "$PLATFORM" == windows ]]; then
+  # No venv: its python.exe is a launcher that starts a second process (benchenv.check_python).
+  python -m pip install "${packages[@]}"
+  npm install --ignore-scripts --no-audit --no-fund --save-exact @playwright/cli@0.1.26 "${modules[@]}"
+  get() {
+    curl --retry 3 -fsSL "$1" -o pkg.zip
+    echo "$2 *pkg.zip" | sha256sum -c -
+  }
+  get https://github.com/BurntSushi/ripgrep/releases/download/16.0.0/ripgrep-16.0.0-x86_64-pc-windows-msvc.zip f418ae83e63046a94a7b5f3a44bf3a169f66e689164856ecee02547131c73931
+  unzip -o -j pkg.zip '*/rg.exe'
+  url=https://blood-lang.org/releases/bgrep/v0.1.7/bgrep-0.1.7-windows-x86_64.zip
+  # The vendor removed 0.1.7. The archived copy holds the same bgrep.exe as the local runs.
+  # Without it only the bgrep call of one part fails, not every Windows job.
+  if curl -fsSL --retry 5 --retry-all-errors "https://web.archive.org/web/20261211122354id_/$url" -o pkg.zip &&
+    echo "3b605dbf4b978b3103d4e05b08bbd99ee5a716c74cdace4392500c1c24a27502 *pkg.zip" | sha256sum -c -; then
+    unzip -o pkg.zip bgrep.exe
+  else
+    echo "::warning::bgrep could not be fetched"
+  fi
+  cygpath -w "$PWD" >> "$GITHUB_PATH"
+  cygpath -w "$PWD/node_modules/.bin" >> "$GITHUB_PATH"
+  exit 0
+fi
+python3 -m venv venv
+venv/bin/pip install "${packages[@]}" playwright==1.65.2
+npm install --ignore-scripts --no-audit --no-fund --save-exact agent-browser@0.45.0 "${modules[@]}"
 fetch() {
   curl --retry 3 -fsSL "$1" -o pkg.tgz
   echo "$2  pkg.tgz" | shasum -a 256 -c -
@@ -37,7 +63,11 @@ else
 fi
 # The vendor removed 0.1.7 on or before 2026-12-24. The archived copy has the same digest.
 url="https://blood-lang.org/releases/bgrep/v0.1.7/bgrep-0.1.7-$arch.tar.gz"
-curl -fsSL --retry 3 "$url" -o pkg.tgz ||
-  curl -fsSL --retry 5 --retry-all-errors "https://web.archive.org/web/20261211122354id_/$url" -o pkg.tgz
-echo "$digest  pkg.tgz" | shasum -a 256 -c -
-tar -xzf pkg.tgz bgrep
+# Without it only the bgrep step fails, after what needs no bgrep was measured.
+if { curl -fsSL --retry 3 "$url" -o pkg.tgz ||
+    curl -fsSL --retry 5 --retry-all-errors "https://web.archive.org/web/20261211122354id_/$url" -o pkg.tgz; } &&
+  echo "$digest  pkg.tgz" | shasum -a 256 -c -; then
+  tar -xzf pkg.tgz bgrep
+else
+  echo "::warning::bgrep could not be fetched"
+fi

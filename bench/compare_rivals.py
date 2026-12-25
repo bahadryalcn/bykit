@@ -185,35 +185,47 @@ def other_pytest(env):
     return "" if same else "the pytest command on PATH belongs to another Python than the other arms use"
 
 
-def t_runners(ws, bk, rtk, env, rep, runs, warm, n):
+# The tasks that --only can also name one by one.
+PARTS = {"runners": ("pytest", "cargo", "jest", "tsrs", "tsc", "eslint", "vitest"),
+         "browser": ("shot", "probe", "network", "warm")}
+
+
+def every(name):
+    return True
+
+
+def t_runners(ws, bk, rtk, env, rep, runs, warm, n, want=every):
     rows = []
-    pd = ws / "pyproj"
-    names, facts = make_pytest(pd, n)
-    no_pytest = "" if importlib.util.find_spec("pytest") else "pytest not installed"
-    penv = dict(env, PATH=sysconfig.get_path("scripts") + os.pathsep + env.get("PATH", ""))
-    arms = [
-        Arm("bykit run -- pytest", T("bykit run -- python -m pytest"), [dict(cmd=[bk, "run", "--", PY, "-m", "pytest", "-p", "no:cacheprovider"], cwd=pd)], skip=no_pytest),
-        Arm("rtk pytest", T("rtk pytest"), [dict(cmd=[rtk, "pytest", "-p", "no:cacheprovider"], cwd=pd)],
-            skip=no_pytest or other_pytest(penv)),
-        Arm("raw pytest", T("python -m pytest"), [dict(cmd=[PY, "-m", "pytest", "-p", "no:cacheprovider"], cwd=pd)], skip=no_pytest),
-    ]
-    measure(arms, penv, runs, warm)
-    rows += rep.table(f"Real pytest suite ({n} tests, 3 failing)", arms, C.share(names + facts))
-    cd = ws / "cargoproj"
-    names, facts = make_cargo(cd, n)
-    cenv = dict(env, CARGO_TARGET_DIR=str(cd / "target"), CARGO_TERM_COLOR="never")
-    no_cargo = C.need("cargo")
-    if not no_cargo:
-        E.run_capture(["cargo", "test", "--no-run", "-q"], 600, cwd=cd, env=cenv)  # untimed build
-    arms = [
-        Arm("bykit run -- cargo test", T("bykit run -- cargo test"), [dict(cmd=[bk, "run", "--", "cargo", "test"], cwd=cd)], skip=no_cargo),
-        Arm("rtk cargo test", T("rtk cargo test"), [dict(cmd=[rtk, "cargo", "test"], cwd=cd)], skip=no_cargo),
-        Arm("raw cargo test", T("cargo test"), [dict(cmd=["cargo", "test"], cwd=cd)], skip=no_cargo),
-    ]
-    measure(arms, cenv, runs, warm)
-    rows += rep.table(f"Real cargo test suite ({n} tests, 3 failing; build done beforehand)", arms, C.share(names + facts))
-    rows += t_js_runners(ws, bk, rtk, env, rep, runs, warm)
-    rows += t_npm_jest(ws, bk, rtk, env, rep, runs, warm)
+    if want("pytest"):
+        pd = ws / "pyproj"
+        names, facts = make_pytest(pd, n)
+        no_pytest = "" if importlib.util.find_spec("pytest") else "pytest not installed"
+        penv = dict(env, PATH=sysconfig.get_path("scripts") + os.pathsep + env.get("PATH", ""))
+        arms = [
+            Arm("bykit run -- pytest", T("bykit run -- python -m pytest"), [dict(cmd=[bk, "run", "--", PY, "-m", "pytest", "-p", "no:cacheprovider"], cwd=pd)], skip=no_pytest),
+            Arm("rtk pytest", T("rtk pytest"), [dict(cmd=[rtk, "pytest", "-p", "no:cacheprovider"], cwd=pd)],
+                skip=no_pytest or other_pytest(penv)),
+            Arm("raw pytest", T("python -m pytest"), [dict(cmd=[PY, "-m", "pytest", "-p", "no:cacheprovider"], cwd=pd)], skip=no_pytest),
+        ]
+        measure(arms, penv, runs, warm)
+        rows += rep.table(f"Real pytest suite ({n} tests, 3 failing)", arms, C.share(names + facts))
+    if want("cargo"):
+        cd = ws / "cargoproj"
+        names, facts = make_cargo(cd, n)
+        cenv = dict(env, CARGO_TARGET_DIR=str(cd / "target"), CARGO_TERM_COLOR="never")
+        no_cargo = C.need("cargo")
+        if not no_cargo:
+            E.run_capture(["cargo", "test", "--no-run", "-q"], 600, cwd=cd, env=cenv)  # untimed build
+        arms = [
+            Arm("bykit run -- cargo test", T("bykit run -- cargo test"), [dict(cmd=[bk, "run", "--", "cargo", "test"], cwd=cd)], skip=no_cargo),
+            Arm("rtk cargo test", T("rtk cargo test"), [dict(cmd=[rtk, "cargo", "test"], cwd=cd)], skip=no_cargo),
+            Arm("raw cargo test", T("cargo test"), [dict(cmd=["cargo", "test"], cwd=cd)], skip=no_cargo),
+        ]
+        measure(arms, cenv, runs, warm)
+        rows += rep.table(f"Real cargo test suite ({n} tests, 3 failing; build done beforehand)", arms, C.share(names + facts))
+    rows += t_js_runners(ws, bk, rtk, env, rep, runs, warm, want)
+    if want("jest"):
+        rows += t_npm_jest(ws, bk, rtk, env, rep, runs, warm)
     return rows
 
 
@@ -306,7 +318,7 @@ def t_npm_jest(ws, bk, rtk, env, rep, runs, warm):
     return rep.table("jest through `npm test`: 30 test files, 3 failing", arms, C.share(facts), intro=how + ".")
 
 
-def t_js_runners(ws, bk, rtk, env, rep, runs, warm):
+def t_js_runners(ws, bk, rtk, env, rep, runs, warm, want=every):
     """tsrs, tsc, ESLint and Vitest: real tools, only when installed (nothing is downloaded)."""
     rows, share = [], C.share
     tsc, eslint = shutil.which("tsc"), shutil.which("eslint")
@@ -314,47 +326,51 @@ def t_js_runners(ws, bk, rtk, env, rep, runs, warm):
     facts = make_tsc(d)
     # RTK's tsc command runs a different compiler. Compare tsrs with its own raw output.
     tsrs = shutil.which("tsrs")
-    no = C.need("tsrs")
-    arms = [
-        Arm("bykit run -- tsrs", T("bykit run -- tsrs -p ."), [dict(cmd=[bk, "run", "--", "tsrs", "-p", "."], cwd=d)], skip=no),
-        Arm("raw tsrs", T("tsrs -p ."), [dict(cmd=[tsrs, "-p", "."], cwd=d)], skip=no),
-    ]
-    measure(arms, env, runs, warm)
-    rows += rep.table("TypeScript: tsrs on 40 files, 3 errors", arms, share(facts))
-    no = C.need("tsc")
-    arms = [
-        Arm("bykit run -- tsc", T("bykit run -- tsc -p ."), [dict(cmd=[bk, "run", "--", "tsc", "-p", "."], cwd=d)], skip=no),
-        Arm("rtk tsc", T("rtk tsc -p ."), [dict(cmd=[rtk, "tsc", "-p", "."], cwd=d)], skip=no),
-        Arm("raw tsc", T("tsc -p ."), [dict(cmd=[tsc, "-p", "."], cwd=d)], skip=no),
-    ]
-    measure(arms, env, runs, warm)
-    rows += rep.table("TypeScript: tsc on 40 files, 3 errors", arms, share(facts),
-                      intro="Correct = every file and message. The total is not scored: tsc prints none when piped.")
-    no = C.need("eslint")
-    d = ws / "eslintproj"
-    facts = make_eslint(d)
-    arms = [
-        Arm("bykit run -- eslint", T("bykit run -- eslint src"), [dict(cmd=[bk, "run", "--", "eslint", "src"], cwd=d)], skip=no),
-        # the linter must be named: `rtk lint src` takes `src` for the linter and asks npm for a package called src
-        Arm("rtk lint eslint", T("rtk lint eslint src"), [dict(cmd=[rtk, "lint", "eslint", "src"], cwd=d)], skip=no),
-        Arm("raw eslint", T("eslint src"), [dict(cmd=[eslint, "src"], cwd=d)], skip=no),
-    ]
-    measure(arms, env, runs, warm)
-    rows += rep.table("ESLint on 40 files, 2 errors and 1 warning", arms, share(facts))
-    vitest = os.environ.get("BENCH_VITEST") or shutil.which("vitest")
-    no = "" if vitest else "vitest not installed (PATH or BENCH_VITEST)"
-    d = ws / "vitestproj"
-    facts = make_vitest(d)
-    args = ["run", "--globals", "--no-color"]
-    venv = dict(env, PATH=str(Path(vitest).parent) + os.pathsep + env.get("PATH", "")) if vitest else env
-    arms = [
-        Arm("bykit run -- vitest", T("bykit run -- vitest run"), [dict(cmd=[bk, "run", "--", vitest, *args], cwd=d)], skip=no),
-        Arm("rtk vitest", T("rtk vitest run"), [dict(cmd=[rtk, "vitest", *args], cwd=d)], skip=no,
-            note="if RTK cannot parse this Vitest version's report it prints only a passthrough notice"),
-        Arm("raw vitest", T("vitest run"), [dict(cmd=[vitest, *args], cwd=d)], skip=no),
-    ]
-    measure(arms, venv, runs, warm)
-    rows += rep.table("Vitest: 30 test files, 3 failing", arms, share(facts))
+    if want("tsrs"):
+        no = C.need("tsrs")
+        arms = [
+            Arm("bykit run -- tsrs", T("bykit run -- tsrs -p ."), [dict(cmd=[bk, "run", "--", "tsrs", "-p", "."], cwd=d)], skip=no),
+            Arm("raw tsrs", T("tsrs -p ."), [dict(cmd=[tsrs, "-p", "."], cwd=d)], skip=no),
+        ]
+        measure(arms, env, runs, warm)
+        rows += rep.table("TypeScript: tsrs on 40 files, 3 errors", arms, share(facts))
+    if want("tsc"):
+        no = C.need("tsc")
+        arms = [
+            Arm("bykit run -- tsc", T("bykit run -- tsc -p ."), [dict(cmd=[bk, "run", "--", "tsc", "-p", "."], cwd=d)], skip=no),
+            Arm("rtk tsc", T("rtk tsc -p ."), [dict(cmd=[rtk, "tsc", "-p", "."], cwd=d)], skip=no),
+            Arm("raw tsc", T("tsc -p ."), [dict(cmd=[tsc, "-p", "."], cwd=d)], skip=no),
+        ]
+        measure(arms, env, runs, warm)
+        rows += rep.table("TypeScript: tsc on 40 files, 3 errors", arms, share(facts),
+                          intro="Correct = every file and message. The total is not scored: tsc prints none when piped.")
+    if want("eslint"):
+        no = C.need("eslint")
+        d = ws / "eslintproj"
+        facts = make_eslint(d)
+        arms = [
+            Arm("bykit run -- eslint", T("bykit run -- eslint src"), [dict(cmd=[bk, "run", "--", "eslint", "src"], cwd=d)], skip=no),
+            # the linter must be named: `rtk lint src` takes `src` for the linter and asks npm for a package called src
+            Arm("rtk lint eslint", T("rtk lint eslint src"), [dict(cmd=[rtk, "lint", "eslint", "src"], cwd=d)], skip=no),
+            Arm("raw eslint", T("eslint src"), [dict(cmd=[eslint, "src"], cwd=d)], skip=no),
+        ]
+        measure(arms, env, runs, warm)
+        rows += rep.table("ESLint on 40 files, 2 errors and 1 warning", arms, share(facts))
+    if want("vitest"):
+        vitest = os.environ.get("BENCH_VITEST") or shutil.which("vitest")
+        no = "" if vitest else "vitest not installed (PATH or BENCH_VITEST)"
+        d = ws / "vitestproj"
+        facts = make_vitest(d)
+        args = ["run", "--globals", "--no-color"]
+        venv = dict(env, PATH=str(Path(vitest).parent) + os.pathsep + env.get("PATH", "")) if vitest else env
+        arms = [
+            Arm("bykit run -- vitest", T("bykit run -- vitest run"), [dict(cmd=[bk, "run", "--", vitest, *args], cwd=d)], skip=no),
+            Arm("rtk vitest", T("rtk vitest run"), [dict(cmd=[rtk, "vitest", *args], cwd=d)], skip=no,
+                note="if RTK cannot parse this Vitest version's report it prints only a passthrough notice"),
+            Arm("raw vitest", T("vitest run"), [dict(cmd=[vitest, *args], cwd=d)], skip=no),
+        ]
+        measure(arms, venv, runs, warm)
+        rows += rep.table("Vitest: 30 test files, 3 failing", arms, share(facts))
     return rows
 
 
@@ -446,7 +462,12 @@ def t_network_a11y(site, url, bk, ab, abenv, env, rep, runs):
     return rows
 
 
-def t_browser(ws, bk, ab, browser, env, rep, runs):
+def own_session(cmd, tag):
+    """The same call for the session of one earlier build. A session name takes no dots."""
+    return [f"benchwarm-{tag.replace('.', '-')}" if tag and part == "benchwarm" else part for part in cmd]
+
+
+def t_browser(ws, bk, ab, browser, env, rep, runs, want=every):
     if not browser:
         why = "no Chromium-family browser found"
         rep.p(f"\nEvery browser row (screenshot, page probe, network, accessibility, per-call latency): skipped: {why}.")
@@ -470,48 +491,53 @@ def t_browser(ws, bk, ab, browser, env, rep, runs):
         bdir, adir = ws / "shots-bykit", ws / "shots-ab"
         bdir.mkdir(exist_ok=True)
         adir.mkdir(exist_ok=True)
-        steps, written = [["open", url]], ["open " + gurl]
-        for theme in ("light", "dark"):
-            steps.append(["set", "media", theme])
-            written.append(f"set media {theme}")
-            for w in (1280, 800):
-                steps += [["set", "viewport", str(w), "900"], ["screenshot", "#card", (adir / f"card-{theme}-{w}.png").as_posix()]]
-                written += [f"set viewport {w} 900", f"screenshot '#card' temp/card-{theme}-{w}.png"]
-        steps.append(["close"])
-        written.append("close")
-        checks = C.png_checks(adir)
-        arms = [
-            Arm("bykit shot URL (1 call)", T(f"bykit shot {gurl} --out temp/card.png --theme light,dark --size 1280x900,800x900 --selector '#card'"),
-                [dict(cmd=[bk, "shot", url, "--out", str(bdir / "card.png"), "--theme", "light,dark", "--size", "1280x900,800x900", "--selector", "#card"])], **C.png_checks(bdir)),
-            chain_arm(f"agent-browser ({len(steps)} calls)", ab, abenv, steps, written,
-                      note="open, set media/viewport, 4 screenshots, close; the first call starts the daemon and browser", **checks),
-            batch_arm(ab, abenv, steps, written, **checks),
-        ]
-        measure_mixed(arms, env, runs, 1)
-        rows += rep.table("Screenshot one element: 2 themes × 2 widths (4 PNGs)", arms, lambda a: f"{min(a.found)}/4 PNGs",
-                          intro=f"{runs} timed runs after 1 warmup; both tools drive `{Path(browser).name}`. Old PNGs are "
-                                "deleted before every run; correct = the worst run.")
+        if want("shot"):
+            steps, written = [["open", url]], ["open " + gurl]
+            for theme in ("light", "dark"):
+                steps.append(["set", "media", theme])
+                written.append(f"set media {theme}")
+                for w in (1280, 800):
+                    steps += [["set", "viewport", str(w), "900"], ["screenshot", "#card", (adir / f"card-{theme}-{w}.png").as_posix()]]
+                    written += [f"set viewport {w} 900", f"screenshot '#card' temp/card-{theme}-{w}.png"]
+            steps.append(["close"])
+            written.append("close")
+            checks = C.png_checks(adir)
+            arms = [
+                Arm("bykit shot URL (1 call)", T(f"bykit shot {gurl} --out temp/card.png --theme light,dark --size 1280x900,800x900 --selector '#card'"),
+                    [dict(cmd=[bk, "shot", url, "--out", str(bdir / "card.png"), "--theme", "light,dark", "--size", "1280x900,800x900", "--selector", "#card"])], **C.png_checks(bdir)),
+                chain_arm(f"agent-browser ({len(steps)} calls)", ab, abenv, steps, written,
+                          note="open, set media/viewport, 4 screenshots, close; the first call starts the daemon and browser", **checks),
+                batch_arm(ab, abenv, steps, written, **checks),
+            ]
+            measure_mixed(arms, env, runs, 1)
+            rows += rep.table("Screenshot one element: 2 themes × 2 widths (4 PNGs)", arms, lambda a: f"{min(a.found)}/4 PNGs",
+                              intro=f"{runs} timed runs after 1 warmup; both tools drive `{Path(browser).name}`. Old PNGs are "
+                                    "deleted before every run; correct = the worst run.")
 
-        steps = [["open", url], ["click", "#save"], ["get", "text", "body"], ["console"], ["errors"], ["close"]]
-        written = ["open " + gurl, "click '#save'", "get text body", "console", "errors", "close"]
-        arms = [
-            Arm("bykit page (1 call)", T(f"bykit page {gurl} --click '#save' --text --console"),
-                [dict(cmd=[bk, "page", url, "--click", "#save", "--text", "--console"])]),
-            Arm("bykit page --session (2 calls)",
-                T(f"bykit page --session s {gurl} --click '#save' --text --console") + T("bykit page --session s --close"),
-                [dict(cmd=[bk, "page", "--session", "bench", url, "--click", "#save", "--text", "--console"]),
-                 dict(cmd=[bk, "page", "--session", "bench", "--close"])],
-                note="the first call starts the session browser, the second closes it"),
-            chain_arm(f"agent-browser ({len(steps)} calls)", ab, abenv, steps, written),
-            batch_arm(ab, abenv, steps, written),
-            chain_arm("agent-browser read (1 call)", ab, abenv, [["read", url]], ["read " + gurl],
-                      note="plain HTTP fetch, no JavaScript: no click, no console, and it shows hidden text"),
-        ]
-        measure_mixed(arms, env, runs, 1)
-        facts = ["Bench fixture", "Settings", "Saved settings", "widget failed: missing token"]
-        rows += rep.table("Probe a page: click, read text, collect console errors", arms, C.share(facts))
+        if want("probe"):
+            steps = [["open", url], ["click", "#save"], ["get", "text", "body"], ["console"], ["errors"], ["close"]]
+            written = ["open " + gurl, "click '#save'", "get text body", "console", "errors", "close"]
+            arms = [
+                Arm("bykit page (1 call)", T(f"bykit page {gurl} --click '#save' --text --console"),
+                    [dict(cmd=[bk, "page", url, "--click", "#save", "--text", "--console"])]),
+                Arm("bykit page --session (2 calls)",
+                    T(f"bykit page --session s {gurl} --click '#save' --text --console") + T("bykit page --session s --close"),
+                    [dict(cmd=[bk, "page", "--session", "bench", url, "--click", "#save", "--text", "--console"]),
+                     dict(cmd=[bk, "page", "--session", "bench", "--close"])],
+                    note="the first call starts the session browser, the second closes it"),
+                chain_arm(f"agent-browser ({len(steps)} calls)", ab, abenv, steps, written),
+                batch_arm(ab, abenv, steps, written),
+                chain_arm("agent-browser read (1 call)", ab, abenv, [["read", url]], ["read " + gurl],
+                          note="plain HTTP fetch, no JavaScript: no click, no console, and it shows hidden text"),
+            ]
+            measure_mixed(arms, env, runs, 1)
+            facts = ["Bench fixture", "Settings", "Saved settings", "widget failed: missing token"]
+            rows += rep.table("Probe a page: click, read text, collect console errors", arms, C.share(facts))
 
-        rows += t_network_a11y(site, url, bk, ab, abenv, env, rep, runs)
+        if want("network"):
+            rows += t_network_a11y(site, url, bk, ab, abenv, env, rep, runs)
+        if not want("warm"):
+            return rows
 
         # steady state: the page is already open in agent-browser's daemon and in a bykit session;
         # the two tools take turns on every run so machine load hits both alike
@@ -523,7 +549,7 @@ def t_browser(ws, bk, ab, browser, env, rep, runs):
                   [bk, "shot", "--session", "benchwarm", "--out", str(bdir / "warm.png"), "--selector", "#card"]))
         lat, warm_runs, samples = {}, max(30, runs), {}
         # Every build keeps its own session open (see E.REFERENCES).
-        own = lambda cmd, tag: [f"benchwarm-{tag}" if tag and part == "benchwarm" else part for part in cmd]
+        own = own_session
         try:
             if not ab_skip:
                 E.run_capture([ab, "open", url], 120, env=e)
@@ -631,10 +657,15 @@ def main():
     ap.add_argument("--out", help="write the markdown report here")
     ap.add_argument("--json", help="write raw rows here")
     ap.add_argument("--only", help="comma-separated tasks to run: search, outline, json, diff, run, runners, browser; "
-                                   "default: all")
+                                   "or parts of the last two: pytest, cargo, jest, tsrs, tsc, eslint, vitest, shot, "
+                                   "probe, network, warm; default: all")
     a = ap.parse_args()
     only = set(a.only.split(",")) if a.only else None
-    want = lambda task: only is None or task in only
+    if only and only - {"search", "outline", "json", "diff", "run", *PARTS["runners"], *PARTS["browser"], *PARTS}:
+        ap.error("unknown task in --only")
+    want = lambda task: only is None or task in only or any(task == g and only & set(names) for g, names in PARTS.items())
+    # A part of a group, or every part when the group itself was asked for.
+    part = lambda group: lambda name: only is None or group in only or name in only
     sys.stdout.reconfigure(encoding="utf-8")
     E.check_python()
     E.exit_on_signals()
@@ -672,28 +703,32 @@ def main():
         rep.p(f"\n## Scale: {s}\n\n{sc['files']:,} source files, a {sc['methods']}-method class file, {sc['lines']:,}-line test output.")
         r = rows.setdefault(s, {})
         if want("search"):
-            r["search"] = t_search(ws, info, bk, a.rtk, env, rep, a.runs, a.warmup)
+            C.keep(r, "search", C.attempt(rep, "search", t_search, ws, info, bk, a.rtk, env, rep, a.runs, a.warmup))
         if want("outline"):
-            r["outline"] = t_outline(ws, info, bk, a.rtk, env, rep, a.runs, a.warmup, sc)
+            C.keep(r, "outline", C.attempt(rep, "outline", t_outline, ws, info, bk, a.rtk, env, rep, a.runs, a.warmup, sc))
         if want("json"):
-            r["json"] = t_json(ws, info, bk, a.rtk, env, rep, a.runs, a.warmup)
+            C.keep(r, "json", C.attempt(rep, "json", t_json, ws, info, bk, a.rtk, env, rep, a.runs, a.warmup))
         if want("diff"):
-            r["diff"] = t_diff(ws, info, bk, a.rtk, env, rep, a.runs, a.warmup, sc, names=a.new_modes)
+            C.keep(r, "diff", C.attempt(rep, "diff", t_diff, ws, info, bk, a.rtk, env, rep, a.runs, a.warmup, sc, names=a.new_modes))
         if want("run"):
-            r["run"] = t_run_generic(ws, info, bk, a.rtk, env, rep, a.runs, a.warmup, sc)
+            C.keep(r, "run", C.attempt(rep, "run", t_run_generic, ws, info, bk, a.rtk, env, rep, a.runs, a.warmup, sc))
         if s == scales[-1]:
             if want("runners"):
                 rep.p("\n## Real test runners\n")
-                r["runners"] = t_runners(ws, bk, a.rtk, env, rep, max(5, a.runs // 2), 1, a.tests)
+                C.keep(r, "runners", C.attempt(rep, "runners", t_runners, ws, bk, a.rtk, env, rep, max(5, a.runs // 2), 1,
+                                               a.tests, part("runners")))
             if want("browser"):
                 rep.p("\n## Browser: bykit vs agent-browser\n")
-                r["browser"] = t_browser(ws, bk, a.ab, a.browser, env, rep, a.browser_runs)
+                C.keep(r, "browser", C.attempt(rep, "browser", t_browser, ws, bk, a.ab, a.browser, env, rep,
+                                               a.browser_runs, part("browser")))
         E.remove_tree(ws)
     unsupported(rep)
     if a.out:
         rep.save(a.out)
     if a.json:
         E.save_json(a.json, rows)
+    if C.FAILED:
+        sys.exit("failed tasks: " + ", ".join(C.FAILED))
 
 
 if __name__ == "__main__":

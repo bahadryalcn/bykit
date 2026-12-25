@@ -11,6 +11,7 @@ import shlex
 import shutil
 import statistics
 import sys
+import traceback
 
 import ab
 import benchenv as E
@@ -79,7 +80,10 @@ def check_lines(groups):
     return evaluate
 
 
-def playwright_rows(ws, bykit, cli, browser, env, runs):
+PLAYWRIGHT = ("shot", "probe", "trace", "a11y")
+
+
+def playwright_rows(ws, bykit, cli, browser, env, runs, only=PLAYWRIGHT):
     suite = "Playwright CLI (Windows)" if os.name == "nt" else "Playwright CLI"
     site = ws / "site"
     C.make_site(site)
@@ -111,20 +115,24 @@ def playwright_rows(ws, bykit, cli, browser, env, runs):
         shots = "async page => { for (const mode of ['light','dark']) { await page.emulateMedia({ colorScheme: mode }); for (const width of [1280,800]) { await page.setViewportSize({ width, height: 900 }); await page.locator('#card').screenshot({ path: `pw/card-${mode}-${width}.png` }); } } }"
         arms = [bk_arm("shot", standard_url, ["--out", "bk/card.png", "--theme", "light,dark", "--size", "1280x900,800x900", "--selector", "#card"], **C.png_checks(ws / "bk")),
                 pw_arm(standard_url, [["run-code", shots]], **C.png_checks(ws / "pw"))]
-        yield from measure(suite, "Screenshot one element: 2 themes × 2 widths", arms, env, runs, None)
+        if "shot" in only:
+            yield from measure(suite, "Screenshot one element: 2 themes × 2 widths", arms, env, runs, None)
 
         arms = [bk_arm("page", standard_url, ["--click", "#save", "--text", "--console"]),
                 pw_arm(standard_url, [["click", "#save"], ["eval", "document.title + '\\n' + document.body.innerText"], ["console", "error"]])]
-        yield from measure(suite, "Probe a page: click, text, console", arms, env, runs,
-                           check_facts(["Bench fixture", "Settings", "Saved settings", "widget failed: missing token"]))
+        if "probe" in only:
+            yield from measure(suite, "Probe a page: click, text, console", arms, env, runs,
+                               check_facts(["Bench fixture", "Settings", "Saved settings", "widget failed: missing token"]))
 
         ready = ["run-code", "async page => { await page.locator('[data-done]').waitFor(); }"]
-        for workload, flags, step, facts in (
-            ("Trace successful and failed requests", ["--network"], ["requests", "--static"],
+        for name, workload, flags, step, facts in (
+            ("trace", "Trace successful and failed requests", ["--network"], ["requests", "--static"],
              [("app.js",), ("data.json",), ("missing.json", "404")]),
-            ("Accessibility tree of one form", ["--a11y=#filters"], ["snapshot", "#filters"],
+            ("a11y", "Accessibility tree of one form", ["--a11y=#filters"], ["snapshot", "#filters"],
              [("combobox", "Status"), ("button", "Apply", "disabled")]),
         ):
+            if name not in only:
+                continue
             page = standard_url + "orders/"
             arms = [bk_arm("page", page, ["--wait-for", "[data-done]", *flags]), pw_arm(page, [ready, step])]
             yield from measure(suite, workload, arms, env, runs, check_lines(facts))
@@ -313,6 +321,7 @@ def main():
     parser.add_argument("--before", type=Path, help="Pair the --bgrep searches with this earlier Bykit build")
     modes.add_argument("--windows-tools", type=Path)
     parser.add_argument("--browser")
+    parser.add_argument("--only", help="comma-separated --playwright-cli workloads: " + ", ".join(PLAYWRIGHT))
     parser.add_argument("--rtk")
     parser.add_argument("--suite")
     args = parser.parse_args()
@@ -357,7 +366,10 @@ def main():
     elif args.playwright_cli:
         env["BYKIT_BROWSER"] = args.browser
         versions["playwright-cli"] = E.version([shutil.which("node"), args.playwright_cli, "--version"])
-        rows = playwright_rows(ws, args.bykit, args.playwright_cli, args.browser, env, args.runs)
+        only = args.only.split(",") if args.only else PLAYWRIGHT
+        if set(only) - set(PLAYWRIGHT):
+            parser.error("unknown workload in --only")
+        rows = playwright_rows(ws, args.bykit, args.playwright_cli, args.browser, env, args.runs, only)
     elif args.tokf:
         versions["git"] = E.version(["git", "--version"])
         versions["tokf"] = E.version([args.tokf, "--version"])
@@ -369,9 +381,17 @@ def main():
             versions[name] = E.version([executable, "--version"])
         versions["fd + sd"] = f"{versions['fd']} · {versions['sd']}"
         rows = small_tool_rows(ws, args.bykit, tools, env, args.runs)
-    measured = list(rows)
+    measured, failed = [], False
+    try:
+        for row in rows:
+            measured.append(row)
+    except Exception:  # what was measured before it is still written
+        traceback.print_exc()
+        failed = True
     C.contracts.audit(measured)
     E.save_json(args.out, {"versions": versions, **metadata, "process accounting": E.PROCESS_ACCOUNTING, "rows": measured})
+    if failed:
+        sys.exit("a workload failed")
 
 
 if __name__ == "__main__":

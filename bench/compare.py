@@ -37,6 +37,7 @@ import subprocess
 import sys
 import threading
 import time
+import traceback
 import urllib.request
 from pathlib import Path
 
@@ -200,6 +201,8 @@ def measure(arms, env, runs, warmup, once=None, probed=(), *, mirrored=False):
 
 
 # In a run with several builds: a command this slow stops early, with enough samples for a median.
+# BYKIT_BENCH_SECONDS changes the time. BYKIT_BENCH_ROUNDS asks for that many timed rounds of every
+# command, whatever the time and the lower counts of the slow tasks: a p90 needs 100.
 BUILD_SECONDS, BUILD_ROUNDS = 240, 12
 
 
@@ -209,11 +212,14 @@ def measure_builds(arms, env, runs, warmup, once):
     that ends with another exit code has no such command and gets no samples."""
     sides = [None, *E.REFERENCES]
     counted = {}
+    seconds = float(os.environ.get("BYKIT_BENCH_SECONDS") or BUILD_SECONDS)
+    wanted = int(os.environ.get("BYKIT_BENCH_ROUNDS") or 0)
+    runs, least = max(runs, wanted), max(BUILD_ROUNDS, wanted)
     for a in [a for a in arms if not a.skip]:
         a.tokens, a.builds, codes = [], {tag: ([], [], [], []) for tag in E.REFERENCES}, {}
         started = time.monotonic()
         for i in range(-warmup, runs):
-            if i >= BUILD_ROUNDS and time.monotonic() - started > BUILD_SECONDS:
+            if i >= least and time.monotonic() - started > seconds:
                 break
             for tag in sides if (i + warmup) % 2 == 0 else sides[::-1]:  # the first round starts with the candidate
                 if tag and tag not in a.builds:
@@ -267,6 +273,27 @@ def measure_builds(arms, env, runs, warmup, once):
         if not a.times and not a.skip:  # no earlier build has this command
             a.times = [a.cold]
     return arms
+
+
+# Tasks that raised. The others are still measured and written, and the harness then exits 1.
+FAILED = []
+
+
+def attempt(rep, name, task, *args, **kw):
+    """The rows of one task, or None when it raised: its half-written tables are removed."""
+    mark = len(rep.lines)
+    try:
+        return task(*args, **kw)
+    except Exception:
+        traceback.print_exc()
+        del rep.lines[mark:]
+        FAILED.append(name)
+        return None
+
+
+def keep(results, key, rows):
+    if rows is not None:
+        results[key] = rows
 
 
 def verify(arms, validate):
@@ -1541,7 +1568,8 @@ def floor(bk, env, rep, runs, warm):
     for a in arms:
         rep.p(f"| {a.name} | skipped: {a.skip} | — |" if a.skip else
               f"| {a.name} | {ms(statistics.median(a.times))} | {ms(min(a.times))} |")
-    return {a.name: statistics.median(a.times) for a in arms if not a.skip}
+    # Only for paired_run.py: the report table above has no room for every run.
+    return {a.name: raw for a in arms if not a.skip and (raw := E.raw_samples(a))}
 
 
 # ------------------------------------------------------------------ main
@@ -1598,14 +1626,14 @@ def main():
     rep.p("- Ratios require the same checked output and a passing, preselected Bykit command. Fact coverage alone is unranked.")
     results = {"environment": info_env}
     if want("floor"):
-        floor(bk, env, rep, a.runs, a.warmup)
+        keep(results, "floorRaw", attempt(rep, "floor", floor, bk, env, rep, a.runs, a.warmup) or None)
     scales = ["small", "large"] if a.scale == "both" else [a.scale]
     if want("edit") or want("config"):
         rep.p("\n## Edit\n")
     if want("edit"):
-        results["edit"] = task_edit(bk, env, rep, a.runs, a.warmup)
+        keep(results, "edit", attempt(rep, "edit", task_edit, bk, env, rep, a.runs, a.warmup))
     if want("config"):
-        results["config"] = task_config(bk, env, rep, a.runs, a.warmup)
+        keep(results, "config", attempt(rep, "config", task_config, bk, env, rep, a.runs, a.warmup))
     scale_tasks = {"find", "outline", "symbol", "json", "missing", "set_each", "sql", "replace", "replace_pairs", "diff", "run",
                    "run_similar", "port", "serve", "wait", "browser"}
     if only is not None and not only & scale_tasks:
@@ -1620,51 +1648,56 @@ def main():
               f"{sc['rows']:,} + {3 * sc['rows']:,} SQLite rows (generated in {time.perf_counter() - t0:.1f}s).")
         r = results.setdefault(s, {})
         if want("find"):
-            r["find"] = task_find(ws, info, bk, env, rep, a.runs, a.warmup)
+            keep(r, "find", attempt(rep, "find", task_find, ws, info, bk, env, rep, a.runs, a.warmup))
         if want("outline"):
-            r["outline"] = task_outline(ws, info, bk, env, rep, a.runs, a.warmup, sc)
+            keep(r, "outline", attempt(rep, "outline", task_outline, ws, info, bk, env, rep, a.runs, a.warmup, sc))
         if want("symbol"):
-            r["symbol"] = task_symbol(ws, info, bk, env, rep, a.runs, a.warmup, sc, compact=a.new_modes)
+            keep(r, "symbol", attempt(rep, "symbol", task_symbol, ws, info, bk, env, rep, a.runs, a.warmup, sc, compact=a.new_modes))
         if want("json"):
-            r["json"] = task_json(ws, info, bk, env, rep, a.runs, a.warmup)
+            keep(r, "json", attempt(rep, "json", task_json, ws, info, bk, env, rep, a.runs, a.warmup))
         if want("missing"):
-            r["missing"] = task_missing(ws, info, bk, env, rep, a.runs, a.warmup)
+            keep(r, "missing", attempt(rep, "missing", task_missing, ws, info, bk, env, rep, a.runs, a.warmup))
         if want("set_each"):
-            r["set_each"] = task_set_each(ws, info, bk, env, rep, a.runs, a.warmup)
+            keep(r, "set_each", attempt(rep, "set_each", task_set_each, ws, info, bk, env, rep, a.runs, a.warmup))
         if want("sql"):
-            r["sql"] = task_sql(ws, info, bk, env, rep, a.runs, a.warmup, sc)
+            keep(r, "sql", attempt(rep, "sql", task_sql, ws, info, bk, env, rep, a.runs, a.warmup, sc))
         big = s == "large"
+        # Untimed. Windows: the antivirus scan of the restored files would land in the next run.
+        settle = float(os.environ.get("BYKIT_BENCH_SETTLE") or (5.0 if big and WIN else 0.0))
         if pairs:
             r["replace_pairs"] = task_replace(ws, info, bk, env, rep, a.runs, a.warmup,
-                                              settle=5.0 if big and WIN else 0.0, pairs=True)
+                                              settle=settle, pairs=True)
         if want("replace"):
-            r["replace"] = task_replace(ws, info, bk, env, rep, min(a.runs, BUILD_ROUNDS if E.REFERENCES else 8) if big else a.runs, 1 if big else a.warmup,
-                                        settle=5.0 if big and WIN else 0.0, quiet=a.new_modes)
+            keep(r, "replace", attempt(rep, "replace", task_replace, ws, info, bk, env, rep,
+                                       min(a.runs, BUILD_ROUNDS if E.REFERENCES else 8) if big else a.runs,
+                                       1 if big else a.warmup, settle=settle, quiet=a.new_modes))
         if want("diff"):
-            r["diff"] = task_diff(ws, info, bk, env, rep, a.runs, a.warmup, sc, names=a.new_modes)
+            keep(r, "diff", attempt(rep, "diff", task_diff, ws, info, bk, env, rep, a.runs, a.warmup, sc, names=a.new_modes))
         if want("run"):
-            r["run"] = task_run(ws, info, bk, env, rep, a.runs, a.warmup, sc)
+            keep(r, "run", attempt(rep, "run", task_run, ws, info, bk, env, rep, a.runs, a.warmup, sc))
         if want("run_similar"):
-            r["run_similar"] = task_run(ws, info, bk, env, rep, a.runs, a.warmup, sc, similar=True)
+            keep(r, "run_similar", attempt(rep, "run_similar", task_run, ws, info, bk, env, rep, a.runs, a.warmup, sc, similar=True))
         if s == scales[-1] and any(want(t) for t in ("port", "serve", "wait", "browser")):
             rep.p("\n## Processes and browser (scale-independent)\n")
             if want("port"):
-                results["port"] = task_port(ws, bk, env, rep, a.runs, a.warmup)
+                keep(results, "port", attempt(rep, "port", task_port, ws, bk, env, rep, a.runs, a.warmup))
             if want("serve"):
-                results["serve"] = task_serve(ws, bk, env, rep, a.runs)
+                keep(results, "serve", attempt(rep, "serve", task_serve, ws, bk, env, rep, a.runs))
             if want("wait"):
-                results["wait"] = task_wait(bk, env, rep, a.runs)
+                keep(results, "wait", attempt(rep, "wait", task_wait, bk, env, rep, a.runs))
             if not want("browser"):
                 pass
             elif a.skip_browser:
                 rep.p("\nBrowser rows (shot, page): skipped, --skip-browser was given.")
             else:
-                results["browser"] = task_browser(ws, bk, env, rep, a.runs, browser)
+                keep(results, "browser", attempt(rep, "browser", task_browser, ws, bk, env, rep, a.runs, browser))
         E.remove_tree(ws)
     if a.out:
         rep.save(a.out)
     if a.json:
         E.save_json(a.json, results)
+    if FAILED:
+        sys.exit("failed tasks: " + ", ".join(FAILED))
 
 
 if __name__ == "__main__":

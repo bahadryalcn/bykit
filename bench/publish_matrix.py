@@ -129,7 +129,7 @@ def report_sections(path):
 
 def raw_arms(data, default_scale="single"):
     for name, value in data.items():
-        if name == "environment":
+        if name in ("environment", "floorRaw"):
             continue
         scale = name if name in ("small", "large") else default_scale
         if isinstance(value, dict):
@@ -152,6 +152,8 @@ def from_report(suite, raw_path, report_path):
                     result = {"arm": variant, "median": float(median.replace(",", "")) / 1000}
                 except ValueError:  # "skipped: Windows only" and the like
                     result = {"arm": variant, "skipped": median.removeprefix("skipped: ")}
+                if variant in raw.get("floorRaw", {}):
+                    result["raw"] = raw["floorRaw"][variant]
                 rows.append(record(suite, workload, "single", result, "Process startup only"))
             continue
         for line in lines:

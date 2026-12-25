@@ -245,8 +245,21 @@ Since 0.4.35 one pass can cover every earlier release that set a target.
 the name. For usual tools, agent tools and the extra suites the executable then
 changes at every call, so load on the host reaches all of them alike. The
 order turns around every round. A case stops after 100 rounds, or after four
-minutes once it has 12. **Refresh benchmarks** does this for Linux and macOS
-in the job `interleaved`, with the same build that the reports use.
+minutes once it has 12. `BYKIT_BENCH_SECONDS` changes that time, and
+`BYKIT_BENCH_ROUNDS` asks for a number of rounds whatever the time and the lower
+counts of the slow tasks.
+
+**Refresh benchmarks** does this for Linux, macOS and Windows in the job
+`interleaved`, with the same build that the reports use. `bench/interleaved.py`
+splits it into parts. A part with an open p90 target takes 100 rounds, the others
+stop a command after two minutes. Download the Windows executable from the
+`build-windows` artifact for the local Windows reports and pass its digest to
+`refresh-windows.ps1 -ExpectedSha256`. The Windows-only small tools
+are not part of the job. Fetch the paired files and see the open targets with:
+
+```sh
+python bench/collect_paired.py RUN_ID --previous target/bykit-v0.4.35-benchmarks.json
+```
 
 ```powershell
 python bench/paired_run.py usual --candidate target/release/bykit.exe --tag v0.4.35 --references v0.4.32="$old32" v0.4.33="$old33" v0.4.34="$old34" --output bench/results/paired/v0.4.35/windows-usual-1.json -- --browser "$chrome" --new-modes
