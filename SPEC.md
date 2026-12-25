@@ -2514,6 +2514,8 @@ database (bykit sql never writes)`.
 - `--schema [table]`: CREATE statements, one per line in name and type order. A
   named table includes its explicit indexes and triggers. A named view still
   shows its CREATE statement and any triggers it owns.
+- A lone `1` before a statement (`bykit sql DB 1 'SELECT …'`) is ignored: the guidance
+  up to 0.4.35 said `or 1 SQL`, and agents typed the number.
 - `--discover [table]` is a CLI option for SQLite. It shows names and declared
   types for up to 64 columns in each of up to 12 ordinary tables. It also shows
   **actual values** from columns named `status`, `state`, `type`, `kind` or

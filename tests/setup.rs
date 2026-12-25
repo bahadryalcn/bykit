@@ -26,7 +26,7 @@ fn host_guidance_is_a_read_only_subset_of_installed_instructions() {
         assert!(hint.contains("bykit find -c -e P -e Q DIR"));
         assert!(hint.contains("bykit json F [K]"));
         assert!(hint.contains("bykit run -- CMD"));
-        assert!(hint.contains("bykit log F.log\nbykit sql DB --discover or 1 SQL"));
+        assert!(hint.contains("bykit log F.log\nbykit sql DB --discover or SQL"));
         assert!(hint.contains("\nbykit diff --tree\n"));
         // `inspect` is for a function name already known: it does not open the guidance.
         assert!(hint.contains("\nbykit inspect FN -d\n"));
@@ -37,7 +37,7 @@ fn host_guidance_is_a_read_only_subset_of_installed_instructions() {
     assert!(owner.starts_with(
         "Count: bykit find -c -e P -e Q DIR -t EXT\nbykit read F 'D/*/F'\nbykit inspect FN -d\n"
     ));
-    assert!(owner.contains("bykit sql DB --discover or 1 SQL\nbykit diff --tree"));
+    assert!(owner.contains("bykit sql DB --discover or SQL\nbykit diff --tree"));
     p.bykit()
         .args(["setup", "--print-instructions", "--uninstall"])
         .assert()
@@ -1527,7 +1527,7 @@ fn global_instructions_install_upgrade_preserve_foreign_and_uninstall() {
     assert!(files < json && json < search && search < body);
     assert!(claude_md.contains("Join steps: A; B\n"));
     assert!(!claude_md.contains("bykit_batch"));
-    assert!(claude_md.find("bykit sql DB --discover or 1 SQL").unwrap() < files);
+    assert!(claude_md.find("bykit sql DB --discover or SQL").unwrap() < files);
     assert!(claude_md.contains("bykit diff --tree"));
     assert!(claude_md.find("bykit log F.log").unwrap() < files);
     assert!(claude_md.contains("Bulk: bykit replace OLD NEW PATH --apply"));

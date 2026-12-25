@@ -225,3 +225,20 @@ fn a_virtual_table_is_read_and_a_broken_view_hides_nothing() {
         assert!(out.contains("read-only"), "{query}: {out}");
     }
 }
+
+#[test]
+fn a_lone_1_before_the_statement_is_the_count_of_statements() {
+    let dir = tempdir().unwrap();
+    let file = dir.path().join("a.sqlite");
+    Connection::open(&file).exec("CREATE TABLE t(x); INSERT INTO t VALUES (7), (8);");
+    let db = file.to_str().unwrap();
+    let query = "SELECT SUM(x) AS total FROM t";
+    let plain = bykit(&["sql", db, query]);
+    assert_eq!(plain.0, 0, "{}", plain.1);
+    assert_eq!(bykit(&["sql", db, "1", query]), plain);
+    assert_eq!(bykit(&["sql", db, "1", "--timeout", "5", query]), plain);
+    // Anything else that does not parse stays an error.
+    assert_eq!(bykit(&["sql", db, "2", query]).0, 2);
+    assert_eq!(bykit(&["sql", db, "1", "t"]).0, 2);
+    assert_eq!(bykit(&["sql", db, "--timeout", "1", query, query]).0, 2);
+}

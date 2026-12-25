@@ -243,6 +243,7 @@ impl Cli {
         let mut cli = match Self::try_parse_from(&args) {
             Ok(cli) => cli,
             Err(error) => dashed_pattern(&args)
+                .or_else(|| counted_query(&args))
                 .and_then(|args| Self::try_parse_from(args).ok())
                 .ok_or(error)?,
         };
@@ -277,6 +278,24 @@ fn dashed_pattern(args: &[std::ffi::OsString]) -> Option<Vec<std::ffi::OsString>
     let mut args = args.to_vec();
     args.insert(at, "-e".into());
     Some(args)
+}
+
+/// `sql DB 1 'SELECT …'`: guidance of 0.4.35 and earlier said `or 1 SQL` for one statement, and
+/// agents typed the number. Only tried when the call does not parse as it is.
+fn counted_query(args: &[std::ffi::OsString]) -> Option<Vec<std::ffi::OsString>> {
+    let sql = args.iter().position(|arg| arg == "sql")?;
+    let at = (sql + 2..args.len().checked_sub(1)?).find(|&at| args[at] == "1")?;
+    // A number after a flag, such as `--timeout 1`, belongs to it.
+    let after_flag = args[at - 1].to_string_lossy().starts_with("--");
+    let after = args[at + 1..].iter();
+    let statement = after
+        .map(|arg| arg.to_string_lossy())
+        .any(|arg| arg.trim().contains(char::is_whitespace));
+    (!after_flag && statement).then(|| {
+        let mut args = args.to_vec();
+        args.remove(at);
+        args
+    })
 }
 
 /// For a `find` pattern that is no regular expression: it was searched as text.
