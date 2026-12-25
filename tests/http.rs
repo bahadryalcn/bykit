@@ -634,3 +634,55 @@ fn large_json_object_and_array_emit_bounded_redacted_structural_summaries() {
     assert!(!out.contains("json shape:"), "{out}");
     assert!(out.contains("plain log line"), "{out}");
 }
+
+#[test]
+fn a_long_json_body_is_printed_when_asked_for_and_an_error_text_always() {
+    let answer = |status: &str| {
+        let rows: Vec<_> = (0..300).map(|i| serde_json::json!({"id": i})).collect();
+        let body = serde_json::json!({
+            "error": "validation failed: email is required",
+            "count": 300,
+            "ok": false,
+            "detail": {"code": "E1", "message": "see http://a:hidden-value@h/"},
+            "password": "hidden-value",
+            "rows": rows,
+        })
+        .to_string();
+        assert!(body.len() > 3_000);
+        serve(format!(
+            "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+            body.len()
+        ))
+        .0
+    };
+    let run = |args: &[&str], base: &str| {
+        let url = format!("{base}/");
+        let args: Vec<&str> = args.iter().copied().chain(["http", &url]).collect();
+        let output = Sandbox::new().run(&args);
+        let out = text(&output);
+        assert!(!out.contains("hidden-value"), "{out}");
+        out
+    };
+    let out = run(&[], &answer("422 Unprocessable Entity"));
+    assert!(
+        out.contains("  error: \"validation failed: email is required\"\n  count: 300\n  ok: false\n  detail: { code: \"E1\", message: \"see http://[redacted]@h/\" }\n  password: string\n  rows: array[300]"),
+        "{out}"
+    );
+    let out = run(&[], &answer("200 OK"));
+    assert!(out.contains("  error: string\n  count: 300\n"), "{out}");
+
+    let out = run(&["--all"], &answer("422 Unprocessable Entity"));
+    assert!(!out.contains("json shape"), "{out}");
+    assert!(
+        out.contains("\"id\": 299") && out.contains("[redacted]"),
+        "{out}"
+    );
+    let out = run(&["--budget", "900"], &answer("200 OK"));
+    assert!(out.contains("\"error\": \"validation failed"), "{out}");
+    assert!(
+        out.contains("page 1/") && out.contains("next: --page 2"),
+        "{out}"
+    );
+    let out = run(&["--json", "--all"], &answer("200 OK"));
+    assert!(out.contains("\\\"id\\\": 299"), "{out}");
+}

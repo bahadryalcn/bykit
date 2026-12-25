@@ -3375,6 +3375,12 @@ before the first parsing error are retained. Output is paged like
 other commands (footer summary `HTTP CODE`); `--page N` sends the request again, so it is
 refused (exit 2) for methods other than GET, HEAD and OPTIONS.
 
+A JSON body longer than 4 KiB is shown as its shape: the type of each top-level key (at most
+16), or of the elements with two samples. Numbers and flags show their value, and in an answer
+of 400 or above short texts do too, also those one level down (`error: {"message": ...}`), as
+they say what went wrong. `--all` prints the whole body
+instead, and `--budget N` pages it.
+
 A text body longer than 4 KiB as shown (pretty-printed and redacted) is also saved to
 bykit's log folder as `http-kept-XXXXXX.json` (JSON) or `http-kept-XXXXXX.log` (other text),
 so it can be read with `bykit read`, `bykit json` or `bykit log --query` without sending the
@@ -3389,7 +3395,8 @@ Redaction: `Authorization` and `Proxy-Authorization` keep only the scheme
 whose names contain token, secret, password, apikey, session, cookie, credential, signature
 or auth(orization) are `[redacted]`; URLs in `location`, `content-location`, `link` and
 `refresh` lose `user:pass@` and secret-looking query values; JSON values under such keys,
-`Bearer`/`Basic`/`Token` credentials and JWTs in text are replaced by `[redacted]`.
+`Bearer`/`Basic`/`Token` credentials and JWTs in text are replaced by `[redacted]`, and so are
+the login and the secret query values of an address inside a text.
 
 Exit 0 for any complete status line and headers, whatever the status. Exit 1: connection
 refused (`cannot connect to 127.0.0.1:5173: connection refused`), no answer before the

@@ -1581,6 +1581,7 @@ fn run(
             timeout: *timeout,
             all_headers: *all_headers,
             paged: cli.page.is_some_and(|page| page > 1),
+            whole: cli.all || cli.budget.is_some(),
         }),
         Command::Check {
             names,

@@ -44,6 +44,8 @@ pub struct Request<'a> {
     pub all_headers: bool,
     /// `--page N` asks for page N of a new answer: the request is sent again.
     pub paged: bool,
+    /// `--all` or `--budget N` asks for the body itself, also when it is long JSON.
+    pub whole: bool,
 }
 
 #[derive(Debug, PartialEq)]
@@ -200,6 +202,20 @@ fn token_patterns() -> &'static [(Regex, &'static str)] {
 /// Embedded JSON can itself be a credential document. Avoid guessing where a
 /// broken or escaped value ends. Only top-level records go through the JSON parser.
 fn redact_text(text: &str) -> String {
+    let text = redact_tokens(text);
+    if !text.contains("://") {
+        return text;
+    }
+    static URL: OnceLock<Regex> = OnceLock::new();
+    let url = URL.get_or_init(|| {
+        Regex::new(r#"[A-Za-z][A-Za-z0-9+.-]*://[^\s"'<>]+"#).expect("url in a text")
+    });
+    url.replace_all(&text, |found: &regex::Captures<'_>| redact_url(&found[0]))
+        .into_owned()
+}
+
+/// `redact_text` without the addresses in the text.
+fn redact_tokens(text: &str) -> String {
     if text.contains('{')
         && text.contains(':')
         && text.contains(['"', '\''])
@@ -253,7 +269,7 @@ fn redact_url(url: &str) -> String {
             out.push_str(fragment);
         }
     }
-    redact_text(&out)
+    redact_tokens(&out)
 }
 
 /// The value of a header as printed: secrets hidden, cookie names and attributes kept.
@@ -912,8 +928,32 @@ fn push_bounded_line(
     true
 }
 
+/// A top-level number or flag as it is, and in an error answer also a short text, there or in an
+/// object such as `error`: it says what went wrong. Anything else as its type.
+fn json_field(value: &Value, error: bool) -> String {
+    const TEXT_CHARS: usize = 200;
+    match value {
+        Value::Object(map) if error && !map.is_empty() && map.len() <= 8 => {
+            let field = |(key, value): (&String, &Value)| {
+                let value = match value {
+                    Value::Object(_) => json_field(value, false),
+                    _ => json_field(value, true),
+                };
+                format!("{}: {value}", clip_chars(key, 48))
+            };
+            let fields: Vec<String> = map.iter().map(field).collect();
+            clip_chars(&format!("{{ {} }}", fields.join(", ")), 2 * TEXT_CHARS)
+        }
+        Value::Bool(_) | Value::Number(_) => value.to_string(),
+        Value::String(text) if error && text != REDACTED => {
+            clip_chars(&value.to_string(), TEXT_CHARS)
+        }
+        _ => clip_chars(&json_value_shape(value, 0), 120),
+    }
+}
+
 /// Builds a strictly bounded structural summary for a large, ALREADY-REDACTED JSON value.
-fn summarize_json(value: &Value, hint: Option<&str>) -> String {
+fn summarize_json(value: &Value, error: bool, hint: Option<&str>) -> String {
     let hint_cost = hint.map_or(0, |h| h.chars().count() + 1);
     let body_budget = MAX_JSON_SUMMARY_CHARS.saturating_sub(hint_cost);
     let mut lines: Vec<String> = Vec::new();
@@ -934,11 +974,7 @@ fn summarize_json(value: &Value, hint: Option<&str>) -> String {
             const MAX_PREVIEW_KEYS: usize = 16;
             let mut shown = 0usize;
             for (idx, (key, val)) in map.iter().enumerate().take(MAX_PREVIEW_KEYS) {
-                let line = format!(
-                    "  {}: {}",
-                    clip_chars(key, 48),
-                    clip_chars(&json_value_shape(val, 0), 120)
-                );
+                let line = format!("  {}: {}", clip_chars(key, 48), json_field(val, error));
                 let more_after = idx + 1 < map.len();
                 let reserve = if more_after { 32 } else { 0 };
                 if used + 1 + line.chars().count() + reserve > body_budget {
@@ -1023,7 +1059,13 @@ fn summarize_json(value: &Value, hint: Option<&str>) -> String {
 /// Saves the redacted capture and returns its path on success.
 type Keep = fn(&str, &str) -> Option<std::path::PathBuf>;
 
-fn render(response: &Response, elapsed: Duration, all_headers: bool, keep: Option<Keep>) -> Body {
+fn render(
+    response: &Response,
+    elapsed: Duration,
+    all_headers: bool,
+    whole: bool,
+    keep: Option<Keep>,
+) -> Body {
     let reason = if response.reason.is_empty() {
         String::new()
     } else {
@@ -1132,7 +1174,7 @@ fn render(response: &Response, elapsed: Duration, all_headers: bool, keep: Optio
         summary.push_str(&format!(" · {label}: {path}"));
     }
     if let (Some(value), Some(raw_text)) = (&json_value, &text) {
-        if raw_text.len() > KEEP_ABOVE {
+        if !whole && raw_text.len() > KEEP_ABOVE {
             let hint = kept_display.as_ref().map(|path| {
                 let label = if partial { "partial body" } else { "full body" };
                 let cli_path = if path.chars().any(char::is_whitespace) {
@@ -1148,7 +1190,7 @@ fn render(response: &Response, elapsed: Duration, all_headers: bool, keep: Optio
                 format!("{label}: {path} · bykit json {cli_path}{query}")
             });
             lines.push(String::new());
-            lines.push(summarize_json(value, hint.as_deref()));
+            lines.push(summarize_json(value, response.code >= 400, hint.as_deref()));
             if kept_display.is_none() {
                 lines.push(String::new());
                 lines.push(raw_text.clone());
@@ -1212,6 +1254,7 @@ pub fn run(request: &Request) -> Result<Body> {
         &response,
         start.elapsed(),
         request.all_headers,
+        request.whole,
         Some(crate::process::keep_body),
     ))
 }
@@ -1229,6 +1272,7 @@ mod tests {
             timeout: 10.0,
             all_headers: false,
             paged: false,
+            whole: false,
         }
     }
 
@@ -1364,6 +1408,10 @@ mod tests {
     #[test]
     fn secrets_are_redacted() {
         assert_eq!(
+            redact_text("login at https://bob:S3@h/x?access_token=S4&page=2, or http://h/y"),
+            "login at https://[redacted]@h/x?access_token=[redacted]&page=2, or http://h/y"
+        );
+        assert_eq!(
             redact_header("Set-Cookie", "sid=abc123; Path=/; HttpOnly"),
             "sid=[redacted]; Path=/; HttpOnly"
         );
@@ -1455,18 +1503,18 @@ mod tests {
             b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nX-Other: 1\r\nSet-Cookie: s=1; Path=/\r\nContent-Length: 27\r\n\r\n{\"a\":[1,2],\"token\":\"zzzzz\"}",
             "GET",
         );
-        let body = render(&r, Duration::from_millis(12), false, None);
+        let body = render(&r, Duration::from_millis(12), false, false, None);
         assert_eq!(
             body.text,
             "HTTP 200 OK · 12 ms · 27 bytes\ncontent-type: application/json\nset-cookie: s=[redacted]; Path=/\n\n{\n  \"a\": [\n    1,\n    2\n  ],\n  \"token\": \"[redacted]\"\n}"
         );
-        let all = render(&r, Duration::from_millis(12), true, None);
+        let all = render(&r, Duration::from_millis(12), true, false, None);
         assert!(all.text.contains("x-other: 1"));
         let r = answer(
             b"HTTP/1.1 200 OK\r\nContent-Type: image/png\r\n\r\n\x89PNG\0\xff",
             "GET",
         );
-        assert!(render(&r, Duration::ZERO, false, None)
+        assert!(render(&r, Duration::ZERO, false, false, None)
             .text
             .ends_with("\n\n[binary body: 6 bytes, image/png]"));
     }
@@ -1506,7 +1554,7 @@ mod tests {
     #[test]
     fn bracketed_text_logs_are_readable() {
         let response = answer(b"HTTP/1.1 200 OK\r\n\r\n[INFO] connected", "GET");
-        let body = render(&response, Duration::ZERO, false, None);
+        let body = render(&response, Duration::ZERO, false, false, None);
         assert!(body.text.contains("[INFO] connected"));
     }
 
@@ -1527,7 +1575,7 @@ mod tests {
         ] {
             let input = format!("HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\n\r\n{text}");
             let response = answer(input.as_bytes(), "GET");
-            let body = render(&response, Duration::ZERO, false, None);
+            let body = render(&response, Duration::ZERO, false, false, None);
             assert!(!body.text.contains("dummy"), "{}", body.text);
             assert!(body.text.contains("withheld") || body.text.contains(REDACTED));
         }
@@ -1557,6 +1605,7 @@ mod tests {
         let body = render(
             &answer(http.as_bytes(), "GET"),
             Duration::ZERO,
+            false,
             false,
             Some(fake_keep),
         );
@@ -1605,6 +1654,7 @@ mod tests {
         let body = render(
             &answer(http.as_bytes(), "GET"),
             Duration::ZERO,
+            false,
             false,
             Some(fake_keep),
         );
