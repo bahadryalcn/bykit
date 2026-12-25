@@ -85,7 +85,7 @@ fn missing_required_argument_is_logged() {
 fn conflicts_bad_values_and_unknown_commands() {
     for (args, cmd, reason) in [
         (
-            vec!["find", "x", "--files", "--count"],
+            vec!["find", "x", "-C", "1", "--count"],
             "find",
             "usage_conflict",
         ),

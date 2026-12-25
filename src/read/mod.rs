@@ -1196,12 +1196,18 @@ pub(crate) fn inline_view(path: &Path, text: &str, room: usize, all: bool) -> Re
     Ok(format!("{view}\n{shown} · rest: bykit read {name} {rest}"))
 }
 
-/// A path as a shell argument.
+/// A path as a shell argument, quoted when a POSIX shell or PowerShell would change it.
 pub(crate) fn quoted(path: &str) -> String {
-    if path.contains(' ') {
+    let changed = |c: char| c.is_whitespace() || "()$&;'\"[]{}*?!`|<>,".contains(c);
+    if !path.starts_with(['#', '~', '@']) && !path.contains(changed) {
+        path.to_owned()
+    } else if !path.contains('\'') {
+        format!("'{path}'")
+    } else if !path.contains(['"', '$', '`', '!', '\\']) {
+        // Both shells read this the same way.
         format!("\"{path}\"")
     } else {
-        path.to_owned()
+        format!("'{}'", path.replace('\'', r"'\''"))
     }
 }
 
@@ -1478,7 +1484,10 @@ mod scan;
 #[cfg(test)]
 pub(crate) use blocks::Block;
 pub(crate) use blocks::{enclosing_blocks, BlockAt};
-pub use many::{is_pattern, matched, read_many, specs, unread_error, NOT_READ, RANGE_BUDGET};
+pub use many::{
+    expanded, is_name, is_pattern, matched, read_many, read_symbols, specs, unread_error, NOT_READ,
+    RANGE_BUDGET,
+};
 use outline::declarations;
 #[cfg(test)]
 use scan::element;

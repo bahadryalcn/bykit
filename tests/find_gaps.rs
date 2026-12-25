@@ -182,7 +182,7 @@ fn repeated_patterns_without_count_find_lines_with_any_of_them() {
     let (code, text) = s.run(&["find", "-l", "-e", "alpha", "-e", "nothing"]);
     assert_eq!((code, text.as_str()), (0, "a.js\n"));
     assert_eq!(s.run(&["find", "-e", "none", "-e", "nothing"]).0, 1);
-    assert_eq!(s.run(&["find", "-e", "alpha", "-e", "["]).0, 2);
+    assert_eq!(s.run(&["find", "-e", "alpha", "-e", r"(o)\1"]).0, 2);
 }
 
 #[test]
@@ -254,7 +254,7 @@ fn repeated_patterns_validate_and_report_partial_counts() {
     let (code, text) = s.run(&["find", "-c", "-e", "no", "-e", "none", "a"]);
     assert_eq!(code, 1, "{text}");
     assert_eq!(text.matches("0 files, 0 lines").count(), 2);
-    assert_eq!(s.run(&["find", "-c", "-e", "ok", "-e", "["]).0, 2);
+    assert_eq!(s.run(&["find", "-c", "-e", "ok", "-e", r"(o)\1"]).0, 2);
     let mut many = vec!["find", "-c"];
     for _ in 0..33 {
         many.extend(["-e", "ok"]);
@@ -958,4 +958,93 @@ fn long_line_does_not_change_binary_detection_in_the_next_file() {
             assert_eq!(both, alone, "{pattern} {flag}");
         }
     }
+}
+
+#[test]
+fn context_reaches_two_hundred_lines() {
+    let s = Sandbox::new();
+    let text: String = (1..=300)
+        .map(|n| {
+            if n == 150 {
+                "hit\n".into()
+            } else {
+                format!("row {n}\n")
+            }
+        })
+        .collect();
+    s.write("a.txt", &text);
+    for flag in ["-A", "-B", "-C"] {
+        let (code, out) = s.run(&["find", "hit", "a.txt", flag, "40"]);
+        assert_eq!(code, 0, "{flag}: {out}");
+        assert_eq!(out.contains("110- row 110"), flag != "-A", "{flag}: {out}");
+        assert_eq!(out.contains("190- row 190"), flag != "-B", "{flag}: {out}");
+        assert_eq!(s.run(&["find", "hit", "a.txt", flag, "200"]).0, 0);
+        assert_eq!(s.run(&["find", "hit", "a.txt", flag, "201"]).0, 2);
+    }
+}
+
+#[test]
+fn a_pattern_that_is_no_regular_expression_is_searched_as_text() {
+    const NOTE: &str = "note: not a regular expression, searched literally";
+    let s = Sandbox::new();
+    s.write("a.ts", "useThing(1)\nfoo[0] bar)\nplain\n");
+    for pattern in ["useThing(", "foo["] {
+        let (code, out) = s.run(&["find", pattern]);
+        assert_eq!(code, 0, "{pattern}: {out}");
+        assert!(out.contains("a.ts\n"), "{out}");
+        assert!(out.contains(NOTE), "{pattern}: {out}");
+    }
+    let (code, out) = s.run(&["find", "absent("]);
+    assert_eq!(code, 1, "{out}");
+    assert!(out.contains(NOTE), "{out}");
+    // Each pattern is judged on its own: joined, these two would be one valid group.
+    let (code, out) = s.run(&["find", "-e", "useThing(", "-e", "bar)", "a.ts"]);
+    assert_eq!(code, 0, "{out}");
+    assert!(out.contains("1: useThing(1)\n2: foo[0] bar)\n"), "{out}");
+    assert!(out.contains(NOTE), "{out}");
+    let (code, out) = s.run(&["find", "-c", "-e", "useThing(", "-e", "plain", "a.ts"]);
+    assert_eq!(code, 0, "{out}");
+    assert!(out.contains("\"useThing(\": 1 file, 1 line"), "{out}");
+    // A valid pattern, -F, lookaround and backreferences stay as they were.
+    for args in [&["find", "plain"][..], &["find", "-F", "foo["]] {
+        assert!(!s.run(args).1.contains(NOTE), "{args:?}");
+    }
+    for pattern in ["use(?=Thing)", r"(o)\1"] {
+        assert_eq!(s.run(&["find", pattern]).0, 2, "{pattern}");
+    }
+    assert_eq!(s.run(&["replace", "useThing(", "x", "--regex"]).0, 2);
+}
+
+#[test]
+fn types_take_a_comma_list_and_count_allows_files() {
+    let s = Sandbox::new();
+    s.write("a.ts", "x\nx\n");
+    s.write("b.tsx", "x\n");
+    s.write("c.js", "x\n");
+    let (code, out) = s.run(&["find", "x", "-t", "ts,tsx", "-l"]);
+    assert_eq!((code, out.as_str()), (0, "a.ts\nb.tsx\n"));
+    let counts = s.run(&["find", "-c", "x"]);
+    assert_eq!(s.run(&["find", "-c", "--files", "x"]), counts);
+    assert_eq!(s.run(&["find", "--files", "-c", "x"]), counts);
+    assert!(counts.1.contains("a.ts"), "{counts:?}");
+}
+
+#[test]
+fn a_pattern_that_starts_with_two_dashes_and_is_no_flag_is_the_pattern() {
+    let s = Sandbox::new();
+    s.write("src/a.css", "--font-sans: x;\n--font-ui: y;\n--a b\n");
+    for args in [
+        &["find", "--font-sans|--font-ui:", "src"][..],
+        &["find", "-i", "--font-sans|--font-ui:", "src"],
+        &["find", "--font-sans|--font-ui:", "src", "-g", "*.css"],
+    ] {
+        let (code, out) = s.run(args);
+        assert_eq!(code, 0, "{args:?}: {out}");
+        assert!(out.contains("1: --font-sans"), "{out}");
+        assert!(out.contains("2: --font-ui"), "{out}");
+    }
+    assert_eq!(s.run(&["find", "--a b", "src"]).0, 0);
+    // What could be a flag stays an unknown flag.
+    let (code, out) = s.run(&["find", "--nonsense", "src"]);
+    assert_eq!(code, 2, "{out}");
 }

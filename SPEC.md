@@ -174,7 +174,7 @@ send a single item without another discovery round. Group independent lookups
 in one batch when two or more are ready. Wait for prerequisite results before
 choosing dependent queries. A focused `bykit_read` accepts a one-based `at`
 line. Direct and batch searches accept `count` (mutually exclusive with
-`files`), `ignore_case`, `context` (0–20) and `literal` (alias `fixed`).
+`files`), `ignore_case`, `context` (0–200) and `literal` (alias `fixed`).
 Use `paths` for search targets. In MCP, `bykit_find` and batch `find` also accept
 a single `path` or `root` string as a one-element `paths` array. A search `root`
 must be nonblank and applies only to that search. It follows the same workspace
@@ -510,6 +510,10 @@ text added at the end of the file
 whole file content
 ```
 
+- An `@@` header without hunk lines at the end of a section or of the patch is skipped when
+  the patch changes something, with `note: skipped an empty hunk (patch line N)`. Otherwise it
+  is an error; if a hunk before it has no `-` or `+` line (lines without a prefix), the error
+  names where that hunk starts.
 - `*** PATH` starts line hunks for an existing file. A hunk's old text is its context
   and `-` lines, in order; its new text is its context and `+` lines. The old text must
   match whole lines exactly once in the file (add context lines to make it unique), and
@@ -547,8 +551,15 @@ whole file content
 - After `@@ new`, a line that starts with `*** ` is text if the fragment ends with `@@ end`.
   If an `@@ old` ends it instead, the call exits 2 (``line N: `*** PATH` is inside the new
   text of a fragment: …``). Usually the `@@ end` before the next file is missing.
-- If every line of an anchor or hunk is in the file but the first or last one only as a part
-  of its line, the error says what else that line has, e.g. `line 8 of the file goes on
+- A hunk (not of a unified diff) whose whole lines are not in the file still applies when its
+  old text, joined, is in the file exactly once, only the first line lacking a start and only
+  the last one an end. Each such line is a context line, which stays whole, or a removed line
+  with an added line at the same end of the hunk, which gets what the old line lacked (as a
+  fragment would). A removed line must not be cut inside a word or number (`x = 1` is not in
+  `x = 10`), a blank line is no part of a line, and an extra `\r` keeps its own error. The
+  changed place says ` (part of the line)`; in JSON the place has `"partOfLine": true`.
+- Otherwise, if every line of an anchor or hunk is in the file but the first or last one only
+  as a part of its line, the error says what else that line has, e.g. `line 8 of the file goes on
   with " = read();"`.
 - Errors about a missing file or `--file` name it. For a relative path they end with
   `; looked in DIR`. `find` and `replace` do the same for a missing path.
@@ -599,7 +610,13 @@ output format and exit codes. Neither requires an external `rg` executable.
 Ripgrep-style search (respect `.gitignore`, `--glob`, `--type`, `-i`, `--regex`
 default literal off/on as in rg: pattern is a regex). Output grouped by file:
 `path` then `line: text` (each text clipped to 200 chars), as `rg --heading` prints it. `--files` lists matching
-files only. A single `--count` pattern gives matching lines per file.
+files only. A single `--count` pattern gives matching lines per file, also with `--files`.
+A pattern that is no valid regular expression (`useThing(`, `foo[`) is searched as text, with
+the exit codes of a literal search and on stderr `note: not a regular expression, searched
+literally`; each `-e` pattern is judged on its own. Lookaround, backreferences and too large
+expressions stay errors, and `replace --regex` stays strict. `--type` also takes a comma list
+(`-t ts,tsx`). An argument that starts with `--` and holds a character that no flag has
+(`--font-sans|--font-ui:`) is the pattern.
 Repeated `-e` patterns without `--count` find the lines that match any of them, as in rg.
 With two to 32 patterns, `bykit find -c -e P -e Q -- PATH` shares one directory walk
 and reads each file once. Totals follow argument order. A line matching both
@@ -612,7 +629,7 @@ buffers of a large file can count before a later binary byte stops the scan.
 A complete default CLI view reports these counts on stderr.
 The counts describe only the selected paths and filters. The top-level
 `total` counts patterns with hits. The exit status is 1 if none match and 2 for an
-invalid pattern or missing path. Repeated `-e` requires `--count`.
+invalid pattern or missing path.
 Pages like every command. See Bounded search execution.
 `--chars N` (default 200) sets the width. A longer line whose first match lies beyond
 the visible part (minified code) is shown as `(col N) …window…`, starting a third of the
@@ -625,7 +642,7 @@ context after the last kept match stays, the context before the first dropped on
 Long declarations keep the lines near the match and a command for the complete range.
 Files larger than 256 KiB use ordinary matches and context.
 
-- `-C N`/`--context N` (0 to 20, default 0; not with `--files` or `--count`, else exit 2)
+- `-C N`/`--context N` (0 to 200, default 0; not with `--files` or `--count`, else exit 2)
   also shows the N lines before and after each match as `41- text` (a match is
   `42: text`). Groups that overlap or touch are merged; a `--` line separates the
   others within a file. Totals, the summary and the index count only matches. Context lines
@@ -757,6 +774,8 @@ Finds a symbol's declarations (same parser as `symbol`) and then every other lin
 
 ### `bykit log PATH... [--match REGEX | --query TERMS]`
 
+A file pattern (`logs/*.log`) is expanded as `read` does, but includes ignored files.
+
 Reads saved logs and returns diagnostic excerpts with physical 1-based log
 lines. Specify files or directories. Directories include regular `.log` files at
 that level. ANSI escapes and carriage-return progress redraws use the same
@@ -862,6 +881,14 @@ HEAD, or a range past the end of the file). An untracked file has `0 commits`. `
   numbering adds prefixes to the excerpt, while hiding numbers omits the match location.
   MCP `bykit_read` and each `read` request in `bykit_batch` or `bykit batch` accept
   `"line_numbers": true` or `"line_numbers": false`. Omit the field for default formatting.
+- `--symbol` can repeat, and after the first file an argument that no file has and that is
+  not written as a path or range is another name (`read a.ts -s A B`). Several names or files
+  print each declaration under `==> FILE:A-B <==`. What is not found is named in the first
+  line (`not read: …`) and the exit code is 1.
+- A folder of a file pattern that exists as written is read as a folder, not as a pattern
+  (`app/[id]/*.ts`).
+- Paths in printed commands are in single quotes when a POSIX shell or PowerShell would change
+  them.
 - `--symbol NAME` and `--at LINE` put the declaration's 1-based inclusive `A:B` range
   above its unnumbered source, unless a line-number flag chooses another format:
   `--line-numbers` numbers every line and `--no-line-numbers` drops the heading too.
@@ -1632,6 +1659,10 @@ password, passphrase or host key. If the deadline stops a program that has turne
 the terminal, echo can stay off (`stty sane` or `reset` restores it on Unix).
 
 ### `bykit json FILE [query]`
+
+FILE can be a pattern for a query or `--keys` (`bykit json 'config/*.json' name`): each file
+answers as `FILE: value`, or under `==> FILE <==` when it takes several lines. A file without
+the path shows `FILE: error: …` and the exit code is 1.
 
 `bykit json FILE [FILES...] --check` validates the supported formats without printing
 their contents. It reports invalid or unreadable files and exits 1 if any fail.

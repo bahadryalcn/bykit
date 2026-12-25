@@ -178,7 +178,8 @@ Raw patch:
   *** create src/new.ts    (new file; content verbatim until the next `*** ` line)
   *** delete src/old.ts    (remove an existing file; no body lines)
 A hunk's old text (context + `-`) must occur exactly once: add context to make it unique.
-Copy whole lines, also the last one: a line that is cut off does not match. An empty line in a hunk is a blank context line. Fragment text has no trailing
+Copy whole lines. A cut first or last line matches only when the old text is unique and that line is context or
+replaced. An empty line in a hunk is a blank context line. Fragment text has no trailing
 newline (add an empty line before the marker for one); only exact marker lines count inside.
 Consecutive fragments need only one closing `@@ end`: an `@@ old` after `@@ new` starts the next.
 
@@ -238,7 +239,13 @@ impl Cli {
         I: IntoIterator<Item = T>,
         T: Into<std::ffi::OsString> + Clone,
     {
-        let mut cli = Self::try_parse_from(args)?;
+        let args: Vec<std::ffi::OsString> = args.into_iter().map(Into::into).collect();
+        let mut cli = match Self::try_parse_from(&args) {
+            Ok(cli) => cli,
+            Err(error) => dashed_pattern(&args)
+                .and_then(|args| Self::try_parse_from(args).ok())
+                .ok_or(error)?,
+        };
         if let Command::Setup(ref mut args) = cli.command {
             if cli.all {
                 args.all = true;
@@ -248,6 +255,59 @@ impl Cli {
             cli.all = false;
         }
         Ok(cli)
+    }
+}
+
+/// `find '--a|b'`: an argument that starts with `--` and holds a character that no flag has
+/// is the pattern. Only tried when the call does not parse as it is.
+fn dashed_pattern(args: &[std::ffi::OsString]) -> Option<Vec<std::ffi::OsString>> {
+    let find = args.iter().position(|arg| arg == "find")?;
+    let end = args
+        .iter()
+        .position(|arg| arg == "--")
+        .unwrap_or(args.len());
+    let at = (find + 1..end).find(|&at| {
+        let Some(flag) = args[at].to_str().and_then(|arg| arg.strip_prefix("--")) else {
+            return false;
+        };
+        let name = flag.split_once('=').map_or(flag, |(name, _)| name);
+        let flag_like = |c: char| c.is_ascii_alphanumeric() || c == '-' || c == '_';
+        !name.chars().all(flag_like) && args[at - 1] != "-e" && args[at - 1] != "--pattern"
+    })?;
+    let mut args = args.to_vec();
+    args.insert(at, "-e".into());
+    Some(args)
+}
+
+/// For a `find` pattern that is no regular expression: it was searched as text.
+fn literal_note(command: &Command) -> Option<String> {
+    const NOTE: &str = "note: not a regular expression, searched literally";
+    let Command::Find(args) = command else {
+        return None;
+    };
+    if args.literal {
+        return None;
+    }
+    // `find --files DIR` takes a folder, not a pattern.
+    let folder = args.files && !args.count && args.paths.is_empty() && args.path_flag.is_empty();
+    let patterns: Vec<&String> = if args.pattern_flag.is_empty() {
+        let pattern = args.pattern.iter();
+        pattern
+            .filter(|pattern| !(folder && std::path::Path::new(pattern).is_dir()))
+            .collect()
+    } else {
+        args.pattern_flag.iter().collect()
+    };
+    let broken: Vec<&str> = patterns
+        .iter()
+        .filter(|pattern| search::not_a_regex(pattern))
+        .map(|pattern| pattern.as_str())
+        .collect();
+    match broken.as_slice() {
+        [] => None,
+        _ if patterns.len() == 1 => Some(NOTE.into()),
+        // Several: say which.
+        _ => Some(format!("{NOTE}: {}", broken.join("  "))),
     }
 }
 
@@ -826,7 +886,7 @@ struct ReadArgs {
     tag: bool,
     /// Only the declaration with this name
     #[arg(short = 's', long, value_name = "NAME", conflicts_with_all = ["at", "outline"])]
-    symbol: Option<String>,
+    symbol: Vec<String>,
     /// Show source line numbers, including for whole files and declarations
     #[arg(long)]
     line_numbers: bool,
@@ -1022,7 +1082,7 @@ struct FindArgs {
     #[arg(short = 'g', long, alias = "include")]
     glob: Vec<String>,
     /// Only files of this type or extension, such as ts, rust or tsx (repeatable)
-    #[arg(short = 't', long = "type")]
+    #[arg(short = 't', long = "type", value_delimiter = ',')]
     types: Vec<String>,
     /// Ignore upper and lower case
     #[arg(short = 'i', long)]
@@ -1034,12 +1094,7 @@ struct FindArgs {
     #[arg(short = 'F', long, aliases = ["fixed-strings", "fixed"])]
     literal: bool,
     /// Only the names of the files with matches
-    #[arg(
-        short = 'l',
-        long,
-        alias = "files-with-matches",
-        conflicts_with = "count"
-    )]
+    #[arg(short = 'l', long, alias = "files-with-matches")]
     files: bool,
     /// Count matching lines per file, or per pattern with multiple -e options
     #[arg(short = 'c', long)]
@@ -1057,12 +1112,12 @@ struct FindArgs {
     /// Characters shown per matching line; long lines show a window around the match
     #[arg(long, default_value_t = search::LINE_CHARS)]
     chars: usize,
-    /// Also show N lines (at most 20) before and after each match
+    /// Also show N lines (at most 200) before and after each match
     #[arg(
         short = 'C',
         long,
         value_name = "N",
-        value_parser = clap::value_parser!(u8).range(0..=20),
+        value_parser = clap::value_parser!(u8).range(0..=200),
         conflicts_with_all = ["files", "count"]
     )]
     context: Option<u8>,
@@ -1074,7 +1129,7 @@ struct FindArgs {
         short = 'A',
         long,
         value_name = "N",
-        value_parser = clap::value_parser!(u8).range(0..=20),
+        value_parser = clap::value_parser!(u8).range(0..=200),
         conflicts_with_all = ["files", "count"]
     )]
     after_context: Option<u8>,
@@ -1083,7 +1138,7 @@ struct FindArgs {
         short = 'B',
         long,
         value_name = "N",
-        value_parser = clap::value_parser!(u8).range(0..=20),
+        value_parser = clap::value_parser!(u8).range(0..=200),
         conflicts_with_all = ["files", "count"]
     )]
     before_context: Option<u8>,
@@ -1372,6 +1427,22 @@ fn run(
             expect_each,
             ..
         }) => data::set_each(file, plan, expect_each.as_deref(), invocation).map(Body::text),
+        Command::Json(JsonArgs {
+            file,
+            query,
+            keys,
+            set,
+            delete,
+            expect,
+            missing_in: None,
+            ..
+        }) if set.is_empty()
+            && delete.is_empty()
+            && expect.is_empty()
+            && read::is_pattern(file) =>
+        {
+            json_each(file, query.as_deref(), *keys)
+        }
         Command::Json(JsonArgs {
             file,
             query,
@@ -1780,7 +1851,7 @@ fn run(
                     all.extend(paths.iter().cloned());
                     (flag.as_str(), all)
                 }
-                None if *files && paths.is_empty() && path_flag.is_empty() => {
+                None if *files && !*count && paths.is_empty() && path_flag.is_empty() => {
                     // `bykit find --files` or `bykit find --files DIR` (rg `--files` habit):
                     // treat a sole positional that names an existing directory as a search root
                     // instead of compiling it as a regex pattern (which also breaks Windows `\` paths).
@@ -1794,6 +1865,9 @@ fn run(
                 }
                 None => (pattern.as_deref().unwrap_or_default(), paths.clone()),
             };
+            if *files && *count && pattern.is_empty() {
+                return Err(input("find --count needs a pattern"));
+            }
             paths.extend(path_flag.iter().cloned());
             // As in rg, repeated patterns without `--count` find a line with any of them.
             let any =
@@ -1805,8 +1879,10 @@ fn run(
                 globs: glob,
                 types,
                 ignore_case: *ignore_case,
-                literal: *literal && any.is_none(),
-                files: *files,
+                // Each of several patterns is judged on its own, where they are used.
+                literal: any.is_none()
+                    && (*literal || pattern_flag.len() < 2 && search::not_a_regex(pattern)),
+                files: *files && !*count,
                 count: *count,
                 chars: *chars,
                 before: usize::from(before_context.unwrap_or(context)),
@@ -1848,7 +1924,11 @@ fn run(
             paths,
             r#match,
             query,
-        } => process::log_evidence_cli(paths, r#match.as_deref(), query.as_deref(), cli.all),
+        } => {
+            // PowerShell and cmd pass `logs/*.log` on as it is. Logs are often ignored files.
+            let paths = read::expanded(paths, true)?;
+            process::log_evidence_cli(&paths, r#match.as_deref(), query.as_deref(), cli.all)
+        }
         Command::Diagnose { log, root } => diagnose::run(log, root, opts, invocation),
         Command::Read(args) => read_command(args, opts),
         Command::Init { skill } => config::init(*skill, invocation).map(Body::text),
@@ -1995,6 +2075,43 @@ fn run(
     }
 }
 
+/// `json 'config/*.json' KEY`: the answer of each file under its name.
+fn json_each(pattern: &std::path::Path, query: Option<&str>, keys: bool) -> Result<Body> {
+    let files = read::expanded(&[pattern.to_path_buf()], false)?;
+    let mut parts = Vec::with_capacity(files.len());
+    let mut errors = Vec::new();
+    for file in &files {
+        let name = files::display(file);
+        match data::run(file, query, keys, &[], &[], &[], None) {
+            Ok(text) => {
+                let text = text.trim_end();
+                parts.push(if text.contains('\n') {
+                    format!("==> {name} <==\n{text}")
+                } else {
+                    format!("{name}: {text}")
+                });
+            }
+            Err(error) => {
+                let message = error.message.strip_prefix(&format!("{name}: "));
+                parts.push(format!(
+                    "{name}: error: {}",
+                    message.unwrap_or(&error.message)
+                ));
+                errors.push(error);
+            }
+        }
+    }
+    let failed = errors.len();
+    if failed == files.len() {
+        if let Some(error) = errors.into_iter().next() {
+            return Err(error);
+        }
+    }
+    let mut body = Body::text(parts.join("\n"));
+    body.partial = (failed > 0).then(|| format!("{failed} of {} files failed", files.len()));
+    Ok(body)
+}
+
 /// `bykit read`: one file as before, or several `FILE[:A-B]` specs in one call.
 fn read_command(args: &ReadArgs, opts: &Opts) -> Result<Body> {
     if args.changes {
@@ -2027,7 +2144,7 @@ fn read_command(args: &ReadArgs, opts: &Opts) -> Result<Body> {
         chars,
         ..
     } = args;
-    if *compact && symbol.is_none() && at.is_none() {
+    if *compact && symbol.is_empty() && at.is_none() {
         return Err(input("--compact needs --symbol NAME or --at LINE"));
     }
     let numbers = (*line_numbers || *no_line_numbers || *compact).then_some(*line_numbers);
@@ -2041,7 +2158,18 @@ fn read_command(args: &ReadArgs, opts: &Opts) -> Result<Body> {
         )),
     };
     let lines = &lines.clone().or(spelled);
-    let mut specs = read::specs(paths);
+    // `read FILE -s A B`: after the first file, what can only be a name is one.
+    let mut symbols = symbol.clone();
+    let mut files = Vec::with_capacity(paths.len());
+    for (at, path) in paths.iter().enumerate() {
+        match path.to_str() {
+            Some(name) if at > 0 && !symbol.is_empty() && rev.is_none() && read::is_name(path) => {
+                symbols.push(name.to_owned())
+            }
+            _ => files.push(path.clone()),
+        }
+    }
+    let mut specs = read::specs(&files);
     // A pattern names files of today, which an older revision may not have.
     let mut unread = Vec::new();
     if rev.is_none() {
@@ -2054,7 +2182,7 @@ fn read_command(args: &ReadArgs, opts: &Opts) -> Result<Body> {
     if inline {
         let other = [
             (lines.is_some() && specs.len() == 1, "--lines"),
-            (symbol.is_some(), "--symbol"),
+            (!symbols.is_empty(), "--symbol"),
             (at.is_some(), "--at"),
             (around.is_some(), "--around"),
             (*outline, "--outline"),
@@ -2070,7 +2198,8 @@ fn read_command(args: &ReadArgs, opts: &Opts) -> Result<Body> {
             "--tag needs a line range: --lines A:B or FILE:A-B for every file",
         ));
     }
-    if let ([(path, range)], true) = (specs.as_slice(), unread.is_empty()) {
+    let one = (specs.as_slice(), unread.is_empty(), symbols.len() < 2);
+    if let ([(path, range)], true, true) = one {
         if let Some(needle) = around {
             let chars = chars.unwrap_or(read::AROUND_CHARS);
             return read::around(path, needle, chars, rev.as_deref(), numbers).map(Body::text);
@@ -2079,7 +2208,7 @@ fn read_command(args: &ReadArgs, opts: &Opts) -> Result<Body> {
             path,
             range.as_deref().or(lines.as_deref()),
             *tag,
-            symbol.as_deref(),
+            symbols.first().map(String::as_str),
             *at,
             *outline,
             pattern.as_deref(),
@@ -2094,13 +2223,13 @@ fn read_command(args: &ReadArgs, opts: &Opts) -> Result<Body> {
         let raw = body.file_lines.is_none() && body.overview.is_none();
         return Ok(read::clip_body(body, *chars, opts.all || *tag || raw, opts));
     }
-    let single_only = [
-        (symbol.is_some(), "--symbol"),
-        (at.is_some(), "--at"),
-        (around.is_some(), "--around"),
-    ];
+    let single_only = [(at.is_some(), "--at"), (around.is_some(), "--around")];
     if let Some((_, flag)) = single_only.into_iter().find(|(set, _)| *set) {
         return Err(input(format!("{flag} reads one file; give only one FILE")));
+    }
+    if !symbols.is_empty() {
+        let body = read::read_symbols(&specs, unread, &symbols, rev.as_deref(), opts, numbers)?;
+        return Ok(read::clip_body(body, *chars, opts.all, opts));
     }
     let body = read::read_many(
         &specs,
@@ -2123,7 +2252,7 @@ fn default_view(args: &ReadArgs) -> bool {
         && args.lines.is_none()
         && args.start.is_none()
         && args.end.is_none()
-        && args.symbol.is_none()
+        && args.symbol.is_empty()
         && args.at.is_none()
         && args.around.is_none()
         && !args.outline
@@ -2249,7 +2378,7 @@ fn inspection_note(cli: &Cli, body: &Body) -> Option<String> {
     }
     match &cli.command {
         Command::Read(args)
-            if (args.symbol.is_some() || args.at.is_some())
+            if (!args.symbol.is_empty() || args.at.is_some())
                 && !args.compact
                 && !args.line_numbers
                 && !args.no_line_numbers
@@ -2734,6 +2863,14 @@ fn execute(cli: &Cli, start: Instant, invocation: &mut governance::Invocation) -
         output::print_command(&rendered, code);
     } else {
         output::print(&rendered.text, code);
+    }
+    if !failed {
+        if let Some(text) = literal_note(&cli.command) {
+            note = Some(match note {
+                Some(other) => format!("{text}\n{other}"),
+                None => text,
+            });
+        }
     }
     if let Some(text) = &note {
         output::print(text, 1);

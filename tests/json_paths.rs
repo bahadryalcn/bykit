@@ -824,3 +824,29 @@ fn literal_root_keys_still_set_with_dots_and_brackets() {
     assert_eq!(value["odd["], "Y");
     assert_eq!(value["a=b"], "Z");
 }
+
+#[test]
+fn a_pattern_reads_one_key_of_every_file() {
+    let s = Sandbox::new(r#"{"name":"top"}"#);
+    fs::create_dir(s.path().join("config")).unwrap();
+    s.write("config/a.json", r#"{"name":"a","list":[1,2]}"#);
+    s.write("config/b.json", r#"{"name":"b"}"#);
+    let run = |args: &[&str]| {
+        let output = s.cmd().args(args).output().unwrap();
+        (
+            output.status.code().unwrap(),
+            String::from_utf8([output.stdout, output.stderr].concat()).unwrap(),
+        )
+    };
+    assert_eq!(
+        run(&["config/*.json", "name"]),
+        (0, "config/a.json: \"a\"\nconfig/b.json: \"b\"\n".to_owned())
+    );
+    let (code, text) = run(&["config/*.json", "list"]);
+    assert_eq!(code, 1, "{text}");
+    assert!(text.contains("config/a.json"), "{text}");
+    assert!(text.contains("config/b.json: error"), "{text}");
+    let (code, text) = run(&["none/*.json", "name"]);
+    assert_eq!(code, 2, "{text}");
+    assert!(text.contains("no file matches none/*.json"), "{text}");
+}

@@ -1052,8 +1052,8 @@ impl Request {
                 if *files && *count {
                     return Err(crate::input("find files and count are mutually exclusive"));
                 }
-                if *context > 20 {
-                    return Err(crate::input("find context must be between 0 and 20"));
+                if *context > 200 {
+                    return Err(crate::input("find context must be between 0 and 200"));
                 }
                 let result = search::mcp_search(
                     &search::Query {

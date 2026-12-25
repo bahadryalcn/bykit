@@ -1230,13 +1230,29 @@ impl Pattern<'_> {
     }
 }
 
+/// Whether `pattern` is no regular expression at all, such as `use(` or `foo[`, so the text
+/// itself is meant. Lookaround and backreferences show that a regex was meant: those stay
+/// errors.
+pub fn not_a_regex(pattern: &str) -> bool {
+    // Without one of these a pattern cannot be wrong, and needs no trial build.
+    pattern.contains(['(', ')', '[', '{', '}', '*', '+', '?', '\\'])
+        && RegexMatcherBuilder::new()
+            .build(pattern)
+            .is_err_and(|error| {
+                let error = error.to_string();
+                error.contains("regex parse error")
+                    && !error.contains("look-around")
+                    && !error.contains("backreferences")
+            })
+}
+
 /// What `find` searches for and what it shows.
 /// One regular expression for a line that matches any of `patterns`.
 pub fn any_of(patterns: &[String], literal: bool) -> String {
     let parts: Vec<String> = patterns
         .iter()
         .map(|pattern| {
-            if literal {
+            if literal || not_a_regex(pattern) {
                 regex::escape(pattern)
             } else if pattern.contains("(?") {
                 // An inline flag such as `(?i)` holds for its own pattern only.
@@ -1668,7 +1684,11 @@ pub fn count_patterns(query: &Query, patterns: &[String]) -> Result<Body> {
     let clipped = AtomicBool::new(false);
     let queries: Vec<_> = patterns
         .iter()
-        .map(|pattern| Query { pattern, ..*query })
+        .map(|pattern| Query {
+            pattern,
+            literal: query.literal || not_a_regex(pattern),
+            ..*query
+        })
         .collect();
     let prepared = queries
         .iter()

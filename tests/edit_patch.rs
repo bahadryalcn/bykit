@@ -356,3 +356,122 @@ fn a_fragment_without_any_end_still_fails() {
     assert!(out.contains("@@ end"), "{out}");
     assert_eq!(s.read("a.txt"), "v = 1\n");
 }
+
+#[test]
+fn a_hunk_may_cut_the_ends_of_its_first_and_last_line_when_the_text_is_unique() {
+    let s = Sandbox::new();
+    let file = "fn a() {\n    let total = read(x);\n    done(); // keep\n}\n";
+    // Both ends are removed lines with a replacement: what they lack stays around it.
+    s.write("a.rs", file);
+    let (code, text) =
+        s.edit("*** a.rs\n-total = read(x);\n-    done();\n+sum = read(y);\n+    stop();\n");
+    assert_eq!(code, 0, "{text}");
+    assert_eq!(
+        s.read("a.rs"),
+        "fn a() {\n    let sum = read(y);\n    stop(); // keep\n}\n"
+    );
+    assert!(
+        text.contains("a.rs:2-3  +2 -2 lines (part of the line)"),
+        "{text}"
+    );
+
+    // A cut context line stays whole.
+    s.write("a.rs", file);
+    let (code, text) =
+        s.edit("*** a.rs\n total = read(x);\n-    done(); // keep\n+    stop(); // keep\n");
+    assert_eq!(code, 0, "{text}");
+    assert_eq!(s.read("a.rs"), file.replace("done", "stop"));
+    assert!(
+        text.contains("a.rs:3  +1 -1 lines (part of the line)"),
+        "{text}"
+    );
+
+    // One line may lack both ends.
+    s.write("a.rs", file);
+    let (code, text) = s.edit("*** a.rs\n-read(x)\n+read(z)\n");
+    assert_eq!(code, 0, "{text}");
+    assert_eq!(s.read("a.rs"), file.replace("read(x)", "read(z)"));
+
+    // A whole line says nothing extra.
+    s.write("a.rs", file);
+    let (code, text) = s.edit("*** a.rs\n-    done(); // keep\n+    stop();\n");
+    assert_eq!(code, 0, "{text}");
+    assert!(!text.contains("part of the line"), "{text}");
+}
+
+#[test]
+fn cut_hunks_keep_line_ends_and_follow_each_other() {
+    let s = Sandbox::new();
+    s.write(
+        "a.ts",
+        "const a = 1;\r\nconst b = 2;\r\nconst c = 3;\r\nconst d = 4;",
+    );
+    let (code, text) =
+        s.edit("*** a.ts\n-a = 1;\n+a = 10;\n@@\n-b = 2;\n+b = 20;\n@@\n-d = 4\n+d = 40\n");
+    assert_eq!(code, 0, "{text}");
+    assert_eq!(
+        s.read("a.ts"),
+        "const a = 10;\r\nconst b = 20;\r\nconst c = 3;\r\nconst d = 40;"
+    );
+    assert_eq!(text.matches("(part of the line)").count(), 2, "{text}");
+}
+
+#[test]
+fn a_cut_line_that_is_not_certain_stays_an_error() {
+    let s = Sandbox::new();
+    let file = "let x = 10;\nif ready {\n    go(1);\n}\nif ready {\n    go(2);\n}\n";
+    s.write("a.rs", file);
+    for patch in [
+        // Removed without a replacement.
+        "*** a.rs\n-x = 10;\n if ready {\n",
+        // The text occurs twice.
+        "*** a.rs\n-ready\n+set\n",
+        // The cut splits a word or a number: `10` is not `1`.
+        "*** a.rs\n-let x = 1\n+let x = 2\n",
+        // Other spacing, other case.
+        "*** a.rs\n-X = 10;\n+x = 2;\n",
+        "*** a.rs\n-x  = 10;\n+x = 2;\n",
+        // A blank context line is no part of another line.
+        "*** a.rs\n \n-if ready {\n-    go(1);\n+go();\n",
+        // Only the first line may lack a start, only the last one an end.
+        "*** a.rs\n if ready\n-    go(1);\n+    go(3);\n",
+    ] {
+        let (code, text) = s.edit(patch);
+        assert_eq!(code, 2, "{patch:?}: {text}");
+        assert!(text.contains("hunk matched"), "{patch:?}: {text}");
+        assert_eq!(s.read("a.rs"), file, "{patch:?}");
+    }
+}
+
+#[test]
+fn an_empty_hunk_is_skipped_when_the_patch_changes_something() {
+    let s = Sandbox::new();
+    for patch in [
+        "*** a.ts\n-one\n+ONE\n@@\n",
+        "*** a.ts\n@@\n*** b.ts\n-one\n+ONE\n",
+        "*** Begin Patch\n*** Update File: a.ts\n-one\n+ONE\n@@\n*** End Patch\n",
+    ] {
+        s.write("a.ts", "one\n");
+        s.write("b.ts", "one\n");
+        let (code, text) = s.edit(patch);
+        assert_eq!(code, 0, "{patch:?}: {text}");
+        assert_eq!(text.matches("skipped an empty hunk").count(), 1, "{text}");
+        assert!(s.read("a.ts") == "ONE\n" || s.read("b.ts") == "ONE\n");
+    }
+    // Nothing but empty hunks is still an error.
+    let (code, text) = s.edit("*** a.ts\n@@\n");
+    assert_eq!(code, 2, "{text}");
+    assert!(text.contains("empty hunk"), "{text}");
+}
+
+#[test]
+fn lines_without_a_prefix_are_named_before_an_empty_header() {
+    let s = Sandbox::new();
+    s.write("a.ts", "one\ntwo\n");
+    // Indented lines read as context: they change nothing, so the first of them is wrong.
+    let (code, text) = s.edit("*** a.ts\n  one\n  two\n@@\n");
+    assert_eq!(code, 2, "{text}");
+    assert!(text.contains("line 2: "), "{text}");
+    assert!(text.contains("starts with '-' or '+'"), "{text}");
+    assert!(!text.contains("empty hunk"), "{text}");
+}

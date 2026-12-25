@@ -334,7 +334,7 @@ fn numbering_flags_conflict_and_keep_existing_selection_rules() {
         vec!["--line-numbers", "--no-line-numbers"],
         vec!["--tag", "--no-line-numbers"],
         vec!["--symbol", "run", "--outline", "--no-line-numbers"],
-        vec!["second.py", "--symbol", "run", "--no-line-numbers"],
+        vec!["second.py", "--at", "1", "--no-line-numbers"],
     ] {
         read(root.path()).args(args).assert().code(2);
     }
@@ -491,4 +491,63 @@ fn unnumbered_pages_count_only_source_lines_even_with_tag() {
         }
         assert_eq!(next, 33);
     }
+}
+
+#[test]
+fn several_symbols_or_files_in_one_call() {
+    let root = tempfile::tempdir().unwrap();
+    let a = "def one():\n    return 1\n\ndef two():\n    return 2\n";
+    fs::write(root.path().join("a.py"), a).unwrap();
+    fs::write(root.path().join("b.py"), "def one():\n    return 3\n").unwrap();
+    let run = |args: &[&str]| {
+        let output = cargo_bin_cmd!("bykit")
+            .current_dir(root.path())
+            .env("BYKIT_STATS", "off")
+            .arg("read")
+            .args(args)
+            .output()
+            .unwrap();
+        (
+            output.status.code().unwrap(),
+            String::from_utf8([output.stdout, output.stderr].concat()).unwrap(),
+        )
+    };
+    let one = "==> a.py:1-2 <==\ndef one():\n    return 1";
+    let two = "==> a.py:4-5 <==\ndef two():\n    return 2";
+    for args in [
+        &["a.py", "-s", "one", "-s", "two"][..],
+        &["a.py", "-s", "one", "two"],
+    ] {
+        assert_eq!(run(args), (0, format!("{one}\n\n{two}\n")), "{args:?}");
+    }
+    let (code, text) = run(&["a.py", "b.py", "-s", "one"]);
+    assert_eq!(code, 0, "{text}");
+    assert!(text.contains(one), "{text}");
+    assert!(
+        text.contains("==> b.py:1-2 <==\ndef one():\n    return 3"),
+        "{text}"
+    );
+    // What is not found is named first, and the call fails.
+    for (args, missing) in [
+        (
+            &["a.py", "b.py", "-s", "two"][..],
+            "b.py (symbol \"two\" matched 0 declarations)",
+        ),
+        (
+            &["a.py", "-s", "two", "-s", "nope"],
+            "a.py (symbol \"nope\" matched 0 declarations)",
+        ),
+        (&["a.py", "gone.py", "-s", "two"], "gone.py (no such file)"),
+    ] {
+        let (code, text) = run(args);
+        assert_eq!(code, 1, "{text}");
+        assert!(
+            text.starts_with(&format!("not read: {missing}\n")),
+            "{text}"
+        );
+        assert!(text.contains(two), "{text}");
+    }
+    // One symbol of one file is as before.
+    let single = "1:2\ndef one():\n    return 1\n";
+    assert_eq!(run(&["a.py", "-s", "one"]), (0, single.to_owned()));
 }

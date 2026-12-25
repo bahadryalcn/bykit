@@ -318,7 +318,8 @@ fn a_pattern_that_needs_a_line_break_is_an_error() {
         let (code, out) = s.run(&[&["find"], args, &["--files"]].concat());
         assert_eq!((code, out.as_str()), (0, "b.txt\n"), "{args:?}");
     }
-    assert_eq!(s.run(&["find", r"(foo\n"]).0, 2);
+    // Not a regular expression: the text itself is searched, and is not there.
+    assert_eq!(s.run(&["find", r"(foo\n"]).0, 1);
 }
 
 #[test]
@@ -510,7 +511,7 @@ fn context_is_checked_and_clipped() {
     let (_, out) = s.run(&["find", "hit", "--chars", "20"]);
     assert!(!out.contains("clipped"), "{out}");
     for args in [
-        &["-C", "21"][..],
+        &["-C", "201"][..],
         &["-C", "x"],
         &["--context=-1"],
         &["-C", "1", "--files"],

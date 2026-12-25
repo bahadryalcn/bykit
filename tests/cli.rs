@@ -557,7 +557,7 @@ fn find_ignore_glob_type_case_files_count_and_literal() {
         .clone();
     assert_eq!(String::from_utf8(output).unwrap().trim(), "a.rs\nb.txt");
     s.cmd().args(["find", "[", "-F"]).assert().code(1);
-    s.cmd().args(["find", "["]).assert().code(2);
+    s.cmd().args(["find", "["]).assert().code(1);
     s.cmd().args(["find", "x", "missing"]).assert().code(2);
     s.cmd()
         .args(["replace", "needle", "changed", "--apply"])
@@ -2263,7 +2263,7 @@ fn find_lookaround_errors_name_the_rewrite_and_fixed_finds_the_text() {
         );
     }
     // Other invalid patterns keep the plain error.
-    let output = s.cmd().args(["find", "foo(", "a.txt"]).output().unwrap();
+    let output = s.cmd().args(["find", "(o)\\1", "a.txt"]).output().unwrap();
     assert_eq!(output.status.code(), Some(2));
     assert!(!String::from_utf8_lossy(&output.stderr).contains("lookaround"));
     // The hint's flag works.

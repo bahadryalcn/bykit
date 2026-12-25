@@ -61,6 +61,8 @@ enum Open {
         new: Vec<String>,
         kept: Vec<(usize, usize)>,
         started: usize,
+        /// Opened by an `@@` header.
+        header: bool,
     },
     /// Between `@@ old` and `@@ end`; `in_new` once `@@ new` was seen.
     Fragment {
@@ -81,7 +83,47 @@ enum Open {
     },
 }
 
-fn close(open: Open, items: &mut Vec<Item>) -> Result<()> {
+/// What `close` saw that changes nothing.
+#[derive(Default)]
+struct Idle {
+    /// The first line number of each `@@` header's hunk that has no lines.
+    empty: Vec<usize>,
+    /// The first hunk without a `-` or `+` line: where it starts and its first line.
+    context_only: Option<(usize, String)>,
+}
+
+impl Idle {
+    /// Empty hunks are skipped, with a note, beside a real change. Without one the patch
+    /// is an error.
+    fn settle(self, items: &[Item], notes: &mut Vec<String>) -> Result<()> {
+        let Some(&started) = self.empty.first() else {
+            return Ok(());
+        };
+        let changes = |item: &Item| match item {
+            Item::Hunk { old, new, kept, .. } => kept.len() < old.len().max(new.len()),
+            _ => true,
+        };
+        if items.iter().any(changes) {
+            let lines: Vec<String> = self.empty.iter().map(|at| (at - 1).to_string()).collect();
+            let what = if lines.len() == 1 {
+                "an empty hunk (patch line"
+            } else {
+                "empty hunks (patch lines"
+            };
+            notes.push(format!("note: skipped {what} {})", lines.join(", ")));
+            return Ok(());
+        }
+        Err(input(match self.context_only {
+            Some((at, line)) => format!(
+                "line {at}: these lines change nothing, as none starts with '-' or '+', from {:?}; {PATCH_SHAPE}",
+                crate::files::clip(&line)
+            ),
+            None => format!("line {started}: empty hunk; {PATCH_SHAPE}"),
+        }))
+    }
+}
+
+fn close(open: Open, items: &mut Vec<Item>, idle: &mut Idle) -> Result<()> {
     match open {
         Open::None => {}
         Open::Hunk {
@@ -90,13 +132,22 @@ fn close(open: Open, items: &mut Vec<Item>) -> Result<()> {
             new,
             kept,
             started,
+            header,
         } => {
             // `started == 0`: the empty remainder after a fragment, nothing to report.
             if started == 0 && old.is_empty() && new.is_empty() {
                 return Ok(());
             }
             if old.is_empty() && new.is_empty() {
+                if header {
+                    idle.empty.push(started);
+                    return Ok(());
+                }
                 return Err(input(format!("line {started}: empty hunk; {PATCH_SHAPE}")));
+            }
+            if started > 0 && kept.len() == old.len() && kept.len() == new.len() {
+                idle.context_only
+                    .get_or_insert_with(|| (started, old[0].clone()));
             }
             items.push(Item::Hunk {
                 path,
@@ -133,7 +184,8 @@ fn close(open: Open, items: &mut Vec<Item>) -> Result<()> {
     Ok(())
 }
 
-pub fn parse(text: &str) -> Result<Vec<Item>> {
+/// The edits of a patch; `notes` gets what was skipped.
+pub fn parse(text: &str, notes: &mut Vec<String>) -> Result<Vec<Item>> {
     // PowerShell here-strings can leave blank lines before the first directive.
     let mut header = text.lines().skip_while(|line| line.is_empty());
     let first = header.next().unwrap_or_default();
@@ -155,9 +207,10 @@ pub fn parse(text: &str) -> Result<Vec<Item>> {
     if framing.next() == Some("*** Begin Patch")
         && framing.next().is_some_and(|line| line.starts_with("***"))
     {
-        return parse_framed(text);
+        return parse_framed(text, notes);
     }
     let mut items = Vec::new();
+    let mut idle = Idle::default();
     let mut open = Open::None;
     // Path of the current `*** path` section, kept so `@@` can start another hunk.
     let mut section: Option<PathBuf> = None;
@@ -218,6 +271,7 @@ pub fn parse(text: &str) -> Result<Vec<Item>> {
                             new: Vec::new(),
                             kept: Vec::new(),
                             started: 0,
+                            header: false,
                         }
                     };
                 }
@@ -233,7 +287,11 @@ pub fn parse(text: &str) -> Result<Vec<Item>> {
                     open = Open::None;
                 }
             }
-            close(std::mem::replace(&mut open, Open::None), &mut items)?;
+            close(
+                std::mem::replace(&mut open, Open::None),
+                &mut items,
+                &mut idle,
+            )?;
             open = Open::Fragment {
                 path: section.clone().expect("fragment has a section"),
                 old: Vec::new(),
@@ -245,7 +303,11 @@ pub fn parse(text: &str) -> Result<Vec<Item>> {
             continue;
         }
         if let Some(header) = line.strip_prefix("*** ") {
-            close(std::mem::replace(&mut open, Open::None), &mut items)?;
+            close(
+                std::mem::replace(&mut open, Open::None),
+                &mut items,
+                &mut idle,
+            )?;
             let header = header.trim();
             let target = header
                 .strip_prefix("create ")
@@ -282,6 +344,7 @@ pub fn parse(text: &str) -> Result<Vec<Item>> {
                     new: Vec::new(),
                     kept: Vec::new(),
                     started: number + 1,
+                    header: false,
                 };
             }
             continue;
@@ -294,15 +357,13 @@ pub fn parse(text: &str) -> Result<Vec<Item>> {
                 // line, or a repeated `@@`, is ignored.
                 if !matches!(&open, Open::Hunk { old, new, .. } if old.is_empty() && new.is_empty())
                 {
-                    close(std::mem::replace(&mut open, Open::None), &mut items)?;
+                    close(
+                        std::mem::replace(&mut open, Open::None),
+                        &mut items,
+                        &mut idle,
+                    )?;
                 }
-                open = Open::Hunk {
-                    path,
-                    old: Vec::new(),
-                    new: Vec::new(),
-                    kept: Vec::new(),
-                    started: number + 1,
-                };
+                open = patch_hunk(path, number + 1, true);
             }
             Open::Hunk { old, new, kept, .. } => match line.chars().next() {
                 Some(' ') => {
@@ -342,15 +403,17 @@ pub fn parse(text: &str) -> Result<Vec<Item>> {
             }
         }
     }
-    close(open, &mut items)?;
+    close(open, &mut items, &mut idle)?;
+    idle.settle(&items, notes)?;
     if items.is_empty() {
         return Err(input(format!("no hunks in patch; {PATCH_SHAPE}")));
     }
     Ok(items)
 }
 
-fn parse_framed(text: &str) -> Result<Vec<Item>> {
+fn parse_framed(text: &str, notes: &mut Vec<String>) -> Result<Vec<Item>> {
     let mut items = Vec::new();
+    let mut idle = Idle::default();
     let mut open = Open::None;
     let mut lines = text.lines().enumerate().peekable();
     while lines.next_if(|(_, line)| line.trim().is_empty()).is_some() {}
@@ -358,10 +421,11 @@ fn parse_framed(text: &str) -> Result<Vec<Item>> {
     while let Some((index, line)) = lines.next() {
         let number = index + 1;
         if line == "*** End Patch" {
-            close(open, &mut items)?;
+            close(open, &mut items, &mut idle)?;
             if lines.any(|(_, line)| !line.trim().is_empty()) {
                 return Err(input("unexpected text after `*** End Patch`"));
             }
+            idle.settle(&items, notes)?;
             if items.is_empty() {
                 return Err(input("no edits in patch"));
             }
@@ -385,7 +449,7 @@ fn parse_framed(text: &str) -> Result<Vec<Item>> {
                     crate::files::clip(line)
                 )));
             };
-            close(open, &mut items)?;
+            close(open, &mut items, &mut idle)?;
             let path = path.trim();
             if path.is_empty() {
                 return Err(input(format!(
@@ -398,7 +462,7 @@ fn parse_framed(text: &str) -> Result<Vec<Item>> {
                     lines: Vec::new(),
                     append: false,
                 },
-                Kind::Update => patch_hunk(path.into(), number + 1),
+                Kind::Update => patch_hunk(path.into(), number + 1, false),
                 Kind::Delete => Open::Delete { path: path.into() },
             };
             continue;
@@ -413,9 +477,11 @@ fn parse_framed(text: &str) -> Result<Vec<Item>> {
                 lines.push(content.to_owned());
             }
             Open::Hunk { path, old, new, .. } if line.starts_with("@@") => {
-                if !old.is_empty() || !new.is_empty() {
-                    let next = patch_hunk(path.clone(), number + 1);
-                    close(std::mem::replace(&mut open, next), &mut items)?;
+                let next = patch_hunk(path.clone(), number + 1, true);
+                if old.is_empty() && new.is_empty() {
+                    open = next;
+                } else {
+                    close(std::mem::replace(&mut open, next), &mut items, &mut idle)?;
                 }
             }
             Open::Hunk { old, new, kept, .. } => match line.as_bytes().first() {
@@ -446,13 +512,14 @@ fn parse_framed(text: &str) -> Result<Vec<Item>> {
     Err(input("missing `*** End Patch`"))
 }
 
-fn patch_hunk(path: PathBuf, started: usize) -> Open {
+fn patch_hunk(path: PathBuf, started: usize, header: bool) -> Open {
     Open::Hunk {
         path,
         old: Vec::new(),
         new: Vec::new(),
         kept: Vec::new(),
         started,
+        header,
     }
 }
 

@@ -243,6 +243,8 @@ pub struct Document {
     /// For a new file whose directory did not exist: the deepest directory that did. The
     /// ones below it are created when the file is written.
     existing: Option<PathBuf>,
+    /// Where hunks that gave only a part of a line changed `text`.
+    cut: Vec<usize>,
 }
 
 struct DecodedText<'a> {
@@ -383,6 +385,7 @@ impl Document {
             bom,
             utf16,
             existing: None,
+            cut: Vec::new(),
         })
     }
     fn original_text(&self) -> &str {
@@ -407,6 +410,7 @@ impl Document {
             bom: false,
             utf16: None,
             existing: None,
+            cut: Vec::new(),
         }
     }
     /// Whether only `splice` keeps every line ending for sure: the file has both CRLF and
@@ -435,6 +439,22 @@ impl Document {
                 (range.clone(), cut.unwrap_or(new))
             })
             .collect();
+        for mark in &mut self.cut {
+            let (mut added, mut removed) = (0, 0);
+            let mut at = *mark;
+            for (range, new) in &edits {
+                if range.start >= *mark {
+                    break;
+                }
+                if range.end > *mark {
+                    at = range.start;
+                    break;
+                }
+                added += new.len();
+                removed += range.len();
+            }
+            *mark = at + added - removed;
+        }
         let mut text = String::with_capacity(self.text.len());
         let mut end = 0;
         for (range, replacement) in &edits {
@@ -1929,8 +1949,8 @@ fn expand(index: usize, edit: Edit) -> Result<Vec<Labeled>> {
 }
 
 /// Raw patch items as labelled edits: every hunk and every create is one "edit N".
-fn patch_edits(text: &str) -> Result<Vec<Labeled>> {
-    Ok(crate::patch::parse(text)?
+fn patch_edits(text: &str, notes: &mut Vec<String>) -> Result<Vec<Labeled>> {
+    Ok(crate::patch::parse(text, notes)?
         .into_iter()
         .enumerate()
         .map(|(index, item)| {
@@ -2010,6 +2030,7 @@ pub fn edit(
         return Err(input(format!("empty edit plan; {PLAN_SHAPE}")));
     }
     let mut edits = Vec::new();
+    let mut notes = Vec::new();
     if plan.trim_start().starts_with('{') {
         let plan: Plan = serde_json::from_str(plan)
             .map_err(|e| input(format!("invalid edit plan: {e}; {PLAN_SHAPE}")))?;
@@ -2017,7 +2038,7 @@ pub fn edit(
             edits.extend(expand(index, edit)?);
         }
     } else {
-        edits = patch_edits(plan.strip_prefix('\u{feff}').unwrap_or(plan))?;
+        edits = patch_edits(plan.strip_prefix('\u{feff}').unwrap_or(plan), &mut notes)?;
     }
     invocation.check_paths(edits.iter().map(|edit| edit.edit.path.as_path()))?;
     let total = edits.len();
@@ -2046,7 +2067,12 @@ pub fn edit(
             .chain(deletions.keys())
             .map(PathBuf::as_path),
     )?;
-    finish(documents, deletions, config, output)
+    let mut body = finish(documents, deletions, config, output)?;
+    for note in notes {
+        body.text.push('\n');
+        body.text.push_str(&note);
+    }
+    Ok(body)
 }
 
 /// Joins per-edit failures into one error; nothing has been written at this point.
@@ -2262,9 +2288,13 @@ fn apply(
             }
         } else if let Some(hunk) = edit.hunk {
             let doc = loaded(documents, &path)?;
-            let edits = hunk_edits(&doc.text, &hunk)
+            let (edits, cut) = hunk_edits(&doc.text, &hunk)
                 .map_err(|e| input(format!("{}: {e}", display(&edit.path))))?;
             doc.splice(&edits);
+            // Nothing before the first edit moved, so its place is the same in the new text.
+            if let Some((first, _)) = edits.first().filter(|_| cut) {
+                doc.cut.push(first.start);
+            }
         } else if edit.overwrite {
             return Err(input("overwrite requires create"));
         } else if let Some(text) = edit.append {
@@ -2395,8 +2425,72 @@ fn apply(
     Ok(())
 }
 
+/// Ranges of a text and what takes their place.
+type Splices = Vec<(Range<usize>, String)>;
+
+/// For a hunk whose whole lines are not in `text`: the first line of its old text, when that
+/// text is there exactly once but for the start of its first line or the end of its last one.
+/// With it, the new lines with what a removed line lacks. A context line stays whole anyway;
+/// a removed one needs an added line at the same end of the hunk to carry the rest.
+fn cut_ends(
+    text: &str,
+    old: &[String],
+    new: &[String],
+    kept: &[(usize, usize)],
+) -> Option<(usize, Vec<String>)> {
+    let joined = old.join("\n");
+    if joined.is_empty() {
+        return None;
+    }
+    let [at] = occurrences(text, &joined)[..] else {
+        return None;
+    };
+    let end = at + joined.len();
+    let start = text[..at].rfind('\n').map_or(0, |n| n + 1);
+    let stop = text[end..].find('\n').map_or(text.len(), |n| end + n);
+    let (before, after) = (&text[start..at], &text[end..stop]);
+    // An extra `\r` has its own hint.
+    if !after.is_empty() && after.bytes().all(|b| b == b'\r') {
+        return None;
+    }
+    let word = |c: char| c.is_alphanumeric() || c == '_';
+    // `x = 1` is no part of `x = 10`: a cut inside a word or number is not certain.
+    let splits = |a: &str, b: &str| {
+        a.chars().next_back().is_some_and(word) && b.chars().next().is_some_and(word)
+    };
+    let removed = |line: usize| !kept.iter().any(|&(i, _)| i == line);
+    let added = |line: usize| !kept.iter().any(|&(_, j)| j == line);
+    let last = old.len() - 1;
+    let mut new = new.to_vec();
+    if !before.is_empty() {
+        // A blank line is no part of a longer one.
+        if old[0].trim().is_empty() {
+            return None;
+        }
+        if removed(0) {
+            if splits(before, &old[0]) || new.is_empty() || !added(0) {
+                return None;
+            }
+            new[0].insert_str(0, before);
+        }
+    }
+    if !after.is_empty() {
+        if old[last].trim().is_empty() {
+            return None;
+        }
+        if removed(last) {
+            if splits(&old[last], after) || new.is_empty() || !added(new.len() - 1) {
+                return None;
+            }
+            new.last_mut()?.push_str(after);
+        }
+    }
+    Some((text[..at].matches('\n').count(), new))
+}
+
 /// The edits that apply `hunk`, whose `old` block must occur exactly once in `text`. They
-/// leave out the context lines.
+/// leave out the context lines. The flag says that a line of `old` was only a part of its
+/// line.
 fn hunk_edits(
     text: &str,
     Hunk {
@@ -2405,7 +2499,7 @@ fn hunk_edits(
         kept,
         unified,
     }: &Hunk,
-) -> std::result::Result<Vec<(Range<usize>, String)>, String> {
+) -> std::result::Result<(Splices, bool), String> {
     if old.is_empty() {
         return Err("a hunk needs at least one context or '-' line to locate it".into());
     }
@@ -2418,6 +2512,46 @@ fn hunk_edits(
     let at: Vec<usize> = (0..searchable.saturating_sub(old.len() - 1))
         .filter(|&i| matches(i))
         .collect();
+    // A unified diff has whole lines by construction.
+    let cut = (at.is_empty() && !*unified)
+        .then(|| cut_ends(text, old, new, kept))
+        .flatten();
+    let found = match &cut {
+        Some((first, new)) => Some((*first, new.as_slice())),
+        None => (at.len() == 1).then(|| (at[0], new.as_slice())),
+    };
+    if let Some((first, new)) = found {
+        // Where each line starts; the last line has no line break.
+        let mut starts = Vec::with_capacity(lines.len());
+        let mut at = 0;
+        for line in &lines {
+            starts.push(at);
+            at += line.len() + 1;
+        }
+        let mut edits = Vec::new();
+        let (mut from, mut to) = (0usize, 0usize);
+        for &(kept_old, kept_new) in kept.iter().chain([&(old.len(), new.len())]) {
+            let (a, b) = (first + from, first + kept_old);
+            let added = &new[to..kept_new];
+            (from, to) = (kept_old + 1, kept_new + 1);
+            if a == b && added.is_empty() {
+                continue;
+            }
+            edits.push(if let Some(&end) = starts.get(b) {
+                let added: String = added.iter().flat_map(|l| [l.as_str(), "\n"]).collect();
+                (starts[a]..end, added)
+            } else if let Some(&start) = starts.get(a).filter(|_| !added.is_empty()) {
+                (start..text.len(), added.join("\n"))
+            } else {
+                // Lines after the last one, or the last ones are removed: either way
+                // the line break before them belongs to the change.
+                let start = starts.get(a).map_or(text.len(), |s| s.saturating_sub(1));
+                let added: String = added.iter().flat_map(|l| ["\n", l.as_str()]).collect();
+                (start..text.len(), added)
+            });
+        }
+        return Ok((edits, cut.is_some()));
+    }
     match at.as_slice() {
         [] if *unified
             && !text.ends_with('\n')
@@ -2430,38 +2564,6 @@ fn hunk_edits(
             "hunk matched 0 times{}",
             miss_hint(text, &old.join("\n"), 0)
         )),
-        [first] => {
-            // Where each line starts; the last line has no line break.
-            let mut starts = Vec::with_capacity(lines.len());
-            let mut at = 0;
-            for line in &lines {
-                starts.push(at);
-                at += line.len() + 1;
-            }
-            let mut edits = Vec::new();
-            let (mut from, mut to) = (0usize, 0usize);
-            for &(kept_old, kept_new) in kept.iter().chain([&(old.len(), new.len())]) {
-                let (a, b) = (first + from, first + kept_old);
-                let added = &new[to..kept_new];
-                (from, to) = (kept_old + 1, kept_new + 1);
-                if a == b && added.is_empty() {
-                    continue;
-                }
-                edits.push(if let Some(&end) = starts.get(b) {
-                    let added: String = added.iter().flat_map(|l| [l.as_str(), "\n"]).collect();
-                    (starts[a]..end, added)
-                } else if let Some(&start) = starts.get(a).filter(|_| !added.is_empty()) {
-                    (start..text.len(), added.join("\n"))
-                } else {
-                    // Lines after the last one, or the last ones are removed: either way
-                    // the line break before them belongs to the change.
-                    let start = starts.get(a).map_or(text.len(), |s| s.saturating_sub(1));
-                    let added: String = added.iter().flat_map(|l| ["\n", l.as_str()]).collect();
-                    (start..text.len(), added)
-                });
-            }
-            Ok(edits)
-        }
         many => {
             let shown: Vec<String> = many.iter().take(5).map(|i| (i + 1).to_string()).collect();
             let more = many.len().saturating_sub(5);
@@ -2670,12 +2772,22 @@ fn finish(
             } else {
                 doc.text.replace("\r\n", "\n")
             };
-            crate::edit_report::FileChange::new(
+            let cut: Vec<usize> = doc
+                .cut
+                .iter()
+                .map(|&at| {
+                    let before = &new.as_bytes()[..at.min(new.len())];
+                    before.iter().filter(|&&b| b == b'\n').count()
+                })
+                .collect();
+            let mut change = crate::edit_report::FileChange::new(
                 display(path),
                 doc.original_text(),
                 new,
                 doc.original.is_none(),
-            )
+            );
+            change.cut = cut;
+            change
         })
         .collect();
     let mut body = crate::edit_report::report(&changes, output);
@@ -3229,7 +3341,7 @@ mod tests {
                     kept,
                     unified: false,
                 };
-                let edits = hunk_edits(&doc.text, &hunk).unwrap();
+                let edits = hunk_edits(&doc.text, &hunk).unwrap().0;
                 doc.splice(&edits);
                 let mut left = lines.to_vec();
                 left.remove(gone);
@@ -3275,7 +3387,8 @@ mod tests {
                         unified: false,
                     },
                 )
-                .unwrap();
+                .unwrap()
+                .0;
                 doc.splice(&edits);
                 assert_eq!(doc.text, expected, "{text:?} {edits:?}");
             }
@@ -3545,6 +3658,7 @@ Writeback: 0 kB
         let root = fs::canonicalize(dir.path()).unwrap();
         let add = |existing: &Path| Document {
             existing: Some(existing.to_path_buf()),
+            cut: Vec::new(),
             ..Document::new("new\n".into())
         };
         fs::create_dir(root.join("theirs")).unwrap();
@@ -3578,6 +3692,7 @@ Writeback: 0 kB
         let root = fs::canonicalize(dir.path()).unwrap();
         let doc = Document {
             existing: Some(root.clone()),
+            cut: Vec::new(),
             ..Document::new("new\n".into())
         };
         let documents = BTreeMap::from([(root.join("a/b/new"), doc)]);
@@ -3608,6 +3723,7 @@ Writeback: 0 kB
         let root = fs::canonicalize(dir.path()).unwrap();
         let doc = Document {
             existing: Some(root.clone()),
+            cut: Vec::new(),
             ..Document::new("new\n".into())
         };
         let documents = BTreeMap::from([(root.join("a/new"), doc)]);
@@ -3654,6 +3770,7 @@ Writeback: 0 kB
         for existing in [root.clone(), root.join("a")] {
             let doc = Document {
                 existing: Some(existing),
+                cut: Vec::new(),
                 ..Document::new("new\n".into())
             };
             let documents = BTreeMap::from([(root.join("a/b/new"), doc)]);

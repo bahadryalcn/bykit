@@ -69,7 +69,7 @@ fn invalid_framed_patches_write_nothing() {
             format!("{update}\n-repeat\n+new\n*** End of File"),
             "unsupported patch directive: *** End of File",
         ),
-        (format!("{update}\n-exact\n+new"), "hunk matched 0 times"),
+        (format!("{update}\n-absent\n+new"), "hunk matched 0 times"),
         (format!("{update}\n-repeat\n+new"), "hunk matched 2 times"),
         ("*** Add File: old.txt\n+new".into(), "file exists"),
     ] {

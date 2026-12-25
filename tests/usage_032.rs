@@ -98,11 +98,11 @@ fn a_cut_line_is_named_with_the_rest_of_it() {
     s.write("a.ts", file);
     let cases = [
         (
-            "*** a.ts\n-import x;\n \n const css\n",
+            "*** a.ts\n-import x;\n \n-const css\n",
             "line 3 of the file goes on with \" = read(\\\"a\\\");\"",
         ),
         (
-            "*** a.ts\n-css = read(\"a\");\n+new\n last\n",
+            "*** a.ts\n-css = read(\"a\");\n last\n",
             "that line of the file starts with \"const \"",
         ),
         (

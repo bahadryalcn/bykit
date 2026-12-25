@@ -601,7 +601,7 @@ fn focused_tools_and_independent_batch_items_accept_the_same_arguments() {
             "bykit_find",
             json!({"pattern":"x","files":true,"count":true}),
         ),
-        ("bykit_find", json!({"pattern":"x","context":21})),
+        ("bykit_find", json!({"pattern":"x","context":201})),
     ] {
         let result = server.call(tool, args);
         assert_eq!(result["isError"], true, "{tool}: {result}");
@@ -609,7 +609,7 @@ fn focused_tools_and_independent_batch_items_accept_the_same_arguments() {
     let partial = server.text(
         "bykit_batch",
         json!({"requests":[
-            {"cmd":"find","pattern":"x","context":21},
+            {"cmd":"find","pattern":"x","context":201},
             {"cmd":"json","file":"meta.json","query":"name"}
         ]}),
     );

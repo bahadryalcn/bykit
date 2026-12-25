@@ -90,6 +90,8 @@ pub struct FileChange {
     /// The file did not exist before.
     pub created: bool,
     pub places: Vec<Place>,
+    /// Lines (0-based) of hunks that gave only a part of a line.
+    pub cut: Vec<usize>,
 }
 
 impl FileChange {
@@ -100,7 +102,21 @@ impl FileChange {
             text: new,
             created,
             places,
+            cut: Vec::new(),
         }
+    }
+    /// The places nearest to the lines of `cut`.
+    fn cut_places(&self) -> std::collections::BTreeSet<usize> {
+        let distance = |place: &Place, line: usize| {
+            let last = place.start + place.added.saturating_sub(1);
+            place.start.saturating_sub(line) + line.saturating_sub(last)
+        };
+        self.cut
+            .iter()
+            .filter_map(|&line| {
+                (0..self.places.len()).min_by_key(|&at| distance(&self.places[at], line))
+            })
+            .collect()
     }
     fn totals(&self) -> (usize, usize) {
         self.places
@@ -149,15 +165,19 @@ fn listed(file: &FileChange) -> Vec<String> {
     } else {
         LISTED
     };
+    const CUT: &str = " (part of the line)";
+    let cut = file.cut_places();
     let mut out: Vec<String> = file
         .places
         .iter()
         .take(shown)
-        .map(|place| {
+        .enumerate()
+        .map(|(at, place)| {
             format!(
-                "{}  {}",
+                "{}  {}{}",
                 location(&file.path, span(place, lines)),
-                counts(place.added, place.removed)
+                counts(place.added, place.removed),
+                if cut.contains(&at) { CUT } else { "" }
             )
         })
         .collect();
@@ -170,10 +190,15 @@ fn listed(file: &FileChange) -> Vec<String> {
             .fold((0, 0), |(a, r), p| (a + p.added, r + p.removed));
         let range = first.zip(last);
         out.push(format!(
-            "{}  {} in {} more places",
+            "{}  {} in {} more places{}",
             location(&file.path, range),
             counts(added, removed),
-            rest.len()
+            rest.len(),
+            if cut.iter().any(|&at| at >= shown) {
+                CUT
+            } else {
+                ""
+            }
         ));
     }
     out
@@ -266,14 +291,19 @@ pub fn report(files: &[FileChange], options: &Options) -> Body {
         "files": files.iter().map(|file| {
             let (added, removed) = file.totals();
             let lines = file.line_count();
+            let cut = file.cut_places();
             json!({
                 "path": file.path,
                 "added": added,
                 "removed": removed,
                 "created": file.created,
-                "places": file.places.iter().map(|place| {
+                "places": file.places.iter().enumerate().map(|(at, place)| {
                     let (start, end) = span(place, lines).unwrap_or((0, 0));
-                    json!({"start": start, "end": end, "added": place.added, "removed": place.removed})
+                    let mut row = json!({"start": start, "end": end, "added": place.added, "removed": place.removed});
+                    if cut.contains(&at) {
+                        row["partOfLine"] = true.into();
+                    }
+                    row
                 }).collect::<Vec<Value>>(),
             })
         }).collect::<Vec<Value>>(),

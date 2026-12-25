@@ -797,3 +797,48 @@ fn a_pattern_reads_the_files_it_matches() {
         "{missing}"
     );
 }
+
+#[test]
+fn printed_commands_quote_what_a_shell_would_change() {
+    let s = Sandbox::new();
+    let body: String = (0..400)
+        .map(|i| format!("const value{i} = {i};\n"))
+        .collect();
+    let names = [
+        "app (x).ts",
+        "[id].ts",
+        "$a.ts",
+        "a&b;c.ts",
+        "it's.ts",
+        "plain.ts",
+    ];
+    for name in names {
+        s.write(name, &body);
+        let output = s.cmd().args(["inspect", name]).output().unwrap();
+        let text = String::from_utf8_lossy(&output.stdout).into_owned();
+        let shown = match name {
+            "plain.ts" => name.to_owned(),
+            "it's.ts" => format!("\"{name}\""),
+            _ => format!("'{name}'"),
+        };
+        assert!(
+            text.contains(&format!("rest: bykit read {shown} --lines ")),
+            "{name}: {text}"
+        );
+    }
+}
+
+#[test]
+fn a_folder_that_exists_is_no_character_class() {
+    let s = Sandbox::new();
+    fs::create_dir_all(s.root.path().join("app/[id]")).unwrap();
+    fs::create_dir_all(s.root.path().join("app/i")).unwrap();
+    s.write("app/[id]/page.ts", "literal\n");
+    s.write("app/i/other.ts", "class\n");
+    let (code, text) = s.read(&["app/[id]/*.ts"]);
+    assert_eq!(code, 0, "{text}");
+    assert!(
+        text.contains("literal") && !text.contains("class"),
+        "{text}"
+    );
+}

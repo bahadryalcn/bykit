@@ -1,5 +1,7 @@
 //! `bykit read a.ts:40-90 b.ts:10-30`: inline line ranges and several files in one call.
-use super::{at_revision, line_range, read, read_range};
+use super::{
+    at_revision, compact_heading, line_range, outlined, read, read_range, source_extension,
+};
 use crate::{
     input,
     paging::{Body, Opts},
@@ -128,7 +130,7 @@ pub fn matched(specs: Vec<Spec>) -> Result<(Vec<Spec>, Vec<Unread>)> {
             files.push((path, range));
             continue;
         }
-        let found = files_like(&path)?;
+        let found = files_like(&path, false)?;
         if found.is_empty() {
             let shown = crate::files::display(&path);
             missed.push(Unread {
@@ -143,7 +145,42 @@ pub fn matched(specs: Vec<Spec>) -> Result<(Vec<Spec>, Vec<Unread>)> {
     Ok((files, missed))
 }
 
-fn files_like(pattern: &Path) -> Result<Vec<PathBuf>> {
+/// `paths` with each file pattern replaced by the files it matches, also by ignored ones with
+/// `ignored`. A pattern without a match is an error.
+pub fn expanded(paths: &[PathBuf], ignored: bool) -> Result<Vec<PathBuf>> {
+    let mut files = Vec::new();
+    for path in paths {
+        if !is_pattern(path) {
+            files.push(path.clone());
+            continue;
+        }
+        let found = files_like(path, ignored)?;
+        if found.is_empty() {
+            let shown = crate::files::display(path);
+            return Err(input(format!("no file matches {shown}")).with_reason("not_found"));
+        }
+        files.extend(found);
+    }
+    Ok(files)
+}
+
+/// Whether an argument after a file can only be the name of a declaration: no file has it,
+/// and it is not written as a path or a range.
+pub fn is_name(arg: &Path) -> bool {
+    let extension = source_extension(arg);
+    !arg.exists()
+        && !is_pattern(arg)
+        && !arg.to_string_lossy().contains(['/', '\\'])
+        && bare_range(arg).is_none()
+        && split_spec(arg).1.is_none()
+        && !outlined(&extension)
+        && !matches!(
+            extension.as_str(),
+            "json" | "toml" | "yaml" | "yml" | "txt" | "css" | "html" | "xml" | "log" | "lock"
+        )
+}
+
+fn files_like(pattern: &Path, ignored: bool) -> Result<Vec<PathBuf>> {
     let text = pattern.to_string_lossy();
     // Only on Windows is `\\` a separator and no escape.
     let text = if cfg!(windows) {
@@ -154,7 +191,15 @@ fn files_like(pattern: &Path) -> Result<Vec<PathBuf>> {
     let text = text.strip_prefix("./").unwrap_or(&text);
     let wild = text.find(WILDCARDS).unwrap_or(text.len());
     // The folder before the first wildcard, with its `/`.
-    let (folder, rest) = text.split_at(text[..wild].rfind('/').map_or(0, |at| at + 1));
+    let mut cut = text[..wild].rfind('/').map_or(0, |at| at + 1);
+    // A folder that is there as written wins over its reading as a pattern: `app/[id]/*.ts`.
+    while let Some(slash) = text[cut..].find('/') {
+        if !Path::new(&text[..cut + slash]).is_dir() {
+            break;
+        }
+        cut += slash + 1;
+    }
+    let (folder, rest) = text.split_at(cut);
     let matcher = globset::GlobBuilder::new(&crate::names::composed(rest))
         .literal_separator(true)
         .build()
@@ -163,7 +208,11 @@ fn files_like(pattern: &Path) -> Result<Vec<PathBuf>> {
     let root = Path::new(if folder.is_empty() { "." } else { folder });
     // `{a/b,c}` can hold separators too, so this is the deepest a match can be.
     let depth = (!rest.contains("**")).then(|| rest.split('/').count());
-    let mut found: Vec<PathBuf> = ignore::WalkBuilder::new(root)
+    let mut walk = ignore::WalkBuilder::new(root);
+    if ignored {
+        walk.standard_filters(false);
+    }
+    let mut found: Vec<PathBuf> = walk
         .require_git(false)
         .hidden(false)
         .max_depth(depth)
@@ -269,11 +318,16 @@ pub fn read_many(
     if last_unnumbered && text.ends_with('\n') {
         text.push('\n');
     }
-    let mut body = Body {
+    let body = Body {
         text,
         partial: (!partial.is_empty()).then(|| partial.join(" · ")),
         ..Default::default()
     };
+    Ok(naming(body, unread))
+}
+
+/// `body` with a first line that names what could not be read.
+fn naming(mut body: Body, unread: Vec<Unread>) -> Body {
     if !unread.is_empty() {
         let named = |file: &Unread| format!("{} ({})", file.path, file.why);
         let names: Vec<String> = unread.iter().map(named).collect();
@@ -285,7 +339,65 @@ pub fn read_many(
             ("notRead".into(), paths.into()),
         ]));
     }
-    Ok(body)
+    body
+}
+
+/// Each declaration of `symbols` in each file, under a header with its lines. What is not
+/// there is named first, and the command then fails.
+pub fn read_symbols(
+    specs: &[Spec],
+    mut unread: Vec<Unread>,
+    symbols: &[String],
+    rev: Option<&str>,
+    opts: &Opts,
+    numbers: Option<bool>,
+) -> Result<Body> {
+    let mut parts = Vec::new();
+    for (path, _) in specs {
+        let shown = crate::files::display(path);
+        if rev.is_none() && !path.exists() {
+            let error = input(format!("{shown}: no such file")).with_reason("not_found");
+            unread.push(Unread::new(path, rev, error));
+            continue;
+        }
+        for name in symbols {
+            let body = read(
+                path,
+                None,
+                false,
+                Some(name),
+                None,
+                false,
+                None,
+                rev,
+                opts,
+                numbers,
+            );
+            let mut body = match body {
+                Ok(body) => body,
+                Err(error) => {
+                    let mut file = Unread::new(path, rev, error);
+                    // The heading is one line.
+                    file.why = file.why.replace('\n', "; ");
+                    unread.push(file);
+                    continue;
+                }
+            };
+            compact_heading(&mut body);
+            // The heading is that of a range of several files: `FILE:A-B`.
+            let lines = body
+                .summary
+                .map(|lines| format!(":{}", lines.replace(':', "-")));
+            let note = body.file_lines.and_then(|file| file.note);
+            let note = note.map(|note| format!("({note})\n")).unwrap_or_default();
+            let lines = lines.unwrap_or_default();
+            parts.push(format!("==> {shown}{lines} <==\n{note}{}", body.text));
+        }
+    }
+    if parts.is_empty() && !unread.is_empty() {
+        return Err(unread_error(unread));
+    }
+    Ok(naming(Body::text(parts.join("\n\n")), unread))
 }
 
 #[cfg(test)]

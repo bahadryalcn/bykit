@@ -695,3 +695,23 @@ fn a_passing_run_folds_log_lines_that_differ_only_in_their_fields() {
     }
     assert!(text.contains("24 passed, 0 failed"), "{text}");
 }
+
+#[test]
+fn log_expands_a_pattern_also_over_ignored_logs() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::create_dir(dir.path().join("logs")).unwrap();
+    fs::write(dir.path().join(".gitignore"), "*.log\n").unwrap();
+    fs::write(dir.path().join("logs/a.log"), "ERROR: from a\n").unwrap();
+    fs::write(dir.path().join("logs/b.log"), "ERROR: from b\n").unwrap();
+    let out = cargo_bin_cmd!("bykit")
+        .current_dir(dir.path())
+        .env("BYKIT_STATS", "off")
+        .args(["log", "logs/*.log"])
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    let text = String::from_utf8(out).unwrap();
+    assert!(text.contains("from a") && text.contains("from b"), "{text}");
+}
