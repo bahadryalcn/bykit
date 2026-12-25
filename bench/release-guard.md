@@ -255,13 +255,16 @@ splits it into parts. A part with an open p90 target takes 100 rounds, the other
 stop a command after two minutes. Download the Windows executable from the
 `build-windows` artifact for the local Windows reports and pass its digest to
 `refresh-windows.ps1 -ExpectedSha256`. The Windows-only small tools
-are not part of the job. To measure one platform again, dispatch the workflow on
+(`paired_run.py extra ... -- --windows-tools DIR`) and the large replace of Windows
+(`windows-replace`, over 90 minutes on a hosted runner) are not part of the job.
+Measure both on the reference PC with the same executable, with
+`BYKIT_BENCH_ROUNDS=100` for their p90. To measure one platform again, dispatch the workflow on
 the branch with `platform`. Each run makes its own build, so all files of a platform
 must come from the same build. To measure parts of a run again, for example one that
 ran out of time, dispatch with `build_run` (that run's id) and `parts`:
 
 ```sh
-gh workflow run refresh-benchmarks.yml --ref BRANCH -f platform=windows -f build_run=RUN_ID -f parts='fixtures|replace'
+gh workflow run refresh-benchmarks.yml --ref BRANCH -f platform=windows -f build_run=RUN_ID -f parts='fixtures|shot'
 ```
 
 It takes the builds of that run, checks that the runtime sources are the same, and

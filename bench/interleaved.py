@@ -2,7 +2,7 @@
 
     python bench/interleaved.py PART RUN
     python bench/interleaved.py --plan all|PLATFORM   # the job lists of the workflow
-    python bench/interleaved.py --plan windows --parts 'fixtures|replace' --again
+    python bench/interleaved.py --plan windows --parts 'fixtures|shot' --again
     python bench/interleaved.py --plan all --parts 'macos-probe=agents:probe,network:small' --again
 
 Each part is a few calls of paired_run.py, and every call writes its own files,
@@ -60,7 +60,7 @@ PARTS = {
     "macos-agents-runners": [agents("runners", "small")],
     "macos-browser": [usual("browser", "small"), agents("browser", "small")],
 
-    # The longest parts first: at most twenty jobs run at once.
+    # The longest parts first: at most twenty jobs run at once. LOCAL has those that no job runs.
     "windows-replace": [usual("replace", "large", True, settle="0.2")],
     "windows-network": [agents("network", "small", True)],
     "windows-playwright-a": [playwright("shot,trace")],
@@ -94,6 +94,10 @@ PARTS = {
 # The two longest parts leave out the release that no target or kept value of their cases comes
 # from (`since` in the last benchmark asset). Look again after each release.
 UNUSED = {"windows-network": "v0.4.34", "windows-replace": "v0.4.33"}
+
+# Too slow for a hosted runner: 800 files written 800 times took over 90 minutes there. The
+# reference PC measures it. See "windows-replace" in release-guard.md.
+LOCAL = {"windows-replace"}
 
 
 def custom(text):
@@ -175,7 +179,8 @@ def plan(platform, parts="", again=False):
     them with the build of an earlier run: no new build, no reports."""
     hosts = [name for name in HOSTS if platform in ("all", name)]
     new = [] if again else hosts
-    wanted = custom(parts) if "=" in parts else [part for part in PARTS if re.search(parts, part)]
+    wanted = custom(parts) if "=" in parts else [
+        part for part in PARTS if re.search(parts, part) and part not in LOCAL]
     chosen = [part for part in wanted if part.split("-")[0] in hosts]
     if not chosen:
         sys.exit(f"No part of {platform} matches {parts!r}")

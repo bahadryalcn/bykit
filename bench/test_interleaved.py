@@ -63,7 +63,8 @@ class Parts(unittest.TestCase):
         for name in interleaved.plan("all"):
             self.assertIn("fromJSON(needs.plan.outputs.%s)" % name, text)
             self.assertIn("%s: ${{ steps.plan.outputs.%s }}" % (name, name), text)
-        self.assertEqual(interleaved.plan("all")["parts"], list(interleaved.PARTS))
+        parts = interleaved.plan("all")["parts"]
+        self.assertEqual(sorted([*parts, *interleaved.LOCAL]), sorted(interleaved.PARTS))
 
     def test_a_part_that_leaves_out_a_release_exists(self):
         self.assertLessEqual(set(interleaved.UNUSED), set(interleaved.PARTS))
@@ -76,9 +77,9 @@ class Parts(unittest.TestCase):
         self.assertEqual([len(interleaved.plan(name)["reports"]) for name in ("all", "linux", "macos")], [2, 1, 1])
 
     def test_parts_measured_again_need_no_build_and_get_new_names(self):
-        plan = interleaved.plan("windows", "fixtures|replace", again=True)
+        plan = interleaved.plan("windows", "fixtures|shot", again=True)
         self.assertEqual((plan["builds"], plan["reports"]), ([], []))
-        self.assertEqual(plan["parts"], ["windows-replace", "windows-fixtures"])
+        self.assertEqual(plan["parts"], ["windows-fixtures", "windows-shot"])
         self.assertFalse(set(plan["runs"]) & set(interleaved.plan("windows")["runs"]))
         with self.assertRaises(SystemExit):
             interleaved.plan("linux", "fixtures")

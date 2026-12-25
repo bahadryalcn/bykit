@@ -12,7 +12,7 @@ on:
         options: [all, linux, macos, windows]
         default: all
       parts:
-        description: Only the interleaved parts that this expression matches (e.g. fixtures|replace), or new ones (see bench/interleaved.py)
+        description: Only the interleaved parts that this expression matches (e.g. fixtures|shot), or new ones (see bench/interleaved.py)
         type: string
         required: false
       references:
