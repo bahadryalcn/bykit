@@ -2913,8 +2913,11 @@ fn replace_installed_binary(
 }
 
 fn write_manifest(path: &Path, binary: &Path, sha256: &str, age_secs: u64) {
+    // In one step: the server also checks while it is idle, and the time of a file that is
+    // still being written would be another change.
+    let staged = path.with_extension("next");
     fs::write(
-        path,
+        &staged,
         json!({
             "version": "0.4.26",
             "binary": binary,
@@ -2923,7 +2926,8 @@ fn write_manifest(path: &Path, binary: &Path, sha256: &str, age_secs: u64) {
         .to_string(),
     )
     .unwrap();
-    set_age(path, Duration::from_secs(age_secs));
+    set_age(&staged, Duration::from_secs(age_secs));
+    fs::rename(&staged, path).unwrap();
 }
 
 #[test]
