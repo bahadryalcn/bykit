@@ -6,6 +6,11 @@ on:
         description: Optional stable tag for same-host diagnostics only (e.g. v0.4.32)
         type: string
         required: false
+      platform:
+        description: Measure only this platform again
+        type: choice
+        options: [all, linux, macos, windows]
+        default: all
   push:
     branches: ['bench-refresh/**']
 permissions:
@@ -60,19 +65,31 @@ jobs:
           path: paired.json
           if-no-files-found: error
 
+  # The jobs to run, from the parts in bench/interleaved.py.
+  plan:
+    if: github.event_name != 'workflow_dispatch' || inputs.paired_tag == ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      builds: ${{ steps.plan.outputs.builds }}
+      reports: ${{ steps.plan.outputs.reports }}
+      parts: ${{ steps.plan.outputs.parts }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - id: plan
+        env:
+          PLATFORM: ${{ inputs.platform || 'all' }}
+        run: python3 bench/interleaved.py --plan "$PLATFORM" >> "$GITHUB_OUTPUT"
+
   # One build for the reports and for the side-by-side runs: the release check compares its digest.
   build:
-    if: github.event_name != 'workflow_dispatch' || inputs.paired_tag == ''
+    needs: plan
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - os: ubuntu-latest
-            platform: linux
-          - os: macos-latest
-            platform: macos
-          - os: windows-latest
-            platform: windows
+        include: ${{ fromJSON(needs.plan.outputs.builds) }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     steps:
@@ -106,15 +123,12 @@ jobs:
           if-no-files-found: error
 
   measure:
-    needs: build
+    needs: [plan, build]
+    if: needs.plan.outputs.reports != '[]'
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - os: ubuntu-latest
-            platform: linux
-          - os: macos-latest
-            platform: macos
+        include: ${{ fromJSON(needs.plan.outputs.reports) }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 90
     env:
@@ -169,38 +183,12 @@ jobs:
   # The candidate and the earlier releases that set a target, in turn at every call. Each part runs
   # twice, in two jobs. bench/interleaved.py says what a part measures.
   interleaved:
-    needs: build
+    needs: [plan, build]
     strategy:
       fail-fast: false
       matrix:
         run: [1, 2]
-        part:
-          - macos-usual-text
-          - macos-usual-tools
-          - macos-agents-cli
-          - macos-agents-runners
-          - macos-browser
-          - windows-replace
-          - windows-network
-          - windows-playwright-a
-          - windows-playwright-b
-          - windows-fixtures
-          - windows-diff
-          - windows-jest
-          - windows-probe
-          - windows-pytest
-          - windows-browser
-          - windows-text
-          - windows-cli
-          - windows-shot
-          - windows-sessions
-          - windows-vitest
-          - linux-usual-full
-          - linux-usual-rest
-          - linux-agents-a
-          - linux-agents-b
-          - linux-browser
-          - linux-network
+        part: ${{ fromJSON(needs.plan.outputs.parts) }}
     runs-on: ${{ startsWith(matrix.part, 'windows-') && 'windows-latest' || startsWith(matrix.part, 'macos-') && 'macos-latest' || 'ubuntu-latest' }}
     timeout-minutes: 60
     env:

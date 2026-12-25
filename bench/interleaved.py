@@ -1,6 +1,7 @@
 """The parts of the job `interleaved` in refresh-benchmarks.yml.
 
     python bench/interleaved.py PART RUN
+    python bench/interleaved.py --plan all|PLATFORM   # the job lists of the workflow
 
 Each part is a few calls of paired_run.py, and every call writes its own files,
 so the artifacts of all parts fit in one folder. A part with an open p90 target
@@ -9,6 +10,7 @@ The job sets REFERENCES, OUT and, for the comparison tools, TOOLS.
 """
 
 import argparse
+import json
 import os
 from pathlib import Path
 import shutil
@@ -18,6 +20,7 @@ import sys
 BENCH = Path(__file__).resolve().parent
 ROOT = BENCH.parent
 RUNS = (1, 2)
+HOSTS = {"linux": "ubuntu-latest", "macos": "macos-latest", "windows": "windows-latest"}
 FULL = 100   # timed rounds that a p90 or p95 needs
 SECONDS = 120  # for the other commands
 PEAK = 12    # rounds of the Linux peak memory pass, at least 10 observations
@@ -143,7 +146,22 @@ def command(item, part, run, references, tag, candidate, out, extra, peak=False)
     return cmd, env
 
 
+def plan(platform):
+    """The matrices of the workflow. The Windows reports are made on the reference PC, not there."""
+    hosts = [name for name in HOSTS if platform in ("all", name)]
+    return {"builds": [{"platform": name, "os": HOSTS[name]} for name in hosts],
+            "reports": [{"platform": name, "os": HOSTS[name]} for name in hosts if name != "windows"],
+            "parts": [part for part in PARTS if part.split("-")[0] in hosts]}
+
+
 def main(argv=None):
+    argv = sys.argv[1:] if argv is None else argv
+    if argv[:1] == ["--plan"]:
+        p = argparse.ArgumentParser()
+        p.add_argument("--plan", choices=("all", *HOSTS), required=True)
+        for name, jobs in plan(p.parse_args(argv).plan).items():
+            print(f"{name}={json.dumps(jobs)}")
+        return
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("part", choices=PARTS)
     p.add_argument("run", type=int, choices=RUNS)

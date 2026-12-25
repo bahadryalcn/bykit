@@ -59,9 +59,17 @@ class Parts(unittest.TestCase):
 
     def test_the_workflow_runs_every_part(self):
         text = (interleaved.ROOT / ".github/workflows/refresh-benchmarks.yml").read_text(encoding="utf-8")
-        job = text[text.index("\n  interleaved:"):]
-        listed = [line.strip()[2:] for line in job[job.index("part:"):job.index("runs-on:")].splitlines() if line.strip().startswith("- ")]
-        self.assertEqual(listed, list(interleaved.PARTS))
+        for name in interleaved.plan("all"):
+            self.assertIn("fromJSON(needs.plan.outputs.%s)" % name, text)
+            self.assertIn("%s: ${{ steps.plan.outputs.%s }}" % (name, name), text)
+        self.assertEqual(interleaved.plan("all")["parts"], list(interleaved.PARTS))
+
+    def test_a_plan_for_one_platform(self):
+        plan = interleaved.plan("windows")
+        self.assertEqual(plan["builds"], [{"platform": "windows", "os": "windows-latest"}])
+        self.assertEqual(plan["reports"], [])
+        self.assertTrue(plan["parts"] and all(part.startswith("windows-") for part in plan["parts"]))
+        self.assertEqual([len(interleaved.plan(name)["reports"]) for name in ("all", "linux", "macos")], [2, 1, 1])
 
     def test_full_rounds_and_the_peak_pass(self):
         item = interleaved.usual("port", "small", True)

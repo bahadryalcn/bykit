@@ -11,7 +11,8 @@ echo '{"name":"bench-tools","private":true}' > package.json
 if [[ "$PLATFORM" == windows ]]; then
   # No venv: its python.exe is a launcher that starts a second process (benchenv.check_python).
   python -m pip install "${packages[@]}"
-  npm install --ignore-scripts --no-audit --no-fund --save-exact @playwright/cli@0.1.26 "${modules[@]}"
+  # npm 10 of the runner stops at these modules: Cannot read properties of null (reading 'edgesOut').
+  npx --yes npm@11.19.1 install --ignore-scripts --no-audit --no-fund --save-exact @playwright/cli@0.1.26 "${modules[@]}"
   get() {
     curl --retry 3 -fsSL "$1" -o pkg.zip
     echo "$2 *pkg.zip" | sha256sum -c -

@@ -255,7 +255,9 @@ splits it into parts. A part with an open p90 target takes 100 rounds, the other
 stop a command after two minutes. Download the Windows executable from the
 `build-windows` artifact for the local Windows reports and pass its digest to
 `refresh-windows.ps1 -ExpectedSha256`. The Windows-only small tools
-are not part of the job. Fetch the paired files and see the open targets with:
+are not part of the job. To measure one platform again, dispatch the workflow on
+the branch with `platform`. Each run makes its own build, so all files of a platform
+must come from the same run. Fetch the paired files and see the open targets with:
 
 ```sh
 python bench/collect_paired.py RUN_ID --previous target/bykit-v0.4.35-benchmarks.json
