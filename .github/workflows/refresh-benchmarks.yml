@@ -231,7 +231,7 @@ jobs:
             gh release download "$tag" --pattern "$archive" --pattern SHA256SUMS --dir "earlier/$tag"
             (cd "earlier/$tag"
              awk -v file="$archive" '$2 == file || $2 == "*" file { print }' SHA256SUMS | check
-             if [[ "$PLATFORM" == windows ]]; then unzip -o "$archive" bykit.exe; else tar -xzf "$archive" bykit; fi)
+             if [[ "$PLATFORM" == windows ]]; then python -m zipfile -e "$archive" .; else tar -xzf "$archive" bykit; fi)
           done
       - name: Measure all builds in turn
         timeout-minutes: 50

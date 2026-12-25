@@ -18,13 +18,16 @@ if [[ "$PLATFORM" == windows ]]; then
     echo "$2 *pkg.zip" | sha256sum -c -
   }
   get https://github.com/BurntSushi/ripgrep/releases/download/16.0.0/ripgrep-16.0.0-x86_64-pc-windows-msvc.zip f418ae83e63046a94a7b5f3a44bf3a169f66e689164856ecee02547131c73931
-  unzip -o -j pkg.zip '*/rg.exe'
+  # The Git Bash of the runner has no unzip.
+  python -m zipfile -e pkg.zip rg
+  cp rg/*/rg.exe .
   url=https://blood-lang.org/releases/bgrep/v0.1.7/bgrep-0.1.7-windows-x86_64.zip
   # The vendor removed 0.1.7. The archived copy holds the same bgrep.exe as the local runs.
   # Without it only the bgrep call of one part fails, not every Windows job.
   if curl -fsSL --retry 5 --retry-all-errors "https://web.archive.org/web/20261211122354id_/$url" -o pkg.zip &&
     echo "3b605dbf4b978b3103d4e05b08bbd99ee5a716c74cdace4392500c1c24a27502 *pkg.zip" | sha256sum -c -; then
-    unzip -o pkg.zip bgrep.exe
+    python -m zipfile -e pkg.zip bgrep
+    cp bgrep/bgrep.exe .
   else
     echo "::warning::bgrep could not be fetched"
   fi
