@@ -23,7 +23,7 @@ fn host_guidance_is_a_read_only_subset_of_installed_instructions() {
     for (role, limit) in [("owner", 183), ("child", 148)] {
         let hint = guidance[role].as_str().unwrap();
         assert!(hint.len() <= limit);
-        assert!(hint.contains("bykit find -c -e P -e Q DIR"));
+        assert!(hint.contains("bykit find -c -e RE -e RE DIR"));
         assert!(hint.contains("bykit json F [K]"));
         assert!(hint.contains("bykit run -- CMD"));
         assert!(hint.contains("bykit log F.log\nbykit sql DB --discover or SQL"));
@@ -35,7 +35,7 @@ fn host_guidance_is_a_read_only_subset_of_installed_instructions() {
     }
     let owner = guidance["owner"].as_str().unwrap();
     assert!(owner.starts_with(
-        "Count: bykit find -c -e P -e Q DIR -t EXT\nbykit read F 'D/*/F'\nbykit inspect FN -d\n"
+        "Count: bykit find -c -e RE -e RE DIR -t EXT\nbykit read F 'D/*/F'\nbykit inspect FN -d\n"
     ));
     assert!(owner.contains("bykit sql DB --discover or SQL\nbykit diff --tree"));
     p.bykit()
@@ -61,7 +61,7 @@ fn setup_init_and_doctor_agree_on_one_managed_instruction_block() {
             .success();
         let text = project.read("AGENTS.md");
         assert!(text.starts_with("Owner rules\n"));
-        assert_eq!(text.matches("bykit find -c -e P -e Q DIR").count(), 1);
+        assert_eq!(text.matches("bykit find -c -e RE -e RE DIR").count(), 1);
         assert_eq!(text.matches("<!-- bykit:start -->").count(), 1);
         project.bykit().arg("init").assert().success();
         assert_eq!(project.read("AGENTS.md"), text);
@@ -1515,7 +1515,7 @@ fn global_instructions_install_upgrade_preserve_foreign_and_uninstall() {
     assert!(!claude_md.contains("native"));
     let json = claude_md.find("bykit json F [K]").unwrap();
     let search = claude_md.find("bykit find NAME FILE").unwrap();
-    assert!(claude_md.contains("bykit find -c -e P -e Q DIR"));
+    assert!(claude_md.contains("bykit find -c -e RE -e RE DIR"));
     assert!(claude_md.contains("Skip tool search. Stop when done."));
     assert!(claude_md.contains("No key = all. / literal."));
     assert!(claude_md

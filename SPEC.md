@@ -1255,7 +1255,8 @@ The block recommends `bykit find NAME FILE` for a single line,
 or a pattern.
 Both host hints include `bykit sql DB --discover` or one SQL query,
 `bykit diff --tree` for tracked paths and `bykit log FILE` for error triage.
-Repeat `-e` with `-c` for independent counts.
+Repeat `-e` with `-c` for independent counts. The line says `RE`, not `P`: agents took `P`
+for plain text and repeated the count with a regular expression.
 `inspect` covers definitions and callers. Use `-s` only for a known symbol name.
 The owner hint fits 183 characters and the child hint fits 148.
 
