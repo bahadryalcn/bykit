@@ -284,6 +284,8 @@ Run `bykit setup --dry-run` inside a repo to preview changes. Run `bykit setup` 
 
 For Claude Code the hook also shortens long shell and `Grep` output before the model reads it: repeated folders and file names are written once, and every path, line number and text stays.
 
+The hook rewrites a command only when the result can be trusted to say the same. A rewritten `grep -r` lists binary matches and names the ignored paths it did not search (add `--no-ignore` to include them), a rewritten `rg` leaves hidden files out as `rg` does, and `git diff REV` is rewritten only for `HEAD` and its ancestors.
+
 In Codex, open `/hooks` after installation or a hook change. Review the Bykit command under `PreToolUse` (`Bash`) before trusting it. [Codex](https://developers.openai.com/codex/hooks/) sends `exec_command` as `Bash` and skips hooks awaiting review. The CLI and MCP tools work independently of hook approval.
 
 **Global setup** applies across projects. The shell and PowerShell installers run it automatically unless `BYKIT_NO_SETUP=1`. For Cargo and standalone binaries, run it once.
@@ -388,7 +390,7 @@ with printed bytes. It does not establish a token bill.
 
 ## What you can do
 
-`bykit rg` is an alias for `bykit find`. Try `bykit rg -n 'parse|render' src` or `bykit rg -c TODO src` for matching lines per file. Both use Bykit's search flags, paging and output format. They work without installing ripgrep and leave the system `rg` command alone.
+`bykit rg` is an alias for `bykit find`. Try `bykit rg -n 'parse|render' src` or `bykit rg -c TODO src` for matching lines per file. Both use Bykit's search flags, paging and output format. They work without installing ripgrep and leave the system `rg` command alone. `find` respects ignore files (`--no-ignore` searches them too). `replace` changes text files only and names the matching files it left because they are binary or not UTF-8. `bykit json --set` changes only the edited text of a JSON, YAML or TOML file.
 
 | What you need | Command |
 | --- | --- |

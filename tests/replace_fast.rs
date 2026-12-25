@@ -221,3 +221,42 @@ fn hidden_files_stay_hidden_in_a_batch() {
     let attributes = fs::metadata(&hidden).unwrap().file_attributes();
     assert_ne!(attributes & HIDDEN, 0, "{attributes:#x}");
 }
+
+#[test]
+fn files_with_a_match_that_cannot_be_edited_are_named() {
+    let t = Tree::new();
+    t.write("a.txt", "foo\n");
+    fs::write(t.path().join("nul.dat"), b"foo\n\0rest\n").unwrap();
+    fs::write(t.path().join("latin.txt"), b"foo caf\xe9\n").unwrap();
+    // Skipped kinds without a match are not mentioned.
+    fs::write(t.path().join("other.bin"), b"bar\0\xff").unwrap();
+    let why = "not changed: 2 matching files are binary or not UTF-8: \
+               latin.txt (not UTF-8), nul.dat (NUL byte)";
+    for extra in [None, Some("--regex"), Some("--apply")] {
+        let output = t
+            .cmd()
+            .args(["replace", "foo", "X", "."])
+            .args(extra)
+            .assert()
+            .success();
+        let text = String::from_utf8_lossy(&output.get_output().stdout).into_owned();
+        assert!(text.starts_with("1 match in 1 file ("), "{extra:?}: {text}");
+        assert!(text.contains(why), "{extra:?}: {text}");
+        assert!(!text.contains("other.bin"), "{text}");
+    }
+    assert_eq!(t.read("a.txt"), "X\n");
+    assert_eq!(
+        fs::read(t.path().join("nul.dat")).unwrap(),
+        b"foo\n\0rest\n"
+    );
+    // With no file that can be changed, and in JSON.
+    let output = t
+        .cmd()
+        .args(["replace", "foo", "X", ".", "--apply", "--quiet", "--json"])
+        .assert()
+        .success();
+    let reply: serde_json::Value = serde_json::from_slice(&output.get_output().stdout).unwrap();
+    assert!(reply["output"].as_str().unwrap().contains(why), "{reply}");
+    assert_eq!(reply["notChanged"][1]["path"], "nul.dat", "{reply}");
+    assert_eq!(reply["notChangedFiles"], 2, "{reply}");
+}

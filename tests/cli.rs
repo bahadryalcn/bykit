@@ -1375,7 +1375,7 @@ fn json_expect_each_checks_every_file_before_set_each_writes() {
         .assert()
         .success()
         .stdout("updated 1 file: 1 replaced (2 values as expected)\n");
-    assert_eq!(read("de.json"), "{\"Save\":\"Speichern\"}");
+    assert_eq!(read("de.json"), "{\"Save\": \"Speichern\"}");
     for (expect, message) in [
         ("-", "--set-each and --expect-each cannot both read stdin"),
         (

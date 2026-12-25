@@ -151,7 +151,7 @@ fn shell_first_search_and_test_rewrites_are_conservative() {
     ] {
         let response: Value = serde_json::from_str(&rewrite(command)).unwrap();
         assert_eq!(
-            response["hookSpecificOutput"]["updatedInput"]["command"],
+            unscoped(&response["hookSpecificOutput"]["updatedInput"]["command"]),
             expected
         );
     }
@@ -1422,7 +1422,11 @@ fn cd_prefix_rewrites_safe_literal_dirs_and_rejects_escapes_and_compounds() {
             600_001,
         ),
     ] {
-        assert_eq!(rewritten(command, timeout), expected, "{command}");
+        assert_eq!(
+            unscoped(&rewritten(command, timeout).into()),
+            expected,
+            "{command}"
+        );
     }
 
     // Verify MSYS2 Git Bash `/c/...` drive syntax for Claude and backslash path for Codex on Windows.
@@ -1437,7 +1441,9 @@ fn cd_prefix_rewrites_safe_literal_dirs_and_rejects_escapes_and_compounds() {
             let drive = (bytes[0] as char).to_ascii_lowercase();
             let msys_root = format!("/{drive}{}", &fwd_root[2..]);
             assert_eq!(
-                rewritten(&format!("cd {msys_root} && grep -rn \"main\" src/"), 5_000),
+                unscoped(
+                    &rewritten(&format!("cd {msys_root} && grep -rn \"main\" src/"), 5_000).into()
+                ),
                 format!("cd {msys_root} && bykit find -n -F -e \"main\" -- src/")
             );
         }
@@ -1634,6 +1640,14 @@ fn grep_rewrites_safe_flags_and_rejects_unsafe_forms() {
             "bykit find -e 'foo|bar' -- sample.txt",
         ),
         (
+            "grep -rnE '\\bfoo\\(\\)|\\w+\\s' src/",
+            "bykit find -n -e '\\bfoo\\(\\)|\\w+\\s' -- src/",
+        ),
+        (
+            "grep -rnE '[[:digit:]]+[^]a-z-]' src/",
+            "bykit find -n -e '[[:digit:]]+[^]a-z-]' -- src/",
+        ),
+        (
             "grep -l hello sample.txt",
             "bykit find --files -F -e hello -- sample.txt",
         ),
@@ -1650,7 +1664,8 @@ fn grep_rewrites_safe_flags_and_rejects_unsafe_forms() {
         assert!(!out.is_empty(), "expected rewrite for: {command}");
         let reply: Value = serde_json::from_str(&out).unwrap();
         assert_eq!(
-            reply["hookSpecificOutput"]["updatedInput"]["command"], expected,
+            unscoped(&reply["hookSpecificOutput"]["updatedInput"]["command"]),
+            expected,
             "{command}"
         );
     }
@@ -1692,6 +1707,13 @@ fn grep_rewrites_safe_flags_and_rejects_unsafe_forms() {
         "grep -rn \"foo*\" src/",
         // ERE backreference unsupported in Rust regex
         "grep -rnE '(foo)\\1' src/",
+        // Escapes that grep reads as the plain letter, and brackets it reads literally
+        "grep -rnE '\\d+' src/",
+        "grep -rnE 'a\\tb' src/",
+        "grep -rnE '[\\w]' src/",
+        "grep -rnE '[[]' src/",
+        "grep -rnE '[a&&b]' src/",
+        "grep -E '\\d+' sample.txt",
         // Non-recursive directory, binary, BOM, missing
         "grep -n foo src",
         "grep -n -F needle binary.dat",
@@ -1875,7 +1897,8 @@ fn test_truncation_pipes_rewrite_to_bykit_run_and_reject_other_pipes() {
         assert!(!out.is_empty(), "expected rewrite for: {command}");
         let reply: Value = serde_json::from_str(&out).unwrap();
         assert_eq!(
-            reply["hookSpecificOutput"]["updatedInput"]["command"], expected,
+            unscoped(&reply["hookSpecificOutput"]["updatedInput"]["command"]),
+            expected,
             "{command}"
         );
     }
@@ -1939,17 +1962,19 @@ fn git_diff_rewrites_safe_readonly_forms_and_rejects_unsupported() {
         ("git diff --cached --stat", "bykit diff --staged"),
         ("git diff --stat --staged", "bykit diff --staged"),
         (
-            "git diff main -- src/app.rs",
-            "bykit diff --base main --file src/app.rs",
+            "git diff HEAD~1 -- src/app.rs",
+            "bykit diff --base HEAD~1 --file src/app.rs",
         ),
         (
             "git diff HEAD -- src/app.rs",
             "bykit diff --base HEAD --file src/app.rs",
         ),
         (
-            "git diff --staged main -- src/app.rs",
-            "bykit diff --staged --base main --file src/app.rs",
+            "git diff --staged 'HEAD^' -- src/app.rs",
+            "bykit diff --staged --base 'HEAD^' --file src/app.rs",
         ),
+        ("git diff '@~2^2'", "bykit diff --base '@~2^2'"),
+        ("git diff main...HEAD", "bykit diff main...HEAD"),
         ("git diff -- src/app.rs", "bykit diff --file src/app.rs"),
         (
             "git diff --staged -- src/app.rs",
@@ -1967,8 +1992,8 @@ fn git_diff_rewrites_safe_readonly_forms_and_rejects_unsupported() {
             "cd sub && bykit diff --staged",
         ),
         (
-            "cd sub && git diff main -- inner.ts",
-            "cd sub && bykit diff --base main --file inner.ts",
+            "cd sub && git diff HEAD -- inner.ts",
+            "cd sub && bykit diff --base HEAD --file inner.ts",
         ),
         (
             "git diff -- 'sub dir/spaced.ts'",
@@ -1982,8 +2007,8 @@ fn git_diff_rewrites_safe_readonly_forms_and_rejects_unsupported() {
             "bykit diff --file src/app.rs",
         ),
         (
-            "git --no-pager diff main -- src/app.rs",
-            "bykit diff --base main --file src/app.rs",
+            "git --no-pager diff HEAD -- src/app.rs",
+            "bykit diff --base HEAD --file src/app.rs",
         ),
         ("cd sub && git --no-pager diff", "cd sub && bykit diff"),
     ] {
@@ -1991,7 +2016,8 @@ fn git_diff_rewrites_safe_readonly_forms_and_rejects_unsupported() {
         assert!(!out.is_empty(), "expected rewrite for: {command}");
         let reply: Value = serde_json::from_str(&out).unwrap();
         assert_eq!(
-            reply["hookSpecificOutput"]["updatedInput"]["command"], expected,
+            unscoped(&reply["hookSpecificOutput"]["updatedInput"]["command"]),
+            expected,
             "{command}"
         );
     }
@@ -2009,6 +2035,17 @@ fn git_diff_rewrites_safe_readonly_forms_and_rejects_unsupported() {
         "git diff --numstat",
         "git diff -w",
         "git diff --check",
+        // `bykit diff --base` compares with the merge base: only a revision that HEAD
+        // holds means the same as in Git.
+        "git diff main",
+        "git diff origin/main -- src/app.rs",
+        "git diff --staged main",
+        "git diff abc1234",
+        "git diff v1.0.0 -- src/app.rs",
+        "git diff ORIG_HEAD",
+        "git diff HEADX",
+        "git diff HEAD@{1}",
+        "git diff HEAD^!",
         // Conflicting / duplicate / ambiguous forms
         "git diff --staged --cached",
         "git diff --staged main..HEAD",
@@ -2101,7 +2138,8 @@ fn rg_files_and_git_log_oneline_rewrite_only_safe_literal_forms() {
         assert!(!out.is_empty(), "expected rewrite for: {command}");
         let reply: Value = serde_json::from_str(&out).unwrap();
         assert_eq!(
-            reply["hookSpecificOutput"]["updatedInput"]["command"], expected,
+            unscoped(&reply["hookSpecificOutput"]["updatedInput"]["command"]),
+            expected,
             "{command}"
         );
     }
@@ -2267,7 +2305,8 @@ fn timeout_prefix_and_lint_typecheck_rewrites_are_safe() {
         assert!(!out.is_empty(), "expected rewrite for: {command}");
         let reply: Value = serde_json::from_str(&out).unwrap();
         assert_eq!(
-            reply["hookSpecificOutput"]["updatedInput"]["command"], expected,
+            unscoped(&reply["hookSpecificOutput"]["updatedInput"]["command"]),
+            expected,
             "{command}"
         );
     }
@@ -2400,7 +2439,8 @@ fn grep_include_and_search_truncation_pipes_rewrite_safely() {
         assert!(!out.is_empty(), "expected rewrite for: {command}");
         let reply: Value = serde_json::from_str(&out).unwrap();
         assert_eq!(
-            reply["hookSpecificOutput"]["updatedInput"]["command"], expected,
+            unscoped(&reply["hookSpecificOutput"]["updatedInput"]["command"]),
+            expected,
             "{command}"
         );
     }
@@ -2425,7 +2465,8 @@ fn grep_include_and_search_truncation_pipes_rewrite_safely() {
         if cfg!(windows) {
             let reply: Value = serde_json::from_str(&out).unwrap();
             assert_eq!(
-                reply["hookSpecificOutput"]["updatedInput"]["command"], expected,
+                unscoped(&reply["hookSpecificOutput"]["updatedInput"]["command"]),
+                expected,
                 "{command}"
             );
         } else {
@@ -2511,7 +2552,8 @@ fn powershell_get_content_slice_rewrites_on_windows_only() {
         if cfg!(windows) {
             let reply: Value = serde_json::from_str(&out).unwrap();
             assert_eq!(
-                reply["hookSpecificOutput"]["updatedInput"]["command"], expected,
+                unscoped(&reply["hookSpecificOutput"]["updatedInput"]["command"]),
+                expected,
                 "{command}"
             );
         } else {
@@ -2596,7 +2638,8 @@ fn git_show_rewrites_only_repo_root_files_and_git_status_is_left_untouched() {
         assert!(!out.is_empty(), "expected rewrite for: {command}");
         let reply: Value = serde_json::from_str(&out).unwrap();
         assert_eq!(
-            reply["hookSpecificOutput"]["updatedInput"]["command"], expected,
+            unscoped(&reply["hookSpecificOutput"]["updatedInput"]["command"]),
+            expected,
             "{command}"
         );
     }
@@ -2846,7 +2889,8 @@ fn test_grep_pipes_rewrite_but_exit_echo_chains_pass_through() {
         assert!(!out.is_empty(), "expected rewrite for: {command}");
         let reply: Value = serde_json::from_str(&out).unwrap();
         assert_eq!(
-            reply["hookSpecificOutput"]["updatedInput"]["command"], expected,
+            unscoped(&reply["hookSpecificOutput"]["updatedInput"]["command"]),
+            expected,
             "{command}"
         );
     }
@@ -3123,7 +3167,7 @@ fn claude_powershell_rewrites_only_supported_single_commands() {
         let reply: Value = serde_json::from_str(&run(command))
             .unwrap_or_else(|error| panic!("{command}: {error}"));
         assert_eq!(
-            reply["hookSpecificOutput"]["updatedInput"],
+            unscoped(&reply["hookSpecificOutput"]["updatedInput"]),
             json!({"command": expected, "timeout": 420_000})
         );
     }
@@ -3360,7 +3404,8 @@ fn curl_get_rewrites_only_quiet_loopback_requests() {
         assert!(!out.is_empty(), "expected rewrite for: {command}");
         let reply: Value = serde_json::from_str(&out).unwrap();
         assert_eq!(
-            reply["hookSpecificOutput"]["updatedInput"]["command"], expected,
+            unscoped(&reply["hookSpecificOutput"]["updatedInput"]["command"]),
+            expected,
             "{command}"
         );
     }
@@ -3508,7 +3553,8 @@ fn claude_hook_rewrites_common_safe_commands_and_leaves_compound_untouched() {
         assert!(!out.is_empty(), "expected rewrite for: {command}");
         let reply: Value = serde_json::from_str(&out).unwrap();
         assert_eq!(
-            reply["hookSpecificOutput"]["updatedInput"]["command"], expected,
+            unscoped(&reply["hookSpecificOutput"]["updatedInput"]["command"]),
+            expected,
             "{command}"
         );
     }
@@ -3637,4 +3683,108 @@ fn waiting_for_the_event_does_not_count_as_hook_time() {
     let log = std::fs::read_to_string(dir.path().join("bykit/stats.jsonl")).unwrap();
     let record: Value = serde_json::from_str(log.lines().next().unwrap()).unwrap();
     assert!(record["ms"].as_u64().unwrap() < 2_500, "{log}");
+}
+
+/// A reply without the flags that say which tool a `find` stands in for; the tests below
+/// look at them.
+fn unscoped(value: &Value) -> Value {
+    match value {
+        Value::String(text) => text
+            .replace(" --as-grep", "")
+            .replace(" --as-rg", "")
+            .into(),
+        Value::Object(map) => map
+            .iter()
+            .map(|(key, value)| (key.clone(), unscoped(value)))
+            .collect::<serde_json::Map<_, _>>()
+            .into(),
+        other => other.clone(),
+    }
+}
+
+/// The command the hook turns `command` into, and what running it prints.
+fn rewritten_run(project: &Project, command: &str, extra: &[&str]) -> (String, i32, String) {
+    let out = handle(project, "claude", claude_event(project, command));
+    let reply: Value = serde_json::from_str(&out).expect(command);
+    let rewritten = reply["hookSpecificOutput"]["updatedInput"]["command"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let mut words: Vec<&str> = rewritten.split(' ').skip(1).collect();
+    let at = words
+        .iter()
+        .position(|word| *word == "--")
+        .unwrap_or(words.len());
+    words.splice(at..at, extra.iter().copied());
+    let output = project.bykit().args(words).output().unwrap();
+    let text = [output.stdout, output.stderr].concat();
+    let text = String::from_utf8_lossy(&text).replace('\\', "/");
+    (rewritten, output.status.code().unwrap(), text)
+}
+
+#[test]
+fn a_rewritten_grep_says_what_it_did_not_search() {
+    let project = Project::new();
+    project.write("src/a.txt", "needle\n");
+    project.write("data.bin", "needle\0");
+    // Nothing is skipped: no note, and `.git` without a match is not named.
+    project.write(".git/config", "[core]\n");
+    let (command, code, text) = rewritten_run(&project, "grep -rn needle .", &[]);
+    assert!(command.starts_with("bykit find --as-grep "), "{command}");
+    assert_eq!(code, 0, "{text}");
+    assert!(text.contains("src/a.txt"), "{text}");
+    assert!(text.contains("Binary file data.bin matches"), "{text}");
+    assert!(!text.contains("not searched"), "{text}");
+
+    project.write(".gitignore", "/out/\n*.log\n");
+    project.write("out/b.txt", "needle\n");
+    project.write("x.log", "needle\n");
+    project.write(".git/packed-refs", "needle\n");
+    let (_, code, text) = rewritten_run(&project, "grep -rn needle .", &[]);
+    assert_eq!(code, 0, "{text}");
+    assert!(!text.contains("out/b.txt"), "{text}");
+    assert!(
+        text.contains(
+            "not searched, unlike grep: .git/, out/, x.log; add --no-ignore to include them"
+        ),
+        "{text}"
+    );
+    let (_, _, all) = rewritten_run(&project, "grep -rn needle .", &["--no-ignore"]);
+    for found in ["out/b.txt", "x.log", ".git/packed-refs", "data.bin matches"] {
+        assert!(all.contains(found), "{found}: {all}");
+    }
+    assert!(!all.contains("not searched"), "{all}");
+    // A miss says so, too.
+    let (_, code, text) = rewritten_run(&project, "grep -rl absent .", &[]);
+    assert_eq!(code, 1, "{text}");
+    assert!(
+        text.contains("not searched, unlike grep: out/, x.log;"),
+        "{text}"
+    );
+}
+
+#[test]
+fn a_rewritten_rg_searches_what_rg_searches() {
+    let project = Project::new();
+    project.write("src/a.txt", "needle\n");
+    project.write(".env.example", "needle\n");
+    project.write(".github/ci.yml", "needle\n");
+    project.write("out/b.txt", "needle\n");
+    project.write(".gitignore", "out/\n");
+    for command in ["rg needle", "rg --files"] {
+        let (rewritten, code, text) = rewritten_run(&project, command, &[]);
+        assert!(rewritten.contains("--as-rg"), "{rewritten}");
+        assert_eq!(code, 0, "{text}");
+        assert!(text.contains("src/a.txt"), "{text}");
+        for unread in [".env.example", "ci.yml", "out/"] {
+            assert!(!text.contains(unread), "{unread}: {text}");
+        }
+    }
+    // As in rg, a glob that names a hidden file brings it back.
+    let (_, _, text) = rewritten_run(&project, "rg -g .env.example needle", &[]);
+    assert!(text.contains(".env.example"), "{text}");
+    // Outside a Git repository rg does not read `.gitignore`.
+    fs::remove_dir(project.path().join(".git")).unwrap();
+    let (_, _, text) = rewritten_run(&project, "rg needle", &[]);
+    assert!(text.contains("out/b.txt"), "{text}");
 }

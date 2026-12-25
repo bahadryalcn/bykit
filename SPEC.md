@@ -471,11 +471,11 @@ Apply many exact replacements across many files in one call. Input as JSON on st
   before a line break of the file is dropped, unless the replaced text also had a `\r`
   before it. `bykit replace '\r+\n' $'\n' FILE --regex --apply` (in Bash) removes every
   extra `\r` before a line break.
-- When the whole text is new (`create` with `overwrite`, JSON and JSONC writes, `init`, a
+- When the whole text is new (`create` with `overwrite`, JSONC writes, `init`, a
   formatter's output), the old and new lines are compared. Equal lines keep their ending
   and every `\r` before it, even if the new text lacks that `\r`. Where equal lines
   repeat, one can get the ending and the `\r`s of another. The new text decides about a
-  `\r` elsewhere, so JSON writes drop one between values, as they do other whitespace.
+  `\r` elsewhere, so JSONC writes drop one between values, as they do other whitespace.
 
 #### Raw patch input
 
@@ -604,6 +604,13 @@ never need `| tail`; the footer then only names the page and the next one.
 Pattern and replacement can start with `-`, such as `- item`, `-1` or `->`. Text that looks
 like an option (`-x`, `--name`, `--name=value`) exits 2 with `unexpected option`, unless `--`
 comes before the pattern.
+A file that holds a match but has a NUL byte or is not UTF-8 is never changed. It is not
+counted in `N matches in M files`; a line, in the dry run and with `--apply`, names how
+many such files there are, up to 10 of their paths and why: `not changed: 2 matching files
+are binary or not UTF-8: latin.txt (not UTF-8), nul.dat (NUL byte)`. `--json` also has
+`notChanged` (the listed files, each with `path` and `why`) and `notChangedFiles`. The exit
+code stays 0: leaving these files is not a failure. UTF-16 files with a byte order mark
+are edited as text.
 
 ### `bykit find <pattern> [paths…]`
 `bykit rg` is a CLI alias for `bykit find`. Both use the same parser, search engine,
@@ -620,6 +627,20 @@ which only brackets at the end of a part are open (`foo(|bar(`). Lookaround, bac
 other broken alternations and too large expressions stay errors, and `replace --regex` stays strict. `--type` also takes a comma list
 (`-t ts,tsx`). An argument that starts with `--` and holds a character that no flag has
 (`--font-sans|--font-ui:`) is the pattern.
+`--no-ignore` also searches what `.gitignore`, `.ignore` and the other ignore files name;
+`.git` stays out. Two hidden flags are set by the Bash hook, so that a rewritten search
+does not quietly differ from the tool it stands in for:
+
+- `--as-grep` (for `grep -r`): a binary file with a match is listed as `Binary file PATH
+  matches`, as grep does, also with `--files` and `--count`. If ignored paths were not
+  searched, the result is `partial` with `not searched, unlike grep: out/, x.log; add
+  --no-ignore to include them` (up to 5 names, then `and N more`); with nothing skipped
+  there is no note. `.git/` is named only when a file in it, outside `objects`, holds a
+  match, and `--no-ignore` then searches it, too. Symbolic links are not followed and are
+  named (`links not followed (search one by naming it): …`).
+- `--as-rg` (for `rg`): hidden files and folders are left out, unless a `--glob` matches
+  their name, `.gitignore` is read only in a Git repository, and `.rgignore` is read.
+
 Repeated `-e` patterns without `--count` find the lines that match any of them, as in rg.
 With two to 32 patterns, `bykit find -c -e P -e Q -- PATH` shares one directory walk
 and reads each file once. Totals follow argument order. A line matching both
@@ -1108,6 +1129,14 @@ The hook rewrites literal `npm test`, `node --test`, `cat FILE`, `grep [-F] WORD
 A `node`, `bun`, `deno`, `tsx` or `npx` command that is word for word `scripts.test` of the
 `package.json` in its folder is a test run too: it is what `npm test` runs.
 For two to eight verified text files, `cat` becomes `bykit read --all -- FILE...`.
+`grep -r` becomes `bykit find --as-grep`, and `rg` and `rg --files` become `bykit find
+--as-rg` (see `find`).
+A `grep -E` pattern that `find` reads differently stays as written: back references, escapes
+other than `\w \W \s \S \b \B` and punctuation (`\d` is a plain `d` to grep), and brackets
+that hold a backslash, a `[` or a doubled `&`, `~` or `-`.
+`git diff REV` becomes `bykit diff --base REV` only for `HEAD` or `@` with any `~N` and
+`^N` steps: `--base` compares with the merge base, which is REV only when HEAD holds it.
+Other revisions stay as written; ranges (`A..B`, `A...B`) go to `bykit diff` unchanged.
 Hook statistics classify the invocation after a literal `cd DIR &&` even if the
 directory is outside the permitted rewrite root. On Windows,
 Codex, Grok, Antigravity and OpenCode 2 under PowerShell also recognize literal `Get-Content FILE -TotalCount N` (including
@@ -1793,12 +1822,25 @@ come first where they are lower. TOML is read and edited on a thread with a 32 M
   with queries/`--keys`, or with each other.
 - A link stays: the file that it leads to is changed. `init` does the same.
 
+A number is printed as the file writes it, whatever its size or precision
+(`9007199254740993123456`, `3.141592653589793238`, `1e400`), also by `--keys`-free queries of
+a whole document and in change and `--expect` lines. A JSON or JSONC number written in a
+`--set` or `--expect` value keeps its text too. `--expect` compares numbers by their exact
+value: `1e5` matches `100000.0`, but `1` does not match `1.0`. YAML and TOML read numbers as
+64-bit.
+
+JSON writes change only the edited text: every other byte stays, including compact arrays,
+string escapes and the spelling of numbers. A new member is set off like the last one; a new
+object or array is written one entry per line with the file's indent, or compact in a file
+without indentation.
+
 JSON/JSONC mutations validate fully before writing, then use existing same-directory
-atomic write and concurrent-change detection. `serde_json` preserve_order retains
-object order; deletes preserve remaining order, new keys append. Preserve indentation
-from first indented line (including tabs); unindented input stays compact. Preserve
-trailing-newline presence, LF/CRLF, BOM and supported encoding. JSONC writes produce
-strict JSON: comments/trailing commas are not retained.
+atomic write and concurrent-change detection. Deletes preserve remaining order, new keys
+append. Trailing-newline presence, LF/CRLF, BOM and supported encoding are preserved. Of a
+key that is there twice, a read or `--set` takes the last, and `--delete` removes both.
+A JSONC write renders the whole file again, with the indentation of the first indented line
+(including tabs; unindented input stays compact), and produces strict JSON:
+comments/trailing commas are not retained.
 
 YAML and TOML writes change only the edited text; every other byte stays. The result is
 read back and must equal the value the same edit gives in JSON, including number types

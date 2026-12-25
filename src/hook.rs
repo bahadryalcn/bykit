@@ -1939,7 +1939,8 @@ fn rewrite_rg(parsed: &[Word<'_>], max: Option<usize>) -> Option<String> {
         return None;
     }
     let limit_str = max.map(|n| n.to_string());
-    let mut args: Vec<&str> = vec!["bykit find"];
+    // Plain `rg` leaves hidden files out, `find` does not.
+    let mut args: Vec<&str> = vec!["bykit find", "--as-rg"];
     args.extend(flags.iter().map(String::as_str));
     if let Some(ref limit) = limit_str {
         args.extend(["--max", limit.as_str()]);
@@ -1960,22 +1961,56 @@ fn context_count(value: &str) -> Option<&str> {
     }
 }
 
-fn has_ere_backref(pattern: &str) -> bool {
+/// Whether an extended regex means something else, or nothing, to the Rust regex engine:
+/// back references, escapes such as `\d` and `\t` that grep reads as the plain letter, and
+/// brackets that hold a backslash, a `[` or a set operator, which are literal in grep.
+fn ere_differs(pattern: &str) -> bool {
     let bytes = pattern.as_bytes();
     let mut index = 0;
     while index < bytes.len() {
-        if bytes[index] == b'\\' {
-            if let Some(&next) = bytes.get(index + 1) {
-                if matches!(next, b'1'..=b'9') {
+        match bytes[index] {
+            b'\\' => {
+                let next = bytes.get(index + 1).copied().unwrap_or(b'\\');
+                // `` \` `` and `\'` are the ends of the text to grep.
+                if matches!(next, b'`' | b'\'')
+                    || next.is_ascii_alphanumeric()
+                        && !matches!(next, b'w' | b'W' | b's' | b'S' | b'b' | b'B')
+                {
                     return true;
                 }
                 index += 2;
-                continue;
             }
+            b'[' => {
+                let Some(end) = bracket_end(bytes, index) else {
+                    return true;
+                };
+                index = end;
+            }
+            _ => index += 1,
         }
-        index += 1;
     }
     false
+}
+
+/// Where the bracket expression that opens at `open` ends, if both engines read it alike.
+fn bracket_end(bytes: &[u8], open: usize) -> Option<usize> {
+    let mut index = open + 1;
+    if bytes.get(index) == Some(&b'^') {
+        index += 1;
+    }
+    let first = index;
+    loop {
+        match *bytes.get(index)? {
+            b']' if index > first => return Some(index + 1),
+            b'[' if bytes.get(index + 1) == Some(&b':') => {
+                let close = bytes[index + 2..].windows(2).position(|two| two == b":]")?;
+                index += close + 4;
+            }
+            b'\\' | b'[' => return None,
+            byte @ (b'&' | b'~' | b'-') if bytes.get(index + 1) == Some(&byte) => return None,
+            _ => index += 1,
+        }
+    }
 }
 
 /// Only flags with matching find semantics; reject stdin, unknown flags and conflicts.
@@ -2199,7 +2234,7 @@ fn rewrite_grep(parsed: &[Word<'_>], cwd: &Path, max: Option<usize>) -> Option<S
     }
     let (pat_value, pat_original) = pattern?;
     if extended {
-        if has_ere_backref(pat_value) {
+        if ere_differs(pat_value) {
             return None;
         }
     } else if !fixed {
@@ -2223,6 +2258,10 @@ fn rewrite_grep(parsed: &[Word<'_>], cwd: &Path, max: Option<usize>) -> Option<S
 
     let limit_str = max.map(|n| n.to_string());
     let mut args = vec!["bykit find"];
+    if recursive {
+        // `find` leaves ignored files out; this makes it say so and list binary matches.
+        args.push("--as-grep");
+    }
     args.extend(flags);
     if let Some(ref limit) = limit_str {
         args.extend(["--max", limit.as_str()]);
@@ -3056,7 +3095,7 @@ fn grep_sink_pattern(stage: &str, powershell: bool) -> Option<String> {
     let regex = if fixed {
         regex::escape(pattern)
     } else if extended {
-        if has_ere_backref(pattern) {
+        if ere_differs(pattern) {
             return None;
         }
         pattern.to_owned()
@@ -3295,6 +3334,18 @@ fn safe_git_rev(word: &str) -> bool {
         && !Path::new(word).is_absolute()
 }
 
+/// Whether `rev` is HEAD or one of its ancestors by its spelling: `HEAD` or `@`, then any
+/// `~N` and `^N` steps.
+fn ancestor_of_head(rev: &str) -> bool {
+    let Some(steps) = rev.strip_prefix("HEAD").or_else(|| rev.strip_prefix('@')) else {
+        return false;
+    };
+    (steps.is_empty() || steps.starts_with(['~', '^']))
+        && steps
+            .bytes()
+            .all(|byte| matches!(byte, b'~' | b'^') || byte.is_ascii_digit())
+}
+
 fn safe_git_path(word: &str) -> bool {
     !word.is_empty()
         && !word.starts_with('-')
@@ -3409,11 +3460,14 @@ fn rewrite_git_diff(parsed: &[Word<'_>], cwd: &Path) -> Option<String> {
     if staged {
         args.push("--staged");
     }
-    if let Some((_, original)) = rev {
+    if let Some((word, original)) = rev {
         if is_range {
             args.push(original);
-        } else {
+        } else if ancestor_of_head(word) {
             args.extend(["--base", original]);
+        } else {
+            // `--base` compares with the merge base, Git with the revision itself.
+            return None;
         }
     }
     if paths.len() == 1 && !stat && !is_dir_path(cwd, paths[0].0) {
@@ -3434,11 +3488,11 @@ fn rewrite_git_diff(parsed: &[Word<'_>], cwd: &Path) -> Option<String> {
 /// and would search for `X` as a pattern otherwise. Any other flag fails open.
 fn rewrite_rg_files(parsed: &[Word<'_>], cwd: &Path) -> Option<String> {
     match parsed {
-        [("rg", _), ("--files", _)] => Some("bykit find --files".into()),
+        [("rg", _), ("--files", _)] => Some("bykit find --as-rg --files".into()),
         [("rg", _), ("--files", _), (dir, original)]
             if safe_git_path(dir) && cwd.join(dir).is_dir() =>
         {
-            Some(format!("bykit find --files {original}"))
+            Some(format!("bykit find --as-rg --files {original}"))
         }
         _ => None,
     }

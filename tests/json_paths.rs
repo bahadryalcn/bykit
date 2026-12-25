@@ -855,3 +855,77 @@ fn a_pattern_reads_one_key_of_every_file() {
     assert_eq!(code, 2, "{text}");
     assert!(text.contains("no file matches none/*.json"), "{text}");
 }
+
+const NUMBERS: &str = "{\n  \"a\": 1,\n  \"id\": 9007199254740993123456,\n  \"pi\": 3.141592653589793238,\n  \"low\": -9223372036854775809, \"huge\": 1E400,\n  \"list\": [1.50, -0, \"\\u0041\"]\n}\n";
+
+#[test]
+fn a_write_leaves_every_other_byte_and_reads_print_numbers_as_written() {
+    let s = Sandbox::new(NUMBERS);
+    for (key, number) in [
+        ("id", "9007199254740993123456"),
+        ("pi", "3.141592653589793238"),
+        ("low", "-9223372036854775809"),
+        ("huge", "1E400"),
+        ("list[0]", "1.50"),
+        ("list[1]", "-0"),
+    ] {
+        assert_eq!(s.ok(&[key]), format!("{number}\n"));
+    }
+    assert!(s.ok(&[]).contains("\"pi\": 3.141592653589793238,"));
+    s.ok(&["--set", "a=2"]);
+    assert_eq!(s.read(), NUMBERS.replace("\"a\": 1,", "\"a\": 2,"));
+    // New values keep their spelling too, and a number is not compared as a float.
+    s.ok(&["--set", "a=12345678901234567890.5"]);
+    assert!(s.read().contains("\"a\": 12345678901234567890.5,"));
+    s.ok(&["--expect", "huge=1e400", "--expect", "list[0]=1.5"]);
+    let (code, text) = s.json(&["--expect", "id=9007199254740993000000"]);
+    assert_eq!(code, 1, "{text}");
+    assert!(text.contains("found 9007199254740993123456"), "{text}");
+    let text = s.fails(&["id.x"]);
+    assert!(text.contains("id is a number"), "{text}");
+}
+
+#[test]
+fn jsonc_keeps_the_text_of_numbers_through_a_write() {
+    let s = Sandbox::new("{}");
+    s.write(
+        "c.jsonc",
+        "// c\n{\"big\":12345678901234567890123,\"a\":1,}",
+    );
+    let json = |args: &[&str]| {
+        let output = s.cmd().arg("c.jsonc").args(args).output().unwrap();
+        assert!(output.status.success(), "{output:?}");
+        String::from_utf8(output.stdout).unwrap()
+    };
+    assert_eq!(json(&["big"]), "12345678901234567890123\n");
+    json(&["--set", "a=1.50"]);
+    assert_eq!(
+        fs::read_to_string(s.path().join("c.jsonc")).unwrap(),
+        "{\"big\":12345678901234567890123,\"a\":1.50}"
+    );
+}
+
+#[test]
+fn members_are_added_and_deleted_in_the_files_own_layout() {
+    let s = Sandbox::new("{\r\n  \"list\": [1, 2, 3],\r\n  \"o\": { \"x\": 1.0 }\r\n}\r\n");
+    s.ok(&["--set", "o.y=2", "--set", "n={\"k\":[]}"]);
+    s.ok(&["--delete", "list[1]"]);
+    assert_eq!(
+        s.read(),
+        "{\r\n  \"list\": [1, 3],\r\n  \"o\": { \"x\": 1.0, \"y\": 2 },\r\n  \"n\": {\r\n    \"k\": []\r\n  }\r\n}\r\n"
+    );
+    s.ok(&["--delete", "n", "--delete", "o.x", "--delete", "list[1]"]);
+    assert_eq!(
+        s.read(),
+        "{\r\n  \"list\": [1],\r\n  \"o\": { \"y\": 2 }\r\n}\r\n"
+    );
+    s.ok(&["--delete", "o.y", "--delete", "list"]);
+    s.ok(&["--set", "o.z=1"]);
+    assert_eq!(s.read(), "{\r\n  \"o\": {\r\n    \"z\": 1\r\n  }\r\n}\r\n");
+    // Of a key that is there twice, the last counts, and deleting takes both.
+    let s = Sandbox::new(r#"{"d":1,"e":0,"d":2}"#);
+    s.ok(&["--set", "d=3"]);
+    assert_eq!(s.read(), r#"{"d":1,"e":0,"d":3}"#);
+    s.ok(&["--delete", "d"]);
+    assert_eq!(s.read(), r#"{"e":0}"#);
+}

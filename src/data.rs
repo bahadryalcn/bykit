@@ -1,15 +1,12 @@
 use crate::{
-    data_toml, data_yaml,
+    data_json, data_toml, data_yaml,
     files::{commit, Document},
     input,
     paging::Body,
     search::plural,
     Error, Result,
 };
-use serde::{
-    de::{MapAccess, Visitor},
-    Deserialize, Deserializer, Serialize,
-};
+
 use serde_json::Value;
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -253,6 +250,7 @@ fn kind(value: &Value) -> &'static str {
         Value::Null => "null",
         Value::Bool(_) => "a boolean",
         Value::Number(_) => "a number",
+        _ if data_json::raw_number(value).is_some() => "a number",
         Value::String(_) => "a string",
         Value::Array(_) => "an array",
         Value::Object(_) => "an object",
@@ -403,7 +401,7 @@ fn assignments(value: &Value, set: &[String]) -> Result<Vec<Mutation>> {
     let mut mutations: Vec<Mutation> = Vec::new();
     for item in set {
         let before = mutations.len();
-        if let Ok(Value::Object(entries)) = serde_json::from_str::<Value>(item) {
+        if let Ok(Value::Object(entries)) = data_json::parse(item) {
             for (key, value) in entries {
                 mutations.push((vec![Part::Key(key)], Some(value)));
             }
@@ -412,7 +410,7 @@ fn assignments(value: &Value, set: &[String]) -> Result<Vec<Mutation>> {
                 .ok_or_else(|| input("--set expects path=value or a JSON object"))?;
             mutations.push((
                 path_in(value, path, PathUse::Edit { dollar_key })?,
-                Some(serde_json::from_str(text).unwrap_or_else(|_| Value::String(text.into()))),
+                Some(data_json::parse(text).unwrap_or_else(|_| Value::String(text.into()))),
             ));
         }
         dollar_key |= mutations[before..]
@@ -431,7 +429,7 @@ type Expectation = (Vec<Part>, Value, Option<String>);
 fn expectations(value: &Value, expect: &[String]) -> Result<Vec<Expectation>> {
     let mut wanted = Vec::new();
     for item in expect {
-        if let Ok(Value::Object(entries)) = serde_json::from_str::<Value>(item) {
+        if let Ok(Value::Object(entries)) = data_json::parse(item) {
             wanted.extend(
                 entries
                     .into_iter()
@@ -449,7 +447,7 @@ fn expectations(value: &Value, expect: &[String]) -> Result<Vec<Expectation>> {
                     dollar_key: value.get("$").is_some(),
                 },
             )?,
-            serde_json::from_str(text).unwrap_or_else(|_| Value::String(text.into())),
+            data_json::parse(text).unwrap_or_else(|_| Value::String(text.into())),
             Some(text.to_owned()),
         ));
     }
@@ -481,7 +479,7 @@ fn unmet(value: &Value, expected: &[Expectation], name: &str) -> Vec<String> {
 
 /// `value` as JSON, cut after 120 characters.
 fn brief(value: &Value) -> String {
-    let text = value.to_string();
+    let text = data_json::render(value, None);
     match text.char_indices().nth(120) {
         Some((at, _)) => format!("{}…", &text[..at]),
         None => text,
@@ -569,7 +567,7 @@ impl Format {
                 serde_json::to_value(value)
                     .map_err(|e| parse_diagnostic(&e, "TOML", None, show_source))
             })?,
-            Self::Jsonc => json5::from_str(text).map_err(|e| {
+            Self::Jsonc => data_json::parse_jsonc(text).map_err(|e| {
                 let json5::Error::Message { location, .. } = &e;
                 parse_diagnostic(
                     &e,
@@ -580,7 +578,7 @@ impl Format {
                     show_source,
                 )
             })?,
-            Self::Json => serde_json::from_str(text).map_err(|e| {
+            Self::Json => data_json::parse(text).map_err(|e| {
                 let location = (e.line() > 0).then(|| (e.line(), e.column().max(1)));
                 parse_diagnostic(&e, "JSON", location, show_source)
             })?,
@@ -588,13 +586,30 @@ impl Format {
     }
 
     /// The editor that changes only the edited text, or `None` when the whole file is
-    /// rendered again (JSON, JSONC).
+    /// rendered again (JSONC).
     fn editor(self) -> Option<Editor> {
         match self {
+            Self::Json => Some(data_json::apply),
             Self::Yaml => Some(data_yaml::apply),
             Self::Toml => Some(data_toml::apply),
-            Self::Json | Self::Jsonc => None,
+            Self::Jsonc => None,
         }
+    }
+
+    /// Whether numbers keep their text (see `data_json`).
+    fn json(self) -> bool {
+        matches!(self, Self::Json | Self::Jsonc)
+    }
+
+    /// The changes as this format takes them.
+    fn values(self, mutations: &[Mutation]) -> Vec<Mutation> {
+        let mut mutations = mutations.to_vec();
+        if !self.json() {
+            for (_, value) in &mut mutations {
+                *value = value.take().map(data_json::plain);
+            }
+        }
+        mutations
     }
 }
 
@@ -681,8 +696,10 @@ fn refusal(name: &str, why: &str) -> Error {
 /// Whether two values are equal, telling `1` from `1.0` and `0.0` from `-0.0`. Key order
 /// does not count, because the TOML reader does not keep it.
 pub fn same(a: &Value, b: &Value) -> bool {
+    if let (Some(a), Some(b)) = (data_json::number_text(a), data_json::number_text(b)) {
+        return data_json::exact(&a) == data_json::exact(&b);
+    }
     match (a, b) {
-        (Value::Number(a), Value::Number(b)) => a.to_string() == b.to_string(),
         (Value::Array(a), Value::Array(b)) => {
             a.len() == b.len() && a.iter().zip(b).all(|(a, b)| same(a, b))
         }
@@ -924,8 +941,8 @@ pub fn mutate(value: &mut Value, path: &[Part], replacement: Option<Value>) -> R
     Ok(())
 }
 
-/// Applies every mutation to `value` and `document`: YAML and TOML change only the edited
-/// text, JSON and JSONC are rendered again in the file's own style (indent and trailing
+/// Applies every mutation to `value` and `document`: JSON, YAML and TOML change only the
+/// edited text, JSONC is rendered again in the file's own style (indent and trailing
 /// newline). Returns a summary such as "1 added, 2 replaced", whether the file needs
 /// writing, and one line for each change (see `changed`). `name` is the file's name in errors.
 fn apply(
@@ -938,6 +955,7 @@ fn apply(
     let editor = format.editor();
     let (mut added, mut replaced, mut deleted) = (0, 0, 0);
     let mut lines = Vec::new();
+    let mutations = &format.values(mutations);
     for (path, replacement) in mutations {
         let old = get(value, path).ok().cloned();
         match (replacement, old.is_some()) {
@@ -962,6 +980,14 @@ fn apply(
         let text = edit(&document.text, mutations).map_err(|e| refusal(name, &e.message))?;
         if text == document.text {
             return Ok((changes, false, lines));
+        }
+        if format == Format::Json {
+            // Read back as the other formats are: the text must hold the edited value.
+            if !format.parse(&text).is_ok_and(|parsed| same(&parsed, value)) {
+                return Err(refusal(name, "the edited text would not read as meant"));
+            }
+            document.text = text;
+            return Ok((changes, true, lines));
         }
         if document.text.contains('\r') || text.contains('\r') {
             return Err(refusal(
@@ -988,16 +1014,7 @@ fn apply(
         (!whitespace.is_empty()).then_some(whitespace)
     });
     let newline = document.text.ends_with('\n');
-    if let Some(indent) = indent {
-        let mut bytes = Vec::new();
-        let formatter = serde_json::ser::PrettyFormatter::with_indent(indent.as_bytes());
-        value.serialize(&mut serde_json::Serializer::with_formatter(
-            &mut bytes, formatter,
-        ))?;
-        document.text = String::from_utf8(bytes).expect("JSON UTF-8");
-    } else {
-        document.text = serde_json::to_string(&value)?;
-    }
+    document.text = data_json::render(value, indent.as_deref());
     if newline {
         document.text.push('\n');
     }
@@ -1013,7 +1030,7 @@ const CHANGES_SHOWN: usize = 20;
 /// values as JSON, cut after `CHANGE_CHARS`.
 fn changed(path: &[Part], old: Option<&Value>, new: Option<&Value>) -> String {
     let clip = |value: &Value| {
-        let text = value.to_string();
+        let text = data_json::render(value, None);
         match text.char_indices().nth(CHANGE_CHARS) {
             Some((at, _)) => format!("{}…", &text[..at]),
             None => text,
@@ -1192,7 +1209,12 @@ pub fn run(
     // Checked against the file as read, before any change.
     let mut checked = None;
     if !expect.is_empty() {
-        let expected = expectations(&value, expect)?;
+        let mut expected = expectations(&value, expect)?;
+        if !format.json() {
+            for (_, want, _) in &mut expected {
+                *want = data_json::plain(want.take());
+            }
+        }
         let unmet = unmet(&value, &expected, &name);
         if !unmet.is_empty() {
             return Err(differ(&unmet, expected.len()));
@@ -1240,7 +1262,7 @@ pub fn run(
             _ => Err(input("--keys requires an object or array")),
         };
     }
-    Ok(serde_json::to_string_pretty(value)?)
+    Ok(data_json::render(value, Some("  ")))
 }
 
 /// Leaf keys (strings, numbers, arrays) under `prefix`; objects are walked, not listed.
@@ -1343,32 +1365,6 @@ pub fn unused(file: &Path, paths: &[PathBuf]) -> Result<Body> {
         partial,
         ..Default::default()
     })
-}
-
-/// The entries of a JSON object in order. Unlike a map, it keeps a key that is there twice.
-struct Plan(Vec<(String, Value)>);
-
-impl<'de> Deserialize<'de> for Plan {
-    fn deserialize<D: Deserializer<'de>>(from: D) -> std::result::Result<Self, D::Error> {
-        struct Entries;
-        impl<'de> Visitor<'de> for Entries {
-            type Value = Plan;
-            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
-                f.write_str("an object")
-            }
-            fn visit_map<M: MapAccess<'de>>(
-                self,
-                mut map: M,
-            ) -> std::result::Result<Plan, M::Error> {
-                let mut entries = Vec::new();
-                while let Some(entry) = map.next_entry()? {
-                    entries.push(entry);
-                }
-                Ok(Plan(entries))
-            }
-        }
-        from.deserialize_map(Entries)
-    }
 }
 
 /// Which file a path leads to. Every spelling, link, junction and hard link has the same
@@ -1553,14 +1549,14 @@ fn read_plan(plan: &str, flag: &str) -> Result<Vec<(String, Value)>> {
         plan.to_owned()
     };
     let invalid = |e| input(format!("{flag} expects a JSON object: {e}"));
-    let value: Value = serde_json::from_str(&text).map_err(invalid)?;
+    let value = data_json::parse(&text).map_err(invalid)?;
     if !value.is_object() {
         return Err(input(format!(
             r#"{flag} expects {{"file.json": {{"Key": "value"}}, ...}}"#
         )));
     }
-    let Plan(files) = serde_json::from_str(&text).map_err(invalid)?;
-    Ok(files)
+    // Unlike the map, the entries keep a file that is named twice.
+    data_json::entries(&text)
 }
 
 /// `name` as a path below `dir`: no `..`, root or drive.

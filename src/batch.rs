@@ -1071,6 +1071,7 @@ impl Request {
                         strict: false,
                         deadline: (!all).then(scan_deadline),
                         max: None,
+                        scope: search::Scope::default(),
                     },
                     *page,
                     *full,

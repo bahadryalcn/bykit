@@ -288,7 +288,13 @@ fn single_pass_replace_handles_multiline_regex_and_bom_files() {
 
     // Multiline literal across CRLF and LF.
     let out = t.stdout(&["replace", "a1\nb1", "X\nY\nZ", "src", "--apply"]);
-    assert_eq!(out, "1 match in 1 file (applied)\nsrc/a.txt: 1 (line 1)\n");
+    // `latin1.txt` matches and is left alone, and says so; `bin.dat` does not match.
+    assert_eq!(
+        out,
+        "1 match in 1 file (applied)\n\
+         not changed: 1 matching file is binary or not UTF-8: src/latin1.txt (not UTF-8)\n\
+         src/a.txt: 1 (line 1)\n"
+    );
     assert_eq!(
         fs::read(t.path().join("src/a.txt")).unwrap(),
         b"\xef\xbb\xbfX\r\nY\r\nZ\r\na2\r\nb2\r\n"
@@ -301,7 +307,9 @@ fn single_pass_replace_handles_multiline_regex_and_bom_files() {
     ]);
     assert!(
         out.contains(
-            "2 matches in 2 files (applied)\nsrc/a.txt: 1 (line 4)\nsrc/b.txt: 1 (line 1)"
+            "2 matches in 2 files (applied)\n\
+             not changed: 2 matching files are binary or not UTF-8: src/bin.dat (NUL byte), \
+             src/latin1.txt (not UTF-8)\nsrc/a.txt: 1 (line 4)\nsrc/b.txt: 1 (line 1)"
         ),
         "{out}"
     );

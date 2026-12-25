@@ -200,6 +200,36 @@ struct WalkPlan {
     globbed: bool,
     selected: Option<ignore::types::Types>,
     existing_paths: Vec<PathBuf>,
+    scope: Scope,
+}
+
+/// Which files a walk leaves out. By default: what ignore files name, and `.git`.
+#[derive(Clone, Copy, Default)]
+pub struct Scope {
+    /// Search what a rewritten `grep -r` promises: see `as_grep`.
+    pub grep: bool,
+    /// Leave out what plain `rg` does: hidden files too, and `.gitignore` only in a Git
+    /// repository.
+    pub rg: bool,
+    /// Read no ignore files.
+    pub no_ignore: bool,
+}
+
+/// Hidden as ripgrep sees it: a name with a leading dot, or the Windows attribute.
+fn is_hidden(entry: &ignore::DirEntry) -> bool {
+    if entry.file_name().to_string_lossy().starts_with('.') {
+        return true;
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const HIDDEN: u32 = 2;
+        entry
+            .metadata()
+            .is_ok_and(|meta| meta.file_attributes() & HIDDEN != 0)
+    }
+    #[cfg(not(windows))]
+    false
 }
 
 impl WalkPlan {
@@ -319,6 +349,7 @@ impl WalkPlan {
             globbed,
             selected,
             existing_paths,
+            scope: Scope::default(),
         })
     }
 
@@ -326,10 +357,34 @@ impl WalkPlan {
         let mut builder = WalkBuilder::new(root);
         // Dot directories such as .agents, .github and .claude hold real project files;
         // only the Git directory itself is skipped. .gitignore still applies.
+        let scope = self.scope;
+        // As in rg, a glob that names a hidden file or folder brings it back.
+        let named = scope.rg.then(|| self.filters.clone());
         builder
-            .require_git(false)
+            .require_git(scope.rg)
             .hidden(false)
-            .filter_entry(|entry| entry.file_name() != ".git");
+            .filter_entry(move |entry| {
+                // `grep -r` reads `.git`, too.
+                ((scope.grep && scope.no_ignore) || entry.file_name() != ".git")
+                    && named.as_ref().is_none_or(|globs| {
+                        entry.depth() == 0
+                            || !is_hidden(entry)
+                            || globs
+                                .as_ref()
+                                .is_some_and(|g| g.is_match(Path::new(entry.file_name())))
+                    })
+            });
+        if scope.rg {
+            builder.add_custom_ignore_filename(".rgignore");
+        }
+        if scope.no_ignore {
+            builder
+                .parents(false)
+                .ignore(false)
+                .git_ignore(false)
+                .git_global(false)
+                .git_exclude(false);
+        }
         if let Some(selected) = &self.selected {
             builder.types(selected.clone());
         }
@@ -1310,6 +1365,151 @@ pub struct Query<'a> {
     pub deadline: Option<Duration>,
     /// Show at most this many matches (with `files`: files), in path order.
     pub max: Option<usize>,
+    pub scope: Scope,
+}
+
+/// Skipped paths that the note of `as_grep` names; the rest are counted.
+const SKIPPED_NAMED: usize = 5;
+
+/// Brings the result of `find` in line with a `grep -r` that was rewritten into it: names
+/// the binary files that match, as grep does, and says which paths were not searched.
+pub fn as_grep(query: &Query, mut body: Body) -> Result<Body> {
+    let paths: Vec<PathBuf> = query
+        .paths
+        .iter()
+        .filter(|path| !is_missing(path))
+        .cloned()
+        .collect();
+    if paths.is_empty() && !query.paths.is_empty() {
+        return Ok(body);
+    }
+    let clipped = AtomicBool::new(false);
+    let prepared = PreparedSearch::new(query, &clipped)?;
+    let regex = prepared
+        .exact_regex()
+        .ok_or_else(|| input("cannot compile expression for binary files"))?;
+    // UTF-16 with its mark is text to `find`, though it holds NUL bytes.
+    let binary_match = |path: &Path| {
+        std::fs::read(path).is_ok_and(|bytes| {
+            memchr::memchr(0, &bytes).is_some()
+                && !bytes.starts_with(&[0xff, 0xfe])
+                && !bytes.starts_with(&[0xfe, 0xff])
+                && has_match(regex, &bytes)
+        })
+    };
+    let mut plan = WalkPlan::new(&paths, query.globs, query.types)?;
+    plan.scope = query.scope;
+    let (mut seen, mut folders, mut files) = (HashSet::new(), Vec::new(), Vec::new());
+    for (root, _) in &plan.roots {
+        for entry in plan.builder(root).build().flatten() {
+            let Some(kind) = entry.file_type() else {
+                continue;
+            };
+            let path = entry.into_path();
+            if kind.is_symlink() {
+                continue;
+            }
+            seen.insert(path.clone());
+            if kind.is_dir() {
+                folders.push(path);
+            } else if plan.accepts(&path, path.strip_prefix(".").unwrap_or(&path)) {
+                files.push(path);
+            }
+        }
+    }
+    let name = |path: &Path| display(path.strip_prefix(".").unwrap_or(path));
+    let (mut skipped, mut links) = (BTreeSet::new(), BTreeSet::new());
+    for folder in &folders {
+        for child in std::fs::read_dir(folder).into_iter().flatten().flatten() {
+            let (path, Ok(kind)) = (child.path(), child.file_type()) else {
+                continue;
+            };
+            if seen.contains(&path) {
+                continue;
+            }
+            if kind.is_symlink() {
+                links.insert(name(&path));
+            } else if child.file_name() == ".git" {
+                // In nearly every repository, so it is named only when it holds a match.
+                if git_has_match(&path, regex) {
+                    skipped.insert(format!("{}/", name(&path)));
+                }
+            } else if kind.is_dir() {
+                if std::fs::read_dir(&path).is_ok_and(|mut inside| inside.next().is_some()) {
+                    skipped.insert(format!("{}/", name(&path)));
+                }
+            } else if plan.accepts(&path, path.strip_prefix(".").unwrap_or(&path)) {
+                skipped.insert(name(&path));
+            }
+        }
+    }
+    files.sort_unstable();
+    files.dedup();
+    let found = in_parallel(files.iter().collect(), |path| binary_match(path));
+    let binaries: Vec<String> = files
+        .iter()
+        .zip(found)
+        .filter(|(_, found)| *found)
+        .map(|(path, _)| format!("Binary file {} matches", name(path)))
+        .collect();
+    if !binaries.is_empty() {
+        let total = body.total.unwrap_or(0);
+        let mut lines: Vec<&str> = body.text.lines().collect();
+        if total == 0 {
+            lines.retain(|line| *line != "no matches");
+        }
+        lines.extend(binaries.iter().map(String::as_str));
+        body.text = lines.join("\n");
+        body.total = Some(total + binaries.len());
+    }
+    let listed = |names: BTreeSet<String>| {
+        let more = names.len().saturating_sub(SKIPPED_NAMED);
+        let mut text = names
+            .into_iter()
+            .take(SKIPPED_NAMED)
+            .collect::<Vec<_>>()
+            .join(", ");
+        if more > 0 {
+            text.push_str(&format!(" and {more} more"));
+        }
+        text
+    };
+    let mut notes: Vec<String> = body.partial.take().into_iter().collect();
+    if !query.scope.no_ignore && !skipped.is_empty() {
+        notes.push(format!(
+            "not searched, unlike grep: {}; add --no-ignore to include them",
+            listed(skipped)
+        ));
+    }
+    if !links.is_empty() {
+        notes.push(format!(
+            "links not followed (search one by naming it): {}",
+            listed(links)
+        ));
+    }
+    body.partial = (!notes.is_empty()).then(|| notes.join(" · "));
+    Ok(body)
+}
+
+fn has_match(regex: &regex::bytes::Regex, bytes: &[u8]) -> bool {
+    bytes
+        .split(|&byte| byte == b'\n')
+        .any(|line| regex.is_match(line.strip_suffix(b"\r").unwrap_or(line)))
+}
+
+/// Whether a file of the Git directory holds a match. `objects` is compressed, so it is
+/// left out.
+fn git_has_match(path: &Path, regex: &regex::bytes::Regex) -> bool {
+    if path.is_dir() {
+        std::fs::read_dir(path)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter(|child| child.file_name() != "objects")
+            .any(|child| git_has_match(&child.path(), regex))
+    } else {
+        std::fs::read(path).is_ok_and(|bytes| has_match(regex, &bytes))
+    }
 }
 
 /// The line number and mark of a shown line `12: text` (`:` match, `-` context), if it is one.
@@ -1533,6 +1733,7 @@ pub fn find(
         strict: true,
         deadline,
         max: None,
+        scope: Scope::default(),
     })?;
     Ok(Body {
         index: None,
@@ -1852,7 +2053,8 @@ fn scan_files(
     if strict || roots.is_empty() {
         roots.append(&mut missing);
     }
-    let plan = WalkPlan::new(&roots, query.globs, query.types)?;
+    let mut plan = WalkPlan::new(&roots, query.globs, query.types)?;
+    plan.scope = query.scope;
 
     // Pure file listing (`bykit find --files [DIR]` with omitted pattern): skip opening files
     // and avoid compiling any regex engine.
@@ -2080,6 +2282,7 @@ pub(crate) fn declaration_candidates(
         strict: false,
         deadline,
         max: None,
+        scope: Scope::default(),
     };
     let SearchResults {
         hits,
@@ -3645,6 +3848,7 @@ fn scan_dry_run(
         }
     }
     (count > 0).then_some(Scanned {
+        unchanged: None,
         doc: None,
         count,
         lines,
@@ -3791,11 +3995,22 @@ fn scan_bytes<'a>(
                 return Ok(None);
             }
         }
-        if memchr::memchr(0, buf).is_some() {
-            return Ok(None);
-        }
-        let Ok(raw) = std::str::from_utf8(buf) else {
-            return Ok(None);
+        let nul = memchr::memchr(0, buf).is_some();
+        let Some(raw) = std::str::from_utf8(buf).ok().filter(|_| !nul) else {
+            // Not editable as text; a file with a match is reported.
+            let text = String::from_utf8_lossy(buf).replace("\r\n", "\n");
+            let spans = lang.map(|l| non_code_spans(&text, l)).unwrap_or_default();
+            let why = if nul { "NUL byte" } else { "not UTF-8" };
+            return Ok(
+                scan_dry_run(&text, matcher, false, &spans).map(|_| Scanned {
+                    unchanged: Some(why),
+                    doc: None,
+                    count: 0,
+                    lines: Vec::new(),
+                    at: Vec::new(),
+                    changed: Vec::new(),
+                }),
+            );
         };
         let raw = raw.strip_prefix('\u{feff}').unwrap_or(raw);
         if !apply {
@@ -3845,6 +4060,7 @@ fn scan_bytes<'a>(
                         }
                     }
                     return Ok(Some(Scanned {
+                        unchanged: None,
                         doc: (count <= limit).then(|| Replacement::Literal {
                             original: buf.to_vec(),
                             first: first + bom,
@@ -3892,6 +4108,7 @@ fn scan_bytes<'a>(
         return Ok(None);
     };
     Ok(Some(Scanned {
+        unchanged: None,
         doc: (count <= limit).then_some(Replacement::Ready(doc)),
         count,
         lines: Vec::new(),
@@ -4368,6 +4585,8 @@ fn replace_inner(
     let mut files = 0;
     // `name: count (lines ...)` for each file, for an --expect that is not met.
     let mut places = Vec::new();
+    // Files that hold a match and cannot be edited as text, with the reason.
+    let mut unchanged: Vec<(String, &str)> = Vec::new();
     if apply {
         invocation.check_paths(
             paths
@@ -4392,7 +4611,7 @@ fn replace_inner(
             || !quiet && (all || matched_files.load(Ordering::Relaxed) < APPLIED_SHOWN),
             limit.saturating_sub(planned.load(Ordering::Relaxed)),
         )?;
-        if let Some(hit) = &scanned {
+        if let Some(hit) = scanned.as_ref().filter(|hit| hit.unchanged.is_none()) {
             matched_files.fetch_add(1, Ordering::Relaxed);
             if apply {
                 planned.fetch_add(hit.count, Ordering::Relaxed);
@@ -4464,25 +4683,31 @@ fn replace_inner(
     // Same text as files::display, resolved at most once and only when file lines are formatted.
     let cwd: OnceCell<PathBuf> = OnceCell::new();
     // Results are in sorted canonical path order, so output and the first reported error match a serial scan.
+    let shown_name = |path: &Path| {
+        let cwd = cwd.get_or_init(|| {
+            std::env::current_dir()
+                .and_then(std::fs::canonicalize)
+                .unwrap_or_default()
+        });
+        path.strip_prefix(cwd)
+            .unwrap_or(path)
+            .display()
+            .to_string()
+            .replace(std::path::MAIN_SEPARATOR, "/")
+    };
     for (path, scanned) in scanned_files {
         let scanned = scanned?;
+        if let Some(why) = scanned.unchanged {
+            unchanged.push((shown_name(&path), why));
+            continue;
+        }
         matches += scanned.count;
         files += 1;
         unsure |= skipped.may_apply(&path);
         let show = !quiet && (!apply || all || files <= APPLIED_SHOWN);
         let diagnostic = expect.is_some() && files <= EXPECT_SHOWN;
         if show || diagnostic {
-            let cwd = cwd.get_or_init(|| {
-                std::env::current_dir()
-                    .and_then(std::fs::canonicalize)
-                    .unwrap_or_default()
-            });
-            let name = path
-                .strip_prefix(cwd)
-                .unwrap_or(&path)
-                .display()
-                .to_string()
-                .replace(std::path::MAIN_SEPARATOR, "/");
+            let name = shown_name(&path);
             let count = scanned.count;
             if diagnostic {
                 places.push(format!(
@@ -4518,6 +4743,7 @@ fn replace_inner(
         if more > 0 {
             places.push(format!("and {}", plural(more, "more file")));
         }
+        places.extend(unchanged_note(&unchanged));
         return Err(crate::Error {
             reason: Some("changed"),
             ..failed(format!(
@@ -4561,9 +4787,25 @@ fn replace_inner(
         let refused = if unsure { "; --apply refuses" } else { "" };
         format!("({note}{refused})")
     });
+    let fields = (!unchanged.is_empty()).then(|| {
+        let mut fields = serde_json::Map::new();
+        let listed: Vec<_> = unchanged
+            .iter()
+            .take(UNCHANGED_SHOWN)
+            .map(|(path, why)| serde_json::json!({"path": path, "why": why}))
+            .collect();
+        fields.insert("notChanged".into(), listed.into());
+        fields.insert("notChangedFiles".into(), unchanged.len().into());
+        fields
+    });
+    let note: Vec<String> = note.into_iter().chain(unchanged_note(&unchanged)).collect();
     if matches == 0 {
         let lines: Vec<String> = std::iter::once("0 matches".into()).chain(note).collect();
-        return Ok(Body::text(lines.join("\n")));
+        return Ok(Body {
+            text: lines.join("\n"),
+            fields,
+            ..Default::default()
+        });
     }
     let header = format!(
         "{} in {}{}",
@@ -4584,11 +4826,38 @@ fn replace_inner(
         summary: Some(header),
         summary_first: true,
         total: Some(matches),
+        fields,
         ..Default::default()
     })
 }
 
+/// Files that `replace` names when it cannot edit them; the rest are counted.
+const UNCHANGED_SHOWN: usize = 10;
+
+/// The line about the files that hold a match and were not changed, if there are any.
+fn unchanged_note(files: &[(String, &str)]) -> Option<String> {
+    if files.is_empty() {
+        return None;
+    }
+    let mut listed: Vec<String> = files
+        .iter()
+        .take(UNCHANGED_SHOWN)
+        .map(|(path, why)| format!("{path} ({why})"))
+        .collect();
+    if files.len() > UNCHANGED_SHOWN {
+        listed.push(format!("and {} more", files.len() - UNCHANGED_SHOWN));
+    }
+    Some(format!(
+        "not changed: {} {} binary or not UTF-8: {}",
+        plural(files.len(), "matching file"),
+        if files.len() == 1 { "is" } else { "are" },
+        listed.join(", ")
+    ))
+}
+
 struct Scanned<'a> {
+    /// Why a file that holds a match cannot be edited; it then has no other fields.
+    unchanged: Option<&'static str>,
     /// The replaced document, kept only for an applied run.
     doc: Option<Replacement<'a>>,
     count: usize,

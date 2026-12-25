@@ -1629,6 +1629,7 @@ impl Tool {
                         strict: false,
                         deadline: Some(crate::scan_deadline()),
                         max: None,
+                        scope: search::Scope::default(),
                     },
                     find_page,
                     full,

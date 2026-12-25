@@ -145,7 +145,11 @@ fn binary_and_non_utf8_files_are_skipped_and_encodings_survive() {
     // `$` only matches before a bare \n, so this matches only because CRLF is normalized first.
     let output = t.stdout(&["replace", "--regex", "x$", "y", ".", "--all"]);
     assert!(
-        output.starts_with("3 matches in 2 files (dry run)\nbom_crlf.txt (2 matches)\n"),
+        output.starts_with(
+            "3 matches in 2 files (dry run)\n\
+             not changed: 1 matching file is binary or not UTF-8: bin.dat (NUL byte)\n\
+             bom_crlf.txt (2 matches)\n"
+        ),
         "{output}"
     );
     assert!(output.contains("\nwide.txt (1 match)\n"), "{output}");

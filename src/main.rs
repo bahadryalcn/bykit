@@ -12,6 +12,7 @@ mod context;
 mod daemon;
 mod dashboard;
 mod data;
+mod data_json;
 mod data_toml;
 mod data_yaml;
 mod deps;
@@ -1141,6 +1142,15 @@ struct FindArgs {
         conflicts_with_all = ["files", "count"]
     )]
     before_context: Option<u8>,
+    /// Also search what .gitignore and other ignore files name
+    #[arg(long)]
+    no_ignore: bool,
+    /// Set by the hook for `grep -r`: list binary matches and name what was not searched
+    #[arg(long, hide = true, conflicts_with = "as_rg")]
+    as_grep: bool,
+    /// Set by the hook for `rg`: leave out hidden files, as rg does
+    #[arg(long, hide = true)]
+    as_rg: bool,
 }
 
 impl FindArgs {
@@ -1842,6 +1852,9 @@ fn run(
             after_context,
             before_context,
             max,
+            no_ignore,
+            as_grep,
+            as_rg,
             ..
         }) => {
             let (pattern, mut paths) = match pattern_flag.first() {
@@ -1893,13 +1906,23 @@ fn run(
                 strict: false,
                 deadline: (!cli.all).then(scan_deadline),
                 max: *max,
+                scope: search::Scope {
+                    grep: *as_grep,
+                    rg: *as_rg,
+                    no_ignore: *no_ignore,
+                },
             };
-            if pattern_flag.len() > 1 && *count {
+            let body = if pattern_flag.len() > 1 && *count {
                 search::count_patterns(&query, pattern_flag)
             } else if *enclosing {
                 search::search_enclosing(&query)
             } else {
                 search::search(&query)
+            }?;
+            if *as_grep {
+                search::as_grep(&query, body)
+            } else {
+                Ok(body)
             }
         }
         Command::Symbol { name, paths, body } => {

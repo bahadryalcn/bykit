@@ -341,8 +341,8 @@ fn hook_covers_latest_rewrites_and_stays_fail_open_on_unsafe_commands() {
         ("pytest -q | head -20", "bykit run -- pytest -q"),
         ("git diff --staged", "bykit diff --staged"),
         (
-            "git diff main -- src/app.rs",
-            "bykit diff --base main --file src/app.rs",
+            "git diff HEAD~1 -- src/app.rs",
+            "bykit diff --base HEAD~1 --file src/app.rs",
         ),
         ("cd sub~1 && cat app.rs", "cd sub~1 && bykit read -- app.rs"),
         (
@@ -361,6 +361,8 @@ fn hook_covers_latest_rewrites_and_stays_fail_open_on_unsafe_commands() {
     for blocked in [
         "cargo test 2>&1 | grep -v FAIL",
         "git diff --name-only",
+        // `--base` would compare with the merge base instead.
+        "git diff main -- src/app.rs",
         "git diff -U5",
         "cd ~/sub && cargo test",
         "vitest run --watch | tail -n 20",
