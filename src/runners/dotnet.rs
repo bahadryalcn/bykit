@@ -30,8 +30,20 @@ struct MsbuildDiag {
     msg: String,
 }
 
-fn dotnet_build(lines: &[&str], code: i32, limit: usize) -> Option<String> {
+/// `FILE(LINE,COLUMN): error CODE: TEXT [PROJECT]`. The codes of analyzers such as `xUnit2020`
+/// have small letters.
+fn file_diag() -> &'static Regex {
     static FILE_DIAG: OnceLock<Regex> = OnceLock::new();
+    FILE_DIAG.get_or_init(|| {
+        Regex::new(concat!(
+            r"^\s*(.+?)\((\d+),(\d+)(?:,\d+,\d+)?\): (error|warning) ([A-Za-z]\w*\d+): ",
+            r"(.+?)(?:\s+\[[^\]]+\.[a-zA-Z]*proj\])?$",
+        ))
+        .expect("msbuild file diag")
+    })
+}
+
+fn dotnet_build(lines: &[&str], code: i32, limit: usize) -> Option<String> {
     static TOOL_DIAG: OnceLock<Regex> = OnceLock::new();
     static WARNINGS: OnceLock<Regex> = OnceLock::new();
     static ERRORS: OnceLock<Regex> = OnceLock::new();
@@ -51,13 +63,7 @@ fn dotnet_build(lines: &[&str], code: i32, limit: usize) -> Option<String> {
         return None;
     }
 
-    let file_diag = FILE_DIAG.get_or_init(|| {
-        Regex::new(concat!(
-            r"^\s*(.+?)\((\d+),(\d+)(?:,\d+,\d+)?\): (error|warning) ([A-Z][A-Z0-9]*\d+): ",
-            r"(.+?)(?:\s+\[[^\]]+\.[a-zA-Z]*proj\])?$",
-        ))
-        .expect("msbuild file diag")
-    });
+    let file_diag = file_diag();
     let tool_diag = TOOL_DIAG.get_or_init(|| {
         Regex::new(concat!(
             r"^\s*(.+?)\s*:\s*(error|warning) ([A-Z][A-Z0-9]*\d+): ",
@@ -272,12 +278,16 @@ fn dotnet_test(lines: &[&str], code: i32, limit: usize) -> Option<String> {
         .expect("vstest failed test")
     });
     let frame_re = FRAME.get_or_init(|| {
-        Regex::new(r"^\s+at\s+(.+?)\s+in\s+(.+?):line\s+(\d+)\s*$").expect("vstest stack frame")
+        // NUnit numbers a frame of its own: `1)    at Tests.Total() in ...`.
+        Regex::new(r"^(?:\d+\))?\s+at\s+(.+?)\s+in\s+(.+?):line\s+(\d+)\s*$")
+            .expect("vstest stack frame")
     });
     let noise_re = NOISE.get_or_init(|| {
         Regex::new(concat!(
             r"^(?:\s*$|MSBuild version |Microsoft \(R\) Build Engine",
             r"|Microsoft \(R\) Test Execution Command Line Tool",
+            // Test projects that run at the same time can print it twice on one line.
+            r"|(?:VSTest version [\d.]+ \([^)]*\))+$",
             r"|Copyright \([cC]\) Microsoft Corporation",
             r"|\s*Determining projects to restore\.\.\.",
             r"|\s*All projects are up-to-date for restore\.",
@@ -292,6 +302,8 @@ fn dotnet_test(lines: &[&str], code: i32, limit: usize) -> Option<String> {
             r"|Test Run (?:Successful|Failed)\.",
             r"|Total tests: \d+|\s+(?:Passed|Failed|Skipped): \d+|Total time: ",
             r"|\s+(?:Passed|Skipped)\s+\S",
+            // xUnit names a test before its own block says why it failed.
+            r"|\[xUnit\.net [\d:.]+\]\s+(?:\S.* \[(?:FAIL|SKIP)\]|\[Test .+ Cleanup Failure .+|(?:Discover|Start|Finish)\S+ .+)$",
             r"|Build succeeded\.|\s+0 Warning\(s\)|\s+0 Error\(s\)|Time Elapsed )",
         ))
         .expect("vstest noise")
@@ -301,6 +313,9 @@ fn dotnet_test(lines: &[&str], code: i32, limit: usize) -> Option<String> {
     let mut summaries: Vec<String> = Vec::new();
     let mut tests: Vec<FailedTest> = Vec::new();
     let (mut sum_failed, mut sum_total) = (0usize, 0usize);
+    // A project that does not compile stops only its own tests.
+    let mut errors: Vec<String> = Vec::new();
+    let mut warnings: HashSet<&str> = HashSet::new();
     let mut in_test = false;
     let mut section = TestSection::None;
 
@@ -328,6 +343,9 @@ fn dotnet_test(lines: &[&str], code: i32, limit: usize) -> Option<String> {
     };
 
     for line in lines {
+        if line.starts_with("[xUnit.net ") && noise_re.is_match(line) {
+            continue;
+        }
         if let Some(c) = summary_re.captures(line) {
             let is_failed = &c[1] == "Failed!";
             let f: usize = c[2].parse().ok()?;
@@ -396,13 +414,18 @@ fn dotnet_test(lines: &[&str], code: i32, limit: usize) -> Option<String> {
             match section {
                 TestSection::ErrorMessage => {
                     let cur = tests.last_mut()?;
-                    if cur.messages.len() < 3 {
+                    // xUnit points at the place in the values: `↓ (pos 0)`.
+                    let pointer = trimmed.starts_with(['↓', '↑']);
+                    let value = ["Expected:", "Actual:", "But was:"]
+                        .iter()
+                        .any(|label| trimmed.starts_with(label));
+                    if !pointer && cur.messages.len() < if value { 5 } else { 3 } {
                         cur.messages.push(trimmed.to_owned());
                     }
                     continue;
                 }
                 TestSection::StackTrace => {
-                    if !line.starts_with(' ') && !line.starts_with('\t') {
+                    if !line.starts_with([' ', '\t']) && !frame_re.is_match(line) {
                         return None;
                     }
                     if let Some(c) = frame_re.captures(line) {
@@ -432,36 +455,59 @@ fn dotnet_test(lines: &[&str], code: i32, limit: usize) -> Option<String> {
         if line.trim().is_empty() || noise_re.is_match(line) {
             continue;
         }
+        if let Some(c) = file_diag().captures(line) {
+            if &c[4] == "warning" {
+                warnings.insert(line.trim());
+                continue;
+            }
+            let file = c[1].trim();
+            let file = cwd
+                .as_deref()
+                .map_or_else(|| file.to_owned(), |base| relative_to(file, base));
+            let row = format!("{file}:{}:{} {} {}", &c[2], &c[3], &c[5], c[6].trim());
+            let row = clip(&row, LINE_CLIP);
+            if !errors.contains(&row) {
+                errors.push(row);
+            }
+            continue;
+        }
         return None;
     }
 
     if summaries.is_empty()
         || sum_total == 0
-        || (sum_failed > 0) != (code != 0)
+        || (sum_failed > 0 || !errors.is_empty()) != (code != 0)
         || tests.len() != sum_failed
     {
         return None;
     }
-    if sum_failed == 0 {
+    if !warnings.is_empty() {
+        let count = crate::search::plural(warnings.len(), "build warning");
+        summaries.push(format!("{count} in the log"));
+    }
+    if sum_failed == 0 && errors.is_empty() {
         return Some(summaries.join("\n") + "\n");
     }
+    let noun = if errors.is_empty() {
+        "failed test"
+    } else {
+        "failure"
+    };
 
-    let failures: Vec<String> = tests
-        .into_iter()
-        .map(|t| {
-            let loc = t
-                .user_frame
-                .or(t.any_frame)
-                .map(|f| format!(" ({f})"))
-                .unwrap_or_default();
-            let head = format!("FAIL {}{loc}", t.name);
-            let full = if t.messages.is_empty() {
-                head
-            } else {
-                format!("{head}: {}", t.messages.join(" | "))
-            };
-            clip(&full, LINE_CLIP)
-        })
-        .collect();
-    Some(assemble(failures, &summaries, limit, "failed test"))
+    let failures = tests.into_iter().map(|t| {
+        let loc = t
+            .user_frame
+            .or(t.any_frame)
+            .map(|f| format!(" ({f})"))
+            .unwrap_or_default();
+        let head = format!("FAIL {}{loc}", t.name);
+        let full = if t.messages.is_empty() {
+            head
+        } else {
+            format!("{head}: {}", t.messages.join(" | "))
+        };
+        clip(&full, LINE_CLIP)
+    });
+    errors.extend(failures);
+    Some(assemble(errors, &summaries, limit, noun))
 }

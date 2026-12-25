@@ -31,6 +31,7 @@ pub(super) fn gradle(lines: &[&str], code: i32, limit: usize) -> Option<String> 
     static TEST_FAIL: OnceLock<Regex> = OnceLock::new();
     static TEST_TOTAL: OnceLock<Regex> = OnceLock::new();
     static ERR_COUNT: OnceLock<Regex> = OnceLock::new();
+    static WARNING: OnceLock<Regex> = OnceLock::new();
     static CARET: OnceLock<Regex> = OnceLock::new();
     static NOISE: OnceLock<Regex> = OnceLock::new();
 
@@ -72,7 +73,7 @@ pub(super) fn gradle(lines: &[&str], code: i32, limit: usize) -> Option<String> 
             r"|For more on this, please refer to https://docs\.gradle\.org/",
             r"|See the profiling report at:",
             r"|Note: .+ uses or overrides a deprecated API\.",
-            r"|Note: Recompile with -Xlint:)",
+            r"|Note: Recompile with -Xlint:|\[Incubating\] Problems report is available at: )",
         ))
         .expect("gradle noise")
     });
@@ -132,6 +133,13 @@ pub(super) fn gradle(lines: &[&str], code: i32, limit: usize) -> Option<String> 
         Regex::new(r"^e: ((?:file://)?.+?):(?:\((\d+), (\d+)\): |(\d+):(\d+)[: ]+)(.+)$")
             .expect("gradle kotlin err")
     });
+    let warning_re = WARNING.get_or_init(|| {
+        Regex::new(concat!(
+            r"^(?:(\S.*?):(\d+(?::\d+)?): warning: ",
+            r"|w: ((?:file://)?.+?):(\d+:\d+)[: ]+)(.+)$",
+        ))
+        .expect("gradle warning")
+    });
     let test_fail_re =
         TEST_FAIL.get_or_init(|| Regex::new(r"^(\S.+?) > (.+?) FAILED$").expect("gradle test"));
     let test_total_re = TEST_TOTAL.get_or_init(|| {
@@ -151,8 +159,12 @@ pub(super) fn gradle(lines: &[&str], code: i32, limit: usize) -> Option<String> 
 
     let mut failed_tasks: Vec<String> = Vec::new();
     let mut compile_errors: Vec<String> = Vec::new();
+    // Shown only where `-Werror` makes them the reason.
+    let mut warnings: Vec<String> = Vec::new();
+    let mut warnings_fail = false;
     let mut test_failures: Vec<String> = Vec::new();
-    let mut what_went_wrong: Vec<String> = Vec::new();
+    // One list of lines for each failure of the build; `--continue` can end with several.
+    let mut what_went_wrong: Vec<Vec<String>> = Vec::new();
     let mut test_summary: Option<(usize, String)> = None;
     let mut javac_claimed: Option<usize> = None;
 
@@ -173,7 +185,15 @@ pub(super) fn gradle(lines: &[&str], code: i32, limit: usize) -> Option<String> 
             in_failed_task = false;
             continue;
         }
+        if line.starts_with("FAILURE: Build completed with ") {
+            in_what = false;
+            // `1: Task failed with an exception.` and a rule follow.
+            in_try_or_exc = true;
+            in_failed_task = false;
+            continue;
+        }
         if line == "* What went wrong:" {
+            what_went_wrong.push(Vec::new());
             in_what = true;
             in_try_or_exc = false;
             continue;
@@ -188,10 +208,7 @@ pub(super) fn gradle(lines: &[&str], code: i32, limit: usize) -> Option<String> 
             continue;
         }
         if in_what {
-            let trimmed = line.trim();
-            if !trimmed.is_empty() {
-                what_went_wrong.push(trimmed.to_owned());
-            }
+            what_went_wrong.last_mut()?.push(line.trim().to_owned());
             continue;
         }
         if let Some(c) = task_re.captures(line) {
@@ -200,6 +217,18 @@ pub(super) fn gradle(lines: &[&str], code: i32, limit: usize) -> Option<String> 
             if is_failed {
                 failed_tasks.push(c[1].to_owned());
             }
+            continue;
+        }
+        if line.starts_with("error: ") || line == "e: warnings found and -Werror specified" {
+            warnings_fail |= line.contains("-Werror");
+            compile_errors.push(clip(line, LINE_CLIP));
+            continue;
+        }
+        if let Some(c) = warning_re.captures(line) {
+            let path = rel_path(c.get(1).or(c.get(3)).map_or("", |m| m.as_str()));
+            let place = c.get(2).or(c.get(4)).map_or("", |m| m.as_str());
+            let row = format!("{path}:{place} warning: {}", c[5].trim());
+            warnings.push(clip(&row, LINE_CLIP));
             continue;
         }
         if let Some(c) = kotlin_re.captures(line) {
@@ -312,18 +341,59 @@ pub(super) fn gradle(lines: &[&str], code: i32, limit: usize) -> Option<String> 
     for task in &failed_tasks {
         rows.push(clip(&format!("> Task {task} FAILED"), LINE_CLIP));
     }
-    rows.extend(compile_errors.iter().cloned());
-    rows.extend(test_failures.iter().cloned());
-    if compile_errors.is_empty() && test_failures.is_empty() {
-        for cause in what_went_wrong.iter().take(4) {
-            rows.push(clip(cause, LINE_CLIP));
+    let shown = !compile_errors.is_empty() || !test_failures.is_empty();
+    rows.append(&mut compile_errors);
+    rows.append(&mut test_failures);
+    let mut totals: Vec<String> = Vec::new();
+    // What a compiler or a test says is above; other causes, such as a dependency that was not
+    // found, are only here.
+    what_went_wrong.retain(|lines| {
+        !shown
+            || !lines.iter().any(|line| {
+                [
+                    "> Compilation ",
+                    "> There were failing tests",
+                    "> Test process ",
+                ]
+                .iter()
+                .any(|start| line.starts_with(start))
+            })
+    });
+    let mut left_out = 0;
+    for mut lines in what_went_wrong {
+        // Below a dependency that was not found are the places that were searched and who
+        // needs it, up to the next cause.
+        let all = lines.len();
+        let mut places = false;
+        lines.retain(|line| {
+            places = !line.starts_with('>')
+                && (places
+                    || line == "Searched in the following locations:"
+                    || line == "Required by:");
+            !places
+        });
+        lines.truncate(12);
+        left_out += all - lines.len();
+        rows.extend(lines.iter().map(|cause| clip(cause, LINE_CLIP)));
+    }
+    if left_out > 0 {
+        let more = crate::search::plural(left_out, "more line");
+        totals.push(format!("… {more} on what went wrong in the log"));
+    }
+    if warnings_fail {
+        // Last, as there can be many of them, and a failed test must not go for them.
+        const WARNINGS: usize = 10;
+        if warnings.len() > WARNINGS {
+            let more = crate::search::plural(warnings.len() - WARNINGS, "more warning");
+            totals.push(format!("… {more} in the log"));
         }
+        warnings.truncate(WARNINGS);
+        rows.append(&mut warnings);
     }
     if rows.is_empty() {
         return None;
     }
 
-    let mut totals: Vec<String> = Vec::new();
     if let Some((_, summary)) = test_summary {
         totals.push(summary);
     }
@@ -335,6 +405,70 @@ pub(super) fn gradle(lines: &[&str], code: i32, limit: usize) -> Option<String> 
 }
 
 // ---------------------------------------------------------------------------- maven
+
+/// The totals that Surefire and Failsafe print for each module, added up.
+#[derive(Default)]
+struct Surefire {
+    totals: usize,
+    /// Tests, failures, errors, skipped and flakes.
+    counts: [usize; 5],
+}
+
+impl Surefire {
+    fn add(&mut self, found: &regex::Captures<'_>) -> Option<()> {
+        for (sum, count) in self.counts.iter_mut().zip(1..) {
+            *sum += match found.get(count) {
+                Some(count) => count.as_str().parse::<usize>().ok()?,
+                None => 0,
+            };
+        }
+        self.totals += 1;
+        Some(())
+    }
+
+    fn failed(&self) -> usize {
+        self.counts[1] + self.counts[2]
+    }
+
+    fn text(&self) -> Option<String> {
+        let [tests, failures, errors, skipped, flakes] = self.counts;
+        let mut text = format!(
+            "Tests run: {tests}, Failures: {failures}, Errors: {errors}, Skipped: {skipped}"
+        );
+        if flakes > 0 {
+            text += &format!(", Flakes: {flakes}");
+        }
+        if self.totals > 1 {
+            text += &format!(" (sum of {} totals)", self.totals);
+        }
+        (self.totals > 0).then_some(text)
+    }
+}
+
+/// A failed test in the `Results:` of Surefire.
+struct SurefireItem {
+    kind: &'static str,
+    text: String,
+    /// The lines added to the first one.
+    lines: usize,
+    /// With reruns, the runs listed below the name.
+    runs: Option<usize>,
+}
+
+impl SurefireItem {
+    fn new(kind: &'static str, text: &str, runs: Option<usize>) -> Self {
+        Self {
+            kind,
+            text: text.to_owned(),
+            lines: 0,
+            runs,
+        }
+    }
+
+    fn row(&self) -> String {
+        clip(&format!("{} {}", self.kind, self.text), LINE_CLIP)
+    }
+}
 
 /// `mvn` (Maven): `[INFO] BUILD SUCCESS` / `[INFO] BUILD FAILURE`, compiler `[ERROR]`
 /// diagnostics, Surefire `Tests run: ..., Failures: ..., Errors: ...` failures and
@@ -371,35 +505,35 @@ pub(super) fn maven(lines: &[&str], code: i32, limit: usize) -> Option<String> {
     let time_re =
         TOTAL_TIME.get_or_init(|| Regex::new(r"^\[INFO\] Total time:\s+(.+)$").expect("mvn time"));
     let surefire_total_re = SUREFIRE_TOTAL.get_or_init(|| {
-        Regex::new(r"^\[(?:INFO|ERROR)\] Tests run: (\d+), Failures: (\d+), Errors: (\d+), Skipped: (\d+)$")
-            .expect("mvn surefire total")
+        // `[WARNING]` when a test was skipped.
+        Regex::new(concat!(
+            r"^\[(?:INFO|ERROR|WARNING)\] Tests run: (\d+), Failures: (\d+), Errors: (\d+), ",
+            r"Skipped: (\d+)(?:, Flakes: (\d+))?$",
+        ))
+        .expect("mvn surefire total")
     });
 
     if !failed {
-        let mut surefire: Option<String> = None;
+        let mut surefire = Surefire::default();
         let mut total_time: Option<String> = None;
         for line in lines {
             if line.trim().is_empty() {
                 continue;
             }
-            if !line.starts_with("[INFO]") {
+            if !line.starts_with("[INFO]") && !line.starts_with("[WARNING] Tests run: ") {
                 return None;
             }
             if let Some(c) = surefire_total_re.captures(line) {
-                let f: usize = c[2].parse().ok()?;
-                let e: usize = c[3].parse().ok()?;
-                if f != 0 || e != 0 {
+                surefire.add(&c)?;
+                if surefire.failed() != 0 {
                     return None;
                 }
-                surefire = Some(line["[INFO] ".len()..].to_owned());
             } else if let Some(c) = time_re.captures(line) {
                 total_time = Some(c[1].trim().to_owned());
             }
         }
         let mut out = Vec::new();
-        if let Some(sf) = surefire {
-            out.push(sf);
-        }
+        out.extend(surefire.text());
         out.push(match total_time {
             Some(t) => format!("BUILD SUCCESS (Total time: {t})"),
             None => "BUILD SUCCESS".to_owned(),
@@ -422,7 +556,8 @@ pub(super) fn maven(lines: &[&str], code: i32, limit: usize) -> Option<String> {
         Regex::new(r"^\[ERROR\] (.+?):\[(\d+),(\d+)\]\s*(.+)$").expect("mvn compile error")
     });
     let case_re = SUREFIRE_CASE.get_or_init(|| {
-        Regex::new(r"^\[ERROR\] (\S+?)\s+--\s+Time elapsed: .+? <<< (FAILURE|ERROR)!$")
+        // Surefire 2 has no `--`.
+        Regex::new(r"^\[ERROR\] (\S.*?)\s+(?:--\s+)?Time elapsed: .+? <<< (FAILURE|ERROR)!$")
             .expect("mvn surefire case")
     });
     let item_re = SUREFIRE_ITEM
@@ -446,16 +581,17 @@ pub(super) fn maven(lines: &[&str], code: i32, limit: usize) -> Option<String> {
     let cwd = std::env::current_dir().ok();
     let mut compile_errors: Vec<String> = Vec::new();
     let mut seen_compile: HashSet<String> = HashSet::new();
-    let mut surefire_items: Vec<String> = Vec::new();
+    let mut surefire_items: Vec<SurefireItem> = Vec::new();
     let mut surefire_cases: Vec<String> = Vec::new();
     let mut other_errors: Vec<String> = Vec::new();
     let mut seen_other: HashSet<String> = HashSet::new();
-    let mut surefire_total: Option<(usize, String)> = None;
+    let mut goal_errors: Vec<String> = Vec::new();
+    let mut surefire_total = Surefire::default();
     let mut total_time: Option<String> = None;
     let mut javac_claimed: Option<usize> = None;
 
     let mut in_results = false;
-    let mut result_kind: Option<&str> = None;
+    let mut result_kind: Option<&'static str> = None;
     let mut in_case_trace = false;
     let mut i = 0usize;
 
@@ -476,13 +612,7 @@ pub(super) fn maven(lines: &[&str], code: i32, limit: usize) -> Option<String> {
             continue;
         }
         if let Some(c) = surefire_total_re.captures(line) {
-            let f: usize = c[2].parse().ok()?;
-            let e: usize = c[3].parse().ok()?;
-            let stripped = line
-                .strip_prefix("[ERROR] ")
-                .or_else(|| line.strip_prefix("[INFO] "))
-                .unwrap_or(line);
-            surefire_total = Some((f + e, stripped.to_owned()));
+            surefire_total.add(&c)?;
             in_results = false;
             result_kind = None;
             in_case_trace = false;
@@ -556,17 +686,60 @@ pub(super) fn maven(lines: &[&str], code: i32, limit: usize) -> Option<String> {
             continue;
         }
         if in_results {
-            if line == "[ERROR] Failures:" {
+            // Surefire 3 leaves a space at the end.
+            if line.trim_end() == "[ERROR] Failures:" {
                 result_kind = Some("FAIL");
                 continue;
             }
-            if line == "[ERROR] Errors:" {
+            if line.trim_end() == "[ERROR] Errors:" {
                 result_kind = Some("ERROR");
+                continue;
+            }
+            // A test that passed in a later run.
+            if line.trim_end() == "[WARNING] Flakes:" {
+                result_kind = Some("FLAKY");
                 continue;
             }
             if let Some(kind) = result_kind {
                 if let Some(c) = item_re.captures(line) {
-                    surefire_items.push(clip(&format!("{kind} {}", c[1].trim()), LINE_CLIP));
+                    let text = c[1].trim();
+                    match (surefire_items.last_mut(), text.strip_prefix("Run ")) {
+                        // The runs of the test that is named above them; one says enough.
+                        (
+                            Some(SurefireItem {
+                                text: named,
+                                runs: Some(runs),
+                                ..
+                            }),
+                            Some(run),
+                        ) => {
+                            *runs += 1;
+                            if *runs == 1 {
+                                let run = run.split_once(": ").map_or(run, |(_, text)| text);
+                                *named = run.to_owned();
+                            }
+                        }
+                        _ => surefire_items.push(SurefireItem::new(kind, text, None)),
+                    }
+                    continue;
+                }
+                let unmarked = ["[INFO]", "[ERROR]", "[WARNING]"]
+                    .iter()
+                    .all(|mark| !line.starts_with(mark));
+                // A message of several lines goes on without a mark.
+                if let (true, Some(item)) = (unmarked, surefire_items.last_mut()) {
+                    if item.lines < 3 && item.runs.is_none_or(|runs| runs == 1) {
+                        item.lines += 1;
+                        item.text.push(' ');
+                        item.text.push_str(line.trim());
+                    }
+                    continue;
+                }
+                let name = line
+                    .strip_prefix("[ERROR] ")
+                    .or_else(|| line.strip_prefix("[WARNING] "));
+                if let Some(name) = name.filter(|name| !name.trim().is_empty()) {
+                    surefire_items.push(SurefireItem::new(kind, name.trim(), Some(0)));
                     continue;
                 }
             }
@@ -582,6 +755,9 @@ pub(super) fn maven(lines: &[&str], code: i32, limit: usize) -> Option<String> {
             }
             let clipped = clip(body, LINE_CLIP);
             if seen_other.insert(clipped.clone()) {
+                if body.starts_with("Failed to execute goal ") {
+                    goal_errors.push(clipped.clone());
+                }
                 other_errors.push(clipped);
             }
             continue;
@@ -604,32 +780,39 @@ pub(super) fn maven(lines: &[&str], code: i32, limit: usize) -> Option<String> {
         return None;
     }
 
-    let sf_failures = if !surefire_items.is_empty() {
-        surefire_items
-    } else {
+    let (flaky, failed): (Vec<_>, Vec<_>) = surefire_items
+        .into_iter()
+        .partition(|item| item.kind == "FLAKY");
+    let sf_failures = if failed.is_empty() {
         surefire_cases
+    } else {
+        failed.iter().map(SurefireItem::row).collect()
     };
-    if surefire_total
-        .as_ref()
-        .is_some_and(|(want_sf, _)| *want_sf > 0 && sf_failures.len() != *want_sf)
-    {
+    if surefire_total.failed() > 0 && sf_failures.len() != surefire_total.failed() {
         return None;
     }
 
     let mut rows: Vec<String> = Vec::new();
     rows.extend(compile_errors);
     rows.extend(sf_failures);
+    // One module that failed for the reason above needs no line of its own.
+    let explained = |error: &String| {
+        ["There are test failures", "Compilation failure"]
+            .iter()
+            .any(|reason| error.contains(reason))
+    };
     if rows.is_empty() {
         rows = other_errors;
+    } else if goal_errors.len() > 1 || !goal_errors.iter().all(explained) {
+        rows.append(&mut goal_errors);
     }
     if rows.is_empty() {
         return None;
     }
+    rows.extend(flaky.iter().map(SurefireItem::row));
 
     let mut totals: Vec<String> = Vec::new();
-    if let Some((_, sf)) = surefire_total {
-        totals.push(sf);
-    }
+    totals.extend(surefire_total.text());
     totals.push(match total_time {
         Some(t) => format!("BUILD FAILURE (Total time: {t})"),
         None => "BUILD FAILURE".to_owned(),

@@ -1275,3 +1275,395 @@ fn small_output_with_a_credential_is_recognised() {
         assert!(!may_hold_credentials(text), "{text}");
     }
 }
+
+#[test]
+fn vitest_error_lines_of_github_keep_the_summary() {
+    let log = "
+ RUN  v3.2.0 /work/app
+
+ ❯ test/a.test.js (2 tests | 1 failed) 10ms
+   × adds numbers 4ms
+     → expected 4 to be 5
+
+⎯⎯⎯⎯⎯⎯ Failed Tests 1 ⎯⎯⎯⎯⎯⎯⎯
+
+ FAIL  test/a.test.js > adds numbers
+AssertionError: expected 4 to be 5
+
+ ❯ test/a.test.js:3:20
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[1/1]⎯
+
+
+ Test Files  1 failed (1)
+      Tests  1 failed | 1 passed (2)
+   Start at  10:00:00
+   Duration  100ms
+";
+    let plain = super::summarize(log, 1, 4000, 18).unwrap().text;
+    let error = "\n::error file=/work/app/test/a.test.js,title=test/a.test.js > adds numbers,line=3,column=20::AssertionError: expected 4 to be 5%0A%0A\n";
+    let found = super::summarize(&format!("{log}{error}"), 1, 4000, 18).unwrap();
+    assert_eq!(found.text, plain);
+    // A note of the test itself is news.
+    let notice = format!("{log}{error}::notice file=a.test.js,line=3::look here\n");
+    assert!(super::summarize(&notice, 1, 4000, 18).is_none());
+}
+
+#[test]
+fn dotnet_failures_of_xunit_and_nunit_show_both_values() {
+    let log = |test: &str| {
+        format!(
+            "\
+  Determining projects to restore...
+  App.Tests -> /work/App.Tests/bin/Debug/net8.0/App.Tests.dll
+Test run for /work/App.Tests/bin/Debug/net8.0/App.Tests.dll (.NETCoreApp,Version=v8.0)
+A total of 1 test files matched the specified pattern.
+{test}
+Failed!  - Failed:     1, Passed:     1, Skipped:     0, Total:     2, Duration: 14 ms - App.Tests.dll (net8.0)
+"
+        )
+    };
+    let xunit = log("\
+[xUnit.net 00:00:00.12]     MathTests.Text [FAIL]
+  Failed MathTests.Text [2 ms]
+  Error Message:
+   Assert.Equal() Failure: Strings differ
+           ↓ (pos 0)
+Expected: \"alpha\"
+Actual:   \"beta\"
+           ↑ (pos 0)
+  Stack Trace:
+     at MathTests.Text() in /work/App.Tests/T.cs:line 9
+   at System.Reflection.MethodBaseInvoker.InvokeWithNoArgs(Object obj, BindingFlags flags)
+");
+    let found = super::summarize(&xunit, 1, 4000, 18).unwrap();
+    assert!(
+        found.text.contains(
+            "FAIL MathTests.Text (/work/App.Tests/T.cs:9): Assert.Equal() Failure: Strings differ | Expected: \"alpha\" | Actual:   \"beta\"\n"
+        ),
+        "{}",
+        found.text
+    );
+    let nunit = log("
+  Failed Total [21 ms]
+  Error Message:
+     The sum
+  Assert.That(total, Is.EqualTo(3))
+  Expected: 3
+  But was:  4
+
+  Stack Trace:
+     at MathTests.Total() in /work/App.Tests/T.cs:line 4
+
+1)    at MathTests.Total() in /work/App.Tests/T.cs:line 4
+
+");
+    let found = super::summarize(&nunit, 1, 4000, 18).unwrap();
+    assert!(
+        found.text.contains(
+            "FAIL Total (/work/App.Tests/T.cs:4): The sum | Assert.That(total, Is.EqualTo(3)) | Expected: 3 | But was:  4\n"
+        ),
+        "{}",
+        found.text
+    );
+}
+
+#[test]
+fn gradle_shows_warnings_that_fail_and_every_cause() {
+    let werror = "\
+> Task :app:compileJava FAILED
+/work/app/A.java:3: warning: [rawtypes] found raw type: List
+    List a;
+    ^
+  missing type arguments for generic class List<E>
+error: warnings found and -Werror specified
+1 error
+1 warning
+
+FAILURE: Build failed with an exception.
+
+* What went wrong:
+Execution failed for task ':app:compileJava'.
+> Compilation failed; see the compiler error output for details.
+
+BUILD FAILED in 2s
+";
+    let found = super::summarize(werror, 1, 4000, 18).unwrap();
+    assert_eq!(
+        found.text,
+        "> Task :app:compileJava FAILED\nerror: warnings found and -Werror specified\n/work/app/A.java:3 warning: [rawtypes] found raw type: List\nBUILD FAILED in 2s\n"
+    );
+    let causes = "\
+> Task :app:compileJava FAILED
+
+FAILURE: Build failed with an exception.
+
+* What went wrong:
+Execution failed for task ':app:compileJava'.
+> Could not resolve all files for configuration ':app:compileClasspath'.
+   > Could not find com.a:one:1.0.
+     Searched in the following locations:
+       - https://repo.maven.apache.org/maven2/com/a/one/1.0/one-1.0.pom
+     Required by:
+         project :app
+   > Could not find com.b:two:2.0.
+     Required by:
+         project :app
+
+BUILD FAILED in 1s
+";
+    let found = super::summarize(causes, 1, 4000, 18).unwrap();
+    assert_eq!(
+        found.text,
+        "> Task :app:compileJava FAILED\nExecution failed for task ':app:compileJava'.\n> Could not resolve all files for configuration ':app:compileClasspath'.\n> Could not find com.a:one:1.0.\n> Could not find com.b:two:2.0.\n… 6 more lines on what went wrong in the log\nBUILD FAILED in 1s\n"
+    );
+}
+
+#[test]
+fn maven_adds_up_modules_and_names_each_one_that_failed() {
+    let log = "\
+[INFO] Running a.CoreTest
+[ERROR] Tests run: 3, Failures: 1, Errors: 0, Skipped: 0, Time elapsed: 0.05 s <<< FAILURE! -- in a.CoreTest
+[ERROR] a.CoreTest.adds -- Time elapsed: 0.004 s <<< FAILURE!
+org.opentest4j.AssertionFailedError: expected: <5> but was: <4>
+\tat a.CoreTest.adds(CoreTest.java:14)
+
+[INFO] Results:
+[INFO]
+[ERROR] Failures: 
+[ERROR]   CoreTest.adds:14 expected: <5> but was: <4>
+[INFO]
+[ERROR] Tests run: 3, Failures: 1, Errors: 0, Skipped: 0
+[INFO]
+[INFO] Results:
+[INFO]
+[INFO] Tests run: 7, Failures: 0, Errors: 0, Skipped: 1
+[INFO]
+[INFO] BUILD FAILURE
+[INFO] Total time:  3.1 s
+[ERROR] Failed to execute goal org.apache.maven.plugins:maven-surefire-plugin:3.2.5:test (default-test) on project core: There are test failures.
+[ERROR]
+[ERROR] Failed to execute goal on project web: Could not resolve dependencies for project a:web:jar:1: a:gone:jar:9 was not found -> [Help 1]
+";
+    let found = super::summarize(log, 1, 4000, 18).unwrap();
+    assert_eq!(
+        found.text,
+        "FAIL CoreTest.adds:14 expected: <5> but was: <4>\n\
+Failed to execute goal org.apache.maven.plugins:maven-surefire-plugin:3.2.5:test (default-test) on project core: There are test failures.\n\
+Failed to execute goal on project web: Could not resolve dependencies for project a:web:jar:1: a:gone:jar:9 was not found -> [Help 1]\n\
+Tests run: 10, Failures: 1, Errors: 0, Skipped: 1 (sum of 2 totals)\n\
+BUILD FAILURE (Total time: 3.1 s)\n"
+    );
+}
+
+#[test]
+fn maven_reruns_are_one_failure_and_messages_keep_their_lines() {
+    let log = "\
+[WARNING] Tests run: 3, Failures: 0, Errors: 0, Skipped: 1, Time elapsed: 0.031 s -- in ATest
+[INFO] Results:
+[INFO]
+[WARNING] Tests run: 3, Failures: 0, Errors: 0, Skipped: 1
+[INFO]
+[INFO] Results:
+[INFO]
+[ERROR] Failures: 
+[ERROR] CTest.total
+[ERROR]   Run 1: CTest.total:2 
+expected: 100
+ but was: 42
+[ERROR]   Run 2: CTest.total:2 
+expected: 100
+ but was: 41
+[INFO]
+[ERROR]   CTest.sum:4 sum
+wrong ==> expected: <1> but was: <2>
+[INFO]
+[WARNING] Flakes: 
+[WARNING] CTest.flaky
+[ERROR]   Run 1: CTest.flaky:2 not yet ==> expected: <true> but was: <false>
+[INFO]   Run 2: PASS
+[INFO]
+[INFO]
+[ERROR] Tests run: 4, Failures: 2, Errors: 0, Skipped: 0, Flakes: 1
+[INFO]
+[INFO] BUILD FAILURE
+[INFO] Total time:  8.4 s
+[ERROR] Failed to execute goal org.apache.maven.plugins:maven-surefire-plugin:3.5.2:test (default-test) on project c: There are test failures.
+[ERROR] After correcting the problems, you can resume the build with the command
+[ERROR]   mvn <args> -rf :c
+";
+    let found = super::summarize(log, 1, 4000, 18).unwrap();
+    assert_eq!(
+        found.text,
+        "FAIL CTest.total:2 expected: 100 but was: 42\n\
+FAIL CTest.sum:4 sum wrong ==> expected: <1> but was: <2>\n\
+FLAKY CTest.flaky:2 not yet ==> expected: <true> but was: <false>\n\
+Tests run: 7, Failures: 2, Errors: 0, Skipped: 1, Flakes: 1 (sum of 2 totals)\n\
+BUILD FAILURE (Total time: 8.4 s)\n"
+    );
+}
+
+#[test]
+fn gradle_continue_names_each_cause_and_puts_warnings_last() {
+    let mut log = "> Task :a:compileJava FAILED\n".to_owned();
+    for i in 1..=90 {
+        log += &format!(
+            "/w/a/A.java:{i}: warning: [rawtypes] found raw type: List\n    List a;\n    ^\n"
+        );
+    }
+    log += "\
+error: warnings found and -Werror specified
+1 error
+90 warnings
+
+> Task :b:test FAILED
+
+BTest > total() FAILED
+    org.opentest4j.AssertionFailedError at BTest.java:1
+
+1 test completed, 1 failed
+
+> Task :c:compileJava FAILED
+> Task :d:jar
+
+[Incubating] Problems report is available at: file:///w/build/reports/problems/problems-report.html
+
+FAILURE: Build completed with 3 failures.
+
+1: Task failed with an exception.
+-----------
+* What went wrong:
+Execution failed for task ':a:compileJava'.
+> Compilation failed; see the compiler output below.
+  error: warnings found and -Werror specified
+
+* Try:
+> Run with --scan to get full insights from a Build Scan (powered by Develocity).
+==============================================================================
+
+2: Task failed with an exception.
+-----------
+* What went wrong:
+Execution failed for task ':b:test'.
+> There were failing tests. See the report at: file:///w/b/index.html
+
+* Try:
+> Run with --scan to get full insights from a Build Scan (powered by Develocity).
+==============================================================================
+
+3: Task failed with an exception.
+-----------
+* What went wrong:
+Execution failed for task ':c:compileJava'.
+> Could not resolve all files for configuration ':c:compileClasspath'.
+   > Could not find com.example.nope:missing:1.0.
+     Required by:
+         project ':c'
+
+* Try:
+> Run with --scan to get full insights from a Build Scan (powered by Develocity).
+==============================================================================
+
+BUILD FAILED in 9s
+4 actionable tasks: 4 executed
+";
+    let found = super::summarize(&log, 1, 4000, 18).unwrap();
+    let expected = "\
+> Task :a:compileJava FAILED
+> Task :b:test FAILED
+> Task :c:compileJava FAILED
+error: warnings found and -Werror specified
+FAIL BTest > total(): org.opentest4j.AssertionFailedError at BTest.java:1
+Execution failed for task ':c:compileJava'.
+> Could not resolve all files for configuration ':c:compileClasspath'.
+> Could not find com.example.nope:missing:1.0.
+/w/a/A.java:1 warning: [rawtypes] found raw type: List
+";
+    assert!(found.text.starts_with(expected), "{}", found.text);
+    assert!(
+        found.text.ends_with(
+            "/w/a/A.java:10 warning: [rawtypes] found raw type: List\n\
+… 2 more lines on what went wrong in the log\n… 80 more warnings in the log\n\
+1 test completed, 1 failed\nBUILD FAILED in 9s\n4 actionable tasks: 4 executed\n"
+        ),
+        "{}",
+        found.text
+    );
+}
+
+#[test]
+fn dotnet_test_names_the_project_that_does_not_compile() {
+    let log = "  Determining projects to restore...
+/w/N/T.cs(5,32): error CS0234: The type or namespace name 'Legacy' does not exist [/w/N/N.csproj]
+/w/X/T.cs(5,28): warning xUnit2020: Do not use Assert.True(false, message) [/w/X/X.csproj]
+  X -> /w/X/bin/Debug/net8.0/X.dll
+Test run for /w/X/bin/Debug/net8.0/X.dll (.NETCoreApp,Version=v8.0)
+VSTest version 17.11.2 (x64)VSTest version 17.11.2 (x64)
+
+Starting test execution, please wait...
+A total of 1 test files matched the specified pattern.
+[xUnit.net 00:00:00.10]     XT.Th(s: \"a b\") [FAIL]
+  Failed XT.Th(s: \"a b\") [3 ms]
+  Error Message:
+   Assert.Equal() Failure: Strings differ
+Expected: \"z\"
+Actual:   \"a b\"
+  Stack Trace:
+     at XT.Th(String s) in /w/X/T.cs:line 6
+
+Failed!  - Failed:     1, Passed:     1, Skipped:     0, Total:     2, Duration: 22 ms - X.dll (net8.0)
+";
+    let found = super::summarize(log, 1, 4000, 18).unwrap();
+    assert_eq!(
+        found.text,
+        "/w/N/T.cs:5:32 CS0234 The type or namespace name 'Legacy' does not exist\n\
+FAIL XT.Th(s: \"a b\") (/w/X/T.cs:6): Assert.Equal() Failure: Strings differ | Expected: \"z\" | Actual:   \"a b\"\n\
+Failed! - Failed: 1, Passed: 1, Skipped: 0, Total: 2, Duration: 22 ms - X.dll (net8.0)\n\
+1 build warning in the log\n"
+    );
+}
+
+#[test]
+fn surefire_2_and_gradle_causes_of_several_lines_are_known() {
+    let surefire = "\
+[INFO] Running CTest
+[ERROR] Tests run: 1, Failures: 1, Errors: 0, Skipped: 0, Time elapsed: 0.028 s <<< FAILURE! - in CTest
+[ERROR] p(String)[1]  Time elapsed: 0.021 s  <<< FAILURE!
+org.opentest4j.AssertionFailedError: not yet
+\tat CTest.p(CTest.java:2)
+
+[INFO] Results:
+[INFO]
+[ERROR] Failures: 
+[ERROR]   CTest.p:2 not yet
+[INFO]
+[ERROR] Tests run: 1, Failures: 1, Errors: 0, Skipped: 0
+[INFO]
+[INFO] BUILD FAILURE
+[INFO] Total time:  7.5 s
+[ERROR] Failed to execute goal org.apache.maven.plugins:maven-surefire-plugin:2.22.2:test (default-test) on project c: There are test failures.
+";
+    let found = super::summarize(surefire, 1, 4000, 18).unwrap();
+    assert_eq!(
+        found.text,
+        "FAIL CTest.p:2 not yet\n\
+Tests run: 1, Failures: 1, Errors: 0, Skipped: 0\nBUILD FAILURE (Total time: 7.5 s)\n"
+    );
+    let gradle = "\
+FAILURE: Build failed with an exception.
+
+* What went wrong:
+Execution failed for task ':c:chk'.
+> License check failed for 2 files:
+    src/A.java
+    src/B.java
+
+BUILD FAILED in 5s
+";
+    let found = super::summarize(gradle, 1, 4000, 18).unwrap();
+    assert_eq!(
+        found.text,
+        "Execution failed for task ':c:chk'.\n> License check failed for 2 files:\n\
+src/A.java\nsrc/B.java\nBUILD FAILED in 5s\n"
+    );
+}

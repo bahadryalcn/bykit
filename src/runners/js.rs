@@ -360,7 +360,9 @@ pub(super) fn vitest(lines: &[&str], code: i32, limit: usize) -> Option<String> 
         Regex::new(r"^(?:\s*$|\s*RUN\s+v\S+.*|\s*[✓❯×↓] \S.*|\s+→ \S.*)$").expect("vitest rows")
     });
     let tail = TAIL.get_or_init(|| {
-        Regex::new(r"^(?:\s*$|\s+Start at\s+\S.*|\s+Duration\s+\S.*)$").expect("vitest tail")
+        // On GitHub, each failure follows once more as an `::error` line.
+        Regex::new(r"^(?:\s*$|\s+Start at\s+\S.*|\s+Duration\s+\S.*|::error .*::.*)$")
+            .expect("vitest tail")
     });
     let sep = SEP.get_or_init(|| Regex::new(r"^⎯+\[(\d+)/(\d+)\]⎯*$").expect("vitest separator"));
     // Before the section: the RUN header and file/suite/test rows.
@@ -391,6 +393,24 @@ pub(super) fn vitest(lines: &[&str], code: i32, limit: usize) -> Option<String> 
         .filter(|&i| lines[i].starts_with(" FAIL  "))
         .collect();
     if heads.len() != failed_tests || seps.len() != failed_tests {
+        return None;
+    }
+    // An `::error` line that repeats none of these failures comes from another tool.
+    let repeats = |line: &&str| {
+        let title = line.split_once("title=").map(|(_, rest)| rest);
+        let title = title.and_then(|rest| rest.split([',', '\n']).next());
+        let title = title.map(|title| title.split("::").next().unwrap_or(title));
+        title.is_some_and(|title| {
+            let title = title.replace("%2C", ",").replace("%3A", ":");
+            let title = title.replace("%25", "%");
+            !title.is_empty() && heads.iter().any(|&head| lines[head].contains(&title))
+        })
+    };
+    if !lines[tests_index + 1..]
+        .iter()
+        .filter(|line| line.starts_with("::error "))
+        .all(repeats)
+    {
         return None;
     }
     let mut floor = start;
