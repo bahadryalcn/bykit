@@ -462,6 +462,9 @@ def t_network_a11y(site, url, bk, ab, abenv, env, rep, runs):
     return rows
 
 
+WARM_PAUSE = 0.25  # seconds before each round of the calls to an open page
+
+
 def own_session(cmd, tag):
     """The same call for the session of one earlier build. A session name takes no dots."""
     return [f"benchwarm-{tag.replace('.', '-')}" if tag and part == "benchwarm" else part for part in cmd]
@@ -560,6 +563,9 @@ def t_browser(ws, bk, ab, browser, env, rep, runs, want=every):
                 va, vb, ok = [], [], {"a": True, "b": True}
                 earlier = {tag: [] for tag in E.REFERENCES}
                 for i in range(warm_runs + 2):
+                    # The order turns around, so the last session of a round is the first of the next. A
+                    # screenshot right after one of the same session waits a frame (17 ms) longer.
+                    time.sleep(WARM_PAUSE)
                     for who in (("a", "b", *E.REFERENCES) if i % 2 == 0 else (*reversed(E.REFERENCES), "b", "a")):
                         if (who == "a" and ab_skip) or (who not in ok and who not in earlier):
                             continue
