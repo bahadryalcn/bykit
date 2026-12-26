@@ -23,6 +23,10 @@ on:
         description: Measure those parts again with the builds of this earlier run
         type: string
         required: false
+      windows_report:
+        description: Only make the Windows report, with the build of build_run, when the reference PC is too busy
+        type: boolean
+        default: false
   push:
     branches: ['bench-refresh/**']
 permissions:
@@ -80,7 +84,7 @@ jobs:
 
   # The jobs to run, from the parts in bench/interleaved.py.
   plan:
-    if: github.event_name != 'workflow_dispatch' || inputs.paired_tag == ''
+    if: github.event_name != 'workflow_dispatch' || (inputs.paired_tag == '' && !inputs.windows_report)
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
@@ -206,6 +210,76 @@ jobs:
         if: always()
         with:
           name: ${{ matrix.platform }}
+          path: bench-out/
+          if-no-files-found: error
+
+  # The eight Windows reports, one job each. The reference PC normally makes them (refresh-windows.ps1).
+  windows-report:
+    if: github.event_name == 'workflow_dispatch' && inputs.windows_report && inputs.build_run != ''
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [usual, agents, log, bgrep, perf, special, playwright, sessions]
+    runs-on: windows-latest
+    timeout-minutes: 100
+    env:
+      PLATFORM: windows
+      WINDOWS_REPORT: '1'
+      PYTHONUTF8: '1'
+      PART: ${{ matrix.part }}
+      OUT: ${{ github.workspace }}/bench-out
+      BROWSER: C:\Program Files\Google\Chrome\Application\chrome.exe
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/download-artifact@v4
+        with:
+          name: build-windows
+          path: target/release
+          run-id: ${{ inputs.build_run }}
+          github-token: ${{ github.token }}
+      - name: Check that the build has the runtime sources of this commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BUILD_RUN: ${{ inputs.build_run }}
+        run: |
+          set -euo pipefail
+          sha=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$BUILD_RUN" --jq .head_sha)
+          git fetch --quiet --depth 1 origin "$sha"
+          git diff --exit-code --stat "$sha" HEAD -- src Cargo.toml Cargo.lock build.rs .cargo
+      - name: Install comparison tools
+        run: bash .github/scripts/bench-tools.sh
+      - name: Measure
+        run: |
+          set -euo pipefail
+          export PATH="/c/Program Files/Git/usr/bin:$PATH"
+          tools="$(cygpath -w "$RUNNER_TEMP/tools")"
+          exe="$(cygpath -w "$PWD/target/release/bykit.exe")"
+          out="$(cygpath -w "$OUT")"
+          ab="$tools\\node_modules\\@agent-browser\\cli-win32-x64-msvc\\bin\\agent-browser.exe"
+          args=(--bykit "$exe" --browser "$BROWSER" --label "Windows x64, GitHub-hosted runner" --runs 7 --warmup 2 --new-modes)
+          extra=(python bench/compare_extra.py --bykit "$exe" --out "$out\\$PART.json")
+          case "$PART" in
+            usual) python bench/compare.py "${args[@]}" --out "$out\\usual.md" --json "$out\\usual.json" ;;
+            agents) python bench/compare_rivals.py "${args[@]}" --rtk "$tools\\rtk.exe" --agent-browser "$ab" --out "$out\\agents.md" --json "$out\\agents.json" ;;
+            log) python bench/check_log.py --bykit "$exe" --out "$out\\log.json" ;;
+            bgrep) "${extra[@]}" --bgrep "$tools\\bgrep.exe" --suite bgrep --runs 15 ;;
+            perf) python bench/perf_suite.py --bykit "$exe" --fixtures-only --json "$out\\perf.json" ;;
+            special) "${extra[@]}" --windows-tools "$tools\\small" --runs 7 ;;
+            playwright) "${extra[@]}" --playwright-cli "$tools\\node_modules\\@playwright\\cli\\playwright-cli.js" --browser "$BROWSER" --runs 5 ;;
+            sessions) python bench/session_results.py --bykit "$exe" --browser "$BROWSER" --out "$out\\sessions.json" ;;
+          esac
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: windows-report-${{ matrix.part }}
           path: bench-out/
           if-no-files-found: error
 

@@ -2,6 +2,7 @@
 # The comparison tools of the benchmark jobs, at fixed versions and digests.
 # Expects PLATFORM (linux, macos or windows), RUNNER_TEMP, GITHUB_PATH and OUT from the job.
 # Windows gets only what the Bykit rows of its paired runs need: no rival but bgrep and Playwright CLI.
+# WINDOWS_REPORT=1 adds the others, for the Windows reports.
 set -euo pipefail
 mkdir -p "$OUT" "$RUNNER_TEMP/tools"
 cd "$RUNNER_TEMP/tools"
@@ -30,6 +31,24 @@ if [[ "$PLATFORM" == windows ]]; then
     cp bgrep/bgrep.exe .
   else
     echo "::warning::bgrep could not be fetched"
+  fi
+  if [[ -n "${WINDOWS_REPORT:-}" ]]; then
+    # The reports have the rows of the other tools too, at the versions of the reference PC.
+    python -m pip install playwright==1.65.2
+    npx --yes npm@11.19.1 install --ignore-scripts --no-audit --no-fund --save-exact agent-browser@0.45.0
+    mkdir -p small
+    get https://github.com/rtk-ai/rtk/releases/download/v1.3.0/rtk-x86_64-pc-windows-msvc.zip 350863b6a2ad31f6a359b4ce63a644e3fe859be6fd070dd0ea971b2bd4c0b971
+    python -m zipfile -e pkg.zip .
+    get https://github.com/sharkdp/fd/releases/download/v10.5.2/fd-v10.5.2-x86_64-pc-windows-msvc.zip 7edac75ef96b7e9a01ebb251a21ee86ea365a09adcfb865f1ec3346a906153b6
+    python -m zipfile -e pkg.zip small
+    get https://github.com/chmln/sd/releases/download/v1.0.0/sd-v1.0.0-x86_64-pc-windows-msvc.zip b7cc9937ebc1f736c87d5929b9ea2280053af10f8e320d9c20ca90c3af46a5d5
+    python -m zipfile -e pkg.zip small
+    get https://github.com/ast-grep/ast-grep/releases/download/0.51.3/app-x86_64-pc-windows-msvc.zip 1f27ff60ee033bdfe5d7ea781a869e410b2d882d6c84a6afea8280fc4bbf0716
+    python -m zipfile -e pkg.zip small
+    curl --retry 3 -fsSL https://github.com/mikefarah/yq/releases/download/v4.54.3/yq_windows_amd64.exe -o small/yq_windows_amd64.exe
+    echo "066ea0a09a282e47588ec1e1867280ff5ede458f7183617a2d99012e4e34f18a *small/yq_windows_amd64.exe" | sha256sum -c -
+    curl --retry 3 -fsSL https://github.com/jqlang/jq/releases/download/jq-1.8.2/jq-windows-amd64.exe -o jq.exe
+    echo "a6fc67fedaf9128a3309a1e2ebb8b986aeccf70122ee46d2cb4849e423f0c627 *jq.exe" | sha256sum -c -
   fi
   cygpath -w "$PWD" >> "$GITHUB_PATH"
   cygpath -w "$PWD/node_modules/.bin" >> "$GITHUB_PATH"
