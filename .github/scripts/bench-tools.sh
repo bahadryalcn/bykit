@@ -45,6 +45,8 @@ if [[ "$PLATFORM" == windows ]]; then
     python -m zipfile -e pkg.zip small
     get https://github.com/ast-grep/ast-grep/releases/download/0.51.3/app-x86_64-pc-windows-msvc.zip 1f27ff60ee033bdfe5d7ea781a869e410b2d882d6c84a6afea8280fc4bbf0716
     python -m zipfile -e pkg.zip small
+    get https://sqlite.org/2025/sqlite-tools-win-x64-3510100.zip 508858aa62c7a5b750bae4457bf85b422f9eaecf9f37107c2f97cd4fa4d36fcc
+    python -m zipfile -e pkg.zip .
     curl --retry 3 -fsSL https://github.com/mikefarah/yq/releases/download/v4.54.3/yq_windows_amd64.exe -o small/yq_windows_amd64.exe
     echo "066ea0a09a282e47588ec1e1867280ff5ede458f7183617a2d99012e4e34f18a *small/yq_windows_amd64.exe" | sha256sum -c -
     curl --retry 3 -fsSL https://github.com/jqlang/jq/releases/download/jq-1.8.2/jq-windows-amd64.exe -o jq.exe

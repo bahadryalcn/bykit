@@ -219,7 +219,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [usual, agents, log, bgrep, perf, special, playwright, sessions]
+        # `parts` names a single one of them.
+        part: ${{ fromJSON(inputs.parts && format('["{0}"]', inputs.parts) || '["usual", "agents", "log", "bgrep", "perf", "special", "playwright", "sessions"]') }}
     runs-on: windows-latest
     timeout-minutes: 100
     env:
