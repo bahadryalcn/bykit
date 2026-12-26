@@ -78,6 +78,7 @@ PARTS = {
     "windows-cli": [agents(CLI)],
     "windows-shot": [agents("shot,warm", "small", True), BGREP, call("log", runs=None)],
     "windows-sessions": [call("sessions", runs=None)],
+    "windows-special": [call("extra", label="special", full=True, extra=["special"])],
     "windows-vitest": [agents("vitest,cargo,tsrs", "small", True)],
 
     "linux-usual-full": [usual("replace", "large", True, "usual-replace"),
@@ -141,6 +142,8 @@ def arguments(item, platform, tools, which=shutil.which):
         found += ["--bgrep", str(tools / ("bgrep.exe" if windows else "bgrep")), "--suite", "bgrep"]
     elif kind == "tokf":
         found += ["--rtk", which("rtk"), "--tokf", which("tokf"), "--suite", "tokf"]
+    elif kind == "special":
+        found += ["--windows-tools", str(tools / "small")]
     elif kind == "playwright":
         cli = tools / "node_modules" / "@playwright" / "cli" / "playwright-cli.js"
         found += ["--playwright-cli", str(cli), "--browser", r"C:\Program Files\Google\Chrome\Application\chrome.exe"]
